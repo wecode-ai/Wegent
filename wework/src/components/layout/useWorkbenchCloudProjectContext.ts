@@ -9,7 +9,7 @@ import {
   type ProjectSpaceApi,
 } from '@/features/todo/projectSpaceSelection'
 import type { ComposerCloudMentionCandidate } from '@/components/chat/composer/composerMentionCandidates'
-import { workbenchCloudMentionScope } from './workbenchCloudProjectMentions'
+import { useWorkbenchCloudMentions } from './workbenchCloudProjectMentions'
 import { useProjectSpaceProjects } from './useProjectSpaceProjects'
 import { workbenchCloudProjectPendingBindings } from './workbenchCloudProjectPendingBindings'
 import {
@@ -23,8 +23,6 @@ import {
   type UseWorkbenchCloudProjectContextOptions,
 } from './workbenchCloudProjectContextModel'
 export { cloudItemAsLocalWorkItem } from './workbenchCloudProjectContextModel'
-
-const EMPTY_MENTION_CANDIDATES: ComposerCloudMentionCandidate[] = []
 
 export function useWorkbenchCloudProjectContext(options: UseWorkbenchCloudProjectContextOptions) {
   const { t } = useTranslation('common')
@@ -149,7 +147,16 @@ export function useWorkbenchCloudProjectContext(options: UseWorkbenchCloudProjec
     )
       ? snapshot.deliveryItem
       : null
-  const mentionScope = workbenchCloudMentionScope(composerCloudProject, composerTodoItem)
+  const composerApi = composerCloudProject
+    ? source.projectSpaceApiFor(composerCloudProject)
+    : undefined
+  const cloudMentionSource = useWorkbenchCloudMentions(
+    snapshot.replacingIssue ? null : composerCloudProject,
+    composerTodoItem,
+    composerApi,
+    t,
+    userId
+  )
   const mutationError = (sameTask ? snapshot.todoBindingError : null) ?? primaryBindingError
   const contextError = sameTask ? snapshot.contextAvailabilityError : null
   const deferredBinding = currentRuntimeTask && registry.getDeferredAutoJoin(currentRuntimeTask)
@@ -192,9 +199,7 @@ export function useWorkbenchCloudProjectContext(options: UseWorkbenchCloudProjec
       )
         ? { ...snapshot.boundRuntimeTaskAddress, deviceId: currentRuntimeTask.deviceId }
         : null,
-    boundProjectSpaceApi: boundCloudProject
-      ? source.projectSpaceApiFor(boundCloudProject)
-      : undefined,
+    boundProjectSpaceApi: boundCloudProject ? composerApi : undefined,
     clearCloudActionNotice: source.clearCloudActionNotice,
     clearPendingProjectContext: source.clearPendingProjectContext,
     clearTodoBindingError: mutationError
@@ -224,9 +229,6 @@ export function useWorkbenchCloudProjectContext(options: UseWorkbenchCloudProjec
     associateRuntimeTaskWithNewItem: source.associateRuntimeTaskWithNewItem,
     associateRuntimeTaskWithExistingItem: source.associateRuntimeTaskWithExistingItem,
     todoBindingError: mutationError ?? contextError,
-    visibleCloudMentionCandidates:
-      mentionScope && snapshot.mentions?.scope === mentionScope
-        ? snapshot.mentions.candidates
-        : EMPTY_MENTION_CANDIDATES,
+    cloudMentionSource,
   }
 }

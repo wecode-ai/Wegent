@@ -1,34 +1,48 @@
+import { createAsyncResource } from '@wegent/chat-core/async-resource'
+import { useMemo } from 'react'
 import type { ComposerCloudMentionCandidate } from '@/components/chat/composer/composerMentionCandidates'
 import type { CloudProject, CloudLoopItem } from '@/api/deliveries'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { useTranslation } from '@/hooks/useTranslation'
 import { cloudLoopItemStatusLabel } from './workbenchCloudProjectContextModel'
-export function workbenchCloudMentionScope(
+
+export function useWorkbenchCloudMentions(
   project: CloudProject | null,
-  item: CloudLoopItem | null
+  item: CloudLoopItem | null,
+  api: WorkbenchServices['deliveryApi'],
+  t: ReturnType<typeof useTranslation>['t'],
+  accountId: number | undefined
 ) {
-  return project
-    ? JSON.stringify([
-        project.project_store,
-        project.id,
-        project.current_user_id,
-        project.access_role,
-        item?.id,
-      ])
-    : null
+  const projectId = project?.id
+  const itemId = item?.id
+  const store = project?.project_store
+  const userId = project?.current_user_id
+  const role = project?.access_role
+  // Share the first lookup across editors in this pane, scoped to the current permissions.
+  return useMemo(() => {
+    if (projectId === undefined || !api) return
+    const scope = JSON.stringify([accountId, store, projectId, userId, role, itemId])
+    // Closing the menu detaches the editor but cannot cancel the project requests.
+    let pending: ReturnType<typeof loadWorkbenchCloudMentions> | undefined
+    return createAsyncResource(scope, () => {
+      pending ??= loadWorkbenchCloudMentions(projectId, itemId, api, t).finally(() => {
+        pending = undefined
+      })
+      return pending
+    })
+  }, [accountId, store, projectId, userId, role, itemId, api, t])
 }
 
-export async function loadWorkbenchCloudMentions(
-  project: CloudProject,
-  composerTodoItem: CloudLoopItem | null,
+async function loadWorkbenchCloudMentions(
+  projectId: CloudProject['id'],
+  itemId: CloudLoopItem['id'] | undefined,
   api: NonNullable<WorkbenchServices['deliveryApi']>,
   t: ReturnType<typeof useTranslation>['t']
 ) {
-  const projectId = project.id
   const [files, items, deliveries] = await Promise.all([
     api.listCloudFiles(projectId),
     api.listLoopItems(projectId),
-    composerTodoItem ? api.listDeliveries(composerTodoItem.id) : Promise.resolve({ items: [] }),
+    itemId !== undefined ? api.listDeliveries(itemId) : Promise.resolve({ items: [] }),
   ])
   const spaceLabel = t('workbench.mention_cloud_space', '云空间')
   const wholeSpace = t('workbench.mention_cloud_whole_space', '整个空间')

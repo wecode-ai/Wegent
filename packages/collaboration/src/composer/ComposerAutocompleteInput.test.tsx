@@ -2,6 +2,7 @@
 import { act, createRef, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import { ComposerAutocompleteInput } from './ComposerAutocompleteInput'
 import { createComposerExecutionMentionCatalog } from './composerExecutionMentions'
 import { parseComposerReferences } from './composerReference'
@@ -217,6 +218,40 @@ describe('shared autocomplete controller in a browser host', () => {
     expect(getConversationMentionCandidates).toHaveBeenCalledOnce()
     await click('conversation-reference-option-release-notes')
     expect(input.current?.getValue()).toContain(reference)
+  })
+  it('loads project references on mention and ignores late results from another project', async () => {
+    const candidate = (id: string) => ({
+      kind: 'cloud' as const,
+      key: id,
+      title: 'Release ' + id,
+      reference: `[$Release](cloud://projects/${id})`,
+      metaLabel: 'Project',
+      testId: id,
+      enabled: true,
+      searchAliases: [],
+    })
+    const pending = Promise.withResolvers<ReturnType<typeof candidate>[]>()
+    const first = createAsyncResource('first', () => pending.promise)
+    const second = createAsyncResource('second', async () => [candidate('second')])
+    const onSubmit = vi.fn()
+    await mount({ cloudMentionSource: first, onSubmit })
+    await type('Draft')
+    expect(first.getSnapshot().status).toBe('idle')
+    await type('@')
+    expect(first.getSnapshot().status).toBe('loading')
+    await type('@release')
+    const editor = element('editor')
+    await act(async () => {
+      editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true }))
+      editor.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', keyCode: 13, bubbles: true }))
+    })
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(input.current?.getValue()).toBe('@release')
+    await mount({ cloudMentionSource: second })
+    await act(async () => pending.resolve([candidate('first')]))
+    expect(element('cloud-reference-option-first')).toBeNull()
+    await click('cloud-reference-option-second')
+    expect(input.current?.getValue()).toContain(candidate('second').reference)
   })
   it('restores the parent query after browsing a device without changing the draft', async () => {
     const local = {

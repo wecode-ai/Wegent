@@ -63,10 +63,6 @@ import {
   type CloudSubmissionContext,
 } from './workbenchCloudProjectContextModel'
 import type { WorkbenchCloudPendingBindings } from './workbenchCloudProjectPendingBindings'
-import {
-  loadWorkbenchCloudMentions,
-  workbenchCloudMentionScope,
-} from './workbenchCloudProjectMentions'
 import type { useProjectSpaceProjects } from './useProjectSpaceProjects'
 import { isRuntimeConversationArchived } from '@/features/workbench/runtimeConversationCacheStore'
 
@@ -118,16 +114,13 @@ export function createWorkbenchCloudProjectContextSource(
     dismissedDefaultCloudProjectKey: null,
     cloudActionNotice: null,
     taskBoardAssociation: null,
-    mentions: null,
   }
   const listeners = new Set<() => void>()
   let releases: Array<() => void> = []
 
   let lookupRevision = 0
-  let mentionRevision = 0
   let dialogRevision = 0
   let lookupKeys: readonly unknown[] | undefined
-  let mentionKeys: readonly unknown[] | undefined
   let binding: PendingTodoBinding | null = null
   let pendingAutoJoin: PendingAutoJoinResolution | null = null
   let publication: ProjectSpaceTaskBindingChange | null = null
@@ -487,26 +480,6 @@ export function createWorkbenchCloudProjectContextSource(
       bindPendingTask(selected, selected.target, input)
     }
   }
-  const mentions = () => {
-    if (snapshot.replacingIssue) return
-    const project = task() ? snapshot.boundCloudProject : snapshot.pendingCloudProject
-    const item = task() ? snapshot.boundCloudItem : snapshot.pendingTodoItem
-    const api = project ? projectApi(project) : undefined
-    const scope = workbenchCloudMentionScope(project, item)
-    const keys = [scope, api, input.t]
-    if (mentionKeys && keys.every((value, index) => value === mentionKeys![index])) return
-    mentionKeys = keys
-    const revision = ++mentionRevision
-    if (!project || !api || !scope) return
-    void loadWorkbenchCloudMentions(project, item, api, input.t)
-      .then(candidates => {
-        if (listeners.size && revision === mentionRevision)
-          publish({ mentions: { scope, candidates } })
-      })
-      .catch(() => {
-        if (listeners.size && revision === mentionRevision) publish({ mentions: null })
-      })
-  }
   const observe = () => {
     const scope = contextIdentity(task())
     if (scope !== snapshot.taskScope) {
@@ -536,7 +509,6 @@ export function createWorkbenchCloudProjectContextSource(
     }
     autoJoin()
     bindPending()
-    mentions()
   }
   const openBound = (preferExecution: boolean) => {
     if (!listeners.size) return
@@ -995,10 +967,8 @@ export function createWorkbenchCloudProjectContextSource(
         queueMicrotask(() => {
           if (listeners.size) return
           lookupRevision++
-          mentionRevision++
           dialogRevision++
           lookupKeys = undefined
-          mentionKeys = undefined
           releases.forEach(release => release())
           releases = []
         })

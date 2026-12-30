@@ -1,4 +1,3 @@
-import type { ComposerCloudMentionCandidate } from '@/components/chat/composer/composerMentionCandidates'
 import { runtimeTasksShareOwner } from '@/lib/workbench-device'
 import type { CloudLoopItem, CloudProject } from '@/api/deliveries'
 import {
@@ -30,7 +29,6 @@ export interface ContextSnapshot {
   dismissedDefaultCloudProjectKey: string | null
   cloudActionNotice: string | null
   taskBoardAssociation: TaskBoardAssociationState | null
-  mentions: { scope: string; candidates: ComposerCloudMentionCandidate[] } | null
 }
 export interface PendingTodoBinding {
   paneKey: string

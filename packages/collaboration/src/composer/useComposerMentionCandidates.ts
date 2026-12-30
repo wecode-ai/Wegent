@@ -1,4 +1,5 @@
-import { useMemo } from 'react'
+import { useMemo, useSyncExternalStore } from 'react'
+import { getIdleResourceSnapshot, subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import type { CollaborationTranslate } from '../i18n'
 import type { LocalDeviceApp, LocalDeviceSkill } from '@wegent/chat-core/runtime-composer-catalog'
 import {
@@ -14,23 +15,33 @@ import {
   matchesMentionQuery,
   skillReference,
   type ComposerAppMentionCandidate,
-  type ComposerCloudMentionCandidate,
+  type ComposerCloudMentionSource,
   type ComposerConversationMentionCandidate,
   type ComposerSkillMentionCandidate,
 } from './composerMentionCandidates'
 import { localSkillTestId } from './composerMentions'
 
-const EMPTY_CONVERSATION_CANDIDATES: never[] = []
+const EMPTY_CANDIDATES: never[] = []
 
 export function useComposerMentionCandidates<Project = unknown, Conversation = unknown>(
   apps: LocalDeviceApp[],
   skills: LocalDeviceSkill[],
   query: string,
-  cloudCandidates: ComposerCloudMentionCandidate<Project>[] = [],
-  conversationCandidates: ComposerConversationMentionCandidate<Conversation>[] = EMPTY_CONVERSATION_CANDIDATES,
+  cloudSource: ComposerCloudMentionSource<Project> | undefined,
+  conversationCandidates: ComposerConversationMentionCandidate<Conversation>[] = EMPTY_CANDIDATES,
   t: CollaborationTranslate,
   compareApps?: (left: LocalDeviceApp, right: LocalDeviceApp) => number
 ) {
+  const cloud = useSyncExternalStore(
+    cloudSource?.subscribe ?? subscribeIdleResource,
+    cloudSource?.getSnapshot ?? getIdleResourceSnapshot,
+    getIdleResourceSnapshot
+  )
+  // The root menu omits project references until the user starts a query.
+  const searching = Boolean(query.trim())
+  const cloudCandidates = searching ? cloud.data ?? EMPTY_CANDIDATES : EMPTY_CANDIDATES
+  const cloudLoading =
+    Boolean(cloudSource) && searching && (cloud.status === 'idle' || cloud.status === 'loading')
   const appCandidates = useMemo<ComposerAppMentionCandidate[]>(() => {
     const orderedApps = [...apps].sort(
       compareApps ?? ((left, right) => displayAppName(left).localeCompare(displayAppName(right)))
@@ -96,6 +107,7 @@ export function useComposerMentionCandidates<Project = unknown, Conversation = u
   )
 
   return {
+    cloudLoading,
     appCandidates,
     skillCandidates,
     mentionCandidates,

@@ -112,7 +112,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
   onOpenSkillFile,
   workspaceTarget,
   workspaceFileApi,
-  cloudMentionCandidates = [],
+  cloudMentionSource,
   getConversationMentionCandidates,
   getExecutionMentionCatalog,
   externalMentionCandidates = [],
@@ -247,26 +247,6 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
     () => (showConversationMentions ? getConversationMentionCandidates?.() : undefined),
     [getConversationMentionCandidates, showConversationMentions]
   )
-  const { appCandidates, skillCandidates, mentionCandidates, filteredMentionCandidates } =
-    useComposerMentionCandidates(
-      apps,
-      skills,
-      !executionMentionScope && (activeMenu?.kind === 'skill' || activeMenu?.kind === 'mention')
-        ? activeMenu.trigger.query
-        : '',
-      cloudMentionCandidates,
-      conversationMentionCandidates,
-      t,
-      compareApps
-    )
-  const filteredSkillCandidates = useMemo(
-    () =>
-      filteredMentionCandidates.filter(
-        candidate => candidate.kind === 'skill' || candidate.kind === 'app'
-      ),
-    [filteredMentionCandidates]
-  )
-
   const filteredExternalMentionCandidates = useMemo(() => {
     if (activeMenu?.kind !== 'mention') return []
     const query = activeMenu.trigger.query.trim().toLocaleLowerCase()
@@ -310,6 +290,37 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
       ? parseCloudProjectScopeQuery(activeMenu.trigger.query, cloudProjectScopeLabels)
       : null
   const cloudProjectScopeActive = cloudSpaceEnabled && cloudProjectScopeKeyword !== null
+  const showProjectReferences =
+    showConversationMentions &&
+    !hidden &&
+    !executionMentionScope &&
+    !cloudProjectsOpen &&
+    !cloudProjectScopeActive
+  const {
+    appCandidates,
+    skillCandidates,
+    mentionCandidates,
+    filteredMentionCandidates,
+    cloudLoading,
+  } = useComposerMentionCandidates(
+    apps,
+    skills,
+    !executionMentionScope && (activeMenu?.kind === 'skill' || activeMenu?.kind === 'mention')
+      ? activeMenu.trigger.query
+      : '',
+    showProjectReferences ? cloudMentionSource : undefined,
+    conversationMentionCandidates,
+    t,
+    compareApps
+  )
+  const filteredSkillCandidates = useMemo(
+    () =>
+      filteredMentionCandidates.filter(
+        candidate => candidate.kind === 'skill' || candidate.kind === 'app'
+      ),
+    [filteredMentionCandidates]
+  )
+
   const filteredCloudProjectCandidates = useMemo(
     () =>
       cloudProjectScopeActive
@@ -870,8 +881,9 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
       mentionMenuRows[
         Math.min(autocompleteState.getSnapshot().selectedIndex, Math.max(activeOptionCount - 1, 0))
       ]
-    return row ? selectMentionMenuRow(row) : false
-  }, [mentionMenuRows, selectMentionMenuRow, activeOptionCount, autocompleteState])
+    // A pending project match must not turn confirmation into sending the raw query.
+    return row ? selectMentionMenuRow(row) : cloudLoading
+  }, [mentionMenuRows, selectMentionMenuRow, activeOptionCount, autocompleteState, cloudLoading])
 
   const handleMentionRowClick = useCallback(
     (index: number) => {
@@ -1125,7 +1137,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
                   row => row.kind === 'execution' && ['back', 'use-device'].includes(row.option.id)
                 )
               }
-              loading={isMentionLoading || workspaceSearch.loading}
+              loading={isMentionLoading || cloudLoading || workspaceSearch.loading}
               error={hasMentionLoadError || workspaceSearch.error}
               canBrowseFiles={canPickNativeWorkspacePaths}
               onRetry={() => {
