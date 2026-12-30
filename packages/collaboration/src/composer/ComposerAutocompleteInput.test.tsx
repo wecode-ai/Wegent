@@ -935,4 +935,28 @@ describe('shared autocomplete controller in a browser host', () => {
       'ok',
     ])
   })
+
+  it('shows Swarm mode in the slash menu only when enabled and matches English and Chinese aliases', async () => {
+    const onSetSwarmMode = vi.fn()
+    await mount({ onSetSwarmMode })
+
+    await type('/swarm')
+    expect(element('slash-command-option-swarm')).not.toBeNull()
+    expect(element('slash-command-option-swarm').textContent).toContain('蜂群模式')
+
+    await type('/蜂群')
+    expect(element('slash-command-option-swarm')).not.toBeNull()
+
+    await click('slash-command-option-swarm')
+    expect(onSetSwarmMode).toHaveBeenCalledTimes(1)
+    expect(input.current!.getValue()).toBe('')
+
+    await mount({ onSetSwarmMode, swarmModeActive: true })
+    await type('/swarm')
+    expect(container.querySelector('[data-testid="slash-command-option-swarm"]')).toBeNull()
+
+    await mount({})
+    await type('/swarm')
+    expect(container.querySelector('[data-testid="slash-command-option-swarm"]')).toBeNull()
+  })
 })

@@ -2031,15 +2031,28 @@ export function createElectronCapabilityRouter(
   )
   router.register('systemDrag.getContext', () => e2eHost.getSystemDragContext())
   router.register('systemDrag.panelVisible', () => e2eHost.systemDragPanelVisible())
-  router.register('systemDrag.setContext', params =>
+  let lastContextRequest = 0
+  router.register('systemDrag.setContext', params => {
+    // Compare the original selection times across windows, regardless of delivery order.
+    const requestedAt = numberParam(params, 'requestedAt')
+    if (
+      requestedAt < lastContextRequest ||
+      (requestedAt === lastContextRequest && booleanParam(params, 'recovery'))
+    )
+      return
     e2eHost.setSystemDragContext({
       conversationTitle: nullableStringParam(params, 'conversationTitle') ?? null,
     })
-  )
+    lastContextRequest = requestedAt
+  })
   router.register('systemDrag.showPanel', () => e2eHost.showSystemDragPanel())
-  router.register('systemDrag.takePending', params =>
-    e2eHost.takePendingSystemDrops(stringParam(params, 'windowLabel'))
-  )
+  router.register('systemDrag.takePending', async (params, { principal }) => {
+    const windowLabel = stringParam(params, 'windowLabel')
+    // Activation publishes the target and drains its queue in one host call.
+    if (params.conversationTitle !== undefined)
+      await router.invoke(principal, 'systemDrag.setContext', params)
+    return e2eHost.takePendingSystemDrops(windowLabel)
+  })
   router.register('systemSleep.setTaskActivity', async params => {
     const preferencesSnapshot = await preferences.read()
     e2eHost.setSystemSleepEnabled(preferencesSnapshot.preventSleepWhileTasksRunning !== false)

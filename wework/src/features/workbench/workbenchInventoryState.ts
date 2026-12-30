@@ -219,17 +219,36 @@ class WorkspaceMerge {
     return next.map(workspace => {
       const previous = this.find(current, workspace)
       if (!previous) return workspace
-      let index = this.tasks.get(previous)
-      if (index?.isPending !== isPending) {
-        index = indexTasks(previous, isPending)
-        this.tasks.set(previous, index)
-      }
       const merged = {
         ...workspace,
-        tasks: mergeRuntimeTasks(previous.tasks, workspace.tasks, index),
+        tasks: this.mergeTasks(previous, workspace.tasks, isPending),
       }
       return sameRuntimeSource(previous, workspace) ? reuseSnapshot(previous, merged) : merged
     })
+  }
+
+  private mergeTasks(
+    previous: RuntimeDeviceWorkspace,
+    next: RuntimeTaskSummary[],
+    isPending: PendingTaskFilter
+  ) {
+    const current = previous.tasks
+    const nextById = new Map<string, RuntimeTaskSummary>()
+    let aligned = current.length === next.length
+    next.forEach((task, index) => {
+      if (aligned && current[index].taskId !== task.taskId) aligned = false
+      nextById.set(task.taskId, task)
+    })
+    // Duplicate ids require the list merge's last-write and ordering semantics.
+    if (aligned && nextById.size === next.length) {
+      return mapChanged(current, (task, index) => mergeTask(task, next[index]))
+    }
+    let index = this.tasks.get(previous)
+    if (index?.isPending !== isPending) {
+      index = indexTasks(previous, isPending)
+      this.tasks.set(previous, index)
+    }
+    return mergeRuntimeTasks(current, nextById, index)
   }
 
   preserveOptimistic(
@@ -245,10 +264,10 @@ class WorkspaceMerge {
   }
 }
 
-function mapChanged<T>(items: T[], update: (item: T) => T): T[] {
+function mapChanged<T>(items: T[], update: (item: T, index: number) => T): T[] {
   let result = items
   items.forEach((item, index) => {
-    const updated = update(item)
+    const updated = update(item, index)
     if (item === updated) return
     if (result === items) result = items.slice()
     result[index] = updated
@@ -287,11 +306,9 @@ function indexTasks(workspace: RuntimeDeviceWorkspace, isPending: PendingTaskFil
 
 function mergeRuntimeTasks(
   current: RuntimeTaskSummary[],
-  next: RuntimeTaskSummary[],
+  nextById: Map<string, RuntimeTaskSummary>,
   { byId, pending }: ReturnType<typeof indexTasks>
 ) {
-  const nextById = new Map<string, RuntimeTaskSummary>()
-  for (const task of next) nextById.set(task.taskId, task)
   const retained = pending.filter(index => !nextById.has(current[index].taskId))
   const appended: RuntimeTaskSummary[] = []
   for (const [id, task] of nextById) {
@@ -305,15 +322,19 @@ function mergeRuntimeTasks(
     .map(index => {
       const task = current[index]
       const nextTask = nextById.get(task.taskId)
-      if (!nextTask || dequal(task, nextTask)) return task
-      return reuseSnapshot(
-        task,
-        shouldReplaceRuntimeTaskProjection(task, nextTask)
-          ? mergeRuntimeTaskSnapshotMetadata(nextTask, task)
-          : mergeRuntimeTaskListState(task, nextTask)
-      )
+      return nextTask ? mergeTask(task, nextTask) : task
     })
   return ordered.concat(appended)
+}
+
+function mergeTask(task: RuntimeTaskSummary, nextTask: RuntimeTaskSummary) {
+  if (dequal(task, nextTask)) return task
+  return reuseSnapshot(
+    task,
+    shouldReplaceRuntimeTaskProjection(task, nextTask)
+      ? mergeRuntimeTaskSnapshotMetadata(nextTask, task)
+      : mergeRuntimeTaskListState(task, nextTask)
+  )
 }
 
 function mergeRuntimeTaskListState(

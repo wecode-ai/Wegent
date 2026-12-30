@@ -40,6 +40,7 @@ pub struct Launch {
     profile: SessionProfile,
     gemini_proxy: bool,
     mcp_servers: Arc<Vec<ConfiguredMcpServer>>,
+    system_prompt_append: Option<String>,
     read_only: Option<ReadOnlyProcess>,
 }
 
@@ -64,8 +65,15 @@ impl Launch {
             profile: SessionProfile::Standard,
             gemini_proxy: false,
             mcp_servers: Arc::default(),
+            system_prompt_append: None,
             read_only: None,
         }
+    }
+
+    /// Append session-level instructions when the ACP server advertises support.
+    pub fn set_system_prompt_append(&mut self, prompt: impl Into<String>) {
+        let prompt = prompt.into();
+        self.system_prompt_append = (!prompt.trim().is_empty()).then_some(prompt);
     }
 
     /// Require an OS read-only process with private writable state and a pinned workspace.
@@ -295,6 +303,8 @@ pub struct AcpSession {
     profile: SessionProfile,
     session_id: String,
     live_mcp: Option<Arc<Vec<ConfiguredMcpServer>>>,
+    live_system_prompt_append: Option<String>,
+    system_prompt_appended: bool,
     next_permission_id: u64,
     ready: bool,
 }
@@ -363,6 +373,23 @@ impl AcpSession {
             .to_str()
             .ok_or(AcpError::InvalidResponse("workspace path must be UTF-8"))?;
         let mut params = json!({"cwd": cwd, "mcpServers": mcp_servers});
+        let supports_prompt_append = supports_system_prompt_append(capabilities);
+        let system_prompt_appended = if supports_prompt_append {
+            if let Some(append) = launch.system_prompt_append.as_deref() {
+                params["_meta"] = json!({
+                    "antigravity": {
+                        "systemPrompt": {
+                            "append": append,
+                        }
+                    }
+                });
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
         let method = match start {
             SessionStart::New => "session/new",
             SessionStart::Resume(id) => {
@@ -414,6 +441,10 @@ impl AcpSession {
             live_mcp: resume_method(capabilities)
                 .is_none()
                 .then(|| launch.mcp_servers.clone()),
+            live_system_prompt_append: supports_prompt_append
+                .then(|| launch.system_prompt_append.clone())
+                .flatten(),
+            system_prompt_appended,
             transport,
             initialization,
             metadata,
@@ -441,6 +472,12 @@ impl AcpSession {
     /// A live process cannot replace or revoke any of its original MCP grants.
     pub fn can_reuse_for(&self, launch: &Launch) -> bool {
         self.live_mcp.as_ref() == Some(&launch.mcp_servers)
+            && (!supports_system_prompt_append(self.agent_capabilities())
+                || self.live_system_prompt_append == launch.system_prompt_append)
+    }
+
+    pub fn system_prompt_appended(&self) -> bool {
+        self.system_prompt_appended
     }
 
     pub fn can_resume(&self) -> bool {
@@ -578,6 +615,13 @@ impl AcpSession {
         self.metadata["modes"]["currentModeId"] = json!(mode_id);
         self.modes.set_current_mode(mode_id);
     }
+}
+
+fn supports_system_prompt_append(capabilities: &Value) -> bool {
+    capabilities
+        .pointer("/_meta/antigravity/systemPrompt/append")
+        .and_then(Value::as_bool)
+        == Some(true)
 }
 
 fn resume_method(capabilities: &Value) -> Option<&'static str> {

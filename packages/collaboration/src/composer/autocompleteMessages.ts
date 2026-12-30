@@ -30,6 +30,7 @@ export const autocompleteMessages: Record<CollaborationLocale, Readonly<Record<s
     'workbench.no_models': '暂无可用模型',
     'workbench.no_slash_commands': '暂无匹配命令',
     'workbench.plan_mode': '计划模式',
+    'workbench.swarm_mode': '蜂群模式',
     'workbench.retry_local_skills': '重试',
     'workbench.search_models': '搜索模型',
     'workbench.slash_command_goal': '追求目标',
@@ -41,6 +42,8 @@ export const autocompleteMessages: Record<CollaborationLocale, Readonly<Record<s
     'workbench.slash_command_model_description': '打开模型选择器',
     'workbench.slash_command_plan': '计划模式',
     'workbench.slash_command_plan_description': '必要时先提问确认，再继续执行',
+    'workbench.slash_command_swarm': '蜂群模式',
+    'workbench.slash_command_swarm_description': '多代理并行协作处理复杂任务',
     'workbench.slash_command_skills_error': '无法加载本地技能',
   },
   en: {
@@ -76,6 +79,7 @@ export const autocompleteMessages: Record<CollaborationLocale, Readonly<Record<s
     'workbench.no_models': 'No models available',
     'workbench.no_slash_commands': 'No matching commands',
     'workbench.plan_mode': 'Plan mode',
+    'workbench.swarm_mode': 'Swarm mode',
     'workbench.retry_local_skills': 'Retry',
     'workbench.search_models': 'Search models',
     'workbench.slash_command_goal': 'Pursue goal',
@@ -88,6 +92,9 @@ export const autocompleteMessages: Record<CollaborationLocale, Readonly<Record<s
     'workbench.slash_command_plan': 'Plan mode',
     'workbench.slash_command_plan_description':
       'Ask clarifying questions before continuing when needed',
+    'workbench.slash_command_swarm': 'Swarm mode',
+    'workbench.slash_command_swarm_description':
+      'Run multiple agents in parallel on complex tasks',
     'workbench.slash_command_skills_error': 'Unable to load local skills',
   },
 }
