@@ -61,33 +61,40 @@ async fn mirrors_private_chat_without_changing_mode_or_rounding_task_ids() -> Re
 
     // A primary that disappears after the snapshot can still be restored while
     // the conversation generation is unchanged.
+    let cached = conversation.snapshot(&redis).await?;
+    assert!(matches!(cached.candidate, Candidate::Cached(id) if id == task_id));
     redis
         .del(conversation.conversation_key("offline-dingtalk-conversation"))
         .await?;
     conversation
-        .remember(
-            &redis,
-            task_id + 2,
-            now,
-            &conversation.snapshot(&redis).await?,
-            None,
-        )
+        .remember(&redis, task_id + 2, now, &cached, None)
         .await?;
     assert!(
         matches!(conversation.snapshot(&redis).await?.candidate, Candidate::Cached(id) if id == task_id + 2)
     );
+    // Losing the replacement must not let the old callback restore its task.
+    redis
+        .del(conversation.conversation_key("offline-dingtalk-conversation"))
+        .await?;
     conversation
-        .remember(
-            &redis,
-            task_id,
-            now,
-            &conversation.snapshot(&redis).await?,
-            None,
-        )
+        .remember(&redis, task_id, now, &cached, None)
+        .await?;
+    let replacement = conversation.snapshot(&redis).await?;
+    assert!(matches!(replacement.candidate, Candidate::Mirrored(id) if id == task_id + 2));
+    let superseded = conversation
+        .claim_recovery(&redis, replacement.candidate)
+        .await?;
+    superseded.stage(122).await?;
+    conversation
+        .remember(&redis, task_id, now, &replacement, None)
         .await?;
     redis
         .del(conversation.conversation_key("offline-dingtalk-conversation"))
         .await?;
+    conversation
+        .remember(&redis, task_id + 3, now, &replacement, Some(&superseded))
+        .await?;
+    superseded.release().await;
     assert!(
         matches!(conversation.snapshot(&redis).await?.candidate, Candidate::Mirrored(id) if id == task_id)
     );
@@ -136,6 +143,7 @@ async fn mirrors_private_chat_without_changing_mode_or_rounding_task_ids() -> Re
     redis
         .del(conversation.conversation_key("offline-dingtalk-conversation"))
         .await?;
+    let before_recovery = conversation.snapshot(&redis).await?;
     let lease = conversation.claim_recovery(&redis, mirrored).await?;
     lease.stage(125).await?;
     conversation
@@ -155,6 +163,15 @@ async fn mirrors_private_chat_without_changing_mode_or_rounding_task_ids() -> Re
     assert_eq!(
         conversation.load_session(&redis, &session_key).await?["chat_task_id"],
         task_id + 1
+    );
+    redis
+        .del(conversation.conversation_key("offline-dingtalk-conversation"))
+        .await?;
+    conversation
+        .remember(&redis, task_id, now, &before_recovery, None)
+        .await?;
+    assert!(
+        matches!(conversation.snapshot(&redis).await?.candidate, Candidate::Mirrored(id) if id == task_id + 1)
     );
     conversation.forget(&redis).await?;
 

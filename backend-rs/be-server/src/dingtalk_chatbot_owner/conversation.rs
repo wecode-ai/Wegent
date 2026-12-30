@@ -40,12 +40,15 @@ if KEYS[4] then redis.call('set', KEYS[4], ARGV[1]) end
 return redis.call('del', KEYS[1], KEYS[2], KEYS[3])
 ";
 
+// Losing the primary alone does not invalidate a snapshot. Changing tasks
+// must invalidate it even if the replacement is subsequently evicted.
 const PUBLISH_MAPPING: &str = "
 if redis.call('get', KEYS[2]) ~= ARGV[1] then return 0 end
 local current = redis.call('get', KEYS[1])
 if current and current ~= ARGV[2] then return 0 end
 redis.call('set', KEYS[1], ARGV[3], 'EX', ARGV[4])
-if KEYS[3] then redis.call('set', KEYS[3], ARGV[3]) end
+if ARGV[2] ~= ARGV[3] then redis.call('del', KEYS[2], KEYS[3]) end
+if KEYS[4] then redis.call('set', KEYS[4], ARGV[3]) end
 return 1
 ";
 
@@ -60,8 +63,8 @@ const REPLACE_MAPPING: &str = "
 if redis.call('get', KEYS[2]) ~= ARGV[1] then return 0 end
 if (redis.call('get', KEYS[1]) or '') ~= ARGV[2] then return 0 end
 redis.call('set', KEYS[1], ARGV[3], 'EX', ARGV[4])
-if KEYS[4] then redis.call('set', KEYS[4], ARGV[3]) end
-redis.call('del', KEYS[3])
+if KEYS[5] then redis.call('set', KEYS[5], ARGV[3]) end
+redis.call('del', KEYS[3], KEYS[4])
 return 1
 ";
 
@@ -191,7 +194,11 @@ impl<'a> Conversation<'a> {
         let published = if let Some(recovery) = recovery {
             recovery.write(REPLACE_MAPPING, task_id).await?
         } else {
-            let mut keys = vec![key.clone(), format!("{key}:generation")];
+            let mut keys = vec![
+                key.clone(),
+                format!("{key}:generation"),
+                format!("{key}:recovery-lease"),
+            ];
             if !self.is_group {
                 keys.push(self.no_restore_key(conversation_id));
             }
@@ -466,7 +473,8 @@ impl RecoveryLease {
     async fn write(&self, script: &str, id: i64) -> Result<bool> {
         let (lock, token) = self.ownership.as_ref().context("Inactive recovery lease")?;
         let previous = self.previous.as_ref().map_or(&[][..], |raw| raw.as_ref());
-        let mut keys = vec![&self.key, lock, &self.pending_key];
+        let generation = format!("{}:generation", self.key);
+        let mut keys = vec![&self.key, lock, &self.pending_key, &generation];
         keys.extend(self.fence.iter());
         let changed: i64 = self
             .redis
