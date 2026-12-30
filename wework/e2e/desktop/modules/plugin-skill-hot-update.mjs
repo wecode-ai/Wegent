@@ -166,11 +166,13 @@ export function createPluginSkillHotUpdate({
     await control.command('navigate', 'body', { value: '/' })
     // Retained workspaces can list the same task, but only the active one can navigate.
     const openTask = `${ACTIVE_WORKSPACE} ${testId(`runtime-local-task-open-${identity.taskId}`)}`
-    await control.command('clickWhenEnabled', openTask, { visible: true })
+    const deadline = Date.now() + uiTimeoutMs
+    await control.command('clickWhenEnabled', openTask, { visible: true, timeoutMs: uiTimeoutMs })
     await waitForWorkbenchDebugState(
       control,
       state => state.workbench?.currentRuntimeTask?.taskId === identity.taskId,
-      'The original skill hot update conversation did not reopen'
+      'The original skill hot update conversation did not reopen',
+      deadline - Date.now()
     )
   }
 
