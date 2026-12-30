@@ -610,6 +610,7 @@ const server = http.createServer((req, res) => {
       '/stream-rules',
       '/stream-rules/release',
       '/tool-scenarios',
+      '/claude-compaction-scenarios',
     ].includes(pathname)
   ) {
     // Control requests can outlive an idle pooled socket while the browser drives a scenario.

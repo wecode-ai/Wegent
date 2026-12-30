@@ -20,6 +20,26 @@ function isCompactProse(text: string) {
   return !text.startsWith(' ') && !text.includes('\n ') && COMPACT_PROSE.test(text)
 }
 
+type DraftText = Pick<DraftSnapshot, 'value' | 'spacing'>
+
+function appendText(draft: DraftText, text: string): DraftText {
+  if (!text) return draft
+  // Reading the end of a concatenated string can copy the entire draft.
+  // Keep both spacing facts until an edit replaces the text.
+  const compact =
+    draft.value.length + (draft.value ? 1 : 0) + text.length <= MAX_COMPACT_PROSE_LENGTH &&
+    isCompactProse(text) &&
+    (!draft.value || (draft.spacing?.compact ?? isCompactProse(draft.value)))
+  const separator =
+    compact || (draft.spacing?.endsWithBreak ?? draft.value.endsWith('\n')) || text.startsWith('\n')
+      ? '\n'
+      : '\n\n'
+  return {
+    value: draft.value ? draft.value + separator + text : text,
+    spacing: { compact, endsWithBreak: text.endsWith('\n') },
+  }
+}
+
 type Listener = () => void
 
 export interface ScopedDraftStoreOptions {
@@ -119,6 +139,11 @@ export function createScopedDraftStore(options: ScopedDraftStoreOptions = {}) {
   }
   return {
     read,
+    discard(scope: string) {
+      if (!drafts.delete(scope)) return
+      if (persistedDrafts.delete(scope)) schedulePersist()
+      publish(scope)
+    },
     write(scope: string, value: string) {
       update(scope, value, false)
     },
@@ -126,22 +151,14 @@ export function createScopedDraftStore(options: ScopedDraftStoreOptions = {}) {
       if (!text) return
       // Read even unpublished edits and invalidate any older pending editor flush.
       const draft = read(scope)
-      // Reading the end of a concatenated string can copy the entire draft.
-      // Keep both spacing facts until an edit replaces the text.
-      const compact =
-        draft.value.length + (draft.value ? 1 : 0) + text.length <= MAX_COMPACT_PROSE_LENGTH &&
-        isCompactProse(text) &&
-        (!draft.value || (draft.spacing?.compact ?? isCompactProse(draft.value)))
-      const separator =
-        compact ||
-        (draft.spacing?.endsWithBreak ?? draft.value.endsWith('\n')) ||
-        text.startsWith('\n')
-          ? '\n'
-          : '\n\n'
-      update(scope, draft.value ? draft.value + separator + text : text, true, {
-        compact,
-        endsWithBreak: text.endsWith('\n'),
-      })
+      const next = appendText(draft, text)
+      update(scope, next.value, true, next.spacing)
+    },
+    recover(scope: string, submitted: string, following: string[]) {
+      const current = read(scope)
+      const start = submitted ? appendText({ value: submitted }, current.value) : current
+      const next = following.reduce(appendText, start)
+      if (next !== current) update(scope, next.value, true, next.spacing)
     },
     replace(scope: string, value: string) {
       update(scope, value, true)
