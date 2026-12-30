@@ -1,3 +1,5 @@
+import type { TFunction } from 'i18next'
+
 export type ExecutionEnvironmentState =
   | 'idle'
   | 'downloading'
@@ -16,11 +18,24 @@ export interface ExecutionEnvironmentStatus {
   installedBytes: number
   path: string | null
   error: string | null
+  errorCode?: 'python_runtime_login_required' | 'python_runtime_download_timeout'
   source?: 'electron' | 'configured' | 'system' | 'managed'
   configuredPath?: string | null
   restartRequired?: boolean
   phase?: 'download' | 'install' | 'verify' | null
   temporaryPythonVersion?: string
+}
+
+export function pythonPreparationError(status: ExecutionEnvironmentStatus, t: TFunction) {
+  if (status.errorCode === 'python_runtime_login_required')
+    return t('workbench.plugin_python_login_required')
+  if (status.state !== 'error') return null
+  if (status.errorCode === 'python_runtime_download_timeout')
+    return t('workbench.plugin_python_download_timeout')
+  if (status.phase === 'verify') return t('workbench.plugin_python_launcher_unavailable')
+  if (status.phase === 'install') return t('workbench.plugin_python_install_failed')
+  if (status.phase === 'download') return t('workbench.plugin_python_bootstrap_failed')
+  return t('workbench.plugin_python_preparation_failed')
 }
 
 export function listExecutionEnvironments() {

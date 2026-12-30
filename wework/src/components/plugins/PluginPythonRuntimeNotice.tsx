@@ -1,5 +1,6 @@
 import { Button } from '@/components/ui/button'
 import { executionEnvironmentResource } from '@/desktop/executionEnvironmentResource'
+import { pythonPreparationError } from '@/desktop/executionEnvironments'
 import { useTranslation } from '@/hooks/useTranslation'
 import { ProgressBar } from '@wegent/collaboration/controls/ProgressBar'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
@@ -64,10 +65,7 @@ export function PluginPythonRuntimeNotice() {
               version: status.temporaryPythonVersion,
             })
           : failed
-            ? t(
-                'workbench.plugin_python_retry_hint',
-                '请检查网络并重试安装，安装完成后重新执行插件操作。'
-              )
+            ? t('workbench.plugin_python_retry_hint', { reason: pythonPreparationError(status, t) })
             : t(
                 'workbench.plugin_python_preparing_hint',
                 '插件运行环境正在后台准备，其他任务可以继续。'

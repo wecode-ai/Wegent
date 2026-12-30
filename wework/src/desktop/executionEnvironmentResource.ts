@@ -105,7 +105,8 @@ export function createExecutionEnvironmentResource() {
         },
         error => {
           if (current === generation && listeners.size && revision === eventRevision && python) {
-            receive({ ...python, state: 'error' })
+            if (python.errorCode !== 'python_runtime_login_required')
+              receive({ ...python, state: 'error', phase: null, errorCode: undefined })
           }
           throw error
         }

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest'
 import { PythonRuntimeManager } from './python-runtime.js'
 import {
   fetchPythonRuntimeDownloads,
+  PythonRuntimeDownloadTimeoutError,
   PythonRuntimeLoginRequiredError,
 } from './python-runtime-downloads.js'
 
@@ -219,7 +220,7 @@ describe('PythonRuntimeManager', () => {
     const directory = await temporaryDirectory()
     const resolveDownloads = vi
       .fn()
-      .mockRejectedValueOnce(new Error('Python download configuration timed out after 200ms'))
+      .mockRejectedValueOnce(new PythonRuntimeDownloadTimeoutError())
       .mockResolvedValueOnce({
         uvUrl: 'https://new-backend.example.invalid/uv/uv-aarch64-apple-darwin.tar.gz',
         pythonUrl: 'https://new-backend.example.invalid/python/',
@@ -236,6 +237,7 @@ describe('PythonRuntimeManager', () => {
     await expect(manager.prewarm()).rejects.toThrow('timed out after 200ms')
     await expect(manager.prewarm()).resolves.toMatchObject({
       state: 'error',
+      errorCode: 'python_runtime_download_timeout',
       error: expect.stringContaining('timed out after 200ms'),
     })
     expect(resolveDownloads).toHaveBeenCalledOnce()
@@ -616,7 +618,11 @@ describe('PythonRuntimeManager', () => {
       })
 
       await expect(manager.ensure()).rejects.toThrow('without a usable launcher')
-      await expect(manager.status()).resolves.toMatchObject({ state: 'error', version: null })
+      await expect(manager.status()).resolves.toMatchObject({
+        state: 'error',
+        phase: 'verify',
+        version: null,
+      })
       await expect(manager.ensure()).resolves.toMatchObject({
         state: 'installed',
         version: '3.12.12',
@@ -732,6 +738,7 @@ describe('PythonRuntimeManager', () => {
     await expect(manager.ensure()).rejects.toThrow('uv archive size mismatch')
     await expect(manager.status()).resolves.toMatchObject({
       state: 'error',
+      phase: 'download',
       error: expect.stringContaining('uv archive size mismatch'),
     })
     expect(log).toHaveBeenCalledWith({

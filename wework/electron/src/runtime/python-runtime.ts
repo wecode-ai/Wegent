@@ -9,6 +9,7 @@ import { promisify } from 'node:util'
 import * as tar from 'tar'
 import { extractPythonBootstrapZip } from './python-runtime-zip.js'
 import {
+  PythonRuntimeDownloadTimeoutError,
   PythonRuntimeLoginRequiredError,
   type PythonRuntimeDownloads,
 } from './python-runtime-downloads.js'
@@ -91,6 +92,7 @@ export interface PythonRuntimeStatus {
   installedBytes: number
   path: string
   error: string | null
+  errorCode?: 'python_runtime_login_required' | 'python_runtime_download_timeout'
   source: 'managed'
   phase: 'download' | 'install' | 'verify' | null
   temporaryPythonVersion?: string
@@ -374,7 +376,14 @@ export class PythonRuntimeManager {
         })
         return { ...usable }
       }
-      this.setStatus(this.statusValue('error', { error: message }))
+      this.setStatus(
+        this.statusValue('error', {
+          error: message,
+          errorCode: error instanceof PythonRuntimeDownloadTimeoutError ? error.code : undefined,
+          // An attempt can fail before progress starts. Never reuse the previous failure's phase.
+          phase: this.currentStatus.state === 'downloading' ? this.currentStatus.phase : null,
+        })
+      )
       this.log({ event: 'python-runtime-install-failed', error: message })
       throw downloadFailure(error)
     } finally {
@@ -636,6 +645,9 @@ export class PythonRuntimeManager {
       installedBytes: 0,
       path: this.pythonPath(),
       error: null,
+      ...(state === 'notInstalled' && this.waitingForLogin && this.manualPreparationRequested
+        ? { errorCode: 'python_runtime_login_required' as const }
+        : {}),
       source: 'managed',
       phase: null,
       ...overrides,
