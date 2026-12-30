@@ -143,6 +143,7 @@
   "saveFailed": "未能保存。请检查文件是否已更改，或是否存在同名技能。",
   "copy": "创建个人副本",
   "copyName": "{{name}} 副本",
+  "allowCopy": "允许复制为个人技能",
   "copyHint": "新副本保存到个人技能目录，可独立编辑。",
   "publishedShare": "已分享",
   "unshared": "新版未分享",

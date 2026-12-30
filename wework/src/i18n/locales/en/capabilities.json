@@ -143,6 +143,7 @@
   "saveFailed": "Could not save. Check for external changes or a conflicting skill name.",
   "copy": "Create personal copy",
   "copyName": "{{name}} copy",
+  "allowCopy": "Allow copying as a personal skill",
   "copyHint": "A separate editable copy will be saved to your personal skills folder.",
   "publishedShare": "Shared",
   "unshared": "Unshared changes",

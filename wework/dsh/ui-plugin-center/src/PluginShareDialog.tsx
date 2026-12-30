@@ -163,7 +163,9 @@ export function PluginShareDialog({
             <label className="mt-4 flex min-h-11 items-center justify-between gap-4 rounded-xl border border-border/30 px-3 transition-colors hover:bg-surface">
               <span>
                 <strong className="block text-sm font-medium">
-                  {t('workbench.plugins_share_allow_copy', '允许复制')}
+                  {skillPreview
+                    ? skillText('allowCopy')
+                    : t('workbench.plugins_share_allow_copy', '允许复制')}
                 </strong>
                 <small className="block text-xs text-text-muted">
                   {t('workbench.plugins_share_allow_copy_hint', '接收者可创建独立的本地副本')}
