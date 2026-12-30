@@ -12,7 +12,6 @@ import {
   archiveName,
   manifestName,
   macosBuild,
-  verifyMacosBuild,
   describeMacosBuild,
 } from './macos-e2e-build.mjs'
 
@@ -89,6 +88,7 @@ export async function restoreMacosBuildFromCi(
     json = githubJson,
     download = downloadArtifact,
     metadata = () => macosBuild(root, owner),
+    consumer = currentIdentity(),
     previous,
   } = {},
 ) {
@@ -103,7 +103,11 @@ export async function restoreMacosBuildFromCi(
     assert.equal(run.head_sha, previous.sha)
     assert.equal(run.head_repository.id, previous.repositoryId)
     assert.equal(run.head_branch, previous.branch)
-    if (run.status !== 'completed' || run.conclusion === 'cancelled') return null
+    if (
+      run.status !== 'completed' ||
+      ['cancelled', 'timed_out'].includes(run.conclusion)
+    )
+      return null
   }
   const producer = validateMacosBuildProducer(run, payload.jobs, {
     optional: Boolean(previous),
@@ -116,22 +120,14 @@ export async function restoreMacosBuildFromCi(
     'Unexpected macOS handoff files',
   )
   const expected = metadata()
-  const manifest = verifyMacosBuild(directory, expected, {
-    headSha: producer.sha,
-    runId: String(run.id),
-    repository,
+  const manifest = describeMacosBuild(directory, expected, consumer, {
+    identity: { headSha: producer.sha, runId: String(run.id), repository },
+    job: producer.provenance,
   })
   console.log(
     `Verified complete macOS build from ${producer.provenance}, sourceKey=${manifest.sourceKey}, archive-sha256=${manifest.files[0].sha256}, bytes=${manifest.files[0].size}`,
   )
-  return { manifest, metadata: expected, producer }
-}
-
-function bindVerifiedBuild(directory, restored, identity) {
-  return describeMacosBuild(directory, restored.metadata, identity, {
-    identity: restored.manifest.verifiedFor,
-    job: restored.producer.provenance,
-  })
+  return { manifest, producer }
 }
 
 // A fork cannot publish to GHCR. Its previous complete build may only flow
@@ -179,11 +175,11 @@ export async function restorePreviousForkBuild(
       json,
       download,
       metadata: () => metadata,
+      consumer: identity,
       previous: { sha: before, repositoryId: head.repo.id, branch: head.ref },
     },
   )
-  if (!restored) return null
-  return bindVerifiedBuild(directory, restored, identity)
+  return restored?.manifest ?? null
 }
 
 async function restorePrevious(directory) {
@@ -213,12 +209,10 @@ if (
   if (runId === '--previous-fork') {
     await restorePrevious(resolve(directory))
   } else {
-    const restored = await restoreMacosBuildFromCi(
+    await restoreMacosBuildFromCi(
       runId,
       resolve(directory),
       process.env.GITHUB_REPOSITORY_OWNER,
     )
-    // Publication preserves the original build and binds its bytes to this publisher.
-    bindVerifiedBuild(resolve(directory), restored, currentIdentity())
   }
 }

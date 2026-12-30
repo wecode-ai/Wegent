@@ -82,6 +82,15 @@ test('publication retains the tested upstream producer across a later consumer',
     runId: '456',
     repository: 'wecode-ai/Wegent',
   }
+  assert.throws(
+    () =>
+      describeMacosBuild(directory, metadata, publication, {
+        ...source,
+        identity: { ...identity, headSha: publication.headSha },
+      }),
+    /producer identity mismatch/,
+  )
+  verifyMacosBuild(directory, metadata, identity)
   describeMacosBuild(directory, metadata, publication, source)
   describeMacosBuild(directory, metadata, { ...identity, runId: '999' })
   const manifest = verifyMacosBuild(directory, metadata)
@@ -365,9 +374,14 @@ test('a read-only fork update only reuses a complete build from its previous hea
   }
   assert.equal(await restore({ ...artifact, expired: true }), null)
   const conclusion = run.conclusion
-  run.conclusion = 'cancelled'
-  assert.equal(await restore(), null)
+  for (const result of ['cancelled', 'timed_out']) {
+    run.conclusion = result
+    job.conclusion = result
+    assert.equal(await restore(), null)
+    assert.throws(() => validateMacosBuildProducer(run, [job]))
+  }
   run.conclusion = conclusion
+  job.conclusion = 'success'
   run.head_repository = { id: 99 }
   await assert.rejects(restore())
   run.head_repository = head.repo
@@ -404,6 +418,7 @@ test('promotion requires the exact successful Inspector, archive and upload prod
   let downloads = 0
   const options = {
     json: async (path) => (path.includes('/jobs?') ? { jobs: [job] } : run),
+    consumer: { ...identity, runId: '456' },
     metadata: () => metadata,
     download: (_run, target) => {
       downloads++
@@ -419,6 +434,12 @@ test('promotion requires the exact successful Inspector, archive and upload prod
     options,
   )
   assert.equal(restored.producer.sha, identity.headSha)
+  const rebound = verifyMacosBuild(
+    join(root, 'promotion'),
+    metadata,
+    options.consumer,
+  )
+  assert.deepEqual(rebound.validatedProducer.identity, identity)
   assert.equal(downloads, 1)
   for (const name of requiredSteps) {
     const step = job.steps.find((step) => step.name === name)

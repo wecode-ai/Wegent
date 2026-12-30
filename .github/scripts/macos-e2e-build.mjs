@@ -91,6 +91,18 @@ function inventory(directory) {
   return [{ name: archiveName, size: stat.size, sha256: hash.digest('hex') }]
 }
 
+function checkProducer(producer) {
+  checkIdentity(producer.identity)
+  const source = producer.identity
+  assert.equal(source.repository, 'wecode-ai/Wegent')
+  assert.match(
+    producer.job,
+    new RegExp(
+      `^https://github\\.com/wecode-ai/Wegent/actions/runs/${source.runId}/job/[1-9][0-9]*$`,
+    ),
+  )
+}
+
 export function verifyMacosBuild(directory, metadata, identity) {
   assert(
     lstatSync(join(directory, manifestName)).isFile(),
@@ -105,17 +117,7 @@ export function verifyMacosBuild(directory, metadata, identity) {
   assert.deepEqual(manifest.context, context, 'macOS build context mismatch')
   checkIdentity(manifest.origin)
   checkIdentity(manifest.verifiedFor)
-  if (manifest.validatedProducer) {
-    checkIdentity(manifest.validatedProducer.identity)
-    const source = manifest.validatedProducer.identity
-    assert.equal(source.repository, 'wecode-ai/Wegent')
-    assert.match(
-      manifest.validatedProducer.job,
-      new RegExp(
-        `^https://github\\.com/wecode-ai/Wegent/actions/runs/${source.runId}/job/[1-9][0-9]*$`,
-      ),
-    )
-  }
+  if (manifest.validatedProducer) checkProducer(manifest.validatedProducer)
   if (metadata)
     assert.equal(
       manifest.sourceKey,
@@ -143,16 +145,20 @@ export function describeMacosBuild(
   validatedProducer,
 ) {
   checkIdentity(identity)
-  const manifest = existsSync(join(directory, manifestName))
-    ? verifyMacosBuild(directory, metadata)
-    : {
-        schema: 1,
-        kind: 'wework-macos-e2e',
-        sourceKey: metadata.sourceKey,
-        context,
-        origin: { ...identity },
-        files: inventory(directory),
-      }
+  // A handoff must verify its original identity and bytes together before
+  // rebinding. Only a new local build may create a manifest from scratch.
+  if (validatedProducer) checkProducer(validatedProducer)
+  const manifest =
+    validatedProducer || existsSync(join(directory, manifestName))
+      ? verifyMacosBuild(directory, metadata, validatedProducer?.identity)
+      : {
+          schema: 1,
+          kind: 'wework-macos-e2e',
+          sourceKey: metadata.sourceKey,
+          context,
+          origin: { ...identity },
+          files: inventory(directory),
+        }
   manifest.verifiedFor = { ...identity }
   if (validatedProducer) manifest.validatedProducer = validatedProducer
   writeFileSync(
