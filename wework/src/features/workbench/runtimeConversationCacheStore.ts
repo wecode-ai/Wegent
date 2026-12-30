@@ -182,7 +182,7 @@ function recordSequenceFollowers(messages: RuntimePaneQueuedMessage[]) {
 }
 export const queuedMessagesPausedByConversation = new Map<string, boolean>()
 export const interruptedGuidanceIdsByConversation = new Map<string, Set<string>>()
-const pendingStreamingNotifications = new Map<string, () => void>()
+const pendingStreamingNotifications = new Map<string, ReturnType<typeof globalThis.setTimeout>>()
 const terminalConversationEvictionTimers = new Map<
   string,
   ReturnType<typeof globalThis.setTimeout>
@@ -225,14 +225,15 @@ export function syncRuntimeConversationDeviceAliases(devices: DeviceInfo[]): voi
 
 function canonicalRuntimeConversationDeviceId(deviceId: string): string {
   let current = deviceId.trim()
-  const visited = new Set<string>()
-  while (!visited.has(current)) {
-    visited.add(current)
+  // Canonical device IDs are read repeatedly while publishing a single stream update.
+  let visited: Set<string> | undefined
+  for (;;) {
     const canonical = canonicalDeviceIdByAlias.get(current)
-    if (!canonical || canonical === current) break
+    if (!canonical || canonical === current || visited?.has(current)) return current
+    visited ??= new Set()
+    visited.add(current)
     current = canonical
   }
-  return current
 }
 
 function conversationMaps(): Map<string, unknown>[] {
@@ -462,8 +463,7 @@ export function scheduleStreamingConversationNotification(key: string): void {
   }
   // Leave time for queued native events before another expensive transcript layout.
   // Completion and interactive actions cancel this timer and publish immediately.
-  const timer = globalThis.setTimeout(flush, 100)
-  pendingStreamingNotifications.set(key, () => globalThis.clearTimeout(timer))
+  pendingStreamingNotifications.set(key, globalThis.setTimeout(flush, 100))
 }
 
 export function subscribeRuntimeConversationMetadata(
@@ -654,7 +654,7 @@ export function getRuntimeConversationCacheStats() {
 }
 
 export function clearRuntimeConversationCacheStore(): void {
-  pendingStreamingNotifications.forEach(cancel => cancel())
+  pendingStreamingNotifications.forEach(timer => globalThis.clearTimeout(timer))
   terminalConversationEvictionTimers.forEach(timer => globalThis.clearTimeout(timer))
   for (const entries of conversationMaps()) {
     entries.clear()
@@ -667,10 +667,10 @@ export function clearRuntimeConversationCacheStore(): void {
 }
 
 export function cancelPendingStreamingNotification(key: string): void {
-  const cancel = pendingStreamingNotifications.get(key)
-  if (!cancel) return
+  const timer = pendingStreamingNotifications.get(key)
+  if (timer === undefined) return
   pendingStreamingNotifications.delete(key)
-  cancel()
+  globalThis.clearTimeout(timer)
 }
 
 export function scheduleTerminalConversationEviction(key: string): void {
