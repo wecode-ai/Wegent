@@ -141,6 +141,8 @@ Tasks in the same local project preselect the last project you chose for sharing
 - Check who can see the issue in the footer before submitting.
 - Expand **More settings** on the left side of the dialog footer to set the status, priority, due date and runtime environment. The issue keeps a snapshot of the submitted content.
 
+When issues shared from this task are available, the **Linked issues** button shows a link icon and a count to the left of **Share as issue**. Select it and choose a title to open the issue. The newest issues appear first. In a small window, scroll within the list to see the remaining titles.
+
 <a id="conversation-interactions"></a>
 
 ### Interact inside a conversation

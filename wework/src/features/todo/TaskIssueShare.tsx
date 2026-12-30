@@ -1,4 +1,5 @@
 import { createPortal } from 'react-dom'
+import { Popover, PopoverContent, PopoverTrigger } from '@wegent/collaboration/controls/Popover'
 import { Button } from '@wegent/collaboration/markdown/Button'
 import { useCallback, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react'
 import { usePanelData, type TaskIssueShareDraft } from '@wegent/collaboration/platform'
@@ -256,25 +257,28 @@ export function TaskIssueShare({
     <>
       {toolbarContainer &&
         createPortal(
-          <div className="relative ml-auto flex shrink-0 items-center gap-1">
+          <div className="ml-auto flex shrink-0 items-center gap-1">
             {(Boolean(links?.length) || linksError !== undefined || linksOpen) && (
-              <>
-                <Button
-                  variant="unstyled"
-                  showTooltip
-                  type="button"
-                  ref={linksTrigger}
+              <Popover open={linksOpen} onOpenChange={setLinksOpen}>
+                <PopoverTrigger
+                  render={
+                    <Button variant="unstyled" showTooltip type="button" ref={linksTrigger} />
+                  }
                   data-testid="task-linked-issues"
-                  aria-expanded={linksOpen}
                   aria-label={t('taskIssueShare.linkedIssues')}
-                  onClick={() => setLinksOpen(open => !open)}
                   className="flex h-11 items-center gap-1 rounded-lg px-2 text-sm text-text-secondary hover:bg-muted md:h-7"
                 >
                   <Link2 className="h-4 w-4" aria-hidden="true" />
                   {links?.length || null}
-                </Button>
-                {linksOpen && (
-                  <ul className="absolute right-0 top-full z-popover mt-1 grid w-64 gap-1 rounded-lg border border-border bg-popover p-1 shadow-md">
+                </PopoverTrigger>
+                <PopoverContent
+                  side="top"
+                  align="end"
+                  data-testid="task-linked-issues-popover"
+                  aria-label={t('taskIssueShare.linkedIssues')}
+                  className="w-64 overscroll-contain"
+                >
+                  <ul className="grid grid-cols-1 gap-1">
                     {(linksError !== undefined || linksLoading) && (
                       <li className="flex items-center justify-between gap-2 px-2 py-1 text-sm">
                         <span role="status">
@@ -307,25 +311,26 @@ export function TaskIssueShare({
                         {t('taskIssueShare.noLinkedIssues')}
                       </li>
                     )}
-                    {links?.map(issue => (
-                      <li key={issue.id}>
-                        <Button
-                          variant="unstyled"
-                          type="button"
-                          data-testid={`task-linked-issue-${issue.id}`}
-                          className="min-h-11 w-full truncate rounded px-2 text-left text-sm hover:bg-muted md:min-h-8"
-                          aria-label={issue.title}
-                          onClick={() => {
-                            if (openIssue(issue)) setLinksOpen(false)
-                          }}
-                        >
-                          {issue.title}
-                        </Button>
-                      </li>
-                    ))}
+                    {linksOpen &&
+                      links?.map(issue => (
+                        <li key={issue.id}>
+                          <Button
+                            variant="unstyled"
+                            type="button"
+                            data-testid={`task-linked-issue-${issue.id}`}
+                            className="min-h-11 w-full truncate rounded px-2 text-left text-sm hover:bg-muted md:min-h-8"
+                            aria-label={issue.title}
+                            onClick={() => {
+                              if (openIssue(issue)) setLinksOpen(false)
+                            }}
+                          >
+                            {issue.title}
+                          </Button>
+                        </li>
+                      ))}
                   </ul>
-                )}
-              </>
+                </PopoverContent>
+              </Popover>
             )}
             <Button
               variant="unstyled"

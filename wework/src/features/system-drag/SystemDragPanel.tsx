@@ -116,14 +116,14 @@ export function SystemDragPanel() {
               </div>
             </div>
           ) : (
-            <div className="flex min-w-0 flex-1 items-stretch p-1">
+            <div className="flex min-w-0 flex-1 items-stretch px-1 py-0.5">
               {zones
                 .filter(zone => zone.action !== 'follow-up' || conversationTitle)
                 .map(({ action, icon: Icon, title, detail }) => (
                   <div
                     key={action}
                     data-testid={`system-drag-${action}-zone`}
-                    className={`relative grid min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)] content-center items-center rounded-lg border text-left text-xs leading-none transition-colors duration-150 after:absolute after:-right-0.5 after:top-2 after:h-[calc(100%-1rem)] after:w-px after:bg-border last:after:hidden ${conversationTitle ? 'gap-x-1 px-1' : 'gap-x-2 px-2'} ${activeAction === action ? 'border-text-primary/15 bg-muted shadow-sm' : 'border-transparent'}`}
+                    className={`relative grid min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)] content-center items-center gap-x-1 rounded-lg border px-1 text-left text-xs leading-none transition-colors duration-150 after:absolute after:-right-0.5 after:top-2 after:h-[calc(100%-1rem)] after:w-px after:bg-border last:after:hidden ${activeAction === action ? 'border-text-primary/15 bg-muted shadow-sm' : 'border-transparent'}`}
                     onDragOver={event => {
                       event.preventDefault()
                       event.dataTransfer.dropEffect = 'copy'
@@ -132,13 +132,13 @@ export function SystemDragPanel() {
                     onDrop={event => handleTextDrop(action, event)}
                   >
                     <span
-                      className={`flex shrink-0 items-center justify-center rounded-md transition-colors ${conversationTitle ? 'size-4' : 'row-span-2 size-6'} ${activeAction === action ? 'bg-text-primary text-background' : 'bg-muted text-text-secondary'}`}
+                      className={`flex size-4 shrink-0 items-center justify-center rounded-md transition-colors ${activeAction === action ? 'bg-text-primary text-background' : 'bg-muted text-text-secondary'}`}
                     >
                       <Icon className="h-3.5 w-3.5" />
                     </span>
-                    <div className="font-medium">{title}</div>
+                    <div className="text-balance font-medium">{title}</div>
                     <div
-                      className={`text-text-muted ${conversationTitle ? 'col-span-2' : ''} ${action === 'follow-up' && activeAction !== action ? 'truncate' : ''}`}
+                      className={`col-span-2 text-text-muted ${action === 'follow-up' && activeAction !== action ? 'truncate' : 'text-balance'}`}
                     >
                       {activeAction === action
                         ? t('workbench.system_drag_release', '松开即可添加')

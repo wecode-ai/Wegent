@@ -491,7 +491,17 @@ export function createDesktopScenario({
         'multi-question narrow sidebar'
       )
       const target = `${DIALOG} [data-testid="question-discussion-question"]`
-      await control.command('fill', target, { value: 'question_2' })
+      await control.command('select', target, { value: 'question_2' })
+      assert.equal(
+        await control.command('getValueWhenReady', target, { visible: true, text: LONG_QUESTION }),
+        'question_2',
+        'The narrow discussion selector must show the second question and retain its value'
+      )
+      assert.equal(
+        await control.command('getText', `${DIALOG} > header p`),
+        LONG_QUESTION,
+        'The discussion header must follow the selected long question'
+      )
       const [selectBounds] = JSON.parse(await control.command('getElementMetrics', target))
       assert.ok(
         selectBounds.left >= 0 && selectBounds.right <= selectBounds.viewportWidth,
