@@ -2588,14 +2588,15 @@ button.plugin-market-card-menu:active {
     mask-image: none;
   }
 
-  .pending-preview-scroll[data-horizontal-scroll-overflow]:not([data-manual-scroll]) > span {
+  .pending-preview-scroll[data-horizontal-scroll-overflow]:not([data-manual-scroll])
+    > .pending-preview-content {
     animation: pending-preview-pan calc(var(--pan-ms) * 1ms)
       linear(0, 0 var(--hold), 1 calc(100% - var(--hold)), 1) infinite alternate;
   }
 
   button:is(:hover, :focus-within, :active)
     .pending-preview-scroll[data-horizontal-scroll-overflow]:not([data-manual-scroll])
-    > span {
+    > .pending-preview-content {
     animation-play-state: paused;
   }
 }
