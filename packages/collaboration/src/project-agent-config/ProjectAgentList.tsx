@@ -157,6 +157,23 @@ function managementActions(
   return { actions, edit }
 }
 
+function DutyText({ text, testId }: { text: string; testId: string }) {
+  const [expanded, setExpanded] = useState(false)
+  return (
+    <Button
+      type="button"
+      variant="unstyled"
+      className={styles.dutyText}
+      data-testid={testId}
+      aria-expanded={expanded}
+      title={text}
+      onClick={() => setExpanded(current => !current)}
+    >
+      {text}
+    </Button>
+  )
+}
+
 function AgentSummary({
   agent,
   compact,
@@ -295,7 +312,6 @@ export function ProjectAgentList(props: Props) {
     version: number
   }>()
   const bindingCopy = agentTeamMessages[pages?.locale ?? translate.locale ?? 'zh-CN']
-  const [expanded, setExpanded] = useState<string>()
   const [profile, setProfile] = useState<string>()
   const [cursor, setCursor] = useState({ query: '', index: 0 })
   const filter = query.trim().toLocaleLowerCase()
@@ -460,7 +476,6 @@ export function ProjectAgentList(props: Props) {
             <div
               className={styles.profile}
               style={{ paddingInlineStart: parent ? Math.min(depth - 1, 3) * 12 + 22 : 0 }}
-              data-expanded={expanded === id || undefined}
             >
               <Button
                 type="button"
@@ -493,17 +508,10 @@ export function ProjectAgentList(props: Props) {
                           </div>
                         )}
                         <div className={styles.dutyLine}>
-                          <Button
-                            type="button"
-                            variant="unstyled"
-                            className={styles.dutyText}
-                            data-testid={'project-duty-' + id + '-' + group.id}
-                            aria-expanded={expanded === id}
-                            title={duty || empty}
-                            onClick={() => setExpanded(expanded === id ? undefined : id)}
-                          >
-                            {duty || empty}
-                          </Button>
+                          <DutyText
+                            text={duty || empty}
+                            testId={'project-duty-' + id + '-' + group.id}
+                          />
                           {adjust && (
                             <Button
                               variant="unstyled"
@@ -543,6 +551,9 @@ export function ProjectAgentList(props: Props) {
                 copy={bindingCopy}
                 host={props.host}
                 devices={deviceList}
+                legacyDevice={
+                  agent.executionDeviceId ? deviceNames.get(agent.executionDeviceId)?.id : undefined
+                }
                 device={device}
                 model={model}
                 offeredDevice={offer?.hasFixedDevice}

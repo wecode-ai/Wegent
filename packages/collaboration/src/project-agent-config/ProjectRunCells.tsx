@@ -27,6 +27,7 @@ interface Props {
   host: ProjectAgentConfigurationHost
   copy: AgentTeamCopy
   devices: ReturnType<typeof useExecutionEnvironmentList>
+  legacyDevice?: string
   device: string
   model: string
   offeredDevice?: boolean
@@ -42,7 +43,13 @@ export function ProjectRunCells(props: Props) {
   const [pending, setPending] = useState<ProjectBinding['executionPolicy']>()
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
-  const executionPolicy = agent.executionPolicy ?? deferredBinding.executionPolicy
+  const unresolvedDevice = !agent.executionPolicy && agent.executionDeviceId && !props.legacyDevice
+  const legacyModel = !agent.modelPolicy && !!agent.model
+  const executionPolicy: ProjectBinding['executionPolicy'] =
+    agent.executionPolicy ??
+    (props.legacyDevice
+      ? { mode: 'fixed', environment_id: props.legacyDevice }
+      : deferredBinding.executionPolicy)
   const modelPolicy = agent.modelPolicy ?? deferredBinding.modelPolicy
   const field = combined ? 'device' : active
   const choices = useMemo(
@@ -63,6 +70,7 @@ export function ProjectRunCells(props: Props) {
   }
   async function submit(value: ProjectBinding) {
     if (
+      !legacyModel &&
       value.executionPolicy === executionPolicy &&
       (value.modelPolicy.model ? runnerModelKey(value.modelPolicy.model) : null) ===
         (modelPolicy.model ? runnerModelKey(modelPolicy.model) : null)
@@ -81,17 +89,25 @@ export function ProjectRunCells(props: Props) {
   }
   function choose(policy: ProjectBinding['executionPolicy']) {
     if (
+      !unresolvedDevice &&
       policy.mode === executionPolicy.mode &&
       policy.environment_id === executionPolicy.environment_id
     )
       return close()
-    if (modelPolicy.model && modelPolicy.model.source !== 'cloud') {
+    if (legacyModel || (modelPolicy.model && modelPolicy.model.source !== 'cloud')) {
       setPending(policy)
       return
     }
     void submit({ executionPolicy: policy, modelPolicy })
   }
   function options() {
+    if (unresolvedDevice && !pending && (combined || field === 'model')) {
+      return (
+        <span role="status">
+          {devices.loading ? copy.environment + '…' : copy.chooseDeviceFirst}
+        </span>
+      )
+    }
     if (combined)
       return (
         <EditProjectBinding
@@ -155,7 +171,9 @@ export function ProjectRunCells(props: Props) {
           prefix="project-device"
           copy={copy}
           disabled={busy}
-          selected={executionPolicy.environment_id ?? executionPolicy.mode}
+          selected={
+            unresolvedDevice ? undefined : (executionPolicy.environment_id ?? executionPolicy.mode)
+          }
           onSelect={id =>
             choose(
               id === 'user_select' || id === 'project_pool'

@@ -10,12 +10,13 @@ export function indexDeviceNames(
   devices: readonly CollaborationExecutionEnvironment[] | null,
   offline: string
 ) {
-  const names = new Map<string, string>()
+  const names = new Map<string, { id: string; name: string }>()
   for (const device of devices ?? []) {
     const name = device.status === 'offline' ? device.name + ' · ' + offline : device.name
-    names.set(device.id, name)
-    if (device.device_key) names.set(device.device_key, name)
-    if (device.device_id != null) names.set(String(device.device_id), name)
+    const entry = { id: device.id, name }
+    names.set(device.id, entry)
+    if (device.device_key) names.set(device.device_key, entry)
+    if (device.device_id != null) names.set(String(device.device_id), entry)
   }
   return names
 }
@@ -26,7 +27,7 @@ export function projectAgentRunDetails({
   translate,
 }: {
   agent: ProjectAgentConfigurationRecord
-  deviceNames: ReadonlyMap<string, string>
+  deviceNames: ReadonlyMap<string, { id: string; name: string }>
   translate: CollaborationTranslate
 }) {
   if (agent.executorType === 'external') {
@@ -45,7 +46,8 @@ export function projectAgentRunDetails({
       : executionPolicy?.mode === 'project_pool'
         ? translate('todo.project_run_pool', '项目设备自动分配')
         : deviceId
-          ? (deviceNames.get(deviceId) ?? translate('todo.project_run_provided_device', '自带设备'))
+          ? (deviceNames.get(deviceId)?.name ??
+            translate('todo.project_run_provided_device', '自带设备'))
           : inherited
   const model =
     modelPolicy?.mode === 'user_select'

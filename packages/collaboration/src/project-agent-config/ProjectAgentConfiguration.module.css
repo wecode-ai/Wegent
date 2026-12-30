@@ -154,7 +154,7 @@
 .agent:nth-of-type(3n + 1) .agentIcon {
   color: #9761ca;
 }
-.profile:has(.methods):not([data-expanded]) .metadata {
+.profile:has(.methods):not(:has(.dutyText[aria-expanded='true'])) .metadata {
   display: none;
 }
 .dutyLine {
@@ -175,8 +175,8 @@
 .methods .dutyText:hover {
   text-decoration: underline;
 }
-.profile[data-expanded] .dutyText,
-.profile[data-expanded] .original {
+.dutyText[aria-expanded='true'],
+.dutyLine:has([aria-expanded='true']) + .original {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
