@@ -222,9 +222,10 @@ export function createWorkbenchCloudProjectContextSource(
     })
   }
   const contextLoadError = () => input.t('workbench.cloud_project_context_load_failed')
-  const clearBound = (contextAvailabilityError?: string) =>
+  const clearBound = (contextAvailabilityError?: string | null) =>
     publish({
-      ...(contextAvailabilityError && { todoBindingError: null, contextAvailabilityError }),
+      ...(contextAvailabilityError !== undefined && { contextAvailabilityError }),
+      ...(contextAvailabilityError && { todoBindingError: null }),
       boundCloudProject: null,
       boundCloudItem: null,
       replacingIssue: false,
@@ -242,7 +243,7 @@ export function createWorkbenchCloudProjectContextSource(
       revision === lookupRevision &&
       input.active
     if (!address || !input.active || input.runtimeTaskCreationPending) return
-    if (needsCloudUnlinkVerification(address)) {
+    if (needsCloudUnlinkVerification(address, !retry)) {
       const message = contextLoadError()
       if (!retry) return clearBound(message)
       publish({ contextAvailabilityError: null })
@@ -250,7 +251,10 @@ export function createWorkbenchCloudProjectContextSource(
         await verifyCloudUnlink(address, runtimeApi())
         if (!valid()) return
       } catch {
-        if (valid()) clearBound(message)
+        if (valid()) {
+          if (needsCloudUnlinkVerification(address, true)) clearBound(message)
+          else publish({ contextAvailabilityError: message })
+        }
         return
       }
     }
@@ -943,8 +947,9 @@ export function createWorkbenchCloudProjectContextSource(
             ({ task: address, manualRetry }) => {
               if (matches(address)) void resolve(manualRetry)
             },
-            address => {
+            (address, keepSelection) => {
               if (!matches(address)) return
+              if (keepSelection) return publish({ contextAvailabilityError: contextLoadError() })
               lookupRevision++
               clearBound(contextLoadError())
             }
@@ -961,7 +966,7 @@ export function createWorkbenchCloudProjectContextSource(
             if (effect === 'ignore') return
             if (effect === 'unbound') {
               lookupRevision++
-              clearBound()
+              clearBound(null)
               return
             }
             if (effect === 'clear') clearBound()

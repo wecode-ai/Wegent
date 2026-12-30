@@ -21,12 +21,14 @@ import {
   UnlinkQueue,
   cancelPendingUnlinks,
   clearedTaskSelections,
-  setSelectionCleared,
+  setSelectionIntent,
   isSelectionCleared,
+  selectionIntent,
   selectionRevision,
   forgetSelectionRevision,
   pendingVerification,
   stageUnlink,
+  supersedeUnlink,
   forgetUnlink,
   pendingUnlinks,
   uncertainUnlinks,
@@ -88,7 +90,7 @@ export interface ProjectSpaceTaskBindingChange extends ProjectSpaceTaskChange {
   itemId?: string | null
 }
 
-type InvalidateContext = (task: RuntimeTaskAddress) => void
+type InvalidateContext = (task: RuntimeTaskAddress, keepSelection: boolean) => void
 const invalidationListeners = new Set<InvalidateContext>()
 const projectSpaceTaskContextListeners = new Set<(change: ProjectSpaceTaskChange) => void>()
 const projectSpaceTaskBindingListeners = new Set<(change: ProjectSpaceTaskBindingChange) => void>()
@@ -174,15 +176,20 @@ function isMissingProjectTaskContext(error: unknown): boolean {
 async function findSelectionAfterClear(
   task: RuntimeTaskAddress,
   apis: ProjectSpaceTaskContextApi[],
-  local: ProjectSpaceTaskContextApi | undefined
+  local: ProjectSpaceTaskContextApi | undefined,
+  intent: 'cleared' | 'local'
 ) {
   const stale = new Error('Task binding predates the cleared selection')
   const candidates: ProjectSpaceTaskContextApi[] = []
   for (const api of apis) {
-    const newer = selectionRevision(task, api === local ? 'local' : 'backend')
-    if (!newer) continue
+    const accept = selectionRevision(
+      task,
+      api === local ? 'local' : 'backend',
+      api === local && intent === 'local'
+    )
+    if (!accept) continue
     const check: CheckTaskBinding = (projectId, linkedAt) => {
-      if (projectId === DEFAULT_WORK_ITEM_PROJECT_ID || !newer(linkedAt)) throw stale
+      if (projectId === DEFAULT_WORK_ITEM_PROJECT_ID || !accept(linkedAt)) throw stale
     }
     candidates.push({
       async findCloudContextForTask(address: RuntimeTaskAddress) {
@@ -217,11 +224,13 @@ export async function findProjectSpaceContextForTaskInStores<
   local: TApi | undefined,
   backend: TApi | undefined
 ): Promise<Awaited<ReturnType<ProjectSpaceTaskContextApi['findCloudContextForTask']>> | null> {
-  if (isSelectionCleared(task)) {
+  const intent = selectionIntent(task)
+  if (intent) {
     return findSelectionAfterClear(
       task,
       projectSpaceTaskContextApisForTask(null, local, backend),
-      local
+      local,
+      intent
     )
   }
   const expected = task.projectSession ? undefined : rememberedUserProjectSpace(task)
@@ -282,11 +291,12 @@ export function reconcileProjectSpaceTaskBindings(
 }
 
 export function publishProjectSpaceTaskContextChanged(change: ProjectSpaceTaskChange) {
-  cancelPendingUnlinks(runtimeTaskKey(change.task))
-  forgetUnlink(runtimeTaskKey(change.task))
+  const key = runtimeTaskKey(change.task)
+  cancelPendingUnlinks(key)
+  supersedeUnlink(key)
   if (!change.manualRetry || !isSelectionCleared(change.task)) {
-    setSelectionCleared(runtimeTaskKey(change.task), false)
-    rememberProjectSpaceTaskBinding(change.task, change.project)
+    setSelectionIntent(key, change.project.projectStore)
+    projectSpaceByRuntimeTask.set(key, change.project)
   }
   for (const listener of projectSpaceTaskContextListeners) listener(change)
 }
@@ -303,9 +313,10 @@ export function subscribeProjectSpaceTaskContextChanged(
   }
 }
 
-export function needsCloudUnlinkVerification(task: RuntimeTaskAddress) {
+export function needsCloudUnlinkVerification(task: RuntimeTaskAddress, blockingOnly = false) {
   try {
-    return Boolean(pendingVerification(runtimeTaskKey(task)))
+    const pending = pendingVerification(runtimeTaskKey(task))
+    return Boolean(pending && (!blockingOnly || !pending.superseded))
   } catch (error) {
     // Keep the pane unbound until the pending target can be verified.
     console.warn('[Wework] Cannot load pending unlink', error)
@@ -325,6 +336,8 @@ export async function verifyCloudUnlink(task: RuntimeTaskAddress, api?: ProjectT
     if (!verification) throw new ProjectSpaceTaskContextUnavailableError('backend')
     const surviving = await verification
     if (uncertainUnlinks.get(key) !== pending) return
+    forgetUnlink(key)
+    if (pending.superseded || pendingUnlinks.has(key)) return
     if (surviving) {
       publishProjectSpaceTaskContextChanged({
         task,
@@ -346,6 +359,57 @@ export async function verifyCloudUnlink(task: RuntimeTaskAddress, api?: ProjectT
   return pending.retry
 }
 
+function requireUnlinkVerification(task: RuntimeTaskAddress) {
+  const pending = uncertainUnlinks.get(runtimeTaskKey(task))
+  if (pending?.superseded) {
+    for (const listener of invalidationListeners) listener(task, true)
+  }
+  return pending?.uncertain ?? new Error('Verify the previous cloud unlink first')
+}
+
+async function sendUnlink(
+  api: ProjectTaskRuntimeApi,
+  change: ProjectSpaceTaskBindingChange,
+  queue: UnlinkQueue
+) {
+  const { task, project, itemId } = change
+  const key = runtimeTaskKey(task)
+  const cloud = project.projectStore === 'backend'
+  const current = () => pendingUnlinks.get(key) === queue
+  // A cancelled queue may still have a DELETE on the wire. Only a
+  // definitive outcome lets the next request replace its durable target.
+  const previous = cloud && uncertainUnlinks.get(key)
+  if (previous) {
+    if (previous.sending) await Promise.allSettled([previous.sending])
+    if (!current()) return
+    if (uncertainUnlinks.has(key)) throw requireUnlinkVerification(task)
+  }
+  const pending = cloud ? stageUnlink(key, project, itemId ?? undefined) : undefined
+  try {
+    const issue = itemId ? { itemId, projectId: project.projectId } : undefined
+    const sending = api.unbindCloudContext(task, issue)
+    if (pending) pending.sending = sending
+    const surviving = await sending
+    if (pending && uncertainUnlinks.get(key) === pending) forgetUnlink(key)
+    return surviving
+  } catch (error) {
+    const uncertain = isUncertainUnlink(error)
+    if (pending && uncertainUnlinks.get(key) === pending) {
+      pending.sending = undefined
+      if (!uncertain) forgetUnlink(key)
+      else if (error instanceof UncertainCloudUnlink) pending.uncertain = error
+    }
+    if (uncertain && current()) {
+      queue.failure = error
+      pendingUnlinks.delete(key)
+      for (const listener of invalidationListeners) listener(task, false)
+    } else if (uncertain && pending?.superseded && uncertainUnlinks.get(key) === pending) {
+      for (const listener of invalidationListeners) listener(task, true)
+    }
+    throw error
+  }
+}
+
 export function unlinkProjectTaskContext(
   api: ProjectTaskRuntimeApi,
   task: RuntimeTaskAddress,
@@ -354,9 +418,7 @@ export function unlinkProjectTaskContext(
 ) {
   const key = runtimeTaskKey(task)
   if (project.projectStore === 'backend' && needsCloudUnlinkVerification(task))
-    return Promise.reject(
-      uncertainUnlinks.get(key)?.uncertain ?? new Error('Verify the previous cloud unlink first')
-    )
+    return Promise.reject(requireUnlinkVerification(task))
   const target = JSON.stringify([project.projectStore, project.projectId, itemId])
   let queue = pendingUnlinks.get(key)
   if (!queue) {
@@ -370,19 +432,9 @@ export function unlinkProjectTaskContext(
   const remove = async () => {
     if (queue.failure) throw queue.failure
     if (!current()) return
-    const issue = itemId ? { itemId, projectId: project.projectId } : undefined
-    if (project.projectStore === 'backend') stageUnlink(key, project.projectId, itemId)
-    const surviving = await api.unbindCloudContext(task, issue).catch(error => {
-      if (current() && isUncertainUnlink(error)) {
-        queue.failure = error
-        if (error instanceof UncertainCloudUnlink)
-          uncertainUnlinks.set(key, { uncertain: error, project, itemId })
-        pendingUnlinks.delete(key)
-        for (const listener of invalidationListeners) listener(task)
-      } else if (current() && project.projectStore === 'backend') forgetUnlink(key)
-      throw error
-    })
+    const surviving = await sendUnlink(api, change, queue)
     if (!current()) return
+    if (project.projectStore === 'local') supersedeUnlink(key)
     const selectedProject = surviving
       ? { projectId: surviving, projectStore: project.projectStore }
       : undefined
@@ -405,21 +457,22 @@ export function publishProjectSpaceTaskBindingChanged(
 ) {
   // Only a selection confirmed outside this queue can supersede queued receipts.
   const key = runtimeTaskKey(change.task)
-  if (source === 'write' && change.type === 'bound')
-    forgetSelectionRevision(key, change.project.projectStore)
-  cancelPendingUnlinks(key)
+  if (source === 'write') {
+    if (change.type === 'bound') forgetSelectionRevision(key, change.project.projectStore)
+    cancelPendingUnlinks(key)
+    supersedeUnlink(key)
+  }
   applyBindingChange(change)
 }
 
 function applyBindingChange(change: ProjectSpaceTaskBindingChange) {
   const key = runtimeTaskKey(change.task)
-  forgetUnlink(key)
   const selected = change.type === 'bound' ? change.project : change.selectedProject
   if (selected) {
     // A surviving cloud link may predate a local clear. Let the context
     // lookup verify its linked_at before accepting an unlink receipt.
     if (change.type === 'bound' || !isSelectionCleared(change.task)) {
-      setSelectionCleared(key, false)
+      setSelectionIntent(key, selected.projectStore)
       projectSpaceByRuntimeTask.set(key, selected)
     }
   } else if (
@@ -427,7 +480,7 @@ function applyBindingChange(change: ProjectSpaceTaskBindingChange) {
     sameProjectSpace(projectSpaceByRuntimeTask.get(key), change.project)
   ) {
     projectSpaceByRuntimeTask.delete(key)
-    setSelectionCleared(key, true)
+    setSelectionIntent(key, 'cleared')
   }
   for (const listener of projectSpaceTaskBindingListeners) listener(change)
 }

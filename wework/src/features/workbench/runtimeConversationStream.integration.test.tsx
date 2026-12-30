@@ -408,6 +408,11 @@ test('a committed unlink clears the composer without a fallback and lost receipt
         setProjectSelectionOwner('offline', 'example-owner')
       }
     }
+    // Reactivating the pane starts a normal lookup while the retry is still in flight.
+    for (const active of [false, true, false, true]) {
+      release()
+      release = source.subscribe({ ...input, active }, vi.fn())
+    }
     await waitFor(() =>
       expect(changes).toHaveBeenCalledWith(
         expect.objectContaining({ type: 'unbound', itemId: 'D' })
@@ -536,6 +541,25 @@ test('a committed unlink clears the composer without a fallback and lost receipt
     })
     expect(source.prepareSubmission('cleared after E').origin).toBeUndefined()
     expect(readCloud).not.toHaveBeenCalled()
+
+    // A local selection made offline must survive even if the old cloud
+    // context is still available when the same account reconnects.
+    for (const cycle of [1, 2]) {
+      setProjectSelectionOwner('offline', 'example-owner')
+      publishProjectSpaceTaskBindingChanged({ type: 'unbound', task, project: local, itemId: 'A' })
+      readLocal.mockResolvedValue({ ...context(local), linked_at: `2026-01-01T00:00:0${cycle}Z` })
+      publishProjectSpaceTaskBindingChanged({ type: 'bound', task, project: local, itemId: 'A' })
+      await waitFor(() => expect(source.getSnapshot().boundCloudItem?.id).toBe('A'))
+      release()
+      await Promise.resolve()
+      setProjectSelectionOwner('example-owner')
+      reconcileProjectSpaceTaskBindings(cloud, [task])
+      source = createSource()
+      await act(async () => {
+        release = source.subscribe(input, vi.fn())
+      })
+      expect(source.prepareSubmission('reconnected').origin?.loopItemId).toBe('A')
+    }
   } finally {
     vi.restoreAllMocks()
     unsubscribe()

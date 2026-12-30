@@ -6,22 +6,22 @@ import type { RuntimeProjectSpaceRef, RuntimeTaskAddress } from '@/types/api'
 export class UnlinkQueue {
   readonly requests = new Map<string, Promise<void>>()
   tail?: Promise<void>
-  failure?: DOMException
+  failure?: unknown
   cancel!: () => void
   readonly cancelled = new Promise<void>(resolve => {
     this.cancel = resolve
   })
 }
 export const pendingUnlinks = new Map<string, UnlinkQueue>()
-export const uncertainUnlinks = new Map<
-  string,
-  {
-    retry?: Promise<void>
-    uncertain?: UncertainCloudUnlink
-    project: RuntimeProjectSpaceRef
-    itemId?: string
-  }
->()
+interface PendingUnlink {
+  sending?: Promise<unknown>
+  retry?: Promise<void>
+  uncertain?: UncertainCloudUnlink
+  project: RuntimeProjectSpaceRef
+  itemId?: string
+  superseded?: boolean
+}
+export const uncertainUnlinks = new Map<string, PendingUnlink>()
 export const projectSpaceByRuntimeTask = new Map<string, RuntimeProjectSpaceRef>()
 // Board snapshots include retained links. Check cleared tasks by key without
 // walking their history on every board refresh.
@@ -40,7 +40,7 @@ export function clearTaskProjectSelection(task: RuntimeTaskAddress) {
   const key = runtimeTaskKey(task)
   cancelPendingUnlinks(key)
   forgetUnlink(key)
-  setSelectionCleared(key, false)
+  setSelectionIntent(key, 'reset')
   forgetSelectionRevision(key, 'local')
   forgetSelectionRevision(key, 'backend')
   projectSpaceByRuntimeTask.delete(key)
@@ -60,8 +60,8 @@ export function clearSessionProjectSelections() {
   projectSpaceByRuntimeTask.clear()
 }
 
-// Offline local changes cannot update the cloud writer. Remember only the
-// explicit empty selection, never a grant or a copy of the Issue.
+// Offline changes cannot update the cloud writer. Remember the selection
+// intent, never a grant or a copy of the Issue.
 let owner: string | undefined
 let reconnectOwner: string | undefined
 export function setProjectSelectionOwner(scope: string | undefined, reconnect?: string) {
@@ -75,28 +75,45 @@ function storageKey(key: string, scope = owner) {
   return 'wework:unbound:' + JSON.stringify([scope, key])
 }
 
-export function setSelectionCleared(key: string, cleared: boolean) {
-  if (cleared) clearedTaskSelections.add(key)
+export function setSelectionIntent(key: string, intent: Store | 'cleared' | 'reset') {
+  if (intent === 'cleared') clearedTaskSelections.add(key)
   else clearedTaskSelections.delete(key)
   if (!owner) return
   try {
-    if (cleared) {
+    if (intent === 'cleared') {
       localStorage.setItem(storageKey(key), '1')
       if (reconnectOwner) localStorage.setItem(storageKey(key, reconnectOwner), '1')
-    } else localStorage.removeItem(storageKey(key))
+      return
+    }
+    // A local reselect supersedes the clear, but the cloud may still
+    // return the old Issue first. Keep its revision guard across reopens.
+    if (intent === 'local') {
+      if (reconnectOwner) localStorage.setItem(storageKey(key, reconnectOwner), 'local')
+      if (localStorage.getItem(storageKey(key)) === 'local') return
+    }
+    if (intent === 'reset' && reconnectOwner)
+      localStorage.removeItem(storageKey(key, reconnectOwner))
+    localStorage.removeItem(storageKey(key))
   } catch (error) {
     console.warn('[Wework] Task selection could only be updated in memory', error)
   }
 }
 
-export function isSelectionCleared(task: RuntimeTaskAddress): boolean {
-  if (task.projectSession) return false
+export function selectionIntent(task: RuntimeTaskAddress) {
+  if (task.projectSession) return
   const key = runtimeTaskKey(task)
-  if (clearedTaskSelections.has(key)) return true
-  if (!owner || localStorage.getItem(storageKey(key)) === null) return false
+  if (clearedTaskSelections.has(key)) return 'cleared'
+  if (!owner) return
+  const marker = localStorage.getItem(storageKey(key))
+  if (marker === null) return
+  if (marker === 'local') return 'local'
   clearedTaskSelections.add(key)
   projectSpaceByRuntimeTask.delete(key)
-  return true
+  return 'cleared'
+}
+
+export function isSelectionCleared(task: RuntimeTaskAddress): boolean {
+  return selectionIntent(task) === 'cleared'
 }
 
 type Store = RuntimeProjectSpaceRef['projectStore']
@@ -152,12 +169,14 @@ export function observeSelection(task: RuntimeTaskAddress, store: Store, linkedA
   }
 }
 
-export function selectionRevision(task: RuntimeTaskAddress, store: Store) {
+export function selectionRevision(task: RuntimeTaskAddress, store: Store, reselected: boolean) {
   const previous = owner && localStorage.getItem(revisionKey(runtimeTaskKey(task), store, owner))
+  // A bind with the pane closed has no observed revision yet.
+  if (reselected && previous === null) return () => true
   if (!previous || writerRevision(previous) !== previous) return
   return (linkedAt?: string | null) => {
     const revision = writerRevision(linkedAt)
-    return Boolean(revision && revision > previous)
+    return Boolean(revision && (revision > previous || (reselected && revision === previous)))
   }
 }
 
@@ -167,8 +186,27 @@ function pendingKey(key: string) {
 
 // Persist only the target before the request can leave the device. After a
 // session change the current owner's client can verify it, never replay DELETE.
-export function stageUnlink(key: string, projectId: string, itemId?: string) {
-  if (owner) localStorage.setItem(pendingKey(key), JSON.stringify({ projectId, itemId }))
+function saveUnlink(key: string, { project, itemId, superseded }: PendingUnlink) {
+  if (owner)
+    localStorage.setItem(
+      pendingKey(key),
+      JSON.stringify({ projectId: project.projectId, itemId, superseded })
+    )
+}
+
+export function stageUnlink(key: string, project: RuntimeProjectSpaceRef, itemId?: string) {
+  const pending: PendingUnlink = { project, itemId }
+  saveUnlink(key, pending)
+  uncertainUnlinks.set(key, pending)
+  return pending
+}
+
+// A later write owns the selection, but cannot confirm an outstanding DELETE.
+export function supersedeUnlink(key: string) {
+  const pending = uncertainUnlinks.get(key) ?? pendingVerification(key)
+  if (!pending || pending.superseded) return
+  saveUnlink(key, { ...pending, superseded: true })
+  pending.superseded = true
 }
 
 export function forgetUnlink(key: string) {
@@ -183,6 +221,7 @@ export function forgetUnlink(key: string) {
 
 export function pendingVerification(key: string) {
   const active = uncertainUnlinks.get(key)
+  if (active?.sending) return
   if (active || !owner || pendingUnlinks.has(key)) return active
   const stored = localStorage.getItem(pendingKey(key))
   if (stored === null) return
@@ -190,12 +229,14 @@ export function pendingVerification(key: string) {
   if (
     typeof value?.projectId !== 'string' ||
     !value.projectId ||
-    (value.itemId !== undefined && typeof value.itemId !== 'string')
+    (value.itemId !== undefined && typeof value.itemId !== 'string') ||
+    (value.superseded !== undefined && typeof value.superseded !== 'boolean')
   )
     throw new Error('Invalid pending unlink target')
   uncertainUnlinks.set(key, {
     project: { projectStore: 'backend', projectId: value.projectId },
     itemId: value.itemId,
+    superseded: value.superseded,
   })
   return uncertainUnlinks.get(key)
 }
