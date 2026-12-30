@@ -949,7 +949,10 @@ pub use update_statements::{update_subtask_running_statement, update_subtask_ter
 
 #[path = "task_store_statements_recent_team.rs"]
 mod recent_team_statements;
-pub use recent_team_statements::{recent_task_team_refs_statement, recent_team_mode_predicate};
+pub use recent_team_statements::{
+    RECENT_TEAM_REF_COLUMNS, recent_task_team_refs_statement, recent_team_mode_predicate,
+    recent_team_source,
+};
 
 #[cfg(test)]
 #[path = "task_store_statements_creation_tests.rs"]
