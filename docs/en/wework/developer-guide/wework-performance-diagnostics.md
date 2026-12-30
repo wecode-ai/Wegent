@@ -80,7 +80,7 @@ Concurrent task reads in the hybrid workbench share an in-flight local device di
 
 `node wework/scripts/profile-renderer.mjs --check` measures process CPU while idle, during one task, and during ten concurrent tasks. Renderer CPU usage must stay below 3%, 10%, and 20%, respectively. The Executor limits for the same phases are 1.5%, 5%, and 10%.
 
-For a single streaming task, verify that `validPresentation` is true before comparing `measurements.singleTaskCpuPercent` with `singleTaskWindow.componentRenders`. Once the navigation preview and list structure stabilize, only the active reply row subscribes to subsequent text batches. List render counts therefore omit individual text updates. Opening Find immediately reveals pending text. Closing Find should retain that revision.
+For a single streaming task, verify that `validPresentation` is true before comparing `measurements.singleTaskCpuPercent` with `singleTaskWindow.componentRenders`. Once the navigation preview and list structure stabilize, only the active reply row subscribes to subsequent text batches. List render counts therefore omit individual text updates. Opening Find immediately reveals pending text. Closing Find should retain that revision. Compare `assistant-row`, `reply-markdown`, and `markdown-block` to see how often the row, its reply text, and individual Markdown blocks render. Counts include React retries. A single update can affect several blocks or reuse all previously parsed blocks.
 
 If a later phase fails after idle sampling completes, `renderer-threshold-measurements.json` retains the starting and ending process CPU counters and timestamps in `idleCpuWindow`. A report with `incomplete: true` provides diagnostic evidence only and cannot establish a passing result.
 

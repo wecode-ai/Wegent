@@ -7,6 +7,7 @@ import {
   type ExtraProps,
   type StreamdownProps,
 } from 'streamdown'
+import { recordComponentRenderDiagnostic } from '../conversation/conversationDiagnostics'
 import { isOversizedAtomicMarkdownChunk } from './assistantMarkdownWindowing'
 import {
   isPlainLine,
@@ -182,6 +183,7 @@ const plainRemarkPlugins = [remarkPlainProse]
 const plainRehypePlugins: NonNullable<StreamdownProps['rehypePlugins']> = []
 
 export const AssistantMarkdownBlock = memo(function AssistantMarkdownBlock(props: BlockProps) {
+  recordComponentRenderDiagnostic('markdown-block')
   // Plain prose cannot contain URLs. Omit the transform so Streamdown skips
   // walking the entire list for links on every append.
   // Use the same Block and element components so streaming preserves row identity.

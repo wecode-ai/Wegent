@@ -223,6 +223,7 @@ const MemoAssistantMessage = memo(AssistantMessage)
 // A row with no processing history can validate a text append before entering
 // the message projector. Tool rows need its narrative and timeline metadata.
 export function AssistantRow(props: AssistantMessageProps) {
+  recordComponentRenderDiagnostic('assistant-row')
   const plain = !props.message.blocks?.length
   const reply = useBatchedReply(props, plain)
   return (
@@ -243,6 +244,7 @@ function isPlainReply(message: WorkbenchMessage) {
 }
 
 function ReplyMarkdown(props: AssistantMarkdownProps) {
+  recordComponentRenderDiagnostic('reply-markdown')
   const text = props.textBatched ? (use(RowReplyText) ?? use(ProjectedReplyText)) : null
   return <AssistantMarkdown {...props} content={text ?? props.content} />
 }

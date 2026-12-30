@@ -96,6 +96,8 @@ test('shows a pending append immediately when find takes over or the turn settle
   expect(paragraph.textContent).toBe(longReply + ' after the preview')
   setComponentRenderDiagnosticPhase('single-task-end')
   const capture = stopComponentRenderDiagnosticCapture()
+  expect(capture?.phases[0].components['assistant-row'].renderCount).toBeGreaterThan(0)
+  expect(capture?.phases[0].components['reply-markdown'].renderCount).toBeGreaterThan(0)
   expect(capture?.phases[0].components['assistant-message'].renderCount).toBe(0)
   expect(capture?.phases[0].components['message-list'].renderCount).toBe(0)
   append(' before files')
