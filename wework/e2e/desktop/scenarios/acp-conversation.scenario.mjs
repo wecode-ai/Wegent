@@ -870,6 +870,9 @@ export async function createDesktopScenario({
       const secondRowTestId = `runtime-local-task-row-${secondTask.taskId}`
       const secondRow = testId(secondRowTestId)
       const projectFirstRow = `${projectTaskSortable} ${row}`
+      const projectFirstDragActivator = `${projectTaskSortable} ${testId(
+        `runtime-local-task-drag-activator-${task.taskId}`
+      )}`
       const projectSecondRow = `${projectTaskSortable} ${secondRow}`
       await control.command('waitFor', projectFirstRow, { visible: true, timeoutMs: uiTimeoutMs })
       await control.command('waitFor', projectSecondRow, { visible: true, timeoutMs: uiTimeoutMs })
@@ -892,7 +895,7 @@ export async function createDesktopScenario({
         'Newer ACP task must initially appear before the older ACP task',
         uiTimeoutMs
       )
-      await control.command('drag', projectFirstRow, {
+      await control.command('drag', projectFirstDragActivator, {
         target: projectSecondRow,
         timeoutMs: uiTimeoutMs,
       })
@@ -944,6 +947,15 @@ export async function createDesktopScenario({
         'Unpinning the ACP task did not persist in runtime.tasks.list',
         uiTimeoutMs
       )
+      const projectItemButton = `${projectRow} ${testId('project-item-button')}`
+      if (
+        (await control.command('getAttribute', projectItemButton, { value: 'aria-expanded' })) !==
+        'true'
+      ) {
+        await control.command('click', projectItemButton)
+      }
+      await control.command('waitFor', projectFirstRow, { visible: true, timeoutMs: uiTimeoutMs })
+      await control.command('waitFor', projectSecondRow, { visible: true, timeoutMs: uiTimeoutMs })
       await until(
         readProjectPairOrder,
         order => order.length === 2 && order[0] === firstRowTestId && order[1] === secondRowTestId,
