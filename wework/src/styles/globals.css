@@ -2540,27 +2540,29 @@ button.plugin-market-card-menu:active {
   display: none;
 }
 
-/* Extend the rail color behind the rounded corner without moving the divider. */
-.workspace-split-header {
-  --workspace-corner-radius: 12px;
+@layer components {
+  @media (prefers-reduced-motion: no-preference) {
+    .sidebar-slide {
+      transition-property: width, background-color, visibility;
+      transition-duration: 300ms;
+      transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+    }
+  }
 }
 
-.workspace-split-header > .workspace-rail-expanded {
+/* Extend the rail color behind the rounded corner without moving the divider. */
+.workspace-rail-surface {
+  --workspace-corner-radius: 12px;
   box-shadow: var(--workspace-corner-radius) 0 rgb(var(--color-sidebar));
 }
 
-.workspace-split-header > .workspace-rail-expanded + * {
-  border-top-left-radius: var(--workspace-corner-radius);
-  background-color: rgb(var(--color-bg-base));
-}
-
-/* Keep the stroke even around the curve and clip only the decoration, not the controls. */
-.workspace-split-header > .workspace-rail-expanded + *::before {
+.workspace-rail-surface::after {
   content: '';
   position: absolute;
-  inset: 0 auto 0 0;
+  inset: 0 auto 0 100%;
   width: var(--workspace-corner-radius);
-  border-top-left-radius: inherit;
+  border-top-left-radius: var(--workspace-corner-radius);
+  background-color: rgb(var(--color-bg-base));
   outline: 0.5px solid rgb(var(--color-text-primary) / 8%);
   clip-path: inset(0 0 0 -1px);
   pointer-events: none;
