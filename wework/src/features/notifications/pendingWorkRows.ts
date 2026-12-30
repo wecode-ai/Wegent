@@ -9,7 +9,11 @@ import {
   type RuntimeInteraction,
 } from './runtimeInteractions'
 import { weworkIssueScheme } from './scheme'
-import { projectDismissalId, projectItemId } from './usePendingProjectIssues'
+import {
+  projectDismissalId,
+  projectItemId,
+  type PendingProjectIssueWithAge,
+} from './usePendingProjectIssues'
 
 export interface PendingWorkRow {
   id: string
@@ -22,6 +26,7 @@ export interface PendingWorkRow {
   sourceMessageIds?: string[]
   waitingSince?: string | null
   projectAction?: 'reply' | 'review' | 'handle'
+  followUp?: PendingProjectIssueWithAge['followUp']
   dismissalId?: string
   dismissed?: boolean
   issueClosure?: RuntimeInteraction['issueClosure']
@@ -127,6 +132,7 @@ export function usePendingWorkRows(interactions: RuntimeInteractionsValue | null
         question: item.title,
         originalUrl: weworkIssueScheme(String(item.cloud_project_id), item.id, store),
         waitingSince,
+        followUp: project.followUp,
         projectAction: hasPendingIssueInput(item)
           ? 'reply'
           : item.status === 'in_review'
