@@ -228,6 +228,15 @@ export class RendererStorageStore {
     })
   }
 
+  async removeByPrefix(prefix: string): Promise<void> {
+    const keys = Object.keys(await this.read()).filter(key => key.startsWith(prefix))
+    if (keys.length === 0) return
+    await this.update({
+      clear: false,
+      changes: Object.fromEntries(keys.map(key => [key, null])),
+    })
+  }
+
   clear(): Promise<void> {
     return this.write(async () => {
       if (this.beforeUpdate) {

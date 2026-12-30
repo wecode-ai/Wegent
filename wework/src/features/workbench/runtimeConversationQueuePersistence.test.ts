@@ -12,13 +12,13 @@ import {
 } from './runtimeConversationCache'
 import {
   cacheRuntimeConversationTurns,
-  flushRuntimeConversationQueues,
   restoreRuntimeConversationQueues,
 } from './runtimeConversationCacheStore'
 import {
   getRuntimeConversationQueueController,
   resetRuntimeConversationQueueControllersForTests,
 } from './runtimeConversationQueueController'
+import { createPreparingAttachment, localRuntimeAttachments } from '@/lib/runtime-attachments'
 import { idleStore } from './runtimeQueueTestFixtures'
 
 const windowLabel = vi.hoisted(() => ({ current: 'main' }))
@@ -29,7 +29,7 @@ vi.mock('@/lib/runtime-environment', async importOriginal => ({
 }))
 
 const task: RuntimeTaskAddress = { deviceId: 'device', taskId: 'task' }
-const storageKey = 'wework.queuedFollowUps.v1:main'
+const storageKey = `wework.queuedFollowUps.v1:main:${encodeURIComponent(runtimeConversationKey(task))}`
 
 function message(
   id: string,
@@ -152,14 +152,23 @@ describe('queued follow-up persistence', () => {
     expect(queued()[0].error).toBeTruthy()
   })
 
-  test('saves an upload that finished while its message was queued', () => {
-    const upload = attachment({ status: 'uploading', local_preview_url: 'blob:preview' })
-    cacheRuntimeConversationQueuedMessages(task, [message('a', { attachments: [upload] })])
-    upload.status = 'ready'
-    flushRuntimeConversationQueues()
+  test('saves an upload that finished while its message was queued', async () => {
+    let finish!: (result: Attachment) => void
+    const upload = createPreparingAttachment(
+      new File(['abc'], 'notes.txt'),
+      new Promise(resolve => (finish = resolve))
+    )
+    // The composer queues a copy, which the upload does not update.
+    cacheRuntimeConversationQueuedMessages(task, [
+      message('a', { attachments: localRuntimeAttachments([upload]) }),
+    ])
+    expect(localStorage.getItem(storageKey)).toContain('uploading')
+    finish(attachment({ local_preview_url: 'blob:preview' }))
+    await vi.waitFor(() => expect(localStorage.getItem(storageKey)).not.toContain('uploading'))
     reload()
     expect(queued()[0]).toMatchObject({ status: 'queued' })
-    expect(queued()[0].attachments?.[0].local_preview_url).toBeUndefined()
+    expect(queued()[0].attachments?.[0]).toMatchObject({ local_path: 'C:/notes.txt' })
+    expect(localStorage.getItem(storageKey)).not.toContain('blob:')
   })
 
   test('leaves executor-owned messages to the executor', () => {
@@ -189,13 +198,34 @@ describe('queued follow-up persistence', () => {
     localStorage.setItem(storageKey, '{broken')
     reload()
     expect(queued()).toEqual([])
-    localStorage.setItem(
-      storageKey,
-      JSON.stringify({ 'device:task': [null, { id: 1 }, message('a')], other: 'x' })
-    )
+    localStorage.setItem(storageKey, JSON.stringify([null, { id: 1 }, message('a')]))
     reload()
     expect(queued().map(item => item.id)).toEqual(['a'])
     warn.mockRestore()
+  })
+
+  test('keeps the text of a message whose attachment entry is damaged', () => {
+    const other: RuntimeTaskAddress = { deviceId: 'device', taskId: 'other' }
+    cacheRuntimeConversationQueuedMessages(task, [message('a')])
+    cacheRuntimeConversationQueuedMessages(other, [message('b')])
+    localStorage.setItem(
+      storageKey,
+      JSON.stringify([{ ...message('a'), attachments: [null, attachment()] }])
+    )
+    reload()
+    expect(queued()).toMatchObject([{ id: 'a', status: 'failed', content: 'Message a' }])
+    expect(queued()[0].error).toBeTruthy()
+    expect(queued()[0].attachments).toHaveLength(1)
+    expect(getRuntimeConversationQueuedMessages(other).map(item => item.id)).toEqual(['b'])
+  })
+
+  test('writes only the conversation whose queue changed', () => {
+    const other: RuntimeTaskAddress = { deviceId: 'device', taskId: 'other' }
+    cacheRuntimeConversationQueuedMessages(other, [message('b')])
+    const setItem = vi.spyOn(Storage.prototype, 'setItem')
+    cacheRuntimeConversationQueuedMessages(task, [message('a')])
+    expect(setItem.mock.calls.map(([key]) => key)).toEqual([storageKey])
+    setItem.mockRestore()
   })
 
   test('stays out of the browser version, where tabs share storage', () => {

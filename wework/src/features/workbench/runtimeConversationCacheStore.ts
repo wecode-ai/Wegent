@@ -25,13 +25,15 @@ import type {
   RuntimeSubagentStatus,
   WorkbenchMessage,
 } from '@/types/workbench'
+import { runningAttachmentPreparation } from '@/lib/runtime-attachments'
 import type { RuntimePaneMessageAction } from './runtimePaneMessages'
 import {
-  persistRuntimeConversationQueues,
+  persistRuntimeConversationQueue,
   readPersistedRuntimeConversationQueues,
 } from './runtimeConversationQueuePersistence'
 import {
   excludeSupersededTurns,
+  findClientUserTurn,
   findHistoryTurn,
   hasStartedTurnForMessage,
   hasUnsettledHistory,
@@ -200,9 +202,31 @@ export function restoreRuntimeConversationQueues(): void {
   }
 }
 
-/** Attachments finish uploading in place, without a queue update. */
-export function flushRuntimeConversationQueues(): void {
-  persistRuntimeConversationQueues(queuedMessagesByConversation)
+function persistQueue(key: string): void {
+  persistRuntimeConversationQueue(key, queuedMessagesByConversation.get(key) ?? [])
+}
+
+const watchedPreparations = new WeakSet<object>()
+
+/** An upload finishes without a queue update, so save its result as soon as it is known. */
+function persistFinishedUploads(messages: RuntimePaneQueuedMessage[]): void {
+  for (const message of messages) {
+    for (const attachment of message.attachments ?? []) {
+      if (attachment.status === 'ready' || watchedPreparations.has(attachment)) continue
+      const preparation = runningAttachmentPreparation(attachment)
+      if (!preparation) continue
+      watchedPreparations.add(attachment)
+      void preparation.then(prepared => {
+        watchedPreparations.delete(attachment)
+        if (!prepared) return
+        // The queue may hold a copy that the preparation itself does not update.
+        if (prepared !== attachment) Object.assign(attachment, prepared)
+        for (const [key, queued] of queuedMessagesByConversation) {
+          if (queued.some(item => item.attachments?.includes(attachment))) persistQueue(key)
+        }
+      })
+    }
+  }
 }
 export const interruptedGuidanceIdsByConversation = new Map<string, Set<string>>()
 const pendingStreamingNotifications = new Map<string, () => void>()
@@ -368,7 +392,10 @@ function migrateRuntimeConversation(previousKey: string, nextKey: string): void 
       )
     )
   })
-  if (movesQueue) flushRuntimeConversationQueues()
+  if (movesQueue) {
+    persistQueue(previousKey)
+    persistQueue(nextKey)
+  }
   moveEntry(queuedMessagesPausedByConversation, previousKey, nextKey, (_, current) => current)
   moveEntry(interruptedGuidanceIdsByConversation, previousKey, nextKey, mergeSets)
   moveEntry(goalSnapshotVersionsByConversation, previousKey, nextKey, Math.max)
@@ -603,9 +630,15 @@ export function cacheRuntimeConversationQueuedMessagesByKey(
     scheduleTerminalConversationEviction(key)
   } else {
     cancelTerminalConversationEviction(key)
-    cacheBoundedEntry(queuedMessagesByConversation, key, recordSequenceFollowers(messages))
+    cacheBoundedEntry(
+      queuedMessagesByConversation,
+      key,
+      recordSequenceFollowers(messages),
+      evicted => persistRuntimeConversationQueue(evicted, [])
+    )
+    persistFinishedUploads(messages)
   }
-  flushRuntimeConversationQueues()
+  persistQueue(key)
   notifyRuntimeConversation(key)
 }
 
@@ -616,7 +649,7 @@ function reconcileAcceptedQueuedMessages(key: string, turns: RuntimeConversation
   const remaining = queuedMessages.filter(message => {
     if (restoredQueuedMessageIds.has(message.id)) {
       // The transcript proves that the message was sent before the reload.
-      if (!turns.some(turn => turnContainsClientUserMessage(turn, message.id))) return true
+      if (findClientUserTurn(turns, message.id) < 0) return true
       restoredQueuedMessageIds.delete(message.id)
       droppedRestored = true
       return false
@@ -656,7 +689,7 @@ export function evictRuntimeConversationKey(key: string): void {
   messageStructureRevisionByConversation.delete(key)
   goalSnapshotVersionsByConversation.delete(key)
   hydrationByConversation.delete(key)
-  if (queuedMessagesByConversation.delete(key)) flushRuntimeConversationQueues()
+  if (queuedMessagesByConversation.delete(key)) persistQueue(key)
   queuedMessagesPausedByConversation.delete(key)
   interruptedGuidanceIdsByConversation.delete(key)
   evictConversationViewport(key)
