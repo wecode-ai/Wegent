@@ -23,49 +23,32 @@ install_runtime() {
   mv -f "$temporary" "$destination"
 }
 
-executor_pid=""
+# Each Cargo invocation already schedules work across all runner cores. Keep
+# the two final crates from competing for the same memory during codegen.
 if [[ ! -x "$executor_destination" ]]; then
-  (
-    features=""
-    if [[ "${WEWORK_DESKTOP_E2E:-false}" == true ]]; then
-      features=antigravity-desktop-e2e
-    fi
-    CARGO_TARGET_DIR="$executor_target_dir" cargo build \
-      --release \
-      --locked \
-      --target aarch64-apple-darwin \
-      --manifest-path executor/Cargo.toml \
-      --bin wegent-executor --features "$features"
-    install_runtime \
-      "$executor_target_dir/aarch64-apple-darwin/release/wegent-executor" \
-      "$executor_destination"
-  ) &
-  executor_pid=$!
+  features=""
+  if [[ "${WEWORK_DESKTOP_E2E:-false}" == true ]]; then
+    features=antigravity-desktop-e2e
+  fi
+  CARGO_TARGET_DIR="$executor_target_dir" cargo build \
+    --release \
+    --locked \
+    --target aarch64-apple-darwin \
+    --manifest-path executor/Cargo.toml \
+    --bin wegent-executor --features "$features"
+  install_runtime \
+    "$executor_target_dir/aarch64-apple-darwin/release/wegent-executor" \
+    "$executor_destination"
 fi
 
-backend_pid=""
 if [[ ! -x "$backend_destination" ]]; then
-  (
-    CARGO_PROFILE_DEV_DEBUG=0 CARGO_TARGET_DIR="$backend_target_dir" cargo build \
-      --locked \
-      --manifest-path backend-rs/Cargo.toml \
-      --bin wegent-backend-rs
-    install_runtime \
-      "$backend_target_dir/debug/wegent-backend-rs" \
-      "$backend_destination"
-  ) &
-  backend_pid=$!
-fi
-
-status=0
-if [[ -n "$executor_pid" ]] && ! wait "$executor_pid"; then
-  status=1
-fi
-if [[ -n "$backend_pid" ]] && ! wait "$backend_pid"; then
-  status=1
-fi
-if ((status != 0)); then
-  exit "$status"
+  CARGO_PROFILE_DEV_DEBUG=0 CARGO_TARGET_DIR="$backend_target_dir" cargo build \
+    --locked \
+    --manifest-path backend-rs/Cargo.toml \
+    --bin wegent-backend-rs
+  install_runtime \
+    "$backend_target_dir/debug/wegent-backend-rs" \
+    "$backend_destination"
 fi
 
 test -x "$executor_destination"

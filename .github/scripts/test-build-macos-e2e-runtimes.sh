@@ -22,6 +22,7 @@ printf '%s\n' "$*" >> "$FAKE_CARGO_LOG"
 if [[ "$*" == *"executor/Cargo.toml"* ]]; then
   output="$CARGO_TARGET_DIR/aarch64-apple-darwin/release/wegent-executor"
 else
+  test -x "$EXECUTOR_DESTINATION"
   test "$CARGO_PROFILE_DEV_DEBUG" = 0
   output="$CARGO_TARGET_DIR/debug/wegent-backend-rs"
 fi
@@ -36,24 +37,24 @@ export FAKE_CARGO_LOG="$temp_dir/cargo.log"
 export WEWORK_EXECUTOR_TARGET_DIR="$temp_dir/executor-target"
 export WEWORK_BACKEND_RS_TARGET_DIR="$temp_dir/backend-target"
 
-executor_destination="$temp_dir/cache/wegent-executor"
+export EXECUTOR_DESTINATION="$temp_dir/cache/wegent-executor"
 backend_destination="$temp_dir/cache/wegent-backend-rs"
 
 (
   cd "$temp_dir/repository"
   "$script_dir/build-macos-e2e-runtimes.sh" \
-    "$executor_destination" \
+    "$EXECUTOR_DESTINATION" \
     "$backend_destination"
 )
 
-test -x "$executor_destination"
+test -x "$EXECUTOR_DESTINATION"
 test -x "$backend_destination"
 test "$(wc -l < "$FAKE_CARGO_LOG" | tr -d ' ')" -eq 2
 
 (
   cd "$temp_dir/repository"
   "$script_dir/build-macos-e2e-runtimes.sh" \
-    "$executor_destination" \
+    "$EXECUTOR_DESTINATION" \
     "$backend_destination"
 )
 
