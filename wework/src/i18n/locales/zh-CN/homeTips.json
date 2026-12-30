@@ -1341,6 +1341,11 @@
       "id": "chooseStartupPage",
       "module": "settings",
       "text": "在「设置 → 通用 → 启动时打开」选择主窗口启动时显示的页面。调整固定标签页的顺序不会改变这个选择。"
+    },
+    {
+      "id": "dockerProjectStorage",
+      "module": "cloud",
+      "text": "在远程 Docker 设备上新建或克隆项目时，保留默认目录。使用默认挂载并复用数据卷，重建容器后仍可打开项目。"
     }
   ]
 }

@@ -1151,6 +1151,9 @@ class RealCloudEnvironment {
     this.remoteDockerCodexHome = join(remoteDockerHome, 'codex')
     await writeCodexConfig(this.remoteCodexHome, this.modelServerUrl, this.scenarioConfigToml)
     await writeCodexConfig(this.remoteDockerCodexHome, this.modelServerUrl)
+    // Match the projects directory created by the device image entrypoint.
+    if (!this.cloudLifecycle)
+      await mkdir(join(remoteDockerHome, '.wegent', 'workspace', 'projects'), { recursive: true })
     if (this.modelCatalogOverrides.length) {
       await Promise.all(
         [remoteHome, remoteDockerHome].map(async home => {

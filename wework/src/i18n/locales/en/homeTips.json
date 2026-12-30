@@ -1341,6 +1341,11 @@
       "id": "chooseStartupPage",
       "module": "settings",
       "text": "In Settings → General, use Open on startup to choose the first page you see. Reordering fixed tabs keeps that choice."
+    },
+    {
+      "id": "dockerProjectStorage",
+      "module": "cloud",
+      "text": "When creating or cloning a project on a remote Docker device, keep the default folder. With the default mounts, reusing the data volume keeps your project available after the container is recreated."
     }
   ]
 }

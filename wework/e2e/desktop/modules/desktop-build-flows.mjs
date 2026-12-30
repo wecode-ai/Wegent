@@ -294,6 +294,9 @@ async function verifyOfflineRemoteProjectRemoval({
   })
   await control.command('press', '[data-testid="device-folder-path-input"]', { key: 'Enter' })
   await waitForFolderPathReady(control, workspacePath)
+  await control.command('waitFor', '[data-testid="docker-project-storage-warning"]', {
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
   await control.command('clickWhenEnabled', '[data-testid="confirm-device-folder-picker-button"]')
   await waitForSingleProjectByTitle(
     control,
@@ -800,11 +803,15 @@ export async function verifyRemoteDockerCommandFlow(
     await waitForControlValue(
       control,
       '[data-testid="remote-project-git-parent-input"]',
-      existingHome,
-      'The Git form did not load the original device home'
+      join(existingHome, '.wegent', 'workspace', 'projects'),
+      'The Git form did not default to the original Docker device data volume'
     )
     await control.command('fill', '[data-testid="remote-project-git-parent-input"]', {
       value: join(existingHome, 'projects'),
+    })
+    await control.command('waitFor', '[data-testid="docker-project-storage-warning"]', {
+      text: join(existingHome, '.wegent', 'workspace', 'projects'),
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
     })
     await control.command('clickWhenEnabled', '[data-testid="remote-project-add-device"]')
     await control.command('waitFor', '[data-testid="standalone-folder-no-device"]')
@@ -911,9 +918,13 @@ export async function verifyRemoteDockerCommandFlow(
     await waitForControlValue(
       control,
       '[data-testid="remote-project-git-parent-input"]',
-      generatedDevice.home,
+      join(generatedDevice.home, '.wegent', 'workspace', 'projects'),
       'The Git form kept the previous device directory after onboarding'
     )
+    await control.command('waitFor', '[data-testid="docker-project-storage-warning"]', {
+      visible: false,
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
     await control.command('clickWhenEnabled', '[data-testid="remote-project-source-back"]')
     await control.command('waitFor', '[data-testid="remote-project-source-existing"]')
     assert.equal(

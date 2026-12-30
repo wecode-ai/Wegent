@@ -22,6 +22,8 @@ import { FolderOpen, Loader2 } from 'lucide-react'
 import { useId, useMemo, useState, useSyncExternalStore } from 'react'
 import { joinPath } from './device-folder-path'
 import { DeviceFolderPicker } from './DeviceFolderPicker'
+import { dockerProjectsDirectory, usesDockerProjectStorage } from './docker-project-storage'
+import { DockerProjectStorageWarning } from './DockerProjectStorageWarning'
 import { useGitCloneProject } from './useGitCloneProject'
 
 interface Props {
@@ -55,6 +57,7 @@ export function StandaloneGitProjectForm({
   const [url, setUrl] = useState('')
   const [branch, setBranch] = useState('')
   const deviceId = device?.device_id ?? ''
+  const docker = usesDockerProjectStorage(device)
   const [directory, setDirectory] = useState({ deviceId, path: '' })
   const [picker, setPicker] = useState({ deviceId, open: false })
   if (picker.deviceId !== deviceId) setPicker({ deviceId, open: false })
@@ -97,12 +100,12 @@ export function StandaloneGitProjectForm({
             setDirectory(current =>
               current.path && (current.deviceId === deviceId || deviceRecovery)
                 ? { deviceId, path: current.path }
-                : { deviceId, path }
+                : { deviceId, path: docker ? dockerProjectsDirectory(path) : path }
             )
           },
         }
       ),
-    [deviceId, deviceRecovery, onGetDeviceHomeDirectory]
+    [deviceId, docker, deviceRecovery, onGetDeviceHomeDirectory]
   )
   const homeSnapshot = useSyncExternalStore(
     deviceId ? home.subscribe : subscribeIdleResource,
@@ -168,6 +171,7 @@ export function StandaloneGitProjectForm({
           mode="select"
           variant="remote"
           initialPath={parentPath}
+          deviceHome={homeSnapshot}
           confirmLabel={t('workbench.remote_project_git_parent_confirm')}
           onGetDeviceHomeDirectory={onGetDeviceHomeDirectory}
           onListDeviceDirectories={onListDeviceDirectories}
@@ -251,6 +255,7 @@ export function StandaloneGitProjectForm({
           </ControlButton>
         </span>
       </label>
+      {docker && <DockerProjectStorageWarning home={homeSnapshot.data} path={parentPath} />}
       {repositoryName && parentPath.trim() && (
         <p
           data-testid="remote-project-git-target-preview"
