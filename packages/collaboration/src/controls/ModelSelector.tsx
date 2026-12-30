@@ -320,12 +320,12 @@ export function ModelSelector({
     [t],
   )
   const getFieldLabel = field?.getLabel
-  const selectedModelName = selectedModel
-    ? (getFieldLabel?.(selectedModel) ??
-      (field && showModelNameOnly
-        ? getModelUiMetadata(selectedModel).modelLabel
-        : getModelDisplayLabel(selectedModel, {}, resolveControlLabel)))
-    : unselectedLabel
+  function selectedModelName() {
+    if (!selectedModel) return unselectedLabel
+    if (getFieldLabel) return getFieldLabel(selectedModel)
+    if (field && showModelNameOnly) return getModelUiMetadata(selectedModel).modelLabel
+    return getModelDisplayLabel(selectedModel, {}, resolveControlLabel)
+  }
   const selectedModelLabel =
     selectedModel && !field
       ? getSelectedModelDisplayLabel(
@@ -334,7 +334,7 @@ export function ModelSelector({
           resolveControlLabel,
           !showModelNameOnly && !hideProvider && !executionToolLabel,
         )
-      : selectedModelName
+      : selectedModelName()
   const {
     controlsAboveFamilies,
     controlsBelowModels,
@@ -791,7 +791,7 @@ export function ModelSelector({
                         panelRef={attachSimplePanel}
                         maxHeight={desktopMenuMaxHeight}
                         sourceLabel={selectedModelSourceLabel}
-                        modelName={selectedModelName}
+                        modelName={selectedModelName()}
                         reasoningLabel={selectedReasoningLabel}
                         preset={activePowerPreset}
                         presetSelected={defaultModelSelected}
