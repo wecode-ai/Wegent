@@ -7,6 +7,7 @@
 
 use super::*;
 use crate::sql_test_support::mysql_rows::{MysqlRows, Row, Value};
+use brz_json::OpaqueJson;
 
 fn kind_result(id: i64, owner: i64, kind: &str, name: &str, namespace: &str, json: &str) -> Row {
     vec![
@@ -216,9 +217,10 @@ fn group_bindings_match_their_namespace_target() {
         "kind": "SkillBinding",
         "spec": {"targetType": "group", "targetId": "example/example_community"}
     }));
-    assert!(is_group_binding(&binding, "example/example_community"));
-    assert!(!is_group_binding(&binding, "default"));
-    assert!(!is_user_default_binding(&binding, "user:6013"));
+    let binding = CrdDocument::project_opaque(&binding);
+    assert!(binding.matches_target("group", "example/example_community"));
+    assert!(!binding.matches_target("group", "default"));
+    assert!(!binding.matches_target("user", "user:6013"));
 }
 
 #[tokio::test]
@@ -415,4 +417,118 @@ async fn foreign_skill_checks_membership_in_candidate_namespace_and_ancestors() 
     let queries = mysql.queries();
     assert!(queries[0].sql.contains("FROM resource_members"));
     assert!(queries[0].sql.contains("namespace.name IN ('a', 'a/b')"));
+}
+
+fn ghost_binding_rows(sql: &str, count: i64) -> (Row, Vec<Row>) {
+    let names: Vec<_> = (1..=count).map(|id| format!("tool-{id}")).collect();
+    let rows = if sql.contains("kinds.user_id = 0 AND kinds.kind = ?") {
+        vec![kind_result(
+            8,
+            0,
+            "Team",
+            "agent",
+            "default",
+            r#"{"spec":{"members":[{"botRef":{"name":"bot","namespace":"default"}}]}}"#,
+        )]
+    } else if sql.contains("kinds.kind = 'Bot'") {
+        vec![kind_result(
+            9,
+            17,
+            "Bot",
+            "bot",
+            "default",
+            r#"{"spec":{"ghostRef":{"name":"ghost","namespace":"default"}}}"#,
+        )]
+    } else if sql.contains("kinds.kind = 'Ghost'") {
+        vec![kind_result(
+            10,
+            17,
+            "Ghost",
+            "ghost",
+            "default",
+            &serde_json::json!({"spec":{"skills":names}}).to_string(),
+        )]
+    } else if sql.contains("kinds.kind = 'SkillBinding'") {
+        (1..=count + 1)
+            .map(|id| {
+                let json = serde_json::json!({"spec":{
+                    "targetType":"user", "targetId":"user:17", "forcePreload":true,
+                    "skillRef":{"skillId":id}
+                }});
+                kind_result(
+                    100 + id,
+                    17,
+                    "SkillBinding",
+                    "binding",
+                    "default",
+                    &json.to_string(),
+                )
+            })
+            .collect()
+    } else if sql.contains("kinds.id IN") && sql.contains("kinds.kind = 'Skill'") {
+        let named = sql.contains("requested.requested_name");
+        let last = if named { count } else { count + 1 };
+        (1..=last)
+            .rev()
+            .map(|id| {
+                let owner = if id > count { 99 } else { 0 };
+                let name = format!("tool-{id}");
+                let mut row = kind_result(
+                    id,
+                    owner,
+                    "Skill",
+                    &name,
+                    "default",
+                    r#"{"status":{"fileHash":"ghost-hash"}}"#,
+                );
+                if named {
+                    row.push(("requested_name", Value::Text(name)));
+                }
+                row
+            })
+            .collect()
+    } else {
+        vec![]
+    };
+    let columns = rows
+        .first()
+        .cloned()
+        .unwrap_or_else(|| kind_result(0, 0, "Skill", "empty", "default", "{}"));
+    (columns, rows)
+}
+
+#[tokio::test]
+async fn ghost_and_default_merge_share_one_authorized_binding_batch() {
+    for count in [1, 32] {
+        let fixture = MysqlRows::start_results(move |sql| ghost_binding_rows(sql, count)).await;
+        let store: KindCacheStore<'_, _> = KindCacheStore::sql(&fixture.mysql);
+        let task = TaskContext {
+            task_id: 1,
+            owner_user_id: 17,
+            project_id: None,
+            team_name: "agent".into(),
+            team_namespace: "default".into(),
+            team_ref_user_id: None,
+            labels: None,
+            external_knowledge_providers: vec![],
+        };
+        let result = resolve_task_skills(&fixture.mysql, &store, &store.kind_store(), &task, 17)
+            .await
+            .unwrap();
+        assert_eq!(result.skills.len(), count as usize);
+        assert_eq!(result.preload_skills, result.skills);
+        for id in 1..=count {
+            let meta = &result.preload_skill_refs[&format!("tool-{id}")];
+            assert_eq!(meta.skill_id, id);
+            assert_eq!(meta.content_hash.as_deref(), Some("sha256:ghost-hash"));
+        }
+        let queries = fixture.queries();
+        let reads = queries
+            .iter()
+            .filter(|sql| {
+                sql.contains("kinds.kind = 'SkillBinding'") || sql.contains("kinds.kind = 'Skill'")
+            })
+            .count();
+        assert_eq!(reads, 4, "{queries:?}");
+    }
 }

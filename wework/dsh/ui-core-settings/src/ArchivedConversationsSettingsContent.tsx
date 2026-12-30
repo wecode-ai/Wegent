@@ -26,8 +26,26 @@ import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { useCollaborationPortalTheme } from '@wegent/collaboration/theme'
 import { Check, ChevronDown, Folder, ListFilter, Loader2, Search, Trash2 } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { memo, useMemo, useRef, useState } from 'react'
+import { memo, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Tooltip } from '@wegent/collaboration/controls/Tooltip'
+
+import { itemAddressKey } from './archivedConversationItems'
+import {
+  getArchivedCleanupFailure,
+  subscribeArchivedCleanupError,
+} from '@/components/settings/archivedConversationsSettingsState'
+
+function CleanupFailure({ item }: { item: ArchivedConversationItem }) {
+  const key = itemAddressKey(item)
+  const error = useSyncExternalStore(subscribeArchivedCleanupError, () =>
+    getArchivedCleanupFailure(key)
+  )
+  return error ? (
+    <Tooltip label={error}>
+      <span className="truncate text-destructive">{error}</span>
+    </Tooltip>
+  ) : null
+}
 
 export type ArchivedSourceFilter = NonNullable<ArchivedConversationsListRequest['source']>
 export type ArchivedSortFilter = NonNullable<ArchivedConversationsListRequest['sort']>
@@ -383,6 +401,7 @@ export function ArchivedConversationGroups({
                       {item.title}
                     </div>
                     <div className="mt-1 flex min-w-0 items-center gap-1.5 text-xs text-text-muted">
+                      <CleanupFailure item={item} />
                       {modelLabel && (
                         <>
                           <Tooltip label={modelLabel ?? ''} onlyWhenTruncated="not-full">

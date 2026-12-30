@@ -3,6 +3,7 @@ import { rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { invokeLocalHost } from '../modules/runtime-request.mjs'
+import { runtimeTransportGates } from '../modules/runtime-transport-gates.mjs'
 import { ACTIVE_COMPOSER_SELECTOR, DEFAULT_STEP_TIMEOUT_MS } from '../modules/shared.mjs'
 import { verifyWorkspaceFileEditing } from '../modules/workspace-file-editing.mjs'
 
@@ -96,12 +97,20 @@ async function clearUnsentDraft(control, timeoutMs) {
   })
 }
 
+const openerMenu = '[data-testid="open-local-workspace-picker-menu"]'
+
+async function readVisibleOpenerIds(control) {
+  const testIds = JSON.parse(await control.command('getTestIdOrder', openerMenu))
+  return testIds
+    .filter(testId => testId.startsWith('open-local-workspace-option-'))
+    .map(testId => testId.slice('open-local-workspace-option-'.length))
+}
+
 async function readOpenerMenu(control, timeoutMs) {
   await control.command('clickWhenEnabled', '[data-testid="open-local-workspace-picker-button"]', {
     timeoutMs,
   })
-  const menu = '[data-testid="open-local-workspace-picker-menu"]'
-  await control.command('waitFor', menu, { timeoutMs })
+  await control.command('waitFor', openerMenu, { timeoutMs })
   // The menu can open while the first catalog is still loading. A settled
   // catalog may legitimately be empty after the user hides the last opener.
   await control.command(
@@ -109,19 +118,49 @@ async function readOpenerMenu(control, timeoutMs) {
     '[data-testid="open-local-workspace-picker-button"]:not([aria-busy="true"])',
     { timeoutMs }
   )
-  const testIds = JSON.parse(await control.command('getTestIdOrder', menu))
-  return testIds
-    .filter(testId => testId.startsWith('open-local-workspace-option-'))
-    .map(testId => testId.slice('open-local-workspace-option-'.length))
+  return readVisibleOpenerIds(control)
 }
 
 async function closeOpenerMenu(control) {
-  await control.command('press', '[data-testid="open-local-workspace-picker-menu"]', {
-    key: 'Escape',
-  })
-  await control.command('waitFor', '[data-testid="open-local-workspace-picker-menu"]', {
-    visible: false,
-  })
+  await control.command('press', openerMenu, { key: 'Escape' })
+  await control.command('waitFor', openerMenu, { visible: false })
+}
+
+async function verifyOpenerRefreshRecovery(control, availableOpeners, captureScreenshot) {
+  const gates = runtimeTransportGates(control)
+  const refresh = { kind: 'response', name: 'workspace.listOpeners' }
+  const alert = '[data-testid="workspace-opener-load-error"]'
+  await control.command('waitFor', '[data-testid="open-code-server-titlebar-button"]')
+  await gates.arm({ ...refresh, id: 'opener-refresh', drop: true })
+  try {
+    // Lose one real response after discovery. The last successful catalog must stay usable.
+    assert.deepEqual(await readOpenerMenu(control, DEFAULT_STEP_TIMEOUT_MS), availableOpeners)
+    assert.equal((await gates.wait('opener-refresh')).dropped, true)
+    await control.command('waitFor', alert, { visible: true })
+    assert.deepEqual(
+      await readVisibleOpenerIds(control),
+      availableOpeners,
+      'A failed refresh must preserve every available app in menu order'
+    )
+    await control.command('waitFor', '[data-testid="open-local-workspace-option-file-manager"]')
+    await closeOpenerMenu(control)
+    assert.match(
+      (await control.command('getText', alert)).trim(),
+      /^(无法检测可用应用，请重试。|Couldn’t detect available apps\. Try again\.)$/
+    )
+    await captureScreenshot(control, 'workspace-openers-refresh-error.png', 'body')
+    await gates.arm({ ...refresh, id: 'opener-retry', hold: false })
+    await control.command('clickWhenEnabled', '[data-testid="workspace-opener-load-error-retry"]')
+    const retry = await gates.wait('opener-retry')
+    assert.equal(retry.deliveries, 1)
+    assert.deepEqual(
+      retry.value.result.filter(item => item.available).map(item => item.id),
+      availableOpeners
+    )
+    await control.command('waitFor', alert, { visible: false })
+  } finally {
+    await gates.reset()
+  }
 }
 
 async function verifyMacFileOpenerPicker(control, fileOpeners) {
@@ -256,6 +295,7 @@ export function createDesktopScenario(options) {
         JSON.parse(await control.command('snapshot', 'body')).location
       ).pathname
       const availableOpeners = catalog.filter(opener => opener.available).map(opener => opener.id)
+      await verifyOpenerRefreshRecovery(control, availableOpeners, options.captureScreenshot)
       assert.deepEqual(
         await readOpenerMenu(control, options.uiTimeoutMs),
         availableOpeners,
