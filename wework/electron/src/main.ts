@@ -335,9 +335,9 @@ function workbenchWebPreferences(): Electron.WebPreferences {
     contextIsolation: true,
     sandbox: true,
     webviewTag: true,
-    // Balance heap growth against measured allocation and GC rates. Low-rate
-    // streams otherwise trigger repeated full-heap scans in a live workbench.
-    additionalArguments: ['--js-flags=--memory-balancer'],
+    // Low allocation rates during streaming can trigger repeated proactive
+    // full-heap scans. Retain one pass to reclaim discarded conversations.
+    additionalArguments: ['--js-flags=--memory-reducer-gc-count=1'],
   }
 }
 
