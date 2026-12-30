@@ -1,3 +1,4 @@
+import { usePortalTarget } from '@/components/topnav/workspaceTabPortalOwnership'
 import { activityLabel, activityOutcome, reportGroup } from './standInReportModel'
 import type { StandInInboxWork, StandInSourceError } from '@/api/standIn'
 import { standInState } from '@/features/notifications/standInNotifications'
@@ -36,7 +37,7 @@ const activityStatusIcons = {
 }
 
 export function StandInDetailsPopover({
-  anchor,
+  anchorId,
   name,
   enabled,
   device,
@@ -55,7 +56,7 @@ export function StandInDetailsPopover({
   onProposal,
   onOpenTask,
 }: {
-  anchor: HTMLElement
+  anchorId: string
   name: string
   enabled: boolean
   device?: DeviceInfo
@@ -75,6 +76,7 @@ export function StandInDetailsPopover({
   onOpenTask?: (address: RuntimeTaskAddress) => Promise<void> | void
 }) {
   const { t, i18n } = useTranslation('common')
+  const anchor = usePortalTarget(anchorId, false)
   const [selected, setSelected] = useState<RuntimeTaskReminderItem | null>(null)
   const [identityHeight, setIdentityHeight] = useState<number | null>(null)
   const identityRef = useRef<HTMLDivElement | null>(null)
