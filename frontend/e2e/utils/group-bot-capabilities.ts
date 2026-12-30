@@ -114,6 +114,22 @@ export async function createClaudeCoordinateTeam(
     bots.push({ bot_id: id, role, bot_prompt: prompt })
     grants.push({ ...grant, agent: botName + '-' + id, prompt })
   }
+  const followerName = name + '-follower'
+  const followerPrompt = 'Act as ' + followerName
+  const follower = await api.post<{ id: number }>('/api/bots', {
+    name: followerName,
+    shell_name: shell,
+    agent_config: { bind_model: model, bind_model_type: 'user' },
+    system_prompt: followerPrompt,
+    namespace: 'default',
+    is_active: true,
+    capability_mode: 'follow_device',
+  })
+  expect(follower.status, JSON.stringify(follower.data)).toBe(201)
+  resources.unshift('bots/' + followerName)
+  const followerId = Number(follower.data?.id)
+  expect(followerId).toBeGreaterThan(0)
+  bots.push({ bot_id: followerId, role: 'worker', bot_prompt: followerPrompt })
   const team = await api.createTeam({
     name,
     bots,
@@ -127,7 +143,12 @@ export async function createClaudeCoordinateTeam(
   resources.unshift('teams/' + name)
   const teamId = Number((team.data as { id: number }).id)
   expect(teamId).toBeGreaterThan(0)
-  return { teamId, leader: grants[0], worker: grants[1] }
+  return {
+    teamId,
+    leader: grants[0],
+    worker: grants[1],
+    follower: { agent: followerName + '-' + followerId, prompt: followerPrompt },
+  }
 }
 
 type Grant = Awaited<ReturnType<typeof createGroupBotCapability>>

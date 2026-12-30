@@ -19,7 +19,7 @@ import {
   assertFullscreenIssueComposerColumn,
   assertFullscreenIssueComposerColumnAtWindowSize,
 } from './issue-composer-layout.mjs'
-import { verifyWorkspaceTabReturn } from './workspace-tab-return.mjs'
+import { verifyStartupPageSelection } from './workspace-tab-return.mjs'
 import {
   verifyNewTaskBoardAssociation,
   waitForViewedIssueRead,
@@ -981,6 +981,7 @@ async function verifyWorkspaceDocumentTabs(control) {
     `[data-testid="chrome-titlebar"] [id="workbench-main-header-portal:${initialTaskTabId}"] [data-testid="toggle-right-workspace-panel-button"]`,
     { visible: true, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
   )
+  await verifyStartupPageSelection(control, addedTaskTabId)
   await control.command('click', `[data-testid="workspace-tab-close-${addedTaskTabId}"]`)
   await waitForSnapshot(
     control,

@@ -282,6 +282,8 @@ export interface WorkbenchContextValue {
     goalDraftActiveByScope: Readonly<Record<string, boolean>>
     personalHomeTaskDraftStore: PersonalHomeTaskDraftStore
     setGoalDraftActiveForScope: (scopeKey: string, active: boolean) => void
+    /** Clears goal mode of a scope and, with a target, turns it on there if it was active. */
+    moveGoalDraftToScope: (scopeKey: string, targetScopeKey: string | null) => void
     models: UnifiedModel[]
     activeModelDeviceId?: string | null
     modelProviderInstances?: import('@/types/api').UnifiedModelListResponse['providerInstances']
@@ -369,6 +371,7 @@ export interface WorkbenchContextValue {
     handleFileSelectForScope: (scopeKey: string, files: File | File[]) => Promise<void>
     addExistingAttachment: (attachment: Attachment) => void
     addExistingAttachmentForScope: (scopeKey: string, attachment: Attachment) => void
+    mergeAttachmentsForScope: (scopeKey: string, attachments: Attachment[]) => void
     replaceImageAttachmentForScope: (
       scopeKey: string,
       attachmentId: number,
