@@ -46,19 +46,42 @@ impl RuntimeWorkRpcHandler {
             response["cleanupPending"] = json!(true);
             return Ok(response);
         }
+        if response["cleanupPending"] == false
+            && matches!(link.runtime.as_str(), "acp" | "claude_code")
+        {
+            self.settle_stopped_shell_manager(&task, payload)?;
+        }
         let stopped = self.store.read_task(&task, |link| {
-            bound_manager(link, payload)
-                && !link.runtime_handle[KEY].is_object()
-                && link.runtime_handle["collaborationDispatchStopped"]
-                    == link.runtime_handle["origin"]["dispatchId"]
-                && terminal(link)
+            retired_manager(link, payload) && terminal(link)
         });
-        if stopped == Some(true) {
+        if stopped == Some(true) && tokio::time::Instant::now() < deadline {
             self.publish_manager_stop(&link, execution_id);
         } else {
             response["cleanupPending"] = json!(true);
         }
         Ok(response)
+    }
+
+    // Restart and queue removal can leave a manager without a terminal provider
+    // turn. Persist the verified stop while the send gate still excludes a restart.
+    fn settle_stopped_shell_manager(&self, task: &str, payload: &Value) -> Result<(), AppIpcError> {
+        self.store
+            .try_settle_task_when(
+                task,
+                |link| {
+                    retired_manager(link, payload)
+                        && matches!(link.runtime.as_str(), "acp" | "claude_code")
+                        && matches!(link.status.as_str(), "interrupted" | "queued" | "active")
+                        && idle(link)
+                },
+                |link| {
+                    super::execution_control::apply_shell_terminal_state(link, "cancelled");
+                    (false, None)
+                },
+                || (),
+            )
+            .map_err(|_| AppIpcError::new("storage_error", "Cannot persist stopped manager"))?;
+        Ok(())
     }
 
     async fn stop_manager_preparation(
@@ -142,14 +165,38 @@ fn bound_manager(link: &RuntimeTaskLink, payload: &Value) -> bool {
     let Some(base) = payload["collaborationDispatchTaskId"].as_str() else {
         return false;
     };
+    // A comment turn and the initial execution share a manager. Authenticate
+    // their common dispatch, but acknowledge each requested execution separately.
+    let parent = payload.get("dispatchExecutionId");
+    let dispatch_execution = parent.unwrap_or(&payload["executionId"]);
+    if !dispatch_execution.as_i64().is_some_and(|id| id > 0)
+        || (parent.is_some() && payload.get("dispatchId").is_none())
+    {
+        return false;
+    }
+    // A delayed comment stop cannot interrupt a different live continuation.
+    // After the dispatch has stopped, all of its pending receipts may replay.
+    if parent.is_some()
+        && origin["executionId"] != payload["executionId"]
+        && !(handle["collaborationDispatchStopped"] == origin["dispatchId"]
+            && !handle[KEY].is_object()
+            && terminal(link))
+    {
+        return false;
+    }
+    let binding = origin
+        .get("collaboration_dispatch_execution_id")
+        .filter(|id| !id.is_null())
+        .or_else(|| origin.get("executionId"));
     let dispatch = &origin["dispatchId"];
     !base.is_empty()
         && link.local_task_id.strip_suffix("-manager-initial") == Some(base)
         && handle["collaborationDispatchTaskId"] == base
         && origin["dispatchRole"] == "manager"
-        && origin
-            .get("executionId")
-            .is_none_or(|id| id == &payload["executionId"])
+        && binding.is_none_or(|id| id == dispatch_execution)
+        && (parent.is_none()
+            || binding.is_some()
+            || base == format!("codex-queue-{dispatch_execution}"))
         && dispatch.as_str().is_some_and(|id| !id.is_empty())
         && match payload.get("dispatchId") {
             Some(id) => id == dispatch,
@@ -161,16 +208,27 @@ fn bound_manager(link: &RuntimeTaskLink, payload: &Value) -> bool {
         })
 }
 
+fn retired_manager(link: &RuntimeTaskLink, payload: &Value) -> bool {
+    bound_manager(link, payload)
+        && !link.runtime_handle[KEY].is_object()
+        && link.runtime_handle["collaborationDispatchStopped"]
+            == link.runtime_handle["origin"]["dispatchId"]
+}
+
 fn terminal(link: &RuntimeTaskLink) -> bool {
+    idle(link)
+        && matches!(
+            link.status.as_str(),
+            "done" | "completed" | "cancelled" | "failed"
+        )
+}
+
+fn idle(link: &RuntimeTaskLink) -> bool {
     !link.running
         && !runtime_status_is_running(&link.thread_status)
         && link.execution_state.as_ref().is_none_or(|state| {
             state.phase == crate::runtime_work::lifecycle::NativeExecutionPhase::Idle
         })
-        && matches!(
-            link.status.as_str(),
-            "done" | "completed" | "cancelled" | "failed"
-        )
         && !link
             .turn_status
             .as_deref()
@@ -180,6 +238,58 @@ fn terminal(link: &RuntimeTaskLink) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn restored_shell_manager_persists_cancellation_before_reporting_stop() {
+        for runtime in ["acp", "claude_code"] {
+            let root = tempfile::tempdir().unwrap();
+            let mut handler = super::super::tests::isolated_runtime_work_handler_for_device(
+                root.path(),
+                "device-1",
+            );
+            let open = || {
+                RuntimeWorkStore::open_device(
+                    root.path().join("index.json"),
+                    &root.path().join("manager.sqlite"),
+                    true,
+                )
+            };
+            handler.store = open();
+            let (events, mut rx) = broadcast::channel(16);
+            handler.event_tx = Some(events);
+            let task = "codex-queue-42-manager-initial";
+            let mut link = RuntimeTaskLink::new_pending_with_runtime(
+                task.into(),
+                ".".into(),
+                "Manager".into(),
+                runtime,
+            );
+            link.runtime_handle = json!({
+                "origin":{"dispatchRole":"manager","dispatchId":"current"},
+                "collaborationDispatchTaskId":"codex-queue-42",
+                "cloudCollaborationRound":{"manager_runtime_task_id":task,"dispatch_id":"current","round_id":"r"}
+            });
+            if runtime == "acp" {
+                link.runtime_handle["lastTurnId"] = json!("opening");
+            }
+            link.status = "running".into();
+            link.running = true;
+            handler.store.try_upsert_task(link).unwrap();
+            handler.store = open();
+            assert_eq!(handler.local_task_link(task).unwrap().status, "interrupted");
+            let payload = json!({"taskId":task,"executionId":42,"deviceId":"device-1","collaborationDispatchTaskId":"codex-queue-42","dispatchId":"current"});
+            let result = handler.cancel_task(payload).await.unwrap();
+            assert_eq!(result["cleanupPending"], false);
+            let event = rx.try_recv().unwrap();
+            assert_eq!(event["event"], "response.incomplete");
+            assert_eq!(event["payload"]["data"]["type"], "cancelled");
+            handler.store = open();
+            let stopped = handler.local_task_link(task).unwrap();
+            assert_eq!(stopped.status, "cancelled");
+            assert!(stopped.completed_at.is_some());
+            assert!(stopped.runtime_handle.get(KEY).is_none());
+        }
+    }
 
     #[tokio::test]
     async fn only_stopped_bound_manager_replays_cancellation_and_retires_round() {
@@ -216,7 +326,21 @@ mod tests {
             "collaborationDispatchTaskId":"codex-queue-42",
             "cloudCollaborationRound":{"manager_runtime_task_id":task,"dispatch_id":"current","round_id":"r"}
         });
+        let mut stale = payload.clone();
+        stale["dispatchId"] = json!("current");
+        stale["dispatchExecutionId"] = json!(42);
+        stale["executionId"] = json!(43);
+        handler.store.upsert_task(link.clone());
+        assert!(cancel(stale.clone()).await.is_err());
+        assert!(handler
+            .store
+            .is_pending_collaboration_round(task, "current", "r")
+            .unwrap());
+        assert!(rx.try_recv().is_err());
+        link.runtime_handle["origin"]["executionId"] = json!(44);
+        link.runtime_handle["origin"]["collaboration_dispatch_execution_id"] = json!(42);
         handler.store.upsert_task(link);
+        assert!(cancel(stale).await.is_err());
         assert!(cancel(payload.clone()).await.is_err());
         assert!(handler
             .store
@@ -280,6 +404,31 @@ mod tests {
             let current = data["eventSeq"].as_u64().unwrap();
             assert!(current > seq);
             seq = current;
+        }
+
+        // After a comment resumes the manager, either cancellation can arrive first.
+        handler
+            .store
+            .try_update_task(task, |link| {
+                let origin = &mut link.runtime_handle["origin"];
+                origin["executionId"] = json!(43);
+                origin["collaboration_dispatch_execution_id"] = json!(42);
+            })
+            .unwrap()
+            .unwrap();
+        let mut reply = payload.clone();
+        reply["executionId"] = json!(43);
+        reply["dispatchExecutionId"] = json!(41);
+        assert!(cancel(reply.clone()).await.is_err());
+        assert!(rx.try_recv().is_err());
+        reply["dispatchExecutionId"] = json!(42);
+        for request in [reply, payload] {
+            let turn = format!("{task}-execution-{}", request["executionId"]);
+            cancel(request).await.unwrap();
+            assert_eq!(
+                rx.try_recv().unwrap()["payload"]["data"]["requestTurnId"],
+                turn
+            );
         }
     }
 }

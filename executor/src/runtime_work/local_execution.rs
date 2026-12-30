@@ -169,7 +169,17 @@ impl PersistedLocalExecution {
                     self = receipt;
                 }
             }
-            if turn.is_none() || self.turn_id.as_deref() != turn {
+            // A dispatch can be stopped before its first provider turn is admitted.
+            let stopped_before_turn = turn.is_none()
+                && self.status == "cancelled"
+                && self.completed_at.is_some()
+                && task.runtime_handle["collaborationDispatchStopped"]
+                    .as_str()
+                    .is_some_and(|dispatch| {
+                        !dispatch.is_empty()
+                            && task.runtime_handle["origin"]["dispatchId"] == dispatch
+                    });
+            if (turn.is_none() && !stopped_before_turn) || self.turn_id.as_deref() != turn {
                 task.status = "interrupted".into();
                 task.turn_status = None;
                 task.completed_at = None;
