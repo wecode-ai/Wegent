@@ -198,5 +198,26 @@ test('isolates Linux workbench frames from other targets and a replaced main win
     expect(native).toHaveBeenLastCalledWith(other)
   }
   expect(main.capturePage).toHaveBeenCalledTimes(2)
+
+  const stuck = Promise.withResolvers<typeof frame>()
+  main.capturePage.mockReturnValueOnce(stuck.promise)
+  show(self)
+  await vi.advanceTimersByTimeAsync(1500)
+  show(self)
+  await vi.advanceTimersByTimeAsync(500)
+  expect(main.capturePage).toHaveBeenCalledTimes(3)
+  view.close()
+  const external = { ...self, pid: process.pid + 2 }
+  native.mockResolvedValueOnce({ image: 'external' })
+  show(external)
+  // The blocked duplicate still observes the shared 500 ms frame budget across close.
+  await vi.advanceTimersByTimeAsync(499)
+  expect(native).toHaveBeenCalledTimes(2)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(native).toHaveBeenLastCalledWith(external)
+  stuck.resolve(frame)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(panel.show.mock.lastCall![0].image).toBe('external')
+  expect(frame.toJPEG).toHaveBeenCalledOnce()
   view.close()
 })

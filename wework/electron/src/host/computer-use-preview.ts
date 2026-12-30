@@ -1,8 +1,10 @@
 import type { ToolResult } from '@trycua/cua-driver'
 import type { BrowserWindow } from 'electron'
+import { withTimeout } from './browser-operation-timeout.js'
 import type { ComputerUsePanel } from './computer-use-panel.js'
 import { hostWindowTarget, objectArgs, type DesktopWindow } from './computer-use-delivery.js'
 
+const CAPTURE_TIMEOUT_MS = 1000
 const PERIOD_MS = 500
 const IDLE_MS = 5_000
 const MAX_FRAME_BYTES = 3 * 1024 * 1024
@@ -21,7 +23,7 @@ export function captureArguments(target: DesktopWindow, supportsCaptureTimeout: 
     display_only: true,
     include_screenshot: true,
     include_accessibility_tree: false,
-    capture_timeout_ms: supportsCaptureTimeout ? 1000 : undefined,
+    capture_timeout_ms: supportsCaptureTimeout ? CAPTURE_TIMEOUT_MS : undefined,
     max_image_dimension: MAX_DIMENSION,
     screenshot_format: 'jpeg',
     screenshot_quality: JPEG_QUALITY,
@@ -80,6 +82,7 @@ export class ComputerUsePreview {
   private timer?: ReturnType<typeof setTimeout>
   private idleTimer?: ReturnType<typeof setTimeout>
   private capturing = false
+  private readonly pendingPages = new WeakSet<WorkbenchWindow>()
   private nextCaptureAt = 0
   private unavailable = false
 
@@ -208,6 +211,17 @@ export class ComputerUsePreview {
       })
   }
 
+  // Electron cannot cancel capturePage. Keep the original slot until it settles, even
+  // if the preview deadline has already released other windows to capture.
+  private async capturePage(main: WorkbenchWindow) {
+    this.pendingPages.add(main)
+    try {
+      return await main.capturePage()
+    } finally {
+      this.pendingPages.delete(main)
+    }
+  }
+
   private async capture(action: PreviewAction, target: DesktopWindow) {
     if (target.pid !== process.pid) return action.capture(target)
     if (this.panel.isOwnWindow(target.window_id)) return
@@ -219,8 +233,12 @@ export class ComputerUsePreview {
       !main.isDestroyed() &&
       hostWindowTarget(main.getMediaSourceId())?.window_id === target.window_id
     ) {
-      if (!main.isVisible() || !main.isEnabled()) return
-      const frame = await main.capturePage()
+      if (!main.isVisible() || !main.isEnabled() || this.pendingPages.has(main)) return
+      const frame = await withTimeout(
+        this.capturePage(main),
+        CAPTURE_TIMEOUT_MS,
+        'Workbench preview timed out'
+      )
       if (
         this.current !== action ||
         action.target !== target ||
