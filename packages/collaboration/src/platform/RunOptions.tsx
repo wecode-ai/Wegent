@@ -4,6 +4,7 @@
 import { useState } from 'react'
 import { useChoiceSearch } from '../controls/choiceSearch'
 import { ListPagination } from '../controls/ListPagination'
+import { TextField } from '../controls/TextField'
 import { Button } from '../markdown/Button'
 import type { AgentTeamCopy } from './agentTeamMessages'
 
@@ -41,7 +42,9 @@ export function RunOptions({
   return (
     <>
       {searchable && (
-        <input
+        <TextField
+          appearance="plain"
+          density="compact"
           type="search"
           aria-label={copy.runSearch}
           placeholder={copy.runSearch}
