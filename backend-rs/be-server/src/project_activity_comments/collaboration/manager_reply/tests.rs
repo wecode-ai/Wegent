@@ -256,13 +256,13 @@ async fn verify_resumed_question(
     )
     .await
     .unwrap();
-    let (thread,): (String,) = tx
+    let (Json(follow_up),): (Json<Value>,) = tx
         .fetch_one(
-            "SELECT metadata->>'$.pending_reply.thread' FROM project_chat_messages WHERE id=?",
+            "SELECT metadata FROM project_chat_messages WHERE id=?",
             (root_id,),
         )
         .await?;
-    assert_eq!(thread, "follow");
+    assert_eq!(follow_up["pending_reply"]["thread"], "follow");
     assert_eq!(
         root["pending_reply"]["turn_id"],
         manager_round_turn("d", "2")

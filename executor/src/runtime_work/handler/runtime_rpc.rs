@@ -31,9 +31,7 @@ fn manager_outcome(task: &RuntimeTaskLink, request: &str) -> Option<&'static str
         if task.status == "interrupted" && task.turn_status.as_deref() == Some("interrupted") {
             return Some("cancelled");
         }
-        if task.completed_at.is_none() {
-            return None;
-        }
+        task.completed_at?;
         return terminal_manager_status(&task.status);
     }
     let native = handle["turnIdsBySubtask"][request]
