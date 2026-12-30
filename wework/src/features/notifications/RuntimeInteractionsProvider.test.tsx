@@ -23,6 +23,69 @@ import {
   interactionTranscript,
 } from './runtimeInteractions.fixtures'
 describe('unified human response', () => {
+  it('keeps a reopened inbox visible when its last request cleared while hidden', async () => {
+    const { taskSource, rerenderSource } = view(
+      undefined,
+      undefined,
+      true,
+      undefined,
+      true,
+      false,
+      'board'
+    )
+    await waitFor(() => expect(context!.pending).toHaveLength(1))
+    rerenderSource(taskSource, undefined, true)
+    await act(async () => {
+      expect(await context!.respond(context!.pending[0], 'keep')).toBe(true)
+    })
+    expect(context!.pending).toHaveLength(0)
+    rerenderSource(taskSource)
+    await screen.findByTestId('interactions-empty')
+    await act(async () => {
+      await context!.refresh()
+    })
+    expect(harness.tabs.selectTab).not.toHaveBeenCalled()
+  })
+
+  it('returns to the previous tab after the last answer without a returnTo parameter', async () => {
+    const { taskSource, rerenderSource } = view(
+      undefined,
+      undefined,
+      true,
+      undefined,
+      true,
+      false,
+      'board'
+    )
+    rerenderSource({
+      ...taskSource,
+      userId: 1,
+      services: {
+        ...taskSource.services,
+        projectSpaceApis: {
+          cloud: {
+            listMyWork: async () => {
+              throw new Error('offline')
+            },
+          },
+        },
+      } as unknown as WorkbenchServices,
+    })
+    await waitFor(() => expect(context!.projectIssues?.errors.backend).toBe('offline'))
+    await waitFor(() => expect(context!.pending).toHaveLength(1))
+    harness.send.mockResolvedValueOnce({ accepted: false, error: 'rejected' })
+    await act(async () => {
+      expect(await context!.respond(context!.pending[0], 'keep')).toBe(false)
+    })
+    expect(context!.pending).toHaveLength(1)
+    expect(harness.tabs.selectTab).not.toHaveBeenCalled()
+    await act(async () => {
+      expect(await context!.respond(context!.pending[0], 'keep')).toBe(true)
+    })
+    await waitFor(() => expect(harness.tabs.selectTab).toHaveBeenCalledWith('board'))
+    expect(harness.tabs.selectTab).toHaveBeenCalledTimes(1)
+  })
+
   it('only republishes filtered Issues when the visible work changes', async () => {
     const { taskSource, rerenderSource } = view(undefined, undefined, true, undefined, false)
     let questionIds: string[] = []

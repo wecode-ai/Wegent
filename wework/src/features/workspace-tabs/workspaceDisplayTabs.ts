@@ -85,14 +85,14 @@ export function workspaceContentTab(
 }
 
 // Sidebar-only destinations keep the current content surface until it closes.
-export function workspaceBackdropId(
-  previous: { activeTabId: string; backdropId?: string },
+export function previousWorkspaceTabId(
+  previous: { activeTabId: string; previousTabId?: string },
   tabs: readonly WorkspaceTab[],
   activeTabId: string
 ) {
   const active = workspaceTabForId(tabs, activeTabId)
   if (!active?.contentRoute.startsWith(INTERACTIONS_PATH)) return undefined
-  const id = previous.backdropId ?? previous.activeTabId
+  const id = previous.previousTabId ?? previous.activeTabId
   return id !== activeTabId && workspaceTabForId(tabs, id) ? id : undefined
 }
 

@@ -6,6 +6,7 @@ import { useDeadlineExpired } from '../clock'
 import { useRef, useState } from 'react'
 import { IssueWorkbenchLinks } from '../project-workbench/IssueWorkbenchLinks'
 import { useDetailViewObservation } from './useDetailViewObservation'
+import { IssueDetailPrompt } from './IssueDetailPrompt'
 import { IssueHeaderContext } from './IssueHeaderContext'
 import { PopoverClose } from '../controls/Popover'
 import {
@@ -422,6 +423,7 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
             </>
           ) : null}
         </header>
+        <IssueDetailPrompt model={model} />
         {model.confirmation}
 
         <div

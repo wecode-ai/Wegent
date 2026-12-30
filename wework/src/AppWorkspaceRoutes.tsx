@@ -876,7 +876,11 @@ export function AppRoutes({
                   >
                     <IssueDetailDraftProvider scope={`${user.id}:${tab.id}`}>
                       <RuntimeInteractionsPage
-                        backdropId={backdropId}
+                        previousTabId={
+                          tab.id === workspaceTabs.activeTabId
+                            ? workspaceTabs.previousTabId
+                            : undefined
+                        }
                         active={tab.id === workspaceTabs.activeTabId}
                         selectedId={new URL(
                           tab.contentRoute,

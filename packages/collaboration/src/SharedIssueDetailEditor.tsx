@@ -4,6 +4,7 @@ import { IssueDetailDeliveryView } from './issue-detail/IssueDetailDeliveryView'
 import { IssueDetailMainView } from './issue-detail/IssueDetailMainView'
 import type { TodoEditorProps } from './issue-detail/issueEditorSupport'
 import './issue-detail/issue-detail.css'
+export { IssueDetailPromptContext } from './issue-detail/IssueDetailPrompt'
 export type {
   SharedEditorIssue,
   SharedEditorProject,

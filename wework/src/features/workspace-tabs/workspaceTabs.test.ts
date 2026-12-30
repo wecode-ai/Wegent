@@ -4,7 +4,7 @@ import { describe, expect, test, vi } from 'vitest'
 import {
   openWorkspacePage,
   openPrimaryWorkspaceView,
-  workspaceBackdropId,
+  previousWorkspaceTabId,
   workspaceDisplayTabs,
 } from './workspaceDisplayTabs'
 import {
@@ -37,12 +37,12 @@ describe('workspaceTabs', () => {
       contentRoute: '/pending-interactions?interaction=42',
     })
     const tabs = [app, inbox]
-    const backdropId = workspaceBackdropId({ activeTabId: app.id }, tabs, inbox.id)
-    expect(backdropId).toBe(app.id)
-    const browsing = { activeTabId: inbox.id, backdropId }
-    expect(workspaceBackdropId(browsing, tabs, inbox.id)).toBe(app.id)
-    expect(workspaceBackdropId(browsing, [inbox], inbox.id)).toBeUndefined()
-    expect(workspaceBackdropId(browsing, tabs, app.id)).toBeUndefined()
+    const previousTabId = previousWorkspaceTabId({ activeTabId: app.id }, tabs, inbox.id)
+    expect(previousTabId).toBe(app.id)
+    const browsing = { activeTabId: inbox.id, previousTabId }
+    expect(previousWorkspaceTabId(browsing, tabs, inbox.id)).toBe(app.id)
+    expect(previousWorkspaceTabId(browsing, [inbox], inbox.id)).toBeUndefined()
+    expect(previousWorkspaceTabId(browsing, tabs, app.id)).toBeUndefined()
   })
 
   test('keeps the main task and a separate page when returning from the assistant', () => {

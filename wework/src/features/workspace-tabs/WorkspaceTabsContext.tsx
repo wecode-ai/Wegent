@@ -179,8 +179,8 @@ function WorkspaceTabsSession({ children, ...options }: WorkspaceTabsProviderPro
 
   const unified = useUnifiedWorkspace()
   const backdrop =
-    unified && !state.focused && state.backdropId
-      ? workspaceTabForId(state.tabs, state.backdropId)
+    unified && !state.focused && state.previousTabId
+      ? workspaceTabForId(state.tabs, state.previousTabId)
       : undefined
   const contentId = backdrop?.id ?? activeTab.id
   const display = useMemo(
