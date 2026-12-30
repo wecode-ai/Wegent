@@ -44,9 +44,7 @@ pub struct ResponseCreateInput {
     /// `Optional[int]` coerces numeric strings, so the parse is lenient here.
     #[serde(default, deserialize_with = "brz_json::adapters::optional_integer")]
     pub project_id: Option<i64>,
-    /// The Wegent tool declarations (`parse_wegent_tools`). Only the
-    /// `wegent_chat_bot` / `skill` shapes the recorded create cases carry are
-    /// projected.
+    /// The Wegent tool declarations (`parse_wegent_tools`).
     #[serde(default)]
     pub tools: Vec<serde_json::Value>,
     /// The API `reasoning` selection (`ReasoningConfig`). Absent leaves the
@@ -187,10 +185,66 @@ fn integer(value: &serde_json::Value) -> Option<i64> {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeWorkspace {
+    git_url: String,
+    git_domain: String,
+    git_repo: String,
+    branch: String,
+}
+
+impl CodeWorkspace {
+    fn parse(workspace: &serde_json::Value) -> Result<Self, FastApiError> {
+        if workspace.is_null() {
+            return Err(FastApiError::detail(
+                StatusCode::BAD_REQUEST,
+                "workspace is required when type='wegent_code_bot'",
+            ));
+        }
+        let required = |key: &str| {
+            workspace[key]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    invalid_body_field(&format!("workspace.{key} must be a non-empty string"))
+                })
+        };
+        let git_url = required("git_url")?;
+        let branch = required("branch")?;
+        let (git_domain, derived_repo) =
+            wegent_execution_preparation::bot_config::git_clone_target(git_url)
+                .ok_or_else(|| invalid_body_field("Invalid workspace.git_url"))?;
+        let git_repo = match &workspace["git_repo"] {
+            serde_json::Value::Null => derived_repo,
+            serde_json::Value::String(repo) if repo.trim().is_empty() => derived_repo,
+            serde_json::Value::String(repo) => repo.trim().to_string(),
+            _ => return Err(invalid_body_field("workspace.git_repo must be a string")),
+        };
+        Ok(Self {
+            git_url: git_url.to_string(),
+            git_domain,
+            git_repo,
+            branch: branch.to_string(),
+        })
+    }
+
+    pub fn repository(&self) -> wegent_task_store::task_creation::WorkspaceRepository<'_> {
+        wegent_task_store::task_creation::WorkspaceRepository {
+            git_url: &self.git_url,
+            git_domain: &self.git_domain,
+            git_repo: &self.git_repo,
+            branch_name: &self.branch,
+            ..Default::default()
+        }
+    }
+}
+
 /// `parse_wegent_tools`: the request tool settings the create flow reads.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct WegentToolSettings {
     pub enable_chat_bot: bool,
+    pub code_workspace: Option<CodeWorkspace>,
     pub preload_skills: Vec<String>,
     /// `knowledge_base_refs` (`_parse_knowledge_base_tool`'s normalized refs).
     pub knowledge_base_refs: Vec<KbToolRef>,
@@ -199,7 +253,22 @@ pub struct WegentToolSettings {
     pub knowledge_base_names: Vec<KbToolRef>,
 }
 
-/// `parse_wegent_tools`: `wegent_chat_bot` flips `enable_chat_bot`, `skill`
+impl WegentToolSettings {
+    /// Follow-ups inherit code execution and KB scopes from the stored Task.
+    /// Neither implies chat-only features like web search or deep thinking.
+    pub fn enable_tools(&self, task: &serde_json::Value) -> bool {
+        self.enable_chat_bot
+            || self.code_workspace.is_some()
+            || task["metadata"]["labels"]["taskType"] == "code"
+            || !self.preload_skills.is_empty()
+            || !self.knowledge_base_refs.is_empty()
+            || task["spec"]["knowledgeBaseScopes"]
+                .as_array()
+                .is_some_and(|refs| !refs.is_empty())
+    }
+}
+
+/// Parse the code workspace separately from chat capabilities. `skill`
 /// tools extend `preload_skills`, and `knowledge_base` tools contribute the
 /// normalized refs plus their name-only projection
 /// (`app/services/openapi/helpers.py:95-190`).
@@ -208,6 +277,9 @@ pub fn parse_wegent_tools(tools: &[serde_json::Value]) -> Result<WegentToolSetti
     for tool in tools {
         match tool.get("type").and_then(serde_json::Value::as_str) {
             Some("wegent_chat_bot") => settings.enable_chat_bot = true,
+            Some("wegent_code_bot") => {
+                settings.code_workspace = Some(CodeWorkspace::parse(&tool["workspace"])?);
+            }
             Some("skill") => {
                 if let Some(skills) = tool
                     .get("preload_skills")
@@ -501,6 +573,44 @@ mod tests {
             }))
             .is_err()
         );
+    }
+
+    #[test]
+    fn code_bot_requires_a_workspace_with_a_remote_and_branch() {
+        let missing = parse_wegent_tools(&[json!({"type":"wegent_code_bot"})]).unwrap_err();
+        assert_eq!(missing.status(), StatusCode::BAD_REQUEST);
+        for workspace in [
+            json!({"branch":"develop"}),
+            json!({"git_url":"https://git.example.org/a/b.git","branch":" "}),
+            json!({"git_url":"https://git.example.org/a/b.git","branch":1}),
+            json!({"git_url":"https://git.example.org","branch":"main"}),
+            json!({"git_url":"file:///tmp/a.git","branch":"main"}),
+            json!({"git_url":"https://git.example.org/a/b.git?token=x","branch":"main"}),
+        ] {
+            let error =
+                parse_wegent_tools(&[json!({"type":"wegent_code_bot","workspace":workspace})])
+                    .unwrap_err();
+            assert_eq!(error.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        }
+    }
+
+    #[test]
+    fn code_workspace_uses_the_clone_host_and_nested_repo_path() {
+        for url in [
+            "git@git.example.org:team/sub/demo.git",
+            "https://git.example.org/team/sub/demo.git/",
+        ] {
+            let settings = parse_wegent_tools(&[json!({"type":"wegent_code_bot","workspace":{
+                "git_url":url,"git_domain":"other.example.org","branch":"develop"
+            }})])
+            .unwrap();
+            assert!(settings.enable_tools(&json!({})));
+            assert!(!settings.enable_chat_bot);
+            let repo = settings.code_workspace.as_ref().unwrap().repository();
+            assert_eq!(repo.git_domain, "git.example.org");
+            assert_eq!(repo.git_repo, "team/sub/demo");
+            assert_eq!(repo.branch_name, "develop");
+        }
     }
 
     /// `parse_wegent_tools` collects the `knowledge_base` tool's normalized

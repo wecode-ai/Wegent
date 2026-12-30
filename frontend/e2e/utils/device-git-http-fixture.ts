@@ -26,27 +26,36 @@ export type GitHttpFixture = {
   close: () => Promise<void>
 }
 
-export async function createGitHttpFixture(): Promise<GitHttpFixture> {
+export async function createGitHttpFixture({ withDevelop = false } = {}): Promise<GitHttpFixture> {
   const fixtureRoot = await mkdtemp(join(tmpdir(), 'wegent-device-git-e2e-'))
   const sourcePath = join(fixtureRoot, 'source')
   const repositoryPath = join(fixtureRoot, 'repository.git')
   await mkdir(sourcePath)
   await execFileAsync('git', ['init', '--initial-branch=main'], { cwd: sourcePath })
-  await writeFile(join(sourcePath, 'README.md'), '# Device Git E2E\n')
-  await execFileAsync('git', ['add', 'README.md'], { cwd: sourcePath })
-  await execFileAsync(
-    'git',
-    [
-      '-c',
-      'user.name=Wegent E2E',
-      '-c',
-      'user.email=wegent-e2e@example.test',
-      'commit',
-      '-m',
-      'test: seed device git repository',
-    ],
-    { cwd: sourcePath }
-  )
+  const commitReadme = async (title: string, message: string) => {
+    await writeFile(join(sourcePath, 'README.md'), title + '\n')
+    await execFileAsync('git', ['add', 'README.md'], { cwd: sourcePath })
+    await execFileAsync(
+      'git',
+      [
+        '-c',
+        'user.name=Wegent E2E',
+        '-c',
+        'user.email=wegent-e2e@example.test',
+        'commit',
+        '-m',
+        message,
+      ],
+      { cwd: sourcePath }
+    )
+  }
+  await commitReadme('# Device Git E2E', 'test: seed device git repository')
+  if (withDevelop) {
+    // Keep HEAD on main so a clone that ignores the requested branch fails the test.
+    await execFileAsync('git', ['switch', '-c', 'develop'], { cwd: sourcePath })
+    await commitReadme('# Device Git E2E on develop', 'test: develop only')
+    await execFileAsync('git', ['switch', 'main'], { cwd: sourcePath })
+  }
   await execFileAsync('git', ['clone', '--bare', sourcePath, repositoryPath])
   await execFileAsync('git', ['update-server-info'], { cwd: repositoryPath })
 
