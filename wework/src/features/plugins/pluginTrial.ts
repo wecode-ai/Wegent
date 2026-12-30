@@ -1,4 +1,8 @@
 import { beginOperation } from '@/telemetry/operationBus'
+import {
+  isPendingSmartAppDevelopmentPreview,
+  type PendingSmartAppDevelopmentPreview,
+} from '@/features/harness-apps/smartAppDevelopmentPreview'
 import { getPluginUseCount30d } from '@wegent/collaboration/composer/pluginUsage'
 export {
   getPluginUseCount30d,
@@ -29,6 +33,7 @@ export const LOCAL_PLUGIN_SKILLS_CHANGED_EVENT = 'wework:local-plugin-skills-cha
 export const FOCUS_PLUGIN_TRIAL_COMPOSER_EVENT = 'wework:focus-plugin-trial-composer'
 
 interface PendingPluginTrial {
+  developmentPreview?: PendingSmartAppDevelopmentPreview
   targetDeviceId?: string
   input: string
   pluginName: string
@@ -42,18 +47,15 @@ interface PendingPluginTrial {
   }
 }
 
-interface PluginReferenceTrial {
+interface PluginReferenceTrial extends Pick<
+  PendingPluginTrial,
+  'developmentPreview' | 'openInNewChat' | 'targetProject' | 'targetWorkspace'
+> {
   pluginName: string
   marketplaceName: string
   displayName: string
   templates?: PluginPathComponent[]
   prompt?: string
-  openInNewChat?: boolean
-  targetProject?: ProjectWithTasks
-  targetWorkspace?: {
-    deviceId: string
-    path: string
-  }
 }
 
 interface PluginTrialOptions {
@@ -63,7 +65,15 @@ interface PluginTrialOptions {
   reference?: PluginReferenceTrial
 }
 
+function validTrialPreview({ developmentPreview, openInNewChat }: Partial<PendingPluginTrial>) {
+  return (
+    developmentPreview === undefined ||
+    (openInNewChat === true && isPendingSmartAppDevelopmentPreview(developmentPreview))
+  )
+}
+
 function queuePendingPluginTrial(payload: PendingPluginTrial): boolean {
+  if (!validTrialPreview(payload)) return false
   const attempt = beginOperation('plugin.trial')
   try {
     window.sessionStorage.setItem(PLUGIN_TRIAL_STORAGE_KEY, JSON.stringify(payload))
@@ -274,6 +284,7 @@ export function queuePluginReferenceTrial({
   openInNewChat = false,
   targetProject,
   targetWorkspace,
+  developmentPreview,
 }: PluginReferenceTrial): boolean {
   const normalizedPluginName = pluginName.trim()
   const normalizedMarketplaceName = marketplaceName.trim()
@@ -289,6 +300,7 @@ export function queuePluginReferenceTrial({
     openInNewChat,
     targetProject,
     targetWorkspace,
+    developmentPreview,
   })
 }
 
@@ -299,8 +311,10 @@ export function consumePluginTrial(): PendingPluginTrial | null {
   try {
     const payload = JSON.parse(raw) as Partial<PendingPluginTrial>
     if (typeof payload.input !== 'string' || !payload.input.trim()) return null
+    if (!validTrialPreview(payload)) return null
     return {
       input: payload.input,
+      developmentPreview: payload.developmentPreview,
       pluginName: typeof payload.pluginName === 'string' ? payload.pluginName : '',
       templates: Array.isArray(payload.templates) ? payload.templates : [],
       app:
@@ -336,6 +350,7 @@ export function consumePluginTrial(): PendingPluginTrial | null {
           : undefined,
     }
   } catch {
+    console.warn('[Wework] Invalid queued plugin trial')
     return null
   }
 }

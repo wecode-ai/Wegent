@@ -288,6 +288,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     get browser(): DesktopPaneBrowserInput {
       return {
         paneKey: paneContext.paneKey,
+        draftStore: paneContext.paneSession.draftStore,
         active: paneContext.paneActive && paneContext.paneVisible && props.workbenchVisible,
         visible: paneContext.paneVisible && props.workbenchVisible,
         workspaceTabId: paneContext.workspaceTabId,

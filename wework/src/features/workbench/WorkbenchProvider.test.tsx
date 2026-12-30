@@ -62,6 +62,7 @@ import {
   type CloudConnectionContextValue,
 } from '@/features/cloud-connection/CloudConnectionContext'
 import { importDshUiModule } from '@/features/dsh-runtime/dshUiModules'
+import { consumeSmartAppDevelopmentPreview } from '@/features/harness-apps/smartAppDevelopmentPreview'
 import { writePluginInventory } from '@/features/plugins/pluginInventory'
 import {
   clearPluginMarketplaceCache,
@@ -72,6 +73,7 @@ import {
 import {
   LOCAL_PLUGIN_SKILLS_CHANGED_EVENT,
   PLUGIN_TRIAL_QUEUED_EVENT,
+  queuePluginReferenceTrial,
 } from '@/features/plugins/pluginTrial'
 import { emptyPluginComponents } from '@/features/plugins/slimPluginComponents'
 import {
@@ -14737,6 +14739,47 @@ describe('WorkbenchProvider runtime tasks', () => {
     )
     expect(screen.getByTestId('inactive-plugin-trial-input')).toBeEmptyDOMElement()
     expect(sessionStorage.getItem('wework:pending-plugin-trial')).toBeNull()
+  })
+
+  test('keeps rapid builder launches with their own new drafts even when panes activate out of order', async () => {
+    const services = createWorkbenchServices()
+    const { result } = renderHook(useWorkbench, {
+      wrapper: ({ children }) => (
+        <WorkbenchProvider
+          taskRouteActive
+          user={{ id: 1, user_name: 'alice', email: 'alice@example.test' }}
+          services={services}
+        >
+          {children}
+        </WorkbenchProvider>
+      ),
+    })
+    await waitFor(() => expect(result.current.state.isBootstrapping).toBe(false))
+    const { draftStore, scopeKey } = result.current.projectChat
+    const previews = ['first', 'second'].map(installationId => ({
+      installationId,
+      displayName: `Canvas ${installationId}`,
+    }))
+    act(() => {
+      for (const preview of previews) {
+        queuePluginReferenceTrial({
+          pluginName: 'builder',
+          marketplaceName: 'examples',
+          displayName: 'Builder',
+          prompt: preview.displayName,
+          openInNewChat: true,
+          developmentPreview: preview,
+        })
+      }
+    })
+    expect(consumeSmartAppDevelopmentPreview(draftStore, scopeKey)).toBeNull()
+    expect(consumeSmartAppDevelopmentPreview(createScopedDraftStore(), 'blank:2')).toBeNull()
+    for (const index of [1, 0]) {
+      const key = `blank:${index + 1}`
+      expect(draftStore.read(key).value).toContain(previews[index].displayName)
+      expect(consumeSmartAppDevelopmentPreview(draftStore, key)).toEqual(previews[index])
+      expect(consumeSmartAppDevelopmentPreview(draftStore, key)).toBeNull()
+    }
   })
 
   test('preserves a queued plugin trial until the workspace tab becomes active', async () => {

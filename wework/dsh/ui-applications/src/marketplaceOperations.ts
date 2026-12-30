@@ -29,7 +29,6 @@ import {
   installMarketplaceSmartApp,
   prepareMarketplaceSmartApp,
 } from '@/features/harness-apps/smartAppOperations'
-import { queueSmartAppDevelopmentPreview } from '@/features/harness-apps/smartAppDevelopmentPreview'
 import type { useHarnessAppManagement } from '@/features/harness-apps/useHarnessAppManagement'
 import { smartAppBuilder } from '@/features/harness-apps/smartAppBuilder'
 import { queuePluginReferenceTrial } from '@/features/plugins/pluginTrial'
@@ -227,12 +226,12 @@ export function createMarketplaceOperations({
         ].join('\n'),
         openInNewChat: true,
         targetWorkspace,
+        developmentPreview: {
+          installationId: installation.id,
+          displayName: installation.manifest.displayName,
+        },
       })
       if (!queued) throw new Error('Smart App Builder reference could not be queued')
-      queueSmartAppDevelopmentPreview({
-        installationId: installation.id,
-        displayName: installation.manifest.displayName,
-      })
       navigateTo('/')
     } catch (builderError) {
       console.error('[Wework Smart apps] failed to prepare Smart App Builder', builderError)

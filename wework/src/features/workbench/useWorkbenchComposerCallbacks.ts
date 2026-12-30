@@ -1,4 +1,6 @@
 import { findFirstSelectableProject, getProjectChatScopeKey } from './workbenchProviderHelpers'
+import { queueSmartAppDevelopmentPreview } from '@/features/harness-apps/smartAppDevelopmentPreview'
+import type { ScopedDraftStore } from './scopedDraftStore'
 // Keep memoized callbacks in independent scopes so they cannot retain prior provider renders.
 import {
   consumePluginTrial,
@@ -259,13 +261,15 @@ export function useApplyQueuedPluginTrial({
 }
 
 export function useApplyQueuedPluginTrialToFreshChat({
-  state,
+  getSnapshot,
+  draftStore,
   ownershipKey,
   dispatch,
   user,
   applyQueuedPluginTrial,
 }: {
-  state: WorkbenchState
+  getSnapshot: () => { state: WorkbenchState }
+  draftStore: ScopedDraftStore
   ownershipKey: string
   dispatch: ActionDispatch<[action: WorkbenchAction]>
   user: User
@@ -274,9 +278,10 @@ export function useApplyQueuedPluginTrialToFreshChat({
     trial: NonNullable<ReturnType<typeof consumePluginTrial>>
   ) => void
 }) {
-  const ordinaryDeviceId = ordinaryStandaloneDeviceId(state)
   return useCallback(
     (trial: NonNullable<ReturnType<typeof consumePluginTrial>>) => {
+      // Two launch events may arrive before React renders the first new conversation.
+      const { state } = getSnapshot()
       const nextStandaloneChatKey = state.standaloneChatKey + 1
       const nextScopeKey = getProjectChatScopeKey({
         currentRuntimeTask: null,
@@ -292,6 +297,9 @@ export function useApplyQueuedPluginTrialToFreshChat({
                 ])
               : null))
 
+      if (trial.developmentPreview) {
+        queueSmartAppDevelopmentPreview(draftStore, nextScopeKey, trial.developmentPreview)
+      }
       if (project) {
         writeLastProjectId(ownershipKey, project.id)
         dispatch({
@@ -308,7 +316,7 @@ export function useApplyQueuedPluginTrialToFreshChat({
           standaloneDeviceId:
             trial.targetDeviceId ??
             trial.targetWorkspace?.deviceId ??
-            getRememberedStandaloneDeviceId(user, state.devices, ordinaryDeviceId),
+            getRememberedStandaloneDeviceId(user, state.devices, ordinaryStandaloneDeviceId(state)),
           standaloneWorkspacePath: trial.targetWorkspace?.path ?? null,
           startFreshChat: true,
         })
@@ -322,18 +330,7 @@ export function useApplyQueuedPluginTrialToFreshChat({
         })
       )
     },
-    [
-      state.standaloneChatKey,
-      state.currentProject,
-      state.projects,
-      state.runtimeWork,
-      state.devices,
-      ordinaryDeviceId,
-      applyQueuedPluginTrial,
-      ownershipKey,
-      dispatch,
-      user,
-    ]
+    [getSnapshot, draftStore, applyQueuedPluginTrial, ownershipKey, dispatch, user]
   )
 }
 

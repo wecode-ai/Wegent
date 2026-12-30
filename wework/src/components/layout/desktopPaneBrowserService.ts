@@ -13,6 +13,7 @@ import {
   isDuplicateBrowserPopupRequest,
 } from '@/features/browser-tabs/browserPopupRouting'
 import { consumeSmartAppDevelopmentPreview } from '@/features/harness-apps/smartAppDevelopmentPreview'
+import type { ScopedDraftStore } from '@/features/workbench/scopedDraftStore'
 import {
   releaseHarnessAppPreview,
   trackHarnessAppPreview,
@@ -60,6 +61,7 @@ const PANEL_LEVEL_BROWSER_SHORTCUTS = new Set<EmbeddedBrowserShortcutAction>([
 
 export interface DesktopPaneBrowserInput {
   paneKey: string
+  draftStore: ScopedDraftStore
   active: boolean
   visible: boolean
   workspaceTabId?: string
@@ -315,7 +317,7 @@ export function createDesktopPaneBrowserService(
         next.onBrowserOpenRequestHandled(next.paneKey, pending.id)
       }
       if (next.active && !previousActive) {
-        const preview = consumeSmartAppDevelopmentPreview()
+        const preview = consumeSmartAppDevelopmentPreview(next.draftStore, next.paneKey)
         if (preview) {
           const viewId = crypto.randomUUID()
           const tab = next.openBrowserTab(null, undefined, {
