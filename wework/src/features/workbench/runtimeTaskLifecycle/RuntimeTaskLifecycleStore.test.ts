@@ -335,6 +335,23 @@ describe('RuntimeTaskLifecycleStore', () => {
     )
   })
 
+  test('reconciles a repeated inventory after an address or local admission changes', () => {
+    const store = new RuntimeTaskLifecycleStore('inventory-replay')
+    const work = runtimeWork(task({ running: true, status: 'running', workspacePath: '' }))
+    const workspace = work.projects[0].deviceWorkspaces[0]
+    store.syncRuntimeWork(work)
+    store.syncRuntimeWork(work)
+    store.syncRuntimeWorkspaces([{ ...workspace, workspacePath: '/moved' }])
+    expect(store.getTask(address)?.address.workspacePath).toBe('/moved')
+
+    store.syncRuntimeWork(work)
+    store.syncRuntimeWork(work)
+    store.sendRequested(address)
+    expect(store.getTask(address)?.execution.phase).toBe('starting')
+    store.syncRuntimeWork(work)
+    expect(store.getTask(address)?.execution.phase).toBe('running')
+  })
+
   test('publishes the task snapshot and start transition together', () => {
     const store = new RuntimeTaskLifecycleStore('batched-turn')
     store.syncRuntimeWork(runtimeWork(task()))

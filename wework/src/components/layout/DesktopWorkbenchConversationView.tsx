@@ -93,17 +93,15 @@ const PendingInteractionView = memo(function PendingInteractionView({
 
 export function DesktopWorkbenchConversationView({
   model,
+  showPageTopBar,
 }: {
   model: DesktopWorkbenchPaneRenderModel
+  showPageTopBar: boolean
 }) {
   const {
-    currentRuntimeTask,
-    activeDeviceId,
     activeNewChatRuntime,
-    composerWorkspaceTarget,
-    services,
-    t,
-    devices,
+    paneContext: { currentRuntimeTask, services, t, devices },
+    workspaceTargets: { activeDeviceId, composerWorkspaceTarget },
   } = model
   const requestedDeviceId = currentRuntimeTask?.deviceId ?? activeDeviceId
   const deviceId = findWorkbenchDevice(devices, requestedDeviceId)?.device_id ?? requestedDeviceId
@@ -123,15 +121,17 @@ export function DesktopWorkbenchConversationView({
   )
   return (
     <ComposerCatalogContext.Provider value={catalog}>
-      <DesktopWorkbenchConversationSurface model={model} />
+      <DesktopWorkbenchConversationSurface model={model} showPageTopBar={showPageTopBar} />
     </ComposerCatalogContext.Provider>
   )
 }
 
 function DesktopWorkbenchConversationSurface({
   model,
+  showPageTopBar,
 }: {
   model: DesktopWorkbenchPaneRenderModel
+  showPageTopBar: boolean
 }) {
   const issueShareRef = useRef<TaskIssueShareHandle>(null)
   const conversationFindSurfaceRef = useRef<HTMLDivElement>(null)
@@ -142,22 +142,7 @@ function DesktopWorkbenchConversationSurface({
     activeLocalHarnessSession,
     onLocalHarnessSessionClose,
     onLocalHarnessSessionExit,
-    paneActive,
-    showComposerProjectMenuAction,
-    alwaysShowComposerToolbar,
-    paneVisible,
-    experimentalFeaturesEnabled,
-    workspaceFileApi,
-    upgradingDevices,
-    upgradeDevice,
-    services,
-    t,
-    currentRuntimeTask,
-    currentProject,
-    currentRuntimeProjectWork,
-    paneModelChat,
     turnNavigationPortalTarget,
-    paneSession,
     setLocalHarnessModelKeys,
     localHarnessPreferences,
     centralHarnessStarting,
@@ -165,48 +150,14 @@ function DesktopWorkbenchConversationSurface({
     setCentralHarnessError,
     pendingSupervisorConfig,
     eventSubscriptionScope,
-    connectionEventSubscriptions,
     refreshCurrentEventSubscription,
     cancelCurrentEventSubscription,
     eventCancellationUnsupported,
     activeDeviceUnavailable,
-    deviceApi,
-    runtimeTaskSummary,
-    cloudProjectMentionCandidates,
-    handleSelectCloudProject,
-    openIssueExecutionSource,
-    cloudMentionSource,
-    issueExecutionReadOnly,
-    mcpAppConversationServices,
-    supervisor,
-    defaultEmbeddedBrowserLabel,
     supervisorFeatureAvailable,
-    connectorAuthCard,
     submitPaneInput,
-    resolveTaskSupervisorSuggestion,
-    isBootstrapping,
-    devices,
-    runtimeTaskWorkspacePath,
-    rightPanelExpanded,
     setRightPanelExpanded,
-    workbenchScrollRef,
-    workbenchScrollbarRef,
-    conversationSurfaceRef,
-    chatColumnWidth,
-    chatColumnMaxWidth,
-    chatViewportLockedWidth,
-    environmentInfoPanelSpacerActive,
-    openSupervisorDialog,
-    temporaryChatExpanded,
-    chatContentResizing,
-    activeDeviceId,
-    composerWorkspaceTarget,
-    conversationImageTarget,
-    selectedHarnessPreference,
-    harnessModelOptions,
-    selectedHarnessModel,
     activeNewChatRuntime,
-    activeNewChatLauncher,
     conversationToolLabel,
     selectedToolId,
     conversationTools,
@@ -221,10 +172,7 @@ function DesktopWorkbenchConversationSurface({
     requiresConversationToolSelection,
     showToolRequiredModelOverride,
     selectedConversationToolUnavailable,
-    activeHarnessDisplayError,
-    submitWorkbenchInput,
     canLaunchParallelTasks,
-    workbenchTitle,
     pendingRequestUserInput,
     paneQueuedMessages,
     paneGuidanceMessages,
@@ -242,26 +190,84 @@ function DesktopWorkbenchConversationSurface({
     composerDisabled,
     inlineComposerDisabledReason,
     projectChatWithModelSelectorSignal,
-    projectWork,
     emptyProjectWork,
     popoutComposerPlaceholder,
     selectTaskSuggestion,
-    openSubagentConversation,
     projectSpaceContext,
     addSelectionToConversation,
-    askSelectionInSidebar,
-    focusComposerFromConversationClick,
-    openAssistantPlan,
-    openWorkspaceFileFromMessage,
-    openLocalSkillFile,
-    fileChangesDiffPreviewDisabledSubtaskId,
     pauseCurrentResponse,
     compactCurrentContext,
     setCurrentGoal,
     pauseCurrentGoal,
     resumeCurrentGoal,
     clearCurrentGoal,
-    showPageTopBar,
+    paneContext: {
+      paneActive,
+      showComposerProjectMenuAction,
+      alwaysShowComposerToolbar,
+      paneVisible,
+      experimentalFeaturesEnabled,
+      workspaceFileApi,
+      upgradingDevices,
+      upgradeDevice,
+      services,
+      t,
+      currentRuntimeTask,
+      currentProject,
+      currentRuntimeProjectWork,
+      paneModelChat,
+      paneSession,
+      connectionEventSubscriptions,
+      deviceApi,
+      runtimeTaskSummary,
+      cloudProjectMentionCandidates,
+      handleSelectCloudProject,
+      openIssueExecutionSource,
+      cloudMentionSource,
+      issueExecutionReadOnly,
+      mcpAppConversationServices,
+      supervisor,
+      defaultEmbeddedBrowserLabel,
+      isBootstrapping,
+      devices,
+      runtimeTaskWorkspacePath,
+      workbenchTitle,
+      projectWork,
+    },
+    conversationActions: { connectorAuthCard, resolveTaskSupervisorSuggestion },
+    panelSnapshot: { rightPanelExpanded },
+    paneLayout: {
+      workbenchScrollRef,
+      workbenchScrollbarRef,
+      conversationSurfaceRef,
+      chatColumnWidth,
+      chatColumnMaxWidth,
+      chatViewportLockedWidth,
+      environmentInfoPanelSpacerActive,
+      openSupervisorDialog,
+      temporaryChatExpanded,
+      chatContentResizing,
+    },
+    workspaceTargets: { activeDeviceId, composerWorkspaceTarget, conversationImageTarget },
+    harnessActions: {
+      selectedHarnessPreference,
+      harnessModelOptions,
+      selectedHarnessModel,
+      activeNewChatLauncher,
+      activeHarnessDisplayError,
+      submitWorkbenchInput,
+    },
+    panelActions: {
+      openSubagentConversation,
+      askSelectionInSidebar,
+      focusComposerFromConversationClick,
+      openAssistantPlan,
+    },
+    fileActions: {
+      openWorkspaceFileFromMessage,
+      openLocalSkillFile,
+      fileChangesDiffPreviewDisabledSubtaskId,
+    },
   } = model
   const openConversationWorkspaceFile = useStableEvent(openWorkspaceFileFromMessage)
   const openConversationSubagent = useStableEvent(openSubagentConversation)
@@ -862,7 +868,7 @@ function DesktopWorkbenchConversationSurface({
                                   />
                                 )}
                                 <BrowserMentionChatInput
-                                  browserStates={model.browserStates}
+                                  browserStates={model.panelSnapshot.browserStates}
                                   draftEditorReadyRef={model.bindDraftEditor}
                                   alwaysShowComposerToolbar={alwaysShowComposerToolbar}
                                   autoFocus
@@ -1023,7 +1029,7 @@ function DesktopWorkbenchConversationSurface({
                       className="mb-3"
                     />
                     <BrowserMentionChatInput
-                      browserStates={model.browserStates}
+                      browserStates={model.panelSnapshot.browserStates}
                       draftEditorReadyRef={model.bindDraftEditor}
                       alwaysShowComposerToolbar={alwaysShowComposerToolbar}
                       showProjectWorkBar={presentation !== 'popout'}
