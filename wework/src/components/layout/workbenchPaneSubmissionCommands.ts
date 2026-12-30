@@ -13,7 +13,11 @@ import {
   readSequenceAdmission,
 } from '@/features/workbench/runtimeMessageSequenceAdmission'
 import { hasPendingRuntimeMessageSequence } from '@/features/workbench/runtimeMessageSequenceStore'
-import { hasWaitingSequenceFollowers } from '@/features/workbench/runtimeConversationCache'
+import {
+  cacheRuntimeConversationQueuedMessages,
+  getRuntimeConversationQueuedMessages,
+  hasWaitingSequenceFollowers,
+} from '@/features/workbench/runtimeConversationCache'
 import { getRuntimeConversationQueueController } from '@/features/workbench/runtimeConversationQueueController'
 import { runtimeTaskLifecycleTransitionChanged } from '@/features/workbench/runtimeTaskLifecycle'
 
@@ -56,6 +60,37 @@ import {
 } from './workbenchPaneSessionHelpers'
 import type { RuntimePaneSendOptions } from './workbenchPaneSessionTypes'
 import type { PaneCommandContext } from './workbenchPaneCommandContext'
+import { readUnsentCodeComments, returnCodeComments } from './returnedCodeComments'
+
+// Capture the disappearing task once. Parallel launches determine later whether the
+// original submission also needs restoring, or only its unsent follow-ups.
+function takePendingInput(frame: PaneCommandContext['frame'], address: RuntimeTaskAddress) {
+  const { draftStore, projectChat, moveGoalDraftToScope, inputScopeKey } = frame
+  const scope = getRuntimeTaskChatScopeKey(address)
+  const queued = getRuntimeConversationQueuedMessages(address)
+  const draft = draftStore.read(scope).value
+  const texts = queued.map(
+    message => message.imageMarkupDraftText ?? message.displayContent ?? message.content
+  )
+  texts.push(draft)
+  const selected = projectChat.captureAttachmentsForScope(scope)
+  const attachments = [...queued.flatMap(message => message.attachments ?? []), ...selected]
+  const comments = [
+    ...queued.flatMap(message => message.codeComments ?? []),
+    ...readUnsentCodeComments(draftStore, scope),
+  ]
+  if (queued.length) cacheRuntimeConversationQueuedMessages(address, [])
+  if (selected.length) projectChat.resetAttachmentsForScope(scope)
+  draftStore.discard(scope)
+  moveGoalDraftToScope(scope, draft.trim() ? inputScopeKey : null)
+  return {
+    texts,
+    attachments,
+    comments,
+    goal: queued.some(message => message.runtimeGoalRequest),
+    hasInput: texts.some(text => text.trim()) || attachments.length > 0 || comments.length > 0,
+  }
+}
 
 function createBlankDraftMessageLifecycle(
   optimisticMessage: WorkbenchMessage & { role: 'user' },
@@ -116,7 +151,6 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       inputScopeKey,
       lifecycleStore,
       pendingGoalState,
-      addExistingAttachmentForScope,
       projectChat,
       projectId,
       queuedMessageBusyBlocks,
@@ -166,16 +200,10 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       if (!standalone) resetDraftAttachments()
     }
     const submittedAttachmentSourceId = standalone ? options.draftAttachmentSourceId : undefined
-    const restoreAttachments = (
-      scope: string,
-      attachments: ReturnType<typeof captureAttachments>
-    ) => {
-      if (standalone) return
-      // resetAttachments revokes blob preview URLs before async delivery; strip dead object URLs
-      // so restored image badges reload from local_path or remote attachment download.
-      persistAttachmentReferences(attachments).forEach(attachment =>
-        addExistingAttachmentForScope(scope, attachment)
-      )
+    const submissionFrame = sessionOwner.frame
+    let pending: ReturnType<typeof takePendingInput> | undefined
+    const takeNewerInput = (address: RuntimeTaskAddress) => {
+      pending = takePendingInput(submissionFrame, address)
     }
     const reportScopeError = (scopeKey: string, cause: unknown) => {
       const message =
@@ -235,17 +263,6 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
         edits: submittedDraftEditVersion,
       })
     }
-    const restoreSubmittedInput = (scopeKey: string, value: string) => {
-      if (standalone) return
-      const revision = restoreRevisions.get(scopeKey)
-      if (
-        revision &&
-        getInputRevisionForScope(scopeKey) === revision.shared &&
-        (sessionOwner.live.draftEditVersions.get(scopeKey) ?? 0) === revision.edits
-      ) {
-        replaceInputForScope(scopeKey, value)
-      }
-    }
     const currentAttachments = options.standaloneAttachments
       ? includeDraftAttachmentGroup({
           submittedAttachments: options.standaloneAttachments,
@@ -253,6 +270,33 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
           sourceAttachmentId: submittedAttachmentSourceId,
         })
       : captureAttachments()
+    const restoreSubmission = (scope: string, original?: string) => {
+      const restoreOriginal = original !== undefined && !standalone
+      if (pending) {
+        draftStore.recover(scope, restoreOriginal ? original : '', pending.texts)
+      } else if (restoreOriginal) {
+        const revision = restoreRevisions.get(scope)
+        if (
+          revision &&
+          getInputRevisionForScope(scope) === revision.shared &&
+          (sessionOwner.live.draftEditVersions.get(scope) ?? 0) === revision.edits
+        ) {
+          replaceInputForScope(scope, original)
+        }
+      }
+      if (original !== undefined && (pending || (sequenceAdmission && scope === inputScopeKey))) {
+        returnCodeComments(draftStore, scope, codeCommentContexts)
+      }
+      const attachments = restoreOriginal ? currentAttachments : []
+      projectChat.mergeAttachmentsForScope(
+        scope,
+        persistAttachmentReferences([...attachments, ...(pending?.attachments ?? [])])
+      )
+      if (!pending) return
+      returnCodeComments(draftStore, scope, pending.comments)
+      if (pending.goal) setGoalDraftActiveForScope(scope, true)
+      if (original !== undefined || pending.hasInput) options.onRuntimeTaskSubmissionRestored?.()
+    }
     const hasCodeComments = codeCommentContexts.length > 0
     const paneIsBusy = readCurrentPaneBusy()
     // Guidance and interruption deliberately address an active turn.
@@ -365,8 +409,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
           }))
           setQueuedMessages(messages => messages.filter(message => message.id !== baseMessage.id))
           if (!response.accepted) {
-            restoreSubmittedInput(inputScopeKey, submittedInput)
-            restoreAttachments(inputScopeKey, currentAttachments)
+            restoreSubmission(inputScopeKey, submittedInput)
             setError(formatOperationError(response, i18n.t('workbench.goal_set_failed')))
             return false
           }
@@ -400,8 +443,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
           setGoalDraftActive(false)
           clearCodeCommentsAfterCommit('send_success', codeCommentContexts)
         } else {
-          restoreSubmittedInput(inputScopeKey, submittedInput)
-          restoreAttachments(inputScopeKey, currentAttachments)
+          restoreSubmission(inputScopeKey, submittedInput)
           setErrorForScope(inputScopeKey, sendError ?? i18n.t('workbench.project_chat_send_failed'))
         }
         return result.accepted
@@ -482,7 +524,8 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
               seededMessages: summarizeWorkbenchMessages([optimisticMessage]),
             })
           },
-          onRuntimeTaskOptimisticRemoved: () => {
+          onRuntimeTaskOptimisticRemoved: address => {
+            takeNewerInput(address)
             draftMessage.remove()
             errorScopeKey = inputScopeKey
             submissionScopeKey = inputScopeKey
@@ -493,8 +536,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
         if (seededGoalAddress) {
           clearRuntimePaneGoalSeed(seededGoalAddress, sessionOwner.ownerKey)
         }
-        restoreSubmittedInput(submissionScopeKey, submittedInput)
-        restoreAttachments(submissionScopeKey, currentAttachments)
+        restoreSubmission(submissionScopeKey, submittedInput)
         setGoalDraftActiveForScope(submissionScopeKey, true)
         setPendingGoalState(null)
         if (!reportedError) {
@@ -531,8 +573,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
         if (seededGoalAddress) {
           clearRuntimePaneGoalSeed(seededGoalAddress, sessionOwner.ownerKey)
         }
-        restoreSubmittedInput(submissionScopeKey, submittedInput)
-        restoreAttachments(submissionScopeKey, currentAttachments)
+        restoreSubmission(submissionScopeKey, submittedInput)
         setGoalDraftActiveForScope(submissionScopeKey, true)
         setPendingGoalState(null)
       }
@@ -761,7 +802,8 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
               seededMessages: summarizeWorkbenchMessages([optimisticMessage]),
             })
           },
-          onRuntimeTaskOptimisticRemoved: () => {
+          onRuntimeTaskOptimisticRemoved: address => {
+            takeNewerInput(address)
             draftMessage.remove()
             errorScopeKey = inputScopeKey
             submissionScopeKey = inputScopeKey
@@ -772,8 +814,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       } catch (error) {
         if (!parallelLaunches.length) {
           draftMessage.remove()
-          restoreSubmittedInput(submissionScopeKey, visibleSubmittedInput)
-          restoreAttachments(submissionScopeKey, currentAttachments)
+          restoreSubmission(submissionScopeKey, visibleSubmittedInput)
           if (!reportedError) reportScopeError(errorScopeKey, error)
           throw error
         }
@@ -811,7 +852,11 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
           const scope = addresses[0] ? getRuntimeTaskChatScopeKey(addresses[0]) : errorScopeKey
           setErrorForScope(scope, errors.join('\n'))
         }
-        if (!sent && addresses.length) return true
+        if (!sent && addresses.length) {
+          // The other tasks carry the submission. Only a newer draft still needs its selection.
+          restoreSubmission(inputScopeKey)
+          return true
+        }
       }
       if (sent) {
         if (!isRuntimeTaskAddress(sent)) {
@@ -840,8 +885,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
         if (!sequenceAdmission) clearCodeCommentsAfterCommit('send_success', codeCommentContexts)
       } else {
         draftMessage.remove()
-        restoreSubmittedInput(submissionScopeKey, visibleSubmittedInput)
-        restoreAttachments(submissionScopeKey, currentAttachments)
+        restoreSubmission(submissionScopeKey, visibleSubmittedInput)
       }
       return Boolean(sent)
     }
@@ -854,8 +898,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       if (paneIsBusy && options.interruptWhenBusy) {
         const sent = await interruptAndSendQueuedMessage(queuedMessage)
         if (!sent) {
-          restoreSubmittedInput(inputScopeKey, submittedInput)
-          restoreAttachments(inputScopeKey, currentAttachments)
+          restoreSubmission(inputScopeKey, submittedInput)
         } else {
           clearCodeCommentsAfterCommit('send_success', codeCommentContexts)
         }
@@ -899,8 +942,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       setQueuedMessages(messages => [...messages, queuedMessage])
       clearCodeCommentsAfterCommit('send_success', codeCommentContexts)
     } else {
-      restoreSubmittedInput(inputScopeKey, submittedInput)
-      restoreAttachments(inputScopeKey, currentAttachments)
+      restoreSubmission(inputScopeKey, submittedInput)
       setErrorForScope(inputScopeKey, sendError ?? i18n.t('workbench.project_chat_send_failed'))
     }
     return result.accepted || (!handoff && isRuntimeTaskBusyError(sendError))
