@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { readFile, readdir, stat, rm, writeFile, mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
+import { fetchLocalRuntime } from './runtime-request.mjs'
 import {
   extractZipFixture,
   createZipFixture,
@@ -307,4 +308,60 @@ export async function createLocalDshPlugin(resultDir) {
   )
   await writeFile(join(pluginPath, 'cordis.patch.yml'), '[]\n')
   return pluginPath
+}
+
+export async function dshRequest(control, baseUrl, method, payload) {
+  const response = await fetchLocalRuntime(
+    control,
+    new URL(`api/${method}`, normalizeBaseUrl(baseUrl)),
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        type: 'client-request',
+        rpcId: randomUUID(),
+        method,
+        payload: { args: payload },
+      }),
+      timeoutMs: 60_000,
+    }
+  )
+  assert.equal(response.ok, true, `DSH ${method} returned HTTP ${response.status}`)
+  const message = await response.json()
+  assert.equal(message.type, 'server-response', `DSH ${method} returned an unexpected message`)
+  assert.equal(
+    message.result.ok,
+    true,
+    `DSH ${method} failed: ${JSON.stringify(message.result.error)}`
+  )
+  return message.result.value
+}
+
+function normalizeBaseUrl(baseUrl) {
+  return baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`
+}
+
+export async function waitForDshValue(
+  read,
+  accept,
+  timeoutMs,
+  message = 'DSH did not expose the expected model providers'
+) {
+  const startedAt = Date.now()
+  let lastError = null
+  while (Date.now() - startedAt < timeoutMs) {
+    try {
+      const value = await read()
+      if (accept(value)) return value
+    } catch (error) {
+      lastError = error
+    }
+    await delay(200)
+  }
+  if (lastError) throw lastError
+  throw new Error(message)
+}
+
+export function delay(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms))
 }

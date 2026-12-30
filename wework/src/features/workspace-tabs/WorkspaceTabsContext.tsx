@@ -15,6 +15,7 @@ import {
 import {
   createWorkspaceTab,
   dispatchWorkspaceTabsClosed,
+  workspaceTabParams,
   workspaceTabRoute,
   type WorkspaceTab,
   type WorkspaceTabKind,
@@ -37,6 +38,7 @@ import { getAppPreferences } from '@/desktop/appPreferences'
 import { fixedWorkspaceTabPreference, saveFixedWorkspaceTabs } from './fixedWorkspaceTabs'
 import { findRuntimeTaskTab, navigateWorkspaceTab } from './workspaceNavigation'
 import { acceptWorkspaceTabTransfer } from './workspaceTabTransfer'
+import { namedWorkspaceTab } from './workspaceTabTitles'
 
 export function WorkspaceTabsProvider(props: WorkspaceTabsProviderProps) {
   return <WorkspaceTabsSession key={props.storageScope} {...props} />
@@ -134,7 +136,7 @@ function WorkspaceTabsSession({ children, ...options }: WorkspaceTabsProviderPro
     (tabId: string, updates?: Partial<Pick<WorkspaceTab, 'title' | 'contentRoute'>>) => {
       const tab = workspaceTabForId(state.tabs, tabId)
       if (!tab) return
-      const updated = { ...tab, ...updates }
+      const updated = { ...namedWorkspaceTab(tab), ...updates }
       flushSync(() => {
         resumeHarnessAppTab(updated.contentRoute)
         dispatch({ type: 'select', tabId, updates })
@@ -263,7 +265,7 @@ function WorkspaceTabsSession({ children, ...options }: WorkspaceTabsProviderPro
     const tab = closedTabs[0]
     if (!tab) return
     const restored = workspaceTabForId(tabs, tab.id)
-      ? { ...tab, id: `${tab.kind}-${crypto.randomUUID()}` }
+      ? { ...namedWorkspaceTab(tab), id: `${tab.kind}-${crypto.randomUUID()}` }
       : tab
     flushSync(() => {
       resumeHarnessAppTab(restored.contentRoute)
@@ -277,7 +279,24 @@ function WorkspaceTabsSession({ children, ...options }: WorkspaceTabsProviderPro
       const current = store.getSnapshot()
       const currentTab = workspaceTabForId(current.tabs, tabId)
       if (!currentTab) return
-      const updated = { ...currentTab, ...updates }
+      if (
+        currentTab.contentRoute.startsWith('/app/harness-') &&
+        updates.title !== undefined &&
+        updates.contentRoute === undefined
+      ) {
+        if (namedWorkspaceTab(currentTab).title === updates.title) return
+        store.renameTab(currentTab, updates.title)
+        if (tabId !== current.activeTabId) return
+        // Keep the active history entry current without broadcasting navigation
+        // or replacing the settings route temporarily covering this tab.
+        const url = new URL(window.location.href)
+        if (url.searchParams.get(workspaceTabParams.id) === tabId) {
+          url.searchParams.set(workspaceTabParams.title, updates.title)
+          window.history.replaceState(window.history.state, '', url)
+        }
+        return
+      }
+      const updated = { ...namedWorkspaceTab(currentTab), ...updates }
       flushSync(() => dispatch({ type: 'update', tabId, updates }))
       if (tabId === current.activeTabId) replaceTo(workspaceTabRoute(updated))
     },

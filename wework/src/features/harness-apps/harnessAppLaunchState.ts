@@ -1,5 +1,7 @@
 import { useCallback, useSyncExternalStore } from 'react'
 import type { HarnessAppInstallation } from '@/api/local/harnessApps'
+import { harnessAppInstallationIdFromPath } from '../../../electron/src/shared/smart-app-route'
+export { harnessAppInstallationIdFromPath }
 
 export interface HarnessAppLaunchState {
   status: 'starting' | 'failed' | 'stopped'
@@ -78,11 +80,6 @@ export function failHarnessAppLaunch(installationId: string, error: string): voi
 
 export function completeHarnessAppLaunch(installation: HarnessAppInstallation): void {
   updateHarnessAppTabState(installation.id, { installation, launch: null })
-}
-
-export function harnessAppInstallationIdFromPath(path: string): string | null {
-  const match = path.match(/^\/app\/harness-([^/]+)$/)
-  return match ? decodeURIComponent(match[1]) : null
 }
 
 export function subscribeHarnessAppTab(installationId: string, listener: () => void) {

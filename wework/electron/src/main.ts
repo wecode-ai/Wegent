@@ -256,6 +256,7 @@ import {
   loadTrustedIsolatedSurfacePolicies,
 } from './host/isolated-surface-security.js'
 import { resolveDshAppRoute } from './host/dsh-app-route.js'
+import { SmartAppWindows } from './host/smart-app-windows.js'
 import { BrowserAnnotationController } from './host/browser-annotation-controller.js'
 import { LogRetentionService, type LogCleanupResult } from './runtime/log-retention.js'
 import {
@@ -414,6 +415,7 @@ void mainProcessLog.setPath(join(app.getPath('logs'), 'wework-main.log')).catch(
   console.warn('[logs] failed to open main process log', error)
 })
 const workspaceWindows = new Map<string, BrowserWindow>()
+const smartAppWindows = new SmartAppWindows()
 const mcpAppCleanups = new Set<() => Promise<void>>()
 let mcpAppRuntime: McpAppRuntime | null = null
 let cloudModelRuntime: CloudModelRuntime | null = null
@@ -1141,6 +1143,7 @@ function registerDshWindowLabel(contents: WebContents, label: string): void {
   contents.once('destroyed', () => {
     clearWindowBrowserState()
     dshWindowLabels.delete(contents.id)
+    if (label === 'main') smartAppWindows.close(contents.id)
   })
 }
 
@@ -1435,6 +1438,8 @@ async function openWorkspaceWindow(input: {
   workspaceWindows.set(input.label, workspaceWindow)
   secureDshContents(workspaceWindow.webContents, dshUrl)
   registerDshWindowLabel(workspaceWindow.webContents, input.label)
+  const contentsId = workspaceWindow.webContents.id
+  smartAppWindows.reserve(contentsId, target)
   observeWorkbenchWindowActivity(workspaceWindow)
   // Only a user close returns pinned tabs. Windows destroyed by shutdown or a
   // runtime restart keep them, even after an earlier close was cancelled: they
@@ -1444,10 +1449,10 @@ async function openWorkspaceWindow(input: {
     closedByUser = !isShuttingDown()
   })
   workspaceWindow.on('closed', () => {
-    if (workspaceWindows.get(input.label) === workspaceWindow) {
-      if (closedByUser) void returnWindowTabsToMain(input.label)
-      workspaceWindows.delete(input.label)
-    }
+    const registered = workspaceWindows.get(input.label) === workspaceWindow
+    if (registered) workspaceWindows.delete(input.label)
+    if (registered && closedByUser) void returnWindowTabsToMain(input.label, contentsId)
+    else smartAppWindows.close(contentsId)
     menuCapabilities.delete(input.label)
     syncApplicationMenuCapabilities()
   })
@@ -1463,12 +1468,28 @@ async function openWorkspaceWindow(input: {
   }
 }
 
-async function returnWindowTabsToMain(windowLabel: string): Promise<void> {
+async function returnWindowTabsToMain(windowLabel: string, contentsId: number): Promise<void> {
   try {
     const updated = await requiredPreferences().returnWindowTabs(windowLabel)
-    if (updated) desktopHostEvents.publish('preferences.changed', updated)
+    if (updated) {
+      if (mainWindow && !mainWindow.isDestroyed())
+        smartAppWindows.returnPinned(
+          contentsId,
+          mainWindow.webContents.id,
+          updated.fixedWorkspaceTabs
+        )
+      desktopHostEvents.publish('preferences.changed', updated)
+    }
   } catch (error) {
     console.error(`[workspace-window] failed to return pinned tabs from ${windowLabel}`, error)
+  } finally {
+    notifyUnusedSmartApps(smartAppWindows.close(contentsId))
+  }
+}
+
+function notifyUnusedSmartApps(unused: string[]): void {
+  if (unused.length && mainWindow && !mainWindow.isDestroyed() && !isShuttingDown()) {
+    mainWindow.webContents.send('window:smart-apps-unused', unused)
   }
 }
 
@@ -2594,6 +2615,36 @@ function installIpc(): void {
       return
     }
     embeddedBrowser?.openTargets.update(label, id, target)
+  })
+  ipcMain.handle('window:smart-app', (event, action: unknown, installationId: unknown) => {
+    const label = dshWindowLabels.get(event.sender.id)
+    if (
+      !desktopRuntime ||
+      !label ||
+      (label !== 'main' && !label.startsWith('workspace-')) ||
+      labeledWindow(label)?.webContents !== event.sender ||
+      event.senderFrame !== event.sender.mainFrame ||
+      new URL(event.senderFrame.url).origin !== new URL(desktopRuntime.coreDshUrl()).origin
+    )
+      throw new Error('Invalid Smart app window operation')
+    if (action === 'restore') {
+      if (
+        !Array.isArray(installationId) ||
+        !installationId.every(id => typeof id === 'string' && id.trim())
+      )
+        throw new Error('Invalid Smart app window snapshot')
+      notifyUnusedSmartApps(smartAppWindows.restore(event.sender.id, new Set(installationId)))
+      return
+    }
+    if (typeof installationId !== 'string' || !installationId.trim())
+      throw new Error('Invalid Smart app ID')
+    if (action === 'retain') {
+      smartAppWindows.retain(event.sender.id, installationId)
+      return true
+    }
+    if (action === 'release') return smartAppWindows.release(event.sender.id, installationId)
+    if (action === 'unused' && label === 'main') return smartAppWindows.unused(installationId)
+    throw new Error('Unknown Smart app window operation')
   })
   ipcMain.handle('window:get-workbench-activity', event => {
     if (!dshWindowLabels.has(event.sender.id) || event.senderFrame !== event.sender.mainFrame)

@@ -1,4 +1,5 @@
 import { WorkspaceTabContextMenu } from './WorkspaceTabContextMenu'
+import { useNamedWorkspaceTab } from './workspaceTabTitles'
 import {
   DEFAULT_AVAILABLE_KINDS,
   showUnifiedTabStrip,
@@ -87,7 +88,7 @@ function PendingWorkspaceTabButton(props: WorkspaceTabButtonProps) {
 function WorkspaceTabButton({
   unified,
   main,
-  tab,
+  tab: sourceTab,
   active,
   draggedTabId,
   onDragStartTab,
@@ -98,6 +99,7 @@ function WorkspaceTabButton({
   issueAssignmentCount,
   interactions,
 }: WorkspaceTabButtonProps & { interactions?: ReturnType<typeof useRuntimeInteractions> }) {
+  const tab = useNamedWorkspaceTab(sourceTab)
   const { t } = useTranslation('common')
   const { selectTab, closeTab } = useWorkspaceTabs()
   const [path, search = ''] = tab.contentRoute.split('?', 2)

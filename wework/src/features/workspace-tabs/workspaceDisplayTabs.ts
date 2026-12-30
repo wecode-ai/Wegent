@@ -4,6 +4,7 @@ import {
   INTERACTIONS_TAB_ID,
 } from '@/features/notifications/RuntimeInteractionsContext'
 import type { WorkspaceTab, WorkspaceTabKind } from './workspaceTabs'
+import { harnessAppInstallationIdFromPath } from '../../../electron/src/shared/smart-app-route'
 
 export const DEFAULT_AVAILABLE_KINDS: WorkspaceTabKind[] = ['task', 'board', 'agent', 'auxiliary']
 
@@ -32,6 +33,7 @@ interface TabIndex {
   independent: Map<string, WorkspaceTab>
   main: Map<string, WorkspaceTab>
   extra: WorkspaceTab[]
+  installations: Set<string>
   launcher?: WorkspaceTab
 }
 
@@ -50,9 +52,14 @@ function indexTabs(tabs: readonly WorkspaceTab[]) {
     independent: new Map(),
     main: new Map(),
     extra: [],
+    installations: new Set(),
   }
   for (const tab of tabs) {
     index.byId.set(tab.id, tab)
+    if (tab.contentRoute.startsWith('/app/harness-')) {
+      const id = harnessAppInstallationIdFromPath(tab.contentRoute.split(/[?#]/, 1)[0])
+      if (id) index.installations.add(id)
+    }
     if (!index.byRoute.has(tab.contentRoute)) index.byRoute.set(tab.contentRoute, tab)
     if (tab.kind !== 'task' && tab.kind !== 'board') continue
     // Some tool routes use a task provider without being a task view.
@@ -76,6 +83,10 @@ function indexTabs(tabs: readonly WorkspaceTab[]) {
   }
   indexes.set(tabs, index)
   return index
+}
+
+export function workspaceAppInstallations(tabs: readonly WorkspaceTab[]): ReadonlySet<string> {
+  return indexTabs(tabs).installations
 }
 
 export function primaryWorkspaceTab(tabs: readonly WorkspaceTab[], kind: MainKind) {

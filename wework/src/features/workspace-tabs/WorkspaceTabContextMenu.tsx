@@ -13,6 +13,7 @@ import {
 } from '@/desktop/appPreferences'
 import { useAppPreferencesState } from '@/features/app-preferences/useAppPreferencesState'
 import { getDesktopWindowLabel } from '@/lib/runtime-environment'
+import { namedWorkspaceTab } from './workspaceTabTitles'
 import { ActionMenu } from '@wegent/collaboration/controls/ActionMenu'
 import {
   fixedWorkspaceTabPreference,
@@ -66,9 +67,11 @@ export function WorkspaceTabContextMenu() {
   useDocumentEvent('keydown', event => {
     if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) showMenu(event)
   })
-  const contextTab = contextMenu ? workspaceTabForId(tabs, contextMenu.tabId) : null
+  const source = contextMenu ? workspaceTabForId(tabs, contextMenu.tabId) : null
+  const contextTab = source && namedWorkspaceTab(source)
   const detachedWindow = getDesktopWindowLabel().startsWith('workspace-')
-  const renameTab = rename && workspaceTabForId(tabs, rename.id)
+  const target = rename && workspaceTabForId(tabs, rename.id)
+  const renameTab = target && namedWorkspaceTab(target)
   if (
     rename &&
     (renameTab?.contentRoute !== rename.contentRoute || renameTab.title !== rename.title)

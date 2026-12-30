@@ -1,5 +1,6 @@
 import { resolveDshRoute } from '@/features/dsh-runtime/dshRoutes'
 import { getDshApps } from '@/features/dsh-runtime/dshApps'
+import { namedWorkspaceTab } from './workspaceTabTitles'
 
 export type WorkspaceTabKind = 'task' | 'board' | 'agent' | 'auxiliary'
 
@@ -138,7 +139,7 @@ export function workspaceTabRoute(tab: WorkspaceTab): string {
   const separator = tab.contentRoute.includes('?') ? '&' : '?'
   const params = new URLSearchParams()
   params.set(WORKSPACE_TAB_PARAM, tab.id)
-  params.set(WORKSPACE_TAB_TITLE_PARAM, tab.title)
+  params.set(WORKSPACE_TAB_TITLE_PARAM, namedWorkspaceTab(tab).title)
   return `${tab.contentRoute}${separator}${params.toString()}`
 }
 
@@ -162,7 +163,7 @@ export function persistWorkspaceTabs(
     workspaceTabsStorageKey(scope),
     JSON.stringify({
       activeTabId,
-      tabs,
+      tabs: tabs.map(namedWorkspaceTab),
       focused: focused || undefined,
     })
   )

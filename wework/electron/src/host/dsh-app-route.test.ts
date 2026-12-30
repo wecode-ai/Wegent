@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import { resolveDshAppRoute } from './dsh-app-route.js'
+import { SmartAppWindows } from './smart-app-windows.js'
 
 describe('resolveDshAppRoute', () => {
   test.each([
@@ -26,5 +27,37 @@ describe('resolveDshAppRoute', () => {
     ).toBe(
       'http://127.0.0.1:8000/wework/app/todo?projectId=project-1&workspaceTab=board-1#activity'
     )
+  })
+})
+
+describe('Smart app window ownership', () => {
+  test('releases an installation only after its last owning window closes', () => {
+    const windows = new SmartAppWindows()
+    const main = 1
+    for (const detached of [2, 3]) {
+      windows.retain(main, 'canvas')
+      windows.reserve(
+        detached,
+        resolveDshAppRoute('https://example.test', '/app/harness-can%76as?workspaceTab=second')
+      )
+      expect(windows.release(main, 'canvas')).toBe(false)
+      expect(windows.unused('canvas')).toBe(false)
+      windows.retain(detached, 'canvas')
+      windows.retain(detached, 'other')
+      expect(windows.release(99, 'canvas')).toBe(false)
+      expect(windows.release(main, 'canvas')).toBe(false)
+      expect(windows.unused('canvas')).toBe(false)
+      expect(windows.restore(detached, new Set(['canvas']))).toEqual(['other'])
+      windows.returnPinned(detached, main, [
+        { kind: 'smart_app', installationId: 'canvas' },
+        { kind: 'smart_app', installationId: 'unrelated' },
+      ])
+      expect(windows.unused('unrelated')).toBe(true)
+      expect(windows.close(detached)).toEqual([])
+      expect(windows.release(detached, 'canvas')).toBe(false)
+      expect(windows.release(main, 'canvas')).toBe(true)
+      expect(windows.release(main, 'canvas')).toBe(false)
+      expect(windows.unused('canvas')).toBe(true)
+    }
   })
 })

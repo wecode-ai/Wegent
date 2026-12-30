@@ -1,5 +1,5 @@
 import type { WorkspaceTab } from './workspaceTabs'
-import { synchronizeHarnessAppTabs } from '@/features/harness-apps/synchronizeHarnessAppTabs'
+import { observeHarnessAppTabs } from '@/features/harness-apps/synchronizeHarnessAppTabs'
 
 /** A provider session owns its window's tab transitions independently of React visibility. */
 export function createWorkspaceTabsStore<State extends { tabs: WorkspaceTab[] }, Action>(
@@ -8,16 +8,26 @@ export function createWorkspaceTabsStore<State extends { tabs: WorkspaceTab[] },
   onChange?: (state: State) => void
 ) {
   let state = initialState
+  let apps: ReturnType<typeof observeHarnessAppTabs>
   const listeners = new Set<() => void>()
   const replaceState = (next: State) => {
     const previous = state
     if (next === previous) return
     state = next
-    synchronizeHarnessAppTabs(previous.tabs, next.tabs)
+    if (previous.tabs !== next.tabs) apps?.update(next.tabs)
     onChange?.(next)
     listeners.forEach(listener => listener())
   }
   return {
+    activate() {
+      if (apps) return
+      apps = observeHarnessAppTabs()
+      apps?.update(state.tabs)
+    },
+    deactivate() {
+      apps?.dispose()
+      apps = undefined
+    },
     getSnapshot: () => state,
     isObserved: () => listeners.size > 0,
     replaceState,

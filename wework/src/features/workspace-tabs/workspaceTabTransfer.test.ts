@@ -1,4 +1,10 @@
 import { beforeEach, describe, expect, test } from 'vitest'
+import { createElement } from 'react'
+import { act, render, renderHook } from '@testing-library/react'
+import { RoutingHarness } from './workspaceTabsTestHarness'
+import type { WorkspaceTabsContextValue } from './workspaceTabsContextValue'
+import { persistWorkspaceTabs, workspaceTabRoute, createWorkspaceRouteTab } from './workspaceTabs'
+import { useNamedWorkspaceTab } from './workspaceTabTitles'
 import {
   clearStagedWorkspaceTabTransfer,
   consumeWorkspaceTabTransfer,
@@ -9,6 +15,53 @@ import {
 describe('workspace tab transfer state', () => {
   beforeEach(() => {
     localStorage.clear()
+  })
+
+  test('renames only one canvas without republishing a large window and restores it on reload', () => {
+    const tabs = Array.from({ length: 1024 }, (_, index) =>
+      createWorkspaceRouteTab('auxiliary', '/app/harness-example', 'Canvas', { id: `tab-${index}` })
+    )
+    const last = tabs.at(-1)!
+    persistWorkspaceTabs('context-test', tabs, tabs[0].id)
+    const original = window.location.href
+    window.history.replaceState(null, '', workspaceTabRoute(tabs[0]))
+    let workspace!: WorkspaceTabsContextValue
+    const mount = () =>
+      render(
+        createElement(RoutingHarness, {
+          onContextValue: (value: WorkspaceTabsContextValue) => {
+            workspace = value
+          },
+        })
+      )
+    const view = mount()
+    try {
+      const before = workspace
+      const active = renderHook(() => useNamedWorkspaceTab(before.activeTab))
+      const background = renderHook(() => useNamedWorkspaceTab(before.tabs.at(-1)!))
+      for (const title of ['Draft', 'Canvas', 'Draft', 'Canvas', 'Final', 'Final']) {
+        act(() => workspace.updateTab(last.id, { title }))
+        expect(background.result.current.title).toBe(title)
+        expect(active.result.current.title).toBe('Canvas')
+        expect(workspace).toBe(before)
+      }
+      act(() => workspace.updateTab(tabs[0].id, { title: 'Selected' }))
+      expect(active.result.current.title).toBe('Selected')
+      expect(window.location.search).toContain('workspaceTabTitle=Selected')
+      expect(workspace).toBe(before)
+      active.unmount()
+      background.unmount()
+      view.unmount()
+      const restored = mount()
+      expect(workspace.activeTab.title).toBe('Selected')
+      expect(workspace.tabs.at(-1)?.title).toBe('Final')
+      act(() => workspace.selectTab(last.id))
+      expect(workspace.activeTab.title).toBe('Final')
+      expect(window.location.search).toContain('workspaceTabTitle=Final')
+      restored.unmount()
+    } finally {
+      window.history.replaceState(null, '', original)
+    }
   })
 
   test('stages the live tab draft and consumes it exactly once', () => {

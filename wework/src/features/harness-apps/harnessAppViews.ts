@@ -1,4 +1,5 @@
 import { useMemo, useSyncExternalStore } from 'react'
+import { getDesktopWindowLabel } from '@/lib/runtime-environment'
 import { createHarnessAppLaunchActor, type HarnessAppLaunchRequest } from './harnessAppLaunchActor'
 
 interface HarnessAppView {
@@ -11,7 +12,7 @@ function createGroup(installationId: string) {
   return { launcher: createHarnessAppLaunchActor(installationId), views: new Set<() => void>() }
 }
 
-/** One window/account owns the runtime. Each mounted page owns a distinct WebView. */
+/** Each window supplies one catalog to the shared runtime and a WebView per page. */
 export function createHarnessAppViews() {
   const groups = new Map<string, ReturnType<typeof createGroup>>()
   return (installationId: string) => {
@@ -21,11 +22,12 @@ export function createHarnessAppViews() {
       subscribe(notify: () => void) {
         const group = groups.get(installationId) ?? createGroup(installationId)
         groups.set(installationId, group)
-        // Only the initial view gets the host's capture label. Moving the
+        // Only the first main-window view gets the host's capture label. Moving the
         // catalog provider must never relabel or reload a surviving page.
-        const browserLabel = group.views.size
-          ? `smart-app-view:${crypto.randomUUID()}`
-          : `smart-app:${installationId}`
+        const browserLabel =
+          group.views.size || getDesktopWindowLabel() !== 'main'
+            ? `smart-app-view:${crypto.randomUUID()}`
+            : `smart-app:${installationId}`
         const promote = () => {
           view = { browserLabel, launch: group.launcher, promoted: true }
           notify()

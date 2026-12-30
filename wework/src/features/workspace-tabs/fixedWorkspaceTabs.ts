@@ -4,26 +4,17 @@ import {
   type FixedWorkspaceTabPreference,
 } from '@/desktop/appPreferences'
 import type { WorkspaceTab } from './workspaceTabs'
-
-function harnessAppInstallationId(contentRoute: string): string | null {
-  const pathname = contentRoute.split('?', 1)[0]
-  const prefix = '/app/harness-'
-  if (!pathname.startsWith(prefix)) return null
-  try {
-    return decodeURIComponent(pathname.slice(prefix.length)) || null
-  } catch {
-    return null
-  }
-}
+import { harnessAppInstallationIdFromPath } from '../../../electron/src/shared/smart-app-route'
+import { namedWorkspaceTab } from './workspaceTabTitles'
 
 export function fixedWorkspaceTabPreference(tab: WorkspaceTab): FixedWorkspaceTabPreference {
-  const installationId = harnessAppInstallationId(tab.contentRoute)
+  const installationId = harnessAppInstallationIdFromPath(tab.contentRoute.split(/[?#]/, 1)[0])
   if (installationId) {
     return {
       id: tab.id,
       kind: 'smart_app',
       installationId,
-      title: tab.title,
+      title: namedWorkspaceTab(tab).title,
     }
   }
   return {

@@ -46,6 +46,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { Button } from '@wegent/collaboration/markdown/Button'
 import { PanelsTopLeft } from 'lucide-react'
 import type { WorkspaceTab, WorkspaceTabKind } from '@/features/workspace-tabs/workspaceTabs'
+import { useNamedWorkspaceTab } from '@/features/workspace-tabs/workspaceTabTitles'
 
 interface ChromeTitlebarProps {
   beforeTabs?: ReactNode
@@ -120,7 +121,8 @@ export function ChromeTitlebar(props: ChromeTitlebarProps) {
   )
 }
 
-function FocusedTitlebar({ tab, onExpand }: { tab: WorkspaceTab; onExpand(): void }) {
+function FocusedTitlebar({ tab: sourceTab, onExpand }: { tab: WorkspaceTab; onExpand(): void }) {
+  const tab = useNamedWorkspaceTab(sourceTab)
   const { t } = useTranslation('common')
   const id = getWorkspaceTabPortalTargetId(WORKBENCH_MAIN_HEADER_PORTAL_ID, tab.id)
   const headerRef = usePortalTargetRef(id)
@@ -341,6 +343,7 @@ function WorkspaceTitle({ showTabs }: { showTabs: boolean }) {
   const tabs = useWorkspaceTabs()
   const content = workspaceContentTab(tabs)
   const { t } = useTranslation('common')
+  const title = useNamedWorkspaceTab(content).title
   const id = getWorkspaceTabPortalTargetId(WORKBENCH_MAIN_HEADER_PORTAL_ID, content.id)
   const headerRef = usePortalTargetRef(id)
   const sideId = getWorkspaceTabPortalTargetId(WORKBENCH_SIDE_HEADER_PORTAL_ID, content.id)
@@ -363,7 +366,7 @@ function WorkspaceTitle({ showTabs }: { showTabs: boolean }) {
             <span className="truncate">
               {content.contentRoute.split('?')[0] === '/stand-in'
                 ? t('workbench.assistant_view')
-                : content.title}
+                : title}
             </span>
           )}
         </div>

@@ -44,6 +44,14 @@ contextBridge.exposeInMainWorld('weworkElectronClipboard', {
 })
 
 contextBridge.exposeInMainWorld('weworkElectronLifecycle', {
+  restoreSmartAppWindows: (ids: string[]) => ipcRenderer.invoke('window:smart-app', 'restore', ids),
+  smartAppWindow: (action: string, installationId: string) =>
+    ipcRenderer.invoke('window:smart-app', action, installationId),
+  onSmartAppsUnused: (listener: (ids: string[]) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, ids: string[]) => listener(ids)
+    ipcRenderer.on('window:smart-apps-unused', handler)
+    return () => ipcRenderer.off('window:smart-apps-unused', handler)
+  },
   setBrowserOpenTarget: (id: string, target: unknown) =>
     ipcRenderer.send('window:browser-open-target', id, target),
   getWorkbenchActivity: () => ipcRenderer.invoke('window:get-workbench-activity'),

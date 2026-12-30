@@ -28,6 +28,7 @@ import {
   type WorkspaceTabLabels,
 } from './workspaceTabs'
 import { createWorkspaceTabsStore } from './workspaceTabsStore'
+import { createWorkspaceTabTitles, namedWorkspaceTab } from './workspaceTabTitles'
 import { writeSettingsReturnPath } from './settingsReturnPath'
 interface PersistedWorkspaceTabs {
   activeTabId: string
@@ -129,7 +130,8 @@ function loadPersistedTabs(
   search: string,
   labels: WorkspaceTabLabels,
   fixedTabs: WorkspaceTab[],
-  restoreSessionTabs: boolean
+  restoreSessionTabs: boolean,
+  titles: ReturnType<typeof createWorkspaceTabTitles>
 ): WorkspaceTabsState {
   const location = parseWorkspaceLocation(pathname, search)
   const sessionWindow = scope.startsWith(SESSION_WINDOW_PREFIX) && !fixedTabs.length
@@ -139,7 +141,9 @@ function loadPersistedTabs(
         workspaceTabsStorage(scope).getItem(workspaceTabsStorageKey(scope)) ?? 'null'
       ) as PersistedWorkspaceTabs | null
       if (parsed && Array.isArray(parsed.tabs)) {
-        const tabs = parsed.tabs.filter(validTab).map(tab => normalizePersistedTab(tab, labels))
+        const tabs = parsed.tabs
+          .filter(validTab)
+          .map(tab => titles.restore(normalizePersistedTab(tab, labels)))
         if (tabs.length > 0) {
           const requested = location.tabId
             ? tabs.find(tab => tab.id === location.tabId)
@@ -249,12 +253,13 @@ function reduceTabs(state: WorkspaceTabsState, action: WorkspaceTabsAction): Wor
             ? requested.title
             : (location.tabTitle ?? workspaceTabTitle(kind, location.contentRoute, action.labels))
         if (
-          state.activeTabId === requested.id &&
           requested.kind === kind &&
           requested.title === title &&
           requested.contentRoute === location.contentRoute
         ) {
-          return state
+          return state.activeTabId === requested.id
+            ? state
+            : { ...state, activeTabId: requested.id }
         }
         const updated = {
           ...requested,
@@ -304,8 +309,9 @@ function reduceTabs(state: WorkspaceTabsState, action: WorkspaceTabsAction): Wor
     case 'select': {
       const tab = workspaceTabForId(state.tabs, action.tabId)
       if (!tab) return state
-      const updated = action.updates ? { ...tab, ...action.updates } : tab
-      if (updated.title === tab.title && updated.contentRoute === tab.contentRoute)
+      const current = namedWorkspaceTab(tab)
+      const updated = action.updates ? { ...current, ...action.updates } : current
+      if (updated.title === current.title && updated.contentRoute === current.contentRoute)
         return tab.id === state.activeTabId ? state : { ...state, activeTabId: tab.id }
       return {
         ...state,
@@ -369,7 +375,7 @@ function reduceTabs(state: WorkspaceTabsState, action: WorkspaceTabsAction): Wor
       }
     case 'syncFixed': {
       const fixedIds = new Set(action.tabs.map(tab => tab.id))
-      const currentById = new Map(state.tabs.map(tab => [tab.id, tab]))
+      const currentById = new Map(state.tabs.map(tab => [tab.id, namedWorkspaceTab(tab)]))
       const bootstrapReplacementById = new Map<string, string>()
       const bootstrapByFixedId = new Map<string, WorkspaceTab>()
       if (!state.tabs.some(tab => tab.fixed)) {
@@ -416,7 +422,7 @@ function reduceTabs(state: WorkspaceTabsState, action: WorkspaceTabsAction): Wor
       })
       const ordinaryTabs = state.tabs
         .filter(tab => !fixedIds.has(tab.id) && !bootstrapReplacementById.has(tab.id))
-        .map(tab => (tab.fixed ? { ...tab, fixed: false } : tab))
+        .map(tab => (tab.fixed ? { ...namedWorkspaceTab(tab), fixed: false } : tab))
       const tabs = [...syncedFixedTabs, ...ordinaryTabs]
       const replacedActiveTabId = bootstrapReplacementById.get(state.activeTabId)
       return {
@@ -431,7 +437,7 @@ function reduceTabs(state: WorkspaceTabsState, action: WorkspaceTabsAction): Wor
       return {
         ...state,
         tabs: state.tabs.map(tab =>
-          tab.id === action.tabId ? { ...tab, ...action.updates } : tab
+          tab.id === action.tabId ? { ...namedWorkspaceTab(tab), ...action.updates } : tab
         ),
       }
   }
@@ -439,7 +445,11 @@ function reduceTabs(state: WorkspaceTabsState, action: WorkspaceTabsAction): Wor
 
 type SessionOptions = Omit<WorkspaceTabsProviderProps, 'children'>
 
-function persistSession(state: WorkspaceTabsState, options: SessionOptions): void {
+function persistSession(
+  state: WorkspaceTabsState,
+  options: SessionOptions,
+  titles: ReturnType<typeof createWorkspaceTabTitles>
+): void {
   const { restoreSessionTabs = true, storageScope } = options
   if (!restoreSessionTabs) return
   try {
@@ -448,6 +458,7 @@ function persistSession(state: WorkspaceTabsState, options: SessionOptions): voi
       ? state.activeTabId
       : (tabs[0]?.id ?? '')
     persistWorkspaceTabs(storageScope, tabs, activeTabId, state.focused)
+    titles.saved()
   } catch {
     // Tabs remain usable in memory when persistence is unavailable.
   }
@@ -524,6 +535,7 @@ function projectSession(
 
 /** Own configuration, persistence and navigation for one window/account session. */
 export function createWorkspaceTabsSession(initial: SessionOptions) {
+  const titles = createWorkspaceTabTitles(initial.storageScope)
   let options = initial
   let committedOptions: SessionOptions | null = null
   let startupApplied = false
@@ -543,11 +555,12 @@ export function createWorkspaceTabsSession(initial: SessionOptions) {
       (initial.fixedTabs ?? EMPTY_FIXED_TABS).map(tab =>
         normalizePersistedTab(tab, initial.labels)
       ),
-      initial.restoreSessionTabs ?? true
+      initial.restoreSessionTabs ?? true,
+      titles
     ),
     workspaceTabsReducer,
     state => {
-      persistSession(state, options)
+      persistSession(state, options, titles)
       publishSession()
     }
   )
@@ -642,6 +655,8 @@ export function createWorkspaceTabsSession(initial: SessionOptions) {
       }
     },
     dispatch: store.dispatch,
+    renameTab: (tab: WorkspaceTab, title: string) =>
+      titles.rename(tab, title, options.restoreSessionTabs ?? true),
     getSnapshot: store.getSnapshot,
     isObserved: store.isObserved,
     observe: (requested: SessionOptions) => {
@@ -674,6 +689,7 @@ export function createWorkspaceTabsSession(initial: SessionOptions) {
           projection = { ...projected, navigationRoute: null }
           const unsubscribe = store.subscribe(listener)
           store.replaceState(projected.state)
+          store.activate()
           // A state replacement already notifies both sets of subscribers.
           if (before === projected.state) {
             if (previous?.labels !== requested.labels)
@@ -694,7 +710,7 @@ export function createWorkspaceTabsSession(initial: SessionOptions) {
               previous.restoreSessionTabs !== requested.restoreSessionTabs ||
               previous.storageScope !== requested.storageScope)
           ) {
-            persistSession(projected.state, requested)
+            persistSession(projected.state, requested, titles)
           }
           if (projected.navigationRoute) {
             navigateTo(projected.navigationRoute)
@@ -707,6 +723,7 @@ export function createWorkspaceTabsSession(initial: SessionOptions) {
               queueMicrotask(() => {
                 if (sessionObservers) return
                 sessionActive = false
+                store.deactivate()
                 publishSession()
               })
             }

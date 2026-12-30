@@ -72,6 +72,7 @@ import { useResolvedAppPreferences } from '@/features/app-preferences/useAppPref
 import { useTranslation } from '@/hooks/useTranslation'
 import { useOptionalWorkspaceTabs } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { inferWorkspaceTabKind, type WorkspaceTab } from '@/features/workspace-tabs/workspaceTabs'
+import { useNamedWorkspaceTab } from '@/features/workspace-tabs/workspaceTabTitles'
 import type { HarnessAppInstallation } from '@/api/local/harnessApps'
 import type { User } from '@/types/api'
 import { WorkspaceTabPortalOwner } from '@/components/topnav/TitlebarActionsPortal'
@@ -340,9 +341,10 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
   onWorkbenchStartupReadyChange,
   services,
   settingsRoute,
-  tab: ownerTab,
+  tab: sourceTab,
   user,
 }: WorkspaceTabSurfaceProps) {
+  const ownerTab = useNamedWorkspaceTab(sourceTab)
   const apps = useDshSlotEntries<WeworkDshApp>(WEWORK_DSH_SLOTS.app)
   const routes = useAvailableDshRoutes()
   // Settings temporarily covers this tab without taking ownership of its WebView.

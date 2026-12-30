@@ -3,6 +3,12 @@ import type { BrowserOpenTarget } from '../../electron/src/shared/browser-open-t
 declare global {
   interface Window {
     weworkElectronLifecycle?: {
+      restoreSmartAppWindows?(ids: string[]): Promise<void>
+      smartAppWindow?(
+        action: 'retain' | 'release' | 'unused',
+        installationId: string
+      ): Promise<boolean>
+      onSmartAppsUnused?(listener: (ids: string[]) => void): () => void
       onSystemResume(listener: () => void): () => void
       setBrowserOpenTarget?(id: string, target: BrowserOpenTarget | null): void
       onWindowFocusChanged?(listener: (focused: boolean) => void): () => void

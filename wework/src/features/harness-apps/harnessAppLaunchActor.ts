@@ -154,30 +154,26 @@ export function createHarnessAppLaunchActor(installationId: string) {
           decisionProtocolVersion: decision?.protocolVersion ?? null,
         })
         started = true
-        // The last tab can close while the runtime is starting; stop and release
-        // through the normal failure path instead of leaking the new routes.
-        assertOpen()
+        // Finish handing the started runtime to the host even if this window
+        // closed its view. Only the queued last-owner release may tear it down.
         if (!running.webUrl) {
           throw new Error(t('workbench.smart_apps_missing_web_url', '智能工作台没有返回可用地址'))
         }
         stage = 'store-default-proxy-token'
         await storeHarnessAppProxyToken(installationId, launch.proxyToken)
-        assertOpen()
         if (additionalProxyTokens.length) {
           stage = 'store-additional-proxy-tokens'
           await storeHarnessAppAdditionalProxyTokens(installationId, additionalProxyTokens)
-          assertOpen()
         }
         if (contextToken) {
           stage = 'store-context-token'
           await storeHarnessAppContextToken(installationId, contextToken)
-          assertOpen()
         }
         if (decisionToken) {
           stage = 'store-decision-token'
           await storeHarnessAppDecisionToken(installationId, decisionToken)
-          assertOpen()
         }
+        if (closed) return
         stage = 'register-tab'
         completeHarnessAppLaunch(running)
         notifyHarnessAppInstallationsChanged({
