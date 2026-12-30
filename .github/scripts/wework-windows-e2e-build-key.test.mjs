@@ -147,16 +147,17 @@ test('Windows package reuse follows build inputs and toolchain, independently of
     assert.notEqual(changedToolchain.key, before.key)
     assert.notEqual(changedToolchain.toolchain, before.toolchain)
 
-    // Populate the index without creating thousands of files on disk.
+    // Populate the index without creating thousands of files. The last input
+    // must still affect the key beyond the default 1 MiB child process buffer.
     const blob = git('rev-parse', ':wework/src/main.ts').toString().trim()
     const entries = Array.from(
-      { length: 8192 },
-      (_, i) => `100644 ${blob}\twework/src/${'x'.repeat(72)}-${i}.ts\n`
+      { length: 12000 },
+      (_, i) => `100644 ${blob}\tbackend-rs/generated/manifest-input-${i}.rs\n`
     ).join('')
     assert.ok(Buffer.byteLength(entries) > 1024 * 1024)
     execFileSync('git', ['update-index', '--index-info'], { cwd, input: entries })
     const large = await key()
-    write('wework/src/z.ts', 'last build input')
+    write('wework/src/main.ts', 'updated renderer')
     assert.notEqual((await key()).key, large.key)
   } finally {
     rmSync(cwd, { recursive: true, force: true })

@@ -17,6 +17,7 @@ interface CloudConnectionSidebarButtonProps {
   deviceSummary: WeworkDshSidebarNavigationModuleProps['deviceSummary']
   cloudWorkStatus?: CloudWorkStatus
   selected?: boolean
+  rowClassName?: string
   deviceMenuRoute?: string
   onOpenDialog: WeworkDshSidebarNavigationModuleProps['onOpenDialog']
   onOpenCloudWork: () => void
@@ -38,6 +39,7 @@ function hostLabel(value?: string | null): string {
 export function CloudConnectionSidebarButton({
   deviceSummary,
   cloudWorkStatus,
+  rowClassName = 'sidebar-row workbench-icon-label w-full rounded-[10px] px-2 text-base max-md:h-11',
   selected = false,
   deviceMenuRoute,
   onOpenDialog,
@@ -133,7 +135,7 @@ export function CloudConnectionSidebarButton({
       <div
         ref={setAnchor}
         className={cn(
-          'group/cloud relative flex items-center rounded-[10px] hover:bg-[rgb(var(--color-sidebar-hover))]',
+          'group/cloud relative flex items-center rounded-[10px] hover:bg-sidebar-hover',
           selected && !deviceMenuRoute && 'bg-[rgb(var(--color-sidebar-active))]'
         )}
       >
@@ -172,8 +174,8 @@ export function CloudConnectionSidebarButton({
           }}
           tooltip={statusTitle}
           className={cn(
-            'sidebar-row workbench-icon-label w-full rounded-[10px] px-2 text-left text-base leading-5 max-md:h-11 text-[rgb(var(--color-sidebar-text-primary))]',
-            deviceMenuRoute && 'gap-2.5 px-2.5',
+            rowClassName,
+            'text-left leading-5 text-sidebar-text-primary',
             (needsAttention || cloudWorkUnavailable) && 'text-red-500'
           )}
         >

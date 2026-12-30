@@ -1672,15 +1672,15 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const submitPaneInput = pendingHandoffTarget ? submitPaneInputWithHandoff : baseSubmitPaneInput
 
   return {
-    ...panelSession.resources,
+    panelResources: panelSession.resources,
     observeInteractionView: panelSession.observeInteractionView,
     activeDeviceUnavailable,
     eventCancellationUnsupported,
     refreshCurrentEventSubscription,
     cancelCurrentEventSubscription,
     eventSubscriptionScope,
-    ...paneLayout,
-    ...panelActions,
+    paneLayout,
+    panelActions,
     bindDraftEditor,
     addSelectionToConversation:
       !paneContext.issueExecutionReadOnly &&
@@ -1694,8 +1694,8 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     closeRightPanelTab: closePanelTab,
     openCloudIssue,
     referencedCloudIssue,
-    ...paneContext,
-    ...conversationActions,
+    paneContext,
+    conversationActions,
     submitPaneInput,
     canSwitchTools,
     pendingHandoffTarget: handoff.pendingHandoffTarget,
@@ -1705,9 +1705,9 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     retryingHandoffSegment: handoff.retryingHandoffSegment,
     retryActiveHandoffSegment: handoff.retryActiveHandoffSegment,
     refreshHandoffSegments: handoff.refreshHandoffSegments,
-    ...panelSnapshot,
-    ...workspaceTargets,
-    ...harnessActions,
+    panelSnapshot,
+    workspaceTargets,
+    harnessActions,
     selectHandoffHarnessModel,
     missingHarnessModel,
     nativeCliSession:
@@ -1740,9 +1740,9 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
               selectedToolId &&
               (!conversationTool?.preferredModel || modelToolId !== selectedToolId))
     ),
-    ...browserActions,
+    browserActions,
     onBrowserPanelRequest,
-    ...fileActions,
+    fileActions,
     retargetFileTab: panelState.retargetFileTab,
     workbenchVisible: props.workbenchVisible,
     sidebarCollapsed: props.sidebarCollapsed,

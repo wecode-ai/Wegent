@@ -36,6 +36,7 @@ for (const language of ['en', 'zh-CN']) {
   const copy = Object.fromEntries(
     Object.entries(workbench).filter(
       ([key]) =>
+        key === 'browser_password_auth_reason' ||
         key.startsWith('browser_ext_') ||
         key.startsWith('browser_perm_') ||
         key.startsWith('browser_device_request_') ||

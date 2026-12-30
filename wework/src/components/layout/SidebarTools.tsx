@@ -9,7 +9,6 @@ import { useWorkspaceTabsReader } from '@/features/workspace-tabs/workspaceTabsC
 import { useTranslation } from '@/hooks/useTranslation'
 import { navigateTo } from '@/lib/navigation'
 import { cn } from '@/lib/utils'
-import { DesktopSidebarAccount } from './DesktopSidebarAccount'
 import { DesktopSidebarNavItem } from './DesktopSidebarPrimitives'
 import { SIDEBAR_HEADER_ICON_BUTTON_CLASS } from './paneHeaderStyles'
 import { DshIcon } from '@/features/dsh-runtime/DshIcon'
@@ -196,17 +195,5 @@ export function SidebarTools({
         </nav>
       </PopoverContent>
     </Popover>
-  )
-}
-
-export function WorkspaceSidebarAccount() {
-  const { user, onOpenSettings, onLogout } = useSidebarServices()
-  return (
-    <DesktopSidebarAccount
-      user={user}
-      onOpenSettings={onOpenSettings}
-      onLogout={onLogout}
-      trailingActions={<SidebarTools placement="account" />}
-    />
   )
 }

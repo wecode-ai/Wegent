@@ -6,6 +6,7 @@
 use brz_redis::{Redis, RedisResult};
 use serde_json::Value;
 
+use super::block_index::{MAX_REPAIR_RETRIES, repair};
 use super::{
     BLOCK_CONTENT_KEY_FIELD, STREAMING_TTL, block_content_key, blocks_key, now_epoch_ms,
     streaming_key, text_block_json, text_block_key, thinking_block_key,
@@ -21,21 +22,36 @@ local current = tonumber(redis.call('GET', KEYS[3]) or '0')
 local offset = tonumber(ARGV[1]) or current
 if offset + count <= current then return 0 end
 if offset > current then return redis.error_reply('Non-contiguous text block offset') end
-local function finish_block(id)
-    local index, raw = find_block(KEYS[4], KEYS[7], id, ARGV[5])
-    if index then
-        local block = cjson.decode(raw)
-        block.status = 'done'
-        redis.call('LSET', KEYS[4], index, cjson.encode(block))
-    end
-end
+local previous_index, previous_raw
 local previous = redis.call('GET', KEYS[5])
-if previous and previous ~= ARGV[6] then finish_block(previous) end
+if previous and previous ~= ARGV[6] then
+    local idx, raw, start = find_block(KEYS[4], KEYS[7], previous)
+    if start then return -1 - start end
+    previous_index, previous_raw = idx, raw
+end
+local thinking_index, thinking_raw
 local thinking = redis.call('GET', KEYS[6])
 if thinking then
-    finish_block(thinking)
-    redis.call('DEL', KEYS[6])
+    local idx, raw, start = find_block(KEYS[4], KEYS[7], thinking)
+    if start then return -1 - start end
+    thinking_index, thinking_raw = idx, raw
 end
+local function completed(raw, id)
+    if not raw then return nil end
+    local ok, block = pcall(cjson.decode, raw)
+    if not ok or type(block) ~= 'table' or block.id ~= id then return nil end
+    block.status = 'done'
+    return cjson.encode(block)
+end
+local text_done = completed(previous_raw, previous)
+local thinking_done = completed(thinking_raw, thinking)
+if (previous_raw and not text_done) or (thinking_raw and not thinking_done) then
+    redis.call('UNLINK', KEYS[7])
+    return -1
+end
+if text_done then redis.call('LSET', KEYS[4], previous_index, text_done) end
+if thinking_done then redis.call('LSET', KEYS[4], thinking_index, thinking_done) end
+if thinking then redis.call('DEL', KEYS[6]) end
 local skip = current - offset
 local cursor = 1
 for index = 1, skip do
@@ -48,7 +64,7 @@ for index = 1, skip do
 end
 if redis.call('EXISTS', KEYS[3]) == 0 then
     local index = redis.call('RPUSH', KEYS[4], ARGV[4]) - 1
-    redis.call('HSET', KEYS[7], 'block:' .. ARGV[6], index)
+    record_block_position(KEYS[4], KEYS[7], ARGV[6], index, ARGV[5])
 end
 local delta = string.sub(ARGV[3], cursor)
 redis.call('APPEND', KEYS[1], delta)
@@ -100,6 +116,20 @@ pub(super) async fn append<R: Redis>(
         STREAMING_TTL.to_string(),
         block_id.to_string(),
     ];
-    let _: i64 = redis.eval(APPEND_IDENTIFIED_TEXT, keys, arguments).await?;
-    Ok(())
+    for attempt in 0..=MAX_REPAIR_RETRIES {
+        let written: i64 = redis
+            .eval(APPEND_IDENTIFIED_TEXT, &keys, &arguments)
+            .await?;
+        if written >= 0 {
+            return Ok(());
+        }
+        if attempt == MAX_REPAIR_RETRIES {
+            break;
+        }
+        repair(redis, &keys[3], &keys[6], -1 - written).await?;
+    }
+    Err(brz_redis::RedisError::new(
+        brz_redis::ErrorKind::ClientError,
+        format!("identified_text::append exceeded chunk scan budget ({MAX_REPAIR_RETRIES})"),
+    ))
 }

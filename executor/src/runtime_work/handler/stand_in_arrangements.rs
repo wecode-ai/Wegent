@@ -667,6 +667,104 @@ impl RuntimeWorkRpcHandler {
         Ok(())
     }
 
+    // Older dispatches could fail before updating the run, leaving a claimed
+    // calendar event pending forever. Never replay work to establish its state.
+    pub(super) fn recover_pending_calendar_claim(
+        &self,
+        run: &AutomationRun,
+        user: i64,
+    ) -> Result<bool, AppIpcError> {
+        let Some(binding) = run.coordination.as_ref().filter(|b| b.user_id == user) else {
+            return Ok(false);
+        };
+        let gate = self.task_send_gate_for_canonical_id(&format!(
+            "automation-operation:{}",
+            run.automation_id
+        ));
+        let Ok(_guard) = gate.try_lock_owned() else {
+            return Ok(false);
+        };
+        if !self
+            .automation_store
+            .get_run(&run.id)
+            .is_some_and(|r| r.status == AutomationRunStatus::Pending)
+        {
+            return Ok(false);
+        }
+        let key = super::command_journal::key(&binding.task_id, &command_id(run));
+        let receipt = {
+            let journal = self
+                .command_journal
+                .lock()
+                .expect("command journal poisoned");
+            match journal.get(&key) {
+                Some(command)
+                    if command
+                        .turn
+                        .request
+                        .extra
+                        .get("user_id")
+                        .and_then(Value::as_i64)
+                        == Some(user)
+                        && (command.request_retired() || command.is_owner_abandoned()) =>
+                {
+                    Some(command.receipt())
+                }
+                Some(_) => return Ok(false),
+                None => None,
+            }
+        };
+        if let Some(receipt) = receipt {
+            self.apply_arrangement_receipt(run, Ok(receipt))?;
+        } else if let Some(reason) = self.calendar_start_rejection(run, &binding.task_id) {
+            self.settle_arrangement(
+                run,
+                AutomationRunStatus::NeedsAttention,
+                None,
+                Some(reason.into()),
+            )?;
+        } else {
+            return Ok(false);
+        }
+        log_executor_event(
+            "Recovered pending calendar claim",
+            &[("run_id", run.id.clone())],
+        );
+        Ok(self
+            .automation_store
+            .get_run(&run.id)
+            .is_some_and(|r| self.calendar_claim_released(&r, user)))
+    }
+
+    fn calendar_start_rejection(&self, run: &AutomationRun, task: &str) -> Option<&'static str> {
+        if !matches!(run.conversation_mode, Some(ConversationMode::Independent)) {
+            return None;
+        }
+        // Archiving changes the task status but retains its startup diagnostic.
+        // Only definite pre-admission errors prove that no queue write was attempted.
+        let reason = self.store.read_loaded_retained_task(task, |link| {
+            let handle = &link.runtime_handle;
+            let schedule = &handle["executionRequest"]["standInSchedule"];
+            if link.running
+                || !matches!(link.status.as_str(), "failed" | "archived")
+                || runtime_session_id_from_link(link).is_some()
+                || !Self::matches_schedule_binding(run, schedule, task)
+            {
+                return None;
+            }
+            match handle["startupFailure"]["code"].as_str()? {
+                "runtime_schedule_capacity" => Some(
+                    "Scheduled work could not start because execution capacity was unavailable",
+                ),
+                "RUNNER_MODEL_UNAVAILABLE" => Some(
+                    "Scheduled work could not start because the selected model was unavailable",
+                ),
+                _ => None,
+            }
+        })??;
+        (!self.is_busy_for_message_sequence(task)).then_some(reason)
+    }
+
     pub(super) fn calendar_claim_released(&self, run: &AutomationRun, user: i64) -> bool {
         if active(run) {
             return false;

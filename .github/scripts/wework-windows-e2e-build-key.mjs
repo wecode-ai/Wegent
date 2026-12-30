@@ -70,7 +70,7 @@ export async function windowsBuildKey({ cwd = process.cwd(), toolchain }) {
     { cwd, stdio: ['ignore', 'pipe', 'inherit'] }
   )
   // The index exceeds execFileSync's buffer. Never emit a key for partial output.
-  manifest.stdout.setEncoding('utf8').on('data', chunk => digest.update(chunk))
+  manifest.stdout.on('data', chunk => digest.update(chunk))
   const [[code, signal]] = await Promise.all([once(manifest, 'close'), finished(manifest.stdout)])
   if (code !== 0) throw new Error(`git ls-files failed (${signal ?? code})`)
   return {

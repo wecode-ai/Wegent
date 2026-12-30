@@ -183,7 +183,7 @@ async fn verify_live_delta(
                 super::project_runtime_event(
                     tx,
                     &crate::TestActivities,
-                    super::ChatLookup::Deferred(7, DEVICE),
+                    super::ChatLookup::Deferred(7, DEVICE, None),
                     &identity,
                     false,
                     &mut Vec::new(),

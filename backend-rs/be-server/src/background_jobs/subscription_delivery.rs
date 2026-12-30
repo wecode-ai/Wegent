@@ -2,8 +2,10 @@
 use super::model::{self, Execution};
 use crate::config::AuthConfig;
 use crate::erp_provider::ErpProvider;
+use crate::http_compat::LogRequestId;
 use anyhow::{Context, Result, bail};
 use base64::Engine;
+use brz_http_server::FromHeader;
 use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, Json};
 use chrono::Utc;
@@ -251,11 +253,34 @@ fn secret(value: &Value, key: &str) -> Result<String> {
     };
     Ok(decrypted)
 }
+fn notification_http_error(
+    status: u16,
+    follower_operation: Option<&'static str>,
+    headers: &brz_http::reqwest::header::HeaderMap,
+) -> anyhow::Error {
+    let Some(operation) = follower_operation else {
+        return anyhow::anyhow!("Notification returned HTTP {status}");
+    };
+    // URLs may embed credentials. Only expose the static operation and a safe correlation ID.
+    let request_id = ["x-acs-request-id", "x-request-id"]
+        .into_iter()
+        .find_map(|name| {
+            LogRequestId::from_header(headers.get(name)?.as_bytes())
+                .ok()?
+                .0
+        })
+        .unwrap_or("-");
+    anyhow::anyhow!(
+        "Notification returned HTTP {status} operation={operation} request_id={request_id}"
+    )
+}
+
 async fn post(
     http: &brz_http::Client,
     url: &str,
     payload: &Value,
     header: Option<(&str, &str)>,
+    follower_operation: Option<&'static str>,
 ) -> Result<Value> {
     let mut request = http.post(url)?.json(payload);
     if let Some((name, value)) = header {
@@ -263,7 +288,11 @@ async fn post(
     }
     let response = request.send().await?;
     if !response.status().is_success() {
-        bail!("Notification returned HTTP {}", response.status().as_u16())
+        return Err(notification_http_error(
+            response.status().as_u16(),
+            follower_operation,
+            response.headers(),
+        ));
     }
     let bytes = response.bytes().await?;
     if bytes.is_empty() {
@@ -323,7 +352,7 @@ async fn webhook(
             json!({"content":message,"subscription_name":name,"timestamp":Utc::now().timestamp()})
         }
     };
-    let result = post(http, &url, &payload, header).await?;
+    let result = post(http, &url, &payload, header, None).await?;
     if value["type"] == "dingtalk" && result["errcode"] != 0 {
         bail!("DingTalk webhook rejected notification")
     }
@@ -352,6 +381,7 @@ async fn telegram(
         &format!("https://api.telegram.org/bot{token}/sendMessage"),
         &json!({"chat_id":chat,"text":format!("*{name}*\n\n{message}"),"parse_mode":"Markdown"}),
         None,
+        Some("telegram.sendMessage"),
     )
     .await?;
     if result["ok"] != true {
@@ -370,6 +400,7 @@ async fn card_token(
         &format!("{api}/v1.0/oauth2/accessToken"),
         &json!({"appKey":client_id,"appSecret":client_secret}),
         None,
+        Some("dingtalk.accessToken"),
     )
     .await?;
     result["accessToken"]
@@ -447,7 +478,7 @@ async fn dingtalk(
         if message.chars().count() > 20 {
             preview.push_str("...")
         }
-        post(http,&format!("{api}/v1.0/robot/oToMessages/batchSend"),&json!({"robotCode":client_id,"userIds":[user],"msgKey":"sampleMarkdown","msgParam":serde_json::to_string(&json!({"title":preview.replace('\n'," ").trim(),"text":format!("### {title}\n\n{message}")}))?}),Some(("x-acs-dingtalk-access-token",access))).await?;
+        post(http,&format!("{api}/v1.0/robot/oToMessages/batchSend"),&json!({"robotCode":client_id,"userIds":[user],"msgKey":"sampleMarkdown","msgParam":serde_json::to_string(&json!({"title":preview.replace('\n'," ").trim(),"text":format!("### {title}\n\n{message}")}))?}),Some(("x-acs-dingtalk-access-token",access)),Some("dingtalk.batchSend")).await?;
     }
     Ok(())
 }
@@ -480,7 +511,7 @@ async fn mentions(
             && let Ok(http) = brz_http::Client::builder()
                 .read_timeout(std::time::Duration::from_secs(5))
                 .build()
-            && let Ok(users) = post(&http, &url, &json!({"emails":[email]}), None).await
+            && let Ok(users) = post(&http, &url, &json!({"emails":[email]}), None, None).await
             && users[0]["notExist"] != true
             && let Some(resolved) = users[0]["NAME"].as_str().filter(|v| !v.is_empty())
         {
@@ -542,6 +573,7 @@ async fn card(
         &format!("{api}/v1.0/card/instances/createAndDeliver"),
         &payload,
         header,
+        Some("dingtalk.createAndDeliver"),
     )
     .await?;
     if result.get("code").is_some_and(|v| v != "0") {
@@ -565,6 +597,23 @@ async fn card(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn follower_http_errors_only_include_safe_correlation_metadata() {
+        let mut headers = brz_http::reqwest::header::HeaderMap::new();
+        headers.insert("x-acs-request-id", "private/request/id".parse().unwrap());
+        headers.insert("x-request-id", "trace-42".parse().unwrap());
+        let operation = Some("dingtalk.createAndDeliver");
+        assert_eq!(
+            notification_http_error(500, operation, &headers).to_string(),
+            "Notification returned HTTP 500 operation=dingtalk.createAndDeliver request_id=trace-42"
+        );
+        headers.insert("x-request-id", "a".repeat(129).parse().unwrap());
+        assert_eq!(
+            notification_http_error(500, operation, &headers).to_string(),
+            "Notification returned HTTP 500 operation=dingtalk.createAndDeliver request_id=-"
+        );
+    }
+
     #[test]
     fn download_jump_passes_only_base_urls_and_one_token() {
         let inner = "https://internal.example/app/";

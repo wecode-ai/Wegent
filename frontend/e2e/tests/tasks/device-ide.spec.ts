@@ -8,14 +8,20 @@ import { mkdtemp, readFile, rm, unlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import { expect, test } from '@playwright/test'
+import { expect, test, type APIRequestContext, type Browser, type Page } from '@playwright/test'
+import { buildStorageState, getJwtExpiryMs } from '../../utils/auth-state'
+import { ideOrigin, ideResolver, startIdeProxy, webOrigin } from '../../utils/ide-proxy'
 import {
+  artifactApiUrl,
+  artifactHeaders,
   startIdeDevice,
   stopOwnedProcess,
   type ArtifactDevice,
 } from '../../utils/artifact-device-fixture'
 
 const run = promisify(execFile)
+
+test.use({ launchOptions: { args: [ideResolver, '--no-proxy-server'] } })
 
 async function codeServerBinary(root: string): Promise<string> {
   if (process.env.E2E_CODE_SERVER_BINARY || !process.env.CI) {
@@ -51,7 +57,11 @@ async function codeServerBinary(root: string): Promise<string> {
   return join(root, 'bin', 'code-server')
 }
 
-test('opens a remote Executor IDE from the device card', async ({ page, request }, testInfo) => {
+test('opens a remote Executor IDE from the device card', async ({
+  page,
+  request,
+  browser,
+}, testInfo) => {
   test.setTimeout(120_000)
   await page.addInitScript(() => localStorage.setItem('user_onboarding_completed', 'true'))
   await page.goto('/devices', { waitUntil: 'domcontentloaded' })
@@ -113,16 +123,28 @@ test('opens a remote Executor IDE from the device card', async ({ page, request 
       )
       .toBe(200)
 
-    device = await startIdeDevice(request, token, testInfo, { port, password })
+    device = await startIdeDevice(request, token, testInfo, {
+      port,
+      password,
+      proxyOrigin: ideOrigin,
+      webOrigin,
+    })
     await page.goto(`/devices?deviceId=${encodeURIComponent(device.id)}`)
     await page.getByTestId(`device-menu-${device.recordId}`).click()
-    const [ide] = await Promise.all([
+    const devicePath = `/api/devices/${device.id}/code-server`
+    const [launch, ide] = await Promise.all([
+      page.waitForResponse(
+        r => new URL(r.url()).pathname === devicePath && r.request().method() === 'POST',
+        { timeout: 15000 }
+      ),
       page.waitForEvent('popup'),
       page.getByTestId(`device-menu-open-ide-${device.id}`).click(),
     ])
     await expect(ide).toHaveURL(url => url.pathname.startsWith('/s/code-'))
     await expect(ide.locator('.monaco-workbench')).toBeVisible({ timeout: 30_000 })
     await ide.close()
+    const { url, path } = await launch.json()
+    await verifyBookmarks(browser, request, root, device.id, token, new URL(url), path)
   } finally {
     try {
       await device?.close()
@@ -133,3 +155,100 @@ test('opens a remote Executor IDE from the device card', async ({ page, request 
     }
   }
 })
+
+async function verifyBookmarks(
+  browser: Browser,
+  request: APIRequestContext,
+  root: string,
+  device: string,
+  token: string,
+  gateway: URL,
+  folder: string
+) {
+  expect(folder).toBeTruthy()
+  const headers = artifactHeaders(token)
+  const projects = artifactApiUrl + '/api/projects'
+  const created = await request.post(projects, {
+    headers,
+    data: {
+      name: 'ide-' + crypto.randomUUID(),
+      client_origin: 'wework',
+      config: {
+        mode: 'workspace',
+        execution: { targetType: 'local', deviceId: device },
+        workspace: { source: 'local_path', localPath: folder },
+      },
+    },
+  })
+  expect(created.ok(), 'Create the project bound to this Executor').toBe(true)
+  const { id } = await created.json()
+  expect(Number.isSafeInteger(id)).toBe(true)
+  try {
+    const edge = await startIdeProxy(root, device, gateway)
+    try {
+      const context = await browser.newContext({
+        ignoreHTTPSErrors: true,
+        storageState: buildStorageState(webOrigin, token, getJwtExpiryMs(token)),
+      })
+      try {
+        const page = await context.newPage()
+        const base = `${ideOrigin}/${device}/ide/`
+        const bookmark = base + '?' + new URLSearchParams({ folder })
+        await restoreBookmark(page, device, folder, 0)
+        await restoreBookmark(page, device, folder, id)
+        expect(edge.launches).toBe(2)
+        await context.clearCookies({ name: 'wegent_ide_0' })
+        edge.rejectCookies()
+        await page.goto(bookmark, { waitUntil: 'commit' })
+        await expect(page.getByTestId('retry-ide-authorization')).toBeVisible({ timeout: 15000 })
+        expect(new URL(page.url()).searchParams.get('failed')).toBe('1')
+        expect((await context.cookies(base)).some(c => c.name === 'wegent_ide_0')).toBe(false)
+        expect(edge.launches, 'Cookie rejection must stop after one recovery attempt').toBe(3)
+      } finally {
+        await context.close()
+      }
+    } finally {
+      edge.close()
+    }
+  } finally {
+    const removed = await request.delete(`${projects}/${id}?client_origin=wework`, { headers })
+    expect(removed.ok(), 'Remove the temporary IDE project').toBe(true)
+  }
+}
+
+async function restoreBookmark(page: Page, device: string, folder: string, project: number) {
+  const base = `${ideOrigin}/${device}/ide/`
+  const bookmark = base + '?' + new URLSearchParams({ folder })
+  const path = project ? base + 'project/' + project + '/' : base
+  const endpoint = project
+    ? `/api/projects/${project}/code-server`
+    : `/api/devices/${device}/code-server`
+  const [response] = await Promise.all([
+    page.waitForResponse(
+      r => new URL(r.url()).pathname === endpoint && r.request().method() === 'POST',
+      { timeout: 15000 }
+    ),
+    page
+      .waitForEvent('websocket', {
+        predicate: socket => socket.url().startsWith(path.replace('https:', 'wss:')),
+        timeout: 25000,
+      })
+      .then(socket => socket.waitForEvent('framereceived', { timeout: 10000 })),
+    page.goto(project ? path : bookmark, { waitUntil: 'commit' }),
+  ])
+  expect(response.status(), 'Backend must authorize the bookmark').toBe(200)
+  if (project) expect(new URL(response.url()).searchParams.get('client_origin')).toBe('wework')
+  else expect(response.request().postDataJSON()).toEqual({ path: folder })
+  await expect(page, 'Redeem the launch and remove credentials').toHaveURL(
+    url =>
+      url.origin + url.pathname === path &&
+      url.searchParams.get('folder') === folder &&
+      !url.searchParams.has('token') &&
+      !url.searchParams.has('__wegent_reauth'),
+    { timeout: 15000 }
+  )
+  const cookie = (await page.context().cookies(path)).find(c => c.name === 'wegent_ide_' + project)
+  expect(cookie?.path).toBe(new URL(path).pathname)
+  expect(cookie?.secure && cookie.httpOnly).toBe(true)
+  await expect(page.locator('.monaco-workbench')).toBeVisible({ timeout: 30000 })
+}

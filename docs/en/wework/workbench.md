@@ -87,7 +87,7 @@ To open another page, click **+** (Open new tab) in the top bar. Choose **Task**
 
 With only the main workspace open, the right pane shows the current title. Opening an additional page shows the **Main window** tab and the additional page in that same row, alongside the page actions. Tabs fit their labels. The tab strip starts in the same place when you switch tabs or collapse the sidebar. Select a tab to switch pages or click **×** to close an unpinned tab. Closing the last extra tab restores the title. A pin marks a fixed tab.
 
-The first main window restores **Settings → General → Fixed tabs** and activates its chosen startup item. Each tab independently retains conversations, drafts, projects and routes; switching does not synchronize another tab's content.
+The main window restores extra tabs in the order shown in **Settings → General → Fixed tabs** and displays the page selected under **Open on startup**. Each tab independently retains conversations, drafts, projects and routes; switching does not synchronize another tab's content.
 
 Drag top tabs to reorder them. Right-click for **Pin/Unpin tab**, **Close other tabs** or a separate window. Manage fixed items and startup in General settings. Check unsent work and task state before closing other tabs; closing a page is not cancellation of a persistent goal.
 
