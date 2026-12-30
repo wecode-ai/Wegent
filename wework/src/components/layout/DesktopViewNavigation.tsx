@@ -192,7 +192,7 @@ export function DesktopViewNavigation({ view, action, searchAction, menuActions 
           render={<div />}
           data-testid="desktop-views"
           aria-label={t('workbench.workspace_tabs')}
-          className="workspace-view-strip isolate grid grid-cols-4 gap-0 text-base [container:sidebar-tabs/inline-size]"
+          className="workspace-view-strip mx-1 isolate grid grid-cols-4 gap-0 text-base [container:sidebar-tabs/inline-size]"
         >
           {destinations.map(({ value, label, id, Icon }) => (
             <TabsTab
