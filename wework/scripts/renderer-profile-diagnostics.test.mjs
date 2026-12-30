@@ -626,6 +626,7 @@ test('archives only sampled regular build assets with matching hashes and existi
     await writeFile(join(assets, 'main-A1b2C3d4.js.map'), map)
     await writeFile(join(assets, 'secondary-A1b2C3d4.js'), javascript)
     await writeFile(join(assets, 'long-frame-A1b2C3d4.js'), javascript)
+    await writeFile(join(assets, 'stream-A1b2C3d4.js'), javascript)
     await writeFile(join(assets, '.env'), 'private-environment')
     const privateFile = join(root, 'private.js')
     await writeFile(privateFile, 'private-user-script')
@@ -643,6 +644,7 @@ test('archives only sampled regular build assets with matching hashes and existi
         cpuProfile: { nodes: names.map(asset => ({ callFrame: { asset } })) },
         allocations: { nodes: [{ callFrame: { asset: 'secondary-A1b2C3d4.js' } }] },
         traceEvents: [{ bundle: 'main-A1b2C3d4.js' }],
+        singleTaskHotspots: [{ bundle: 'stream-A1b2C3d4.js' }, { bundle: '../private.js' }],
         concurrentLongFrames: {
           pending: [
             { scripts: [{ source: 'long-frame-A1b2C3d4.js' }, { source: '../private.js' }] },
@@ -660,11 +662,12 @@ test('archives only sampled regular build assets with matching hashes and existi
     expect(manifest).toEqual({
       schemaVersion: 1,
       complete: false,
-      files: [javascript, map, javascript, javascript].map((content, index) => ({
+      files: [javascript, map, javascript, javascript, javascript].map((content, index) => ({
         name: [
           'assets/main-A1b2C3d4.js',
           'assets/main-A1b2C3d4.js.map',
           'assets/secondary-A1b2C3d4.js',
+          'assets/stream-A1b2C3d4.js',
           'assets/long-frame-A1b2C3d4.js',
         ][index],
         bytes: Buffer.byteLength(content),
@@ -677,14 +680,15 @@ test('archives only sampled regular build assets with matching hashes and existi
     })
     expect(result).toMatchObject({
       complete: false,
-      files: 4,
-      bytes: Buffer.byteLength(javascript + map + javascript + javascript),
+      files: 5,
+      bytes: Buffer.byteLength(javascript) * 4 + Buffer.byteLength(map),
     })
     expect(await readdir(join(archived, 'assets'))).toEqual([
       'long-frame-A1b2C3d4.js',
       'main-A1b2C3d4.js',
       'main-A1b2C3d4.js.map',
       'secondary-A1b2C3d4.js',
+      'stream-A1b2C3d4.js',
     ])
     expect(await readFile(join(archived, 'assets/main-A1b2C3d4.js'), 'utf8')).toBe(javascript)
     expect(JSON.stringify(manifest)).not.toContain(root)

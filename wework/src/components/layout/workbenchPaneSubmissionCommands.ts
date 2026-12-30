@@ -204,6 +204,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
     const submissionFrame = sessionOwner.frame
     let pending: ReturnType<typeof takePendingInput> | undefined
     const takeNewerInput = (address: RuntimeTaskAddress) => {
+      if (sequenceAdmission) sequenceAdmission.relaunch = undefined
       pending = takePendingInput(submissionFrame, address)
     }
     const reportScopeError = (scopeKey: string, cause: unknown) => {
@@ -730,6 +731,20 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
         ? { attachmentsByDevice: new Map() }
         : undefined
       const submissionModel = resolveSubmissionModelSelection()
+      const relaunchSequence = async () => {
+        let address: RuntimeTaskAddress | undefined
+        await sessionOwner.commands.send(inputOverride, {
+          ...options,
+          ...submissionModel,
+          initialSequenceCodeComments: codeCommentContexts,
+          onRuntimeTaskReady: ready => {
+            address = ready
+            options.onRuntimeTaskReady?.(ready)
+          },
+        })
+        if (!address) throw new Error(i18n.t('workbench.message_sequence_submit_failed'))
+        return address
+      }
       const launchOptions: SendCurrentInputOptions = {
         launchBatch,
         forceNewTask: true,
@@ -790,6 +805,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
           },
           onRuntimeTaskOptimisticOpen: (address, context) => {
             primaryAddress = address
+            if (sequenceAdmission) sequenceAdmission.relaunch = relaunchSequence
             errorScopeKey = getRuntimeTaskChatScopeKey(address)
             submissionScopeKey = errorScopeKey
             restoreRevisions.set(submissionScopeKey, {

@@ -48,6 +48,10 @@ Open **Collaboration** on the desktop. Select **My work** in the sidebar. Choose
 
 **Projects** lists local and cloud projects. Select **Browse workflows** in the header to preview and reuse team roles. From an open project, select **Projects** next to its name to return to the list. Open **Agents** to find or manage an agent, delegate work or view **Execution devices**.
 
+In **Collaboration**, workspaces start under **Collaboration groups**. Click **+** beside that heading to create a personal group at the same level. Open **… → Move to group** on a workspace and select a destination or **Create group and move here**. The workspace moves with its projects. You can undo the move. Use **…** beside a custom heading to rename or delete it. Deletion returns its workspaces to **Collaboration groups**.
+
+Click the gear beside a heading or choose **… → Manage groups** on a workspace to reorder peers, pin them or uncheck them to hide them. The default group remains available. **Reset layout** returns all workspaces to the default group and clears manual order, group pins and hiding. It keeps custom groups and project pins. Click a heading or workspace arrow to collapse it independently. Layout changes are saved automatically for your account on this device. They do not change team membership, permissions or project ownership.
+
 Open **… → Pin project** on a project row to move it to **Favorite projects** near the top of the sidebar. Choose **Unpin project** in the same menu to return it to its original group. You can pin local and cloud projects. Pins are saved for the current account on this device.
 
 Under **Collaboration groups**, select **Personal group → … → New project**. New collaboration projects are stored in the cloud. If prompted, sign in and select **New project** again. **Personal group → … → Group settings** opens the corresponding personal group for your account. Project storage and the device that runs tasks are independent choices.

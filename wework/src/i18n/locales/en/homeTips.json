@@ -28,6 +28,11 @@
       "text": "Drag another task from the sidebar to either side of the open chat. Both chats stay visible so you can compare proposals side by side."
     },
     {
+      "id": "personal-workspace-groups",
+      "module": "collab",
+      "text": "In Collaboration, choose … → Move to group → Create group and move here on a workspace to organize it in your sidebar without affecting other members."
+    },
+    {
       "id": "myWork",
       "module": "collab",
       "text": "Open Collaboration → My work → Assigned to me to see your open issues. Requests for a reply or approval come first by default."
@@ -1371,6 +1376,11 @@
       "id": "computerUseAppApproval",
       "module": "settings",
       "text": "On Mac and Windows, when Computer use first requests app access, check the path at the top of the main WeWork window and choose Always allow for future local tasks. You still confirm each detected send, deletion or payment."
+    },
+    {
+      "id": "dockerProjectStorage",
+      "module": "cloud",
+      "text": "When creating or cloning a project on a remote Docker device, keep the default folder. With the default mounts, reusing the data volume keeps your project available after the container is recreated."
     }
   ]
 }
