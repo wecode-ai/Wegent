@@ -198,6 +198,7 @@ pub fn register_harness(route_scope: &str, mut upstream: LocalModelProxyUpstream
             retired: false,
             idle_since: None,
             harness: true,
+            member_routes: Default::default(),
             upstream,
             gateway_credentials: None,
             vision_sidecar: None,
@@ -475,6 +476,7 @@ struct RegisteredUpstream {
     text_only: bool,
     require_text_only: bool,
     upstream: LocalModelProxyUpstream,
+    member_routes: MemberRoutes,
     gateway_credentials: Option<GatewayCredentials>,
     vision_sidecar: Option<VisionSidecarUpstream>,
     history: std::sync::Arc<history::CodexToolHistory>,
@@ -512,11 +514,30 @@ pub fn register_with_vision_sidecar(
     register_codex_route(route_scope, upstream, vision_sidecar, None)
 }
 
+mod member_routes;
+pub use member_routes::{MemberRoutes, MEMBER_MODEL_PREFIX};
+
 pub fn register_codex_route(
+    route_scope: &str,
+    upstream: LocalModelProxyUpstream,
+    vision_sidecar: Option<VisionSidecarUpstream>,
+    gateway_credentials: Option<GatewayCredentials>,
+) -> String {
+    register_codex_team_route(
+        route_scope,
+        upstream,
+        vision_sidecar,
+        gateway_credentials,
+        MemberRoutes::default(),
+    )
+}
+
+pub fn register_codex_team_route(
     route_scope: &str,
     mut upstream: LocalModelProxyUpstream,
     mut vision_sidecar: Option<VisionSidecarUpstream>,
     gateway_credentials: Option<GatewayCredentials>,
+    member_routes: MemberRoutes,
 ) -> String {
     upstream.api_format = canonical_upstream_api_format(&upstream.api_format);
     let gateway_credentials =
@@ -622,6 +643,7 @@ pub fn register_codex_route(
             retired: false,
             idle_since: None,
             harness: false,
+            member_routes,
             upstream,
             gateway_credentials,
             vision_sidecar,
@@ -900,6 +922,7 @@ pub(super) async fn handle(headers: HeaderMap, body: Bytes) -> Result<Response, 
 }
 
 struct RequestThreadIdentity {
+    member_model: Option<String>,
     thread_id: String,
     turn_id: Option<String>,
     parent_thread_id: Option<String>,

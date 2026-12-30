@@ -255,7 +255,7 @@ function persistFinishedUploads(key: string, messages: RuntimePaneQueuedMessage[
   }
 }
 export const interruptedGuidanceIdsByConversation = new Map<string, Set<string>>()
-const pendingStreamingNotifications = new Map<string, () => void>()
+const pendingStreamingNotifications = new Map<string, ReturnType<typeof globalThis.setTimeout>>()
 const terminalConversationEvictionTimers = new Map<
   string,
   ReturnType<typeof globalThis.setTimeout>
@@ -539,8 +539,7 @@ export function scheduleStreamingConversationNotification(key: string): void {
   }
   // Leave time for queued native events before another expensive transcript layout.
   // Completion and interactive actions cancel this timer and publish immediately.
-  const timer = globalThis.setTimeout(flush, 100)
-  pendingStreamingNotifications.set(key, () => globalThis.clearTimeout(timer))
+  pendingStreamingNotifications.set(key, globalThis.setTimeout(flush, 100))
 }
 
 export function subscribeRuntimeConversationMetadata(
@@ -764,7 +763,7 @@ export function getRuntimeConversationCacheStats() {
 }
 
 export function clearRuntimeConversationCacheStore(): void {
-  pendingStreamingNotifications.forEach(cancel => cancel())
+  pendingStreamingNotifications.forEach(timer => globalThis.clearTimeout(timer))
   terminalConversationEvictionTimers.forEach(timer => globalThis.clearTimeout(timer))
   for (const entries of conversationMaps()) {
     entries.clear()
@@ -777,10 +776,10 @@ export function clearRuntimeConversationCacheStore(): void {
 }
 
 export function cancelPendingStreamingNotification(key: string): void {
-  const cancel = pendingStreamingNotifications.get(key)
-  if (!cancel) return
+  const timer = pendingStreamingNotifications.get(key)
+  if (timer === undefined) return
   pendingStreamingNotifications.delete(key)
-  cancel()
+  globalThis.clearTimeout(timer)
 }
 
 export function scheduleTerminalConversationEviction(key: string): void {

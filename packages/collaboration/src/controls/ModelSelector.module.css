@@ -4,6 +4,8 @@
     clamp(316px, 40vh, 440px),
     var(--available-height, 316px)
   );
+  /* The body portal is outside Radix dialogs that disable pointer events on body. */
+  pointer-events: auto;
   max-width: calc(100vw - 32px);
 }
 

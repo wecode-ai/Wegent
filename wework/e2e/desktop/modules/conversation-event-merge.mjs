@@ -128,6 +128,7 @@ export async function createMergeStory(options, marker) {
         modelResponseTimeoutMs
       )
       assert.equal(current.turns, round + 1)
+      assert.ok(current.previous.operationId)
       assert.equal(current.threadId, current.previous.sessionId)
       if (!conflict) assert.equal(current.threadId, current.next.sessionId)
       const { eventType, payload } = task.deliveries[round]
@@ -248,6 +249,7 @@ export async function createMergeStory(options, marker) {
     const observe = operation => call(`runtime.connections.observers.${operation}`, lease)
     async function change(expected) {
       const round = first.deliveries.length
+      assert.equal(receipt(first, round - 1).status, 'armed')
       if (expected.review) github.addReview()
       else github.setStatus(expected)
       const { observation } = await observe('refresh')

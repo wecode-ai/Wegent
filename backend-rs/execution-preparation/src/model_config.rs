@@ -373,7 +373,9 @@ pub fn extract_model_config(model_spec: &Value) -> Result<Map<String, Value>, Mo
     let default_headers = model_config
         .get("DEFAULT_HEADERS")
         .and_then(headers_value)
+        .or_else(|| model_config.get("default_headers").and_then(headers_value))
         .or_else(|| env.get("DEFAULT_HEADERS").and_then(headers_value))
+        .or_else(|| env.get("default_headers").and_then(headers_value))
         .or_else(|| {
             default_headers_from_executor_env(
                 crate::config::env_or_dotenv("EXECUTOR_ENV").as_deref(),
@@ -499,24 +501,10 @@ pub fn wrap_base_prompt(system_prompt: &str, team_member_prompt: Option<&str>) -
     format!("<base_prompt>\n{combined}\n</base_prompt>")
 }
 
-/// `build_agent_config_for_bot`: the bot's inline `agent_config` when its `env`
-/// already carries `model` and `api_key` and no override is forced; otherwise
-/// the resolved Model CRD's `modelConfig`, with `protocol` / `apiFormat`
-/// promoted from the Model spec.
-///
-/// `resolved_model_spec` is the Model CRD `spec` for the bot's modelRef (or the
-/// task's `model_id` override); `None` means the model did not resolve and the
-/// raw agent config is returned unchanged.
-pub fn build_agent_config(
-    raw_agent_config: &Value,
-    force_override: bool,
-    override_model_name: Option<&str>,
-    resolved_model_spec: Option<&Value>,
-) -> Value {
-    if inline_agent_config_ready(raw_agent_config, force_override, override_model_name) {
-        return raw_agent_config.clone();
-    }
-
+/// Use the authorized Model snapshot when supplied. Callers decide whether
+/// legacy inline credentials can skip resolution before looking up a Model.
+/// Rechecking the inline env here would override a fixed cloud binding.
+pub fn build_agent_config(raw_agent_config: &Value, resolved_model_spec: Option<&Value>) -> Value {
     let Some(spec) = resolved_model_spec else {
         return raw_agent_config.clone();
     };
@@ -752,13 +740,23 @@ mod tests {
     }
 
     #[test]
-    fn inline_agent_config_wins_without_a_forced_override() {
+    fn a_resolved_model_takes_precedence_over_legacy_inline_credentials() {
         let raw = json!({"env": {"model": "claude", "api_key": "sk-x"}});
-        assert_eq!(build_agent_config(&raw, false, None, None), raw);
+        assert_eq!(build_agent_config(&raw, None), raw);
+        // A fixed cloud snapshot also supplies the leader, even with a complete legacy env.
+        let fixed = json!({"modelConfig": {
+            "env": {"model": "openai", "model_id": "chosen", "api_key": "chosen-key"}
+        }});
+        let flat = extract_model_config(&fixed).unwrap();
+        let leader = build_agent_config(&raw, Some(&fixed));
+        assert_eq!(flat["model_id"], "chosen");
+        assert_eq!(leader["env"]["model"], flat["model"]);
+        assert_eq!(leader["env"]["model_id"], flat["model_id"]);
+        assert_eq!(leader["env"]["api_key"], flat["api_key"]);
         // A forced override ignores the inline env.
         let spec = json!({"modelConfig": {"env": {"model": "openai"}}});
         assert_eq!(
-            build_agent_config(&raw, true, Some("other-model"), Some(&spec)),
+            build_agent_config(&raw, Some(&spec)),
             json!({"env": {"model": "openai"}})
         );
     }
@@ -797,7 +795,7 @@ mod tests {
             "modelConfig": {"env": {"model": "claude", "api_key": "sk-x"}},
         });
         assert_eq!(
-            build_agent_config(&raw, false, None, Some(&spec)),
+            build_agent_config(&raw, Some(&spec)),
             json!({
                 "env": {"model": "claude", "api_key": "sk-x"},
                 "protocol": "claude",
@@ -805,7 +803,7 @@ mod tests {
             })
         );
         // A missing model spec returns the raw config.
-        assert_eq!(build_agent_config(&raw, false, None, None), raw);
+        assert_eq!(build_agent_config(&raw, None), raw);
     }
 
     #[test]
@@ -820,7 +818,7 @@ mod tests {
             }
         });
         assert_eq!(
-            build_agent_config(&Value::Null, false, None, Some(&spec)),
+            build_agent_config(&Value::Null, Some(&spec)),
             json!({
                 "env": {"model": "claude", "api_key": "${DEPLOYMENT_USER_API_KEY}"},
                 "context_window": 991000,
@@ -828,10 +826,7 @@ mod tests {
             })
         );
         // Without a resolved Model the raw (absent) config is kept.
-        assert_eq!(
-            build_agent_config(&Value::Null, false, None, None),
-            Value::Null
-        );
+        assert_eq!(build_agent_config(&Value::Null, None), Value::Null);
     }
 
     #[test]

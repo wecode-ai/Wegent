@@ -123,8 +123,9 @@ pub(super) fn configure_request_provider(
         } else {
             NativeTool::Unavailable
         };
-        let official_websocket =
-            official && native_provider::websocket_preference(user_config).unwrap_or(false);
+        let official_websocket = official
+            && launch.member_routes.is_empty()
+            && native_provider::websocket_preference(user_config).unwrap_or(false);
         configure_codex_router(
             launch,
             route_scope,
@@ -136,6 +137,9 @@ pub(super) fn configure_request_provider(
         )?;
         search
     } else {
+        if !launch.member_routes.is_empty() {
+            return Err("Fixed cloud team members require a routed Codex provider".to_owned());
+        }
         launch.model_provider = Some(codex_model_catalog::PROVIDER_ID.to_owned());
         let headers = if is_builtin_codex_provider(&provider) {
             Vec::new()

@@ -6,14 +6,14 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use brz_mysql::{FromMysqlRow, Mysql, MysqlResult, MysqlRow};
+use brz_mysql::{Mysql, MysqlResult, MysqlRow};
 use brz_redis::Redis;
 
 use crate::permissions::{EntityResolvers, active_namespace_names, user_groups_for_names};
 use wegent_backend_persistence::sql_support::quote_sql_literal;
 use wegent_resource_store::kind_rows::{
-    KIND_COLUMNS, KindRow, named_kind_rows, named_kind_rows_statement, referenced_listing,
-    referenced_listing_statement,
+    KindRow, named_kind_rows, named_kind_rows_statement, referenced_listing,
+    referenced_listing_statement, scoped_kinds,
 };
 
 type ShellKey = (i64, String, String);
@@ -110,61 +110,12 @@ fn missing_keys(resolved: &ResolvedShells, refs: &[ShellKey]) -> Vec<ShellKey> {
         .collect()
 }
 
-/// Include the entire requested identity in the relation and projection:
-/// database collation matches must retain the caller's name/namespace bytes.
-fn scoped_shells_statement(refs: &[ShellKey], owner_only: bool) -> String {
-    // Source renders the lookup relation as text. Keep the literal types so
-    // MySQL can infer the derived table's column types and collations.
-    let relation = refs
-        .iter()
-        .map(|(owner, name, namespace)| {
-            format!(
-                "SELECT {owner} AS owner_id, {} AS name, {} AS namespace",
-                quote_sql_literal(name),
-                quote_sql_literal(namespace)
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(" UNION ALL ");
-    let owner_filter = if owner_only {
-        " AND kinds.user_id = anon_1.owner_id"
-    } else {
-        ""
-    };
-    format!(
-        "SELECT anon_1.owner_id AS anon_1_owner_id, anon_1.name AS anon_1_name, \
-         anon_1.namespace AS anon_1_namespace, {KIND_COLUMNS} \n\
-         FROM ({relation}) AS anon_1 \n\
-         INNER JOIN kinds ON kinds.name = anon_1.name AND kinds.namespace = anon_1.namespace{owner_filter} \n\
-         WHERE kinds.kind = 'Shell' AND kinds.is_active IS true \n\
-         ORDER BY kinds.id"
-    )
-}
-
-/// Resolve direct Shells with SQL collation matching and first-row precedence.
 async fn scoped_shells(
     mysql: &impl Mysql,
     refs: &[ShellKey],
     owner_only: bool,
 ) -> MysqlResult<ResolvedShells> {
-    let mut resolved = HashMap::new();
-    // app.services.resource_lookup_queries.lookup_batches
-    for batch in refs.chunks(128) {
-        let rows = mysql
-            .fetch_all::<_, _, MysqlRow>(scoped_shells_statement(batch, owner_only), ())
-            .await?;
-        for row in rows {
-            let key = (
-                row.get_at::<i64>(0)?,
-                row.get_at::<String>(1)?,
-                row.get_at::<String>(2)?,
-            );
-            if let std::collections::hash_map::Entry::Vacant(entry) = resolved.entry(key) {
-                entry.insert(Arc::new(KindRow::from_mysql_row(row)?));
-            }
-        }
-    }
-    Ok(resolved)
+    scoped_kinds("Shell", mysql, refs, owner_only).await
 }
 
 /// Namespace targets are shared across owners. Keep the requested namespace
