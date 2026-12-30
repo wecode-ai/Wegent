@@ -12,10 +12,10 @@ import {
 import { ActivityIndicator, Keyboard, View } from 'react-native'
 import type { MobileRuntimeState } from '@/hooks/useMobileRuntime'
 import { WorkbenchDrawer } from './WorkbenchDrawer'
-import { WorkspaceContext } from './workspaceContext'
+import { WorkspaceContext, type WorkspaceName } from './workspaceContext'
 import type { CollaborationProps } from './collaboration/context'
 
-const CollaborationWorkspace = memo(lazy(() => import('./collaboration/CollaborationWorkspace')))
+const Workspaces = memo(lazy(() => import('./pending/Workspaces')))
 
 export function WorkbenchWorkspace({
   children,
@@ -32,25 +32,74 @@ export function WorkbenchWorkspace({
   accountScope: string
   devicePinScope: string
   children: ReactNode
-  runtime: Pick<
-    MobileRuntimeState,
-    | 'failures'
-    | 'retryFailure'
-    | 'cloudConnected'
-    | 'selectDevice'
-    | 'selectAllDevices'
-    | 'selectedDeviceId'
-    | 'allDevicesSelected'
-    | 'refreshDevices'
-  >
+  runtime: import('@/services/pendingQueue').PendingRuntime &
+    Pick<
+      MobileRuntimeState,
+      | 'failures'
+      | 'retryFailure'
+      | 'cloudConnected'
+      | 'selectDevice'
+      | 'selectAllDevices'
+      | 'selectedDeviceId'
+      | 'allDevicesSelected'
+      | 'refreshDevices'
+    >
   onSettings: () => void
 }) {
-  const [active, setActive] = useState(false)
+  const [active, setActive] = useState<WorkspaceName>('home')
+  const [opened, setOpened] = useState({ scope: accountScope, version: 0 })
+  const onOpen = useCallback(
+    () => setOpened(prev => ({ scope: accountScope, version: prev.version + 1 })),
+    [accountScope]
+  )
   const [visited, setVisited] = useState<string>()
   if (visited && visited !== accountScope) setVisited(undefined)
   const [badge, setBadge] = useState({ scope: accountScope, count: '' })
-  const { api, devices, failures, retryFailure, cloudModels } = runtime
-  const summary = useMemo(() => ({ api, devices, cloudModels }), [api, devices, cloudModels])
+  const {
+    api,
+    devices,
+    failures,
+    retryFailure,
+    cloudModels,
+    captureReceipt,
+    subscribeRevocations,
+    cloudConnected,
+    pendingSignals,
+    taskRunningByKey,
+    issueTasks,
+  } = runtime
+  const summary = useMemo(
+    () => ({
+      api,
+      devices,
+      cloudModels,
+      captureReceipt,
+      subscribeRevocations,
+      cloudConnected,
+      pendingSignals,
+      taskRunningByKey,
+      issueTasks,
+    }),
+    [
+      api,
+      devices,
+      cloudModels,
+      captureReceipt,
+      subscribeRevocations,
+      cloudConnected,
+      pendingSignals,
+      taskRunningByKey,
+      issueTasks,
+    ]
+  )
+  const [pendingBadge, setPendingBadge] = useState({ scope: accountScope, count: '' })
+  const setPendingCount = useCallback(
+    (count: string) =>
+      setPendingBadge(old =>
+        old.scope === accountScope && old.count === count ? old : { scope: accountScope, count }
+      ),
+    [accountScope]
+  )
   const actions = useRef({ onSettings, onLogin, openTask })
   useLayoutEffect(() => {
     actions.current = { onSettings, onLogin, openTask }
@@ -64,10 +113,10 @@ export function WorkbenchWorkspace({
     []
   )
   const select = useCallback(
-    (collaboration: boolean) => {
+    (next: WorkspaceName) => {
       Keyboard.dismiss()
-      if (collaboration || active) setVisited(accountScope)
-      setActive(collaboration)
+      if (next !== 'home' || active !== 'home') setVisited(accountScope)
+      setActive(next)
     },
     [accountScope, active]
   )
@@ -80,16 +129,18 @@ export function WorkbenchWorkspace({
   )
   const context = useMemo(
     () => ({
-      collaboration: active,
+      active,
+      pendingCount: pendingBadge.scope === accountScope ? pendingBadge.count : '',
       select,
       count: badge.scope === accountScope ? badge.count : '',
       setCount,
     }),
-    [active, select, badge, accountScope, setCount]
+    [active, select, badge, accountScope, setCount, pendingBadge]
   )
   return (
     <WorkspaceContext.Provider value={context}>
       <WorkbenchDrawer
+        onOpen={onOpen}
         accountScope={accountScope}
         devicePinScope={devicePinScope}
         devices={runtime.cloudConnected ? devices : undefined}
@@ -103,11 +154,17 @@ export function WorkbenchWorkspace({
         onRetryFailure={retryFailure}
         onSettings={handlers.onSettings}
       >
-        <View style={{ flex: 1, display: active ? 'none' : 'flex' }}>{children}</View>
-        {(active || visited === accountScope) && (
-          <View style={{ flex: 1, display: active ? 'flex' : 'none' }}>
+        <View style={{ flex: 1, display: active === 'home' ? 'flex' : 'none' }}>{children}</View>
+        {(active !== 'home' ||
+          visited === accountScope ||
+          (opened.version > 0 && opened.scope === accountScope)) && (
+          <View style={{ flex: 1, display: active === 'home' ? 'none' : 'flex' }}>
             <Suspense fallback={<ActivityIndicator style={{ flex: 1 }} />}>
-              <CollaborationWorkspace
+              <Workspaces
+                opened={opened.version}
+                backendScope={devicePinScope}
+                show={active !== 'home' || visited === accountScope}
+                setPendingCount={setPendingCount}
                 key={accountScope}
                 runtime={summary}
                 userId={userId}

@@ -5,9 +5,11 @@ import * as runtimeMode from '@/lib/runtime-mode'
 import { mapWorkbenchDeviceMetadata, readRegisteredDeviceNames } from '@/lib/workbench-device'
 import { DISCONNECTED_STATE } from '@/features/cloud-connection/CloudConnectionContext'
 import { useResolvedWorkbenchServices } from '@/features/workbench/useWorkbenchServiceGraph'
+import { WORKBENCH_AUTOMATIONS_CHANGED_EVENT } from '@/features/workbench/workbenchCloudDataEvents'
 import { formatOperationError } from '@/lib/operation-error'
 import { createHybridWorkbenchServices } from './hybridServices'
-import { getScheduleCatalog } from '../../../dsh/ui-automations/src/automationPageSource'
+import { getScheduleCatalog } from '../../../dsh/ui-automations/src/scheduleDirectory'
+import { scheduleOwnerKey } from '../../../dsh/ui-automations/src/contract'
 import {
   createRemoteDeviceCatalogRegistry,
   type RemoteRunnerCatalogPayload,
@@ -85,6 +87,9 @@ test('keeps open projects through rotation and invalidates their services on re-
     { initialProps: account }
   )
   const active = result.current.sharedWorkspaceApi!
+  const schedules = result.current.automationApi!
+  request.mockResolvedValueOnce({ items: [] })
+  await schedules.listAutomations()
   token = 'second'
   rerender(account)
   expect(result.current.sharedWorkspaceApi).toBe(active)
@@ -98,6 +103,9 @@ test('keeps open projects through rotation and invalidates their services on re-
   rerender({ ...account, signal: new AbortController().signal })
   expect(result.current.sharedWorkspaceApi).not.toBe(active)
   await expect(active.projects.get('project-1')).rejects.toMatchObject({ status: 401 })
+  await expect(schedules.listAutomations({ cached: true })).rejects.toMatchObject({
+    name: 'AbortError',
+  })
 })
 
 function createServices() {
@@ -120,13 +128,8 @@ const task = {
 test('pauses a previous device’s schedule even after the new executor lists the same ID', async () => {
   const identity = { userId: 1, roleId: 'review' }
   const member = { ...identity, deviceId: 'cloud', name: 'Review' }
-  const members = new Map([[JSON.stringify([member.roleId, member.deviceId]), member]])
-  const directory = {
-    userId: 1,
-    members,
-    byRole: new Map([[member.roleId, member]]),
-    open: vi.fn(),
-  }
+  const members = new Map([[scheduleOwnerKey(member), member]])
+  const directory = { userId: 1, members, deviceIds: [member.deviceId] }
   const devices: DeviceInfo[] = [
     {
       id: 0,
@@ -156,21 +159,32 @@ test('pauses a previous device’s schedule even after the new executor lists th
   }
   request.mockImplementation(executor(local))
   remoteRequest.mockImplementation(executor(cloud))
-  const api = createServices().automationApi!
+  const services = createServices()
+  const api = services.automationApi!
   const { items } = await api.listAutomations()
   const [schedule] = items
-  const catalog = getScheduleCatalog(directory, items, devices)
-  const target = catalog.target(schedule, devices, 'Current device')
+  const catalog = getScheduleCatalog(directory, items, devices, 'Independent')
+  const names = catalog.deviceNames(devices, 'Current device')
+  const entry = catalog.targetFor(schedule, names)
+  expect(entry?.group.items).toEqual([schedule])
+  const target = entry?.owner
   expect(target).toMatchObject({ ...identity, deviceId: 'local-device', name: 'Review · Desktop' })
   const renamed = mapWorkbenchDeviceMetadata(devices, device => ({
     ...device,
     name: 'Office',
     status: 'busy',
   }))
-  expect(getScheduleCatalog(directory, items, renamed).visible).toBe(catalog.visible)
-  expect(catalog.target(schedule, renamed, 'Current device')?.name).toBe('Review · Office')
+  expect(getScheduleCatalog(directory, items, renamed, 'Independent')).toBe(catalog)
+  const updated = catalog.deviceNames(renamed, 'Current device')
+  expect(catalog.targetFor(schedule, updated)?.owner?.name).toBe('Review · Office')
+  const idle = mapWorkbenchDeviceMetadata(renamed, device => ({ ...device, status: 'online' }))
+  expect(catalog.deviceNames(idle, 'Current device')).toBe(updated)
   const ambiguous = [...devices, { ...devices[0], id: 1, device_type: 'cloud' }]
-  expect(getScheduleCatalog(directory, items, ambiguous).visible).toEqual([])
+  const visible = (rows: typeof items, sources = devices) =>
+    Array.from(getScheduleCatalog(directory, rows, sources, 'Independent').groups.values()).flatMap(
+      group => group.items
+    )
+  expect(visible(items, ambiguous)).toEqual([])
   expect([...members.values()]).toEqual([{ ...identity, deviceId: 'cloud', name: 'Review' }])
   for (const overrides of [
     { deviceId: undefined },
@@ -179,10 +193,22 @@ test('pauses a previous device’s schedule even after the new executor lists th
     { standInOwner: { ...identity, roleId: 'retired' } },
   ]) {
     const other = { ...schedule, taskRequest: { ...schedule.taskRequest!, ...overrides } }
-    expect(getScheduleCatalog(directory, [other], devices).visible).toEqual([])
+    expect(visible([other])).toEqual([])
   }
-  await api.listAutomations(member.deviceId)
-  await api.toggleAutomation(schedule.id, false, target!.deviceId)
+  status.mockResolvedValue({ running: true, ready: true, deviceId: 'desktop' })
+  const remote = {
+    id: 1,
+    device_type: 'cloud',
+    device_id: 'cloud',
+    name: 'Cloud',
+    status: 'online',
+  }
+  vi.stubGlobal('fetch', async () => Response.json({ items: [remote] }))
+  await services.cloudBackgroundApi!.listDevices!()
+  expect((await api.listAutomations({ deviceId: member.deviceId })).items).toMatchObject([
+    { id: schedule.id, sourceDeviceId: member.deviceId },
+  ])
+  await api.toggleAutomation(schedule, false)
   expect(local.enabled).toBe(false)
   expect(cloud.enabled).toBe(true)
 })
@@ -197,6 +223,105 @@ test('shares a single local identity lookup across concurrent cold stand-in read
   expect(results.map(result => result.task?.taskId)).toEqual(ids)
   expect(status).toHaveBeenCalledTimes(1)
   expect(remoteRequest).not.toHaveBeenCalled()
+})
+
+test('keeps same-ID calendars on their own devices and drops revoked peer snapshots', async () => {
+  status.mockResolvedValue({ running: true, ready: true, deviceId: task.deviceId })
+  const peer = {
+    id: 2,
+    device_type: 'app',
+    device_id: 'peer',
+    app_device_id: 'peer-alias',
+    execution_target_id: 'peer-target',
+    name: 'Studio',
+    status: 'online',
+    runtime_features: { remoteTaskAccess: { version: 1, enabled: true } },
+  }
+  vi.stubGlobal('fetch', async () => Response.json({ items: [peer] }))
+  const calendar = {
+    id: 'stand-in-weekly-review-1',
+    version: 1,
+    schedule: { type: 'cron', expression: '0 9 * * 1' },
+    taskRequest: { standInCalendar: {}, standInOwner: { userId: 1, roleId: '@primary' } },
+  }
+  request.mockResolvedValue({ items: [calendar] })
+  remoteRequest.mockResolvedValue({ items: [calendar] })
+  const { cloudBackgroundApi, automationApi } = createServices()
+  const api = automationApi!
+  const started = Promise.withResolvers<void>()
+  const local = Promise.withResolvers<{ items: (typeof calendar)[] }>()
+  request.mockImplementationOnce(() => {
+    started.resolve()
+    return local.promise
+  })
+  const cold = api.listAutomations({ deviceId: task.deviceId })
+  await started.promise
+  expect(remoteRequest).not.toHaveBeenCalled()
+  await cloudBackgroundApi!.listDevices!()
+  const assistantDeviceIds = ['peer-alias', 'peer-target']
+  const read = () => api.listAutomations({ assistantDeviceIds, cached: true })
+  const changed = () =>
+    new Promise(resolve =>
+      window.addEventListener(WORKBENCH_AUTOMATIONS_CHANGED_EVENT, resolve, { once: true })
+    )
+  const remoteReady = changed()
+  expect(await api.listAutomations({ assistantDeviceIds })).toEqual({ items: [], pending: true })
+  await remoteReady
+  const partial = await read()
+  expect(partial).toMatchObject({ pending: true, items: [{ sourceDeviceId: 'peer-target' }] })
+  const localReady = changed()
+  local.resolve({ items: [calendar] })
+  await localReady
+  const { items } = await read()
+  expect(items.map(item => item.sourceDeviceId)).toEqual(['desktop', 'peer-target'])
+  expect(items[0]).toBe((await cold).items[0])
+  expect(items[1]).toBe(partial.items[0])
+  expect(remoteRequest).toHaveBeenCalledTimes(1)
+  const independent = await api.listAutomations()
+  expect(independent.items).toHaveLength(1)
+  expect(independent.items[0]).toBe(items[0])
+  await api.listAutomationRuns(items[0])
+  expect(remoteRequest).toHaveBeenCalledTimes(1)
+  await api.listAutomationRuns(items[1])
+  expect(remoteRequest).toHaveBeenLastCalledWith(
+    'runtime.automation_runs.list',
+    { automationId: calendar.id },
+    'peer-target'
+  )
+
+  remoteRequest.mockResolvedValueOnce({ automation: { ...calendar, version: 2, enabled: false } })
+  await api.toggleAutomation(items[1], false)
+  expect((await read()).items.map(item => [item.sourceDeviceId, item.version])).toEqual([
+    ['desktop', 1],
+    ['peer-target', 2],
+  ])
+  expect(remoteRequest).toHaveBeenLastCalledWith(
+    'runtime.automations.toggle',
+    { automationId: calendar.id, enabled: false },
+    'peer-target'
+  )
+
+  // A scheduled attempt can leave the version and next occurrence unchanged.
+  const ranAt = '2026-12-28T09:00:00Z'
+  request.mockResolvedValueOnce({ items: [{ ...calendar, lastRunAt: ranAt, updatedAt: ranAt }] })
+  await api.listAutomations()
+  expect((await read()).items[0]).toMatchObject({ lastRunAt: ranAt, updatedAt: ranAt })
+
+  peer.runtime_features.remoteTaskAccess.enabled = false
+  await cloudBackgroundApi!.listDevices!()
+  expect((await read()).items.map(item => item.sourceDeviceId)).toEqual(['desktop'])
+  await expect(api.listAutomationRuns(items[1])).rejects.toMatchObject({
+    code: 'remote_control_disabled',
+  })
+  expect(remoteRequest).toHaveBeenCalledTimes(3)
+
+  request.mockRejectedValueOnce(new Error('Executor disconnected'))
+  expect(await api.listAutomations()).toMatchObject({
+    failed: true,
+    items: [{ sourceDeviceId: 'desktop', id: calendar.id }],
+  })
+  request.mockRejectedValueOnce({ code: 'permission_denied' })
+  expect(await api.listAutomations()).toEqual({ failed: true, items: [] })
 })
 
 test('routes restored project turns locally even before the device catalog loads', async () => {

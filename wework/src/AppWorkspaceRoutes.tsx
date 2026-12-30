@@ -239,7 +239,7 @@ function WorkspacePanel({
         backdrop ? 'pointer-events-none absolute inset-0 isolate' : 'relative',
         appLayout && 'flex',
         !active && !backdrop && 'hidden',
-        active && tab.contentRoute.startsWith(INTERACTIONS_PATH) && 'z-10'
+        active && tab.contentRoute.startsWith(INTERACTIONS_PATH) && 'z-chrome'
       )}
       data-testid={`workspace-tab-content-${tab.id}`}
       data-workspace-tab-content={tab.id}
@@ -250,13 +250,13 @@ function WorkspacePanel({
       inert={!active}
       aria-hidden={!active}
     >
-      <Activity mode={active || keepAlive ? 'visible' : 'hidden'}>{children}</Activity>
+      <Activity mode={active || backdrop || keepAlive ? 'visible' : 'hidden'}>{children}</Activity>
     </div>
   )
 }
 
 // Reserve the same width as the title bar while loading the task list on first expansion.
-function AppSidebarPanel({ children }: { children: ReactNode }) {
+function AppSidebarPanel({ children }: { children?: ReactNode }) {
   const width = useSidebarWidth()
   return (
     <div
@@ -347,7 +347,8 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
   // Each app tab starts closed. Retain the task inventory after the first explicit expansion.
   const [appSidebarExpanded, setAppSidebarExpanded] = useState<boolean>()
   const appSidebarMounted = appLayout && appSidebarExpanded !== undefined
-  const appSidebarVisible = appLayout && active && appSidebarExpanded === true
+  const showAppSidebar = appLayout && appSidebarExpanded === true
+  const appSidebarVisible = active && showAppSidebar
   const appSidebarCollapsed = appLayout && active && !appSidebarExpanded
   useDesktopSidebarToggleRequest(() => setAppSidebarExpanded(open => !open), active && appLayout)
   const nativeWorkbenchActive =
@@ -489,11 +490,13 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
       <WorkspacePanel
         tab={tab}
         active={active}
-        backdrop={backdrop && nativeWorkbenchActive}
+        backdrop={backdrop}
         keepAlive={keepSurfaceActive}
         appLayout={appLayout}
         panelRef={bindSurface}
       >
+        {/* Reserve the app's original width without activating a second task list. */}
+        {backdrop && showAppSidebar && <AppSidebarPanel />}
         {renderProvider && (
           <Activity mode={providerActive ? 'visible' : 'hidden'}>
             <WorkbenchProvider
@@ -550,6 +553,7 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
               >
                 <AppIframe
                   active={active && Boolean(iframe) && !harnessAppLaunchActive}
+                  backdrop={backdrop && Boolean(iframe) && !harnessAppLaunchActive}
                   appKey={renderedIframe.appKey}
                   edgeToEdge={Boolean(harnessAppInstallationId || renderedIframe.embeddedWorkbench)}
                   embeddedBrowserLabel={renderedIframe.embeddedBrowserLabel}
@@ -730,6 +734,7 @@ export function AppRoutes({
     [openTabs, mountedTabs.ids, firstVisit]
   )
   const nextNativeWorkbenchKinds = mountedTabs.nativeWorkbenchKinds
+  const unified = useUnifiedWorkspace()
 
   if (path === '/login') {
     return <LoginPage />
@@ -799,12 +804,11 @@ export function AppRoutes({
   }
 
   if (!workspaceTabs) return null
-  const lastId = mountedTabs.lastWorkspaceId
   const backdropId =
-    lastId &&
-    workspaceTabs.activeTab.contentRoute.startsWith(INTERACTIONS_PATH) &&
-    nextNativeWorkbenchKinds.has(lastId)
-      ? lastId
+    unified &&
+    !workspaceTabs.focusedWindow &&
+    workspaceTabs.activeTab.contentRoute.startsWith(INTERACTIONS_PATH)
+      ? mountedTabs.lastWorkspaceId
       : undefined
   const cloudWebUrl = cloudConnection.webUrl
     ? buildCloudAppUrl(cloudConnection.webUrl, cloudConnection.token)
@@ -854,14 +858,16 @@ export function AppRoutes({
                         : undefined
                     }
                   >
-                    <RuntimeInteractionsPage
-                      backdropId={backdropId}
-                      active={tab.id === workspaceTabs.activeTabId}
-                      selectedId={new URL(
-                        tab.contentRoute,
-                        window.location.origin
-                      ).searchParams.get('interaction')}
-                    />
+                    <IssueDetailDraftProvider scope={`${user.id}:${tab.id}`}>
+                      <RuntimeInteractionsPage
+                        backdropId={backdropId}
+                        active={tab.id === workspaceTabs.activeTabId}
+                        selectedId={new URL(
+                          tab.contentRoute,
+                          window.location.origin
+                        ).searchParams.get('interaction')}
+                      />
+                    </IssueDetailDraftProvider>
                   </WorkbenchProvider>
                 </WorkspacePanel>
               </WorkspaceTabPortalOwner>

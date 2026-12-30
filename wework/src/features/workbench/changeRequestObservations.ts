@@ -34,13 +34,28 @@ export function changeRequestResourceEventKeys(snapshot: TaskChangeRequestSnapsh
   ]
 }
 
+// Workbench tabs revisit immutable inventory snapshots. Keep the projection only
+// while its inventory is live. The monitor owns a separate copy for live updates.
+const observationsByWork = new WeakMap<RuntimeWorkListResponse, ChangeRequestObservation[]>()
+
+export function reuseChangeRequestObservations(
+  previous: RuntimeWorkListResponse,
+  next: RuntimeWorkListResponse
+) {
+  const cached = observationsByWork.get(previous)
+  if (cached) observationsByWork.set(next, cached)
+}
+
 /** Git providers define canonical repository identities and structured selected objects. */
 export function changeRequestObservations(
   work: RuntimeWorkListResponse | null | undefined
 ): ChangeRequestObservation[] {
-  return [
-    ...(work?.chats ?? []),
-    ...(work?.projects ?? []).flatMap(project => project.deviceWorkspaces),
+  if (!work) return []
+  const cached = observationsByWork.get(work)
+  if (cached) return cached
+  const observations = [
+    ...(work.chats ?? []),
+    ...(work.projects ?? []).flatMap(project => project.deviceWorkspaces),
   ].flatMap(workspace =>
     workspace.tasks.flatMap(task =>
       connectionEventSubscriptions(task.runtimeHandle?.connectionEventSubscriptions, true).flatMap(
@@ -85,4 +100,6 @@ export function changeRequestObservations(
       )
     )
   )
+  observationsByWork.set(work, observations)
+  return observations
 }

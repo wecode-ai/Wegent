@@ -391,6 +391,78 @@ impl ExecutorManager {
         }
     }
 
+    /// Read the stored runtime without probing its health or taking another
+    /// lifecycle lease. Only explicit absence permits clearing empty bindings.
+    pub async fn sandbox_cleanup_state(&self, task_id: i64) -> SandboxLookup {
+        #[derive(serde::Deserialize)]
+        struct CleanupState {
+            present: bool,
+        }
+        let Ok(endpoint) = self.client.endpoint_named(
+            format!(
+                "{}/executor-manager/sandboxes/{task_id}/cleanup-state",
+                self.base
+            ),
+            format!("{}/cleanup-state", sandbox_metric_name(&self.base)),
+        ) else {
+            return SandboxLookup::Failed;
+        };
+        let Ok(response) = endpoint.get().timeout(GET_SANDBOX_TIMEOUT).send().await else {
+            return SandboxLookup::Failed;
+        };
+        if response.status().as_u16() != 200 {
+            return SandboxLookup::Failed;
+        }
+        match response.json::<CleanupState>().await {
+            Ok(CleanupState { present: true }) => SandboxLookup::Found,
+            Ok(CleanupState { present: false }) => SandboxLookup::NotFound,
+            Err(_) => SandboxLookup::Failed,
+        }
+    }
+
+    /// The receiver atomically replaces the caller's task lifecycle owner.
+    /// A missing route or ambiguous response must leave bindings retryable.
+    pub async fn terminate_sandbox_with_lease(
+        &self,
+        task_id: i64,
+        owner_token: &str,
+    ) -> Result<()> {
+        #[derive(serde::Deserialize)]
+        struct Termination {
+            sandbox_id: String,
+            status: String,
+        }
+        let endpoint = self
+            .client
+            .endpoint_named(
+                format!(
+                    "{}/executor-manager/sandboxes/{task_id}/terminate-with-lease",
+                    self.base
+                ),
+                format!("{}/terminate-with-lease", sandbox_metric_name(&self.base)),
+            )
+            .map_err(|_| anyhow::anyhow!("invalid endpoint"))?;
+        let response = endpoint
+            .post()
+            .json(&serde_json::json!({"owner_token": owner_token}))
+            .timeout(SANDBOX_MUTATION_TIMEOUT)
+            .send()
+            .await
+            .map_err(|_| anyhow::anyhow!("transport failure"))?;
+        anyhow::ensure!(
+            response.status().is_success(),
+            "HTTP {}",
+            response.status().as_u16()
+        );
+        anyhow::ensure!(
+            response.json::<Termination>().await.is_ok_and(|result| {
+                result.sandbox_id == task_id.to_string() && result.status == "terminated"
+            }),
+            "invalid termination acknowledgement"
+        );
+        Ok(())
+    }
+
     /// A project deletion requires positive confirmation of runtime cleanup.
     pub async fn cleanup_sandbox_by_task(&self, task_id: i64) -> Result<bool> {
         #[derive(serde::Deserialize)]
@@ -694,6 +766,44 @@ mod archive_request_tests {
             buf.extend_from_slice(&chunk[..n]);
         }
         String::from_utf8_lossy(&buf).into_owned()
+    }
+
+    #[tokio::test]
+    async fn leased_cleanup_requires_positive_confirmation_for_the_requested_sandbox() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let manager =
+            ExecutorManager::new(format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let server = std::thread::spawn(move || {
+            for (status, body) in [
+                ("404 Not Found", r#"{"present":false}"#),
+                ("200 OK", r#"{"present":false}"#),
+                (
+                    "404 Not Found",
+                    r#"{"sandbox_id":"42","status":"terminated"}"#,
+                ),
+                ("200 OK", r#"{"sandbox_id":"43","status":"terminated"}"#),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                read_request(&mut stream);
+                write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
+        assert!(matches!(
+            manager.sandbox_cleanup_state(42).await,
+            SandboxLookup::Failed
+        ));
+        assert!(matches!(
+            manager.sandbox_cleanup_state(42).await,
+            SandboxLookup::NotFound
+        ));
+        for reason in ["HTTP 404", "invalid termination acknowledgement"] {
+            let error = manager
+                .terminate_sandbox_with_lease(42, "fixture")
+                .await
+                .unwrap_err();
+            assert_eq!(error.to_string(), reason);
+        }
+        server.join().unwrap();
     }
 
     /// The source `ArchiveService._call_executor_archive` opens an

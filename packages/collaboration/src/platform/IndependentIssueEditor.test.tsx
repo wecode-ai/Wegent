@@ -255,6 +255,7 @@ describe.each([false, true])('shared Issue editor (native download: %s)', native
     )
     const host = document.body.appendChild(document.createElement('div'))
     const root = createRoot(host)
+    const onClose = vi.fn()
     const find = (id: string) => host.querySelector<HTMLElement>(`[data-testid="${id}"]`)
     onTestFinished(async () => {
       await act(async () => root.unmount())
@@ -270,7 +271,7 @@ describe.each([false, true])('shared Issue editor (native download: %s)', native
             userId={1}
             issueId={issue.id}
             presentation="embedded"
-            onClose={() => {}}
+            onClose={onClose}
             onSaved={() => {}}
             saveAttachment={saveAttachment}
           />
@@ -287,11 +288,26 @@ describe.each([false, true])('shared Issue editor (native download: %s)', native
       find,
       get,
       issue,
+      onClose,
       saveAttachment,
     }
   }
 
   const popup = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`)
+
+  it('keeps the embedded Issue open when Escape cancels IME composition', async () => {
+    const { find, onClose } = await mountEditor()
+    const title = find('cloud-todo-detail-title')!
+    const escape = (init: KeyboardEventInit) =>
+      act(() => {
+        title.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, ...init }))
+      })
+    await escape({ isComposing: true })
+    await escape({ keyCode: 229 })
+    expect(onClose).not.toHaveBeenCalled()
+    await escape({})
+    expect(onClose).toHaveBeenCalledOnce()
+  })
 
   it('shows activity and downloads the selected attachment', async () => {
     const {

@@ -21,7 +21,7 @@ Note: sandbox_id is derived from task_id internally (sandbox_id = str(task_id))
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr
 
 from executor_manager.models.sandbox import SandboxStatus
 from executor_manager.schemas.sandbox import (
@@ -235,6 +235,32 @@ async def get_sandbox(sandbox_id: str, http_request: Request):
     )
 
 
+@router.get("/{sandbox_id}/cleanup-state")
+async def cleanup_state(sandbox_id: str, http_request: Request) -> dict[str, bool]:
+    """Read the binding without triggering health checks under the caller's lock."""
+    try:
+        present = await get_sandbox_manager().has_cleanup_runtime(sandbox_id)
+    except SandboxExecutionStorageError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {"present": present}
+
+
+class LeasedTerminationRequest(BaseModel):
+    owner_token: SecretStr = Field(min_length=1)
+
+
+@router.post(
+    "/{sandbox_id}/terminate-with-lease", response_model=TerminateSandboxResponse
+)
+async def terminate_with_lease(
+    sandbox_id: str, request: LeasedTerminationRequest, http_request: Request
+) -> TerminateSandboxResponse:
+    """Take over the completion worker's lease before stopping its sandbox."""
+    return await _terminate_sandbox(
+        sandbox_id, http_request, request.owner_token.get_secret_value()
+    )
+
+
 @router.delete("/{sandbox_id}", response_model=TerminateSandboxResponse)
 async def terminate_sandbox(sandbox_id: str, http_request: Request):
     """Terminate a sandbox.
@@ -249,12 +275,20 @@ async def terminate_sandbox(sandbox_id: str, http_request: Request):
     Returns:
         TerminateSandboxResponse with termination status
     """
+    return await _terminate_sandbox(sandbox_id, http_request, None)
+
+
+async def _terminate_sandbox(
+    sandbox_id: str, http_request: Request, owner_token: str | None
+) -> TerminateSandboxResponse:
     client_ip = http_request.client.host if http_request.client else "unknown"
     logger.info(f"[SandboxAPI] Terminate sandbox: {sandbox_id} from {client_ip}")
 
     manager = get_sandbox_manager()
     try:
-        success, message = await manager.terminate_sandbox(sandbox_id)
+        success, message = await manager.terminate_sandbox(
+            sandbox_id, owner_token=owner_token
+        )
     except SandboxTerminationError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 

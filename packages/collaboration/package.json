@@ -3,6 +3,12 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "sideEffects": [
+    "**/*.css",
+    "**/*.worker.ts",
+    "./src/templates/templatePersistence.ts",
+    "./src/test/setup.ts"
+  ],
   "exports": {
     "./issue-detail/issueMessageIndex": "./src/issue-detail/issueMessageIndex.ts",
     "./issue-detail/localIssueMessage": {
@@ -469,6 +475,7 @@
       "types": "./src/controls/Textarea.tsx",
       "import": "./src/controls/Textarea.tsx"
     },
+    "./templates/persistence": "./src/templates/templatePersistence.ts",
     "./templates": {
       "types": "./src/templates/index.ts",
       "import": "./src/templates/index.ts"

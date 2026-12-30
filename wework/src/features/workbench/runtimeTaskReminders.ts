@@ -32,17 +32,10 @@ import { RuntimeTaskRemindersContext, WorkbenchSidebarRemindersContext } from '.
 import type {
   RuntimeTaskLifecycleStore,
   RuntimeTaskLifecycleStoreSnapshot,
-  RuntimeTaskLifecycleSnapshot,
 } from './runtimeTaskLifecycle'
 
-export interface RuntimeTaskReminderItem {
-  key: string
-  address: RuntimeTaskAddress
-  task: RuntimeTaskSummary
-  workspace: RuntimeDeviceWorkspace
-  projectName: string
-  lifecycle?: RuntimeTaskLifecycleSnapshot
-}
+import type { RuntimeTaskReminderItem } from './runtimeTaskLifecycle/types'
+export type { RuntimeTaskReminderItem } from './runtimeTaskLifecycle/types'
 
 export interface RuntimeTaskReminderState {
   runningProjectIssues?: ProjectIssueKeys

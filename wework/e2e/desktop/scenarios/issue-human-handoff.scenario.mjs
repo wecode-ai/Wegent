@@ -14,6 +14,7 @@ import {
 } from '../modules/workspace-flows.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { verifyPendingInteractionsTab } from '../modules/pending-interactions-tab.mjs'
+import { waitForElementWidth } from '../modules/layout-metrics.mjs'
 import { verifyIssueQuestionReflow } from '../modules/issue-question-reflow.mjs'
 import {
   assistantMessage,
@@ -396,6 +397,11 @@ export function createDesktopScenario({
         await control.command('clickWhenEnabled', filter)
         await control.command('waitFor', scoped(`cloud-todo-card-${foreign.id}`))
         await verifyPendingInteractionsTab(control, 0, { expectedProjectCount: 1 })
+        const boardId = await control.command('getAttribute', ACTIVE, {
+          value: 'data-workspace-tab-content',
+        })
+        const backdrop = `[data-workspace-tab-content=${JSON.stringify(boardId)}][data-workspace-backdrop="true"][inert]`
+        const board = `${backdrop} ${testId('collaboration-board')}`
         await openPending(control)
         const ordinaryKey = `project-issue:local:${project.id}:${ordinaryId}`
         const pendingIssue = `${scoped('interaction-list-item')}[data-project-issue="true"][data-interaction-id=${JSON.stringify(ordinaryKey)}]`
@@ -410,11 +416,31 @@ export function createDesktopScenario({
           Date.parse(await control.command('getAttribute', waitingTime, { value: 'datetime' })),
           Date.parse(ordinary.created_at)
         )
+        // Opening the queue selects its only Issue. Escape inside the editor must
+        // return to that row without dismissing it or replacing the board.
+        const popover = scoped('interaction-popover')
+        const title = `${popover} ${testId('work-item-context-panel')} ${testId('cloud-todo-detail-title')}`
+        const readTitle = () => control.command('getValueWhenReady', title, { visible: true })
+        assert.equal(await readTitle(), ordinaryTitle)
+        await waitForElementWidth(control, board, width => width > 0, 'Board behind the Issue')
+        await control.command('press', title, { key: 'Escape' })
+        await control.command('waitFor', `${pendingIssue}[aria-expanded="false"]`, {
+          visible: true,
+        })
+        assert.equal(Number(await control.command('getElementCount', popover)), 0)
+        assert.equal(
+          await control.command('getActiveElementTestId', 'body'),
+          'interaction-list-item'
+        )
+        await waitForElementWidth(control, board, width => width > 0, 'Board after Escape')
         await control.command('clickWhenEnabled', pendingIssue, { text: ordinaryTitle })
         await control.command('waitFor', scoped('work-item-context-panel'))
+        assert.equal(await readTitle(), ordinaryTitle)
         await recordSurface(control, 'issue-handoff-02-project-pending', [
           scoped('runtime-interactions-page'),
           pendingIssue,
+          board,
+          popover,
           scoped('work-item-context-panel'),
         ])
         assert.equal(
@@ -770,6 +796,7 @@ export function createDesktopScenario({
           'clickWhenEnabled',
           scoped('workspace-tab-select-pending-interactions')
         )
+        await control.command('waitFor', scoped('runtime-interactions-page'))
         await control.command('waitFor', pendingIssue, { visible: false })
         await verifyPendingChild(control, project, foreign)
       } finally {

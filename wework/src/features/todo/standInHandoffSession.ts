@@ -4,6 +4,7 @@ type Edit = {
   draft?: string
   later?: boolean
   delivery?: 'sending' | 'submitted' | 'failed'
+  error?: unknown
 }
 
 const idle: Edit = {}

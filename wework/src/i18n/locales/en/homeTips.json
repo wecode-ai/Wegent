@@ -425,7 +425,7 @@
     {
       "id": "scheduleTask",
       "module": "scheduled",
-      "text": "Click Scheduled in the Personal assistants heading to see independent tasks and assistant schedules. After a device change, open the schedule labeled with the previous device to pause it."
+      "text": "Click Scheduled beside Personal assistants to filter schedules by assistant or status, with independent schedules in their own group. After a device change, open the schedule labeled with the original device to pause it."
     },
     {
       "id": "full",
@@ -1315,7 +1315,7 @@
     {
       "id": "openPendingPreview",
       "module": "workbench",
-      "text": "Select Pending in the sidebar to see questions and issues waiting for you. Click the preview in the upper left to open the conversation or issue."
+      "text": "Select Pending in the main window’s sidebar to answer questions or work on issues in a popover without leaving your workspace. If a preview appears in the upper left, click it to open that item directly."
     },
     {
       "id": "openCustomWorkbench",
