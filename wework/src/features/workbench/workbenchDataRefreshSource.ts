@@ -68,6 +68,7 @@ import {
   getRuntimeTaskThreadId,
   isSameRuntimeTaskAddress,
   removeRuntimeTasks,
+  reuseRuntimeTaskPositions,
   runtimeTaskPinPatch,
   runtimeWorkContainsTask,
   updateRuntimeWorkTask,
@@ -120,24 +121,35 @@ const CLOUD_BACKGROUND_REQUEST_TIMEOUT_MS = 30_000
  * Keep its projection separate from cloud work and materialize it at list boundaries.
  */
 function createLocalRuntimeWorkProjection() {
-  type Projection = { workspace: RuntimeDeviceWorkspace; current: RuntimeTaskSummary }
+  type Projection = {
+    workspace: RuntimeDeviceWorkspace
+    current: RuntimeTaskSummary
+    index: number
+  }
   let byAddress = new Map<string, Projection[]>()
   let byWorkspace = new WeakMap<RuntimeDeviceWorkspace, Projection[]>()
-  const changedWorkspaces = new Set<RuntimeDeviceWorkspace>()
+  const changes = new Map<Projection[], Set<number>>()
   let inventory: RuntimeWorkListResponse | null = null
   let projected: RuntimeWorkListResponse | null = null
+
+  const changed = (entries: Projection[], index: number) => {
+    const positions = changes.get(entries)
+    if (positions) positions.add(index)
+    else changes.set(entries, new Set([index]))
+  }
 
   const replace = (work: RuntimeWorkListResponse | null, fromList = false) => {
     inventory = projected = work
     const previous = fromList && byAddress.size ? byAddress : null
     byAddress = new Map()
     byWorkspace = new WeakMap()
-    changedWorkspaces.clear()
+    changes.clear()
     const index = (workspace: RuntimeDeviceWorkspace) => {
       if (byWorkspace.has(workspace)) return
       const deviceIds = new Set([workspace.deviceId, workspace.remoteHostId])
-      const tasks = workspace.tasks.map(current => {
-        const entry = { workspace, current }
+      const tasks: Projection[] = []
+      workspace.tasks.forEach((current, index) => {
+        const entry = { workspace, current, index }
         for (const deviceId of deviceIds) {
           if (deviceId == null) continue
           const key = getRuntimeTaskLifecycleKey({ deviceId, taskId: current.taskId })
@@ -151,14 +163,13 @@ function createLocalRuntimeWorkProjection() {
             sameRuntimeSource(prior.workspace, workspace)
           ) {
             entry.current = prior.current
-            changedWorkspaces.add(workspace)
-            projected = null
+            changed(tasks, index)
           }
           const entries = byAddress.get(key)
           if (entries) entries.push(entry)
           else byAddress.set(key, [entry])
         }
-        return entry
+        tasks.push(entry)
       })
       byWorkspace.set(workspace, tasks)
     }
@@ -170,17 +181,21 @@ function createLocalRuntimeWorkProjection() {
   }
 
   const get = () => {
-    if (projected || !inventory) return projected
+    if (!projected || changes.size === 0) return projected
     const projectWorkspace = (workspace: RuntimeDeviceWorkspace) => {
-      if (!changedWorkspaces.has(workspace)) return workspace
       const entries = byWorkspace.get(workspace)!
-      const next = { ...workspace, tasks: entries.map(({ current }) => current) }
+      const indexes = changes.get(entries)
+      if (!indexes) return workspace
+      const tasks = workspace.tasks.slice()
+      for (const index of indexes) tasks[index] = entries[index].current
+      const next = { ...workspace, tasks }
+      reuseRuntimeTaskPositions(workspace, next, [...indexes])
       byWorkspace.set(next, entries)
       return next
     }
     projected = {
-      ...inventory,
-      projects: inventory.projects.map(project => {
+      ...projected,
+      projects: projected.projects.map(project => {
         const deviceWorkspaces = project.deviceWorkspaces.map(projectWorkspace)
         return deviceWorkspaces.every(
           (workspace, index) => workspace === project.deviceWorkspaces[index]
@@ -188,8 +203,9 @@ function createLocalRuntimeWorkProjection() {
           ? project
           : { ...project, deviceWorkspaces }
       }),
-      chats: inventory.chats.map(projectWorkspace),
+      chats: projected.chats.map(projectWorkspace),
     }
+    changes.clear()
     return projected
   }
 
@@ -198,16 +214,14 @@ function createLocalRuntimeWorkProjection() {
     if (!entries) return
     for (const entry of entries) {
       entry.current = normalizeRuntimeTaskSummary({ ...entry.current, ...task })
-      changedWorkspaces.add(entry.workspace)
+      changed(byWorkspace.get(entry.workspace)!, entry.index)
     }
-    projected = null
   }
   const applyPin = (request: RuntimeTaskPinRequest, order?: RuntimeTaskSummary['pinnedOrder']) => {
     projected = updateRuntimeWorkTaskPinned(get(), request, order, (before, after, indexes) => {
       const entries = byWorkspace.get(before)!
       for (const index of indexes) {
         entries[index].current = after.tasks[index]
-        changedWorkspaces.add(entries[index].workspace)
       }
       byWorkspace.set(after, entries)
     })

@@ -134,6 +134,49 @@ describe('persistent metadata and native lifecycle ownership', () => {
       assertRecovered(mergeRuntimeWorkLists(work(first), work(second)).chats[0].tasks[0])
     }
   })
+  test('a newer list can rebind a thread without advancing its execution revision', () => {
+    const first = {
+      ...previous,
+      activeSegmentId: 'same',
+      threadId: 'native-thread',
+      pinned: true,
+      pinnedOrder: 2,
+      sidebarOrder: 3,
+    }
+    const second = {
+      ...first,
+      threadId: 'next-thread',
+      runtimeHandle: { ...first.runtimeHandle, threadId: 'next-thread' },
+      snapshotRevision: '101',
+      pinned: false,
+      pinnedOrder: undefined,
+      sidebarOrder: 5,
+    }
+    const checkBinding = (task: RuntimeTaskSummary | undefined) => {
+      expect(task).toMatchObject({
+        threadId: 'next-thread',
+        runtimeHandle: { threadId: 'next-thread' },
+        pinned: false,
+        sidebarOrder: 5,
+        executionState: first.executionState,
+      })
+      expect(task?.pinnedOrder).toBeUndefined()
+    }
+    let state = workbenchReducer(initialWorkbenchState, {
+      type: 'runtime_work_refreshed',
+      runtimeWork: work(first),
+    })
+    for (const task of [second, first, { ...second, snapshotRevision: '102' }]) {
+      state = workbenchReducer(state, { type: 'runtime_work_refreshed', runtimeWork: work(task) })
+      checkBinding(state.runtimeWork?.chats[0].tasks[0])
+    }
+    for (const [a, b] of [
+      [first, second],
+      [second, first],
+    ]) {
+      checkBinding(mergeRuntimeWorkLists(work(a), work(b)).chats[0].tasks[0])
+    }
+  })
   test('lifecycle consumers accept new metadata and reject a late error snapshot', () => {
     const store = new RuntimeTaskLifecycleStore('event-recovery-metadata')
     store.syncRuntimeTask(address, previous)

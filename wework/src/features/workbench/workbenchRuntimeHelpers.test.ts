@@ -383,6 +383,8 @@ describe('workbenchRuntimeHelpers', () => {
     expect(
       findRuntimeTaskForPinRequest(changed, { ...request, threadId: 'replacement' })?.taskId
     ).toBe('task-1')
+    expect(findRuntimeTaskForPinRequest(restored, request)?.pinnedOrder).toBe(4)
+    expect(otherThread).toHaveBeenCalledTimes(1)
   })
 
   test('uses a persisted Codex task id as the pin thread fallback', () => {

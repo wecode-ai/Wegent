@@ -32,7 +32,7 @@ import {
 import {
   acceptsRuntimeTaskSidebarState,
   normalizeRuntimeTaskSummary,
-  mergeRuntimeTaskSnapshotMetadata,
+  mergeRuntimeTaskListMetadata,
   shouldReplaceRuntimeTaskProjection,
 } from './runtimeTaskLifecycle/projection'
 
@@ -310,7 +310,7 @@ function mergeRuntimeTasks(
       return reuseSnapshot(
         task,
         shouldReplaceRuntimeTaskProjection(task, nextTask)
-          ? mergeRuntimeTaskSnapshotMetadata(nextTask, task)
+          ? mergeRuntimeTaskListMetadata(nextTask, task)
           : mergeRuntimeTaskListState(task, nextTask)
       )
     })
@@ -321,7 +321,7 @@ function mergeRuntimeTaskListState(
   current: RuntimeTaskSummary,
   next: RuntimeTaskSummary
 ): RuntimeTaskSummary {
-  const merged = mergeRuntimeTaskSnapshotMetadata(current, next)
+  const merged = mergeRuntimeTaskListMetadata(current, next)
   if (!acceptsRuntimeTaskSidebarState(merged, next)) return merged
   return {
     ...merged,

@@ -1,17 +1,16 @@
 import { reuseChangeRequestObservations } from './changeRequestObservations'
+import { BTreeEx } from 'sorted-btree/extended/index.js'
 import type { WorkbenchState } from '@/types/workbench'
 import { isDeviceRuntimeProject } from '@/lib/runtime-project-state'
 import { hasSameTrayTaskEntry, reuseTrayTaskIndex } from '@/desktop/trayMenuState'
-import {
-  reuseRuntimeSidebarWorkspaceInventory,
-  reuseRuntimeSidebarWorkInventories,
-} from '@/components/layout/runtimeSidebarWorkspaceInventory'
+import { reuseRuntimeSidebarWorkspaceInventory } from '@/components/layout/runtimeSidebarWorkspaceInventory'
 import { normalizeProjectPluginNames } from '@wegent/chat-core/composer-plugin-scope'
 import {
   findRuntimeTask,
   findRuntimeTaskProjectWork,
   findRuntimeTaskWorkspace,
   replaceRuntimeTaskSummaries,
+  reuseRuntimeTaskLocations,
 } from '@wegent/chat-core/runtime-task-lookup'
 export {
   findRuntimeTask,
@@ -243,21 +242,25 @@ export function updateRuntimeWorkTask(
   let observationsUnchanged = true
   let trayEntriesUnchanged = true
   const changed = new Set<string>()
-  const next = replaceRuntimeTaskSummaries(runtimeWork, address, (task, workspace) => {
-    const updated = normalizeRuntimeTaskSummary({ ...task, ...updates })
-    changed.add(getRuntimeTaskLifecycleKey({ deviceId: workspace.deviceId, taskId: task.taskId }))
-    if (updated.taskId !== task.taskId)
-      changed.add(
-        getRuntimeTaskLifecycleKey({ deviceId: workspace.deviceId, taskId: updated.taskId })
-      )
-    observationsUnchanged &&=
-      updated.taskId === task.taskId &&
-      updated.runtimeHandle?.connectionEventSubscriptions ===
-        task.runtimeHandle?.connectionEventSubscriptions
-    trayEntriesUnchanged &&= hasSameTrayTaskEntry(task, updated)
-    return updated
-  })
-  reuseRuntimeSidebarWorkInventories(runtimeWork, next, address.taskId)
+  const next = replaceRuntimeTaskSummaries(
+    runtimeWork,
+    address,
+    (task, workspace) => {
+      const updated = normalizeRuntimeTaskSummary({ ...task, ...updates })
+      changed.add(getRuntimeTaskLifecycleKey({ deviceId: workspace.deviceId, taskId: task.taskId }))
+      if (updated.taskId !== task.taskId)
+        changed.add(
+          getRuntimeTaskLifecycleKey({ deviceId: workspace.deviceId, taskId: updated.taskId })
+        )
+      observationsUnchanged &&=
+        updated.taskId === task.taskId &&
+        updated.runtimeHandle?.connectionEventSubscriptions ===
+          task.runtimeHandle?.connectionEventSubscriptions
+      trayEntriesUnchanged &&= hasSameTrayTaskEntry(task, updated)
+      return updated
+    },
+    reuseRuntimeTaskPositions
+  )
   reuseListedIssueIndex(runtimeWork, next, changed)
   reuseRuntimeWorkProjectIndex(runtimeWork, next)
   if (observationsUnchanged) reuseChangeRequestObservations(runtimeWork, next)
@@ -287,13 +290,13 @@ function runtimeWorkspaceMatchesTaskPinRequest(
   )
 }
 
-// Inventory arrays are immutable. Pin-only edits keep every thread at its position.
-const threadPositions = new WeakMap<RuntimeTaskSummary[], ReadonlyMap<string, readonly number[]>>()
+// Only build this index for workspaces that have actually used the pin actions.
+const threadPositions = new WeakMap<RuntimeTaskSummary[], BTreeEx<string, number[]>>()
 
 function pinPositions(tasks: RuntimeTaskSummary[]) {
   const cached = threadPositions.get(tasks)
   if (cached) return cached
-  const positions = new Map<string, number[]>()
+  const positions = new BTreeEx<string, number[]>()
   for (const [index, task] of tasks.entries()) {
     const id = getRuntimeTaskThreadId(task)
     if (id === null) continue
@@ -303,6 +306,36 @@ function pinPositions(tasks: RuntimeTaskSummary[]) {
   }
   threadPositions.set(tasks, positions)
   return positions
+}
+
+export function reuseRuntimeTaskPositions(
+  before: RuntimeDeviceWorkspace,
+  after: RuntimeDeviceWorkspace,
+  indexes: readonly number[]
+) {
+  reuseRuntimeSidebarWorkspaceInventory(before, after, indexes)
+  const previous = threadPositions.get(before.tasks)
+  if (!previous) return
+  let positions = previous
+  for (const index of indexes) {
+    const oldId = getRuntimeTaskThreadId(before.tasks[index])
+    const newId = getRuntimeTaskThreadId(after.tasks[index])
+    if (oldId === newId) continue
+    if (positions === previous) positions = previous.clone()
+    if (oldId !== null) {
+      const remaining = positions.get(oldId)!.filter(value => value !== index)
+      if (remaining.length) positions.set(oldId, remaining)
+      else positions.delete(oldId)
+    }
+    if (newId !== null) {
+      const next = [...(positions.get(newId) ?? []), index]
+      positions.set(
+        newId,
+        next.sort((a, b) => a - b)
+      )
+    }
+  }
+  threadPositions.set(after.tasks, positions)
 }
 
 export function findRuntimeTaskForPinRequest(
@@ -388,6 +421,7 @@ export function updateRuntimeWorkTaskPinned(
     })),
     chats: runtimeWork.chats.map(workspace => updateWorkspace(workspace)),
   }
+  reuseRuntimeTaskLocations(runtimeWork, next)
   reuseListedIssueIndex(runtimeWork, next)
   reuseRuntimeWorkProjectIndex(runtimeWork, next)
   reuseChangeRequestObservations(runtimeWork, next)

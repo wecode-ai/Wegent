@@ -21,7 +21,7 @@ import { createWorkbenchDeviceResolver, type WorkbenchDeviceResolver } from '@/l
 import {
   acceptsRuntimeTaskSidebarState,
   normalizeRuntimeTaskSummary,
-  mergeRuntimeTaskSnapshotMetadata,
+  mergeRuntimeTaskListMetadata,
   shouldReplaceRuntimeTaskProjection,
 } from './runtimeTaskLifecycle/projection'
 
@@ -380,10 +380,10 @@ function mergeRuntimeTasks(
     if (!current || shouldReplaceRuntimeTaskProjection(current, candidate)) {
       tasks.set(
         candidate.taskId,
-        current ? mergeRuntimeTaskSnapshotMetadata(candidate, current) : candidate
+        current ? mergeRuntimeTaskListMetadata(candidate, current) : candidate
       )
     } else {
-      tasks.set(candidate.taskId, mergeRuntimeTaskSnapshotMetadata(current, candidate))
+      tasks.set(candidate.taskId, mergeRuntimeTaskListMetadata(current, candidate))
     }
   }
 
@@ -472,10 +472,7 @@ function dedupeRuntimeTaskProjections(
       winners.set(key, winner)
       metadata.set(
         winner,
-        mergeRuntimeTaskSnapshotMetadata(
-          metadata.get(winner) ?? winner,
-          metadata.get(other) ?? other
-        )
+        mergeRuntimeTaskListMetadata(metadata.get(winner) ?? winner, metadata.get(other) ?? other)
       )
     })
   })

@@ -221,11 +221,11 @@ function parseNumericRevision(value: string | null | undefined): bigint | null {
 function activeThreadIdOfSnapshot(snapshot: RuntimeTaskSnapshotFreshness): string | null {
   const direct = typeof snapshot.threadId === 'string' ? snapshot.threadId.trim() : ''
   if (direct) return direct
-  const fromHandle =
-    typeof snapshot.runtimeHandle?.threadId === 'string'
-      ? snapshot.runtimeHandle.threadId.trim()
-      : ''
-  return fromHandle || null
+  const handle = snapshot.runtimeHandle
+  for (const value of [handle?.threadId, handle?.thread_id]) {
+    if (typeof value === 'string' && value.trim()) return value.trim()
+  }
+  return null
 }
 
 /** A task can keep its id while handing off to another native thread. */
@@ -236,6 +236,33 @@ export function acceptsRuntimeTaskSidebarState(
   if (target.activeSegmentId && target.activeSegmentId !== source.activeSegmentId) return false
   const thread = activeThreadIdOfSnapshot(target)
   return !thread || thread === activeThreadIdOfSnapshot(source)
+}
+
+/** A full list can bind another native thread without advancing the execution revision. */
+export function mergeRuntimeTaskListMetadata(
+  current: RuntimeTaskSummary,
+  candidate: RuntimeTaskSummary
+): RuntimeTaskSummary {
+  const merged = mergeRuntimeTaskSnapshotMetadata(current, candidate)
+  if (merged === current || merged.activeSegmentId !== candidate.activeSegmentId) return merged
+  const switched = current.activeSegmentId !== merged.activeSegmentId
+  if (
+    !switched &&
+    (!candidate.threadId || candidate.threadId === activeThreadIdOfSnapshot(current))
+  )
+    return merged
+
+  const threadId = candidate.threadId ?? null
+  const runtimeHandle: Record<string, unknown> = { ...merged.runtimeHandle, threadId }
+  delete runtimeHandle.thread_id
+  return {
+    ...merged,
+    threadId,
+    runtimeHandle,
+    pinned: candidate.pinned,
+    pinnedOrder: candidate.pinned ? candidate.pinnedOrder : undefined,
+    sidebarOrder: candidate.sidebarOrder,
+  }
 }
 
 const closedSessionIndexCache = new WeakMap<readonly unknown[], ReadonlySet<string> | null>()
