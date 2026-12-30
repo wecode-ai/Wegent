@@ -55,7 +55,7 @@ pub(super) async fn sync_runtime_auth_file(
     device_id: &str,
     runtime: &str,
     content: &str,
-) -> bool {
+) -> wegent_runtime_work::RuntimeAuthSync {
     wegent_runtime_work::sync_runtime_auth_file(
         &request_services(mysql, redis, auth_config, socketio_rpc, socketio_redis),
         user_id,
