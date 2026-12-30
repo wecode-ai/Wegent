@@ -37,7 +37,10 @@ it('combines independent and provider models without rewriting either configurat
     (await phoneModelProviders.providers()).revision
   )
   const providerRaw = state.values.get('wework.mobile.model-providers.v1')
-  const runtime = { request: vi.fn().mockResolvedValue({ restarted: true }) }
+  const runtime = {
+    status: { generation: 1 },
+    request: vi.fn().mockResolvedValue({ restarted: true }),
+  }
   await store.sync(runtime)
   const models = runtime.request.mock.calls.find(
     call => call[0] === 'runtime.runner.local_models.replace'
@@ -57,6 +60,16 @@ it('combines independent and provider models without rewriting either configurat
   expect(runtime.request.mock.lastCall?.[0]).toBe('runtime.models.sync_creation_profiles')
   expect(state.values.get('wework.mobile.responses-models.v1')).toBe(oldRaw)
   expect(state.values.get('wework.mobile.model-providers.v1')).toBe(providerRaw)
+  state.values.set('wework.mobile.model-providers.v1', '{broken')
+  runtime.request.mockImplementation(async (method: string) =>
+    method === 'runtime.runner.catalog' ? { models } : { restarted: true }
+  )
+  await store.sync(runtime, 'local-model:' + old.id)
+  expect(runtime.request.mock.lastCall?.[0]).toBe('runtime.runner.catalog')
+  await expect(store.sync(runtime, 'local-model:new-model')).rejects.toThrow()
+  runtime.status.generation++
+  await expect(store.sync(runtime, 'local-model:' + old.id)).rejects.toThrow()
+  state.values.set('wework.mobile.model-providers.v1', providerRaw!)
   await phoneModelProviders.removeProvider('service', snapshot.revision)
   await store.sync(runtime)
   expect(
@@ -68,6 +81,29 @@ it('combines independent and provider models without rewriting either configurat
   expect(await store.list()).toEqual([old])
   expect(state.values.get('wework.mobile.responses-models.v1')).toBe(oldRaw)
 })
+it('keeps standalone models available when provider storage is damaged', async () => {
+  const store = new PhoneLocalModelStore()
+  const model = await store.save({
+    displayName: 'Solo',
+    baseUrl: 'https://proxy.test',
+    modelId: 'solo',
+    apiKey: '',
+  })
+  state.values.set('wework.mobile.model-providers.v1', '{broken')
+  const runtime = { request: vi.fn().mockResolvedValue({ models: [] }) }
+  runtime.request.mockResolvedValueOnce({ models: [{ model_id: 'local-model:provider' }] })
+  await expect(store.sync(runtime, undefined, true)).rejects.toThrow()
+  expect(
+    runtime.request.mock.calls.some(([method]) => method === 'runtime.runner.local_models.replace')
+  ).toBe(false)
+  await expect(store.sync(runtime, undefined, true)).rejects.toThrow()
+  expect(runtime.request).toHaveBeenCalledWith('runtime.runner.local_models.replace', {
+    models: [expect.objectContaining({ model_id: 'local-model:' + model.id })],
+  })
+  await store.sync(runtime, 'local-model:' + model.id)
+  expect(state.values.get('wework.mobile.model-providers.v1')).toBe('{broken')
+})
+
 it('does not read or change standalone records while configuring providers', async () => {
   state.values.set('wework.mobile.responses-models.v1', '{unreadable-standalone')
   await phoneModelProviders.saveProvider(
@@ -109,6 +145,18 @@ it('registers custom capability metadata, verifies an idle restart and preserves
     },
     (await phoneModelProviders.providers()).revision
   )
+  const busyRuntime = {
+    status: { generation: 1, state: 'running' },
+    request: vi.fn().mockResolvedValue({ restarted: false, activeTaskCount: 1 }),
+  }
+  await store.applySavedChanges(
+    busyRuntime as unknown as import('./localRuntime').LocalRuntime,
+    async () => {
+      await expect(store.sync(busyRuntime, undefined, true)).rejects.toThrow('待应用')
+    }
+  )
+  for (const name of ['runtime.codex.catalog.custom.write', 'runtime.codex.app_server.restart'])
+    expect(busyRuntime.request.mock.calls.filter(([method]) => method === name)).toHaveLength(1)
   const runtime = {
     request: vi
       .fn()
@@ -120,12 +168,23 @@ it('registers custom capability metadata, verifies an idle restart and preserves
   }
   await expect(store.sync(runtime)).rejects.toThrow('执行器正忙')
   expect(runtime.request).toHaveBeenCalledWith('runtime.codex.catalog.custom.write', {
+    checkLoaded: true,
     models: [expect.objectContaining({ slug: 'wework-custom-new-model', context_window: 128000 })],
   })
   expect(runtime.request).toHaveBeenCalledWith('runtime.codex.app_server.restart', { ifIdle: true })
   expect(
     runtime.request.mock.calls.some(call => call[0] === 'runtime.models.sync_creation_profiles')
   ).toBe(false)
+  expect(store.hasPendingCatalog(runtime, true)).toBe(false)
+  runtime.request.mockImplementation(async (method: string) =>
+    method === 'runtime.codex.app_server.restart'
+      ? { restarted: false, activeTaskCount: 0, backgroundTerminalCount: 1 }
+      : {}
+  )
+  await expect(store.sync(runtime, undefined, true)).rejects.toThrow('待应用')
+  expect(store.hasPendingCatalog(runtime, true)).toBe(true)
+  expect(store.hasPendingCatalog(runtime)).toBe(true)
+  expect(runtime.request.mock.lastCall?.[0]).toBe('runtime.models.sync_creation_profiles')
   // Existing independently configured models remain usable while the new catalog is pending.
   await store.sync(runtime, 'local-model:standalone')
   expect(runtime.request.mock.lastCall?.[0]).toBe('runtime.models.sync_creation_profiles')
@@ -133,6 +192,12 @@ it('registers custom capability metadata, verifies an idle restart and preserves
     method === 'runtime.codex.app_server.restart' ? { restarted: true } : {}
   )
   await store.sync(runtime, 'local-model:new-model')
+  expect(store.hasPendingCatalog(runtime)).toBe(false)
+  const resumed = { request: vi.fn().mockResolvedValue({ alreadyLoaded: true }) }
+  await store.sync(resumed)
+  expect(
+    resumed.request.mock.calls.some(([method]) => method === 'runtime.codex.app_server.restart')
+  ).toBe(false)
   const restarts = runtime.request.mock.calls.filter(
     call => call[0] === 'runtime.codex.app_server.restart'
   ).length

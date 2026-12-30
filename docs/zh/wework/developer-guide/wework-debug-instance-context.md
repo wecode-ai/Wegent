@@ -13,6 +13,11 @@ Wework 支持从一个正在运行的 Wework 内置 Terminal 中启动另一个�
 先生成 `wework/electron/resources/components.json` 等开发组件资源，再把该
 资源目录显式交给调试版 Electron。
 
+在 macOS 上，`pnpm --filter wework dev:mac` 通过 LaunchServices 启动当前工作树的应用包。
+系统会分别检查该应用的屏幕录制和辅助功能权限。首次切换到这种启动方式时，请先退出旧调试实例，
+重新运行命令，再按「设置 → 电脑操控 → 授权引导」中显示的应用名称授权。无需为终端开启录屏。
+在原终端按 Ctrl+C 可以停止本次调试实例及其构建监听。
+
 ## Terminal 环境变量
 
 本地内置 Terminal 创建 PTY 时，会注入以下变量：
