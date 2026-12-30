@@ -7,7 +7,7 @@ impl LocalTaskStore {
     pub fn ensure_runtime_binding_journal(connection: &Connection) -> Result<(), rusqlite::Error> {
         let ready = connection.query_row(
             "SELECT count(*) = 3 FROM sqlite_master WHERE name IN
-             ('local_binding_reconciliation', 'runtime_work_changes', 'ix_current_task_link')",
+             ('local_binding_reconciliation', 'runtime_work_changes', 'ix_loop_items_binding_task_device')",
             [],
             |row| row.get::<_, bool>(0),
         )?;
@@ -20,7 +20,7 @@ impl LocalTaskStore {
                     INSERT INTO local_binding_reconciliation(device_id, task_id, revision, due_at)
                     SELECT binding.device_id, binding.task_id, randomblob(16), 0
                     FROM json_each(CAST(NEW.task_ids AS TEXT)) AS changed
-                    CROSS JOIN loop_items AS binding INDEXED BY ix_current_task_link
+                    CROSS JOIN loop_items AS binding
                     WHERE binding.task_id = changed.value AND binding.device_id IS NOT NULL
                       AND binding.resource_type = 'execution' AND binding.unlinked_at IS NULL
                       AND binding.loop_item_id IS NOT NULL AND binding.is_default IS NOT 0
@@ -65,7 +65,7 @@ impl LocalTaskStore {
         };
         let tasks = {
             let mut statement = tx.prepare(
-                "SELECT DISTINCT task_id FROM loop_items INDEXED BY ix_current_device_link
+                "SELECT DISTINCT task_id FROM loop_items
                  WHERE resource_type = 'execution' AND device_id = ?1 AND task_id > ?2
                    AND unlinked_at IS NULL AND is_default IS NOT 0 AND loop_item_id IS NOT NULL
                  ORDER BY task_id LIMIT ?3",
@@ -146,7 +146,7 @@ impl LocalTaskStore {
     ) -> Result<bool, TaskRuntimeError> {
         let connection = self.connection()?;
         Ok(connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM loop_items INDEXED BY ix_current_device_link
+            "SELECT EXISTS(SELECT 1 FROM loop_items
              WHERE resource_type = 'execution' AND device_id = ?1 AND task_id = ?2
                AND unlinked_at IS NULL AND is_default IS NOT 0 AND loop_item_id IS NOT NULL)",
             params![device_id, task_id],

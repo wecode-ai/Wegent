@@ -69,6 +69,10 @@ impl brz_redis::Redis for RecordingRedis {
         let mut state = self.state.lock().expect("state");
         state.evals.push(captured.clone());
         if captured[2].starts_with("chat:streaming:blocks:") {
+            if captured.len() == 7 {
+                // RECORD_BLOCK: 2 keys (blocks, blocks_index) + 3 args (id, pos, ttl)
+                return R::from_redis_value(&brz_redis::Value::Int(1));
+            }
             let found = state.lists.get(&captured[2]).and_then(|blocks| {
                 blocks.iter().enumerate().rev().find(|(_, raw)| {
                     serde_json::from_str::<Value>(raw).unwrap()["id"] == captured[4]
@@ -77,6 +81,7 @@ impl brz_redis::Redis for RecordingRedis {
             let values = found
                 .map(|(index, raw)| {
                     vec![
+                        brz_redis::Value::BulkString(b"found".to_vec().into()),
                         brz_redis::Value::BulkString(index.to_string().into_bytes().into()),
                         brz_redis::Value::BulkString(raw.as_bytes().to_vec().into()),
                     ]

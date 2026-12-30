@@ -56,6 +56,8 @@ import { runtimeConversationTurnGuidanceIds } from '@wegent/chat-core/runtime-co
 import { useStableEvent } from '@/features/workbench/useStableEvent'
 import type { RequestUserInputPayload } from '@wegent/chat-core/runtime'
 
+const ignoreUnavailableAction = () => undefined
+
 const PendingInteractionView = memo(function PendingInteractionView({
   deviceId,
   taskId,
@@ -441,6 +443,15 @@ function DesktopWorkbenchConversationSurface({
     setError: paneSession.setError,
   })
   const { draftStore, scopeKey, onDraftEdit } = paneSession
+  const submitNewChat = useStableEvent(parallelComposer.submit, scopeKey)
+  const editNewChatDraft = useCallback(() => {
+    onDraftEdit()
+    setCentralHarnessError(null)
+  }, [onDraftEdit, setCentralHarnessError])
+  const dismissNewChatError = useStableEvent(() => {
+    if (centralHarnessError) setCentralHarnessError(null)
+    else paneSession.clearError()
+  }, scopeKey)
   const handleFillSupervisorDraft = useCallback(
     (suggestion: { message: string }) => {
       if (!suggestion.message.trim()) return
@@ -1038,14 +1049,11 @@ function DesktopWorkbenchConversationSurface({
                       draftStore={paneSession.draftStore}
                       draftScope={paneSession.scopeKey}
                       writeDraft={paneSession.setInputForScope}
-                      onDraftEdit={() => {
-                        paneSession.onDraftEdit()
-                        setCentralHarnessError(null)
-                      }}
+                      onDraftEdit={editNewChatDraft}
                       onSubmit={
                         selectedConversationToolUnavailable
-                          ? () => undefined
-                          : parallelComposer.submit
+                          ? ignoreUnavailableAction
+                          : submitNewChat
                       }
                       messageSequenceTarget={messageSequenceTarget}
                       disabled={
@@ -1067,10 +1075,7 @@ function DesktopWorkbenchConversationSurface({
                       onDismissError={
                         selectedConversationToolUnavailable && !requiresConversationToolSelection
                           ? undefined
-                          : () => {
-                              if (centralHarnessError) setCentralHarnessError(null)
-                              else paneSession.clearError()
-                            }
+                          : dismissNewChatError
                       }
                       disabledReason={inlineComposerDisabledReason}
                       placeholder={
@@ -1100,8 +1105,8 @@ function DesktopWorkbenchConversationSurface({
                             selectedModelOptions={{}}
                             disabled
                             emptyTriggerLabel={t('workbench.conversation_tool_selection_required')}
-                            onSelectModel={() => undefined}
-                            onSelectModelOption={() => undefined}
+                            onSelectModel={ignoreUnavailableAction}
+                            onSelectModelOption={ignoreUnavailableAction}
                           />
                         ) : (
                           harnessModelSelector

@@ -298,7 +298,7 @@ fn lists_task_bindings_for_multiple_items_in_one_query() {
 }
 
 #[test]
-fn retained_issue_links_restore_only_runtime_owned_progress() {
+fn unlink_keeps_other_issues_without_reselecting_or_reverting_status() {
     let (_directory, store) = store();
     let project = local_project(&store);
     let create = |title: &str, status: &str| {
@@ -345,10 +345,10 @@ fn retained_issue_links_restore_only_runtime_owned_progress() {
     assert_eq!(observe(10), 1);
     assert_eq!(status(&first), "in_progress");
     let b = bind(&second);
-    assert_eq!(status(&first), "in_review");
+    assert_eq!(status(&first), "in_progress");
     for i in 1..=2 {
-        assert_eq!(observe(10 + i * 2), 1);
-        assert_eq!(status(&first), "in_review");
+        assert_eq!(observe(10 + i * 2), if i == 1 { 1 } else { 0 });
+        assert_eq!(status(&first), "in_progress");
         drain();
         let updated = RuntimeTaskAddress {
             task_title: Some(format!("Title {i}")),
@@ -366,10 +366,10 @@ fn retained_issue_links_restore_only_runtime_owned_progress() {
         assert_eq!(row.model_selection, updated.model_selection);
         assert_eq!(row.execution_context, updated.execution_context);
         drain();
-        assert_eq!(status(&second), "pending");
-        assert_eq!(observe(11 + i * 2), 1);
+        assert_eq!(status(&second), "in_progress");
+        assert_eq!(observe(11 + i * 2), 0);
         assert_eq!(bind(&second), b);
-        assert_eq!(status(&first), "in_review");
+        assert_eq!(status(&first), "in_progress");
         assert_eq!(store.list_task_bindings(&first).unwrap().len(), 1);
         assert_eq!(store.list_task_bindings(&second).unwrap().len(), 1);
     }
@@ -379,30 +379,51 @@ fn retained_issue_links_restore_only_runtime_owned_progress() {
     assert!(store
         .unlink_issue("local-device", "task", &project.id, &manual)
         .unwrap());
-    drain();
     assert_eq!(status(&manual), "in_progress");
-    assert_eq!(
-        store
-            .find_user_task_binding("local-device", "task")
-            .unwrap()
-            .id,
-        b
-    );
-    assert_eq!(observe(30), 1);
-    let restored = store
-        .unbind_task("local-device", "task", Some(&second))
-        .unwrap();
-    assert_eq!(restored.as_ref(), Some(&project.id));
-    assert_eq!(status(&second), "pending");
-    assert_eq!(
-        store
-            .find_user_task_binding("local-device", "task")
-            .unwrap()
-            .id,
-        a
-    );
+    assert!(matches!(
+        store.find_user_task_binding("local-device", "task"),
+        Err(TaskRuntimeError::TaskNotFound)
+    ));
+    assert_eq!(observe(30), 0);
+    assert_eq!(bind(&second), b);
     drain();
-    assert_eq!(observe(40), 1);
+    // Simulate the previous database layout with an existing journal trigger.
+    store.connection().unwrap().execute_batch(
+        "CREATE TABLE local_issue_progress(item_id TEXT PRIMARY KEY, previous_status TEXT NOT NULL, completed_at TEXT);
+         INSERT INTO local_issue_progress SELECT id,'pending',NULL FROM loop_items WHERE status='in_progress';
+         CREATE INDEX ix_current_task_link ON loop_items(task_id,device_id)
+            WHERE resource_type='execution' AND unlinked_at IS NULL AND is_default IS NOT 0;
+         CREATE TABLE runtime_work_changes(generation INTEGER PRIMARY KEY, task_ids BLOB NOT NULL, metadata_changed INTEGER NOT NULL);
+         CREATE TRIGGER enqueue_current_binding_reconciliation AFTER INSERT ON runtime_work_changes
+            BEGIN SELECT RAISE(ABORT,'stale binding trigger'); END;"
+    ).unwrap();
+    let reopened = LocalTaskStore::open(store.path()).unwrap();
+    assert!(store_is_current(&reopened.connection().unwrap()).unwrap());
+    reopened
+        .connection()
+        .unwrap()
+        .execute(
+            "INSERT INTO runtime_work_changes VALUES(1,?1,0)",
+            [br#"["task"]"#.as_slice()],
+        )
+        .unwrap();
+    drain();
+    assert_eq!(
+        reopened
+            .unbind_task("local-device", "task", Some(&second))
+            .unwrap(),
+        None
+    );
+    assert_eq!(status(&second), "in_progress");
+    assert_eq!(store.list_task_bindings(&first).unwrap()[0].id, a);
+    assert!(store.list_task_bindings(&second).unwrap().is_empty());
+    assert!(matches!(
+        reopened.find_user_task_binding("local-device", "task"),
+        Err(TaskRuntimeError::TaskNotFound)
+    ));
+    assert_eq!(bind(&first), a);
+    drain();
+    assert_eq!(observe(40), 0);
     let mut other = address.clone();
     other.task_id = "other".into();
     store
@@ -415,7 +436,7 @@ fn retained_issue_links_restore_only_runtime_owned_progress() {
     store
         .unbind_task("local-device", "other", Some(&first))
         .unwrap();
-    assert_eq!(status(&first), "in_review");
+    assert_eq!(status(&first), "in_progress");
 }
 
 #[test]
@@ -465,23 +486,16 @@ fn suspended_and_archived_issue_links_can_be_removed() {
         .suspend_local_issue("device", "task", Some(&second.id))
         .unwrap();
     store.archive_task(&project.id, &other.id).unwrap();
-    assert_eq!(
-        store
-            .resume_local_issue("device", "task")
-            .unwrap()
-            .unwrap()
-            .id,
-        link.id
-    );
+    assert!(matches!(
+        store.find_user_task_binding("device", "task"),
+        Err(TaskRuntimeError::TaskNotFound)
+    ));
     store.restore_task(&project.id, &other.id).unwrap();
-    assert_eq!(
-        store
-            .resume_local_issue("device", "task")
-            .unwrap()
-            .unwrap()
-            .id,
-        link.id
-    );
+    assert!(matches!(
+        store.find_user_task_binding("device", "task"),
+        Err(TaskRuntimeError::TaskNotFound)
+    ));
+    assert_eq!(bind().id, link.id);
     store
         .unbind_task("device", "task", Some(&other.id))
         .unwrap();
@@ -524,7 +538,8 @@ fn issue_link_index_upgrade_isolates_invalid_legacy_metadata() {
         .bind_task(&project.id, None, None, address, None)
         .unwrap();
     let db = store.connection().unwrap();
-    db.execute_batch("DROP INDEX ix_issue_link_target").unwrap();
+    db.execute_batch("DROP INDEX ix_loop_items_runner_history")
+        .unwrap();
     db.execute("UPDATE loop_items SET metadata='{' WHERE id=?1", [&row.id])
         .unwrap();
     drop(db);
@@ -748,6 +763,57 @@ fn stores_project_content_without_persisting_external_issues() {
             provider_config: json!({"repository": "owner/repo"}),
         })
         .unwrap();
+    // Exercise the metadata-only key as well as the foreign key used by local Issues.
+    let link = |item: &str| {
+        let address =
+            serde_json::from_value(json!({"deviceId":"device","taskId":"external"})).unwrap();
+        store
+            .bind_task(&external_project.id, None, Some(item), address, None)
+            .unwrap()
+            .id
+    };
+    // A matching external number must not add a foreign binding to My work.
+    let external = link(&task.id);
+    let local = store
+        .bind_task(
+            &local_project.id,
+            Some(&task.id),
+            None,
+            serde_json::from_value(json!({"deviceId":"device","taskId":"local"})).unwrap(),
+            None,
+        )
+        .unwrap();
+    let page = store
+        .my_work_page(1, None, "created", true, &[0], "recent")
+        .unwrap();
+    let bindings = page["items"][0]["task_bindings"].as_array().unwrap();
+    assert_eq!(bindings.len(), 1);
+    assert_eq!(bindings[0]["id"], local.id);
+    assert!(store
+        .list_task_bindings(&task.id)
+        .unwrap()
+        .iter()
+        .any(|b| b.id == external));
+    assert!(store
+        .unlink_issue("device", "external", &external_project.id, &task.id)
+        .unwrap());
+    let first = link("42");
+    let second = link("43");
+    assert_eq!(store.list_task_bindings("42").unwrap()[0].id, first);
+    assert_eq!(link("42"), first);
+    assert_eq!(store.list_task_bindings("43").unwrap()[0].id, second);
+    assert_eq!(
+        store
+            .unbind_task("device", "external", Some("43"))
+            .unwrap()
+            .as_ref(),
+        Some(&external_project.id)
+    );
+    assert!(store.list_task_bindings("43").unwrap().is_empty());
+    assert!(store
+        .unlink_issue("device", "external", &external_project.id, "42")
+        .unwrap());
+    assert!(store.list_task_bindings("42").unwrap().is_empty());
     store
         .add_task_attachment(
             &external_project.id,

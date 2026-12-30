@@ -15,6 +15,7 @@ import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { LocalHarnessWorkbenchSession } from './localHarnessWorkbench'
 
 export interface DesktopLayoutInput extends DesktopLayoutConversationInput {
+  archiveFailureNotice(): string
   routeActive: boolean
   surfaceKind?: 'task' | 'board'
   ownedRoute: string
@@ -264,7 +265,11 @@ export function createDesktopLayoutSession(
           if (!stopTabs && tabs) stopTabs = tabs.subscribeSession(() => reconcile(false))
           if (!stopState) stopState = state.subscribe(schedule)
           if (!stopArchived)
-            stopArchived = subscribeArchivedCleanupError(state.setArchivedCleanupError)
+            stopArchived = subscribeArchivedCleanupError((failedKey, firstFailure) => {
+              if (failedKey && firstFailure && isActive()) {
+                state.setNotice({ message: inputs().archiveFailureNotice(), tone: 'error' })
+              }
+            })
           reconcile(attached)
           return () => {
             unsubscribe()

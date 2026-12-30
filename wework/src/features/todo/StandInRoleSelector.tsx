@@ -5,7 +5,7 @@ import { usePortalTarget } from '@/components/topnav/workspaceTabPortalOwnership
 import { createPortal } from 'react-dom'
 import { standInRoleName, type StandInRole } from '@/api/personalStandIn'
 import { Tooltip } from '@/components/ui/tooltip'
-import { StandInUnreadBadge } from '@/features/notifications/StandInUnreadBadge'
+import { SidebarUnreadBadge } from '@/features/workspace-tabs/SidebarUnreadBadge'
 import { useTranslation } from '@/hooks/useTranslation'
 import { StandInIcon, type CollaborationProject } from '@wegent/collaboration'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
@@ -32,7 +32,7 @@ export function StandInNavigationButton({
       >
         {children}
         {unread && unread.count > 0 && (
-          <StandInUnreadBadge
+          <SidebarUnreadBadge
             count={unread.count}
             selected={selected}
             testId="stand-in-role-unread-count"
@@ -234,7 +234,7 @@ function StandInRoleSelector({
           }
           badge={
             count > 0 ? (
-              <StandInUnreadBadge count={count} testId="stand-in-role-unread-count" />
+              <SidebarUnreadBadge count={count} testId="stand-in-role-unread-count" />
             ) : undefined
           }
           onClick={() => chooseRole(role?.id, role?.executionDeviceId)}

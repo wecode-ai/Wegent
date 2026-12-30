@@ -44,6 +44,14 @@ async fn long_streaming_turn_preserves_indexed_blocks_through_http_completion() 
 }
 
 #[tokio::test]
+#[ignore = "requires disposable MySQL 8 and Redis; CI runs the Responses HTTP E2E suite"]
+async fn streaming_turn_recovers_latest_tool_and_text_after_index_expiry() {
+    let fixture = fixture::Fixture::new().await;
+    streaming_block_index::verify_recovery(&fixture).await;
+    fixture.close().await;
+}
+
+#[tokio::test]
 #[ignore = "requires disposable MySQL 8; run explicitly in the Backend Rust CI job"]
 async fn assistant_subtasks_preserve_large_results_and_nullable_message_order() {
     let fixture = fixture::Fixture::new().await;

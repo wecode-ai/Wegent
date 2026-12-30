@@ -9,6 +9,7 @@ import {
   type FeedbackRemoteRuntimeProvider,
 } from '@/components/layout/activePaneDiagnostics'
 import { getKnownLocalExecutorDeviceId } from '@/desktop/localExecutor'
+import { getDesktopWindowLabel, isElectronRuntime } from '@/lib/runtime-environment'
 import { getWorkbenchDeviceIds } from '@/lib/workbench-device'
 import {
   createWorkbenchDebugPublisher,
@@ -166,6 +167,14 @@ export function createWorkbenchSession(
     canSyncRemote: () => Boolean(input?.syncRemoteProjects) && canNavigate(),
   }
   const routeNavigation = createWorkbenchRouteNavigation(state, operations.stableOpenRuntimeTask)
+  const mainWindowTab = Boolean(tabId) && isElectronRuntime() && getDesktopWindowLabel() === 'main'
+  function updateNavigation(active: boolean) {
+    routeNavigation.update({
+      taskRouteActive: active && input?.taskRouteActive === true,
+      trayReminders:
+        active && mainWindowTab && input?.syncRuntimeTaskLifecycle ? taskReminders : undefined,
+    })
+  }
   const harnessLauncher = createHarnessAppLaunchActor()
   const diagnostics = createWorkbenchDebugPublisher()
   const feedbackRemoteRuntime: FeedbackRemoteRuntimeProvider = {
@@ -351,7 +360,7 @@ export function createWorkbenchSession(
       previousReadyCallback = input.onStartupReadyChange
       input.onStartupReadyChange?.(ready)
     }
-    routeNavigation.update(active && input.taskRouteActive === true, taskReminders)
+    updateNavigation(active)
     if (active) registerFeedbackRemoteRuntimeProvider(feedbackRemoteRuntime)
     else unregisterFeedbackRemoteRuntimeProvider(feedbackRemoteRuntime)
     if (active && input.appshotReceiver) {
@@ -438,7 +447,7 @@ export function createWorkbenchSession(
       if (taskReminders === next) return
       taskReminders = next
       if (!input || !observers || !isHeld()) return
-      routeNavigation.update(canNavigate() && input.taskRouteActive === true, taskReminders)
+      updateNavigation(canNavigate())
       diagnostics.update(input.debugSnapshot)
       updateNotificationSource()
     },

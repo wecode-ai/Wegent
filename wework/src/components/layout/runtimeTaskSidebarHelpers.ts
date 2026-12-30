@@ -322,12 +322,17 @@ export function isRuntimeWorktreeTask(task: RuntimeTaskSummary) {
   return task.workspaceKind === 'worktree' || Boolean(task.worktreeId)
 }
 
+const chatMembership = new WeakMap<RuntimeDeviceWorkspace, boolean>()
+
 export function isRuntimeChatWorkspace(workspace: RuntimeDeviceWorkspace) {
-  return (
+  const cached = chatMembership.get(workspace)
+  if (cached !== undefined) return cached
+  const chat =
     workspace.workspaceKind === 'chat' ||
-    workspace.tasks.some(task => task.workspaceKind === 'chat') ||
-    isRuntimeChatPath(workspace.workspacePath)
-  )
+    isRuntimeChatPath(workspace.workspacePath) ||
+    workspace.tasks.some(task => task.workspaceKind === 'chat')
+  chatMembership.set(workspace, chat)
+  return chat
 }
 
 function isRuntimeChatPath(path: string) {

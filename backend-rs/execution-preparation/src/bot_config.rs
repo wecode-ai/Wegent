@@ -186,6 +186,34 @@ pub fn git_fields(repository: &Value) -> (String, String, Option<String>, i64, S
     )
 }
 
+/// Derive the credential domain and nested repository path from the clone
+/// target. A caller-provided domain must never select another host's token.
+pub fn git_clone_target(git_url: &str) -> Option<(String, String)> {
+    let parsed = if git_url.contains("://") {
+        url::Url::parse(git_url).ok()?
+    } else {
+        // SCP-style SSH remotes, e.g. git@host:group/project.git.
+        let (host, path) = git_url.split_once(':')?;
+        if host.contains('/') || host.starts_with('-') {
+            return None;
+        }
+        url::Url::parse(&format!("ssh://{host}/{path}")).ok()?
+    };
+    if !matches!(parsed.scheme(), "http" | "https" | "ssh" | "git")
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || (!parsed.username().is_empty() && parsed.scheme() != "ssh")
+    {
+        return None;
+    }
+    parsed.host_str()?;
+    let domain = &parsed[url::Position::BeforeHost..url::Position::AfterPort];
+    let path = parsed.path().trim_matches('/');
+    let repo = path.strip_suffix(".git").unwrap_or(path);
+    (!repo.is_empty()).then(|| (domain.to_string(), repo.to_string()))
+}
+
 /// `extract_git_domain`: the repository host without credentials.
 fn extract_git_domain(git_url: &str) -> Option<String> {
     let value = git_url.trim();
