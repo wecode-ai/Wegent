@@ -56,18 +56,16 @@ pub(super) fn app_prediction_request(
     Ok(request)
 }
 
+type TaskPredictionRegistry = Arc<Mutex<HashMap<String, HashSet<String>>>>;
+
 struct TextGenerationGuard {
     requests: Arc<Mutex<HashMap<String, Option<oneshot::Sender<()>>>>>,
     task_id: String,
-    prediction_task: Option<(Arc<Mutex<HashMap<String, HashSet<String>>>>, String)>,
+    prediction_task: Option<(TaskPredictionRegistry, String)>,
 }
 
 impl TextGenerationGuard {
-    fn bind_prediction_task(
-        &mut self,
-        predictions: &Arc<Mutex<HashMap<String, HashSet<String>>>>,
-        local_task_id: &str,
-    ) {
+    fn bind_prediction_task(&mut self, predictions: &TaskPredictionRegistry, local_task_id: &str) {
         if let Ok(mut map) = predictions.lock() {
             map.entry(local_task_id.to_owned())
                 .or_default()
@@ -193,7 +191,7 @@ impl RuntimeWorkRpcHandler {
             Codex {
                 thread_id: String,
                 expected_turn_id: Option<String>,
-                request: ExecutionRequest,
+                request: Box<ExecutionRequest>,
                 scoped: bool,
             },
             Antigravity(
@@ -238,7 +236,7 @@ impl RuntimeWorkRpcHandler {
             Some(request.map(|request| PredictionPlan::Codex {
                 thread_id,
                 expected_turn_id,
-                request,
+                request: Box::new(request),
                 scoped,
             }))
         });
@@ -255,7 +253,7 @@ impl RuntimeWorkRpcHandler {
                 expected_turn_id,
                 request,
                 scoped,
-            } => (thread_id, expected_turn_id, request, scoped),
+            } => (thread_id, expected_turn_id, *request, scoped),
         };
         self.require_device_task_address(&local_task_id, Some(&thread_id))?;
         self.apply_backend_connection(&mut request);

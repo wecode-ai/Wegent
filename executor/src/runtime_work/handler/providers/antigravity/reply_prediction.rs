@@ -139,6 +139,26 @@ impl Drop for ForkCleanupGuard {
     }
 }
 
+fn is_real_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_dir())
+}
+
+fn remove_with_retry(remove: impl Fn() -> std::io::Result<()>) -> std::io::Result<()> {
+    const MAX_ATTEMPTS: usize = 6;
+    for attempt in 0..MAX_ATTEMPTS {
+        match remove() {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if attempt + 1 < MAX_ATTEMPTS => {
+                std::thread::sleep(Duration::from_millis(25 * (attempt as u64 + 1)));
+                let _ = error;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 fn cleanup_fork_artifacts(gemini_home: &Path, parent_session_id: &str, fork_session_id: &str) {
     if fork_session_id == parent_session_id {
         return;
@@ -159,16 +179,40 @@ fn cleanup_fork_artifacts(gemini_home: &Path, parent_session_id: &str, fork_sess
         return;
     }
     let app_data = canonical_home.join("antigravity-acp");
+    if !is_real_dir(&app_data) {
+        return;
+    }
     let conversations = app_data.join("conversations");
-    for suffix in [".db", ".db-wal", ".db-shm"] {
-        let candidate = conversations.join(format!("{fork_session_id}{suffix}"));
-        if std::fs::symlink_metadata(&candidate).is_ok_and(|meta| meta.file_type().is_file()) {
-            let _ = std::fs::remove_file(&candidate);
+    if is_real_dir(&conversations) {
+        for suffix in [".db", ".db-wal", ".db-shm"] {
+            let candidate = conversations.join(format!("{fork_session_id}{suffix}"));
+            if std::fs::symlink_metadata(&candidate).is_ok_and(|meta| meta.file_type().is_file()) {
+                if let Err(error) = remove_with_retry(|| std::fs::remove_file(&candidate)) {
+                    log_executor_event(
+                        "reply prediction fork cleanup failed",
+                        &[
+                            ("artifact", format!("conversation{suffix}")),
+                            ("error_kind", format!("{:?}", error.kind())),
+                        ],
+                    );
+                }
+            }
         }
     }
-    let brain = app_data.join("brain").join(fork_session_id);
-    if std::fs::symlink_metadata(&brain).is_ok_and(|meta| meta.file_type().is_dir()) {
-        let _ = std::fs::remove_dir_all(&brain);
+    let brain_root = app_data.join("brain");
+    if is_real_dir(&brain_root) {
+        let brain = brain_root.join(fork_session_id);
+        if is_real_dir(&brain) {
+            if let Err(error) = remove_with_retry(|| std::fs::remove_dir_all(&brain)) {
+                log_executor_event(
+                    "reply prediction fork cleanup failed",
+                    &[
+                        ("artifact", "brain".to_owned()),
+                        ("error_kind", format!("{:?}", error.kind())),
+                    ],
+                );
+            }
+        }
     }
 }
 
@@ -285,12 +329,20 @@ impl RuntimeWorkRpcHandler {
             })
             .await;
         }
-        let result = match outcome {
-            PredictionTurnOutcome::Completed(content) => parse_prediction_text(&content, true)
-                .map_err(|error| AppIpcError::new("model_request_failed", error)),
-            PredictionTurnOutcome::Aborted => Ok(json!({"suggestion": null})),
-            PredictionTurnOutcome::Failed(message) => {
-                Err(AppIpcError::new("model_request_failed", message))
+        let cancelled = !matches!(
+            cancellation.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        );
+        let result = if cancelled {
+            Ok(json!({"suggestion": null}))
+        } else {
+            match outcome {
+                PredictionTurnOutcome::Completed(content) => parse_prediction_text(&content, true)
+                    .map_err(|error| AppIpcError::new("model_request_failed", error)),
+                PredictionTurnOutcome::Aborted => Ok(json!({"suggestion": null})),
+                PredictionTurnOutcome::Failed(message) => {
+                    Err(AppIpcError::new("model_request_failed", message))
+                }
             }
         };
         log_executor_event(
@@ -432,11 +484,9 @@ impl RuntimeWorkRpcHandler {
                                 }
                             }
                         }
-                        Some("tool_call") => {
-                            if !tool_attempted {
-                                tool_attempted = true;
-                                let _ = control.try_send(Control::Cancel);
-                            }
+                        Some("tool_call") if !tool_attempted => {
+                            tool_attempted = true;
+                            let _ = control.try_send(Control::Cancel);
                         }
                         _ => {}
                     },

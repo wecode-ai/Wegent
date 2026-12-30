@@ -30,7 +30,12 @@ function billingModel() {
       return requestCount
     },
     beginTurn() {
-      current = { prompt: 'billing-' + randomUUID(), marker: randomUUID(), requests: [] }
+      current = {
+        prompt: 'billing-' + randomUUID(),
+        marker: randomUUID(),
+        requests: [],
+        predictions: [],
+      }
       return current
     },
     async handleHttp(request, response, url) {
@@ -45,6 +50,10 @@ function billingModel() {
           ? lastEntry.content
           : (lastEntry?.content ?? []).map(part => part.text ?? '').join('\n')
       if (latestTurnText.includes(REPLY_PREDICTION_PROMPT)) {
+        const history = JSON.stringify(app ? body.contents : body.messages)
+        if (current && history.includes(current.prompt)) {
+          current.predictions.push({ mode: app ? 'app' : 'subscription' })
+        }
         const predictionJson = JSON.stringify({ suggestion: null })
         if (!app) {
           writeCompletion(response, body, { content: predictionJson }, 'stop')
@@ -210,6 +219,7 @@ export function createDesktopScenario({
           assert.ok(request.history.includes(previousReply), 'Missing previous assistant reply')
         await control.command('waitFor', testId('pause-response-button'), { visible: false })
         for (const entry of turn.requests) assert.equal(entry.mode, mode)
+        for (const entry of turn.predictions) assert.equal(entry.mode, mode)
         previousReply = request.reply
       }
       await send('subscription')
