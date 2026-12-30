@@ -139,7 +139,7 @@ export class PythonRuntimeManager {
   private readonly runFile: RunFile
   private readonly fileSha256: (path: string) => Promise<string>
   private readonly log: (event: Record<string, unknown>) => void
-  private activeEnsure: Promise<PythonRuntimeStatus> | null = null
+  private activeEnsure: { promise: Promise<PythonRuntimeStatus>; manual: boolean } | null = null
   private activeStatus: Promise<PythonRuntimeStatus> | null = null
   private currentStatus: PythonRuntimeStatus
   private lastStatusPublishedAt = 0
@@ -192,7 +192,7 @@ export class PythonRuntimeManager {
     )
       return { path: status.path, version: status.version, source: 'managed' }
     if (!prepare && !this.activeEnsure) throw new Error('Plugin Python is not ready')
-    const preparation = prepare ? this.ensure() : this.activeEnsure
+    const preparation = prepare ? this.ensure() : this.activeEnsure?.promise
     if (!preparation) throw new Error('Plugin Python is not ready')
     const managed = preparation.then(
       (ready): PluginPythonInterpreter => ({
@@ -257,16 +257,21 @@ export class PythonRuntimeManager {
   ensure({ manual = false } = {}): Promise<PythonRuntimeStatus> {
     if (manual) this.manualPreparationRequested = true
     this.automaticPreparationAttempted = true
-    if (this.activeEnsure) return this.activeEnsure
-    this.activeEnsure = this.performEnsure(manual).finally(() => {
+    if (this.activeEnsure) {
+      // A retry can join background work. Only this attempt owes the caller a result event.
+      this.activeEnsure.manual ||= manual
+      return this.activeEnsure.promise
+    }
+    const promise = this.performEnsure().finally(() => {
       this.activeEnsure = null
       if (!this.waitingForLogin) this.manualPreparationRequested = false
     })
-    return this.activeEnsure
+    this.activeEnsure = { promise, manual }
+    return promise
   }
 
   prewarm(): Promise<PythonRuntimeStatus> {
-    if (this.automaticPreparationAttempted) return this.activeEnsure ?? this.status()
+    if (this.automaticPreparationAttempted) return this.activeEnsure?.promise ?? this.status()
     return this.ensure().catch(error => {
       if (error instanceof PythonRuntimeLoginRequiredError) return this.status()
       throw error
@@ -275,19 +280,22 @@ export class PythonRuntimeManager {
 
   resumeAfterLogin(): Promise<PythonRuntimeStatus> {
     // A login event may precede the pending request's login-required result.
-    return (this.activeEnsure?.catch(() => undefined) ?? Promise.resolve()).then(async () => {
-      if (!this.waitingForLogin) return this.status()
-      const demanded = this.manualPreparationRequested || (await this.hasPluginDemand())
-      // Another login can have resumed preparation while the demand query was pending.
-      if (!this.waitingForLogin || this.activeEnsure) return this.activeEnsure ?? this.status()
-      if (!demanded && !this.manualPreparationRequested) {
-        return this.status()
+    return (this.activeEnsure?.promise.catch(() => undefined) ?? Promise.resolve()).then(
+      async () => {
+        if (!this.waitingForLogin) return this.status()
+        const demanded = this.manualPreparationRequested || (await this.hasPluginDemand())
+        // Another login can have resumed preparation while the demand query was pending.
+        if (!this.waitingForLogin || this.activeEnsure)
+          return this.activeEnsure?.promise ?? this.status()
+        if (!demanded && !this.manualPreparationRequested) {
+          return this.status()
+        }
+        return this.prewarm()
       }
-      return this.prewarm()
-    })
+    )
   }
 
-  private async performEnsure(manual: boolean): Promise<PythonRuntimeStatus> {
+  private async performEnsure(): Promise<PythonRuntimeStatus> {
     this.log({
       event: 'python-runtime-ensure-started',
       version: PYTHON_VERSION,
@@ -361,7 +369,7 @@ export class PythonRuntimeManager {
         this.log({ event: 'python-runtime-waiting-for-login', version: PYTHON_VERSION })
         const usable = installed ? await this.inspectInstalledPython() : null
         this.setStatus(usable ?? this.statusValue('notInstalled'), {
-          manualFailure: manual && !usable,
+          manualFailure: this.activeEnsure?.manual && !usable,
         })
         if (usable) return { ...usable }
         throw error
@@ -385,7 +393,7 @@ export class PythonRuntimeManager {
           // An attempt can fail before progress starts. Never reuse the previous failure's phase.
           phase: this.currentStatus.state === 'downloading' ? this.currentStatus.phase : null,
         }),
-        { manualFailure: manual }
+        { manualFailure: this.activeEnsure?.manual }
       )
       this.log({ event: 'python-runtime-install-failed', error: message })
       throw downloadFailure(error)

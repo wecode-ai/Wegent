@@ -274,6 +274,17 @@ describe('PythonRuntimeManager', () => {
       }
       await manager.prewarm()
       expect(onStatusChange).toHaveBeenCalledTimes(2)
+
+      const background = manager.ensure()
+      expect(manager.ensure({ manual: true })).toBe(background)
+      await expect(background).rejects.toThrow(failure.message)
+      expect(onStatusChange).toHaveBeenCalledTimes(3)
+      expect(onStatusChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({ errorCode: failure.code })
+      )
+      await expect(manager.ensure()).rejects.toThrow(failure.message)
+      await manager.status()
+      expect(onStatusChange).toHaveBeenCalledTimes(3)
     }
   )
 
