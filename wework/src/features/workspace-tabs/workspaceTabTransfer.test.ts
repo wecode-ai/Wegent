@@ -46,6 +46,32 @@ describe('workspace tab transfer state', () => {
     }
   })
 
+  test('batches busy locks and reopens finished apps while one close is still pending', async () => {
+    const ids = Array.from({ length: 64 }, (_, i) => 'canvas-' + i)
+    const launched = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const opening = ids.map(id => runHarnessAppRuntimeOperation(id, () => launched.promise))
+    const batches: string[][] = []
+    const close = releaseUnusedRuntimes(ids, async (batch, finish) => {
+      batches.push(batch)
+      finish(batch.filter(id => id !== ids[0]))
+      if (batch.includes(ids[0])) await resume.promise
+    })
+    const reopened = new Set<string>()
+    const reopen = ids.map(id => runHarnessAppRuntimeOperation(id, async () => reopened.add(id)))
+    try {
+      launched.resolve()
+      await Promise.all(reopen.slice(1))
+      expect(batches).toHaveLength(1)
+      expect(new Set(batches[0])).toEqual(new Set(ids))
+      expect(reopened).toEqual(new Set(ids.slice(1)))
+    } finally {
+      resume.resolve()
+      await Promise.all([...opening, close, ...reopen])
+    }
+    expect(reopened).toEqual(new Set(ids))
+  })
+
   beforeEach(() => {
     localStorage.clear()
     sessionStorage.clear()

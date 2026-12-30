@@ -44,14 +44,20 @@ export function releaseHarnessAppPreview(preview: { installationId: string; view
 
 // Native window closure and closing several tabs share a single host transaction.
 function stopUnused(ids: string[], releaseTabs = false) {
-  void releaseUnusedRuntimes(ids, async claimed => {
+  void releaseUnusedRuntimes(ids, async (claimed, finish) => {
     const stop = window.weworkElectronLifecycle?.stopUnusedSmartApps
     if (!stop) throw new Error('Smart app window tracking is unavailable')
     // A busy launch can finish after the same tab has already reopened.
     const targets = releaseTabs ? claimed.filter(id => !current?.has(id)) : claimed
     if (!targets.length) return
-    const { stopped, failed } = await stop(targets, releaseTabs)
-    notifyHarnessAppsStopped(stopped)
+    const pending = new Set(targets)
+    if (targets.length !== claimed.length) finish(claimed.filter(id => !pending.has(id)))
+    const { stopped, failed } = await stop(targets, releaseTabs, (completed, cleaned) => {
+      notifyHarnessAppsStopped(cleaned.filter(id => pending.has(id)))
+      finish(completed.filter(id => pending.delete(id)))
+    })
+    // The final reply also covers progress delivered late or during navigation.
+    notifyHarnessAppsStopped(stopped.filter(id => pending.has(id)))
     if (failed.length) throw new Error(`Failed to stop ${failed.length} unused Smart apps`)
   }).catch(error => console.error('[Wework] Smart app cleanup failed', error))
 }

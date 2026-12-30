@@ -43,10 +43,31 @@ contextBridge.exposeInMainWorld('weworkElectronClipboard', {
   writeText: (text: string) => ipcRenderer.invoke('clipboard:write-text', text),
 })
 
+type CleanupProgress = (completed: string[], stopped: string[]) => void
+const cleanups = new Map<string, CleanupProgress>()
+ipcRenderer.on(
+  'window:smart-apps-cleaned',
+  (_event, batch: string, completed: string[], stopped: string[]) => {
+    cleanups.get(batch)?.(completed, stopped)
+  }
+)
+
 contextBridge.exposeInMainWorld('weworkElectronLifecycle', {
   restoreSmartAppWindows: (ids: string[]) => ipcRenderer.invoke('window:smart-app', 'restore', ids),
-  stopUnusedSmartApps: (ids: string[], releaseTabs = false) =>
-    ipcRenderer.invoke('window:smart-app', releaseTabs ? 'release-tabs' : 'unused', ids),
+  stopUnusedSmartApps: async (ids: string[], releaseTabs = false, onProgress?: CleanupProgress) => {
+    const batch = ids.length > 1 && onProgress ? crypto.randomUUID() : undefined
+    if (batch && onProgress) cleanups.set(batch, onProgress)
+    try {
+      return await ipcRenderer.invoke(
+        'window:smart-app',
+        releaseTabs ? 'release-tabs' : 'unused',
+        ids,
+        batch
+      )
+    } finally {
+      if (batch) cleanups.delete(batch)
+    }
+  },
   smartAppWindow: (action: string, installationId: string, previewId?: string) =>
     ipcRenderer.invoke('window:smart-app', action, installationId, previewId),
   onSmartAppStopped: (listener: (id: string, previewIds: string[]) => void) => {

@@ -2633,7 +2633,7 @@ function installIpc(): void {
   })
   ipcMain.handle(
     'window:smart-app',
-    (event, action: unknown, installationId: unknown, previewId: unknown) => {
+    (event, action: unknown, installationId: unknown, detail: unknown) => {
       const label = dshWindowLabels.get(event.sender.id)
       if (
         !desktopRuntime ||
@@ -2661,15 +2661,39 @@ function installIpc(): void {
         }
         const manager = smartApps
         if (!manager) throw new Error('Smart app manager is unavailable')
-        if (action === 'unused')
-          return smartAppWindows.stopUnused(installationId, id => manager.stop(id, 'unused'))
-        const unused = installationId.filter(id => smartAppWindows.release(event.sender.id, id))
         if (label !== 'main') {
-          notifyUnusedSmartApps(unused)
+          notifyUnusedSmartApps(
+            installationId.filter(id => smartAppWindows.release(event.sender.id, id))
+          )
           return { stopped: [], failed: [] }
         }
-        const claimed = unused.filter(id => smartAppWindows.claimCleanup(id))
-        return smartAppWindows.stopUnused(claimed, id => manager.stop(id, 'unused'))
+        const frame = event.senderFrame
+        const batch = detail
+        const progress =
+          typeof batch === 'string'
+            ? (completed: string[], stopped: string[]) => {
+                try {
+                  if (
+                    event.sender.isDestroyed() ||
+                    frame.detached ||
+                    frame !== event.sender.mainFrame
+                  )
+                    return
+                  frame.send('window:smart-apps-cleaned', batch, completed, stopped)
+                } catch (error) {
+                  console.error(
+                    '[workspace-window] Failed to deliver Smart app cleanup progress',
+                    error
+                  )
+                }
+              }
+            : undefined
+        return smartAppWindows.stopUnused(
+          installationId,
+          id => manager.stop(id, 'unused'),
+          progress,
+          action === 'release-tabs' ? event.sender.id : undefined
+        )
       }
       if (typeof installationId !== 'string' || !installationId.trim())
         throw new Error('Invalid Smart app ID')
@@ -2678,6 +2702,7 @@ function installIpc(): void {
         return true
       }
       if (action === 'retain-preview' || action === 'release-preview') {
+        const previewId = detail
         if (typeof previewId !== 'string' || !previewId.trim())
           throw new Error('Invalid preview ID')
         if (action === 'retain-preview') {

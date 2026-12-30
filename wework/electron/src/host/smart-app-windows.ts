@@ -78,17 +78,45 @@ export class SmartAppWindows {
     return this.cleaning.delete(id)
   }
 
-  async stopUnused(ids: readonly string[], stop: (id: string) => Promise<void>) {
-    const claimed = [...new Set(ids)].filter(id => this.cleaningUnused(id))
-    // Dispatch together so the manager only parses and writes the registry once.
-    const results = await Promise.allSettled(claimed.map(stop))
+  async stopUnused(
+    ids: readonly string[],
+    stop: (id: string) => Promise<void>,
+    progress?: (completed: string[], stopped: string[]) => void,
+    releasingWindow?: number
+  ) {
+    const batch = [...new Set(ids)]
     const stopped: string[] = []
-    const failed: string[] = []
-    for (const [index, result] of results.entries()) {
-      const id = claimed[index]
-      if (result.status === 'rejected') failed.push(id)
-      else if (this.cleaned(id)) stopped.push(id)
-    }
+    const completed: string[] = []
+    let reported = 0
+    let scheduled: NodeJS.Immediate | undefined
+    // Start together for one registry transaction. Only send progress when a
+    // slower route is still pending after the other apps have settled.
+    const results = await Promise.allSettled(
+      batch.map(async id => {
+        const claimed =
+          releasingWindow === undefined
+            ? this.cleaningUnused(id)
+            : this.release(releasingWindow, id) && this.claimCleanup(id)
+        try {
+          if (claimed) {
+            await stop(id)
+            if (this.cleaned(id)) stopped.push(id)
+          }
+        } finally {
+          // Failure ends this operation's lock, but leaves its routes pending.
+          if (progress && batch.length > 1) {
+            completed.push(id)
+            scheduled ??= setImmediate(() => {
+              scheduled = undefined
+              progress(completed.splice(0), stopped.slice(reported))
+              reported = stopped.length
+            })
+          }
+        }
+      })
+    )
+    if (scheduled) clearImmediate(scheduled)
+    const failed = batch.filter((_, i) => results[i].status === 'rejected')
     return { stopped, failed }
   }
 

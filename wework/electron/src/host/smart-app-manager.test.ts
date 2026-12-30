@@ -249,6 +249,54 @@ describe('SmartAppManager', () => {
     }
   })
 
+  test('reports finished window cleanups while another app still owns its routes', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'workbench-batch-'))
+    roots.push(root)
+    const windows = new SmartAppWindows()
+    const release = Promise.withResolvers<void>()
+    const progress = Promise.withResolvers<{ completed: string[]; stopped: string[] }>()
+    const manager = createManager(
+      root,
+      undefined,
+      {},
+      {
+        open: vi.fn(),
+        close: vi.fn(),
+        runtime: () => null,
+        unregister: async (_, token) => {
+          if (token === 'canvas-0') await release.promise
+          if (token === 'interrupted') throw new Error('Route interrupted')
+        },
+      },
+      windows
+    )
+    const ids = Array.from({ length: 64 }, (_, i) => 'canvas-' + i)
+    windows.setMainReady(true)
+    for (const id of [...ids, 'interrupted']) {
+      windows.retain(2, id)
+      manager.storeProxyToken(id, id)
+    }
+    const closing = windows.stopUnused(
+      windows.takeUnused(windows.close(2)),
+      id => manager.stop(id, 'unused'),
+      (completed, stopped) => progress.resolve({ completed, stopped })
+    )
+    try {
+      const { completed, stopped } = await progress.promise
+      expect(new Set(stopped)).toEqual(new Set(ids.slice(1)))
+      expect(new Set(completed)).toEqual(new Set([...ids.slice(1), 'interrupted']))
+      expect(windows.cleaningUnused('interrupted')).toBe(true)
+      expect(windows.cleaningUnused(ids[0])).toBe(true)
+      expect(ids.slice(1).some(id => windows.cleaningUnused(id))).toBe(false)
+    } finally {
+      release.resolve()
+      await closing
+    }
+    const result = await closing
+    expect(result.failed).toEqual(['interrupted'])
+    expect(new Set(result.stopped)).toEqual(new Set(ids))
+  })
+
   test('coalesces concurrent closes, isolates failures and preserves intervening reads', async () => {
     const root = await mkdtemp(join(tmpdir(), 'workbench-close-'))
     roots.push(root)

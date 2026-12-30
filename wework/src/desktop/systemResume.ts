@@ -6,7 +6,8 @@ declare global {
       restoreSmartAppWindows?(ids: string[]): Promise<void>
       stopUnusedSmartApps?(
         ids: string[],
-        releaseTabs?: boolean
+        releaseTabs?: boolean,
+        onProgress?: (completed: string[], stopped: string[]) => void
       ): Promise<{ stopped: string[]; failed: string[] }>
       smartAppWindow?(
         action:
