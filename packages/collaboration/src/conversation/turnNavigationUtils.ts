@@ -22,7 +22,7 @@ import type {
   TurnVisibilityBounds,
   NavigationMessage,
 } from './turnNavigationTypes'
-import { getContentPositionForViewportY, getDistanceFromBottom } from './conversationViewportScroll'
+import { getDistanceFromTop, getContentPositionForViewportY, getDistanceFromBottom } from './conversationViewportScroll'
 export function buildUserTurnsForNavigation(
   messages: NavigationMessage[],
   navigation?: RuntimeTurnNavigationItem[]
@@ -406,19 +406,14 @@ export function getMessageAnchorById(content: HTMLElement) {
   return anchors
 }
 
-export function getTurnVisibilityBounds(
-  turns: UserTurn[],
-  messages: NavigationMessage[],
-  anchorByMessageId: ReadonlyMap<string, HTMLElement>,
-  scroller: HTMLDivElement
-): Map<string, TurnVisibilityBounds> {
-  const boundsByTurnId = new Map<string, TurnVisibilityBounds>()
-  const messagePositionById = buildMessageTimelinePositions(messages)
-  const messageById = new Map(messages.map(message => [message.id, message]))
+// A geometry source retains only its latest immutable conversation snapshot.
+export function createTurnLookup(turns: UserTurn[], messages: NavigationMessage[]) {
+  let positions: Map<string, number> | undefined
+  let boundaries: number[] | undefined
   const turnById = new Map(turns.map(turn => [turn.turnId, turn]))
   const hasTurnIds = turns.some(turn => turn.turnId)
   const turnByMessageId = new Map(turns.map(turn => [turn.id, turn]))
-  const ownerByMessageId = new Map<string, UserTurn>()
+  const ownerByMessageId = new Map<string, UserTurn | null | undefined>()
   let owner: UserTurn | undefined
   for (const message of messages) {
     if (message.role === 'user') owner = turnByMessageId.get(message.id)
@@ -428,23 +423,49 @@ export function getTurnVisibilityBounds(
         : message.turnId
           ? turnById.get(message.turnId)
           : undefined
-    if (messageOwner) ownerByMessageId.set(message.id, messageOwner)
+    // Keep the last resolved owner for duplicate IDs. Only unbound rows
+    // need positional interpolation, and only once they have a DOM anchor.
+    if (messageOwner || !ownerByMessageId.get(message.id)) {
+      ownerByMessageId.set(message.id, messageOwner ?? (message.turnId && hasTurnIds ? null : undefined))
+    }
   }
 
-  anchorByMessageId.forEach((anchor, messageId) => {
-    const messagePosition = messagePositionById.get(messageId)
-    if (messagePosition === undefined) return
-    const turnId = messageById.get(messageId)?.turnId
-    const turn =
-      ownerByMessageId.get(messageId) ??
-      (turnId && hasTurnIds
-        ? turnById.get(turnId)
-        : findTurnForMessagePosition(turns, messagePosition))
-    if (!turn) return
+  return {
+    turns,
+    messages,
+    hasTarget: (id: string) => turnByMessageId.has(id),
+    resolve(messageId: string) {
+      const known = ownerByMessageId.get(messageId)
+      if (known !== undefined || !ownerByMessageId.has(messageId)) return known
+      positions ??= buildMessageTimelinePositions(messages)
+      boundaries ??= turnBoundaries(turns)
+      const index = findTurnForMessagePosition(boundaries, positions.get(messageId)!)
+      const resolved = turns[index] ?? null
+      ownerByMessageId.set(messageId, resolved)
+      return resolved
+    },
+  }
+}
 
-    const anchorRect = anchor.getBoundingClientRect()
-    const top = getContentPositionForViewportY(scroller, anchorRect.top)
-    const bottom = getContentPositionForViewportY(scroller, anchorRect.bottom)
+export function getTurnVisibilityBounds(
+  lookup: ReturnType<typeof createTurnLookup>,
+  anchors: ReadonlyMap<string, HTMLElement>,
+  scroller: HTMLDivElement
+) {
+  const boundsByTurnId = new Map<string, TurnVisibilityBounds>()
+  const targets = new Map<string, TurnVisibilityBounds>()
+  const scrollTop = getDistanceFromTop(scroller)
+  const viewportTop = scroller.getBoundingClientRect().top
+  const position = (y: number) => Math.max(0, scrollTop + y - viewportTop)
+  anchors.forEach((anchor, messageId) => {
+    const turn = lookup.resolve(messageId)
+    const target = lookup.hasTarget(messageId)
+    if (!turn && !target) return
+    const rect = anchor.getBoundingClientRect()
+    const top = position(rect.top)
+    const bottom = position(rect.bottom)
+    if (target) targets.set(messageId, { top, bottom })
+    if (!turn) return
     const current = boundsByTurnId.get(turn.id)
     boundsByTurnId.set(turn.id, {
       top: current ? Math.min(current.top, top) : top,
@@ -452,7 +473,7 @@ export function getTurnVisibilityBounds(
     })
   })
 
-  return boundsByTurnId
+  return { boundsByTurnId, targets }
 }
 
 function buildMessageTimelinePositions(messages: NavigationMessage[]): Map<string, number> {
@@ -501,13 +522,24 @@ function buildMessageTimelinePositions(messages: NavigationMessage[]): Map<strin
   return byId
 }
 
-function findTurnForMessagePosition(turns: UserTurn[], messagePosition: number): UserTurn | null {
-  let currentTurn: UserTurn | null = null
-  for (const turn of turns) {
-    if (turn.messageIndex > messagePosition) break
-    currentTurn = turn
+// The first turn beyond the row ends the search even for out-of-order history.
+function turnBoundaries(turns: UserTurn[]) {
+  let maximum = -Infinity
+  return turns.map(turn => {
+    if (turn.messageIndex > maximum) maximum = turn.messageIndex
+    return maximum
+  })
+}
+
+function findTurnForMessagePosition(boundaries: number[], position: number) {
+  let low = 0
+  let high = boundaries.length
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2)
+    if (boundaries[mid] > position) high = mid
+    else low = mid + 1
   }
-  return currentTurn
+  return low - 1
 }
 
 export function equalStringArrays(left: string[], right: string[]) {

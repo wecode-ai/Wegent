@@ -42,7 +42,7 @@ function nativeMarker(line, browserPid) {
       source: safeSource(file, colon ?? parens),
       level,
       browser,
-      classified: category !== "unclassified",
+      priority: category === "unclassified" ? 0 : networkError ? 1 : 2,
       label: "origin=" + origin + " reason=" + category,
     };
   }
@@ -116,7 +116,7 @@ function observeStderr(child) {
       if (
         !previous ||
         (!previous.browser && marker.browser) ||
-        (marker.browser === previous.browser && !previous.classified && marker.classified)
+        (marker.browser === previous.browser && marker.priority > previous.priority)
       ) {
         markers[marker.level] = marker;
       }
