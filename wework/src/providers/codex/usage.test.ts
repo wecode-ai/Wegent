@@ -1,8 +1,5 @@
 import { expect, it, vi } from 'vitest'
-import {
-  localQuotaAvailability,
-  observeLocalQuotaCapability,
-} from '@/api/local/localQuotaAvailability'
+import { observeLocalQuotaCapability } from '@/api/local/localQuotaAvailability'
 import { requestLocalExecutor } from '@/desktop/localExecutor'
 import {
   formatCodexUsageDisplay,
@@ -25,7 +22,6 @@ function limit(limitId: string, usedPercent: number): CodexRateLimitSnapshot {
 }
 
 it('reuses confirmed catalog auth and discards a quota response when the account changes', async () => {
-  const read = () => getLocalCodexUsageDisplay(localQuotaAvailability.getSnapshot().codex)
   const old = observeLocalQuotaCapability('codex')
   old({ available: true, scope: 'previous' })
   const request = vi.mocked(requestLocalExecutor)
@@ -33,11 +29,11 @@ it('reuses confirmed catalog auth and discards a quota response when the account
     observeLocalQuotaCapability('codex')({ available: false, scope: null })
     return { rateLimits: limit('codex', 10) }
   })
-  expect((await read()).status).toBe('none')
+  expect((await getLocalCodexUsageDisplay()).status).toBe('none')
   old({ available: true, scope: 'previous' })
-  expect((await read()).status).toBe('none')
+  expect((await getLocalCodexUsageDisplay()).status).toBe('none')
   observeLocalQuotaCapability('codex')(null)
-  expect((await read()).status).toBe('none')
+  expect((await getLocalCodexUsageDisplay()).status).toBe('none')
   expect(request.mock.calls.map(([method]) => method)).toEqual(['runtime.codex.rate_limits.read'])
 })
 

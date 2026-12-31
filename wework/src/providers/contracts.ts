@@ -406,7 +406,7 @@ export interface RuntimeUsageAvailability {
 
 export interface RuntimeProviderUsageService {
   getUsageAvailability?(): Promise<RuntimeUsageAvailability>
-  getUsageDisplay(availability?: RuntimeUsageAvailability): Promise<RuntimeUsageDisplay>
+  getUsageDisplay(): Promise<RuntimeUsageDisplay>
   getEmptyUsageDisplay(): RuntimeUsageDisplay
   formatUsageResetTime(resetsAt: number | null, now?: Date, locale?: string): string | null
 }

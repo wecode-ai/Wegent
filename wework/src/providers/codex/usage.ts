@@ -1,6 +1,9 @@
 import { ensureLocalExecutorStarted, requestLocalExecutor } from '@/desktop/localExecutor'
 import { DshExecutorTransportError } from '@/api/dsh/executorTransport'
-import { localQuotaAvailability } from '@/api/local/localQuotaAvailability'
+import {
+  localQuotaAvailability,
+  observeLocalQuotaCapability,
+} from '@/api/local/localQuotaAvailability'
 import type {
   RuntimeProviderUsageService,
   RuntimeUsageAvailability,
@@ -220,16 +223,17 @@ export function emptyCodexUsageDisplay(): RuntimeUsageDisplay {
   return formatCodexUsageDisplay(null)
 }
 
-export async function getLocalCodexUsageDisplay(
-  availability?: RuntimeUsageAvailability | null
-): Promise<RuntimeUsageDisplay> {
-  if (availability === undefined) {
-    const status = await getLocalCodexAuthStatus({ startCodex: false })
-    if (!status.exists || status.error) return emptyCodexUsageDisplay()
-  } else if (!availability?.available) return emptyCodexUsageDisplay()
+async function discoverCodexAccount(): Promise<RuntimeUsageAvailability> {
+  const publish = observeLocalQuotaCapability('codex')
+  const status = await getLocalCodexAuthStatus({ startCodex: false })
+  publish({ available: status.exists && !status.error, scope: status.catalogScope })
+  return localQuotaAvailability.getSnapshot().codex ?? { available: false, scope: null }
+}
 
-  const changedAccount = () =>
-    availability !== undefined && availability !== localQuotaAvailability.getSnapshot().codex
+export async function getLocalCodexUsageDisplay(): Promise<RuntimeUsageDisplay> {
+  const availability = localQuotaAvailability.getSnapshot().codex
+  if (!availability?.available) return emptyCodexUsageDisplay()
+  const changedAccount = () => availability !== localQuotaAvailability.getSnapshot().codex
   try {
     await ensureLocalExecutorStarted()
     if (changedAccount()) return emptyCodexUsageDisplay()
@@ -246,6 +250,7 @@ export async function getLocalCodexUsageDisplay(
 }
 
 export const codexUsageService: RuntimeProviderUsageService = {
+  getUsageAvailability: discoverCodexAccount,
   getUsageDisplay: getLocalCodexUsageDisplay,
   getEmptyUsageDisplay: emptyCodexUsageDisplay,
   formatUsageResetTime: formatCodexUsageResetTime,

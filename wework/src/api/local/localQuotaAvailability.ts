@@ -1,11 +1,24 @@
 import type { RuntimeUsageAvailability } from '@/providers'
 
 type Source = 'codex' | 'antigravity'
-type Capabilities = Partial<Record<Source, RuntimeUsageAvailability | null>>
+type Capabilities = Partial<Record<Source, RuntimeUsageAvailability | null>> & {
+  discoverMissing?: boolean
+}
 
 const listeners = new Set<() => void>()
 const revisions = { codex: 0, antigravity: 0 }
 let snapshot: Capabilities = {}
+
+function publish(next: Capabilities) {
+  snapshot = next
+  for (const listener of listeners) listener()
+}
+
+// A window can be ready without ever mounting a model picker. Let its
+// subscribers check unknown providers once without loading a full catalog.
+export function discoverMissingLocalQuotas() {
+  if (!snapshot.discoverMissing) publish({ ...snapshot, discoverMissing: true })
+}
 
 // Only local discovery can authorize an automatic read. Ignore replies from
 // superseded requests, retaining the same snapshot across unchanged catalogs.
@@ -19,8 +32,7 @@ export function observeLocalQuotaCapability(source: Source, signal?: AbortSignal
       (previous && next && previous.available === next.available && previous.scope === next.scope)
     )
       return
-    snapshot = { ...snapshot, [source]: next }
-    for (const listener of listeners) listener()
+    publish({ ...snapshot, [source]: next })
   }
 }
 

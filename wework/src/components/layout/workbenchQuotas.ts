@@ -40,27 +40,34 @@ function useCloudQuota(start: boolean) {
   return { connected, cloudSnapshot, reloadCloud: () => reload(cloud) }
 }
 
-function useAntigravityQuota(revision: number, discover: boolean) {
-  const service = getRuntimeProviderExtension('acp', 'usage')
+function useProviderQuota(
+  provider: 'acp' | 'codex',
+  revision: number,
+  discover: boolean,
+  confirmed?: RuntimeUsageAvailability | null
+) {
+  const service = getRuntimeProviderExtension(provider, 'usage')
   const check = useMemo(
     () =>
       createAsyncResource(
-        `antigravity-availability:${revision}`,
+        `${provider}-availability:${revision}`,
         async () => (await service?.getUsageAvailability?.()) ?? { available: false, scope: null }
       ),
-    [revision, service]
+    [provider, revision, service]
   )
-  const availability = useSnapshot(check, discover && !!service?.getUsageAvailability)
-  const available = availability.status !== 'error' && availability.data?.available
-  const scope = available ? availability.data?.scope : null
+  const availability = useSnapshot(check, discover && !confirmed && !!service?.getUsageAvailability)
+  const account = confirmed ?? availability.data
+  const available = availability.status !== 'error' && account?.available === true
+  const scope = available ? account?.scope : null
   const usage = useMemo(() => {
     if (!service || !available) return null
-    return createAsyncResource(`antigravity-quota:${scope}`, async signal => {
+    return createAsyncResource(`${provider}-quota:${scope}`, async signal => {
       try {
         return await service.getUsageDisplay()
       } catch (error) {
         if (
           !signal.aborted &&
+          check.hasSubscribers() &&
           error instanceof DshExecutorTransportError &&
           [
             'authentication_required',
@@ -73,9 +80,13 @@ function useAntigravityQuota(revision: number, discover: boolean) {
         throw error
       }
     })
-  }, [check, service, scope, available])
-  const antigravitySnapshot = useSnapshot(usage, discover)
-  return { availability, scope, antigravitySnapshot, antigravityService: service, usage }
+  }, [check, provider, service, scope, available])
+  const reading = useSnapshot(usage, discover)
+  const snapshot =
+    availability.status === 'loading' || availability.status === 'error'
+      ? { ...reading, status: availability.status }
+      : reading
+  return { availability, scope, snapshot, service, reload: () => reload(usage) }
 }
 
 function useLocalQuotaRevisions(active: boolean) {
@@ -130,26 +141,27 @@ export function useQuotaResources(ready: boolean) {
   const shouldRead = (
     availability: RuntimeUsageAvailability | null | undefined,
     revision: number
-  ) => canReadLocal && (availability?.available === true || inspect || revision > 0)
-  const { usage, ...anti } = useAntigravityQuota(
+  ) =>
+    canReadLocal &&
+    (availability?.available === true ||
+      (availability === undefined && catalog.discoverMissing === true) ||
+      inspect ||
+      revision > 0)
+  const anti = useProviderQuota(
+    'acp',
     revisions.antigravity,
     shouldRead(catalog.antigravity, revisions.antigravity)
   )
-  const codexService = getRuntimeProviderExtension('codex', 'usage')
   // A manual refresh can recheck auth even if the picker has not refreshed yet.
   const { revision, previous } = revisions.codex
   const catalogAuth = previous === catalog.codex ? undefined : catalog.codex
-  const codex = useMemo(
-    () =>
-      enabled && codexService
-        ? createAsyncResource(`codex-quota:${revision}`, () =>
-            codexService.getUsageDisplay(catalogAuth ?? undefined)
-          )
-        : null,
-    [codexService, enabled, revision, catalogAuth]
+  const codex = useProviderQuota(
+    'codex',
+    revision,
+    loaded && enabled && shouldRead(catalogAuth, revision),
+    catalogAuth
   )
-  const codexEnabled = loaded && enabled && !!codex
-  const codexSnapshot = useSnapshot(codex, codexEnabled && shouldRead(catalogAuth, revision))
+  const codexEnabled = loaded && enabled && !!codex.service
   const { availability, scope } = anti
   // Keep the identity, visibility and refresh policy of each source together.
   // Both the account menu and the status bar render this same window snapshot.
@@ -158,8 +170,7 @@ export function useQuotaResources(ready: boolean) {
       id: 'codex',
       name: 'Codex',
       titleKey: 'workbench.remaining_usage',
-      snapshot: codexSnapshot,
-      service: codexService,
+      ...codex,
       showInMenu: codexEnabled,
       showInBar: codexEnabled,
       reload: revisions.refreshCodex,
@@ -168,11 +179,9 @@ export function useQuotaResources(ready: boolean) {
       id: 'antigravity',
       name: 'Antigravity',
       titleKey: 'workbench.antigravity_remaining_usage',
-      snapshot: anti.antigravitySnapshot,
-      service: anti.antigravityService,
+      ...anti,
       showInMenu: !!availability.data?.available,
       showInBar: !!availability.data?.available || availability.status === 'error',
-      reload: () => reload(usage),
     },
     {
       id: 'wegent',
