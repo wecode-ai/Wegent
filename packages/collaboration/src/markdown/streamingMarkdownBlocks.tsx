@@ -42,25 +42,20 @@ export const StreamingBlocks = createContext<
   ReturnType<typeof createStreamingBlockParser> | undefined
 >(undefined)
 export const StreamingListLayout = createContext<ListLayout | undefined>(undefined)
-const StreamingListText = createContext<string | undefined>(undefined)
-
-const emptySuffix = () => ''
+type ProseStructure = ReturnType<typeof splitStreamingProse>
+const StreamingListText = createContext<{ text?: string; structure?: ProseStructure }>({})
+const noText = () => undefined
 
 export function StreamingTail({ tail, structure, children }: {
   tail?: ListTail
-  structure?: ReturnType<typeof splitStreamingProse>
+  structure?: ProseStructure
   children: ReactNode
 }) {
   useLayoutEffect(() => {
-    if (structure && tail) return structure.attach(tail.source)
+    if (structure && tail) return structure.attach(tail.source, tail.text)
   }, [structure, tail])
-  const read = structure?.readSuffix ?? emptySuffix
-  const suffix = useSyncExternalStore(structure?.subscribe ?? subscribeIdleResource, read, read)
-  // Trailing spaces in the source become visible when another word arrives.
-  const text = suffix && tail
-    ? (tail.text + tail.source.slice(tail.source.trimEnd().length) + suffix).trimEnd()
-    : tail?.text
-  return <StreamingListText value={text}>{children}</StreamingListText>
+  const value = useMemo(() => ({ text: tail?.text, structure }), [tail?.text, structure])
+  return <StreamingListText value={value}>{children}</StreamingListText>
 }
 
 function extendList(
@@ -283,10 +278,15 @@ function useProseText(
   children: ReactNode,
   appended?: ListItemProps['appended']
 ) {
-  if (appended && children === undefined) return use(StreamingListText)
-  if (!node?.properties.dataPlainProseTail || typeof children !== 'string') return children
-  const tail = use(PlainProseTail)
-  return tail === true ? use(StreamingListText) : (tail ?? children)
+  const marked = node?.properties.dataPlainProseTail && typeof children === 'string'
+  const tail = marked ? use(PlainProseTail) : undefined
+  const live = (appended && children === undefined) || tail === true
+  const source = live ? use(StreamingListText) : undefined
+  // Subscribe at the text owner. Keeping its child a string preserves the DOM
+  // text node and selection when a new list item takes over the subscription.
+  const read = source?.structure?.readText ?? noText
+  const text = useSyncExternalStore(source?.structure?.subscribe ?? subscribeIdleResource, read, read)
+  return live ? (text ?? source?.text) : (tail ?? children)
 }
 
 function sameListText(previous: ListItemProps, next: ListItemProps) {
