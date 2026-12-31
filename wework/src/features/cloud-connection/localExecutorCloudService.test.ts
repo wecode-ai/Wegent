@@ -5,6 +5,7 @@ import {
   type ConnectorToolsReady,
   notifyConnectorAuthorizationChanged,
 } from '@/api/cloud/connectorApps'
+import { beginPluginDeviceSync } from '@/features/plugins/pluginDeviceAutoSync'
 import { createLocalExecutorCloudService } from './localExecutorCloudService'
 
 const mocks = vi.hoisted(() => ({
@@ -288,6 +289,35 @@ describe('localExecutorCloudService restart recovery', () => {
       await vi.advanceTimersByTimeAsync(1)
       expect(mocks.refreshLocalExecutorCloudConnectionStatus).toHaveBeenCalledTimes(2)
     } finally {
+      service.dispose()
+    }
+  })
+
+  test('shares a short status interval during device sync and restores the idle deadline', async () => {
+    const service = createLocalExecutorCloudService()
+    const check = mocks.refreshLocalExecutorCloudConnectionStatus
+    const releases: Array<() => void> = []
+    try {
+      service.observe(CONNECTED_INPUT)
+      await vi.advanceTimersByTimeAsync(0)
+      await vi.advanceTimersByTimeAsync(8_000)
+      releases.push(beginPluginDeviceSync('device-a', 'auto-update')!)
+      await vi.advanceTimersByTimeAsync(4_000)
+      releases.push(beginPluginDeviceSync('device-b', 'install')!)
+      releases[0]()
+      expect(check).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(check).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(check).toHaveBeenCalledTimes(3)
+      await vi.advanceTimersByTimeAsync(2_000)
+      releases[1]()
+      await vi.advanceTimersByTimeAsync(27_999)
+      expect(check).toHaveBeenCalledTimes(3)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(check).toHaveBeenCalledTimes(4)
+    } finally {
+      for (const release of releases) release()
       service.dispose()
     }
   })

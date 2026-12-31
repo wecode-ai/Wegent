@@ -147,8 +147,10 @@ export function hasSettledPluginDeviceAutoSync(deviceId: string): boolean {
   return settledDeviceIds.has(deviceId.trim())
 }
 
-export function hasInFlightPluginDeviceSync(deviceId: string): boolean {
-  return inFlightDeviceIds.has(deviceId.trim())
+export function hasInFlightPluginDeviceSync(deviceId?: string): boolean {
+  return deviceId === undefined
+    ? inFlightDeviceIds.size > 0
+    : inFlightDeviceIds.has(deviceId.trim())
 }
 
 function localPackageLagsCatalogVersion(item: PluginMarketplaceItem): boolean {

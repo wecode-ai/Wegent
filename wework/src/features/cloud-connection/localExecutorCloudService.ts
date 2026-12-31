@@ -14,6 +14,10 @@ import {
 } from './connectorAppSync'
 import { clearLocalConnectorAuthHealthCache } from '@/api/local/localConnectorAuth'
 import { notifyLocalPluginSkillsChanged } from '@/features/plugins/pluginTrial'
+import {
+  hasInFlightPluginDeviceSync,
+  subscribePluginDeviceSync,
+} from '@/features/plugins/pluginDeviceAutoSync'
 import { configurePluginNativeAuthorization } from '@/features/plugins/pluginNativeAuthorization'
 import {
   ensureLocalExecutorAvailable,
@@ -170,6 +174,15 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
       : CONNECTION_STATUS_POLL_INTERVAL_MS
   })
 
+  // A device sync can outlive its socket. Track the route while waiting for the
+  // receipt, using the existing connection poller across all overlapping syncs.
+  const updateSyncInterval = () =>
+    statusPoller.setMaxDelay(
+      hasInFlightPluginDeviceSync() ? CONNECTION_STATUS_RETRY_INTERVAL_MS : undefined
+    )
+  const stopSyncObserver = connected ? subscribePluginDeviceSync(updateSyncInterval) : undefined
+  if (connected) updateSyncInterval()
+
   const applyConnection = async (): Promise<boolean> => {
     if (applyingConnection || retryScheduled) return false
     applyingConnection = true
@@ -278,6 +291,7 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
     stop: () => {
       cancelled = true
       if (refreshTimer) clearTimeout(refreshTimer)
+      stopSyncObserver?.()
       statusPoller.stop()
       clearPluginAuthorizationTimer()
       setLocalExecutorCloudConnectionStatus({ apiBaseUrl: apiBaseUrl || '', connected: false })
