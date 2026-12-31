@@ -1812,7 +1812,7 @@ export function StandInOverviewPage({
                       setProfile(null)
                     }}
                     onCancel={() => setProfile(null)}
-                    onScopeSaved={() => reload()}
+                    onNestedSaved={reload}
                     onSaved={value => {
                       if (profile === 'create') setChooser(undefined)
                       if (value.executionDeviceId && value.executionDeviceId !== deviceId) {
