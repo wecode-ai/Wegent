@@ -92,6 +92,11 @@ const markdownPlugins = { math }
 // Math nodes can originate in delimiters, raw HTML or a language-math fence.
 const mathSyntax = /[$<\\]|```|~~~/
 
+// Any citation, visualization, reference definition, CJK emphasis, math,
+// HTML or fence needs at least one of these markers. Ordinary Markdown
+// still goes through Streamdown, including custom remark plugins.
+const preprocessingMarker = /[:*\\$<`~\uE200]/
+
 // A document may span several independent Markdown trees around visualizations.
 // React attaches their heading refs in document order during the same commit.
 function createHeadingRef(index: React.RefObject<Map<string, HTMLHeadingElement>>) {
@@ -206,11 +211,17 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
     variant === 'default' || variant === 'process' || isStreaming
       ? ('streaming' as const)
       : ('static' as const)
+  // Leave larger sources to the existing Markdown windowing path.
+  const needsPreprocessing = useMemo(
+    () => isOversizedAtomicMarkdownChunk(content) || preprocessingMarker.test(content),
+    [content]
+  )
   // Resolve opaque content markers before Streamdown splits paragraphs into
   // independent blocks; a marker may span more than one Markdown paragraph.
   const displayContent = useMemo(
-    () =>
-      preprocessCjkEmphasis(
+    () => {
+      if (!needsPreprocessing) return content
+      return preprocessCjkEmphasis(
         normalizeMathDelimiters(
           protectComposerReferenceLinks(
             variant === 'user'
@@ -218,13 +229,16 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
               : stripUnsupportedContentReferenceCitations(content)
           )
         )
-      ),
-    [content, variant]
+      )
+    },
+    [content, variant, needsPreprocessing]
   )
   // Only unfinished annotation syntax depends on the stream lifecycle. Plain text keeps
   // the same plugin identities so completed blocks retain their parsed trees.
   const annotationsStreaming =
-    isStreaming && /:(?:codex-file-citation|codex-followup)[[{][^\n}]*$/.test(displayContent)
+    isStreaming &&
+    needsPreprocessing &&
+    /:(?:codex-file-citation|codex-followup)[[{][^\n}]*$/.test(displayContent)
   const remarkPlugins = useMemo<StreamdownProps['remarkPlugins']>(() => {
     const plugins: NonNullable<StreamdownProps['remarkPlugins']> = [
       ...Object.values(defaultRemarkPlugins),
@@ -243,6 +257,9 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
   // Keep live block identities through completion. Settled history already has display chunks.
   const parseWindowInOnePass = windowMarkdown && !hasStreamed
   const contentParts = useMemo(() => {
+    if (!needsPreprocessing) {
+      return [{ kind: 'markdown' as const, content: displayContent, wholeSource: false }]
+    }
     const parts = showVisualizations
       ? splitCodexInlineVisualizations(displayContent)
       : [{ kind: 'markdown' as const, content: displayContent }]
@@ -261,7 +278,7 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
       }
     }
     return result
-  }, [displayContent, windowMarkdown, showVisualizations])
+  }, [displayContent, windowMarkdown, showVisualizations, needsPreprocessing])
   // A single streamed chunk has no sibling to window. Keep its mounted layout
   // through completion and let the conversation row own offscreen virtualization.
   const keepSingleStreamedChunk = hasStreamed && contentParts.length === 1
@@ -433,7 +450,7 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
             const isLastPart = index === contentParts.length - 1
             const partStreaming = isStreaming && (!windowMarkdown || isLastPart)
             const source =
-              variant === 'user'
+              !needsPreprocessing || variant === 'user'
                 ? part.content
                 : prepareAssistantMarkdownContent(part.content, partStreaming)
             const complete = streamdownMode === 'static' || part.wholeSource || parseWindowInOnePass
@@ -448,7 +465,9 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
                         mode={streamdownMode}
                         BlockComponent={hasStreamed ? StreamingMarkdownBlock : AssistantMarkdownBlock}
                         parseIncompleteMarkdown={partStreaming}
-                        plugins={mathSyntax.test(part.content) ? markdownPlugins : undefined}
+                        plugins={
+                          needsPreprocessing && mathSyntax.test(part.content) ? markdownPlugins : undefined
+                        }
                         parseMarkdownIntoBlocksFn={
                           complete
                             ? completeMarkdownSource
@@ -463,7 +482,7 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
                         urlTransform={transformMarkdownUrl}
                         components={components}
                         rehypePlugins={
-                          part.content.includes('<')
+                          needsPreprocessing && part.content.includes('<')
                             ? htmlMarkdownRehypePlugins
                             : tableMarkdownRehypePlugins
                         }
