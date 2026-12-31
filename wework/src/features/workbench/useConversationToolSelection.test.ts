@@ -48,6 +48,39 @@ function deferred<T>() {
 }
 
 describe('useConversationToolCatalog', () => {
+  test('shares installation checks without invalidating billing or publishing a stale result', async () => {
+    const first = deferred<{ installations: Record<string, boolean> }>()
+    const second = deferred<{ installations: Record<string, boolean> }>()
+    const instances = providerInstances(false)
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce({ models: [], provider_instances: instances })
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise)
+    const { result } = renderHook(() => useConversationToolCatalog('device-a', read, true))
+    const peer = renderHook(() => useConversationToolCatalog('device-a', read, true))
+    await waitFor(() => expect(result.current.billingReady).toBe(true))
+    await act(async () => {
+      result.current.refreshInventory?.()
+      peer.result.current.refreshInventory?.()
+    })
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(peer.result.current.billingReady).toBe(true)
+    // Reopen while the first read is still returning its old filesystem snapshot.
+    act(() => result.current.refreshInventory?.())
+    expect(read).toHaveBeenCalledTimes(2)
+    await act(async () => first.resolve({ installations: { antigravity: false } }))
+    expect(read).toHaveBeenCalledTimes(3)
+    expect(result.current.instances?.[0]).toMatchObject({
+      available: true,
+      managed_model_available: false,
+    })
+    dispatchProviderChange({ deviceId: 'device-a', useAppKey: true })
+    await act(async () => second.resolve({ installations: { antigravity: true } }))
+    expect(peer.result.current.useAppKey).toBe(true)
+    expect(peer.result.current.instances?.[0].managed_model_available).toBe(false)
+  })
+
   test('updates send readiness when a subscription-only catalog arrives after the task', async () => {
     const [sub] = providerInstances(false)
     const models = conversationRunnerModels([

@@ -515,6 +515,7 @@ export type ManagedProviderKind = string
 export interface ManagedProviderInstance extends ConversationToolInstance {
   connection_generation?: string
   kind: ManagedProviderKind
+  installed?: boolean
   executable?: string
   args?: string[]
   available: boolean

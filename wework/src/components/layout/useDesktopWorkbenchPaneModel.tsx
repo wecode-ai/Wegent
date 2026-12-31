@@ -1678,8 +1678,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     if (
       open &&
       !retryBillingCatalog &&
-      (conversationToolCatalog.failed ||
-        (hasLocalDeviceForTools && conversationToolSetup(toolIndex).claudeCode))
+      (conversationToolCatalog.failed || hasLocalDeviceForTools)
     ) {
       conversationToolCatalog.refreshInventory?.()
     }

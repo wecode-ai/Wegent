@@ -25,16 +25,17 @@ impl RuntimeWorkRpcHandler {
             )
         })?;
         let handler = self.clone();
-        let (generation, provider) =
+        let directory = tempfile::tempdir().map_err(verification_io_error)?;
+        let cwd = directory.path().to_path_buf();
+        let (generation, provider, mut launch) =
             tokio::task::spawn_blocking(move || -> Result<_, AppIpcError> {
-                Ok((
-                    provider_generation(ANTIGRAVITY_ID)?,
-                    handler.resolve_acp_provider(ANTIGRAVITY_ID)?,
-                ))
+                let generation = provider_generation(ANTIGRAVITY_ID)?;
+                let provider = handler.resolve_acp_provider(ANTIGRAVITY_ID)?;
+                let launch = provider.launch(cwd);
+                Ok((generation, provider, launch))
             })
             .await
             .map_err(store_error)??;
-        let directory = tempfile::tempdir().map_err(verification_io_error)?;
         let log_path = directory.path().join("acp.log");
         let mut options = OpenOptions::new();
         options.read(true).write(true).create_new(true);
@@ -45,7 +46,6 @@ impl RuntimeWorkRpcHandler {
         }
         let log = options.open(&log_path).map_err(verification_io_error)?;
         // Keep the exact file open while the subprocess owns the diagnostic path.
-        let mut launch = provider.launch(directory.path().to_path_buf());
         let path = log_path.to_str().ok_or_else(|| {
             AppIpcError::new(
                 "connection_failed",

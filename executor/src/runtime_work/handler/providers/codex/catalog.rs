@@ -83,7 +83,7 @@ impl RuntimeWorkRpcHandler {
             Err(_) => {
                 errors.push("codex_catalog_unavailable");
                 // Installed harnesses can serve cloud models without a native account.
-                if std::path::Path::new(self.codex_app_server.binary()).is_file() {
+                if self.codex_app_server.binary_installed().await {
                     runtimes.push("codex");
                 }
             }

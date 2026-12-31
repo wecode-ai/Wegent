@@ -424,17 +424,17 @@ impl RuntimeWorkRpcHandler {
         };
 
         let profile_directory = prepared.provider.profile_directory.clone();
-        let (temp_home, temp_cwd) = tokio::task::spawn_blocking(move || {
+        let (temp_home, temp_cwd, executable) = tokio::task::spawn_blocking(move || {
             let home = prepare_isolated_usage_home(profile_directory.as_deref())?;
             let cwd = tempfile::tempdir()
                 .map_err(|_| usage_unavailable("Antigravity quota workspace is unavailable"))?;
-            Ok::<_, AppIpcError>((home, cwd))
+            let executable = super::ANTIGRAVITY.resolve(&prepared.provider.executable);
+            Ok::<_, AppIpcError>((home, cwd, executable))
         })
         .await
         .map_err(|_| usage_unavailable("Antigravity quota staging failed"))??;
 
-        let mut result =
-            run_usage_command(&prepared.provider, temp_home.path(), temp_cwd.path()).await;
+        let mut result = run_usage_command(&executable, temp_home.path(), temp_cwd.path()).await;
         let handler = self.clone();
         let expected_revision = prepared.revision.clone();
         let expected_generation = prepared.generation.clone();
@@ -696,11 +696,11 @@ fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), AppIpcError> {
 }
 
 async fn run_usage_command(
-    provider: &AcpProvider,
+    executable: &str,
     temp_home: &Path,
     temp_cwd: &Path,
 ) -> Result<Value, AppIpcError> {
-    let (program, prefix) = spawn_program_parts(&provider.executable);
+    let (program, prefix) = spawn_program_parts(executable);
     let mut command = Command::new(program);
     command
         .args(prefix)

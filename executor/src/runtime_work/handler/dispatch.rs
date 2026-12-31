@@ -635,9 +635,12 @@ impl RuntimeWorkRpcHandler {
                     }));
                 }
                 if payload["runtimesOnly"] == true {
-                    return Ok(self.runner_catalog_available_runtimes().await);
+                    return self.runner_catalog_available_runtimes().await;
                 }
                 if payload["inventoryOnly"] == true {
+                    if payload["installationsOnly"] == true {
+                        return self.runner_installations().await;
+                    }
                     if payload["billingOnly"] == true {
                         return super::acp_providers::app_key::billing_snapshot().await;
                     }

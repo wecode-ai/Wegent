@@ -339,7 +339,7 @@ The execution tool selector is visible by default (with **Experimental features*
 
 Choose an available tool such as Codex, Antigravity, or Claude Code, then select one of its models from the model menu. If loading the execution tool catalog fails, the menu offers **Could not load execution tools. Retry**. If a chosen tool has no available models, your draft stays in place while you check its settings or choose another tool; if no models are configured yet, the model selector remains openable so you can add a custom model or sign in to sync cloud models.
 
-For new local tasks, the tool menu offers setup actions based on device detection. Choose **Sign in to Antigravity** or **Connect OpenCode**, then use the matching sign-in or connection button in **Coding tools**. If Claude Code is not detected, choose **View Claude Code installation guide** to open the official instructions in your system browser. Reopen the menu after installation.
+Wework automatically detects execution tools for new local tasks. After installing a tool, reopen the execution tool menu to see the result. If Claude Code is missing, choose **View Claude Code installation guide** to open the official instructions in your system browser. To use Antigravity subscription models or connect OpenCode, choose **Sign in to Antigravity** or **Connect OpenCode**, then use the matching button under [Coding tools → Conversation tools](./settings.md#local-coding-harnesses).
 
 When you select a single model that supports reasoning effort, the composer shows the current effort next to the model name even when the menu is closed.
 

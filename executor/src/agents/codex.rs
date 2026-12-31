@@ -612,12 +612,23 @@ impl CodexAppServerClient {
         self.home.is_some()
     }
 
-    pub(crate) fn binary(&self) -> &str {
-        &self.binary
+    pub(crate) fn installed_binary(&self) -> Option<PathBuf> {
+        wegent_runtime_config::executables::CODEX.find(&self.binary)
+    }
+
+    pub(crate) async fn binary_installed(&self) -> bool {
+        if Path::new(&self.binary).is_absolute() {
+            return self.installed_binary().is_some();
+        }
+        // A missing command at startup may have since been installed.
+        let client = self.clone();
+        tokio::task::spawn_blocking(move || client.installed_binary().is_some())
+            .await
+            .unwrap_or(false)
     }
 
     pub(crate) async fn binary_available(&self) -> bool {
-        Path::new(&self.binary).is_file() || self.state.lock().await.process.is_some()
+        self.binary_installed().await || self.state.lock().await.process.is_some()
     }
 
     fn process_environment(

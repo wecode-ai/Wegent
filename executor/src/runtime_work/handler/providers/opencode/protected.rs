@@ -98,7 +98,8 @@ impl RuntimeWorkRpcHandler {
             OPENCODE,
             provider_revision,
         )?;
-        let executable = crate::local::harnesses::resolve_installed_harness("opencode")
+        let executable = wegent_runtime_config::executables::OPENCODE
+            .installed()
             .and_then(|path| path.canonicalize().ok())
             .ok_or("The installed OpenCode executable is unavailable")?;
         let model_proxy = local_model_proxy::HarnessTurnRoute::messages(upstream)

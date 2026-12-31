@@ -310,9 +310,18 @@ Common macOS shortcuts include:
 
 <!-- ui-source: dsh/ui-core-settings/src/HarnessSettingsPage.tsx -->
 
-Open **Settings → Coding → Coding tools → Conversation tools** to see whether Codex and Claude Code
-are available on this device. For Antigravity, select **Sign in to Antigravity**. If the tool is
-not on your PATH, select **Configure**, choose the installed executable, and sign in from
+Open **Settings → Coding → Coding tools → Conversation tools**. Wework automatically detects Codex,
+Claude Code, Antigravity, and OpenCode on this device. The desktop app uses its bundled Codex by default.
+For other tools, install them in a standard location or add them to the `PATH` available to Wework.
+Wework preserves paths you set manually. If you see “Executable not detected,” check the installation
+path and reopen this page.
+
+Wework shows the connection status of each detected tool. Detection does not sign you in, grant access,
+or change your billing method. To use OpenCode in conversations, select **Connect** in its row to load
+the available models.
+
+To use Antigravity subscription models, select **Sign in to Antigravity**. If Wework did not detect
+the installed tool, select **Configure**, choose the executable, and sign in from
 the form. Wework opens your system browser. After you sign in, paste the displayed authorization
 code in Settings and select **Finish sign-in**. Once the tool is available, select it in the
 conversation model picker. Use **Cancel sign-in** to stop waiting. The first successful sign-in

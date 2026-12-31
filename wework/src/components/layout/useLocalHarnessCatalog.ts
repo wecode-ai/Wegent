@@ -4,8 +4,43 @@ import {
   getIdleResourceSnapshot,
   subscribeIdleResource,
 } from '@wegent/chat-core/async-resource'
-import { isLocalHarnessAvailable, listLocalHarnesses } from '@/lib/local-terminal'
-import type { LocalHarnessId, LocalHarnessPreference } from '@/lib/local-harness'
+import {
+  isLocalHarnessAvailable,
+  listLocalHarnesses,
+  type LocalHarnessDescriptor,
+} from '@/lib/local-terminal'
+import {
+  createInstallationCheck,
+  type LocalHarnessId,
+  type LocalHarnessPreference,
+} from '@/lib/local-harness'
+
+function createLocalHarnessResource(executableOverridesKey: string) {
+  const executableOverrides: Partial<Record<LocalHarnessId, string | null>> =
+    JSON.parse(executableOverridesKey)
+  let previous: LocalHarnessDescriptor[] = []
+  return createAsyncResource(
+    executableOverridesKey,
+    createInstallationCheck(async () => {
+      const paths = await listLocalHarnesses(executableOverrides, { pathsOnly: true })
+      // Keep the conversation tool index stable when the fixed terminal list is unchanged.
+      if (
+        paths.length !== previous.length ||
+        paths.some(
+          (entry, index) =>
+            entry.id !== previous[index].id ||
+            entry.executable_path !== previous[index].executable_path
+        )
+      )
+        previous = paths
+      return previous
+    }),
+    {
+      refreshOnSubscribe: true,
+      failure: error => console.error('Failed to detect local harnesses:', error),
+    }
+  )
+}
 
 export function useLocalHarnessCatalog(
   enabled: boolean,
@@ -27,24 +62,10 @@ export function useLocalHarnessCatalog(
     [enabled, preferences]
   )
   const available = detect && enabledLocalHarnesses.length > 0 && isLocalHarnessAvailable()
-  const resource = useMemo(() => {
-    const executableOverrides: Partial<Record<LocalHarnessId, string | null>> =
-      JSON.parse(executableOverridesKey)
-    // Closing the picker unsubscribes, but the executor probe continues.
-    let pending: ReturnType<typeof listLocalHarnesses> | undefined
-    return createAsyncResource(
-      executableOverridesKey,
-      () => {
-        pending ??= listLocalHarnesses(executableOverrides).finally(() => {
-          pending = undefined
-        })
-        return pending
-      },
-      {
-        failure: error => console.error('Failed to detect local harnesses:', error),
-      }
-    )
-  }, [executableOverridesKey])
+  const resource = useMemo(
+    () => createLocalHarnessResource(executableOverridesKey),
+    [executableOverridesKey]
+  )
   const snapshot = useSyncExternalStore(
     available ? resource.subscribe : subscribeIdleResource,
     available ? resource.getSnapshot : getIdleResourceSnapshot,
