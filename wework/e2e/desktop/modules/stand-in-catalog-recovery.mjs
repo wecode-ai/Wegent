@@ -5,6 +5,8 @@ import { openStoryPrimary, STORY_CHAT } from './stand-in-source-story-evidence.m
 import { selectDesktopView } from './workbench-navigation.mjs'
 
 const CATALOG = 'runtime.runner.catalog'
+// Project views send the same method to list runtimes. Match only the assistant's model reads.
+const ASSISTANT_READ = [{ path: 'params.includeCodex', equals: true }]
 const CATALOG_TIMEOUT_MS = 15_000
 const TIMEOUT_TEXT = '加载模型超时，请重试。'
 
@@ -14,7 +16,13 @@ export async function verifyStandInCatalogRecovery(control, uiTimeoutMs) {
   // Each gate captures one request, so armed gates count the requests in order.
   const arm = async (prefix, count, hold) => {
     for (let index = 0; index < count; index++)
-      await gates.arm({ id: `${prefix}-${index}`, kind: 'request', name: CATALOG, hold })
+      await gates.arm({
+        id: `${prefix}-${index}`,
+        kind: 'request',
+        name: CATALOG,
+        where: ASSISTANT_READ,
+        hold,
+      })
   }
   const captured = async (prefix, count) => {
     const evidence = []
@@ -48,7 +56,13 @@ export async function verifyStandInCatalogRecovery(control, uiTimeoutMs) {
     await gates.wait('slot-0')
     await gates.wait('slot-1')
     await arm('foreground', 6, false)
-    await gates.arm({ id: 'response', kind: 'response', name: CATALOG, hold: false })
+    await gates.arm({
+      id: 'response',
+      kind: 'response',
+      name: CATALOG,
+      where: ASSISTANT_READ,
+      hold: false,
+    })
     await openStoryPrimary(control, uiTimeoutMs)
     const [request, response] = [await gates.wait('foreground-0'), await gates.wait('response')]
     assert.ok(response.deliveredAt - request.capturedAt < CATALOG_TIMEOUT_MS)
@@ -85,6 +99,11 @@ export async function verifyStandInCatalogRecovery(control, uiTimeoutMs) {
     await arm('extra', 1, false)
     await openStoryPrimary(control, uiTimeoutMs)
     await gates.wait(`exhausted-${reads * 2 - 1}`, undefined, CATALOG_TIMEOUT_MS + uiTimeoutMs)
+    const exhausted = await captured('exhausted', reads * 2)
+    assert.ok(
+      exhausted.at(-1).capturedAt - exhausted[0].capturedAt >= CATALOG_TIMEOUT_MS - 100,
+      'The last held read must be the retry'
+    )
     assert.equal(await timeoutErrors(), false, 'A retry in progress must not report an error')
     await control.command('waitFor', STORY_CHAT, {
       text: TIMEOUT_TEXT,
