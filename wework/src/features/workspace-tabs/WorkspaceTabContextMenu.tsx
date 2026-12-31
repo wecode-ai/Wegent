@@ -3,8 +3,10 @@ import { useState, type ReactNode } from 'react'
 import {
   WorkspaceMenuContext,
   type WorkspaceMenu,
+  isWorkspaceMenuKey,
   openIndependentPage,
   pageMenuItems,
+  workspaceMenuPosition,
 } from './useOpenSidebarPage'
 import { useDocumentEvent } from '@wegent/collaboration/dom-events'
 import { Pencil, Pin } from 'lucide-react'
@@ -62,16 +64,11 @@ function WorkspaceTabContextMenu({
     const tabId = trigger?.dataset.workspaceTabMenu
     if (!trigger || !tabId || event.defaultPrevented) return
     event.preventDefault()
-    const { left, bottom } = trigger.getBoundingClientRect()
-    const position =
-      event instanceof MouseEvent
-        ? { left: event.clientX, top: event.clientY }
-        : { left: left + 12, top: bottom + 4 }
-    setContextMenu({ tabId, ...position })
+    setContextMenu({ tabId, ...workspaceMenuPosition(event, trigger) })
   }
   useDocumentEvent('contextmenu', showMenu)
   useDocumentEvent('keydown', event => {
-    if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) showMenu(event)
+    if (isWorkspaceMenuKey(event)) showMenu(event)
   })
   const source = contextMenu?.tabId ? workspaceTabForId(tabs, contextMenu.tabId) : null
   const contextTab = source && namedWorkspaceTab(source)
