@@ -20,7 +20,9 @@ export function useMobileTaskTelemetry({
 
   useLayoutEffect(
     () =>
-      signals.subscribeHiddenStop(address => observer.current?.observeHiddenStop(address, devices)),
+      signals.subscribeHiddenStop((address, status) =>
+        observer.current?.observeHiddenStop(address, devices, status)
+      ),
     [signals, devices]
   )
 

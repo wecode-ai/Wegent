@@ -62,8 +62,8 @@ describe('mobile task telemetry observation', () => {
       devices: [device],
     }
     observer.observe({ ...snapshot, now: 1000 })
-    observer.observeHiddenStop(address, snapshot.devices, 2000)
-    observer.observeHiddenStop(address, snapshot.devices, 2100)
+    observer.observeHiddenStop(address, snapshot.devices, 'cancelled', 2000)
+    observer.observeHiddenStop(address, snapshot.devices, 'cancelled', 2100)
     observer.observe({ ...snapshot, now: 3000 })
     expect(track.mock.calls.map(([name]) => name)).toEqual([
       'mobile_task_started',
@@ -71,6 +71,8 @@ describe('mobile task telemetry observation', () => {
       'mobile_task_started',
       'mobile_task_retried',
     ])
+    expect(track.mock.calls[1]![1]).toMatchObject({ result: 'cancelled' })
+    expect(track.mock.calls[3]![1]).toMatchObject({ previous_result: 'cancelled' })
   })
 
   it('uses the task snapshot when the lifecycle override is absent', () => {

@@ -74,7 +74,9 @@ describe('adaptRuntimeWorkListResponse', () => {
       },
       'device-1'
     )
-    expect(listedTaskStatuses(work)).toEqual(new Map([['41', false]]))
+    const listed = listedTaskStatuses(work)!
+    expect([...listed.keys()]).toEqual(['41'])
+    expect(listed.get('41')?.running).toBe(false)
   })
 
   it('does not let an empty remote projection replace its local owner workspace', () => {

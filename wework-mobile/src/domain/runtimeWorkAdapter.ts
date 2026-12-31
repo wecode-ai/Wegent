@@ -7,7 +7,10 @@ import type {
 
 // Capture only the requested device's explicit lifecycle flags while decoding.
 // A late response must not build and sort an offscreen conversation list.
-const runningIndexes = new WeakMap<RuntimeWorkListResponse, ReadonlyMap<string, boolean>>()
+const runningIndexes = new WeakMap<
+  RuntimeWorkListResponse,
+  ReadonlyMap<string, RuntimeTaskSummary>
+>()
 
 export function listedTaskStatuses(work: RuntimeWorkListResponse) {
   return runningIndexes.get(work)
@@ -18,7 +21,7 @@ export function adaptRuntimeWorkListResponse(
   deviceId: string,
   deviceName = 'Cloud Executor'
 ): RuntimeWorkListResponse {
-  const running = new Map<string, boolean>()
+  const running = new Map<string, RuntimeTaskSummary>()
   const work = normalizeWork(response, deviceId, deviceName, running)
   runningIndexes.set(work, running)
   return work
@@ -28,7 +31,7 @@ function normalizeWork(
   response: unknown,
   deviceId: string,
   deviceName: string,
-  running: Map<string, boolean>
+  running: Map<string, RuntimeTaskSummary>
 ): RuntimeWorkListResponse {
   const record = recordValue(response)
   if (Array.isArray(record.projects) && Array.isArray(record.chats)) {
@@ -143,7 +146,7 @@ function normalizeProjectedWork(
   work: RuntimeWorkListResponse,
   deviceId: string,
   deviceName: string,
-  running: Map<string, boolean>
+  running: Map<string, RuntimeTaskSummary>
 ): RuntimeWorkListResponse {
   const normalizeWorkspace = (workspace: RuntimeDeviceWorkspace): RuntimeDeviceWorkspace => ({
     ...workspace,
@@ -167,14 +170,13 @@ function normalizeProjectedWork(
 function normalizeTasks(
   value: unknown,
   fallbackWorkspacePath: string,
-  running?: Map<string, boolean>
+  running?: Map<string, RuntimeTaskSummary>
 ): RuntimeTaskSummary[] {
   if (!Array.isArray(value)) return []
   return value.flatMap(item => {
     const task = recordValue(item)
     const taskId = idValue(task.taskId ?? task.task_id)
     if (!taskId) return []
-    if (typeof task.running === 'boolean') running?.set(taskId, task.running)
     const workspacePath = workspacePathValue(task) ?? fallbackWorkspacePath
     const workspaceKind = stringValue(task.workspaceKind ?? task.workspace_kind)
     const worktreeId = stringValue(task.worktreeId ?? task.worktree_id)
@@ -183,32 +185,32 @@ function normalizeTasks(
       ? task.interactionStatus
       : task.interaction_status
     const runtimeHandle = task.runtimeHandle ?? task.runtime_handle
-    return [
-      {
-        ...task,
-        taskId,
-        title: stringValue(task.title) ?? taskId,
-        runtime: stringValue(task.runtime) ?? 'codex',
-        workspacePath,
-        ...(threadId ? { threadId } : {}),
-        ...(workspaceKind ? { workspaceKind } : {}),
-        ...(worktreeId ? { worktreeId } : {}),
-        ...(runtimeHandle && typeof runtimeHandle === 'object' ? { runtimeHandle } : {}),
-        ...(interactionStatus === 'waitingForUserInput' ||
-        interactionStatus === 'awaitingUserReply' ||
-        interactionStatus === null
-          ? { interactionStatus }
-          : {}),
-        ...(task.goal_execution_status && !task.goalExecutionStatus
-          ? { goalExecutionStatus: task.goal_execution_status }
-          : {}),
-        ...(task.completed_at != null && task.completedAt == null
-          ? { completedAt: timestampValue(task.completed_at) }
-          : {}),
-        updatedAt: timestampValue(task.updatedAt ?? task.updated_at),
-        createdAt: timestampValue(task.createdAt ?? task.created_at),
-      } as RuntimeTaskSummary,
-    ]
+    const summary = {
+      ...task,
+      taskId,
+      title: stringValue(task.title) ?? taskId,
+      runtime: stringValue(task.runtime) ?? 'codex',
+      workspacePath,
+      ...(threadId ? { threadId } : {}),
+      ...(workspaceKind ? { workspaceKind } : {}),
+      ...(worktreeId ? { worktreeId } : {}),
+      ...(runtimeHandle && typeof runtimeHandle === 'object' ? { runtimeHandle } : {}),
+      ...(interactionStatus === 'waitingForUserInput' ||
+      interactionStatus === 'awaitingUserReply' ||
+      interactionStatus === null
+        ? { interactionStatus }
+        : {}),
+      ...(task.goal_execution_status && !task.goalExecutionStatus
+        ? { goalExecutionStatus: task.goal_execution_status }
+        : {}),
+      ...(task.completed_at != null && task.completedAt == null
+        ? { completedAt: timestampValue(task.completed_at) }
+        : {}),
+      updatedAt: timestampValue(task.updatedAt ?? task.updated_at),
+      createdAt: timestampValue(task.createdAt ?? task.created_at),
+    } as RuntimeTaskSummary
+    if (typeof summary.running === 'boolean') running?.set(taskId, summary)
+    return [summary]
   })
 }
 

@@ -2770,6 +2770,7 @@ describe('creating a conversation on the only computer', () => {
       }
       const idle = workFor(id)
       idle.chats[0]!.tasks[0]!.running = false
+      idle.chats[0]!.tasks[0]!.status = 'cancelled'
       const stopped = vi.fn()
       const unsubscribe = state.pendingSignals.subscribeHiddenStop(stopped)
       for (const turn of [1, 2]) {
@@ -2796,8 +2797,12 @@ describe('creating a conversation on the only computer', () => {
         expect(await state.stop()).toBe(false)
         expect(mocks.cancelTask).toHaveBeenCalledTimes(turn)
         expect(stopped).toHaveBeenCalledTimes(turn)
-        expect(stopped).toHaveBeenCalledWith(item.address)
+        await act(async () => {
+          await state.refreshDevices()
+        })
+        expect(state.taskRunningByKey.get(runtimeTaskKey(item.address))).not.toBe(true)
       }
+      expect(stopped).toHaveBeenCalledWith(item.address, 'cancelled')
       unsubscribe()
     }
   )

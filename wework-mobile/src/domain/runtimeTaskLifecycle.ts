@@ -92,7 +92,7 @@ export class RuntimeTaskLifecycleProjection {
     RuntimeWorkListResponse,
     {
       version: number
-      running: ReadonlyMap<string, boolean>
+      running: ReadonlyMap<string, Pick<RuntimeTaskSummary, 'running' | 'status'>>
     }
   >()
 
@@ -108,7 +108,10 @@ export class RuntimeTaskLifecycleProjection {
   rememberCachedReply(address: RuntimeTaskAddress) {
     const work = this.currentWork?.(address.deviceId)
     if (!work || this.workStatuses.get(work)?.version) return
-    this.workStatuses.set(work, { version: 0, running: new Map([[address.taskId, true]]) })
+    this.workStatuses.set(work, {
+      version: 0,
+      running: new Map([[address.taskId, { running: true }]]),
+    })
   }
 
   copyWorkVersion(previous: RuntimeWorkListResponse, next: RuntimeWorkListResponse) {
@@ -119,7 +122,7 @@ export class RuntimeTaskLifecycleProjection {
   newerListedStatus(address: RuntimeTaskAddress, version: number) {
     const work = this.currentWork?.(address.deviceId)
     const read = work && this.workStatuses.get(work)
-    return read && read.version > version ? read.running.get(address.taskId) : undefined
+    return read && read.version > version ? read.running.get(address.taskId)?.running : undefined
   }
 
   // A stop may finish via a list alone when the terminal event was missed.
@@ -130,10 +133,11 @@ export class RuntimeTaskLifecycleProjection {
     return (read: WorkRead) => {
       const work = this.currentWork?.(address.deviceId)
       const listed = work && this.workStatuses.get(work)
+      const task = listed?.running.get(address.taskId)
       if (
         listed?.version !== read.version ||
         read.version <= version ||
-        listed.running.get(address.taskId) !== false ||
+        task?.running !== false ||
         (this.revisionByTask.get(key) ?? 0) > read.version ||
         this.pendingSends.has(key)
       )
@@ -146,7 +150,7 @@ export class RuntimeTaskLifecycleProjection {
       this.activeTurns.delete(key)
       this.revisionByTask.set(key, read.version)
       this.setRunning(address.deviceId, key, undefined)
-      return true
+      return task
     }
   }
 
@@ -287,7 +291,7 @@ export class RuntimeTaskLifecycleProjection {
       return projectedRuntimeTaskRunning(task, projected)
     // The active conversation may outlive its sidebar selection.
     const work = this.currentWork?.(open.deviceId)
-    return !!work && this.workStatuses.get(work)?.running.get(open.taskId) === true
+    return !!work && this.workStatuses.get(work)?.running.get(open.taskId)?.running === true
   }
 
   // An asynchronous answer can finish before its acceptance arrives.

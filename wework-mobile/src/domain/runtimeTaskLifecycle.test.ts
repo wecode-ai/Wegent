@@ -156,7 +156,7 @@ describe('RuntimeTaskLifecycleProjection', () => {
     expect(lifecycle.activeSubtaskId(address)).toBe('next')
     const latest = read()
     const history = lifecycle.transcriptRequested(address)
-    expect(confirm(latest())).toBe(true)
+    expect(confirm(latest())).toMatchObject({ running: false })
     expect(lifecycle.activeSubtaskId(address)).toBeUndefined()
     expect(lifecycle.transcriptReceived(history, true)).toBe(true)
   })

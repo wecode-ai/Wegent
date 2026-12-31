@@ -39,11 +39,22 @@ export class MobileTaskTelemetryObserver {
 
   constructor(private readonly track: MobileTaskTelemetryTracker) {}
 
-  observeHiddenStop(address: RuntimeTaskAddress, devices: DeviceInfo[], now = Date.now()) {
+  observeHiddenStop(
+    address: RuntimeTaskAddress,
+    devices: DeviceInfo[],
+    status?: string | null,
+    now = Date.now()
+  ) {
     const task = this.observed.get(runtimeTaskKey(address))
     if (!task?.running) return
     task.running = false
-    this.completeTask(task, address, undefined, executionTarget(address.deviceId, devices), now)
+    this.completeTask(
+      task,
+      address,
+      typeof status === 'string' ? status : undefined,
+      executionTarget(address.deviceId, devices),
+      now
+    )
   }
 
   observe({

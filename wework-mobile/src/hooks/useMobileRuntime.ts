@@ -127,6 +127,14 @@ export function useMobileRuntime(
     [lifecycle]
   )
   const [published, setPublished] = useState(readRunning)
+  const [devices, setDevices] = useState<DeviceInfo[]>([])
+  const visibleDevices = useMemo(
+    () =>
+      cloudConnection.connected
+        ? devices
+        : devices.filter(device => local?.ownsDevice(device.device_id)),
+    [devices, cloudConnection.connected, local, local?.status.deviceId, local?.status.accountScope]
+  )
   // Hidden devices settle by key. Pick up their changes when a new inventory
   // becomes visible, without invalidating the unrelated sidebar's telemetry.
   const running = useMemo(
@@ -134,10 +142,9 @@ export function useMobileRuntime(
       published.lifecycle === lifecycle && published.version === lifecycle.runningVersionFor()
         ? published
         : readRunning(),
-    [work, published, lifecycle, readRunning]
+    [work, visibleDevices, published, lifecycle, readRunning]
   )
   const taskRunningByKey = running.byKey
-  const [devices, setDevices] = useState<DeviceInfo[]>([])
   const [currentAddress, setCurrentAddress] = useState<RuntimeTaskAddress | null>(null)
   const [currentTitle, setCurrentTitle] = useState('新会话')
   const {
@@ -178,13 +185,6 @@ export function useMobileRuntime(
   const selectedProject = selectedWorkspace ? (workspaceSelection?.project ?? null) : null
   const [allDevicesSelected, setAllDevicesSelected] = useState(false)
   const [cloudModels, setCloudModels] = useState<UnifiedModel[]>([])
-  const visibleDevices = useMemo(
-    () =>
-      cloudConnection.connected
-        ? devices
-        : devices.filter(device => local?.ownsDevice(device.device_id)),
-    [devices, cloudConnection.connected, local, local?.status.deviceId, local?.status.accountScope]
-  )
   const { onlineById, onlineDevices } = runtimeDeviceIndex(visibleDevices)
   const target = useMemo(
     () =>
@@ -265,7 +265,9 @@ export function useMobileRuntime(
   const preferredDeviceIdRef = useRef<string | null>(null)
   const selectionRevisionRef = useRef(0)
   const allDevicesSelectedRef = useRef(false)
-  const stopRequestsRef = useRef(new Map<string, (read: WorkRead) => boolean>())
+  const stopRequestsRef = useRef(
+    new Map<string, ReturnType<RuntimeTaskLifecycleProjection['observeStop']>>()
+  )
 
   const tasksRef = useRef(tasks)
   tasksRef.current = tasks
@@ -345,9 +347,10 @@ export function useMobileRuntime(
       const current = currentAddressRef.current
       const confirm = (address: RuntimeTaskAddress) => {
         const key = runtimeTaskKey(address)
-        if (!stopRequestsRef.current.get(key)?.(read)) return
+        const task = stopRequestsRef.current.get(key)?.(read)
+        if (!task) return
         clearStoppingTask(address)
-        if (!tasksRef.current.has(key)) pendingSignals.hiddenStop(address)
+        if (!tasksRef.current.has(key)) pendingSignals.hiddenStop(address, task.status)
       }
       if (current?.deviceId === read.deviceId) confirm(current)
       if (stopped && !sameRuntimeAddress(current, stopped)) confirm(stopped)
