@@ -1,30 +1,41 @@
 import type { i18n, ThirdPartyModule } from 'i18next'
+import type { useTranslation } from 'react-i18next'
 
-type Labels = Map<string, string>
+type Translation = ReturnType<typeof useTranslation>
 
-// React-i18next wraps the instance per hook but preserves its options object.
-const instances = new WeakMap<i18n['options'], Map<string, Labels>>()
+// Desktop bundles all namespaces synchronously. Share one revision and one
+// fixed translator per namespace instead of cloning the instance for each label.
+function createStore(instance: i18n) {
+  const listeners = new Set<() => void>()
+  let translations = new Map<string, Translation>()
+  const invalidate = () => {
+    translations = new Map()
+    listeners.forEach(notify => notify())
+  }
+  instance.on('languageChanged', invalidate)
+  instance.store.on('added', invalidate)
+  instance.store.on('removed', invalidate)
+  return {
+    getSnapshot: () => translations,
+    subscribe(notify: () => void) {
+      listeners.add(notify)
+      return () => listeners.delete(notify)
+    },
+  }
+}
+
+const stores = new WeakMap<i18n, ReturnType<typeof createStore>>()
+
+export function translationStore(instance: i18n) {
+  let store = stores.get(instance)
+  if (!store) {
+    store = createStore(instance)
+    stores.set(instance, store)
+  }
+  return store
+}
 
 export const staticLabels: ThirdPartyModule = {
   type: '3rdParty',
-  init(instance) {
-    const namespaces = new Map<string, Labels>()
-    instances.set(instance.options, namespaces)
-    // Invalidate before React subscribers obtain the next fixed translator.
-    const reset = () => namespaces.clear()
-    instance.on('languageChanged', reset)
-    instance.store.on('added', reset)
-    instance.store.on('removed', reset)
-  },
-}
-
-export function sharedLabelsFor(instance: i18n, namespace: string): Labels | undefined {
-  const namespaces = instances.get(instance.options)
-  if (!namespaces) return undefined
-  const cached = namespaces.get(namespace)
-  if (cached) return cached
-  if (namespaces.size >= 16) return undefined
-  const labels: Labels = new Map()
-  namespaces.set(namespace, labels)
-  return labels
+  init: translationStore,
 }
