@@ -1,8 +1,8 @@
 import { BrowserIssueExecution } from './BrowserIssueExecution'
 // @vitest-environment jsdom
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setupEditorTestRoot } from '../test/setupEditorTestRoot'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ProjectChatClient, ProjectChatMessage } from '@wegent/chat-core'
 import type { RuntimeConversationHandlers } from '@wegent/chat-core/runtime-conversation-client'
 import type { SharedWorkspaceApi, SharedWorkspaceRuntimeApi } from '../ports/SharedWorkspaceApi'
@@ -49,35 +49,12 @@ const run = {
 const translate = createCollaborationTranslator('en')
 
 describe('browser card replies through the actual shared queue and HTTP bridge', () => {
-  let root: Root
-  let container: HTMLDivElement
   let runtime: SharedWorkspaceRuntimeApi
   let client: ProjectChatClient
   let handlers: RuntimeConversationHandlers
   let api: Pick<SharedWorkspaceApi, 'attachments' | 'taskBindings' | 'issues'>
+  const view = setupEditorTestRoot()
   beforeEach(() => {
-    globalThis.IS_REACT_ACT_ENVIRONMENT = true
-    // jsdom has no text-range geometry; ProseMirror reads it when restoring selection.
-    Object.defineProperty(Range.prototype, 'getClientRects', {
-      configurable: true,
-      value: () => [],
-    })
-    Object.defineProperty(Range.prototype, 'getBoundingClientRect', {
-      configurable: true,
-      value: () => new DOMRect(),
-    })
-    vi.stubGlobal('requestAnimationFrame', () => 0)
-    vi.stubGlobal('cancelAnimationFrame', () => {})
-    vi.stubGlobal(
-      'ResizeObserver',
-      class {
-        observe() {}
-        disconnect() {}
-      }
-    )
-    container = document.createElement('div')
-    document.body.append(container)
-    root = createRoot(container)
     runtime = {
       executeCommand: vi.fn(),
       fileChangesFromError: () => undefined,
@@ -155,51 +132,45 @@ describe('browser card replies through the actual shared queue and HTTP bridge',
       taskBindings: { list: vi.fn(), bindTask: vi.fn(), unbindTask: vi.fn() },
     }
   })
-  afterEach(() => {
-    act(() => root.unmount())
-    container.remove()
-  })
   async function mount(show = true, status = run.status) {
-    await act(async () =>
-      root.render(
-        <BrowserTaskDrafts runtime={runtime}>
-          <BrowserIssueExecution runtime={runtime}>
-            {show && (
-              <BrowserIssueReplies
-                api={api}
-                runtime={runtime}
-                client={client}
-                project={project}
-                issue={issue}
-                agents={[
-                  {
-                    id: 'agent-1',
-                    name: 'AI',
-                    runtime: 'codex',
-                    status: 'active',
-                  },
-                ]}
-                messages={[user, { ...run, status }]}
-                onMessages={() => {}}
-                canComment
+    await view.render(
+      <BrowserTaskDrafts runtime={runtime}>
+        <BrowserIssueExecution runtime={runtime}>
+          {show && (
+            <BrowserIssueReplies
+              api={api}
+              runtime={runtime}
+              client={client}
+              project={project}
+              issue={issue}
+              agents={[
+                {
+                  id: 'agent-1',
+                  name: 'AI',
+                  runtime: 'codex',
+                  status: 'active',
+                },
+              ]}
+              messages={[user, { ...run, status }]}
+              onMessages={() => {}}
+              canComment
+              translate={translate}
+            >
+              <BrowserIssueReplyComposer
+                rootId="root"
+                disabled={false}
+                canAttach
                 translate={translate}
-              >
-                <BrowserIssueReplyComposer
-                  rootId="root"
-                  disabled={false}
-                  canAttach
-                  translate={translate}
-                />
-              </BrowserIssueReplies>
-            )}
-          </BrowserIssueExecution>
-        </BrowserTaskDrafts>
-      )
+              />
+            </BrowserIssueReplies>
+          )}
+        </BrowserIssueExecution>
+      </BrowserTaskDrafts>
     )
   }
   async function send(text: string) {
     await act(async () => {
-      const input = container.querySelector<HTMLElement & { value: string }>(
+      const input = view.container.querySelector<HTMLElement & { value: string }>(
         '[data-testid="collaboration-chat-reply-input-root"]'
       )!
       input.value = text
@@ -207,7 +178,7 @@ describe('browser card replies through the actual shared queue and HTTP bridge',
     })
     await act(async () =>
       (
-        container.querySelector('[data-testid="collaboration-chat-reply-send-root"]') as HTMLElement
+        view.container.querySelector('[data-testid="collaboration-chat-reply-send-root"]') as HTMLElement
       ).click()
     )
   }
@@ -234,7 +205,7 @@ describe('browser card replies through the actual shared queue and HTTP bridge',
     await send('Continue this card')
     expect(client.send).not.toHaveBeenCalled()
     expect(
-      container.querySelector('[data-testid="conversation-queue-panel"]')?.textContent
+      view.container.querySelector('[data-testid="conversation-queue-panel"]')?.textContent
     ).toContain('Continue this card')
     await act(async () => handlers.onAssistantSettled?.('turn-1', 'succeeded'))
     expect(client.send).toHaveBeenCalledOnce()
@@ -251,7 +222,7 @@ describe('browser card replies through the actual shared queue and HTTP bridge',
       })
     )
     expect(runtime.work.createRuntimeTask).not.toHaveBeenCalled()
-    expect(container.querySelector('[data-testid="conversation-queue-panel"]')).toBeNull()
+    expect(view.container.querySelector('[data-testid="conversation-queue-panel"]')).toBeNull()
   })
   it('continues a bound card when the main composer model catalog fails', async () => {
     vi.mocked(runtime.listDevices).mockResolvedValue([
@@ -302,16 +273,16 @@ describe('browser card replies through the actual shared queue and HTTP bridge',
     await send('Still pending')
     await mount(false)
     await mount()
-    expect(container.textContent).toContain('Still pending')
-    const cancel = container.querySelector<HTMLElement>('[data-testid^="queue-cancel-button-"]')!
+    expect(view.container.textContent).toContain('Still pending')
+    const cancel = view.container.querySelector<HTMLElement>('[data-testid^="queue-cancel-button-"]')!
     await act(async () => cancel.click())
-    expect(container.querySelector('[data-testid="conversation-queue-panel"]')).toBeNull()
+    expect(view.container.querySelector('[data-testid="conversation-queue-panel"]')).toBeNull()
     expect(client.send).not.toHaveBeenCalled()
     expect(runtime.work.sendRuntimeMessage).not.toHaveBeenCalled()
   })
   it('preserves the runtime attachment IDs when importing files into the reply comment', async () => {
     await mount()
-    const fileInput = container.querySelector<HTMLInputElement>('input[type=file]')!
+    const fileInput = view.container.querySelector<HTMLInputElement>('input[type=file]')!
     Object.defineProperty(fileInput, 'files', {
       value: [new File(['a'], 'notes.txt')],
     })
@@ -334,15 +305,15 @@ describe('browser card replies through the actual shared queue and HTTP bridge',
     const oldHandlers = handlers
     vi.mocked(runtime.subscribe).mockRejectedValueOnce(new Error('Stream disconnected'))
     await act(async () => oldHandlers.onHistoryInvalidated?.())
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain('Stream disconnected')
+    expect(view.container.querySelector('[role="alert"]')?.textContent).toContain('Stream disconnected')
     await act(async () => oldHandlers.onAssistantSettled?.('old turn', 'succeeded'))
     expect(client.send).not.toHaveBeenCalled()
-    expect(container.textContent).toContain('Retry the original session')
+    expect(view.container.textContent).toContain('Retry the original session')
     const work = await runtime.work.listRuntimeWork()
     work.chats[0].tasks[0].running = false
     const before = vi.mocked(runtime.work.listRuntimeWork).mock.calls.length
     await act(async () =>
-      container.querySelector<HTMLElement>('[data-testid="collaboration-chat-retry-root"]')!.click()
+      view.container.querySelector<HTMLElement>('[data-testid="collaboration-chat-retry-root"]')!.click()
     )
     expect(runtime.work.listRuntimeWork).toHaveBeenCalledTimes(before + 1)
     expect(client.send).toHaveBeenCalledOnce()
@@ -369,7 +340,7 @@ describe('browser card replies through the actual shared queue and HTTP bridge',
     await act(async () => oldHandlers.onHistoryInvalidated?.())
     await act(async () => handlers.onAssistantSettled?.('new turn', 'succeeded'))
     expect(client.send).not.toHaveBeenCalled()
-    expect(container.textContent).toContain('Wait for the new subscription')
+    expect(view.container.textContent).toContain('Wait for the new subscription')
     const work = await runtime.work.listRuntimeWork()
     work.chats[0].tasks[0].running = false
     await act(async () => resolveConnection(vi.fn()))

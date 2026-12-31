@@ -2,8 +2,8 @@ import { sdkSelectValue } from '../test/selectControl'
 import { BrowserIssueExecution } from './BrowserIssueExecution'
 // @vitest-environment jsdom
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setupEditorTestRoot } from '../test/setupEditorTestRoot'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ProjectChatClient, ProjectChatMessage } from '@wegent/chat-core'
 import type { SharedWorkspaceApi, SharedWorkspaceRuntimeApi } from '../ports/SharedWorkspaceApi'
 import type { CollaborationIssue, CollaborationProject } from '../types'
@@ -61,48 +61,20 @@ const message = {
 } as ProjectChatMessage
 
 describe('browser main comment with the PC execution pipeline', () => {
-  let root: Root
-  let container: HTMLDivElement
   let runtime: SharedWorkspaceRuntimeApi
   let api: Pick<SharedWorkspaceApi, 'issues' | 'attachments' | 'taskBindings'>
   let client: ProjectChatClient
   const onMessages = vi.fn()
   const onTaskUpdated = vi.fn()
   beforeEach(() => {
-    globalThis.IS_REACT_ACT_ENVIRONMENT = true
-    // jsdom has no text-range geometry; ProseMirror reads it when restoring selection.
-    Object.defineProperty(Range.prototype, 'getClientRects', {
-      configurable: true,
-      value: () => [],
-    })
-    Object.defineProperty(Range.prototype, 'getBoundingClientRect', {
-      configurable: true,
-      value: () => new DOMRect(),
-    })
-    vi.stubGlobal('requestAnimationFrame', () => 0)
-    vi.stubGlobal('cancelAnimationFrame', () => {})
-    vi.stubGlobal(
-      'ResizeObserver',
-      class {
-        observe() {}
-        disconnect() {}
-      }
-    )
     vi.stubGlobal('matchMedia', () => ({
       matches: false,
       addEventListener() {},
       removeEventListener() {},
     }))
-    vi.stubGlobal(
-      'ResizeObserver',
-      class {
-        observe() {}
-        disconnect() {}
-      }
-    )
-    container = document.createElement('div')
-    document.body.append(container)
-    root = createRoot(container)
+  })
+  const view = setupEditorTestRoot()
+  beforeEach(() => {
     runtime = {
       executeCommand: vi.fn(),
       fileChangesFromError: () => undefined,
@@ -197,11 +169,6 @@ describe('browser main comment with the PC execution pipeline', () => {
     onMessages.mockClear()
     onTaskUpdated.mockClear()
   })
-  afterEach(() => {
-    act(() => root.unmount())
-    container.remove()
-    vi.unstubAllGlobals()
-  })
   const element = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`)!
   const input = () => element('collaboration-issue-comment') as HTMLElement & { value: string }
   async function mount(
@@ -215,30 +182,28 @@ describe('browser main comment with the PC execution pipeline', () => {
     agents = [agent],
     assignment?: import('./useCommentAssignment').CommentAssignment
   ) {
-    await act(async () =>
-      root.render(
-        <BrowserTaskDrafts runtime={runtime}>
-          <BrowserIssueExecution runtime={runtime}>
-            <BrowserIssueCommentComposer
-              api={api}
-              assignment={assignment}
-              runtime={runtime}
-              client={client}
-              project={project}
-              issue={issue}
-              agents={agents}
-              members={members}
-              messages={[]}
-              canComment
-              canAttach
-              loading={false}
-              translate={createCollaborationTranslator('en')}
-              onMessages={onMessages}
-              onTaskUpdated={onTaskUpdated}
-            />
-          </BrowserIssueExecution>
-        </BrowserTaskDrafts>
-      )
+    await view.render(
+      <BrowserTaskDrafts runtime={runtime}>
+        <BrowserIssueExecution runtime={runtime}>
+          <BrowserIssueCommentComposer
+            api={api}
+            assignment={assignment}
+            runtime={runtime}
+            client={client}
+            project={project}
+            issue={issue}
+            agents={agents}
+            members={members}
+            messages={[]}
+            canComment
+            canAttach
+            loading={false}
+            translate={createCollaborationTranslator('en')}
+            onMessages={onMessages}
+            onTaskUpdated={onTaskUpdated}
+          />
+        </BrowserIssueExecution>
+      </BrowserTaskDrafts>
     )
   }
   async function type(text: string) {
@@ -392,7 +357,7 @@ describe('browser main comment with the PC execution pipeline', () => {
     await type('Keep my draft')
     await click('collaboration-issue-comment-submit')
     expect(input().value).toBe('Keep my draft')
-    expect(container.textContent).toContain('Comment save failed')
+    expect(view.container.textContent).toContain('Comment save failed')
     expect(runtime.work.createRuntimeTask).not.toHaveBeenCalled()
   })
   it.each([false, true])(
@@ -411,7 +376,7 @@ describe('browser main comment with the PC execution pipeline', () => {
       await click('collaboration-issue-comment-submit')
       expect(runtime.work.createRuntimeTask).toHaveBeenCalledOnce()
       expect(input().value).toBe('')
-      expect(container.textContent).toContain('Device went offline')
+      expect(view.container.textContent).toContain('Device went offline')
       expect(client.send).toHaveBeenCalledOnce()
       expect(client.failAgentResponse).toHaveBeenCalledWith(
         expect.objectContaining({ error: 'Device went offline' })
@@ -428,7 +393,7 @@ describe('browser main comment with the PC execution pipeline', () => {
     await click('collaboration-issue-comment-submit')
     expect(client.send).toHaveBeenCalledOnce()
     expect(onMessages).toHaveBeenCalledWith([message])
-    expect(container.textContent).not.toContain('Refresh failed')
+    expect(view.container.textContent).not.toContain('Refresh failed')
     expect(input().value).toBe('')
     expect(warn).toHaveBeenCalledWith(
       '[collaboration] Failed to refresh Issue after saving comment',
@@ -450,8 +415,8 @@ describe('browser main comment with the PC execution pipeline', () => {
       await click('collaboration-issue-comment-submit')
       expect(client.send).toHaveBeenCalledOnce()
       expect(api.issues.get).toHaveBeenCalledExactlyOnceWith(issue.id)
-      expect(container.textContent).toContain('Execution failed')
-      expect(container.textContent).not.toContain('Refresh failed')
+      expect(view.container.textContent).toContain('Execution failed')
+      expect(view.container.textContent).not.toContain('Refresh failed')
       expect(input().value).toBe('')
       if (!refreshFails) expect(onTaskUpdated).toHaveBeenCalledExactlyOnceWith(issue)
     }

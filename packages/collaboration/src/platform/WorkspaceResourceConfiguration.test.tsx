@@ -6,8 +6,9 @@ import { sdkSelectValue, sdkSelectItems } from '../test/selectControl'
 // SPDX-License-Identifier: Apache-2.0
 
 import { Activity, act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createRoot } from 'react-dom/client'
+import { setupTestRoot } from '../test/setupTestRoot'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type {
   CollaborationAgent,
@@ -86,15 +87,10 @@ const group: CollaborationGroup = {
 }
 
 describe('WorkspaceCollaborationGroupsConfiguration', () => {
-  let container: HTMLDivElement
-  let root: Root
   let commands: WorkspaceResourceCommands
 
+  const view = setupTestRoot()
   beforeEach(() => {
-    globalThis.IS_REACT_ACT_ENVIRONMENT = true
-    container = document.createElement('div')
-    document.body.append(container)
-    root = createRoot(container)
     commands = {
       searchUsers: vi.fn(async () => []),
       addMember: vi.fn(),
@@ -106,13 +102,8 @@ describe('WorkspaceCollaborationGroupsConfiguration', () => {
     }
   })
 
-  afterEach(async () => {
-    await act(async () => root.unmount())
-    container.remove()
-  })
-
   function byTestId<T extends HTMLElement>(testId: string) {
-    return container.querySelector<T>(`[data-testid="${testId}"]`)!
+    return view.container.querySelector<T>(`[data-testid="${testId}"]`)!
   }
 
   async function click(element: HTMLElement) {
@@ -127,38 +118,36 @@ describe('WorkspaceCollaborationGroupsConfiguration', () => {
 
   it('keeps independent sections and rule drafts when returning from another settings page', async () => {
     const renderSettings = (selectedSectionId: string) =>
-      act(async () =>
-        root.render(
-          <ProjectSettingsShell
-            pageRenderer={RetainedPages}
-            ariaLabel="Settings"
-            selectedSectionId={selectedSectionId}
-            sections={[
-              {
-                id: 'groups',
-                label: 'Groups',
-                testId: 'nav-groups',
-                content: (
-                  <WorkspaceCollaborationGroupsConfiguration
-                    groups={[{ ...group }]}
-                    members={[humanMember]}
-                    agents={[codexAgent, claudeAgent]}
-                    locale="en"
-                    commands={commands}
-                    canManage
-                    initialSelectedGroupId={group.id}
-                  />
-                ),
-              },
-              {
-                id: 'environment',
-                label: 'Environment',
-                testId: 'nav-environment',
-                content: <p>Environment settings</p>,
-              },
-            ]}
-          />
-        )
+      view.render(
+        <ProjectSettingsShell
+          pageRenderer={RetainedPages}
+          ariaLabel="Settings"
+          selectedSectionId={selectedSectionId}
+          sections={[
+            {
+              id: 'groups',
+              label: 'Groups',
+              testId: 'nav-groups',
+              content: (
+                <WorkspaceCollaborationGroupsConfiguration
+                  groups={[{ ...group }]}
+                  members={[humanMember]}
+                  agents={[codexAgent, claudeAgent]}
+                  locale="en"
+                  commands={commands}
+                  canManage
+                  initialSelectedGroupId={group.id}
+                />
+              ),
+            },
+            {
+              id: 'environment',
+              label: 'Environment',
+              testId: 'nav-environment',
+              content: <p>Environment settings</p>,
+            },
+          ]}
+        />
       )
     await renderSettings('groups')
     await click(byTestId('collaboration-group-detail-tab-rules'))
@@ -184,18 +173,16 @@ describe('WorkspaceCollaborationGroupsConfiguration', () => {
   })
 
   it('requires an explicit choice before discarding a group draft on return', async () => {
-    await act(async () =>
-      root.render(
-        <WorkspaceCollaborationGroupsConfiguration
-          groups={[group]}
-          members={[humanMember]}
-          agents={[codexAgent, claudeAgent]}
-          locale="en"
-          commands={commands}
-          canManage
-          initialSelectedGroupId={group.id}
-        />
-      )
+    await view.render(
+      <WorkspaceCollaborationGroupsConfiguration
+        groups={[group]}
+        members={[humanMember]}
+        agents={[codexAgent, claudeAgent]}
+        locale="en"
+        commands={commands}
+        canManage
+        initialSelectedGroupId={group.id}
+      />
     )
     await change(byTestId('collaboration-group-detail-name'), 'Unfinished name')
     await click(byTestId('collaboration-group-detail-back'))
@@ -212,18 +199,16 @@ describe('WorkspaceCollaborationGroupsConfiguration', () => {
   })
 
   it('keeps collaboration group membership read-only without management access', async () => {
-    await act(async () =>
-      root.render(
-        <WorkspaceCollaborationGroupsConfiguration
-          groups={[group]}
-          members={[humanMember]}
-          agents={[codexAgent, claudeAgent]}
-          locale="en"
-          commands={commands}
-          canManage={false}
-          initialSelectedGroupId={group.id}
-        />
-      )
+    await view.render(
+      <WorkspaceCollaborationGroupsConfiguration
+        groups={[group]}
+        members={[humanMember]}
+        agents={[codexAgent, claudeAgent]}
+        locale="en"
+        commands={commands}
+        canManage={false}
+        initialSelectedGroupId={group.id}
+      />
     )
     expect(byTestId('collaboration-group-detail-save')).toBeNull()
     expect(byTestId('collaboration-group-create-add-members')).toBeNull()
@@ -268,15 +253,13 @@ describe('WorkspaceCollaborationGroupsConfiguration', () => {
       ...humanMember,
       role: 'Viewer',
     }
-    await act(async () =>
-      root.render(
-        <WorkspaceMembersConfiguration
-          workspace={workspace}
-          members={[viewer]}
-          locale="zh-CN"
-          commands={commands}
-        />
-      )
+    await view.render(
+      <WorkspaceMembersConfiguration
+        workspace={workspace}
+        members={[viewer]}
+        locale="zh-CN"
+        commands={commands}
+      />
     )
 
     const role = byTestId<HTMLSelectElement>('collaboration-workspace-member-role-7')
@@ -292,24 +275,22 @@ describe('WorkspaceCollaborationGroupsConfiguration', () => {
 
   it('adds the current user by default and labels them as me', async () => {
     commands.createCollaborationGroup = vi.fn(async () => group)
-    await act(async () =>
-      root.render(
-        <WorkspaceCollaborationGroupsConfiguration
-          groups={[]}
-          members={[humanMember]}
-          agents={[]}
-          locale="zh-CN"
-          currentUserId={humanMember.user_id}
-          commands={commands}
-          canManage
-          initialCreateOpen
-        />
-      )
+    await view.render(
+      <WorkspaceCollaborationGroupsConfiguration
+        groups={[]}
+        members={[humanMember]}
+        agents={[]}
+        locale="zh-CN"
+        currentUserId={humanMember.user_id}
+        commands={commands}
+        canManage
+        initialCreateOpen
+      />
     )
 
-    expect(container.textContent).toContain('我')
-    expect(container.textContent).not.toContain(humanMember.user_name)
-    expect(container.textContent).toContain('负责人接收任务并协调推进，可在成员行切换。')
+    expect(view.container.textContent).toContain('我')
+    expect(view.container.textContent).not.toContain(humanMember.user_name)
+    expect(view.container.textContent).toContain('负责人接收任务并协调推进，可在成员行切换。')
     expect(byTestId('collaboration-group-leader-human-7')).not.toBeNull()
     expect(byTestId('collaboration-group-create-responsibility-human-7')).toBeNull()
     await change(byTestId<HTMLInputElement>('collaboration-group-name'), '我的协作小组')
@@ -325,25 +306,23 @@ describe('WorkspaceCollaborationGroupsConfiguration', () => {
 
   it('keeps the first selected agent as leader when current-user selection is disabled', async () => {
     commands.createCollaborationGroup = vi.fn(async () => group)
-    await act(async () =>
-      root.render(
-        <WorkspaceCollaborationGroupsConfiguration
-          groups={[]}
-          members={[humanMember]}
-          agents={[codexAgent]}
-          locale="zh-CN"
-          currentUserId={humanMember.user_id}
-          includeCurrentUserByDefault={false}
-          commands={commands}
-          canManage
-          initialCreateOpen
-        />
-      )
+    await view.render(
+      <WorkspaceCollaborationGroupsConfiguration
+        groups={[]}
+        members={[humanMember]}
+        agents={[codexAgent]}
+        locale="zh-CN"
+        currentUserId={humanMember.user_id}
+        includeCurrentUserByDefault={false}
+        commands={commands}
+        canManage
+        initialCreateOpen
+      />
     )
     expect(byTestId('collaboration-group-leader-human-7')).toBeNull()
     await click(byTestId('collaboration-group-create-add-members'))
     expect(byTestId('collaboration-group-create-member-human-7')).not.toBeNull()
-    expect(container.textContent).toContain('我')
+    expect(view.container.textContent).toContain('我')
     await click(byTestId('collaboration-group-create-member-agent-1'))
     await change(byTestId<HTMLInputElement>('collaboration-group-name'), 'Agent team')
     await click(byTestId('collaboration-group-create'))
@@ -356,20 +335,18 @@ describe('WorkspaceCollaborationGroupsConfiguration', () => {
   })
 
   it('clears and hides responsibility when a member becomes the leader', async () => {
-    await act(async () =>
-      root.render(
-        <WorkspaceCollaborationGroupsConfiguration
-          groups={[]}
-          members={[humanMember]}
-          agents={[codexAgent, claudeAgent]}
-          locale="zh-CN"
-          commands={commands}
-          canManage
-          initialCreateOpen
-        />
-      )
+    await view.render(
+      <WorkspaceCollaborationGroupsConfiguration
+        groups={[]}
+        members={[humanMember]}
+        agents={[codexAgent, claudeAgent]}
+        locale="zh-CN"
+        commands={commands}
+        canManage
+        initialCreateOpen
+      />
     )
-    expect(container.querySelector('select[data-testid="collaboration-group-leader"]')).toBeNull()
+    expect(view.container.querySelector('select[data-testid="collaboration-group-leader"]')).toBeNull()
     await click(byTestId('collaboration-group-create-add-members'))
     expect(byTestId('collaboration-group-create-member-agent-1')).not.toBeNull()
     await click(byTestId('collaboration-group-create-member-human-7'))
@@ -385,10 +362,10 @@ describe('WorkspaceCollaborationGroupsConfiguration', () => {
     ).toBe('')
     expect(byTestId('collaboration-group-create-responsibility-agent-1')).toBeNull()
     expect(
-      container.querySelector('.collaboration-group-roster-item:first-child')?.textContent
+      view.container.querySelector('.collaboration-group-roster-item:first-child')?.textContent
     ).toContain('Codex')
     expect(
-      container.querySelector('.collaboration-group-roster-item:first-child')?.textContent
+      view.container.querySelector('.collaboration-group-roster-item:first-child')?.textContent
     ).toContain('负责人')
     expect(byTestId('collaboration-group-remove-member-agent-1')).toBeNull()
     expect(byTestId('collaboration-group-remove-member-human-7')).not.toBeNull()
@@ -407,23 +384,21 @@ describe('WorkspaceCollaborationGroupsConfiguration', () => {
   })
 
   it('searches people and agents and restores keyboard focus on Escape', async () => {
-    await act(async () =>
-      root.render(
-        <WorkspaceCollaborationGroupsConfiguration
-          groups={[]}
-          members={[humanMember]}
-          agents={[codexAgent, claudeAgent]}
-          locale="en"
-          commands={commands}
-          canManage
-          initialCreateOpen
-        />
-      )
+    await view.render(
+      <WorkspaceCollaborationGroupsConfiguration
+        groups={[]}
+        members={[humanMember]}
+        agents={[codexAgent, claudeAgent]}
+        locale="en"
+        commands={commands}
+        canManage
+        initialCreateOpen
+      />
     )
     await click(byTestId('collaboration-group-create-add-members'))
     const search = byTestId<HTMLInputElement>('collaboration-group-members-search')
     await change(search, 'missing')
-    expect(container.textContent).toContain('No matching people or agents')
+    expect(view.container.textContent).toContain('No matching people or agents')
     await change(search, 'alice')
     expect(byTestId('collaboration-group-create-member-agent-2')).toBeNull()
     await act(async () => {
@@ -469,30 +444,28 @@ describe('WorkspaceCollaborationGroupsConfiguration', () => {
   })
 
   it('keeps the standalone creator isolated from the group collection without a default-Agent action', async () => {
-    await act(async () =>
-      root.render(
-        <WorkspaceCollaborationGroupsConfiguration
-          groups={[group]}
-          members={[humanMember]}
-          agents={[codexAgent]}
-          locale="zh-CN"
-          commands={commands}
-          canManage
-          initialCreateOpen
-          showGroupCollection={false}
-        />
-      )
+    await view.render(
+      <WorkspaceCollaborationGroupsConfiguration
+        groups={[group]}
+        members={[humanMember]}
+        agents={[codexAgent]}
+        locale="zh-CN"
+        commands={commands}
+        canManage
+        initialCreateOpen
+        showGroupCollection={false}
+      />
     )
 
-    expect(container.querySelector(`[data-testid="collaboration-group-${group.id}"]`)).toBeNull()
-    expect(container.querySelector('.collaboration-platform-panel')).toBeNull()
-    expect(container.querySelector('.collaboration-group-people-editor.is-compact')).toBeTruthy()
+    expect(view.container.querySelector(`[data-testid="collaboration-group-${group.id}"]`)).toBeNull()
+    expect(view.container.querySelector('.collaboration-platform-panel')).toBeNull()
+    expect(view.container.querySelector('.collaboration-group-people-editor.is-compact')).toBeTruthy()
     expect(byTestId('collaboration-group-create-close')).toBeTruthy()
-    expect(container.querySelector('section[aria-label="负责人"]')).toBeNull()
+    expect(view.container.querySelector('section[aria-label="负责人"]')).toBeNull()
     await click(byTestId('collaboration-group-create-add-members'))
     expect(byTestId('collaboration-group-members-search')).toBeTruthy()
     expect(byTestId(`collaboration-group-create-member-agent-${codexAgent.team_id}`)).toBeTruthy()
-    expect(container.querySelectorAll('[role="alert"]')).toHaveLength(0)
+    expect(view.container.querySelectorAll('[role="alert"]')).toHaveLength(0)
     expect(byTestId('collaboration-group-agent-action-create-default')).toBeNull()
   })
 
@@ -525,18 +498,16 @@ describe('WorkspaceCollaborationGroupsConfiguration', () => {
       },
     }))
 
-    await act(async () => {
-      root.render(
-        <WorkspaceCollaborationGroupsConfiguration
-          groups={[]}
-          members={[humanMember]}
-          agents={[codexAgent, claudeAgent]}
-          locale="zh-CN"
-          commands={commands}
-          canManage
-        />
-      )
-    })
+    await view.render(
+      <WorkspaceCollaborationGroupsConfiguration
+        groups={[]}
+        members={[humanMember]}
+        agents={[codexAgent, claudeAgent]}
+        locale="zh-CN"
+        commands={commands}
+        canManage
+      />
+    )
 
     await click(byTestId('collaboration-group-open-create'))
     await change(byTestId<HTMLInputElement>('collaboration-group-name'), '交付小组')
@@ -585,17 +556,15 @@ describe('WorkspaceCollaborationGroupsConfiguration', () => {
         },
       ],
     }
-    await act(async () =>
-      root.render(
-        <WorkspaceCollaborationGroupsConfiguration
-          groups={[savedGroup]}
-          members={[]}
-          agents={[{ ...codexAgent, name: 'Renamed agent' }]}
-          locale="zh-CN"
-          commands={commands}
-          canManage
-        />
-      )
+    await view.render(
+      <WorkspaceCollaborationGroupsConfiguration
+        groups={[savedGroup]}
+        members={[]}
+        agents={[{ ...codexAgent, name: 'Renamed agent' }]}
+        locale="zh-CN"
+        commands={commands}
+        canManage
+      />
     )
     await click(byTestId('collaboration-group-manage-group-1'))
     await change(byTestId<HTMLInputElement>('collaboration-group-detail-description'), 'Updated goal')
@@ -627,22 +596,20 @@ describe('WorkspaceCollaborationGroupsConfiguration', () => {
       members: [group.members[0], { ...reviewer, model_override: model }],
       stages: [stage, role, unassigned],
     }
-    await act(async () =>
-      root.render(
-        <WorkspaceCollaborationGroupsConfiguration
-          groups={[saved]}
-          members={[]}
-          agents={[
-            codexAgent,
-            { id: '2', team_id: 3, name: 'Reviewer' },
-            { id: '3', team_id: 2, name: 'Other agent' },
-          ]}
-          locale="en"
-          commands={commands}
-          projectRoles
-          canManage
-        />
-      )
+    await view.render(
+      <WorkspaceCollaborationGroupsConfiguration
+        groups={[saved]}
+        members={[]}
+        agents={[
+          codexAgent,
+          { id: '2', team_id: 3, name: 'Reviewer' },
+          { id: '3', team_id: 2, name: 'Other agent' },
+        ]}
+        locale="en"
+        commands={commands}
+        projectRoles
+        canManage
+      />
     )
     expect(byTestId('project-leader-agent:agent-1').textContent).toContain('Reviewer')
     await click(byTestId('collaboration-group-manage-group-1'))
@@ -674,12 +641,12 @@ describe('WorkspaceCollaborationGroupsConfiguration', () => {
     const api = createSharedWorkspaceHttpApi({ get, post: vi.fn(), patch: vi.fn(), delete: vi.fn() })
     const groups = await api.projects.listCollaborationGroups!('project')
     expect(get).toHaveBeenCalledWith('/v1/cloud-projects/project/collaboration-groups')
-    await act(async () => root.render(
+    await view.render(
       <WorkspaceCollaborationGroupsConfiguration
         groups={groups}
         members={[]} agents={[codexAgent, claudeAgent]} locale="zh-CN" commands={commands} canManage
       />
-    ))
+    )
     await click(byTestId('collaboration-group-manage-group-1'))
     expect(byTestId<HTMLInputElement>('collaboration-group-detail-name').disabled).toBe(true)
     expect(byTestId('collaboration-group-remove-member-agent-2')).toBeNull()
@@ -696,17 +663,15 @@ describe('WorkspaceCollaborationGroupsConfiguration', () => {
   })
 
   it.each(['Me', '我'])("preserves an agent's actual name %s", async name => {
-    await act(async () =>
-      root.render(
-        <WorkspaceCollaborationGroupsConfiguration
-          groups={[group]}
-          members={[]}
-          agents={[{ ...codexAgent, name }, claudeAgent]}
-          locale="zh-CN"
-          commands={commands}
-          canManage
-        />
-      )
+    await view.render(
+      <WorkspaceCollaborationGroupsConfiguration
+        groups={[group]}
+        members={[]}
+        agents={[{ ...codexAgent, name }, claudeAgent]}
+        locale="zh-CN"
+        commands={commands}
+        canManage
+      />
     )
     await click(byTestId('collaboration-group-manage-group-1'))
     await click(byTestId('collaboration-group-detail-save'))
@@ -721,18 +686,16 @@ describe('WorkspaceCollaborationGroupsConfiguration', () => {
   })
 
   it('edits member delegation rules, workflow stages, and environment requirements', async () => {
-    await act(async () => {
-      root.render(
-        <WorkspaceCollaborationGroupsConfiguration
-          groups={[group]}
-          members={[]}
-          agents={[codexAgent, claudeAgent]}
-          locale="zh-CN"
-          commands={commands}
-          canManage
-        />
-      )
-    })
+    await view.render(
+      <WorkspaceCollaborationGroupsConfiguration
+        groups={[group]}
+        members={[]}
+        agents={[codexAgent, claudeAgent]}
+        locale="zh-CN"
+        commands={commands}
+        canManage
+      />
+    )
 
     await click(byTestId('collaboration-group-manage-group-1'))
     expect(byTestId('collaboration-group-detail-tab-members').getAttribute('aria-expanded')).toBe(
@@ -742,7 +705,7 @@ describe('WorkspaceCollaborationGroupsConfiguration', () => {
     expect(byTestId<HTMLTextAreaElement>('collaboration-group-detail-instructions').value).toBe(
       '实现工作应该 @Codex 来完成'
     )
-    const stageAssignee = container.querySelector<HTMLSelectElement>(
+    const stageAssignee = view.container.querySelector<HTMLSelectElement>(
       '[data-testid="collaboration-group-stage-stage-1"] [role="combobox"]'
     )
     expect((await sdkSelectItems(stageAssignee!))[0].label).toBe('未指定执行者')
@@ -751,7 +714,7 @@ describe('WorkspaceCollaborationGroupsConfiguration', () => {
       '@Claude Code',
     ])
     expect(
-      container.querySelector('[data-testid="collaboration-group-create-responsibility-agent-1"]')
+      view.container.querySelector('[data-testid="collaboration-group-create-responsibility-agent-1"]')
     ).toBeNull()
     await click(byTestId('collaboration-group-rule-mention-trigger'))
     await click(byTestId('collaboration-group-rule-mention-agent-2'))
@@ -760,7 +723,7 @@ describe('WorkspaceCollaborationGroupsConfiguration', () => {
     ).toContain('@Claude Code')
     await click(byTestId('collaboration-group-detail-tab-environment'))
     expect(
-      container.querySelector('[data-testid="collaboration-group-environment-tag-remove-macos"]')
+      view.container.querySelector('[data-testid="collaboration-group-environment-tag-remove-macos"]')
     ).not.toBeNull()
     await change(byTestId<HTMLInputElement>('collaboration-group-environment-tag-input'), 'gpu')
     await click(byTestId('collaboration-group-environment-tag-add'))
@@ -795,26 +758,24 @@ describe('WorkspaceCollaborationGroupsConfiguration', () => {
       owner_type: 'workspace' as const,
       owner_id: 'workspace-1',
     }
-    await act(async () =>
-      root.render(
-        <WorkspaceCollaborationGroupsConfiguration
-          workspace={
-            {
-              id: 'workspace-1',
-              access_role: 'Owner',
-            } as CollaborationWorkspace
-          }
-          groups={[sourceGroup]}
-          members={[]}
-          agents={[codexAgent, claudeAgent]}
-          locale="zh-CN"
-          commands={commands}
-          canManage
-        />
-      )
+    await view.render(
+      <WorkspaceCollaborationGroupsConfiguration
+        workspace={
+          {
+            id: 'workspace-1',
+            access_role: 'Owner',
+          } as CollaborationWorkspace
+        }
+        groups={[sourceGroup]}
+        members={[]}
+        agents={[codexAgent, claudeAgent]}
+        locale="zh-CN"
+        commands={commands}
+        canManage
+      />
     )
     await click(byTestId('collaboration-group-remove-group-1'))
-    const dialog = container.querySelector('[role="alertdialog"]')!
+    const dialog = view.container.querySelector('[role="alertdialog"]')!
     expect(dialog.textContent).toContain('删除后无法恢复')
     expect(dialog.textContent).not.toContain('源资源会保留')
     await click(byTestId('collaboration-group-delete-cancel'))
@@ -831,17 +792,15 @@ describe('WorkspaceCollaborationGroupsConfiguration', () => {
     )
     const second = { ...group, id: 'second', name: 'Second group' }
     const renderGroups = async (groups: CollaborationGroup[]) => {
-      await act(async () =>
-        root.render(
-          <WorkspaceCollaborationGroupsConfiguration
-            groups={groups}
-            members={[]}
-            agents={[codexAgent, claudeAgent]}
-            locale="zh-CN"
-            commands={commands}
-            canManage
-          />
-        )
+      await view.render(
+        <WorkspaceCollaborationGroupsConfiguration
+          groups={groups}
+          members={[]}
+          agents={[codexAgent, claudeAgent]}
+          locale="zh-CN"
+          commands={commands}
+          canManage
+        />
       )
     }
     await renderGroups([group, second])
@@ -856,18 +815,16 @@ describe('WorkspaceCollaborationGroupsConfiguration', () => {
   })
 
   it('deletes a collaboration group from its detail page after confirmation', async () => {
-    await act(async () => {
-      root.render(
-        <WorkspaceCollaborationGroupsConfiguration
-          groups={[group]}
-          members={[]}
-          agents={[codexAgent, claudeAgent]}
-          locale="zh-CN"
-          commands={commands}
-          canManage
-        />
-      )
-    })
+    await view.render(
+      <WorkspaceCollaborationGroupsConfiguration
+        groups={[group]}
+        members={[]}
+        agents={[codexAgent, claudeAgent]}
+        locale="zh-CN"
+        commands={commands}
+        canManage
+      />
+    )
 
     await click(byTestId('collaboration-group-manage-group-1'))
     await click(byTestId('collaboration-group-detail-delete'))

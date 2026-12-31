@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createRef } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setupEditorTestRoot } from "../test/setupEditorTestRoot";
+import { describe, expect, it, vi } from "vitest";
 import type { ComposerInputHandle } from "../composer/composerInputTypes";
 import { createCollaborationTranslator } from "../i18n";
 import { issueMentionCandidates } from "./issueCommentMentions";
@@ -43,61 +43,30 @@ const mentionCandidates = issueMentionCandidates({
 });
 
 describe("shared desktop reply composer", () => {
-  let root: Root;
-  let container: HTMLDivElement;
   const input = createRef<ComposerInputHandle>();
-  beforeEach(() => {
-    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-    // jsdom has no text-range geometry; ProseMirror reads it when restoring selection.
-    Object.defineProperty(Range.prototype, "getClientRects", {
-      configurable: true,
-      value: () => [],
-    });
-    Object.defineProperty(Range.prototype, "getBoundingClientRect", {
-      configurable: true,
-      value: () => new DOMRect(),
-    });
-    vi.stubGlobal("requestAnimationFrame", () => 0);
-    vi.stubGlobal("cancelAnimationFrame", () => {});
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        disconnect() {}
-      },
-    );
-    container = document.createElement("div");
-    document.body.append(container);
-    root = createRoot(container);
-  });
-  afterEach(() => {
-    act(() => root.unmount());
-    container.remove();
-    vi.unstubAllGlobals();
-  });
+  const view = setupEditorTestRoot();
+
   const element = (id: string) =>
-    container.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
+    view.container.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
   const editor = () => element("cloud-task-activity-card-composer-root");
   const sendButton = () =>
-    container.querySelector<HTMLButtonElement>(
+    view.container.querySelector<HTMLButtonElement>(
       '[data-testid="cloud-task-activity-card-send-root"]',
     )!;
   async function mount(
     props: Partial<{ attachments: IssueReplyAttachments }> = {},
   ) {
-    await act(async () =>
-      root.render(
-        <IssueThreadReplyComposer
-          rootId="root"
-          disabled={false}
-          labels={labels}
-          translate={translate}
-          inputRef={input}
-          mentionCandidates={mentionCandidates}
-          onSend={vi.fn().mockResolvedValue({ ok: true })}
-          {...props}
-        />,
-      ),
+    await view.render(
+      <IssueThreadReplyComposer
+        rootId="root"
+        disabled={false}
+        labels={labels}
+        translate={translate}
+        inputRef={input}
+        mentionCandidates={mentionCandidates}
+        onSend={vi.fn().mockResolvedValue({ ok: true })}
+        {...props}
+      />,
     );
   }
   async function write(value: string) {
@@ -126,26 +95,24 @@ describe("shared desktop reply composer", () => {
       .mockRejectedValueOnce(new Error("offline"))
       .mockResolvedValueOnce({ ok: true });
     await mount({ attachments: selection });
-    await act(async () =>
-      root.render(
-        <IssueThreadReplyComposer
-          rootId="root"
-          disabled={false}
-          labels={labels}
-          translate={translate}
-          inputRef={input}
-          mentionCandidates={mentionCandidates}
-          attachments={selection}
-          onSend={send}
-        />,
-      ),
+    await view.render(
+      <IssueThreadReplyComposer
+        rootId="root"
+        disabled={false}
+        labels={labels}
+        translate={translate}
+        inputRef={input}
+        mentionCandidates={mentionCandidates}
+        attachments={selection}
+        onSend={send}
+      />,
     );
     await write("first attempt");
     await act(async () => sendButton().click());
     expect(send).toHaveBeenCalledWith("first attempt", []);
     expect(input.current!.getValue()).toBe("first attempt");
     expect(resetAttachments).not.toHaveBeenCalled();
-    expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+    expect(view.container.querySelector('[role="alert"]')?.textContent).toBe(
       "offline",
     );
 
@@ -179,23 +146,23 @@ describe("shared desktop reply composer", () => {
         />
       );
     }
-    await act(async () => root.render(<Harness />));
+    await view.render(<Harness />);
     await write("Review this");
     const picker =
-      container.querySelector<HTMLInputElement>("input[type=file]")!;
+      view.container.querySelector<HTMLInputElement>("input[type=file]")!;
     await act(async () => {
       Object.defineProperty(picker, "files", { value: [file] });
       picker.dispatchEvent(new Event("change", { bubbles: true }));
     });
     expect(sendButton().disabled).toBe(true);
     await act(async () => finish(attachment));
-    expect(container.textContent).toContain("report.txt");
+    expect(view.container.textContent).toContain("report.txt");
     expect(sendButton().disabled).toBe(false);
     await act(async () => sendButton().click());
     expect(send).toHaveBeenCalledWith(
       "Review this\n\n[report.txt](wegent://attachments/a1)",
     );
-    expect(container.textContent).not.toContain("report.txt");
+    expect(view.container.textContent).not.toContain("report.txt");
   });
 
   it("keeps an attachment when storage deletion fails and permits retry", async () => {
@@ -221,42 +188,40 @@ describe("shared desktop reply composer", () => {
         />
       );
     }
-    await act(async () => root.render(<Harness />));
+    await view.render(<Harness />);
     const picker =
-      container.querySelector<HTMLInputElement>("input[type=file]")!;
+      view.container.querySelector<HTMLInputElement>("input[type=file]")!;
     await act(async () => {
       Object.defineProperty(picker, "files", { value: [file] });
       picker.dispatchEvent(new Event("change", { bubbles: true }));
     });
     const removeButton = () =>
-      container.querySelector<HTMLButtonElement>(
+      view.container.querySelector<HTMLButtonElement>(
         '[aria-label="Remove attachment"]',
       )!;
     await act(async () => removeButton().click());
-    expect(container.querySelector("[role=alert]")?.textContent).toBe(
+    expect(view.container.querySelector("[role=alert]")?.textContent).toBe(
       "delete failed",
     );
     expect(removeButton()).not.toBeNull();
     await act(async () => removeButton().click());
     expect(removeButton()).toBeNull();
-    expect(container.querySelector("[role=alert]")).toBeNull();
+    expect(view.container.querySelector("[role=alert]")).toBeNull();
   });
 
   it("writes a picked member as a reference and sends its plain text and target", async () => {
     const send = vi.fn().mockResolvedValue({ ok: true });
     await mount({ attachments: undefined });
-    await act(async () =>
-      root.render(
-        <IssueThreadReplyComposer
-          rootId="root"
-          disabled={false}
-          labels={labels}
-          translate={translate}
-          inputRef={input}
-          mentionCandidates={mentionCandidates}
-          onSend={send}
-        />,
-      ),
+    await view.render(
+      <IssueThreadReplyComposer
+        rootId="root"
+        disabled={false}
+        labels={labels}
+        translate={translate}
+        inputRef={input}
+        mentionCandidates={mentionCandidates}
+        onSend={send}
+      />,
     );
     await act(async () => input.current!.insertReference("@"));
     await act(async () =>
@@ -274,18 +239,16 @@ describe("shared desktop reply composer", () => {
 
   it("sends no mention once the reference is gone from the draft", async () => {
     const send = vi.fn().mockResolvedValue({ ok: true });
-    await act(async () =>
-      root.render(
-        <IssueThreadReplyComposer
-          rootId="root"
-          disabled={false}
-          labels={labels}
-          translate={translate}
-          inputRef={input}
-          mentionCandidates={mentionCandidates}
-          onSend={send}
-        />,
-      ),
+    await view.render(
+      <IssueThreadReplyComposer
+        rootId="root"
+        disabled={false}
+        labels={labels}
+        translate={translate}
+        inputRef={input}
+        mentionCandidates={mentionCandidates}
+        onSend={send}
+      />,
     );
     await act(async () => input.current!.insertReference("@"));
     await act(async () =>
