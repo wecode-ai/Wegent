@@ -299,13 +299,9 @@ pub(super) fn chat_tool(
     let wire_name = context.wire_name(namespace, name)?;
     if context.is_custom(wire_name) {
         let definition = serde_json::to_string(tool).ok()?;
-        let contract = if name == "apply_patch" {
-            format!("{APPLY_PATCH_OUTPUT_CONTRACT}\n\n")
-        } else {
-            "Put only the custom tool's raw input in the function's `input` field. Do not add Markdown fences or explanatory text.\n\n".to_owned()
-        };
+        let contract = custom_tool_input_contract(name);
         let description =
-            format!("{contract}Original tool definition:\n```json\n{definition}\n```");
+            format!("{contract}\n\nOriginal tool definition:\n```json\n{definition}\n```");
         return Some(json!({
             "type": "function",
             "function": {
