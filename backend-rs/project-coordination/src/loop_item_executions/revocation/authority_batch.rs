@@ -5,6 +5,8 @@
 use super::super::runner_annotation::{DeviceConsent, device_consent, legacy_device};
 use super::super::runner_eligibility::AGENT_COLUMNS;
 use super::{ChatAgentRow, ExecutionRow, QueueExecution, quote_sql_literal};
+use crate::board_snapshot::permissions::project_agent_grant;
+use crate::cloud_projects::members::MembershipRow;
 use crate::loop_item_executions::runner_annotation::IssueMeta;
 use crate::loop_tasks::loop_repository::LoopItemRepository;
 use brz_mysql::{Json, Mysql, MysqlResult};
@@ -221,4 +223,35 @@ async fn sweep_bounds_negative_lookups_and_propagates_read_errors() -> MysqlResu
     }
     assert_eq!(rows.resolve("key", async { Ok(Some(7)) }).await?, Some(&7));
     Ok(())
+}
+
+#[derive(Default)]
+pub(in super::super) struct SweepAgents {
+    pub(in super::super) rows: SweepRows<ChatAgentRow>,
+    pub(in super::super) grants: SweepGrants,
+}
+
+// A project has one active parent. Drop its raw grants if that parent changes.
+// Visibility, legacy authorization and readiness remain per-execution checks.
+#[derive(Default)]
+pub(in super::super) struct SweepGrants {
+    workspace: Option<i64>,
+    rows: SweepRows<MembershipRow>,
+}
+
+impl SweepGrants {
+    pub(in super::super) async fn lookup(
+        &mut self,
+        mysql: &impl Mysql,
+        workspace: i64,
+        agent: &str,
+    ) -> MysqlResult<Option<&MembershipRow>> {
+        if self.workspace != Some(workspace) {
+            self.workspace = Some(workspace);
+            self.rows = SweepRows::default();
+        }
+        self.rows
+            .resolve(agent, project_agent_grant(mysql, workspace, agent))
+            .await
+    }
 }
