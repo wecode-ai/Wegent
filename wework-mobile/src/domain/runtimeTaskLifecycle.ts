@@ -88,7 +88,7 @@ export class RuntimeTaskLifecycleProjection {
     private readonly currentWork?: (deviceId: string) => RuntimeWorkListResponse | undefined
   ) {}
 
-  private readonly backgroundReads = new WeakMap<
+  private readonly workStatuses = new WeakMap<
     RuntimeWorkListResponse,
     {
       version: number
@@ -96,21 +96,21 @@ export class RuntimeTaskLifecycleProjection {
     }
   >()
 
-  recordBackgroundWork(work: RuntimeWorkListResponse, read: WorkRead) {
+  recordWork(work: RuntimeWorkListResponse, read: WorkRead) {
     const running = listedTaskStatuses(work)
-    if (running) this.backgroundReads.set(work, { version: read.version, running })
+    if (running) this.workStatuses.set(work, { version: read.version, running })
     if (this.workReads.get(read.deviceId) === read.confirmations)
       this.workReads.delete(read.deviceId)
   }
 
   copyWorkVersion(previous: RuntimeWorkListResponse, next: RuntimeWorkListResponse) {
-    const read = this.backgroundReads.get(previous)
-    if (read) this.backgroundReads.set(next, read)
+    const read = this.workStatuses.get(previous)
+    if (read) this.workStatuses.set(next, read)
   }
 
-  newerBackgroundStatus(address: RuntimeTaskAddress, version: number) {
+  newerListedStatus(address: RuntimeTaskAddress, version: number) {
     const work = this.currentWork?.(address.deviceId)
-    const read = work && this.backgroundReads.get(work)
+    const read = work && this.workStatuses.get(work)
     return read && read.version > version ? read.running.get(address.taskId) : undefined
   }
 
@@ -144,7 +144,7 @@ export class RuntimeTaskLifecycleProjection {
       if (
         this.statusReads.get(key)?.token !== token ||
         pending ||
-        this.newerBackgroundStatus(address, version) !== undefined ||
+        this.newerListedStatus(address, version) !== undefined ||
         (this.revisionByTask.get(key) ?? 0) > version
       )
         return false
@@ -241,23 +241,16 @@ export class RuntimeTaskLifecycleProjection {
     })
   }
 
-  // Switching sidebars removes the list backing the open conversation. Preserve
-  // its running flag without manufacturing a new turn or superseding pending reads.
-  retainRunning(address: RuntimeTaskAddress, listed: RuntimeTaskSummary | undefined) {
-    const key = runtimeTaskKey(address)
-    return (
-      listed?.running === true &&
-      !this.runningByTask.has(key) &&
-      this.setRunning(address.deviceId, key, true)
-    )
-  }
-
   runningOverride(key: string) {
     return this.runningByTask.get(key)
   }
 
-  isRunning(key: string, task?: RuntimeTaskSummary) {
-    return projectedRuntimeTaskRunning(task, this.runningByTask.get(key))
+  isRunning(key: string, task?: RuntimeTaskSummary, open?: RuntimeTaskAddress | null) {
+    const projected = this.runningByTask.get(key)
+    if (task || projected !== undefined || !open || runtimeTaskKey(open) !== key)
+      return projectedRuntimeTaskRunning(task, projected)
+    // The active conversation may outlive its sidebar selection.
+    return this.newerListedStatus(open, 0) === true
   }
 
   // An asynchronous answer can finish before its acceptance arrives.

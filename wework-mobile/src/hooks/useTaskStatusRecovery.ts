@@ -66,7 +66,11 @@ export function useTaskStatusRecovery(options: {
         (!latest.current.tasks.has(key) && !(visible && selected === currentAddress.current))
       )
         return
-      const wasRunning = lifecycle.isRunning(key, latest.current.tasks.get(key)?.task)
+      const wasRunning = lifecycle.isRunning(
+        key,
+        latest.current.tasks.get(key)?.task,
+        latest.current.currentAddress.current
+      )
       if (!apply(task.running, wasRunning)) return
       applied()
       recordMobileDiagnostic('[MobileRuntime] Task status corrected', () => ({
@@ -107,7 +111,11 @@ export function useTaskStatusRecovery(options: {
             changed.delete(key) &&
             !controller.signal.aborted &&
             version === lifecycle.statusVersion(key) &&
-            lifecycle.isRunning(key, latest.current.tasks.get(key)?.task)
+            lifecycle.isRunning(
+              key,
+              latest.current.tasks.get(key)?.task,
+              latest.current.currentAddress.current
+            )
           ) {
             trailing.add(key)
             if (!repeated) waiting.add(key)
@@ -243,7 +251,11 @@ export function useTaskStatusRecovery(options: {
         return
       }
       if (
-        lifecycle.isRunning(watching, latest.current.tasks.get(watching)?.task) &&
+        lifecycle.isRunning(
+          watching,
+          latest.current.tasks.get(watching)?.task,
+          latest.current.currentAddress.current
+        ) &&
         recovery.silent(watching, checkSilence)
       )
         return

@@ -70,7 +70,8 @@ export function useRuntimeWorkLists({
   const commitDeviceWork = useCallback(
     async (deviceId: string, nextWork: RuntimeWorkListResponse, read?: WorkRead) => {
       const previous = workByDeviceRef.current[deviceId]
-      if (!read && previous) lifecycle.copyWorkVersion(previous, nextWork)
+      if (read) lifecycle.recordWork(nextWork, read)
+      else if (previous) lifecycle.copyWorkVersion(previous, nextWork)
       workByDeviceRef.current = { ...workByDeviceRef.current, [deviceId]: nextWork }
       if (allDevicesSelectedRef.current) {
         const merged = mergeRuntimeWorkForDevices(
@@ -85,8 +86,6 @@ export function useRuntimeWorkLists({
         workRef.current = nextWork
         setWork(nextWork)
         if (read && lifecycle.syncWork(nextWork, read)) publishTaskLifecycle()
-      } else if (read) {
-        lifecycle.recordBackgroundWork(nextWork, read)
       }
       void persistCache().catch(cause =>
         recordMobileDiagnosticFailure('Failed to cache device work', cause)

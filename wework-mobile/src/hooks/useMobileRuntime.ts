@@ -21,7 +21,6 @@ import { attachmentFallbackMessage } from '@/domain/runtimeUserMessage'
 import { isPhoneLocalDeviceId } from '@/domain/phoneDeviceId'
 import { resolveMobileWorkspaceFileTarget } from '@/domain/mobileFileTarget'
 import {
-  projectedRuntimeTaskRunning,
   RuntimeTaskLifecycleProjection,
   runtimeTaskKey,
   runtimeTranscriptKey,
@@ -312,7 +311,7 @@ export function useMobileRuntime(
     [reportTranscriptFailure]
   )
   const currentTaskRunning = currentAddress
-    ? projectedRuntimeTaskRunning(currentTask, taskRunningByKey.get(runtimeTaskKey(currentAddress)))
+    ? lifecycle.isRunning(runtimeTaskKey(currentAddress), currentTask, currentAddress)
     : false
   const currentTaskStopping = currentAddress
     ? stoppingTaskKey === runtimeTaskKey(currentAddress)
@@ -346,19 +345,15 @@ export function useMobileRuntime(
       const observation = lifecycle.transcriptRequested(address)
       return (transcript: RuntimeTranscriptResponse) => {
         clearFailure(`transcript:${key}`)
-        // Only a history response overtaken by a hidden device list needs to consult
-        // that snapshot. Never publish a hidden list as a terminal event for a queue.
+        // Keep the messages, but never turn an older history response into a status event.
         const current = currentAddressRef.current
-        let running = transcript.running
-        const listed = lifecycle.newerBackgroundStatus(address, observation.requestId)
-        if (typeof running === 'boolean' && listed !== undefined) {
-          const open = current && runtimeTaskKey(current) === observation.key
-          running =
-            open && lifecycle.runningOverride(observation.key) === undefined ? listed : undefined
-        }
+        const running =
+          lifecycle.newerListedStatus(address, observation.requestId) === undefined
+            ? transcript.running
+            : undefined
         const becameIdle =
           running === false &&
-          lifecycle.isRunning(observation.key, tasksRef.current.get(observation.key)?.task)
+          lifecycle.isRunning(observation.key, tasksRef.current.get(observation.key)?.task, current)
         const projectionChanged =
           typeof running === 'boolean' && lifecycle.transcriptReceived(observation, running)
         if (running === true && projectionChanged) clearMobileTaskOutcome(address)
@@ -440,7 +435,10 @@ export function useMobileRuntime(
         return false
       const result = await reloadTranscript(address, 'manual')
       const key = runtimeTaskKey(address)
-      return result?.running === false && !lifecycle.isRunning(key, tasksRef.current.get(key)?.task)
+      return (
+        result?.running === false &&
+        !lifecycle.isRunning(key, tasksRef.current.get(key)?.task, currentAddressRef.current)
+      )
     },
     [lifecycle, reloadTranscript]
   )
@@ -455,7 +453,11 @@ export function useMobileRuntime(
     readTurn: address => {
       const key = runtimeTaskKey(address)
       return {
-        running: lifecycle.isRunning(key, tasksRef.current.get(key)?.task),
+        running: lifecycle.isRunning(
+          key,
+          tasksRef.current.get(key)?.task,
+          currentAddressRef.current
+        ),
         subtaskId: lifecycle.activeSubtaskId(address),
       }
     },
@@ -484,14 +486,6 @@ export function useMobileRuntime(
 
   const publishSelectedDevice = useCallback(
     (deviceId: string | null, preferredDeviceId: string | null = deviceId) => {
-      const active = currentAddressRef.current
-      if (
-        active &&
-        active.deviceId !== deviceId &&
-        (allDevicesSelectedRef.current || active.deviceId === selectedDeviceIdRef.current) &&
-        lifecycle.retainRunning(active, tasksRef.current.get(runtimeTaskKey(active))?.task)
-      )
-        publishTaskLifecycle()
       allDevicesSelectedRef.current = false
       setAllDevicesSelected(false)
       preferredDeviceIdRef.current = preferredDeviceId
@@ -509,7 +503,7 @@ export function useMobileRuntime(
       )
       return nextWork
     },
-    [lifecycle, persistCache, publishTaskLifecycle]
+    [persistCache]
   )
 
   const publishAllDevices = useCallback(
