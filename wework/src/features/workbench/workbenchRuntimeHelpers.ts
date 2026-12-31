@@ -449,6 +449,18 @@ export function updateRuntimeWorkTaskPinned(
 
 // Sidebar presentation uses only the owner identity. Transport aliases must
 // neither acknowledge a pending write nor override a different owner's pin.
+export function hasSidebarPinTarget(
+  work: RuntimeWorkListResponse | null | undefined,
+  request: PinIdentity,
+  visible: (workspace: RuntimeDeviceWorkspace, task: RuntimeTaskSummary, isChat: boolean) => boolean
+) {
+  if (!work) return false
+  for (const { workspace, taskIndex, projectIndex } of pinTargets(work, request, 'sidebar')) {
+    if (visible(workspace, workspace.tasks[taskIndex], projectIndex === null)) return true
+  }
+  return false
+}
+
 export function readSidebarPins(
   work: RuntimeWorkListResponse | null | undefined,
   pending: ReadonlyMap<string, PinIdentity>

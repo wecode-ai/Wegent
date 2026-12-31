@@ -22,7 +22,7 @@ import {
   getRuntimeTaskReminderItemKey,
   getRuntimeTaskReminderKey,
 } from '@/features/workbench/runtimeTaskReminders'
-import { getRuntimeTaskThreadId } from '@/features/workbench/workbenchRuntimeHelpers'
+import { hasSidebarPinTarget } from '@/features/workbench/workbenchRuntimeHelpers'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
 import {
   useRuntimeTaskLifecycleReadStore,
@@ -64,6 +64,8 @@ import {
   getRuntimeTaskAddress,
   getRuntimeSidebarTaskItems,
   isRuntimeTaskSelected,
+  isRuntimeSidebarTaskVisible,
+  isRuntimeChatWorkspace,
 } from './runtimeTaskSidebarHelpers'
 import { useDesktopSidebarDelegation } from './useSidebarDelegationExpansion'
 import {
@@ -263,7 +265,6 @@ export function useDesktopSidebarModel({
   const { runningTaskKeys, waitingTaskKeys } = useRuntimeTaskSidebarSnapshot(priorityFilterActive)
   const {
     sidebarStateDeviceId,
-    sidebarRuntimeProjectSource,
     allSidebarRuntimeProjects,
     sidebarRuntimeProjects,
     sidebarStatusProjects,
@@ -467,24 +468,13 @@ export function useDesktopSidebarModel({
 
   const setRuntimeTaskPinnedOptimistically = useStableEvent(async (data: RuntimeTaskPinRequest) => {
     if (!onSetRuntimeTaskPinned) return
-    const projectTask = sidebarRuntimeProjectSource
-      .flatMap(projectWork =>
-        getRuntimeSidebarTaskItems(projectWork.deviceWorkspaces).map(item => ({
-          ...item,
-          stateDeviceId: projectWork.project.stateDeviceId ?? item.workspace.deviceId,
-        }))
-      )
-      .find(
-        ({ stateDeviceId, task }) =>
-          stateDeviceId === data.deviceId && getRuntimeTaskThreadId(task) === data.threadId
-      )
-    const runtimeTask =
-      projectTask ??
-      chatTaskItems.find(
-        ({ workspace, task }) =>
-          workspace.deviceId === data.deviceId && getRuntimeTaskThreadId(task) === data.threadId
-      )
-    if (!runtimeTask) {
+    const listed = hasSidebarPinTarget(
+      runtimeWork,
+      data,
+      (workspace, task, isChat) =>
+        (!isChat || isRuntimeChatWorkspace(workspace)) && isRuntimeSidebarTaskVisible(task)
+    )
+    if (!listed) {
       await onSetRuntimeTaskPinned(data)
       return
     }

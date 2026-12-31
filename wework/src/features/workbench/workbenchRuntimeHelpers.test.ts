@@ -1,3 +1,10 @@
+import {
+  getRuntimeChatSidebarTaskItems,
+  getRuntimeSidebarTaskItems,
+  groupSidebarTasksByPin,
+  isRuntimeChatWorkspace,
+  isRuntimeSidebarTaskVisible,
+} from '@/components/layout/runtimeTaskSidebarHelpers'
 import type { RuntimeWorkListResponse } from '@/types/api'
 import {
   findRuntimeProjectWorkByUiId,
@@ -17,6 +24,7 @@ import {
   MAX_RUNTIME_TASK_TITLE_LENGTH,
   projectTaskAddresses,
   projectSidebarPin,
+  hasSidebarPinTarget,
   readSidebarPins,
   readLastProjectId,
   removeRuntimeTasks,
@@ -349,6 +357,68 @@ describe('workbenchRuntimeHelpers', () => {
       threadId: 'development-thread',
       runtimeHandle: { threadId: 'development-thread' },
     })
+  })
+
+  test('projects pin changes on the existing queue order without modifying older rows', () => {
+    const task = (i: number) => ({
+      taskId: 't' + i,
+      threadId: 't' + i,
+      runtime: 'codex',
+      title: 'Task',
+      updatedAt: '2025-01-01T00:00:00Z',
+      pinned: i === 0 || i === 4,
+    })
+    const ws = {
+      workspaceKind: 'chat' as const,
+      deviceId: 'device',
+      workspacePath: '/chat',
+      available: true,
+      tasks: Array.from({ length: 6 }, (_, i) => task(i)),
+    }
+    const nonChat = { ...ws, workspaceKind: undefined, workspacePath: '/project', tasks: [task(6)] }
+    const work: RuntimeWorkListResponse = { projects: [], chats: [ws, nonChat], totalTasks: 7 }
+    const original = getRuntimeChatSidebarTaskItems(work.chats)
+    expect(original).toHaveLength(6)
+    const request = { deviceId: 'device', threadId: 't6', pinned: true }
+    expect(
+      hasSidebarPinTarget(
+        work,
+        request,
+        (workspace, row, chat) =>
+          (!chat || isRuntimeChatWorkspace(workspace)) && isRuntimeSidebarTaskVisible(row)
+      )
+    ).toBe(false)
+    let current = work
+    for (const [id, pinned] of [
+      [1, true],
+      [2, true],
+      [1, false],
+      [0, false],
+      [0, true],
+      [1, true],
+      [5, true],
+      [2, false],
+      [6, true],
+    ] as const) {
+      current = updateRuntimeWorkTaskPinned(current, { ...request, threadId: 't' + id, pinned })!
+      const items = getRuntimeChatSidebarTaskItems(current.chats)
+      const { pinnedItems, unpinnedItems } = groupSidebarTasksByPin(items)
+      const reference = getRuntimeChatSidebarTaskItems(
+        current.chats.map(w => ({ ...w, tasks: w.tasks.slice() }))
+      )
+      expect(items.map(x => x.task)).toEqual(reference.map(x => x.task))
+      expect(pinnedItems).toEqual(items.filter(x => x.task.pinned))
+      expect(unpinnedItems.slice()).toEqual(items.filter(x => !x.task.pinned))
+      for (const row of [...pinnedItems, ...unpinnedItems]) {
+        expect(row.workspace).toBe(current.chats[0])
+        expect(items).toContain(row)
+      }
+      expect(getRuntimeSidebarTaskItems(current.chats)).toHaveLength(7)
+    }
+    expect(groupSidebarTasksByPin(original).pinnedItems.map(row => row.task.taskId)).toEqual([
+      't0',
+      't4',
+    ])
   })
 
   test('keeps sidebar pins scoped to the owner and retains earlier snapshots across a handoff', () => {

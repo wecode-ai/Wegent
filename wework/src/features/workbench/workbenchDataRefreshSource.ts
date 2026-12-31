@@ -1,3 +1,4 @@
+import { replacePinRow } from './pinSnapshot'
 import { getDesktopE2ERuntimeConfig } from '@/e2e/runtime-config'
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import { updateRuntimeWorkProject, type RuntimeProjectUpdate } from '@/lib/runtime-project-update'
@@ -188,8 +189,8 @@ function createLocalRuntimeWorkProjection() {
       const entries = byWorkspace.get(workspace)!
       const indexes = changes.get(entries)
       if (!indexes) return workspace
-      const tasks = workspace.tasks.slice()
-      for (const index of indexes) tasks[index] = entries[index].current
+      let tasks = workspace.tasks
+      for (const index of indexes) tasks = replacePinRow(tasks, index, entries[index].current)
       const next = { ...workspace, tasks }
       pins.changed(workspace, next, [...indexes], p, w)
       byWorkspace.set(next, entries)

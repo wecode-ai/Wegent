@@ -1,7 +1,7 @@
 import { BTreeEx } from 'sorted-btree/extended/index.js'
 
-// Renderer-only immutable views. Keep the original dense array and one persistent
-// set of replacements, never a chain of snapshots retaining intermediate states.
+// These immutable views stay in the renderer. Keep a dense base and one
+// persistent set of row replacements, never a chain of earlier snapshots.
 interface Snapshot<T> {
   base: T[]
   edits: BTreeEx<number, T>
@@ -9,24 +9,43 @@ interface Snapshot<T> {
 
 const snapshots = new WeakMap<object, Snapshot<unknown>>()
 
-export function replacePinRow<T extends object>(rows: T[], index: number, value: T): T[] {
-  if (rows[index] === value) return rows
-  const snapshot = snapshots.get(rows) as Snapshot<T> | undefined
-  const base = snapshot?.base ?? rows
-  const edits = snapshot?.edits.clone() ?? new BTreeEx<number, T>()
-  if (value === base[index]) edits.delete(index)
-  else edits.set(index, value)
-  if (!edits.size) return base
+export function pinChanges<T>(rows: T[]) {
+  return snapshots.get(rows) as Snapshot<T> | undefined
+}
 
-  // Use a separate array target so even frozen inputs remain valid snapshots.
+function rowIndex(key: PropertyKey, length: number) {
+  if (typeof key !== 'string') return -1
+  const index = Number(key)
+  return Number.isInteger(index) && index >= 0 && index < length && String(index) === key
+    ? index
+    : -1
+}
+
+// A separate array target supports frozen inputs and unchanged array readers.
+// Never expose the mutable base through a callback or a write to the view.
+export function indexedRows<T>(
+  length: number,
+  read: (index: number) => T,
+  source?: Snapshot<T>
+): T[] {
   const target: T[] = []
   const result: T[] = new Proxy(target, {
     get(_, key, receiver) {
-      if (key === 'forEach') {
+      if (key === 'length') return length
+      if (source && key === 'slice')
+        return (...args: [number?, number?]) => {
+          if (args.length) return Array.prototype.slice.apply(result, args)
+          const copy = source.base.slice()
+          source.edits.forEach((value, index) => {
+            copy[index] = value
+          })
+          return copy
+        }
+      if (source && key === 'forEach') {
         return (visit: (row: T, index: number, rows: T[]) => void, context?: unknown) => {
-          const changes = edits.entries()
+          const changes = source.edits.entries()
           let next = changes.next()
-          base.forEach((row, i) => {
+          source.base.forEach((row, i) => {
             if (!next.done && next.value[0] === i) {
               row = next.value[1]
               next = changes.next()
@@ -35,24 +54,17 @@ export function replacePinRow<T extends object>(rows: T[], index: number, value:
           })
         }
       }
-      if (typeof key === 'string' && String(Number(key)) === key) {
-        const edit = edits.get(Number(key))
-        if (edit !== undefined) return edit
-      }
-      return Reflect.get(base, key, receiver)
+      const index = rowIndex(key, length)
+      return index < 0 ? Reflect.get(target, key, receiver) : read(index)
     },
-    has: (_, key) => Reflect.has(base, key),
-    ownKeys: () => Reflect.ownKeys(base),
+    has: (_, key) => rowIndex(key, length) >= 0 || Reflect.has(target, key),
+    ownKeys: () => [...Array.from({ length }, (_, i) => String(i)), 'length'],
     getOwnPropertyDescriptor(_, key) {
       if (key === 'length')
-        return { ...Reflect.getOwnPropertyDescriptor(target, key), value: base.length }
-      if (!Object.hasOwn(base, key)) return undefined
-      return {
-        configurable: true,
-        enumerable: true,
-        writable: false,
-        value: Reflect.get(result, key),
-      }
+        return { ...Reflect.getOwnPropertyDescriptor(target, key), value: length }
+      const index = rowIndex(key, length)
+      if (index < 0) return undefined
+      return { configurable: true, enumerable: true, writable: false, value: read(index) }
     },
     set: () => false,
     deleteProperty: () => false,
@@ -60,6 +72,19 @@ export function replacePinRow<T extends object>(rows: T[], index: number, value:
     preventExtensions: () => false,
     setPrototypeOf: () => false,
   })
-  snapshots.set(result, { base, edits } as Snapshot<unknown>)
+  return result
+}
+
+export function replacePinRow<T extends object>(rows: T[], index: number, value: T): T[] {
+  if (rows[index] === value) return rows
+  const snapshot = pinChanges(rows)
+  const base = snapshot?.base ?? rows
+  const edits = snapshot?.edits.clone() ?? new BTreeEx<number, T>()
+  if (value === base[index]) edits.delete(index)
+  else edits.set(index, value)
+  if (!edits.size) return base
+  const source = { base, edits }
+  const result = indexedRows(base.length, i => edits.get(i) ?? base[i], source)
+  snapshots.set(result, source as Snapshot<unknown>)
   return result
 }

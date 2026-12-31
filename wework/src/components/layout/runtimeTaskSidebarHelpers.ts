@@ -1,3 +1,4 @@
+import { indexedRows, pinChanges } from '@/features/workbench/pinSnapshot'
 import {
   isRuntimeTaskQueued,
   RUNTIME_PROJECT_TASK_PREVIEW_LIMIT,
@@ -95,7 +96,7 @@ function sortQueuedTasksWithinRecencyOrder<T>(
   getTask: (item: T) => RuntimeTaskSummary,
   getQueueKey: (item: T) => string
 ) {
-  const sorted = [...items].sort((left, right) =>
+  const sorted = items.sort((left, right) =>
     compareRuntimeTasks(getTask(left), getTask(right), getQueueKey(left) === getQueueKey(right))
   )
   const queues = new Map<string, T[]>()
@@ -133,42 +134,121 @@ export function getRuntimeTaskRuntimeLabel(runtime: string) {
   return getRuntimeProviderLabel(runtime)
 }
 
-// Workbench inventory updates replace workspace snapshots. Share the derived order
-// across the sidebar, task reminders and tray for the lifetime of that snapshot.
+// Pins do not change recency, queue order or visibility. Sort a new inventory
+// once and retain both directions of the position mapping for pin-only views.
+interface SidebarOrder {
+  rows: { workspaceIndex: number; taskIndex: number }[]
+  ranks: number[][]
+  pinned: number[]
+}
 const sidebarItems = new WeakMap<RuntimeDeviceWorkspace[], RuntimeSidebarTaskItem[]>()
 const chatItems = new WeakMap<RuntimeDeviceWorkspace[], RuntimeSidebarTaskItem[]>()
+const orders = new WeakMap<RuntimeSidebarTaskItem[], SidebarOrder>()
+
+function orderSidebarRows(workspaces: RuntimeDeviceWorkspace[], chatsOnly: boolean) {
+  const rows: { workspaceIndex: number; taskIndex: number; item: RuntimeSidebarTaskItem }[] = []
+  const ranks: number[][] = []
+  workspaces.forEach((workspace, workspaceIndex) => {
+    if (chatsOnly && !isRuntimeChatWorkspace(workspace)) return
+    ranks[workspaceIndex] = []
+    workspace.tasks.forEach((task, taskIndex) => {
+      if (isRuntimeSidebarTaskVisible(task))
+        rows.push({ workspaceIndex, taskIndex, item: { workspace, task } })
+    })
+  })
+  const sorted = sortQueuedTasksWithinRecencyOrder(
+    rows,
+    row => row.item.task,
+    row => row.item.workspace.deviceId
+  )
+  const pinned: number[] = []
+  const items = sorted.map(({ workspaceIndex, taskIndex, item }, rank) => {
+    ranks[workspaceIndex][taskIndex] = rank
+    if (item.task.pinned) pinned.push(rank)
+    return item
+  })
+  orders.set(items, { rows: sorted, ranks, pinned })
+  return items
+}
+
+// The regular row at offset i skips the pins whose preceding regular count is <= i.
+function regularRank(pinned: number[], i: number) {
+  let low = 0,
+    high = pinned.length
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2)
+    if (pinned[mid] - mid <= i) low = mid + 1
+    else high = mid
+  }
+  return low + i
+}
+
+function projectSidebarRows(
+  workspaces: RuntimeDeviceWorkspace[],
+  chatsOnly: boolean
+): RuntimeSidebarTaskItem[] {
+  const cache = chatsOnly ? chatItems : sidebarItems
+  const cached = cache.get(workspaces)
+  if (cached) return cached
+  const changes = pinChanges(workspaces)
+  if (!changes) {
+    const items = orderSidebarRows(workspaces, chatsOnly)
+    cache.set(workspaces, items)
+    return items
+  }
+  const base = projectSidebarRows(changes.base, chatsOnly)
+  const { rows, ranks, pinned } = orders.get(base)!
+  const pins = new Set(pinned)
+  for (const [workspaceIndex, workspace] of changes.edits.entries()) {
+    const positions = ranks[workspaceIndex]
+    if (!positions) continue
+    for (const [taskIndex, task] of pinChanges(workspace.tasks)!.edits.entries()) {
+      const rank = positions[taskIndex]
+      if (rank === undefined) continue
+      if (task.pinned) pins.add(rank)
+      else pins.delete(rank)
+    }
+  }
+  const positions = [...pins].sort((a, b) => a - b)
+  // Rows are identity keys for visibility and drag. Resolve a row only on
+  // demand and share it between the sorted, pinned and regular views.
+  const resolved = new Map<number, RuntimeSidebarTaskItem>()
+  const itemAt = (rank: number) => {
+    const prior = resolved.get(rank)
+    if (prior) return prior
+    const { workspaceIndex, taskIndex } = rows[rank]
+    const workspace = workspaces[workspaceIndex]
+    if (workspace === base[rank].workspace) return base[rank]
+    const item = { workspace, task: workspace.tasks[taskIndex] }
+    resolved.set(rank, item)
+    return item
+  }
+  const items = indexedRows(base.length, itemAt)
+  byTaskPin.set(items, {
+    pinnedItems: positions.map(itemAt),
+    unpinnedItems: indexedRows(base.length - positions.length, i =>
+      itemAt(regularRank(positions, i))
+    ),
+  })
+  cache.set(workspaces, items)
+  return items
+}
 
 export function getRuntimeSidebarTaskItems(
   workspaces: RuntimeDeviceWorkspace[] = []
 ): RuntimeSidebarTaskItem[] {
-  const cached = sidebarItems.get(workspaces)
-  if (cached) return cached
-  const items = sortRuntimeTaskItems(
-    workspaces.flatMap(workspace =>
-      workspace.tasks.filter(isRuntimeSidebarTaskVisible).map(task => ({ workspace, task }))
-    )
-  )
-  sidebarItems.set(workspaces, items)
-  return items
+  return projectSidebarRows(workspaces, false)
 }
 
 export function getRuntimeChatSidebarTaskItems(
   workspaces: RuntimeDeviceWorkspace[] = []
 ): RuntimeSidebarTaskItem[] {
-  const cached = chatItems.get(workspaces)
-  if (cached) return cached
-  const items = getRuntimeSidebarTaskItems(
-    workspaces.every(isRuntimeChatWorkspace)
-      ? workspaces
-      : workspaces.filter(isRuntimeChatWorkspace)
-  )
-  chatItems.set(workspaces, items)
-  return items
+  return projectSidebarRows(workspaces, true)
 }
 
 export function sortRuntimeTaskItems(items: RuntimeSidebarTaskItem[]) {
   return sortQueuedTasksWithinRecencyOrder(
-    items,
+    [...items],
     item => item.task,
     item => item.workspace.deviceId
   )
