@@ -2801,6 +2801,11 @@ describe('creating a conversation on the only computer', () => {
           await state.refreshDevices()
         })
         expect(state.taskRunningByKey.get(runtimeTaskKey(item.address))).not.toBe(true)
+        const settled = state.taskRunningByKey
+        await act(async () => {
+          await state.refreshDevices()
+        })
+        expect(state.taskRunningByKey).toBe(settled)
       }
       expect(stopped).toHaveBeenCalledWith(item.address, 'cancelled')
       unsubscribe()

@@ -203,8 +203,11 @@ export class RuntimeTaskLifecycleProjection {
     if (this.statusReads.get(key)?.token === token) this.statusReads.delete(key)
   }
 
+  private runningSnapshot?: ReadonlyMap<string, boolean>
+
   snapshot(): ReadonlyMap<string, boolean> {
-    return new Map(this.runningByTask)
+    this.runningSnapshot ??= new Map(this.runningByTask)
+    return this.runningSnapshot
   }
 
   readonly subscribeRunning = (listener: RunningListener) => {
@@ -216,6 +219,7 @@ export class RuntimeTaskLifecycleProjection {
 
   private setRunning(deviceId: string, key: string, running: boolean | undefined) {
     if (this.runningByTask.get(key) === running) return false
+    this.runningSnapshot = undefined
     if (running === undefined) this.runningByTask.delete(key)
     else this.runningByTask.set(key, running)
     const active = this.runningOverrides.get(deviceId)
