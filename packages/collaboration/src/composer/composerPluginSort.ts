@@ -1,4 +1,4 @@
-import { getPluginUseCount30d } from './pluginUsage'
+import { createPluginUsageReader } from './pluginUsage'
 import type { LocalDeviceApp } from '@wegent/chat-core/runtime-composer-catalog'
 import { displayAppName } from './composerMentionCandidates'
 
@@ -22,25 +22,25 @@ export function readRecentPluginAppIds(): Map<string, number> {
  * then recent picker selection, then display name.
  * Usage keys match mention display names recorded by recordPluginUsageFromInput.
  */
-export function compareComposerPluginsByUsage(
-  left: LocalDeviceApp,
-  right: LocalDeviceApp,
-  recentIds: Map<string, number> = readRecentPluginAppIds()
-): number {
-  const leftCount = getPluginUseCount30d(displayAppName(left))
-  const rightCount = getPluginUseCount30d(displayAppName(right))
-  if (leftCount !== rightCount) return rightCount - leftCount
+export function createComposerPluginComparator(recentIds?: Map<string, number>) {
+  let count: ReturnType<typeof createPluginUsageReader> | undefined
+  return (left: LocalDeviceApp, right: LocalDeviceApp): number => {
+    count ??= createPluginUsageReader()
+    const leftName = displayAppName(left)
+    const rightName = displayAppName(right)
+    const difference = count(rightName) - count(leftName)
+    if (difference) return difference
 
-  const leftRecent = recentIds.get(left.id) ?? Number.MAX_SAFE_INTEGER
-  const rightRecent = recentIds.get(right.id) ?? Number.MAX_SAFE_INTEGER
-  if (leftRecent !== rightRecent) return leftRecent - rightRecent
-
-  return displayAppName(left).localeCompare(displayAppName(right))
+    recentIds ??= readRecentPluginAppIds()
+    const leftRecent = recentIds.get(left.id) ?? Number.MAX_SAFE_INTEGER
+    const rightRecent = recentIds.get(right.id) ?? Number.MAX_SAFE_INTEGER
+    return leftRecent - rightRecent || leftName.localeCompare(rightName)
+  }
 }
 
 export function sortComposerPluginsByUsage(
   apps: LocalDeviceApp[],
-  recentIds: Map<string, number> = readRecentPluginAppIds()
+  recentIds?: Map<string, number>
 ): LocalDeviceApp[] {
-  return [...apps].sort((left, right) => compareComposerPluginsByUsage(left, right, recentIds))
+  return [...apps].sort(createComposerPluginComparator(recentIds))
 }

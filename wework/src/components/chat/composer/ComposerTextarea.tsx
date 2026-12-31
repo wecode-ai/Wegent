@@ -27,7 +27,7 @@ import {
 } from './desktopComposerServices'
 import { useDesktopComposerBindings } from './useDesktopComposerBindings'
 import { useDesktopComposerContributions } from './useDesktopComposerContributions'
-import { compareComposerPluginsByUsage } from './composerPluginSort'
+import { createComposerPluginComparator } from './composerPluginSort'
 import { ComposerPluginIcon } from './ComposerPluginIcon'
 import { debugComposerEvent } from './composerDebug'
 import { DesktopToolServices } from '../DesktopToolServices'
@@ -134,7 +134,7 @@ export const ComposerTextarea = forwardRef<ComposerInputHandle, ComposerTextarea
           getExecutionMentionCatalog={catalog.getExecutionMentionCatalog}
           editorServices={editorServices}
           transferServices={desktopComposerTransferServices}
-          compareApps={compareComposerPluginsByUsage}
+          createAppComparator={createComposerPluginComparator}
           resolveAppLogo={resolveAppLogo}
           onSelectApp={(title, app) => showTrialGuide?.(title, app)}
           onOpenMarketplace={

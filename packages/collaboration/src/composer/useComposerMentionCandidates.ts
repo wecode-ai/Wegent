@@ -32,7 +32,7 @@ export function useComposerMentionCandidates<Project = unknown, Conversation = u
   cloudSource: ComposerCloudMentionSource<Project> | undefined,
   conversationCandidates: ComposerConversationMentionCandidate<Conversation>[] = EMPTY_CANDIDATES,
   t: CollaborationTranslate,
-  compareApps?: (left: LocalDeviceApp, right: LocalDeviceApp) => number
+  createAppComparator?: () => (left: LocalDeviceApp, right: LocalDeviceApp) => number
 ) {
   const cloud = query.trim() ? cloudSource : undefined
   const snapshot = useSyncExternalStore(
@@ -43,7 +43,7 @@ export function useComposerMentionCandidates<Project = unknown, Conversation = u
   const groups = snapshot?.groups ?? EMPTY_CANDIDATES
   const appCandidates = useMemo<ComposerAppMentionCandidate[]>(() => {
     const orderedApps = [...apps].sort(
-      compareApps ?? ((left, right) => displayAppName(left).localeCompare(displayAppName(right)))
+      createAppComparator?.() ?? ((left, right) => displayAppName(left).localeCompare(displayAppName(right)))
     )
     return orderedApps.map(app => {
       const pluginNames = app.pluginDisplayNames ?? []
@@ -65,7 +65,7 @@ export function useComposerMentionCandidates<Project = unknown, Conversation = u
         app,
       }
     })
-  }, [apps, t, compareApps])
+  }, [apps, t, createAppComparator])
   const skillCandidates = useMemo<ComposerSkillMentionCandidate[]>(
     () =>
       dedupeLocalSkills(skills).map(skill => {
