@@ -526,22 +526,17 @@ async fn verify_session_user(
     mysql: &brz_mysql::MysqlService,
     token: &str,
 ) -> AuthResult<DownloadUser> {
-    let user_name = crate::auth::decode_session_claims(auth, token)
-        .and_then(|claims| claims.username())
+    let claims = crate::auth::decode_session_claims(auth, token)
         .ok_or_else(AuthRejection::invalid_credentials)?;
-    let owner: Option<OwnerRecord> = mysql
-        .fetch_optional(
-            format!("SELECT {USER_COLUMNS} \nFROM users \nWHERE users.user_name = ? \n LIMIT 1"),
-            (user_name.as_str(),),
-        )
+    let owner = crate::auth::session_identity_by_claims(mysql, &claims)
         .await
         .map_err(|error| {
             tracing::warn!(%error, "session user lookup fell through to the task token");
             AuthRejection::invalid_credentials()
         })?;
     match owner {
-        Some(owner) if owner.is_active => Ok(DownloadUser {
-            user_id: owner.id,
+        Some(owner) if owner.is_active != 0 => Ok(DownloadUser {
+            user_id: owner.id.into(),
             api_key_id: None,
         }),
         _ => Err(AuthRejection::invalid_credentials()),

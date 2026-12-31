@@ -21,6 +21,7 @@ import {
   Loader2,
   LogOut,
   Settings,
+  UsersRound,
   TriangleAlert,
 } from 'lucide-react'
 import type { ReactNode } from 'react'
@@ -30,6 +31,7 @@ interface DesktopSettingsMenuProps {
   accountTools?: ReactNode
   onOpenSettings: () => void
   onOpenAbout: () => void
+  onOpenImpersonation?: () => void
   onLogout: () => void
   onShowUpdateError: (error: AppUpdateError, retry: () => Promise<void>) => void
   showLogout?: boolean
@@ -39,6 +41,7 @@ export function DesktopSettingsMenu({
   accountTools,
   onOpenSettings,
   onOpenAbout,
+  onOpenImpersonation,
   onLogout,
   onShowUpdateError,
   showLogout,
@@ -191,6 +194,14 @@ export function DesktopSettingsMenu({
       {sources.map(source => (
         <QuotaMenuItem key={source.id} source={source} />
       ))}
+      {onOpenImpersonation && (
+        <SettingsMenuItem
+          testId="impersonation-menu-button"
+          icon={<UsersRound className="size-4 shrink-0 text-text-secondary" />}
+          label={t('impersonation.title')}
+          onClick={onOpenImpersonation}
+        />
+      )}
       {shouldShowLogout ? (
         <SettingsMenuItem
           testId="logout-menu-button"

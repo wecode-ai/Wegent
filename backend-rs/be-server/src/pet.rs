@@ -232,7 +232,7 @@ async fn get_current_user_pet(
     #[header("origin")] origin: Option<&str>,
     #[auth] user: TransactionSessionUser,
 ) -> Response {
-    let (result, lease) = pet(mysql, user.user_name, None).await;
+    let (result, lease) = pet(mysql, user, None).await;
     render_pet_response(result, origin, |bytes| lease.hold(bytes))
 }
 
@@ -243,7 +243,7 @@ async fn update_current_user_pet(
     #[auth] user: TransactionSessionUser,
     body: serde_json::Value,
 ) -> Response {
-    let (result, lease) = pet(mysql, user.user_name, Some(body)).await;
+    let (result, lease) = pet(mysql, user, Some(body)).await;
     render_pet_response(result, origin, |bytes| lease.hold(bytes))
 }
 
@@ -279,14 +279,14 @@ enum PetLookup {
 /// then refreshes the row in the next transaction.
 async fn pet(
     mysql: &MysqlService,
-    user_name: String,
+    session: TransactionSessionUser,
     update: Option<serde_json::Value>,
 ) -> (Result<PetResponse, FastApiError>, ResponseBodyLease) {
     let (lookup, lease) = run_until_response(
         mysql,
         move |tx| {
             Box::pin(async move {
-                let user = session_user_in_transaction(tx, &user_name)
+                let user = session_user_in_transaction(tx, &session)
                     .await
                     .map_err(session_auth_error)?;
                 if let Some(body) = update {

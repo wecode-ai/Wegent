@@ -122,7 +122,7 @@ async fn mutate(
     let (project, saved) = transaction_outcome::run(
         mysql,
         async move |tx| {
-            let user = session_user_in_transaction(tx, &principal.user_name)
+            let user = session_user_in_transaction(tx, &principal)
                 .await
                 .map_err(session_auth_error)?;
             let values = match &op {
@@ -213,7 +213,7 @@ async fn promote_workflow(
     prepare_workflow(&mut values, &workflow)?;
     let project = parse_project_id(project_id)?;
     let response=transaction_outcome::run(&mysql,async move |tx|{
-        let user=session_user_in_transaction(tx,&principal.user_name).await.map_err(session_auth_error)?;
+        let user=session_user_in_transaction(tx,&principal).await.map_err(session_auth_error)?;
         let access=require_role(&TransactionView::new(tx,&state.mysql),project,user.id,"Maintainer").await?;
         let parent=project_row(tx,project,true).await?;
         if parent.version!=version{return Err(FastApiError::detail(StatusCode::CONFLICT,"Cloud project changed"));}

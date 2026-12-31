@@ -47,7 +47,6 @@ use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
-use crate::auth::SessionUser;
 use crate::config::AuthConfig;
 use crate::http_compat::FastApiError;
 use crate::wework_auth_tokens::{access_claims, refresh_claims, sign_approval_token, uuid4_hex};
@@ -490,7 +489,7 @@ async fn approve_wework_auth_session(
     #[inject(redis)] redis: &Option<RedisService>,
     #[inject(auth_config)] auth: &AuthConfig,
     session_id: String,
-    #[auth] user: SessionUser,
+    #[auth] user: wegent_identity::auth::DirectAccountSession,
 ) -> Result<Approval, FastApiError> {
     approve_session(redis.as_ref(), auth, session_id, user.0).await
 }

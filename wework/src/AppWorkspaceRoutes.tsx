@@ -93,6 +93,7 @@ import { createAppRouteSession } from './appRouteSession'
 import { WorkspaceTabsSessionContext } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { useCurrentLocation } from './appLocation'
 import { WEWORK_EMBEDDED_PARAM } from '@wegent/collaboration/workbench-layout'
+import { TEMPORARY_WEGENT_PREFIX } from '../electron/src/shared/browser-open-target'
 
 function buildCloudAppUrl(url: string, token: string | null): string {
   if (!token) return url
@@ -119,9 +120,11 @@ function workspaceTabIframe(
   tab: WorkspaceTab,
   wegentUrl: string | null | undefined,
   harnessApp: HarnessAppInstallation | null,
-  browserLabel: string | undefined
+  browserLabel: string | undefined,
+  cloudBrowserLabel: string | undefined
 ): {
   appKey: string
+  cloud?: boolean
   embeddedBrowserLabel?: string
   embeddedBrowserOwner?: string
   embeddedWorkbench?: boolean
@@ -138,14 +141,22 @@ function workspaceTabIframe(
     const requestedCloudPath = tabPath.slice(appPrefix.length)
     const cloudPath = requestedCloudPath || app.cloudPath || ''
     const destination = `${cloudPath}${tabUrl.search}`
-    let src = app.urlSource === 'cloud-web' ? resolveCloudAppUrl(wegentUrl, destination) : app.url
+    const cloud = app.urlSource === 'cloud-web'
+    let src = cloud ? resolveCloudAppUrl(wegentUrl, destination) : app.url
     if (src && app.embeddedWorkbench) {
       const embedded = new URL(src)
       embedded.searchParams.set(WEWORK_EMBEDDED_PARAM, '1')
       src = embedded.toString()
     }
     return src
-      ? { appKey: app.id, embeddedWorkbench: app.embeddedWorkbench, src, title: app.label }
+      ? {
+          appKey: app.id,
+          cloud,
+          embeddedBrowserLabel: cloud ? cloudBrowserLabel : undefined,
+          embeddedWorkbench: app.embeddedWorkbench,
+          src,
+          title: app.label,
+        }
       : null
   }
   return harnessApp?.webUrl && browserLabel
@@ -278,6 +289,7 @@ function WorkspaceAppContent({
 interface WorkspaceTabSurfaceProps extends WorkspaceRouteProps {
   backdrop?: boolean
   cloudWebUrl: string | null | undefined
+  cloudWebSession?: string
   nativeWorkbenchKind?: 'task' | 'board'
   harnessAppViews?: ReturnType<typeof createAppRouteSession>['harnessAppViews']
 }
@@ -286,6 +298,7 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
   active,
   backdrop,
   cloudWebUrl,
+  cloudWebSession,
   lifecycleStore,
   nativeWorkbenchKind,
   harnessAppViews,
@@ -312,7 +325,16 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
   const harnessAppLaunch = settingsRoute ? null : launch
   const stopped = launch?.status === 'stopped'
   const appView = useHarnessAppView(harnessAppViews, stopped ? null : harnessAppInstallationId)
-  const iframe = workspaceTabIframe(tab, cloudWebUrl, installation, appView?.browserLabel)
+  const cloudBrowserLabel = cloudWebSession
+    ? `${TEMPORARY_WEGENT_PREFIX}${cloudWebSession}:${ownerTab.id}`
+    : undefined
+  const iframe = workspaceTabIframe(
+    tab,
+    cloudWebUrl,
+    installation,
+    appView?.browserLabel,
+    cloudBrowserLabel
+  )
   const projectRequested = useProjectProviderRequested(active && Boolean(iframe))
   const auxiliaryRoute = routes.find(route => route.path === tabPath) ?? null
   const inferredNativeKind = inferWorkspaceTabKind(tabPath)
@@ -368,14 +390,18 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
   // A pinned app can outlive its launcher. Release the catalog on stop, but
   // preserve any native workbench session that already owns this tab.
   const appOnly = ownsHarnessApp && !surfaceHistory.hasMountedWorkbench
+  // Settings can cover a page without unmounting it. Release the guest when its session ends.
+  const retained = surfaceHistory.iframe
+  const cloudSessionEnded =
+    retained?.cloud && (!cloudWebUrl || retained.embeddedBrowserLabel !== cloudBrowserLabel)
   const nextIframe =
     iframe &&
-    surfaceHistory.iframe?.src === iframe.src &&
-    surfaceHistory.iframe.embeddedWorkbench === iframe.embeddedWorkbench &&
-    surfaceHistory.iframe.embeddedBrowserLabel === iframe.embeddedBrowserLabel &&
-    surfaceHistory.iframe.title === iframe.title
-      ? surfaceHistory.iframe
-      : (iframe ?? (stopped ? null : surfaceHistory.iframe))
+    retained?.src === iframe.src &&
+    retained.embeddedWorkbench === iframe.embeddedWorkbench &&
+    retained.embeddedBrowserLabel === iframe.embeddedBrowserLabel &&
+    retained.title === iframe.title
+      ? retained
+      : (iframe ?? (stopped || cloudSessionEnded ? null : retained))
   const nextSurfaceHistory = {
     iframe: nextIframe,
     hasMountedProvider:
@@ -559,6 +585,7 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
                 aria-hidden={!iframe || harnessAppLaunchActive}
               >
                 <AppIframe
+                  key={renderedIframe.embeddedBrowserLabel}
                   active={active && Boolean(iframe) && !harnessAppLaunchActive}
                   backdrop={backdrop && Boolean(iframe) && !harnessAppLaunchActive}
                   appKey={renderedIframe.appKey}
@@ -956,6 +983,7 @@ export function AppRoutes({
                 nativeWorkbenchKind={nextNativeWorkbenchKinds.get(tab.id)}
                 harnessAppViews={routeSession.harnessAppViews}
                 cloudWebUrl={cloudWebUrl}
+                cloudWebSession={cloudConnection.impersonation?.webSessionId}
               />
             )
           })}

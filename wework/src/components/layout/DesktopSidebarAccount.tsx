@@ -25,12 +25,16 @@ import { controlPopup } from '@wegent/collaboration/controls/recipes'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { useCollaborationPortalTheme } from '@wegent/collaboration/theme'
 import { ChevronDown, Download, Loader2, LogIn, Settings, UserRound } from 'lucide-react'
-import { memo, useContext, useRef, useState, type RefObject } from 'react'
+import { lazy, memo, Suspense, useContext, useRef, useState, type RefObject } from 'react'
 
 const DesktopSettingsMenu = lazyWorkspaceView(
   'account-settings',
   async () => (await import('./DesktopSettingsMenu')).DesktopSettingsMenu
 )
+
+const ImpersonationDialog = lazy(async () => ({
+  default: (await import('@/features/cloud-connection/ImpersonationDialog')).ImpersonationDialog,
+}))
 
 export interface DesktopSidebarAccountSettingsOptions {
   autoOpenAddCloudDeviceDialog?: boolean
@@ -176,6 +180,7 @@ const AccountMenu = memo(function AccountMenu({
     retry: () => Promise<void>
   } | null>(null)
   const [cloudDialogOpen, setCloudDialogOpen] = useState(false)
+  const [impersonationOpen, setImpersonationOpen] = useState(false)
   const internalContainerRef = useRef<HTMLDivElement>(null)
   const containerRef = containerRefProp ?? internalContainerRef
   const AccountIcon = requiresCloudLogin ? LogIn : UserRound
@@ -372,6 +377,14 @@ const AccountMenu = memo(function AccountMenu({
                     <SidebarTools placement="account-menu" onSelect={() => setMenuOpen(false)} />
                   )
                 }
+                onOpenImpersonation={
+                  cloud.impersonate
+                    ? () => {
+                        setMenuOpen(false)
+                        setImpersonationOpen(true)
+                      }
+                    : undefined
+                }
                 onOpenAbout={() => {
                   setMenuOpen(false)
                   onOpenSettings({ settingsPage: 'about' })
@@ -402,6 +415,23 @@ const AccountMenu = memo(function AccountMenu({
         />
       )}
 
+      {impersonationOpen && cloud.impersonate && cloud.user && cloud.apiBaseUrl && (
+        <Suspense
+          fallback={
+            <span role="status" aria-label={t('impersonation.loading')}>
+              <Loader2 className="size-4 animate-spin text-text-secondary" />
+            </span>
+          }
+        >
+          <ImpersonationDialog
+            key={JSON.stringify([cloud.apiBaseUrl, cloud.user.id])}
+            actor={cloud.user}
+            apiBaseUrl={cloud.apiBaseUrl}
+            impersonate={cloud.impersonate}
+            onClose={() => setImpersonationOpen(false)}
+          />
+        </Suspense>
+      )}
       {cloudDialogOpen && (
         <CloudConnectionDialog
           open

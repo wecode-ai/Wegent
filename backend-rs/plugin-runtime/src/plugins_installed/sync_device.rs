@@ -29,9 +29,9 @@ use serde_json::Value;
 use tokio::time::Instant;
 
 use crate::PluginState;
+use crate::auth::TransactionSessionUser;
 use crate::device_identity::DeviceIdentitySnapshot;
 use crate::http_compat::FastApiError;
-use crate::user_reader::UserRecord;
 use brz_mysql::MysqlExecutor;
 use wegent_plugin_store::PluginDeviceInstallationRow;
 
@@ -120,13 +120,13 @@ pub(super) fn sync_query<'a>(
 /// or the exact rejection detail its failed branch raises.
 pub(super) async fn session_user<Q>(
     session: &mut Q,
-    user_name: &str,
-) -> MysqlResult<Result<UserRecord, FastApiError>>
+    identity: &TransactionSessionUser,
+) -> MysqlResult<Result<i64, FastApiError>>
 where
     Q: MysqlExecutor,
 {
-    match auth::find_user_row_by_name_on(session, user_name).await? {
-        Some(user) if user.is_active => Ok(Ok(user)),
+    match identity.prepared_identity(session).await? {
+        Some(user) if user.is_active != 0 => Ok(Ok(user.id.into())),
         Some(_) => Ok(Err(FastApiError::unauthorized(
             auth::USER_NOT_ACTIVATED_DETAIL,
         ))),
@@ -141,7 +141,10 @@ where
 /// endpoint's `db.close()` then rolls back. Emitting the isolation setup here
 /// keeps the recorded session shape instead of sending the `users` read as a
 /// bare pool query.
-async fn request_session_user(state: &PluginState, user_name: &str) -> Result<i64, FastApiError> {
+async fn request_session_user(
+    state: &PluginState,
+    identity: &TransactionSessionUser,
+) -> Result<i64, FastApiError> {
     let mut slot: Option<Result<i64, FastApiError>> = None;
     let result = state
         .mysql
@@ -150,10 +153,7 @@ async fn request_session_user(state: &PluginState, user_name: &str) -> Result<i6
                 .with_isolation_level(MysqlIsolationLevel::ReadCommitted),
             async |transaction| {
                 let mut session = &mut *transaction;
-                slot = Some(match session_user(&mut session, user_name).await? {
-                    Ok(user) => Ok(user.id),
-                    Err(rejection) => Err(rejection),
-                });
+                slot = Some(session_user(&mut session, identity).await?);
                 Err(request_session_rollback())
             },
         )
@@ -163,7 +163,7 @@ async fn request_session_user(state: &PluginState, user_name: &str) -> Result<i6
             slot.expect("the request-session transaction recorded its outcome")
         }
         Err(error) => {
-            tracing::error!(%error, user_name, "sync-device request session read failed");
+            tracing::error!(%error, %identity, "sync-device request session read failed");
             Err(FastApiError::unhandled())
         }
         Ok(()) => unreachable!("the request-session transaction always rolls back"),

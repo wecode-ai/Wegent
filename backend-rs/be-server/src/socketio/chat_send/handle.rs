@@ -83,7 +83,12 @@ pub(crate) async fn handle(
         turn.user_message_id,
         turn.assistant_subtask_id != 0,
     );
-    Ok(Reply::payload(ack).join(task_room(turn.task_id, session.is_wework())))
+    runtime.emitters().join_rooms(
+        CHAT_NAMESPACE,
+        socket_id,
+        [task_room(turn.task_id, session.is_wework())],
+    )?;
+    Ok(Reply::payload(ack))
 }
 
 #[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]

@@ -15,12 +15,13 @@ use url::Url;
 use crate::apps_installed::{
     connection::{self, ConnectorConnection},
     db::{self, UserRow},
-    handler::{InstalledAppsCredentials, InstalledAppsUser},
     models::ConnectionResponse,
     service::{self, ConnectorApp},
 };
 use crate::{
-    ConnectorState, config,
+    ConnectorState,
+    auth::{SessionUser, TransactionSessionUser},
+    config,
     http_compat::FastApiError,
     profiles::{self, OAuthClient},
 };
@@ -81,13 +82,13 @@ pub(super) enum Outcome {
 #[brz_http_server::post("/api/connector-apps/:slug/oauth/sessions")]
 async fn create(
     #[inject(state)] services: Services<'_>,
-    #[auth] principal: InstalledAppsUser,
+    #[auth] principal: SessionUser,
     slug: String,
     body: &[u8],
 ) -> Result<Created, FastApiError> {
     let body = parse_session_body(body)?;
     let (ticket, desktop) = validate_body(body.as_ref())?;
-    begin_session(&services, principal.into_row(), &slug, ticket, desktop).await
+    begin_session(&services, principal.0.into(), &slug, ticket, desktop).await
 }
 
 async fn begin_session(
@@ -409,14 +410,14 @@ async fn register_under_lock(
 #[brz_http_server::get("/api/connector-apps/oauth/sessions/:session_id/poll")]
 async fn poll(
     #[inject(state)] services: Services<'_>,
-    #[auth] principal: InstalledAppsUser,
+    #[auth] principal: SessionUser,
     session_id: String,
     poll_token: Option<String>,
 ) -> Result<Polled, FastApiError> {
     let token = poll_token.ok_or_else(|| missing_query("poll_token"))?;
     let session = session::read(services.redis.as_ref(), &session_id).await?;
-    let user = principal.into_row();
-    if !session::equal_secret(&session.poll_token, &token) || session.user_id != user.users_id {
+    let user_id = i64::from(principal.id);
+    if !session::equal_secret(&session.poll_token, &token) || session.user_id != user_id {
         return Err(detail(
             StatusCode::UNAUTHORIZED,
             "Invalid connector authorization polling token",
@@ -447,7 +448,7 @@ async fn poll(
                     db::find_bound_app_connection(
                         &services.mysql,
                         &session.slug,
-                        user.users_id,
+                        user_id,
                         Some((app.id, &app.mcp_url)),
                     )
                     .await
@@ -456,7 +457,7 @@ async fn poll(
                     None
                 }
             } else {
-                db::find_connector_connection(&services.mysql, &session.slug, user.users_id)
+                db::find_connector_connection(&services.mysql, &session.slug, user_id)
                     .await
                     .map_err(internal)?
             };
@@ -483,10 +484,10 @@ async fn callback(
 #[brz_http_server::delete("/api/connector-apps/:slug/connection")]
 async fn disconnect(
     #[inject(mysql)] mysql: RequestMysql<'_>,
-    #[auth] principal: InstalledAppsCredentials,
+    #[auth] principal: TransactionSessionUser,
     slug: String,
 ) -> Result<brz_http_server::Response, FastApiError> {
-    grant::disconnect(&mysql, &slug, &principal.0).await?;
+    grant::disconnect(&mysql, &slug, &principal).await?;
     Ok(brz_http_server::Response::empty(StatusCode::NO_CONTENT))
 }
 

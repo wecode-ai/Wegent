@@ -48,6 +48,7 @@ import type { WorkspaceTab, WorkspaceTabKind } from '@/features/workspace-tabs/w
 import { useNamedWorkspaceTab } from '@/features/workspace-tabs/workspaceTabTitles'
 
 interface ChromeTitlebarProps {
+  identityControl?: ReactNode
   beforeTabs?: ReactNode
   className?: string
   showWorkspacePortals?: boolean
@@ -116,6 +117,7 @@ export function ChromeTitlebar(props: ChromeTitlebarProps) {
         {focusedWindow ? (
           <>
             <FocusedTitlebar tab={focusedWindow.tab} onExpand={focusedWindow.expand} />
+            {props.identityControl}
             {frameControls}
           </>
         ) : (
@@ -164,6 +166,7 @@ function FocusedTitlebar({ tab: sourceTab, onExpand }: { tab: WorkspaceTab; onEx
 
 function WorkspaceTitlebar({
   unified,
+  identityControl,
   beforeTabs,
   frameControls,
   showWorkspacePortals = true,
@@ -229,6 +232,7 @@ function WorkspaceTitlebar({
           data-testid="chrome-titlebar-after-tabs"
           className="electron-titlebar-interactive-region flex shrink-0 items-center empty:hidden"
         />
+        {identityControl}
         {showWorkspacePortals && isDesktop && <TitlebarExtensionSlot />}
         <div
           data-testid="titlebar-fixed-actions"

@@ -28,3 +28,7 @@ pub const PROJECT_CHAT_AGENT_CHUNK_EVENT: &str = "wework:project_chat:agent:chun
 pub fn runtime_user_room(user_id: i64) -> String {
     format!("wework-runtime:user:{user_id}")
 }
+
+pub fn impersonation_room(actor_id: i32, target_id: i64) -> String {
+    format!("impersonation:{actor_id}:{target_id}")
+}

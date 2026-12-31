@@ -1393,6 +1393,16 @@
       "text": "In an assistant chat, select a sentence and choose Quote selection. The author and sentence appear above the composer so you can ask a follow-up."
     },
     {
+      "id": "impersonateBotAccount",
+      "module": "cloud",
+      "text": "Click your username or email on the left of the status bar, choose “Switch identity”, then click “Impersonate” next to a bot you own or maintain. Click “Return to my account” at the top when you’re done."
+    },
+    {
+      "id": "manageBotAccount",
+      "module": "cloud",
+      "text": "Click your username or email on the left of the status bar, choose “Switch identity”, then click “Manage” next to a bot. Owners and administrators can find a username to add a maintainer or transfer ownership."
+    },
+    {
       "id": "inlineWebPreview",
       "module": "chat",
       "text": "At the top right of a web preview in an AI reply, choose Expand preview for a closer look or Open in the browser on the right to keep the page beside your conversation."

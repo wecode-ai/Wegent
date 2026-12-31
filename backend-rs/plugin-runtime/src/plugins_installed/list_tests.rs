@@ -45,10 +45,11 @@ async fn fixture(
     MysqlRows::start_results(move |sql| {
         if sql.contains("FROM users") {
             let row = vec![
-                ("users_id", Cell::I64(7)),
+                ("users_id", Cell::I32(7)),
                 ("users_user_name", Cell::Text("list-fixture".into())),
+                ("users_email", Cell::Null),
                 ("users_is_active", Cell::I8(1)),
-                ("users_role", Cell::Text("user".into())),
+                ("users_auth_source", Cell::Text("local".into())),
             ];
             return (row.clone(), vec![row]);
         }
