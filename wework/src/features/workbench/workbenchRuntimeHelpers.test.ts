@@ -387,22 +387,32 @@ describe('workbenchRuntimeHelpers', () => {
     expect(runtimeWork.projects[0].deviceWorkspaces[0].tasks[0].pinned).toBe(false)
   })
 
-  test('uses a persisted Codex task id as the pin thread fallback', () => {
+  test('uses a persisted task id as the sidebar pin and reorder fallback across runtimes', () => {
+    for (const runtime of ['codex', 'acp', 'claude_code'] as const) {
+      expect(
+        getRuntimeTaskThreadId({
+          taskId: `persisted-${runtime}`,
+          title: `Persisted ${runtime} task`,
+          runtime,
+        })
+      ).toBe(`persisted-${runtime}`)
+      expect(
+        getRuntimeTaskThreadId({
+          taskId: `optimistic-${runtime}`,
+          title: `Pending ${runtime} task`,
+          runtime,
+          optimistic: true,
+        })
+      ).toBeNull()
+    }
     expect(
       getRuntimeTaskThreadId({
-        taskId: 'persisted-thread',
-        title: 'Legacy Codex task',
-        runtime: 'codex',
+        taskId: 'local-acp-task',
+        threadId: 'explicit-thread',
+        title: 'Explicit thread task',
+        runtime: 'acp',
       })
-    ).toBe('persisted-thread')
-    expect(
-      getRuntimeTaskThreadId({
-        taskId: 'optimistic-task',
-        title: 'Pending Codex task',
-        runtime: 'codex',
-        optimistic: true,
-      })
-    ).toBeNull()
+    ).toBe('explicit-thread')
   })
 
   test('removes an archived device task even when its workspace path was normalized', () => {

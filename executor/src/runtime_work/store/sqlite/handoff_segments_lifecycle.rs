@@ -414,11 +414,12 @@ impl TaskDatabase {
     pub(in crate::runtime_work::store) fn recover_handoff_batch(
         &mut self,
         attempts: &[UnfinishedHandoff],
-    ) -> io::Result<Vec<(String, io::Error)>> {
+    ) -> io::Result<RecoveredHandoffBatch> {
         let mut tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(io::Error::other)?;
+        let mut cleared_threads = Vec::new();
         let mut errors = Vec::new();
         for attempt in attempts {
             let mut row = tx.savepoint().map_err(io::Error::other)?;
@@ -426,20 +427,30 @@ impl TaskDatabase {
                 .launch_token
                 .as_deref()
                 .ok_or_else(|| io::Error::other("Missing handoff token"))?;
-            if let Err(error) = Self::settle_in_tx(
+            match Self::settle_in_tx(
                 &row,
                 &attempt.task_id,
                 &attempt.segment_id,
                 token,
                 HandoffExecutionState::RecoveryRequired,
             ) {
-                row.rollback().map_err(io::Error::other)?;
-                errors.push((attempt.task_id.clone(), error));
+                Ok(settled) => {
+                    row.commit().map_err(io::Error::other)?;
+                    if let Some(thread_id) = settled.cleared_thread_id {
+                        cleared_threads.push((attempt.task_id.clone(), thread_id));
+                    }
+                }
+                Err(error) => {
+                    row.rollback().map_err(io::Error::other)?;
+                    errors.push((attempt.task_id.clone(), error));
+                }
             }
-            row.commit().map_err(io::Error::other)?;
         }
         tx.commit().map_err(io::Error::other)?;
-        Ok(errors)
+        Ok(RecoveredHandoffBatch {
+            cleared_threads,
+            errors,
+        })
     }
 
     pub(in crate::runtime_work::store) fn settle_unfinished_handoff(
@@ -448,7 +459,7 @@ impl TaskDatabase {
         segment_id: &str,
         token: &str,
         state: HandoffExecutionState,
-    ) -> io::Result<bool> {
+    ) -> io::Result<SettledHandoff> {
         if !matches!(
             state,
             HandoffExecutionState::Failed | HandoffExecutionState::RecoveryRequired
@@ -462,9 +473,9 @@ impl TaskDatabase {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(io::Error::other)?;
-        let changed = Self::settle_in_tx(&tx, task_id, segment_id, token, state)?;
+        let settled = Self::settle_in_tx(&tx, task_id, segment_id, token, state)?;
         tx.commit().map_err(io::Error::other)?;
-        Ok(changed)
+        Ok(settled)
     }
 
     fn settle_in_tx(
@@ -473,7 +484,7 @@ impl TaskDatabase {
         segment_id: &str,
         token: &str,
         state: HandoffExecutionState,
-    ) -> io::Result<bool> {
+    ) -> io::Result<SettledHandoff> {
         let unbound: Option<bool> = tx
             .query_row(
                 "UPDATE runtime_work_handoff_segments
@@ -487,8 +498,9 @@ impl TaskDatabase {
             .optional()
             .map_err(io::Error::other)?;
         let Some(unbound) = unbound else {
-            return Ok(false);
+            return Ok(SettledHandoff::default());
         };
+        let mut cleared_thread_id = None;
         if unbound {
             // Clean up only the winning attempt, in the same transaction as settlement.
             let bytes: Vec<u8> = tx
@@ -503,7 +515,13 @@ impl TaskDatabase {
                 .runtime_handle
                 .as_object_mut()
                 .and_then(|handle| handle.remove("executorSession"));
-            if task.thread_id.take().is_some() || session.is_some() {
+            let raw_cleared = task.thread_id.take();
+            if raw_cleared.is_some() || session.is_some() {
+                cleared_thread_id = raw_cleared
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned);
                 task.snapshot_revision =
                     Some(next_snapshot_revision(task.snapshot_revision.as_deref()));
                 tx.execute(
@@ -523,6 +541,9 @@ impl TaskDatabase {
                 record_turn_change(tx, generation, None, None, false)?;
             }
         }
-        Ok(true)
+        Ok(SettledHandoff {
+            changed: true,
+            cleared_thread_id,
+        })
     }
 }

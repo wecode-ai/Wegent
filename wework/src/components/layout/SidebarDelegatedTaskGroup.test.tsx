@@ -50,6 +50,7 @@ function makeItem(
   options: {
     deviceId?: string
     title?: string
+    runtime?: string
     status?: string
     running?: boolean
     sourceTaskId?: string
@@ -61,7 +62,7 @@ function makeItem(
   const task: RuntimeTaskSummary = {
     taskId,
     title: options.title ?? taskId,
-    runtime: 'codex',
+    runtime: options.runtime ?? 'codex',
     workspacePath: '/example-project',
     status: options.status ?? 'done',
     running: options.running ?? options.status === 'running',
@@ -636,6 +637,38 @@ describe('SidebarDelegatedTaskGroup', () => {
     expect(onPin).toHaveBeenCalledWith({
       deviceId: 'worker-device',
       threadId: 'thread-worker-child',
+      pinned: true,
+    })
+  })
+
+  test('enables pinning for persisted ACP tasks without a Codex threadId', async () => {
+    const store = new RuntimeTaskLifecycleStore('acp-pin-scope')
+    const onPin = vi.fn(async () => {})
+    const acpItem = makeItem('acp-task-1', {
+      title: 'Antigravity Task',
+      runtime: 'acp',
+    })
+
+    render(
+      <RuntimeTaskLifecycleProvider store={store}>
+        <Harness
+          items={[acpItem]}
+          devices={[DEVICE]}
+          initialTask={getRuntimeTaskAddress(acpItem.workspace, acpItem.task)}
+          onSetRuntimeTaskPinned={onPin}
+        />
+      </RuntimeTaskLifecycleProvider>
+    )
+
+    const pinButton = screen.getByTestId('runtime-local-task-mark-acp-task-1')
+    expect(pinButton).not.toBeDisabled()
+    await act(async () => {
+      fireEvent.click(pinButton)
+      await Promise.resolve()
+    })
+    expect(onPin).toHaveBeenCalledWith({
+      deviceId: 'local-device',
+      threadId: 'acp-task-1',
       pinned: true,
     })
   })

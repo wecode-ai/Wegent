@@ -734,6 +734,23 @@ impl RuntimeWorkRpcHandler {
                     .discard_task(&old_instance, &old_rev, local_task_id);
             }
         }
+        // Handoff clears `thread_id`; move any thread-keyed sidebar pin/order to `local_task_id`
+        // so non-Codex targets and unbound Codex handoff turns retain their sidebar placement.
+        if let Some(previous_key) = super::sidebar::sidebar_task_id(link)
+            .filter(|previous| *previous != local_task_id)
+            .map(str::to_owned)
+        {
+            let store = self.store.clone();
+            let task_id = local_task_id.to_owned();
+            let _ = tokio::task::spawn_blocking(move || {
+                super::sidebar::reconcile_sidebar_task_keys_for_store(
+                    &store,
+                    &task_id,
+                    &[Some(previous_key.as_str())],
+                );
+            })
+            .await;
+        }
         self.cancel_in_flight_supervisor(local_task_id);
 
         // Apply target runtime, model, provider, and session isolation to the outgoing
@@ -819,9 +836,13 @@ impl RuntimeWorkRpcHandler {
         segment: &HandoffSegmentRecord,
         segments: Option<&[HandoffSegmentRecord]>,
     ) {
-        let Some(link) = self.store.get_task_summary(local_task_id) else {
+        let Some(mut link) = self.store.get_task_summary(local_task_id) else {
             return;
         };
+        let project_index = CodexGlobalProjectIndex::load();
+        super::sidebar::apply_sidebar_task_pin(&mut link, |task_id| {
+            project_index.pinned_thread_order(task_id)
+        });
         let mut request = runtime_event_request_from_link(&link);
         request.subtask_id = format!("handoff-{}", segment.segment_id);
         request.device_id = Some(self.device_id.clone());
@@ -865,8 +886,21 @@ impl RuntimeWorkRpcHandler {
             token,
             HandoffExecutionState::Failed,
         ) {
-            Ok(true) => self.emit_handoff_segment_updated(task, segment),
-            Ok(false) => (),
+            Ok(settled) if settled.changed => {
+                if let Some(cleared_thread) = settled.cleared_thread_id.as_deref() {
+                    let handler = self.clone();
+                    let task_id = task.to_owned();
+                    let segment_id = segment.to_owned();
+                    self.schedule_sidebar_task_key_reconcile_then(
+                        task,
+                        &[Some(cleared_thread)],
+                        move || handler.emit_handoff_segment_updated(&task_id, &segment_id),
+                    );
+                } else {
+                    self.emit_handoff_segment_updated(task, segment);
+                }
+            }
+            Ok(_) => (),
             Err(error) => log_executor_event(
                 "Failed to record handoff launch failure",
                 &[("task_id", task.to_owned()), ("error", error.to_string())],

@@ -295,13 +295,15 @@ mod workspaces;
 use super::{
     automations::{AutomationRunStatus, AutomationStore},
     codex_global_state::{
-        activate_codex_global_project, open_codex_global_project,
+        activate_codex_global_project, migrate_codex_global_thread_keys,
+        migrate_codex_global_thread_keys_batch, open_codex_global_project,
         register_codex_global_thread_workspace_root, remove_codex_global_project,
         rename_codex_global_project, reorder_codex_global_project_thread,
         reorder_codex_global_projects, set_codex_global_project_appearance,
         set_codex_global_project_pinned, set_codex_global_thread_pinned,
-        sync_codex_global_remote_projects, upsert_codex_global_local_project,
-        CodexGlobalProjectIndex, CodexGlobalRemoteProject, RemoteProjectsSyncOptions,
+        set_codex_global_thread_pinned_with_cleanup, sync_codex_global_remote_projects,
+        upsert_codex_global_local_project, CodexGlobalProjectIndex, CodexGlobalRemoteProject,
+        RemoteProjectsSyncOptions,
     },
     codex_notifications::{codex_notification, is_root_codex_turn_event},
     codex_rollout::rollout_context_usage,

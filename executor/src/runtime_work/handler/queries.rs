@@ -99,8 +99,9 @@ impl RuntimeWorkRpcHandler {
             self.is_active_local_task(&task_id),
             self.queued_local_task_position(&task_id),
         );
+        let project_index = CodexGlobalProjectIndex::load();
         sidebar::apply_sidebar_task_pin(&mut link, |thread_id| {
-            CodexGlobalProjectIndex::load().pinned_thread_order(thread_id)
+            project_index.pinned_thread_order(thread_id)
         });
         link.git_info = crate::runtime_work::response::git_info_for_workspace(
             link.git_info.take(),

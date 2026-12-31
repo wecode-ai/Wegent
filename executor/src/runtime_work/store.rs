@@ -29,7 +29,8 @@ use super::util::normalize_workspace_path;
 pub(super) use sqlite::handoff_segments::PreparedHistory;
 pub(crate) use sqlite::handoff_segments::{
     HandoffCommitOutcome, HandoffCommitRequest, HandoffExecutionState, HandoffInitialSegmentSeed,
-    HandoffSegmentRecord, HandoffTaskMetadataPatch, UnfinishedHandoff,
+    HandoffSegmentRecord, HandoffTaskMetadataPatch, RecoveredHandoffBatch, SettledHandoff,
+    UnfinishedHandoff,
 };
 
 mod attachment_index;
@@ -2958,6 +2959,43 @@ impl RuntimeWorkStore {
             .unwrap_or_else(|| task_id.to_owned())
     }
 
+    pub(super) fn resolve_sidebar_task_identity(
+        &self,
+        task_id: &str,
+    ) -> Option<(String, Option<String>)> {
+        self.refresh_index_from_disk_if_changed();
+        self.index.lock().ok().and_then(|index| {
+            index
+                .tasks
+                .get(task_id)
+                .or_else(|| index.task_by_native_id(task_id))
+                .map(|task| (task.local_task_id.clone(), task.thread_id.clone()))
+        })
+    }
+
+    pub(super) fn resolve_sidebar_task_identities(
+        &self,
+        task_ids: &[&str],
+    ) -> Vec<Option<(String, Option<String>)>> {
+        if task_ids.is_empty() {
+            return Vec::new();
+        }
+        self.refresh_index_from_disk_if_changed();
+        let Ok(index) = self.index.lock() else {
+            return vec![None; task_ids.len()];
+        };
+        task_ids
+            .iter()
+            .map(|task_id| {
+                index
+                    .tasks
+                    .get(*task_id)
+                    .or_else(|| index.task_by_native_id(task_id))
+                    .map(|task| (task.local_task_id.clone(), task.thread_id.clone()))
+            })
+            .collect()
+    }
+
     pub(super) fn is_loaded_task_archived_or_deleted(&self, local_task_id: &str) -> bool {
         self.index.lock().ok().is_some_and(|index| {
             index
@@ -4429,7 +4467,7 @@ impl RuntimeWorkStore {
     pub(super) fn recover_handoff_batch(
         &self,
         attempts: &[UnfinishedHandoff],
-    ) -> io::Result<Vec<(String, io::Error)>> {
+    ) -> io::Result<RecoveredHandoffBatch> {
         let sqlite = self
             .sqlite
             .as_ref()
@@ -4448,7 +4486,7 @@ impl RuntimeWorkStore {
         segment: &str,
         token: &str,
         state: HandoffExecutionState,
-    ) -> io::Result<bool> {
+    ) -> io::Result<SettledHandoff> {
         let sqlite = self
             .sqlite
             .as_ref()

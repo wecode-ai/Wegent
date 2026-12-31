@@ -19,6 +19,8 @@
     "wework/scripts/lib/codex-free-installation.mjs",
     "executor/src/runtime_work/codex_global_state.rs",
     "executor/src/runtime_work/codex_global_state/**",
+    "executor/src/runtime_work/handler/sidebar.rs",
+    "executor/src/runtime_work/handler/collection/catalog.rs",
     "wework/e2e/desktop/modules/project-state-migration.mjs"
   ],
   "ci": {
