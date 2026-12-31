@@ -332,7 +332,59 @@ describe('desktop host events', () => {
     expect(sockets).toHaveLength(2)
   })
 
-  test('isolated surfaces also start from the stored cursor instead of skipping history blindly', async () => {
+  test('a fresh isolated guest primes a side-effect-free baseline before connecting and never replays history', async () => {
+    vi.useFakeTimers()
+    const runtimeConfig = window.__WEWORK_RUNTIME_CONFIG__
+    window.__WEWORK_RUNTIME_CONFIG__ = {
+      ...runtimeConfig,
+      desktopHost: 'electron',
+      desktopWindowLabel: 'isolated-surface',
+    }
+    const sockets: FakeSocket[] = []
+    vi.stubGlobal(
+      'WebSocket',
+      class extends FakeSocket {
+        constructor(url: URL) {
+          super(url)
+          sockets.push(this)
+        }
+      }
+    )
+    const fetchMock = vi.fn().mockResolvedValue(
+      Response.json({
+        ok: true,
+        result: { events: [], latestSequence: 41, historyLost: false },
+      })
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const { subscribeDesktopHostEvents, readDesktopHostEventCursor } =
+        await import('./desktopHost')
+      const handler = vi.fn()
+      const unsubscribe = subscribeDesktopHostEvents(handler)
+      await vi.waitFor(() => expect(sockets).toHaveLength(1))
+      expect(fetchMock).toHaveBeenCalledOnce()
+      expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({
+        capability: 'desktop.events',
+        params: { baseline: true },
+      })
+      expect(sockets[0].url.searchParams.get('after')).toBe('41')
+      expect(handler).not.toHaveBeenCalled()
+      expect(readDesktopHostEventCursor()).toBe(41)
+      // No event batch has arrived yet: a disconnect reconnects with the same
+      // cached baseline without issuing another read.
+      sockets[0].onclose?.()
+      await vi.advanceTimersByTimeAsync(500)
+      expect(sockets).toHaveLength(2)
+      expect(sockets[1].url.searchParams.get('after')).toBe('41')
+      expect(fetchMock).toHaveBeenCalledOnce()
+      unsubscribe()
+    } finally {
+      window.__WEWORK_RUNTIME_CONFIG__ = runtimeConfig
+    }
+  })
+
+  test('an isolated guest with a stored cursor resumes from it without a baseline read', async () => {
     vi.useFakeTimers()
     const runtimeConfig = window.__WEWORK_RUNTIME_CONFIG__
     window.__WEWORK_RUNTIME_CONFIG__ = {
@@ -351,15 +403,18 @@ describe('desktop host events', () => {
         }
       }
     )
-    const { subscribeDesktopHostEvents } = await import('./desktopHost')
-    const handler = vi.fn()
-    const unsubscribe = subscribeDesktopHostEvents(handler)
-    expect(sockets).toHaveLength(1)
-    expect(sockets[0].url.searchParams.get('after')).toBe('12')
-    sockets[0].deliver({ events: [], latestSequence: 12, historyLost: false })
-    expect(handler).not.toHaveBeenCalled()
-    unsubscribe()
-    window.__WEWORK_RUNTIME_CONFIG__ = runtimeConfig
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const { subscribeDesktopHostEvents } = await import('./desktopHost')
+      const unsubscribe = subscribeDesktopHostEvents(vi.fn())
+      expect(sockets).toHaveLength(1)
+      expect(sockets[0].url.searchParams.get('after')).toBe('12')
+      expect(fetchMock).not.toHaveBeenCalled()
+      unsubscribe()
+    } finally {
+      window.__WEWORK_RUNTIME_CONFIG__ = runtimeConfig
+    }
   })
 
   test('keeps only the latest browser page state for each browser in a batch', async () => {

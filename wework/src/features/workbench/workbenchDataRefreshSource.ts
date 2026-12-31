@@ -1067,6 +1067,15 @@ export function createWorkbenchDataRefreshSource(
           projectionOnly: true,
           runtimeWork: selectVisibleRuntimeWork(localWork, cloudRuntimeState, devices),
         })
+      } else if (onlyDevices) {
+        // A device-only surface never loads local work; settle the load phase so
+        // consumers do not stay in the initial loading state forever.
+        dispatch({
+          type: 'runtime_work_refreshed',
+          projectionOnly: true,
+          runtimeWork: EMPTY_RUNTIME_WORK,
+          loadPhase: 'ready',
+        })
       }
       logModelLoading(traceId, 'bootstrap.devices_finished', {
         elapsedMs: Math.round(nowMs() - startedAt),
@@ -1096,6 +1105,7 @@ export function createWorkbenchDataRefreshSource(
     const state = readState()
     const user = readUser()
     const isCurrent = captureOwner()
+    const onlyDevices = devicesOnly()
     options?.unarchivedTasks?.forEach(archivedTasks.release)
     // A send may span device updates. Decide against the current inventory.
     const policy = options?.refreshDevices
@@ -1132,7 +1142,9 @@ export function createWorkbenchDataRefreshSource(
             if (reportsDeviceInventory) settleDeviceInventory({ status: 'rejected', reason: error })
             throw error
           })
-    const runtimeRequest = loadLocalRuntimeWork(false, isCurrent, options?.onRuntimeWorkRefreshed)
+    const runtimeRequest = onlyDevices
+      ? Promise.resolve(undefined)
+      : loadLocalRuntimeWork(false, isCurrent, options?.onRuntimeWorkRefreshed)
     const refreshRevision = workListRefreshRevision
     const results = await Promise.allSettled([devicesRequest, runtimeRequest])
     if (!isCurrent() || refreshRevision !== workListRefreshRevision) return
@@ -1150,6 +1162,7 @@ export function createWorkbenchDataRefreshSource(
           trigger: 'manual-refresh',
           refreshDevices: refreshDeviceList,
           isCancelled: () => !isCurrent(),
+          devicesOnly: onlyDevices,
         }
       ).catch(error => console.error('[Wework] Workbench cloud refresh failed', error))
     }
@@ -1303,6 +1316,7 @@ export function createWorkbenchDataRefreshSource(
         trigger: 'device-event',
         refreshDevices: false,
         recoveredInventory: controller,
+        devicesOnly: devicesOnly(),
       }).catch(error => console.error('[Wework] Workbench cloud recovery failed', error))
     }
   }

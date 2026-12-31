@@ -29,15 +29,22 @@ export function DshRouteSurface({
   route,
   search,
   workspaceTabId,
+  onNavigate: controlledOnNavigate,
 }: {
   active?: boolean
   route: WeworkDshRoute
   search: string
   workspaceTabId: string
+  /** A controlled surface (for example an isolated guest) owns navigation itself. */
+  onNavigate?: (path: string) => void
 }) {
   const workspaceTabs = useOptionalWorkspaceTabs()
   const onNavigate = useCallback(
     (path: string) => {
+      if (controlledOnNavigate) {
+        controlledOnNavigate(path)
+        return
+      }
       if (workspaceTabs) {
         if (workspaceTabs.activeTabId === workspaceTabId) {
           workspaceTabs.updateActiveTab({ contentRoute: path })
@@ -48,7 +55,7 @@ export function DshRouteSurface({
       }
       navigateTo(path)
     },
-    [workspaceTabId, workspaceTabs]
+    [controlledOnNavigate, workspaceTabId, workspaceTabs]
   )
 
   if (route.module) {

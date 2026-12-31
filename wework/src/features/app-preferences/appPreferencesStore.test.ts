@@ -5,6 +5,11 @@ import { createAppPreferencesStore } from './appPreferencesStore'
 
 const read = vi.hoisted(() => vi.fn())
 const setCollectionEnabled = vi.hoisted(() => vi.fn())
+const baseline = vi.hoisted(() => vi.fn())
+vi.mock('@/api/dsh/desktopHost', () => ({
+  subscribeDesktopHostEvents: vi.fn(() => () => {}),
+  waitForDesktopHostEventBaseline: baseline,
+}))
 vi.mock('@/lib/runtime-environment', () => ({ isElectronRuntime: () => false }))
 vi.mock('@/desktop/appPreferences', async importOriginal => ({
   ...(await importOriginal<typeof import('@/desktop/appPreferences')>()),
@@ -17,6 +22,7 @@ vi.mock('@wegent/chat-core/runtime-token-metrics', () => ({
 beforeEach(() => {
   read.mockReset().mockResolvedValue(defaultAppPreferences)
   setCollectionEnabled.mockReset()
+  baseline.mockReset().mockResolvedValue(null)
 })
 
 test('publishes the runtime metrics collection capability after preferences are ready', async () => {
@@ -69,4 +75,51 @@ test('reordering steps preserves private attachments without permitting path inj
   expect(result.edit?.next?.steps?.[1]?.attachmentPaths).toEqual(['private'])
   expect(() => apply([step])).toThrow()
   expect(() => apply([{ ...step, attachmentRef, attachmentPaths: ['other'] }])).toThrow()
+})
+
+test('re-reads an isolated guest snapshot when a preference event arrives while it is in flight', async () => {
+  const runtimeConfig = window.__WEWORK_RUNTIME_CONFIG__
+  window.__WEWORK_RUNTIME_CONFIG__ = {
+    ...runtimeConfig,
+    desktopHost: 'electron',
+    desktopWindowLabel: 'isolated-surface',
+  }
+  const first = Promise.withResolvers<typeof defaultAppPreferences>()
+  const newer = { ...defaultAppPreferences, language: 'en' as const }
+  read.mockReturnValueOnce(first.promise).mockResolvedValueOnce(newer)
+  baseline.mockResolvedValue(41)
+  try {
+    const store = createAppPreferencesStore()
+    const unsubscribe = store.subscribe(() => {})
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1))
+    act(() =>
+      window.dispatchEvent(new CustomEvent(APP_PREFERENCES_CHANGED_EVENT, { detail: newer }))
+    )
+    first.resolve(defaultAppPreferences)
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(store.getSnapshot().preferences.language).toBe('en'))
+    expect(store.getSnapshot().loadStatus).toBe('ready')
+    unsubscribe()
+  } finally {
+    window.__WEWORK_RUNTIME_CONFIG__ = runtimeConfig
+  }
+})
+
+test('an isolated guest never publishes a snapshot before its event baseline is fixed', async () => {
+  const runtimeConfig = window.__WEWORK_RUNTIME_CONFIG__
+  window.__WEWORK_RUNTIME_CONFIG__ = {
+    ...runtimeConfig,
+    desktopHost: 'electron',
+    desktopWindowLabel: 'isolated-surface',
+  }
+  baseline.mockRejectedValue(new Error('host unavailable'))
+  try {
+    const store = createAppPreferencesStore()
+    const unsubscribe = store.subscribe(() => {})
+    await waitFor(() => expect(store.getSnapshot().loadStatus).toBe('error'))
+    expect(read).not.toHaveBeenCalled()
+    unsubscribe()
+  } finally {
+    window.__WEWORK_RUNTIME_CONFIG__ = runtimeConfig
+  }
 })

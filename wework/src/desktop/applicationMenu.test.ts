@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   dispatchBuiltinShortcutCommand: vi.fn(),
   i18nOn: vi.fn(),
   resolvedLanguage: 'zh-CN',
+  isolated: false,
 }))
 vi.mock('@/api/dsh/desktopHost', () => ({
   invokeDesktopHost: mocks.invoke,
@@ -29,7 +30,7 @@ vi.mock('@/i18n', () => ({
 }))
 vi.mock('@/lib/runtime-environment', () => ({
   getDesktopWindowLabel: () => 'main',
-  isIsolatedSurfaceWindow: () => false,
+  isIsolatedSurfaceWindow: () => mocks.isolated,
 }))
 vi.mock('@/lib/navigation', () => ({ navigateTo: mocks.navigate }))
 vi.mock('@/lib/developerCommandMenu', () => ({
@@ -109,6 +110,17 @@ describe('application menu navigation actions', () => {
     emit('open-settings', 'workspace-one')
     expect(mocks.navigate).not.toHaveBeenCalled()
   })
+
+  test('an isolated surface never subscribes to or follows application menu actions', () => {
+    mocks.isolated = true
+    try {
+      installApplicationMenuNavigation()
+      expect(mocks.subscribe).not.toHaveBeenCalled()
+      expect(mocks.navigate).not.toHaveBeenCalled()
+    } finally {
+      mocks.isolated = false
+    }
+  })
 })
 
 describe('application menu language sync', () => {
@@ -128,6 +140,17 @@ describe('application menu language sync', () => {
     expect(mocks.invoke).toHaveBeenCalledWith('applicationMenu.setLanguage', {
       language: 'zh-CN',
     })
+  })
+
+  test('an isolated surface never reports or follows the application menu language', async () => {
+    mocks.isolated = true
+    try {
+      await installFreshLanguageSync()
+      expect(mocks.invoke).not.toHaveBeenCalled()
+      expect(mocks.i18nOn).not.toHaveBeenCalled()
+    } finally {
+      mocks.isolated = false
+    }
   })
 
   test('follows later in-app language changes', async () => {

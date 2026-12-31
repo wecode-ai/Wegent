@@ -8,7 +8,8 @@ import {
   getReadableAppPreferences,
   mergeAppPreferences,
 } from '@/desktop/appPreferences'
-import { subscribeDesktopHostEvents } from '@/api/dsh/desktopHost'
+import { subscribeDesktopHostEvents, waitForDesktopHostEventBaseline } from '@/api/dsh/desktopHost'
+import { getRuntimeConfig } from '@/config/runtime'
 import { deliverRuntimeTransport } from '@/e2e/runtime-transport-gates'
 import { isElectronRuntime } from '@/lib/runtime-environment'
 import type { AppPreferencesState } from './appPreferencesContext'
@@ -22,6 +23,8 @@ export function createAppPreferencesStore({
   publishesRuntimeTokenMetrics?: boolean
 } = {}) {
   let generation = 0
+  let preferencesEventRevision = 0
+  let isolatedBaselineReads = false
   const listeners = new Set<() => void>()
   let appliedLanguage: AppPreferencesState['preferences']['language'] | undefined
   let snapshot: AppPreferencesState = {
@@ -50,16 +53,59 @@ export function createAppPreferencesStore({
   }
   async function readPreferences() {
     const requestGeneration = ++generation
-    try {
-      const preferences = await getReadableAppPreferences()
-      if (requestGeneration === generation) {
-        publish({ preferences, loaded: true, loadStatus: 'ready', retry })
-      }
-    } catch (error) {
-      if (requestGeneration === generation) {
-        console.error('[Wework] Failed to load app preferences:', error)
+    // Isolated guests fix the host event baseline before the first snapshot read
+    // so no live preferences.changed event can precede the snapshot unnoticed.
+    let baseline: number | null = null
+    const runtime = getRuntimeConfig()
+    if (runtime.desktopHost === 'electron' && runtime.desktopWindowLabel === 'isolated-surface') {
+      isolatedBaselineReads = true
+      try {
+        baseline = await waitForDesktopHostEventBaseline()
+      } catch (error) {
+        if (requestGeneration !== generation) return
+        // Never publish an unprotected snapshot before the event baseline is
+        // fixed; an error state lets the existing retry re-run the whole chain.
+        console.error('[Wework] Failed to prepare the desktop host event baseline:', error)
         publish({ ...snapshot, loaded: true, loadStatus: 'error' })
+        return
       }
+    }
+    if (requestGeneration !== generation) return
+    if (baseline === null) {
+      try {
+        const preferences = await getReadableAppPreferences()
+        if (requestGeneration === generation) {
+          publish({ preferences, loaded: true, loadStatus: 'ready', retry })
+        }
+      } catch (error) {
+        if (requestGeneration === generation) {
+          console.error('[Wework] Failed to load app preferences:', error)
+          publish({ ...snapshot, loaded: true, loadStatus: 'error' })
+        }
+      }
+      return
+    }
+    for (let attempt = 0; ; attempt += 1) {
+      if (attempt >= 2) await new Promise<void>(resolve => setTimeout(resolve, 50))
+      if (requestGeneration !== generation) return
+      const eventRevision = preferencesEventRevision
+      let preferences: AppPreferencesState['preferences']
+      try {
+        preferences = await getReadableAppPreferences()
+      } catch (error) {
+        if (requestGeneration === generation) {
+          console.error('[Wework] Failed to load app preferences:', error)
+          publish({ ...snapshot, loaded: true, loadStatus: 'error' })
+        }
+        return
+      }
+      if (requestGeneration !== generation) return
+      // A preferences.changed event that arrived while the snapshot was in
+      // flight may describe a newer value. Re-read until the read is clean;
+      // the revision check and publish below run in one synchronous block.
+      if (preferencesEventRevision !== eventRevision) continue
+      publish({ preferences, loaded: true, loadStatus: 'ready', retry })
+      return
     }
   }
   function retry() {
@@ -76,8 +122,11 @@ export function createAppPreferencesStore({
     const handlePreferencesChanged = (event: Event) => {
       const preferences = (event as CustomEvent<AppPreferencesState['preferences']>).detail
       const apply = () => {
+        preferencesEventRevision++
         if (!listeners.size) return
-        generation++
+        // Non-isolated windows keep the original generation semantics. Isolated
+        // guests re-read until clean instead of discarding the in-flight snapshot.
+        if (!isolatedBaselineReads) generation++
         publish({ preferences, loaded: true, loadStatus: 'ready', retry })
       }
       if (import.meta.env.MODE === 'e2e' || import.meta.env.VITE_WEWORK_E2E === 'true')

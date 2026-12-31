@@ -571,6 +571,50 @@ test('drag recovery publishes a missing title without overwriting a newer window
   expect(title).toBeNull()
 })
 
+test('desktop.events baseline reads the latest sequence without marking events read', async () => {
+  const events = {
+    publish: vi.fn(),
+    read: vi.fn(),
+    wait: vi.fn(),
+    latestSequence: vi.fn(() => 17),
+  }
+  const router = createElectronCapabilityRouter(
+    () => ({ isDestroyed: vi.fn(() => false), isFocused: vi.fn(() => true) }) as never,
+    () => ({
+      crashCount: 0,
+      generation: 1,
+      reason: null,
+      state: 'ready',
+      updatedAt: '2026-09-12T00:00:00.000Z',
+    }),
+    () => null,
+    { read: vi.fn().mockResolvedValue({}) } as never,
+    {} as never,
+    {} as never,
+    {} as never,
+    {
+      executorHome: '/tmp/wework-events-test/executor',
+      cleanupStaleTemporaryImages: vi.fn(),
+      coreDshPlugins: () => null,
+      events,
+      feedback: {} as never,
+      openRuntimeTask: vi.fn(),
+      openScheme: vi.fn(),
+      pendingSchemes: { read: vi.fn(() => []), acknowledge: vi.fn() },
+      quitApplication: vi.fn(),
+      relaunchApplication: vi.fn(),
+      secureStorage: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+      updateApplicationMenuCapabilities: vi.fn(),
+    } as never
+  )
+  await expect(
+    router.invoke(WEWORK_APP_PRINCIPAL, 'desktop.events', { baseline: true })
+  ).resolves.toEqual({ events: [], latestSequence: 17, historyLost: false })
+  expect(events.latestSequence).toHaveBeenCalledOnce()
+  expect(events.read).not.toHaveBeenCalled()
+  expect(events.wait).not.toHaveBeenCalled()
+})
+
 function createIsolatedClipboardRouter(
   focused = true,
   popoutHost?: Partial<ElectronE2EHost>,
@@ -588,6 +632,7 @@ function createIsolatedClipboardRouter(
     events: {
       publish: vi.fn(),
       read: vi.fn(() => ({ events: [], latestSequence: 0, historyLost: false })),
+      latestSequence: vi.fn(() => 0),
     },
     openRuntimeTask: vi.fn(),
     openScheme: vi.fn(),

@@ -304,7 +304,8 @@ export function createWorkbenchSession(
       running = true
       state.activate()
       // A read-only surface such as the isolated device desktop does not own the
-      // conversation socket or local workspace listeners.
+      // conversation socket or local workspace listeners. This flag is read once
+      // when the session starts; callers pass a constant for the session lifetime.
       if (input.syncStreams !== false) streams = createWorkbenchSessionStreams(owner, tabId)
       stopState = state.subscribe(schedule)
       stopInventory = subscribePluginMarketplaceCache(snapshot => {
