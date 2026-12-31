@@ -293,6 +293,7 @@ export function IssueHumanRequests({
                   ))}
                 </SelectContent>
               </SelectRoot>
+              {request.blocks_progress && <span>{t('issueParticipation.blocking')}</span>}
             </div>
           )
         }}
