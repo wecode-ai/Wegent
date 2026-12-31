@@ -1,16 +1,14 @@
 import {
   createContext,
-  useCallback,
   useContext,
   type RefObject,
 } from 'react'
 import { flushSync } from 'react-dom'
-import { useDOMEvent, useLayoutResizingSettle, useWindowEvent } from '../dom-events'
+import { observeViewportScroll } from '../dom-events'
 import {
   isConversationDiagnosticsEnabled,
   recordConversationDiagnostic,
 } from '../conversation/conversationDiagnostics'
-import { SCROLLBAR_DRAG_POSITION_EVENT } from '../conversation/conversationScrollWrite'
 
 const MAX_MARKDOWN_HEIGHT_ENTRIES = 256
 
@@ -70,23 +68,33 @@ function createViewportChecks(
   canReadViewport: () => boolean
 ): Pick<MarkdownWindowingScope, 'registerViewportCheck' | 'getViewportRenders'> {
   const checks = new Set<(viewport: DOMRect) => (() => void) | undefined>()
+  let detach: (() => void) | undefined
   return {
     registerViewportCheck(check) {
       checks.add(check)
-      return () => checks.delete(check)
+      // Eager transcripts have no deferred chunks or diagrams to reveal.
+      if (!detach && scrollElementRef && typeof window !== 'undefined')
+        detach = observeViewportScroll(scrollElementRef, () => flushVisibleMarkdown(getViewportRenders))
+      return () => {
+        if (!checks.delete(check) || checks.size) return
+        detach?.()
+        detach = undefined
+      }
     },
-    getViewportRenders() {
-      const scroller = scrollElementRef?.current
-      if (!scroller || checks.size === 0 || !canReadViewport()) return []
-      const viewport = scroller.getBoundingClientRect()
-      if (!isPositiveFinite(viewport.width) || !isPositiveFinite(viewport.height)) return []
-      const renders: Array<() => void> = []
-      checks.forEach(check => {
-        const render = check(viewport)
-        if (render) renders.push(render)
-      })
-      return renders
-    },
+    getViewportRenders,
+  }
+
+  function getViewportRenders() {
+    const scroller = scrollElementRef?.current
+    if (!scroller || checks.size === 0 || !canReadViewport()) return []
+    const viewport = scroller.getBoundingClientRect()
+    if (!isPositiveFinite(viewport.width) || !isPositiveFinite(viewport.height)) return []
+    const renders: Array<() => void> = []
+    checks.forEach(check => {
+      const render = check(viewport)
+      if (render) renders.push(render)
+    })
+    return renders
   }
 }
 
@@ -101,33 +109,15 @@ export function useMarkdownWindowingScope(): MarkdownWindowingScope | null {
   return useContext(MarkdownWindowingContext)
 }
 
-export function useMarkdownWindowingViewport(scope: MarkdownWindowingScope) {
-  const flushVisibleMarkdown = useCallback(() => {
-    const startedAt = isConversationDiagnosticsEnabled() ? performance.now() : null
-    const renders = scope.getViewportRenders()
-    if (renders.length > 0) flushSync(() => renders.forEach(render => render()))
-    if (startedAt === null) return
-    const elapsedMs = performance.now() - startedAt
-    if (elapsedMs >= 16)
-      recordConversationDiagnostic('search-scroll-render', {
-        elapsedMs,
-        renderedCount: renders.length,
-      })
-  }, [scope])
-  const scheduleResizeSettle = useLayoutResizingSettle(flushVisibleMarkdown)
-  const renderScrolledMarkdown = useCallback(
-    (event: Event) => {
-      const scroller = scope.scrollElementRef?.current
-      if (!scroller || event.target !== scroller) return
-      if (scroller.dataset.layoutResizing === 'true') {
-        scheduleResizeSettle(scroller)
-        return
-      }
-      flushVisibleMarkdown()
-    },
-    [flushVisibleMarkdown, scheduleResizeSettle, scope]
-  )
-  useWindowEvent('scroll', renderScrolledMarkdown, { capture: true, passive: true })
-  // The SDK updates drag position before Chromium delivers the native scroll event.
-  useDOMEvent('window', SCROLLBAR_DRAG_POSITION_EVENT, renderScrolledMarkdown, { capture: true })
+function flushVisibleMarkdown(getViewportRenders: MarkdownWindowingScope['getViewportRenders']) {
+  const startedAt = isConversationDiagnosticsEnabled() ? performance.now() : null
+  const renders = getViewportRenders()
+  if (renders.length > 0) flushSync(() => renders.forEach(render => render()))
+  if (startedAt === null) return
+  const elapsedMs = performance.now() - startedAt
+  if (elapsedMs >= 16)
+    recordConversationDiagnostic('search-scroll-render', {
+      elapsedMs,
+      renderedCount: renders.length,
+    })
 }

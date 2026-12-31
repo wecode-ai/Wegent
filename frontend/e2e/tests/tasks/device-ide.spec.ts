@@ -21,7 +21,12 @@ import {
 
 const run = promisify(execFile)
 
-test.use({ launchOptions: { args: [ideResolver, '--no-proxy-server'] } })
+// Headless Shell exited with SIGTRAP during both device and project restores.
+// Run the same flow in full Chromium's headless mode.
+test.use({
+  channel: 'chromium',
+  launchOptions: { args: [ideResolver, '--no-proxy-server'] },
+})
 
 async function codeServerBinary(root: string): Promise<string> {
   if (process.env.E2E_CODE_SERVER_BINARY || !process.env.CI) {
@@ -268,7 +273,37 @@ async function restoreBookmark(page: Page, device: string, folder: string, proje
   const cookie = (await page.context().cookies(path)).find(c => c.name === 'wegent_ide_' + project)
   expect(cookie?.path).toBe(new URL(path).pathname)
   expect(cookie?.secure && cookie.httpOnly).toBe(true)
-  await expect(page.locator('.monaco-workbench')).toBeVisible({ timeout: 30000 })
+  try {
+    await expect(page.locator('.monaco-workbench')).toBeVisible({ timeout: 30000 })
+  } catch (error) {
+    // The bookmark runs in a separate context from the traced device card.
+    // Report only resource types and status codes, never session URLs or headers.
+    await reportBookmarkFailure(page, project).catch(() => {
+      console.error('[ide-bookmark]', {
+        scope: project ? 'project' : 'device',
+        pageClosed: page.isClosed(),
+        browserConnected: page.context().browser()?.isConnected(),
+      })
+    })
+    throw error
+  }
+}
+
+async function reportBookmarkFailure(page: Page, project: number) {
+  const [requests, errors] = await Promise.all([page.requests(), page.pageErrors()])
+  const resources: Record<string, number> = {}
+  for (const request of requests) {
+    const status = request.failure()
+      ? 'failed'
+      : (request.existingResponse()?.status() ?? 'pending')
+    const key = `${request.resourceType()}:${status}`
+    resources[key] = (resources[key] ?? 0) + 1
+  }
+  console.error('[ide-bookmark]', {
+    scope: project ? 'project' : 'device',
+    pageErrors: errors.length,
+    resources,
+  })
 }
 
 // This bookmark context is created manually and is absent from the fixture's trace.

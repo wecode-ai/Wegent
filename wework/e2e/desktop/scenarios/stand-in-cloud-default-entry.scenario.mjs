@@ -18,8 +18,14 @@ import {
   readPersistedRuntimeWorkTask,
   waitForCompletedRuntimeTaskThread,
 } from '../modules/runtime-task-evidence.mjs'
-import { fetchJson, selectE2EModel } from '../modules/shared.mjs'
 import {
+  fetchJson,
+  selectE2EModel,
+  DEFAULT_MODEL_ID,
+  MODEL_PROVIDER_ID,
+} from '../modules/shared.mjs'
+import {
+  configureAssistantModel,
   openStandInSettings,
   startTaskFromStandIn,
 } from '../modules/stand-in-profile-navigation.mjs'
@@ -224,7 +230,11 @@ export function createDesktopScenario({
       await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-open"]', {
         timeoutMs: uiTimeoutMs,
       })
-      await selectE2EModel(control, undefined, undefined, assistantConversation)
+      await configureAssistantModel(control, {
+        chat: assistantConversation,
+        key: ['codex', MODEL_PROVIDER_ID, DEFAULT_MODEL_ID],
+        timeoutMs: uiTimeoutMs,
+      })
       await control.command('fill', composer, {
         value: `${conversationPrompt} @${referenceSource}`,
       })
@@ -272,10 +282,17 @@ export function createDesktopScenario({
       const peerDevice = peer.execution_target_id
       assert.notEqual(peerDevice, deviceId)
       assert.equal(peer.runtime_features?.remoteTaskAccess?.enabled, true)
+      // Saving the chat model advances the account revision. Move the configured profile.
+      const configured = await readCloudAssistant()
+      const primarySettings = configured.definitions.find(
+        entry => entry.roleId === '@primary'
+      ).settings
+      assert.equal(primarySettings.model.model_id, DEFAULT_MODEL_ID)
       const entries = [
         {
           roleId: '@primary',
           name: primary.team.metadata.displayName,
+          settings: primarySettings,
           prompt: legacyPrompt,
           executionDeviceId: peerDevice,
         },
@@ -307,7 +324,7 @@ export function createDesktopScenario({
         method: 'PATCH',
         headers: { Authorization: 'Bearer ' + cloud.authToken, 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          revision: assistant.revision,
+          revision: configured.revision,
           desired: { definitions: entries },
         }),
         signal: AbortSignal.timeout(uiTimeoutMs),

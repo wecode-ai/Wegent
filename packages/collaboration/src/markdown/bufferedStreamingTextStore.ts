@@ -45,7 +45,13 @@ export function createBufferedStreamingTextStore(initialContent: string) {
     queueMicrotask(cancelIfDetached)
   }
 
+  const commit = (content: string) => {
+    if (frame !== null || batch !== null) cancel()
+    snapshot = content
+  }
+
   return {
+    commit,
     getSnapshot: () => snapshot,
     subscribe(notify: () => void, content: string, isStreaming: boolean, flushIntervalMs: number) {
       if (
@@ -55,8 +61,7 @@ export function createBufferedStreamingTextStore(initialContent: string) {
         !content.startsWith(snapshot)
       ) {
         // The caller already displays this value. Commit its baseline for the next append.
-        if (frame !== null || batch !== null) cancel()
-        snapshot = content
+        commit(content)
         return noop
       }
       pending = { content, notify }

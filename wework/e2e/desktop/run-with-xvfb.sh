@@ -15,6 +15,7 @@ fi
 xvfb_root=$(mktemp -d -t wework-e2e-xvfb.XXXXXX)
 xvfb_log="$xvfb_root/Xvfb.log"
 xvfb_pid=''
+xvfb_failure=''
 cleanup() {
   xvfb_status=$?
   if [ -n "$xvfb_pid" ]; then
@@ -22,6 +23,8 @@ cleanup() {
     wait "$xvfb_pid" 2>/dev/null || :
   fi
   if [ -f "$xvfb_log" ]; then cat "$xvfb_log" >&2 || :; fi
+  # Keep the startup failure last so cleanup warnings cannot replace it in CI.
+  if [ -n "$xvfb_failure" ]; then printf '%s\n' "$xvfb_failure" >&2; fi
   rm -rf "$xvfb_root" || :
   exit "$xvfb_status"
 }
@@ -55,12 +58,17 @@ while [ ! -s "$xvfb_root/display" ]; do
   if ! kill -0 "$xvfb_pid" 2>/dev/null; then
     xvfb_status=0
     wait "$xvfb_pid" || xvfb_status=$?
-    printf '%s\n' 'Xvfb exited before publishing its display' >&2
+    xvfb_failure="Xvfb exited before publishing its display (status $xvfb_status)"
     if [ "$xvfb_status" -eq 0 ]; then xvfb_status=1; fi
     exit "$xvfb_status"
   fi
-  if [ "$xvfb_attempt" -ge 100 ]; then
-    printf '%s\n' 'Xvfb did not publish its display within 5 seconds' >&2
+  # Cold parallel starts can still be waiting on disk pages at five seconds.
+  # Capture that state and keep waiting for the same server's displayfd.
+  if [ "$xvfb_attempt" -eq 100 ]; then
+    printf '%s\n' 'Xvfb still waiting for display readiness after 5 seconds' >&2
+    ps -o pid,ppid,stat,wchan:32,comm -p "$xvfb_pid" --ppid "$xvfb_pid" >&2 || :
+  elif [ "$xvfb_attempt" -ge 200 ]; then
+    xvfb_failure='Xvfb did not publish its display within 10 seconds'
     ps -o pid,ppid,stat,wchan:32,comm -p "$xvfb_pid" --ppid "$xvfb_pid" >&2 || :
     exit 1
   fi
@@ -69,7 +77,7 @@ while [ ! -s "$xvfb_root/display" ]; do
 done
 xvfb_display=$(cat "$xvfb_root/display")
 if ! printf '%s\n' "$xvfb_display" | LC_ALL=C grep -Eq '^[0-9]+$'; then
-  printf '%s\n' 'Xvfb published an invalid display number' >&2
+  xvfb_failure='Xvfb published an invalid display number'
   exit 1
 fi
 xauth -f "$XAUTHORITY" add ":$xvfb_display" . "$xvfb_cookie" >>"$xvfb_log" 2>&1

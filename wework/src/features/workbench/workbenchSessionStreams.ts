@@ -27,70 +27,18 @@ import { installMainRuntimeWorkChangedListener } from '@/desktop/runtimeWorkSync
 import { installLocalWorkspaceOpenListener } from '@/desktop/localWorkspaceOpen'
 import { disposeDesktopListener } from '@/desktop/disposeDesktopListener'
 import type { RuntimeTaskAddress } from '@/types/api'
-import { runtimeConversationKey } from './runtimeConversationCacheStore'
 import {
-  beginRuntimeTokenMetrics,
-  clearRuntimeTokenMetrics,
   recordRuntimeTokenOutput,
   recordRuntimeTokenOutputObserved,
   recordRuntimeTokenToolSettled,
   recordRuntimeTokenUsage,
-  resumeRuntimeTokenMetrics,
-  runtimeTokenMetricsCollectionEnabled,
-  settleRuntimeTokenMetrics,
   startRuntimeTokenMetricsModelCall,
 } from '@wegent/chat-core/runtime-token-metrics'
-import type { RuntimeContextUsage } from '@wegent/chat-core/runtime'
-
-const MAX_RETAINED_TOKEN_METRICS_TASKS = 64
-
-interface SharedTokenMetricTask {
-  address: RuntimeTaskAddress
-  refCount: number
-  turnId: string | null
-  baselineUsage: RuntimeContextUsage | null
-}
-
-/**
- * Retained workspace tabs share one parsed task stream, and the coordinator
- * hands callbacks to whichever tab is active. Metric turn ownership therefore
- * has to be task-scoped, not tab-scoped, or switching tabs mid-turn discards
- * the remaining deltas and settlement for the task.
- */
-const sharedTokenMetricTasks = new Map<string, SharedTokenMetricTask>()
-
-function acquireSharedTokenMetricTask(
-  address: RuntimeTaskAddress,
-  held: Set<string>
-): SharedTokenMetricTask {
-  const key = runtimeConversationKey(address)
-  const existing = sharedTokenMetricTasks.get(key)
-  const task = existing ?? {
-    address,
-    refCount: 0,
-    turnId: null,
-    baselineUsage: null,
-  }
-  task.address = address
-  if (!held.has(key)) {
-    task.refCount += 1
-    held.add(key)
-  }
-  // Re-insert so the oldest entry is always the least recently used task.
-  sharedTokenMetricTasks.delete(key)
-  sharedTokenMetricTasks.set(key, task)
-  return task
-}
-
-function releaseSharedTokenMetricTask(key: string, held: Set<string>): void {
-  if (!held.delete(key)) return
-  const task = sharedTokenMetricTasks.get(key)
-  if (!task) return
-  task.refCount -= 1
-  if (task.refCount > 0) return
-  sharedTokenMetricTasks.delete(key)
-  clearRuntimeTokenMetrics(task.address)
-}
+import {
+  resumeMetricTurn,
+  startMetricTurn,
+  updateMetricBaseline,
+} from './runtimeStreamTokenMetrics'
 
 export interface WorkbenchStreamInput {
   dataRefresh: ReturnType<typeof useWorkbenchDataRefresh>['dataRefresh']
@@ -121,41 +69,6 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
   let releaseConnections: (() => void) | null = null
   const refreshChangedWork = (restored?: RuntimeTaskAddress) =>
     owner.isHeld() ? owner.inputs().dataRefresh.source.invalidateWork(restored) : Promise.resolve()
-  const retainedMetricKeys = new Set<string>()
-  const rememberTokenMetricsTask = (address: RuntimeTaskAddress) => {
-    const task = acquireSharedTokenMetricTask(address, retainedMetricKeys)
-    while (retainedMetricKeys.size > MAX_RETAINED_TOKEN_METRICS_TASKS) {
-      const oldest = retainedMetricKeys.values().next().value
-      if (oldest === undefined) break
-      releaseSharedTokenMetricTask(oldest, retainedMetricKeys)
-    }
-    return task
-  }
-  const activeTokenMetricsTurn = (address: RuntimeTaskAddress) => {
-    const task = sharedTokenMetricTasks.get(runtimeConversationKey(address))
-    return task?.turnId ?? null
-  }
-  /**
-   * A tab that takes over an already started stream never sees the opening
-   * start callback, so it has to take a reference on first contact. Otherwise
-   * closing the previous tab would clear metrics for a turn that is still
-   * streaming here.
-   */
-  const adoptTokenMetricsTask = (
-    address: RuntimeTaskAddress
-  ): SharedTokenMetricTask | undefined => {
-    if (!runtimeTokenMetricsCollectionEnabled()) return undefined
-    const key = runtimeConversationKey(address)
-    const task = sharedTokenMetricTasks.get(key)
-    if (!task) return undefined
-    // Steady-state deltas hit this on every callback, so skip the bookkeeping
-    // once this tab already holds a reference.
-    if (!retainedMetricKeys.has(key)) acquireSharedTokenMetricTask(address, retainedMetricKeys)
-    // The turn may have started while collection was disabled, in which case
-    // the collector has no turn yet and would drop this callback.
-    if (task.turnId) resumeRuntimeTokenMetrics({ address, turnId: task.turnId }, task.baselineUsage)
-    return task
-  }
   const handlers: RuntimeConversationStreamHandlers = {
     onMessageAction: (...args) => {
       if (owner.isHeld()) owner.operations.applyCanonicalRuntimeAction(...args)
@@ -168,19 +81,8 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
       // The lifecycle identity is tracked even while collection is off. The
       // producer suppresses repeat starts for a turn, so a preference enabled
       // mid-turn could otherwise never find the active turn id.
-      const task = rememberTokenMetricsTask(address)
-      const previousTurnId = task.turnId
-      task.turnId = turnId
-      if (previousTurnId === turnId) return
-      if (!runtimeTokenMetricsCollectionEnabled()) {
-        settleRuntimeConversationAcceptedMessage(address)
-        owner.telemetry.onAssistantStart(address, turnId)
-        return
-      }
+      if (!startMetricTurn(address, turnId)) return
       settleRuntimeConversationAcceptedMessage(address)
-      const baselineUsage = task.baselineUsage
-      task.baselineUsage = null
-      beginRuntimeTokenMetrics({ address, turnId }, baselineUsage)
       owner.telemetry.onAssistantStart(address, turnId)
     },
     onAssistantFirstToken: (address, turnId) => {
@@ -188,38 +90,25 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
     },
     onAssistantOutputDelta: (address, turnId, output) => {
       if (!owner.isHeld()) return
-      adoptTokenMetricsTask(address)
-      if (activeTokenMetricsTurn(address) === turnId)
-        recordRuntimeTokenOutput({ address, turnId }, output)
+      if (resumeMetricTurn(address, turnId)) recordRuntimeTokenOutput({ address, turnId }, output)
     },
     onAssistantOutputObserved: (address, turnId) => {
       if (!owner.isHeld()) return
-      adoptTokenMetricsTask(address)
-      if (activeTokenMetricsTurn(address) === turnId)
-        recordRuntimeTokenOutputObserved({ address, turnId })
+      if (resumeMetricTurn(address, turnId)) recordRuntimeTokenOutputObserved({ address, turnId })
     },
     onAssistantGenerationStarted: (address, turnId) => {
       if (!owner.isHeld()) return
-      adoptTokenMetricsTask(address)
-      if (activeTokenMetricsTurn(address) === turnId)
-        startRuntimeTokenMetricsModelCall({ address, turnId })
+      if (resumeMetricTurn(address, turnId)) startRuntimeTokenMetricsModelCall({ address, turnId })
     },
     onAssistantToolSettled: (address, turnId) => {
       if (!owner.isHeld()) return
-      adoptTokenMetricsTask(address)
-      if (activeTokenMetricsTurn(address) === turnId)
-        recordRuntimeTokenToolSettled({ address, turnId })
+      if (resumeMetricTurn(address, turnId)) recordRuntimeTokenToolSettled({ address, turnId })
     },
     onAssistantResponseSize: (address, turnId, bytes) => {
       if (owner.isHeld()) owner.telemetry.onAssistantResponseSize(address, turnId, bytes)
     },
     onAssistantSettled: (address, turnId, outcome, errorType) => {
       if (!owner.isHeld()) return
-      const task = sharedTokenMetricTasks.get(runtimeConversationKey(address))
-      if (task?.turnId === turnId) {
-        task.turnId = null
-        settleRuntimeTokenMetrics({ address, turnId })
-      }
       settleRuntimeConversationSubagents(address)
       owner.telemetry.onAssistantSettled(
         address,
@@ -252,17 +141,12 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
       // well would let a delayed notification from an older turn relabel itself
       // with the active turn, so this path only keeps the baseline for the next
       // model call while no turn is active.
-      if (runtimeTokenMetricsCollectionEnabled()) {
-        const task = adoptTokenMetricsTask(address)
-        if (task && !activeTokenMetricsTurn(address)) task.baselineUsage = usage
-      }
+      updateMetricBaseline(address, usage)
       owner.operations.updateCanonicalRuntimeContextUsage(address, usage)
     },
     onAssistantUsageUpdated: (address, turnId, usage) => {
       if (!owner.isHeld()) return
-      adoptTokenMetricsTask(address)
-      if (activeTokenMetricsTurn(address) === turnId)
-        recordRuntimeTokenUsage({ address, turnId }, usage)
+      if (resumeMetricTurn(address, turnId)) recordRuntimeTokenUsage({ address, turnId }, usage)
     },
     onSubagentActivity: (...args) => {
       if (owner.isHeld()) applyRuntimeConversationSubagentActivity(...args)
@@ -288,14 +172,6 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
     },
     onRuntimePlanUpdated: (...args) => {
       if (owner.isHeld()) setRuntimeConversationTaskPlan(...args)
-    },
-    onAssistantRecovered: address => {
-      const task = sharedTokenMetricTasks.get(runtimeConversationKey(address))
-      if (task) {
-        task.turnId = null
-        task.baselineUsage = null
-      }
-      clearRuntimeTokenMetrics(address)
     },
   }
   let workspaceListener: ReturnType<typeof installLocalWorkspaceOpenListener> = null
@@ -369,8 +245,6 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
     dispose() {
       registration?.()
       registration = null
-      for (const key of [...retainedMetricKeys])
-        releaseSharedTokenMetricTask(key, retainedMetricKeys)
       unsubscribeWork?.()
       unsubscribeWork = null
       releaseWorkspaceListener()

@@ -32,7 +32,8 @@ import {
   Radio,
   Target,
 } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { subscribeIdleResource } from '@wegent/chat-core/async-resource'
+import { useMemo, useState, useSyncExternalStore } from 'react'
 import {
   classifyComposerReference,
   composerPathReference,
@@ -70,8 +71,10 @@ import type { ComposerTransferServices } from '../composer/useComposerTransfers'
 import { Tooltip } from '../controls/Tooltip'
 
 export interface UserMessageServices {
-  localSkills?: readonly { name: string; path: string }[]
-  localSkillHomeDirectory?: string
+  skillCatalog?: {
+    subscribe: (notify: () => void) => () => void
+    getSkill: (path: string) => MessageSkill | undefined
+  }
   images: AttachmentImageServices<Attachment>
   editor?: ComposerEditorServices
   transfers?: ComposerTransferServices
@@ -747,6 +750,59 @@ function normalizeRegisteredSkillPath(path: string, homeDirectory?: string): str
   return normalized
 }
 
+type MessageSkill = { name: string; path: string }
+
+// Catalog snapshots are immutable. Share one index across all mounted mentions.
+export function createMessageSkillIndex() {
+  let previous: readonly MessageSkill[] | undefined
+  let home: string | undefined
+  const paths = new Map<string, MessageSkill | undefined>()
+  return (path: string, skills?: readonly MessageSkill[], directory?: string) => {
+    if (skills !== previous || home !== directory) {
+      paths.clear()
+      previous = skills
+      home = directory
+      for (const skill of skills ?? []) {
+        const key = normalizeRegisteredSkillPath(skill.path, home)
+        paths.set(key, paths.has(key) ? undefined : skill)
+      }
+    }
+    return paths.get(normalizeRegisteredSkillPath(path, home))
+  }
+}
+
+function SkillMention({ href, label, catalog, onOpen }: {
+  href: string
+  label: string
+  catalog: UserMessageServices['skillCatalog']
+  onOpen?: (path: string) => void
+}) {
+  const path = href.replace(/^skill:\/\//, '')
+  const read = () => path ? catalog?.getSkill(path) : undefined
+  const known = useSyncExternalStore(catalog?.subscribe ?? subscribeIdleResource, read, read)
+  const skill = composerSkillName(label)
+  const id = codexMentionTokenTestId(skill.name)
+  const enabled = Boolean(known && onOpen)
+  return (
+    <a
+      href={href}
+      aria-disabled={!enabled}
+      tabIndex={enabled ? 0 : -1}
+      data-testid={`sent-local-skill-token-${id}`}
+      className="composer-mention-node gap-1 no-underline [&>:first-child]:self-center rounded-xl bg-muted text-blue-600"
+      onClick={event => {
+        event.preventDefault()
+        if (known) onOpen?.(known.path)
+      }}
+    >
+      <Package data-testid={`sent-local-skill-icon-${id}`} className="h-3.5 w-3.5 shrink-0 text-blue-600" />
+      <span className="min-w-0 truncate">
+        {skill.displayLabel ?? (known ? displayCodexMentionName(known.name) : '$' + skill.name)}
+      </span>
+    </a>
+  )
+}
+
 /** Renders user message Markdown with navigable composer reference chips. */
 function renderUserContent(
   content: string,
@@ -763,8 +819,10 @@ function renderUserContent(
         const reference = '[' + text + '](' + linkHref + ')'
         const mentionKind = classifyComposerReference(text, linkHref)
         if (!mentionKind) return undefined
-        const skill = composerSkillName(text)
-        const mentionName = mentionKind === 'skill' ? skill.name : text.replace(/^[@$]/, '')
+        if (mentionKind === 'skill') {
+          return <SkillMention href={linkHref} label={text} catalog={services.skillCatalog} onOpen={onOpenLocalSkillFile} />
+        }
+        const mentionName = text.replace(/^[@$]/, '')
         if (mentionKind === 'device' || mentionKind === 'project') {
           const Icon = mentionKind === 'device' ? Laptop : Folder
           return (
@@ -781,17 +839,7 @@ function renderUserContent(
           )
         }
         const href = linkHref
-        const skillFilePath = mentionKind === 'skill' ? linkHref.replace(/^skill:\/\//, '') : null
         const pathReference = composerPathReference(reference)
-        const matchingSkills = skillFilePath
-          ? (services.localSkills?.filter(
-              item =>
-                normalizeRegisteredSkillPath(item.path, services.localSkillHomeDirectory) ===
-                normalizeRegisteredSkillPath(skillFilePath, services.localSkillHomeDirectory)
-            ) ?? [])
-          : []
-        const knownSkill = matchingSkills.length === 1 ? matchingSkills[0] : undefined
-        const canOpenSkill = Boolean(knownSkill && onOpenLocalSkillFile)
         const canOpenConversation =
           mentionKind === 'conversation' && Boolean(services.onOpenConversation)
         const canOpenIssue = mentionKind === 'issue' && Boolean(services.onOpenIssue)
@@ -803,17 +851,10 @@ function renderUserContent(
             ? (services.resolveMentionIconUrl?.(href) ?? null)
             : null
         const tokenTestId = codexMentionTokenTestId(mentionName)
-        const testId =
-          mentionKind === 'skill'
-            ? `sent-local-skill-token-${tokenTestId}`
-            : `sent-${mentionKind}-token-${tokenTestId}`
-        const iconTestId =
-          mentionKind === 'skill'
-            ? `sent-local-skill-icon-${tokenTestId}`
-            : `sent-${mentionKind}-icon-${tokenTestId}`
+        const testId = `sent-${mentionKind}-token-${tokenTestId}`
+        const iconTestId = `sent-${mentionKind}-icon-${tokenTestId}`
         const isIssueReference = mentionKind === 'issue'
         const canOpen = Boolean(
-          canOpenSkill ||
           (pathReference && onOpenWorkspaceFile) ||
           (parsePluginUri(href) && services.onOpenPlugin) ||
           canOpenConversation ||
@@ -833,7 +874,6 @@ function renderUserContent(
             ].join(' ')}
             onClick={event => {
               event.preventDefault()
-              if (canOpenSkill && knownSkill) onOpenLocalSkillFile?.(knownSkill.path)
               if (pathReference) {
                 onOpenWorkspaceFile?.(
                   pathReference.path,
@@ -896,10 +936,7 @@ function renderUserContent(
               <Package data-testid={iconTestId} className="h-3.5 w-3.5 shrink-0 text-blue-600" />
             )}
             <span className="min-w-0 truncate">
-              {mentionKind === 'skill'
-                ? (skill.displayLabel ??
-                  (knownSkill ? displayCodexMentionName(knownSkill.name) : `$${skill.name}`))
-                : mentionKind === 'file' ||
+              {mentionKind === 'file' ||
                     mentionKind === 'folder' ||
                     mentionKind === 'cloud' ||
                     mentionKind === 'conversation' ||

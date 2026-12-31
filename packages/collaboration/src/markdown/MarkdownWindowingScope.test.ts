@@ -1,5 +1,12 @@
 import { describe, expect, test, vi } from 'vitest'
 import { createMarkdownWindowingScope } from './MarkdownWindowingScope'
+import { splitStaticMarkdownChunks } from './assistantMarkdownWindowing'
+
+test('preserves CRLF and keeps headings inside fenced examples in their chunk', () => {
+  const first = 'body\r\n'.repeat(700) + '~~~md\r\n# example\r\n~~~\r\n'
+  const second = '## Next\r\ntext'
+  expect(splitStaticMarkdownChunks(first + second)).toEqual([first, second])
+})
 
 describe('Markdown windowing height cache', () => {
   test('reuses the exact measured content and width independently of chunk mounts', () => {

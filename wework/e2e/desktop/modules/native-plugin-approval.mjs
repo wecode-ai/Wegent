@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
+import { once } from 'node:events'
+import { Worker } from 'node:worker_threads'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { waitForNativeHelper } from './native-helper-ready.mjs'
@@ -23,9 +25,9 @@ export async function withNativePluginDecision(
   assert.ok(Number.isSafeInteger(pid) && pid > 0, 'An isolated Electron PID is required')
   await control.command('focusMainWindow', 'body')
   const abort = new AbortController()
-  // A cold UI Automation load must complete before opening the consent dialog.
-  const ready = process.platform === 'win32' ? Promise.withResolvers() : null
-  const decision = clickNativeDecision(pid, allow, abort.signal, control.matrixEvidenceDirectory, {
+  const ready = ['win32', 'linux'].includes(process.platform) ? Promise.withResolvers() : null
+  const decide = process.platform === 'linux' ? runLinuxDecision : clickNativeDecision
+  const decision = decide(pid, allow, abort.signal, control.matrixEvidenceDirectory, {
     ...options,
     onReady: ready?.resolve,
   })
@@ -38,6 +40,28 @@ export async function withNativePluginDecision(
   } finally {
     abort.abort()
     await decision.catch(() => {})
+  }
+}
+
+// Keep X11 input responsive even when the checkpoint event loop stalls during consent.
+async function runLinuxDecision(pid, allow, signal, directory, { onReady, titles }) {
+  const worker = new Worker(new URL('./native-linux-decision.mjs', import.meta.url), {
+    workerData: { pid, allow, directory, titles, sequence: ++decisionSequence },
+  })
+  const stop = () => worker.postMessage('abort')
+  signal.addEventListener('abort', stop, { once: true })
+  let started = false
+  worker.once('message', message => {
+    if (message !== 'ready' || signal.aborted) return
+    started = true
+    worker.postMessage('start')
+    onReady()
+  })
+  try {
+    const [code] = await once(worker, 'exit')
+    assert.ok(started && code === 0, 'Linux native decision helper exited unexpectedly')
+  } finally {
+    signal.removeEventListener('abort', stop)
   }
 }
 
@@ -243,6 +267,7 @@ throw 'The isolated app did not display its native Core plugin decision'
     }
   )
   await recordNativeDecisionDiagnostics(pid, window, allow, evidenceDirectory, {
+    sequence: decision.sequence ?? ++decisionSequence,
     ...options,
     timeout: Math.max(1, deadline - Date.now()),
   })
@@ -263,7 +288,7 @@ throw 'The isolated app did not display its native Core plugin decision'
 
 async function recordNativeDecisionDiagnostics(pid, window, allow, directory, options) {
   if (!directory) return
-  const screenshot = join(directory, `native-plugin-decision-${++decisionSequence}.png`)
+  const screenshot = join(directory, `native-plugin-decision-${options.sequence}.png`)
   const diagnosticOptions = { ...options, timeout: Math.min(2_000, options.timeout) }
   const [focus, image, accessibility, registryPackage] = await Promise.allSettled([
     execute('xdotool', ['getwindowfocus'], diagnosticOptions),

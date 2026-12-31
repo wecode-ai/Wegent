@@ -8,6 +8,7 @@ use chrono::{Local, NaiveDateTime};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use wegent_task_store::task_store_delete::{INPROCESS_CHAT_EXECUTORS, INPROCESS_CHAT_NAMESPACE};
 
 fn task<T: FromMysqlCol>(row: &MysqlRow, name: &str) -> Result<T> {
     Ok(row.get_at(crate::task_store::task_column_index(name).context("Unknown task field")?)?)
@@ -25,6 +26,46 @@ struct Executor {
     name: String,
     ids: Vec<i64>,
     updated: NaiveDateTime,
+}
+
+#[derive(Default)]
+struct ExecutorRefs {
+    groups: BTreeMap<(String, String), Executor>,
+    latest: Option<NaiveDateTime>,
+}
+
+impl ExecutorRefs {
+    fn record(&mut self, namespace: String, name: String, id: i64, at: NaiveDateTime) {
+        // In-process Chat counts as activity but has no executor Pod to archive or delete.
+        self.latest = self.latest.max(Some(at));
+        if namespace == INPROCESS_CHAT_NAMESPACE
+            && INPROCESS_CHAT_EXECUTORS.contains(&name.as_str())
+        {
+            return;
+        }
+        let group = self
+            .groups
+            .entry((namespace.clone(), name.clone()))
+            .or_insert(Executor {
+                namespace,
+                name,
+                ids: Vec::new(),
+                updated: at,
+            });
+        group.updated = group.updated.max(at);
+        group.ids.push(id);
+    }
+
+    fn skip_reason(&self) -> Option<&'static str> {
+        // Missing references allow callers to attempt orphan Pod deletion.
+        if !self.groups.is_empty() {
+            None
+        } else if self.latest.is_some() {
+            Some("inprocess_chat")
+        } else {
+            Some("executor_not_found")
+        }
+    }
 }
 
 /// None means the task is absent or is not a Task resource. Inactivity is the
@@ -51,7 +92,7 @@ pub async fn cleanup_stale_task_executor(
     let payload: Json<Value> = task(&row, "json")?;
     let updated: NaiveDateTime = task(&row, "updated_at")?;
     let response = |reason: &str| json!({"task_id":task_id,"deleted":reason=="executor_deleted","skipped":reason!="executor_deleted","reason":reason,"inactive_hours":inactive,"max_inactive_hours":max_inactive,"dry_run":false});
-    let mut groups: BTreeMap<(String, String), Executor> = BTreeMap::new();
+    let mut refs = ExecutorRefs::default();
     let mut after_id = 0;
     loop {
         let rows = state
@@ -77,20 +118,11 @@ pub async fn cleanup_stale_task_executor(
                 .get::<String>("executor_namespace")?
                 .unwrap_or_default();
             let at = subtask.get_required::<NaiveDateTime>("updated_at")?;
-            let group = groups
-                .entry((namespace.clone(), name.clone()))
-                .or_insert(Executor {
-                    namespace,
-                    name,
-                    ids: Vec::new(),
-                    updated: at,
-                });
-            group.updated = group.updated.max(at);
-            group.ids.push(subtask.get_required("id")?);
+            refs.record(namespace, name, subtask.get_required("id")?, at);
         }
     }
-    if groups.is_empty() {
-        return Ok(Some(response("executor_not_found")));
+    if let Some(reason) = refs.skip_reason() {
+        return Ok(Some(response(reason)));
     }
     if payload.0["metadata"]["labels"]["preserveExecutor"] == "true" {
         return Ok(Some(response("preserve_executor")));
@@ -99,16 +131,13 @@ pub async fn cleanup_stale_task_executor(
         return Ok(Some(response("invalid_task_payload")));
     }
     let now = Local::now().naive_local();
-    let latest = groups
-        .values()
-        .map(|v| v.updated)
-        .fold(updated, NaiveDateTime::max);
+    let latest = updated.max(refs.latest.unwrap_or(updated));
     if latest > now - chrono::Duration::hours(inactive) {
         return Ok(Some(response("not_stale")));
     }
     let mut deleted = Vec::new();
     let mut failed_archive = Vec::new();
-    for executor in groups.into_values() {
+    for executor in refs.groups.into_values() {
         if let Err(error) = crate::archive_task_workspace(
             &state.task_store,
             &state.attachment_http,
@@ -169,6 +198,24 @@ fn valid_payload(value: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inprocess_chat_protects_mixed_history_without_becoming_a_cleanup_target() {
+        let mut refs = ExecutorRefs::default();
+        assert_eq!(refs.skip_reason(), Some("executor_not_found"));
+        let recent = NaiveDateTime::default();
+        let old = recent - chrono::Duration::hours(200);
+        refs.record("standalone".into(), "inprocess-chat".into(), 1, recent);
+        refs.record("standalone".into(), "inprocess_chat".into(), 2, old);
+        assert_eq!(refs.skip_reason(), Some("inprocess_chat"));
+
+        refs.record("worker".into(), "inprocess-chat".into(), 3, old);
+        assert_eq!(refs.skip_reason(), None);
+        assert_eq!(refs.latest, Some(recent));
+        assert_eq!(refs.groups.len(), 1);
+        assert_eq!(refs.groups.values().next().unwrap().ids, [3]);
+    }
+
     #[test]
     fn malformed_task_payload_is_not_eligible_for_destructive_cleanup() {
         assert!(!valid_payload(&json!({"metadata":{},"spec":{}})));

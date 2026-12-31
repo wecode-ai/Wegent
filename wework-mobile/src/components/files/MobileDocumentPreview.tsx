@@ -38,7 +38,8 @@ export function MobileDocumentPreview(props: MobileDocumentPreviewProps) {
     (MobilePreviewSession & { documentKey: string }) | null
   >(null)
   const session = openedSession?.documentKey === documentKey ? openedSession : null
-  const [ready, setReady] = useState(false)
+  const [ready, setReady] = useState(0)
+  const sent = useRef<{ token: string; ready: number; text?: string } | null>(null)
   const [PreviewWebView, setPreviewWebView] = useState<typeof WebView | null>(null)
 
   useEffect(() => {
@@ -60,7 +61,7 @@ export function MobileDocumentPreview(props: MobileDocumentPreviewProps) {
     const controller = new AbortController()
     let opened: MobilePreviewSession | undefined
     setSession(null)
-    setReady(false)
+    setReady(0)
     void openMobilePreview(latest.current.document, controller.signal)
       .then(value => {
         opened = value
@@ -100,7 +101,6 @@ export function MobileDocumentPreview(props: MobileDocumentPreviewProps) {
       size: props.document.size,
       text: props.document.text,
       kind: props.document.kind,
-      truncated: props.document.truncated,
       lineStart: props.document.lineStart,
       lineEnd: props.document.lineEnd,
       url: session.fileUrl,
@@ -111,7 +111,17 @@ export function MobileDocumentPreview(props: MobileDocumentPreviewProps) {
       theme: theme.dark ? 'dark' : 'light',
       plantumlServerUrl: process.env.EXPO_PUBLIC_PLANTUML_SERVER_URL?.trim() ?? '',
     }
-    const payload = JSON.stringify({ token: session.bridgeToken, state })
+    const token = session.bridgeToken
+    const reuseText =
+      sent.current?.token === token &&
+      sent.current.ready === ready &&
+      sent.current.text === state.text
+    sent.current = { token, ready, text: state.text }
+    const payload = JSON.stringify({
+      token,
+      reuseText,
+      state: reuseText ? { ...state, text: undefined } : state,
+    })
     webview.current?.injectJavaScript(
       `window.dispatchEvent(new CustomEvent('wework-preview', { detail: ${payload} })); true;`
     )
@@ -160,7 +170,7 @@ export function MobileDocumentPreview(props: MobileDocumentPreviewProps) {
         onMessage={event => {
           const message = parsePreviewEvent(event.nativeEvent.data, session.bridgeToken)
           if (!message) return
-          if (message.type === 'ready') setReady(true)
+          if (message.type === 'ready') setReady(value => value + 1)
           else if (message.type === 'mode') {
             if (canSwitchPreviewMode(latest.current.document))
               latest.current.onModeChange(message.mode)

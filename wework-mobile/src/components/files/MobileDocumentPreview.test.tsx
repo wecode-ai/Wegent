@@ -92,6 +92,9 @@ describe('native document WebView boundary', () => {
     expect(mocks.open).toHaveBeenCalledOnce()
     expect(mocks.release).not.toHaveBeenCalled()
     expect(mocks.inject.mock.lastCall?.[0]).toContain('"lineStart":45')
+    expect(mocks.inject.mock.lastCall?.[0]).not.toContain('# Hello')
+    await message({ type: 'ready', token: 'bridge-secret' })
+    expect(mocks.inject.mock.lastCall?.[0]).toContain('# Hello')
   })
   it('releases the old server when changing the actual cached file', async () => {
     await render()

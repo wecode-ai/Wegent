@@ -1,3 +1,5 @@
+import { reloadMainWindow } from '../modules/workspace-flows.mjs'
+import { configureAssistantModel } from '../modules/stand-in-profile-navigation.mjs'
 import { standInRoleFixture } from '../modules/stand-in-role-fixture.mjs'
 import assert from 'node:assert/strict'
 import { assignmentFixtureOwner } from '../modules/stand-in-onboarding-fixture.mjs'
@@ -240,6 +242,8 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, wor
           await control.command('clickWhenEnabled', welcomeLink)
         await control.command('waitFor', home)
       }
+      // The preceding issue story changed roles outside the renderer.
+      await reloadMainWindow(control, 'Reload the current assistant revision before template setup')
       await openTemplates()
       await control.command(
         'clickWhenEnabled',
@@ -249,6 +253,8 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, wor
       const input = `${chat} [data-testid="chat-message-input"]`
       const send = `${chat} [data-testid="send-message-button"]`
       await control.command('waitFor', input, { text: DEVELOPMENT_PROMPT.split('\n')[0] })
+      assert.equal(await control.command('getText', input), DEVELOPMENT_PROMPT.replaceAll('\n', ''))
+      await configureAssistantModel(control, { chat, timeoutMs: uiTimeoutMs })
       assert.equal(await control.command('getText', input), DEVELOPMENT_PROMPT.replaceAll('\n', ''))
       settingUp = true
       await control.command('clickWhenEnabled', send)

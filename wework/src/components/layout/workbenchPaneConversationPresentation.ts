@@ -166,7 +166,6 @@ export function isTranscriptOnlyStreamingUpdate(
       !hasConnectorAuth(previous, current)
     )
   }
-  if (!equalExcept(before, after, 'items', 'streamingThinkingContent')) return false
   const first = before.items.at(-1)
   const next = after.items.at(-1)
   const appended = first && next && isKnownTextAppend(first, next)
@@ -174,6 +173,15 @@ export function isTranscriptOnlyStreamingUpdate(
   if (atDisplayDeadline && !appended) return false
   // The turn reducer shares this key only when all items before the tail are unchanged.
   const sharedPrefix = runtimeTurnTailRevisionKey(before) === runtimeTurnTailRevisionKey(after)
+  // Tail revisions preserve turn metadata except thinking content. Recorded appends
+  // preserve item metadata except the stream offset, even across buffered updates.
+  if (sharedPrefix && appended) {
+    return (
+      before.streamingThinkingContent === after.streamingThinkingContent &&
+      !hasConnectorAuth(previous, current)
+    )
+  }
+  if (!equalExcept(before, after, 'items', 'streamingThinkingContent')) return false
   if (isReasoningUpdate(first, next)) {
     return (
       sharedPrefix ||

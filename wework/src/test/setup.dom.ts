@@ -1,5 +1,7 @@
 import '../../../packages/collaboration/src/test/setup'
 import * as matchers from '@testing-library/jest-dom/matchers'
+import { createInstance } from 'i18next'
+import { initReactI18next } from 'react-i18next'
 import { afterAll, beforeEach, expect, vi } from 'vitest'
 import type {} from 'vitest/jsdom'
 import { setTimeout as yieldToTimers } from 'node:timers/promises'
@@ -10,6 +12,10 @@ import {
   type WeworkDshSlotName,
 } from '@/features/dsh-runtime/dshUiSlots'
 import { clearDshUiModuleCache, importDshUiModule } from '@/features/dsh-runtime/dshUiModules'
+
+// Isolated components mount without the desktop entry point. Keep the test
+// instance separate so tests importing the desktop dictionaries own their locale.
+await createInstance().use(initReactI18next).init({ lng: 'en', resources: {}, fallbackLng: false })
 
 expect.extend(matchers)
 
