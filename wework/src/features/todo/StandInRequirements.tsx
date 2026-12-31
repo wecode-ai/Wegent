@@ -4,6 +4,11 @@ import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
 import { StandInSettingsError } from './StandInSettingsLayout'
 import { useMemo, useState } from 'react'
 import { Button } from '@wegent/collaboration/markdown/Button'
+import {
+  CollapsibleRoot,
+  CollapsibleTrigger,
+  CollapsiblePanel,
+} from '@wegent/collaboration/controls/Collapsible'
 import { Checkbox } from '@wegent/collaboration/controls/Checkbox'
 import { BufferedChatInput } from '@/components/layout/BufferedChatInput'
 import {
@@ -127,30 +132,32 @@ function ImportedReferences({
     [open, prompt]
   )
   return (
-    <details
-      className="text-sm text-text-secondary"
-      onToggle={event => setOpen(event.currentTarget.open)}
-    >
-      <summary
+    <CollapsibleRoot className="text-sm text-text-secondary" open={open} onOpenChange={setOpen}>
+      <CollapsibleTrigger
+        type="button"
         data-testid="assistant-imported-capabilities"
-        className="min-h-11 cursor-pointer content-center md:min-h-8"
+        className="cursor-pointer"
       >
         {t('standIn.personal.import_capabilities', { count: references.size })}
-      </summary>
-      {selected &&
-        [...references].map(([ref, label], index) => (
-          <label key={ref} className="flex min-h-11 items-center gap-2 md:min-h-8">
-            <Checkbox
-              data-testid={'template-reference-' + index}
-              disabled={disabled}
-              checked={selected.has(ref)}
-              onCheckedChange={checked =>
-                edit(checked ? [prompt, ref].filter(Boolean).join(' ') : prompt.replaceAll(ref, ''))
-              }
-            />
-            <span className="min-w-0 break-words">{label}</span>
-          </label>
-        ))}
-    </details>
+      </CollapsibleTrigger>
+      <CollapsiblePanel>
+        {selected &&
+          [...references].map(([ref, label], index) => (
+            <label key={ref} className="flex min-h-11 items-center gap-2 md:min-h-8">
+              <Checkbox
+                data-testid={'template-reference-' + index}
+                disabled={disabled}
+                checked={selected.has(ref)}
+                onCheckedChange={checked =>
+                  edit(
+                    checked ? [prompt, ref].filter(Boolean).join(' ') : prompt.replaceAll(ref, '')
+                  )
+                }
+              />
+              <span className="min-w-0 break-words">{label}</span>
+            </label>
+          ))}
+      </CollapsiblePanel>
+    </CollapsibleRoot>
   )
 }
