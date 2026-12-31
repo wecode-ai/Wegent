@@ -10,7 +10,7 @@ sidebar_position: 7
 
 In the full desktop workspace, open **My devices** from the [bottom status bar](./workbench.md#workspace-status-bar) to check each device’s status or select **Add device**.
 
-- If this computer is your only device, click the gear on the left and choose **My devices** from **Account and settings**.
+- If this computer is your only device, choose **Account and settings → My devices**. Open the menu by clicking your username or email on the left. If signed out, click the arrow beside **Sign in to Wegent**. With a local-only account, click the profile icon.
 - If you have another computer, a remote device or a cloud device, click the cloud beside **Plugins** on the left. It counts other online devices, including busy ones, and excludes this computer and offline devices. If all other devices are offline, the cloud shows **0** and still opens the list.
 
 Once connected to the cloud, select **Cloud work** at the bottom of the list to manage devices.

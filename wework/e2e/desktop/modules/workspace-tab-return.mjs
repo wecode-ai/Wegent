@@ -129,8 +129,7 @@ export async function verifyStartupPageSelection(control, tabId) {
     [tabId, second]
   )
 
-  await click('[data-testid="settings-button"]')
-  await click('[data-testid="settings-menu-button"]')
+  await click('[data-testid="workbench-settings-button"]')
   await control.command('waitFor', `${startup}:enabled`, { timeoutMs: WORKBENCH_READY_TIMEOUT_MS })
   for (const id of ['fixed-task', 'fixed-board', 'fixed-agent', 'pending-interactions']) {
     assert.equal(

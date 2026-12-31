@@ -95,8 +95,9 @@ export async function verifyTaskNavigation(control, timeoutMs) {
     'titlebar-main-actions',
     'workbench-status-bar',
     'workbench-quota-button',
-    'plugins-button',
     'settings-button',
+    'plugins-button',
+    'workbench-settings-button',
     'wework-notifications-button',
     'topnav-feedback-button',
     'workspace-rail-brand',
@@ -148,6 +149,7 @@ export async function verifyTaskNavigation(control, timeoutMs) {
     tools,
     statusBar,
     quota,
+    accountMenu,
     plugins,
     settings,
     bell,
@@ -180,7 +182,7 @@ export async function verifyTaskNavigation(control, timeoutMs) {
   const account = controls.find(item => item.testId === 'workbench-account-button')
   assert.ok(!(login && account), 'Show either sign-in or the signed-in account')
   const device = controls.find(item => item.testId === 'sidebar-devices-button')
-  const leading = [login, account, plugins, device].filter(Boolean)
+  const leading = [login, accountMenu, plugins, device].filter(Boolean)
   const warnings = controls.filter(
     item => item.testId === 'workbench-cloud-status' || item.testId === 'workbench-local-status'
   )
@@ -191,15 +193,16 @@ export async function verifyTaskNavigation(control, timeoutMs) {
   assert.match(plugins.text, /插件|Plugins/)
   if (login) {
     assert.match(login.text, /登录 Wegent|Sign in to Wegent/)
-    assert.ok(login.hitTestVisible && login.right <= plugins.left, 'Keep sign-in before Plugins')
+    assert.ok(
+      login.hitTestVisible && login.right <= accountMenu.left,
+      'Keep sign-in before the menu'
+    )
   }
   if (account) {
     assert.ok(account.text.trim(), 'Show the signed-in name or email')
-    assert.ok(
-      account.hitTestVisible && account.right <= plugins.left,
-      'Keep account before Plugins'
-    )
+    assert.ok(accountMenu.text.includes(account.text), 'The account name opens the account menu')
   }
+  assert.ok(accountMenu.right <= plugins.left, 'Keep the account menu before Plugins')
   assert.ok(
     leading[0].left - statusBar.left <= 16 && statusBar.right - feedback.right <= 16,
     'Anchor primary actions on the left and feedback on the right'

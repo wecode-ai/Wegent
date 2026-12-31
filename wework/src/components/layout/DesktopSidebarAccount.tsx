@@ -24,7 +24,7 @@ import { ProgressRing } from '@wegent/collaboration/controls/ProgressBar'
 import { controlPopup } from '@wegent/collaboration/controls/recipes'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { useCollaborationPortalTheme } from '@wegent/collaboration/theme'
-import { Download, Loader2, LogIn, Settings, UserRound } from 'lucide-react'
+import { ChevronDown, Download, Loader2, LogIn, Settings, UserRound } from 'lucide-react'
 import { memo, useContext, useRef, useState, type RefObject } from 'react'
 
 const DesktopSettingsMenu = lazyWorkspaceView(
@@ -246,6 +246,14 @@ const AccountMenu = memo(function AccountMenu({
       {accountContent}
     </ControlButton>
   )
+  const menuButtonClass = inStatusBar
+    ? showSignedInAccount
+      ? STATUS_BAR_TEXT_BUTTON_CLASS
+      : STATUS_BAR_BUTTON_CLASS
+    : requiresCloudLogin
+      ? 'sidebar-icon-action'
+      : accountClassName
+  const menuLabel = showSignedInAccount ? account.label + ' · ' + settingsLabel : settingsLabel
   const menuTrigger = (
     <PopoverTrigger
       render={
@@ -253,28 +261,31 @@ const AccountMenu = memo(function AccountMenu({
           variant="unstyled"
           type="button"
           data-testid="settings-button"
-          className={
-            inStatusBar
-              ? STATUS_BAR_BUTTON_CLASS
-              : separateActions
-                ? 'sidebar-icon-action'
-                : accountClassName
-          }
-          aria-label={showSignedInAccount ? undefined : settingsLabel}
-          tooltip={showSignedInAccount ? `${settingsLabel} · ${account.label}` : undefined}
+          className={menuButtonClass}
+          aria-label={menuLabel}
+          tooltip={showSignedInAccount ? accountTooltip : undefined}
           showTooltip={separateActions}
         />
       }
     >
-      {separateActions ? (
-        <>
-          <Settings className="size-4" aria-hidden="true" />
-          {showSignedInAccount && (
-            <span className="sr-only">
-              {settingsLabel} · {account.label}
-            </span>
-          )}
-        </>
+      {inStatusBar ? (
+        statusLogin ? (
+          <ChevronDown aria-hidden="true" />
+        ) : (
+          <>
+            <UserRound className="size-4 shrink-0" aria-hidden="true" />
+            {showSignedInAccount && (
+              <span
+                data-testid="workbench-account-button"
+                className="relative -top-px max-w-16 truncate md:max-w-28 lg:max-w-36"
+              >
+                {account.label}
+              </span>
+            )}
+          </>
+        )
+      ) : requiresCloudLogin ? (
+        <Settings className="size-4" aria-hidden="true" />
       ) : (
         accountContent
       )}
@@ -290,31 +301,6 @@ const AccountMenu = memo(function AccountMenu({
           setMenuOpen(open)
         }}
       >
-        {inStatusBar && (
-          <>
-            {loginButton}
-            {showSignedInAccount && (
-              <PopoverTrigger
-                render={
-                  <ControlButton
-                    variant="unstyled"
-                    type="button"
-                    data-testid="workbench-account-button"
-                    className={STATUS_BAR_TEXT_BUTTON_CLASS}
-                    aria-label={`${account.label} · ${settingsLabel}`}
-                    tooltip={accountTooltip}
-                  />
-                }
-              >
-                <UserRound className="size-4 shrink-0" aria-hidden="true" />
-                <span className="relative -top-px max-w-16 truncate md:max-w-28 lg:max-w-36">
-                  {account.label}
-                </span>
-              </PopoverTrigger>
-            )}
-            <SidebarTools placement="account" />
-          </>
-        )}
         <div
           ref={containerRef}
           data-testid="desktop-sidebar-account"
@@ -330,8 +316,24 @@ const AccountMenu = memo(function AccountMenu({
               !inStatusBar && separateActions && 'pr-0.5'
             )}
           >
-            {!inStatusBar && loginButton}
+            {loginButton}
             {menuTrigger}
+            {inStatusBar && (
+              <>
+                <SidebarTools placement="account" />
+                <ControlButton
+                  variant="unstyled"
+                  type="button"
+                  data-testid="workbench-settings-button"
+                  className={STATUS_BAR_BUTTON_CLASS}
+                  aria-label={t('workbench.settings')}
+                  showTooltip
+                  onClick={openSettings}
+                >
+                  <Settings aria-hidden="true" />
+                </ControlButton>
+              </>
+            )}
             {hasAvailableAppUpdate && (
               <div
                 data-testid="sidebar-app-update-action"

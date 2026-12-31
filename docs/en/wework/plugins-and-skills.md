@@ -120,7 +120,7 @@ When native search is available in a Wework Codex task, the runtime hides the bu
 
 Once your administrator publishes an app in Wegent Web, you can connect your account directly in Wework without opening Wegent Web.
 
-1. Make sure Wework is connected to the server that hosts the app. Click the gear on the left of the status bar and choose **Settings → Integrations → External systems → App connections**.
+1. Make sure Wework is connected to the server that hosts the app. Click the gear on the left of the status bar and choose **Integrations → External systems → App connections**.
 2. Find the app. If you see **OAuth Authorization**, follow the next section to sign in, then skip to step 4.
 3. If you see **Add credentials**, select it, fill in the requested fields, and select **Save**. Keep passwords and tokens out of chat. **Credentials saved** means the server has encrypted and stored your credentials. The provider checks them when the tool runs.
 4. After synchronization, select **New chat** and name the app and task. For example, if your administrator enabled WordPress post lookup, ask “Use WordPress to find the title of the private post with ID 4.” Replace 4 with a post ID you can access.

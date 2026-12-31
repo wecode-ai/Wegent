@@ -1056,8 +1056,9 @@ The full desktop workspace has one 24px bottom status bar. Continue the
 sidebar color below the rounded workspace without a divider. On the left,
 label Sign in to Wegent and Plugins. After sign-in, replace the sign-in
 action with the current account name. Place the device count and settings
-gear next to Plugins. The gear menu shows
-the signed-in account and provides My devices when only this computer is
+gear next to Plugins. The gear opens Settings directly. Open the account
+menu from the username, the arrow next to Sign in, or the local user icon.
+The account menu provides My devices when only this computer is
 registered. Otherwise the cloud icon opens My devices and shows how many
 other devices are online, including busy devices. Keep zero visible when
 all other devices are offline. Reserve connection messages for problems.

@@ -18,7 +18,7 @@ Each task uses the selected execution target and workspace mode. Tasks in a shar
 
 ## Individual model controls
 
-Click the gear on the left of the status bar and choose **Settings → Personal → Models**. The task composer model selector chooses a model; it is not the provider configuration form.
+Click the gear on the left of the status bar and choose **Personal → Models**. The task composer model selector chooses a model; it is not the provider configuration form.
 
 On a new device, select **Codex subscription → Manage account → Sign in** and complete authorization in your browser.
 
@@ -103,6 +103,6 @@ Reply suggestions are under **Settings → General → AI assistance**. See [Rep
 
 ## Force sync Codex credentials
 
-Connect to the cloud and enable the Codex subscription. Click the gear on the left of the status bar and choose **Settings → Personal → Models → Codex account → Manage account → Codex auth sync**. Save fresh credentials from a local file or an online device. Under **Target device**, select one trusted online executor and choose **Force sync**. Verify the name, ID and credential digest before choosing **Replace and sync**. Cancel leaves the device unchanged.
+Connect to the cloud and enable the Codex subscription. Click the gear on the left of the status bar and choose **Personal → Models → Codex account → Manage account → Codex auth sync**. Save fresh credentials from a local file or an online device. Under **Target device**, select one trusted online executor and choose **Force sync**. Verify the name, ID and credential digest before choosing **Replace and sync**. Cancel leaves the device unchanged.
 
 Only the selected device receives the replacement. Automatic sync still fills missing files only. The target executor must support force sync. Codex reloads the updated credentials when you retry in the original conversation. A busy device keeps its credentials. Sync again after tasks and background terminals finish. A verified write confirms file integrity only. If token refresh still fails, sign in again on the source device and save fresh credentials.

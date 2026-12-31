@@ -155,7 +155,7 @@ When a download finishes, use the notification to open the file or show it in it
 
 <a id="browser-controls"></a>
 
-Click the gear on the left of the status bar and choose **Settings → Integrations → Browser**.
+Click the gear on the left of the status bar and choose **Integrations → Browser**.
 
 | Feature                              | Steps                                                                   | Result and limitations                                                                                                           |
 | ------------------------------------ | ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
