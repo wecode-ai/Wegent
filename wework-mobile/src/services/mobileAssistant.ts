@@ -32,6 +32,7 @@ export interface AssistantDirectory {
 export type CaptureAssistantWork = (deviceId: string) =>
   | {
       taskId: string
+      onListed?: (taskId: string) => void
       record(item: ConversationItem, work: RuntimeWorkListResponse): void
     }
   | undefined
@@ -131,7 +132,12 @@ export async function loadAssistants(
       // The shared device read cannot verify observations made while its inbox is in flight.
       const inventorySnapshot = nextInventorySnapshot()
       const active = captureWork?.(deviceId)
-      const { work, inbox } = await api.assistantWork(ownerId, deviceId, device.name ?? deviceId)
+      const { work, inbox } = await api.assistantWork(
+        ownerId,
+        deviceId,
+        device.name ?? deviceId,
+        active?.onListed
+      )
       const items = new Map<string, AssistantConversation>()
       const inventory = indexConversations(work)
       for (const item of inventory.items) {

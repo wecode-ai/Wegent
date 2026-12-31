@@ -1105,9 +1105,14 @@ export class RuntimeApi {
     )
   }
 
-  async assistantRuntimeWork(deviceId: string, deviceName: string, signal?: AbortSignal) {
+  async assistantRuntimeWork(
+    deviceId: string,
+    deviceName: string,
+    signal?: AbortSignal,
+    onListed?: (taskId: string) => void
+  ) {
     const work = await this.requestRuntime<unknown>('runtime.tasks.list', {}, deviceId, signal)
-    return adaptRuntimeWorkListResponse(work, deviceId, deviceName)
+    return adaptRuntimeWorkListResponse(work, deviceId, deviceName, onListed)
   }
 
   async pendingRuntimeWork(
@@ -1137,9 +1142,14 @@ export class RuntimeApi {
     return deviceId === alias || !!this.runtime?.sameRuntimeDevice?.(deviceId, alias)
   }
 
-  async assistantWork(ownerId: number, deviceId: string, deviceName: string) {
+  async assistantWork(
+    ownerId: number,
+    deviceId: string,
+    deviceName: string,
+    onListed?: (taskId: string) => void
+  ) {
     const [work, inbox] = await Promise.all([
-      this.assistantRuntimeWork(deviceId, deviceName),
+      this.assistantRuntimeWork(deviceId, deviceName, undefined, onListed),
       this.assistantInbox(ownerId, deviceId),
     ])
     return { work, inbox }

@@ -133,7 +133,7 @@ export function useRuntimeWorkLists({
       const previous = workByDeviceRef.current[deviceId]
       const devices = devicesRef.current
       const connection = local?.ownsDevice(deviceId) ? null : stream.getCloudConnection()
-      return (work: RuntimeWorkListResponse, snapshot: number) => {
+      const publish = (work: RuntimeWorkListResponse, snapshot: number) => {
         if (
           devices !== devicesRef.current ||
           (connection && (!connection.connected || connection !== stream.getCloudConnection()))
@@ -155,6 +155,7 @@ export function useRuntimeWorkLists({
         void commitDeviceWork(deviceId, work, read)
         clearFailure(`work:${deviceId}`)
       }
+      return { publish, onListed: read.onListed }
     },
     [
       clearFailure,
@@ -188,7 +189,9 @@ export function useRuntimeWorkLists({
       if (selectedDeviceIdRef.current === deviceId) setLoading(!workByDeviceRef.current[deviceId])
       try {
         const read = lifecycle.workVersion(deviceId)
-        const nextWork = await stream.listWork(deviceId, deviceName)
+        const nextWork = read.onListed
+          ? await stream.listWork(deviceId, deviceName, read.onListed)
+          : await stream.listWork(deviceId, deviceName)
         if (
           workRequestRevisionRef.current.get(deviceId) !== revision ||
           !runtimeDeviceIndex(devicesRef.current).byId.has(deviceId)

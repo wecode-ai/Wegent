@@ -19,19 +19,25 @@ export function listedTaskStatuses(work: RuntimeWorkListResponse) {
 export function adaptRuntimeWorkListResponse(
   response: unknown,
   deviceId: string,
-  deviceName = 'Cloud Executor'
+  deviceName = 'Cloud Executor',
+  onListed?: (taskId: string) => void
 ): RuntimeWorkListResponse {
   const running = new Map<string, RuntimeTaskSummary>()
-  const work = normalizeWork(response, deviceId, deviceName, running)
+  const work = normalizeWork(response, deviceId, deviceName, (id, task) => {
+    running.set(id, task)
+    onListed?.(id)
+  })
   runningIndexes.set(work, running)
   return work
 }
+
+type RecordStatus = (taskId: string, task: RuntimeTaskSummary) => void
 
 function normalizeWork(
   response: unknown,
   deviceId: string,
   deviceName: string,
-  running: Map<string, RuntimeTaskSummary>
+  running: RecordStatus
 ): RuntimeWorkListResponse {
   const record = recordValue(response)
   if (Array.isArray(record.projects) && Array.isArray(record.chats)) {
@@ -146,7 +152,7 @@ function normalizeProjectedWork(
   work: RuntimeWorkListResponse,
   deviceId: string,
   deviceName: string,
-  running: Map<string, RuntimeTaskSummary>
+  running: RecordStatus
 ): RuntimeWorkListResponse {
   const normalizeWorkspace = (workspace: RuntimeDeviceWorkspace): RuntimeDeviceWorkspace => ({
     ...workspace,
@@ -170,7 +176,7 @@ function normalizeProjectedWork(
 function normalizeTasks(
   value: unknown,
   fallbackWorkspacePath: string,
-  running?: Map<string, RuntimeTaskSummary>
+  running?: RecordStatus
 ): RuntimeTaskSummary[] {
   if (!Array.isArray(value)) return []
   return value.flatMap(item => {
@@ -209,7 +215,7 @@ function normalizeTasks(
       updatedAt: timestampValue(task.updatedAt ?? task.updated_at),
       createdAt: timestampValue(task.createdAt ?? task.created_at),
     } as RuntimeTaskSummary
-    if (typeof summary.running === 'boolean') running?.set(taskId, summary)
+    if (typeof summary.running === 'boolean') running?.(taskId, summary)
     return [summary]
   })
 }

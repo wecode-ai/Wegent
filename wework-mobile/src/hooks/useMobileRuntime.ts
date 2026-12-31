@@ -968,10 +968,12 @@ export function useMobileRuntime(
         !sameRuntimeAddress(currentAddressRef.current, address)
       )
         return
-      const publish = captureDeviceWork(deviceId)
-      if (!publish) return
+      const captured = captureDeviceWork(deviceId)
+      if (!captured) return
+      const { publish, onListed } = captured
       return {
         taskId: address.taskId,
+        onListed,
         record(item, work) {
           const snapshot = item.inventorySnapshot
           if (!snapshot || read !== openRead.current || !sameRuntimeAddress(address, item.address))

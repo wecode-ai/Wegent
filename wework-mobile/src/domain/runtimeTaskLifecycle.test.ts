@@ -138,7 +138,12 @@ describe('RuntimeTaskLifecycleProjection', () => {
     const read = (running: boolean) => {
       const version = lifecycle.workVersion(address.deviceId)
       return () => {
-        work = adaptRuntimeWorkListResponse(workWithRunning(running), address.deviceId)
+        work = adaptRuntimeWorkListResponse(
+          workWithRunning(running),
+          address.deviceId,
+          undefined,
+          version.onListed
+        )
         lifecycle.recordWork(work, version)
         lifecycle.syncHiddenWork(work, version)
       }

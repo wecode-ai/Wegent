@@ -55,17 +55,22 @@ interface ActiveTurn {
   persistent?: boolean
 }
 
-type Confirmations = Map<string, { taskId: string; version: number; running?: boolean }>
+interface WorkObservations {
+  confirmations: Map<string, { version: number; running?: boolean }>
+  changed: Set<string>
+}
 
-export interface WorkRead {
+export interface WorkRead extends WorkObservations {
   deviceId: string
   version: number
-  confirmations: Confirmations
+  candidates: Set<string>
+  onListed?: (taskId: string) => void
 }
 
 type RunningListener = (key: string, running: boolean | undefined) => void
 
 export class RuntimeTaskLifecycleProjection {
+  private readonly snapshotSettledTurns = new Map<string, Set<string>>()
   private readonly activeTurns = new Map<string, ActiveTurn>()
   private readonly runningByTask = new Map<string, boolean>()
   private readonly runningOverrides = new Map<string, Set<string>>()
@@ -79,12 +84,29 @@ export class RuntimeTaskLifecycleProjection {
 
   // Only overlapping list reads need unchanged status confirmations. A successful
   // publication supersedes the other reads for this device, including removed tasks.
-  private readonly workReads = new Map<string, Confirmations>()
+  private readonly workReads = new Map<string, WorkObservations>()
 
   workVersion(deviceId: string): WorkRead {
-    const confirmations = this.workReads.get(deviceId) ?? new Map()
-    this.workReads.set(deviceId, confirmations)
-    return { deviceId, version: ++this.clock, confirmations }
+    const observations = this.workReads.get(deviceId) ?? {
+      confirmations: new Map(),
+      changed: new Set<string>(),
+    }
+    this.workReads.set(deviceId, observations)
+    // Collect matches during decoding, before the response can be published.
+    // An older transcript or status may also settle after decoding.
+    const tracked = this.trackedTasks.get(deviceId)
+    const candidates = new Set<string>()
+    return {
+      deviceId,
+      version: ++this.clock,
+      ...observations,
+      candidates,
+      onListed: tracked
+        ? taskId => {
+            if (tracked.has(taskId)) candidates.add(taskId)
+          }
+        : undefined,
+    }
   }
 
   constructor(
@@ -102,7 +124,7 @@ export class RuntimeTaskLifecycleProjection {
   recordWork(work: RuntimeWorkListResponse, read: WorkRead) {
     const running = listedTaskStatuses(work)
     if (running) this.workStatuses.set(work, { version: read.version, running })
-    if (this.workReads.get(read.deviceId) === read.confirmations)
+    if (this.workReads.get(read.deviceId)?.confirmations === read.confirmations)
       this.workReads.delete(read.deviceId)
   }
 
@@ -150,7 +172,7 @@ export class RuntimeTaskLifecycleProjection {
         if (confirmed.running) this.setRunning(address, key, true)
         return false
       }
-      this.activeTurns.delete(key)
+      this.settleFromSnapshot(key)
       this.revisionByTask.set(key, read.version)
       this.setRunning(address, key, undefined)
       return task
@@ -170,7 +192,7 @@ export class RuntimeTaskLifecycleProjection {
       // directory reads, leaving that state and any scheduled status checks intact.
       this.workReads
         .get(transition.address.deviceId)
-        ?.set(key, { taskId: transition.address.taskId, version: ++this.clock })
+        ?.confirmations.set(key, { version: ++this.clock })
     }
   }
 
@@ -194,11 +216,13 @@ export class RuntimeTaskLifecycleProjection {
       )
         return false
       this.invalidateOlderTranscript(key, version)
+      const observations = this.workReads.get(address.deviceId)
+      observations?.changed.add(address.taskId)
       if (previous === running) {
-        this.workReads.get(address.deviceId)?.set(key, { taskId: address.taskId, version, running })
+        observations?.confirmations.set(key, { version, running })
         return false
       }
-      if (!running) this.activeTurns.delete(key)
+      if (!running) this.settleFromSnapshot(key)
       this.revisionByTask.set(key, version)
       return this.setRunning(address, key, running)
     }
@@ -343,8 +367,26 @@ export class RuntimeTaskLifecycleProjection {
     return this.activeTurn(runtimeTaskKey(address))?.id
   }
 
+  private settleFromSnapshot(key: string) {
+    const previous = this.activeTurns.get(key)
+    if (previous?.id) {
+      const settled = this.snapshotSettledTurns.get(key)
+      if (settled) settled.add(previous.id)
+      else this.snapshotSettledTurns.set(key, new Set([previous.id]))
+    }
+    this.activeTurns.delete(key)
+  }
+
   isOtherTurn(address: RuntimeTaskAddress, turnId?: string): boolean {
-    return isOtherRuntimeTurn(this.activeSubtaskId(address), turnId)
+    const key = runtimeTaskKey(address)
+    const active = this.activeTurn(key)?.id
+    if (active || !turnId) return isOtherRuntimeTurn(active, turnId)
+    // An idle snapshot can release the next prompt before the previous
+    // completion arrives. Still accept that completion for a closed idle queue.
+    return (
+      this.snapshotSettledTurns.get(key)?.has(turnId) === true &&
+      this.isRunning(key, undefined, address)
+    )
   }
 
   executorStarted(address: RuntimeTaskAddress, turn: ActiveTurn | null = {}): boolean {
@@ -403,6 +445,13 @@ export class RuntimeTaskLifecycleProjection {
       this.activeTurns.delete(transition.key)
       this.activeTurns.set(nextKey, turn)
     }
+    const settled = this.snapshotSettledTurns.get(transition.key)
+    if (settled) {
+      this.snapshotSettledTurns.delete(transition.key)
+      const known = this.snapshotSettledTurns.get(nextKey)
+      if (known) for (const id of settled) known.add(id)
+      else this.snapshotSettledTurns.set(nextKey, settled)
+    }
     this.setRunning(transition.address, transition.key, undefined)
     this.finishSend(transition)
     this.revisionByTask.delete(transition.key)
@@ -442,13 +491,14 @@ export class RuntimeTaskLifecycleProjection {
     }
     if (this.transcriptRequestByTask.get(observation.key) !== observation.requestId) return false
 
-    if (!running) this.activeTurns.delete(observation.key)
+    this.workReads.get(observation.deviceId)?.changed.add(observation.taskId)
+    if (!running) this.settleFromSnapshot(observation.key)
     this.revisionByTask.set(observation.key, observation.requestId)
     return this.setRunning(observation, observation.key, running)
   }
 
   syncWork(work: RuntimeWorkListResponse, read?: WorkRead): boolean {
-    if (read && this.workReads.get(read.deviceId) === read.confirmations)
+    if (read && this.workReads.get(read.deviceId)?.confirmations === read.confirmations)
       this.workReads.delete(read.deviceId)
     let changed = false
     for (const project of work.projects) {
@@ -463,21 +513,11 @@ export class RuntimeTaskLifecycleProjection {
   syncHiddenWork(work: RuntimeWorkListResponse, read: WorkRead) {
     const listed = listedTaskStatuses(work)
     if (!listed?.size) return
-    const { deviceId, confirmations } = read
-    const sync = (taskId: string) => {
+    const { deviceId, candidates, changed } = read
+    for (const taskId of changed) candidates.add(taskId)
+    for (const taskId of candidates) {
       const running = listed.get(taskId)?.running
       if (running !== undefined) this.syncTask({ deviceId, taskId }, running, read)
-    }
-    // Intersect the smaller index, never walk workspaces or other devices.
-    const tracked = this.trackedTasks.get(deviceId)
-    if (tracked && tracked.size <= listed.size) {
-      for (const taskId of tracked) sync(taskId)
-    } else if (tracked) {
-      for (const taskId of listed.keys()) if (tracked.has(taskId)) sync(taskId)
-    }
-    // An unchanged status observation may have had no override at read time.
-    for (const { taskId, running } of confirmations.values()) {
-      if (running !== undefined && !tracked?.has(taskId)) sync(taskId)
     }
   }
 
@@ -516,7 +556,7 @@ export class RuntimeTaskLifecycleProjection {
       this.revisionByTask.set(key, read.version)
     }
     if (override === undefined && (running || !this.activeTurns.has(key))) return false
-    if (!running) this.activeTurns.delete(key)
+    if (!running) this.settleFromSnapshot(key)
     return this.setRunning(address, key, undefined)
   }
 
