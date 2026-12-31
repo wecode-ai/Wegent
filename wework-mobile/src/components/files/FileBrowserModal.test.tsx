@@ -404,13 +404,11 @@ describe('FileBrowserModal', () => {
     expect(element('file-preview-share')).toBeDefined()
   })
 
-  it('shares a truncated preview only after a complete native load', async () => {
-    const truncated = { ...document, truncated: true }
+  it('shares the file only after a complete native load', async () => {
     const complete = { ...document, uri: 'file:///complete/readme.md', size: 1000, text: undefined }
-    store.acquire.mockResolvedValueOnce({ document: truncated, release: releasePreview })
+    store.acquire.mockResolvedValueOnce({ document, release: releasePreview })
     store.acquire.mockResolvedValueOnce({ document: complete, release })
     await render()
-    expect(element('file-truncated-notice')).toBeDefined()
     await menuAction('file-preview-share')
     expect(store.acquire).toHaveBeenLastCalledWith(
       request,
@@ -420,7 +418,7 @@ describe('FileBrowserModal', () => {
       mimeType: complete.mimeType,
       dialogTitle: complete.name,
     })
-    expect(preview().props.document).toEqual(truncated)
+    expect(preview().props.document).toEqual(document)
     expect(release).toHaveBeenCalledOnce()
   })
 

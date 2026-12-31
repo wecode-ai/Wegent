@@ -93,6 +93,10 @@ vi.mock('expo-file-system', () => {
         native.sizes.delete(this.uri)
         this.uri = destination
       }
+      async bytes() {
+        native.reads.push(this.size)
+        return native.files.get(this.uri)!.slice()
+      }
       text = native.text
       open() {
         if (!native.files.has(this.uri)) throw new Error('File does not exist')
@@ -509,20 +513,20 @@ describe('MobileFileStore', () => {
       truncated: true,
     })
     api.readWorkspaceFileChunk
-      .mockResolvedValueOnce(chunk('abc', 0, 6, false))
-      .mockResolvedValueOnce(chunk('def', 3, 6))
+      .mockResolvedValueOnce(chunk('ab\xd6', 0, 6, false))
+      .mockResolvedValueOnce(chunk('\xd0\xce\xc4', 3, 6))
     const preview = await load(store, workspace(), options())
     const complete = await load(store, workspace(), { ...options(), complete: true })
-    expect(preview).toMatchObject({ text: 'pre', truncated: true, size: 6 })
+    expect(preview).toMatchObject({ kind: 'text', size: 6, uri: complete.uri })
+    expect(preview.text).toBeUndefined()
     expect(complete).toMatchObject({ size: 6, kind: 'text' })
     expect(complete.text).toBeUndefined()
-    expect(complete.truncated).not.toBe(true)
-    expect(new TextDecoder().decode(native.files.get(complete.uri))).toBe('abcdef')
+    expect(native.files.get(complete.uri)).toEqual(new Uint8Array([97, 98, 0xd6, 0xd0, 0xce, 0xc4]))
     expect(native.text).not.toHaveBeenCalled()
     expect(native.reads).toEqual([])
     expect(await load(store, workspace(), options())).toMatchObject({
       uri: preview.uri,
-      text: 'pre',
+      kind: 'text',
     })
     expect(await load(store, workspace(), { ...options(), complete: true })).toMatchObject({
       uri: complete.uri,
@@ -889,27 +893,27 @@ describe('MobileFileStore', () => {
     await expect(pending).rejects.toThrow('cancelled')
   })
 
-  it('limits unknown text previews without truncating the native file or falsely claiming a full preview', async () => {
+  it('previews full unknown text and reuses the native file for sharing', async () => {
     const { api, store } = setup()
     const size = 256 * 1024 + 4
     api.readWorkspaceFileChunk.mockResolvedValue(chunk('x'.repeat(size), 0, size))
     const result = await load(store, workspace('/repo/result.custom'), options())
-    expect(result).toMatchObject({ kind: 'text', size, truncated: true })
-    expect(result.text?.length).toBe(256 * 1024)
+    expect(result).toMatchObject({ kind: 'text', size })
+    expect(result.text?.length).toBe(size)
     expect(native.files.get(result.uri)?.length).toBe(size)
-    expect(native.reads).toEqual([256 * 1024])
+    expect(native.reads).toEqual([4096, size])
     expect(native.text).not.toHaveBeenCalled()
     expect(native.opened).toBe(native.closed)
     const shared = await load(store, workspace('/repo/result.custom'), {
       ...options(),
       complete: true,
     })
-    expect(shared).toMatchObject({ uri: result.uri, size, truncated: false })
+    expect(shared).toMatchObject({ uri: result.uri, size })
     expect(shared.text).toBeUndefined()
     expect(api.readWorkspaceFileChunk).toHaveBeenCalledTimes(1)
   })
 
-  it('does not misclassify UTF-8 text when the preview ends inside a multibyte character', async () => {
+  it('does not misclassify UTF-8 text when the former limit splits a multibyte character', async () => {
     const { api, store } = setup()
     const bytes = new TextEncoder().encode(`${'x'.repeat(256 * 1024 - 1)}中文`)
     api.readWorkspaceFileChunk.mockResolvedValue({
@@ -918,8 +922,8 @@ describe('MobileFileStore', () => {
       size: bytes.length,
     })
     const result = await load(store, workspace('/repo/result.custom'), options())
-    expect(result).toMatchObject({ kind: 'text', truncated: true })
-    expect(result.text).toBe('x'.repeat(256 * 1024 - 1))
+    expect(result).toMatchObject({ kind: 'text' })
+    expect(result.text).toBe('x'.repeat(256 * 1024 - 1) + '中文')
   })
 
   it('keeps binary bytes out of the text renderer and preserves CSV attachment presentation', async () => {
@@ -1149,7 +1153,7 @@ describe('MobileFileStore', () => {
     expect(native.files.has(large.uri)).toBe(true)
   })
 
-  it('counts stored preview bytes instead of the full remote file size', async () => {
+  it('counts stored bytes after completing a truncated response', async () => {
     const { api, store } = setup()
     api.readWorkspaceTextFile.mockResolvedValue({
       path: '/repo/large.md',
@@ -1158,8 +1162,10 @@ describe('MobileFileStore', () => {
       content: 'preview',
       truncated: true,
     })
+    api.readWorkspaceFileChunk.mockResolvedValue(chunk('complete'))
     const first = await load(store, workspace('/repo/first.md'), options())
     await load(store, workspace('/repo/second.md'), options())
+    expect(new TextDecoder().decode(native.files.get(first.uri))).toBe('complete')
     expect(native.files.has(first.uri)).toBe(true)
     expect(native.files.size).toBe(2)
   })
