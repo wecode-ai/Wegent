@@ -9,10 +9,6 @@ impl RuntimeWorkRpcHandler {
         let RunnerCatalog {
             runtimes, errors, ..
         } = catalog;
-        if !self.codex_app_server.binary_available().await {
-            catalog.codex_missing = true;
-            return;
-        }
         match self
             .list_codex_models(json!({"includeHidden": false}))
             .await
@@ -80,10 +76,14 @@ impl RuntimeWorkRpcHandler {
                     models.push(entry);
                 }
             }
+            Err(error) if error.code == "codex_not_installed" => {
+                catalog.codex_missing = true;
+                return;
+            }
             Err(_) => {
                 errors.push("codex_catalog_unavailable");
                 // Installed harnesses can serve cloud models without a native account.
-                if std::path::Path::new(self.codex_app_server.binary()).is_file() {
+                if self.codex_app_server.binary_installed().await {
                     runtimes.push("codex");
                 }
             }

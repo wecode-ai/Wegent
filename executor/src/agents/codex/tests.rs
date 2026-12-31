@@ -6,6 +6,46 @@ use serde_json::json;
 
 use super::*;
 
+#[test]
+fn codex_discovery_and_launch_follow_a_moved_installation() {
+    crate::test_env::run_with_executor_home(async {
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("first");
+        let second = root.path().join("second");
+        fs::create_dir_all(&first).unwrap();
+        fs::create_dir_all(&second).unwrap();
+        let _paths = crate::test_env::ScalarEnv::set(
+            "WEGENT_EXTRA_PATHS",
+            env::join_paths([&first, &second]).unwrap(),
+        );
+        let name = "wegent-codex-discovery-test.exe";
+        let original = first.join(name);
+        let moved = second.join(name);
+        crate::test_env::install_codex_script(&original, "#!/bin/sh\nexit 1\n");
+        let client = CodexAppServerClient::new(name);
+        let pinned = CodexAppServerClient::new(original.to_string_lossy());
+        assert_eq!(
+            client.startup_client().await.unwrap().binary,
+            original.to_string_lossy()
+        );
+        fs::rename(&original, &moved).unwrap();
+        assert_eq!(client.installed_binary().as_ref(), Some(&moved));
+        assert_eq!(
+            client.startup_client().await.unwrap().binary,
+            moved.to_string_lossy()
+        );
+        assert_eq!(
+            codex_launch_binary(&client.binary).await.unwrap(),
+            moved.to_string_lossy()
+        );
+        assert!(pinned.startup_client().await.is_none());
+        assert_eq!(
+            codex_launch_binary(&pinned.binary).await.unwrap(),
+            original.to_string_lossy()
+        );
+    });
+}
+
 #[tokio::test]
 async fn guidance_input_delivers_file_only_and_rejects_missing_files() {
     let directory = tempfile::tempdir().unwrap();

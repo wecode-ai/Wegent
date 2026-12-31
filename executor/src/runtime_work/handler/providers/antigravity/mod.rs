@@ -12,15 +12,9 @@ use wegent_acp_harness::{AcpError, Launch};
 
 use super::super::{log_executor_event, ExecutionOutcome};
 
-pub(in crate::runtime_work::handler) const ANTIGRAVITY_ID: &str = "antigravity";
+use wegent_runtime_config::executables::ANTIGRAVITY;
 
-pub(in crate::runtime_work::handler) fn antigravity_executable() -> String {
-    dirs::home_dir()
-        .map(|home| home.join(".local/bin/agy"))
-        .filter(|path| path.is_file())
-        .and_then(|path| path.into_os_string().into_string().ok())
-        .unwrap_or_else(|| "agy".into())
-}
+pub(in crate::runtime_work::handler) const ANTIGRAVITY_ID: &str = ANTIGRAVITY.id;
 
 pub(in crate::runtime_work::handler) fn antigravity_profile_root() -> PathBuf {
     crate::runtime_work::store::runtime_work_dir().join("antigravity-profiles")
@@ -38,7 +32,7 @@ pub(in crate::runtime_work::handler) fn launch(
     profile: Option<&str>,
     cwd: PathBuf,
 ) -> Launch {
-    let mut launch = Launch::antigravity(executable.to_owned(), cwd);
+    let mut launch = Launch::antigravity(ANTIGRAVITY.resolve(executable), cwd);
     let gemini_home = antigravity_profile_root()
         .join(profile.unwrap_or("default"))
         .display()

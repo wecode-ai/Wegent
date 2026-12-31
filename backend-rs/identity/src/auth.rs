@@ -14,6 +14,13 @@ use serde::Deserialize;
 use std::ops::Deref;
 use std::sync::Arc;
 
+#[path = "impersonation.rs"]
+mod impersonation;
+pub use impersonation::{
+    AccountSession, BOT_AUTH_SOURCE, DirectAccountSession, SessionIdentity, authorized_target,
+    session_identity_by_claims, session_user_by_claims,
+};
+
 use crate::AuthServices;
 use crate::config::AuthConfig;
 
@@ -208,8 +215,11 @@ async fn authenticate_runtime_account(
 /// transaction across two sockets. This principal verifies the bearer token
 /// only; the handler completes the lookup with
 /// [`session_user_in_transaction`] on its own transaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransactionSessionUser {
-    pub user_name: String,
+    user_name: String,
+    user_id: Option<i32>,
+    actor_id: Option<i32>,
 }
 
 /// Session principal for endpoints whose source optional dependency treats
@@ -295,9 +305,9 @@ impl brz_http_server::Authenticator<TransactionSessionUser> for AppAuthenticator
         let authorization = request
             .header("authorization")
             .and_then(|value| std::str::from_utf8(value).ok());
-        verify_session_token(&self.state.auth, authorization)
-            .map(|user_name| TransactionSessionUser { user_name })
-            .map_err(session_auth_failure)
+        let claims = impersonation::verified_claims(&self.state.auth, authorization)
+            .map_err(session_auth_failure)?;
+        TransactionSessionUser::from_claims(&claims).map_err(session_auth_failure)
     }
 
     fn api_log_id<'a>(
@@ -416,6 +426,10 @@ pub fn session_auth_failure(failure: AuthFailure) -> brz_http_server::AuthFailur
 /// NumericDate claims are checked before typed deserialization.
 #[derive(Debug, Deserialize)]
 pub struct SessionClaims {
+    #[serde(default)]
+    pub user_id: Option<serde_json::Value>,
+    #[serde(default)]
+    pub act: Option<impersonation::Actor>,
     pub sub: Option<String>,
     #[serde(default)]
     pub scope: Option<serde_json::Value>,
@@ -423,24 +437,25 @@ pub struct SessionClaims {
     pub token_use: Option<String>,
     /// Validated with Python integer coercion before deserialization.
     #[serde(default)]
-    #[allow(
-        dead_code,
-        reason = "validated by the shared JWT verifier, not read directly"
-    )]
     pub exp: Option<serde_json::Value>,
 }
 
 impl SessionClaims {
-    /// Match Python's falsey scope and allowed session token_use values.
+    /// Keep delegated tokens distinct from credentials accepted by legacy services.
     pub fn is_user_session_payload(&self) -> bool {
         !self
             .scope
             .as_ref()
             .is_some_and(brz_json::adapters::python_truthy)
-            && matches!(
-                self.token_use.as_deref(),
-                None | Some(WEWORK_ACCESS_TOKEN_USE)
-            )
+            && match (self.token_use.as_deref(), &self.act) {
+                (None | Some(WEWORK_ACCESS_TOKEN_USE), None) => true,
+                (Some(IMPERSONATION_TOKEN_USE), Some(actor)) => {
+                    !actor.sub.is_empty()
+                        && self.user_id.as_ref().is_some_and(serde_json::Value::is_i64)
+                        && self.exp.as_ref().is_some_and(serde_json::Value::is_i64)
+                }
+                _ => false,
+            }
     }
 
     /// The non-empty `sub` when this is a user-session payload.
@@ -454,6 +469,7 @@ impl SessionClaims {
 
 /// `WEWORK_ACCESS_TOKEN_USE` (`app.core.session_token`).
 pub const WEWORK_ACCESS_TOKEN_USE: &str = "wework_access";
+pub const IMPERSONATION_TOKEN_USE: &str = "impersonation";
 
 /// Decode keys derived from the active key and legacy decode-only keys.
 pub(crate) fn decoding_keys(config: &AuthConfig) -> Vec<Vec<u8>> {
@@ -492,7 +508,9 @@ pub fn extract_authorization_token(authorization: Option<&str>) -> String {
 
 /// `verify_token` with key rotation: try the active key, then legacy keys.
 pub fn verify_token(config: &AuthConfig, token: &str) -> Result<String, AuthFailure> {
+    // Username-only callers cannot enforce current delegation authority.
     decode_session_claims(config, token)
+        .filter(|claims| claims.act.is_none())
         .and_then(|claims| claims.username())
         .ok_or(AuthFailure::InvalidCredentials)
 }
@@ -631,8 +649,9 @@ pub async fn get_current_user<M>(
 where
     M: brz_mysql::Mysql,
 {
-    let user_name = verify_session_token(config, authorization)?;
-    active_user_by_name(mysql, &user_name).await
+    AccountSession::<false>::load(config, mysql, authorization)
+        .await
+        .map(|session| session.0)
 }
 
 pub async fn active_user_by_name<M: brz_mysql::Mysql>(
@@ -660,7 +679,20 @@ pub fn verify_session_token(
 
 /// The lookup half of `get_current_user`, run on a writer transaction for
 /// endpoints whose source shares `Depends(get_db)` with the endpoint body.
-pub async fn session_user_in_transaction<T>(
+pub async fn session_user_in_transaction<T: brz_mysql::MysqlTransaction>(
+    transaction: &mut T,
+    session: &TransactionSessionUser,
+) -> Result<UserRow, AuthFailure> {
+    select_active_user(
+        session
+            .lookup_in(transaction)
+            .await
+            .map_err(user_lookup_failure)?,
+    )
+}
+
+/// A non-login lookup for verified model grants and stored project requesters.
+pub async fn user_by_name_in_transaction<T>(
     transaction: &mut T,
     user_name: &str,
 ) -> Result<UserRow, AuthFailure>

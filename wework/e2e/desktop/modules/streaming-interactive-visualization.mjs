@@ -2,7 +2,9 @@ import { selectedToolCall } from './model-tool-calls.mjs'
 import assert from 'node:assert/strict'
 import { mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { createDevtoolsClient, writeDiagnosticFile } from '../../../scripts/ai-verify-devtools.mjs'
+import { waitForEmbeddedBrowserVisibility } from './embedded-browser-visibility.mjs'
 import { createModelResponseGates } from './model-response-gates.mjs'
 import { createZipFixture } from './zip-fixtures.mjs'
 import { fetchLocalRuntimeJson } from './runtime-request.mjs'
@@ -17,6 +19,7 @@ import {
   ASSISTANT_MARKDOWN_LINK_SELECTOR,
   COMPOSER_SELECTOR,
   functionCall,
+  getSingleElementMetrics,
   latestModelInputText,
   openNewChatWithE2EModel,
   requestContainsToolOutputForCall,
@@ -39,7 +42,10 @@ const MAP_PREVIEW = '[data-testid="workspace-xmind-file-preview"]'
 const CALL_ID = 'wework-interactive-visualization-write'
 const SKILL_CALL_ID = 'wework-interactive-visualization-skill'
 const FILE_WRITTEN = 'WEWORK_INTERACTIVE_VISUALIZATION_FILE_WRITTEN'
-const FRAME = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="codex-inline-visualization-frame"][title="${TITLE}"]`
+const CALCULATOR_FRAME = `[data-testid="codex-inline-visualization-frame"][title="${TITLE}"]`
+const FRAME = `${ACTIVE_WORKBENCH_SELECTOR} ${CALCULATOR_FRAME}`
+const CARD = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="codex-inline-visualization"]:has(${CALCULATOR_FRAME})`
+const DIALOG = '[data-testid="codex-inline-visualization-dialog"]'
 const HTML = `<section>
   <h2>${TITLE}</h2>
   <label for="principal">Principal</label>
@@ -146,6 +152,79 @@ export function createInteractiveVisualizationChecks({
       await new Promise(resolve => setTimeout(resolve, 100))
     } while (Date.now() < deadline)
     assert.equal(actual, expected, 'The calculator did not execute its input handler')
+  }
+
+  async function verifyExpandedCalculator(control) {
+    const expand = `${CARD} [data-testid="codex-inline-visualization-expand"]`
+    const expanded = `${DIALOG} ${CALCULATOR_FRAME}`
+    const button = action => `${DIALOG} [data-testid="codex-inline-visualization-${action}"]`
+    const zoom = button('zoom-reset')
+    await control.command('scrollIntoViewAsUser', expand, { visible: true })
+    const inline = await getSingleElementMetrics(control, FRAME, 'Inline calculator')
+    await control.command('clickWhenEnabled', expand, { visible: true })
+    await control.command('waitFor', expanded, { visible: true })
+    const large = await getSingleElementMetrics(control, expanded, 'Expanded calculator')
+    assert.ok(
+      large.width > inline.width && large.height > inline.height,
+      'The calculator did not expand'
+    )
+    await control.command('clickWhenEnabled', button('zoom-in'), { visible: true })
+    await control.command('waitFor', zoom, { text: '110%', visible: true })
+    const magnified = await getSingleElementMetrics(control, expanded, 'Magnified calculator')
+    assert.ok(
+      Math.abs(magnified.width / magnified.clientWidth - 1.1) < 0.01,
+      'Zoom changed the label without magnifying the calculator'
+    )
+    await control.command('clickWhenEnabled', zoom, { visible: true })
+    await control.command('waitFor', zoom, { text: '100%', visible: true })
+    await control.command('clickWhenEnabled', button('close'), { visible: true })
+    await control.command('waitFor', FRAME, { visible: true })
+    assert.equal(await frameAction(control, 'value', '#principal'), '300000')
+    await waitForInterest(control, '316.44')
+  }
+
+  async function verifyCalculatorBrowser(control) {
+    const panel = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="workspace-browser-panel"]`
+    const open = `${CARD} [data-testid="codex-inline-visualization-open-browser"]`
+    const url = pathToFileURL(file).href
+    await control.command('clickWhenEnabled', open, { visible: true })
+    await control.command('waitFor', panel, { visible: true })
+    const label = await control.command('getAttribute', panel, {
+      value: 'data-embedded-browser-label',
+      visible: true,
+    })
+    assert.ok(label, 'The right browser panel has no browser label')
+    try {
+      await waitForEmbeddedBrowserVisibility(
+        control,
+        label,
+        true,
+        uiTimeoutMs,
+        'The calculator browser tab did not open'
+      )
+      const page = await waitForValue(
+        async () =>
+          JSON.parse(
+            await control.command('getEmbeddedBrowserDocumentState', 'body', { value: label })
+          ),
+        state => state.href === url && state.readyState === 'complete',
+        'The right browser did not load the calculator HTML file',
+        uiTimeoutMs
+      )
+      assert.ok(
+        page.bodyText.includes(TITLE) && page.bodyText.includes('105.48'),
+        'The browser did not render the original interactive calculator'
+      )
+    } finally {
+      await control.command(
+        'clickWhenEnabled',
+        '[role="tab"][aria-selected="true"][data-testid^="right-workspace-browser-tab-"] [data-testid$="-close-button"]',
+        { visible: true }
+      )
+      await control.command('waitFor', `${panel}[data-embedded-browser-label="${label}"]`, {
+        visible: false,
+      })
+    }
   }
 
   async function measureWindowMessageBudget(client, target) {
@@ -441,6 +520,8 @@ export function createInteractiveVisualizationChecks({
       assert.equal(await frameAction(control, 'text', '#isolation'), 'isolated')
       await frameAction(control, 'fill', '#principal', '300000')
       await waitForInterest(control, '316.44')
+      await verifyExpandedCalculator(control)
+      await verifyCalculatorBrowser(control)
       assert.equal(stage, 'complete')
     },
   }

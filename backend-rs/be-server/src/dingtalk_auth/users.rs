@@ -31,6 +31,9 @@ pub(super) async fn resolve(
     let query = USER_ENTITY_BY_ID_QUERY.replace("WHERE users.id = ?", "WHERE users.user_name = ?");
     let existing: Option<Account> = mysql.fetch_optional(query, (name,)).await.map_err(db)?;
     if let Some(mut user) = existing {
+        if user.auth_source == wegent_identity::auth::BOT_AUTH_SOURCE {
+            return Err(super::denied("Bot accounts cannot sign in with DingTalk"));
+        }
         if user.auth_source == "unknown" {
             mysql
                 .execute(
@@ -63,4 +66,32 @@ pub(super) async fn resolve(
     let user = refresh(mysql, id).await?;
     wegent_onboarding::new_user_resources::apply(onboarding, i64::from(id)).await;
     Ok(user)
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn dingtalk_cannot_attach_an_employee_email_to_a_bot() {
+    use crate::sql_test_support::mysql_rows::{MysqlRows, Value as Cell};
+
+    let db = MysqlRows::start(|_| {
+        vec![
+            ("id", Cell::I32(42)),
+            ("user_name", Cell::Text("build-bot".into())),
+            ("email", Cell::Null),
+            ("role", Cell::Text("user".into())),
+            ("auth_source", Cell::Text("bot".into())),
+        ]
+    })
+    .await;
+    let state = crate::app_test_support::app(db.mysql.clone());
+    let result = resolve(&state.onboarding_resources(), "build-bot@example.org").await;
+    assert_eq!(
+        result.err().unwrap().status(),
+        brz_http_server::StatusCode::UNAUTHORIZED
+    );
+    assert!(
+        db.queries()
+            .iter()
+            .all(|query| !query.starts_with("UPDATE"))
+    );
 }

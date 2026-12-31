@@ -22,7 +22,7 @@
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use serde::Serialize;
 
-use crate::auth::{SessionUser, UserRow};
+use crate::auth::UserRow;
 use crate::config::AuthConfig;
 use crate::http_compat::FastApiError;
 
@@ -40,7 +40,7 @@ const TASK_TOKEN_TYPE: &str = "task_token";
 #[brz_http_server::post("/api/users/me/wegent-runtime-token")]
 async fn create_wegent_runtime_auth_token(
     #[inject(auth)] auth: &AuthConfig,
-    #[auth] user: SessionUser,
+    #[auth] user: wegent_identity::auth::DirectAccountSession,
 ) -> Result<WegentRuntimeAuthTokenResponse, FastApiError> {
     runtime_token_response(auth, &user.0)
 }

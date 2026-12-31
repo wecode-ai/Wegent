@@ -9,7 +9,6 @@
 //! with the direct MySQL `users` query. Source `get_current_user` uses
 //! `db.query(User).filter(User.user_name == username)`; the public reader
 //! follows that direct lookup.
-use brz_mysql::FromMysqlRow;
 use jsonwebtoken::Algorithm;
 
 use super::error::ApiError;
@@ -94,42 +93,6 @@ impl brz_http_server::Authenticator<RemoteWorkspaceFileUser> for crate::auth::Ap
     }
 }
 
-#[derive(Debug, FromMysqlRow)]
-struct UserRow {
-    #[mysql(rename = "users_id")]
-    id: i64,
-    #[allow(dead_code)]
-    #[mysql(rename = "users_user_name")]
-    user_name: String,
-    #[allow(dead_code)]
-    #[mysql(rename = "users_password_hash")]
-    password_hash: String,
-    #[allow(dead_code)]
-    #[mysql(rename = "users_email")]
-    email: String,
-    #[allow(dead_code)]
-    #[mysql(rename = "users_git_info")]
-    git_info: brz_mysql::Json<brz_json::OpaqueJson>,
-    #[mysql(rename = "users_is_active")]
-    is_active: i8,
-    #[allow(dead_code)]
-    #[mysql(rename = "users_role")]
-    role: String,
-    #[allow(dead_code)]
-    #[mysql(rename = "users_auth_source")]
-    auth_source: String,
-    #[allow(dead_code)]
-    #[mysql(rename = "users_preferences")]
-    preferences: String,
-    #[allow(dead_code)]
-    #[mysql(rename = "users_created_at")]
-    created_at: chrono::NaiveDateTime,
-    #[allow(dead_code)]
-    #[mysql(rename = "users_updated_at")]
-    updated_at: chrono::NaiveDateTime,
-}
-
-/// JWT claims: only `sub` is consumed; `exp` is validated by the decoder.
 /// Extract the bearer token from the Authorization header, matching
 /// FastAPI's `OAuth2PasswordBearer` (RFC 6750): the scheme must be
 /// `bearer` (case-insensitive) and the credential non-empty, otherwise the
@@ -174,11 +137,12 @@ where
     };
     let claims =
         decode_session_token(&token, jwt_decode_keys, jwt_algorithm).ok_or_else(unauthorized)?;
-    let Some(user_name) = claims.username() else {
-        return Err(unauthorized());
-    };
-
-    let user = load_user(mysql, &user_name).await?;
+    let user = crate::auth::session_identity_by_claims(mysql, &claims)
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, "[auth] user query failed");
+            ApiError::internal("user query failed")
+        })?;
     let Some(user) = user else {
         return Err(unauthorized());
     };
@@ -186,38 +150,10 @@ where
         return Err(ApiError::unauthorized("User not activated"));
     }
     Ok(AuthContext {
-        user_id: user.id,
+        user_id: i64::from(user.id),
         user_name: user.user_name,
         is_active: user.is_active != 0,
     })
-}
-
-/// Load the user by name with the direct MySQL query, mirroring source
-/// `get_current_user` (`db.query(User).filter(User.user_name == username)`).
-/// The projection is the full labeled column list SQLAlchemy renders, so the
-/// prepared statement matches the recorded exchange for replay.
-async fn load_user<M>(mysql: &M, user_name: &str) -> Result<Option<UserRow>, ApiError>
-where
-    M: brz_mysql::Mysql,
-{
-    mysql
-        .fetch_optional(
-            "SELECT users.id AS users_id, users.user_name AS users_user_name, \
-             users.password_hash AS users_password_hash, users.email AS users_email, \
-             users.git_info AS users_git_info, users.is_active AS users_is_active, \
-             users.`role` AS users_role, users.auth_source AS users_auth_source, \
-             users.preferences AS users_preferences, users.created_at AS users_created_at, \
-             users.updated_at AS users_updated_at \
-             FROM users \
-             WHERE users.user_name = ? \
-             LIMIT 1",
-            (user_name,),
-        )
-        .await
-        .map_err(|error| {
-            tracing::warn!(%error, user = %user_name, "[auth] user query failed");
-            ApiError::internal("user query failed")
-        })
 }
 
 /// Verify the JWT and return its claims, trying each configured key

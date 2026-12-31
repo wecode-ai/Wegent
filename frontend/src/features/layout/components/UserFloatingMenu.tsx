@@ -4,17 +4,20 @@
 
 'use client'
 
-import { useState, useRef, useEffect, useCallback } from 'react'
+import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
+import dynamic from 'next/dynamic'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { useUser } from '@/features/common/UserContext'
+import { isDirectSession } from '@/apis/user'
+import { useSessionToken } from '@/hooks/useSessionToken'
 import { useTranslation, languageNames } from '@/hooks/useTranslation'
 import { DocsButton } from '@/features/layout/DocsButton'
 import { FeedbackButton } from '@/features/layout/FeedbackButton'
 import { ThemeToggle } from '@/features/theme/ThemeToggle'
 import { paths } from '@/config/paths'
 import { getRuntimeConfigSync } from '@/lib/runtime-config'
-import { CodeXml, UserRound } from 'lucide-react'
+import { CodeXml, UserRound, UserRoundCog } from 'lucide-react'
 import {
   Cog6ToothIcon,
   ArrowRightOnRectangleIcon,
@@ -28,11 +31,16 @@ interface UserFloatingMenuProps {
   className?: string
 }
 
+const AccountDialog = dynamic(() => import('./AccountDialog'))
+
 export function UserFloatingMenu({ className = '' }: UserFloatingMenuProps) {
-  const { t, changeLanguage, getCurrentLanguage, getSupportedLanguages } = useTranslation()
+  const { t, changeLanguage, getCurrentLanguage, getSupportedLanguages } = useTranslation('common')
   const router = useRouter()
   const { user, logout } = useUser()
   const [isExpanded, setIsExpanded] = useState(false)
+  const [showAccounts, setShowAccounts] = useState(false)
+  const sessionToken = useSessionToken()
+  const direct = useMemo(() => user && isDirectSession(sessionToken, user), [sessionToken, user])
   const containerRef = useRef<HTMLDivElement>(null)
 
   const email = user?.email?.trim()
@@ -143,7 +151,7 @@ export function UserFloatingMenu({ className = '' }: UserFloatingMenuProps) {
       <div
         role="menu"
         aria-label={t('common:user.menu', 'User menu')}
-        className={`absolute bottom-full left-0 z-40 mb-2 min-w-[200px] rounded-xl bg-surface border border-border overflow-hidden transition-all duration-200 ease-out ${
+        className={`absolute bottom-full left-0 z-40 mb-2 max-h-[calc(100dvh-8rem)] min-w-[200px] rounded-xl bg-surface border border-border overflow-y-auto transition-all duration-200 ease-out ${
           isExpanded
             ? 'opacity-100 translate-y-0 pointer-events-auto'
             : 'opacity-0 translate-y-2 pointer-events-none'
@@ -156,6 +164,21 @@ export function UserFloatingMenu({ className = '' }: UserFloatingMenuProps) {
             <div className="truncate px-3 py-2 text-xs text-text-secondary" title={email}>
               {email}
             </div>
+          )}
+          {direct && (
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="user-floating-menu-accounts"
+              onClick={() => {
+                setIsExpanded(false)
+                setShowAccounts(true)
+              }}
+              className="flex min-h-11 w-full items-center gap-3 px-3 py-2 text-sm text-text-primary hover:bg-muted"
+            >
+              <UserRoundCog aria-hidden className="size-4 text-text-muted" />
+              {t('impersonation.title')}
+            </button>
           )}
           {/* Settings */}
           <button
@@ -251,6 +274,9 @@ export function UserFloatingMenu({ className = '' }: UserFloatingMenuProps) {
           </button>
         </div>
       </div>
+      {showAccounts && user && direct && (
+        <AccountDialog key={user.id} user={user} onClose={() => setShowAccounts(false)} />
+      )}
     </div>
   )
 }

@@ -27,7 +27,7 @@ export interface UserPreferences {
 
 // User Types
 export type UserRole = 'admin' | 'user'
-export type AuthSource = 'password' | 'oidc' | 'unknown'
+export type AuthSource = 'password' | 'oidc' | 'bot' | 'unknown'
 
 /** User type for search results (used in member search dropdowns) */
 export interface SearchUser {

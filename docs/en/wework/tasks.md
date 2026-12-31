@@ -153,6 +153,15 @@ The same capability applies to finding conversations, restoring archived items a
 
 The interface height follows its content, and saved interaction state is restored when you reopen the conversation. You can scroll the conversation with the pointer over a card. Scrollable controls consume wheel movement first, then pass remaining movement to the conversation at their boundary. Use **Expand** for more space and return to the message afterwards. This capability requires personal control access in a Codex conversation and does not grant extra authority to delegated executions.
 
+<a id="inline-web-preview"></a>
+
+### View a web page in a conversation
+
+In a desktop task conversation, two buttons appear at the top right when a local HTML preview in an AI reply loads.
+
+- Choose **Expand preview** and use **−** and **+** to adjust the zoom. Select the percentage to reset to 100%. Choose **Collapse preview** or press Esc to return to the message with your input intact.
+- Select the globe icon, **Open in the browser on the right**, to open the original HTML file in a new tab in the task’s built-in browser. This also works from the expanded view and closes it. The tab loads independently, so temporary input stays in the conversation and styles that depend on the conversation theme may look different.
+
 <a id="connection-event-waits"></a>
 
 To resume this conversation later, ask “Check this task again in 5 minutes.” The built-in timer connector (`wework/timer`) starts when the subscription is armed. It accepts fractional minutes and rounds up to whole seconds. The original conversation receives one `timer.elapsed` event when the delay elapses. Delivery requires the executor to be running. If a question is pending, work resumes after you answer.
@@ -339,7 +348,7 @@ The execution tool selector is visible by default (with **Experimental features*
 
 Choose an available tool such as Codex, Antigravity, or Claude Code, then select one of its models from the model menu. If loading the execution tool catalog fails, the menu offers **Could not load execution tools. Retry**. If a chosen tool has no available models, your draft stays in place while you check its settings or choose another tool; if no models are configured yet, the model selector remains openable so you can add a custom model or sign in to sync cloud models.
 
-For new local tasks, the tool menu offers setup actions based on device detection. Choose **Sign in to Antigravity** or **Connect OpenCode**, then use the matching sign-in or connection button in **Coding tools**. If Claude Code is not detected, choose **View Claude Code installation guide** to open the official instructions in your system browser. Reopen the menu after installation.
+Wework automatically detects execution tools for new local tasks. After installing a tool, reopen the execution tool menu to see the result. If Claude Code is missing, choose **View Claude Code installation guide** to open the official instructions in your system browser. To use Antigravity subscription models or connect OpenCode, choose **Sign in to Antigravity** or **Connect OpenCode**, then use the matching button under [Coding tools → Conversation tools](./settings.md#local-coding-harnesses).
 
 When you select a single model that supports reasoning effort, the composer shows the current effort next to the model name even when the menu is closed.
 

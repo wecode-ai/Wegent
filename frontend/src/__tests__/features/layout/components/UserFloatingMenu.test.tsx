@@ -5,6 +5,8 @@
 import '@testing-library/jest-dom'
 import { fireEvent, render, screen, within } from '@testing-library/react'
 
+import { ApiError, apiClient } from '@/apis/client'
+import AccountDialog from '@/features/layout/components/AccountDialog'
 import { UserFloatingMenu } from '@/features/layout/components/UserFloatingMenu'
 
 const push = jest.fn()
@@ -33,7 +35,8 @@ jest.mock('@/hooks/useTranslation', () => ({
     en: 'English',
   },
   useTranslation: () => ({
-    t: (key: string, fallback?: string) => fallback ?? key,
+    t: (key: string, options?: string | { name?: string }) =>
+      typeof options === 'string' ? options : (options?.name ?? key),
     changeLanguage,
     getCurrentLanguage: () => 'zh-CN',
     getSupportedLanguages: () => ['zh-CN', 'en'],
@@ -71,6 +74,9 @@ jest.mock('@/lib/runtime-config', () => ({
 }))
 
 describe('UserFloatingMenu', () => {
+  afterEach(() => {
+    jest.restoreAllMocks()
+  })
   beforeEach(() => {
     push.mockReset()
     logout.mockReset()
@@ -107,5 +113,25 @@ describe('UserFloatingMenu', () => {
     fireEvent.click(toggle)
     expect(openIssue).not.toHaveBeenCalled()
     expect(screen.getByRole('menu', { name: 'User menu' })).toBeVisible()
+  })
+
+  it('recovers a failed account list and preserves the self-owned bot form after a name conflict', async () => {
+    jest
+      .spyOn(apiClient, 'get')
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue({ items: [], is_admin: false, can_create_bot: true, next_cursor: null })
+    jest.spyOn(apiClient, 'post').mockRejectedValueOnce(new ApiError('duplicate', 409))
+    render(<AccountDialog user={{ id: 3, user_name: 'alice', role: 'user' }} onClose={jest.fn()} />)
+    expect(await screen.findByRole('alert')).toHaveTextContent('impersonation.loadError')
+    expect(screen.queryByText('impersonation.empty')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('account-retry'))
+    const name = await screen.findByTestId('bot-account-name')
+    expect(screen.getByText('alice')).toBeVisible()
+    expect(screen.queryByTestId('account-search')).not.toBeInTheDocument()
+    fireEvent.change(name, { target: { value: 'build-bot' } })
+    fireEvent.click(screen.getByTestId('bot-account-create'))
+    expect(await screen.findByRole('alert')).toHaveTextContent('impersonation.duplicate')
+    expect(name).toHaveValue('build-bot')
+    expect(screen.getByTestId('bot-account-create')).toBeEnabled()
   })
 })

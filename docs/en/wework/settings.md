@@ -245,6 +245,23 @@ updated environment.
 
 If a version-notice card appears in the sidebar after an upgrade, open its version/new-features action to read **Wework release notes** and links. Close the dialog, press Esc or click its outside overlay to return. Dismissing the card neither uninstalls/rolls back the update nor performs an update check.
 
+<a id="cloud-impersonation"></a>
+
+### Switch identity
+
+After signing in to Wegent, open **Bottom-left account menu → Switch identity**. Owners and maintainers can select the bot accounts they own or maintain. Administrators can also enter the start of a username in **Search by username prefix** and click **Search** to find any user. The current account and disabled accounts are unavailable for switching.
+
+1. All signed-in users can create bot accounts. The creation form opens automatically if you have no accounts to switch to. Otherwise, click **Create bot account** below the list. Administrators can search for another active user and select **Create bot for user**. Enter a **Bot username** of 2 to 50 characters, such as `build-bot`. Check the owner and click **Create**.
+2. Click **Impersonate** next to the target account. The title bar shows the active identity. Hover over the return button to see the original account. Local tasks remain available. Cloud actions and the embedded Wegent page in this window use the selected account’s permissions.
+3. Click **Return to my account** at the top when finished. You must return before switching again. The temporary session ends on expiry or restart. **Log out** signs you out of both accounts.
+
+**Manage ownership and maintainers**
+
+Owners and administrators can select **Manage** next to a bot account. Enter the person's exact username, select **Find**, and check the account.
+
+- Select **Add maintainer** to let the person switch to and use this bot. Maintainers cannot transfer ownership or manage other maintainers. Select **Remove** next to a maintainer to revoke access.
+- Select **Transfer ownership**, check the bot and the new owner, then select **Confirm transfer**. The former owner loses access. Other maintainers keep their access. A recipient who was a maintainer becomes the sole owner. Administrator permissions are unchanged.
+
 <a id="account-menu-quota-details"></a>
 
 ### Account-menu quota details
@@ -310,13 +327,29 @@ Common macOS shortcuts include:
 
 <!-- ui-source: dsh/ui-core-settings/src/HarnessSettingsPage.tsx -->
 
-Open **Settings → Coding → Coding tools → Conversation tools** to see whether Codex and Claude Code
-are available on this device. For Antigravity, select **Sign in to Antigravity**. If the tool is
-not on your PATH, select **Configure**, choose the installed executable, and sign in from
-the form. Wework opens your system browser. After you sign in, paste the displayed authorization
-code in Settings and select **Finish sign-in**. Once the tool is available, select it in the
-conversation model picker. Use **Cancel sign-in** to stop waiting. The first successful sign-in
-saves the configuration. For an already connected instance, use **Save** to apply configuration changes.
+Open **Settings → Coding → Coding tools → Conversation tools**. Wework automatically detects Codex,
+Claude Code, Antigravity, and OpenCode on this device. The desktop app uses its bundled Codex by default.
+For other tools, install them in a standard location or add them to the `PATH` available to Wework.
+
+If you see “Executable not detected,” check the buttons in the tool’s row. Reopening this page runs
+detection again and preserves any path you set manually.
+
+- If the saved Antigravity path no longer works, select **Edit**, then **Choose…** next to
+  **Executable**. Select the new executable and click **Save**. If the form requires sign-in,
+  select **Sign in to Antigravity** instead.
+- If you’re setting up an Antigravity subscription for the first time, select **Configure**,
+  choose the executable, and select **Sign in to Antigravity** in the form.
+- If the row has no path settings, check the installation location and `PATH`, then reopen this page.
+
+Hover over a detected tool’s connection status to see its executable path. Detection does not sign you
+in, grant access, or change your billing method. To use OpenCode in conversations, select **Connect**
+in its row to load the available models.
+
+If Wework detected Antigravity, select **Sign in to Antigravity** directly in its row to use
+subscription models. Wework opens your system browser. After you sign in, paste the displayed
+authorization code in Settings and select **Finish sign-in**. Wework saves the configuration
+when sign-in succeeds. Once the tool is available, select it in the conversation model picker.
+Use **Cancel sign-in** to stop waiting.
 
 On macOS, save a Gemini API key in the Antigravity App under **Settings → Models**. In Wework, choose **Subscription** or **App Key** under **Conversation tools → Antigravity**. App Key reads the key from Keychain and uses separate Gemini API billing. Check the requester if Keychain prompts for access.
 

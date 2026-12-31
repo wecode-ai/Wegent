@@ -390,13 +390,13 @@ impl RuntimeWorkRpcHandler {
     fn reconcile_codex_threads_after_cached_list(&self) {
         let handler = self.clone();
         tokio::spawn(async move {
-            if !handler.codex_app_server.binary_available().await {
+            let Some(client) = handler.codex_app_server.startup_client().await else {
                 return;
-            }
+            };
             let started_at = Instant::now();
             // The bootstrap event triggers the authoritative list read; only warm the provider here.
-            handler.ensure_notification_router().await;
-            if let Err(error) = handler.codex_app_server.ensure_started().await {
+            handler.ensure_notification_router_for(&client).await;
+            if let Err(error) = client.ensure_started().await {
                 log_executor_event(
                     "runtime work cached list provider startup failed",
                     &[("error", error)],

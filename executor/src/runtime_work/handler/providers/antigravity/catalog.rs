@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{io::Write, path::Path};
+use std::io::Write;
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -13,22 +13,6 @@ use super::{antigravity_profile_root, launch};
 
 pub(in crate::runtime_work::handler) const MANAGED_REVISION: &str = "antigravity-wework-v1";
 pub(in crate::runtime_work::handler) const GATEWAY_MODEL_ID: &str = "wework-model";
-
-pub(in crate::runtime_work::handler) fn is_installed(executable: &str) -> bool {
-    let path = Path::new(executable);
-    if path.components().count() > 1 {
-        return path.is_file();
-    }
-    let environment = ["PATH", "PATHEXT"]
-        .into_iter()
-        .filter_map(|name| {
-            std::env::var(name)
-                .ok()
-                .map(|value| (name.to_owned(), value))
-        })
-        .collect();
-    crate::local::git_commands::resolve_cli_executable(executable, &environment).is_some()
-}
 
 pub(in crate::runtime_work::handler) fn managed_model_name(payload: &Value) -> Option<&str> {
     payload

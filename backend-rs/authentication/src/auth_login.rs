@@ -228,7 +228,7 @@ where
             FROM users WHERE users.user_name = {}",quote_sql_literal(username)), ())
         .await
         .map_err(|_| FastApiError::internal())?;
-    let Some(user) = user else {
+    let Some(user) = user.filter(|user| user.auth_source != crate::auth::BOT_AUTH_SOURCE) else {
         return Err(invalid_credentials());
     };
     if user.is_active == 0 {
@@ -354,6 +354,29 @@ mod tests {
         let hash = bcrypt::hash("pw123", bcrypt::DEFAULT_COST).unwrap();
         assert!(bcrypt::verify("pw123", &hash).unwrap());
         assert!(!bcrypt::verify("wrong", &hash).unwrap());
+    }
+
+    #[tokio::test]
+    async fn matching_password_cannot_sign_in_as_a_bot() {
+        use wegent_backend_test_support::mysql_rows::{MysqlRows, Value as Cell};
+
+        let hash = bcrypt::hash("match", 4).unwrap();
+        let db = MysqlRows::start(move |_| {
+            vec![
+                ("id", Cell::I32(42)),
+                ("user_name", Cell::Text("build-bot".into())),
+                ("password_hash", Cell::Text(hash.clone())),
+                ("is_active", Cell::I8(1)),
+                ("auth_source", Cell::Text("bot".into())),
+            ]
+        })
+        .await;
+        let error = authenticate_user(&db.mysql, "build-bot", "match")
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(error.body_json(), invalid_credentials().body_json());
     }
 
     #[test]

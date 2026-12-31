@@ -3,10 +3,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import '@testing-library/jest-dom'
-import { TextEncoder } from 'node:util'
+import { TextDecoder, TextEncoder } from 'node:util'
 import '../packages/collaboration/src/test/setup'
 
-// JSDOM omits this browser API; use the native implementation for byte-size validation.
+// JSDOM omits these browser APIs.
+global.TextDecoder = TextDecoder
 global.TextEncoder = TextEncoder
 
 // Preserve browser cancellation semantics in the older JSDOM AbortSignal.

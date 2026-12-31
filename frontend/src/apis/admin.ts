@@ -43,7 +43,7 @@ export type {
 
 // Admin User Types
 export type UserRole = 'admin' | 'user'
-export type AuthSource = 'password' | 'oidc' | 'unknown'
+export type AuthSource = import('@/types/api').AuthSource
 
 export interface AdminUser {
   id: number

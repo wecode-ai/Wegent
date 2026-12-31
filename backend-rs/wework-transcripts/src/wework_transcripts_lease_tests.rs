@@ -452,7 +452,7 @@ async fn renewal_updates_only_expiry_and_audit_then_refreshes() {
         "title": "unchanged",
         "parentTranscriptId": "ignored"
     });
-    let reply = renew_lease_impl(&db.mysql, "writer", "doc", "19", &body)
+    let reply = renew_lease_impl(&db.mysql, &"writer".into(), "doc", "19", &body)
         .await
         .unwrap();
     let after = Utc::now().naive_utc();
@@ -491,10 +491,16 @@ async fn renewal_rejects_missing_stale_or_expired_leases_without_writing() {
         ("doc", "client", "18", StatusCode::CONFLICT),
         ("expired", "client", "19", StatusCode::CONFLICT),
     ] {
-        let error = renew_lease_impl(&db.mysql, "writer", id, token, &json!({"clientId":client}))
-            .await
-            .err()
-            .unwrap();
+        let error = renew_lease_impl(
+            &db.mysql,
+            &"writer".into(),
+            id,
+            token,
+            &json!({"clientId":client}),
+        )
+        .await
+        .err()
+        .unwrap();
         assert_eq!(error.status(), expected);
         if expected == StatusCode::CONFLICT {
             assert_eq!(error.body_json()["detail"]["code"], "lease_invalid");

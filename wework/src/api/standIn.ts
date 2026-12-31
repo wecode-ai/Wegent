@@ -869,9 +869,15 @@ export interface StandInExecutorApi {
   ): Promise<{ items: RuntimeTaskSummary[] }>
   catalog(
     deviceId: string,
-    options?: { includeCodex?: boolean; inventoryOnly?: boolean; billingOnly?: boolean }
+    options?: {
+      includeCodex?: boolean
+      inventoryOnly?: boolean
+      billingOnly?: boolean
+      installationsOnly?: boolean
+    }
   ): Promise<{
     models: RunnerModel[]
+    installations?: Record<string, boolean>
     antigravity_app_key?: boolean
     provider_instances?: {
       id: string

@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { publish } from '../../../scripts/publish-managed-plugin.mjs'
 import { disconnectDesktopCloud, signInDesktopCloud } from './desktop-cloud-login.mjs'
 import { testId, until } from './plugin-regression-fixture.mjs'
+import { verifyBotImpersonation } from './security-credential-flows.mjs'
 
 export async function verifyManagedPluginGrants(cloud, root, control, proxy) {
   const source = join(root, 'source')
@@ -83,6 +84,7 @@ export async function verifyManagedPluginGrants(cloud, root, control, proxy) {
   await signInDesktopCloud(control, cloud, { token, user, backendUrl: proxy.url })
   try {
     await verifyManagedPluginControls(control, proxy, grant, revision)
+    await verifyBotImpersonation(control, { backendUrl: cloud.backendUrl, authToken: token }, user)
   } finally {
     await disconnectDesktopCloud(control)
   }

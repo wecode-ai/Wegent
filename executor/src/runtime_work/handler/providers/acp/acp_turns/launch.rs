@@ -3,8 +3,13 @@
 
 use super::*;
 
+pub(super) enum Target {
+    Configured(Launch),
+    Protected(protected::ProtectedTurn),
+}
+
 pub(super) struct Resolved {
-    pub launch: Launch,
+    pub target: Target,
     pub app_generation: Option<String>,
     pub sign_in: Option<(String, String)>,
     pub active_lease: Option<AcpSessionLease<ParkedSession>>,
@@ -17,6 +22,7 @@ impl RuntimeWorkRpcHandler {
         instance: &str,
         revision: &str,
         workspace: PathBuf,
+        protected: Option<protected::ProtectedTurn>,
         managed: bool,
         follow_billing: bool,
     ) -> Result<Resolved, AppIpcError> {
@@ -67,7 +73,11 @@ impl RuntimeWorkRpcHandler {
             _ => (None, None),
         };
         Ok(Resolved {
-            launch: provider.launch(workspace),
+            // A protected turn shares the binding checks, never the configured command.
+            target: match protected {
+                Some(turn) => Target::Protected(turn),
+                None => Target::Configured(provider.launch(workspace)?),
+            },
             app_generation,
             sign_in,
             active_lease,

@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useLayoutEffect,
   useMemo,
@@ -6,6 +7,8 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
+import { Maximize2 } from 'lucide-react'
+import { IconButton } from '@wegent/collaboration/controls/IconButton'
 import { useMarkdownWindowingScope } from '@wegent/collaboration/markdown'
 import {
   createAsyncResource,
@@ -13,7 +16,12 @@ import {
   subscribeIdleResource,
 } from '@wegent/chat-core/async-resource'
 import { subscribeFrameMessages } from '@/lib/frameMessages'
+import { devicePathBasename } from '@/lib/device-workspace-path'
 import { localHtmlBrowserUrl } from './assistantMarkdownLinks'
+import {
+  VisualizationBrowserButton,
+  VisualizationDialog,
+} from './CodexInlineVisualizationHostDialog'
 import { forwardVisualizationWheel, withVisualizationWheel } from './inlineVisualizationScroll'
 import {
   CODEX_VISUALIZATION_HOST_STYLES,
@@ -36,6 +44,7 @@ import {
 } from '@/lib/visualization-theme'
 
 const THEME_MESSAGE_TYPE = 'wework-inline-visualization-theme'
+const ESCAPE_MESSAGE_TYPE = 'wework-inline-visualization-escape'
 
 // Publish files that finish in separate IPC tasks together. Deferring measurement
 // instead would leave the virtualizer one frame behind the visible cards.
@@ -63,7 +72,7 @@ function waitForDocumentFrame(signal: AbortSignal) {
   })
 }
 
-export function CodexInlineVisualizationHost({
+export const CodexInlineVisualizationHost = memo(function CodexInlineVisualizationHost({
   file,
   fileChanges,
   mode,
@@ -78,8 +87,9 @@ export function CodexInlineVisualizationHost({
   const theme = useOptionalAppearance()?.resolvedMode ?? 'light'
   const sourcePath = resolveVisualizationPath(file, fileChanges)
   const sourceUrl = sourcePath ? localHtmlBrowserUrl(sourcePath) : null
-  const [attempt, setAttempt] = useState(0)
   const [frameHeight, setFrameHeight] = useState(INITIAL_VISUALIZATION_HEIGHT)
+  const [expandedUrl, setExpandedUrl] = useState<string | null>(null)
+  const inlineSlot = useRef<HTMLDivElement>(null)
   const frameRef = useRef<HTMLIFrameElement>(null)
   const [resizeToken] = useState(() => crypto.randomUUID())
 
@@ -96,7 +106,7 @@ export function CodexInlineVisualizationHost({
   const resource = useMemo(
     () =>
       createAsyncResource(
-        JSON.stringify([sourceUrl, attempt]),
+        sourceUrl ?? '',
         async signal => {
           if (!sourcePath || !sourceUrl) throw new Error('A visualization source is required')
           const fragment = await readInlineVisualizationHtml(sourcePath)
@@ -123,9 +133,9 @@ export function CodexInlineVisualizationHost({
           },
         }
       ),
-    [attempt, resizeToken, sourcePath, sourceUrl, themeObservation]
+    [resizeToken, sourcePath, sourceUrl, themeObservation]
   )
-  const document = useSyncExternalStore(
+  const { status, data: frameUrl } = useSyncExternalStore(
     sourcePath && sourceUrl ? resource.subscribe : subscribeIdleResource,
     resource.getSnapshot,
     getIdleResourceSnapshot
@@ -150,6 +160,13 @@ export function CodexInlineVisualizationHost({
       let resizeFrame: number | undefined
       let pendingHeight: number
       const unsubscribe = subscribeFrameMessages(source, event => {
+        // The expanded viewport owns its scrolling and must not resize the transcript row.
+        if (frame.parentElement !== inlineSlot.current) {
+          if (event.data?.type === ESCAPE_MESSAGE_TYPE && event.data.token === resizeToken) {
+            setExpandedUrl(null)
+          }
+          return
+        }
         if (isResizeMessage(event.data, resizeToken)) {
           // Let React commit sibling card resizes together before measuring their row.
           pendingHeight = visualizationFrameHeight(event.data.height)
@@ -170,19 +187,13 @@ export function CodexInlineVisualizationHost({
     },
     [resizeToken, updateFrameTheme]
   )
-  const currentDocument =
-    document.status === 'error'
-      ? { status: 'error' as const }
-      : document.data
-        ? { status: 'loaded' as const, url: document.data }
-        : undefined
-  const frameUrl = currentDocument?.status === 'loaded' ? currentDocument.url : 'about:blank'
   const scope = useMarkdownWindowingScope()
   const containerRef = useRef<HTMLDivElement>(null)
+  const failed = status === 'error'
   // Commit the row size before reader compensation can move the frame out of the virtual range.
   useLayoutEffect(() => {
     if (containerRef.current) scope?.onChunkLayout(containerRef.current)
-  }, [scope, currentDocument?.status, frameHeight, sourceUrl])
+  }, [scope, frameUrl, failed, frameHeight, sourceUrl])
   if (!sourceUrl) return null
 
   return (
@@ -193,25 +204,32 @@ export function CodexInlineVisualizationHost({
       data-visualization-mode={mode ?? 'inline'}
       className="mb-3"
     >
-      {currentDocument?.status !== 'loaded' && (
+      {frameUrl ? (
+        <div className="flex items-center justify-end gap-1">
+          <IconButton
+            density="compact"
+            aria-label={t('visualization.expand')}
+            aria-haspopup="dialog"
+            data-testid="codex-inline-visualization-expand"
+            onClick={() => setExpandedUrl(frameUrl)}
+          >
+            <Maximize2 aria-hidden="true" />
+          </IconButton>
+          <VisualizationBrowserButton sourceUrl={sourceUrl} />
+        </div>
+      ) : (
         <div
           className="flex min-h-11 items-center justify-between gap-3 px-3 py-2 text-sm text-muted-foreground"
-          role={currentDocument?.status === 'error' ? 'alert' : 'status'}
+          role={failed ? 'alert' : 'status'}
           data-testid="codex-inline-visualization-status"
         >
-          <span>
-            {t(
-              currentDocument?.status === 'error'
-                ? 'visualization.load_failed'
-                : 'visualization.loading'
-            )}
-          </span>
-          {currentDocument?.status === 'error' && (
+          <span>{t(failed ? 'visualization.load_failed' : 'visualization.loading')}</span>
+          {failed && (
             <Button
               variant="outline"
               size="sm"
               className="h-11 md:h-7"
-              onClick={() => setAttempt(value => value + 1)}
+              onClick={resource.reload}
               data-testid="codex-inline-visualization-retry"
             >
               {t('visualization.retry')}
@@ -219,21 +237,30 @@ export function CodexInlineVisualizationHost({
           )}
         </div>
       )}
-      <iframe
-        ref={attachFrame}
-        title={title ?? file}
-        src={frameUrl}
-        sandbox="allow-scripts"
-        style={{ height: frameHeight }}
-        className={
-          currentDocument?.status === 'loaded' ? 'block w-full border-0 bg-transparent' : 'hidden'
-        }
-        onLoad={updateFrameTheme}
-        data-testid="codex-inline-visualization-frame"
-      />
+      {frameUrl && (
+        <div ref={inlineSlot} style={{ height: frameHeight }}>
+          <iframe
+            ref={attachFrame}
+            title={title ?? file}
+            src={frameUrl}
+            sandbox="allow-scripts"
+            className="block size-full border-0 bg-transparent"
+            onLoad={updateFrameTheme}
+            data-testid="codex-inline-visualization-frame"
+          />
+        </div>
+      )}
+      {expandedUrl === frameUrl && (
+        <VisualizationDialog
+          frameRef={frameRef}
+          title={title || devicePathBasename(file)}
+          sourceUrl={sourceUrl}
+          onClose={() => setExpandedUrl(null)}
+        />
+      )}
     </div>
   )
-}
+})
 
 function isResizeMessage(
   value: unknown,
@@ -268,6 +295,11 @@ function buildVisualizationDocument(
     const originalProperties=new Map();
     const themeStyle=document.getElementById(${JSON.stringify(themeStyleId)});
     const send=${visualizationResizeObserver(token)};
+    addEventListener('keydown',event=>{
+      if(event.key==='Escape'&&!event.isComposing&&!event.defaultPrevented) {
+        parent.postMessage({type:${JSON.stringify(ESCAPE_MESSAGE_TYPE)},token},'*');
+      }
+    });
     addEventListener('message',event=>{
       const data=event.data;
       if(event.source!==parent||!data||data.type!==${JSON.stringify(THEME_MESSAGE_TYPE)}||data.token!==token) return;
