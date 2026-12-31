@@ -1,3 +1,7 @@
+import { Checkbox } from '../controls/Checkbox'
+import { Radio, RadioGroup } from '../controls/RadioGroup'
+import { Textarea } from '../controls/Textarea'
+import { CollapsibleRoot, CollapsibleTrigger, CollapsiblePanel } from '../controls/Collapsible'
 import { ChevronDown, ChevronUp } from 'lucide-react'
 import { useId, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 import { normalizeQuestions } from '../conversation/requestUserInputQuestions'
@@ -167,6 +171,17 @@ export function IssueQuestions(props: Props) {
   )
 }
 
+const rowClass =
+  'flex cursor-pointer items-start gap-3 rounded-lg border border-border px-3 py-2 hover:bg-muted has-[[data-checked]]:border-focus has-[[data-checked]]:bg-muted'
+function optionText(label: string, description: string) {
+  return (
+    <span>
+      {label}
+      {description && <span className="block text-xs text-text-secondary">{description}</span>}
+    </span>
+  )
+}
+
 function QuestionBody({
   open,
   request,
@@ -249,36 +264,51 @@ function QuestionBody({
               {question}{' '}
               {multiple && <span className="text-xs text-text-secondary">{t.multiple}</span>}
             </legend>
-            {options.map(({ label, description }, index) => (
-              <label
-                key={index}
-                className="flex cursor-pointer items-start gap-3 rounded-lg border border-border px-3 py-2 hover:bg-muted has-[:checked]:border-focus has-[:checked]:bg-muted"
-              >
-                <input
-                  type={multiple ? 'checkbox' : 'radio'}
-                  name={inputGroup + '-' + id}
-                  className="mt-1 shrink-0"
-                  checked={selected.has(index)}
-                  data-testid={`request-user-input-option-${id}-${index}`}
-                  onChange={event =>
-                    setChoices({
-                      ...choices,
-                      [id]: !multiple
-                        ? [index]
-                        : event.target.checked
-                          ? [...selected, index]
-                          : [...selected].filter(x => x !== index),
-                    })
-                  }
-                />
-                <span>
-                  {label}
-                  {description && (
-                    <span className="block text-xs text-text-secondary">{description}</span>
-                  )}
-                </span>
-              </label>
-            ))}
+            {multiple
+              ? options.map(({ label, description }, index) => (
+                  <label key={index} className={rowClass}>
+                    <Checkbox
+                      checked={selected.has(index)}
+                      disabled={locked}
+                      aria-label={label}
+                      data-testid={`request-user-input-option-${id}-${index}`}
+                      onCheckedChange={checked =>
+                        setChoices({
+                          ...choices,
+                          [id]:
+                            checked === true
+                              ? [...selected, index]
+                              : [...selected].filter(x => x !== index),
+                        })
+                      }
+                    />
+                    {optionText(label, description)}
+                  </label>
+                ))
+              : options.length > 0 && (
+                  <RadioGroup
+                    name={inputGroup + '-' + id}
+                    aria-label={question}
+                    className="space-y-2"
+                    value={String(choices[id]?.[0] ?? '')}
+                    onValueChange={value => {
+                      if (!locked && value != null && value !== '')
+                        setChoices({ ...choices, [id]: [Number(value)] })
+                    }}
+                  >
+                    {options.map(({ label, description }, index) => (
+                      <label key={index} className={rowClass}>
+                        <Radio
+                          value={String(index)}
+                          disabled={locked}
+                          aria-label={label}
+                          data-testid={`request-user-input-option-${id}-${index}`}
+                        />
+                        {optionText(label, description)}
+                      </label>
+                    ))}
+                  </RadioGroup>
+                )}
             {selected.size > 0 && (
               <Button
                 type="button"
@@ -291,24 +321,25 @@ function QuestionBody({
               </Button>
             )}
             {raw?.question_context && (
-              <details className="text-sm text-text-secondary">
-                <summary
+              <CollapsibleRoot className="text-sm text-text-secondary">
+                <CollapsibleTrigger
                   className="cursor-pointer py-1"
                   data-testid={`issue-question-context-${id}`}
                 >
                   {t.context}
-                </summary>
-                <div className="max-h-64 overflow-y-auto whitespace-pre-wrap py-2">
+                </CollapsibleTrigger>
+                <CollapsiblePanel className="max-h-64 overflow-y-auto whitespace-pre-wrap py-2">
                   {raw.question_context}
-                </div>
-              </details>
+                </CollapsiblePanel>
+              </CollapsibleRoot>
             )}
-            <textarea
+            <Textarea
+              disabled={locked}
               rows={2}
               aria-label={question}
               value={draft[id] ?? ''}
               placeholder={t.custom}
-              className="block w-full resize-y rounded-lg border border-border bg-background px-3 py-2 text-sm focus:border-focus"
+              className="block min-h-0 md:min-h-0 w-full resize-y rounded-lg border border-border bg-background px-3 py-2 text-sm focus:border-focus"
               data-testid={`request-user-input-custom-${id}`}
               onChange={event => {
                 const next = { ...draft, [id]: event.target.value }

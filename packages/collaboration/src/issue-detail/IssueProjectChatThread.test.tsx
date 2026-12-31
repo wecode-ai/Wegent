@@ -85,12 +85,12 @@ describe("shared Issue threads", () => {
       onAnswer={answer} onLocate={() => {}} />))
     const click = (id: string) => act(() =>
       container.querySelector<HTMLButtonElement>('[data-testid="' + id + '"]')!.click())
-    const context = container.querySelector('details')!
-    expect(context.open).toBe(false)
+    const context = container.querySelector('[data-testid="issue-question-context-q"]')!
+    expect(context.getAttribute('aria-expanded')).toBe('false')
     expect(container.querySelector('legend')!.textContent).toContain('What to test?')
     click('issue-question-context-q')
-    expect(context.open).toBe(true)
-    expect(context.textContent).toContain('Technical plan')
+    expect(context.getAttribute('aria-expanded')).toBe('true')
+    expect(container.textContent).toContain('Technical plan')
     click('request-user-input-option-q-0')
     click('request-user-input-option-q-1')
     const input = container.querySelector('textarea')!
