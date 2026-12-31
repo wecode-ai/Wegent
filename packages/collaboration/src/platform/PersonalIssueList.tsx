@@ -32,6 +32,7 @@ import {
   GitPullRequest,
 } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
+import { useCollaborationLink } from './CollaborationPageNavigation'
 import { useClock } from '../clock'
 import { personalHomeAssignmentAt, personalHomeAssignmentDuration } from './personalHomeAssignment'
 import type { PersonalHomeIssueOrder, usePersonalHomeIssues } from './usePersonalHomeIssues'
@@ -341,6 +342,7 @@ function PersonalIssueListContent({
   isGroupCollapsed,
   onToggleGroup,
 }: PersonalIssueListProps & { groups: PersonalHomeGroupList }) {
+  const link = useCollaborationLink()
   const nowMs = useClock(active, { resolutionMs: 60_000 })
   const [revealedIssue, setRevealedIssue] = useState<string | null>(null)
   const recentGroupKey = recentIssue
@@ -434,7 +436,15 @@ function PersonalIssueListContent({
                       type="button"
                       data-testid={`personal-issues-project-${project.id}`}
                       className="min-h-11 min-w-11 truncate text-left text-xs font-medium text-text-secondary hover:text-text-primary hover:underline md:min-h-0 md:min-w-0"
-                      onClick={() => onOpenProject(project)}
+                      {...link(
+                        () => ({
+                          projectId: project.id,
+                          collaborationDomain:
+                            project.project_store === 'local' ? 'local' : 'cloud',
+                        }),
+                        project.name,
+                        () => onOpenProject(project)
+                      )}
                     >
                       {groupName}
                     </ControlButton>
@@ -485,6 +495,7 @@ function PersonalIssueListContent({
                 {!collapsed && !!count && (
                   <PersonalIssueGroupRows
                     group={group}
+                    projectStore={project?.project_store ?? 'backend'}
                     virtualized={virtualized}
                     pinFirst={pinFirst}
                     pinLast={pinLast}

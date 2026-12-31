@@ -286,14 +286,7 @@ async fn add_project_member(
     let id = parse_project_id(project_id)?;
     let input = parse(&body)?;
     let uid = input.user_id;
-    grant_member(
-        state,
-        &mysql,
-        id,
-        input,
-        Actor::Session(&principal.user_name),
-    )
-    .await?;
+    grant_member(state, &mysql, id, input, Actor::Session(&principal)).await?;
     let (view, lease) = transaction_outcome::run_until_response(
         &state.mysql,
         move |tx| Box::pin(async move { Ok(Completion::Rollback(reload(tx, id, uid).await?)) }),
@@ -330,7 +323,7 @@ async fn reload(
 
 #[derive(Clone, Copy)]
 enum Actor<'a> {
-    Session(&'a str),
+    Session(&'a TransactionSessionUser),
     Mcp(i32),
 }
 

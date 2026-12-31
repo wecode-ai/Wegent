@@ -47,7 +47,7 @@ async fn get_loop_item(
     let (current_user, session) = match principal {
         TransactionFlexibleUser::Session(name) => (
             FlexibleUser(
-                crate::auth::active_user_by_name(&state.mysql, &name)
+                name.load(&state.mysql)
                     .await
                     .map_err(crate::auth::session_auth_error)?,
             ),

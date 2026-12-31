@@ -68,7 +68,7 @@ async fn release_transcript_lease(
     #[auth] user: crate::auth::TransactionSessionUser,
     body: serde_json::Value,
 ) -> Result<Response, FastApiError> {
-    let reply = release_lease_response(&mysql, &user.user_name, transcript_id, &body).await;
+    let reply = release_lease_response(&mysql, &user, transcript_id, &body).await;
     released_response(reply, origin)
 }
 
@@ -105,14 +105,14 @@ fn released_response(
 /// commits; it runs inside this transaction before the row lock.
 async fn release_lease_response(
     mysql: &impl Mysql,
-    user_name: &str,
+    session: &crate::auth::TransactionSessionUser,
     transcript_id: &str,
     body: &serde_json::Value,
 ) -> Result<LeaseReleased, FastApiError> {
     let row_id = transaction::run(
         mysql,
         async |transaction| {
-            let user = crate::auth::session_user_in_transaction(transaction, user_name)
+            let user = crate::auth::session_user_in_transaction(transaction, session)
                 .await
                 .map_err(crate::auth::session_auth_error)?;
             let request = parse_lease_release(body)?;

@@ -116,7 +116,7 @@ impl DeviceGrant {
         let user = if owner.id == self.binding.model_user_id {
             owner
         } else {
-            crate::auth::session_user_in_transaction(tx, name)
+            crate::auth::user_by_name_in_transaction(tx, name)
                 .await
                 .map_err(crate::auth::session_auth_error)?
         };

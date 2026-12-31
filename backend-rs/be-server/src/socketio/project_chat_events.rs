@@ -296,19 +296,19 @@ pub(crate) async fn subscribe(
             && provider_issue.is_none()
             && matches!(access.project.task_provider().as_str(), "github" | "gitlab")
     };
+    let join = |room| {
+        runtime
+            .emitters()
+            .join_rooms(wegent_socket_adapter::RUNTIME_NAMESPACE, socket_id, [room])
+    };
     if invitation_only(&access, &provider_issue)
         && let Some(room) = &room
     {
-        runtime
-            .emitters()
-            .join_issue_chat(socket_id, &super::issue_room_access::invitation_room(room));
+        join(super::issue_room_access::invitation_room(room))?;
     }
     if issue
         && let Some(room) = &room
-        && runtime
-            .emitters()
-            .join_issue_chat(socket_id, room)
-            .is_none()
+        && join(room.clone()).is_err()
     {
         return Ok(Reply::payload(ack_error(
             "DISCONNECTED",
@@ -362,13 +362,14 @@ pub(crate) async fn subscribe(
         "ok": true,
         "result": { "messages": messages, "currentUserId": user_id.to_string(), "latestSequence": latest_sequence },
     }));
-    Ok(match room {
-        Some(room) if !issue => reply.join(room),
+    match room {
+        Some(room) if !issue => join(room)?,
         Some(room) if invitation_only(&final_access, &final_issue) => {
-            reply.join(super::issue_room_access::invitation_room(&room))
+            join(super::issue_room_access::invitation_room(&room))?;
         }
-        _ => reply,
-    })
+        _ => {}
+    }
+    Ok(reply)
 }
 
 /// `ProjectChatSubscribe`.

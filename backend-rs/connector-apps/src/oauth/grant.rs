@@ -19,11 +19,11 @@ use crate::apps_installed::{
     connection::{ConnectorConnection, is_usable},
     db::{
         GRANT_BINDING_COLUMNS, GRANT_STATUS_COLUMNS, KIND_COLUMNS, KindRow, SUMMARY_COLUMNS,
-        USER_COLUMNS, UserRow, user_by_name_query,
+        USER_COLUMNS, UserRow,
     },
-    handler::{require_active_user, unauthorized_error},
     service,
 };
+use crate::auth::{TransactionSessionUser, session_auth_error, session_user_in_transaction};
 use crate::sensitive_data::encrypt_sensitive_data;
 
 const DISCONNECT_ID: &str = "oauthDisconnectId";
@@ -108,15 +108,14 @@ pub(crate) fn new_generation() -> Result<String, FastApiError> {
 pub(super) async fn disconnect<M: Mysql>(
     mysql: &M,
     slug: &str,
-    username: &str,
+    principal: &TransactionSessionUser,
 ) -> Result<(), FastApiError> {
     let updated = transaction_outcome::run(
         mysql,
         async |tx| {
-            let (statement, args) = user_by_name_query(username);
-            let user = require_active_user(tx.fetch_optional(statement, args).await, username)
-                .map_err(unauthorized_error)?;
-            let predicate = connection_predicate(slug, user.users_id);
+            let user = session_user_in_transaction(tx, principal).await
+                .map_err(session_auth_error)?;
+            let predicate = connection_predicate(slug, i64::from(user.id));
             let active: Option<KindRow> = tx
                 .fetch_optional(
                     format!("SELECT {KIND_COLUMNS} FROM kinds WHERE {predicate} AND kinds.is_active = 1 LIMIT 1"),

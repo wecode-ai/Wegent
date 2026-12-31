@@ -472,6 +472,7 @@ export interface ReplyPredictionLearningApi {
 
 interface CloudConnectionServicesSnapshot {
   isConnected: boolean
+  impersonating?: boolean
   backendUrl?: string
   apiBaseUrl?: string
   socketBaseUrl?: string
@@ -529,7 +530,18 @@ export function createDefaultWorkbenchServices(
     return createLocalAppServices({ user: cloudConnection?.user })
   }
 
-  const cloudServices = createBackendWorkbenchServices()
+  const cloudServices = createBackendWorkbenchServices(
+    cloudConnection?.impersonating
+      ? {
+          apiBaseUrl: cloudConnection.apiBaseUrl,
+          socketBaseUrl: cloudConnection.socketBaseUrl,
+          socketPath: cloudConnection.socketPath,
+          getToken: cloudConnection.getToken,
+          account: cloudConnection.account,
+          redirectOnUnauthorized: false,
+        }
+      : undefined
+  )
   if (!isDesktopRuntime()) return cloudServices
 
   const localServices = createLocalAppServices({ user: cloudConnection?.user })

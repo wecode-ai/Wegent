@@ -6,7 +6,7 @@
 mod command;
 pub use command::{DEFAULT_INSTALLER, DefaultProvider, Provider};
 
-use crate::{DevicesState, auth::SessionUser, http_compat::FastApiError};
+use crate::{DevicesState, http_compat::FastApiError};
 use serde_json::{Value, json};
 use wegent_identity::{personal_key, user_reader::users_projection};
 
@@ -65,7 +65,7 @@ async fn start_command(
     #[header("host")] host: Option<&str>,
     #[header("x-forwarded-proto")] scheme: Option<&str>,
     body: Option<Value>,
-    #[auth] user: SessionUser,
+    #[auth] user: wegent_identity::auth::DirectAccountSession,
 ) -> Result<Value, FastApiError> {
     let container = container_name(body.as_ref())?;
     let id = {

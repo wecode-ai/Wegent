@@ -1,6 +1,6 @@
 import { FitAddon } from '@xterm/addon-fit'
 import { Terminal } from '@xterm/xterm'
-import type { RemoteTerminalClientFactory } from '@/lib/remote-terminal-socket'
+import { closeRemoteTerminal, type RemoteTerminalClient } from '@/lib/remote-terminal-socket'
 import { applyTerminalTheme, getTerminalTheme, observeTerminalTheme } from '@/lib/xterm-theme'
 import { appendRuntimeTerminalContext } from '@/lib/runtime-terminal-context'
 import { focusTerminalUnlessComposerFocusRequested } from '@/lib/workbenchComposerFocus'
@@ -29,12 +29,12 @@ const RECONNECT_ATTACH_RETRY_MAX_DELAY_MS = 16_000
 
 interface RemoteTerminalIdentity {
   sessionId: string
-  clientFactory: RemoteTerminalClientFactory
-  showWorkbenchBackground: boolean
+  client: RemoteTerminalClient
 }
 
 export interface RemoteTerminalPresentation {
   active: boolean
+  showWorkbenchBackground: boolean
   appearance: AppearanceConfig
   t: TFunction
   taskId?: string | null
@@ -52,10 +52,10 @@ interface RemoteTerminalResource extends RemoteTerminalIdentity {
   dispose: () => void
 }
 
-/** An xterm widget owns one authenticated client and its ordered transport queues. */
+/** The widget consumes the tab's client and owns the ordered output queue. */
 function openRemoteTerminalWidget(
   container: HTMLDivElement,
-  { sessionId, clientFactory, showWorkbenchBackground }: RemoteTerminalIdentity,
+  { sessionId, client }: RemoteTerminalIdentity,
   presentation: RemoteTerminalPresentation,
   isBound: () => boolean
 ): RemoteTerminalResource {
@@ -64,21 +64,22 @@ function openRemoteTerminalWidget(
   let typographyFrame: number | null = null
   const terminalAppearance = presentation.appearance
   const terminal = new Terminal({
-    allowTransparency: showWorkbenchBackground,
+    // xterm requires this capability at open, even if the initial theme is opaque.
+    allowTransparency: true,
     cursorBlink: true,
     convertEol: true,
     fontFamily: terminalAppearance.codeFont,
     fontSize: terminalAppearance.codeFontSize,
     lineHeight: 1.2,
     scrollback: 2000,
-    theme: getTerminalTheme(showWorkbenchBackground),
+    theme: getTerminalTheme(presentation.showWorkbenchBackground),
   })
   const fitAddon = new FitAddon()
   const webLinksAddon = createXtermWebLinksAddon()
-  const client = clientFactory(sessionId)
   let disposed = false
-  // Hidden tabs remain live; only a released or disconnected widget loses ownership.
-  const isCurrent = () => !disposed && isBound() && container.isConnected
+  // Switching tasks detaches the pane DOM while its terminal still owns the stream.
+  const isCurrent = () => !disposed && isBound()
+  const canRender = () => isCurrent() && presentation.active && container.isConnected
   let attached = false
   let hasAttachedOnce = false
   let attachGeneration = 0
@@ -274,12 +275,7 @@ function openRemoteTerminalWidget(
     pendingOutputs.clear()
     pendingOutputCharacters = 0
     terminal.writeln(`\r\n[${presentation.t('common:workbench.remote_terminal_legacy_overflow')}]`)
-    void client
-      .close()
-      .catch(error => {
-        console.error('Failed to close overloaded legacy terminal:', error)
-      })
-      .finally(() => client.dispose())
+    closeRemoteTerminal(client)
   }
 
   const receiveTerminalOutput = (sequence: number, data: string) => {
@@ -362,14 +358,14 @@ function openRemoteTerminalWidget(
     writeData: writeTerminalInput,
   })
   installXtermMacKeybindings({ terminal, writeData: writeTerminalInput })
-  applyTerminalTheme(terminal, container, getTerminalTheme(), showWorkbenchBackground)
+  applyTerminalTheme(terminal, container, getTerminalTheme(), presentation.showWorkbenchBackground)
   const unobserveTheme = observeTerminalTheme(theme => {
     if (!isCurrent()) return
-    applyTerminalTheme(terminal, container, theme, showWorkbenchBackground)
+    applyTerminalTheme(terminal, container, theme, presentation.showWorkbenchBackground)
   })
 
   const fitAndResize = () => {
-    if (!isCurrent() || !presentation.active) return
+    if (!canRender()) return
     try {
       fitAddon.fit()
       refreshXterm(terminal)
@@ -385,14 +381,7 @@ function openRemoteTerminalWidget(
   }
 
   const syncTerminalSize = (onError: (error: unknown) => void) => {
-    if (
-      !isCurrent() ||
-      !attached ||
-      !presentation.active ||
-      terminal.rows <= 0 ||
-      terminal.cols <= 0
-    )
-      return
+    if (!canRender() || !attached || terminal.rows <= 0 || terminal.cols <= 0) return
 
     if (lastSize?.rows === terminal.rows && lastSize.cols === terminal.cols) return
 
@@ -511,7 +500,7 @@ function openRemoteTerminalWidget(
     flushPendingInput()
 
     if (reason === 'reconnect') {
-      if (!presentation.active) return true
+      if (!canRender()) return true
       if (terminal.rows > 0 && terminal.cols > 0) {
         const reconnectSize = { rows: terminal.rows, cols: terminal.cols }
         lastSize = reconnectSize
@@ -647,9 +636,14 @@ function openRemoteTerminalWidget(
   const activate = () => {
     activationFrame = requestAnimationFrame(() => {
       activationFrame = null
-      if (!isCurrent() || !presentation.active) return
+      if (!canRender()) return
       try {
-        applyTerminalTheme(terminal, container, getTerminalTheme(), showWorkbenchBackground)
+        applyTerminalTheme(
+          terminal,
+          container,
+          getTerminalTheme(),
+          presentation.showWorkbenchBackground
+        )
         fitAddon.fit()
         refreshXterm(terminal)
         logXtermRenderState({
@@ -675,19 +669,20 @@ function openRemoteTerminalWidget(
   const resource: RemoteTerminalResource = {
     container,
     sessionId,
-    clientFactory,
-    showWorkbenchBackground,
+    client,
     present: next => {
       if (!isCurrent()) return
       const previous = presentation
       presentation = next
+      if (previous.showWorkbenchBackground !== next.showWorkbenchBackground)
+        applyTerminalTheme(terminal, container, getTerminalTheme(), next.showWorkbenchBackground)
       if (previous.appearance !== next.appearance) {
         terminal.options.fontFamily = next.appearance.codeFont
         terminal.options.fontSize = next.appearance.codeFontSize
         if (typographyFrame !== null) cancelAnimationFrame(typographyFrame)
         typographyFrame = requestAnimationFrame(() => {
           typographyFrame = null
-          if (!isCurrent()) return
+          if (!canRender()) return
           try {
             fitAddon.fit()
           } catch (error) {
@@ -737,12 +732,6 @@ function openRemoteTerminalWidget(
       unsubscribeExit()
       unsubscribeDisconnect()
       unsubscribeReconnect()
-      void client
-        .close()
-        .catch(() => undefined)
-        .finally(() => {
-          client.dispose()
-        })
       terminal.dispose()
     },
   }
@@ -779,8 +768,7 @@ export function createRemoteTerminalWidget() {
         resource &&
         (resource.container !== container ||
           resource.sessionId !== identity.sessionId ||
-          resource.clientFactory !== identity.clientFactory ||
-          resource.showWorkbenchBackground !== identity.showWorkbenchBackground)
+          resource.client !== identity.client)
       ) {
         resource.dispose()
         resource = null

@@ -554,21 +554,18 @@ export function DesktopWorkbenchLayoutView({
                       contentRoute: projectRef ? projectSpaceContentRoute(projectRef) : '/todo',
                     })
                   }}
-                  onActiveProjectChange={project => {
+                  onActiveProjectChange={(project, contentRoute) => {
                     if (!workspaceTabs || ownedWorkspaceTab?.kind !== 'board') {
                       return
                     }
-                    if (!project) {
-                      workspaceTabs.updateTab(ownedWorkspaceTab.id, {
-                        title: t('workbench.workspace_tab_board', '协作'),
-                        contentRoute: '/todo',
-                      })
+                    const title = project?.name ?? t('workbench.workspace_tab_board', '协作')
+                    if (
+                      ownedWorkspaceTab.title === title &&
+                      ownedWorkspaceTab.contentRoute === contentRoute
+                    ) {
                       return
                     }
-                    workspaceTabs.updateTab(ownedWorkspaceTab.id, {
-                      title: project.name,
-                      contentRoute: projectSpaceContentRoute(projectSpaceRef(project)),
-                    })
+                    workspaceTabs.updateTab(ownedWorkspaceTab.id, { title, contentRoute })
                   }}
                 />
               )

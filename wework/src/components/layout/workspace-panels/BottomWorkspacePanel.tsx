@@ -7,12 +7,11 @@ import { useDshSlotEntries } from '@/features/dsh-runtime/useDshSlotEntries'
 import type { WorkspaceSessionApi } from '@/features/workbench/workbenchServices'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
-import type { DeviceInfo, ProjectWithTasks } from '@/types/api'
-import type { WorkspaceTarget } from '@/types/workspace-files'
 import { TabsList, TabsRoot } from '@wegent/collaboration/controls/Tabs'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { SquareTerminal, X } from 'lucide-react'
 import { memo, useCallback, useImperativeHandle, useMemo, useState, type Ref } from 'react'
+import type { WorkspacePanelRenderContext } from '../desktopWorkbenchPaneTypes'
 import { useResizableBottomPanel } from './useResizableWorkspacePanel'
 import type { WorkspacePanelMenuActions } from './workspace-panel-tools'
 import { WorkspaceAddMenu, type WorkspaceAddMenuItem } from './WorkspaceAddMenu'
@@ -38,11 +37,7 @@ interface BottomWorkspacePanelProps {
   open: boolean | undefined
   active?: boolean
   testIdsEnabled?: boolean
-  currentProject: ProjectWithTasks | null
-  devices: DeviceInfo[]
-  workspaceTarget: WorkspaceTarget | null
-  preferLocalTerminal?: boolean
-  terminalContextTitle?: string | null
+  panelContext: WorkspacePanelRenderContext
   workspaceSessionApi?: WorkspaceSessionApi
   showWorkbenchBackground?: boolean
   workspaceActions?: WorkspaceAddMenuItem[]
@@ -59,11 +54,7 @@ export const BottomWorkspacePanel = memo(function BottomWorkspacePanel({
   open: requestedOpen,
   active = true,
   testIdsEnabled = true,
-  currentProject,
-  devices,
-  workspaceTarget,
-  preferLocalTerminal = false,
-  terminalContextTitle,
+  panelContext,
   workspaceSessionApi,
   showWorkbenchBackground = false,
   workspaceActions = [],
@@ -95,6 +86,7 @@ export const BottomWorkspacePanel = memo(function BottomWorkspacePanel({
   const contentTestIdsEnabled = testIdsEnabled && open
   const testId = (value: string) => (testIdsEnabled ? value : undefined)
   const remindOnUse = useCloudDeviceUpgradeReminder()
+  const { currentProject, devices, workspaceTarget, preferLocalTerminal } = panelContext
   const terminalDeviceId = preferLocalTerminal ? null : workspaceTarget?.deviceId
 
   const openTerminalTab = useCallback(() => {
@@ -303,11 +295,7 @@ export const BottomWorkspacePanel = memo(function BottomWorkspacePanel({
             tab={tab}
             active={activeTerminalTab?.id === tab.id}
             showWorkbenchBackground={showWorkbenchBackground}
-            currentProject={currentProject}
-            devices={devices}
-            workspaceTarget={workspaceTarget}
-            preferLocalTerminal={preferLocalTerminal}
-            terminalContextTitle={terminalContextTitle}
+            panelContext={panelContext}
             workspaceSessionApi={workspaceSessionApi}
             panelActive={open}
             testIdsEnabled={contentTestIdsEnabled}
@@ -379,11 +367,7 @@ function BottomWorkspaceTabContent({
   tab,
   active,
   showWorkbenchBackground,
-  currentProject,
-  devices,
-  workspaceTarget,
-  preferLocalTerminal,
-  terminalContextTitle,
+  panelContext,
   workspaceSessionApi,
   panelActive,
   testIdsEnabled,
@@ -394,11 +378,7 @@ function BottomWorkspaceTabContent({
   tab: BottomWorkspacePanelTab
   active: boolean
   showWorkbenchBackground: boolean
-  currentProject: ProjectWithTasks | null
-  devices: DeviceInfo[]
-  workspaceTarget: WorkspaceTarget | null
-  preferLocalTerminal: boolean
-  terminalContextTitle?: string | null
+  panelContext: WorkspacePanelRenderContext
   workspaceSessionApi?: WorkspaceSessionApi
   panelActive: boolean
   testIdsEnabled: boolean
@@ -420,17 +400,12 @@ function BottomWorkspaceTabContent({
     <div hidden={!active} className="absolute inset-0 min-h-0 w-full">
       <WorkspacePanelCards
         showWorkbenchBackground={showWorkbenchBackground}
-        currentProject={currentProject}
-        devices={devices}
-        workspaceTarget={workspaceTarget}
-        defaultOpenTool="terminal"
-        onRequestClose={handleRequestClose}
-        hideTerminalChrome
-        preferLocalTerminal={preferLocalTerminal}
-        terminalContextTitle={terminalContextTitle}
+        panelContext={panelContext}
         workspaceSessionApi={workspaceSessionApi}
+        panelVisible={panelActive}
         panelActive={panelActive && active}
         testIdsEnabled={testIdsEnabled}
+        onRequestClose={handleRequestClose}
         onTerminalTitleChange={handleTitleChange}
         onMenuActionsChange={handleMenuActionsChange}
       />

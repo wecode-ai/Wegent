@@ -2,12 +2,9 @@ import { PublishAssistant, type Publication, type PublishHandle } from './Publis
 import { parseAgentCopy } from './agentCopySource'
 import {
   getPortalTargetElement,
-  usePortalTarget,
   usePortalTargetRef,
   useWorkspaceTabPortalTargetId,
 } from '@/components/topnav/workspaceTabPortalOwnership'
-import { weworkDestinationRoute } from '@/features/notifications/scheme'
-import { OpenWorkspacePageAction } from '@/features/workspace-tabs/OpenWorkspacePageAction'
 import { useUnifiedWorkspace } from '@/features/workspace-tabs/useUnifiedWorkspace'
 import { useWorkbenchTaskReminders } from '@/features/workbench/runtimeTaskReminders'
 import { assistantPortableSettings } from '@/api/personalAssistantAccount'
@@ -77,7 +74,8 @@ import { feedbackAttentionForRole, standInProcessingFailure } from './standInPro
 import { StandInProcessingNotice } from './StandInProcessingNotice'
 import { StandInProposalCard } from './StandInProposalCard'
 import { StandInReviewDialog } from './StandInReviewDialog'
-import { StandInNavigation } from './StandInRoleSelector'
+import { StandInNavigation, OpenAssistantPage } from './StandInRoleSelector'
+import { StandInRouteState } from './StandInRouteState'
 import type { StandInSettingsShortcut } from './StandInSettingsLayout'
 import type { StandInSettingsHandle } from './StandInSettingsPage'
 import { StandInSettingsPage } from './StandInSettingsPage'
@@ -90,44 +88,12 @@ import { useStandInInbox } from './useStandInInbox'
 import { useStandInProcessingStatus } from './useStandInProcessingStatus'
 import { resolveAssistantExecutionDevice } from './personalAssistantDeviceSettings'
 import { useStandInRoleCatalog, type StandInRoleSource } from './useStandInRoleCatalog'
+import { initialStandInTeam } from './standInSidebarPage'
 
 type OverviewProps = Omit<ComponentProps<typeof StandInSettingsPage>, 'ref'> & StandInRoleSource
 let transferredDraftSequence = 0
 const conversationEditor =
   '[data-testid="stand-in-conversation"] [data-testid="chat-message-input"][contenteditable="true"]'
-
-function OpenAssistantPage({
-  userId,
-  deviceId,
-  roleId,
-  name,
-}: {
-  userId: number
-  deviceId: string
-  roleId: string
-  name?: string
-}) {
-  const { t } = useTranslation('common')
-  const target = usePortalTarget('stand-in-sidebar-action', false)
-  return target
-    ? createPortal(
-        <OpenWorkspacePageAction
-          contentRoute={() =>
-            weworkDestinationRoute({ kind: 'assistant', userId, deviceId, roleId })
-          }
-          title={
-            name?.trim() ||
-            t(
-              roleId === '@primary'
-                ? 'standIn.personal.default_role'
-                : 'standIn.personal.unnamed_assistant'
-            )
-          }
-        />,
-        target
-      )
-    : null
-}
 
 /** Hosts personal conversations, work and settings on the selected Executor. */
 export function StandInOverviewPage({
@@ -309,7 +275,9 @@ export function StandInOverviewPage({
   }))
   const deviceId = state.loadedDeviceId ?? props.initialDeviceId ?? saved?.executionDeviceId
   const api = props.services.standInApi
-  const [selectedTeam, setSelectedTeam] = useState<{ owner: string; id: string } | null>(null)
+  const [selectedTeam, setSelectedTeam] = useState(() =>
+    initialStandInTeam(entryRoute, props.userId, deviceId, initialSelectedRoleId)
+  )
   const teamOwner = JSON.stringify([props.userId, deviceId])
   const [selectedShare, setSelectedShare] = useState<{
     owner: string
@@ -1152,6 +1120,8 @@ export function StandInOverviewPage({
           <StandInNavigation
             unified={unified}
             assigning={assigning}
+            userId={props.userId}
+            primaryDeviceId={primaryDeviceId ?? primaryConversationDevice}
             directoryTitle={
               publish
                 ? publish.mode === 'edit'
@@ -1241,6 +1211,7 @@ export function StandInOverviewPage({
                 api={api}
                 settings={saved}
                 roles={roles}
+                deviceRoleId={deviceId === primaryDeviceId ? '@primary' : activityRoleId}
                 selected={team}
                 beforeOpen={openAssistantDialog}
                 onOpenTeam={openTeam}
@@ -1347,10 +1318,16 @@ export function StandInOverviewPage({
         ) : null}
         {(state.saved || (!state.loading && !state.error)) && (
           <div className={conversationHidden ? 'hidden' : 'contents'} inert={conversationHidden}>
-            {api &&
-            activeConversationDevice &&
-            linkedConversationAvailable &&
-            (team || shared || roleId || !resumeSetup) ? (
+            {selectedTeam?.owner === teamOwner && !team ? (
+              <StandInRouteState
+                title={t('standIn.entry.linkTitle')}
+                description={t('standIn.entry.errors.not_found')}
+                onReturn={() => chooseRole()}
+              />
+            ) : api &&
+              activeConversationDevice &&
+              linkedConversationAvailable &&
+              (team || shared || roleId || !resumeSetup) ? (
               <StandInConversation
                 onSchedule={
                   schedules && scheduleOwner && (roleId || !resumeSetup)

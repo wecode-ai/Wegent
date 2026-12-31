@@ -1330,7 +1330,7 @@
     {
       "id": "openCurrentWorkspaceTab",
       "module": "workbench",
-      "text": "想保留当前页面？在任务、助理或协作中选「更多工具 → 在新标签页中打开」，之后点顶栏标签就能回到该页。"
+      "text": "按住 ⌘（Windows、Linux 用 Ctrl）点击侧栏的任务、助理或「协作」中的项目和事项，即可在新标签页打开。右键还可以选择在新窗口中打开。"
     },
     {
       "id": "openPendingPreview",
@@ -1401,6 +1401,16 @@
       "id": "quoteAssistantMessage",
       "module": "assistants",
       "text": "在助理会话中选中一句话，点击「引用选中文字」。输入框上方会显示发言人和原话，方便你接着追问。"
+    },
+    {
+      "id": "impersonateBotAccount",
+      "module": "cloud",
+      "text": "在左下角账户菜单选择「切换身份」，就能使用你拥有或维护的机器人账号。完成后，点右上角的「返回原账号」。"
+    },
+    {
+      "id": "manageBotAccount",
+      "module": "cloud",
+      "text": "在左下角账户菜单点「切换身份」，再点机器人账号旁的「管理」。所有者和管理员可查找用户名，添加维护者或转让账号。"
     },
     {
       "id": "inlineWebPreview",

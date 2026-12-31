@@ -49,7 +49,7 @@ import {
 import { DesktopTopBar } from './DesktopTopBar'
 import { TaskForkDialog } from './TaskForkDialog'
 import { TransientNotice } from '@/components/common/TransientNotice'
-import { type BottomPanelRenderContext } from './desktopWorkbenchPaneTypes'
+import { type WorkspacePanelRenderContext } from './desktopWorkbenchPaneTypes'
 import { TaskSupervisorControl } from './TaskSupervisorControl'
 import { HarnessSessionPickerDialog } from './HarnessSessionPickerDialog'
 import type { WorkspaceAddMenuItem } from './workspace-panels/WorkspaceAddMenu'
@@ -73,7 +73,7 @@ const MemoizedBottomWorkspacePanel = memo(function MemoizedBottomWorkspacePanel(
   open: boolean | undefined
   active: boolean
   paneVisible: boolean
-  context: BottomPanelRenderContext
+  context: WorkspacePanelRenderContext
   workspaceSessionApi?: WorkspaceSessionApi
   showWorkbenchBackground: boolean
   workspaceActions?: WorkspaceAddMenuItem[]
@@ -88,11 +88,7 @@ const MemoizedBottomWorkspacePanel = memo(function MemoizedBottomWorkspacePanel(
       open={open}
       active={active && paneVisible}
       testIdsEnabled={active && paneVisible}
-      currentProject={context.currentProject}
-      devices={context.devices}
-      workspaceTarget={context.workspaceTarget}
-      preferLocalTerminal={context.preferLocalTerminal}
-      terminalContextTitle={context.terminalContextTitle}
+      panelContext={context}
       workspaceSessionApi={workspaceSessionApi}
       showWorkbenchBackground={showWorkbenchBackground}
       workspaceActions={workspaceActions}
@@ -209,7 +205,6 @@ export function DesktopWorkbenchPaneView({
       currentRuntimeConversationSource,
       currentProjectSpaceRuntimeTask,
       runtimeTaskTitle,
-      workbenchTitle,
       activeDeliveryItem,
       associateRuntimeTaskWithExistingItem,
       associateRuntimeTaskWithNewItem,
@@ -230,7 +225,6 @@ export function DesktopWorkbenchPaneView({
       workItemContextAvailable,
       issueExecutionReadOnly,
       supervisor,
-      workspaceProject,
       workspaceTarget,
       workspaceTargetError,
       loadEnvironmentDiff,
@@ -300,8 +294,7 @@ export function DesktopWorkbenchPaneView({
       fileWorkspaceTargets,
       fileWorkspaceTarget,
       initialFileWorkspaceSelection,
-      workspacePanelTarget,
-      workspacePanelPrefersLocalTerminal,
+      activePanelContext,
       bottomPanelWorkspaceKey,
       bottomPanelContextsToRender,
     },
@@ -575,16 +568,12 @@ export function DesktopWorkbenchPaneView({
                 activeView={effectiveRightPanelView}
                 openTabs={effectiveRightPanelTabs}
                 allowTemporaryChat={temporaryChatAvailable}
-                currentProject={workspaceProject}
+                panelContext={activePanelContext}
                 canBrowseFiles={canBrowseFiles}
                 currentRuntimeTask={currentRuntimeConversationSource}
                 projectChatOverride={model.paneContext.paneProjectChat}
-                devices={devices}
-                workspaceTarget={workspacePanelTarget}
                 fileWorkspaceTarget={fileWorkspaceTarget}
                 fileWorkspaceTargets={fileWorkspaceTargets}
-                preferLocalTerminal={workspacePanelPrefersLocalTerminal}
-                terminalContextTitle={workbenchTitle}
                 workspaceActions={rightHarnessWorkspaceActions}
                 harnessSessions={localHarnessSessions}
                 workspaceSessionApi={workspaceSessionApi}

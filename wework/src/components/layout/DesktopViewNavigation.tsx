@@ -3,9 +3,18 @@ import { observeChildLayout, useMutationEvent } from '@wegent/collaboration/dom-
 import { SIDEBAR_VIEWS, type SidebarView } from '@/features/dsh-runtime/dshSidebarNavigation'
 import { TabsList, TabsRoot, TabsTab } from '@wegent/collaboration/controls/Tabs'
 import { useOpenPendingQueue, usePendingSummary } from '@/features/notifications/usePendingQueue'
-import { INTERACTIONS_TAB_ID } from '@/features/notifications/RuntimeInteractionsContext'
+import {
+  INTERACTIONS_PATH,
+  INTERACTIONS_TAB_ID,
+} from '@/features/notifications/RuntimeInteractionsContext'
+import { defaultContentRoute } from '@/features/workspace-tabs/workspaceTabs'
+import {
+  useOpenSidebarPage,
+  type SidebarDestination,
+} from '@/features/workspace-tabs/useOpenSidebarPage'
 import {
   primaryWorkspaceTab,
+  primaryWorkspacePage,
   workspaceTabForId,
   openPrimaryWorkspaceView,
 } from '@/features/workspace-tabs/workspaceDisplayTabs'
@@ -85,8 +94,17 @@ const CollaborationTabLabel = memo(function CollaborationTabLabel({ label }: { l
   )
 })
 
+function useViewPage() {
+  const openPage = useOpenSidebarPage()
+  return (destination: SidebarDestination) => {
+    const activate = (event: React.MouseEvent) => openPage(event, destination)
+    return { onClickCapture: activate, onContextMenu: activate }
+  }
+}
+
 const PendingViewTab = memo(function PendingViewTab({ tabId }: { tabId?: string }) {
   const { t } = useTranslation('common')
+  const viewPage = useViewPage()
   const interactions = usePendingSummary()
   const projects = interactions?.projectsSupported
   const label = t('workbench.pending_view')
@@ -97,6 +115,11 @@ const PendingViewTab = memo(function PendingViewTab({ tabId }: { tabId?: string 
     <TabsTab
       appearance="surface"
       value="pending"
+      {...viewPage(() => ({
+        kind: 'auxiliary',
+        contentRoute: INTERACTIONS_PATH,
+        title: t('interactions.title'),
+      }))}
       onPointerEnter={() => preloadWorkspaceView('pending')}
       onFocus={() => preloadWorkspaceView('pending')}
       type="button"
@@ -181,6 +204,7 @@ export function DesktopViewNavigation({ view, action, searchAction, menuActions 
     { childList: true, characterData: true, subtree: true }
   )
   const openQueue = useOpenPendingQueue()
+  const viewPage = useViewPage()
   const task = primaryWorkspaceTab(workspace.tabs, 'task')
   const board = primaryWorkspaceTab(workspace.tabs, 'board')
   const select = (next: string) => {
@@ -251,6 +275,16 @@ export function DesktopViewNavigation({ view, action, searchAction, menuActions 
               appearance="surface"
               key={value}
               value={value}
+              {...viewPage(() => {
+                const kind = value === 'assistant' ? 'task' : value
+                return (
+                  primaryWorkspacePage(workspace, value) ?? {
+                    kind,
+                    contentRoute: value === 'assistant' ? '/stand-in' : defaultContentRoute(kind),
+                    title: label,
+                  }
+                )
+              })}
               onPointerEnter={() => preloadWorkspaceView(value)}
               onFocus={() => preloadWorkspaceView(value)}
               type="button"

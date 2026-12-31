@@ -21,7 +21,7 @@ struct CreatedKey {
 #[brz_http_server::post("/api/api-keys")]
 async fn create_api_key(
     #[inject(mysql)] mysql: &MysqlService,
-    #[auth] user: SessionUser,
+    #[auth] user: wegent_identity::auth::DirectAccountSession,
     body: Value,
 ) -> Result<Response, FastApiError> {
     let (name, description) = parse_body(&body)?;

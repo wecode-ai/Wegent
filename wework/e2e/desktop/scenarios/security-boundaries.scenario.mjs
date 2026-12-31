@@ -254,6 +254,8 @@ export function createDesktopScenario({
             sourceSha: process.env.GITHUB_SHA ?? null,
             checks: [
               'real-cloud-login-restart-refresh-authentication-and-logout-marker',
+              'bot-creation-impersonation-and-owner-restoration',
+              'bot-local-folder-selection-and-embedded-wegent-tab',
               'managed-plugin-activation-recovery-and-revocation',
               'native-plugin-install-update-and-development-cancel-and-allow',
               'docx-unsafe-links-inert-and-https-preserved',

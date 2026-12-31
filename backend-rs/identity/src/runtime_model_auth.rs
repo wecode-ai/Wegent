@@ -4,7 +4,7 @@
 
 //! Authentication for model catalogs and inference gateways.
 
-use crate::auth::{AppAuthenticator, AuthFailure, UserRow};
+use crate::auth::{AppAuthenticator, AuthFailure, TransactionSessionUser, UserRow};
 use crate::config::AuthConfig;
 use crate::flexible_auth::{hex_sha256, verify_personal_api_key_on};
 use crate::http_compat::FastApiError;
@@ -25,7 +25,7 @@ pub trait PersonalModelKeyReader: Send + Sync {
 
 #[derive(Debug, PartialEq)]
 pub enum RuntimeModelIdentity {
-    Session(String),
+    Session(TransactionSessionUser),
     Inference(String, i64),
     PersonalKey(i32),
 }
@@ -64,7 +64,7 @@ pub enum InferenceGrant {
 /// A personal device key uses that same transaction for its read-only key
 /// and owner lookup.
 pub enum TransactionRuntimeModelUser {
-    Session(String),
+    Session(TransactionSessionUser),
     /// A model-inference token bound to one Model Kind and optionally one live resource grant.
     Inference(String, i64, Option<InferenceGrant>),
     PersonalKeyHash(String),
@@ -91,12 +91,7 @@ impl TransactionRuntimeModelUser {
                 token.as_bytes(),
             )));
         }
-        let (name, model_kind_id) =
-            runtime_model_jwt(auth, token).map_err(crate::auth::session_auth_failure)?;
-        Ok(match model_kind_id {
-            Some((id, grant)) => TransactionRuntimeModelUser::Inference(name, id, grant),
-            None => TransactionRuntimeModelUser::Session(name),
-        })
+        runtime_model_jwt(auth, token).map_err(crate::auth::session_auth_failure)
     }
 }
 
@@ -119,8 +114,8 @@ impl brz_http_server::Authenticator<TransactionRuntimeModelUser> for AppAuthenti
         principal: &'a TransactionRuntimeModelUser,
     ) -> Option<&'a dyn std::fmt::Display> {
         match principal {
-            TransactionRuntimeModelUser::Session(user_name)
-            | TransactionRuntimeModelUser::Inference(user_name, ..) => Some(user_name),
+            TransactionRuntimeModelUser::Session(session) => Some(session),
+            TransactionRuntimeModelUser::Inference(user_name, ..) => Some(user_name),
             TransactionRuntimeModelUser::PersonalKeyHash(_)
             | TransactionRuntimeModelUser::Delegated(_) => None,
         }
@@ -167,7 +162,8 @@ impl<const INFERENCE: bool> brz_http_server::Authenticator<RuntimeModelUser<INFE
             _ => None,
         };
         let user = match identity {
-            RuntimeModelIdentity::Inference(name, _) | RuntimeModelIdentity::Session(name) => {
+            RuntimeModelIdentity::Session(session) => session.load(&self.state().mysql).await,
+            RuntimeModelIdentity::Inference(name, _) => {
                 crate::auth::active_user_by_name(&self.state().mysql, &name).await
             }
             RuntimeModelIdentity::PersonalKey(id) => {
@@ -208,21 +204,20 @@ pub async fn verify_runtime_model_token(
             .await
             .map(RuntimeModelIdentity::PersonalKey);
     }
-    let (name, model_kind_id) = runtime_model_jwt(config, token)?;
-    Ok(match model_kind_id {
-        Some((id, None)) => RuntimeModelIdentity::Inference(name, id),
+    match runtime_model_jwt(config, token)? {
+        TransactionRuntimeModelUser::Session(session) => Ok(RuntimeModelIdentity::Session(session)),
+        TransactionRuntimeModelUser::Inference(name, id, None) => {
+            Ok(RuntimeModelIdentity::Inference(name, id))
+        }
         // Resource offers require a live grant check on the gateway transaction.
-        Some((_, Some(_))) => return Err(AuthFailure::InvalidCredentials),
-        None => RuntimeModelIdentity::Session(name),
-    })
+        _ => Err(AuthFailure::InvalidCredentials),
+    }
 }
-
-type InferenceBinding = (i64, Option<InferenceGrant>);
 
 fn runtime_model_jwt(
     config: &AuthConfig,
     token: &str,
-) -> Result<(String, Option<InferenceBinding>), AuthFailure> {
+) -> Result<TransactionRuntimeModelUser, AuthFailure> {
     #[derive(serde::Deserialize)]
     struct ModelClaims {
         #[serde(flatten)]
@@ -267,16 +262,13 @@ fn runtime_model_jwt(
         return claims
             .sub
             .filter(|name| !name.is_empty())
-            .map(|name| (name, Some((id, binding))))
+            .map(|name| TransactionRuntimeModelUser::Inference(name, id, binding))
             .ok_or(AuthFailure::InvalidCredentials);
     }
     if binding.is_some() {
         return Err(AuthFailure::InvalidCredentials);
     }
-    claims
-        .username()
-        .map(|name| (name, None))
-        .ok_or(AuthFailure::InvalidCredentials)
+    TransactionSessionUser::from_claims(&claims).map(TransactionRuntimeModelUser::Session)
 }
 
 /// `db.query(User).filter(User.id == owner_id)`: the personal-key owner read.
@@ -310,8 +302,8 @@ where
     T: brz_mysql::MysqlTransaction,
 {
     match principal {
-        TransactionRuntimeModelUser::Session(user_name) => Ok((
-            crate::auth::session_user_in_transaction(transaction, &user_name)
+        TransactionRuntimeModelUser::Session(session) => Ok((
+            crate::auth::session_user_in_transaction(transaction, &session)
                 .await
                 .map_err(crate::auth::session_auth_error)?,
             None,
@@ -326,7 +318,7 @@ where
             Ok((user, Some(model), None))
         }
         TransactionRuntimeModelUser::Inference(user_name, model_kind_id, _) => Ok((
-            crate::auth::session_user_in_transaction(transaction, &user_name)
+            crate::auth::user_by_name_in_transaction(transaction, &user_name)
                 .await
                 .map_err(crate::auth::session_auth_error)?,
             Some(model_kind_id),
@@ -485,8 +477,8 @@ mod tests {
         };
         let token = sign(claims.clone());
         assert!(matches!(
-            runtime_model_jwt(&config, &token).unwrap().1,
-            Some((7, Some(InferenceGrant::Issue(_))))
+            runtime_model_jwt(&config, &token).unwrap(),
+            TransactionRuntimeModelUser::Inference(_, 7, Some(InferenceGrant::Issue(_)))
         ));
         assert!(
             verify_runtime_model_token(&config, &Keys, &token)
@@ -500,8 +492,8 @@ mod tests {
         claims["issue_model_run"]["device_grant"] = serde_json::Value::Null;
         claims["issue_model_run"]["model_grant"] = serde_json::Value::Null;
         assert!(matches!(
-            runtime_model_jwt(&config, &sign(claims.clone())).unwrap().1,
-            Some((7, Some(InferenceGrant::Issue(_))))
+            runtime_model_jwt(&config, &sign(claims.clone())).unwrap(),
+            TransactionRuntimeModelUser::Inference(_, 7, Some(InferenceGrant::Issue(_)))
         ));
         assert!(
             verify_runtime_model_token(&config, &Keys, &sign(claims.clone()))
@@ -528,10 +520,10 @@ mod tests {
                     .is_err()
             );
             if grant > 0 {
-                assert_eq!(
-                    runtime_model_jwt(&config, &token).unwrap().1,
-                    Some((7, Some(InferenceGrant::Project(grant))))
-                );
+                assert!(matches!(
+                    runtime_model_jwt(&config, &token).unwrap(),
+                    TransactionRuntimeModelUser::Inference(_, 7, Some(InferenceGrant::Project(id))) if id == grant
+                ));
             } else {
                 assert!(runtime_model_jwt(&config, &token).is_err());
             }
@@ -541,6 +533,27 @@ mod tests {
     #[tokio::test]
     async fn model_requests_preserve_session_claim_boundaries() {
         let config = config();
+        let delegated = |actor: i32| {
+            crate::wework_auth_tokens::create_token(
+                &config.jwt_key,
+                &config.algorithm,
+                serde_json::json!({
+                    "sub":"build-bot", "user_id":7, "exp":4102444800_i64,
+                    "token_use":"impersonation",
+                    "act":{"sub":format!("user-{actor}"),"user_id":actor}
+                }),
+            )
+            .unwrap()
+        };
+        // The owner and an administrator may select the same target. The
+        // database lookup must still be able to revoke them independently.
+        let owner = verify_runtime_model_token(&config, &Keys, &delegated(2))
+            .await
+            .unwrap();
+        let admin = verify_runtime_model_token(&config, &Keys, &delegated(3))
+            .await
+            .unwrap();
+        assert_ne!(owner, admin);
         for (claims, accepted) in [
             (serde_json::json!({"sub":"session-owner"}), true),
             (

@@ -28,6 +28,7 @@ import { StringDecoder } from 'node:string_decoder'
 import { join } from 'node:path'
 import { verifyProjectFieldFocus } from '../modules/project-create-focus-indicator.mjs'
 import { waitForBoardValue } from '../modules/collaboration-board-flows.mjs'
+import { verifySidebarPageTab } from '../modules/sidebar-page-tabs.mjs'
 import { verifyIssueCreator } from '../modules/collaboration-issue-detail-ui.mjs'
 import {
   selectHomeStatus,
@@ -262,6 +263,20 @@ export function createDesktopScenario({
         )
       }
       await captureScreenshot(control, 'shared-issue-list.png')
+      // Inspect project and personal Issues in separate tabs, preserving the original list.
+      for (const [id, item, menuItem] of [
+        [`personal-home-issue-${homeProjectIssue.id}`, homeProjectIssue],
+        [`independent-issue-${homeIssue.id}`, homeIssue, 'workspace-page-open-new-tab'],
+      ]) {
+        const detail = '[data-testid="cloud-todo-detail-content"]'
+        await verifySidebarPageTab(control, {
+          selector: `${homeList} [data-testid="${id}"]`,
+          menuItem,
+          kind: 'board',
+          verifyPage: () => wait(control, detail, { visible: true, text: item.title }),
+        })
+        await wait(control, detail, { visible: false })
+      }
       const verifySendModes = (item, commentsPath, name) =>
         verifyIssueSendModes(control, {
           scope: activeHome,

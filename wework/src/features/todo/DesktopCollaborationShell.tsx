@@ -10,7 +10,14 @@ import {
   type ReactNode,
   type Ref,
 } from 'react'
-import type { CollaborationPlatformLocation, CollaborationProject } from '@wegent/collaboration'
+import {
+  CollaborationPageNavigation,
+  type OpenCollaborationPage,
+  type CollaborationPlatformLocation,
+  type CollaborationProject,
+} from '@wegent/collaboration'
+import { useOpenSidebarPage } from '@/features/workspace-tabs/useOpenSidebarPage'
+import { collaborationPageRoute } from './collaborationPageRoute'
 import { weworkDestinationRoute, type WeworkDestination } from '@/features/notifications/scheme'
 import { OpenWorkspacePageAction } from '@/features/workspace-tabs/OpenWorkspacePageAction'
 import { DesktopViewNavigation } from '@/components/layout/DesktopViewNavigation'
@@ -130,17 +137,25 @@ export function DesktopCollaborationShell({
   wide: boolean
 }) {
   const detail = useRef<IssuePage>(null)
+  const openSidebarPage = useOpenSidebarPage()
+  const openPage = useCallback<OpenCollaborationPage>(
+    (event, destination, extraItems, menuTestId) =>
+      openSidebarPage(
+        event,
+        () => {
+          const page = destination()
+          return { kind: 'board', contentRoute: collaborationPageRoute(page), title: page.title }
+        },
+        extraItems,
+        menuTestId
+      ),
+    [openSidebarPage]
+  )
   const contentRoute = useCallback(() => {
     if (personalIssueId)
       return weworkDestinationRoute({ kind: 'personal-issue', issueId: personalIssueId })
     if (detail.current) return weworkDestinationRoute(detail.current)
-    if (!location.projectId) return '/todo'
-    return weworkDestinationRoute({
-      kind: 'board',
-      projectId: String(location.projectId),
-      projectStore: location.collaborationDomain === 'local' ? 'local' : 'backend',
-      itemId: location.issueId ?? undefined,
-    })
+    return collaborationPageRoute(location)
   }, [location, personalIssueId])
   const { editor, creatingInPane } = useIndependentIssues() ?? {}
   const { t } = useTranslation('common')
@@ -157,30 +172,32 @@ export function DesktopCollaborationShell({
     [collapsed, t]
   )
   return (
-    <CollaborationSidebarControlContext.Provider value={unified ? null : sidebarControl}>
-      <DesktopWorkbenchSplitLayout
-        wide={wide}
-        active={active}
-        className={cn('collaboration-platform-app', wide && 'wework-collaboration-desktop')}
-        sidebarTestId="collaboration-sidebar-frame"
-        resizeTestId="collaboration-sidebar-resize-handle"
-        expandTestId="collaboration-expand-sidebar"
-        showCollapsedControls={false}
-        unified={unified}
-      >
-        <PageRoute.Provider value={contentRoute}>{sidebar}</PageRoute.Provider>
-        <PersonalDetail.Provider value={detail}>
-          <Activity mode={creatingInPane ? 'hidden' : 'visible'}>{main}</Activity>
-          {editor && (
-            <div
-              className={creatingInPane ? 'collaboration-platform-main' : 'contents'}
-              role={creatingInPane ? 'main' : undefined}
-            >
-              {editor}
-            </div>
-          )}
-        </PersonalDetail.Provider>
-      </DesktopWorkbenchSplitLayout>
-    </CollaborationSidebarControlContext.Provider>
+    <CollaborationPageNavigation.Provider value={openPage}>
+      <CollaborationSidebarControlContext.Provider value={unified ? null : sidebarControl}>
+        <DesktopWorkbenchSplitLayout
+          wide={wide}
+          active={active}
+          className={cn('collaboration-platform-app', wide && 'wework-collaboration-desktop')}
+          sidebarTestId="collaboration-sidebar-frame"
+          resizeTestId="collaboration-sidebar-resize-handle"
+          expandTestId="collaboration-expand-sidebar"
+          showCollapsedControls={false}
+          unified={unified}
+        >
+          <PageRoute.Provider value={contentRoute}>{sidebar}</PageRoute.Provider>
+          <PersonalDetail.Provider value={detail}>
+            <Activity mode={creatingInPane ? 'hidden' : 'visible'}>{main}</Activity>
+            {editor && (
+              <div
+                className={creatingInPane ? 'collaboration-platform-main' : 'contents'}
+                role={creatingInPane ? 'main' : undefined}
+              >
+                {editor}
+              </div>
+            )}
+          </PersonalDetail.Provider>
+        </DesktopWorkbenchSplitLayout>
+      </CollaborationSidebarControlContext.Provider>
+    </CollaborationPageNavigation.Provider>
   )
 }

@@ -463,6 +463,7 @@
       "user": "User"
     },
     "auth_sources": {
+      "bot": "Bot account",
       "password": "Password",
       "oidc": "OIDC",
       "unknown": "Unknown"

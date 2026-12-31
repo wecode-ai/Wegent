@@ -2,7 +2,14 @@ import {
   copyDshBrowserAuthentication,
   dshBrowserRequestHeaders,
 } from '../runtime/dsh-browser-auth.js'
-import { BrowserWindow, WebContentsView, session, shell, type WebContents } from 'electron'
+import {
+  BrowserWindow,
+  WebContentsView,
+  session,
+  shell,
+  type Session,
+  type WebContents,
+} from 'electron'
 import { randomUUID } from 'node:crypto'
 import {
   BrowserViewportResizeSupersededError,
@@ -385,6 +392,10 @@ export class EmbeddedBrowserManager {
       this.profile,
       reviewRequired => this.emit('extensions-changed', { reviewRequired })
     )
+    this.installRequestPolicies(browserSession)
+  }
+
+  installRequestPolicies(browserSession: Session) {
     const permitsDownload = (origin: string, approved: boolean) => {
       const browse = this.profile.rule(origin, 'browse')
       const download = this.profile.rule(origin, 'download')

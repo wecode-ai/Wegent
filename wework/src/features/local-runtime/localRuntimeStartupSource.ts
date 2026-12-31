@@ -82,10 +82,10 @@ export function createLocalRuntimeStartupSource(enabled: boolean, slowStartupMs:
     subscribe(
       listener: () => void,
       resolver: StartupResolver,
-      cloudInput?: LocalExecutorCloudInput
+      cloudInput?: LocalExecutorCloudInput | 'keep-registration'
     ) {
       resolve = resolver
-      cloud = cloudInput
+      if (cloudInput !== 'keep-registration') cloud = cloudInput
       listeners.add(listener)
       synchronizeCloud()
       if (enabled && !observing) {
