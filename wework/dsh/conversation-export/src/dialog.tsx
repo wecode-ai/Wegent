@@ -2,6 +2,7 @@ import { RadioGroup, Radio } from '@wegent/collaboration/controls/RadioGroup'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import { Checkbox } from '@wegent/collaboration/controls/Checkbox'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
+import { X } from 'lucide-react'
 import { useMemo, useState, useSyncExternalStore } from 'react'
 import {
   createAsyncResource,
@@ -215,7 +216,7 @@ export default function ConversationExportDialog() {
 
   return (
     <div
-      className="pointer-events-auto fixed inset-0 flex items-end justify-center bg-black/40 p-4 sm:items-center"
+      className="plugin-dialog-overlay pointer-events-auto fixed inset-0 z-modal flex items-center justify-center p-4"
       data-testid="conversation-export-dialog"
       role="presentation"
     >
@@ -225,116 +226,135 @@ export default function ConversationExportDialog() {
           <section
             aria-labelledby="conversation-export-title"
             aria-modal="true"
-            className="max-h-[calc(100vh-2rem)] w-full max-w-lg overflow-y-auto rounded-2xl border border-border bg-surface p-5 text-text-primary shadow-xl"
+            className="plugin-dialog-surface flex max-h-[calc(100dvh-2rem)] w-full max-w-[min(520px,92vw)] flex-col overflow-hidden text-text-primary"
             tabIndex={-1}
           />
         }
       >
-        <h2 id="conversation-export-title" className="text-heading-md font-semibold">
-          {translate('导出会话', 'Export conversation')}
-        </h2>
-        <RadioGroup
-          render={<fieldset />}
-          value={format}
-          disabled={submitting || Boolean(completedPath)}
-          onValueChange={value => {
-            if (value !== 'markdown' && value !== 'html') return
-            setFormat(value)
-            setSelection(current => ({
-              ...current,
-              images: defaultConversationExportSelection(value).images,
-            }))
-          }}
-          className="mt-5 space-y-2"
-        >
-          <legend className="mb-2 text-sm font-medium">
-            {translate('文件格式', 'File format')}
-          </legend>
-          {(
-            [
-              ['markdown', 'Markdown (.md)'],
-              ['html', 'HTML (.html)'],
-            ] as const
-          ).map(([value, label]) => (
-            <label
-              key={value}
-              className="flex min-h-11 cursor-pointer items-center gap-3 rounded-xl border border-border px-3 hover:bg-muted"
-            >
-              <Radio value={value} data-testid={`conversation-export-format-${value}`} />
-              <span className="text-sm">{label}</span>
-            </label>
-          ))}
-        </RadioGroup>
-        <fieldset className="mt-5">
-          <legend className="mb-2 text-sm font-medium">
-            {translate('导出内容', 'Export content')}
-          </legend>
-          <div className="grid grid-cols-2 gap-2">
-            {(
-              [
-                ['body', translate('正文', 'Messages')],
-                ['tools', translate('工具与编辑', 'Tools and edits')],
-                ['thinking', translate('思考过程', 'Thought process')],
-                ['images', translate('图片', 'Images')],
-                ['attachments', translate('其他附件', 'Other attachments')],
-              ] as const
-            ).map(([key, label]) => {
-              const count = counts?.[key] ?? 0
-              const unavailable = !loading && counts !== null && count === 0
-              return (
+        <header className="flex shrink-0 items-center justify-between gap-2 pl-5 pr-3 pt-3">
+          <h2 id="conversation-export-title" className="heading-dialog">
+            {translate('导出会话', 'Export conversation')}
+          </h2>
+          <ControlButton
+            type="button"
+            variant="ghost"
+            size="icon"
+            data-testid="conversation-export-close"
+            aria-label={translate('关闭', 'Close')}
+            disabled={submitting}
+            onClick={close}
+          >
+            <X aria-hidden="true" />
+          </ControlButton>
+        </header>
+        <div className="min-h-0 overflow-y-auto px-5 py-4">
+          <RadioGroup
+            render={<fieldset />}
+            value={format}
+            disabled={submitting || Boolean(completedPath)}
+            onValueChange={value => {
+              if (value !== 'markdown' && value !== 'html') return
+              setFormat(value)
+              setSelection(current => ({
+                ...current,
+                images: defaultConversationExportSelection(value).images,
+              }))
+            }}
+            className="min-w-0"
+          >
+            <legend className="mb-1 text-sm font-medium text-text-secondary">
+              {translate('文件格式', 'File format')}
+            </legend>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {(
+                [
+                  ['markdown', 'Markdown (.md)'],
+                  ['html', 'HTML (.html)'],
+                ] as const
+              ).map(([value, label]) => (
                 <label
-                  key={key}
-                  className="flex min-h-10 cursor-pointer items-center gap-2 rounded-lg border border-border px-3 text-sm hover:bg-muted has-[:disabled]:cursor-default has-[:disabled]:opacity-45"
+                  key={value}
+                  className="flex min-h-11 cursor-pointer items-center gap-2 rounded-xl border border-border px-2 hover:bg-muted has-[[data-checked]]:border-text-primary/40 has-[[data-checked]]:bg-muted has-[[data-disabled]]:cursor-default has-[[data-disabled]]:text-text-secondary"
                 >
-                  <Checkbox
-                    checked={selection[key]}
-                    data-testid={`conversation-export-content-${key}`}
-                    disabled={loading || submitting || Boolean(completedPath) || unavailable}
-                    onCheckedChange={checked =>
-                      setSelection(current => ({ ...current, [key]: checked === true }))
-                    }
-                  />
-                  <span className="min-w-0 flex-1">{label}</span>
-                  <span className="text-xs text-text-muted">{counts ? count : '—'}</span>
+                  <Radio value={value} data-testid={`conversation-export-format-${value}`} />
+                  <span className="text-sm">{label}</span>
                 </label>
-              )
-            })}
-          </div>
-          {format === 'markdown' && selection.images && (counts?.images ?? 0) > 0 ? (
-            <p className="mt-2 text-xs text-text-muted">
-              {translate(
-                'Markdown 图片将与文档一起打包为 ZIP。',
-                'Markdown images will be packaged with the document as a ZIP file.'
-              )}
+              ))}
+            </div>
+          </RadioGroup>
+          <fieldset className="mt-4 min-w-0">
+            <legend className="mb-1 text-sm font-medium text-text-secondary">
+              {translate('导出内容', 'Export content')}
+            </legend>
+            <div className="-mx-2">
+              {(
+                [
+                  ['body', translate('正文', 'Messages')],
+                  ['tools', translate('工具与编辑', 'Tools and edits')],
+                  ['thinking', translate('思考过程', 'Thought process')],
+                  ['images', translate('图片', 'Images')],
+                  ['attachments', translate('其他附件', 'Other attachments')],
+                ] as const
+              ).map(([key, label]) => {
+                const count = counts?.[key] ?? 0
+                const unavailable = !loading && counts !== null && count === 0
+                return (
+                  <label
+                    key={key}
+                    className="flex min-h-11 cursor-pointer items-center gap-2 rounded-lg px-2 text-base hover:bg-muted has-[:disabled]:cursor-default has-[:disabled]:text-text-muted has-[:disabled]:hover:bg-transparent md:min-h-9"
+                  >
+                    <Checkbox
+                      checked={selection[key]}
+                      data-testid={`conversation-export-content-${key}`}
+                      disabled={loading || submitting || Boolean(completedPath) || unavailable}
+                      onCheckedChange={checked =>
+                        setSelection(current => ({ ...current, [key]: checked === true }))
+                      }
+                    />
+                    <span className="min-w-0 flex-1">{label}</span>
+                    <span className="pr-1 text-sm tabular-nums text-text-secondary">
+                      {counts ? count : '—'}
+                    </span>
+                  </label>
+                )
+              })}
+            </div>
+            {format === 'markdown' && selection.images && (counts?.images ?? 0) > 0 ? (
+              <p className="mt-2 text-xs text-text-muted">
+                {translate(
+                  'Markdown 图片将与文档一起打包为 ZIP。',
+                  'Markdown images will be packaged with the document as a ZIP file.'
+                )}
+              </p>
+            ) : null}
+          </fieldset>
+          {error ? (
+            <p className="mt-3 text-sm text-destructive" data-testid="conversation-export-error">
+              {error}
             </p>
           ) : null}
-        </fieldset>
-        {error ? (
-          <p className="mt-3 text-sm text-destructive" data-testid="conversation-export-error">
-            {error}
-          </p>
-        ) : null}
-        {progress ? (
-          <p
-            aria-live="polite"
-            className="mt-3 text-sm text-text-secondary"
-            data-testid="conversation-export-progress"
-          >
-            {progress}
-          </p>
-        ) : null}
-        {completedPath ? (
-          <p
-            className="mt-1 break-all text-sm text-text-muted"
-            data-testid="conversation-export-completed-path"
-          >
-            {completedPath}
-          </p>
-        ) : null}
-        <div className="mt-5 flex justify-end gap-2">
+          {progress ? (
+            <p
+              aria-live="polite"
+              className="mt-3 text-sm text-text-secondary"
+              data-testid="conversation-export-progress"
+            >
+              {progress}
+            </p>
+          ) : null}
+          {completedPath ? (
+            <p
+              className="mt-1 break-all text-sm text-text-muted"
+              data-testid="conversation-export-completed-path"
+            >
+              {completedPath}
+            </p>
+          ) : null}
+        </div>
+        <footer className="flex shrink-0 justify-end gap-2 px-5 pb-5 pt-1">
           <ControlButton
-            variant="unstyled"
-            className="h-8 rounded-lg px-3 text-sm text-text-secondary hover:bg-muted"
+            variant="ghost"
+            size="sm"
             data-testid="conversation-export-cancel"
             disabled={submitting}
             type="button"
@@ -345,7 +365,6 @@ export default function ConversationExportDialog() {
           <ControlButton
             variant="primary"
             size="sm"
-            className="h-8 rounded-lg bg-text-primary px-3 text-sm text-background disabled:opacity-50"
             data-testid="conversation-export-confirm"
             disabled={loading || submitting || !hasSelectedContent}
             type="button"
@@ -363,7 +382,7 @@ export default function ConversationExportDialog() {
                 ? translate('正在导出…', 'Exporting…')
                 : translate('导出', 'Export')}
           </ControlButton>
-        </div>
+        </footer>
       </DialogSurface>
     </div>
   )

@@ -209,11 +209,7 @@ function WorkspaceTabContextMenu({
           : []),
         {
           testId: 'workspace-tab-open-new-window',
-          label: t(
-            page
-              ? 'workbench.workspace_tab_move_new_window'
-              : 'workbench.workspace_tab_open_new_window'
-          ),
+          label: t('workbench.workspace_tab_open_new_window'),
           onSelect: () => void openContextTabInNewWindow(),
         },
         ...(detachedWindow

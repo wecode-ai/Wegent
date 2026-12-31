@@ -221,8 +221,13 @@ export function createPersonalIssuesApi<Project>(client: PersonalIssueTransport)
         settings
       )
     },
-    independentAssignmentCount(signal?: AbortSignal): Promise<{ unlinked_count: number }> {
-      return client.get('/v1/me/issue-assignment-count?unlinked=true', { signal })
+    independentAssignmentCount(
+      signal?: AbortSignal,
+      assignedAfterMs?: number
+    ): Promise<{ unlinked_count: number; latest_assigned_ms: number | null }> {
+      const query = new URLSearchParams({ unlinked: 'true' })
+      if (assignedAfterMs != null) query.set('assigned_after_ms', String(assignedAfterMs))
+      return client.get(`/v1/me/issue-assignment-count?${query}`, { signal })
     },
     async list(
       scope: PersonalIssueScope,

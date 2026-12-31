@@ -459,9 +459,9 @@ Slide the underline immediately over 300ms. Let the browser present
 the first frame before changing views and fade in the destination over 150ms.
 Switch immediately when reduced motion is enabled.
 Restore each view’s last selected page when switching sidebar views. Keep
-the number of top tabs stable. In Task, Assistants and Collaboration,
-More tools → Open in new tab opens the current page separately. Use its top
-tab to return to that page.
+the number of top tabs stable. Each of the four sidebar tab context menus
+contains only Mark all read. Disable it when the tab has no unread items.
+Keep tab management in the top bar and opening options on individual rows.
 
 Place 12px tabular counts in neutral badges after the sidebar tab labels. Cap the visible count at 99+ and keep columns stable as counts
 change. Retain neutral badge backgrounds in lists.

@@ -1,6 +1,11 @@
 import { waitForPersistedComposerInput, waitForWorkbenchTask } from '../modules/workspace-flows.mjs'
 import { ACTIVE_WORKSPACE } from '../modules/workbench-navigation.mjs'
-import { verifySidebarPageTab } from '../modules/sidebar-page-tabs.mjs'
+import {
+  detachTopTab,
+  openPendingTopTab,
+  openWorkspaceWindow,
+  verifySidebarPageTab,
+} from '../modules/sidebar-page-tabs.mjs'
 import { ensureProjectExpandedInActiveSidebar } from '../modules/project-sidebar.mjs'
 import { assertMovedProject, moveTaskToProject } from '../modules/task-project-move.mjs'
 import {
@@ -242,19 +247,6 @@ async function verifyMoveToProject(control, { taskId, executorHome, timeoutMs })
   const address = await waitForTaskAddress(control, taskId, timeoutMs)
   const moved = await moveTaskToProject(control, 'Task move target', address, timeoutMs)
   return { ...moved, projectId: workbench.currentProject.id }
-}
-
-async function openWorkspaceWindow(control, trigger) {
-  const [ready] = await Promise.all([
-    control.awaitReadyAfter(control.readyCount, WORKBENCH_READY_TIMEOUT_MS),
-    trigger(),
-  ])
-  assert.ok(ready.windowLabel.startsWith('workspace-'), 'Expected a separate workspace window')
-  const detached = {
-    command: (...args) => control.commandForWindow(ready.windowLabel, ...args),
-  }
-  control.activateWindow('main')
-  return detached
 }
 
 async function openConversationWindow(control, trigger) {
@@ -1221,14 +1213,10 @@ export function createDesktopScenario({
         resultDir,
         timeoutMs: uiTimeoutMs,
       })
-      // The isolated app teardown closes this last session window with the main window.
+      // The isolated app teardown closes this last workspace window with the main window.
       const pending = `${ACTIVE_WORKSPACE} [data-testid="workspace-tab-select-pending-interactions"]`
-      await control.command('contextMenu', pending)
-      const pendingWindow = await openWorkspaceWindow(control, () =>
-        control.command('clickWhenEnabled', '[data-testid="workspace-page-open-new-window"]', {
-          visible: true,
-        })
-      )
+      const pendingTabId = await openPendingTopTab(control)
+      const pendingWindow = await detachTopTab(control, pendingTabId)
       await pendingWindow.command('waitFor', '[data-testid="runtime-interactions-page"]', {
         visible: true,
         timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
