@@ -1,6 +1,6 @@
 // Register provider mocks before importing modules that consume them.
 import { context, harness, view } from './runtimeInteractionsProvider.fixtures'
-import { act, waitFor } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import type { TaskSource } from './NotificationTaskSourceContext'
 import {
@@ -17,6 +17,7 @@ import { createQuestionReceipts } from './questionReceipts'
 import { createPendingQuestionSelector } from '@/components/layout/requestUserInputOverlay'
 import { projectRuntimePaneTranscript } from '@/features/workbench/runtimeTaskLifecycle/projection'
 import { canReplyToInteraction, interactionId } from './runtimeInteractions'
+import { useSidebarReadTime } from './sidebarReadTime'
 import { weworkInteractionScheme } from './scheme'
 
 const remoteTask = {
@@ -87,6 +88,21 @@ async function discoverQuestions(focused: boolean) {
 }
 
 describe('cross-device human input', () => {
+  it('keeps the newest read times per source when two windows clear badges before storage events arrive', async () => {
+    const openWindow = () => renderHook(() => useSidebarReadTime('test:1', 'pending')).result
+    const first = openWindow()
+    const second = openWindow()
+    await act(async () => {
+      await Promise.all([
+        first.current.markAllRead({ questions: 20, issues: 10 }),
+        second.current.markAllRead({ questions: 10, issues: 30 }),
+      ])
+    })
+    const expected = { questions: 20, issues: 30 }
+    expect(second.current.readAt).toEqual(expected)
+    expect(openWindow().current.readAt).toEqual(expected)
+  })
+
   it('hides only accepted async requests when a grouped task returns after receipt cleanup', () => {
     const receipts = createQuestionReceipts('test:1:accepted:')
     const first = { ...interactionQuestion, interactionScope: 'first' }

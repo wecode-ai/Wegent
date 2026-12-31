@@ -67,7 +67,7 @@ function SidebarViewMenu({ menu, close }: { menu: ViewMenu; close: () => void })
           testId: 'sidebar-' + menu.view + '-mark-all-read',
           icon: MailOpen,
           disabled: !unread?.count,
-          onSelect: () => unread?.markAllRead(),
+          onSelect: () => void unread?.markAllRead(),
         },
       ]}
     />
