@@ -139,7 +139,7 @@ impl RuntimeWorkRpcHandler {
         self.store
             .update_completed_codex_command(task_id, &update.0, |block| {
                 if let Some(delta) = delta {
-                    append_command_block_output(block, delta);
+                    append_command_block_output(block, delta)
                 } else if let Some(updates) = update.1.as_object() {
                     if updates["status"] == "pending"
                         && matches!(
@@ -147,9 +147,20 @@ impl RuntimeWorkRpcHandler {
                             Some("done" | "error")
                         )
                     {
-                        return;
+                        return 0;
                     }
-                    block.extend(updates.clone());
+                    let mut byte_delta = 0isize;
+                    for (key, value) in updates {
+                        let new_len = crate::json_size::encoded_len(value) as isize;
+                        let old_len = block
+                            .get(key)
+                            .map_or(0, |old| crate::json_size::encoded_len(old) as isize);
+                        byte_delta = byte_delta.saturating_add(new_len.saturating_sub(old_len));
+                        block.insert(key.clone(), value.clone());
+                    }
+                    byte_delta
+                } else {
+                    0
                 }
             });
         drop(active_items);
@@ -421,14 +432,17 @@ fn append_command_output(value: &mut Value, field: &str, delta: &str) {
     value[field] = Value::String(output);
 }
 
-fn append_command_block_output(block: &mut serde_json::Map<String, Value>, delta: &str) {
+fn append_command_block_output(block: &mut serde_json::Map<String, Value>, delta: &str) -> isize {
     let mut output = block
         .get("tool_output")
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
+    let before = output.len() as isize;
     push_limited_tool_output(&mut output, delta);
+    let after = output.len() as isize;
     block.insert("tool_output".into(), Value::String(output));
+    after.saturating_sub(before)
 }
 
 #[cfg(test)]

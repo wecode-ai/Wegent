@@ -209,6 +209,7 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn list_tasks(&self, payload: &Value) -> Result<Value, AppIpcError> {
+        self.store.evict_idle_transcript_caches();
         let started_at = Instant::now();
         let project_index = self.load_task_list_project_index(started_at);
         self.list_tasks_with_project_index(payload, &project_index, started_at)
@@ -219,6 +220,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         payload: &Value,
     ) -> Result<wegent_execution_contracts::ipc::AppIpcRuntimeResult, AppIpcError> {
+        self.store.evict_idle_transcript_caches();
         let started_at = Instant::now();
         let project_index = self.load_task_list_project_index(started_at);
         let (result, events) = self

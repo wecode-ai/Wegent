@@ -2,7 +2,6 @@ use super::super::{event::Event, payload::Payload};
 use super::callback::Callback;
 use super::client::Client;
 use crate::RawClient;
-use native_tls::TlsConnector;
 use tf_rust_engineio::client::ClientBuilder as EngineIoClientBuilder;
 use tf_rust_engineio::header::{HeaderMap, HeaderValue};
 use url::Url;
@@ -41,7 +40,6 @@ pub struct ClientBuilder {
     // survives reconnects (each reconnect builds a fresh RawClient).
     pub(crate) session_epoch: Arc<AtomicU64>,
     namespace: String,
-    tls_config: Option<TlsConnector>,
     opening_headers: Option<HeaderMap>,
     transport_type: TransportType,
     auth: Option<serde_json::Value>,
@@ -95,7 +93,6 @@ impl ClientBuilder {
             on_close_with_session: Arc::new(Mutex::new(None)),
             session_epoch: Arc::new(AtomicU64::new(0)),
             namespace: "/".to_owned(),
-            tls_config: None,
             opening_headers: None,
             transport_type: TransportType::Any,
             auth: None,
@@ -242,30 +239,6 @@ impl ClientBuilder {
         self
     }
 
-    /// Uses a preconfigured TLS connector for secure communication. This configures
-    /// both the `polling` as well as the `websocket` transport type.
-    /// # Example
-    /// ```rust
-    /// use tf_rust_socketio::{ClientBuilder, Payload};
-    /// use native_tls::TlsConnector;
-    ///
-    /// let tls_connector =  TlsConnector::builder()
-    ///            .use_sni(true)
-    ///            .build()
-    ///            .expect("Found illegal configuration");
-    ///
-    /// let socket = ClientBuilder::new("http://localhost:4200/")
-    ///     .namespace("/admin")
-    ///     .on("error", |err, _| eprintln!("Error: {:#?}", err))
-    ///     .tls_config(tls_connector)
-    ///     .connect();
-    ///
-    /// ```
-    pub fn tls_config(mut self, tls_config: TlsConnector) -> Self {
-        self.tls_config = Some(tls_config);
-        self
-    }
-
     /// Sets custom http headers for the opening request. The headers will be passed to the underlying
     /// transport type (either websockets or polling) and then get passed with every request thats made.
     /// via the transport layer.
@@ -377,9 +350,6 @@ impl ClientBuilder {
 
         let mut builder = EngineIoClientBuilder::new(url);
 
-        if let Some(tls_config) = self.tls_config {
-            builder = builder.tls_config(tls_config);
-        }
         if let Some(headers) = self.opening_headers {
             builder = builder.headers(headers);
         }

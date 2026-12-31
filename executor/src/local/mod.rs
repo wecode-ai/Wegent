@@ -33,4 +33,4 @@ pub mod workbench_lock;
 pub mod workbench_schema;
 pub use wegent_workspace::workspace_files;
 
-pub(crate) const RUNTIME_EVENT_BUFFER_CAPACITY: usize = 8192;
+pub(crate) const RUNTIME_EVENT_BUFFER_CAPACITY: usize = 512;

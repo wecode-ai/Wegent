@@ -145,6 +145,12 @@ fn runtime_has_provider_transcript_reader(runtime: &str) -> bool {
 }
 
 pub(super) fn has_provider_history_evidence(link: &RuntimeTaskLink) -> bool {
+    if link.thread_id.as_deref().is_some_and(|thread_id| {
+        link.runtime_handle[crate::runtime_work::runtime_handle_messages::PROVIDER_HISTORY_THREAD_ID]
+            == thread_id
+    }) {
+        return true;
+    }
     [
         ("completedTranscriptThreadId", "completedTranscriptMessages"),
         ("transcriptSnapshotThreadId", "transcriptSnapshotMessages"),

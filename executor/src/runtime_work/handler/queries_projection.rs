@@ -222,27 +222,51 @@ impl RuntimeWorkRpcHandler {
             && !interaction_history_only
             && thread.get("timeline").and_then(Value::as_bool) != Some(true)
         {
-            let snapshot_changed = handler.store.read_task(&local_task_id, |link| {
-                link.thread_id.as_deref() == Some(thread_id.as_str())
-                    && (transcript_snapshot_message_refs(link).ne(messages.iter())
-                        || transcript_snapshot_pagination(link)
-                            != Some((page_before_cursor.clone(), page_after_cursor.clone())))
-            });
-            if snapshot_changed == Some(true) {
-                let snapshot_messages = messages.clone();
-                handler
-                    .store
-                    .update_task_without_snapshot(&local_task_id, |link| {
-                        if link.thread_id.as_deref() == Some(thread_id.as_str()) {
-                            set_transcript_snapshot_messages(
-                                &mut link.runtime_handle,
-                                &thread_id,
-                                snapshot_messages,
-                                page_before_cursor.clone(),
-                                page_after_cursor.clone(),
-                            );
-                        }
-                    });
+            use crate::runtime_work::store::transcript_cache::{
+                measure_messages_bytes_within, MAX_SNAPSHOT_CACHE_BYTES_PER_TASK,
+                MAX_SNAPSHOT_CACHE_MESSAGES_PER_TASK,
+            };
+            let measured_bytes = if messages.len() > MAX_SNAPSHOT_CACHE_MESSAGES_PER_TASK {
+                None
+            } else {
+                measure_messages_bytes_within(&messages, MAX_SNAPSHOT_CACHE_BYTES_PER_TASK)
+            };
+            if let Some(measured_bytes) = measured_bytes {
+                let snapshot_changed = handler.store.read_task(&local_task_id, |link| {
+                    link.thread_id.as_deref() == Some(thread_id.as_str())
+                        && (transcript_snapshot_message_refs(link).ne(messages.iter())
+                            || transcript_snapshot_pagination(link)
+                                != Some((page_before_cursor.clone(), page_after_cursor.clone())))
+                });
+                if snapshot_changed == Some(true) {
+                    let snapshot_messages = messages.clone();
+                    handler.store.set_transcript_snapshot_messages(
+                        &local_task_id,
+                        &thread_id,
+                        snapshot_messages,
+                        page_before_cursor.clone(),
+                        page_after_cursor.clone(),
+                        measured_bytes,
+                    );
+                }
+            } else {
+                let needs_record = handler.store.read_task(&local_task_id, |link| {
+                    link.thread_id.as_deref() == Some(thread_id.as_str())
+                        && (transcript_snapshot_message_refs(link).next().is_some()
+                            || link.runtime_handle["providerHistoryThreadId"].as_str()
+                                != Some(thread_id.as_str()))
+                });
+                if needs_record == Some(true) && !messages.is_empty() {
+                    let tail =
+                        crate::runtime_work::runtime_handle_messages::extract_assistant_tail_from_messages(
+                            &messages,
+                        );
+                    handler.store.record_evicted_transcript_snapshot(
+                        &local_task_id,
+                        &thread_id,
+                        tail,
+                    );
+                }
             }
         }
         // Stitch frozen messages from prior handoff segments whenever we reach the

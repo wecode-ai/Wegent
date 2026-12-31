@@ -1831,6 +1831,7 @@ fn attachment_index_survives_interleaved_terminal_output() {
         store.update_completed_codex_command("task", "command", |block| {
             updated = true;
             block.insert("output".into(), json!(output));
+            output.len() as isize
         });
         assert!(updated);
         store.record_completed_codex_output(
@@ -2997,4 +2998,247 @@ fn open_device_waits_for_active_migration_and_opens_sqlite_instead_of_legacy_jso
     assert!(!opened.uses_legacy_storage());
     assert!(!opened.persistence_unavailable);
     assert_eq!(opened.get_task("legacy-task").unwrap().title, "Legacy task");
+}
+
+#[test]
+fn completed_transcript_cache_enforces_budgets_pins_running_commands_and_evicts_idle_tasks() {
+    use serde_json::json;
+    use transcript_cache::{
+        IDLE_CACHE_TTL, MAX_COMPLETED_CACHE_BYTES_PER_TASK, MAX_COMPLETED_CACHE_MESSAGES_PER_TASK,
+        MAX_COMPLETED_CACHE_TASKS, MAX_COMPLETED_CACHE_TOTAL_BYTES,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = RuntimeWorkStore::new(dir.path().join("index.json"));
+
+    // 1. Per-task message cap preserves provider history evidence and assistant tail.
+    let mut task = RuntimeTaskLink::new_pending("long-task".into(), "/proj".into(), "Long".into());
+    task.thread_id = Some("thread-long".into());
+    store.upsert_task(task);
+    for i in 0..(MAX_COMPLETED_CACHE_MESSAGES_PER_TASK + 10) {
+        store.record_completed_codex_output(
+            "long-task",
+            i as i64,
+            "thread-long",
+            vec![json!({
+                "id": format!("msg-{i}"),
+                "role": "assistant",
+                "content": format!("answer {i}"),
+                "blocks": [],
+                "runtimeItems": []
+            })],
+            |_, _| {},
+        );
+    }
+    let after_cap = store.get_task("long-task").unwrap();
+    assert_eq!(
+        after_cap.runtime_handle["completedTranscriptMessages"]
+            .as_array()
+            .unwrap()
+            .len(),
+        MAX_COMPLETED_CACHE_MESSAGES_PER_TASK
+    );
+    assert_eq!(
+        after_cap.runtime_handle["completedTranscriptMessages"][0]["id"],
+        "msg-10"
+    );
+    assert_eq!(
+        after_cap.runtime_handle["providerHistoryThreadId"],
+        "thread-long"
+    );
+    assert_eq!(
+        after_cap.runtime_handle["completedTranscriptAssistantTail"],
+        "answer 9"
+    );
+
+    // 2. Oversized pinned message with a running command is compacted without losing live command or neighbor IDs.
+    let mut pinned =
+        RuntimeTaskLink::new_pending("pinned-task".into(), "/proj".into(), "Pinned".into());
+    pinned.thread_id = Some("thread-pinned".into());
+    store.upsert_task(pinned);
+    let huge_output = "x".repeat(MAX_COMPLETED_CACHE_BYTES_PER_TASK + 64 * 1024);
+    let finished_block = json!({
+        "id": "done-cmd",
+        "type": "tool",
+        "tool_name": "bash",
+        "tool_output": huge_output,
+        "status": "done",
+        "render_payload": {"kind": "command_execution", "status": "completed"}
+    });
+    let running_block = json!({
+        "id": "live-cmd",
+        "type": "tool",
+        "tool_name": "bash",
+        "tool_output": "running...",
+        "status": "pending",
+        "render_payload": {"kind": "command_execution", "status": "inProgress"}
+    });
+    store.record_completed_codex_output(
+        "pinned-task",
+        10,
+        "thread-pinned",
+        vec![json!({
+            "id": "pinned-msg",
+            "role": "assistant",
+            "content": "Final reply after starting server",
+            "blocks": [finished_block.clone(), running_block.clone()],
+            "runtimeItems": [
+                {"id": "done-cmd", "type": "block", "block": finished_block},
+                {"id": "live-cmd", "type": "block", "block": running_block}
+            ]
+        })],
+        |_, _| {},
+    );
+    assert_eq!(store.background_terminal_count(), 1);
+    let compacted = store.get_task("pinned-task").unwrap();
+    let compacted_msg = &compacted.runtime_handle["completedTranscriptMessages"][0];
+    assert_eq!(compacted_msg["blocks"].as_array().unwrap().len(), 1);
+    assert_eq!(compacted_msg["blocks"][0]["id"], "live-cmd");
+    assert_eq!(compacted_msg["runtimeItems"][0], json!({"id": "done-cmd"}));
+    assert_eq!(compacted_msg["runtimeItems"][1]["id"], "live-cmd");
+    assert_eq!(
+        compacted.runtime_handle["providerHistoryThreadId"],
+        "thread-pinned"
+    );
+
+    // 3. Cross-task LRU keeps total bytes and task count within budget while keeping pinned-task alive.
+    let chunk = "y".repeat(200 * 1024);
+    for i in 0..(MAX_COMPLETED_CACHE_TASKS + 4) {
+        let id = format!("lru-{i}");
+        let mut t = RuntimeTaskLink::new_pending(id.clone(), "/proj".into(), id.clone());
+        t.thread_id = Some(format!("thread-{i}"));
+        store.upsert_task(t);
+        store.record_completed_codex_output(
+            &id,
+            i as i64,
+            &format!("thread-{i}"),
+            vec![json!({
+                "id": format!("m-{i}"),
+                "role": "assistant",
+                "content": format!("reply {i}"),
+                "blocks": [{"id": "b", "tool_output": chunk}],
+                "runtimeItems": []
+            })],
+            |_, _| {},
+        );
+    }
+    let stats = store.transcript_cache_stats();
+    // Budget applies to evictable entries; pinned-task stays pinned on top of them.
+    assert!(
+        stats.completed_tasks <= MAX_COMPLETED_CACHE_TASKS + 1,
+        "completed_tasks={} exceeded {}",
+        stats.completed_tasks,
+        MAX_COMPLETED_CACHE_TASKS + 1
+    );
+    assert!(
+        stats.completed_bytes
+            <= MAX_COMPLETED_CACHE_TOTAL_BYTES + MAX_COMPLETED_CACHE_BYTES_PER_TASK,
+        "completed_bytes={} exceeded {}",
+        stats.completed_bytes,
+        MAX_COMPLETED_CACHE_TOTAL_BYTES + MAX_COMPLETED_CACHE_BYTES_PER_TASK
+    );
+    assert_eq!(store.background_terminal_count(), 1);
+    assert!(store
+        .get_task("pinned-task")
+        .unwrap()
+        .runtime_handle
+        .get("completedTranscriptMessages")
+        .is_some());
+    let evicted = store.get_task("lru-0").unwrap();
+    assert!(evicted
+        .runtime_handle
+        .get("completedTranscriptMessages")
+        .is_none());
+    assert_eq!(
+        evicted.runtime_handle["providerHistoryThreadId"],
+        "thread-0"
+    );
+    assert_eq!(
+        evicted.runtime_handle["completedTranscriptAssistantTail"],
+        "reply 0"
+    );
+
+    // 4. Archiving an idle task without running commands immediately clears its cache.
+    let newest = format!("lru-{}", MAX_COMPLETED_CACHE_TASKS + 3);
+    store
+        .update_task(&newest, |t| {
+            t.status = "archived".into();
+        })
+        .unwrap();
+    assert!(store
+        .get_task(&newest)
+        .unwrap()
+        .runtime_handle
+        .get("completedTranscriptMessages")
+        .is_none());
+
+    // 5. Idle TTL evicts remaining unpinned tasks while keeping pinned-task intact.
+    store.evict_transcript_caches_at(Instant::now() + IDLE_CACHE_TTL + Duration::from_secs(1));
+    assert_eq!(store.transcript_cache_stats().completed_tasks, 1);
+    assert_eq!(store.background_terminal_count(), 1);
+}
+
+#[test]
+fn transcript_snapshot_cache_enforces_lru_byte_and_idle_budgets() {
+    use serde_json::json;
+    use transcript_cache::{
+        measure_messages_bytes, IDLE_CACHE_TTL, MAX_SNAPSHOT_CACHE_TASKS,
+        MAX_SNAPSHOT_CACHE_TOTAL_BYTES,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = RuntimeWorkStore::new(dir.path().join("index.json"));
+    let payload = "z".repeat(220 * 1024);
+
+    for i in 0..(MAX_SNAPSHOT_CACHE_TASKS + 3) {
+        let id = format!("snap-{i}");
+        let tid = format!("snap-thread-{i}");
+        let mut t = RuntimeTaskLink::new_pending(id.clone(), "/proj".into(), id.clone());
+        t.thread_id = Some(tid.clone());
+        store.upsert_task(t);
+        let msgs = vec![json!({
+            "id": format!("s-{i}"),
+            "role": "assistant",
+            "content": format!("snapshot answer {i}"),
+            "blocks": [{"id": "b", "tool_output": payload}]
+        })];
+        let bytes = measure_messages_bytes(&msgs);
+        store.set_transcript_snapshot_messages(&id, &tid, msgs, None, None, bytes);
+    }
+
+    let stats = store.transcript_cache_stats();
+    assert!(stats.snapshot_tasks <= MAX_SNAPSHOT_CACHE_TASKS);
+    assert!(stats.snapshot_bytes <= MAX_SNAPSHOT_CACHE_TOTAL_BYTES);
+    let evicted = store.get_task("snap-0").unwrap();
+    assert!(evicted
+        .runtime_handle
+        .get("transcriptSnapshotMessages")
+        .is_none());
+    assert_eq!(
+        evicted.runtime_handle["providerHistoryThreadId"],
+        "snap-thread-0"
+    );
+    assert_eq!(
+        evicted.runtime_handle["completedTranscriptAssistantTail"],
+        "snapshot answer 0"
+    );
+
+    let last_id = format!("snap-{}", MAX_SNAPSHOT_CACHE_TASKS + 2);
+    store.record_evicted_transcript_snapshot(
+        &last_id,
+        &format!("snap-thread-{}", MAX_SNAPSHOT_CACHE_TASKS + 2),
+        Some("direct tail".into()),
+    );
+    let last = store.get_task(&last_id).unwrap();
+    assert!(last
+        .runtime_handle
+        .get("transcriptSnapshotMessages")
+        .is_none());
+    assert_eq!(
+        last.runtime_handle["completedTranscriptAssistantTail"],
+        "direct tail"
+    );
+
+    store.evict_transcript_caches_at(Instant::now() + IDLE_CACHE_TTL + Duration::from_secs(1));
+    assert_eq!(store.transcript_cache_stats().snapshot_tasks, 0);
 }

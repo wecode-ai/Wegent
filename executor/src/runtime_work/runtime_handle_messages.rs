@@ -6,6 +6,61 @@ use serde_json::{json, Map, Value};
 
 use super::response::RuntimeTaskLink;
 
+pub(crate) const PROVIDER_HISTORY_THREAD_ID: &str = "providerHistoryThreadId";
+pub(crate) const COMPLETED_TRANSCRIPT_ASSISTANT_TAIL: &str = "completedTranscriptAssistantTail";
+const ASSISTANT_TAIL_WINDOW_CHARS: usize = 2400;
+
+pub(crate) fn extract_assistant_message_text(message: &Value) -> Option<&str> {
+    if message["role"].as_str() != Some("assistant") {
+        return None;
+    }
+    if let Some(text) = message["content"]
+        .as_str()
+        .or_else(|| message["text"].as_str())
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        return Some(text);
+    }
+    message["blocks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .rev()
+        .find_map(|block| {
+            if matches!(block["type"].as_str(), Some("text" | "output_text")) {
+                block["content"]
+                    .as_str()
+                    .or_else(|| block["text"].as_str())
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
+            } else {
+                None
+            }
+        })
+}
+
+/// O(max_chars) reverse suffix truncation (never scans the whole string).
+pub(crate) fn truncate_tail_chars(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    if max_chars == 0 || trimmed.is_empty() {
+        return String::new();
+    }
+    match trimmed.char_indices().rev().nth(max_chars - 1) {
+        Some((start_idx, _)) => trimmed[start_idx..].to_owned(),
+        None => trimmed.to_owned(),
+    }
+}
+
+pub(crate) fn extract_assistant_tail_from_messages(messages: &[Value]) -> Option<String> {
+    for message in messages.iter().rev() {
+        if let Some(text) = extract_assistant_message_text(message) {
+            return Some(truncate_tail_chars(text, ASSISTANT_TAIL_WINDOW_CHARS));
+        }
+    }
+    None
+}
+
 pub(crate) fn cached_messages(link: &RuntimeTaskLink) -> Vec<Value> {
     runtime_handle_messages(&link.runtime_handle, "messages")
 }
@@ -215,6 +270,8 @@ pub(crate) fn clear_completed_transcript_messages(runtime_handle: &mut Value) {
         object.remove("completedTranscriptMessages");
         object.remove("completedTranscriptThreadId");
         object.remove(BACKGROUND_TERMINAL_COUNT);
+        object.remove(PROVIDER_HISTORY_THREAD_ID);
+        object.remove(COMPLETED_TRANSCRIPT_ASSISTANT_TAIL);
     }
 }
 
@@ -223,6 +280,8 @@ pub(crate) fn clear_transcript_snapshot_messages(runtime_handle: &mut Value) {
         object.remove("transcriptSnapshotMessages");
         object.remove("transcriptSnapshotThreadId");
         object.remove("transcriptSnapshotPagination");
+        object.remove(PROVIDER_HISTORY_THREAD_ID);
+        object.remove(COMPLETED_TRANSCRIPT_ASSISTANT_TAIL);
     }
 }
 

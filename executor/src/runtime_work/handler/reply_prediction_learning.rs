@@ -175,14 +175,7 @@ impl ReplyPredictionLearningCache {
 
 /// O(max_chars) reverse suffix truncation (never scans the whole string).
 fn truncate_tail_chars(text: &str, max_chars: usize) -> String {
-    let trimmed = text.trim();
-    if max_chars == 0 || trimmed.is_empty() {
-        return String::new();
-    }
-    match trimmed.char_indices().rev().nth(max_chars - 1) {
-        Some((start_idx, _)) => trimmed[start_idx..].to_owned(),
-        None => trimmed.to_owned(),
-    }
+    crate::runtime_work::runtime_handle_messages::truncate_tail_chars(text, max_chars)
 }
 
 pub(super) fn truncate_head_chars(text: &str, max_chars: usize) -> String {
@@ -247,33 +240,7 @@ pub(super) fn classify_prediction_outcome(
 }
 
 fn extract_assistant_message_text(message: &Value) -> Option<&str> {
-    if message["role"].as_str() != Some("assistant") {
-        return None;
-    }
-    if let Some(text) = message["content"]
-        .as_str()
-        .or_else(|| message["text"].as_str())
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-    {
-        return Some(text);
-    }
-    message["blocks"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .rev()
-        .find_map(|block| {
-            if matches!(block["type"].as_str(), Some("text" | "output_text")) {
-                block["content"]
-                    .as_str()
-                    .or_else(|| block["text"].as_str())
-                    .map(str::trim)
-                    .filter(|text| !text.is_empty())
-            } else {
-                None
-            }
-        })
+    crate::runtime_work::runtime_handle_messages::extract_assistant_message_text(message)
 }
 
 fn copy_tail_from_messages(messages: &[Value]) -> Option<String> {
@@ -298,6 +265,19 @@ pub(super) fn copy_raw_assistant_tail_window(source: &RuntimeTaskLink) -> String
                 if let Some(tail) = copy_tail_from_messages(messages) {
                     return tail;
                 }
+            }
+        }
+        if source.runtime_handle
+            [crate::runtime_work::runtime_handle_messages::PROVIDER_HISTORY_THREAD_ID]
+            .as_str()
+            == Some(tid)
+        {
+            if let Some(tail) = source.runtime_handle
+                [crate::runtime_work::runtime_handle_messages::COMPLETED_TRANSCRIPT_ASSISTANT_TAIL]
+                .as_str()
+                .filter(|tail| !tail.is_empty())
+            {
+                return truncate_tail_chars(tail, RAW_ASSISTANT_TAIL_WINDOW_CHARS);
             }
         }
     }

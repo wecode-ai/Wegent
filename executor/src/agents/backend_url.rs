@@ -2,7 +2,10 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use std::env;
+use std::{
+    env,
+    sync::{Mutex, OnceLock},
+};
 
 use crate::protocol::ExecutionRequest;
 
@@ -63,11 +66,28 @@ pub(crate) fn bind_backend_model_gateway(request: &mut ExecutionRequest, backend
 /// The executor hydrates the user's login-shell environment, which may export
 /// proxy variables meant for other tooling. Backend reachability must depend
 /// only on the configured backend URL, so this client never uses them.
+///
+/// Reuse a single client instance across requests so connection pooling and TLS
+/// state are shared instead of rebuilding a client (and re-handshaking) per call.
 pub(crate) fn backend_http_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    static INIT_LOCK: Mutex<()> = Mutex::new(());
+    if let Some(client) = CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let _guard = INIT_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(client) = CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let client = reqwest::Client::builder()
+        .use_rustls_tls()
         .no_proxy()
         .build()
-        .map_err(|error| format!("failed to configure the backend HTTP client: {error}"))
+        .map_err(|error| format!("failed to configure the backend HTTP client: {error}"))?;
+    let _ = CLIENT.set(client.clone());
+    Ok(client)
 }
 
 /// Account lookup relative to the Backend's /api root.

@@ -210,7 +210,7 @@ impl IndexedTasks {
         commands: &mut BackgroundCommands,
         id: &str,
         command: &str,
-        update: impl FnMut(&mut serde_json::Map<String, Value>),
+        update: impl FnMut(&mut serde_json::Map<String, Value>) -> isize,
     ) {
         // Commands only mutate completedTranscriptMessages, never either attachment source.
         if let Some(link) = self.get_mut_preserving_attachments(id) {

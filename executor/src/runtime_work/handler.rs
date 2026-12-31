@@ -3,7 +3,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #[cfg(test)]
-use super::runtime_handle_messages::append_completed_transcript_messages;
+use super::runtime_handle_messages::{
+    append_completed_transcript_messages, set_transcript_snapshot_messages,
+};
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
@@ -327,9 +329,8 @@ use super::{
         clear_completed_transcript_messages, clear_runtime_handle_messages,
         clear_transcript_snapshot_messages, completed_transcript_messages,
         merge_assistant_transcript_message, set_runtime_handle_messages,
-        set_transcript_snapshot_messages, transcript_snapshot_message_refs,
-        transcript_snapshot_messages, transcript_snapshot_pagination, user_message_presentations,
-        visit_transcript_blocks_mut,
+        transcript_snapshot_message_refs, transcript_snapshot_messages,
+        transcript_snapshot_pagination, user_message_presentations, visit_transcript_blocks_mut,
     },
     store::{runtime_work_dir, RuntimeWorkStore},
     transcript::{notification_item, transcript_messages},

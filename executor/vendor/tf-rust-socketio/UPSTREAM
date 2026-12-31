@@ -33,3 +33,9 @@ Reader registration is atomic with cancellation. Manual disconnect bounds both
 namespace and Engine.IO Close sends and releases local transport on timeout.
 Clearing the stream wakes each pending reader to EOF without retaining stale
 wakers; generator regressions also cover lock contention and changed wakers.
+
+Local TLS patch:
+- Depends on the vendored `../tf-rust-engineio` crate and removes the unused
+  `native-tls` dependency and `ClientBuilder::tls_config` setter so Cargo
+  feature unification cannot re-enable macOS SecureTransport (`native-tls`)
+  for `reqwest` or `tokio-tungstenite`.

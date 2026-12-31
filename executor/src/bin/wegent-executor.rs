@@ -9,6 +9,32 @@ use std::thread;
 
 use wegent_executor::app::cli::CliArgs;
 
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+#[cfg(target_os = "macos")]
+fn configure_allocator() {
+    // Values match mimalloc v2/v3 `mi_option_e` in libmimalloc-sys 0.1.49.
+    // Immediate purging lets macOS reclaim empty slices via MADV_FREE_REUSABLE
+    // right after a burst instead of pinning peak phys_footprint while idle.
+    const MI_OPTION_PURGE_DECOMMITS: i32 = 5;
+    const MI_OPTION_PURGE_DELAY: i32 = 15;
+    extern "C" {
+        fn mi_option_set(option: i32, value: libc::c_long);
+    }
+    unsafe {
+        if env::var_os("MIMALLOC_PURGE_DECOMMITS").is_none() {
+            mi_option_set(MI_OPTION_PURGE_DECOMMITS, 1);
+        }
+        if env::var_os("MIMALLOC_PURGE_DELAY").is_none() {
+            mi_option_set(MI_OPTION_PURGE_DELAY, 0);
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn configure_allocator() {}
+
 /// Upper bound for tearing the runtime down once the app side is gone.
 ///
 /// Tokio's runtime shutdown waits for the blocking pool without a timeout, and
@@ -92,6 +118,7 @@ fn macos_max_files_per_process() -> Option<libc::rlim_t> {
 fn raise_open_files_soft_limit() {}
 
 fn main() {
+    configure_allocator();
     if env::args().nth(1).as_deref() == Some("--workbench-runtime-work-storage") {
         let args: Vec<_> = env::args_os().skip(2).collect();
         let result = match args.as_slice() {

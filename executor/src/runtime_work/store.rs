@@ -43,6 +43,8 @@ use history_tasks::HistoryTasks;
 mod background_commands;
 use background_commands::BackgroundCommands;
 pub(super) use background_commands::CompletedMessages;
+pub(super) mod transcript_cache;
+use transcript_cache::TranscriptCacheIndex;
 
 pub(crate) mod collaboration_rounds;
 pub(crate) mod issue_publications;
@@ -324,6 +326,8 @@ struct RuntimeWorkIndex {
     personal_pipeline_handoffs: BTreeSet<(Reverse<i64>, String)>,
     #[serde(skip)]
     background_commands: BackgroundCommands,
+    #[serde(skip)]
+    transcript_cache: TranscriptCacheIndex,
     #[serde(skip)]
     pending_side_inputs: HashMap<String, PendingSideInputs>,
     #[serde(skip)]
@@ -610,6 +614,7 @@ impl RuntimeWorkIndex {
             self.remove_deleted_role_attempt(&task);
         }
         self.background_commands.forget(&task.local_task_id);
+        self.transcript_cache.forget(&task.local_task_id);
         self.pending_side_inputs.remove(&task.local_task_id);
         self.replace_task(task);
     }
@@ -674,6 +679,14 @@ impl RuntimeWorkIndex {
         self.update_collaboration_round(&id, collaboration_rounds::ready(&task));
         let pending = assignment_tasks::pending_scope(&task);
         self.background_commands.sync(&task);
+        let now = Instant::now();
+        self.transcript_cache.sync_completed_preserving_recency(
+            &task,
+            &self.background_commands,
+            now,
+        );
+        self.transcript_cache
+            .sync_snapshot_preserving_recency(&task, now);
         sync_side_inputs(&mut self.pending_side_inputs, &task);
         let handoff = personal_pipeline_handoffs::updated_at(&task);
         let result = pending_stand_in_result_at(&task);
@@ -759,6 +772,53 @@ impl RuntimeWorkIndex {
         self.detach_task(id)
     }
 
+    fn evict_task_transcript_caches(&mut self, id: &str, retired: &mut RetiredTranscripts) {
+        if let Some(task) = self.tasks.transcript_mut(id) {
+            if !self.background_commands.has_running_commands(id) {
+                self.transcript_cache.forget_completed(id);
+                self.background_commands
+                    .evict_task(task, &mut retired.values);
+            }
+            self.transcript_cache
+                .evict_snapshot_from_task(task, &mut retired.values);
+        } else {
+            self.transcript_cache.forget(id);
+        }
+    }
+
+    fn enforce_transcript_cache_budgets(&mut self, now: Instant, retired: &mut RetiredTranscripts) {
+        let completed_evictions = self.transcript_cache.pop_completed_evictions(now);
+        for id in completed_evictions {
+            let RuntimeWorkIndex {
+                tasks,
+                background_commands,
+                transcript_cache,
+                ..
+            } = &mut *self;
+            if let Some(task) = tasks.transcript_mut(&id) {
+                if !background_commands.evict_task(task, &mut retired.values) {
+                    // Command flipped back to running between sync and eviction; re-pin it.
+                    let bytes = background_commands.total_bytes(&id);
+                    transcript_cache.sync_completed_preserving_recency(
+                        task,
+                        background_commands,
+                        now,
+                    );
+                    if bytes == 0 {
+                        transcript_cache.forget_completed(&id);
+                    }
+                }
+            }
+        }
+        let snapshot_evictions = self.transcript_cache.pop_snapshot_evictions(now);
+        for id in snapshot_evictions {
+            if let Some(task) = self.tasks.transcript_mut(&id) {
+                self.transcript_cache
+                    .evict_snapshot_from_task(task, &mut retired.values);
+            }
+        }
+    }
+
     fn detach_task(&mut self, id: &str) -> Option<RuntimeTaskLink> {
         self.segment_retention.remove(id);
         let task = self.tasks.remove(id)?;
@@ -768,6 +828,7 @@ impl RuntimeWorkIndex {
         self.history_tasks
             .update(id, history_tasks::position(&task), None);
         self.background_commands.forget(id);
+        self.transcript_cache.forget(id);
         self.set_native_catalog_private(id, None);
         if let Some(presentations) = self.legacy_presentation_ids.as_mut() {
             presentations.remove(id);
@@ -833,6 +894,8 @@ impl RuntimeWorkIndex {
                             "userMessagePresentations",
                             "completedTranscriptMessages",
                             "transcriptSnapshotMessages",
+                            "providerHistoryThreadId",
+                            "completedTranscriptAssistantTail",
                         ] {
                             retired.values.extend(handle.remove(field));
                         }
@@ -894,6 +957,8 @@ impl RuntimeWorkIndex {
                                 "messages",
                                 "completedTranscriptMessages",
                                 "transcriptSnapshotMessages",
+                                "providerHistoryThreadId",
+                                "completedTranscriptAssistantTail",
                             ] {
                                 retired.values.extend(handle.remove(field));
                             }
@@ -988,6 +1053,7 @@ impl RuntimeWorkIndex {
         self.collaboration_rounds.clear();
         self.personal_pipeline_handoffs.clear();
         self.background_commands = BackgroundCommands::default();
+        self.transcript_cache.clear();
         self.pending_side_inputs.clear();
         self.active_assistants.clear();
         if let Some(presentations) = self.legacy_presentation_ids.as_mut() {
@@ -1011,6 +1077,10 @@ impl RuntimeWorkIndex {
                 .update(id, None, history_tasks::position(task));
             let (workspaces, blocker) = task_workspace(task);
             self.background_commands.sync(task);
+            self.transcript_cache
+                .sync_completed(task, &self.background_commands, Instant::now());
+            self.transcript_cache
+                .sync_snapshot(task, None, Instant::now());
             sync_side_inputs(&mut self.pending_side_inputs, task);
             if let Some(scope) = assignment_tasks::pending_scope(task) {
                 self.pending_assignment_states
@@ -5573,6 +5643,8 @@ impl RuntimeWorkStore {
         let presentations = handle.remove("userMessagePresentations");
         let mut native_snapshot = handle.remove("transcriptSnapshotMessages");
         let mut completed_transcript = handle.remove("completedTranscriptMessages");
+        let mut history_evidence_thread = handle.remove("providerHistoryThreadId");
+        let mut assistant_tail = handle.remove("completedTranscriptAssistantTail");
         let presentation_count = presentations
             .as_ref()
             .and_then(Value::as_array)
@@ -5705,8 +5777,14 @@ impl RuntimeWorkStore {
                 }
                 // Drop the old thread's detached caches outside the shared locks.
                 let retired_echo = codex_route.then(|| messages.take());
-                let retired_thread = (codex_route && next.thread_id != task.thread_id)
-                    .then(|| (completed_transcript.take(), native_snapshot.take()));
+                let retired_thread = (codex_route && next.thread_id != task.thread_id).then(|| {
+                    (
+                        completed_transcript.take(),
+                        native_snapshot.take(),
+                        history_evidence_thread.take(),
+                        assistant_tail.take(),
+                    )
+                });
                 if let Some(completed) = completed_transcript.filter(|_| {
                     revision.is_none()
                         && next.runtime_handle.get("completedTranscriptThreadId")
@@ -5720,6 +5798,14 @@ impl RuntimeWorkStore {
                             == task.runtime_handle.get("transcriptSnapshotThreadId")
                 }) {
                     next.runtime_handle["transcriptSnapshotMessages"] = snapshot;
+                }
+                if revision.is_none() && next.thread_id == task.thread_id {
+                    if let Some(evidence) = history_evidence_thread {
+                        next.runtime_handle["providerHistoryThreadId"] = evidence;
+                    }
+                    if let Some(tail) = assistant_tail {
+                        next.runtime_handle["completedTranscriptAssistantTail"] = tail;
+                    }
                 }
                 // A message-only write keeps the subscription keys in place.
                 // Never carry the cached public response across a task replacement.
@@ -5846,6 +5932,12 @@ impl RuntimeWorkStore {
                     }
                     if let Some(snapshot) = native_snapshot {
                         task.runtime_handle["transcriptSnapshotMessages"] = snapshot;
+                    }
+                    if let Some(evidence) = history_evidence_thread {
+                        task.runtime_handle["providerHistoryThreadId"] = evidence;
+                    }
+                    if let Some(tail) = assistant_tail {
+                        task.runtime_handle["completedTranscriptAssistantTail"] = tail;
                     }
                     if let Some(presentations) = presentations {
                         task.runtime_handle["userMessagePresentations"] = presentations;
@@ -6280,6 +6372,101 @@ impl RuntimeWorkStore {
             .running()
     }
 
+    #[cfg(test)]
+    pub(super) fn transcript_cache_stats(&self) -> transcript_cache::TranscriptCacheStats {
+        self.index
+            .lock()
+            .expect("Runtime index lock is poisoned")
+            .transcript_cache
+            .stats()
+    }
+
+    pub(super) fn evict_idle_transcript_caches(&self) {
+        self.evict_transcript_caches_at(Instant::now());
+    }
+
+    pub(super) fn evict_transcript_caches_at(&self, now: Instant) {
+        let mut retired = RetiredTranscripts::default();
+        let Ok(mut index) = self.index.lock() else {
+            return;
+        };
+        index.enforce_transcript_cache_budgets(now, &mut retired);
+        drop(index);
+        drop(retired);
+    }
+
+    pub(super) fn set_transcript_snapshot_messages(
+        &self,
+        local_task_id: &str,
+        thread_id: &str,
+        messages: Vec<Value>,
+        before_cursor: Option<String>,
+        after_cursor: Option<String>,
+        measured_bytes: usize,
+    ) {
+        let mut retired = RetiredTranscripts::default();
+        let Ok(mut index) = self.index.lock() else {
+            return;
+        };
+        let now = Instant::now();
+        if let Some(task) = index.tasks.transcript_mut(local_task_id) {
+            if task.thread_id.as_deref() == Some(thread_id) {
+                super::runtime_handle_messages::set_transcript_snapshot_messages(
+                    &mut task.runtime_handle,
+                    thread_id,
+                    messages,
+                    before_cursor,
+                    after_cursor,
+                );
+                let RuntimeWorkIndex {
+                    tasks,
+                    transcript_cache,
+                    ..
+                } = &mut *index;
+                if let Some(task_ref) = tasks.get(local_task_id) {
+                    transcript_cache.sync_snapshot(task_ref, Some(measured_bytes), now);
+                }
+                index.enforce_transcript_cache_budgets(now, &mut retired);
+            }
+        }
+        drop(index);
+        drop(retired);
+    }
+
+    pub(super) fn record_evicted_transcript_snapshot(
+        &self,
+        local_task_id: &str,
+        thread_id: &str,
+        assistant_tail: Option<String>,
+    ) {
+        let mut retired = RetiredTranscripts::default();
+        let Ok(mut index) = self.index.lock() else {
+            return;
+        };
+        if let Some(task) = index.tasks.transcript_mut(local_task_id) {
+            if task.thread_id.as_deref() == Some(thread_id) {
+                if !task.runtime_handle.is_object() {
+                    task.runtime_handle = Value::Object(serde_json::Map::new());
+                }
+                if let Some(handle) = task.runtime_handle.as_object_mut() {
+                    if let Some(Value::Array(old)) = handle.remove("transcriptSnapshotMessages") {
+                        retired.values.extend(old);
+                    }
+                    handle.remove("transcriptSnapshotThreadId");
+                    handle.remove("transcriptSnapshotPagination");
+                    transcript_cache::record_evicted_history_metadata(
+                        handle,
+                        thread_id,
+                        assistant_tail,
+                    );
+                }
+                index.transcript_cache.forget_snapshot(local_task_id);
+            }
+        }
+        drop(index);
+        drop(retired);
+    }
+
     // A notification only appends completed output. Platform settlement also edits input
     // history and must keep using the general mutation path below.
     pub(super) fn record_completed_codex_output(
@@ -6347,21 +6534,33 @@ impl RuntimeWorkStore {
         &self,
         task: &str,
         command: &str,
-        update: impl FnMut(&mut serde_json::Map<String, Value>),
+        update: impl FnMut(&mut serde_json::Map<String, Value>) -> isize,
     ) {
         self.refresh_index_from_disk_if_changed();
         if self.persistence_unavailable {
             return;
         }
+        let mut retired = RetiredTranscripts::default();
         let Ok(mut index) = self.index.lock() else {
             return;
         };
-        let RuntimeWorkIndex {
-            tasks,
-            background_commands,
-            ..
-        } = &mut *index;
-        tasks.update_completed_command(background_commands, task, command, update);
+        let now = Instant::now();
+        {
+            let RuntimeWorkIndex {
+                tasks,
+                background_commands,
+                transcript_cache,
+                ..
+            } = &mut *index;
+            tasks.update_completed_command(background_commands, task, command, update);
+            if let Some(link) = tasks.get(task) {
+                transcript_cache.sync_completed_preserving_recency(link, background_commands, now);
+            }
+            background_commands.drain_retired(&mut retired.values);
+        }
+        index.enforce_transcript_cache_budgets(now, &mut retired);
+        drop(index);
+        drop(retired);
     }
 
     fn update_task_with_persistence<T>(
@@ -6413,6 +6612,7 @@ impl RuntimeWorkStore {
             None
         };
         self.refresh_index_from_disk_if_changed();
+        let mut retired = RetiredTranscripts::default();
         let mut index = self.index.lock().ok()?;
         on_locked();
         let index_presentations = index.legacy_presentation_ids.is_some();
@@ -6721,6 +6921,41 @@ impl RuntimeWorkStore {
         index
             .history_tasks
             .update(local_task_id, previous_history_position, history_position);
+        let now = Instant::now();
+        let status_archived = {
+            let RuntimeWorkIndex {
+                tasks,
+                background_commands,
+                transcript_cache,
+                ..
+            } = &mut *index;
+            if let Some(task) = tasks.transcript_mut(local_task_id) {
+                background_commands.trim_task(task);
+            }
+            background_commands.drain_retired(&mut retired.values);
+            if let Some(task) = tasks.get(local_task_id) {
+                if matches!(
+                    mutation,
+                    TaskMutation::Incremental(_) | TaskMutation::PreserveAttachments
+                ) {
+                    transcript_cache.sync_completed(task, background_commands, now);
+                } else {
+                    transcript_cache.sync_completed_preserving_recency(
+                        task,
+                        background_commands,
+                        now,
+                    );
+                }
+                transcript_cache.sync_snapshot_preserving_recency(task, now);
+                task.status == "archived" && !task.running
+            } else {
+                false
+            }
+        };
+        if status_archived {
+            index.evict_task_transcript_caches(local_task_id, &mut retired);
+        }
+        index.enforce_transcript_cache_budgets(now, &mut retired);
         index
             .role_children
             .update(local_task_id, previous_role_child, role_child);
