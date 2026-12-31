@@ -246,6 +246,7 @@ async fn check_pages(
 
 struct LiveSessions {
     io: brz_socket_io::SocketIo,
+    emitters: std::sync::Arc<wegent_socket_adapter::SocketEmitters>,
     max_packets: usize,
     address: String,
     adapter: crate::socketio_rpc::EmitSink,
@@ -260,13 +261,10 @@ impl LiveSessions {
             .map_err(anyhow::Error::from_boxed)?;
         let io = sockets.io().clone();
         let max_packets = sockets.config().max_buffered_packets;
+        let emitters = crate::socketio::runtime::local_emitters().context("registered emitters")?;
         let adapter = crate::socketio::runtime::SocketRuntime::new()
             .0
-            .adapter_emit_sink(std::sync::Arc::new(
-                wegent_socket_adapter::SocketEmitters::for_test(&sockets).map_err(|error| {
-                    anyhow::anyhow!("Could not attach the test socket adapter: {error}")
-                })?,
-            ));
+            .adapter_emit_sink(emitters.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let address = listener.local_addr()?.to_string();
         let (stop, stopped) = tokio::sync::oneshot::channel();
@@ -277,6 +275,7 @@ impl LiveSessions {
         Ok(Self {
             max_packets,
             io,
+            emitters,
             address,
             adapter,
             stop,
@@ -394,7 +393,8 @@ async fn check_management(
     );
     // This polling client stops reading after admission. Fill its queue so that
     // even the disconnect packet cannot be delivered.
-    let stalled = sockets.connect("/chat", prior).await?;
+    let stalled = sockets.connect("/terminal", prior).await?;
+    let attaching = stalled.id.to_string();
     ensure!(!stalled.extensions.is_empty() && !stalled.rooms().is_empty());
     ensure!((0..=sockets.max_packets).any(|_| matches!(
         stalled.emit("backpressure", &()),
@@ -403,7 +403,17 @@ async fn check_management(
         ))
     )));
     expect(transfer(owner, 2, 3), 204).await?;
-    ensure!(stalled.extensions.is_empty() && stalled.rooms().is_empty());
+    // Only the revocation marker remains. Neither a new event nor a terminal
+    // attach resuming after its authorization await can regain membership.
+    ensure!(brz_socket_io::__private::ensure_active(&stalled).is_err());
+    ensure!(stalled.extensions.len() == 1 && stalled.rooms().is_empty());
+    ensure!(
+        sockets
+            .emitters
+            .bind_terminal_room(&attaching, "late", None)
+            .is_none()
+    );
+    ensure!(stalled.rooms().is_empty());
     ensure!(!owner_chat.connected() && !owner_terminal.connected());
     ensure!(direct.connected() && member.connected() && operator.connected());
     ensure!(matches!(

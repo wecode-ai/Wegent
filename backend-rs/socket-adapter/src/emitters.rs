@@ -90,16 +90,14 @@ struct MessageRoomBinding {
 }
 
 impl MessageRoomBinding {
-    fn new(sockets: Vec<SocketRef>) -> Self {
+    fn new(emitters: &SocketEmitters, mut sockets: Vec<SocketRef>) -> Self {
         static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let sequence = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let room = format!(
             "wework-project-chat:delivery:{}:{sequence}",
             std::process::id()
         );
-        for socket in &sockets {
-            socket.join(room.clone());
-        }
+        sockets.retain(|socket| emitters.join_live(socket, &room).is_some());
         Self { room, sockets }
     }
 }
@@ -112,8 +110,15 @@ impl Drop for MessageRoomBinding {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Revoked;
+
+type StalledCleanup = Box<dyn Fn(&SocketRef) + Send + Sync>;
+
 /// The startup-built outgoing events used by device handlers.
 pub struct SocketEmitters {
+    room_gate: std::sync::RwLock<()>,
+    stalled_cleanup: Option<StalledCleanup>,
     issue_access: Option<std::sync::Arc<dyn IssueRoomAccess>>,
     /// The native handle ordinary inbound adapter broadcasts are delivered
     /// through: one room per frame, never re-published.
@@ -176,6 +181,25 @@ pub struct SocketEmitters {
 }
 
 impl SocketEmitters {
+    pub fn with_stalled_cleanup(
+        mut self,
+        cleanup: impl Fn(&SocketRef) + Send + Sync + 'static,
+    ) -> Self {
+        self.stalled_cleanup = Some(Box::new(cleanup));
+        self
+    }
+
+    // Direct joins can follow async authorization. Serialize just the final
+    // membership change with revocation, without holding a guard over I/O.
+    fn join_live(&self, socket: &SocketRef, room: &str) -> Option<()> {
+        let _guard = self.room_gate.read().expect("socket membership");
+        if !socket.connected() || socket.extensions.get::<Revoked>().is_some() {
+            return None;
+        }
+        socket.join(room.to_owned());
+        Some(())
+    }
+
     /// Call only after authorizing the browser against the stored terminal.
     /// PTY replay can precede the attach ACK, so membership must precede RPC.
     pub fn bind_terminal_room(
@@ -191,7 +215,7 @@ impl SocketEmitters {
         let room = format!("terminal:{session_id}");
         let previous = previous_session.map(|id| format!("terminal:{id}"));
         let keep = previous.as_ref() == Some(&room);
-        socket.join(room.clone());
+        self.join_live(&socket, &room)?;
         Some(TerminalRoomBinding {
             socket,
             room,
@@ -205,6 +229,8 @@ impl SocketEmitters {
         issue_access: Option<std::sync::Arc<dyn IssueRoomAccess>>,
     ) -> Result<Self, EmitterError> {
         Ok(Self {
+            room_gate: std::sync::RwLock::new(()),
+            stalled_cleanup: None,
             issue_access,
             io: server.io().clone(),
             online: server.emitter(CHAT_NAMESPACE, "device:online")?,
@@ -255,8 +281,7 @@ impl SocketEmitters {
             .io
             .of(crate::RUNTIME_NAMESPACE)?
             .get_socket(socket_id.parse().ok()?)?;
-        socket.join(room.to_owned());
-        Some(())
+        self.join_live(&socket, room)
     }
 
     /// `get_participants`: an adapter RPC is delivered only by the process
@@ -283,11 +308,16 @@ impl SocketEmitters {
         let room = crate::impersonation_room(actor_id, i64::from(target_id));
         for namespace in self.io.nsps() {
             for socket in namespace.to(room.clone()).sockets() {
+                let _guard = self.room_gate.write().expect("socket membership");
                 if let Err(error) = socket.clone().disconnect() {
                     // A full outbound queue prevents Socket.IO from closing the namespace.
                     // Revoke its business session and subscriptions even if the peer cannot
                     // receive the disconnect packet. Further events require an active session.
+                    if let Some(cleanup) = &self.stalled_cleanup {
+                        cleanup(&socket);
+                    }
                     socket.extensions.clear();
+                    socket.extensions.insert(Revoked);
                     socket.leave_all();
                     tracing::warn!(%error, actor_id, target_id, "revoked a stalled delegated socket");
                 }
@@ -567,7 +597,7 @@ impl SocketEmitters {
             .to(room.to_owned())
             .sockets();
         let recipients = self.authorize_issue_recipients(room, recipients).await;
-        let binding = MessageRoomBinding::new(recipients);
+        let binding = MessageRoomBinding::new(self, recipients);
         let emitter = if delta {
             &self.project_chat_chunk
         } else {

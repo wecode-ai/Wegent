@@ -10,6 +10,7 @@ use brz_mysql::MysqlService;
 use brz_redis::RedisService;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use brz_socket_io::{Accept, ClientError, ConnectionContext};
 use http::HeaderMap;
@@ -28,6 +29,7 @@ pub(super) struct AuthenticatedUser {
     identity: Identity,
     delegated_by: Option<i32>,
     credential_expires_at: Option<i64>,
+    cleanup_started: AtomicBool,
 }
 
 impl AuthenticatedUser {
@@ -66,6 +68,7 @@ async fn authorize_jwt(
         .map_err(|error| ClientError::new("UNAUTHENTICATED", error.message()))?;
     let _ = &credential;
     Ok(AuthenticatedUser {
+        cleanup_started: AtomicBool::new(false),
         identity,
         delegated_by,
         credential_expires_at: auth::token_expiry(token),
@@ -112,6 +115,7 @@ async fn authorize_device(
         .await
         .map_err(|error| ClientError::new("UNAUTHENTICATED", error.message()))?;
     Ok(AuthenticatedUser {
+        cleanup_started: AtomicBool::new(false),
         identity,
         delegated_by,
         credential_expires_at: None,
@@ -145,6 +149,7 @@ async fn authorize_runtime_read(
         .await
         .map_err(|error| ClientError::new("UNAUTHENTICATED", error.message()))?;
     Ok(AuthenticatedUser {
+        cleanup_started: AtomicBool::new(false),
         identity,
         delegated_by: None,
         credential_expires_at: None,
@@ -233,6 +238,9 @@ async fn runtime_disconnected(
     #[inject(socketio_rpc)] socketio_rpc: &Option<Arc<SocketIoRpc>>,
     #[inject(socketio_redis)] socketio_redis: &Option<RedisService>,
 ) -> Result<(), ClientError> {
+    if user.cleanup_started.swap(true, Ordering::AcqRel) {
+        return Ok(());
+    }
     session
         .disconnect(
             &crate::runtime_work::request_services(
@@ -257,13 +265,69 @@ async fn chat_disconnected(#[auth] _user: &AuthenticatedUser) -> Result<(), Clie
 
 #[brz_socket_io::disconnect(namespace = "/local-executor")]
 async fn device_disconnected(
+    #[auth] user: &AuthenticatedUser,
     #[session] session: &DeviceSession,
     #[context] context: &ConnectionContext,
     #[inject(task_mutations)] mutations: &wegent_task_mutations::TaskMutationsState,
     #[inject(runtime)] runtime: &Arc<SocketRuntime>,
 ) -> Result<(), ClientError> {
-    device_lifecycle::disconnect(mutations, runtime, session, context.id()).await;
+    if !user.cleanup_started.swap(true, Ordering::AcqRel) {
+        device_lifecycle::disconnect(mutations, runtime, session, context.id()).await;
+    }
     Ok(())
+}
+
+// A saturated transport cannot deliver the normal disconnect packet. Capture
+// the framework's typed session before it is revoked, then run the very same
+// disconnect hooks. A concurrent transport close can claim cleanup only once.
+pub(in crate::socketio) fn stalled_cleanup(
+    state: &crate::AppState,
+    runtime: &Arc<SocketRuntime>,
+) -> impl Fn(&brz_socket_io::extract::SocketRef) + Send + Sync + 'static + use<> {
+    use brz_socket_io::__private::{auth, context, session};
+    let mutations = Arc::downgrade(&state.completion_hooks().mutations);
+    let runtime = Arc::downgrade(runtime);
+    let redis = state.socketio_redis.clone();
+    move |socket| {
+        let (Ok(user), Some(mutations)) =
+            (auth::<AuthenticatedUser, _>(socket), mutations.upgrade())
+        else {
+            return;
+        };
+        match socket.ns() {
+            wegent_socket_adapter::EXECUTOR_NAMESPACE => {
+                if let (Ok(device), Ok(ctx), Some(runtime)) = (
+                    session::<DeviceSession, _>(socket),
+                    context(socket),
+                    runtime.upgrade(),
+                ) {
+                    tokio::spawn(async move {
+                        let _ =
+                            device_disconnected(&user, &device, &ctx, &mutations, &runtime).await;
+                    });
+                }
+            }
+            wegent_socket_adapter::RUNTIME_NAMESPACE => {
+                if let Ok(owner) = session::<Ownership, _>(socket) {
+                    let redis = redis.clone();
+                    tokio::spawn(async move {
+                        let views = &mutations.views;
+                        let _ = runtime_disconnected(
+                            &owner,
+                            &user,
+                            &views.mysql,
+                            &views.redis,
+                            &views.auth,
+                            &mutations.socketio_rpc,
+                            &redis,
+                        )
+                        .await;
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 #[cfg(test)]

@@ -63,7 +63,7 @@ pub(crate) const DEVICE_COMMAND_ACK_LIMITS: DeviceCommandAckLimits = DeviceComma
 /// half. The socket runtime owns them, so a stopped gateway can be released.
 static LOCAL_EMITTERS: Mutex<Weak<SocketEmitters>> = Mutex::new(Weak::new());
 
-fn local_emitters() -> Option<Arc<SocketEmitters>> {
+pub(crate) fn local_emitters() -> Option<Arc<SocketEmitters>> {
     LOCAL_EMITTERS
         .lock()
         .expect("local emitters lock")
@@ -362,7 +362,8 @@ impl SocketRuntime {
                     Arc::downgrade(&state.completion_hooks().mutations.views),
                 ))),
             )
-            .map_err(|error| -> BoxError { format!("Socket.IO emitters: {error}").into() })?,
+            .map_err(|error| -> BoxError { format!("Socket.IO emitters: {error}").into() })?
+            .with_stalled_cleanup(super::handlers::stalled_cleanup(state, self)),
         );
         let (history_sender, history_accounts) =
             mpsc::channel(wegent_plugin_runtime::BuiltinHistoryQueue::CAPACITY);
