@@ -279,16 +279,6 @@ export async function downloadSkill(
   window.URL.revokeObjectURL(downloadUrl)
 }
 
-/**
- * Format file size for display
- */
-export function formatFileSize(bytes?: number): string {
-  if (!bytes) return 'Unknown'
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-}
-
 // ============================================================================
 // Unified Skills API (User + Public)
 // ============================================================================

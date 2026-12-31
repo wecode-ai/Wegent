@@ -8,7 +8,6 @@ import type { WorkbenchPaneContextValue } from '@/features/workbench/workbenchCo
 import type { RuntimeTaskLifecycleStore } from '@/features/workbench/runtimeTaskLifecycle'
 import type { RuntimeTaskAddress } from '@/types/api'
 import type { RuntimePaneQueuedMessage } from '@/types/workbench'
-import type { TemporaryChatPanelProps } from './temporaryChatPanelTypes'
 import type { TemporaryChatSessionCommands } from './temporaryChatSession'
 
 interface ConversationSendContext extends Pick<
@@ -20,7 +19,6 @@ interface ConversationSendContext extends Pick<
   readOnly: boolean
   nativeConversation: boolean
   sendEphemeral: boolean
-  assistantSend: TemporaryChatPanelProps['assistantSend']
   lifecycleStore: RuntimeTaskLifecycleStore
   sessionCommands: TemporaryChatSessionCommands
   setMessages: TemporaryChatSessionCommands['setMessages']
@@ -32,7 +30,7 @@ export async function sendTemporaryConversationMessage(
   message: RuntimePaneQueuedMessage,
   interrupt = false
 ) {
-  const { address, active, readOnly, sessionCommands, lifecycleStore, assistantSend } = context
+  const { address, active, readOnly, sessionCommands, lifecycleStore } = context
   if (!address || !active || readOnly || !sessionCommands.isCurrent())
     return { sent: false, error: context.failureText }
   const turnIdsBeforeSend = getRuntimeConversationTurnIds(address)
@@ -50,41 +48,19 @@ export async function sendTemporaryConversationMessage(
     },
     message
   )
-  const result: { sent: boolean; error?: string | null; queued?: boolean } = assistantSend
-    ? await assistantSend({
-        message: request.message,
-        clientUserMessageId: message.id,
-        attachmentIds: request.attachmentIds,
-        interruptWhenBusy: interrupt,
-        runtimeOptions: {
-          modelId: request.modelId,
-          modelType: request.modelType,
-          modelOptions: request.modelOptions,
-          modelSelection: request.modelSelection,
-          startNewSession: request.startNewSession,
-          expectedThreadId: request.expectedThreadId,
-          attachments: request.attachments,
-        },
-      })
-    : {
-        sent: await sendMessage(request, {
-          silentBusyRetry: context.nativeConversation,
-          onError: value => {
-            error = value
-          },
-          onGuided: () => {
-            guided = true
-          },
-          onQueued: () => {
-            queued = true
-          },
-        }),
-      }
-  if (assistantSend) {
-    error = result.error ?? null
-    queued = result.queued === true
-  }
-  if (result.sent && !queued && !guided)
+  const sent = await sendMessage(request, {
+    silentBusyRetry: context.nativeConversation,
+    onError: value => {
+      error = value
+    },
+    onGuided: () => {
+      guided = true
+    },
+    onQueued: () => {
+      queued = true
+    },
+  })
+  if (sent && !queued && !guided)
     context.setMessages(
       appendAcceptedRuntimeConversationMessage(
         address,
@@ -93,5 +69,5 @@ export async function sendTemporaryConversationMessage(
         turnIdsBeforeSend
       )
     )
-  return { sent: result.sent, error, guided }
+  return { sent, error, guided }
 }

@@ -858,28 +858,6 @@ export interface PublicKnowledgeBaseResponse {
   is_expired: boolean
 }
 
-// Share Link types
-export interface ShareLinkConfig {
-  require_approval?: boolean
-  default_role?: MemberRole
-  expires_in_hours?: number
-}
-
-export interface ShareLinkResponse {
-  id: number
-  resource_type: string
-  resource_id: number
-  share_url: string
-  share_token: string
-  require_approval: boolean
-  default_role: MemberRole
-  expires_at?: string
-  is_active: boolean
-  created_by_user_id: number
-  created_at: string
-  updated_at: string
-}
-
 // Join by link types
 export interface JoinByLinkRequest {
   share_token: string
@@ -893,12 +871,6 @@ export interface JoinByLinkResponse {
   resource_type: string
   resource_id: number
   copied_resource_id?: number
-}
-
-// Personal Knowledge Base Group (for grouped display)
-export interface PersonalKnowledgeBaseGroup {
-  created_by_me: KnowledgeBase[]
-  shared_with_me: KnowledgeBase[]
 }
 
 // ============== All Grouped Knowledge Types ==============

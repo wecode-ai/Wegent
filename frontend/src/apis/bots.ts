@@ -89,9 +89,6 @@ export const botApis = {
     }
     return apiClient.get(`/bots?${queryParams.toString()}`)
   },
-  async getBot(id: number): Promise<Bot> {
-    return apiClient.get(`/bots/${id}`)
-  },
 
   async createBot(data: CreateBotRequest): Promise<Bot> {
     return apiClient.post('/bots', data)
