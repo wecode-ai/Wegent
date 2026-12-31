@@ -83,10 +83,10 @@ export function RuntimeInteractionsProvider({
     tabs.focusedWindow ? null : source,
     readAssignmentTime
   )
-  const { assignmentCount } = projectIssues
+  const { count: assigned, complete } = projectIssues.assignmentCount(boardRead.readAt)
   const assignments = useMemo(
-    () => ({ ...assignmentCount(boardRead.readAt), ...boardRead }),
-    [assignmentCount, boardRead]
+    () => ({ count: assigned, complete, ...boardRead }),
+    [assigned, complete, boardRead]
   )
   const refreshInteractions = snapshot.value.refresh
   const refreshProjectIssues = projectIssues.refresh
