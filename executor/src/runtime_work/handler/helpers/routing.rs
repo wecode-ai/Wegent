@@ -658,6 +658,9 @@ pub(in crate::runtime_work::handler) fn store_runtime_execution_request(
     persisted.backend_url = None;
     persisted.auth_token = None;
     persisted.runtime_auth_token = None;
+    persisted
+        .extra
+        .remove(crate::runtime_work::handler::runtime_rpc::REMOTE_RUNTIME_USER);
     persisted.skill_identity_token = None;
     let project_pipeline = persisted
         .extra

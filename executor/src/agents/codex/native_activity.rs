@@ -65,10 +65,17 @@ impl CodexAppServerClient {
         config: &mut Map<String, Value>,
         resume_id: Option<&str>,
     ) -> Option<Arc<ShellKey>> {
-        let Value::String(bearer) =
-            config.get_mut("shell_environment_policy.set.WEGENT_PLUGIN_AUTH_BROKER_TOKEN")?
-        else {
-            return None;
+        const RUNTIME: &str = "shell_environment_policy.set.WEGENT_TURN_BROKER_TOKEN";
+        const BUSINESS: &str = "shell_environment_policy.set.WEGENT_PLUGIN_AUTH_BROKER_TOKEN";
+        let runtime = config
+            .get(RUNTIME)
+            .and_then(Value::as_str)
+            .map(String::from);
+        let mut empty = String::new();
+        let bearer = match config.get_mut(BUSINESS) {
+            Some(Value::String(value)) => value,
+            _ if runtime.is_some() => &mut empty,
+            _ => return None,
         };
         let unused = if let Some(id) = resume_id {
             let state = self.state.lock().await;
@@ -82,11 +89,16 @@ impl CodexAppServerClient {
         } else {
             None
         };
-        chat::bind_shell(
+        let key = chat::bind_thread(
             crate::agents::task_identity::effective_local_task_id(request),
             bearer,
+            runtime.as_deref(),
             unused,
-        )
+        )?;
+        if runtime.is_some() {
+            config.insert(RUNTIME.into(), Value::String(key.runtime_key.clone()));
+        }
+        Some(key)
     }
 }
 

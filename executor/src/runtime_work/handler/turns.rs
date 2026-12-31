@@ -299,6 +299,27 @@ pub(super) fn personal_runtime_scope(request: &ExecutionRequest, runtime_handle:
         && personal_runtime_handle_scope(runtime_handle)
 }
 
+fn private_assistant_turn(request: &ExecutionRequest, handle: &Value, actor: Option<i64>) -> bool {
+    let Some(user) = actor.filter(|id| *id > 0) else {
+        return false;
+    };
+    let stored = &handle["origin"];
+    let Some(origin) = request.extra.get("origin") else {
+        return false;
+    };
+    stored["type"] == "stand_in_identity"
+        && origin["type"] == "stand_in_identity"
+        && stored["userId"] == user
+        && origin["userId"] == user
+        && handle["executionRequest"]["user_id"] == user
+        && stored["standInId"] == origin["standInId"]
+        && stored["conversationScope"].is_null()
+        && origin["conversationScope"].is_null()
+        && cloud_project_id(request).is_none()
+        && !request.extra.contains_key("standInDelegation")
+        && !request.extra.contains_key("standInSchedule")
+}
+
 fn interrupted_by_runtime_stop(result: &Result<crate::agents::CodexAppServerTurn, String>) -> bool {
     matches!(result, Err(error) if error == CODEX_APP_SERVER_EXECUTOR_SHUTDOWN
         || error == CODEX_APP_SERVER_ACTIVE_GOAL_INTERRUPTED)
@@ -3810,15 +3831,26 @@ impl RuntimeWorkRpcHandler {
         {
             turn.request.extra.insert("user_id".into(), json!(owner));
         }
+        let runtime_actor = turn
+            .request
+            .extra
+            .remove(super::runtime_rpc::REMOTE_RUNTIME_USER)
+            .and_then(|v| v.as_i64());
         if turn
             .request
             .extra
             .remove(super::runtime_rpc::REMOTE_PERSONAL_RUNTIME_IDENTITY)
             == Some(Value::Bool(true))
+            && !turn.request.project_group_execution()
             && !self
                 .store
                 .read_task(&turn.local_task_id, |link| {
                     personal_runtime_scope(&turn.request, &link.runtime_handle)
+                        || private_assistant_turn(
+                            &turn.request,
+                            &link.runtime_handle,
+                            runtime_actor,
+                        )
                 })
                 .unwrap_or(false)
         {
@@ -5585,6 +5617,19 @@ mod tests {
         ] {
             assert!(!personal_runtime_scope(&request, &handle));
         }
+    }
+
+    #[test]
+    fn private_assistant_requires_matching_owner_and_unscoped_chat() {
+        let mut request = ExecutionRequest::default();
+        let origin = json!({"type":"stand_in_identity","userId":7,"standInId":"helper"});
+        let mut handle = json!({"origin":origin,"executionRequest":{"user_id":7}});
+        request.extra.insert("origin".into(), origin);
+        assert!(private_assistant_turn(&request, &handle, Some(7)));
+        assert!(!private_assistant_turn(&request, &handle, Some(8)));
+        assert!(!private_assistant_turn(&request, &handle, None));
+        handle["origin"]["conversationScope"] = json!({"teamId":"shared"});
+        assert!(!private_assistant_turn(&request, &handle, Some(7)));
     }
 
     #[test]

@@ -5,7 +5,41 @@
 use super::*;
 
 #[test]
-fn personal_runtime_credentials_are_only_issued_for_remote_personal_turns() {
+fn personal_runtime_credentials_are_bound_to_remote_turns_and_the_collaboration_actor() {
+    let private = |payload: Value| {
+        can_issue_personal_runtime_token(
+            DeviceType::Cloud,
+            "runtime.stand_in.conversation",
+            &payload,
+            23,
+        )
+    };
+    assert!(private(json!({"userId":23,"message":"hello"})));
+    assert!(!private(json!({"userId":42})));
+    assert!(!private(json!({"userId":23,"resolveOnly":true})));
+    assert!(!private(
+        json!({"userId":23,"options":{"conversationScope":{"teamId":"team"}}})
+    ));
+    let mut followup = json!({"taskId":"stand-in-chat-23-primary","executionRequest":{
+        "origin":{"type":"stand_in_identity","userId":23,"standInId":"@primary"}}});
+    let allows = |p: &Value, user| {
+        can_issue_personal_runtime_token(DeviceType::Remote, "runtime.tasks.send", p, user)
+    };
+    assert!(allows(&followup, 23));
+    assert!(!allows(&followup, 42));
+    for mut alternative in [
+        json!({"task_id":"stand-in-chat-23-primary"}),
+        json!({"address":{"taskId":"stand-in-chat-23-primary"}}),
+        json!({"address":{"task_id":"stand-in-chat-23-primary"}}),
+    ] {
+        alternative["executionRequest"] = followup["executionRequest"].clone();
+        assert!(allows(&alternative, 23));
+        assert!(!allows(&alternative, 42));
+        alternative["taskId"] = json!("stand-in-chat-42-primary");
+        assert!(!allows(&alternative, 23));
+    }
+    followup["executionRequest"]["origin"]["conversationScope"] = json!({"teamId":"team"});
+    assert!(!allows(&followup, 23));
     let payload = json!({"executionRequest": {"user_id": 23}});
     for method in [
         "runtime.tasks.create",
@@ -16,30 +50,59 @@ fn personal_runtime_credentials_are_only_issued_for_remote_personal_turns() {
         assert!(can_issue_personal_runtime_token(
             DeviceType::Cloud,
             method,
-            &payload
+            &payload,
+            23
         ));
         assert!(can_issue_personal_runtime_token(
             DeviceType::Remote,
             method,
-            &payload
+            &payload,
+            23
         ));
         assert!(!can_issue_personal_runtime_token(
             DeviceType::App,
             method,
-            &payload
+            &payload,
+            23
         ));
     }
     assert!(!can_issue_personal_runtime_token(
         DeviceType::Cloud,
         "runtime.tasks.transcript",
-        &payload
+        &payload,
+        23
     ));
     let scoped = json!({"executionRequest": {"origin": {"type": "issue_dispatch"}}});
     assert!(!can_issue_personal_runtime_token(
         DeviceType::Cloud,
         "runtime.tasks.send",
-        &scoped
+        &scoped,
+        23
     ));
+    let group =
+        json!({"executionRequest":{"user_id":23,"origin":{"dispatch_kind":"collaboration_group"}}});
+    for actor in [23, 42] {
+        assert_eq!(
+            can_issue_personal_runtime_token(
+                DeviceType::Remote,
+                "runtime.tasks.send",
+                &group,
+                actor
+            ),
+            actor == 23
+        );
+    }
+}
+
+#[test]
+fn runtime_binding_uses_the_same_address_precedence_as_the_executor() {
+    let payload = json!({"taskId": " ", "task_id": 17, "address": {"taskId": "nested"}});
+    assert_eq!(runtime_task_id(&payload).as_deref(), Some("17"));
+    assert_eq!(
+        runtime_task_id(&json!({"address": {"task_id": "followup"}})).as_deref(),
+        Some("followup")
+    );
+    assert_eq!(runtime_task_id(&json!({"task_id": ""})), None);
 }
 
 #[test]

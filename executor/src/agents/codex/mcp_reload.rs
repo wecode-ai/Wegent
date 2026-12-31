@@ -50,6 +50,10 @@ pub(super) fn thread_context_configuration(params: &Value) -> Map<String, Value>
     // in-memory configuration record.
     for (field, config_key) in [
         (
+            "turnBrokerIdentity.sha256",
+            "shell_environment_policy.set.WEGENT_TURN_BROKER_TOKEN",
+        ),
+        (
             "runtimeShellIdentity.sha256",
             "shell_environment_policy.set.WEGENT_RUNTIME_AUTH_TOKEN",
         ),
@@ -508,6 +512,7 @@ mod tests {
     #[test]
     fn runtime_shell_identity_changes_reload_the_same_resume_thread() {
         for config_key in [
+            "shell_environment_policy.set.WEGENT_TURN_BROKER_TOKEN",
             "shell_environment_policy.set.WEGENT_RUNTIME_AUTH_TOKEN",
             "shell_environment_policy.set.WEGENT_PLUGIN_AUTH_BROKER_TOKEN",
         ] {

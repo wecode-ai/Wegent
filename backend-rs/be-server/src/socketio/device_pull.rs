@@ -911,6 +911,14 @@ pub(crate) async fn resume_profiles(
         device_model_auth: false,
         resume_activity: None,
     };
+    let intent = &prepared.intent;
+    let selection = wegent_project_coordination::project_execution::runtime_selection(intent);
+    let actor = crate::background_jobs::project::runtime_rpc::dispatch_actor_for_routing(
+        row,
+        &intent["origin_context"],
+        row.executor_owner_user_id,
+        selection["runner_routing"].is_object(),
+    );
     let payload = super::device_pull_payload::compile_request(
         lookup,
         auth_config,
@@ -923,10 +931,12 @@ pub(crate) async fn resume_profiles(
     let manager = &payload["managerRuntimeRequest"];
     let request = &manager["executionRequest"];
     anyhow::ensure!(
-        request["auth_token"].is_string() && request["user_id"] == row.executor_owner_user_id,
+        request["auth_token"].is_string()
+            && request["runtime_auth_token"].is_string()
+            && request["user_id"] == actor,
         "Manager profile unavailable"
     );
     Ok(
-        json!({"manager_callback_token":request["auth_token"],"manager_model_config":request["model_config"],"manager_model_selection":manager["modelSelection"],"member_runtime_profiles":payload["memberRuntimeProfiles"]}),
+        json!({"manager_callback_token":request["auth_token"],"manager_runtime_auth_token":request["runtime_auth_token"],"manager_model_config":request["model_config"],"manager_model_selection":manager["modelSelection"],"member_runtime_profiles":payload["memberRuntimeProfiles"]}),
     )
 }
