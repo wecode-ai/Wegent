@@ -1,4 +1,5 @@
 import { type PluginTrialGuide } from '@wegent/chat-core/composer-plugin-trial'
+import type { MessageQuoteDraft } from '@/features/todo/standInMessageQuote'
 import { includeDraftAttachmentGroup } from '@wegent/collaboration/composer'
 import {
   attachExternalApproval,
@@ -77,13 +78,10 @@ interface TemporaryChatSendContext extends Pick<
   busy: boolean
   conversationQueue: ReturnType<typeof runtimePaneQueue>
   queuePort: Parameters<ReturnType<typeof runtimePaneQueue>['send']>[1]
-  captureAttachmentsForScope: ReturnType<
-    typeof useWorkbenchAttachments
-  >['captureAttachmentsForScope']
   instanceId: string
-  sideChatProjectChat: Pick<
+  attachmentSelection: Pick<
     ReturnType<typeof useWorkbenchAttachments>,
-    'attachments' | 'resetAttachments' | 'addExistingAttachment'
+    'attachments' | 'resetAttachments' | 'captureAttachmentsForScope' | 'mergeAttachmentsForScope'
   >
   selectedModelFields: ReturnType<typeof selectedModelExecutionFields>
   temporaryExecutionModel?: ReturnType<typeof selectedModelExecutionFields>
@@ -106,13 +104,42 @@ interface TemporaryChatSendContext extends Pick<
   setGoalDraftActive: Dispatch<SetStateAction<boolean>>
   setAcceptedSourceMessageIds: TemporaryChatSessionCommands['setAcceptedSourceMessageIds']
   sessionCommands: TemporaryChatSessionCommands
+  readDraftRevision(): number
   takeExternalApproval?(): ExternalApproval | undefined
+  quoteDraft?: MessageQuoteDraft
   onValidatedSubmit?(): void
   onValidSubmit?(): void
   onComposerMessageAdmitted?(id: string): void
 }
 
 const draftsWithImages = new WeakMap<readonly Attachment[], boolean>()
+
+// Both the buffered editor and the sender must see edits made by a remounted editor.
+export function createTemporaryChatDraftRevision(
+  session: TemporaryChatSessionCommands,
+  quote: MessageQuoteDraft | undefined,
+  readAttachments: ReturnType<typeof useWorkbenchAttachments>['getSnapshot']
+) {
+  let revision = 0
+  let previous:
+    | { edits: number; quote: number; files: ReturnType<typeof readAttachments> }
+    | undefined
+  return () => {
+    const edits = session.getDraftEditVersion()
+    const source = quote?.revision() ?? 0
+    const files = readAttachments()
+    if (
+      !previous ||
+      edits !== previous.edits ||
+      source !== previous.quote ||
+      files !== previous.files
+    ) {
+      previous = { edits, quote: source, files }
+      revision += 1
+    }
+    return revision
+  }
+}
 
 export function temporaryChatRequiresText(
   goalDraftActive: boolean,
@@ -154,10 +181,8 @@ export async function sendTemporaryChatMessage(
     busy,
     conversationQueue,
     queuePort,
-    captureAttachmentsForScope,
     instanceId,
-    sideChatProjectChat,
-    selectedModelFields,
+    attachmentSelection,
     temporaryExecutionModel,
     runtimeContext,
     sendQueuedMessageAsGuidance,
@@ -166,8 +191,6 @@ export async function sendTemporaryChatMessage(
     source,
     sendEphemeral,
     canSendWithCurrentModel,
-    sessionStartFields,
-    replaceConversation,
     updateAddress,
     setInput,
     setError,
@@ -193,13 +216,20 @@ export async function sendTemporaryChatMessage(
   if (!active || readOnly || !sessionCommands.isCurrent()) return false
   const draftValue = valueOverride ?? input
   const draftText = draftValue.trim()
-  const { standaloneAttachments } = options
+  // A session command does not submit any part of the composer's pending context.
+  const compact = draftText === '/compact' && !options.standaloneAttachments
+  const standaloneAttachments = compact ? [] : options.standaloneAttachments
+  const { selectedModelFields, sessionStartFields, replaceConversation } = compact
+    ? { selectedModelFields: {}, sessionStartFields: {}, replaceConversation: undefined }
+    : context
   const standalone = standaloneAttachments !== undefined
+  const quoteDraft = standalone ? undefined : context.quoteDraft
+  if (quoteDraft?.invalid()) return false
   if (
     !draftText &&
     (standalone
       ? !standaloneAttachments.length
-      : temporaryChatRequiresText(goalDraftActive, sideChatProjectChat.attachments))
+      : temporaryChatRequiresText(goalDraftActive, attachmentSelection.attachments))
   )
     return false
   if (historySource && !scopedHistory.available) return false
@@ -212,40 +242,40 @@ export async function sendTemporaryChatMessage(
     !standalone && nativeConversation && address && !context.opening && !replaceConversation
       ? draft?.beginSubmission
       : undefined
+  const submittedQuote = quoteDraft?.take()
+  let quote = typeof submittedQuote === 'string' ? submittedQuote : ''
   if (!standalone && !transactionalDraft) setInput('')
   if (!standalone) setTrialGuide(null)
 
   const currentAttachments = standaloneAttachments
     ? includeDraftAttachmentGroup({
         submittedAttachments: standaloneAttachments,
-        draftAttachments: sideChatProjectChat.attachments,
+        draftAttachments: attachmentSelection.attachments,
         sourceAttachmentId: options.draftAttachmentSourceId,
       })
-    : captureAttachmentsForScope(instanceId)
+    : attachmentSelection.captureAttachmentsForScope(instanceId)
   const { content, attachments: messageAttachments } = composeImageMarkupMessage(
     draftText,
     currentAttachments
   )
+  // Only the new draft can introduce execution and conversation references.
   const externalApproval = standalone ? undefined : context.takeExternalApproval?.()
-  const message = externalApproval
+  const reply = externalApproval
     ? attachExternalApproval(content, externalApproval, t('standIn.external.summary'))
     : content
-  const resetAttachments = () => {
-    if (!standalone) sideChatProjectChat.resetAttachments()
+  const composeMessage = () => (quote ? [quote, reply].filter(Boolean).join('\n\n') : reply)
+  const draftAttachments = persistAttachmentReferences(currentAttachments)
+  if (!standalone) attachmentSelection.resetAttachments()
+  const submittedRevision = context.readDraftRevision()
+  const restoreSubmittedDraft = () => {
+    // Check once before restoring any part of the draft. Each write can change its revision.
+    if (standalone || !sessionCommands.isCurrent()) return false
+    if (context.readDraftRevision() !== submittedRevision) return false
+    if (quote) quoteDraft?.replace(quote)
+    if (!transactionalDraft) setInput(draftValue)
+    attachmentSelection.mergeAttachmentsForScope(instanceId, draftAttachments)
+    return true
   }
-  const restoreAttachments = () => {
-    if (!standalone) {
-      persistAttachmentReferences(currentAttachments).forEach(attachment =>
-        sideChatProjectChat.addExistingAttachment(attachment)
-      )
-    }
-  }
-  const submittedDraftEditVersion = sessionCommands.getDraftEditVersion()
-  const restoreInput = () => {
-    if (standalone || sessionCommands.getDraftEditVersion() !== submittedDraftEditVersion) return
-    setInput(draftValue)
-  }
-  resetAttachments()
   const initialGoal =
     !standalone && goalDraftActive
       ? runtimeGoalCreateInput({
@@ -267,52 +297,93 @@ export async function sendTemporaryChatMessage(
   }
   const queuedMessage: RuntimePaneQueuedMessage = {
     id: `queued-side-chat-${crypto.randomUUID()}`,
-    content: message,
+    content: composeMessage(),
     status: 'queued',
     createdAt: new Date().toISOString(),
-    attachments: persistAttachmentReferences(currentAttachments),
+    attachments: draftAttachments,
     ...(hasImageMarkupComments(currentAttachments) ? { imageMarkupDraftText: draftText } : {}),
     ...selectedModelFields,
     ...sessionStartFields,
     ...submissionContext,
   }
+  let submission: ReturnType<NonNullable<typeof transactionalDraft>> | undefined
+  if (transactionalDraft) {
+    try {
+      submission = transactionalDraft(draftValue)
+      queuedMessage.id = submission.clientMessageId
+    } catch (cause) {
+      setError(formatOperationError(cause, t('workbench.project_chat_send_failed')))
+      restoreSubmittedDraft()
+      return false
+    }
+  }
+  const preparing = submittedQuote instanceof Promise
+  const notifyAdmission = () => {
+    if (!standalone) context.onComposerMessageAdmitted?.(queuedMessage.id)
+  }
+  const enqueue = () => {
+    if (preparing) return
+    conversationQueue.enqueue(queuedMessage)
+    notifyAdmission()
+  }
+  if (preparing) {
+    const finish = conversationQueue.beginPreparation(queuedMessage, t('standIn.quote_preparing'))
+    const retainFailedReply = (error: string) => {
+      finish({ content: queuedMessage.content, status: 'failed', error })
+      // The queue owns the reply. Rejecting it would also restore the old editor's draft.
+      return true
+    }
+    notifyAdmission()
+    const result = await submittedQuote
+    if (typeof result !== 'string') {
+      submission?.release()
+      if (!restoreSubmittedDraft()) return retainFailedReply(t('standIn.quote_' + result.error))
+      finish()
+      quoteDraft?.replace(result)
+      return false
+    }
+    quote = result
+    queuedMessage.content = composeMessage()
+    if (replaceConversation && !sessionCommands.isCurrent()) {
+      return retainFailedReply(t('workbench.project_chat_send_failed'))
+    }
+    finish(replaceConversation ? undefined : queuedMessage)
+    if (!sessionCommands.isCurrent()) {
+      submission?.clearIfUnchanged()
+      submission?.release()
+      return true
+    }
+  }
   if (context.opening || (!address && sessionCommands.nativeSubmissionPending())) {
     // An optimistic address can change or disappear. Keep one ordered draft
     // queue until creation confirms the task that may consume it.
-    conversationQueue.enqueue(queuedMessage)
-    if (!standalone) context.onComposerMessageAdmitted?.(queuedMessage.id)
+    enqueue()
     return true
   }
   if (nativeConversation && address && !replaceConversation) {
     sessionCommands.setNativeSubmissionPending(true)
     setSending(true)
-    let submission: ReturnType<NonNullable<typeof transactionalDraft>> | undefined
     try {
-      if (transactionalDraft) {
-        submission = transactionalDraft(draftValue)
-        queuedMessage.id = submission.clientMessageId
-      }
       const guideCurrentTurn =
         !externalApproval &&
         !queuedMessage.startNewSession &&
         paneStatus.isBusy &&
         options.guideWhenBusy
-      conversationQueue.enqueue(queuedMessage)
-      if (!standalone) context.onComposerMessageAdmitted?.(queuedMessage.id)
+      enqueue()
       const interrupt =
         !queuedMessage.startNewSession && paneStatus.isBusy && options.interruptWhenBusy
       const sent = guideCurrentTurn
         ? await conversationQueue.guide(queuedMessage.id, queuePort, true)
-        : await conversationQueue.send(queuedMessage.id, {
-            ...queuePort,
-            send: pending => sendConversationMessage(pending, Boolean(interrupt)),
-          })
-      const pending = conversationQueue.getSnapshot().find(item => item.id === queuedMessage.id)
+        : await conversationQueue.send(
+            queuedMessage.id,
+            { ...queuePort, send: pending => sendConversationMessage(pending, Boolean(interrupt)) },
+            interrupt ? 'interrupt' : 'ordered'
+          )
+      const pending = conversationQueue.get(queuedMessage.id)
       if (!sent && pending?.status !== 'queued') {
-        if (externalApproval) conversationQueue.cancel(queuedMessage.id)
         setError(pending?.error || t('workbench.project_chat_send_failed'))
-        if (!transactionalDraft) restoreInput()
-        restoreAttachments()
+        const restored = restoreSubmittedDraft()
+        if (externalApproval && restored) conversationQueue.cancel(queuedMessage.id)
         return false
       }
       submission?.clearIfUnchanged()
@@ -321,8 +392,7 @@ export async function sendTemporaryChatMessage(
       return true
     } catch (cause) {
       setError(formatOperationError(cause, t('workbench.project_chat_send_failed')))
-      if (!transactionalDraft) restoreInput()
-      restoreAttachments()
+      restoreSubmittedDraft()
       return false
     } finally {
       submission?.release()
@@ -338,12 +408,26 @@ export async function sendTemporaryChatMessage(
     return true
   }
 
+  const message = queuedMessage.content
   setSending(true)
   const attachmentIds = remoteAttachmentIds(messageAttachments)
   const attachments = localRuntimeAttachments(messageAttachments)
+  let sendError: string | null = null
   const handleError = (errorMessage: string) => {
+    sendError = errorMessage
     setError(errorMessage)
     setSending(false)
+  }
+  const rejectDirectSend = () => {
+    if (!restoreSubmittedDraft() && !standalone) {
+      // Direct sends have no queue entry to edit once the optimistic turn is removed.
+      conversationQueue.enqueue({
+        ...queuedMessage,
+        status: 'failed',
+        error: sendError || t('workbench.project_chat_send_failed'),
+      })
+    }
+    return false
   }
 
   let targetAddress: RuntimeTaskAddress | false | null = replaceConversation ? null : address
@@ -354,7 +438,7 @@ export async function sendTemporaryChatMessage(
       id: queuedMessage.id,
     })
     setMessages(current => [...current, optimisticUserMessage])
-    if (!standalone) context.onComposerMessageAdmitted?.(queuedMessage.id)
+    if (!preparing) notifyAdmission()
     const handleOptimisticOpen = (nextAddress: RuntimeTaskAddress) => {
       if (!sessionCommands.isCurrent()) return
       optimisticAddress = nextAddress
@@ -399,16 +483,14 @@ export async function sendTemporaryChatMessage(
         : current => current.filter(currentMessage => currentMessage.id !== queuedMessage.id)
     )
     updateAddress(replaceConversation ? address : null)
-    if (nativeConversation) restoreInput()
     setSending(false)
-    restoreAttachments()
-    return false
+    return rejectDirectSend()
   }
   if (!address || replaceConversation) {
     if (!sessionCommands.isCurrent()) return true
     if (!address) {
       const bound = runtimePaneQueue(lifecycleStore, targetAddress, instanceId)
-      conversationQueue.moveQueuedTo(bound)
+      conversationQueue.moveDraftsTo(bound)
     }
     setMessages(getRuntimeConversationMessages(targetAddress))
     updateAddress(targetAddress)
@@ -430,7 +512,6 @@ export async function sendTemporaryChatMessage(
     })
     setMessages(getRuntimeConversationMessages(targetAddress))
   }
-  let sendError: string | null = null
   let queued = false
   const sendMessage =
     busy && options.interruptWhenBusy ? interruptAndSendRuntimePaneMessage : sendRuntimePaneMessage
@@ -485,9 +566,8 @@ export async function sendTemporaryChatMessage(
       return sendQueuedMessageAsGuidance(queuedMessage, true)
     }
   } else {
-    handleError(sendError || '发送失败')
-    restoreAttachments()
-    return false
+    handleError(sendError || t('workbench.project_chat_send_failed'))
+    return rejectDirectSend()
   }
   setSending(false)
   return true

@@ -6930,6 +6930,12 @@
       "remove_confirmation": "删除「{{name}}」？「我的助理」将移除此团队的对话入口，团队成员仍可单独使用。",
       "empty_conversation": "牵头助理可以把工作分派给团队成员。"
     },
+    "quote_preparing": "正在准备引文…",
+    "quote_failed": "引文处理失败，请重试。",
+    "quote_message": "引用消息",
+    "quote_no_text": "这条消息没有可引用的文字，请选择其他消息。",
+    "remove_quote": "取消引用",
+    "quote_selection": "引用选中文字",
     "native_input_pending": "请先通过当前问题或权限确认卡片完成确认，再发送新消息。",
     "native_input_pending_action": "去处理",
     "desktop_notifications": {

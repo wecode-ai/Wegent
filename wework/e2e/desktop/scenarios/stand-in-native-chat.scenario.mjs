@@ -2,6 +2,13 @@ import { startTaskFromStandIn } from '../modules/stand-in-profile-navigation.mjs
 import assert from 'node:assert/strict'
 import { createDesktopScenario as createSessions } from './stand-in-sessions.scenario.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
+import {
+  countTextOccurrences,
+  getSingleElementMetrics,
+  waitForElementInsideScroller,
+  waitForElementWidth,
+} from '../modules/conversation-layout.mjs'
+import { isDetachedResponsesContext } from '../modules/model-tool-output.mjs'
 import { isCollaborationSubagentRequest } from '../modules/subagent-request.mjs'
 import { storyUntil } from '../modules/stand-in-source-story-evidence.mjs'
 import { holdDatabaseLock } from '../modules/database-lock.mjs'
@@ -9,6 +16,7 @@ import {
   assistantMessage,
   createSse,
   isReplyPredictionRequest,
+  modelMessageText,
   readRequestBody,
   responseCreated,
   responseCompleted,
@@ -28,14 +36,173 @@ const START = '我先安排一次后台检查。'
 const ACKNOWLEDGEMENT = '已交给原生子代理，你可以继续交代其他事情。'
 const ACKNOWLEDGEMENT_ID = 'native-chat-acknowledgement'
 const RESULT = '原生子代理已经完成后台检查。'
-const NOTIFICATION_REQUEST = 'STAND_IN_NATIVE_NOTIFICATION_REQUEST'
+// With its header and the reply, this quote crosses the ten-line user message threshold.
+const RESULT_PARAGRAPHS = [
+  RESULT,
+  '明天下午两点的客户演示还有一项准备工作。',
+  '会议邀请已送达，三位参会人都已确认。',
+  '演示账号可以登录，试用期到本周五结束。',
+  '测试数据已更新，订单和报表的金额一致。',
+  '同事可以打开演示文档，访客打开时却需要申请权限。',
+  '请先确认客户能否以访客身份查看文档。',
+  '确认后再把演示链接放进会议邀请，并提醒参会人用收到邀请的邮箱登录，以免会议开始时无法打开文档。',
+]
+const NOTIFICATION_REQUEST = '请再核对一下访客权限，完成后提醒我。'
 const NOTIFICATION_RESULT = '助理已完成后台核对。'
 const NOTIFICATION_RESULT_ID = 'native-chat-notification-result'
 const NOTIFICATION_RESPONSE_ID = 'native-chat-notification'
 const CHAT =
   '[data-workspace-tab-content][aria-hidden="false"] [data-testid="stand-in-conversation"]'
+const TRANSCRIPT = `${CHAT} [data-testid="right-workspace-chat-scroll-area"]`
 const WAITING = `${CHAT} [data-testid="message-assistant-waiting"]`
 const PROGRESS = `${CHAT} [data-testid="assistant-progress"]`
+const QUOTE_PREVIEW = `${CHAT} [data-testid="assistant-message-quote-preview"]`
+const QUOTE_TOGGLE = '[data-testid="toggle-message-quote-button"]'
+
+async function quoteMessage(control, source, expectedText) {
+  const region = `${CHAT} [data-testid="message-hover-region"]:has(${source})`
+  await control.command('hover', region)
+  await control.command('clickWhenEnabled', `${region} [data-testid="quote-message-button"]`, {
+    visible: true,
+  })
+  return control.command('waitFor', `${QUOTE_PREVIEW} blockquote`, {
+    text: expectedText,
+    visible: true,
+  })
+}
+
+async function removeQuote(control) {
+  await control.command('clickWhenEnabled', `${CHAT} [data-testid="remove-message-quote-button"]`)
+  await control.command('waitFor', QUOTE_PREVIEW, { visible: false })
+}
+
+async function verifyNarrowQuotePreview(control, captureScreenshot) {
+  const size = await control.command('setMainWindowSize', 'body', {
+    value: JSON.stringify({ width: 560, height: 740 }),
+  })
+  try {
+    await waitForElementWidth(control, 'body', width => width <= 560, 'Narrow assistant window')
+    await control.command('waitFor', `${QUOTE_PREVIEW} ${QUOTE_TOGGLE}[aria-expanded="true"]`, {
+      visible: true,
+    })
+    const preview = await getSingleElementMetrics(control, QUOTE_PREVIEW, 'Narrow quote preview')
+    assert.ok(preview.scrollWidth <= preview.clientWidth + 1, 'The preview fits the composer')
+    const text = await getSingleElementMetrics(
+      control,
+      QUOTE_PREVIEW + ' blockquote',
+      'Wrapped quote'
+    )
+    assert.ok(
+      text.scrollWidth <= text.clientWidth + 1,
+      'The quoted sentence wraps inside the preview'
+    )
+    assert.ok(text.scrollHeight > text.clientHeight, 'The full quote remains scrollable')
+    await captureScreenshot(control, 'assistant-quote-preview-expanded-narrow.png')
+  } finally {
+    await control.command('setMainWindowSize', 'body', { value: size })
+  }
+}
+
+async function verifyLongQuote(control, container, captureScreenshot) {
+  const quote = `${container} blockquote`
+  const toggle = `${container} ${QUOTE_TOGGLE}`
+  const collapsed = `${toggle}[aria-expanded="false"]`
+  const expanded = `${toggle}[aria-expanded="true"]`
+  const stage = container === QUOTE_PREVIEW ? 'preview' : 'sent'
+  const text = await control.command('waitFor', quote, { text: RESULT, visible: true })
+  assert.equal(text.replace(/\n+/g, '\n'), `助理：${RESULT_PARAGRAPHS.join('\n')}`)
+  await control.command('waitFor', collapsed, { visible: true })
+  const compact = await getSingleElementMetrics(control, quote, `Collapsed ${stage} quote`)
+  const lineHeight = await control.command('getComputedStyleValue', quote, { value: 'line-height' })
+  assert.ok(compact.height <= 2 * parseFloat(lineHeight) + 1, 'At most two lines appear initially')
+  assert.ok(compact.scrollHeight > compact.clientHeight, 'The long quote starts clipped')
+  await captureScreenshot(control, `assistant-quote-${stage}.png`)
+  await control.command('clickWhenEnabled', collapsed, { visible: true })
+  await control.command('waitFor', expanded, { visible: true })
+  const open = await getSingleElementMetrics(control, quote, `Expanded ${stage} quote`)
+  assert.ok(open.height > compact.height, 'Expanding reveals more of the quoted answer')
+  if (container === QUOTE_PREVIEW) await verifyNarrowQuotePreview(control, captureScreenshot)
+  else await captureScreenshot(control, 'assistant-quote-sent-expanded.png')
+  await control.command('clickWhenEnabled', expanded, { visible: true })
+  await control.command('waitFor', collapsed, { visible: true })
+  const closed = await getSingleElementMetrics(control, quote, `Collapsed ${stage} quote`)
+  assert.equal(closed.height, compact.height, 'Collapsing restores the compact quote')
+}
+
+async function sendQuotedNotificationRequest(control, editor, captureScreenshot) {
+  const result =
+    '[data-testid="assistant-message-content"][data-runtime-item-id="native-chat-result"]'
+  await control.command('waitFor', `${CHAT} ${result}`, {
+    text: RESULT_PARAGRAPHS.at(-1),
+    visible: true,
+  })
+  await control.command('fill', editor, { value: NOTIFICATION_REQUEST })
+  const selection = '访客打开时却需要申请权限'
+  await control.command('selectText', `${CHAT} ${result}`, { value: selection })
+  await control.command(
+    'clickWhenEnabled',
+    '[data-testid="add-selection-to-conversation-button"]',
+    {
+      visible: true,
+    }
+  )
+  const preview = await control.command('waitFor', `${QUOTE_PREVIEW} blockquote`, {
+    text: selection,
+    visible: true,
+  })
+  assert.equal(preview, `助理：${selection}`, 'Quote only the selected text with its author')
+  await captureScreenshot(control, 'assistant-quote-selection.png')
+  await removeQuote(control)
+  assert.equal(await control.command('getValue', editor), NOTIFICATION_REQUEST)
+
+  await quoteMessage(control, result, RESULT)
+  await control.command('waitFor', `${editor}:focus`, { visible: true })
+  await verifyLongQuote(control, QUOTE_PREVIEW, captureScreenshot)
+  assert.equal(await control.command('getValue', editor), NOTIFICATION_REQUEST)
+  await control.command('clickWhenEnabled', `${CHAT} [data-testid="send-message-button"]`)
+  await control.command('waitFor', QUOTE_PREVIEW, { visible: false })
+}
+
+function verifyQuotedTurn(input) {
+  const latest = modelMessageText(
+    input.findLast(item => item.role === 'user' && !isDetachedResponsesContext(item))
+  )
+  assert.ok(latest.includes(`> [!QUOTE] assistant\n> ${RESULT}`), 'Send the assistant quote header')
+  assert.ok(
+    latest.includes(`> ${RESULT_PARAGRAPHS.at(-1)}\n\n${NOTIFICATION_REQUEST}`),
+    'The current user turn must contain the end of the quote followed by the new request'
+  )
+  for (const part of ['> [!QUOTE]', ...RESULT_PARAGRAPHS, NOTIFICATION_REQUEST]) {
+    assert.equal(countTextOccurrences(latest, part), 1, `Send exactly one copy of ${part}`)
+  }
+}
+
+async function verifyReopenedQuote(control, userReply, captureScreenshot) {
+  const bubble = `${CHAT} ${userReply}`
+  const reply = `${bubble} .user-markdown`
+  await control.command('waitFor', reply, { text: NOTIFICATION_REQUEST, visible: true })
+  const { element } = await waitForElementInsideScroller(
+    control,
+    reply,
+    TRANSCRIPT,
+    'The reply must remain visible below the collapsed quote after reopening'
+  )
+  assert.ok(element.hitTestVisible, 'The long quote must not obscure the reply')
+  assert.equal(
+    await control.command(
+      'getElementCount',
+      `${CHAT} [data-user-message-bubble]:has(> ${userReply}) [data-testid="toggle-user-message-button"]`
+    ),
+    '0',
+    'Only the quote should collapse when the reply is short'
+  )
+  assert.equal(await control.command('getElementCount', `${bubble} blockquote`), '1')
+  await verifyLongQuote(control, bubble, captureScreenshot)
+  const quotedReply = await quoteMessage(control, userReply, NOTIFICATION_REQUEST)
+  assert.equal(quotedReply, `我：${NOTIFICATION_REQUEST}`, 'Quoting a reply omits its parent quote')
+  await captureScreenshot(control, 'assistant-quote-reply.png')
+  await removeQuote(control)
+}
 
 function progressEvents(id, text, outputIndex) {
   return reasoningEvents(id, text).map(event => ({ ...event, output_index: outputIndex }))
@@ -72,6 +239,8 @@ export function createDesktopScenario(options) {
 }
 
 export function createNativeChatStory(options, sessions) {
+  // The cloud-device story exercises concurrent replies without the local session walkthrough.
+  const resultText = sessions ? RESULT_PARAGRAPHS.join('\n\n') : RESULT
   let active = false
   let spawned = false
   let followedUp = false
@@ -142,6 +311,7 @@ export function createNativeChatStory(options, sessions) {
       if (isReplyPredictionRequest(body)) return false
       const input = JSON.stringify(body.input ?? [])
       if (input.includes(NOTIFICATION_REQUEST)) {
+        verifyQuotedTurn(body.input)
         assert.equal(
           notificationResponse,
           undefined,
@@ -187,7 +357,7 @@ export function createNativeChatStory(options, sessions) {
         ])
       } else if (released && input.includes(CHILD_RESULT)) {
         childResultObserved = true
-        const result = assistantMessage(RESULT)
+        const result = assistantMessage(resultText)
         result.item.id = 'native-chat-result'
         reply(response, [result])
       } else {
@@ -407,13 +577,8 @@ export function createNativeChatStory(options, sessions) {
           true,
           'The parent must successfully use native mailbox wait, not poll tool errors'
         )
-        await control.command(
-          'waitFor',
-          `${CHAT} [data-testid="message-assistant"]:has([data-runtime-item-id="native-chat-followup"]):not(:has([data-runtime-item-id="native-chat-result"]))`,
-          {
-            text: '第二句话已收到',
-          }
-        )
+        const followUp = `${CHAT} [data-testid="message-assistant"]:has([data-runtime-item-id="native-chat-followup"]):not(:has([data-runtime-item-id="native-chat-result"]))`
+        await control.command('waitFor', followUp, { text: '第二句话已收到' })
         await control.command(
           'waitFor',
           `${CHAT} [data-testid="message-assistant"]:has([data-runtime-item-id="native-chat-result"]):not(:has([data-runtime-item-id="native-chat-followup"]))`,
@@ -424,6 +589,8 @@ export function createNativeChatStory(options, sessions) {
         await control.command('waitFor', `${CHAT} [data-testid="processing-duration-label"]`, {
           visible: false,
         })
+        // The long answer can move the earlier acknowledgement outside the virtualized window.
+        await control.command('scrollIntoViewAsUser', followUp, { value: 'end' })
         await control.command('waitFor', initialAcknowledgement, {
           text: ACKNOWLEDGEMENT,
           visible: true,
@@ -437,6 +604,7 @@ export function createNativeChatStory(options, sessions) {
           '0',
           'The acknowledgement stays visible without exposing the tool timeline'
         )
+        await control.command('scrollToBottomAsUser', TRANSCRIPT)
         await control.command('waitFor', badge, { visible: false })
         const after = await rpc('runtime.tasks.get', { taskId: 'stand-in-chat-9001-primary' })
         assert.equal(
@@ -445,7 +613,7 @@ export function createNativeChatStory(options, sessions) {
           'All messages remain in the same identity conversation'
         )
         await control.command('clearSystemNotifications', 'body')
-        await send(NOTIFICATION_REQUEST)
+        await sendQuotedNotificationRequest(control, editor, options.captureScreenshot)
         await storyUntil(
           () => Promise.resolve(Boolean(notificationResponse)),
           Boolean,
@@ -560,16 +728,19 @@ export function createNativeChatStory(options, sessions) {
           timeoutMs: options.uiTimeoutMs,
         })
         assert.equal(await control.command('getElementCount', WAITING), '0')
+        await control.command('waitFor', userMessage, { text: NOTIFICATION_REQUEST, visible: true })
         const userMessageId = await control.command('getAttribute', userMessage, {
           text: NOTIFICATION_REQUEST,
+          visible: true,
           value: 'data-search-region-id',
         })
+        assert.ok(userMessageId, 'The reopened reply retains its message identifier')
+        const userReply = `${content}[data-search-region-id=${JSON.stringify(userMessageId)}]`
+        await verifyReopenedQuote(control, userReply, options.captureScreenshot)
         assert.match(
-          await control.command(
-            'getComputedStyleValue',
-            `${CHAT} div:has(> ${content}[data-search-region-id=${JSON.stringify(userMessageId)}])`,
-            { value: 'background-color' }
-          ),
+          await control.command('getComputedStyleValue', `${CHAT} div:has(> ${userReply})`, {
+            value: 'background-color',
+          }),
           /^rgb\((232, 243, 254|23, 62, 118)\)$/,
           'The user message uses a blue bubble background'
         )

@@ -1386,6 +1386,11 @@
       "id": "dockerProjectStorage",
       "module": "cloud",
       "text": "When creating or cloning a project on a remote Docker device, keep the default folder. With the default mounts, reusing the data volume keeps your project available after the container is recreated."
+    },
+    {
+      "id": "quoteAssistantMessage",
+      "module": "assistants",
+      "text": "In an assistant chat, select a sentence and choose Quote selection. The author and sentence appear above the composer so you can ask a follow-up."
     }
   ]
 }

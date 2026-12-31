@@ -1,8 +1,19 @@
 import i18n from '@/i18n'
+import { createBufferedComposerModel } from '@/components/layout/bufferedComposerModel'
 import { createPaneSubmissionCommands } from '@/components/layout/workbenchPaneSubmissionCommands'
 import { createPaneQueueGoalCommands } from '@/components/layout/workbenchPaneQueueGoalCommands'
-import { sendTemporaryChatMessage } from '@/components/layout/workspace-panels/temporaryChatSend'
+import {
+  createTemporaryChatDraftRevision,
+  sendTemporaryChatMessage,
+} from '@/components/layout/workspace-panels/temporaryChatSend'
 import { createTemporaryChatSession } from '@/components/layout/workspace-panels/temporaryChatSession'
+import {
+  encodeMessageQuote,
+  readMessageQuote,
+  projectConversationSearchRegion,
+} from '@wegent/collaboration/conversation'
+import { createMessageQuoteDraft } from '@/features/todo/standInMessageQuote'
+import { createScopedDraftStore } from './scopedDraftStore'
 import { createRuntimeContextUsageStore } from '@wegent/chat-core/runtime-context-usage'
 import { runtimePaneQueue } from '@/components/layout/workspace-panels/runtimePaneQueues'
 import { RuntimeConversationQueue } from '@wegent/collaboration/execution/runtimeConversationQueue'
@@ -66,10 +77,10 @@ test('queues saved image comments in a temporary chat and restores them as attac
     busy: true,
     input: '',
     instanceId: 'temporary',
-    sideChatProjectChat: { attachments: [image], resetAttachments: vi.fn() },
-    captureAttachmentsForScope: () => [image],
+    attachmentSelection: temporaryAttachments([image]),
     canSendWithCurrentModel: () => true,
     sessionCommands: { isCurrent: () => true, getDraftEditVersion: () => 0 },
+    readDraftRevision: () => 0,
     setError: vi.fn(),
     setInput: vi.fn(),
     setTrialGuide: vi.fn(),
@@ -92,21 +103,24 @@ test('queues saved image comments in a temporary chat and restores them as attac
 
 type TemporarySendContext = Parameters<typeof sendTemporaryChatMessage>[0]
 
+function temporaryAttachments(attachments: Attachment[] = []) {
+  return {
+    attachments,
+    captureAttachmentsForScope: () => attachments,
+    resetAttachments: vi.fn(),
+    mergeAttachmentsForScope: vi.fn(),
+  }
+}
+
 function temporarySendContext({
   instanceId,
-  attachments,
-  captureAttachmentsForScope,
-  resetAttachments,
-  addExistingAttachment,
+  attachmentSelection = temporaryAttachments(),
   sendRuntimePaneMessage,
   input = '',
   busy = false,
 }: {
   instanceId: string
-  attachments: Attachment[]
-  captureAttachmentsForScope: TemporarySendContext['captureAttachmentsForScope']
-  resetAttachments(): void
-  addExistingAttachment(attachment: Attachment): void
+  attachmentSelection?: TemporarySendContext['attachmentSelection']
   sendRuntimePaneMessage: TemporarySendContext['sendRuntimePaneMessage']
   input?: string
   busy?: boolean
@@ -134,9 +148,8 @@ function temporarySendContext({
     busy,
     conversationQueue: { enqueue: vi.fn() },
     queuePort: {},
-    captureAttachmentsForScope,
     instanceId,
-    sideChatProjectChat: { attachments, resetAttachments, addExistingAttachment },
+    attachmentSelection,
     selectedModelFields: {},
     runtimeContext: undefined,
     sendQueuedMessageAsGuidance: vi.fn(),
@@ -154,6 +167,7 @@ function temporarySendContext({
     setAddress: vi.fn(),
     setGoalDraftActive: vi.fn(),
     setAcceptedSourceMessageIds: vi.fn(),
+    readDraftRevision: () => 0,
     sessionCommands: {
       isCurrent: () => true,
       markCreatedAddress: vi.fn(),
@@ -168,13 +182,8 @@ function temporarySendContext({
 
 test('admits the next draft to the opening side chat queue and binds it to the created task', async () => {
   const queue = new RuntimeConversationQueue<number>()
-  const capture = vi.fn(() => [])
   const context = temporarySendContext({
     instanceId: 'opening-side-chat',
-    attachments: [],
-    captureAttachmentsForScope: capture,
-    resetAttachments: vi.fn(),
-    addExistingAttachment: vi.fn(),
     sendRuntimePaneMessage: vi.fn(),
   })
   const lifecycleStore = context.lifecycleStore
@@ -208,10 +217,6 @@ test('admits the next draft to the opening side chat queue and binds it to the c
 test('hands off a burst once when an optimistic side-chat address already has messages', async () => {
   const context = temporarySendContext({
     instanceId: 'opening-side-chat',
-    attachments: [],
-    captureAttachmentsForScope: vi.fn(() => []),
-    resetAttachments: vi.fn(),
-    addExistingAttachment: vi.fn(),
     sendRuntimePaneMessage: vi.fn(),
   })
   context.address = null
@@ -255,13 +260,8 @@ test('hands off a burst once when an optimistic side-chat address already has me
 
 test('retains the queued next draft when opening the first side chat fails', async () => {
   const queue = new RuntimeConversationQueue<number>()
-  const capture = vi.fn(() => [])
   const context = temporarySendContext({
     instanceId: 'opening-failed-side-chat',
-    attachments: [],
-    captureAttachmentsForScope: capture,
-    resetAttachments: vi.fn(),
-    addExistingAttachment: vi.fn(),
     sendRuntimePaneMessage: vi.fn(),
   })
   context.address = null
@@ -364,10 +364,7 @@ test.each([
   )
   const context = temporarySendContext({
     instanceId: 'pending-send',
-    attachments: result.current.attachments,
-    captureAttachmentsForScope: result.current.captureAttachmentsForScope,
-    resetAttachments: result.current.resetAttachments,
-    addExistingAttachment: result.current.addExistingAttachment,
+    attachmentSelection: result.current,
     sendRuntimePaneMessage,
     input,
   })
@@ -509,16 +506,13 @@ test.each([
     const setInput = vi.fn()
     const context = temporarySendContext({
       instanceId: `native-restore-${newer}`,
-      attachments: result.current.attachments,
-      captureAttachmentsForScope: result.current.captureAttachmentsForScope,
-      resetAttachments: result.current.resetAttachments,
-      addExistingAttachment: result.current.addExistingAttachment,
+      attachmentSelection: result.current,
       sendRuntimePaneMessage: vi.fn(),
     })
     context.nativeConversation = true
     context.address = null
     context.setInput = setInput
-    context.sessionCommands.getDraftEditVersion = () => draftEditVersion
+    context.readDraftRevision = () => draftEditVersion
     context.createTask = vi.fn(async () => {
       if (newer) draftEditVersion += 1
       return false
@@ -531,6 +525,244 @@ test.each([
     else expect(setInput).toHaveBeenCalledOnce()
   }
 )
+
+function assistantQuoteContext(draft: ReturnType<typeof createMessageQuoteDraft>) {
+  const context = temporarySendContext({
+    instanceId: 'assistant',
+    sendRuntimePaneMessage: vi.fn(),
+  })
+  context.nativeConversation = true
+  context.isAssistantView = true
+  context.quoteDraft = draft
+  context.readDraftRevision = draft.revision
+  context.conversationQueue = new RuntimeConversationQueue()
+  context.queuePort = {
+    lifecycle: () => 0,
+    lifecycleChanged: () => false,
+    isBusyError: () => false,
+    sendFailedText: 'Failed',
+    guidanceFailedText: 'Failed',
+    send: vi.fn(),
+    guide: vi.fn(),
+  }
+  return context
+}
+
+function installQuoteWorkers() {
+  const workers: QuoteWorker[] = []
+  class QuoteWorker {
+    onmessage?: (event: { data: string }) => void
+    onerror?: () => void
+    postMessage() {
+      workers.push(this)
+    }
+    terminate() {}
+  }
+  vi.stubGlobal('Worker', QuoteWorker)
+  return workers
+}
+
+test('a pending quote follows its conversation across remounts and respects replacement', async () => {
+  const owner = createScopedDraftStore()
+  const workers = installQuoteWorkers()
+  try {
+    const first = createMessageQuoteDraft(owner, 'chat')
+    const unsubscribe = first.subscribe(() => {})
+    const input = { author: 'assistant', format: 'markdown', content: '**Hello**' } as const
+    first.quote(input)
+    unsubscribe()
+    const reopened = createMessageQuoteDraft(owner, 'chat')
+    expect(reopened.read()).toHaveProperty('ready')
+    expect(createMessageQuoteDraft(owner, 'other').read()).toBe('')
+    const source = encodeMessageQuote('assistant', 'Hello')
+    workers[0].onmessage?.({ data: source })
+    await Promise.resolve()
+    expect(reopened.read()).toBe(source)
+
+    reopened.quote(input)
+    reopened.quote({ ...input, format: 'text', content: 'New' })
+    workers[1].onmessage?.({ data: source })
+    await Promise.resolve()
+    expect(reopened.read()).toBe(encodeMessageQuote('assistant', 'New'))
+
+    reopened.quote(input)
+    workers[2].onerror?.()
+    await Promise.resolve()
+    expect(createMessageQuoteDraft(owner, 'chat').read()).toEqual({ error: 'failed' })
+    expect(createMessageQuoteDraft(owner, 'other').read()).toBe('')
+
+    const context = assistantQuoteContext(reopened)
+    const delivered: string[] = []
+    context.sendConversationMessage = async message => {
+      delivered.push(message.content)
+      return { sent: true, error: null }
+    }
+    reopened.quote(input)
+    const sending = sendTemporaryChatMessage(context, 'Reply now')
+    const [reserved] = context.conversationQueue.getSnapshot()
+    expect(reserved).toMatchObject({ content: 'Reply now', status: 'sending' })
+    expect(reopened.read()).toBe('')
+    await context.conversationQueue.pump(context.queuePort, false)
+    expect(context.conversationQueue.take(reserved.id)).toBeNull()
+    expect(delivered).toEqual([])
+    reopened.quote({ ...input, format: 'text', content: 'Later' })
+    workers[3].onmessage?.({ data: source })
+    await expect(sending).resolves.toBe(true)
+    expect(delivered).toEqual([source + '\n\nReply now'])
+    expect(reopened.read()).toBe(encodeMessageQuote('assistant', 'Later'))
+    expect(context.conversationQueue.getSnapshot()).toEqual([])
+
+    reopened.quote(input)
+    const rejected = sendTemporaryChatMessage(context, 'Do not send without the quote')
+    workers[4].onerror?.()
+    await expect(rejected).resolves.toBe(false)
+    expect(delivered).toHaveLength(1)
+    expect(context.setInput).toHaveBeenLastCalledWith('Do not send without the quote')
+    expect(reopened.read()).toEqual({ error: 'failed' })
+    expect(context.conversationQueue.getSnapshot()).toEqual([])
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+function bufferedSideChat(
+  context: TemporarySendContext,
+  readAttachments: ReturnType<typeof useWorkbenchAttachments>['getSnapshot']
+) {
+  const owner = createScopedDraftStore()
+  const text = () => owner.read(context.instanceId).value
+  context.setInput = value =>
+    owner.write(context.instanceId, typeof value === 'string' ? value : value(text()))
+  let edits = 0
+  context.sessionCommands.getDraftEditVersion = () => edits
+  context.readDraftRevision = createTemporaryChatDraftRevision(
+    context.sessionCommands,
+    context.quoteDraft,
+    readAttachments
+  )
+  const input = () => ({
+    value: text(),
+    clearOnSubmit: true,
+    readDraftRevision: context.readDraftRevision,
+    onDraftEdit: () => edits++,
+    onChange: context.setInput,
+    onSubmit: (value: string) => sendTemporaryChatMessage(context, value),
+  })
+  return { text, input, editor: () => createBufferedComposerModel(input()) }
+}
+
+test.for([
+  { failure: 'preparation', edit: 'text' },
+  { failure: 'delivery', edit: 'text' },
+  { failure: 'preparation', edit: 'attachment' },
+])(
+  'a late quote $failure failure preserves the remounted editor’s new $edit',
+  async ({ failure, edit }, { onTestFinished }) => {
+    const workers = installQuoteWorkers()
+    onTestFinished(() => vi.unstubAllGlobals())
+    const owner = createScopedDraftStore()
+    const draft = createMessageQuoteDraft(owner, 'chat')
+    draft.quote({ author: 'assistant', format: 'markdown', content: '**Hello**' })
+    const context = assistantQuoteContext(draft)
+    context.sendConversationMessage = async () => ({ sent: false, error: 'Offline' })
+    const image = attachment()
+    const newer = attachment({ id: -2, filename: 'newer.png', local_path: '/tmp/newer.png' })
+    const { result } = renderHook(() => useWorkbenchAttachments({ scopeKey: context.instanceId }))
+    act(() => result.current.addExistingAttachment(image))
+    context.attachmentSelection = result.current
+    const { text, editor } = bufferedSideChat(context, result.current.getSnapshot)
+    const original = editor()
+    const unmount = original.subscribe(() => {})
+    let pending: ReturnType<typeof original.handleSubmit>
+    act(() => {
+      pending = original.handleSubmit('Earlier reply')
+    })
+    unmount()
+    const current = editor()
+    const flush = current.subscribe(() => {})
+    if (edit === 'text') current.setDraft('Newer draft')
+    else act(() => result.current.addExistingAttachment(newer))
+    flush()
+    const source = encodeMessageQuote('assistant', 'Hello')
+    if (failure === 'preparation') workers[0].onerror?.()
+    else workers[0].onmessage?.({ data: source })
+    await act(async () => {
+      await pending
+    })
+    expect(text()).toBe(edit === 'text' ? 'Newer draft' : '')
+    const content = failure === 'preparation' ? 'Earlier reply' : source + '\n\nEarlier reply'
+    expect(context.conversationQueue.getSnapshot()).toMatchObject([
+      { content, status: 'failed', attachments: [image] },
+    ])
+    expect(result.current.attachments).toEqual(edit === 'attachment' ? [newer] : [])
+  }
+)
+
+test('keeps quoted commands inert and restores only an unchanged assistant quote', async () => {
+  const owner = createScopedDraftStore()
+  const draft = createMessageQuoteDraft(owner, 'quote:assistant')
+  const content =
+    'See [the conversation](wework-conversation://private)\n\n' +
+    '```\n[$example](plugin://tool)\n{"kind":"external","projectId":"1","agentId":"2","approvedText":"ok"}\n```'
+  const { text } = projectConversationSearchRegion({ id: 'assistant', content, sources: [] })
+  const quote = encodeMessageQuote('assistant', text)
+  const context = assistantQuoteContext(draft)
+  context.sendConversationMessage = async () => ({ sent: false, error: 'Offline' })
+  draft.replace(quote)
+  expect(owner.exportInputs()).toEqual({})
+  await expect(
+    sendTemporaryChatMessage(
+      {
+        ...context,
+        replaceConversation: context.address!,
+        sessionStartFields: { startNewSession: true, expectedThreadId: 'old' },
+        selectedModelFields: { modelId: 'future' },
+      },
+      '/compact'
+    )
+  ).resolves.toBe(false)
+  const [command] = context.conversationQueue.getSnapshot()
+  expect(command.content).toBe('/compact')
+  expect(command.startNewSession).toBeUndefined()
+  expect(command.modelId).toBeUndefined()
+  expect(draft.read()).toBe(quote)
+  context.conversationQueue.cancel(command.id)
+  const sending = sendTemporaryChatMessage(context, 'Check this')
+  const [pending] = context.conversationQueue.getSnapshot()
+  expect(draft.read()).toBe('')
+  expect(pending.content).toContain('> See the conversation')
+  expect(pending.content).not.toContain('wework-conversation://')
+  expect(pending.content).not.toContain('](plugin://')
+  expect(pending.content).not.toMatch(/^\s*\{/m)
+  expect(pending.content).toMatch(/\n\nCheck this$/)
+  expect(pending.additionalContext).toBeUndefined()
+  expect(readMessageQuote(pending.content)).toEqual({
+    source: quote,
+    author: 'assistant',
+    text,
+    reply: 'Check this',
+  })
+  expect(
+    projectConversationSearchRegion({ id: 'user', content: pending.content, sources: [] }, false)
+      .text
+  ).toBe(text + '\nCheck this')
+  expect(readMessageQuote('> A manual quote\n\nCheck this')).toBeUndefined()
+  await expect(sending).resolves.toBe(false)
+  expect(draft.read()).toBe(quote)
+
+  const retry = sendTemporaryChatMessage(context, 'Check again')
+  const selection = encodeMessageQuote('user', 'New selection')
+  draft.replace(selection)
+  await expect(retry).resolves.toBe(false)
+  expect(draft.read()).toBe(selection)
+  expect(context.setInput).toHaveBeenLastCalledWith('')
+
+  const last = sendTemporaryChatMessage(context, 'One more reply')
+  draft.replace('Temporary selection')
+  draft.replace()
+  await expect(last).resolves.toBe(false)
+  expect(draft.read()).toBe('')
+})
 
 test('sends an appshot image and hidden companion for a draft image comment', async () => {
   const { resolvePreparingAttachments } = await import('@/lib/runtime-attachments')
@@ -570,10 +802,7 @@ test('sends an appshot image and hidden companion for a draft image comment', as
   const enqueue = vi.fn()
   const context = temporarySendContext({
     instanceId: 'appshot-comment',
-    attachments: attachments.current.attachments,
-    captureAttachmentsForScope: attachments.current.captureAttachmentsForScope,
-    resetAttachments: attachments.current.resetAttachments,
-    addExistingAttachment: attachments.current.addExistingAttachment,
+    attachmentSelection: attachments.current,
     sendRuntimePaneMessage: vi.fn(),
   })
   context.onValidatedSubmit = vi.fn()
@@ -864,40 +1093,65 @@ test('strips revoked blob preview URLs when restoring attachments after a failed
   ])
 })
 
-test('strips revoked blob preview URLs when restoring side-chat attachments after a failed send', async () => {
-  const imageAttachment: Attachment = {
-    id: -2,
-    filename: 'side-chat.png',
-    file_size: 128,
-    mime_type: 'image/png',
-    file_extension: '.png',
-    created_at: '',
-    status: 'ready',
-    local_path: '/tmp/side-chat.png',
-    local_preview_url: 'blob:http://localhost/revoked-side-chat',
+test.for([
+  { stage: 'creation', edited: false },
+  { stage: 'delivery', edited: false },
+  { stage: 'creation', edited: true },
+  { stage: 'delivery', edited: true },
+])(
+  'recovers side-chat text and attachments after failed $stage (newer draft: $edited)',
+  async ({ stage, edited }) => {
+    const instanceId = 'side-chat-1'
+    const image = attachment({ local_preview_url: 'blob:http://localhost/revoked-side-chat' })
+    const { result } = renderHook(() => useWorkbenchAttachments({ scopeKey: instanceId }))
+    act(() => result.current.addExistingAttachment(image))
+    const resetAttachments = vi.fn(result.current.resetAttachments)
+    const mergeAttachmentsForScope = vi.fn(result.current.mergeAttachmentsForScope)
+    const response = Promise.withResolvers<false>()
+    const context = temporarySendContext({
+      instanceId,
+      attachmentSelection: { ...result.current, resetAttachments, mergeAttachmentsForScope },
+      sendRuntimePaneMessage: () => response.promise,
+    })
+    if (stage === 'creation') context.address = null
+    context.createTask = () => response.promise
+    context.conversationQueue = new RuntimeConversationQueue()
+    const chat = bufferedSideChat(context, result.current.getSnapshot)
+    const editor = chat.editor()
+    const unmount = editor.subscribe(() => {})
+    const question = 'side chat question'
+    editor.setDraft(question)
+    let pending: ReturnType<typeof editor.handleSubmit>
+    await act(async () => {
+      pending = editor.handleSubmit()
+    })
+    expect(chat.text()).toBe('')
+    expect(result.current.attachments).toEqual([])
+    const newer = attachment({ id: -2, filename: 'next.png', local_path: '/tmp/next.png' })
+    if (edited) {
+      editor.setDraft('Next question')
+      act(() => result.current.addExistingAttachment(newer))
+    }
+    await act(async () => {
+      response.resolve(false)
+      await expect(pending).resolves.toBe(false)
+    })
+    expect(resetAttachments).toHaveBeenCalledOnce()
+    const restored = { ...image, local_preview_url: image.local_path }
+    expect(editor.preview(chat.input())).toBe(edited ? 'Next question' : question)
+    unmount()
+    expect(chat.text()).toBe(edited ? 'Next question' : question)
+    expect(result.current.attachments).toEqual([edited ? newer : restored])
+    if (edited) {
+      expect(context.conversationQueue.getSnapshot()).toMatchObject([
+        { status: 'failed', content: question, attachments: [restored] },
+      ])
+    } else {
+      expect(mergeAttachmentsForScope).toHaveBeenCalledWith(instanceId, [restored])
+      expect(context.conversationQueue.getSnapshot()).toEqual([])
+    }
   }
-  const resetAttachments = vi.fn()
-  const addExistingAttachment = vi.fn()
-  const context = temporarySendContext({
-    instanceId: 'side-chat-1',
-    input: 'side chat question',
-    attachments: [imageAttachment],
-    captureAttachmentsForScope: () => [imageAttachment],
-    resetAttachments,
-    addExistingAttachment,
-    sendRuntimePaneMessage: vi.fn(),
-  })
-  context.address = null
-  context.source = { deviceId: 'device-1', taskId: 'parent-task' }
-  context.createTask = vi.fn().mockResolvedValue(false)
-
-  await expect(sendTemporaryChatMessage(context, 'side chat question')).resolves.toBe(false)
-  expect(resetAttachments).toHaveBeenCalledOnce()
-  expect(addExistingAttachment).toHaveBeenCalledWith({
-    ...imageAttachment,
-    local_preview_url: '/tmp/side-chat.png',
-  })
-})
+)
 
 test('preserves code and errorCode across rejected runtime create, send, and interrupt responses', async () => {
   const readyModel: UnifiedModel = {
@@ -2533,10 +2787,7 @@ describe('resolveTemporaryChatSource', () => {
     const image = source === 'local' ? attachment() : attachment({ id: 42, local_path: undefined })
     const context = temporarySendContext({
       instanceId: 'image-only-side-chat',
-      attachments: [image],
-      captureAttachmentsForScope: () => [image],
-      resetAttachments: vi.fn(),
-      addExistingAttachment: vi.fn(),
+      attachmentSelection: temporaryAttachments([image]),
       sendRuntimePaneMessage: messaging.sendRuntimePaneMessage,
     })
     context.address = null
@@ -2552,7 +2803,7 @@ describe('resolveTemporaryChatSource', () => {
 
     context.goalDraftActive = true
     await expect(sendTemporaryChatMessage(context, '  ')).resolves.toBe(false)
-    expect(context.sideChatProjectChat.resetAttachments).not.toHaveBeenCalled()
+    expect(context.attachmentSelection.resetAttachments).not.toHaveBeenCalled()
 
     context.goalDraftActive = false
     await expect(sendTemporaryChatMessage(context, '  ')).resolves.toBe(true)

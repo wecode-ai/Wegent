@@ -10,7 +10,7 @@ import {
 } from '@wegent/chat-core/runtime-conversation-turns'
 import { indexMessageRows, rowAt, sameGeometry } from './messageRowIndex'
 import { lastUserMessageIndex } from './conversationScrollGeometry'
-import { MainComposerActionContext } from './mainComposerAction'
+import { composerActionFor, MainComposerActionContext } from './mainComposerAction'
 import { findMessageIndex, messageScrollState, visibleMessageHistory } from './messageHistory'
 import {
   Fragment,
@@ -225,7 +225,6 @@ export const MessageList = memo(function MessageList({
 }: MessageListProps) {
   recordComponentRenderDiagnostic('message-list')
   const mainComposer = useContext(MainComposerActionContext)
-  const onAddSelectionToConversation = mainComposer?.append ?? addSelection
   const listRef = useRef<HTMLDivElement>(null)
   // Register business font-cache invalidation before the native typography observer mounts.
   const fontEpoch = getMessageFontMetricsRevision()
@@ -468,7 +467,8 @@ export const MessageList = memo(function MessageList({
 
   const hasSelectionActions = Boolean(
     onShareSelectionAsIssue ||
-    onAddSelectionToConversation ||
+    mainComposer ||
+    addSelection ||
     onAskSelectionInSidebar ||
     onFillSelectionToAnswer
   )
@@ -573,40 +573,45 @@ export const MessageList = memo(function MessageList({
     >
       {observeSelection && (
         <MessageSelectionOverlay state={selectionState} conversationKey={conversationKey}>
-          {(textSelection, applySelectionAction) => (
-            <SelectionActionsPopover
-              addButtonLabel={mainComposer?.label}
-              selectedText={textSelection.text}
-              position={{ left: textSelection.left, top: textSelection.top }}
-              onShareAsIssue={
-                onShareSelectionAsIssue && textSelection.content !== undefined
-                  ? () =>
-                      applySelectionAction(text =>
-                        onShareSelectionAsIssue(text, {
-                          ...textSelection,
-                          messages,
-                          turns,
-                        })
-                      )
-                  : undefined
-              }
-              onAddToConversation={
-                onAddSelectionToConversation
-                  ? () => applySelectionAction(onAddSelectionToConversation, Boolean(mainComposer))
-                  : undefined
-              }
-              onAskInSidebar={
-                onAskSelectionInSidebar
-                  ? () => applySelectionAction(onAskSelectionInSidebar)
-                  : undefined
-              }
-              onFillAnswer={
-                onFillSelectionToAnswer
-                  ? () => applySelectionAction(onFillSelectionToAnswer)
-                  : undefined
-              }
-            />
-          )}
+          {(textSelection, applySelectionAction) => {
+            const insert = mainComposer
+              ? composerActionFor(mainComposer, textSelection.author, 'text')
+              : addSelection
+            return (
+              <SelectionActionsPopover
+                addButtonLabel={
+                  mainComposer?.kind === 'quote' ? mainComposer.selectionLabel : mainComposer?.label
+                }
+                selectedText={textSelection.text}
+                position={{ left: textSelection.left, top: textSelection.top }}
+                onShareAsIssue={
+                  onShareSelectionAsIssue && textSelection.content !== undefined
+                    ? () =>
+                        applySelectionAction(text =>
+                          onShareSelectionAsIssue(text, {
+                            ...textSelection,
+                            messages,
+                            turns,
+                          })
+                        )
+                    : undefined
+                }
+                onAddToConversation={
+                  insert ? () => applySelectionAction(insert, Boolean(mainComposer)) : undefined
+                }
+                onAskInSidebar={
+                  onAskSelectionInSidebar
+                    ? () => applySelectionAction(onAskSelectionInSidebar)
+                    : undefined
+                }
+                onFillAnswer={
+                  onFillSelectionToAnswer
+                    ? () => applySelectionAction(onFillSelectionToAnswer)
+                    : undefined
+                }
+              />
+            )
+          }}
         </MessageSelectionOverlay>
       )}
       {(virtualMessages
@@ -671,6 +676,7 @@ export const MessageList = memo(function MessageList({
               isActiveTurn && index === streamingVirtualMessageIndex ? '' : undefined
             }
             data-message-id={message.id}
+            data-message-role={message.role}
             data-testid={`message-${message.role}`}
           >
             <MessageListMessage

@@ -1386,6 +1386,11 @@
       "id": "dockerProjectStorage",
       "module": "cloud",
       "text": "在远程 Docker 设备上新建或克隆项目时，保留默认目录。使用默认挂载并复用数据卷，重建容器后仍可打开项目。"
+    },
+    {
+      "id": "quoteAssistantMessage",
+      "module": "assistants",
+      "text": "在助理会话中选中一句话，点击「引用选中文字」。输入框上方会显示发言人和原话，方便你接着追问。"
     }
   ]
 }

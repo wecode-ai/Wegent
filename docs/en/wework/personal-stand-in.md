@@ -70,6 +70,14 @@ For long conversations, Wework can start a new Codex execution segment with the 
 
 Once the assistant replies, the send button returns and you can ask a follow-up.
 
+<a id="assistant-message-quote"></a>
+
+From **Left sidebar → Assistants**, open a chat where you can send messages. Hover over a text message from you or the assistant and choose **Quote message** to quote it in full. To quote just one sentence, select it and choose **Quote selection**.
+
+Both actions show the author and quoted text above the composer. Choose another quote to replace it or select **Remove quote** to clear it. Your draft stays intact.
+
+Your sent message shows the author and quote above your follow-up in the same bubble. Both the preview and the bubble show the first two lines of long quotes. Use the chevron to expand or collapse the quote. Quotes capture the text at that moment and leave out attachments. Choosing **Quote message** on this reply quotes only your follow-up.
+
 In **My assistants → Default assistant**, an icon and three animated dots appear when the assistant starts working. A magnifying glass means searching, a file means reading, a robot means delegating a task, and an hourglass means waiting for results. The thinking icon appears for other activity. The icon and dots disappear when the reply becomes visible. Short replies may appear all at once.
 
 After a brief acknowledgement, the dots return below the reply only when a new progress update arrives. They disappear after six seconds without updates, when the answer starts, when the assistant needs your input, or when the turn ends. Work can continue while the dots are hidden. To see recent tasks, open **Assistant details → Recent activity** in the upper right.
