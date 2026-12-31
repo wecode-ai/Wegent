@@ -10,6 +10,25 @@ The GitHub `Wegent Release` workflow builds amd64 and arm64 device images, verif
 
 ## Remote Docker
 
+### Upgrade Executor in the existing container
+
+On a Linux amd64 or arm64 device, run `wegent-device-upgrade --check` and then `wegent-device-upgrade`. The script selects the latest stable Wegent platform release (`vX.Y.Z`) from GitHub Releases, skipping desktop releases, drafts and prereleases. It verifies the runtime bundle against the SHA-256 file for that version and architecture.
+
+On an older image, run these commands inside the container as `wegent`.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/wecode-ai/Wegent/main/docker/device/wegent-device-upgrade.sh -o /tmp/wegent-device-upgrade.sh
+bash /tmp/wegent-device-upgrade.sh
+```
+
+- The first upgrade saves the original executable and installs a launcher in the writable container layer. Once idle, confirm the prompt or use `--restart-container` only with Docker auto-restart enabled. This interrupts all container processes and terminals. If unsure, decline and run `docker restart <container>` from the host when idle. Keep the container and its mounts.
+- Non-interactive runs default to `--no-restart`. With the supervisor installed, `--restart` restarts only Executor. Check for active work before activation because older versions cannot reliably expose task status.
+- Reconnect and check `wegent-device-upgrade --status`, device registration and previous sessions. An exit before registration during the first 60 seconds restores the previous release. A network outage alone does not trigger rollback. Use `wegent-device-upgrade --rollback` to restore the previous executable and runtime.
+- Use `--version X.Y.Z` for a specific version or `--force` to reinstall. For offline devices, run `WEGENT_DEVICE_ARCH=amd64 bash wegent-device-upgrade.sh --pack /tmp/device-upgrade.run` on a machine with Bash and Node.js. Choose arm64 if needed. Copy the resulting single file to the device and run it with Bash.
+- Recreating a container with an older image requires reinstalling the launcher. New images read the persisted selection. Use the rebuild instructions below for whole-image changes.
+
+### Replace the device image
+
 Use the generated command for new devices. Before upgrading, record the previous image digest, launch arguments and both volume mounts. Let active work finish and stop the old container. Recreate it with the candidate digest and the original device ID, credentials, network and mounts. Use the previous digest to roll back. Run one writer per volume.
 
 For a legacy single-volume device, retain the volume at `/home/wegent/.wecode/wegent-executor` and add a persistent volume at `/home/wegent/.wegent`. After stopping the old container, copy any existing data at that path into the new volume, preserving paths and ownership. Keep separately mounted workspaces and Codex homes. The entrypoint preserves existing Codex home settings and refreshes only the Executor binary and connection runtime link.
