@@ -1,5 +1,5 @@
 import type { LocalExecutorStatus } from '@/desktop/localExecutor'
-import type { RuntimeWorkListResponse } from '@/types/api'
+import type { RuntimeDeviceWorkspace, RuntimeWorkListResponse } from '@/types/api'
 import { DshExecutorTransportError } from '@/api/dsh/executorTransport'
 
 /** Renderer-only provenance; never part of an Executor RPC payload. */
@@ -30,14 +30,24 @@ export function qualifyLocalRuntimeSource<T extends object>(
   return { ...value, [localRuntimeSource]: identity }
 }
 
+export function getLocalRuntimeWorkspaceIdentity(
+  workspace: Pick<RuntimeDeviceWorkspace, 'deviceId' | 'remoteHostId' | 'workspaceSource'>,
+  identity = getLocalRuntimeSourceIdentity(workspace)
+): LocalRuntimeSidebarIdentity | undefined {
+  return identity &&
+    workspace.deviceId === identity.deviceId &&
+    !workspace.remoteHostId &&
+    workspace.workspaceSource !== 'remote'
+    ? identity
+    : undefined
+}
+
 export function qualifyLocalRuntimeWork(
   work: RuntimeWorkListResponse,
   identity: LocalRuntimeSidebarIdentity
 ): RuntimeWorkListResponse {
   const qualifyWorkspace = (workspace: RuntimeWorkListResponse['chats'][number]) =>
-    workspace.deviceId === identity.deviceId &&
-    !workspace.remoteHostId &&
-    workspace.workspaceSource !== 'remote'
+    getLocalRuntimeWorkspaceIdentity(workspace, identity)
       ? qualifyLocalRuntimeSource(workspace, identity)
       : workspace
   const qualifiedWork = {

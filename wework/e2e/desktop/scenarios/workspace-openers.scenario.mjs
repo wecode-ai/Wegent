@@ -5,6 +5,10 @@ import { join } from 'node:path'
 import { invokeLocalHost } from '../modules/runtime-request.mjs'
 import { runtimeTransportGates } from '../modules/runtime-transport-gates.mjs'
 import { ACTIVE_COMPOSER_SELECTOR, DEFAULT_STEP_TIMEOUT_MS } from '../modules/shared.mjs'
+import {
+  closeWorkspaceOpenerMenu,
+  openWorkspaceOpenerMenu,
+} from '../modules/workbench-navigation.mjs'
 import { verifyWorkspaceFileEditing } from '../modules/workspace-file-editing.mjs'
 
 const SETTINGS_PATH = '/settings/coding/openers'
@@ -115,10 +119,7 @@ async function readVisibleOpenerIds(control) {
 }
 
 async function readOpenerMenu(control, timeoutMs) {
-  await control.command('clickWhenEnabled', '[data-testid="open-local-workspace-picker-button"]', {
-    timeoutMs,
-  })
-  await control.command('waitFor', openerMenu, { timeoutMs })
+  await openWorkspaceOpenerMenu(control, 'local', timeoutMs)
   // The menu can open while the first catalog is still loading. A settled
   // catalog may legitimately be empty after the user hides the last opener.
   await control.command(
@@ -129,16 +130,17 @@ async function readOpenerMenu(control, timeoutMs) {
   return readVisibleOpenerIds(control)
 }
 
-async function closeOpenerMenu(control) {
-  await control.command('press', openerMenu, { key: 'Escape' })
-  await control.command('waitFor', openerMenu, { visible: false })
-}
-
 async function verifyOpenerRefreshRecovery(control, availableOpeners, captureScreenshot) {
   const gates = runtimeTransportGates(control)
   const refresh = { kind: 'response', name: 'workspace.listOpeners' }
   const alert = '[data-testid="workspace-opener-load-error"]'
-  await control.command('waitFor', '[data-testid="open-code-server-titlebar-button"]')
+  await control.command(
+    'waitFor',
+    '[data-testid="local-workspace-titlebar-control"][data-current-opener]',
+    {
+      visible: true,
+    }
+  )
   await gates.arm({ ...refresh, id: 'opener-refresh', drop: true })
   try {
     // Lose one real response after discovery. The last successful catalog must stay usable.
@@ -151,7 +153,7 @@ async function verifyOpenerRefreshRecovery(control, availableOpeners, captureScr
       'A failed refresh must preserve every available app in menu order'
     )
     await control.command('waitFor', '[data-testid="open-local-workspace-option-file-manager"]')
-    await closeOpenerMenu(control)
+    await closeWorkspaceOpenerMenu(control, 'local')
     assert.match(
       (await control.command('getText', alert)).trim(),
       /^(无法检测可用应用，请重试。|Couldn’t detect available apps\. Try again\.)$/
@@ -435,6 +437,7 @@ export function createDesktopScenario(options) {
         availableOpeners.includes('file-manager'),
         'The file manager must be available in the opener menu'
       )
+      await closeWorkspaceOpenerMenu(control, 'local')
       await assert.rejects(
         () =>
           invokeLocalHost(control, 'workspace.open', {
@@ -659,7 +662,7 @@ export function createDesktopScenario(options) {
         !(await readOpenerMenu(control, options.uiTimeoutMs)).includes(targetId),
         'The opener menu must honor hidden preferences'
       )
-      await closeOpenerMenu(control)
+      await closeWorkspaceOpenerMenu(control, 'local')
       await openOpenersSettings(control)
 
       await restartDesktopApp()
@@ -698,7 +701,7 @@ export function createDesktopScenario(options) {
         availableOpeners,
         'Reset must restore the default opener menu order and visibility'
       )
-      await closeOpenerMenu(control)
+      await closeWorkspaceOpenerMenu(control, 'local')
     },
   }
 }

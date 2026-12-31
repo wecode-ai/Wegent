@@ -138,7 +138,11 @@ The startup command writes the backend address into the device's environment (`W
 
 When running a self-hosted backend, set `WEGENT_BACKEND_PUBLIC_URL` (and `WEGENT_SOCKET_URL` when it differs) to an address reachable from devices so newly generated commands carry the correct address.
 
-Use **Copy to another device** in the task menu to continue work elsewhere. A running response is stopped before the copy is created.
+<a id="copy-task-to-device"></a>
+
+## Continue on another device
+
+Enable **Settings → Personal → General → Experimental features**. In an editable task that supports copying, select **More (…) → Copy to another device** in the title bar. Choose a project workspace on the target device and click **Copy**. If the task is running, **Stop and copy** stops the current response before creating the copy on the target device.
 
 <a id="collaboration-device-defaults"></a>
 
