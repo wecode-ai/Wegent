@@ -24,7 +24,11 @@ import {
   matchesProviderDevice,
   type LocalModelSettingsChange,
 } from '@/features/model-settings/localModelSettings'
-import { getRuntimeProviderExtension, type RuntimeUsageAvailability } from '@/providers'
+import {
+  getRuntimeProviderExtension,
+  type RuntimeProviderUsageService,
+  type RuntimeUsageAvailability,
+} from '@/providers'
 
 function useCloudQuota(start: boolean) {
   const { isConnected, apiBaseUrl, token, serviceKey } = useOptionalCloudConnection()
@@ -38,6 +42,39 @@ function useCloudQuota(start: boolean) {
   )
   const cloudSnapshot = useSnapshot(cloud, start && connected)
   return { connected, cloudSnapshot, reloadCloud: () => reload(cloud) }
+}
+
+function createQuotaResource(
+  key: string,
+  service: RuntimeProviderUsageService,
+  check: Resource<RuntimeUsageAvailability>
+) {
+  let canPromote = false
+  const load = async (signal: AbortSignal, readOnly: boolean) => {
+    canPromote = readOnly && service.promotePendingRead === true
+    try {
+      return await service.getUsageDisplay({ readOnly })
+    } catch (error) {
+      if (
+        !signal.aborted &&
+        check.hasSubscribers() &&
+        error instanceof DshExecutorTransportError &&
+        [
+          'authentication_required',
+          'provider_unavailable',
+          'quota_unavailable',
+          'configuration_changed',
+        ].includes(error.code)
+      )
+        void check.reload()
+      throw error
+    }
+  }
+  const resource = createAsyncResource(key, signal => load(signal, true), {
+    loadOnExplicitReload: signal => load(signal, false),
+  })
+  // A user action may promote a passive read, but repeated clicks share the explicit one.
+  return { resource, refresh: () => reload(resource, canPromote) }
 }
 
 function useProviderQuota(
@@ -61,35 +98,17 @@ function useProviderQuota(
   const scope = available ? account?.scope : null
   const usage = useMemo(() => {
     if (!service || !available) return null
-    const load = async (signal: AbortSignal, readOnly: boolean) => {
-      try {
-        return await service.getUsageDisplay({ readOnly })
-      } catch (error) {
-        if (
-          !signal.aborted &&
-          check.hasSubscribers() &&
-          error instanceof DshExecutorTransportError &&
-          [
-            'authentication_required',
-            'provider_unavailable',
-            'quota_unavailable',
-            'configuration_changed',
-          ].includes(error.code)
-        )
-          void check.reload()
-        throw error
-      }
-    }
-    return createAsyncResource(`${provider}-quota:${scope}`, signal => load(signal, true), {
-      loadOnExplicitReload: signal => load(signal, false),
-    })
+    return createQuotaResource(`${provider}-quota:${scope}`, service, check)
   }, [check, provider, service, scope, available])
-  const reading = useSnapshot(usage, discover)
+  const reading = useSnapshot(usage?.resource, discover)
   const snapshot =
     availability.status === 'loading' || availability.status === 'error'
       ? { ...reading, status: availability.status }
       : reading
-  return { availability, scope, snapshot, service, reload: () => reload(usage) }
+  // Reuse active discovery, including an in-flight check when the menu reopens.
+  const refresh =
+    usage?.refresh ?? (availability.status !== 'idle' ? () => reload(check) : undefined)
+  return { availability, scope, snapshot, service, refresh }
 }
 
 function useLocalQuotaRevisions(active: boolean) {
@@ -102,10 +121,7 @@ function useLocalQuotaRevisions(active: boolean) {
     setCodex(value => ({ revision: value.revision + 1, previous }))
   }
   const [antigravity, setAntigravity] = useState(0)
-  const refreshLocal = () => {
-    refreshCodex()
-    setAntigravity(value => value + 1)
-  }
+  const refreshAntigravity = () => setAntigravity(value => value + 1)
   useDOMEvent<LocalModelSettingsChange>(
     'window',
     LOCAL_MODEL_SETTINGS_CHANGED_EVENT,
@@ -114,15 +130,16 @@ function useLocalQuotaRevisions(active: boolean) {
       if (detail?.providerKind && detail.providerKind !== 'antigravity') return
       if (detail?.providerDeviceId) {
         if (matchesProviderDevice(detail.providerDeviceId, getKnownLocalExecutorDeviceId() ?? '')) {
-          setAntigravity(value => value + 1)
+          refreshAntigravity()
         }
         return
       }
-      refreshLocal()
+      refreshCodex()
+      refreshAntigravity()
     },
     { enabled: active }
   )
-  return { codex, antigravity, refreshLocal, refreshCodex }
+  return { codex, antigravity, refreshAntigravity, refreshCodex }
 }
 
 export function useQuotaResources(ready: boolean) {
@@ -176,13 +193,14 @@ export function useQuotaResources(ready: boolean) {
       ...codex,
       showInMenu: codexEnabled,
       showInBar: codexEnabled,
-      reload: revisions.refreshCodex,
+      reload: codex.refresh ?? revisions.refreshCodex,
     },
     {
       id: 'antigravity',
       name: 'Antigravity',
       titleKey: 'workbench.antigravity_remaining_usage',
       ...anti,
+      reload: anti.refresh ?? revisions.refreshAntigravity,
       showInMenu: !!availability.data?.available,
       showInBar: !!availability.data?.available || availability.status === 'error',
     },
@@ -203,13 +221,7 @@ export function useQuotaResources(ready: boolean) {
     scope,
     activate,
     refresh() {
-      if (availability.data?.available) {
-        revisions.refreshCodex()
-        anti.reload()
-      } else {
-        revisions.refreshLocal()
-      }
-      cloud.reloadCloud()
+      for (const source of sources) source.reload()
     },
   }
 }
@@ -233,8 +245,8 @@ export function useActivateWorkbenchQuotas() {
 
 type Resource<T> = ReturnType<typeof createAsyncResource<T>>
 
-function reload<T>(resource: Resource<T> | undefined | null) {
-  if (resource?.hasSubscribers() && resource.getSnapshot().status !== 'loading')
+function reload<T>(resource: Resource<T>, promote = false) {
+  if (resource.hasSubscribers() && (promote || resource.getSnapshot().status !== 'loading'))
     void resource.reload()
 }
 

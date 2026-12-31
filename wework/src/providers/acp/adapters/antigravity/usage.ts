@@ -213,6 +213,7 @@ export async function getAntigravityUsageAvailability(
 }
 
 export const antigravityUsageService: RuntimeProviderUsageService = {
+  promotePendingRead: true,
   getUsageAvailability: () => getAntigravityUsageAvailability(),
   async getUsageDisplay({ readOnly }) {
     const response = await requestLocalExecutor<AntigravityUsageResponse>(

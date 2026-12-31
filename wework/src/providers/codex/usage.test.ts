@@ -56,6 +56,29 @@ it('only reads subscription limits when the current credentials support them', a
   expect((await getLocalCodexUsageDisplay()).windows[0].percent).toBe(90)
 })
 
+it('keeps account discovery when a later picker is cancelled and rechecks on explicit refresh', async () => {
+  const request = vi.mocked(requestLocalExecutor)
+  const subscription = { exists: true, quota_available: true, catalog_scope: 'active' }
+  request.mockResolvedValueOnce({ success: true, stdout: subscription })
+  const discovery = codexUsageService.getUsageAvailability!()
+  const picker = new AbortController()
+  const publish = observeLocalQuotaCapability('codex', picker.signal)
+  picker.abort()
+  publish({ available: false, scope: null })
+  expect(await discovery).toEqual({ available: true, scope: 'active' })
+
+  request.mockResolvedValueOnce({ success: true, stdout: subscription })
+  request.mockResolvedValueOnce({ rateLimits: limit('codex', 20) })
+  const refreshed = await codexUsageService.getUsageDisplay({ readOnly: false })
+  expect(refreshed.windows[0].percent).toBe(80)
+  request.mockResolvedValueOnce({
+    success: true,
+    stdout: { exists: true, quota_available: false, catalog_scope: 'api-key' },
+  })
+  expect((await codexUsageService.getUsageDisplay({ readOnly: false })).status).toBe('none')
+  expect((await getLocalCodexUsageDisplay()).status).toBe('none')
+})
+
 it('keeps the shared Codex summary first and shows independent limits including zero remaining', () => {
   const display = formatCodexUsageDisplay({
     rateLimits: limit('codex', 40),

@@ -409,6 +409,8 @@ export interface RuntimeUsageAvailability {
 }
 
 export interface RuntimeProviderUsageService {
+  /** Explicit refresh can join a passive read to apply provider-side changes. */
+  readonly promotePendingRead?: boolean
   getUsageAvailability?(): Promise<RuntimeUsageAvailability>
   getUsageDisplay(options: { readOnly: boolean }): Promise<RuntimeUsageDisplay>
   getEmptyUsageDisplay(): RuntimeUsageDisplay

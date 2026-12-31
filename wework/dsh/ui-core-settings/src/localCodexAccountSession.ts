@@ -12,8 +12,11 @@ import type { useTranslation } from '@/hooks/useTranslation'
 
 type Translate = ReturnType<typeof useTranslation>['t']
 
-function notifyCodexAccountChanged(status: LocalRuntimeAuthStatus) {
-  observeLocalQuotaCapability('codex')(status.quota)
+function notifyCodexAccountChanged(
+  status: LocalRuntimeAuthStatus,
+  publishQuota = observeLocalQuotaCapability('codex')
+) {
+  publishQuota(status.quota)
   notifyLocalCatalogChanged()
 }
 
@@ -51,6 +54,9 @@ export function createLocalCodexAccountSession(
     for (const listener of [...listeners]) listener()
   }
   const current = (version: number) => version === generation && listeners.size > 0
+  // Both operations change the credentials observed by the login poll.
+  const canChangeAccount = () =>
+    listeners.size > 0 && snapshot.loginState === 'idle' && snapshot.switchingAccountId === null
   const stopDelay = () => {
     clearTimeout(delay)
     delay = undefined
@@ -74,7 +80,9 @@ export function createLocalCodexAccountSession(
       return () => {
         listeners.delete(listener)
         if (!listeners.size) {
-          generation++
+          // Closing Settings cancels login, but a committed switch still updates the window.
+          if (snapshot.loginState !== 'idle') generation++
+          snapshot = initialOperation
           stopDelay()
           const previous = loginId
           loginId = null
@@ -83,7 +91,7 @@ export function createLocalCodexAccountSession(
       }
     },
     async login(status: LocalRuntimeAuthStatus | null, reload: () => Promise<void>, t: Translate) {
-      if (!listeners.size || snapshot.loginState !== 'idle') return
+      if (!canChangeAccount()) return
       const version = ++generation
       publish({ loginState: 'starting', loginError: null })
       try {
@@ -142,15 +150,20 @@ export function createLocalCodexAccountSession(
       accept: (data: LocalCodexAuthSnapshot) => void,
       t: Translate
     ) {
-      if (!listeners.size || snapshot.switchingAccountId || snapshot.loginState !== 'idle') return
+      if (!canChangeAccount()) return
+      const version = ++generation
       publish({ switchingAccountId: accountId, loginError: null })
       try {
         const authService = getAuthService()
         const accounts = await authService.switchAccount(accountId)
+        if (version !== generation) return
+        const publishQuota = observeLocalQuotaCapability('codex')
         const status = await authService.getAuthStatus()
+        if (version !== generation) return
         if (listeners.size) accept({ status, accounts })
-        notifyCodexAccountChanged(status)
+        notifyCodexAccountChanged(status, publishQuota)
       } catch (error) {
+        if (!current(version)) return
         publish({
           loginError: errorMessage(
             error,
@@ -161,7 +174,7 @@ export function createLocalCodexAccountSession(
           ),
         })
       } finally {
-        publish({ switchingAccountId: null })
+        if (current(version)) publish({ switchingAccountId: null })
       }
     },
     async cancel(t: Translate) {

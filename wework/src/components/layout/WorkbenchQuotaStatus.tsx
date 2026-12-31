@@ -2,7 +2,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@wegent/collaboration/c
 import { controlPopup } from '@wegent/collaboration/controls/recipes'
 import { Button } from '@wegent/collaboration/markdown/Button'
 import { useCollaborationPortalTheme } from '@wegent/collaboration/theme'
-import { Gauge, RefreshCw } from 'lucide-react'
+import { CircleAlert, Gauge, RefreshCw } from 'lucide-react'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
 import { QuotaDetails } from './QuotaDetails'
@@ -18,24 +18,25 @@ interface QuotaReading {
 
 function quotaReadings(source: QuotaSource, locale: string): QuotaReading[] {
   const { id, name } = source
-  if (source.snapshot.status === 'error')
-    return [{ id, title: name, values: [{ period: '', value: '—' }] }]
   const usage = source.snapshot.data
-  if (usage?.status !== 'available') return []
+  if (usage?.status !== 'available')
+    return source.snapshot.status === 'error'
+      ? [{ id, title: name, values: [{ period: '', value: '—' }] }]
+      : []
   if ('remaining' in usage) {
     const amount = usage.remaining.toLocaleString(locale, { maximumFractionDigits: 2 })
     return [{ id, title: usage.sourceLabel, values: [{ period: '', value: '¥' + amount }] }]
   }
   const groups = usage.groups?.length ? usage.groups : [{ id, title: name, windows: usage.windows }]
   return groups.slice(0, 3).flatMap(group => {
-    const windows = group.windows.slice(0, 2).filter(window => window.percent !== null)
+    const windows = group.windows.filter(window => window.percent !== null)
     if (!windows.length) return []
     return [
       {
         id: id + '-' + group.id,
         title: group.title,
-        remaining: Math.min(...windows.map(window => window.percent ?? 100)),
-        values: windows.map(({ label, value }) => ({
+        remaining: windows.reduce((least, window) => Math.min(least, window.percent ?? 100), 100),
+        values: windows.slice(0, 2).map(({ label, value }) => ({
           period:
             label === 'primary' || label === 'secondary' ? '' : label === 'weekly' ? '7d' : label,
           value,
@@ -107,7 +108,11 @@ export function WorkbenchQuotaStatus() {
       [title, ...values.map(({ value, period }) => `${value} ${period}`.trim())].join(' ')
     )
     .join(' · ')
-  const description = summary ? t('workbench.quota_remaining_summary', { summary }) : label
+  const stale = sources.some(
+    ({ snapshot }) => snapshot.status === 'error' && snapshot.data?.status === 'available'
+  )
+  const remaining = summary ? t('workbench.quota_remaining_summary', { summary }) : label
+  const description = stale ? `${remaining} · ${t('workbench.quota_load_failed')}` : remaining
   return (
     <div className="workbench-quota flex min-w-11 flex-1 items-center justify-end">
       <Popover
@@ -131,6 +136,7 @@ export function WorkbenchQuotaStatus() {
           }
         >
           <QuotaSummary readings={readings} />
+          {stale && <CircleAlert className="size-3.5 shrink-0" aria-hidden="true" />}
         </PopoverTrigger>
         <PopoverContent
           {...theme}

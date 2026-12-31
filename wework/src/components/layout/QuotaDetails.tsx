@@ -8,9 +8,22 @@ import type { QuotaSource } from './workbenchQuotas'
 
 export function QuotaDetails({ source }: { source: QuotaSource }) {
   const { t } = useTranslation('common')
-  const { status } = source.snapshot
-  if (status === 'loading') return <span>{t('common.loading')}</span>
-  if (status === 'error') return <span>{t('workbench.quota_load_failed')}</span>
+  const { status, data } = source.snapshot
+  const pending = status === 'loading' || status === 'error'
+  return (
+    <>
+      {pending && (
+        <span role="status">
+          {status === 'loading' ? t('common.loading') : t('workbench.quota_load_failed')}
+        </span>
+      )}
+      {(!pending || data?.status === 'available') && <QuotaValues source={source} />}
+    </>
+  )
+}
+
+function QuotaValues({ source }: { source: QuotaSource }) {
+  const { t } = useTranslation('common')
   if (source.id === 'wegent') {
     const usage = source.snapshot.data
     if (!source.connected) return <span>{t('workbench.cloud_quota_signed_out')}</span>

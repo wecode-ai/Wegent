@@ -14,6 +14,7 @@ import { WorkspacePanel, type WorkspaceRouteProps } from '@/features/workspace-t
 import { WorkspaceAppSidebarContent } from '@/features/workspace-tabs/WorkspaceViews'
 import { useSidebarWidth } from '@/components/layout/useResizableSidebar'
 import { WorkbenchStatusTools } from '@/components/layout/WorkbenchStatusBar'
+import { StatusBarVisibleContext } from '@/components/layout/sidebarToolContext'
 import {
   usePortalTargetRef,
   useWorkspaceTabPortalTargetId,
@@ -39,6 +40,7 @@ import { PlugZap } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useAuth } from '@/features/auth/useAuth'
 import { WorkbenchProvider } from '@/features/workbench/WorkbenchProvider'
+import { DeviceInventoryProvider } from '@/features/workbench/DeviceInventoryProvider'
 import {
   ActiveTaskNavigationContext,
   type TaskNavigation,
@@ -422,6 +424,7 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
   // A sidebar alone needs the task list, but does not own remote project synchronization.
   const workbenchRequested = projectRequested || loadTaskComposerCatalogs
   const providerActive = workbenchRequested || appSidebarVisible
+  const statusBarVisible = useContext(StatusBarVisibleContext)
   const renderProvider = providerActive || appSidebarMounted
   const renderWorkbench = surfaceHistory.hasMountedWorkbench || nativeWorkbenchActive
   // Fixed native tabs behave like desktop tabs: mount once, preserve their
@@ -529,8 +532,16 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
       >
         {/* Reserve the app's original width without activating a second task list. */}
         {backdrop && showAppSidebar && <AppSidebarPanel />}
-        {/* Embedded pages can use account and navigation tools without a task inventory. */}
-        {active && !providerActive && <WorkbenchStatusTools />}
+        {active && statusBarVisible && !providerActive && (
+          <DeviceInventoryProvider
+            lifecycleStore={lifecycleStore}
+            services={services}
+            user={user}
+            composerAppsSourceActive={false}
+          >
+            <WorkbenchStatusTools />
+          </DeviceInventoryProvider>
+        )}
         {renderProvider && (
           <Activity mode={providerActive ? 'visible' : 'hidden'}>
             <WorkbenchProvider
@@ -663,20 +674,7 @@ function IsolatedSurfaceRoute({
   // The isolated surface owns its pinned route; child components cannot drive navigation.
   const onNavigate = pinNavigation ? () => {} : undefined
   return (
-    <WorkbenchProvider
-      lifecycleStore={lifecycleStore}
-      services={services}
-      user={user}
-      debugSnapshotEnabled={false}
-      consumePluginTrials={false}
-      loadTaskComposerCatalogs={false}
-      publishDebugSnapshots={false}
-      syncCoreDshModels={false}
-      syncRemoteProjects={false}
-      syncRuntimeTaskLifecycle={false}
-      syncStreams={false}
-      devicesOnly
-    >
+    <DeviceInventoryProvider lifecycleStore={lifecycleStore} services={services} user={user}>
       <div
         className="h-dvh min-h-0 overflow-hidden bg-background"
         data-testid="isolated-surface-route"
@@ -695,7 +693,7 @@ function IsolatedSurfaceRoute({
           />
         )}
       </div>
-    </WorkbenchProvider>
+    </DeviceInventoryProvider>
   )
 }
 

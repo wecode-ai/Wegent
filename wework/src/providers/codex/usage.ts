@@ -230,11 +230,19 @@ async function discoverCodexAccount(): Promise<RuntimeUsageAvailability> {
   return localQuotaAvailability.getSnapshot().codex ?? { available: false, scope: null }
 }
 
-export async function getLocalCodexUsageDisplay(): Promise<RuntimeUsageDisplay> {
+export async function getLocalCodexUsageDisplay({
+  readOnly = true,
+} = {}): Promise<RuntimeUsageDisplay> {
   const availability = localQuotaAvailability.getSnapshot().codex
   if (!availability?.available) return emptyCodexUsageDisplay()
   const changedAccount = () => availability !== localQuotaAvailability.getSnapshot().codex
   try {
+    // A manual refresh also detects accounts changed outside the workbench.
+    // The new scope owns its own read when discovery publishes a different account.
+    if (!readOnly) {
+      await discoverCodexAccount()
+      if (changedAccount()) return emptyCodexUsageDisplay()
+    }
     await ensureLocalExecutorStarted()
     if (changedAccount()) return emptyCodexUsageDisplay()
     const response = await requestLocalExecutor<CodexRateLimitsResponse>(

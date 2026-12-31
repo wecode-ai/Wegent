@@ -136,8 +136,14 @@ async function setExperimentalFeaturesEnabled(control, enabled) {
   }
 
   const toggleSelector = '[data-testid="general-experimental-features-toggle"]'
-  await control.command('click', '[data-testid="settings-button"]', { visible: true })
-  await control.command('click', '[data-testid="settings-menu-button"]')
+  await control.command('clickWhenEnabled', '[data-testid="settings-button"]', {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('clickWhenEnabled', '[data-testid="settings-menu-button"]', {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
   // The first settings visit loads the Core DSH settings module and its dependencies.
   await control.command('waitFor', '[data-testid="general-settings-page"]', {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,

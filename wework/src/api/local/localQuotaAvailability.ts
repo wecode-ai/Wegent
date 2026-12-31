@@ -6,7 +6,8 @@ type Capabilities = Partial<Record<Source, RuntimeUsageAvailability | null>> & {
 }
 
 const listeners = new Set<() => void>()
-const revisions = { codex: 0, antigravity: 0 }
+let nextRevision = 0
+const published = { codex: 0, antigravity: 0 }
 let snapshot: Capabilities = {}
 
 function publish(next: Capabilities) {
@@ -20,12 +21,13 @@ export function discoverMissingLocalQuotas() {
   if (!snapshot.discoverMissing) publish({ ...snapshot, discoverMissing: true })
 }
 
-// Only local discovery can authorize an automatic read. Ignore replies from
-// superseded requests, retaining the same snapshot across unchanged catalogs.
+// Only a published result supersedes earlier reads. An aborted picker must
+// not invalidate discovery owned by the status bar.
 export function observeLocalQuotaCapability(source: Source, signal?: AbortSignal) {
-  const revision = ++revisions[source]
+  const revision = ++nextRevision
   return (next: RuntimeUsageAvailability | null) => {
-    if (signal?.aborted || revision !== revisions[source]) return
+    if (signal?.aborted || revision < published[source]) return
+    published[source] = revision
     const previous = snapshot[source]
     if (
       previous === next ||

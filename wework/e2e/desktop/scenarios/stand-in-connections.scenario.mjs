@@ -402,7 +402,13 @@ export function createDesktopScenario(options) {
             /^stand-in-primary-open-details$/,
             /^stand-in-teams-open$/,
             /^stand-in-sidebar-create-team$/,
-            /^settings-button$/,
+            // Account and Plugins are neighbors in the window footer, outside the sidebar.
+            {
+              from: '[data-testid="workbench-status-bar"] [data-testid="plugins-button"]',
+              key: 'Shift+Tab',
+              pattern: /^settings-button$/,
+            },
+            /^plugins-button$/,
           ],
         })
         await verifyStandInProfileNavigation(control, options.captureScreenshot)

@@ -270,11 +270,13 @@ The full desktop workspace fetches quota automatically when it’s ready. Find *
 
 If no figures are available, the icon remains visible. Hover over it for a hint. Click the summary or icon for details by period and any reset times the provider reports. Select **Refresh** for current figures. Missing percentages never appear as 0%.
 
+If a refresh fails, a warning icon appears next to the last confirmed figures for that account. Open the quota details to see the error and try again. Switching accounts clears the previous account’s figures.
+
 | Source | How to read the figures |
 | --- | --- |
 | Codex | Enable the local subscription and sign in with a ChatGPT account to see the remaining percentages for the account’s shared 5-hour and 7-day limits. If Codex reports independent limits for specific models, each group appears separately. Wework skips subscription quota requests when you use an API key. |
 | Antigravity | Check each period’s remaining percentage by model group, such as **Gemini** or **Claude / GPT**. Sign in to an official account under **Settings → Coding → Coding tools** and keep the custom gateway disabled. |
-| Wegent | Sign in to the cloud to see the cloud balance. The service supplies the name and unit. |
+| Wegent | Sign in to the cloud to see your balance. The details show the amount in yuan, and the status bar displays **¥** before the amount. |
 
 You can also open the [Account and settings](./workbench.md#workspace-status-bar) menu and expand **Codex quota remaining**, **Antigravity quota remaining** or the cloud quota row. If loading fails, check the error message and retry.
 
