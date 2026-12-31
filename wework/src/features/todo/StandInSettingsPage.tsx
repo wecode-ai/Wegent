@@ -82,7 +82,7 @@ interface StandInSettingsPageProps {
   initialCreate?: boolean
   onCancel?(): void
   onSaved?(settings: WorkspaceStandInSettings): void
-  onScopeSaved?(settings: StandInRole): void
+  onNestedSaved?(): void
   onDeleted?(): void
   onSavingChange?(saving: boolean): void
   inDrawer?: boolean
@@ -111,7 +111,7 @@ function StandInSettingsEditor({
   initialCreate = false,
   onCancel,
   onSaved,
-  onScopeSaved,
+  onNestedSaved,
   onDeleted,
   onSavingChange,
   inDrawer = false,
@@ -452,9 +452,11 @@ function StandInSettingsEditor({
           draft: remainingDraft,
         }))
       )
-      if (accepted) onScopeSaved?.(accepted)
+      if (accepted) onNestedSaved?.()
       connectionRef.current?.returnToScopeList()
     } else if (view !== savedRootView) {
+      // The conversation reads a separate settings resource even while this panel stays open.
+      onNestedSaved?.()
       setNotice('saved')
       setView(savedRootView)
     } else {

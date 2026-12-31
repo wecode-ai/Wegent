@@ -157,9 +157,8 @@ export function useChoiceSearch<T>(
     resource?.getSnapshot ?? getIdleResourceSnapshot,
     getIdleResourceSnapshot
   )
-  return {
-    find: typeof search === 'function' ? search : (index.data ?? noMatches),
-    pending: !!resource && !index.settled,
-    failed: index.status === 'error',
-  }
+  const find: Find<T> = typeof search === 'function' ? search : (index.data ?? noMatches)
+  const pending = !!resource && !index.settled
+  const failed = index.status === 'error'
+  return useMemo(() => ({ find, pending, failed }), [find, pending, failed])
 }
