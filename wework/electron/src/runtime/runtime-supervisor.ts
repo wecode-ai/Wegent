@@ -133,7 +133,7 @@ export class RuntimeSupervisor extends EventEmitter<RuntimeSupervisorEvents> {
     this.child = child
     this.attach(child)
     this.emit('spawn', child)
-    void this.writeLog(
+    this.log?.writeBackground(
       'supervisor',
       `spawned pid=${child.pid ?? 'unknown'} executable=${JSON.stringify(resolved.command)}`
     )
@@ -142,7 +142,7 @@ export class RuntimeSupervisor extends EventEmitter<RuntimeSupervisorEvents> {
       await spawned
       await this.waitUntilReady(child)
     } catch (error) {
-      void this.writeLog('supervisor', `startup failed: ${String(error)}`)
+      this.log?.writeBackground('supervisor', `startup failed: ${String(error)}`)
       if (this.current() === child) await terminateProcessTree(child, 1_000)
       if (!this.stopping && this.currentState !== 'backoff' && this.currentState !== 'failed') {
         this.recordCrash()
@@ -164,16 +164,16 @@ export class RuntimeSupervisor extends EventEmitter<RuntimeSupervisorEvents> {
     child.stdout.on('data', chunk => {
       const value = String(chunk)
       this.emit('stdout', value)
-      void this.writeLog('stdout', value)
+      this.log?.writeBackground('stdout', value)
     })
     child.stderr.on('data', chunk => {
       const value = String(chunk)
       this.emit('stderr', value)
-      void this.writeLog('stderr', value)
+      this.log?.writeBackground('stderr', value)
     })
     child.once('error', error => {
       this.emit('failed', error)
-      void this.writeLog('supervisor', `spawn error: ${error.message}`)
+      this.log?.writeBackground('supervisor', `spawn error: ${error.message}`)
     })
     child.once('exit', (code, signal) => this.handleExit(child, code, signal))
   }
@@ -210,7 +210,7 @@ export class RuntimeSupervisor extends EventEmitter<RuntimeSupervisorEvents> {
     this.stableTimer = null
     const expected = this.stopping
     if (child.pid !== undefined) this.emit('exit', code, signal, expected)
-    void this.writeLog(
+    this.log?.writeBackground(
       'supervisor',
       `exited code=${code ?? 'null'} signal=${signal ?? 'null'} expected=${expected}`
     )
@@ -277,13 +277,6 @@ export class RuntimeSupervisor extends EventEmitter<RuntimeSupervisorEvents> {
     if (this.currentState === state) return
     this.currentState = state
     this.emit('state', state)
-  }
-
-  private writeLog(source: 'stdout' | 'stderr' | 'supervisor', value: string): Promise<void> {
-    return (
-      this.log?.write(source, value, source === 'supervisor' ? { immediate: true } : undefined) ??
-      Promise.resolve()
-    )
   }
 }
 

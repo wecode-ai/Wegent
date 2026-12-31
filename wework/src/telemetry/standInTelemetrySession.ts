@@ -1,3 +1,4 @@
+import { createPoller } from '@/lib/createPoller'
 import { getWorkbenchDeviceIds } from '@/lib/workbench-device'
 import { telemetryExecutionTarget } from './executionTarget'
 import type { ExecutionTarget } from './events'
@@ -54,33 +55,14 @@ export function createStandInTelemetrySession() {
       if (!input.mainWindow || !api || !identity || userId == null || policy == null) return
       if (!policy) clearStandInDeliveries(accountKey)
       let active = true
-      let timer: ReturnType<typeof setTimeout> | undefined
-      let polling = false
-      let pollAgain = false
       const documentHidden = () =>
         typeof document !== 'undefined' && document.visibilityState === 'hidden'
-      const schedulePoll = (delay: number) => {
-        clearTimeout(timer)
-        timer = setTimeout(() => {
-          timer = undefined
-          void poll()
-        }, delay)
-      }
-      const poll = async () => {
-        if (!active) return
-        if (polling) {
-          pollAgain = true
-          return
-        }
-        polling = true
+      const poller = createPoller(async () => {
         let retryConfiguration = false
         try {
           const local = await identity()
           if (!active) return
-          if (!local) {
-            retryConfiguration = true
-            return
-          }
+          if (!local) return TELEMETRY_POLL_INTERVAL_MS
           const targets = new Map<string, ExecutionTarget>([[local.deviceId, 'local']])
           for (const device of JSON.parse(devices) as {
             id: string
@@ -157,30 +139,15 @@ export function createStandInTelemetrySession() {
           } catch {
             console.warn('[Stand-in telemetry] Durable delivery pending')
           }
-          polling = false
-          if (active) {
-            if (pollAgain) {
-              pollAgain = false
-              void poll()
-            } else if (policy || retryConfiguration) {
-              schedulePoll(
-                retryConfiguration
-                  ? TELEMETRY_POLL_INTERVAL_MS
-                  : documentHidden()
-                    ? TELEMETRY_BACKGROUND_POLL_INTERVAL_MS
-                    : TELEMETRY_POLL_INTERVAL_MS
-              )
-            }
-          }
         }
-      }
+        if (retryConfiguration) return TELEMETRY_POLL_INTERVAL_MS
+        if (!policy) return
+        return documentHidden() ? TELEMETRY_BACKGROUND_POLL_INTERVAL_MS : TELEMETRY_POLL_INTERVAL_MS
+      })
       const handleVisibilityChange = () => {
-        if (!active || documentHidden()) return
-        clearTimeout(timer)
-        timer = undefined
-        void poll()
+        if (!documentHidden()) void poller.wake()
       }
-      if (typeof document !== 'undefined')
+      if (policy && typeof document !== 'undefined')
         document.addEventListener('visibilitychange', handleVisibilityChange)
       const stopRecovery = source?.services?.chatStream?.subscribe({
         onRuntimeTransportReplaced: () => {
@@ -188,11 +155,11 @@ export function createStandInTelemetrySession() {
           update(input)
         },
       })
-      void poll()
+      void poller.wake()
       return () => {
         active = false
-        clearTimeout(timer)
-        if (typeof document !== 'undefined')
+        poller.stop()
+        if (policy && typeof document !== 'undefined')
           document.removeEventListener('visibilitychange', handleVisibilityChange)
         stopRecovery?.()
       }

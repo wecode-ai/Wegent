@@ -13,9 +13,9 @@ export class RuntimeDiagnosticsLog {
     this.log = new RotatingLog({ path, maxEntryBytes: 8192, ...options })
   }
 
-  async record(contentsId: number, message: string): Promise<void> {
+  record(contentsId: number, message: string): void {
     if (!message.startsWith(this.prefix)) return
-    await this.log.write('stdout', `web_contents_id=${contentsId} ${message}`)
+    this.log.writeBackground('stdout', `web_contents_id=${contentsId} ${message}`)
   }
 
   flush(): Promise<void> {

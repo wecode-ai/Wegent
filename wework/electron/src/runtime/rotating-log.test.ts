@@ -102,8 +102,8 @@ describe('RotatingLog', () => {
     )
   })
 
-  test('keeps E2E log reads immediate while batching production runtime logs', () => {
-    expect(runtimeLogFlushIntervalMs({ WEWORK_E2E_CONTROL_URL: 'http://localhost:1' })).toBe(0)
+  test('allows live diagnostics to opt out of batching', () => {
+    expect(runtimeLogFlushIntervalMs({ WEWORK_LIVE_LOGS: '1' })).toBe(0)
     expect(runtimeLogFlushIntervalMs({})).toBe(HIGH_VOLUME_LOG_FLUSH_INTERVAL_MS)
   })
 
@@ -123,6 +123,20 @@ describe('RotatingLog', () => {
     const content = await readFile(path, 'utf8')
     expect(content).toContain('buffered line 0')
     expect(content).toContain('buffered line 49')
+  })
+
+  test('reports a failed batch and resumes writing the next batch', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'wework-log-recovery-'))
+    const path = join(directory, 'runtime.log')
+    const log = new RotatingLog({ path, flushIntervalMs: 60_000 })
+    vi.mocked(appendFile).mockRejectedValueOnce(new Error('disk full'))
+    const failed = log.write('stdout', 'first')
+    const flushed = log.flush()
+    const next = log.write('stdout', 'recovered', { immediate: true })
+    await expect(failed).rejects.toThrow('disk full')
+    await expect(flushed).rejects.toThrow('disk full')
+    await next
+    expect(await readFile(path, 'utf8')).toContain('recovered')
   })
 
   test('immediate entries flush previously buffered output', async () => {

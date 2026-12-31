@@ -794,33 +794,17 @@ app.on('web-contents-created', (_event, contents) => {
     // they are startup evidence the main process cannot observe itself.
     if (level >= 2 && startupSplash?.snapshot().state !== 'closed') {
       const source = URL.canParse(sourceId) ? redactLog(new URL(sourceId).pathname) : sourceId
-      void startupRendererLog
-        .record(
-          contents.id,
-          `[renderer:${level === 3 ? 'error' : 'warning'}] ${source}:${lineNumber} ${message}`
-        )
-        .catch(error => {
-          console.warn('[Wework] Failed to write startup renderer diagnostics', error)
-        })
+      startupRendererLog.record(
+        contents.id,
+        `[renderer:${level === 3 ? 'error' : 'warning'}] ${source}:${lineNumber} ${message}`
+      )
     }
-    void runtimeDiagnosticsLog.record(contents.id, message).catch(error => {
-      console.warn('[Wework] Failed to write runtime diagnostics', error)
-    })
-    void executorTransportDiagnosticsLog.record(contents.id, message).catch(error => {
-      console.warn('[Wework] Failed to write executor transport diagnostics', error)
-    })
-    void electronHostDiagnosticsLog.record(contents.id, message).catch(error => {
-      console.warn('[Wework] Failed to write Electron host diagnostics', error)
-    })
-    void smartAppDiagnosticsLog.record(contents.id, message).catch(error => {
-      console.warn('[Wework] Failed to write Smart app diagnostics', error)
-    })
-    void conversationSearchDiagnosticsLog.record(contents.id, message).catch(error => {
-      console.warn('[Wework] Failed to write conversation search diagnostics', error)
-    })
-    void localWorkspaceCatalogLog.record(contents.id, message).catch(() => {
-      console.warn('[Wework] Failed to write local workspace catalog diagnostics')
-    })
+    runtimeDiagnosticsLog.record(contents.id, message)
+    executorTransportDiagnosticsLog.record(contents.id, message)
+    electronHostDiagnosticsLog.record(contents.id, message)
+    smartAppDiagnosticsLog.record(contents.id, message)
+    conversationSearchDiagnosticsLog.record(contents.id, message)
+    localWorkspaceCatalogLog.record(contents.id, message)
   })
 })
 const executorHome = resolveWorkbenchExecutorHome({
@@ -1209,12 +1193,10 @@ function installDshWindowLabelHeaders(): void {
         diagnostic.path === '/wework/executor/v1/rpc' &&
         typeof details.webContentsId === 'number'
       ) {
-        void executorTransportDiagnosticsLog
-          .record(
-            details.webContentsId,
-            '[Wework] Executor transport diagnostic ' + JSON.stringify(diagnostic)
-          )
-          .catch(error => console.warn('[Wework] Failed to write network diagnostics', error))
+        executorTransportDiagnosticsLog.record(
+          details.webContentsId,
+          '[Wework] Executor transport diagnostic ' + JSON.stringify(diagnostic)
+        )
       }
       if (process.env.VITE_WEWORK_E2E === 'true') {
         console.error('[desktop-e2e-network-error]', diagnostic)

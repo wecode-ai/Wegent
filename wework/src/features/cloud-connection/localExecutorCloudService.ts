@@ -1,3 +1,4 @@
+import { createPoller } from '@/lib/createPoller'
 import { DshExecutorTransportError } from '@/api/dsh/executorTransport'
 import {
   CONNECTOR_AUTHORIZATION_CHANGED_EVENT,
@@ -66,10 +67,8 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
   let restoreRequested = false
   let cancelled = false
   let refreshTimer: ReturnType<typeof setTimeout> | null = null
-  let statusTimer: ReturnType<typeof setTimeout> | null = null
   let pluginAuthorizationTimer: ReturnType<typeof setTimeout> | null = null
   let applyingConnection = false
-  let checkingStatus = false
   let recheckStatusRequested = false
   let retryScheduled = false
   let needsConnectorResync = false
@@ -146,56 +145,30 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
     }
   }
 
-  const refreshConnectionStatus = async (reapplyOnMissingConfiguration = true) => {
+  const statusPoller = createPoller(async () => {
     if (!isCurrentConnectionAttempt() || !connected || !apiBaseUrl) return
-    if (checkingStatus) {
-      recheckStatusRequested = true
-      return
-    }
-    checkingStatus = true
-    if (statusTimer) {
-      clearTimeout(statusTimer)
-      statusTimer = null
-    }
-    let nextDelay = CONNECTION_STATUS_POLL_INTERVAL_MS
-    let recheckAfterReapply = false
-    try {
-      const status = await refreshLocalExecutorCloudConnectionStatus(apiBaseUrl)
+    let status = await refreshLocalExecutorCloudConnectionStatus(apiBaseUrl)
+    if (!isCurrentConnectionAttempt()) return
+    if (status?.configured === false && !status.explicitly_disconnected) {
+      // Restore Backend credentials before runtime config. Verify once per poll
+      // so a persistent configuration failure cannot trigger a tight loop.
+      needsConnectorResync = true
+      needsRuntimeConfigResync = true
+      if (!(await applyConnection())) {
+        return retryScheduled
+          ? CONNECTION_STATUS_POLL_INTERVAL_MS
+          : CONNECTION_STATUS_RETRY_INTERVAL_MS
+      }
       if (!isCurrentConnectionAttempt()) return
-      if (status === null) {
-        nextDelay = CONNECTION_STATUS_RETRY_INTERVAL_MS
-      } else if (status.configured === false && status.explicitly_disconnected !== true) {
-        if (!reapplyOnMissingConfiguration) {
-          nextDelay = CONNECTION_STATUS_RETRY_INTERVAL_MS
-        } else {
-          // A restarted Executor has no in-memory Backend or Codex runtime
-          // configuration. Re-apply Backend auth first, then runtime config so
-          // resumed cloud turns have credentials before deferred recovery runs.
-          needsConnectorResync = true
-          needsRuntimeConfigResync = true
-          if (await applyConnection()) {
-            recheckStatusRequested = true
-            recheckAfterReapply = true
-          } else if (!retryScheduled) {
-            nextDelay = CONNECTION_STATUS_RETRY_INTERVAL_MS
-          }
-        }
-      } else if (status.configured === true && needsRuntimeConfigResync) {
-        await resyncRuntimeConfig()
-        if (needsRuntimeConfigResync) nextDelay = CONNECTION_STATUS_RETRY_INTERVAL_MS
-      }
-    } finally {
-      checkingStatus = false
-      if (isCurrentConnectionAttempt()) {
-        if (recheckStatusRequested) {
-          recheckStatusRequested = false
-          void refreshConnectionStatus(!recheckAfterReapply)
-        } else {
-          statusTimer = setTimeout(() => void refreshConnectionStatus(), nextDelay)
-        }
-      }
+      status = await refreshLocalExecutorCloudConnectionStatus(apiBaseUrl)
     }
-  }
+    if (!status) return CONNECTION_STATUS_RETRY_INTERVAL_MS
+    if (status.explicitly_disconnected) return CONNECTION_STATUS_POLL_INTERVAL_MS
+    if (status.configured === true) await resyncRuntimeConfig()
+    return status.configured === false || needsRuntimeConfigResync
+      ? CONNECTION_STATUS_RETRY_INTERVAL_MS
+      : CONNECTION_STATUS_POLL_INTERVAL_MS
+  })
 
   const applyConnection = async (): Promise<boolean> => {
     if (applyingConnection || retryScheduled) return false
@@ -264,9 +237,9 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
         restoreRequested = false
         void applyConnection()
       }
-      if (recheckStatusRequested && !checkingStatus && isCurrentConnectionAttempt()) {
+      if (recheckStatusRequested && isCurrentConnectionAttempt()) {
         recheckStatusRequested = false
-        void refreshConnectionStatus()
+        void statusPoller.wake()
       }
     }
   }
@@ -292,7 +265,7 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
       recheckStatusRequested = true
       return true
     }
-    void refreshConnectionStatus()
+    void statusPoller.wake()
     return true
   }
 
@@ -300,12 +273,12 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
     apiBaseUrl: apiBaseUrl || '',
     connected: false,
   })
-  void applyConnection().then(() => refreshConnectionStatus())
+  void applyConnection().then(() => statusPoller.wake())
   return {
     stop: () => {
       cancelled = true
       if (refreshTimer) clearTimeout(refreshTimer)
-      if (statusTimer) clearTimeout(statusTimer)
+      statusPoller.stop()
       clearPluginAuthorizationTimer()
       setLocalExecutorCloudConnectionStatus({ apiBaseUrl: apiBaseUrl || '', connected: false })
     },

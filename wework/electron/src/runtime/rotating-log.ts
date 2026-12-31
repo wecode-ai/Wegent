@@ -1,5 +1,5 @@
 import { appendFile, mkdir, rename, stat, unlink } from 'node:fs/promises'
-import { dirname } from 'node:path'
+import { basename, dirname } from 'node:path'
 import { redactSecrets } from './log-redaction.js'
 
 export interface RotatingLogOptions {
@@ -13,21 +13,19 @@ export interface RotatingLogOptions {
 
 export const HIGH_VOLUME_LOG_FLUSH_INTERVAL_MS = 10_000
 
-/**
- * E2E scenarios read Executor logs directly and must observe individual entries
- * without waiting for the production batch window.
- */
 export function runtimeLogFlushIntervalMs(environment: NodeJS.ProcessEnv = process.env): number {
-  return environment.WEWORK_E2E_CONTROL_URL?.trim() ? 0 : HIGH_VOLUME_LOG_FLUSH_INTERVAL_MS
+  return environment.WEWORK_LIVE_LOGS === '1' ? 0 : HIGH_VOLUME_LOG_FLUSH_INTERVAL_MS
 }
 
 const DEFAULT_MAX_ENTRY_BYTES = 256 * 1024
 const DEFAULT_MAX_BATCH_BYTES = 64 * 1024
 const TRUNCATION_MARKER = '… [truncated]'
 
-interface PendingWrite {
-  resolve: () => void
-  reject: (error: unknown) => void
+interface LogBatch {
+  lines: string[]
+  bytes: number
+  done: Promise<void>
+  release: () => void
 }
 
 export class RotatingLog {
@@ -38,9 +36,7 @@ export class RotatingLog {
   private readonly maxBatchBytes: number
   private size = 0
   private initialized = false
-  private pendingLines: string[] = []
-  private pendingBytes = 0
-  private pendingWrites: PendingWrite[] = []
+  private pending: LogBatch | null = null
   private flushTimer: NodeJS.Timeout | null = null
   private queue = Promise.resolve()
 
@@ -67,54 +63,62 @@ export class RotatingLog {
     options: { immediate?: boolean } = {}
   ): Promise<void> {
     const line = formatLogLine(source, value, this.maxEntryBytes)
-    const bytes = Buffer.byteLength(line)
-    return new Promise<void>((resolve, reject) => {
-      this.pendingLines.push(line)
-      this.pendingBytes += bytes
-      this.pendingWrites.push({ resolve, reject })
-      if (
-        options.immediate === true ||
-        this.flushIntervalMs <= 0 ||
-        this.pendingBytes >= this.maxBatchBytes
-      ) {
-        this.flushPending()
-      } else if (!this.flushTimer) {
-        this.flushTimer = setTimeout(() => {
-          this.flushTimer = null
-          this.flushPending()
-        }, this.flushIntervalMs)
-      }
-    })
+    const batch = (this.pending ??= this.startBatch())
+    batch.lines.push(line)
+    batch.bytes += Buffer.byteLength(line)
+    if (options.immediate || this.flushIntervalMs <= 0 || batch.bytes >= this.maxBatchBytes) {
+      this.releaseBatch()
+    } else if (!this.flushTimer) {
+      this.flushTimer = setTimeout(() => this.releaseBatch(), this.flushIntervalMs)
+    }
+    return batch.done
+  }
+
+  writeBackground(source: 'stdout' | 'stderr' | 'supervisor', value: string): void {
+    const first = !this.pending
+    const done = this.write(source, value, { immediate: source === 'supervisor' })
+    if (first) {
+      void done.catch(error => {
+        console.error('[runtime] Failed to write log', {
+          file: basename(this.options.path),
+          errorCode: (error as NodeJS.ErrnoException)?.code,
+        })
+      })
+    }
   }
 
   flush(): Promise<void> {
-    this.flushPending()
+    this.releaseBatch()
     return this.queue
   }
 
-  private flushPending(): void {
-    if (this.flushTimer) {
-      clearTimeout(this.flushTimer)
-      this.flushTimer = null
-    }
-    if (this.pendingLines.length === 0) return
-    const data = this.pendingLines.join('')
-    const bytes = this.pendingBytes
-    const writes = this.pendingWrites
-    this.pendingLines = []
-    this.pendingBytes = 0
-    this.pendingWrites = []
-    const operation = this.queue.then(async () => {
-      await this.initialize()
-      if (this.size > 0 && this.size + bytes > this.maxBytes) await this.rotate()
-      await appendFile(this.options.path, data, { encoding: 'utf8', mode: 0o600 })
-      this.size += bytes
+  private releaseBatch(): void {
+    if (this.flushTimer) clearTimeout(this.flushTimer)
+    this.flushTimer = null
+    this.pending?.release()
+    this.pending = null
+  }
+
+  private startBatch(): LogBatch {
+    let release!: () => void
+    const ready = new Promise<void>(resolve => {
+      release = resolve
     })
-    this.queue = operation
-    void operation.then(
-      () => writes.forEach(write => write.resolve()),
-      error => writes.forEach(write => write.reject(error))
-    )
+    // A failed batch rejects its own writers without blocking subsequent batches.
+    const done = this.queue
+      .catch(() => {
+        this.initialized = false
+      })
+      .then(async () => {
+        await ready
+        await this.initialize()
+        if (this.size > 0 && this.size + batch.bytes > this.maxBytes) await this.rotate()
+        await appendFile(this.options.path, batch.lines.join(''), { encoding: 'utf8', mode: 0o600 })
+        this.size += batch.bytes
+      })
+    const batch: LogBatch = { lines: [], bytes: 0, done, release }
+    this.queue = done
+    return batch
   }
 
   private async initialize(): Promise<void> {

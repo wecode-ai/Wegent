@@ -1747,6 +1747,7 @@ async function main() {
         cloudEnvironment?.authToken ??
         desktopScenario?.authToken ??
         'wework-desktop-e2e-cloud-token',
+      WEWORK_LIVE_LOGS: '1',
       WEWORK_E2E_CONTROL_URL: control.controlUrl,
       WEWORK_DESKTOP_CONTROL_REGISTRY_DIR: join(resultDir, 'desktop-control'),
       WEWORK_E2E_MODEL_API_KEY: MODEL_API_KEY,
