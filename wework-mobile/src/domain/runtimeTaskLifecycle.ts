@@ -53,7 +53,7 @@ interface ActiveTurn {
   persistent?: boolean
 }
 
-type Confirmations = Map<string, { version: number; running: boolean }>
+type Confirmations = Map<string, { version: number; running?: boolean }>
 
 export interface WorkRead {
   deviceId: string
@@ -91,6 +91,11 @@ export class RuntimeTaskLifecycleProjection {
     this.pendingSends.delete(key)
     // A list started before acceptance may still describe the previous idle turn.
     if (this.revisionByTask.get(key) === revision) this.advanceRevision(key)
+    else {
+      // History or an event already settled the projection. Fence only the older
+      // directory reads, leaving that state and any scheduled status checks intact.
+      this.workReads.get(transition.address.deviceId)?.set(key, { version: ++this.clock })
+    }
   }
 
   private readonly statusReads = new Map<string, { token: symbol; version: number }>()
@@ -371,6 +376,7 @@ export class RuntimeTaskLifecycleProjection {
         if (status && status.version < version) this.statusReads.delete(key)
         const confirmed = read?.confirmations.get(key)
         if (confirmed && confirmed.version > version) {
+          if (confirmed.running === undefined) continue
           // Confirmation alone must not cancel a queued recovery for a later event.
           const override = confirmed.running === task.running ? undefined : confirmed.running
           changed = this.setRunning(workspace.deviceId, key, override) || changed

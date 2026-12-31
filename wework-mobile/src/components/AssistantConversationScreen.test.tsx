@@ -228,7 +228,13 @@ it('refreshes the selected assistant project from the directory without restarti
       sent = runtime.send('Continue')
     })
     expect(mocks.sendMessage).toHaveBeenCalledOnce()
+    const history = deferred<{ taskId: string; running: boolean; messages: [] }>()
+    mocks.transcript.mockReturnValueOnce(history.promise)
+    await act(async () => {
+      mocks.conversationSubscribe.mock.lastCall![2]()
+    })
     const beforeAcceptance = await inventory('recovered')
+    await act(async () => history.resolve({ taskId: 'task', running: true, messages: [] }))
     await act(async () => {
       receipt.resolve({ accepted: true })
       expect(await sent).toBe(true)
