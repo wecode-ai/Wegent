@@ -33,6 +33,7 @@ interface BufferedChatInputProps extends ChatInputProps {
   onChange: (value: string) => unknown
   inputRef?: Ref<ChatInputHandle>
   autoFocus?: boolean
+  autoFocusPlacement?: string
   clearOnSubmit?: boolean
   // Increment for every explicit external restore, even when the value is unchanged.
   // Without a new key, values matching pending publications are acknowledgements.
@@ -47,6 +48,7 @@ export const BufferedChatInput = memo(function BufferedChatInput({
   onChange,
   onSubmit,
   autoFocus,
+  autoFocusPlacement,
   clearOnSubmit = true,
   replaceDraftKey,
   readDraftRevision,
@@ -134,7 +136,12 @@ export const BufferedChatInput = memo(function BufferedChatInput({
     eligible: eligibleRequest,
     onFocused: consumeRequest,
   })
-  useEditorFocusRequest(model.target, scopeKey, {
+  // Moving a focused portal between layout slots can leave focus on the body.
+  const focusRequest = useMemo(
+    () => ({ scopeKey, autoFocusPlacement }),
+    [scopeKey, autoFocusPlacement]
+  )
+  useEditorFocusRequest(model.target, focusRequest, {
     ...BUFFERED_COMPOSER_AUTO_FOCUS_GUARD,
     enabled: Boolean(autoFocus && !props.disabled),
   })
