@@ -1,6 +1,6 @@
 import { CuaDriver, GetWindowStateInput, ListWindowsInput } from '@trycua/cua-driver'
 import { navigateOpenPanel } from './computer-use-open-panel.js'
-import { clickVerified } from './computer-use-clicks.js'
+import { dispatchVerified } from './computer-use-clicks.js'
 import { objectArgs, prepareDesktopCall } from './computer-use-delivery.js'
 import {
   ComputerUseTargets,
@@ -210,9 +210,9 @@ async function runTool(
     )
     const access = targets?.prepare(name, prepared.args, request.approvalScope)
     // Only accelerate a fully matched plan. Unmatched batches retain whole-batch preflight.
-    const snapshot = targets?.clicks
+    const snapshot = targets?.candidates
     const plan = access?.risk && snapshot?.plan(name, access.args, request.approvalScope)
-    if (targets && !plan && !(name === 'click' && !access?.risk)) targets.clicks = undefined
+    if (targets && !plan && !(name === 'click' && !access?.risk)) targets.candidates = undefined
     if (access?.pids) {
       await askHost(request.id, name, access.pids, signal, plan ? undefined : access.risk)
       signal.throwIfAborted()
@@ -244,7 +244,7 @@ async function runTool(
     }
     if (plan && snapshot) {
       try {
-        return await clickVerified(
+        return await dispatchVerified(
           native.callTool.bind(native),
           snapshot,
           name,
@@ -253,7 +253,7 @@ async function runTool(
           signal
         )
       } finally {
-        if (name === 'run_steps' && targets) targets.clicks = undefined
+        if (name === 'run_steps' && targets) targets.candidates = undefined
       }
     }
     if (name === 'verify_state') {

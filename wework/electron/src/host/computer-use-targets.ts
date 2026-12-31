@@ -8,8 +8,15 @@ import {
   windowTools,
   type DesktopWindow,
 } from './computer-use-delivery.js'
-import { matchesPathReturn, openPanelPath, type OpenPanelPath } from './computer-use-open-panel.js'
-import { ClickSnapshot } from './computer-use-clicks.js'
+import {
+  matchesPathReturn,
+  matchesFolderShortcut,
+  openSheet,
+  type OpenSheet,
+  openPanelPath,
+  type OpenPanelPath,
+} from './computer-use-open-panel.js'
+import { ControlSnapshot } from './computer-use-clicks.js'
 import { actionRisk, indexControls, type ComputerUseRisk } from './computer-use-risk.js'
 
 export interface BatchStep {
@@ -27,7 +34,7 @@ type Prepared = {
   args: Args
   pids: number[] | undefined
   risk?: ApprovalRisk
-  navigation?: { target: DesktopWindow; path: OpenPanelPath }
+  navigation?: { target: DesktopWindow; path: OpenPanelPath | OpenSheet }
 }
 type Session = string | undefined
 const discovery = new Set([
@@ -109,6 +116,11 @@ class Snapshots {
     this.byWindow.set(`${window.pid}:${window.window_id}`, snapshot)
   }
 
+  current(window: DesktopWindow) {
+    const id = this.byWindow.get(`${window.pid}:${window.window_id}`)
+    return id ? this.byId.get(id) : undefined
+  }
+
   resolve(token: unknown) {
     const id = tokenSnapshot(token)
     if (!id) throw new Error(invalidToken)
@@ -125,11 +137,14 @@ export const persistentRecording = new Set([
 
 /** Decide app scope before either a preview or a native action can run. */
 export class ComputerUseTargets {
-  clicks?: ClickSnapshot
+  candidates?: ControlSnapshot
   private readonly sessions = new Map<Session, Snapshots>()
   // Each native snapshot owns a distinct window object. Only a token resolved
   // through that session's index can retrieve its control categories.
-  private controls = new WeakMap<DesktopWindow, { tags: Uint8Array; path?: OpenPanelPath }>()
+  private controls = new WeakMap<
+    DesktopWindow,
+    { tags: Uint8Array; path?: OpenPanelPath; sheet?: OpenSheet }
+  >()
 
   prepare(name: string, args: Args, scope?: string): Prepared {
     const prepared = this.prepareAction(name, args, scope)
@@ -195,6 +210,12 @@ export class ComputerUseTargets {
     const target = this.resolve(args, session)
     const controls = this.controls.get(target)
     const risk = actionRisk(name, args, controls?.tags)
+    if (name === 'press_key' && risk === 'unverified' && !('element_token' in args)) {
+      const current = this.sessions.get(session)?.current(target)
+      const sheet = current && this.controls.get(current)?.sheet
+      if (sheet && matchesFolderShortcut(sheet, args, scope))
+        return { args, pids: [target.pid], navigation: { target, path: sheet } }
+    }
     if (
       name === 'press_key' &&
       risk &&
@@ -296,20 +317,23 @@ export class ComputerUseTargets {
     const controls =
       typeof state.snapshot_id === 'string' ? indexControls(state.snapshot_id, elements) : undefined
     if (scope && controls && !result.degraded && process.platform === 'darwin')
-      this.clicks = new ClickSnapshot(window, session, scope, state, controls.tags, args)
+      this.candidates = new ControlSnapshot(window, session, scope, state, controls.tags, args)
     if (controls) {
-      const path =
+      const nativeScope =
         scope &&
         process.platform === 'darwin' &&
         !result.degraded &&
-        controls.pathIndex != null &&
-        controls.pathIndex >= 0 &&
         args.query == null &&
         args.region == null &&
         args.since == null
-          ? openPanelPath(state, controls.pathIndex, scope)
+          ? scope
           : undefined
-      this.controls.set(window, { tags: controls.tags, path })
+      const sheet = nativeScope ? openSheet(state, nativeScope) : undefined
+      const path =
+        nativeScope && controls.pathIndex != null && controls.pathIndex >= 0
+          ? openPanelPath(state, controls.pathIndex, nativeScope)
+          : undefined
+      this.controls.set(window, { tags: controls.tags, path, sheet })
     }
     // Native markdown reads include private structured rows for the risk check only.
     let output: ToolResult | undefined

@@ -33,6 +33,42 @@ export async function verifyComputerUseConversation(
       assert.equal(first.structuredContent?.exists, true)
       await control.command('waitFor', button, { visible: false, timeoutMs })
       assert.equal((await observe()).structuredContent?.exists, true)
+      // A conversation grant must not turn an ordinary window into an Open sheet.
+      if (process.platform === 'darwin') {
+        const read = await request('tools/call', {
+          name: 'get_window_state',
+          arguments: {
+            ...target,
+            tree_format: 'elements',
+            include_screenshot: false,
+            max_depth: 2,
+          },
+        })
+        assert.equal(read.isError, false)
+        const deny = async () => {
+          const prompt = '[data-testid="computer-use-app-prompt"]'
+          await control.command('waitFor', prompt, { visible: true, text: 'press_key', timeoutMs })
+          await control.command('nativePress', '[data-testid="computer-use-app-deny"]', {
+            key: 'Enter',
+          })
+          await control.command('waitFor', prompt, { visible: false, timeoutMs })
+        }
+        await Promise.all([
+          assert.rejects(
+            request('tools/call', {
+              name: 'press_key',
+              arguments: {
+                ...target,
+                key: 'g',
+                modifiers: ['cmd', 'shift'],
+                delivery_mode: 'background',
+              },
+            }),
+            /Executor MCP JSON-RPC request failed/
+          ),
+          deny(),
+        ])
+      }
     }
   )
 }

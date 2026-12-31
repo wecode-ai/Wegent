@@ -750,3 +750,155 @@ test('refreshes only unambiguous native button clicks and stops the batch on a c
   expect(writes).toEqual(['s00000009:0', 's0000000a:0', 's0000000b:0'])
   expect(prompts).toHaveLength(7)
 })
+
+test('rechecks text and checkbox tokens before every background form step', async () => {
+  Object.defineProperty(process, 'platform', { value: 'darwin' })
+  const target = { pid: 11, window_id: 12 }
+  const prompts: unknown[] = []
+  const writes: string[] = []
+  let revision = 0
+  let change = false
+  let checked = false
+  let label = 'Category'
+  function state() {
+    const snapshot_id = 's' + (++revision).toString(16).padStart(8, '0')
+    return {
+      ...target,
+      snapshot_id,
+      ui_tree_revision: revision,
+      coordinate_frame: 'window',
+      elements_complete: true,
+      truncated: false,
+      total_element_count: 3,
+      returned_element_count: 3,
+      elements: [
+        { role: 'AXTextField', label: 'Name' },
+        { role: 'AXTextArea', label: 'Description' },
+        { role: 'AXCheckBox', label, value: checked ? '1' : '0', actions: ['AXPress'] },
+      ].map((row, i) => ({
+        ...row,
+        enabled: true,
+        element_index: i,
+        element_token: snapshot_id + ':' + i,
+        frame: { x: 5, y: 20 * i, w: 100, h: 19 },
+      })),
+    }
+  }
+  const native = async (name: string, json: string) => {
+    const args = JSON.parse(json)
+    if (name === 'get_window_state')
+      return { isError: false, structuredJson: JSON.stringify(state()) }
+    const { click, set_value: field } = args.steps[0]
+    const current = click ?? field
+    expect(current.ui_tree_revision).toBe(revision)
+    expect(current.element_token).toMatch(
+      new RegExp('^s' + revision.toString(16).padStart(8, '0') + ':')
+    )
+    if (click) checked = !checked
+    writes.push(click ? 'toggle' : field.value)
+    if (change) label = 'Publish'
+    return {
+      isError: false,
+      text: 'ok',
+      structuredJson: JSON.stringify({
+        executed: 1,
+        ok: true,
+        steps: [{ ok: true }],
+        observation: { ok: true, state: state() },
+      }),
+    }
+  }
+  const rpc = await startTargetWorker(native, target, 'form', prompts)
+  const batch = async (value: string) => {
+    await rpc('get_window_state')
+    const token = (i: number) => ({
+      element_token: 's' + revision.toString(16).padStart(8, '0') + ':' + i,
+    })
+    return rpc('run_steps', {
+      steps: [
+        { set_value: { ...token(0), value } },
+        { set_value: { ...token(1), value: 'Details' } },
+        ...Array.from({ length: 4 }, () => ({ click: token(2) })),
+      ],
+    })
+  }
+  expect(await batch('Demo')).toMatchObject({ ok: true })
+  expect(writes).toEqual(['Demo', 'Details', 'toggle', 'toggle', 'toggle', 'toggle'])
+  expect(prompts).toEqual([])
+  expect(await batch('line\nbreak')).toMatchObject({ ok: false })
+  expect(prompts).toHaveLength(1)
+  change = true
+  expect(await batch('Next')).toMatchObject({
+    ok: false,
+    error: expect.stringContaining('after 2 completed'),
+  })
+  expect(writes.slice(6)).toEqual(['Next', 'Details'])
+  expect(await batch('Blocked')).toMatchObject({ ok: false })
+  expect(prompts).toHaveLength(2)
+  expect(writes).toHaveLength(8)
+})
+
+test('binds Go to Folder to the same live native Open sheet', async () => {
+  Object.defineProperty(process, 'platform', { value: 'darwin' })
+  const target = { pid: 12, window_id: 50 }
+  const prompts: unknown[] = [],
+    writes: unknown[] = []
+  let panel = 'open-panel',
+    serial = 0
+  const native = async (name: string, json: string) => {
+    if (name !== 'get_window_state') {
+      writes.push(JSON.parse(json))
+      return { isError: false, text: 'ok' }
+    }
+    const snapshot_id = 's' + (++serial).toString(16).padStart(8, '0')
+    return {
+      isError: false,
+      structuredJson: JSON.stringify({
+        ...target,
+        snapshot_id,
+        ui_tree_revision: 4,
+        truncated: false,
+        elements_complete: true,
+        returned_element_count: 1,
+        total_element_count: 1,
+        elements: [
+          {
+            role: 'AXSheet',
+            automation_id: panel,
+            depth: 0,
+            element_index: 0,
+            element_token: snapshot_id + ':0',
+          },
+        ],
+      }),
+    }
+  }
+  const rpc = await startTargetWorker(native, target, 'folder', prompts)
+  const shortcut = { key: 'g', modifiers: ['cmd', 'shift'] }
+  await rpc('get_window_state')
+  expect(await rpc('press_key', shortcut)).toMatchObject({ ok: true })
+  expect(writes).toEqual([
+    { ...target, ...shortcut, ui_tree_revision: 4, delivery_mode: 'background' },
+  ])
+  for (const extra of [
+    { key: 'd' },
+    { modifiers: ['cmd', 'shift', 'ctrl'] },
+    { window_id: 51 },
+    { ui_tree_revision: 5 },
+  ]) {
+    await rpc('get_window_state')
+    expect(await rpc('press_key', { ...shortcut, ...extra })).toMatchObject({ ok: false })
+  }
+  await rpc('get_window_state')
+  expect(await rpc('press_key', shortcut, 'other')).toMatchObject({ ok: false })
+  await rpc('get_window_state')
+  panel = 'save-panel'
+  expect(await rpc('press_key', shortcut)).toMatchObject({
+    ok: false,
+    error: expect.stringContaining('changed'),
+  })
+  await rpc('get_window_state')
+  expect(await rpc('press_key', shortcut)).toMatchObject({ ok: false })
+  expect(prompts).toHaveLength(6)
+  expect(writes).toHaveLength(1)
+})

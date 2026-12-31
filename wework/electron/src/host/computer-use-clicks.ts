@@ -4,7 +4,13 @@ import { batchSteps, exactWindow, objectArgs, type DesktopWindow } from './compu
 import { actionRisk, indexControls } from './computer-use-risk.js'
 
 type Args = Record<string, unknown>
-type Button = { index: number; signature: string; point?: { x: number; y: number; bounds: Frame } }
+type Control = {
+  tool: 'click' | 'set_value'
+  value?: string
+  index: number
+  signature: string
+  point?: { x: number; y: number; bounds: Frame }
+}
 type Frame = { x: number; y: number; w: number; h: number }
 type Read = (name: string, json: string, options?: { signal: AbortSignal }) => Promise<ToolResult>
 
@@ -22,7 +28,7 @@ function frame(value: unknown): value is Frame {
   )
 }
 
-// Only a complete, window-local native tree can establish a button identity.
+// Only a complete, window-local native tree can establish a control identity.
 // Keep no labels or screenshots after the observation.
 function complete(
   state: Args,
@@ -47,31 +53,38 @@ function complete(
   )
 }
 
-function button(row: Args, index: number, snapshot: string, tags: Uint8Array): Button | undefined {
+function control(
+  row: Args,
+  index: number,
+  snapshot: string,
+  tags: Uint8Array
+): Control | undefined {
+  const edit = row.role === 'AXTextField' || row.role === 'AXTextArea'
+  const toggle = row.role === 'AXCheckBox'
+  const tool = edit ? 'set_value' : 'click'
   if (
     row.element_index !== index ||
     row.element_token !== snapshot + ':' + index ||
-    row.role !== 'AXButton' ||
+    (!edit && !toggle && row.role !== 'AXButton') ||
     row.enabled !== true ||
     !frame(row.frame) ||
-    typeof row.label !== 'string' ||
-    !row.label.trim() ||
+    (!edit && (typeof row.label !== 'string' || !row.label.trim())) ||
     row.subrole != null ||
-    !Array.isArray(row.actions) ||
-    !row.actions.includes('AXPress') ||
-    actionRisk('click', { element_token: row.element_token }, tags)
+    (!edit && (!Array.isArray(row.actions) || !row.actions.includes('AXPress'))) ||
+    actionRisk(tool, { element_token: row.element_token, value: '' }, tags)
   )
     return
   const { x, y, w, h } = row.frame
   const signature = createHash('sha256')
     .update(
       JSON.stringify([
+        row.role,
         row.label,
         row.title,
         row.automation_id,
         row.parent_index,
-        row.value,
-        row.value_description,
+        toggle ? null : row.value,
+        toggle ? null : row.value_description,
         x,
         y,
         w,
@@ -79,7 +92,7 @@ function button(row: Args, index: number, snapshot: string, tags: Uint8Array): B
       ])
     )
     .digest('hex')
-  return { index, signature }
+  return { index, signature, tool }
 }
 
 function boundsOf(state: Args) {
@@ -111,6 +124,14 @@ function geometry(rows: unknown[]) {
   return areas
 }
 
+const fieldKeys = new Set([
+  'pid',
+  'window_id',
+  'element_token',
+  'value',
+  'session',
+  'ui_tree_revision',
+])
 const plain = new Set([
   'pid',
   'window_id',
@@ -134,11 +155,13 @@ const batch = new Set([
   'observe',
 ])
 
-/** A candidate is never authority to click. Re-read and match before each dispatch. */
-export class ClickSnapshot {
-  private readonly buttons = new Map<string, Button>()
+/** A candidate is never authority to write. Re-read and match before each dispatch. */
+export class ControlSnapshot {
+  private readonly fields = new Map<string, Control>()
+  private readonly revision: unknown
+  private readonly controls = new Map<string, Control>()
   private pixels?: { bounds: Frame; width: number; height: number; areas: Frame[] }
-  private readonly byIndex = new Map<number, Button>()
+  private readonly byIndex = new Map<number, Control>()
   constructor(
     readonly target: DesktopWindow,
     readonly session: unknown,
@@ -149,6 +172,7 @@ export class ClickSnapshot {
   ) {
     if (!complete(state, target) || args.query != null || args.region != null || args.since != null)
       return
+    this.revision = state.ui_tree_revision
     const bounds = boundsOf(state)
     const width = state.screenshot_width
     const height = state.screenshot_height
@@ -168,15 +192,16 @@ export class ClickSnapshot {
     }
     for (const [i, row] of state.elements.entries()) {
       if (!objectArgs(row)) continue
-      const candidate = button(row, i, state.snapshot_id, tags)
-      if (candidate) {
-        this.buttons.set(state.snapshot_id + ':' + i, candidate)
-        this.byIndex.set(i, candidate)
+      const candidate = control(row, i, state.snapshot_id, tags)
+      if (candidate?.tool === 'set_value') this.fields.set(state.snapshot_id + ':' + i, candidate)
+      else if (candidate) {
+        this.controls.set(state.snapshot_id + ':' + i, candidate)
+        if (row.role === 'AXButton') this.byIndex.set(i, candidate)
       }
     }
   }
 
-  private match(args: Args, points?: Map<string, Button>) {
+  private match(args: Args, points?: Map<string, Control>) {
     if (
       Object.keys(args).some(key => !plain.has(key)) ||
       (args.delivery_mode ?? 'background') !== 'background' ||
@@ -186,7 +211,7 @@ export class ClickSnapshot {
     )
       return
     if (typeof args.element_token === 'string' && !('x' in args || 'y' in args))
-      return this.buttons.get(args.element_token)
+      return this.controls.get(args.element_token)
     const p = this.pixels
     if (
       !p ||
@@ -235,21 +260,45 @@ export class ClickSnapshot {
       !same(exactWindow(args))
     )
       return
-    const clicks: Button[] = []
-    const repeated = new Map<string, Button>()
+    const candidates: Control[] = []
+    const repeated = new Map<string, Control>()
     for (const [tool, step] of batchSteps(args)) {
-      if (tool !== 'click' || (('pid' in step || 'window_id' in step) && !same(exactWindow(step))))
+      if (
+        (('pid' in step || 'window_id' in step) && !same(exactWindow(step))) ||
+        ('session' in step && step.session !== this.session)
+      )
         return
+      if (tool === 'set_value') {
+        const { element_token: token, value } = step
+        if (
+          typeof token !== 'string' ||
+          typeof value !== 'string' ||
+          /[\r\n\u2028\u2029]/u.test(value) ||
+          Object.keys(step).some(key => !fieldKeys.has(key)) ||
+          ('ui_tree_revision' in step && step.ui_tree_revision !== this.revision)
+        )
+          return
+        const field = this.fields.get(token)
+        if (!field) return
+        candidates.push({ ...field, value })
+        continue
+      }
+      if (tool !== 'click') return
       const candidate = this.match(step, repeated)
       if (!candidate) return
-      clicks.push(candidate)
+      candidates.push(candidate)
     }
-    return clicks
+    return candidates
   }
 }
 
 const observation = { tree_format: 'elements', include_screenshot: false, max_elements: 512 }
-function revalidate(state: unknown, snapshot: ClickSnapshot, expected: Button, filtered: boolean) {
+function revalidate(
+  state: unknown,
+  snapshot: ControlSnapshot,
+  expected: Control,
+  filtered: boolean
+) {
   const { target, session } = snapshot
   if (!objectArgs(state) || !complete(state, target, filtered)) return
   const point = expected.point
@@ -274,7 +323,7 @@ function revalidate(state: unknown, snapshot: ClickSnapshot, expected: Button, f
   const tags = indexControls(state.snapshot_id, [row])?.tags
   if (
     !tags ||
-    button(row, expected.index, state.snapshot_id, tags)?.signature !== expected.signature
+    control(row, expected.index, state.snapshot_id, tags)?.signature !== expected.signature
   )
     return
   return {
@@ -282,17 +331,19 @@ function revalidate(state: unknown, snapshot: ClickSnapshot, expected: Button, f
     session,
     element_token: row.element_token,
     ui_tree_revision: state.ui_tree_revision,
-    delivery_mode: 'background',
+    ...(expected.tool === 'set_value'
+      ? { value: expected.value }
+      : { delivery_mode: 'background' }),
   }
 }
 
 // Never retry a partially delivered batch. Preserve its original observation and step order.
-export async function clickVerified(
+export async function dispatchVerified(
   read: Read,
-  snapshot: ClickSnapshot,
+  snapshot: ControlSnapshot,
   name: string,
   args: Args,
-  clicks: Button[],
+  candidates: Control[],
   signal: AbortSignal
 ) {
   const initial = await read(
@@ -301,29 +352,32 @@ export async function clickVerified(
     { signal }
   )
   if (initial.isError !== false || initial.degraded || !initial.structuredJson)
-    throw new Error('Cannot verify click target. Read this window again.')
+    throw new Error('Cannot verify control target. Read this window again.')
   const first: unknown = JSON.parse(initial.structuredJson)
   let state = first
   let filtered = false
   const steps: Args[] = []
-  for (const [index, expected] of clicks.entries()) {
+  for (const [index, expected] of candidates.entries()) {
     signal.throwIfAborted()
     const current = revalidate(state, snapshot, expected, filtered)
     if (!current)
       throw new Error(
-        `Click target changed or could not be verified after ${index} completed step(s). Read this window again before continuing.`
+        `Control target changed or could not be verified after ${index} completed step(s). Read this window again before continuing.`
       )
     if (name === 'click') return read('click', JSON.stringify(current))
-    const last = index === clicks.length - 1
+    const last = index === candidates.length - 1
     // Native run_steps can return the next control in the same trip. Keep
     // the full geometry for coordinates, and never retain query text across calls.
-    const next = clicks[index + 1]
+    const next = candidates[index + 1]
     const row =
       next && !next.point && objectArgs(first) && Array.isArray(first.elements)
         ? first.elements[next.index]
         : undefined
     const query =
-      objectArgs(row) && typeof row.label === 'string' && !row.label.includes('|')
+      next?.tool === 'click' &&
+      objectArgs(row) &&
+      typeof row.label === 'string' &&
+      !row.label.includes('|')
         ? row.label
         : undefined
     filtered = query !== undefined
@@ -331,8 +385,8 @@ export async function clickVerified(
       'run_steps',
       JSON.stringify({
         ...args,
-        steps: [{ click: current }],
-        // Native observations default to a diff that omits unchanged buttons.
+        steps: [{ [expected.tool]: current }],
+        // Native observations default to a diff that omits unchanged controls.
         observe: last ? args.observe : { ...observation, query, since: null },
       })
     )
@@ -345,7 +399,7 @@ export async function clickVerified(
       !objectArgs(report.steps[0])
     )
       throw new Error(
-        `Unexpected click result at step ${index + 1}. Check the window before continuing.`
+        `Unexpected step result at step ${index + 1}. Check the window before continuing.`
       )
     const step = report.steps[0]
     steps.push({ ...step, index })
@@ -362,16 +416,18 @@ export async function clickVerified(
     const structuredJson = JSON.stringify({
       ...report,
       steps,
-      total: clicks.length,
+      total: candidates.length,
       executed: index + report.executed,
       failed_step: failed ? index : null,
     })
     const text = [
-      `run_steps: ${failed ? index : steps.length}/${clicks.length} steps ok`,
-      ...steps.map((s, i) => `${i + 1}. click ${s.ok ? 'ok' : 'failed'}: ${s.message}`),
+      `run_steps: ${failed ? index : steps.length}/${candidates.length} steps ok`,
+      ...steps.map(
+        (s, i) => `${i + 1}. ${candidates[i].tool} ${s.ok ? 'ok' : 'failed'}: ${s.message}`
+      ),
       ...result.text.split('\n').slice(2),
     ].join('\n')
     return { ...result, isError: failed, structuredJson, rawJson: structuredJson, text }
   }
-  throw new Error('Empty click batch')
+  throw new Error('Empty verified batch')
 }

@@ -70,7 +70,44 @@ export function openPanelPath(state: Args, index: number, scope: string) {
   const field = pathField(state.elements, state.snapshot_id, index)
   if (field) return { ...field, revision, scope }
 }
+export function openSheet(state: Args, scope: string) {
+  const root = Array.isArray(state.elements) && state.elements[0]
+  if (
+    !objectArgs(root) ||
+    root.role !== 'AXSheet' ||
+    root.automation_id !== 'open-panel' ||
+    root.depth !== 0 ||
+    root.element_index !== 0 ||
+    root.element_token !== state.snapshot_id + ':0' ||
+    root.in_web_content ||
+    root.subrole != null ||
+    state.degraded ||
+    typeof state.ui_tree_revision !== 'number' ||
+    !Number.isSafeInteger(state.ui_tree_revision)
+  )
+    return
+  return { scope, revision: state.ui_tree_revision }
+}
+export type OpenSheet = NonNullable<ReturnType<typeof openSheet>>
 export type OpenPanelPath = NonNullable<ReturnType<typeof openPanelPath>>
+
+export function matchesFolderShortcut(panel: OpenSheet, args: Args, scope?: string) {
+  const modifiers = args.modifiers
+  return (
+    scope === panel.scope &&
+    args.delivery_mode === 'background' &&
+    typeof args.key === 'string' &&
+    ((/^g$/i.test(args.key) &&
+      Array.isArray(modifiers) &&
+      modifiers.length === 2 &&
+      modifiers.includes('cmd') &&
+      modifiers.includes('shift')) ||
+      (/^(cmd\+shift|shift\+cmd)\+g$/i.test(args.key) && modifiers === undefined)) &&
+    !('element_token' in args) &&
+    (args.ui_tree_revision === undefined || args.ui_tree_revision === panel.revision) &&
+    Object.keys(args).every(key => keys.has(key))
+  )
+}
 
 export function matchesPathReturn(path: OpenPanelPath, args: Args, scope?: string) {
   return (
@@ -89,7 +126,7 @@ export async function navigateOpenPanel(
   call: (name: string, json: string, options?: { signal: AbortSignal }) => Promise<ToolResult>,
   target: DesktopWindow,
   session: unknown,
-  path: OpenPanelPath,
+  path: OpenPanelPath | OpenSheet,
   signal: AbortSignal
 ) {
   const result = await call(
@@ -100,7 +137,7 @@ export async function navigateOpenPanel(
       tree_format: 'elements',
       include_screenshot: false,
       max_elements: 512,
-      max_depth: 3,
+      max_depth: 'digest' in path ? 3 : 2,
     }),
     { signal }
   )
@@ -126,6 +163,31 @@ export async function navigateOpenPanel(
     state.ui_tree_revision !== path.revision
   )
     throw new Error(changed)
+  if (!('digest' in path)) {
+    if (
+      !openSheet(state, path.scope) ||
+      state.elements.some(
+        (row, i) =>
+          !objectArgs(row) ||
+          row.element_index !== i ||
+          row.element_token !== state.snapshot_id + ':' + i ||
+          (i > 0 && row.role === 'AXSheet')
+      )
+    )
+      throw new Error(changed)
+    signal.throwIfAborted()
+    return call(
+      'press_key',
+      JSON.stringify({
+        ...target,
+        session,
+        delivery_mode: 'background',
+        key: 'g',
+        modifiers: ['cmd', 'shift'],
+        ui_tree_revision: path.revision,
+      })
+    )
+  }
   let token: unknown
   for (const [i, row] of state.elements.entries()) {
     if (
