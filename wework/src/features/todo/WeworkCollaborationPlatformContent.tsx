@@ -366,23 +366,10 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
     String(props.activeProjectRef?.projectId) === DEFAULT_WORK_ITEM_PROJECT_ID
       ? null
       : (props.activeProjectRef ?? null)
-  const [navigationOwner, setNavigationOwner] = useState(() => ({
+  const createNavigationOwner = () => ({
     scope: templateScope,
-    source: createWeworkPlatformNavigation({
-      api: null,
-      activeProject,
-      focusedItemId: props.focusedItemId,
-      focusedCommentId: props.focusedCommentId,
-      focusedCommentRequestKey: props.focusedCommentRequestKey,
-      onActiveProjectChange: props.onActiveProjectChange,
-      startupActive: props.startupActive,
-    }),
-  }))
-  let currentNavigation = navigationOwner
-  if (navigationOwner.scope !== templateScope) {
-    currentNavigation = {
-      scope: templateScope,
-      source: createWeworkPlatformNavigation({
+    source: createWeworkPlatformNavigation(
+      {
         api: null,
         activeProject,
         focusedItemId: props.focusedItemId,
@@ -390,8 +377,14 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
         focusedCommentRequestKey: props.focusedCommentRequestKey,
         onActiveProjectChange: props.onActiveProjectChange,
         startupActive: props.startupActive,
-      }),
-    }
+      },
+      props.projectContentRoute
+    ),
+  })
+  const [navigationOwner, setNavigationOwner] = useState(createNavigationOwner)
+  let currentNavigation = navigationOwner
+  if (navigationOwner.scope !== templateScope) {
+    currentNavigation = createNavigationOwner()
     setNavigationOwner(currentNavigation)
   }
   const navigation = currentNavigation.source
@@ -469,8 +462,11 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
   const setLocation: Dispatch<SetStateAction<CollaborationPlatformLocation>> = next => {
     const current = navigation.getSnapshot().location
     const target = typeof next === 'function' ? next(current) : next
-    if (target.projectId && target.projectId !== current.projectId) navigation.navigate(target)
-    else navigation.updateLocation(target)
+    if (target.projectId && target.projectId === current.projectId) {
+      navigation.updateLocation(target)
+    } else {
+      navigation.navigate(target)
+    }
   }
   const navigatePlatform = useCallback<typeof navigation.navigate>(
     (...args) => {

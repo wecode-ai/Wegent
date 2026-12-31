@@ -2,7 +2,8 @@ import {
   openWorkspaceTool,
   type SidebarToolPlacement as Placement,
 } from '@/features/workspace-tabs/workspaceTools'
-import { memo, type ReactNode, useCallback, useContext, useState } from 'react'
+import { memo, type MouseEvent, type ReactNode, useCallback, useContext, useState } from 'react'
+import { useOpenSidebarPage } from '@/features/workspace-tabs/useOpenSidebarPage'
 import { Ellipsis } from 'lucide-react'
 import { Popover, PopoverContent, PopoverTrigger } from '@wegent/collaboration/controls/Popover'
 import { controlPopup } from '@wegent/collaboration/controls/recipes'
@@ -38,6 +39,7 @@ function SidebarTool({
 }) {
   const { t } = useTranslation('common')
   const readTabs = useWorkspaceTabsReader()
+  const openPage = useOpenSidebarPage()
   const actions = useContext(SidebarToolActionsContext)
   const {
     devices,
@@ -85,7 +87,13 @@ function SidebarTool({
     )
   }
 
-  const activate = () => {
+  const activate = (event: MouseEvent) => {
+    const path = item.path
+    if (path && openPage(event, () => ({ contentRoute: path, title }))) {
+      close?.()
+      return
+    }
+    if (event.type === 'contextmenu') return
     const localAction = actions?.get(item.id)
     if (localAction) {
       close?.()
@@ -117,6 +125,7 @@ function SidebarTool({
         aria-label={title}
         tooltip={labeled ? undefined : title}
         onClick={activate}
+        onContextMenu={activate}
         onPointerEnter={prefetch}
       >
         {icon}
@@ -133,6 +142,7 @@ function SidebarTool({
       testId={placement === 'menu' && hasShortcut ? `sidebar-more-${testId}` : testId}
       selected={selected}
       onClick={activate}
+      onContextMenu={activate}
       onPointerEnter={prefetch}
     />
   )

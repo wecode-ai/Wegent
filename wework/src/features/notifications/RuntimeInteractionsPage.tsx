@@ -4,6 +4,7 @@ import { useIsDesktop } from '@/hooks/useIsDesktop'
 import { useTranslation } from '@/hooks/useTranslation'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
 import { cn } from '@/lib/utils'
+import { useOpenSidebarPage } from '@/features/workspace-tabs/useOpenSidebarPage'
 import { DesktopViewNavigation } from '@/components/layout/DesktopViewNavigation'
 import { DesktopSidebarNavItem } from '@/components/layout/DesktopSidebarPrimitives'
 import { SidebarSearchButton } from '@/components/layout/SidebarSearchButton'
@@ -41,6 +42,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type MouseEvent,
 } from 'react'
 import { InteractionDraftRecovery } from './InteractionDraftRecovery'
 import { INTERACTION_HISTORY_LIMIT } from './interactionStorage'
@@ -267,15 +269,25 @@ export function RuntimeInteractionsPage({
       page.finishDismiss()
     }
   }
-  const selectRow = useCallback(
-    (id: string) => {
-      setSelected(id)
-      setContextRowId(null)
-      setDiscussionId(null)
-      setShowList(false)
-    },
-    [setSelected, setShowList]
-  )
+  const openPage = useOpenSidebarPage()
+  const selectRow = useStableEvent((id: string, event: MouseEvent) => {
+    if (
+      openPage(event, () => {
+        const entry = byId.get(id)
+        if (!entry) return
+        const url = originalUrl(entry)
+        if (!url) return
+        const title = entry.projectAction ? entry.question : entry.title
+        return { title, open: target => openWeworkScheme(url, { target, title }) }
+      }) ||
+      event.type === 'contextmenu'
+    )
+      return
+    setSelected(id)
+    setContextRowId(null)
+    setDiscussionId(null)
+    setShowList(false)
+  })
   const dismissRow = useStableEvent((id: string) => {
     const entry = byId.get(id)
     if (entry) void dismissRows([entry])

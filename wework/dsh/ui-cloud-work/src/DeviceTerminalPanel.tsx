@@ -1,8 +1,9 @@
 import { RemoteTerminal } from '@/components/layout/workspace-panels/WorkspacePanelViews'
-import { useMemo } from 'react'
+import { useCallback, useMemo, useRef } from 'react'
 import { Terminal, X } from 'lucide-react'
 import type { DeviceInfo, DeviceSessionResponse } from '@/types/devices'
 import { createSettingsRemoteTerminalClientFactory } from '@/components/settings/settings-cloud-api'
+import { closeRemoteTerminal } from '@/lib/remote-terminal-socket'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 import { useTranslation } from '@/hooks/useTranslation'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
@@ -24,20 +25,37 @@ export function DeviceTerminalPanel({
   const cloudConnection = useOptionalCloudConnection()
   const displayName = deviceDisplayName(terminal.device)
   const terminalSession = terminal.session
-  const remoteTerminalClientFactory = useMemo(
-    () =>
-      cloudConnection.isConnected &&
-      cloudConnection.socketBaseUrl &&
-      cloudConnection.socketPath &&
-      cloudConnection.token
-        ? createSettingsRemoteTerminalClientFactory(cloudConnection)
-        : null,
-    [cloudConnection]
+  const { isConnected, socketBaseUrl, socketPath, token } = cloudConnection
+  const client = useMemo(() => {
+    if (!isConnected || !socketBaseUrl || !socketPath || !token) return null
+    const createClient = createSettingsRemoteTerminalClientFactory({
+      isConnected,
+      socketBaseUrl,
+      socketPath,
+      token,
+    })
+    return createClient(terminalSession.session_id)
+  }, [isConnected, socketBaseUrl, socketPath, token, terminalSession.session_id])
+  const mountedClient = useRef<typeof client>(null)
+  const bind = useCallback(
+    (element: HTMLElement | null) => {
+      if (!element || !client) return
+      mountedClient.current = client
+      return () => {
+        mountedClient.current = null
+        // A synchronous React ref replay keeps the same session.
+        queueMicrotask(() => {
+          if (mountedClient.current !== client) closeRemoteTerminal(client)
+        })
+      }
+    },
+    [client]
   )
 
-  if (!remoteTerminalClientFactory) return null
+  if (!client) return null
   return (
     <section
+      ref={bind}
       data-testid="settings-device-terminal-panel"
       className="mt-3 flex h-[360px] min-h-0 flex-col overflow-hidden rounded-lg border border-border bg-background"
     >
@@ -61,11 +79,7 @@ export function DeviceTerminalPanel({
         </ControlButton>
       </div>
       <div className="min-h-0 flex-1">
-        <RemoteTerminal
-          sessionId={terminalSession.session_id}
-          clientFactory={remoteTerminalClientFactory}
-          active
-        />
+        <RemoteTerminal sessionId={terminalSession.session_id} client={client} active />
       </div>
     </section>
   )

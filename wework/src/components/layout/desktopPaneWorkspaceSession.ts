@@ -34,7 +34,7 @@ import type {
   DesktopPaneWorkspaceState,
   DesktopPaneWorkspaceSnapshot,
 } from './desktopPaneWorkspaceState'
-import type { BottomPanelRenderContext } from './desktopWorkbenchPaneTypes'
+import type { WorkspacePanelRenderContext } from './desktopWorkbenchPaneTypes'
 import {
   isRightWorkspaceBrowserTab,
   isRightWorkspaceTerminalTab,
@@ -78,7 +78,7 @@ export interface DesktopPaneWorkspaceInput
   startupSurfaceSource: string
   observeQuestion?: () => () => void
   paneMessages: WorkbenchMessage[]
-  activeBottomPanelContext: BottomPanelRenderContext
+  activePanelContext: WorkspacePanelRenderContext
   environmentInfoDocked: boolean
   environmentInfoLayoutRightPanelOpen: boolean
   setEnvironmentInfoOpen(open: boolean): void
@@ -192,8 +192,8 @@ export function createDesktopPaneWorkspaceSession(
       value.ownershipKey,
       value.paneKey,
       value.currentRuntimeTask,
-      value.activeBottomPanelContext.currentProject?.id,
-      value.activeBottomPanelContext.workspaceTarget,
+      value.activePanelContext.currentProject?.id,
+      value.activePanelContext.workspaceTarget,
     ])
   let previousReady = false
   let previousReadySource: string | null = null
@@ -272,9 +272,9 @@ export function createDesktopPaneWorkspaceSession(
         return input?.paneMessages ?? []
       },
     },
-    activeBottomPanelContextRef: {
+    activePanelContextRef: {
       get current() {
-        return inputs().activeBottomPanelContext
+        return inputs().activePanelContext
       },
     },
     extensionStateListenersRef: { current: new Set<() => void>() },
@@ -567,10 +567,8 @@ export function createDesktopPaneWorkspaceSession(
             current &&
             current.deviceId === task.deviceId &&
             current.taskId === task.taskId &&
-            resolveLocalWorkbenchDeviceId(
-              accepted.activeBottomPanelContext.devices,
-              task.deviceId
-            ) === deviceId &&
+            resolveLocalWorkbenchDeviceId(accepted.activePanelContext.devices, task.deviceId) ===
+              deviceId &&
             issueContext(current) === issueContext(task)
           )
         },

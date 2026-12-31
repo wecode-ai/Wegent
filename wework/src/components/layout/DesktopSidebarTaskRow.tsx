@@ -13,7 +13,6 @@ import {
 } from './pendingRuntimeTaskArchives'
 import { SidebarTaskRenameContext } from './sidebarTaskRenameContext'
 import {
-  AppWindow,
   Archive,
   ArrowDown,
   ArrowUp,
@@ -27,7 +26,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react'
-import type { ReactNode } from 'react'
+import type { MouseEvent, ReactNode } from 'react'
 import {
   createContext,
   memo,
@@ -55,7 +54,11 @@ import { WorkbenchQueueActionsContext } from '@/features/workbench/workbenchCont
 import { getRuntimeTaskThreadId } from '@/features/workbench/workbenchRuntimeHelpers'
 
 import { buildRuntimeTaskRoute } from '@/lib/navigation'
-import { openWorkspaceRouteWindow } from '@/features/workspace-tabs/workspaceWindow'
+import {
+  pageMenuItems,
+  useOpenSidebarPage,
+  type PageTarget,
+} from '@/features/workspace-tabs/useOpenSidebarPage'
 
 import { useTranslation } from '@/hooks/useTranslation'
 
@@ -369,20 +372,19 @@ const RuntimeTaskRowContent = memo(function RuntimeTaskRowContent({
   const persistedMarked = controlledMarked ?? task.pinned ?? false
   const marked =
     optimisticMarked?.base === persistedMarked ? optimisticMarked.value : persistedMarked
-  const handleOpen = () => {
+  const openSidebarPage = useOpenSidebarPage()
+  const page = () => ({
+    kind: 'task' as const,
+    contentRoute: buildRuntimeTaskRoute(taskAddress),
+    title: task.title,
+    onWindowError: () => workbench?.setWorkbenchError(t('workbench.conversation_window_failed')),
+  })
+  const handleOpen = (event: MouseEvent | PageTarget) => {
     if (disabled) return
-    onMarkRuntimeTaskRead?.(taskAddress)
+    if (event !== 'window') onMarkRuntimeTaskRead?.(taskAddress)
+    if (openSidebarPage(event, page) || typeof event === 'string') return
     void onOpenRuntimeTask?.(taskAddress)
     onAfterOpen?.()
-  }
-  const handleOpenInNewWindow = () => {
-    if (disabled) return
-    void openWorkspaceRouteWindow('task', buildRuntimeTaskRoute(taskAddress), task.title).catch(
-      error => {
-        console.error('Failed to open conversation window', error)
-        workbench?.setWorkbenchError(t('workbench.conversation_window_failed'))
-      }
-    )
   }
   const toggleTaskPinned = async () => {
     if (!workspace.available || !threadId || !onSetRuntimeTaskPinned) return
@@ -535,7 +537,7 @@ const RuntimeTaskRowContent = memo(function RuntimeTaskRowContent({
           onClick={event => {
             if (event.detail > 1 || !event.currentTarget.contains(event.target as Node)) return
             if ((event.target as Element).closest('button, a, input, [role="button"]')) return
-            handleOpen()
+            handleOpen(event)
           }}
           onContextMenu={event => {
             event.preventDefault()
@@ -548,7 +550,7 @@ const RuntimeTaskRowContent = memo(function RuntimeTaskRowContent({
             )
             if (interactive && !interactive.hasAttribute('data-sidebar-task-open')) return
             event.stopPropagation()
-            handleOpenInNewWindow()
+            handleOpen('window')
           }}
           className={cn(
             'runtime-task-row relative flex min-w-0 items-center rounded-[10px] pr-2 leading-5',
@@ -582,7 +584,7 @@ const RuntimeTaskRowContent = memo(function RuntimeTaskRowContent({
             disabled={disabled}
             onClick={event => {
               event.stopPropagation()
-              if (event.detail <= 1) handleOpen()
+              if (event.detail <= 1) handleOpen(event)
             }}
             className="flex h-full min-h-0 min-w-0 flex-1 items-center rounded-lg bg-transparent p-0 text-left text-inherit disabled:opacity-100"
           >
@@ -737,13 +739,12 @@ const RuntimeTaskRowContent = memo(function RuntimeTaskRowContent({
           setMovePending={setMovePending}
           movePendingRef={movePendingRef}
           beforeProject={[
-            {
-              label: t('workbench.workspace_tab_open_new_window'),
-              icon: AppWindow,
-              testId: `runtime-local-task-menu-open-new-window-${task.taskId}`,
-              disabled,
-              onSelect: handleOpenInNewWindow,
-            },
+            ...pageMenuItems(
+              t,
+              handleOpen,
+              target => `runtime-local-task-menu-open-new-${target}-${task.taskId}`,
+              disabled
+            ),
             ...(queueActions
               ? [
                   {
