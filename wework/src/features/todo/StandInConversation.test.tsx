@@ -176,3 +176,17 @@ it.each([
     expect(new Set(catalog.mock.calls.map(([deviceId]) => deviceId))).toEqual(new Set(['local']))
   }
 )
+
+it('allows a reopened shared Codex chat to switch to the saved Claude profile', async () => {
+  renderConversation(
+    'gpt-own',
+    [nativeModel('gpt-own'), nativeModel('claude-own', 'claude_code', 'anthropic')],
+    'claude_code',
+    { scope: 'shared:2:assistant:test' }
+  )
+  await waitFor(() => {
+    expect(panelProps().initialAddress).toBeTruthy()
+    expect(panelProps().modelControls?.selectedModel?.modelId).toBe('claude-own')
+  })
+  expect(panelProps().allowExecutionToolSwitch).toBe(true)
+})

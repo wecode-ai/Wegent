@@ -267,11 +267,11 @@ export function StandInConversation({
     sameConversationActiveModelState
   )
   // Only the primary assistant can switch tools; the Executor rejects other tools' models here.
-  const boundRuntime =
-    roleId || scope?.startsWith('team:')
-      ? ((findRuntimeProvider(address?.runtime) ?? getRuntimeProviderByShell(shellType))?.id ??
-        settings?.model?.runtime)
-      : undefined
+  const allowExecutionToolSwitch = !roleId && !scope?.startsWith('team:')
+  const boundRuntime = !allowExecutionToolSwitch
+    ? ((findRuntimeProvider(address?.runtime) ?? getRuntimeProviderByShell(shellType))?.id ??
+      settings?.model?.runtime)
+    : undefined
   const modelControls = useStandInConversationModel(
     services ?? workbench?.services,
     {
@@ -567,7 +567,7 @@ export function StandInConversation({
         externalProjects={isPrimaryConversation ? externalProjects : undefined}
         markReadWhenActive
         nativeConversation
-        allowExecutionToolSwitch={scope === 'collaboration' || isPrimaryConversation}
+        allowExecutionToolSwitch={allowExecutionToolSwitch}
         runtimeContext={
           definition ? { assistantPrompt: definition.ghost.spec.systemPrompt } : undefined
         }

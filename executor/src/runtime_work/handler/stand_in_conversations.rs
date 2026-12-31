@@ -735,7 +735,7 @@ impl RuntimeWorkRpcHandler {
         let requested = conversation_runner_model(&options["runnerModel"])?;
         let explicit_provider = string_field(&options["modelOptions"], "providerInstanceId");
         // Primary chats share the profile binding but keep separate conversation identities.
-        let primary_chat = role_id.is_none() && (scope.is_null() || scope == "collaboration");
+        let primary_chat = role_id.is_none() && team.is_none();
         let profile_model = (!activity && primary_chat && options["modelId"].is_null())
             .then_some(&personal["primary"]["model"]);
         let requested_runtime = requested
