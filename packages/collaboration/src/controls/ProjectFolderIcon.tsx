@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import { Icon, type IconNode } from 'lucide-react'
 import { isGitWorkspaceProject } from '@wegent/chat-core/project-classification'
 import { activityClassNames as cn } from '../issue-detail/activityClassNames'
@@ -63,7 +64,7 @@ interface ProjectFolderIconProps {
   open?: boolean
 }
 
-export function ProjectFolderIcon({
+export const ProjectFolderIcon = memo(function ProjectFolderIcon({
   project,
   className,
   testId,
@@ -120,4 +121,4 @@ export function ProjectFolderIcon({
       />
     </span>
   )
-}
+})

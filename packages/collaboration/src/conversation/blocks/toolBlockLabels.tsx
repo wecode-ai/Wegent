@@ -1,5 +1,15 @@
 import { Clock3, File, Image as ImageIcon, Pencil, Search, SquareTerminal, Wrench } from "lucide-react";
 import type { CollaborationTranslate } from "../../i18n";
+
+// Hoist constant icon elements so streaming tool-block renders avoid per-call allocations.
+const TERMINAL_ICON = <SquareTerminal className="h-4 w-4" strokeWidth={1.5} />;
+const FILE_ICON = <File className="h-4 w-4" strokeWidth={1.5} />;
+const PENCIL_ICON = <Pencil className="h-4 w-4" strokeWidth={1.5} />;
+const SEARCH_ICON = <Search className="h-4 w-4" strokeWidth={1.7} />;
+const IMAGE_ICON = <ImageIcon className="h-4 w-4" strokeWidth={1.7} />;
+const WRENCH_GUIDANCE_ICON = <Wrench className="h-4 w-4" strokeWidth={1.5} />;
+const WRENCH_GENERIC_ICON = <Wrench className="h-4 w-4" strokeWidth={1.7} />;
+const CLOCK_ICON = <Clock3 className="h-4 w-4" strokeWidth={1.7} />;
 import type { ToolBlock } from "./types";
 import {
   getToolActivityFilePaths,
@@ -45,7 +55,7 @@ export function getBlockLabel(
   const state = toolState(block);
   if (isNodeReplToolName(name)) {
     return {
-      icon: <SquareTerminal className="h-4 w-4" strokeWidth={1.5} />,
+      icon: TERMINAL_ICON,
       label: toolLabel(translate, `javascript_${state}`),
     };
   }
@@ -60,13 +70,13 @@ export function getBlockLabel(
             ? toolLabel(translate, "file_count", { count: paths.length })
             : toolLabel(translate, "file_fallback");
       return {
-        icon: <File className="h-4 w-4" strokeWidth={1.5} />,
+        icon: FILE_ICON,
         label: toolLabel(translate, `read_${state}`, { name: target }),
       };
     }
     if (activityKind === "search") {
       return {
-        icon: <Search className="h-4 w-4" strokeWidth={1.7} />,
+        icon: SEARCH_ICON,
         label: toolLabel(translate, `search_${state}`),
       };
     }
@@ -75,38 +85,38 @@ export function getBlockLabel(
       ? truncate(unwrapShellCommand(command).split("\n")[0], 40)
       : block.toolName;
     return {
-      icon: <SquareTerminal className="h-4 w-4" strokeWidth={1.5} />,
+      icon: TERMINAL_ICON,
       label: toolLabel(translate, `command_${state}`, { name: shortCmd }),
     };
   }
   if (isFileCreateToolName(name)) {
     return {
-      icon: <File className="h-4 w-4" strokeWidth={1.5} />,
+      icon: FILE_ICON,
       label: getFileToolLabel(block, "create", translate),
     };
   }
   if (isFileEditToolName(name)) {
     return {
-      icon: <Pencil className="h-4 w-4" strokeWidth={1.5} />,
+      icon: PENCIL_ICON,
       label: getFileToolLabel(block, "edit", translate),
     };
   }
   if (isFileReadToolName(name)) {
     return {
-      icon: <File className="h-4 w-4" strokeWidth={1.5} />,
+      icon: FILE_ICON,
       label: getFileToolLabel(block, "read", translate),
     };
   }
   if (isWebSearchToolName(name)) {
     return {
-      icon: <Search className="h-4 w-4" strokeWidth={1.7} />,
+      icon: SEARCH_ICON,
       label: toolLabel(translate, `web_search_${state}`),
     };
   }
   if (isImageViewToolName(name)) {
     const path = getInputField(block, "path", "file_path", "filePath");
     return {
-      icon: <File className="h-4 w-4" strokeWidth={1.5} />,
+      icon: FILE_ICON,
       label: path
         ? toolLabel(translate, "image_view", { filename: basename(path) })
         : toolLabel(translate, "image_view_fallback"),
@@ -114,13 +124,13 @@ export function getBlockLabel(
   }
   if (isImageGenerationToolName(name)) {
     return {
-      icon: <ImageIcon className="h-4 w-4" strokeWidth={1.7} />,
+      icon: IMAGE_ICON,
       label: toolLabel(translate, `image_generation_${state}`),
     };
   }
   if (isGuidanceToolName(name)) {
     return {
-      icon: <Wrench className="h-4 w-4" strokeWidth={1.5} />,
+      icon: WRENCH_GUIDANCE_ICON,
       label: toolLabel(translate, `guidance_${state}`),
     };
   }
@@ -135,12 +145,12 @@ function getGenericToolLabel(
   const state = toolState(block);
   if (name.toLowerCase().includes("wait")) {
     return {
-      icon: <Clock3 className="h-4 w-4" strokeWidth={1.7} />,
+      icon: CLOCK_ICON,
       label: toolLabel(translate, `wait_${state}`),
     };
   }
   return {
-    icon: <Wrench className="h-4 w-4" strokeWidth={1.7} />,
+    icon: WRENCH_GENERIC_ICON,
     label: toolLabel(translate, `call_${state}`, { name }),
   };
 }

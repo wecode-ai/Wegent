@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { memo, type ReactNode } from 'react'
 import type { ChangeRequestVisualStatus } from '@/features/workbench/changeRequestStatus'
 import { changeRequestStatusTone } from '@/components/common/changeRequestStatusTone'
 import { cn } from '@/lib/utils'
@@ -92,7 +92,7 @@ const statusGlyphs: Record<ChangeRequestVisualStatus, ReactNode> = {
   merged: mergedBranch,
 }
 
-export function ChangeRequestStatusGlyph({
+export const ChangeRequestStatusGlyph = memo(function ChangeRequestStatusGlyph({
   status,
   size = 'compact',
   className,
@@ -126,4 +126,4 @@ export function ChangeRequestStatusGlyph({
       {glyph}
     </svg>
   )
-}
+})
