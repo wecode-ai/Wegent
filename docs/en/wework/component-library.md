@@ -132,7 +132,7 @@ The full desktop workspace uses a single row at the bottom of the window. Keep t
 - A single click on the gear on the left opens Settings directly. When a cloud address is configured and the user is signed out, Sign in to Wegent opens the authorization dialog and the adjacent arrow opens Account and settings. After sign-in, the username or email opens the menu. Use a profile icon for local-only accounts.
 - Follow Plugins with a cloud icon and the number of other devices online. Count busy devices and exclude this computer and offline devices. Show 0 if all other devices are offline. If this computer is the only device, place My devices in Account and settings instead. Show the update button on the left only when an update is available.
 - Reserve no space for healthy cloud or local services. Display separate alerts when attention is needed. Being signed out does not trigger an alert.
-- Leave the middle clear. On the right, place Model quota immediately before the bell, with feedback at the far right.
+- Leave the middle clear. On the right, show Model quota, Away mode, the bell and feedback in that order.
 - Fetch quota automatically once the workspace is ready. Show periods and remaining percentages by model or model group, adding short progress bars when space allows. Include the cloud balance for signed-in cloud users. Keep the icon and tooltip when data is unavailable. Clicking the summary or icon opens [quota details](./settings.md#account-menu-quota-details), reset times and a refresh action.
 
 ## Desktop workbench sidebar

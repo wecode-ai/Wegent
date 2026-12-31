@@ -83,14 +83,19 @@ pub(crate) async fn respond(
     let Some(manager) = manager.filter(|manager| manager.tools.contains_key(name)) else {
         return json!({"success":false,"contentItems":[{"type":"inputText","text":"Manager tool unavailable for this caller"}]});
     };
-    let result = mcp::call_tool_with_context(
+    let result = mcp::invoke_project_tool(
         &manager.runtime,
         name,
         params["arguments"].clone(),
         &manager.context,
     )
     .await;
-    json!({"success":result["isError"] != true,"contentItems":[{"type":"inputText","text":result["content"].to_string()}]})
+    let success = result.is_ok();
+    let text = match result {
+        Ok(Value::String(text)) | Err(text) => text,
+        Ok(value) => value.to_string(),
+    };
+    json!({"success":success,"contentItems":[{"type":"inputText","text":text}]})
 }
 
 impl wegent_claude_harness::process::ManagerOperations for ManagerTools {
@@ -111,7 +116,11 @@ impl wegent_claude_harness::process::ManagerOperations for ManagerTools {
             if !self.tools.contains_key(name) {
                 return json!({"isError":true,"content":"Unavailable manager operation"});
             }
-            mcp::call_tool_with_context(&self.runtime, name, arguments, &self.context).await
+            let result =
+                mcp::invoke_project_tool(&self.runtime, name, arguments, &self.context).await;
+            let mut receipt = json!({"isError": result.is_err()});
+            receipt["content"] = result.unwrap_or_else(Value::String);
+            receipt
         })
     }
 }
@@ -169,7 +178,18 @@ mod tests {
             "namespace":mcp::SPACE_MCP_SERVER_NAME, "tool":"get_current_context", "arguments":{}});
         let invoke =
             |params, cancelled| respond(Some(&manager), params, "root", Some("current"), cancelled);
-        assert_eq!(invoke(&root_call, false).await["success"], true);
+        let result = invoke(&root_call, false).await;
+        assert_eq!(result["success"], true);
+        let context: Value =
+            serde_json::from_str(result["contentItems"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(context["bound"], false);
+        let receipt = wegent_claude_harness::process::ManagerOperations::call(
+            &manager,
+            "get_current_context",
+            json!({}),
+        )
+        .await;
+        assert_eq!(receipt, json!({"isError": false, "content": context}));
         for (field, value) in [
             ("threadId", "child"),
             ("turnId", "previous"),

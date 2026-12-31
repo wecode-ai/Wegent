@@ -40,6 +40,7 @@ export interface ManagedExecutorRuntimeOptions {
   ) => Promise<unknown>
   onEvent?: (event: string, payload: Record<string, unknown>) => void
   onRestarted?: () => void
+  isAway?: () => boolean
 }
 
 export class ManagedExecutorRuntime {
@@ -87,7 +88,8 @@ export class ManagedExecutorRuntime {
           this.options.onEvent ?? (() => undefined),
           signal,
           true,
-          this.options.workbenchSettings
+          this.options.workbenchSettings,
+          this.options.isAway?.()
         )
         if (signal.aborted || this.process.current() !== child) {
           owner.close()
@@ -168,6 +170,15 @@ export class ManagedExecutorRuntime {
       )
     }
     return this.requestOwner('runtime.tasks.send_personal_scoped', { accountScope, sendParams })
+  }
+
+  async setAwayMode(enabled: boolean): Promise<void> {
+    const applied = await this.requestOwner(
+      'runtime.workbench.set_away_mode',
+      { enabled },
+      AbortSignal.timeout(5000)
+    )
+    if (applied !== enabled) throw new Error('Executor did not confirm away mode')
   }
 
   async invalidatePortableAccount() {
@@ -435,7 +446,8 @@ function connectExecutorSocket(
   onEvent: (event: string, payload: Record<string, unknown>) => void,
   signal: AbortSignal,
   owner = false,
-  settings?: ManagedExecutorRuntimeOptions['workbenchSettings']
+  settings?: ManagedExecutorRuntimeOptions['workbenchSettings'],
+  awayMode?: boolean
 ): Promise<ExecutorConnection> {
   return new Promise((resolve, reject) => {
     recordReleaseDiagnostic('executor-socket', { phase: 'create-start' }, true)
@@ -504,6 +516,7 @@ function connectExecutorSocket(
           protocol_version: 1,
           token,
           assistant_schedule_confirmation: owner || undefined,
+          away_mode: owner && awayMode ? true : undefined,
         })}\n`
       )
       recordReleaseDiagnostic('executor-socket', { phase: 'authenticate-write-finish' }, true)

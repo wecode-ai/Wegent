@@ -127,6 +127,8 @@ JSON
 
 执行工具返回 `session_id` 且没有 `exit_code` 时，CLI 仍在运行。继续用 `write_stdin` 读取同一进程，累计标准输出，直到进程退出后再解析结果 JSON；中间输出为空不代表完成。不能以列目录代替最终结果、重复提交请求，或擅自用 Python 色键处理替代去背景编辑。
 
+`config` 和 `image_generation_config` 在 `providers` 中返回服务的 `id` 和 `configured`。服务未就绪时，查看该项的 `error.message`。如果提供了 `error.field` 和 `error.reason`，可据此定位本机配置问题。不要在对话中传递凭据。
+
 原有 `image_generation_config`、`generate_image`、`edit_image` 标准 MCP 工具继续供外部客户端使用。Skill 不会因 CLI 失败而换 MCP 或供应商再次提交；共享的 MCP 进程不能当作当前任务 shell 身份的来源。
 
 ## 结果与验证边界

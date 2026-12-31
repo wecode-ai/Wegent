@@ -126,6 +126,7 @@ export async function verifyTaskNavigation(control, timeoutMs) {
     'titlebar-main-actions',
     'workbench-status-bar',
     'workbench-quota-button',
+    'workbench-away-mode',
     'settings-button',
     'plugins-button',
     'workbench-settings-button',
@@ -180,6 +181,7 @@ export async function verifyTaskNavigation(control, timeoutMs) {
     tools,
     statusBar,
     quota,
+    away,
     accountMenu,
     plugins,
     settings,
@@ -218,7 +220,7 @@ export async function verifyTaskNavigation(control, timeoutMs) {
     item => item.testId === 'workbench-cloud-status' || item.testId === 'workbench-local-status'
   )
   assert.ok(
-    sameRow([statusBar, ...leading, ...warnings, quota, settings, bell, feedback]),
+    sameRow([statusBar, ...leading, ...warnings, quota, settings, away, bell, feedback]),
     'Keep status and global actions on one row'
   )
   assert.match(plugins.text, /插件|Plugins/)
@@ -243,11 +245,13 @@ export async function verifyTaskNavigation(control, timeoutMs) {
       leading.at(-1).right <= settings.left &&
       settings.right <= quota.left &&
       quota.right <= bell.left &&
+      quota.right <= away.left &&
+      away.right <= bell.left &&
       bell.right <= feedback.left &&
       feedback.right <= statusBar.right,
-    'Keep settings with workspace shortcuts and model quota before notifications'
+    'Keep settings with workspace shortcuts and away mode between model quota and notifications'
   )
-  for (const button of [...leading, quota, settings, bell, feedback]) {
+  for (const button of [...leading, quota, settings, away, bell, feedback]) {
     assert.equal(button.top, statusBar.top, `Align ${button.testId} with the status bar`)
     assert.equal(button.height, statusBar.height, `Match ${button.testId} to the status bar height`)
     assert.ok(button.width >= 24, 'Preserve desktop pointer targets')
@@ -261,7 +265,7 @@ export async function verifyTaskNavigation(control, timeoutMs) {
   assert.ok(Math.abs(views.at(-1).right - strip.right) <= 0.5, 'Fill the entire view strip')
   assert.ok(views.every(view => launcher.bottom <= view.top && view.bottom <= create.top))
   assert.ok(
-    [...views, addTab, ...leading, quota, settings, bell, feedback].every(
+    [...views, addTab, ...leading, quota, settings, away, bell, feedback].every(
       item => item.hitTestVisible
     ),
     'Navigation must be unobstructed'

@@ -4,6 +4,42 @@ export class SystemSleepController {
   private readonly activeSources = new Set<string>()
   private blockerId: number | null = null
   private enabled = true
+  private away = false
+  private transition: Promise<boolean> | null = null
+  private stopped = false
+
+  get awayMode(): boolean {
+    return this.away
+  }
+
+  get blocked(): boolean {
+    return this.blockerId !== null && powerSaveBlocker.isStarted(this.blockerId)
+  }
+
+  // All workbench windows share the same session. Publish only an acknowledged change.
+  setAwayMode(enabled: boolean, apply: (enabled: boolean) => Promise<void>): Promise<boolean> {
+    if (this.stopped) return Promise.reject(new Error('Workbench is shutting down'))
+    if (this.transition) {
+      if (enabled !== this.away) return this.transition
+      return this.transition.then(() => this.setAwayMode(enabled, apply))
+    }
+    if (enabled === this.away) return Promise.resolve(enabled)
+    const transition = Promise.resolve()
+      .then(async () => {
+        this.reconcile()
+        if (!this.blocked) throw new Error('Could not prevent system sleep')
+        await apply(enabled)
+        if (this.stopped) throw new Error('Workbench is shutting down')
+        this.away = enabled
+        return enabled
+      })
+      .finally(() => {
+        this.transition = null
+        this.reconcile()
+      })
+    this.transition = transition
+    return transition
+  }
 
   setEnabled(enabled: boolean): void {
     this.enabled = enabled
@@ -14,15 +50,15 @@ export class SystemSleepController {
     if (active) this.activeSources.add(source)
     else this.activeSources.delete(source)
     console.log(
-      `System sleep task activity: source=${source} active=${active} active_sources=${[
-        ...this.activeSources,
-      ].join(',')}`
+      `System sleep task activity: source=${source} active=${active} count=${this.activeSources.size}`
     )
     this.reconcile()
   }
 
   stop(): void {
+    this.stopped = true
     this.activeSources.clear()
+    this.away = false
     this.reconcile()
   }
 
@@ -44,16 +80,19 @@ export class SystemSleepController {
   }
 
   private reconcile(): void {
-    if (this.enabled && this.activeSources.size > 0) {
-      if (this.blockerId === null || !powerSaveBlocker.isStarted(this.blockerId)) {
+    if (
+      !this.stopped &&
+      (this.away || this.transition || (this.enabled && this.activeSources.size > 0))
+    ) {
+      if (!this.blocked) {
         this.blockerId = powerSaveBlocker.start('prevent-app-suspension')
-        console.log('Inhibited system sleep while local tasks are running')
+        console.log('Inhibited idle system sleep')
       }
       return
     }
-    if (this.blockerId !== null && powerSaveBlocker.isStarted(this.blockerId)) {
+    if (this.blockerId !== null && this.blocked) {
       powerSaveBlocker.stop(this.blockerId)
-      console.log('Released system sleep inhibition after local tasks settled')
+      console.log('Released idle system sleep inhibition')
     }
     this.blockerId = null
   }
