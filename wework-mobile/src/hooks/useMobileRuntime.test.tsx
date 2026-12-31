@@ -2855,43 +2855,54 @@ describe('creating a conversation on the only computer', () => {
     }
   )
 
-  it('does not release a second follow-up on a late completion after a hidden idle list', async () => {
-    mocks.devices.mockResolvedValue({ items: [computer, socketDevice] })
-    const { actions, address } = await openRunning()
-    const emit = (name: string, subtaskId: string) =>
-      mocks.lifecycleSubscribe.mock.lastCall![0](address, {
-        name,
-        payload: { ...address, subtaskId },
+  it.each(['event', 'snapshot'])(
+    'ignores prior %s completions between queued messages after a hidden idle list',
+    async source => {
+      mocks.devices.mockResolvedValue({ items: [computer, socketDevice] })
+      const { actions, address } = await openRunning()
+      const emit = (name: string, subtaskId: string) =>
+        mocks.lifecycleSubscribe.mock.lastCall![0](address, {
+          name,
+          payload: { ...address, subtaskId },
+        })
+      if (source === 'event') await act(() => emit('response.created', 'original'))
+      mocks.randomUUID.mockReturnValueOnce('first').mockReturnValueOnce('second')
+      await actions.submit('queue', 'One', [])
+      await actions.submit('queue', 'Two', [])
+      mocks.listWork.mockImplementation(async (id: string) => workFor(id))
+      await act(() => state.selectDevice(socketDevice.device_id))
+      const idle = workFor(address.deviceId)
+      idle.chats[0]!.tasks[0]!.running = false
+      if (source === 'snapshot')
+        idle.chats[0]!.tasks[0]!.executionState = {
+          revision: '2',
+          phase: 'idle',
+          turnId: null,
+          latestTurnId: 'original',
+          outcome: 'succeeded',
+        }
+      mocks.listWork.mockImplementationOnce(
+        async (id: string, name: string, onListed?: (id: string) => void) =>
+          adaptRuntimeWorkListResponse(idle, id, name, onListed)
+      )
+      await act(async () => {
+        await state.refreshWork(address.deviceId)
       })
-    await act(() => emit('response.created', 'original'))
-    mocks.randomUUID.mockReturnValueOnce('first').mockReturnValueOnce('second')
-    await actions.submit('queue', 'One', [])
-    await actions.submit('queue', 'Two', [])
-    mocks.listWork.mockImplementation(async (id: string) => workFor(id))
-    await act(() => state.selectDevice(socketDevice.device_id))
-    const idle = workFor(address.deviceId)
-    idle.chats[0]!.tasks[0]!.running = false
-    mocks.listWork.mockImplementationOnce(
-      async (id: string, name: string, onListed?: (id: string) => void) =>
-        adaptRuntimeWorkListResponse(idle, id, name, onListed)
-    )
-    await act(async () => {
-      await state.refreshWork(address.deviceId)
-    })
-    expect(mocks.sendMessage).toHaveBeenCalledOnce()
-    await act(() => emit('response.completed', 'original'))
-    expect(mocks.sendMessage).toHaveBeenCalledOnce()
-    expect(actions.queue!.getSnapshot()).toMatchObject([{ content: 'Two' }])
-    await state.followUp!.submit('queue', 'Three', [])
-    await act(() => emit('response.created', 'first-turn'))
-    await act(() => emit('response.completed', 'first-turn'))
-    expect(mocks.sendMessage.mock.calls.map(call => call[1])).toEqual(['One', 'Two'])
-    await act(() => emit('response.completed', 'original'))
-    expect(mocks.sendMessage).toHaveBeenCalledTimes(2)
-    await act(() => emit('response.created', 'second-turn'))
-    await act(() => emit('response.completed', 'second-turn'))
-    expect(mocks.sendMessage.mock.calls.map(call => call[1])).toEqual(['One', 'Two', 'Three'])
-  })
+      expect(mocks.sendMessage).toHaveBeenCalledOnce()
+      await act(() => emit('response.completed', 'original'))
+      expect(mocks.sendMessage).toHaveBeenCalledOnce()
+      expect(actions.queue!.getSnapshot()).toMatchObject([{ content: 'Two' }])
+      await state.followUp!.submit('queue', 'Three', [])
+      await act(() => emit('response.created', 'first-turn'))
+      await act(() => emit('response.completed', 'first-turn'))
+      expect(mocks.sendMessage.mock.calls.map(call => call[1])).toEqual(['One', 'Two'])
+      await act(() => emit('response.completed', 'original'))
+      expect(mocks.sendMessage).toHaveBeenCalledTimes(2)
+      await act(() => emit('response.created', 'second-turn'))
+      await act(() => emit('response.completed', 'second-turn'))
+      expect(mocks.sendMessage.mock.calls.map(call => call[1])).toEqual(['One', 'Two', 'Three'])
+    }
+  )
 
   it('delivers the queued message once when a hidden idle list precedes completion', async () => {
     mocks.devices.mockResolvedValue({ items: [computer, socketDevice] })
