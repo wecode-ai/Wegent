@@ -1836,7 +1836,12 @@ export function createHybridWorkbenchServices(
   const cloudProjectSpaceApi = createCloudProjectSpaceApi(cloudServices.deliveryApi!)
   const localProjectSpaceDetailServices = localProjectServices.projectSpaceDetailServices?.local
   const projectPluginApi: NonNullable<WorkbenchServices['pluginApi']> = {
-    async listPlugins(deviceId: string) {
+    async listPlugins(deviceId, source) {
+      if (source) {
+        const services = source === 'local' ? localServices : cloudServices
+        const plugins = await services.pluginApi?.listPlugins(deviceId)
+        return (plugins ?? []).map(plugin => ({ ...plugin, catalogSource: source }))
+      }
       const cloudPlugins = (
         await cloudServices.pluginApi?.listPlugins(deviceId).catch(() => [])
       )?.map(plugin => ({ ...plugin, catalogSource: 'cloud' as const }))

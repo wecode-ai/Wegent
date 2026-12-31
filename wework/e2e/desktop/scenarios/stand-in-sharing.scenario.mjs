@@ -15,6 +15,7 @@ import {
   responseCompleted,
   responseCreated,
 } from '../modules/response-protocol.mjs'
+import { templateModelHandler, verifyAgentTemplates } from './stand-in-agent-templates.scenario.mjs'
 
 const SHARE_PATH = '/api/v1/assistant-shares'
 const DATA = 'share-data'
@@ -57,6 +58,7 @@ function requestBackend(cloud, token, path, { method = 'GET', body, status = 200
 
 export function createDesktopScenario({
   captureScreenshot,
+  measureCheckpoint,
   uiTimeoutMs,
   modelResponseTimeoutMs,
   resultDir,
@@ -66,6 +68,7 @@ export function createDesktopScenario({
   let publisher
   let publisherToken
   let selectedNativeModel
+  const handleTemplateReview = templateModelHandler()
   const data = assistant(DATA, '共享数据助理', ORIGINAL_PROMPT)
   const review = assistant(REVIEW, '共享审阅助理', '逐项检查指标')
   const weekly = team(WEEKLY, '共享周报团队', { [DATA]: '核对周报指标' })
@@ -108,6 +111,7 @@ export function createDesktopScenario({
       cloud = environment
     },
     async handleHttp(request, response, url) {
+      if (await handleTemplateReview(request, response, url)) return true
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname)) {
         return false
       }
@@ -438,6 +442,10 @@ export function createDesktopScenario({
         share => share.definition.definition.prompt === '新的主助理工作方式',
         'Editing the source must publish its latest definition from the Executor',
         40_000
+      )
+      await closeShares()
+      await measureCheckpoint('stand-in-agent-templates', () =>
+        verifyAgentTemplates(control, { cloud, captureScreenshot, uiTimeoutMs })
       )
     },
   }

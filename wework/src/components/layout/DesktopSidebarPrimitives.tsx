@@ -114,6 +114,7 @@ export function DesktopSidebarNavItem({
 
 export function DesktopSidebarActionItem({
   action,
+  menuItems: extraActions = [],
   ...item
 }: DesktopSidebarNavItemProps & {
   testId: string
@@ -125,7 +126,7 @@ export function DesktopSidebarActionItem({
   }
 }) {
   const Icon = action.icon
-  const menuItems = [{ ...action, testId: action.testId + '-menu' }]
+  const menuItems = [{ ...action, testId: action.testId + '-menu' }, ...extraActions]
   const [menu, setMenu] = useState<MenuPosition | null>(null)
   return (
     <div

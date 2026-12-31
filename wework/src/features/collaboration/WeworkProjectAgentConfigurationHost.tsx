@@ -1,6 +1,9 @@
+import { navigateTo } from '@/lib/navigation'
+import { agentCopyRoute } from '@/features/todo/agentCopySource'
 import {
   cloudRunnerModels,
   runnerSupportsModel,
+  type AgentTemplateSource,
   type ProjectAgentConfigurationHost,
   type SharedWorkspaceApi,
 } from '@wegent/collaboration'
@@ -60,6 +63,9 @@ export function createWeworkProjectAgentConfigurationHost(
     ...weworkProjectAgentConfigurationHost,
     ...(personal?.standInApi
       ? {
+          copyToAssistant(source: AgentTemplateSource) {
+            navigateTo(agentCopyRoute({ ...source, userId: personal.userId }))
+          },
           renderPersonalTeamAdoption: (
             props: Parameters<
               NonNullable<ProjectAgentConfigurationHost['renderPersonalTeamAdoption']>
@@ -195,6 +201,7 @@ export function createWeworkProjectAgentConfigurationHost(
           }) {
             return (
               <WeworkAgentResourceForm
+                personal={personal}
                 api={agentResourceApi}
                 projectId={projectId}
                 deviceApi={deviceApi}
@@ -230,6 +237,7 @@ export function createWeworkProjectAgentConfigurationHost(
           renderLocalAgentCreator({ onClose, onCreated, projectId }) {
             return (
               <ProjectChatAgentEditor
+                personal={personal}
                 api={localAgentApi}
                 local
                 deviceApi={deviceApi}
@@ -249,6 +257,7 @@ export function createWeworkProjectAgentConfigurationHost(
           renderProjectAgentEditor({ projectId, resourceId, onClose, onSaved }) {
             return (
               <ProjectChatAgentEditor
+                personal={personal}
                 api={editor.api}
                 local={editor.local}
                 deviceApi={deviceApi}

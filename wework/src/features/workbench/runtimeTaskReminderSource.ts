@@ -14,7 +14,7 @@ import {
 import { sendSystemNotification } from './runtimeTaskSystemNotifications'
 
 interface Input {
-  inSidebar: (key: string) => boolean
+  sidebarAddress: (key: string) => RuntimeTaskAddress | undefined
   runningProjectIssues?: RuntimeTaskReminderState['runningProjectIssues']
   items: RuntimeTaskReminderItem[]
   listedItems: RuntimeTaskReminderItem[]
@@ -90,7 +90,8 @@ export function createRuntimeTaskReminderSource(store: RuntimeTaskLifecycleStore
   const markRuntimeTaskRead = (address: RuntimeTaskAddress) => store.markRead(address)
   let snapshot = { ...EMPTY_RUNTIME_TASK_REMINDERS, markRuntimeTaskRead }
   let unreadSnapshot = { unreadTaskKeys: snapshot.unreadTaskKeys, taskUnreadCount: 0 }
-  let observedMembership: Input['inSidebar'] | undefined
+  let observedMembership: Input['sidebarAddress'] | undefined
+  const unreadSidebarTasks = new Map<string, RuntimeTaskAddress>()
   let previousUnread: ReadonlySet<string> = new Set()
   const notified = new Set<string>()
   const awaitingMetadata = new Map<string, WeworkNotificationPreferences>()
@@ -256,27 +257,30 @@ export function createRuntimeTaskReminderSource(store: RuntimeTaskLifecycleStore
         }
         const previous = snapshot.unreadTaskKeys
         const changedUnreadKeys = new Set<string>()
-        // Reuse the existing unread diff. With stable visibility only changed keys need a lookup.
-        const sameScope = observedMembership === current.inSidebar
-        let taskUnreadCount = sameScope ? unreadSnapshot.taskUnreadCount : 0
+        // The badge and bulk read share the same addresses, including collapsed rows.
+        const sameScope = observedMembership === current.sidebarAddress
+        if (!sameScope) unreadSidebarTasks.clear()
         for (const key of next) {
           const added = !previous.has(key)
           if (added) changedUnreadKeys.add(key)
-          if ((added || !sameScope) && current.inSidebar(key)) taskUnreadCount++
+          if (added || !sameScope) {
+            const address = current.sidebarAddress(key)
+            if (address) unreadSidebarTasks.set(key, address)
+          }
         }
         if (next.size !== previous.size || changedUnreadKeys.size) {
           for (const key of previous) {
             if (next.has(key)) continue
             changedUnreadKeys.add(key)
-            if (sameScope && current.inSidebar(key)) taskUnreadCount--
+            unreadSidebarTasks.delete(key)
           }
         }
-        observedMembership = current.inSidebar
+        observedMembership = current.sidebarAddress
         publishSnapshot(
           current,
           changedUnreadKeys.size ? next : previous,
           changedUnreadKeys,
-          taskUnreadCount
+          unreadSidebarTasks.size
         )
       } while (pending && listeners.size)
     } finally {
@@ -293,6 +297,7 @@ export function createRuntimeTaskReminderSource(store: RuntimeTaskLifecycleStore
       }
     },
     markRuntimeTaskRead,
+    markAllSidebarTasksRead: () => store.markManyRead(unreadSidebarTasks.values()),
     subscribe(listener: () => void, next: Input) {
       const previousPublisher = input?.publish
       const previousSnapshot = snapshot

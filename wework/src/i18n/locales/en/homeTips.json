@@ -413,6 +413,16 @@
       "text": "In the desktop Assistants sidebar, right-click an assistant and choose Assistant details to see its status and recent activity."
     },
     {
+      "id": "assistantTemplates",
+      "module": "assistants",
+      "text": "In Assistants, add an assistant manually and select Import from agent. Choose an agent you maintain or browse by project."
+    },
+    {
+      "id": "importAssistant",
+      "module": "assistants",
+      "text": "In Collaboration, create an agent and select Import assistant to reuse its instructions and available capabilities."
+    },
+    {
       "id": "assistantDevice",
       "module": "assistants",
       "text": "To keep Issue tasks on this assistant’s device, disable cross-device execution in Manage assistant → Execution environment and save."
@@ -1278,6 +1288,11 @@
       "text": "In Needs my input on an issue, select an option, add details or type your own answer. Click View comment to see the original discussion."
     },
     {
+      "id": "modelQuota",
+      "module": "workbench",
+      "text": "Click the quota summary or icon just to the left of the bell in the lower-right corner to see remaining quota and reset times by period. Select Refresh for the latest figures."
+    },
+    {
       "id": "directWorkbenchSettings",
       "module": "settings",
       "text": "In a personal task, ask “Let three personal tasks run at once on this device.” The AI saves the setting and checks the result."
@@ -1393,6 +1408,11 @@
       "text": "In an assistant chat, select a sentence and choose Quote selection. The author and sentence appear above the composer so you can ask a follow-up."
     },
     {
+      "id": "sidebarMarkAllRead",
+      "module": "sidebar",
+      "text": "Right-click Task or Assistants in the sidebar and choose Mark all read. You stay on the same page and keep the other tab’s unread items."
+    },
+    {
       "id": "impersonateBotAccount",
       "module": "cloud",
       "text": "Click your username or email on the left of the status bar, choose “Switch identity”, then click “Impersonate” next to a bot you own or maintain. Click “Return to my account” at the top when you’re done."
@@ -1408,9 +1428,9 @@
       "text": "At the top right of a web preview in an AI reply, choose Expand preview for a closer look or Open in the browser on the right to keep the page beside your conversation."
     },
     {
-      "id": "modelQuota",
+      "id": "taskQuickStart",
       "module": "workbench",
-      "text": "Click the quota summary or icon just to the left of the bell in the lower-right corner to see remaining quota and reset times by period. Select Refresh for the latest figures."
+      "text": "Go to Task → New task and open Quick start above the composer. Choose Use meeting example or Use README example to fill in a draft, then review it and select Send message to ask AI."
     }
   ]
 }

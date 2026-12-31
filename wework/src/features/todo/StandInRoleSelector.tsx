@@ -215,6 +215,7 @@ function StandInRoleSelector({
   matchDevice,
   chooseRole,
   onDetails,
+  onPublish,
   onCreate,
 }: {
   sidebar?: boolean
@@ -230,6 +231,7 @@ function StandInRoleSelector({
   retiredRoles: ReadonlySet<string>
   matchDevice: boolean
   chooseRole(id?: string, device?: string): void
+  onPublish?(id: string, name: string, device?: string): void
   onDetails(id?: string, device?: string): void
   onCreate(trigger: HTMLElement): void
 }) {
@@ -265,6 +267,18 @@ function StandInRoleSelector({
         <DesktopSidebarActionItem
           key={testId}
           testId={testId}
+          menuItems={
+            onPublish
+              ? [
+                  {
+                    label: t('standIn.personal.publish_agent'),
+                    testId: testId + '-publish',
+                    onSelect: () =>
+                      onPublish(role?.id ?? '@primary', name, role?.executionDeviceId),
+                  },
+                ]
+              : undefined
+          }
           action={{
             label: t('standIn.workspace.details_title'),
             icon: SlidersHorizontal,

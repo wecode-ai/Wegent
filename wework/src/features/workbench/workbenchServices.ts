@@ -148,7 +148,7 @@ export interface ProjectSpaceDetailServices {
 }
 
 export interface ProjectPluginCatalogApi {
-  listPlugins: (deviceId: string) => Promise<RuntimeProjectPluginRef[]>
+  listPlugins: (deviceId: string, source?: 'local' | 'cloud') => Promise<RuntimeProjectPluginRef[]>
 }
 
 export interface ProjectSpaceDetailServiceMap {

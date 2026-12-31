@@ -24,36 +24,33 @@ export function useWorkbenchParallelModels({
   enabled,
   projectChat,
   submit,
-  setError,
 }: {
   enabled: boolean
-  projectChat: ProjectChatControls
+  projectChat: Pick<ProjectChatControls, 'models' | 'selectedModel' | 'selectedModelOptions'>
   submit: (
     value?: string,
     options?: ChatSubmitOptions & Pick<RuntimePaneSendOptions, 'parallelModels'>
   ) => Promise<boolean | undefined>
-  setError: (message: string) => void
 }) {
   const { t } = useTranslation('common')
   const [selection, setSelection] = useState<ReadonlyMap<string, UnifiedModel>>(() => new Map())
   const primaryModel = projectChat.selectedModel
   const primaryKey = primaryModel ? modelSelectionKey(primaryModel) : null
-  const choices = useMemo(
-    () =>
-      enabled
-        ? projectChat.models.filter(
-            model =>
-              !model.compatibilityDisabled &&
-              supportsRuntimeCapability(inferRuntimeName(model), 'supportsParallelLaunch') &&
-              modelSelectionKey(model) !== primaryKey
-          )
-        : [],
-    [enabled, projectChat.models, primaryKey]
-  )
-  const available = useMemo(
-    () => new Map(choices.map(model => [modelSelectionKey(model), model])),
-    [choices]
-  )
+  const { available, eligibleKeys } = useMemo(() => {
+    const available = new Map<string, UnifiedModel>()
+    if (enabled) {
+      for (const model of projectChat.models) {
+        if (
+          model.compatibilityDisabled ||
+          !supportsRuntimeCapability(inferRuntimeName(model), 'supportsParallelLaunch')
+        )
+          continue
+        const key = modelSelectionKey(model)
+        if (key !== primaryKey) available.set(key, model)
+      }
+    }
+    return { available, eligibleKeys: new Set(available.keys()) }
+  }, [enabled, projectChat.models, primaryKey])
   const selected = useMemo(() => {
     if (!primaryKey || !selection.has(primaryKey)) return selection
     const next = new Map(selection)
@@ -76,8 +73,30 @@ export function useWorkbenchParallelModels({
     },
     [primaryKey]
   )
+  const selectionControl = useMemo<ParallelModelSelection | undefined>(
+    () =>
+      enabled && (available.size > 0 || selected.size > 0)
+        ? {
+            maxModels: MAX_PARALLEL_MODELS,
+            eligibleKeys,
+            selectedKeys: new Set(selected.keys()),
+            unavailableModels: [...selected].flatMap(([key, model]) =>
+              available.has(key) ? [] : [model]
+            ),
+            onToggle: toggle,
+          }
+        : undefined,
+    [available, eligibleKeys, enabled, selected, toggle]
+  )
+  const unavailable = selectionControl?.unavailableModels[0]
+  const selectionError = unavailable
+    ? t('workbench.parallel_model_unavailable', {
+        model: getModelUiMetadata(unavailable).modelLabel,
+      })
+    : undefined
   const submitSelected = async (value?: string, options?: ChatSubmitOptions) => {
     if (!enabled || !selected.size) return submit(value, options)
+    if (unavailable) return false
     const policy = Object.fromEntries(
       [
         RUNTIME_PERMISSION_MODE_OPTION,
@@ -88,44 +107,21 @@ export function useWorkbenchParallelModels({
         return option === undefined ? [] : [[key, option]]
       })
     )
-    const parallelModels = []
-    for (const [key, previous] of selected) {
-      const model = available.get(key)
-      if (!model) {
-        setError(
-          t('workbench.parallel_model_unavailable', {
-            model: getModelUiMetadata(previous).modelLabel,
-          })
-        )
-        return false
-      }
-      parallelModels.push({
+    const parallelModels = Array.from(selected.keys(), key => {
+      // The same selection snapshot drives the picker, admission and error banner.
+      const model = available.get(key)!
+      return {
         label: getModelUiMetadata(model).modelLabel,
         selection: toSelectionConfig(model, {
           ...getDefaultModelOptions(model),
           ...policy,
           [MODEL_SELECTION_OPTION]: 'model',
         }),
-      })
-    }
+      }
+    })
     const accepted = await submit(value, { ...options, parallelModels })
     if (accepted) setSelection(current => (current === selection ? new Map() : current))
     return accepted
   }
-  const selectionControl = useMemo<ParallelModelSelection | undefined>(
-    () =>
-      enabled && (available.size > 0 || selected.size > 0)
-        ? {
-            maxModels: MAX_PARALLEL_MODELS,
-            eligibleKeys: new Set(available.keys()),
-            selectedKeys: new Set(selected.keys()),
-            unavailableModels: [...selected].flatMap(([key, model]) =>
-              available.has(key) ? [] : [model]
-            ),
-            onToggle: toggle,
-          }
-        : undefined,
-    [available, enabled, selected, toggle]
-  )
-  return { submit: submitSelected, selection: selectionControl }
+  return { submit: submitSelected, selection: selectionControl, selectionError }
 }

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DeviceInfo, RuntimeTaskAddress, RuntimeTaskSummary } from '@/types/api'
 import { RuntimeTaskLifecycleStore } from './RuntimeTaskLifecycleStore'
 import { getRuntimeTaskLifecycleKey } from './RuntimeTaskMachine'
@@ -55,6 +55,43 @@ function taskKeys(...addresses: RuntimeTaskAddress[]): Set<string> {
 
 describe('runtime task lifecycle persistence during startup', () => {
   beforeEach(() => localStorage.clear())
+
+  it('publishes one read batch across device aliases and preserves unselected receipts', () => {
+    const store = new RuntimeTaskLifecycleStore(userId)
+    store.syncDevices([device])
+    const other = { ...first, taskId: 'unselected' }
+    const receipts = store.messageReceipts
+    for (const address of [first, second, other]) {
+      completeInBackground(store, address)
+      receipts.observe(
+        getRuntimeTaskLifecycleKey(address),
+        [{ id: 'reply', createdAt: 1, text: '' }],
+        true
+      )
+    }
+    const changes: Set<string>[] = []
+    receipts.subscribe(keys => changes.push(new Set(keys)))
+    const version = store.getSnapshot().version
+    const revision = receipts.getSnapshot()
+    const writes = vi.spyOn(Storage.prototype, 'setItem')
+    try {
+      store.markManyRead([alias, second, second].values())
+
+      expect(
+        writes.mock.calls.filter(([key]) => key === `${storageScope}.messages.v1`)
+      ).toHaveLength(1)
+    } finally {
+      writes.mockRestore()
+    }
+    expect(store.getSnapshot().version).toBe(version + 1)
+    expect(receipts.getSnapshot()).toBe(revision + 1)
+    expect(changes).toEqual([taskKeys(first, second)])
+    expect(storedKeys('unread')).toEqual(taskKeys(other))
+    const restored = new RuntimeTaskLifecycleStore(userId).messageReceipts
+    expect(restored.unreadCount(getRuntimeTaskLifecycleKey(first))).toBe(0)
+    expect(restored.unreadCount(getRuntimeTaskLifecycleKey(second))).toBe(0)
+    expect(restored.unreadCount(getRuntimeTaskLifecycleKey(other))).toBe(1)
+  })
 
   it('backfills the oldest unread task into the v2 storage window without changing insertion order', () => {
     const store = new RuntimeTaskLifecycleStore(userId)

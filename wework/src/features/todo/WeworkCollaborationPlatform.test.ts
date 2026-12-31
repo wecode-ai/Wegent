@@ -3214,6 +3214,39 @@ describe('Wework collaboration workspace API', () => {
     diagnostic.mockRestore()
   })
 
+  it('reads local assistant templates without provisioning a default agent', async () => {
+    const ensureDefault = vi.fn().mockResolvedValue(null)
+    const details = {
+      ...createLocalDetailServices(),
+      localProjectChatAgentApi: {
+        list: async () => [
+          {
+            id: 'LA-reviewer',
+            name: 'reviewer',
+            displayName: 'Reviewer',
+            status: 'active',
+            systemPrompt: 'Review the release',
+            plugins: [{ id: 'checklist' }],
+          },
+        ],
+        listAvailableRuntimes: async () => ['codex'],
+        ensureDefault,
+      },
+    } as unknown as ProjectSpaceDetailServices
+    const api = createLocalWorkspaceApi(createLocalDeliveryApi(), 1, 'admin', null, details)!
+    const result = await api.resources!.list({ market: true, existingDefinitions: true })
+    expect(ensureDefault).not.toHaveBeenCalled()
+    expect(result.agents).toMatchObject([
+      {
+        localTemplate: {
+          name: 'Reviewer',
+          prompt: 'Review the release',
+          plugins: [{ id: 'checklist' }],
+        },
+      },
+    ])
+  })
+
   it('shares one default-Agent bootstrap across concurrent local resource reads', async () => {
     const pending = deferred<{
       id: string
