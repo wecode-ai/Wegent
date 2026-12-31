@@ -1,3 +1,4 @@
+import type { useSidebarReadTime } from './sidebarReadTime'
 import type { createQuestionReceipts } from './questionReceipts'
 import type { usePendingProjectIssues } from './usePendingProjectIssues'
 import { createContext, useContext } from 'react'
@@ -64,9 +65,10 @@ export interface InteractionReplyDraft {
 
 export const RuntimeInteractionsContext = createContext<RuntimeInteractionsValue | null>(null)
 export const ProjectAssignmentCountContext = createContext<
-  ReturnType<typeof usePendingProjectIssues>['assignmentCount'] | null
+  ({ count: number; complete: boolean } & ReturnType<typeof useSidebarReadTime>) | null
 >(null)
 export const PendingQueueContext = createContext<{
+  unread: { count: number | null; markAllRead: () => void }
   count: number
   questionCount: number
   projectCount: number | null

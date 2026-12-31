@@ -24,7 +24,10 @@ export function isOpenHomeAssignment(
 
 /** Age belongs to the current human assignment, never the Issue's creation date. */
 export function personalHomeAssignmentAt(
-  issue: WorkspaceMyWorkItem,
+  issue: Pick<
+    WorkspaceMyWorkItem,
+    'assignee_user_id' | 'assignment_history' | 'assignment_context'
+  >,
   viewers: readonly (string | number)[]
 ): string | null {
   if (

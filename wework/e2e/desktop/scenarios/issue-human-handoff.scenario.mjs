@@ -13,7 +13,12 @@ import {
   selectCollaborationProjectView,
 } from '../modules/workspace-flows.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
-import { ACTIVE_WORKSPACE as ACTIVE, selectDesktopView } from '../modules/workbench-navigation.mjs'
+import {
+  ACTIVE_WORKSPACE as ACTIVE,
+  expectReadDisabled,
+  markSidebarTabRead,
+  selectDesktopView,
+} from '../modules/workbench-navigation.mjs'
 import {
   openInteractionInbox,
   verifyPendingInteractionsTab,
@@ -515,6 +520,17 @@ export function createDesktopScenario({
         await control.command('clickWhenEnabled', filter)
         await control.command('waitFor', scoped(`cloud-todo-card-${foreign.id}`))
         await verifyPendingInteractionsTab(control, 0, { expectedProjectCount: 1 })
+        await markSidebarTabRead(
+          control,
+          'pending',
+          `${PENDING_TAB} ${testId('workspace-tab-pending-count-pending-interactions')}`,
+          'board'
+        )
+        await expectReadDisabled(control, 'pending')
+        await verifyPendingInteractionsTab(control, 0, {
+          expectedProjectCount: 1,
+          expectedUnreadCount: 0,
+        })
         const boardId = await control.command('getAttribute', ACTIVE, {
           value: 'data-workspace-tab-content',
         })
@@ -667,7 +683,11 @@ export function createDesktopScenario({
         await control.command('clickWhenEnabled', '[data-testid="wework-notifications-pending"]')
         await control.command('waitFor', scoped('runtime-interactions-page'))
         await recordPendingRows(control)
-        await verifyPendingInteractionsTab(control, 1, { expectedProjectCount: 1 })
+        // Only the new question is unread after reload. Both entries still need attention.
+        await verifyPendingInteractionsTab(control, 1, {
+          expectedProjectCount: 1,
+          expectedUnreadCount: 1,
+        })
         const surface = `${ACTIVE} [data-testid="issue-human-request-${question.id}"]`
         await control.command('waitFor', surface, { text: QUESTION })
         assert.equal(

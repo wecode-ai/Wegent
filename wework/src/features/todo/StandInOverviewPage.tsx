@@ -74,7 +74,7 @@ import { feedbackAttentionForRole, standInProcessingFailure } from './standInPro
 import { StandInProcessingNotice } from './StandInProcessingNotice'
 import { StandInProposalCard } from './StandInProposalCard'
 import { StandInReviewDialog } from './StandInReviewDialog'
-import { StandInNavigation, OpenAssistantPage } from './StandInRoleSelector'
+import { StandInNavigation } from './StandInRoleSelector'
 import { StandInRouteState } from './StandInRouteState'
 import type { StandInSettingsShortcut } from './StandInSettingsLayout'
 import type { StandInSettingsHandle } from './StandInSettingsPage'
@@ -1097,22 +1097,6 @@ export function StandInOverviewPage({
         />
       )}
       <main className={publish ? 'hidden' : 'relative flex min-h-0 min-w-0 flex-1 flex-col'}>
-        {active &&
-          unified &&
-          personalAssistant &&
-          conversationDevice &&
-          (roleId || !resumeSetup) && (
-            <OpenAssistantPage
-              userId={props.userId}
-              deviceId={
-                roleId
-                  ? (role?.executionDeviceId ?? conversationDevice)
-                  : (primaryDeviceId ?? conversationDevice)
-              }
-              roleId={activityRoleId}
-              name={role?.name}
-            />
-          )}
         {active && onAssignChange && !deviceStopped && !linkedRole && !resumeSetup && saved && (
           <StandInAssignmentAction onAssign={() => chooseRole(undefined, undefined, 'assign')} />
         )}

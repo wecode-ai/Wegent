@@ -1,4 +1,4 @@
-import { isOpenHomeAssignment } from '@wegent/collaboration/platform'
+import { isOpenHomeAssignment, personalHomeAssignmentAt } from '@wegent/collaboration/platform'
 import type { CloudMyWorkItem } from '@/api/deliveries'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 
@@ -23,6 +23,7 @@ interface WorkReader {
 type LiveClient = WorkbenchServices['projectChatClient']
 interface PendingSnapshot {
   assigned: Record<Store, number>
+  assignedAfter: Partial<Record<Store, number | undefined>>
   items: PendingProjectIssue[]
   errors: Record<string, string>
   loading: Record<Store, boolean>
@@ -37,7 +38,9 @@ export function createPendingProjectIssuesStore({
   localViewer,
   localClient,
   cloudClient,
+  readAssignmentTime,
 }: {
+  readAssignmentTime?: () => number | undefined
   local?: WorkReader
   cloud?: WorkReader
   userId?: number
@@ -52,6 +55,7 @@ export function createPendingProjectIssuesStore({
   let disconnect: (() => void) | undefined
   let snapshot: PendingSnapshot = {
     assigned: { local: 0, backend: 0 },
+    assignedAfter: {},
     items: [],
     errors: {},
     ready: { local: !local, backend: !cloud || userId == null },
@@ -80,29 +84,43 @@ export function createPendingProjectIssuesStore({
           generation === epoch && listeners.size > 0 && sequences.get(store) === sequence
         publish({ ...snapshot, loading: { ...snapshot.loading, [store]: true } })
         try {
+          const viewerIds = typeof viewer === 'number' ? [viewer] : viewer
           const identity = typeof viewer === 'number' ? viewer : new Set(viewer.map(String))
           const collected = new Map<string, PendingProjectIssue>()
           const seen = new Set<string>()
           let assigned = 0
+          let readAt: number | undefined
+          const contributes = (item: CloudMyWorkItem) => {
+            if (!isOpenHomeAssignment(item, identity)) return false
+            if (readAt == null) return true
+            const at = personalHomeAssignmentAt(item, viewerIds)
+            return Date.parse(at ?? item.created_at) > readAt
+          }
           const pageSnapshot = () => ({
             ...snapshot,
             items: [...snapshot.items.filter(row => row.store !== store), ...collected.values()],
             assigned: { ...snapshot.assigned, [store]: assigned },
+            assignedAfter: { ...snapshot.assignedAfter, [store]: readAt },
           })
           let cursor: string | undefined
           do {
             const response = await api.listMyWork({
               cursor,
               includeCompleted: false,
-              viewerIds:
-                store === 'local' ? (typeof viewer === 'number' ? [viewer] : viewer) : undefined,
+              viewerIds: store === 'local' ? viewerIds : undefined,
             })
             if (!current()) return
+            // A read can land between pages. Earlier assignments now belong to the read side.
+            const latest = readAssignmentTime?.()
+            if (latest !== readAt) {
+              assigned = 0
+              readAt = latest
+            }
             for (const item of response.items) {
               const key = `${item.cloud_project_id}:${item.id}`
               const previous = collected.get(key)
-              if (previous && isOpenHomeAssignment(previous.item, identity)) assigned--
-              if (isOpenHomeAssignment(item, identity)) assigned++
+              if (previous && contributes(previous.item)) assigned--
+              if (contributes(item)) assigned++
               collected.set(key, { item, store, userId: viewer })
             }
             if (response.errors?.length) throw new Error(response.errors.join('\n'))

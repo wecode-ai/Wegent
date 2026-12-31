@@ -60,7 +60,13 @@ it('publishes local pages while the backend is pending and keeps them after back
 })
 
 it('counts live assignments across pages and drops closed, reassigned and missing provider rows', async () => {
-  const mine = { ...item('mine'), status: 'pending', assignee_user_id: 7 }
+  let readAt: number | undefined
+  const mine = {
+    ...item('mine'),
+    status: 'pending',
+    assignee_user_id: 7,
+    created_at: '2026-12-01T00:00:00Z',
+  }
   const cloud = {
     listMyWork: vi
       .fn()
@@ -73,16 +79,36 @@ it('counts live assignments across pages and drops closed, reassigned and missin
           { ...mine, id: 'other', assignee_user_id: 8 },
         ],
       })
-      .mockResolvedValueOnce({ items: [] }),
+      .mockResolvedValueOnce({ items: [] })
+      .mockResolvedValueOnce({
+        items: [
+          mine,
+          {
+            ...mine,
+            id: 'new-assignment',
+            assignment_context: { created_at: '2026-12-01T00:00:01Z' },
+          },
+        ],
+      }),
   }
   const local = { listMyWork: async () => ({ items: [{ ...mine, assignee_user_id: 0 }] }) }
-  const store = createPendingProjectIssuesStore({ cloud, local, userId: 7, localViewer: [0, 7] })
+  const store = createPendingProjectIssuesStore({
+    cloud,
+    local,
+    userId: 7,
+    localViewer: [0, 7],
+    readAssignmentTime: () => readAt,
+  })
   const stop = store.subscribe(vi.fn())
   try {
     await vi.waitFor(() => expect(store.getSnapshot().ready.backend).toBe(true))
     expect(store.getSnapshot().assigned).toEqual({ local: 1, backend: 1 })
     await store.refresh('backend')
     expect(store.getSnapshot().assigned).toEqual({ local: 1, backend: 0 })
+    readAt = Date.parse(mine.created_at)
+    await store.refresh()
+    expect(store.getSnapshot().assigned).toEqual({ local: 0, backend: 1 })
+    expect(store.getSnapshot().items).toHaveLength(3)
   } finally {
     stop()
   }

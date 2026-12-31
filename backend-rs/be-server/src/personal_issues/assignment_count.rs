@@ -8,6 +8,7 @@ use brz_redis::RedisService;
 pub(super) struct CountQuery {
     #[serde(default)]
     pub(super) unlinked: bool,
+    pub(super) assigned_after_ms: Option<i64>,
 }
 
 #[brz_http_server::get("/api/v1/me/issue-assignment-count")]
@@ -25,6 +26,9 @@ pub(super) async fn assignment_count(
         format!("OR issue.cloud_project_id IN (SELECT loop_items_id FROM ({visible}) AS visible)")
     };
     let invited = collaborator_exists("issue.id", "?");
+    let after = query.assigned_after_ms.filter(|_| query.unlinked);
+    // Both assignment writers emit UTC with six fractional digits and a Z or +00:00
+    // suffix. Legacy creation timestamps use the database's UTC+8 clock.
     let (count,): (i64,) = mysql.fetch_one(
         format!(
             "SELECT COUNT(*) AS count FROM loop_items AS issue
@@ -36,9 +40,13 @@ pub(super) async fn assignment_count(
                   COALESCE(JSON_UNQUOTE(JSON_EXTRACT(issue.metadata,'$.archived')),'false')='false' AND
                   (issue.created_by_user_id=? OR {invited}))
                  {projects}
-             )"
+             )
+             AND (? IS NULL OR TIMESTAMPDIFF(MICROSECOND, '1970-01-01', COALESCE(
+                 CAST(LEFT(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(issue.metadata,'$.assigned_at')),'null'),26) AS DATETIME(6)),
+                 DATE_SUB(issue.created_at, INTERVAL 8 HOUR)
+             )) DIV 1000 > ?)"
         ),
-        (user_id, user_id, user_id),
+        (user_id, user_id, user_id, after, after),
     ).await.map_err(internal)?;
     // Distinct fields prevent older servers' totals being added to project counts.
     Ok(if query.unlinked {

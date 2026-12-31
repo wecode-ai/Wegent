@@ -1,25 +1,8 @@
 import { useIndependentIssues } from './independentIssuesContext'
-import {
-  Activity,
-  createContext,
-  useCallback,
-  useContext,
-  useImperativeHandle,
-  useMemo,
-  useRef,
-  type ReactNode,
-  type Ref,
-} from 'react'
-import {
-  CollaborationPageNavigation,
-  type OpenCollaborationPage,
-  type CollaborationPlatformLocation,
-  type CollaborationProject,
-} from '@wegent/collaboration'
+import { Activity, useCallback, useMemo, type ReactNode } from 'react'
+import { CollaborationPageNavigation, type OpenCollaborationPage } from '@wegent/collaboration'
 import { useOpenSidebarPage } from '@/features/workspace-tabs/useOpenSidebarPage'
 import { collaborationPageRoute } from './collaborationPageRoute'
-import { weworkDestinationRoute, type WeworkDestination } from '@/features/notifications/scheme'
-import { OpenWorkspacePageAction } from '@/features/workspace-tabs/OpenWorkspacePageAction'
 import { DesktopViewNavigation } from '@/components/layout/DesktopViewNavigation'
 import { DesktopSidebarNavItem } from '@/components/layout/DesktopSidebarPrimitives'
 import { Plus } from 'lucide-react'
@@ -35,37 +18,6 @@ import {
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
 
-const PageRoute = createContext<() => string>(() => '/todo')
-type IssuePage = Extract<WeworkDestination, { kind: 'board' | 'personal-issue' }>
-const PersonalDetail = createContext<Ref<IssuePage>>(null)
-
-// Personal lists keep multiple details mounted. Only the visible detail owns the deep link.
-export function ActiveIssuePage({
-  active,
-  issueId,
-  project,
-  children,
-}: {
-  active: boolean
-  issueId: string
-  project?: CollaborationProject | null
-  children?: ReactNode
-}) {
-  const detail = useContext(PersonalDetail)
-  const projectId = project?.id
-  const projectStore = project?.project_store
-  useImperativeHandle(
-    active ? detail : null,
-    (): IssuePage => {
-      return projectId
-        ? { kind: 'board', projectId, projectStore, itemId: issueId }
-        : { kind: 'personal-issue', issueId }
-    },
-    [issueId, projectId, projectStore]
-  )
-  return children ?? null
-}
-
 export function DesktopCollaborationHeader({
   actions,
   createIssue,
@@ -75,13 +27,11 @@ export function DesktopCollaborationHeader({
   createIssue?: () => void
   createIssueLabel: string
 }) {
-  const contentRoute = useContext(PageRoute)
   return (
     <div className="collaboration-workbench-header px-1">
       <DesktopViewNavigation
         view="board"
         searchAction={actions}
-        menuActions={close => <OpenWorkspacePageAction contentRoute={contentRoute} close={close} />}
         action={
           createIssue && (
             <DesktopSidebarNavItem
@@ -125,18 +75,13 @@ export function DesktopCollaborationShell({
   active,
   unified,
   wide,
-  location,
-  personalIssueId,
 }: {
-  location: CollaborationPlatformLocation
-  personalIssueId?: string | null
   sidebar: ReactNode
   main: ReactNode
   active: boolean
   unified: boolean
   wide: boolean
 }) {
-  const detail = useRef<IssuePage>(null)
   const openSidebarPage = useOpenSidebarPage()
   const openPage = useCallback<OpenCollaborationPage>(
     (event, destination, extraItems, menuTestId) =>
@@ -151,12 +96,6 @@ export function DesktopCollaborationShell({
       ),
     [openSidebarPage]
   )
-  const contentRoute = useCallback(() => {
-    if (personalIssueId)
-      return weworkDestinationRoute({ kind: 'personal-issue', issueId: personalIssueId })
-    if (detail.current) return weworkDestinationRoute(detail.current)
-    return collaborationPageRoute(location)
-  }, [location, personalIssueId])
   const { editor, creatingInPane } = useIndependentIssues() ?? {}
   const { t } = useTranslation('common')
   const { sidebarCollapsed } = useDesktopSidebarCollapsed()
@@ -184,8 +123,8 @@ export function DesktopCollaborationShell({
           showCollapsedControls={false}
           unified={unified}
         >
-          <PageRoute.Provider value={contentRoute}>{sidebar}</PageRoute.Provider>
-          <PersonalDetail.Provider value={detail}>
+          {sidebar}
+          <>
             <Activity mode={creatingInPane ? 'hidden' : 'visible'}>{main}</Activity>
             {editor && (
               <div
@@ -195,7 +134,7 @@ export function DesktopCollaborationShell({
                 {editor}
               </div>
             )}
-          </PersonalDetail.Provider>
+          </>
         </DesktopWorkbenchSplitLayout>
       </CollaborationSidebarControlContext.Provider>
     </CollaborationPageNavigation.Provider>

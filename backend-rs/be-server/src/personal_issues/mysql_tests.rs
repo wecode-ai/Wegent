@@ -612,15 +612,34 @@ async fn verify(mysql: MysqlService) {
     );
     let message_ids = discussion_ids(&mysql, "", &private.id).await;
     assert_eq!(message_ids, [posted["id"].as_str().unwrap()]);
-    let independent_count = |id| {
+    let independent_count = |id, assigned_after_ms| {
         assignment_count::assignment_count(
             &state.mysql,
             user(id),
-            Query(assignment_count::CountQuery { unlinked: true }),
+            Query(assignment_count::CountQuery {
+                unlinked: true,
+                assigned_after_ms,
+            }),
         )
     };
-    assert_eq!(independent_count(8).await.unwrap()["unlinked_count"], 1);
-    assert_eq!(independent_count(7).await.unwrap()["unlinked_count"], 0);
+    assert_eq!(
+        independent_count(8, None).await.unwrap()["unlinked_count"],
+        1
+    );
+    assert_eq!(
+        independent_count(7, None).await.unwrap()["unlinked_count"],
+        0
+    );
+    let assigned_ms =
+        chrono::DateTime::parse_from_rfc3339(invited.metadata.0.assigned_at.as_deref().unwrap())
+            .unwrap()
+            .timestamp_millis();
+    for (after, expected) in [(assigned_ms - 1, 1), (assigned_ms, 0)] {
+        assert_eq!(
+            independent_count(8, Some(after)).await.unwrap()["unlinked_count"],
+            expected
+        );
+    }
     let assignment = invited.metadata.0.assignment_id.as_deref().unwrap();
     let device = verify_assistant_reservation(&state, &private.id, assignment).await;
     let current = get_issue(&state.mysql, user(7), &private.id).await.unwrap();
@@ -669,7 +688,10 @@ async fn verify(mysql: MysqlService) {
     assert_eq!(revoked.version, current.version + 1);
     assert_eq!(revoked.title, current.title);
     assert!(revoked.assignee_id.is_none());
-    assert_eq!(independent_count(8).await.unwrap()["unlinked_count"], 0);
+    assert_eq!(
+        independent_count(8, None).await.unwrap()["unlinked_count"],
+        0
+    );
     assert!(collaborators(&mysql, &private.id).await.is_empty());
     assert!(active_assignment_ids(&mysql, &private.id).await.is_empty());
     let reserved: (i64,) = mysql
