@@ -336,6 +336,7 @@ it('preserves the native history origin through transcript projection while hidi
     { ...message({ source: 'stand_in_activity', taskId }), id: `trigger-${id}`, turnId: id },
     { ...message(), role: 'assistant', id, turnId: id, content: id },
   ]
+  const { container } = view
   const cards = () =>
     Array.from(container.querySelectorAll<HTMLElement>('[data-result]'), ({ dataset }) => [
       dataset.result,
