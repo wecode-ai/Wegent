@@ -638,7 +638,7 @@ async fn enforce_remote_runtime_proxy(
         device_type,
         crate::device_identity::DeviceType::Cloud | crate::device_identity::DeviceType::Remote
     ) || !RUNTIME_MODEL_CONFIG_METHODS.contains(&method)
-        || !contains_model_config(&payload)
+        || !wegent_runtime_work::has_runtime_model_configs(&payload)
     {
         return Ok(payload);
     }
@@ -648,92 +648,6 @@ async fn enforce_remote_runtime_proxy(
             anyhow::anyhow!("Failed to resolve cloud device proxy configuration: {error:?}")
         })?;
     let mut payload = payload;
-    apply_model_config_proxy(&mut payload, &proxy_url);
+    wegent_runtime_work::apply_runtime_proxy(method, &mut payload, &proxy_url);
     Ok(payload)
-}
-
-/// `_runtime_model_configs`: any object value stored under `model_config` or
-/// `modelConfig`, at any depth.
-fn contains_model_config(value: &Value) -> bool {
-    match value {
-        Value::Array(items) => items.iter().any(contains_model_config),
-        Value::Object(map) => map.iter().any(|(key, item)| {
-            (key == "model_config" || key == "modelConfig") && item.is_object()
-                || contains_model_config(item)
-        }),
-        _ => false,
-    }
-}
-
-fn apply_model_config_proxy(value: &mut Value, proxy_url: &str) {
-    match value {
-        Value::Array(items) => items
-            .iter_mut()
-            .for_each(|item| apply_model_config_proxy(item, proxy_url)),
-        Value::Object(map) => {
-            for (key, item) in map.iter_mut() {
-                if (key == "model_config" || key == "modelConfig") && item.is_object() {
-                    set_runtime_proxy(item, proxy_url);
-                    continue;
-                }
-                apply_model_config_proxy(item, proxy_url);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// `_set_runtime_proxy`: a backend-gated cloud model never uses the provider
-/// proxy; every other model replaces its proxy with the account URL.
-fn set_runtime_proxy(model_config: &mut Value, proxy_url: &str) {
-    let Some(config) = model_config.as_object_mut() else {
-        return;
-    };
-    let proxy_url = if uses_backend_model_gateway(config) {
-        ""
-    } else {
-        proxy_url
-    };
-    config.remove("proxy_url");
-    config.remove("proxyUrl");
-    if proxy_url.is_empty() {
-        config.remove("proxy");
-    } else {
-        config.insert("proxy".to_string(), json!({"url": proxy_url}));
-    }
-    let mut runtime_config = config
-        .remove("runtimeConfig")
-        .or_else(|| config.get("runtime_config").cloned())
-        .and_then(|value| value.as_object().cloned())
-        .unwrap_or_default();
-    let mut codex = runtime_config
-        .get("codex")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    let has_proxy = !proxy_url.is_empty();
-    codex.insert("use_proxy".to_string(), json!(has_proxy));
-    codex.insert("proxy_configured".to_string(), json!(has_proxy));
-    runtime_config.insert("codex".to_string(), Value::Object(codex));
-    config.insert("runtime_config".to_string(), Value::Object(runtime_config));
-}
-
-/// `_uses_backend_model_gateway`: the model already routes through the backend
-/// gateway, so device-to-backend traffic must not use a provider proxy.
-fn uses_backend_model_gateway(config: &serde_json::Map<String, Value>) -> bool {
-    let headers = config.get("default_headers").and_then(Value::as_object);
-    let base = config
-        .get("base_url")
-        .or_else(|| config.get("baseUrl"))
-        .and_then(Value::as_str);
-    let (Some(headers), Some(base)) = (headers, base) else {
-        return false;
-    };
-    let path_ok = url::Url::parse(base).ok().is_some_and(|url| {
-        url.path().trim_end_matches('/') == "/api/runtime-work/llm-responses-proxy"
-    });
-    path_ok
-        && headers
-            .keys()
-            .any(|key| key.eq_ignore_ascii_case("x-wegent-model-type"))
 }

@@ -380,6 +380,23 @@ describe("shared Issue threads", () => {
       expect(next.root.metadata.run_status).toBe('unknown')
     }
 
+    const turn = (row: ProjectChatMessage, status: string) => ({
+      ...row, metadata: { ...row.metadata, collaboration_turn_status: status },
+    })
+    const failed = turn(start, 'failed')
+    const done = turn(followup, 'completed')
+    const cancelled = turn({ ...start, messageId: 'cancel', sequenceNumber: 5 }, 'cancelled')
+    for (const rows of [[failed, done, cancelled], [cancelled, done, failed]]) {
+      const history = groupIssueTimelineThreads([execution, ...rows, result])
+      expect(history.map(card => card.root.status)).toEqual(['failed', 'completed', 'cancelled'])
+      expect(history.map(card => card.root.runtimeAddress)).toEqual(Array(3).fill(runtimeAddress))
+      expect(history[0].replies).toEqual([result])
+    }
+    expect(issueDiscussionCards([done], '').executions.map(card => card.root.status)).toEqual(['completed'])
+    show([done])
+    expect(container.textContent).toContain('已完成')
+    show([turn(start, 'running'), execution])
+    expect(container.textContent).toContain('执行中')
     show([result, start, execution])
     expect(container.textContent).toContain('已完成')
     expect(container.textContent).not.toContain('状态待核实')

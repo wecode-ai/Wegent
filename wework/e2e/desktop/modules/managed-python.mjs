@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { access, readFile, writeFile } from 'node:fs/promises'
+import { access, open, readFile, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, relative, win32 } from 'node:path'
+import { StringDecoder } from 'node:string_decoder'
 import { promisify } from 'node:util'
 const run = promisify(execFile)
 export const PYTHON_BOOTSTRAP_TIMEOUT_MS = 16 * 60_000
@@ -72,27 +73,44 @@ export async function waitForPythonRuntimeEvent(
   startOffset = 0,
   deadline = Date.now() + PYTHON_BOOTSTRAP_TIMEOUT_MS
 ) {
-  let lastObservedBytes = -1
-  while (Date.now() < deadline) {
-    const log = (await readFile(logPath, 'utf8')).slice(startOffset)
-    if (log.length !== lastObservedBytes) {
-      lastObservedBytes = log.length
-      console.log(
-        '[desktop-e2e] checkpoint progress:',
-        `managed Python event=${event}, observedBytes=${log.length}`
-      )
-    }
-    if (event === 'python-runtime-install-completed') {
-      const failure = [
-        'python-runtime-install-failed',
-        'python-runtime-background-ensure-failed',
-      ].find(candidate => log.includes(candidate))
-      if (failure) {
-        throw new Error(`The real Python installation reported ${failure}; see ${logPath}`)
+  const events = Array.isArray(event) ? event : [event]
+  const failures = events.includes('python-runtime-install-completed')
+    ? ['python-runtime-install-failed', 'python-runtime-background-ensure-failed']
+    : []
+  const overlap = Math.max(...events.concat(failures).map(name => name.length)) - 1
+  const file = await open(logPath, 'r')
+  try {
+    const decoder = new StringDecoder('utf8')
+    const buffer = Buffer.allocUnsafe(64 * 1024)
+    let observedBytes = 0
+    let tail = ''
+    let matched = false
+    // Callers capture UTF-16 string offsets. Decode before skipping that prefix.
+    while (Date.now() < deadline) {
+      const { bytesRead } = await file.read(buffer)
+      if (!bytesRead) {
+        if (matched) return
+        await new Promise(resolve => setTimeout(resolve, 100))
+        continue
       }
+      const chunk = decoder.write(buffer.subarray(0, bytesRead))
+      const log = tail + chunk.slice(startOffset)
+      startOffset = Math.max(0, startOffset - chunk.length)
+      const first = !observedBytes
+      observedBytes += bytesRead
+      if (first || bytesRead < buffer.length)
+        console.log(
+          '[desktop-e2e] checkpoint progress:',
+          `managed Python event=${event}, observedBytes=${observedBytes}`
+        )
+      const failure = failures.find(candidate => log.includes(candidate))
+      if (failure)
+        throw new Error(`The real Python installation reported ${failure}; see ${logPath}`)
+      matched ||= events.some(candidate => log.includes(candidate))
+      tail = log.slice(-overlap)
     }
-    if (log.includes(event)) return log
-    await new Promise(resolve => setTimeout(resolve, 100))
+  } finally {
+    await file.close()
   }
   throw new Error(`The real Python runtime did not report ${event}; see ${logPath}`)
 }

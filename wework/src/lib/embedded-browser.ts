@@ -576,8 +576,8 @@ function startElectronBrowserEventListening(): void {
     if (!route) return
     const payload = browserEvent.payload
     route.all.forEach(handler => handler(payload))
-    const label = typeof payload.label === 'string' ? payload.label : undefined
-    if (label !== undefined) route.byLabel.get(label)?.forEach(handler => handler(payload))
+    const key = browserEvent.type === 'open-request' ? payload.surfaceId : payload.label
+    if (typeof key === 'string') route.byLabel.get(key)?.forEach(handler => handler(payload))
   })
   electronBrowserEventUnlisten = () => {
     stopEvents()
@@ -865,45 +865,19 @@ export async function relabelEmbeddedBrowser(
 export async function migrateEmbeddedBrowserLabel(
   fromLabel: string,
   toLabel: string,
-  options: { waitForSource: boolean; signal?: AbortSignal; ownerLabel?: string }
+  options: { waitForSource: boolean; isCurrent: () => boolean; ownerLabel?: string }
 ): Promise<void> {
   const deadline = Date.now() + EMBEDDED_BROWSER_RELABEL_WAIT_TIMEOUT_MS
-  while (!options.signal?.aborted) {
+  while (options.isCurrent()) {
     try {
       await relabelEmbeddedBrowser(fromLabel, toLabel, options.ownerLabel)
       return
     } catch (error) {
       if (!isEmbeddedBrowserUnavailableError(error, fromLabel)) throw error
-      if (!options.waitForSource) return
+      if (!options.waitForSource || !options.isCurrent()) return
       if (Date.now() >= deadline) throw error
       await new Promise(resolve => setTimeout(resolve, EMBEDDED_BROWSER_RELABEL_WAIT_INTERVAL_MS))
     }
-  }
-}
-
-export async function migrateEmbeddedBrowserLabelSequence<
-  T extends {
-    fromLabel: string
-    toLabel: string
-    ownerLabel?: string
-    waitForSource: boolean
-  },
->(
-  mappings: readonly T[],
-  options: {
-    onMigrated: (mapping: T) => void
-    signal?: AbortSignal
-  }
-): Promise<void> {
-  for (const mapping of mappings) {
-    if (mapping.fromLabel === mapping.toLabel) continue
-    await migrateEmbeddedBrowserLabel(mapping.fromLabel, mapping.toLabel, {
-      waitForSource: mapping.waitForSource,
-      ownerLabel: mapping.ownerLabel,
-      signal: options.signal,
-    })
-    if (options.signal?.aborted) return
-    options.onMigrated(mapping)
   }
 }
 
@@ -984,14 +958,13 @@ export function createUserBrowserOpenRequest(
 }
 
 export function listenEmbeddedBrowserOpenRequests(
-  handler: (request: EmbeddedBrowserOpenRequest) => void
+  handler: (request: EmbeddedBrowserOpenRequest) => void,
+  surfaceId?: string
 ): Promise<UnlistenFn> | null {
   if (!canUseEmbeddedBrowser()) return null
   embeddedBrowserOpenRequestHandlers.add(handler)
-  return listenElectronBrowserEvents<EmbeddedBrowserOpenRequest>('open-request', handler).then(
-    unlisten => () => {
-      embeddedBrowserOpenRequestHandlers.delete(handler)
-      unlisten()
-    }
-  )
+  return listenElectronBrowserEvents('open-request', handler, surfaceId).then(unlisten => () => {
+    embeddedBrowserOpenRequestHandlers.delete(handler)
+    unlisten()
+  })
 }

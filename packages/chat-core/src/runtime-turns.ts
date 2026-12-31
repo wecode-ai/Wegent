@@ -1,4 +1,4 @@
-import { findTurnItem, replaceTurnItem } from './runtime-turn-item-index'
+import { replaceTurnItem, turnBlockIndexes } from './runtime-turn-item-index'
 import { completeRuntimeTurnTiming } from "./runtime-turn-helpers";
 import { commandExecutionPayload } from "./command-execution";
 import type { RuntimePaneMessageAction } from "./runtime-conversation";
@@ -47,7 +47,7 @@ import {
   independentHistoryTail,
   retainHistoryForPrepend,
   type TurnAliasChanges,
-  runtimeConversationTurnAssistantItemIds,
+  runtimeConversationTurnAssistantKeys,
   runtimeConversationTurnClientUserMessageIds,
 } from './runtime-history-index'
 export { projectRuntimeConversationTurns } from "./runtime-turn-projection";
@@ -121,10 +121,11 @@ function reconcileTurns(
       return items.length === turn.items.length ? turn : { ...turn, items };
     });
   }
-  const localIds = new Set(local.map((turn) => turn.id));
+  const localIds = new Set<string | null>();
   const localUserIds = new Set<string>();
   const boundUserIds = new Set<string>();
   for (const turn of local) {
+    localIds.add(turn.id)
     for (const id of runtimeConversationTurnClientUserMessageIds(turn)) {
       localUserIds.add(id);
       if (turn.id !== null) boundUserIds.add(id);
@@ -332,18 +333,29 @@ export function mergeRuntimeConversationTurns(
 ): RuntimeConversationTurn[] {
   if (snapshotTurns.length === 0) return localTurns;
   if (!localTurns.length) return orderRuntimeConversationTurns(snapshotTurns)
-  const localIndexByTurnId = new Map(
-    localTurns.flatMap((turn, index) =>
-      turn.id === null ? [] : [[turn.id, index] as const],
-    ),
-  );
-  const localIndexByClientUserMessageId = new Map(
-    localTurns.flatMap((turn, index) =>
-      runtimeConversationTurnClientUserMessageIds(turn).map(
-        (id) => [id, index] as const,
-      ),
-    ),
-  );
+  const localIndexByTurnId = new Map<string, number>()
+  const localIndexByClientUserMessageId = new Map<string, number>()
+  const boundary = snapshotTurns[0]
+  const taskPage =
+    boundary.runtimeMessageIndex !== undefined &&
+    boundary.position === boundary.runtimeMessageIndex &&
+    boundary.sessionOffset === undefined
+  const localOrder = localTurns.map((turn, index) => {
+    if (turn.id !== null) localIndexByTurnId.set(turn.id, index)
+    for (const id of runtimeConversationTurnClientUserMessageIds(turn))
+      localIndexByClientUserMessageId.set(id, index)
+    // On return to a cached provider only the native suffix loses its
+    // session-local positions. Keep the indexed history and its projections.
+    if (
+      taskPage &&
+      turn.runtimeMessageIndex === undefined &&
+      turn.sessionOffset === undefined &&
+      turn.position !== undefined
+    ) {
+      return { ...turn, position: undefined }
+    }
+    return turn
+  })
   const emittedLocalIndexes = new Set<number>();
   const retainedLocalIndexes = new Set<number>();
   const canonicalLocalTurnIds = new Map<number, string | null>();
@@ -352,7 +364,9 @@ export function mergeRuntimeConversationTurns(
   );
   const snapshotIndexByAssistantItemId =
     uniqueSnapshotIndexByAssistantItemId(snapshotTurns);
+  const snapshotIds = new Set<string | null>()
   const merged = snapshotTurns.map((snapshotTurn) => {
+    snapshotIds.add(snapshotTurn.id)
     const localIndex =
       (snapshotTurn.id === null
         ? undefined
@@ -363,17 +377,22 @@ export function mergeRuntimeConversationTurns(
     if (localIndex === undefined) return snapshotTurn;
     emittedLocalIndexes.add(localIndex);
     canonicalLocalTurnIds.set(localIndex, snapshotTurn.id);
-    return mergeRuntimeConversationTurn(localTurns[localIndex], snapshotTurn);
+    return mergeRuntimeConversationTurn(localOrder[localIndex], snapshotTurn);
   });
 
-  localTurns.forEach((turn, index) => {
+  localOrder.forEach((turn, index) => {
     if (emittedLocalIndexes.has(index)) return;
     const aliasSnapshotIndexes = new Set<number>();
-    for (const id of runtimeConversationTurnAssistantItemIds(turn)) {
+    for (const id of runtimeConversationTurnAssistantKeys(turn)) {
       const snapshotIndex = snapshotIndexByAssistantItemId.get(id);
       if (
         snapshotIndex !== undefined &&
         !aliasSnapshotIndexes.has(snapshotIndex) &&
+        // A provider can reuse an item ID across sessions. Two persisted
+        // turn identities stay distinct even when a page omits the user row.
+        (turn.runtimeMessageIndex === undefined ||
+          merged[snapshotIndex].runtimeMessageIndex === undefined ||
+          turn.id === merged[snapshotIndex].id) &&
         !haveConflictingUserMessageIds(turn, merged[snapshotIndex])
       ) {
         aliasSnapshotIndexes.add(snapshotIndex);
@@ -398,17 +417,14 @@ export function mergeRuntimeConversationTurns(
     ) {
       return;
     }
-    if (
-      turn.id === null ||
-      !snapshotTurns.some((snapshotTurn) => snapshotTurn.id === turn.id)
-    ) {
+    if (turn.id === null || !snapshotIds.has(turn.id)) {
       retainedLocalIndexes.add(index);
     }
   });
-  const localOrder = localTurns.map((turn, index) => {
-    const id = canonicalLocalTurnIds.get(index);
-    return id === undefined ? turn : { ...turn, id };
-  });
+  for (const [index, id] of canonicalLocalTurnIds) {
+    const turn = localOrder[index]
+    if (id !== turn.id) localOrder[index] = { ...turn, id }
+  }
   // A page may contain the live overlay but omit already loaded Goal turns.
   // Insert those turns beside their observed neighbors instead of appending
   // them after the page's live tail. Null-id optimistic users remain at the end.
@@ -441,7 +457,7 @@ export function uniqueSnapshotIndexByAssistantItemId(
   const indexes = new Map<string, number>();
   const duplicates = new Set<string>();
   turns.forEach((turn, index) => {
-    runtimeConversationTurnAssistantItemIds(turn).forEach((id) => {
+    runtimeConversationTurnAssistantKeys(turn).forEach((id) => {
       const existing = indexes.get(id);
       if (existing === undefined) {
         indexes.set(id, index);
@@ -599,10 +615,9 @@ export function reduceRuntimeConversationTurns(
     }
     case "assistant_done":
       return updateTurn(turns, action.subtaskId, (turn, edits) => {
-        const settled = settleRuntimeReconnectingBlocks(turn.items)
         const blocks = action.blocks?.length
-          ? upsertBlocks(settled, action.blocks, edits)
-          : settled
+          ? upsertBlocks(turn.items, action.blocks, edits)
+          : turn.items
         const items = applyCompletedAssistantContent(
           settleProcessingBlocks(blocks),
           turn.id,
@@ -627,7 +642,7 @@ export function reduceRuntimeConversationTurns(
       return updateTurn(turns, action.subtaskId, (turn) => {
         return {
           ...turn,
-          items: settleRuntimeReconnectingBlocks(turn.items),
+          items: settleProcessingBlocks(turn.items),
           status: "cancelled",
           streamingThinkingContent: undefined,
           ...completeRuntimeTurnTiming(turn, action),
@@ -638,7 +653,7 @@ export function reduceRuntimeConversationTurns(
       return updateFailedTurn(turns, action.subtaskId, (turn) => {
         return {
           ...turn,
-          items: settleRuntimeReconnectingBlocks(turn.items),
+          items: settleProcessingBlocks(turn.items, 'error'),
           status: "failed",
           streamingThinkingContent: undefined,
           ...completeRuntimeTurnTiming(turn, action),
@@ -662,7 +677,8 @@ export function reduceRuntimeConversationTurns(
         const snapshot =
           previous.status === "cancelled" ? undefined : action.snapshotBlock;
         const turn = snapshot ? applyRuntimeBlockSnapshot(previous, snapshot, edits) : previous
-        const blockIndex = findTurnItem(turn.items, action.blockId, true);
+        const blockIndexes = turnBlockIndexes(turn.items, action.blockId)
+        const blockIndex = blockIndexes[0] ?? -1
         const previousBlock = turn.items[blockIndex];
         const command =
           previousBlock?.type === "block" &&
@@ -681,11 +697,10 @@ export function reduceRuntimeConversationTurns(
             ? turn.items
             : settleRuntimeReconnectingBlocks(turn.items);
         let items = currentItems;
-        // Settlement preserves positions. Start at the block already found for
-        // the state transition, including any duplicate IDs in loaded history.
-        for (let index = blockIndex; index >= 0 && index < items.length; index++) {
+        // Settlement preserves all matching positions, including duplicate native IDs.
+        for (const index of blockIndexes) {
           const item = items[index];
-          if (item.type !== "block" || item.id !== action.blockId) continue;
+          if (item.type !== 'block') continue
           const nextItem = mergeRuntimeConversationItem(
             item,
             {
@@ -694,11 +709,7 @@ export function reduceRuntimeConversationTurns(
             },
             false,
           );
-          if (items === currentItems) {
-            items = replaceTurnItem(items, index, nextItem)
-          } else {
-            items[index] = nextItem
-          }
+          items = replaceTurnItem(items, index, nextItem)
           edits.record(item, nextItem);
         }
         const next: RuntimeConversationTurn = {

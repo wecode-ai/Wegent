@@ -237,18 +237,18 @@ mod tests {
     #[test]
     fn checked_in_graph_preserves_all_legacy_revisions() {
         let graph = Graph::load().unwrap();
-        assert_eq!(graph.revisions.len(), 85);
-        assert_eq!(graph.head, "a41c72d9e63b");
+        assert_eq!(graph.revisions.len(), 87);
+        assert_eq!(graph.head, "e9574ac8bd12");
         assert_eq!(
             graph
                 .revisions
                 .iter()
                 .filter(|r| r.parents.len() > 1)
                 .count(),
-            10
+            11
         );
         let plan = graph.upgrade(&BTreeSet::new(), &graph.head).unwrap();
-        assert_eq!(plan.len(), 85);
+        assert_eq!(plan.len(), 87);
         let mut applied = BTreeSet::new();
         for revision in plan {
             assert!(revision.parents.iter().all(|p| applied.contains(p)));
@@ -284,14 +284,23 @@ mod tests {
     }
 
     #[test]
-    fn oauth_and_execution_index_heads_only_apply_the_missing_branch() {
+    fn merged_heads_only_apply_the_missing_branch() {
         let graph = Graph::load().unwrap();
         let merged = "f6b93ce284a1";
         let oauth = "d780a2eca7fb";
         let indexes = "bf523619da80";
-        for (start, missing) in [
-            (oauth, &["c4f29d1e803b", indexes][..]),
-            (indexes, &["b591ac08e2d4", "c6286d1c45ab", oauth][..]),
+        let smart_apps = "ab581e36f7c2";
+        let attempts = "a41c72d9e63b";
+        let merged_indexes = "e9574ac8bd12";
+        for (start, missing, merged) in [
+            (oauth, &["c4f29d1e803b", indexes][..], merged),
+            (
+                indexes,
+                &["b591ac08e2d4", "c6286d1c45ab", oauth][..],
+                merged,
+            ),
+            (smart_apps, &[attempts][..], merged_indexes),
+            (attempts, &[smart_apps][..], merged_indexes),
         ] {
             let up = graph
                 .upgrade(&BTreeSet::from([start.into()]), merged)
@@ -333,7 +342,9 @@ mod tests {
                 "c4f29d1e803b",
                 "bf523619da80",
                 "f6b93ce284a1",
-                "a41c72d9e63b"
+                "ab581e36f7c2",
+                "a41c72d9e63b",
+                "e9574ac8bd12",
             ],
         );
         let from_providers = graph
@@ -361,7 +372,9 @@ mod tests {
                 "c4f29d1e803b",
                 "bf523619da80",
                 "f6b93ce284a1",
-                "a41c72d9e63b"
+                "ab581e36f7c2",
+                "a41c72d9e63b",
+                "e9574ac8bd12",
             ],
         );
     }

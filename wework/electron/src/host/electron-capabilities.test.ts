@@ -212,10 +212,24 @@ describe('Smart App verification capabilities', () => {
     await router.invoke(WEWORK_APP_PRINCIPAL, 'smartApps.start', {
       installationId: 'app-1',
       modelBaseUrl: 'http://127.0.0.1:9000/v1/harness-router/default-token',
+      proxyToken: 'default-token',
+      additionalProxyTokens: ['second-token'],
       additionalModels,
     })
 
-    expect(start).toHaveBeenCalledWith(expect.objectContaining({ additionalModels }))
+    expect(start).toHaveBeenCalledWith(
+      expect.objectContaining({
+        additionalModels,
+        proxyToken: 'default-token',
+        additionalProxyTokens: ['second-token'],
+      })
+    )
+    await expect(
+      router.invoke(WEWORK_APP_PRINCIPAL, 'smartApps.start', {
+        installationId: 'app-1',
+        additionalProxyTokens: ['second-token', false],
+      })
+    ).rejects.toThrow()
     await expect(
       router.invoke(WEWORK_APP_PRINCIPAL, 'smartApps.start', {
         installationId: 'app-1',
@@ -513,6 +527,64 @@ function createWebContents(input: {
   return { capturePage, contents, debuggerSession }
 }
 
+test('drag activation requires context permission before consuming pending drops', async () => {
+  let title: string | null = 'Previous'
+  const pending = [{ action: 'stash' as const, text: 'draft', paths: [] }]
+  const { router } = createIsolatedClipboardRouter(true, {
+    setSystemDragContext: context => {
+      title = context.conversationTitle
+    },
+    takePendingSystemDrops: () => pending.splice(0),
+  })
+  const activation = { windowLabel: 'main', conversationTitle: null, requestedAt: 1 }
+  router.grant('reader', ['systemDrag.takePending'])
+  await expect(router.invoke('reader', 'systemDrag.takePending', activation)).rejects.toMatchObject(
+    {
+      code: 'capability_denied',
+    }
+  )
+  expect(title).toBe('Previous')
+  await expect(
+    router.invoke(WEWORK_APP_PRINCIPAL, 'systemDrag.takePending', activation)
+  ).resolves.toEqual([{ action: 'stash', text: 'draft', paths: [] }])
+  expect(title).toBeNull()
+})
+
+test('drag recovery publishes a missing title without overwriting a newer window', async () => {
+  let title: string | null = null
+  const { router } = createIsolatedClipboardRouter(true, {
+    setSystemDragContext: context => {
+      title = context.conversationTitle
+    },
+    takePendingSystemDrops: () => [],
+  })
+  const recover = () =>
+    router.invoke(WEWORK_APP_PRINCIPAL, 'systemDrag.takePending', {
+      windowLabel: 'main',
+      conversationTitle: 'A',
+      requestedAt: 2,
+      recovery: true,
+    })
+  await router.invoke(WEWORK_APP_PRINCIPAL, 'systemDrag.setContext', {
+    conversationTitle: 'Old',
+    requestedAt: 1,
+  })
+  await recover()
+  expect(title).toBe('A')
+  await router.invoke(WEWORK_APP_PRINCIPAL, 'systemDrag.setContext', {
+    conversationTitle: 'B',
+    requestedAt: 2,
+  })
+  await recover()
+  expect(title).toBe('B')
+  await router.invoke(WEWORK_APP_PRINCIPAL, 'systemDrag.setContext', {
+    conversationTitle: null,
+    requestedAt: 3,
+  })
+  await recover()
+  expect(title).toBeNull()
+})
+
 function createIsolatedClipboardRouter(
   focused = true,
   popoutHost?: Partial<ElectronE2EHost>,
@@ -575,6 +647,16 @@ function createIsolatedClipboardRouter(
   )
   return { router, targetWindow, notificationNavigation }
 }
+
+test('rejects a caller-selected path when locating the app for macOS permissions', async () => {
+  const { router } = createIsolatedClipboardRouter()
+  for (const method of ['computerUse.revealPermissionApp', 'computerUse.copyPermissionAppPath'])
+    await expect(
+      router.invoke(WEWORK_APP_PRINCIPAL, method, {
+        path: '/Applications/Other.app',
+      })
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+})
 
 test('limits desktop task input to the core app and exact input methods', async () => {
   const submitTaskInput = vi.fn(async () => ({ accepted: true }))
@@ -2025,6 +2107,39 @@ describe('createWorkbenchCapabilityRouter', () => {
         debuggerFromSurface: true,
       }
     )
+  })
+
+  test('discards an in-flight capture after the visible canvas or its document changes', async () => {
+    let owner: string | null = 'smart-app:example'
+    let documentId = 'first'
+    const browser = {
+      has: () => true,
+      state: () => ({ visible: true, documentId }),
+      capture: vi.fn(async () => 'image'),
+    }
+    const router = createWorkbenchCapabilityRouter(browser as never, () => owner)
+    const capture = () =>
+      router.invoke(WEWORK_WORKBENCH_PRINCIPAL, 'dshCapture.ownerRect', {
+        x: 0,
+        y: 0,
+        width: 1,
+        height: 1,
+        label: 'unrelated',
+      })
+    browser.capture.mockImplementationOnce(async () => {
+      owner = 'smart-app-view:second'
+      return 'old canvas'
+    })
+    await expect(capture()).rejects.toMatchObject({ code: 'capability_unavailable' })
+    browser.capture.mockImplementationOnce(async () => {
+      documentId = 'replacement'
+      return 'old document'
+    })
+    await expect(capture()).rejects.toMatchObject({ code: 'capability_unavailable' })
+    await expect(capture()).resolves.toEqual({ dataUrl: 'image' })
+    owner = null
+    await expect(capture()).rejects.toMatchObject({ code: 'owner_view_hidden' })
+    expect(browser.capture).toHaveBeenCalledTimes(3)
   })
 
   test('rejects invalid rectangles before reaching the scoped owner', async () => {

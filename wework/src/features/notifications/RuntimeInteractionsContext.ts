@@ -1,3 +1,4 @@
+import type { createQuestionReceipts } from './questionReceipts'
 import type { usePendingProjectIssues } from './usePendingProjectIssues'
 import { createContext, useContext } from 'react'
 import type { InteractionSource, RuntimeInteraction } from './runtimeInteractions'
@@ -13,6 +14,7 @@ export interface InteractionHistory {
   originalUrl?: string
   sourceMessageIds?: string[]
   answeredAt: number
+  issueClosure?: RuntimeInteraction['issueClosure']
   dismissed?: true
   dismissedHandoff?: string
   dismissedQuestionIdentity?: string
@@ -73,6 +75,9 @@ export const PendingQueueContext = createContext<{
   request?: RuntimeInteraction
   project?: ReturnType<typeof usePendingProjectIssues>['first']
 } | null>(null)
+export const QuestionReceiptContext = createContext<
+  ReturnType<typeof createQuestionReceipts>['observe'] | null
+>(null)
 export const PendingInteractionCountContext = createContext(0)
 export const PendingCommandApprovalContext =
   createContext<RuntimeInteractionsValue['pendingCommandApproval']>(undefined)

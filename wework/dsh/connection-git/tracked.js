@@ -38,6 +38,66 @@ export function changeRequestState(platform, url, data, sha) {
   }
 }
 
+// Each read has its own deadline. Keep a fixed-size sum of the failed check hashes, and
+// never compare an incomplete failure set with a previously delivered one.
+function collectFailurePage(next, data, fingerprint, invalid) {
+  const previous = next.failureScan?.restart ? undefined : next.failureScan
+  delete next.failureScan
+  const rollup = data.statusCheckRollup
+  const page = rollup?.contexts
+  if (page) data.statusCheckRollup = { state: rollup.state }
+  // An explicit null signals recovery to pending. A missing identity means
+  // either an incomplete failure scan or success (handled by its own predicate).
+  if (!['SUCCESS', 'FAILURE', 'ERROR'].includes(rollup?.state)) data.ciFailureIdentity = null
+  if (!page) return
+  if (
+    !['FAILURE', 'ERROR'].includes(rollup.state) ||
+    data.state !== 'OPEN' ||
+    data.mergeable === 'CONFLICTING' ||
+    data.mergeStateStatus === 'DIRTY'
+  )
+    return
+  const { nodes, totalCount, pageInfo } = page
+  const snapshot = fingerprint([data.headRefOid, rollup.id, rollup.state, totalCount])
+  if (previous && previous.snapshot !== snapshot) {
+    // Start over from the first page of the new rollup.
+    next.failureScan = { restart: true }
+    return
+  }
+  if (
+    !Array.isArray(nodes) ||
+    !Number.isSafeInteger(totalCount) ||
+    typeof pageInfo?.hasNextPage !== 'boolean'
+  )
+    throw invalid('Invalid GitHub check page')
+  let sum = BigInt('0x' + (previous?.sum ?? '0'))
+  const count = (previous?.count ?? 0) + nodes.length
+  for (const node of nodes) {
+    const outcome = node?.conclusion === null ? null : (node?.conclusion ?? node?.state)
+    if (!node?.id || (outcome !== null && typeof outcome !== 'string'))
+      throw invalid('Invalid GitHub check context')
+    if (outcome && !['SUCCESS', 'NEUTRAL', 'SKIPPED', 'PENDING', 'EXPECTED'].includes(outcome))
+      sum += BigInt('0x' + fingerprint([node.id, outcome]))
+  }
+  const digest = BigInt.asUintN(256, sum).toString(16)
+  if (pageInfo.hasNextPage) {
+    const cursor = pageInfo.endCursor
+    if (
+      !nodes.length ||
+      count >= totalCount ||
+      typeof cursor !== 'string' ||
+      !cursor ||
+      cursor === previous?.cursor
+    )
+      throw invalid('Invalid GitHub check cursor')
+    next.failureScan = { snapshot, count, sum: digest, cursor }
+    return
+  }
+  if (count !== totalCount) throw invalid('Incomplete GitHub check page')
+  // Review submissions have their own event stream, independent of optional summaries.
+  data.ciFailureIdentity = fingerprint([data.headRefOid, rollup.state, digest])
+}
+
 function projectStatus(platform, source, next, target, data, sha, helpers) {
   const { fingerprint, stableValue, objectVersion } = helpers
   const { url } = target
@@ -219,6 +279,7 @@ export function createTrackedCollector(helpers) {
       return statusPage(events)
     }
     if (statusWait && !readChecks) {
+      if (!reviewEnabled) delete next.failureScan
       const querySummary = reviewEnabled && (!github || !(next.reviewSummaryRetryAt > now))
       let data
       try {
@@ -230,10 +291,12 @@ export function createTrackedCollector(helpers) {
             operation: 'change_request_status',
             repositoryId: source.id,
             ...(querySummary ? { includeReviewFeedback: true } : {}),
+            ...(github && reviewEnabled ? { includeCheckContexts: true } : {}),
+            ...(next.failureScan?.cursor ? { cursor: next.failureScan.cursor } : {}),
           },
           { signal: collectionSignal() }
         )
-        data = response.data
+        data = { ...response.data }
         if (github && querySummary) {
           if (data.reviewFeedbackSummaryUnavailable) next.reviewSummaryRetryAt = Date.now() + 60_000
           else delete next.reviewSummaryRetryAt
@@ -257,11 +320,15 @@ export function createTrackedCollector(helpers) {
         status.errorCode = collectionErrorCode(error, 'git_status_unavailable')
         next.statusDueAt = retryAt(error)
         scheduleReviewFeedback(next, platform, reviewFeedbackSince ?? source.enabledAfter)
-        return statusPage([])
+        // A failed continuation must not strand the verified aggregate from page one.
+        const pending = next.failureScan?.event
+        if (pending) delete next.failureScan.event
+        return statusPage(pending ? [pending] : [])
       }
       const sha = github ? data.headRefOid : (data.sha ?? data.diff_refs?.head_sha)
       if ((github ? data.url : data.web_url) !== target.url || !/^[0-9a-f]{40}$/i.test(sha ?? ''))
         throw invalid('Observed change request identity or revision changed during collection')
+      if (github && reviewEnabled) collectFailurePage(next, data, fingerprint, invalid)
       const event = projectStatus(platform, source, next, target, data, sha, helpers)
       if (target.sha !== sha) {
         next.page = 1
@@ -303,6 +370,11 @@ export function createTrackedCollector(helpers) {
                   : data.updated_at
               )
         )
+      }
+      if (next.failureScan) {
+        next.failureScan.event = event
+        next.statusDueAt = observedAt
+        return statusPage([])
       }
       return statusPage([event], statusPending || reviewEnabled)
     }

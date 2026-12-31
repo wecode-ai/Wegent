@@ -12,9 +12,7 @@ const mockCanManageKnowledgeBase = jest.fn()
 const mockCanManageKnowledgeBaseDocuments = jest.fn()
 const mockCanManageKnowledgeBasePermissions = jest.fn()
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 jest.mock('@/features/common/UserContext', () => ({
   useUser: () => ({ user: { id: 7 } }),

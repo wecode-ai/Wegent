@@ -1,5 +1,7 @@
 import { initializeProviderModelConfiguration } from '@/features/model-settings/providerModelConfiguration'
 import './i18n'
+// Observe cross-window edits even before this window opens its first project.
+import '@wegent/collaboration/templates/persistence'
 import { Profiler, StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import 'prosemirror-view/style/prosemirror.css'
@@ -32,6 +34,7 @@ import { isDesktopRuntime, isElectronRuntime } from '@/lib/runtime-environment'
 import { installFrontendRecoveryBridge } from '@/lib/frontendRecovery'
 import { DshClientContextProvider } from '@/features/dsh-runtime/DshClientContextProvider'
 import { initializeDesktopLocalStoragePersistence } from '@/desktop/localStoragePersistence'
+import { restoreRuntimeConversationQueues } from '@/features/workbench/runtimeConversationCacheStore'
 import { reportDesktopStartupFailure } from '@/desktop/startupFailure'
 import { applyAppearance } from '@/features/appearance/applyAppearance'
 import { readStoredAppearance } from '@/features/appearance/storage'
@@ -136,6 +139,7 @@ const desktopStorageReady = (async () => {
   logRendererStartupStep('renderer-storage-initialize', 'started')
   try {
     await initializeDesktopLocalStoragePersistence()
+    restoreRuntimeConversationQueues()
     applyAppearance(readStoredAppearance())
     void initializeProviderModelConfiguration().catch(error => {
       console.error('[Wework] Failed to initialize model configuration:', error)

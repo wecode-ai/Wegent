@@ -3,7 +3,7 @@ import type {
   RuntimeConversationTurn,
   WorkbenchMessage,
 } from '@wegent/chat-core/runtime-conversation'
-import { AssistantMessage } from './AssistantMessage'
+import { AssistantRow } from './AssistantMessage'
 import { UserMessage } from './UserMessage'
 import type { MessageListProps } from './MessageList'
 
@@ -111,7 +111,7 @@ export const MessageListMessage = memo(function MessageListMessage({
       }}
     />
   ) : (
-    <AssistantMessage
+    <AssistantRow
       showProcessingStatus={showProcessingStatus}
       forceExpanded={forceExpanded}
       imageServices={userMessageServices.images}
@@ -136,7 +136,7 @@ export const MessageListMessage = memo(function MessageListMessage({
       onOpenSubagent={onOpenSubagent}
       hideRequestUserInputBlocks={hideRequestUserInputBlocks}
       hiddenRequestUserInputIds={hiddenRequestUserInputIds}
-      onFork={onForkMessage && message.turnId ? () => onForkMessage(message) : undefined}
+      onFork={message.turnId ? onForkMessage : undefined}
     />
   )
 })

@@ -1613,10 +1613,7 @@ mod tests {
         const CUSTOM_MAIL_PROVIDER: &str = "@example/custom-mail/inbox";
 
         let _lock = crate::test_env::lock();
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
+        let rt = crate::test_env::runtime();
         rt.block_on(async {
             let manifest = json!({
                 "name": "@example/custom-mail",

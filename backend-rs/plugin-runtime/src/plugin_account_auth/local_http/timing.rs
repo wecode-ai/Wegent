@@ -1,8 +1,9 @@
 //! Credential-free timing for Native plugin authorization requests.
 
 use brz_http_server::StatusCode;
-use brz_mysql::MysqlError;
+use brz_mysql::{MysqlError, MysqlService, PoolStats};
 use std::future::Future;
+use std::time::Duration;
 use tokio::time::Instant;
 
 const OPERATIONS: &[&str] = &[
@@ -19,6 +20,7 @@ const OPERATIONS: &[&str] = &[
     "plugin.auth.oauth.revocations",
     "plugin.auth.prepare",
     "plugin.auth.read",
+    "plugin.auth.recovery",
     "plugin.auth.transfer.abort",
     "plugin.auth.transfer.finish",
     "plugin.auth.transfer.prepare",
@@ -49,7 +51,7 @@ pub(super) struct ExchangeTiming {
     pub auth_read_mysql_ms: Option<u64>,
     pub auth_transaction_mixed_ms: Option<u64>,
     pub auth_recovery_maintenance_mixed_ms: Option<u64>,
-    pub transaction: WriteTransactionTiming,
+    pub transaction: TransactionTiming,
     pub auth_verify_redis_ms: Option<u64>,
     pub auth_verify_redis_calls: Option<u64>,
     pub unlock_redis_ms: Option<u64>,
@@ -57,7 +59,8 @@ pub(super) struct ExchangeTiming {
 }
 
 #[derive(Default)]
-pub(super) struct WriteTransactionTiming {
+pub(super) struct TransactionTiming {
+    slow_begin_pool: Option<PoolStats>,
     pub begin_mysql_ms: Option<u64>,
     pub owner_mysql_ms: Option<u64>,
     pub read_revisions_mixed_ms: Option<u64>,
@@ -66,6 +69,17 @@ pub(super) struct WriteTransactionTiming {
     pub policy_revision_mixed_ms: Option<u64>,
     pub commit_mysql_ms: Option<u64>,
     pub rollback_mysql_ms: Option<u64>,
+}
+
+impl TransactionTiming {
+    // Both read and write transactions use the master. Callback entry includes
+    // checkout and BEGIN, so this snapshot alone cannot prove pool saturation.
+    pub(super) fn record_slow_begin(&mut self, mysql: &MysqlService, elapsed: Duration) {
+        if elapsed >= Duration::from_secs(2) {
+            self.begin_mysql_ms = Some(elapsed.as_millis() as u64);
+            self.slow_begin_pool = Some(mysql.pool_stats());
+        }
+    }
 }
 
 impl ExchangeTiming {
@@ -106,7 +120,7 @@ impl ExchangeTiming {
             auth_read_mysql_ms: None,
             auth_transaction_mixed_ms: None,
             auth_recovery_maintenance_mixed_ms: None,
-            transaction: WriteTransactionTiming::default(),
+            transaction: TransactionTiming::default(),
             auth_verify_redis_ms: None,
             auth_verify_redis_calls: None,
             unlock_redis_ms: None,
@@ -168,7 +182,18 @@ impl ExchangeTiming {
         } else {
             "success"
         };
-        tracing::info!(
+        // Keep one timing event per request, including negotiated HTTP 200 retries.
+        macro_rules! log_exchange {
+            ($($fields:tt)*) => {
+                if status == StatusCode::SERVICE_UNAVAILABLE.as_u16() {
+                    tracing::warn!($($fields)*);
+                } else {
+                    tracing::info!($($fields)*);
+                }
+            };
+        }
+        let pool = self.transaction.slow_begin_pool;
+        log_exchange!(
             request_id = self.request_id.as_deref(),
             operation = self.operation,
             short_lease_admission = self.opted_in,
@@ -194,6 +219,9 @@ impl ExchangeTiming {
             auth_transaction_mixed_ms = self.auth_transaction_mixed_ms,
             auth_recovery_maintenance_mixed_ms = self.auth_recovery_maintenance_mixed_ms,
             auth_begin_mysql_ms = self.transaction.begin_mysql_ms,
+            auth_begin_master_size = pool.map(|pool| pool.size),
+            auth_begin_master_idle = pool.map(|pool| pool.idle),
+            auth_begin_master_max = pool.map(|pool| pool.max_connections),
             auth_owner_mysql_ms = self.transaction.owner_mysql_ms,
             auth_read_revisions_mixed_ms = self.transaction.read_revisions_mixed_ms,
             auth_state_mysql_ms = self.transaction.state_mysql_ms,
@@ -211,16 +239,22 @@ impl ExchangeTiming {
 }
 
 pub(super) async fn timed<T>(elapsed: &mut Option<u64>, work: impl Future<Output = T>) -> T {
-    let _timer = StageTimer {
-        elapsed,
-        started: Instant::now(),
-    };
+    let _timer = StageTimer::start(elapsed);
     work.await
 }
 
-struct StageTimer<'a> {
+pub(super) struct StageTimer<'a> {
     elapsed: &'a mut Option<u64>,
-    started: Instant,
+    pub(super) started: Instant,
+}
+
+impl<'a> StageTimer<'a> {
+    pub(super) fn start(elapsed: &'a mut Option<u64>) -> Self {
+        Self {
+            elapsed,
+            started: Instant::now(),
+        }
+    }
 }
 
 impl Drop for StageTimer<'_> {
@@ -265,6 +299,18 @@ mod tests {
         .await;
         assert!(result.is_err());
         assert_eq!(elapsed, Some(200));
+    }
+
+    #[tokio::test]
+    async fn slow_begin_only_samples_the_master_at_the_threshold() {
+        let mysql = MysqlService::connect_lazy("mysql://unused@127.0.0.1/unused").unwrap();
+        let mut timing = TransactionTiming::default();
+        timing.record_slow_begin(&mysql, Duration::from_millis(1999));
+        assert_eq!(timing.slow_begin_pool, None);
+        assert_eq!(timing.begin_mysql_ms, None);
+        timing.record_slow_begin(&mysql, Duration::from_secs(2));
+        assert_eq!(timing.slow_begin_pool, Some(mysql.pool_stats()));
+        assert_eq!(timing.begin_mysql_ms, Some(2000));
     }
 
     #[test]

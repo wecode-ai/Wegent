@@ -429,39 +429,49 @@ async function runRecoveryVerification() {
     user: /removes installed plugins|移除已安装插件/,
   }
   assert.match(description, confirmation[phase])
-  const paintDeadline = Date.now() + 10_000
-  while (
-    await splash.webContents.executeJavaScript(
-      "getComputedStyle(document.querySelector('.splash')).opacity !== '1'"
-    )
-  ) {
-    assert.ok(Date.now() < paintDeadline, 'The startup confirmation did not become visible')
-    await new Promise(resolve => setTimeout(resolve, 50))
+  // The initial progress screen can already be opaque. Allow the requested
+  // confirmation state to paint before capturing the window.
+  async function captureConfirmation(filename, failed) {
+    const painted = await splash.webContents.executeJavaScript(`
+      new Promise(resolve => {
+        const timeout = setTimeout(() => {
+          cancelAnimationFrame(pending)
+          resolve(false)
+        }, 10000)
+        const button = document.querySelector('#startup-confirmation-submit')
+        const error = document.querySelector('#startup-action-error')
+        const ready = () =>
+          getComputedStyle(document.querySelector('.splash')).opacity === '1' &&
+          button.checkVisibility() && !button.disabled &&
+          error.checkVisibility() === ${failed}
+        let visible = false
+        function frame() {
+          const current = ready()
+          if (visible && current) {
+            clearTimeout(timeout)
+            resolve(true)
+            return
+          }
+          visible = current
+          pending = requestAnimationFrame(frame)
+        }
+        let pending = requestAnimationFrame(frame)
+      })
+    `)
+    assert.ok(painted, `Startup recovery did not show ${filename}`)
+    await fs.writeFile(path.join(root, filename), (await splash.webContents.capturePage()).toPNG())
   }
-  await fs.writeFile(
-    path.join(root, phase + '-confirmation.png'),
-    (await splash.webContents.capturePage()).toPNG()
-  )
-  await splash.webContents.executeJavaScript(
-    "document.querySelector('#startup-confirmation-submit').click()"
-  )
-  if (phase === 'user') {
-    const deadline = Date.now() + 10_000
-    while (
-      await splash.webContents.executeJavaScript(
-        "document.querySelector('#startup-action-error').hidden"
-      )
-    ) {
-      assert.ok(Date.now() < deadline, 'The cleanup failure was not shown in the splash')
-      await new Promise(resolve => setTimeout(resolve, 50))
-    }
-    await fs.writeFile(
-      path.join(root, 'cleanup-failure.png'),
-      (await splash.webContents.capturePage()).toPNG()
+  const submit = () =>
+    splash.webContents.executeJavaScript(
+      "document.querySelector('#startup-confirmation-submit').click()"
     )
+  await captureConfirmation(phase + '-confirmation.png', false)
+  await submit()
+  if (phase === 'user') {
+    await captureConfirmation('cleanup-failure.png', true)
     await fs.rm(path.join(dataDirectory, 'app-preferences.json'), { recursive: true })
     await put(path.join(dataDirectory, 'app-preferences.json'), '{}')
-    await splash.webContents.executeJavaScript("document.querySelector('#startup-retry').click()")
+    await submit()
   }
   setTimeout(() => {
     throw new Error('The splash recovery action did not relaunch Electron')

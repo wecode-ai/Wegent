@@ -25,11 +25,11 @@ impl Drop for AbortDispatch {
 
 // Poll native admission on its own stack, outside the coordinator or MCP
 // request. Dropping the caller must also cancel the pending admission.
-pub(super) async fn isolated_admission<Fut>(
+pub(super) async fn isolated_admission<T: Send + 'static, Fut>(
     admission: impl FnOnce() -> Fut + Send,
-) -> Result<Value, AppIpcError>
+) -> Result<T, AppIpcError>
 where
-    Fut: Future<Output = Result<Value, AppIpcError>> + Send + 'static,
+    Fut: Future<Output = Result<T, AppIpcError>> + Send + 'static,
 {
     let dispatch = tokio::spawn(boxed_rpc(admission));
     let _abort_on_drop = AbortDispatch(dispatch.abort_handle());
@@ -460,6 +460,23 @@ impl RuntimeWorkRpcHandler {
             "runtime.text.predict_reply" => {
                 boxed_rpc(move || async move { self.predict_reply(payload).await })
             }
+            "runtime.reply_prediction.learning.get" => {
+                boxed_rpc(move || async move { self.get_reply_prediction_learning().await })
+            }
+            "runtime.reply_prediction.learning.save" => {
+                boxed_rpc(move || async move { self.save_reply_prediction_learning(payload).await })
+            }
+            "runtime.reply_prediction.learning.run" => {
+                boxed_rpc(move || async move { self.run_reply_prediction_learning(payload).await })
+            }
+            "runtime.reply_prediction.learning.undo" => {
+                boxed_rpc(move || async move { self.undo_reply_prediction_learning().await })
+            }
+            "runtime.reply_prediction.learning.clear" => {
+                boxed_rpc(
+                    move || async move { self.clear_reply_prediction_learning(payload).await },
+                )
+            }
             "runtime.text.cancel" => {
                 boxed_rpc(move || async move { self.cancel_text_generation(payload) })
             }
@@ -557,11 +574,17 @@ impl RuntimeWorkRpcHandler {
             "runtime.tasks.supervisor.clear" => {
                 boxed_rpc(move || async move { self.clear_task_supervisor(payload).await })
             }
-            "runtime.tasks.supervisor.run_now" => {
+            "runtime.tasks.supervisor.run_now" | "runtime.tasks.supervisor.review_now" => {
                 boxed_rpc(move || async move { self.run_task_supervisor_now(payload).await })
             }
             "runtime.tasks.supervisor.resolve" => {
                 boxed_rpc(move || async move { self.resolve_task_supervisor(payload).await })
+            }
+            "runtime.tasks.handoff.segments" => {
+                boxed_rpc(move || async move { self.list_handoff_segments(payload).await })
+            }
+            "runtime.tasks.handoff.retry" => {
+                boxed_rpc(move || async move { self.retry_handoff_segment(payload).await })
             }
             "runtime.keybindings.get" => {
                 boxed_rpc(move || async move { self.get_keybindings().await })

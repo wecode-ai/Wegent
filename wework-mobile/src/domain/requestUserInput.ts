@@ -268,7 +268,7 @@ export function directApprovalKind(payload: RequestUserInputPayload) {
 
 const messages = conversationMessages['zh-CN']
 
-function approvalPrompt(payload: RequestUserInputPayload) {
+export function approvalPrompt(payload: RequestUserInputPayload) {
   const { key, detail } = requestUserInputApprovalDescription(payload)
   return messages[`conversation.${key}`]!.replace(
     '{{detail}}',

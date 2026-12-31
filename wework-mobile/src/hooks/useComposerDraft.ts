@@ -42,6 +42,15 @@ export interface ComposerDraft {
   selections: ReturnType<typeof createSelections>
 }
 
+export function createAssistantDraft(scope: string) {
+  return {
+    store: createScopedDraftStore(),
+    scope,
+    selections: createSelections(),
+    starting: createDraftField<boolean>(false),
+  }
+}
+
 // Only completed uploads belong to the draft. Pickers and pending imports
 // remain tied to the mounted composer and are cancelled when it changes.
 function createDeviceDrafts() {

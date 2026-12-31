@@ -326,7 +326,11 @@ class SandboxManager(metaclass=SingletonMeta):
         )
 
     async def _acquire_task_lifecycle_lease(
-        self, task_key: str, *, activation: bool = False
+        self,
+        task_key: str,
+        *,
+        activation: bool = False,
+        previous_owner: str | None = None,
     ) -> Tuple[Optional[_TaskLifecycleLease], Optional[str]]:
         """Acquire the cross-replica lifecycle lease for a task."""
         lock_name = self._task_lifecycle_lock_name(task_key)
@@ -334,7 +338,14 @@ class SandboxManager(metaclass=SingletonMeta):
         next_restore_check = 0.0
         while True:
             try:
-                owner_token = await self._acquire_lifecycle_owner(lock_name)
+                owner_token = await self._acquire_lifecycle_owner(
+                    lock_name, previous_owner=previous_owner
+                )
+                if previous_owner is not None and not owner_token:
+                    # A delayed cleanup must never acquire a later turn's lock.
+                    return None, SandboxLifecycleUnavailable(
+                        "Sandbox cleanup lease is no longer current"
+                    )
             except DistributedLockUnavailableError as exc:
                 logger.error(
                     "[SandboxManager] Distributed task lock unavailable "
@@ -404,13 +415,25 @@ class SandboxManager(metaclass=SingletonMeta):
         return f"{prefix}:{task_key}"
 
     async def _acquire_lifecycle_owner(
-        self, lock_name: str, ttl_seconds: int = SANDBOX_TASK_LOCK_TTL
+        self,
+        lock_name: str,
+        ttl_seconds: int = SANDBOX_TASK_LOCK_TTL,
+        *,
+        previous_owner: str | None = None,
     ) -> str | None:
-        worker = asyncio.create_task(
+        operation = (
             asyncio.to_thread(
                 self._lifecycle_lock.acquire_owned, lock_name, ttl_seconds
             )
+            if previous_owner is None
+            else asyncio.to_thread(
+                self._lifecycle_lock.transfer_owned,
+                lock_name,
+                previous_owner,
+                ttl_seconds,
+            )
         )
+        worker = asyncio.create_task(operation)
         try:
             return await asyncio.shield(worker)
         except asyncio.CancelledError:
@@ -1082,6 +1105,18 @@ class SandboxManager(metaclass=SingletonMeta):
 
         return task
 
+    async def has_cleanup_runtime(self, sandbox_id: str) -> bool:
+        """Read the binding without probing or trying to acquire the caller's lease."""
+        try:
+            sandbox = await asyncio.to_thread(
+                self._repository.load_sandbox,
+                sandbox_id,
+                require_definitive_result=True,
+            )
+        except Exception as exc:
+            raise SandboxExecutionStorageError("Sandbox storage unavailable") from exc
+        return sandbox is not None and not sandbox.is_restore_only_record
+
     async def get_sandbox(
         self,
         sandbox_id: str,
@@ -1190,14 +1225,20 @@ class SandboxManager(metaclass=SingletonMeta):
             await self._release_task_lifecycle_lease(lease)
 
     async def terminate_sandbox(
-        self, sandbox_id: str, *, expected_runtime: Sandbox | None = None
+        self,
+        sandbox_id: str,
+        *,
+        expected_runtime: Sandbox | None = None,
+        owner_token: str | None = None,
     ) -> Tuple[bool, str]:
         """Terminate the selected runtime while holding its lifecycle lease."""
         try:
             sandbox_id = str(int(sandbox_id))
         except ValueError:
             return False, SandboxRuntimeNotFound(f"Sandbox {sandbox_id} not found")
-        lease, error = await self._acquire_task_lifecycle_lease(sandbox_id)
+        lease, error = await self._acquire_task_lifecycle_lease(
+            sandbox_id, previous_owner=owner_token
+        )
         if lease is None:
             return False, error or SandboxLifecycleUnavailable(
                 "Sandbox lifecycle coordination is unavailable"

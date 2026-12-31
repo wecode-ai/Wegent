@@ -27,24 +27,34 @@ export function createDesktopPaneSubagents(state: DesktopPaneWorkspaceState) {
   let generation = 0
   let previousLoader: DesktopPaneSubagentInput['loadRuntimeTranscriptForPane'] | null = null
   return {
+    matchesScope(next: DesktopPaneSubagentInput) {
+      return (
+        previousLoader === next.loadRuntimeTranscriptForPane &&
+        (scope === null ||
+          input?.currentRuntimeTask === next.currentRuntimeTask ||
+          scope === JSON.stringify(next.currentRuntimeTask))
+      )
+    },
     reconcile(next: DesktopPaneSubagentInput) {
       input = next
-      const nextScope = JSON.stringify(next.currentRuntimeTask)
+      // No address comparison is needed until a child owns history or a pending read.
+      const nextScope = scope === null ? null : JSON.stringify(next.currentRuntimeTask)
       if (scope !== nextScope || previousLoader !== next.loadRuntimeTranscriptForPane) {
-        scope = nextScope
+        scope = null
         previousLoader = next.loadRuntimeTranscriptForPane
         generation += 1
         requested.clear()
         lastAttempt = null
         if (Object.keys(state.getSnapshot().subagentTranscripts).length)
-          state.setSubagentTranscripts({})
+          state.resetSubagentTranscripts()
       }
       const selected = next.selectedSubagent
       if (!next.currentRuntimeTask || !selected) return
       const { status } = selected
       if (status !== 'done' && status !== 'error') return
-      // A projected spawn can terminate before a child thread exists.
-      if (selected.anchorBlockId && !selected.agentThreadId && !selected.agentId) return
+      // Only subagents backed by a separate child thread need a transcript fetch.
+      // Inline subagents (such as Claude Code or Antigravity) already carry children/output.
+      if (!selected.agentThreadId && !selected.agentId) return
       const threadId = getSubagentConversationId(selected)
       if (requested.has(threadId)) return
       if (
@@ -62,12 +72,10 @@ export function createDesktopPaneSubagents(state: DesktopPaneWorkspaceState) {
         loader: next.loadRuntimeTranscriptForPane,
         tChat: next.tChat,
       }
+      scope ??= nextScope ?? JSON.stringify(next.currentRuntimeTask)
       requested.add(threadId)
       const version = generation
-      state.setSubagentTranscripts(current => ({
-        ...current,
-        [threadId]: { loading: true, messages: [], error: null },
-      }))
+      state.setSubagentTranscript(threadId, { loading: true, messages: [], error: null })
       void next
         .loadRuntimeTranscriptForPane(
           { ...next.currentRuntimeTask, threadId },
@@ -75,25 +83,23 @@ export function createDesktopPaneSubagents(state: DesktopPaneWorkspaceState) {
         )
         .then(transcript => {
           if (version !== generation) return
-          state.setSubagentTranscripts(current => ({
-            ...current,
-            [threadId]: { loading: false, messages: transcript.messages, error: null },
-          }))
+          state.setSubagentTranscript(threadId, {
+            loading: false,
+            messages: transcript.messages,
+            error: null,
+          })
         })
         .catch(error => {
           if (version !== generation) return
           requested.delete(threadId)
-          state.setSubagentTranscripts(current => ({
-            ...current,
-            [threadId]: {
-              loading: false,
-              messages: [],
-              error: formatOperationError(
-                error,
-                (input ?? next).tChat('subagent.history_load_failed')
-              ),
-            },
-          }))
+          state.setSubagentTranscript(threadId, {
+            loading: false,
+            messages: [],
+            error: formatOperationError(
+              error,
+              (input ?? next).tChat('subagent.history_load_failed')
+            ),
+          })
         })
     },
     suspend() {

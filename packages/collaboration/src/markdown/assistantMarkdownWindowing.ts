@@ -27,32 +27,25 @@ export function splitStaticMarkdownChunks(content: string): string[] {
     return [content];
   }
 
-  const chunks: string[] = [];
-  let current = "";
-  let fenceMarker: "`" | "~" | null = null;
-  for (const line of content.match(/.*(?:\n|$)/g) ?? []) {
-    if (
-      !fenceMarker &&
-      /^#{1,3}\s/.test(line) &&
-      current.length >= STATIC_MARKDOWN_CHUNK_TARGET
-    ) {
-      chunks.push(current);
-      current = "";
+  // Only headings and fence boundaries affect chunking. Slice the original
+  // source at those offsets so ordinary lines need no match or copy.
+  const chunks: string[] = []
+  let start = 0
+  let fence: string | undefined
+  const boundary = /^(?:#{1,3}(?=\s)|[^\S\r\n\u2028\u2029]*(`{3}|~{3}))/gm
+  let match: RegExpExecArray | null
+  while ((match = boundary.exec(content))) {
+    const marker = match[1]?.[0]
+    if (marker) {
+      if (!fence) fence = marker
+      else if (marker === fence) fence = undefined
+    } else if (!fence && match.index - start >= STATIC_MARKDOWN_CHUNK_TARGET) {
+      chunks.push(content.slice(start, match.index))
+      start = match.index
     }
-    current += line;
-    const fence = line.match(/^\s*(`{3,}|~{3,})/);
-    if (!fence) continue;
-    const marker = fence[1]?.[0];
-    if (marker !== "`" && marker !== "~") continue;
-    fenceMarker =
-      fenceMarker === null
-        ? marker
-        : fenceMarker === marker
-          ? null
-          : fenceMarker;
   }
-  if (current) chunks.push(current);
-  return chunks.length > 1 ? chunks : [content];
+  chunks.push(content.slice(start))
+  return chunks
 }
 
 /** Keep examples nested in other fences intact and leave partial diagrams to the text renderer. */

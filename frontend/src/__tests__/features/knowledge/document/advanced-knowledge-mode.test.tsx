@@ -11,11 +11,7 @@ import {
   useAdvancedKnowledgeMode,
 } from '@/features/knowledge/document/hooks/useAdvancedKnowledgeMode'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-  }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 function AdvancedKnowledgeModeHarness() {
   const { showAdvancedKnowledge, setShowAdvancedKnowledge } = useAdvancedKnowledgeMode()

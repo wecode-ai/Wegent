@@ -15,6 +15,9 @@ struct Name {
 #[path = "historical_tests.rs"]
 mod historical;
 
+#[path = "plugin_publication.rs"]
+mod plugin_publication;
+
 #[path = "project_check_signals.rs"]
 mod project_check_signals;
 
@@ -817,3 +820,9 @@ async fn fresh_schema_can_roll_back_past_team_assignee_sentinels() -> Result<()>
 
 #[path = "delegated_oauth.rs"]
 mod delegated_oauth;
+
+#[path = "external_oauth.rs"]
+mod external_oauth;
+
+#[path = "share_members.rs"]
+mod share_members;

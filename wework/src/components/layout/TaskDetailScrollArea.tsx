@@ -58,21 +58,25 @@ export function TaskDetailScrollArea({
         tabIndex={hasConversation ? 0 : undefined}
         data-embedded-browser-label={defaultEmbeddedBrowserLabel}
         style={{
+          // The frame owns both dimensions. Growing transcript content only
+          // changes the scroll range, never the pane's intrinsic size.
+          contain: 'size',
           overflowX: 'hidden',
           overflowY: hasConversation ? 'auto' : 'hidden',
           ...(lockViewportWidth ? { width: `${viewportWidth}px` } : undefined),
         }}
         className={cn(
-          'relative flex h-full min-h-0 scrollbar-none [overflow-anchor:none]',
+          'relative h-full min-h-0 scrollbar-none [overflow-anchor:none]',
           lockViewportWidth ? 'shrink-0' : 'min-w-0 flex-1',
-          hasConversation && 'flex-col',
           showPageTopBar && 'pt-11'
         )}
       >
         <ScrollAreaContent
+          // The viewport has a single content box. Let it grow with the transcript
+          // so the scrollbar observes its actual height, including while reading.
           className={cn(
-            'relative flex min-h-full min-w-0 p-0',
-            hasConversation ? 'flex-1 shrink-0 flex-col' : 'h-full flex-1'
+            'relative flex min-w-0 p-0',
+            hasConversation ? 'min-h-full flex-col' : 'h-full'
           )}
         >
           {children}

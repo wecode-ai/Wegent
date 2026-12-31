@@ -2,21 +2,24 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+#[path = "support/runtime_rpc.rs"]
+mod runtime_rpc;
+use runtime_rpc::{temp_path, RuntimeRpc};
+
+#[path = "support/codex_state.rs"]
+mod codex_state;
+use codex_state::{write_codex_state_db_thread, CodexStateDbThread};
+
 use std::{
     fs,
     io::Read,
     path::{Path, PathBuf},
     sync::OnceLock,
-    time::{SystemTime, UNIX_EPOCH},
 };
 use wegent_executor_test_support::ScalarEnv as EnvGuard;
 
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
-
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use flate2::read::GzDecoder;
-use rusqlite::Connection;
 use serde_json::{json, Value};
 use tokio::sync::{Mutex, MutexGuard};
 use wegent_executor::{
@@ -46,14 +49,14 @@ async fn app_runtime_rejects_unsupported_task_create_schema_version() {
     let handler = RuntimeWorkRpcHandler::new("device-1", "codex".to_owned());
 
     let error = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.create",
-            "payload": {
+        .rpc(
+            "runtime.tasks.create",
+            json!({
                 "schemaVersion": 3,
                 "runtime": "codex",
                 "message": "unsupported contract"
-            }
-        }))
+            }),
+        )
         .await
         .expect_err("unknown runtime task create schemas must be rejected");
 
@@ -118,10 +121,7 @@ async fn app_runtime_preserves_codex_thread_list_recency_order() {
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     let listed = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.list",
-            "payload": {}
-        }))
+        .rpc("runtime.tasks.list", json!({}))
         .await
         .expect("runtime task list should succeed");
 
@@ -150,15 +150,15 @@ async fn app_runtime_reads_codex_thread_transcript_through_app_server() {
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     let response = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.transcript",
-            "payload": {
+        .rpc(
+            "runtime.tasks.transcript",
+            json!({
                 "taskId": "thread-1",
                 "workspacePath": "/tmp/project",
                 "runtimeHandle": {"threadId": "thread-1"},
                 "limit": 50
-            }
-        }))
+            }),
+        )
         .await
         .expect("runtime transcript should succeed");
 
@@ -216,15 +216,15 @@ async fn app_runtime_restores_filtered_legacy_initial_user_message() {
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     let response = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.transcript",
-            "payload": {
+        .rpc(
+            "runtime.tasks.transcript",
+            json!({
                 "taskId": "thread-legacy",
                 "workspacePath": "/tmp/project",
                 "runtimeHandle": {"threadId": "thread-legacy"},
                 "limit": 50
-            }
-        }))
+            }),
+        )
         .await
         .expect("legacy runtime transcript should succeed");
 
@@ -254,15 +254,15 @@ async fn app_runtime_does_not_duplicate_legacy_multimodal_user_message() {
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     let response = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.transcript",
-            "payload": {
+        .rpc(
+            "runtime.tasks.transcript",
+            json!({
                 "taskId": "thread-legacy",
                 "workspacePath": "/tmp/project",
                 "runtimeHandle": {"threadId": "thread-legacy"},
                 "limit": 50
-            }
-        }))
+            }),
+        )
         .await
         .expect("legacy multimodal runtime transcript should succeed");
 
@@ -358,15 +358,15 @@ async fn app_runtime_pages_codex_turn_items_before_older_turns() {
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     let latest = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.transcript",
-            "payload": {
+        .rpc(
+            "runtime.tasks.transcript",
+            json!({
                 "taskId": "thread-1",
                 "workspacePath": "/tmp/project",
                 "runtimeHandle": {"threadId": "thread-1"},
                 "limit": 1
-            }
-        }))
+            }),
+        )
         .await
         .expect("latest transcript page should succeed");
     let item_cursor = latest["beforeCursor"]
@@ -383,16 +383,16 @@ async fn app_runtime_pages_codex_turn_items_before_older_turns() {
     );
 
     let older_items = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.transcript",
-            "payload": {
+        .rpc(
+            "runtime.tasks.transcript",
+            json!({
                 "taskId": "thread-1",
                 "workspacePath": "/tmp/project",
                 "runtimeHandle": {"threadId": "thread-1"},
                 "limit": 1,
                 "beforeCursor": item_cursor
-            }
-        }))
+            }),
+        )
         .await
         .expect("older item page should succeed");
 
@@ -435,16 +435,16 @@ async fn app_runtime_loads_full_codex_transcript_across_opaque_pages() {
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     let transcript = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.transcript",
-            "payload": {
+        .rpc(
+            "runtime.tasks.transcript",
+            json!({
                 "taskId": "thread-1",
                 "workspacePath": "/tmp/project",
                 "runtimeHandle": {"threadId": "thread-1"},
                 "limit": 1,
                 "includeFullContent": true
-            }
-        }))
+            }),
+        )
         .await
         .expect("full transcript should succeed");
 
@@ -496,7 +496,7 @@ async fn app_runtime_persists_local_task_thread_mapping() {
     let legacy_state = fs::read(&legacy_path).unwrap();
     let (_sqlite_home_guard, sqlite_home) =
         set_temp_codex_sqlite_home("wegent-app-runtime-store-sqlite");
-    write_default_codex_state_db_thread(&sqlite_home, false);
+    write_codex_state_db_thread(&sqlite_home, CodexStateDbThread::new("Fix CI", "fix ci"));
     let fake_codex = write_fake_codex(&temp_path("wegent-app-runtime-store-log", "jsonl"));
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
@@ -606,7 +606,7 @@ async fn app_runtime_archives_and_unarchives_codex_threads_through_app_server() 
     let _codex_home = set_temp_codex_home("wegent-app-runtime-archive-codex-home");
     let (_sqlite_home_guard, sqlite_home) =
         set_temp_codex_sqlite_home("wegent-app-runtime-archive-sqlite");
-    write_default_codex_state_db_thread(&sqlite_home, false);
+    write_codex_state_db_thread(&sqlite_home, CodexStateDbThread::new("Fix CI", "fix ci"));
     let log_path = temp_path("wegent-app-runtime-archive-log", "jsonl");
     let fake_codex = write_fake_codex(&log_path);
     let (event_tx, mut event_rx) = tokio::sync::broadcast::channel(64);
@@ -617,13 +617,13 @@ async fn app_runtime_archives_and_unarchives_codex_threads_through_app_server() 
     );
 
     let archived = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.archive",
-            "payload": {
+        .rpc(
+            "runtime.tasks.archive",
+            json!({
                 "taskId": "thread-1",
                 "workspacePath": "/tmp/project"
-            }
-        }))
+            }),
+        )
         .await
         .expect("archive should succeed");
 
@@ -638,10 +638,7 @@ async fn app_runtime_archives_and_unarchives_codex_threads_through_app_server() 
     assert_eq!(changed["payload"]["taskId"], "thread-1");
 
     let listed = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.archived_conversations.list",
-            "payload": {}
-        }))
+        .rpc("runtime.archived_conversations.list", json!({}))
         .await
         .expect("archived list should succeed");
 
@@ -651,13 +648,13 @@ async fn app_runtime_archives_and_unarchives_codex_threads_through_app_server() 
     assert_eq!(listed["items"][0]["source"], "local");
 
     let unarchived = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.archived_conversations.unarchive",
-            "payload": {
+        .rpc(
+            "runtime.archived_conversations.unarchive",
+            json!({
                 "taskId": "thread-1",
                 "workspacePath": "/tmp/project"
-            }
-        }))
+            }),
+        )
         .await
         .expect("unarchive should succeed");
 
@@ -691,13 +688,13 @@ async fn app_runtime_archive_cleans_codex_threads_with_missing_rollout() {
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     let archived = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.archive",
-            "payload": {
+        .rpc(
+            "runtime.tasks.archive",
+            json!({
                 "taskId": "thread-1",
                 "workspacePath": "/tmp/project"
-            }
-        }))
+            }),
+        )
         .await
         .expect("archive cleanup should succeed");
 
@@ -707,10 +704,7 @@ async fn app_runtime_archive_cleans_codex_threads_with_missing_rollout() {
     assert_eq!(archived["cleanupReason"], "missing_rollout");
 
     let listed = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.list",
-            "payload": {}
-        }))
+        .rpc("runtime.tasks.list", json!({}))
         .await
         .expect("runtime task list should succeed");
     let active_task_ids = listed["workspaces"]
@@ -745,14 +739,14 @@ async fn app_runtime_archive_rejects_when_codex_active_turn_interrupt_fails_with
     // Materialize the thread in local store with running=false so archiving exercises
     // the Codex provider-active stop check without any local running flag.
     let renamed = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.rename",
-            "payload": {
+        .rpc(
+            "runtime.tasks.rename",
+            json!({
                 "taskId": "thread-1",
                 "workspacePath": "/tmp/project",
                 "title": "Active thread"
-            }
-        }))
+            }),
+        )
         .await
         .expect("rename should materialize the local task");
     assert_eq!(renamed["accepted"], true);
@@ -760,13 +754,13 @@ async fn app_runtime_archive_rejects_when_codex_active_turn_interrupt_fails_with
     // A provider read error (other than missing_rollout) must refuse archival
     // even when the local task has running=false.
     let read_rejected = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.archive",
-            "payload": {
+        .rpc(
+            "runtime.tasks.archive",
+            json!({
                 "taskId": "thread-1",
                 "workspacePath": "/tmp/project"
-            }
-        }))
+            }),
+        )
         .await
         .expect("archive should return a structured timeout refusal on Codex read failure");
     assert_eq!(read_rejected["success"], false);
@@ -778,13 +772,13 @@ async fn app_runtime_archive_rejects_when_codex_active_turn_interrupt_fails_with
 
     fs::remove_file(&fail_read_marker).unwrap();
     let rejected = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.archive",
-            "payload": {
+        .rpc(
+            "runtime.tasks.archive",
+            json!({
                 "taskId": "thread-1",
                 "workspacePath": "/tmp/project"
-            }
-        }))
+            }),
+        )
         .await
         .expect("archive should return a structured timeout refusal");
     assert_eq!(rejected["success"], false);
@@ -801,13 +795,13 @@ async fn app_runtime_archive_rejects_when_codex_active_turn_interrupt_fails_with
 
     fs::remove_file(&fail_interrupt_marker).unwrap();
     let accepted = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.archive",
-            "payload": {
+        .rpc(
+            "runtime.tasks.archive",
+            json!({
                 "taskId": "thread-1",
                 "workspacePath": "/tmp/project"
-            }
-        }))
+            }),
+        )
         .await
         .expect("archive retry should succeed once Codex turn stops");
     assert_eq!(accepted["success"], true);
@@ -942,7 +936,7 @@ async fn app_runtime_retries_archived_thread_delete_after_fork_reference_is_rele
         json!([])
     );
     let archived = handler
-        .handle_runtime_rpc(json!({"method": "runtime.archived_conversations.list", "payload": {}}))
+        .rpc("runtime.archived_conversations.list", json!({}))
         .await
         .unwrap();
     assert!(!archived["items"]
@@ -1011,7 +1005,7 @@ async fn app_runtime_reports_persistent_fork_reference_after_bounded_retries() {
         .unwrap()
         .contains("forked history still references it"));
     let archived = handler
-        .handle_runtime_rpc(json!({"method": "runtime.archived_conversations.list", "payload": {}}))
+        .rpc("runtime.archived_conversations.list", json!({}))
         .await
         .unwrap();
     assert!(archived["items"]
@@ -1043,24 +1037,24 @@ async fn app_runtime_deletes_archived_codex_threads_through_app_server() {
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.archive",
-            "payload": {
+        .rpc(
+            "runtime.tasks.archive",
+            json!({
                 "taskId": "thread-1",
                 "workspacePath": "/tmp/project"
-            }
-        }))
+            }),
+        )
         .await
         .expect("archive should succeed");
 
     let deleted = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.archived_conversations.delete",
-            "payload": {
+        .rpc(
+            "runtime.archived_conversations.delete",
+            json!({
                 "taskId": "thread-1",
                 "workspacePath": "/tmp/project"
-            }
-        }))
+            }),
+        )
         .await
         .expect("delete should succeed");
 
@@ -1083,7 +1077,7 @@ async fn app_runtime_renames_codex_threads_through_app_server() {
     let _codex_home = set_temp_codex_home("wegent-app-runtime-rename-codex-home");
     let (_sqlite_home_guard, sqlite_home) =
         set_temp_codex_sqlite_home("wegent-app-runtime-rename-sqlite");
-    write_default_codex_state_db_thread(&sqlite_home, false);
+    write_codex_state_db_thread(&sqlite_home, CodexStateDbThread::new("Fix CI", "fix ci"));
     let log_path = temp_path("wegent-app-runtime-rename-log", "jsonl");
     let fake_codex = write_fake_codex(&log_path);
     let (event_tx, mut event_rx) = tokio::sync::broadcast::channel(64);
@@ -1094,14 +1088,14 @@ async fn app_runtime_renames_codex_threads_through_app_server() {
     );
 
     let renamed = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.rename",
-            "payload": {
+        .rpc(
+            "runtime.tasks.rename",
+            json!({
                 "taskId": "thread-1",
                 "workspacePath": "/tmp/project",
                 "title": "New Codex Title"
-            }
-        }))
+            }),
+        )
         .await
         .expect("rename should succeed");
 
@@ -1119,10 +1113,7 @@ async fn app_runtime_renames_codex_threads_through_app_server() {
     );
 
     let listed = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.list",
-            "payload": {}
-        }))
+        .rpc("runtime.tasks.list", json!({}))
         .await
         .expect("runtime task list should succeed");
 
@@ -1161,15 +1152,12 @@ async fn app_runtime_searches_codex_titles_and_transcripts() {
     .unwrap();
     let (_sqlite_home_guard, sqlite_home) =
         set_temp_codex_sqlite_home("wegent-app-runtime-search-sqlite");
-    write_default_codex_state_db_thread(&sqlite_home, false);
+    write_codex_state_db_thread(&sqlite_home, CodexStateDbThread::new("Fix CI", "fix ci"));
     let fake_codex = write_fake_codex(&temp_path("wegent-app-runtime-search-log", "jsonl"));
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     let title_result = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.search",
-            "payload": {"query": "fix", "limit": 10}
-        }))
+        .rpc("runtime.tasks.search", json!({"query": "fix", "limit": 10}))
         .await
         .expect("title search should succeed");
 
@@ -1205,10 +1193,10 @@ async fn app_runtime_searches_codex_titles_and_transcripts() {
     );
 
     let transcript_result = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.search",
-            "payload": {"query": "please", "limit": 10}
-        }))
+        .rpc(
+            "runtime.tasks.search",
+            json!({"query": "please", "limit": 10}),
+        )
         .await
         .expect("transcript search should succeed");
 
@@ -1232,33 +1220,30 @@ async fn app_runtime_search_excludes_archived_threads_by_default() {
     let _codex_home = set_temp_codex_home("wegent-app-runtime-search-archive-codex-home");
     let (_sqlite_home_guard, sqlite_home) =
         set_temp_codex_sqlite_home("wegent-app-runtime-search-archive-sqlite");
-    write_default_codex_state_db_thread(&sqlite_home, false);
+    write_codex_state_db_thread(&sqlite_home, CodexStateDbThread::new("Fix CI", "fix ci"));
     let fake_codex = write_fake_codex(&temp_path("wegent-app-runtime-search-archive-log", "jsonl"));
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.archive",
-            "payload": {
+        .rpc(
+            "runtime.tasks.archive",
+            json!({
                 "taskId": "thread-1",
                 "workspacePath": "/tmp/project"
-            }
-        }))
+            }),
+        )
         .await
         .expect("archive should succeed");
 
     let default_result = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.search",
-            "payload": {"query": "fix", "limit": 10}
-        }))
+        .rpc("runtime.tasks.search", json!({"query": "fix", "limit": 10}))
         .await
         .expect("default search should succeed");
     let archived_result = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.search",
-            "payload": {"query": "fix", "limit": 10, "includeArchived": true}
-        }))
+        .rpc(
+            "runtime.tasks.search",
+            json!({"query": "fix", "limit": 10, "includeArchived": true}),
+        )
         .await
         .expect("archived search should succeed");
 
@@ -1280,15 +1265,15 @@ async fn app_runtime_fork_defers_transcript_to_v2_transport() {
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
     let response = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.fork_at_turn",
-            "payload": {
+        .rpc(
+            "runtime.tasks.fork_at_turn",
+            json!({
                 "taskId": "source-thread",
                 "workspacePath": "/tmp/project",
                 "runtimeHandle": {"threadId": "source-thread"},
                 "lastTurnId": "01a0b60e-ba6d-7582-bc98-2025c7e40015"
-            }
-        }))
+            }),
+        )
         .await
         .expect("fork should succeed without loading its transcript");
 
@@ -1310,13 +1295,13 @@ async fn app_runtime_fork_defers_transcript_to_v2_transport() {
     }
 
     let transcript = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.transcript",
-            "payload": {
+        .rpc(
+            "runtime.tasks.transcript",
+            json!({
                 "taskId": "thread-1",
                 "transcriptProtocolVersion": 2
-            }
-        }))
+            }),
+        )
         .await
         .expect("forked transcript should load through the v2 transport");
     assert_eq!(transcript["transcriptProtocolVersion"], 2);
@@ -1405,17 +1390,7 @@ done
 "#,
         log_path.display()
     );
-    fs::write(
-        &path,
-        wegent_executor_test_support::with_codex_bundled_catalog(&content),
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        let mut permissions = fs::metadata(&path).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&path, permissions).unwrap();
-    }
+    wegent_executor_test_support::install_codex_script(&path, &content);
     path
 }
 
@@ -1496,17 +1471,7 @@ done
         shell_single_quote(&read_response.to_string()),
         shell_single_quote(&turns_response.to_string()),
     );
-    fs::write(
-        &path,
-        wegent_executor_test_support::with_codex_bundled_catalog(&content),
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        let mut permissions = fs::metadata(&path).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&path, permissions).unwrap();
-    }
+    wegent_executor_test_support::install_codex_script(&path, &content);
     path
 }
 
@@ -1632,17 +1597,7 @@ done
 "#,
         log_path.display()
     );
-    fs::write(
-        &path,
-        wegent_executor_test_support::with_codex_bundled_catalog(&content),
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        let mut permissions = fs::metadata(&path).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&path, permissions).unwrap();
-    }
+    wegent_executor_test_support::install_codex_script(&path, &content);
     path
 }
 
@@ -1705,17 +1660,7 @@ done
         log_path.display(),
         fail_marker.display()
     );
-    fs::write(
-        &path,
-        wegent_executor_test_support::with_codex_bundled_catalog(&content),
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        let mut permissions = fs::metadata(&path).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&path, permissions).unwrap();
-    }
+    wegent_executor_test_support::install_codex_script(&path, &content);
     path
 }
 
@@ -1742,125 +1687,12 @@ done
 "#,
         log_path.display()
     );
-    fs::write(
-        &path,
-        wegent_executor_test_support::with_codex_bundled_catalog(&content),
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        let mut permissions = fs::metadata(&path).unwrap().permissions();
-        permissions.set_mode(0o700);
-        fs::set_permissions(&path, permissions).unwrap();
-    }
+    wegent_executor_test_support::install_codex_script(&path, &content);
     path
-}
-
-fn temp_path(prefix: &str, extension: &str) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or_default();
-    std::env::temp_dir().join(format!(
-        "{prefix}-{}-{nanos}.{extension}",
-        std::process::id(),
-    ))
 }
 
 fn shell_single_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\"'\"'"))
-}
-
-struct CodexStateDbThread<'a> {
-    id: &'a str,
-    cwd: &'a str,
-    title: &'a str,
-    preview: &'a str,
-    rollout_path: &'a str,
-    created_at_ms: i64,
-    updated_at_ms: i64,
-    archived: bool,
-}
-
-fn write_codex_state_db_thread(sqlite_home: &Path, thread: CodexStateDbThread<'_>) {
-    fs::create_dir_all(sqlite_home).unwrap();
-    let connection = Connection::open(sqlite_home.join("state_5.sqlite")).unwrap();
-    connection
-        .execute_batch(
-            r#"
-            CREATE TABLE IF NOT EXISTS threads (
-                id TEXT PRIMARY KEY,
-                rollout_path TEXT NOT NULL,
-                created_at INTEGER NOT NULL,
-                updated_at INTEGER NOT NULL,
-                source TEXT NOT NULL,
-                model_provider TEXT NOT NULL,
-                cwd TEXT NOT NULL,
-                title TEXT NOT NULL,
-                sandbox_policy TEXT NOT NULL DEFAULT '',
-                approval_mode TEXT NOT NULL DEFAULT '',
-                tokens_used INTEGER NOT NULL DEFAULT 0,
-                has_user_event INTEGER NOT NULL DEFAULT 0,
-                archived INTEGER NOT NULL DEFAULT 0,
-                archived_at INTEGER,
-                git_sha TEXT,
-                git_branch TEXT,
-                git_origin_url TEXT,
-                cli_version TEXT NOT NULL DEFAULT '',
-                first_user_message TEXT NOT NULL DEFAULT '',
-                agent_nickname TEXT,
-                agent_role TEXT,
-                memory_mode TEXT NOT NULL DEFAULT 'enabled',
-                model TEXT,
-                reasoning_effort TEXT,
-                agent_path TEXT,
-                created_at_ms INTEGER,
-                updated_at_ms INTEGER,
-                thread_source TEXT,
-                preview TEXT NOT NULL DEFAULT ''
-            );
-            "#,
-        )
-        .unwrap();
-    connection
-        .execute(
-            r#"
-            INSERT INTO threads (
-                id, rollout_path, created_at, updated_at, source, model_provider,
-                cwd, title, archived, cli_version, created_at_ms, updated_at_ms, preview
-            )
-            VALUES (?1, ?2, ?3, ?4, 'vscode', 'openai', ?5, ?6, ?7, 'test', ?8, ?9, ?10)
-            "#,
-            (
-                thread.id,
-                thread.rollout_path,
-                thread.created_at_ms / 1000,
-                thread.updated_at_ms / 1000,
-                thread.cwd,
-                thread.title,
-                if thread.archived { 1_i64 } else { 0_i64 },
-                thread.created_at_ms,
-                thread.updated_at_ms,
-                thread.preview,
-            ),
-        )
-        .unwrap();
-}
-
-fn write_default_codex_state_db_thread(sqlite_home: &Path, archived: bool) {
-    write_codex_state_db_thread(
-        sqlite_home,
-        CodexStateDbThread {
-            id: "thread-1",
-            cwd: "/tmp/project",
-            title: "Fix CI",
-            preview: "fix ci",
-            rollout_path: "/tmp/codex/thread-1.jsonl",
-            created_at_ms: 1780000000000,
-            updated_at_ms: 1780000060000,
-            archived,
-        },
-    );
 }
 
 fn read_json_lines(path: &Path) -> Vec<Value> {
@@ -1885,10 +1717,7 @@ async fn wait_for_codex_method(path: &Path, method: &str) -> Vec<Value> {
 async fn wait_for_persisted_mapping(handler: &RuntimeWorkRpcHandler) -> Value {
     for _ in 0..50 {
         let response = handler
-            .handle_runtime_rpc(json!({
-                "method": "runtime.tasks.list",
-                "payload": {}
-            }))
+            .rpc("runtime.tasks.list", json!({}))
             .await
             .expect("runtime task list should succeed");
         if response["workspaces"][0]["tasks"][0]["taskId"] == "local-task-1"

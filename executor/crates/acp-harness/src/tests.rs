@@ -530,6 +530,40 @@ fn approval_adapter_resolves_modes_and_extracts_antigravity_auto_review_metadata
         ),
         Some("auto")
     );
+    let with_plan = SessionModes::from_metadata(&json!({
+        "modes": {
+            "currentModeId": "default",
+            "availableModes": [
+                {"id": "default"},
+                {"id": "accept-edits"},
+                {"id": "plan"}
+            ]
+        }
+    }));
+    assert_eq!(
+        SessionProfile::Antigravity.approval_mode_id(ApprovalMode::Plan, &Value::Null, &with_plan),
+        Some("plan")
+    );
+    assert_eq!(
+        SessionProfile::Antigravity.approval_mode_id(
+            ApprovalMode::Plan,
+            &Value::Null,
+            &without_auto
+        ),
+        Some("default")
+    );
+    assert_eq!(
+        SessionProfile::Antigravity.approval_mode_id(
+            ApprovalMode::Plan,
+            &Value::Null,
+            &empty_modes
+        ),
+        Some("plan")
+    );
+    assert_eq!(
+        SessionProfile::Standard.approval_mode_id(ApprovalMode::Plan, &Value::Null, &with_plan),
+        None
+    );
     assert_eq!(
         SessionProfile::Standard.approval_mode_id(ApprovalMode::AutoReview, &auto_cap, &with_auto),
         None
@@ -756,4 +790,76 @@ echo '{"jsonrpc":"2.0","id":5,"result":{}}'
         .await
         .unwrap();
     assert_eq!(hybrid.modes.current_mode_id(), Some("default"));
+}
+
+#[tokio::test]
+async fn system_prompt_append_is_sent_in_session_meta_when_advertised() {
+    let supported_script = r#"
+expect() {
+    IFS= read -r line || exit 10
+    case "$line" in
+        *"$1"*) ;;
+        *) exit 11 ;;
+    esac
+}
+expect '"method":"initialize"'
+echo '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}},"_meta":{"antigravity":{"systemPrompt":{"append":true}}}}}}'
+expect '"method":"session/new"'
+case "$line" in
+    *'"_meta":{"antigravity":{"systemPrompt":{"append":"Follow project rules"}}}'*) ;;
+    *) exit 12 ;;
+esac
+echo '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"agy-sys"}}'
+"#;
+    let mut launch = Launch::antigravity("/bin/sh".into(), std::env::current_dir().unwrap());
+    launch.args = vec!["-c".into(), supported_script.into()];
+    launch.set_system_prompt_append("Follow project rules");
+    let session = AcpSession::open(&launch, SessionStart::New).await.unwrap();
+    assert!(session.system_prompt_appended());
+
+    let live_script = r#"
+IFS= read -r _ || exit 10
+echo '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"agentCapabilities":{"_meta":{"antigravity":{"systemPrompt":{"append":true}}}}}}'
+IFS= read -r line || exit 11
+case "$line" in
+    *'"_meta":{"antigravity":{"systemPrompt":{"append":"Rule A"}}}'*) ;;
+    *) exit 12 ;;
+esac
+echo '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"live-sys"}}'
+"#;
+    let mut live_launch = Launch::stdio(
+        "/bin/sh".into(),
+        vec!["-c".into(), live_script.into()],
+        std::env::current_dir().unwrap(),
+    );
+    live_launch.set_system_prompt_append("Rule A");
+    let live_session = AcpSession::open(&live_launch, SessionStart::New)
+        .await
+        .unwrap();
+    assert!(live_session.system_prompt_appended());
+    assert!(live_session.can_reuse_for(&live_launch));
+    live_launch.set_system_prompt_append("Rule B");
+    assert!(!live_session.can_reuse_for(&live_launch));
+
+    let unsupported_script = r#"
+IFS= read -r _ || exit 10
+echo '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"agentCapabilities":{}}}'
+IFS= read -r line || exit 11
+case "$line" in
+    *'"_meta"'*) exit 13 ;;
+esac
+echo '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"generic"}}'
+"#;
+    let mut unsupported_launch = Launch::stdio(
+        "/bin/sh".into(),
+        vec!["-c".into(), unsupported_script.into()],
+        std::env::current_dir().unwrap(),
+    );
+    unsupported_launch.set_system_prompt_append("Follow project rules");
+    let unsupported = AcpSession::open(&unsupported_launch, SessionStart::New)
+        .await
+        .unwrap();
+    assert!(!unsupported.system_prompt_appended());
+    unsupported_launch.set_system_prompt_append("Changed rules");
+    assert!(unsupported.can_reuse_for(&unsupported_launch));
 }

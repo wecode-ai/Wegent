@@ -2,8 +2,10 @@ import { runtimeTasksShareOwner } from '@/lib/workbench-device'
 import type { CloudLoopItem, CloudProject } from '@/api/deliveries'
 import {
   isDefaultWorkItemProject,
+  projectSpaceKey,
   type ProjectSpaceTaskContextApi,
 } from '@/features/todo/projectSpaceSelection'
+import type { useProjectSpaceProjects } from './useProjectSpaceProjects'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { type LocalWorkItem } from '@/features/todo/todoModel'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -14,12 +16,30 @@ import type {
   RuntimeTaskAddress,
   RuntimeTaskCreateRequest,
 } from '@/types/api'
+export interface ContextSnapshot {
+  taskScope: string | null
+  deliveryItem: Omit<LocalWorkItem, 'projectId'> | null
+  boundCloudProject: CloudProject | null
+  boundCloudItem: CloudLoopItem | null
+  replacingIssue: boolean
+  boundRuntimeTaskAddress: RuntimeTaskAddress | null
+  pendingCloudProject: CloudProject | null
+  pendingTodoItem: CloudLoopItem | null
+  deliveryDialogOpen: boolean
+  todoBindingError: string | null
+  contextAvailabilityError: string | null
+  dismissedDefaultCloudProjectKey: string | null
+  cloudActionNotice: string | null
+  taskBoardAssociation: TaskBoardAssociationState | null
+}
 export interface PendingTodoBinding {
   paneKey: string
   project: CloudProject
   item: CloudLoopItem | null
   target: RuntimeTaskAddress | null
   description: string
+  /** The default project was joined without the user choosing it. */
+  automatic?: boolean
 }
 export interface PendingAutoJoinResolution {
   projectSpace: RuntimeProjectSpaceRef | null
@@ -42,6 +62,8 @@ export interface CloudSubmissionContext {
   origin: RuntimeTaskCreateRequest['origin']
   onRuntimeTaskCreated: (address: RuntimeTaskAddress) => void
   onRuntimeTaskCreationAbandoned?: (address: RuntimeTaskAddress) => void
+  // The submission is back in the blank composer it came from, ready to be sent again.
+  onRuntimeTaskSubmissionRestored?: () => void
   onParallelTaskReady?: (address: RuntimeTaskAddress, onError: (error: unknown) => void) => void
 }
 export interface UseWorkbenchCloudProjectContextOptions {
@@ -202,4 +224,22 @@ export function runtimeContextAddress(address: RuntimeTaskAddress): RuntimeTaskA
     taskId: address.taskId,
     ...(address.projectSession ? { projectSession: address.projectSession } : {}),
   }
+}
+
+export function projectSpaceApiFor(
+  project: CloudProject,
+  services: UseWorkbenchCloudProjectContextOptions['services']
+) {
+  return project.project_store === 'local' || project.task_provider === 'dingtalk_aitable'
+    ? (services?.projectSpaceApis?.local ?? services?.deliveryApi)
+    : (services?.projectSpaceApis?.cloud ?? services?.deliveryApi)
+}
+
+export function findDefaultProject(
+  catalog: ReturnType<typeof useProjectSpaceProjects>,
+  reference: RuntimeProjectSpaceRef | null
+) {
+  return reference
+    ? (catalog.byKey.get(projectSpaceKey(reference)) ?? null)
+    : catalog.defaultProject
 }

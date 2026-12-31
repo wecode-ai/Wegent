@@ -14,6 +14,47 @@ use wegent_project_coordination::{
     project_execution::Execution, project_group_access::coordination_key,
 };
 
+// An answer may be admitted after the investigation locked the Issue, even
+// when its comment was published before the batch. Match the locked question.
+pub(crate) fn investigation_matches(root: &Value, batch: &Value) -> bool {
+    if !batch["investigation_execution_id"]
+        .as_i64()
+        .is_some_and(|id| id > 0)
+    {
+        return false;
+    }
+    let current = &root["manager_reply_execution_id"];
+    let saved = &batch["manager_reply_execution_id"];
+    let question = &batch["investigation_question_id"];
+    if question.is_null() {
+        return current == saved && root["pending_reply"].is_null();
+    }
+    if !question.as_i64().is_some_and(|id| id > 0) {
+        return false;
+    }
+    if root["pending_reply"].is_object() {
+        let pending = &root["pending_reply"];
+        // Exhausted answer retries restore the original question and remove
+        // reply authority. Only the same question can resume without that ID.
+        let restored = current.is_null()
+            && root["manager_answer"].is_null()
+            && pending["after_comment_id"]
+                .as_i64()
+                .is_some_and(|id| id > question.as_i64().unwrap_or_default());
+        return (current == saved || restored) && pending["question_id"] == *question;
+    }
+    let answer = &root["manager_answer"];
+    current.as_i64().is_some_and(|id| id > 0)
+        && answer["execution_id"] == *current
+        && answer["comment_id"]
+            .as_i64()
+            .is_some_and(|id| id > question.as_i64().unwrap_or_default())
+        && answer["comment_id"] == root["manager_reply_comment_id"]
+        && (batch["manager_reply_comment_id"].is_null()
+            || batch["manager_reply_comment_id"] == answer["comment_id"])
+        && answer["question"]["question_id"] == *question
+}
+
 pub(crate) fn manager_resume_id(dispatch: &str, round: &str) -> String {
     sha256_hex(format!("manager-resume:{dispatch}:{round}").as_bytes())
 }
@@ -92,11 +133,21 @@ async fn current_turn(
     if turn != manager_round_turn(&who.dispatch_id, &round) {
         return Ok(false);
     }
+    registered_resume(tx, run, who, &round).await
+}
+
+pub(super) async fn registered_resume(
+    tx: &mut impl MysqlTransaction,
+    run: &Execution,
+    who: &Identity,
+    round: &str,
+) -> MysqlResult<bool> {
+    let task = who.task_id.as_str();
     let resume:Option<(i64,)> = tx.fetch_optional(
         "SELECT id FROM project_chat_messages WHERE message_id=? AND runtime_task_id=?
          AND project_id=? AND task_id=? AND agent_id=? AND metadata->>'$.activity_type'='manager_execution'
          AND status IN ('pending','streaming') FOR UPDATE",
-        (manager_resume_id(&who.dispatch_id,&round),task,run.cloud_project_id.as_str(),run.loop_item_id.as_str(),run.agent_id.as_str()),
+        (manager_resume_id(&who.dispatch_id,round),task,run.cloud_project_id.as_str(),run.loop_item_id.as_str(),run.agent_id.as_str()),
     ).await?;
     Ok(resume.is_some())
 }
@@ -153,6 +204,18 @@ impl ManagerReply {
             return Ok(ReplyRoute::Ordinary);
         }
         let thread = thread(trigger);
+        // Another discussion may resume a signed read-only investigation. It
+        // must never be treated as an answer to the outstanding question.
+        if !question
+            && pending.is_object()
+            && pending["thread"] != thread
+            && !thread.is_empty()
+            && trigger.id > pending["question_id"].as_i64().unwrap_or(i64::MAX)
+            && pending["execution_id"] == original.id
+            && pending["runtime_task_id"] == bound.runtime_task_id
+        {
+            return Ok(ReplyRoute::Ordinary);
+        }
         if pending["execution_id"] != original.id
             || pending["runtime_task_id"] != bound.runtime_task_id
             || pending["thread"] != thread

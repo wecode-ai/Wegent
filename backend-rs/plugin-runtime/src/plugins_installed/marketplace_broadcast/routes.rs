@@ -4,8 +4,8 @@
 //! Plugin broadcasts accept aliases from the caller but dispatch to persisted targets.
 use super::super::sql_text::quote;
 use crate::device_identity::{
-    DeviceKindRow, DeviceType, RuntimeRouteIdentity, device_identity_ids, identity_from_device,
-    is_app_device, record_id_from_route, resolve_device_alias,
+    DeviceBinding, DeviceKindRow, DeviceType, RuntimeRouteIdentity, device_identity_ids,
+    identity_from_device, is_app_device, record_id_from_route, resolve_device_alias,
 };
 use crate::plugins_marketplace::db::KIND_COLUMNS;
 use brz_mysql::MysqlExecutor;
@@ -15,6 +15,52 @@ fn owned(user: i64) -> String {
     format!(
         "SELECT {KIND_COLUMNS} \nFROM kinds \nWHERE kinds.user_id = {user} AND kinds.kind = 'Device' AND kinds.namespace = 'default' AND kinds.is_active = true"
     )
+}
+
+/// Resolve all owned records in one pass. A cloud runtime alias shared by
+/// two records is unsafe even when only one of them is currently online.
+pub(in crate::plugins_installed) fn batch_bindings(
+    owner: i64,
+    records: &[DeviceKindRow],
+) -> Vec<DeviceBinding> {
+    use std::collections::HashMap;
+    let mut aliases = HashMap::new();
+    let mut canonical = HashMap::new();
+    for row in records {
+        for alias in device_identity_ids(row).into_iter().chain(
+            row.json["spec"]["cloudConfig"]["deviceId"]
+                .as_str()
+                .map(str::to_owned),
+        ) {
+            aliases
+                .entry(alias)
+                .and_modify(|id| {
+                    if *id != Some(row.id) {
+                        *id = None
+                    }
+                })
+                .or_insert(Some(row.id));
+        }
+        if let Some(binding) = DeviceBinding::from_owned_record(owner, row) {
+            let key = binding.canonical_id();
+            if key.is_empty() || (record_id_from_route(key).is_some() && !is_app_device(row)) {
+                continue;
+            }
+            canonical
+                .entry(key.to_owned())
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some(binding));
+        }
+    }
+    canonical
+        .into_values()
+        .flatten()
+        .filter(|binding| {
+            !binding.is_cloud()
+                || aliases.get(&binding.runtime_identity().runtime_device_id)
+                    == Some(&Some(binding.record_id()))
+        })
+        .collect()
 }
 
 fn unique_runtime(rows: &[DeviceKindRow], id: i64, route: &str) -> bool {
@@ -122,6 +168,8 @@ mod tests {
             json: serde_json::json!({"spec":{"deviceType":"cloud","cloudConfig":{"deviceId":"runtime"}}}),
         };
         assert!(unique_runtime(&[device(1)], 1, "runtime"));
+        assert_eq!(batch_bindings(7, &[device(1)]).len(), 1);
+        assert!(batch_bindings(7, &[device(1), device(2)]).is_empty());
         assert!(!unique_runtime(&[device(1), device(2)], 1, "runtime"));
     }
 }

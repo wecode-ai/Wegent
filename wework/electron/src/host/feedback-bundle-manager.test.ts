@@ -1,3 +1,4 @@
+import { RotatingLog } from '../runtime/rotating-log.js'
 // @vitest-environment node
 
 import { FeedbackChannel } from './feedback-channel.js'
@@ -58,6 +59,20 @@ test('feedback only captures an opted-in screenshot and can preview without it o
     const result = await preview([], true)
     expect(result.entries).toContainEqual(
       expect.objectContaining({ archivePath: 'screenshot.png', sizeBytes: 4, content: null })
+    )
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('feedback includes buffered runtime output before the batch timer fires', async () => {
+  const { dir, preview } = await previewFixture()
+  try {
+    const log = new RotatingLog({ path: join(dir, 'executor.log'), flushIntervalMs: 60_000 })
+    log.writeBackground('stderr', 'latest runtime error')
+    const result = await preview([dir])
+    expect(result.entries).toContainEqual(
+      expect.objectContaining({ content: expect.stringContaining('latest runtime error') })
     )
   } finally {
     await rm(dir, { recursive: true, force: true })

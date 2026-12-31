@@ -21,7 +21,7 @@ use tokio::time::{Instant, timeout_at};
 
 use super::mcp::{
     InitializeResult, McpError, ToolCall, ToolsListResult, UpstreamTool, decode_body,
-    initialize_body, initialized_notification_body, status_error,
+    initialize_body, initialized_notification_body, send_error, status_error,
 };
 
 /// Bound each handshake or JSON-RPC request, including keep-alive traffic.
@@ -180,7 +180,7 @@ async fn open_stream(
     let response = request
         .send()
         .await
-        .map_err(|error| McpError::Transport(error.to_string()))?;
+        .map_err(|error| send_error("sse/open", error))?;
     super::admission::observe(&response);
     let status = response.status();
     if !status.is_success() {
@@ -276,7 +276,7 @@ async fn post_message(
     let response = request
         .send()
         .await
-        .map_err(|error| McpError::Transport(error.to_string()))?;
+        .map_err(|error| send_error(body["method"].as_str().unwrap_or_default(), error))?;
     super::admission::observe(&response);
     let status = response.status();
     // The transport answers `202 Accepted`; a body, when present, is drained so

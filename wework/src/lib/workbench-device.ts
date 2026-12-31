@@ -7,7 +7,13 @@ import {
 } from '@wegent/chat-core/runtime-device-identity'
 import type { RegisteredDeviceNames } from '@/types/devices'
 import { getLocalRuntimeSourceIdentity } from './local-runtime-sidebar-identity'
-import { isRemoteTaskDevice, isUsableDevice, isWeWorkCompatibleDevice } from './device-capabilities'
+import {
+  isCloudDevice,
+  isRemoteDevice,
+  isRemoteTaskDevice,
+  isUsableDevice,
+  isWeWorkCompatibleDevice,
+} from './device-capabilities'
 import type {
   DeviceInfo,
   ProjectWithTasks,
@@ -30,7 +36,18 @@ interface CachedDeviceLookup {
   hasLocalDevice: boolean
 }
 const deviceAliasIndexes = new WeakMap<DeviceInfo[], DeviceIndex>()
-const taskTargetsByList = new WeakMap<DeviceInfo[], ReadonlySet<string>>()
+
+export interface WorkbenchDeviceSummary {
+  readonly onlineCount: number
+  readonly onlineCloudDeviceCount: number
+  readonly preferredCloudDeviceId?: string
+}
+
+interface DeviceActions {
+  targets: Set<string>
+  summary: WorkbenchDeviceSummary
+}
+const actionsByList = new WeakMap<DeviceInfo[], DeviceActions>()
 
 function canStartStandaloneTask(device: DeviceInfo) {
   return (
@@ -40,15 +57,68 @@ function canStartStandaloneTask(device: DeviceInfo) {
   )
 }
 
-export function standaloneTaskTargets(devices: DeviceInfo[]) {
-  const cached = taskTargetsByList.get(devices)
-  if (cached) return cached
-  const targets = new Set<string>()
-  for (const device of devices) {
-    if (canStartStandaloneTask(device)) targets.add(device.device_id)
+// Collect task eligibility and device navigation in the same inventory pass.
+function collectDeviceActions(previous?: DeviceActions) {
+  let targets = previous?.targets ?? new Set<string>()
+  let onlineCount = 0
+  let onlineCloudDeviceCount = 0
+  let preferred: DeviceInfo | undefined
+
+  function add(device: DeviceInfo, original?: DeviceInfo) {
+    const wasEligible = previous?.targets.has(device.device_id) ?? false
+    const eligible = original === device ? wasEligible : canStartStandaloneTask(device)
+    if (eligible !== wasEligible) {
+      // Preserve row grouping for busy/idle transitions and name updates.
+      if (targets === previous?.targets) targets = new Set(targets)
+      if (eligible) targets.add(device.device_id)
+      else targets.delete(device.device_id)
+    }
+
+    // Busy devices are online in the footer. The connection dialog counts idle hosts.
+    if (!isUsableDevice(device)) return
+    onlineCount++
+    if (!isCloudDevice(device) && !isRemoteDevice(device)) return
+    if (device.status === 'online') onlineCloudDeviceCount++
+    if (!eligible) return
+    if (
+      !preferred ||
+      (device.status === 'online' && preferred.status === 'busy') ||
+      (device.status === preferred.status &&
+        (device.name || device.device_id).localeCompare(preferred.name || preferred.device_id) < 0)
+    ) {
+      preferred = device
+    }
   }
-  taskTargetsByList.set(devices, targets)
-  return targets
+
+  function finish(): DeviceActions {
+    return {
+      targets,
+      summary: {
+        onlineCount,
+        onlineCloudDeviceCount,
+        preferredCloudDeviceId: preferred?.device_id,
+      },
+    }
+  }
+  return { add, finish }
+}
+
+function deviceActions(devices: DeviceInfo[]) {
+  const cached = actionsByList.get(devices)
+  if (cached) return cached
+  const index = collectDeviceActions()
+  for (const device of devices) index.add(device)
+  const result = index.finish()
+  actionsByList.set(devices, result)
+  return result
+}
+
+export function standaloneTaskTargets(devices: DeviceInfo[]): ReadonlySet<string> {
+  return deviceActions(devices).targets
+}
+
+export function workbenchDeviceSummary(devices: DeviceInfo[]) {
+  return deviceActions(devices).summary
 }
 
 const registrationIndexes = new WeakMap<DeviceInfo[], DeviceIndex>()
@@ -169,24 +239,64 @@ export function getWorkbenchDeviceAliasIndex(devices: DeviceInfo[]) {
   return index
 }
 
+// Slot updates share a revision without retaining the previous inventory.
+// Compare environment fields lazily only across different revisions.
+type EnvironmentRevision = { key?: string }
+const environmentRevisions = new WeakMap<DeviceInfo[], EnvironmentRevision>()
+
+function environmentRevision(devices: DeviceInfo[]): EnvironmentRevision {
+  let revision = environmentRevisions.get(devices)
+  if (!revision) {
+    revision = {}
+    environmentRevisions.set(devices, revision)
+  }
+  return revision
+}
+
+function environmentDeviceKey(devices: DeviceInfo[], revision: EnvironmentRevision) {
+  if (revision.key !== undefined) return revision.key
+  const key = JSON.stringify(
+    devices.map(device => [
+      device.device_id,
+      device.device_type,
+      device.execution_target_id,
+      device.app_device_id,
+      device.runtime_instance_id,
+      device.socket_device_id,
+      device.is_default,
+      device.status,
+      device.runtime_routes,
+      device.runtime_features,
+    ])
+  )
+  revision.key = key
+  return key
+}
+
+export function sameEnvironmentDevices(previous: DeviceInfo[], next: DeviceInfo[]) {
+  if (previous === next) return true
+  const before = environmentRevision(previous)
+  const after = environmentRevision(next)
+  return (
+    before === after || environmentDeviceKey(previous, before) === environmentDeviceKey(next, after)
+  )
+}
+
 /** For metadata-only updates that preserve every device's identity and list position. */
 export function mapWorkbenchDeviceMetadata(
   devices: DeviceInfo[],
-  update: (device: DeviceInfo) => DeviceInfo
+  update: (device: DeviceInfo) => DeviceInfo,
+  change: 'status' | 'slots' = 'status'
 ) {
-  let targets = taskTargetsByList.get(devices)
+  const actions = actionsByList.get(devices)
+  const indexUpdate = actions && change === 'status' ? collectDeviceActions(actions) : undefined
   const next = devices.map(device => {
     const updated = update(device)
-    if (
-      targets &&
-      updated !== device &&
-      targets.has(device.device_id) !== canStartStandaloneTask(updated)
-    ) {
-      targets = undefined
-    }
+    indexUpdate?.add(updated, device)
     return updated
   })
-  if (targets) taskTargetsByList.set(next, targets)
+  if (change === 'slots') environmentRevisions.set(next, environmentRevision(devices))
+  if (actions) actionsByList.set(next, indexUpdate?.finish() ?? actions)
   const index = deviceAliasIndexes.get(devices)
   if (index) deviceAliasIndexes.set(next, index)
   const registrations = registrationIndexes.get(devices)
@@ -348,6 +458,22 @@ export function getUnambiguousWorkbenchDeviceAliases(devices: DeviceInfo[]): Map
   return new Map(
     [...candidates].map(([alias, matches]) => [alias, matches.size === 1 ? [...matches][0] : alias])
   )
+}
+
+// Most events already carry a canonical id. Only alias chains need cycle detection.
+export function resolveWorkbenchDeviceAlias(
+  aliases: ReadonlyMap<string, string>,
+  deviceId: string
+) {
+  let current = deviceId
+  let visited: Set<string> | undefined
+  for (;;) {
+    const next = aliases.get(current)
+    if (!next || next === current || visited?.has(current)) return current
+    visited ??= new Set<string>()
+    visited.add(current)
+    current = next
+  }
 }
 
 export function getWorkbenchDeviceNamesById(

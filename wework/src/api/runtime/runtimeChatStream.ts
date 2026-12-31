@@ -2,6 +2,7 @@ import { deferRuntimeDiagnostic, logRuntimeTaskCreateStage } from '@/lib/runtime
 import type { ChatCancelAck, ChatCancelPayload, ChatGuideAck, ChatGuidePayload } from '@/types/api'
 import type { ChatStreamHandlers } from '@/stream/chatStream'
 import type { LocalExecutorEvent } from '@/desktop/localExecutor'
+import { publishProjectSpaceTaskBindingChanged } from '@/features/todo/projectSpaceSelection'
 import { observeRuntimePluginInvocation } from '@/features/plugins/pluginInvocationTelemetry'
 import {
   isRuntimeChatStreamDebugEnabled,
@@ -43,6 +44,7 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
   let nativeCleanup: (() => void) | null = null
   let nativeSubscribePromise: Promise<void> | null = null
   let batchDeadline = 0
+  let pendingMerge: typeof mergeRuntimeTextDeltaEvents | null = null
   let pendingStreamEvent: LocalExecutorEvent | null = null
   let streamEventFlushTimer: ReturnType<typeof globalThis.setTimeout> | null = null
 
@@ -62,6 +64,34 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
           })
         }
       }
+    }
+    if (event.event === 'project.task.linked' || event.event === 'project.task.unlinked') {
+      const { deviceId, taskId, projectId, projectStore, itemId } = event.payload
+      if (
+        typeof deviceId === 'string' &&
+        typeof taskId === 'string' &&
+        typeof projectId === 'string' &&
+        (projectStore === 'local' || projectStore === 'backend') &&
+        typeof itemId === 'string'
+      ) {
+        const selected = asRecord(event.payload.selectedProject)
+        publishProjectSpaceTaskBindingChanged({
+          type: event.event === 'project.task.linked' ? 'bound' : 'unbound',
+          task: { deviceId, taskId },
+          project: { projectStore, projectId },
+          itemId,
+          ...(typeof selected.projectId === 'string' &&
+          (selected.projectStore === 'local' || selected.projectStore === 'backend')
+            ? {
+                selectedProject: {
+                  projectId: selected.projectId,
+                  projectStore: selected.projectStore,
+                },
+              }
+            : {}),
+        })
+      }
+      return
     }
     try {
       observeRuntimePluginInvocation(event)
@@ -225,6 +255,7 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
     }
     const event = pendingStreamEvent
     pendingStreamEvent = null
+    pendingMerge = null
     if (event) processNativeEvent(event)
   }
 
@@ -233,7 +264,8 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
   }
 
   function queueNativeEvent(event: LocalExecutorEvent): void {
-    if (!isBatchableRuntimeStreamEvent(event)) {
+    const merge = runtimeStreamMerger(event)
+    if (!merge) {
       const measureTurn =
         import.meta.env.VITE_WEWORK_E2E === 'true' && event.event === 'runtime.turn.updated'
       const pendingEvent = measureTurn ? pendingStreamEvent?.event : undefined
@@ -264,12 +296,13 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
     }
 
     if (!pendingStreamEvent) {
+      pendingMerge = merge
       pendingStreamEvent = event
       streamEventFlushTimer = globalThis.setTimeout(flushPendingStreamEvent, remaining)
       return
     }
 
-    const merged = mergeBatchableRuntimeStreamEvents(pendingStreamEvent, event)
+    const merged = pendingMerge === merge ? merge(pendingStreamEvent, event) : null
     if (merged) {
       pendingStreamEvent = merged
       return
@@ -401,32 +434,27 @@ function logRuntimeChatTerminalEvent(
   })
 }
 
-function isBatchableRuntimeStreamEvent(event: LocalExecutorEvent): boolean {
-  return (
-    isRuntimeTextDeltaEvent(event) ||
-    isRuntimeBlockContentDeltaEvent(event) ||
-    isRuntimeBlockContentSnapshotEvent(event)
-  )
-}
-
-function mergeBatchableRuntimeStreamEvents(
-  current: LocalExecutorEvent,
-  next: LocalExecutorEvent
-): LocalExecutorEvent | null {
-  if (isRuntimeTextDeltaEvent(current) && isRuntimeTextDeltaEvent(next)) {
-    return mergeRuntimeTextDeltaEvents(current, next)
+function runtimeStreamMerger(event: LocalExecutorEvent) {
+  if (event.event === 'response.output_text.delta' || event.event === 'response.refusal.delta')
+    return mergeRuntimeTextDeltaEvents
+  if (event.event !== 'response.block.updated') return null
+  const data = asRecord(asRecord(event.payload).data)
+  if (data.block && Object.keys(asRecord(data.block)).length) return null
+  const updates = asRecord(data.updates)
+  // Positioned updates must be delivered in order, including gaps and corrections.
+  if (updates.content_offset !== undefined) return null
+  if (updates.status !== undefined && updates.status !== 'streaming') return null
+  if (typeof (updates.contentDelta ?? updates.content_delta) === 'string') {
+    return Object.keys(updates).every(
+      key => key === 'contentDelta' || key === 'content_delta' || key === 'status'
+    )
+      ? mergeRuntimeBlockContentDeltas
+      : null
   }
-  if (isRuntimeBlockContentDeltaEvent(current) && isRuntimeBlockContentDeltaEvent(next)) {
-    return mergeRuntimeBlockContentDeltas(current, next)
-  }
-  if (isRuntimeBlockContentSnapshotEvent(current) && isRuntimeBlockContentSnapshotEvent(next)) {
-    return mergeRuntimeBlockContentSnapshots(current, next)
-  }
-  return null
-}
-
-function isRuntimeTextDeltaEvent(event: LocalExecutorEvent): boolean {
-  return event.event === 'response.output_text.delta' || event.event === 'response.refusal.delta'
+  return typeof updates.content === 'string' &&
+    Object.keys(updates).every(key => key === 'content' || key === 'status')
+    ? mergeRuntimeBlockContentSnapshots
+    : null
 }
 
 function mergeRuntimeTextDeltaEvents(
@@ -486,18 +514,6 @@ function sameRuntimeTextDeltaIdentity(
   )
 }
 
-function isRuntimeBlockContentDeltaEvent(event: LocalExecutorEvent): boolean {
-  if (event.event !== 'response.block.updated') return false
-  const data = asRecord(asRecord(event.payload).data)
-  if (Object.keys(asRecord(data.block)).length > 0) return false
-  const updates = asRecord(data.updates)
-  if (typeof (updates.contentDelta ?? updates.content_delta) !== 'string') return false
-  if (updates.status !== undefined && updates.status !== 'streaming') return false
-  return Object.keys(updates).every(
-    key => key === 'contentDelta' || key === 'content_delta' || key === 'status'
-  )
-}
-
 function mergeRuntimeBlockContentDeltas(
   current: LocalExecutorEvent,
   next: LocalExecutorEvent
@@ -539,16 +555,6 @@ function mergeRuntimeBlockContentDeltas(
       },
     },
   }
-}
-
-function isRuntimeBlockContentSnapshotEvent(event: LocalExecutorEvent): boolean {
-  if (event.event !== 'response.block.updated') return false
-  const data = asRecord(asRecord(event.payload).data)
-  if (Object.keys(asRecord(data.block)).length > 0) return false
-  const updates = asRecord(data.updates)
-  if (typeof updates.content !== 'string') return false
-  if (updates.status !== undefined && updates.status !== 'streaming') return false
-  return Object.keys(updates).every(key => key === 'content' || key === 'status')
 }
 
 function mergeRuntimeBlockContentSnapshots(
@@ -602,6 +608,7 @@ function hasLocalExecutorResponseHandlers(handlers: ChatStreamHandlers): boolean
     handlers.onRuntimeGoalUpdated ||
     handlers.onRuntimeGoalCleared ||
     handlers.onRuntimeSupervisorUpdated ||
+    handlers.onRuntimeTaskHandoff ||
     handlers.onRuntimeTurnUpdated ||
     handlers.onRuntimePlanUpdated ||
     handlers.onGuidanceApplied ||

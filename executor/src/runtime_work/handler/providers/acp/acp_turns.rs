@@ -42,6 +42,14 @@ pub(super) fn is_protected_opencode_task(task: &RuntimeTaskLink) -> bool {
         && !task.runtime_handle[CLOUD_MODEL_KEY].is_null()
 }
 
+pub(super) fn is_antigravity_acp_task(task: &RuntimeTaskLink) -> bool {
+    task.runtime == "acp"
+        && matches!(
+            task.runtime_handle["providerInstanceId"].as_str(),
+            Some(antigravity::ANTIGRAVITY_ID | app_key::ID)
+        )
+}
+
 impl RuntimeWorkRpcHandler {
     pub(super) fn prepare_acp_shell(
         &self,
@@ -99,6 +107,8 @@ impl RuntimeWorkRpcHandler {
                         "Invalid ACP side session binding",
                     ));
                 }
+                let native_session =
+                    native_session.filter(|_| !turn.request.new_session || side_scope.is_some());
                 let personal_antigravity = cfg!(target_os = "macos")
                     && stage.is_none()
                     && matches!(
@@ -182,6 +192,22 @@ impl RuntimeWorkRpcHandler {
                 async move {
                     let mut cancel = cancel;
                     if startup.as_ref().is_some_and(|gate| !gate.try_activate()) {
+                        if request.extra.get(super::handoff::HANDOFF_FIRST_TURN_EXTRA)
+                            == Some(&Value::Bool(true))
+                        {
+                            if let (Some(seg_id), Some(tok)) = (
+                                request
+                                    .extra
+                                    .get(super::handoff::HANDOFF_SEGMENT_ID_EXTRA)
+                                    .and_then(Value::as_str),
+                                request
+                                    .extra
+                                    .get("handoffLaunchToken")
+                                    .and_then(Value::as_str),
+                            ) {
+                                handler.fail_handoff_launch(&id, seg_id, tok);
+                            }
+                        }
                         return;
                     }
                     let model = protected
@@ -331,6 +357,10 @@ impl RuntimeWorkRpcHandler {
                         }
                         outcome => outcome,
                     };
+                    if matches!(outcome, ExecutionOutcome::Failed { .. }) {
+                        handler.event_goal_admission_failed(&id, &request);
+                    }
+                    sink.settle_unsettled_subagent_blocks(&outcome);
                     let blocks = sink.finish_transcript();
                     handler
                         .finish_shell_outcome(&sink, &builder, outcome, blocks, &completion, None)
@@ -519,6 +549,14 @@ impl RuntimeWorkRpcHandler {
                 }
             }
         }
+        let session_system_prompt = acp_session_system_prompt_append(
+            &request.system_prompt,
+            &request.prompt,
+            launch.is_antigravity(),
+        );
+        if let Some(append) = session_system_prompt.clone() {
+            launch.set_system_prompt_append(append);
+        }
         let initialize = async {
             let cached = protected_broker.is_none().then(|| lease.take(id)).flatten();
             let mut session = match cached.filter(|(session, _)| {
@@ -568,9 +606,17 @@ impl RuntimeWorkRpcHandler {
                 return ExecutionOutcome::Failed { message };
             }
         }
-        let initial_commands =
-            super::providers::native_commands_from_metadata(session.session_metadata());
-        let mut current_stage = false;
+        let handoff_first_turn =
+            request.extra.get(super::handoff::HANDOFF_FIRST_TURN_EXTRA) == Some(&Value::Bool(true));
+        let session_binding = |session: &AcpSession| {
+            json!({
+                "sessionId": session.session_id(),
+                // A resumed session can reuse both client and command IDs.
+                "turnGeneration": uuid::Uuid::new_v4().to_string(),
+                "modelId": model,
+                "availableCommands": super::providers::native_commands_from_metadata(session.session_metadata()),
+            })
+        };
         let mut boundary_receipt = None;
         if let Some(billing) = billing.filter(|_| session_id.is_none()) {
             if let Err(message) = billing.share(session.session_id(), true).await {
@@ -582,40 +628,54 @@ impl RuntimeWorkRpcHandler {
         if scope_changed() {
             return source_changed();
         }
-        let saved = self
-            .with_current_local_task_execution(id, execution_id, || {
-                self.store.update_task_metadata(id, |task| {
-                    current_stage = if protected_broker.is_some() {
-                        task.runtime_handle[protected::SESSION_KEY] = json!(session.session_id());
-                        true
-                    } else {
-                        let previous = &task.runtime_handle["executorSession"];
-                        let pending_boundary = matches!(start, SessionStart::Fork { .. })
-                            || (task.ephemeral
-                                && previous["sessionId"] == session.session_id()
-                                && previous["pendingSideBoundary"].is_string());
-                        let mut binding = json!({
-                            "sessionId": session.session_id(),
-                            // A resumed session can reuse both client and command IDs.
-                            "turnGeneration": uuid::Uuid::new_v4().to_string(),
-                            "modelId": model,
-                            "availableCommands": initial_commands,
-                        });
-                        boundary_receipt =
-                            pending_boundary.then(|| uuid::Uuid::new_v4().to_string());
-                        if let Some(receipt) = &boundary_receipt {
-                            binding["pendingSideBoundary"] = json!(receipt);
-                            binding["pendingSideScope"] = json!(side_scope);
-                        }
-                        update_acp_stage_session(task, request, binding)
-                    };
-                })
-            })
-            .flatten();
-        if !current_stage || saved.is_none() {
-            return ExecutionOutcome::Failed {
-                message: "Could not persist the ACP session".to_owned(),
+        // A handoff must leave no resumable session behind if its first prompt fails.
+        if handoff_first_turn {
+            let Some((segment, _)) = super::providers::handoff_launch(request) else {
+                return cancelled();
             };
+            if protected_broker.is_some()
+                || !self.is_current_local_task_execution(id, execution_id)
+                || self.store.read_task(id, |task| {
+                    task.active_segment_id.as_deref() == Some(segment)
+                        && task.runtime_handle["providerInstanceId"] == portable_provider.0
+                        && task.runtime_handle["providerRevision"] == portable_provider.1
+                        && acp_stage(task, request).is_ok()
+                }) != Some(true)
+            {
+                return cancelled();
+            }
+        } else {
+            let mut current_stage = false;
+            let saved = self
+                .with_current_local_task_execution(id, execution_id, || {
+                    self.store.update_task_metadata(id, |task| {
+                        current_stage = if protected_broker.is_some() {
+                            task.runtime_handle[protected::SESSION_KEY] =
+                                json!(session.session_id());
+                            true
+                        } else {
+                            let previous = &task.runtime_handle["executorSession"];
+                            let pending_boundary = matches!(start, SessionStart::Fork { .. })
+                                || (task.ephemeral
+                                    && previous["sessionId"] == session.session_id()
+                                    && previous["pendingSideBoundary"].is_string());
+                            let mut binding = session_binding(&session);
+                            boundary_receipt =
+                                pending_boundary.then(|| uuid::Uuid::new_v4().to_string());
+                            if let Some(receipt) = &boundary_receipt {
+                                binding["pendingSideBoundary"] = json!(receipt);
+                                binding["pendingSideScope"] = json!(side_scope);
+                            }
+                            update_acp_stage_session(task, request, binding)
+                        };
+                    })
+                })
+                .flatten();
+            if !current_stage || saved.is_none() {
+                return ExecutionOutcome::Failed {
+                    message: "Could not persist the ACP session".to_owned(),
+                };
+            }
         }
 
         let request = tokio::select! {
@@ -623,21 +683,16 @@ impl RuntimeWorkRpcHandler {
             _ = &mut cancel => return cancelled(),
             request = crate::agents::runtime_capabilities::runtime_attachment_prompt(request.clone()) => request,
         };
-        let text = prompt_text(&request.prompt);
-        let text = match &skills {
-            Some(skills) => format!("{}\n\n{text}", skills.context),
-            None => text,
-        };
-        let text = if request.system_prompt.is_empty() {
-            text
-        } else {
-            format!("{}\n\n{text}", request.system_prompt)
-        };
-        let text = if boundary_receipt.is_some() {
-            format!("{}\n\n{text}", crate::agents::SIDE_BOUNDARY_PROMPT)
-        } else {
-            text
-        };
+        let handoff_context =
+            crate::runtime_work::api_context::portable_handoff_context(&request.extra);
+        let text = compose_acp_prompt_text(
+            prompt_text(&request.prompt),
+            session_system_prompt.as_deref().unwrap_or(""),
+            session.system_prompt_appended(),
+            handoff_context,
+            skills.as_ref().map(|skills| skills.context.as_str()),
+            boundary_receipt.is_some(),
+        );
         let (control, actions) = mpsc::channel(16);
         let mut output = String::new();
         let mut output_offset = 0;
@@ -658,6 +713,14 @@ impl RuntimeWorkRpcHandler {
         }
         let actual_session = session.session_id();
         let lineage = json!([portable_provider.0, portable_provider.1, actual_session]).to_string();
+        // Defer binding `native_session_id` and portable lineage on handoff Turn 1 until
+        // the prompt completes (or waits for user input), using the `pending_first_turn`
+        // continuation path (`session = None`) so failed/cancelled Turn 1 stays recoverable.
+        let delivery_session = if handoff_first_turn {
+            None
+        } else {
+            (session_id == Some(actual_session)).then_some(lineage.as_str())
+        };
         if super::automatic_turns::is_automatic_input(&request) {
             if protected_broker.is_some() {
                 if let Err(error) =
@@ -677,17 +740,21 @@ impl RuntimeWorkRpcHandler {
                     };
                 }
             }
+            if protected_broker.is_none() {
+                if let Err(message) = self.admit_claude_event_goal(id, &request).await {
+                    if message != crate::agents::AUTOMATIC_INPUT_WAITING_FOR_HUMAN {
+                        self.event_goal_admission_failed(id, &request);
+                    }
+                    return ExecutionOutcome::Failed { message };
+                }
+            }
         }
         if protected_broker.is_none()
             && self
                 .store
                 .bind_initial_portable_session(id, &request.subtask_id, &lineage)
                 .and_then(|()| {
-                    self.deliver_portable_shell_input(
-                        id,
-                        &request.subtask_id,
-                        (session_id == Some(actual_session)).then_some(lineage.as_str()),
-                    )
+                    self.deliver_portable_shell_input(id, &request.subtask_id, delivery_session)
                 })
                 .is_err()
         {
@@ -731,7 +798,11 @@ impl RuntimeWorkRpcHandler {
             }
         };
 
-        let (result, stopped_by_owner) = {
+        let mut subagent_observer = antigravity::subagent_observer::SubagentObserver::new(
+            antigravity::subagent_observer::brain_root_from_launch(&launch),
+            actual_session,
+        );
+        let (result, stopped_by_owner, cancel_timed_out) = {
             if scope_changed() {
                 return source_changed();
             }
@@ -754,6 +825,9 @@ impl RuntimeWorkRpcHandler {
                             && update["availableCommands"].is_array()
                         {
                             commands_updated = true;
+                        }
+                        if subagent_observer.handle_acp_update(&update, builder, sink) {
+                            return;
                         }
                         project_update(
                             &update,
@@ -854,13 +928,18 @@ impl RuntimeWorkRpcHandler {
                     let _ = control.try_send(Control::Cancel);
                     let stopped = tokio::time::timeout(Duration::from_secs(2), &mut prompt).await;
                     match stopped {
-                        Ok(result) => (result, true),
-                        Err(_) => return cancelled(),
+                        Ok(result) => (result, true, false),
+                        Err(_) => (Err(wegent_acp_harness::AcpError::Closed), true, true),
                     }
                 }
-                result = &mut prompt => (result, false),
+                result = &mut prompt => (result, false, false),
             }
         };
+        if cancel_timed_out {
+            let outcome = cancelled();
+            subagent_observer.finish(&outcome, sink).await;
+            return outcome;
+        }
         let outcome = if stopped_by_owner {
             cancelled()
         } else {
@@ -905,6 +984,7 @@ impl RuntimeWorkRpcHandler {
         } else {
             outcome
         };
+        subagent_observer.finish(&outcome, sink).await;
         trace_stage(match outcome {
             ExecutionOutcome::Completed { .. } => "prompt_finished",
             ExecutionOutcome::Cancelled { .. } => "prompt_cancelled",
@@ -921,7 +1001,16 @@ impl RuntimeWorkRpcHandler {
                 };
             }
         }
-        if protected_broker.is_none() && commands_updated {
+        let session_ready = self.is_current_local_task_execution(id, execution_id)
+            && matches!(
+                outcome,
+                ExecutionOutcome::Completed { .. } | ExecutionOutcome::WaitingForUserInput { .. }
+            );
+        if handoff_first_turn {
+            if session_ready {
+                sink.stage_acp_handoff_session(session_binding(&session), lineage);
+            }
+        } else if protected_broker.is_none() && commands_updated {
             let commands =
                 super::providers::native_commands_from_metadata(session.session_metadata());
             self.with_current_local_task_execution(id, execution_id, || {
@@ -939,7 +1028,7 @@ impl RuntimeWorkRpcHandler {
                 });
             });
         }
-        if can_park && result.is_ok() {
+        if can_park && result.is_ok() && (!handoff_first_turn || session_ready) {
             lease.park_if(id, (session, contexts), || {
                 self.store
                     .read_loaded_task(id, |task| {
@@ -1090,16 +1179,117 @@ pub(super) fn unsupported_acp_policy() -> AppIpcError {
     )
 }
 
+fn is_plan_collaboration_mode(request: &ExecutionRequest) -> bool {
+    request
+        .extra
+        .get("collaborationMode")
+        .and_then(Value::as_str)
+        .is_some_and(|mode| mode == "plan")
+}
+
 fn acp_approval_mode(
     personal_full_access: bool,
     request: &ExecutionRequest,
 ) -> wegent_acp_harness::ApprovalMode {
+    if is_plan_collaboration_mode(request) {
+        return wegent_acp_harness::ApprovalMode::Plan;
+    }
     if !personal_full_access {
         return wegent_acp_harness::ApprovalMode::Default;
     }
     match crate::agents::codex_full_access_command_approval(request) {
         Some("ai") => wegent_acp_harness::ApprovalMode::AutoReview,
         _ => wegent_acp_harness::ApprovalMode::WorkspaceEdits,
+    }
+}
+
+const ANTIGRAVITY_WEWORK_SWARM_PROMPT: &str = "\
+You are running inside Wework, which does not have the Antigravity CLI swarm board UI.\n\
+- Do not spawn `narrator` or `monitor` helper workers.\n\
+- Do not include CLI-only swarm board commands, shortcuts (such as `Run /swarm board` or `alt+s`), or `sidecar://` links in your reply.";
+
+fn has_swarm_slash_prefix(text: &str) -> bool {
+    let trimmed = text.trim_start();
+    let Some(prefix) = trimmed.get(..6) else {
+        return false;
+    };
+    prefix.eq_ignore_ascii_case("/swarm")
+        && trimmed[6..].chars().next().is_none_or(char::is_whitespace)
+}
+
+fn is_swarm_slash_prompt(prompt: &Value) -> bool {
+    match prompt {
+        Value::String(text) => has_swarm_slash_prefix(text),
+        Value::Array(items) => {
+            let mut chars = items
+                .iter()
+                .filter_map(|item| {
+                    item.get("text")
+                        .or_else(|| item.get("content"))
+                        .and_then(Value::as_str)
+                })
+                .flat_map(str::chars)
+                .skip_while(|ch| ch.is_whitespace());
+            for expected in "/swarm".chars() {
+                if !chars
+                    .next()
+                    .is_some_and(|ch| ch.eq_ignore_ascii_case(&expected))
+                {
+                    return false;
+                }
+            }
+            chars.next().is_none_or(char::is_whitespace)
+        }
+        _ => false,
+    }
+}
+
+fn acp_session_system_prompt_append(
+    system_prompt: &str,
+    prompt: &Value,
+    antigravity: bool,
+) -> Option<String> {
+    let mut parts = Vec::new();
+    let trimmed = system_prompt.trim();
+    if !trimmed.is_empty() {
+        parts.push(trimmed);
+    }
+    if antigravity && is_swarm_slash_prompt(prompt) {
+        parts.push(ANTIGRAVITY_WEWORK_SWARM_PROMPT);
+    }
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
+}
+
+fn compose_acp_prompt_text(
+    user_text: String,
+    system_prompt: &str,
+    system_prompt_appended: bool,
+    handoff_context: Option<&str>,
+    skills_context: Option<&str>,
+    side_boundary: bool,
+) -> String {
+    let mut context_parts = Vec::new();
+    if side_boundary {
+        context_parts.push(crate::agents::SIDE_BOUNDARY_PROMPT);
+    }
+    if !system_prompt_appended && !system_prompt.is_empty() {
+        context_parts.push(system_prompt);
+    }
+    if let Some(handoff) = handoff_context.filter(|context| !context.is_empty()) {
+        context_parts.push(handoff);
+    }
+    if let Some(skills) = skills_context.filter(|context| !context.is_empty()) {
+        context_parts.push(skills);
+    }
+    if context_parts.is_empty() {
+        return user_text;
+    }
+    let context = context_parts.join("\n\n");
+    let trimmed_user = user_text.trim_start();
+    if trimmed_user.starts_with('/') {
+        format!("{trimmed_user}\n\n{context}")
+    } else {
+        format!("{context}\n\n{user_text}")
     }
 }
 

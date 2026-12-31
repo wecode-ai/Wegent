@@ -814,3 +814,46 @@ fn prediction_thread_keeps_inherited_route_and_parent_scope() {
         unregister(&prepared);
     }
 }
+
+#[tokio::test]
+async fn member_routes_require_a_bound_parent_and_isolate_providers_with_the_same_model() {
+    let mut members = MemberRoutes::default();
+    let member = |name: &str| LocalModelProxyUpstream {
+        base_url: format!("https://{name}.example.com"),
+        api_key: format!("{name}-key"),
+        model_id: Some("worker-model".into()),
+        ..test_upstream()
+    };
+    let first = members.insert("one", member("one"));
+    let second = members.insert("two", member("two"));
+    let token =
+        register_codex_team_route("fixed-member-test", test_upstream(), None, None, members);
+    bind_thread(&token, "root").unwrap();
+    let request = |thread: &str, parent: &str, model: &str| {
+        let body = serde_json::to_vec(&json!({"model":model,"input":[], "client_metadata":{
+            "thread_id":thread,"x-codex-parent-thread-id":parent,"x-openai-subagent":"collab_spawn"
+        }}))
+        .unwrap();
+        let route =
+            handlers::authorize_request(&token, &body, request_thread_identity(&body).as_ref());
+        (route, body)
+    };
+    assert!(request("bad", "root", &format!("{first}-missing"))
+        .0
+        .is_err());
+    assert!(request("child", "bad", &first).0.is_err());
+    assert!(request("root", "root", &first).0.is_err());
+    let (one, body) = request("one", "root", &first);
+    let one = one.unwrap();
+    let two = request("two", "root", &second).0.unwrap();
+    assert_eq!(one.upstream.api_key, "one-key");
+    assert_eq!(two.upstream.base_url, "https://two.example.com");
+    assert!(!Arc::ptr_eq(&one.history, &two.history));
+    let prepared = one.prepare(&body, &HeaderMap::new(), false).await.unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&prepared.body).unwrap()["model"],
+        "worker-model"
+    );
+    unregister(&token);
+    assert!(request("one", "root", &first).0.is_err());
+}

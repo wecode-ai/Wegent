@@ -174,6 +174,34 @@ export function sortRuntimeTaskItems(items: RuntimeSidebarTaskItem[]) {
   )
 }
 
+// Persisted pin state is distinct from the presentation-level item.pinned flag.
+const byTaskPin = new WeakMap<
+  RuntimeSidebarTaskItem[],
+  ReturnType<typeof partitionRuntimeSidebarTaskItems>
+>()
+
+export function groupSidebarTasksByPin(items: RuntimeSidebarTaskItem[]) {
+  const cached = byTaskPin.get(items)
+  if (cached) return cached
+  const groups = partitionRuntimeSidebarTaskItems(items, item => item.task.pinned)
+  byTaskPin.set(items, groups)
+  return groups
+}
+
+export function regularSidebarTasks(
+  items: RuntimeSidebarTaskItem[],
+  collapsed: ReadonlySet<string>
+) {
+  const { unpinnedItems: regular } = groupSidebarTasksByPin(items)
+  if (!collapsed.size) return regular
+  return regular.filter(
+    ({ workspace, task }) =>
+      !collapsed.has(
+        getRuntimeTaskLifecycleKey({ deviceId: workspace.deviceId, taskId: task.taskId })
+      )
+  )
+}
+
 interface RuntimeSidebarVisibilityIndex {
   pinnedItems: RuntimeSidebarTaskItem[]
   unpinnedItems: RuntimeSidebarTaskItem[]
@@ -201,7 +229,10 @@ function runtimeSidebarVisibilityIndex(
 ): RuntimeSidebarVisibilityIndex {
   const cached = visibilityIndexes.get(items)
   if (cached) return cached
-  const { pinnedItems, unpinnedItems } = partitionRuntimeSidebarTaskItems(items)
+  const { pinnedItems, unpinnedItems } = partitionRuntimeSidebarTaskItems(
+    items,
+    item => item.pinned
+  )
   const unpinnedOrder = new Map<RuntimeSidebarTaskItem, number>()
   const byTaskId = new Map<string, RuntimeSidebarTaskItem[]>()
   const byLifecycleKey = new Map<string, RuntimeSidebarTaskItem[]>()
@@ -291,20 +322,22 @@ export function hasExpandedRuntimeSidebarTaskItems(
   )
 }
 
-export function getRuntimeTaskWorkspaceTitle(workspace: RuntimeDeviceWorkspace) {
+export function getRuntimeTaskWorkspaceTitle(
+  workspace: Pick<RuntimeDeviceWorkspace, 'deviceName' | 'workspacePath'>
+) {
   const deviceName = workspace.deviceName?.trim()
   return deviceName ? `${deviceName} ${workspace.workspacePath}` : workspace.workspacePath
 }
 
 export function getRuntimeTaskWorkspacePath(
-  workspace: RuntimeDeviceWorkspace,
+  workspace: Pick<RuntimeDeviceWorkspace, 'workspacePath'>,
   task: RuntimeTaskSummary
 ) {
   return task.workspacePath || workspace.workspacePath
 }
 
 export function getRuntimeTaskAddress(
-  workspace: RuntimeDeviceWorkspace,
+  workspace: Pick<RuntimeDeviceWorkspace, 'deviceId' | 'workspacePath'>,
   task: RuntimeTaskSummary
 ): RuntimeTaskAddress {
   return {
@@ -320,12 +353,17 @@ export function isRuntimeWorktreeTask(task: RuntimeTaskSummary) {
   return task.workspaceKind === 'worktree' || Boolean(task.worktreeId)
 }
 
+const chatMembership = new WeakMap<RuntimeDeviceWorkspace, boolean>()
+
 export function isRuntimeChatWorkspace(workspace: RuntimeDeviceWorkspace) {
-  return (
+  const cached = chatMembership.get(workspace)
+  if (cached !== undefined) return cached
+  const chat =
     workspace.workspaceKind === 'chat' ||
-    workspace.tasks.some(task => task.workspaceKind === 'chat') ||
-    isRuntimeChatPath(workspace.workspacePath)
-  )
+    isRuntimeChatPath(workspace.workspacePath) ||
+    workspace.tasks.some(task => task.workspaceKind === 'chat')
+  chatMembership.set(workspace, chat)
+  return chat
 }
 
 function isRuntimeChatPath(path: string) {
@@ -339,11 +377,14 @@ function isRuntimeChatPath(path: string) {
   return parts[0] === 'workspace' && parts[1] === 'chats'
 }
 
-function partitionRuntimeSidebarTaskItems(items: RuntimeSidebarTaskItem[]) {
+function partitionRuntimeSidebarTaskItems(
+  items: RuntimeSidebarTaskItem[],
+  isPinned: (item: RuntimeSidebarTaskItem) => boolean | undefined
+) {
   const pinnedItems: RuntimeSidebarTaskItem[] = []
   const unpinnedItems: RuntimeSidebarTaskItem[] = []
   for (const item of items) {
-    if (item.pinned) {
+    if (isPinned(item)) {
       pinnedItems.push(item)
     } else {
       unpinnedItems.push(item)

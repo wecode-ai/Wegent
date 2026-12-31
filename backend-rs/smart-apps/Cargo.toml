@@ -32,4 +32,6 @@ wegent-identity.workspace = true
 wegent-storage.workspace = true
 
 [dev-dependencies]
+wegent-backend-test-support.workspace = true
+wegent-database-migrations.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "time"] }

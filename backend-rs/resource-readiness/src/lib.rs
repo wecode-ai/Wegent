@@ -23,6 +23,7 @@ pub use v1_resources::repository::OwnedKindRow;
 pub use v1_resources::market::MarketActivity;
 
 pub struct ResourceReadinessState {
+    pub executor_manager: wegent_executor_manager::executor_manager::ExecutorManager,
     pub activity: MarketActivity,
     pub runtime_task_scope: Arc<dyn wegent_backend_users::state::RuntimeTaskScope>,
     pub mysql: brz_mysql::MysqlService,
@@ -42,13 +43,4 @@ pub fn routes(
     brz_http_server::handlers!(state = state)
 }
 
-pub fn registered_routes() -> Vec<(&'static str, u16)> {
-    brz_http_server::__private::inventory::iter::<__http_registry_http_apis::Entry>
-        .into_iter()
-        .flat_map(|entry| {
-            (entry.0.routes)()
-                .iter()
-                .map(|route| (route.path, route.methods))
-        })
-        .collect()
-}
+wegent_http_compat::define_registered_routes!(__http_registry_http_apis);

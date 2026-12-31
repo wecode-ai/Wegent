@@ -292,14 +292,14 @@ These map the [palette](../packages/collaboration/src/theme/presets.ts) and
 [theme catalogue](../packages/collaboration/src/theme/themeCatalogue.ts) to
 the active surface. Static CSS initial values can differ from runtime colors.
 
-| Intent                | Use                                                              | Check                                                                                |
-| --------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| Main content          | `--color-bg-base` with `--color-text-primary`                    | The work leads on both light and dark backgrounds.                                   |
-| Shell                 | `--color-titlebar`, `--color-sidebar` and the sidebar text roles | The title bar and rail read as one base. Check translucency over a background image. |
-| Secondary information | `--color-text-secondary`                                         | Helpers, timestamps, summaries and placeholders stay legible at small sizes.         |
-| Quiet control or row  | `--color-muted` or the matching sidebar hover and active roles   | Hover, current selection and keyboard focus remain distinct.                         |
-| Raised layer          | `--color-popover` with an explicit semantic foreground           | A portaled menu inherits the originating theme even outside its DOM subtree.         |
-| Focus and links       | `--color-focus`, `--color-link`                                  | Check the painted ring or text against the surface beneath it.                       |
+| Intent                | Use                                                              | Check                                                                           |
+| --------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| Main content          | `--color-bg-base` with `--color-text-primary`                    | The work leads on both light and dark backgrounds.                              |
+| Shell                 | `--color-titlebar`, `--color-sidebar` and the sidebar text roles | Each header continues its own pane. Check translucency over a background image. |
+| Secondary information | `--color-text-secondary`                                         | Helpers, timestamps, summaries and placeholders stay legible at small sizes.    |
+| Quiet control or row  | `--color-muted` or the matching sidebar hover and active roles   | Hover, current selection and keyboard focus remain distinct.                    |
+| Raised layer          | `--color-popover` with an explicit semantic foreground           | A portaled menu inherits the originating theme even outside its DOM subtree.    |
+| Focus and links       | `--color-focus`, `--color-link`                                  | Check the painted ring or text against the surface beneath it.                  |
 
 Separate surfaces with space first, then a small tone change, a hairline and
 finally elevation where depth explains a layer. A layout variant must not
@@ -361,7 +361,7 @@ relationships as content wraps or a pane opens.
 
 ### 5.2 Toolbars, panes, and tabs
 
-The desktop reference uses a `46px` main title bar, `40px` pane toolbar,
+The desktop reference uses a `48px` split header, `40px` pane toolbar,
 `36px` small menu bar and `32px` single-line workbench sidebar rows.
 Tabs and composer actions are `28px` tall. Compact icons use the shared
 control size, typically `28px`.
@@ -373,16 +373,17 @@ desktop UI is denser.
 App-shell tabs are `28px` high with a `10px` outer radius, an `8px` inner radius
 for hover and selection, `8px` horizontal padding, an `8px` icon-label gap and
 `14px` text. Use secondary text for inactive tabs and primary text for the
-active tab. Close controls may reveal on hover or focus and must remain
-keyboard accessible.
+active tab. Reserve space for the close button to the right of the title on
+closable workspace tabs. Reveal it on hover or visible keyboard focus, even
+on the active tab. Keep it visible on touch devices.
 
 For mutually exclusive settings and filters within one view, see
 [sliding segmented controls](#68-sliding-segmented-controls).
 
 ### 5.3 Sidebar
 
-The title bar and sidebar share one continuous base. Raise the main frame
-above it as a single surface, including header and split panes. Keep resize
+Align the rail and main pane at the top. Continue their vertical divider through
+the header. Show tabs in the main pane only while extra pages are open. Keep resize
 handles and transient controls above the frame. Start at `300px`, preserve
 the user's width within `240px–520px` and float or collapse before squeezing
 the work area.
@@ -391,13 +392,13 @@ Use the `4px` grid for spacing in the main desktop sidebar. Measure in CSS
 pixels from the rail edge. Row height includes the entire hit area and is
 independent of the text line height.
 
-| Element                                                             | Layout                                                                                            |
-| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| Single-line destinations, pinned items, projects, devices and tasks | `32px` row, no sibling gap. Include cloud status, local sessions and delegated tasks.             |
-| Section heading                                                     | `24px` before the section, `24px` heading, `8px` to the first row. Center actions on the heading. |
-| Device group                                                        | `8px` between groups, no extra space after the device row.                                        |
-| Leading edge                                                        | `4px` outer gutter plus `8px` row padding. Align plain pinned titles and headings at `12px`.      |
-| Icon and label                                                      | `16px` icon box plus `8px` gap. Align icon labels and project task titles at `36px`.              |
+| Element                                                             | Layout                                                                                                                |
+| ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| Single-line destinations, pinned items, projects, devices and tasks | `32px` row, no sibling gap. Include cloud status, local sessions and delegated tasks.                                 |
+| Section heading                                                     | `4px` above an initial `24px` heading, `24px` between groups. Center actions on the heading and leave `8px` below it. |
+| Device group                                                        | `8px` between groups, no extra space after the device row.                                                            |
+| Leading edge                                                        | `4px` outer gutter plus `8px` row padding. Align plain pinned titles and headings at `12px`.                          |
+| Icon and label                                                      | `16px` icon box plus `8px` gap. Align icon labels and project task titles at `36px`.                                  |
 
 Use `sidebar-row` and `sidebar-section-heading` from the shared stylesheet.
 Keep margins off sortable items and list wrappers. Check that adjacent row
@@ -411,14 +412,90 @@ priority and account layouts and native window safe areas.
 
 Align the sidebar controls with the right-hand title and action row. Fit
 the workspace tabs into that row when additional pages are open. Keep the
-window controls and the sidebar toggle accessible at every width. Collapse
-the launcher label before shrinking its hit target. Use secondary text for
-resting toolbar icons. Preserve hover, selection and focus feedback.
+window controls and the sidebar toggle accessible at every width. Place +
+(Open new tab) beside the title or tabs for other views, tools and extensions.
+Use secondary text for resting toolbar icons. Preserve hover, selection and
+focus feedback.
 
-Keep the current view's primary action above the horizontal view switcher.
-Use the neutral list selection treatment for the current view. Associate a
-single pending preview directly with the pending entry and omit it when the
-list is empty or already in view. Keep the preview actionable by keyboard.
+In the upper left of the 48px window bar, show one keyboard-accessible
+pending preview. Use only a small source icon and a gray summary in a
+transparent, thin-bordered 28px control. Omit arrows and extra labels. Show the source
+on hover. Keep the icon and short summaries still. When the text overflows,
+pause briefly at the start, scroll horizontally to the end, pause again and
+return to the start. Pause automatic scrolling on hover, focus or manual
+scrolling. With reduced motion enabled, allow only manual scrolling.
+Support trackpad swipes, Shift + mouse wheel, dragging
+and the left and right arrow keys when focused. Scrolling preserves the
+same item and its unread status. Clicking opens that item in Pending.
+With multiple tabs, keep the tab strip aligned to the expanded sidebar edge
+even when the sidebar is collapsed. Size tabs to their content and preserve
+their width across selection changes. When the sidebar is collapsed, give
+the pending preview priority to the right of Workbenches. Show Search
+conversations and New task there only when the queue is empty. Keep an open
+search and its query intact when a new item arrives. Leave the preview area
+clear for dragging in Pending. With a single tab and a collapsed sidebar,
+keep Workbenches visible and hide the preview and shortcuts.
+
+All four views share one row below the window bar. Place Workbenches beside
+WeWork on the left and the magnifying glass followed by More tools (…) on
+the right. Search conversations in Task, Assistants and Pending. Search
+issues in Collaboration. Keep both controls in place as the menu options
+change with the view.
+
+Keep the Workbenches label visible as the sidebar narrows. When the main
+window sidebar is collapsed or hidden, move the button beside the sidebar
+toggle at the upper left. Workbenches and the Smart apps tab remain visible
+without an experimental badge regardless of the Experimental features setting.
+List only custom workbenches added on this computer.
+Show a hint when the list is empty. Scroll only the list and keep Manage
+workbenches below a divider at the bottom of the menu.
+
+Below the title, place Task, Assistants, Collaboration and Pending in a single
+tab strip with equal columns and a thin bottom divider. Center the 14px label
+and its count together with a 4px gap. Mark the active column with a centered
+32px by 2px underline. Tint only unselected tabs on hover, inset by 4px.
+When space is tight, replace labels with 16px icons and keep accessible names and counts.
+Slide the underline immediately over 300ms. Let the browser present
+the first frame before changing views and fade in the destination over 150ms.
+Switch immediately when reduced motion is enabled.
+Restore each view’s last selected page when switching sidebar views. Keep
+the number of top tabs stable. In Task, Assistants and Collaboration,
+More tools → Open in new tab opens the current page separately. Use its top
+tab to return to that page.
+
+Place 12px tabular counts in neutral badges after the sidebar tab labels. Cap the visible count at 99+ and keep columns stable as counts
+change. Retain neutral badge backgrounds in lists.
+Show sidebar badges only for positive counts. Hide the entire badge
+when the count is zero or unknown.
+
+In wider windows, leave 8px between the tabs and the 32px action row.
+Keep the first two row centers 32px apart. Put the
+Task views split button to the right of New task. Show New issue in
+Collaboration. Align both actions with the directory rows. Center the icon
+20px from the left edge of the sidebar, leave an 8px gap and start the label
+at 36px with weight 600.
+In Assistants, put Delegate work in More tools. Place Scheduled as a small
+text button on the right of the Personal assistants heading, just before +.
+Use one page for independent tasks and events from visible personal
+assistants. Keep the existing sidebar row and a single level of navigation.
+Preserve task bindings and chat drafts when switching views.
+
+In personal assistant chats, keep Schedule in the right pane header for
+managing the selected assistant’s events. The Schedule button by the composer
+starts a new event with the draft text. Leave attachments in the chat.
+Wait for confirmation before saving or running. Hide both actions in team
+chats. Switch tabs to leave Pending.
+
+In the main window, show Dismiss all in More tools only when the Pending list
+has entries. Other windows retain the button above the list. In narrow
+windows, open Collaboration navigation or choose Back to list in pending
+item details to reach the menu.
+
+Keep the header, navigation, tools and account controls fixed. In Collaboration,
+My work, Projects, Agents and groups share one scroll area. In narrow windows,
+manually opening the task sidebar floats it over the content. Keep pinned
+tools in More tools too. Group the device count, upright puzzle and settings
+controls beside the account. Align panel headers with their pane boundaries.
 
 - Center a `16px` icon in each `28px` square target. Leave `4px` between
   adjacent targets for a `16px` gap between SVG boxes and a `32px` center
@@ -428,10 +505,10 @@ list is empty or already in view. Keep the preview actionable by keyboard.
   inset for a standard icon. The `4px` rail gutter, `2px` optical inset and
   half of the `28px` button establish that axis. Keep it through hover,
   focus, selection and resizing.
-- Treat the view action and menu as one split button. Give each half a
-  separate `24px × 28px` target. Move the `16px` action icon and `12px`
-  chevron inward by `2px` each. Their centers are `20px` apart. Keep the
-  main icon `32px` from Search and the chevron on the trailing axis.
+- Use the shared sidebar hover and selected states for Task views. Show the
+  three-line filter icon for priority filtering. The left button runs the
+  current action and the right arrow opens the menu. Give each half its
+  own focus and click target.
 - Keep mobile targets at least `44px × 44px`.
 
 Reserve icon and trailing columns so labels stay aligned across mixed rows.
@@ -460,7 +537,7 @@ for wording, icon order, proportions, narrow widths and drill-down.
   distance between the expand and folder icons, matching panel toggles.
   Keep the last icon fixed when another panel action appears.
 - Measure the title group from its available leading edge after accounting
-  for native controls and the sidebar launcher. With a folder, inset its
+  for native controls and the sidebar toggle. With a folder, inset its
   icon by 12px and the title by 36px. Without a folder, start the title
   where the folder would be.
 - Share `workbench-icon-label` with the sidebar. Include button padding in

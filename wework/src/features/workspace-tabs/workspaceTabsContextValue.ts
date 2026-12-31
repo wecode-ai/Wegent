@@ -5,7 +5,10 @@ import type { createWorkspaceTabsSession } from './workspaceTabsSession'
 import type { WorkspaceTab, WorkspaceTabKind } from './workspaceTabs'
 
 export interface WorkspaceTabsContextValue {
+  previousTabId?: string
+  backdrop?: WorkspaceTab
   display?: WorkspaceDisplayTabs
+  previousTaskView?: WorkspaceTab
   tabs: WorkspaceTab[]
   activeTabId: string
   activeTab: WorkspaceTab
@@ -16,6 +19,7 @@ export interface WorkspaceTabsContextValue {
     updates?: Partial<Pick<WorkspaceTab, 'title' | 'contentRoute'>>
   ) => void
   closeTab: (tabId: string) => void
+  closeTabs: (matches: (tab: WorkspaceTab) => boolean) => void
   detachTab?: (tabId: string) => void
   closeOtherTabs: (tabId: string) => void
   restoreClosedTab: () => void
@@ -35,6 +39,15 @@ export function useWorkspaceTabsSession() {
   const session = useContext(WorkspaceTabsSessionContext)
   if (!session) throw new Error('useWorkspaceTabsSession must be used inside WorkspaceTabsProvider')
   return session
+}
+
+// Event handlers read the last committed window state without subscribing every pane.
+export const WorkspaceTabsReaderContext = createContext<(() => WorkspaceTabsContextValue) | null>(
+  null
+)
+
+export function useWorkspaceTabsReader() {
+  return useContext(WorkspaceTabsReaderContext)
 }
 
 export const WorkspaceTabsContext = createContext<WorkspaceTabsContextValue | null>(null)

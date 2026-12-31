@@ -22,6 +22,7 @@ import {
 import {
   findProjectMetadataDeviceWorkspace,
   resolveComposerProjectPluginNames,
+  runtimeTaskAddressFromWorkspace,
 } from './workbenchRuntimeHelpers'
 import {
   getProjectWorkPreferenceKey,
@@ -105,6 +106,10 @@ export function createWorkbenchSessionState(
       )
     )
   }
+  // Only a new inventory can supersede live facts in the shared lifecycle store.
+  const taskIndex = () => sharedLifecycleStore.getSnapshot().tasks
+  let inactiveTasks = initialLifecycleEnabled ? undefined : new WeakRef(taskIndex())
+  let pendingInventory = false
   const syncLifecycle = (
     previous: typeof snapshot.state | null,
     receivedRuntimeWork = false,
@@ -117,8 +122,11 @@ export function createWorkbenchSessionState(
     }
     if (
       receivedRuntimeWork ||
-      (!inventoryOnly && (!previous || previous.runtimeWork !== state.runtimeWork))
-    ) {
+      (!inventoryOnly && previous && previous.runtimeWork !== state.runtimeWork)
+    )
+      pendingInventory = true
+    if (pendingInventory && alive && lifecycleEnabled) {
+      pendingInventory = false
       lifecycleStore.syncRuntimeWork(state.runtimeWork)
     }
     if (!previous || previous.currentRuntimeTask !== state.currentRuntimeTask)
@@ -140,9 +148,11 @@ export function createWorkbenchSessionState(
       ? undefined
       : getProjectWorkPreferenceKey(preferenceScope())
     const state = workbenchReducer(previous, action)
+    const projectionOnly = 'projectionOnly' in action && action.projectionOnly
     const receivedRuntimeWork =
-      action.type === 'runtime_work_refreshed' ||
-      (action.type === 'lists_refreshed' && action.runtimeWork !== undefined)
+      !projectionOnly &&
+      (action.type === 'runtime_work_refreshed' ||
+        (action.type === 'lists_refreshed' && action.runtimeWork !== undefined))
     if (state === previous) {
       // A fresh executor snapshot can settle an optimistic lifecycle transition.
       if (receivedRuntimeWork) syncLifecycle(previous, true)
@@ -166,7 +176,22 @@ export function createWorkbenchSessionState(
         projectWorktreeBranch: preference.worktreeBranch,
       }
     }
-    syncLifecycle(previous, receivedRuntimeWork, inventoryOnly)
+    // Explicit creation owns its task even after navigation, just like sendRequested.
+    // Only the active owner can register workspace aliases or publish an inventory.
+    if (action.type === 'runtime_task_optimistic_upserted') {
+      if (lifecycleEnabled) {
+        lifecycleStore.syncRuntimeWorkspaces([{ ...action.workspace, tasks: [action.task] }])
+      } else {
+        inactiveTasks = undefined
+        pendingInventory = true
+        sharedLifecycleStore.syncRuntimeTask(
+          runtimeTaskAddressFromWorkspace(action.workspace, action.task),
+          action.task
+        )
+      }
+    } else if (action.type !== 'runtime_task_optimistic_removed') {
+      syncLifecycle(previous, receivedRuntimeWork, inventoryOnly || projectionOnly)
+    }
     publish()
   }
   const applyRuntimeTaskSnapshot = (
@@ -265,10 +290,23 @@ export function createWorkbenchSessionState(
     },
     isAlive: () => alive,
     canSyncLifecycle: () => alive && lifecycleEnabled,
-    setLifecycleEnabled(enabled: boolean) {
-      if (lifecycleEnabled === enabled) return
+    setLifecycleEnabled(enabled: boolean, cloudReadPending = false) {
+      if (lifecycleEnabled === enabled) return false
       lifecycleEnabled = enabled
-      if (enabled) syncLifecycle(null)
+      if (!enabled) {
+        // A read may already be in flight when another tab takes ownership.
+        inactiveTasks = new WeakRef(taskIndex())
+        return false
+      }
+      // An inactive owner cannot replay a list over newer facts from another tab.
+      const phase = snapshot.state.runtimeWorkLoad.phase
+      const stale =
+        (pendingInventory || cloudReadPending || phase === 'loading' || phase === 'refreshing') &&
+        inactiveTasks?.deref() !== taskIndex()
+      inactiveTasks = undefined
+      if (stale) pendingInventory = false
+      syncLifecycle(null)
+      return stale
     },
     setContextUsageByRuntimeTask(value: SetStateAction<Record<string, RuntimeContextUsage>>) {
       if (!alive) return

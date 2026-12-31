@@ -5,10 +5,7 @@ use super::*;
 #[test]
 fn repeated_event_reuses_guidance_receipt_after_the_conversation_is_idle() {
     let _lock = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
+    crate::test_env::runtime()
         .block_on(async {
             let root = tempfile::tempdir().unwrap();
             let _env = EnvGuard::home(root.path().to_str().unwrap());
@@ -278,27 +275,19 @@ async fn cancel_queued_issue_event(
 #[test]
 fn already_failed_pr_status_starts_one_turn_in_the_original_conversation() {
     let _lock = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(Box::pin(verify_preexisting_pr_failure_delivery(
-            Value::Null,
-            DeliveryAction::Run,
-        )));
+    crate::test_env::runtime().block_on(Box::pin(verify_preexisting_pr_failure_delivery(
+        Value::Null,
+        DeliveryAction::Run,
+    )));
 }
 
 #[test]
 fn cancelled_event_during_resume_releases_the_conversation_before_turn_start() {
     let _lock = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(Box::pin(verify_preexisting_pr_failure_delivery(
-            Value::Null,
-            DeliveryAction::CancelResume,
-        )));
+    crate::test_env::runtime().block_on(Box::pin(verify_preexisting_pr_failure_delivery(
+        Value::Null,
+        DeliveryAction::CancelResume,
+    )));
 }
 
 #[test]
@@ -310,14 +299,10 @@ fn personal_issue_conversation_receives_pr_status_in_its_existing_session() {
         "dispatchId": "direct-human:assignment", "roundId": "direct",
         "assignmentId": "assignment", "humanAssignmentId": "human"
     });
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(Box::pin(verify_preexisting_pr_failure_delivery(
-            origin,
-            DeliveryAction::Run,
-        )));
+    crate::test_env::runtime().block_on(Box::pin(verify_preexisting_pr_failure_delivery(
+        origin,
+        DeliveryAction::Run,
+    )));
 }
 
 #[test]
@@ -368,10 +353,7 @@ fn event_targets_follow_owner_binding_changes_across_live_stores() {
         "name":"Org/Repo","profile":"[\"https://github.com\",\"7\"]",
         "monitoredObjects":[{"entityKind":"change_request","number":1}]});
     let id = workbench_control::conversation_id(&owner.device_id, "target");
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     for remove in [false, true, false, true] {
         let before = peer
             .store
@@ -508,6 +490,45 @@ async fn delegated_ci_scope_is_explicit_and_cannot_expand_to_the_workspace() {
         discovered["name"] = json!("other/repo");
         assert!(ci::check_repository(&link, &discovered).is_err());
     }
+    execution.extra.insert(
+        "origin".into(),
+        json!({"initiatedBy":"stand_in","type":"issue_dispatch"}),
+    );
+    std::fs::write(
+        &config,
+        r#"[remote "origin"]
+url = ssh://git@git.example:2222/group/internal.git
+[remote "github"]
+url = https://github.com/org/cleared.git
+[remote "github"]
+url =
+url = https://github.com/org/repo.git
+pushurl = https://github.com/org/push.git
+[remote "github"]
+url = https://github.com/org/secondary.git
+"#,
+    )
+    .unwrap();
+    link.runtime_handle[ci::REPOSITORIES] = ci::workspace_repositories(&execution)
+        .await
+        .unwrap()
+        .unwrap();
+    std::fs::write(
+        &config,
+        "[remote \"late\"]\nurl = https://github.com/org/late.git\n",
+    )
+    .unwrap();
+    assert!(ci::check_repository(&link, &source).is_ok());
+    let mut internal = source.clone();
+    internal["providerId"] = json!("@wegent/dsh-connection-git/gitlab");
+    internal["profile"] = json!(json!(["https://git.example", "7"]).to_string());
+    internal["name"] = json!("group/internal");
+    assert!(ci::check_repository(&link, &internal).is_ok());
+    for repo in ["org/cleared", "org/push", "org/secondary", "org/late"] {
+        let mut other = source.clone();
+        other["name"] = json!(repo);
+        assert!(ci::check_repository(&link, &other).is_err());
+    }
     link.runtime_handle["origin"]["roleDelegation"][ci::TARGET] = json!(target);
     assert!(ci::check_repository(&link, &source).is_ok());
     let wait = json!({"ci_binding":ci::binding(&link).unwrap()});
@@ -542,6 +563,8 @@ fn role_stop_preserves_a_late_async_question_after_queued_ci_cancellation() {
     verify_delegated_ci(Some(GITHUB_PR), DeliveryAction::StopWithQuestion);
 }
 
+mod git_arguments;
+
 enum DeliveryAction {
     Run,
     CancelResume,
@@ -558,13 +581,9 @@ fn verify_delegated_ci(target: Option<&str>, action: DeliveryAction) {
     if let Some(url) = target {
         origin["roleDelegation"][ci::TARGET] = json!(url);
     }
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(Box::pin(verify_preexisting_pr_failure_delivery(
-            origin, action,
-        )));
+    crate::test_env::runtime().block_on(Box::pin(verify_preexisting_pr_failure_delivery(
+        origin, action,
+    )));
 }
 
 async fn verify_preexisting_pr_failure_delivery(origin: Value, action: DeliveryAction) {
@@ -574,6 +593,7 @@ async fn verify_preexisting_pr_failure_delivery(origin: Value, action: DeliveryA
     let _env = EnvGuard::home(root.path().to_str().unwrap());
     let sha = "a".repeat(40);
     let observed_sha = sha.clone();
+    let personal = origin.is_null();
     let thread = "c0dd0000-0000-4000-8000-000000000001";
     let delegated = origin["type"] == "stand_in_task";
     let assigned = origin["type"] == "issue_dispatch" && origin["initiatedBy"] == "stand_in";
@@ -661,10 +681,10 @@ async fn verify_preexisting_pr_failure_delivery(origin: Value, action: DeliveryA
                         let payload = if gitlab {
                             json!({"sha":sha,"head_pipeline":{"status":"failed"},"conclusion":"failure"})
                         } else {
-                            json!({"headRefOid":sha,"statusCheckRollup":{"state":"FAILURE"},"conclusion":"failure"})
+                            json!({"headRefOid":sha,"statusCheckRollup":{"state":"FAILURE"},"ciFailureIdentity":"b".repeat(64),"conclusion":"failure"})
                         };
                             json!({"events":[{
-                                "id":"fresh-status-sample","eventType":"git.event","topicId":topic,
+                                "id":"fresh-status-sample","objectId":"pr-status","version":uuid::Uuid::new_v4().to_string(),"eventType":"git.event","topicId":topic,
                                 "at":chrono::Utc::now().to_rfc3339(),
                                 "external":{"eventType":"tracked.status","headSha":sha,
                                     "payload":payload}
@@ -921,6 +941,9 @@ url = git@git.example:other/repo.git
                     "monitoredObjects":[{"entityKind":"change_request","number":number}]}).to_string()
             })
         };
+        if scoped && matches!(action, DeliveryAction::Run) {
+            git_arguments::discovery(&control, discover(1)).await;
+        }
         let resource =
             workbench_control::call(&control, "list_connection_event_resources", discover(1)).await;
         assert_eq!(resource["isError"], false, "{resource}");
@@ -928,15 +951,18 @@ url = git@git.example:other/repo.git
         assert_eq!(request["source"]["providerId"], provider);
         assert_eq!(request["source"]["name"], repo);
         if scoped {
+            if matches!(action, DeliveryAction::Run) {
+                git_arguments::subscription(&control, &request).await;
+            }
             let denied =
                 workbench_control::call(&control, "list_connection_event_resources", discover(2))
                     .await;
-            assert_eq!(denied["isError"], true, "{denied}");
+            git_arguments::denied(&denied);
             let mut other = request.clone();
             other["source"]["monitoredObjects"][0]["number"] = json!(2);
             let denied =
                 workbench_control::call(&control, "subscribe_connection_events", other).await;
-            assert_eq!(denied["isError"], true, "{denied}");
+            git_arguments::denied(&denied);
         }
         for (name, args) in [
             ("get_control_context", json!({})),
@@ -965,10 +991,8 @@ url = git@git.example:other/repo.git
         }
         let mut foreign = request.clone();
         foreign["source"]["name"] = json!("other/repo");
-        assert_eq!(
-            workbench_control::call(&control, "subscribe_connection_events", foreign).await
-                ["isError"],
-            true
+        git_arguments::denied(
+            &workbench_control::call(&control, "subscribe_connection_events", foreign).await,
         );
     }
     let sql = (delegated && !scoped).then(|| rusqlite::Connection::open(&database).unwrap());
@@ -1264,6 +1288,26 @@ url = git@git.example:other/repo.git
                 .filter(|call| call["method"] == "turn/start")
                 .collect();
             if !starts.is_empty() && !handler.is_busy_local_task("caller") {
+                // ScheduledTurnGuard settles the command asynchronously after the
+                // local turn releases the task. Keep the same completion deadline.
+                if interrupt_receipt {
+                    while handler
+                        .command_journal
+                        .lock()
+                        .unwrap()
+                        .values()
+                        .any(|command| {
+                            command.turn.local_task_id == "caller"
+                                && matches!(
+                                    command.state,
+                                    command_journal::CommandState::Dispatching
+                                        | command_journal::CommandState::Started
+                                )
+                        })
+                    {
+                        tokio::task::yield_now().await;
+                    }
+                }
                 break starts;
             }
             tokio::task::yield_now().await;
@@ -1388,6 +1432,15 @@ url = git@git.example:other/repo.git
     } else {
         assert!(input.contains("Inspect the CI failure"));
         assert!(input.contains("fresh-status-sample"));
+    }
+    if personal && !cancel_during_resume {
+        Box::pin(verify_merge_renewal(
+            &handler,
+            &control,
+            request.clone(),
+            &validated,
+        ))
+        .await;
     }
     if assigned && execution.extra["origin"]["projectStore"] == "local" {
         Box::pin(verify_reassigned_issue_listing(
@@ -1564,6 +1617,159 @@ url = git@git.example:other/repo.git
         .await
         .unwrap();
     server.abort();
+}
+
+async fn verify_merge_renewal(
+    handler: &RuntimeWorkRpcHandler,
+    control: &ControlContext,
+    mut request: Value,
+    validated: &tokio::sync::Notify,
+) {
+    let subscribe = "subscribe_connection_events";
+    let old = handler
+        .control_operation(control, subscribe, request.clone())
+        .await
+        .unwrap();
+    assert_eq!(old["subscription"]["status"], "delivered");
+    request["subscription_key"] = json!("renewed");
+    // Advance maintenance past the idle deadline between renewal and persistence.
+    let activation = handler.connection_observation_activations.write().await;
+    let mut subscribing = Box::pin(handler.control_operation(control, subscribe, request.clone()));
+    tokio::select! {
+        result = &mut subscribing => panic!("Renewal finished before attachment: {result:?}"),
+        signal = tokio::time::timeout(Duration::from_secs(5), validated.notified()) => {
+            signal.expect("Renewal did not reach provider validation");
+        },
+    }
+    event_store::update(
+        &handler.event_subscription_path(),
+        event_store::Scope::Maintenance(now_ms() + 7 * 86_400_000, &handler.store),
+        |_| Ok(()),
+    )
+    .unwrap();
+    // Ensure maintenance retained the row, then make the local clock see the
+    // deadline too, without sleeping or inserting a synthetic receipt.
+    let sql = rusqlite::Connection::open(handler.event_subscription_path()).unwrap();
+    let expire_idle = || {
+        let count = sql.execute(
+            "UPDATE records SET expires=?1 WHERE section='merge_failures' AND task='caller' AND active=0",
+            [now_ms()],
+        ).unwrap();
+        assert_eq!(count, 1);
+    };
+    expire_idle();
+    drop(activation);
+    let renewal = subscribing.await.unwrap();
+    assert_eq!(renewal["subscription"]["status"], "armed");
+    assert_eq!(
+        handler
+            .control_operation(control, subscribe, request.clone())
+            .await
+            .unwrap(),
+        renewal
+    );
+    for _ in 0..3 {
+        let current = handler
+            .refresh_connection_observation(json!({"taskId":"caller","subscriptionKey":"renewed"}))
+            .await
+            .unwrap();
+        assert_eq!(current["subscription"]["status"], "armed", "{current}");
+    }
+    let replay = handler
+        .control_operation(control, subscribe, {
+            let mut original = request.clone();
+            original["subscription_key"] = json!("failed-pr");
+            original
+        })
+        .await
+        .unwrap();
+    assert_eq!(replay["subscription"]["subscription_key"], "renewed");
+    let filter = &renewal["subscription"]["match"];
+    let failed = json!({"topicId":GITHUB_PR,"external":{"eventType":"tracked.status","payload":{
+        "statusCheckRollup":{"state":"FAILURE"},"ciFailureIdentity":"b".repeat(64)}}});
+    assert!(!matches_event(filter, &failed));
+    assert!(matches_event(&old["subscription"]["match"], &failed));
+    let mut partial = failed.clone();
+    partial["external"]["payload"]
+        .as_object_mut()
+        .unwrap()
+        .remove("ciFailureIdentity");
+    assert!(matches_event(&old["subscription"]["match"], &partial));
+    assert!(!matches_event(filter, &partial));
+    assert!(!matches_event(filter, &failed));
+    let mut pending = partial.clone();
+    pending["external"]["payload"]["statusCheckRollup"] = json!({"state":"PENDING"});
+    pending["external"]["payload"]["ciFailureIdentity"] = Value::Null;
+    assert!(matches_event(filter, &pending));
+    for (field, value) in [
+        ("ciFailureIdentity", json!("c".repeat(64))),
+        ("statusCheckRollup", json!({"state":"SUCCESS"})),
+        ("mergeable", json!("CONFLICTING")),
+        ("state", json!("CLOSED")),
+    ] {
+        let mut event = failed.clone();
+        event["external"]["payload"][field] = value;
+        assert!(matches_event(filter, &event), "{event}");
+    }
+    for (kind, payload) in [
+        ("tracked.review_feedback", json!({})),
+        (
+            "tracked.checks",
+            json!({"status":"completed","conclusion":"failure"}),
+        ),
+    ] {
+        assert!(matches_event(
+            filter,
+            &json!({"topicId":GITHUB_PR,"external":{"eventType":kind,"payload":payload}})
+        ));
+    }
+    request["settled_ci_sha"] = request["head_sha"].clone();
+    request["subscription_key"] = json!("after-success");
+    let updated = handler
+        .control_operation(control, subscribe, request.clone())
+        .await
+        .unwrap();
+    let settled = &updated["subscription"]["match"];
+    assert!(!matches_event(settled, &failed));
+    let mut success = failed.clone();
+    success["external"]["payload"]["headRefOid"] = request["head_sha"].clone();
+    success["external"]["payload"]["statusCheckRollup"] = json!({"state":"SUCCESS"});
+    assert!(!matches_event(settled, &success));
+    success["external"]["payload"]["ciSuccessTransition"] = json!(true);
+    assert!(matches_event(settled, &success));
+
+    for (old_key, new_key, expired) in [
+        ("after-success", "after-cancel", false),
+        ("after-cancel", "after-expiry", true),
+    ] {
+        handler
+            .cancel_connection_subscription_from_ui(
+                json!({"taskId":"caller","subscriptionKey":old_key}),
+            )
+            .await
+            .unwrap();
+        if expired {
+            expire_idle();
+        }
+        request["subscription_key"] = json!(new_key);
+        let next = handler
+            .control_operation(control, subscribe, request.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            matches_event(&next["subscription"]["match"], &failed),
+            expired
+        );
+    }
+    assert_eq!(
+        sql.query_row(
+            "SELECT count(*) FROM records WHERE section='merge_failures' AND task='caller'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap(),
+        0
+    );
 }
 
 fn interrupt_delivery_receipt(handler: &RuntimeWorkRpcHandler) {
@@ -2289,10 +2495,7 @@ async fn verify_reassigned_issue_listing(
 #[test]
 fn merge_subscription_replaces_legacy_heads_and_reuses_the_pr_wait() {
     let _lock = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
+    crate::test_env::runtime()
         .block_on(async {
             let root = tempfile::tempdir().unwrap();
             let _env = EnvGuard::home(root.path().to_str().unwrap());
@@ -2445,10 +2648,7 @@ fn restricted_issue_and_dispatch_conversations_watch_prs_without_personal_contro
         }),
     ];
     for origin in origins {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
+        crate::test_env::runtime()
             .block_on(async {
                 Box::pin(verify_preexisting_pr_failure_delivery(origin.clone(), DeliveryAction::Run)).await;
 
@@ -2495,10 +2695,7 @@ fn restricted_issue_and_dispatch_conversations_watch_prs_without_personal_contro
 #[test]
 fn antigravity_acp_conversation_arms_pr_wait_and_enqueues_wakeup_in_original_session() {
     let _lock = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
+    crate::test_env::runtime()
         .block_on(async {
             let root = tempfile::tempdir().unwrap();
             let _env = EnvGuard::home(root.path().to_str().unwrap());
@@ -2653,10 +2850,7 @@ fn antigravity_acp_conversation_arms_pr_wait_and_enqueues_wakeup_in_original_ses
 #[test]
 fn reassigned_stand_in_issue_allows_scoped_timer_while_blocking_ci_waits() {
     let _lock = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
+    crate::test_env::runtime()
         .block_on(async {
             let root = tempfile::tempdir().unwrap();
             let _env = EnvGuard::home(root.path().to_str().unwrap());

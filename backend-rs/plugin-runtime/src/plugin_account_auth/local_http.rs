@@ -114,7 +114,15 @@ async fn exchange(
             .await
         })
         .await
-        .map_err(|_| safe_error(fail("plugin_write_unavailable")))?
+        .map_err(|failure| {
+            tracing::warn!(
+                http_status = 503,
+                failure_stage = "native_write_task",
+                outcome = ?failure,
+                "Native plugin authorization task failed"
+            );
+            safe_error(fail("plugin_write_unavailable"))
+        })?
     } else {
         execute_exchange(app, body, None, ResultCapability::Legacy, timing, None).await
     }
@@ -223,7 +231,16 @@ async fn exchange_authorization(
             ))
         })
         .await
-        .map_err(safe_error)?;
+        .map_err(|error| {
+            tracing::warn!(
+                http_status = 503,
+                failure_stage = "legacy_write_task",
+                outcome = write_coordination::plugin_write_error_code(&error)
+                    .unwrap_or("write_task_failed"),
+                "Native plugin authorization task failed"
+            );
+            safe_error(error)
+        })?;
     };
     finish_exchange(chat_result(&action, result), capability, &timing)
 }
@@ -294,13 +311,17 @@ async fn read_authorization(
     timing: &mut ExchangeTiming,
 ) -> Result<Value, ExchangeFailure> {
     timing.failure_stage = Some("auth_read_mysql");
-    let outcome = timed(
-        &mut timing.auth_read_mysql_ms,
-        app.mysql.with_transaction(async |tx| {
-            state::exchange(tx, principal, &body.operation, &body.data).await
-        }),
-    )
-    .await
+    let outcome = {
+        let timer = timing::StageTimer::start(&mut timing.auth_read_mysql_ms);
+        app.mysql
+            .with_transaction(async |tx| {
+                timing
+                    .transaction
+                    .record_slow_begin(&app.mysql, timer.started.elapsed());
+                state::exchange(tx, principal, &body.operation, &body.data).await
+            })
+            .await
+    }
     .map_err(|error| traced_mysql_error(error, timing))?;
     Ok(outcome.into_response())
 }
@@ -541,8 +562,9 @@ async fn write_transaction(
                             .with_isolation_level(MysqlIsolationLevel::ReadCommitted),
                         async |tx| {
                             entered = true;
-                            timing.transaction.begin_mysql_ms =
-                                Some(started.elapsed().as_millis() as u64);
+                            let elapsed = started.elapsed();
+                            timing.transaction.begin_mysql_ms = Some(elapsed.as_millis() as u64);
+                            timing.transaction.record_slow_begin(&app.mysql, elapsed);
                             let result = apply_authorization_write(
                                 tx, principal, body, targets, lease, timing,
                             )

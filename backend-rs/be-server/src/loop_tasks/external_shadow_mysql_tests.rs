@@ -534,23 +534,160 @@ async fn bind_new_item_returns_persisted_binding_before_replication() {
     ).await.unwrap();
     let input = serde_json::from_value(json!({"deviceId":"device","taskId":"session"})).unwrap();
 
-    let binding = bind_task(
-        state.execution_queue().project_issues(),
-        &state.attachment_http,
-        state.task_store.as_ref(),
-        "EXT-1",
-        7,
-        &input,
-    )
-    .await
-    .unwrap();
-    let response = crate::json_contract_tests::serialized(binding).unwrap();
+    let bind = async |target: &str, body: &super::super::bind_task::LoopItemTaskBind| {
+        let binding = bind_task(
+            state.execution_queue().project_issues(),
+            &state.attachment_http,
+            state.task_store.as_ref(),
+            target,
+            7,
+            body,
+        )
+        .await
+        .unwrap();
+        let result = crate::json_contract_tests::serialized(binding).unwrap();
+        assert_eq!(result["loop_item_id"], target);
+        result["id"].as_str().unwrap().to_owned()
+    };
+    let response_id = bind("EXT-1", &input).await;
     let id: String = writer.mysql.fetch_one(
         "SELECT id FROM loop_items WHERE resource_type='execution' AND loop_item_id='EXT-1' AND task_id='session'",
         (),
     ).await.unwrap();
-    assert_eq!(response["id"], id);
-    assert_eq!(response["loop_item_id"], "EXT-1");
+    assert_eq!(response_id, id);
+    writer.mysql.execute(
+        "INSERT INTO loop_items(id,resource_type,cloud_project_id,created_by_user_id,description,created_at,updated_at)
+         VALUES ('EXT-2','task','1001',7,'',NOW(),NOW())",
+        (),
+    ).await.unwrap();
+    for target in ["EXT-2", "EXT-1", "EXT-2"] {
+        let actual = bind(target, &input).await;
+        if target == "EXT-1" {
+            assert_eq!(actual, id);
+        }
+        let links:Vec<String>=writer.mysql.fetch_all(
+            "SELECT loop_item_id FROM loop_items WHERE resource_type='execution' AND task_user_id=7 AND task_id='session'
+             AND unlinked_at IS NULL ORDER BY sort_order DESC, linked_at DESC, id DESC",()
+        ).await.unwrap();
+        assert_eq!(links.len(), 2);
+        assert_eq!(links[0], target);
+        assert_ne!(links[0], links[1]);
+    }
+    use wegent_project_coordination::loop_tasks::task_binding::{
+        selection_after_unlink, unlink_on,
+    };
+    let repository = super::super::loop_repository::LoopItemRepository::new(&writer.mysql);
+    let current = async || {
+        repository
+            .find_cloud_context_binding(7, "device", "session")
+            .await
+            .unwrap()
+    };
+    let verify = |expected| selection_after_unlink(&mysql, 7, "device", "session", expected);
+    let conditional = serde_json::from_value(json!({
+        "deviceId":"device", "taskId":"session", "expectedBindingId":"", "expectedProjectId":"1001"
+    }))
+    .unwrap();
+    // Older clients left both linked Issues ranked. Clearing the selection
+    // must not promote the older Issue, even on the first write after upgrade.
+    writer
+        .mysql
+        .execute(
+            "UPDATE loop_items SET sort_order=IF(loop_item_id='EXT-2',2,1)
+         WHERE resource_type='execution' AND task_user_id=7 AND task_id='session'",
+            (),
+        )
+        .await
+        .unwrap();
+    let second_id = verify(None).await.unwrap().unwrap().next.unwrap()["id"].clone();
+    mysql
+        .with_transaction(async |tx| {
+            let stale =
+                unlink_on(tx, 7, "device", "session", Some("EXT-2"), Some(&id), true).await?;
+            assert!(stale.is_none());
+            let cleared = unlink_on(tx, 7, "device", "session", None, None, true)
+                .await?
+                .unwrap();
+            assert!(cleared.next.is_none());
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(current().await.is_none());
+    assert!(verify(None).await.unwrap().unwrap().next.is_none());
+    assert!(verify(Some(&id)).await.unwrap().is_none());
+    assert!(
+        verify(second_id.as_str())
+            .await
+            .unwrap()
+            .unwrap()
+            .next
+            .is_none()
+    );
+
+    // Explicit reselection must reuse the retained binding even without
+    // another selected link. Deleting a different Issue keeps this choice.
+    assert_eq!(bind("EXT-1", &conditional).await, id);
+    bind("EXT-2", &input).await;
+    assert_eq!(bind("EXT-1", &input).await, id);
+    mysql
+        .with_transaction(async |tx| {
+            let retained = unlink_on(tx, 7, "device", "session", Some("EXT-2"), None, true)
+                .await?
+                .unwrap();
+            assert_eq!(retained.next.unwrap()["id"], id);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    // A newer selected link loses its project grant. Neither reads nor the
+    // writer's unlink receipt should install it as the task context.
+    writer.mysql.execute(
+        "INSERT INTO loop_items(id,resource_type,project_key,name,description,status,created_by_user_id,metadata,created_at,updated_at)
+         VALUES ('1002','project','HIDDEN','Other project','','active',8,JSON_OBJECT('task_provider','local','default_issue_security','open'),NOW(),NOW())",()
+    ).await.unwrap();
+    writer.mysql.execute("INSERT INTO kinds(id,user_id,kind,name,namespace,json,is_active) VALUES (102,8,'CollaborationWorkspace','other','default',JSON_OBJECT(),1)",()).await.unwrap();
+    writer.mysql.execute("INSERT INTO resource_members (id,resource_type,resource_id,entity_type,entity_id,user_id,role,status) VALUES
+         (4,'CloudProject',1002,'workspace','102',8,'Maintainer','approved'),
+         (5,'CloudProject',1002,'user','7',8,'Maintainer','approved')",()).await.unwrap();
+    writer.mysql.execute(
+        "INSERT INTO loop_items(id,resource_type,cloud_project_id,created_by_user_id,description,created_at,updated_at)
+         VALUES ('HIDDEN-1','task','1002',8,'',NOW(),NOW())",()
+    ).await.unwrap();
+    bind("HIDDEN-1", &input).await;
+    assert_eq!(
+        current().await.unwrap().loop_item_id.as_deref(),
+        Some("HIDDEN-1")
+    );
+    writer
+        .mysql
+        .execute("DELETE FROM resource_members WHERE id=5", ())
+        .await
+        .unwrap();
+    assert!(current().await.is_none());
+    assert!(verify(Some(&id)).await.unwrap().is_none());
+    assert!(verify(None).await.unwrap().unwrap().next.is_none());
+
+    // Re-granting project access cannot override a newer explicit selection.
+    assert_eq!(bind("EXT-1", &conditional).await, id);
+    writer.mysql.execute("INSERT INTO resource_members (id,resource_type,resource_id,entity_type,entity_id,user_id,role,status)
+        VALUES (5,'CloudProject',1002,'user','7',8,'Maintainer','approved')",()).await.unwrap();
+    assert_eq!(
+        current().await.unwrap().loop_item_id.as_deref(),
+        Some("EXT-1")
+    );
+    mysql
+        .with_transaction(async |tx| {
+            let cleared = unlink_on(tx, 7, "device", "session", Some("EXT-1"), Some(&id), true)
+                .await?
+                .unwrap();
+            assert!(cleared.next.is_none());
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(verify(Some(&id)).await.unwrap().unwrap().next.is_none());
+    assert!(current().await.is_none());
     mysql.close().await;
     writer.close().await;
     reader.close().await;

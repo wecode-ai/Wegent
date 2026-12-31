@@ -95,11 +95,81 @@ impl SyncItem {
     }
 }
 
-/// `DeviceCapabilitySyncResult` after `sync_device_payload` maps the ack.
+// These are deliberate refusals to overwrite or follow user-owned paths. Older
+// executors report them under the same code as I/O and configuration failures.
+// Only recognize exact, path-free reasons from a validated upsert.
+fn local_conflict(item: &SyncItem) -> Option<(&'static str, &'static str)> {
+    if item.operation != "upsert"
+        || item.stage != "runtime_metadata"
+        || item.error_code != "PLUGIN_RUNTIME_METADATA_FAILED"
+        || item.retryable != false
+    {
+        return None;
+    }
+    match item.error.as_str()? {
+        "Refusing to traverse a managed plugin path symlink" => Some((
+            "managed_path_symlink",
+            "A managed plugin path contains a symbolic link",
+        )),
+        "Plugin runtime destination is occupied by an unmanaged item" => Some((
+            "runtime_occupied",
+            "The plugin runtime path contains an unmanaged item",
+        )),
+        "Plugin marketplace entry is occupied by an unrelated source" => Some((
+            "marketplace_occupied",
+            "The marketplace entry belongs to another source",
+        )),
+        "A newer unmanaged Codex cache prevents selecting this plugin version; preserving it" => {
+            Some((
+                "unmanaged_cache",
+                "A newer unmanaged Codex cache takes precedence",
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// Summary of the original device reply, never serialized or persisted.
+#[derive(Debug, Clone)]
+pub(crate) struct PluginFailure {
+    pub index: usize,
+    pub count: usize,
+    pub conflict: Option<(&'static str, &'static str)>,
+}
+
+impl PluginFailure {
+    fn observe(first: &mut Option<Self>, index: usize, item: &SyncItem) {
+        if item.status != "failed" {
+            return;
+        }
+        match first {
+            None => {
+                *first = Some(Self {
+                    index,
+                    count: 1,
+                    conflict: local_conflict(item),
+                })
+            }
+            Some(failure) => {
+                failure.count += 1;
+                if failure.conflict.is_some() && local_conflict(item).is_none() {
+                    failure.conflict = None;
+                }
+            }
+        }
+    }
+}
+
+/// Device capability sync result after `sync_device_payload` maps the ack.
 #[derive(Debug, Clone)]
 pub struct SyncResult {
     /// Internal resolved identity; omitted from the public response.
     pub device_binding: Option<crate::device_identity::DeviceBinding>,
+    /// Dispatch-time diagnostics only. Never included in the response or receipt.
+    pub executor_version: Option<String>,
+    pub(crate) plugin_failure: Option<PluginFailure>,
+    /// A bare versioned rejection is a received reply, but cannot confirm the snapshot.
+    pub(crate) versioned_rejection: bool,
     pub scope: Value,
     /// `plugin_sync`: the acknowledged versioned snapshot metadata.
     pub plugin_sync: Option<Value>,
@@ -135,6 +205,9 @@ impl SyncResult {
         if !ack.is_object() {
             return Self {
                 device_binding: None,
+                executor_version: None,
+                plugin_failure: None,
+                versioned_rejection: false,
                 scope: Value::Null,
                 plugin_sync: None,
                 desired_plugin_snapshot: None,
@@ -148,19 +221,32 @@ impl SyncResult {
                 errors: Vec::new(),
             };
         }
-        let items = |field: &str| -> Vec<SyncItem> {
+        let items = |field: &str| {
             ack.get(field)
                 .and_then(Value::as_array)
-                .map(|items| items.iter().map(SyncItem::from_value).collect())
+                .map(Vec::as_slice)
                 .unwrap_or_default()
+                .iter()
+                .map(SyncItem::from_value)
         };
         let errors = ack
             .get("errors")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
+        let mut plugin_failure = None;
+        let plugins = items("plugins")
+            .enumerate()
+            .map(|(index, item)| {
+                PluginFailure::observe(&mut plugin_failure, index, &item);
+                item
+            })
+            .collect();
         let mut result = Self {
             device_binding: None,
+            plugin_failure,
+            executor_version: None,
+            versioned_rejection: false,
             scope: ack.get("scope").cloned().unwrap_or(Value::Null),
             plugin_sync: ack.get("plugin_sync").cloned(),
             desired_plugin_snapshot: None,
@@ -168,9 +254,9 @@ impl SyncResult {
             success: ack.get("success") != Some(&Value::Bool(false)),
             acknowledged: true,
             error: None,
-            skills: items("skills"),
-            plugins: items("plugins"),
-            mcps: items("mcps"),
+            skills: items("skills").collect(),
+            plugins,
+            mcps: items("mcps").collect(),
             errors,
         };
         if ack.get("success") == Some(&Value::Bool(false)) {
@@ -204,6 +290,9 @@ impl SyncResult {
             }
             None => Self {
                 device_binding: None,
+                executor_version: None,
+                plugin_failure: None,
+                versioned_rejection: false,
                 scope: Value::Null,
                 plugin_sync: None,
                 desired_plugin_snapshot: None,

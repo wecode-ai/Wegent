@@ -7,9 +7,7 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import type { ComponentType } from 'react'
 import { InteractiveMindMap } from '@/features/knowledge/artifact/components/InteractiveMindMap'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 jest.mock('@dagrejs/dagre', () => {
   class Graph {

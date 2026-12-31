@@ -35,6 +35,7 @@ type Options = Pick<
   | 'loadedTranscriptRanges'
   | 'autoScrollSuspended'
   | 'initialScrollPosition'
+  | 'messageTarget'
 >
 
 /** Application scroll semantics belong to the committed viewport resource. */
@@ -50,13 +51,17 @@ export function useConversationScrollController(options: Options) {
     loadedTranscriptRanges,
     autoScrollSuspended,
     initialScrollPosition,
+    messageTarget,
   } = options
   const internalScrollRef = useRef<HTMLDivElement>(null)
   const scrollRef = externalScrollRef ?? internalScrollRef
   const contentNode = useRef<HTMLDivElement>(null)
   const stickyFooterRef = useRef<HTMLDivElement>(null)
   const contentFooterRef = useRef<HTMLDivElement>(null)
-  const scrollTailHeight = useConversationFooterHeight(contentFooterRef, stickyFooterRef)
+  const { scrollTailHeight, composerOverlayHeight } = useConversationFooterHeight(
+    contentFooterRef,
+    stickyFooterRef
+  )
   const virtualizerRef = useRef<ConversationVirtualizer | null>(null)
   const currentScrollKey = scrollPositionKey(conversationKey)
   const ports = useMemo(
@@ -79,6 +84,7 @@ export function useConversationScrollController(options: Options) {
       onLoadTranscriptGap,
       autoScrollSuspended,
       initialScrollPosition,
+      messageTarget,
     }),
     [
       messages,
@@ -89,6 +95,7 @@ export function useConversationScrollController(options: Options) {
       onLoadTranscriptGap,
       autoScrollSuspended,
       initialScrollPosition,
+      messageTarget,
     ]
   )
   const initialConfiguration = {
@@ -98,6 +105,7 @@ export function useConversationScrollController(options: Options) {
     onLoadTranscriptGap,
     autoScrollSuspended,
     initialScrollPosition,
+    messageTarget,
   }
   const [owner, setOwner] = useState(() => ({
     key: currentScrollKey,
@@ -174,6 +182,7 @@ export function useConversationScrollController(options: Options) {
     stickyFooterRef,
     contentFooterRef,
     scrollTailHeight,
+    composerOverlayHeight,
     virtualizerRef,
     currentScrollKey,
     showScrollButton: snapshot.showScrollButton,

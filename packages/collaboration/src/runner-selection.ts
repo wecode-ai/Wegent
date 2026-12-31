@@ -30,12 +30,15 @@ export function registerRunnerSelectionHandler(value: SelectionHandler) {
     if (handler === value) handler = undefined
   }
 }
-export function requestRunnerSelection(request: RunnerSelectionRequest): Promise<RunnerSelection> {
-  if (!handler)
+export function requestRunnerSelection(
+  request: RunnerSelectionRequest,
+  select = handler
+): Promise<RunnerSelection> {
+  if (!select)
     return Promise.reject(
       new Error('RUNNER_SELECTION_REQUIRED: choose an execution environment and model')
     )
-  return handler(request).then(selection => ({
+  return select(request).then(selection => ({
     ...selection,
     ...(request.recovery_from_environment_id
       ? { recovery_from_environment_id: request.recovery_from_environment_id }

@@ -11,9 +11,19 @@ struct InstallationRevision {
 }
 
 #[derive(FromMysqlRow)]
-struct InstallationId {
+struct InstallationIdentity {
     #[mysql(rename = "kinds_id")]
     id: i64,
+    #[mysql(rename = "kinds_name")]
+    name: String,
+}
+
+#[derive(FromMysqlRow)]
+struct ScopedRevision {
+    id: i64,
+    name: String,
+    // MySQL may mark the JSON_UNQUOTE projection as a binary LONG_BLOB.
+    write_revision: Vec<u8>,
 }
 
 #[derive(FromMysqlRow)]
@@ -171,7 +181,6 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
             _ => {}
         }
         self.additional.append(&mut other.additional);
-        self.revisions.append(&mut other.revisions);
         match (&mut self.installations, other.installations) {
             (Some(owned), Some(more)) => {
                 owned.extend(more);
@@ -194,7 +203,7 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
             name: String::new(),
             additional: Vec::new(),
             installations: Some(Vec::new()),
-            revisions: Vec::new(),
+            scoped_names: Vec::new(),
             verify_timing: None,
             deadline,
         }
@@ -214,9 +223,13 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
     }
 
     pub(crate) fn owns_installation(&self, id: i64) -> bool {
-        self.installations
-            .as_ref()
-            .is_none_or(|ids| ids.contains(&id))
+        self.installations.as_ref().is_none_or(|ids| {
+            if self.scoped_names.is_empty() {
+                ids.contains(&id)
+            } else {
+                ids.binary_search(&id).is_ok()
+            }
+        })
     }
 
     /// Convenience wrapper for callers (and public compatibility tests) that do
@@ -327,6 +340,17 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
         &self,
         tx: &mut T,
     ) -> MysqlResult<Vec<PluginRevision>> {
+        if !self.scoped_names.is_empty() {
+            // READ COMMITTED: refresh the version after policy initialization
+            // and on replay. Only the identities are stable across these reads.
+            let mut revisions = Vec::with_capacity(self.scoped_names.len());
+            self.visit_scoped_revisions(tx, |row| revisions.push(row))
+                .await?;
+            // Preserve the lease order for CAS writes and replay comparisons.
+            revisions.sort_unstable_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+            self.verify_owned().await?;
+            return Ok(revisions);
+        }
         let prefix = format!("wegent:plugin-write:{}:", self.user_id);
         let mut revisions = Vec::new();
         for key in self
@@ -337,7 +361,7 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
             let name = key
                 .strip_prefix(&prefix)
                 .ok_or_else(|| coordination_error("plugin_write_conflict"))?;
-            if matches!(name, "@account-policy" | "@sync-init" | "@empty") {
+            if is_coordination_key(name) {
                 continue;
             }
             revisions
@@ -401,9 +425,7 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
         }
         Ok(())
     }
-    /// `_response_scopes` + `acquire_plugin_write_locks` on the caller's
-    /// transaction: scope ids, one name read per installation, then each leased
-    /// name's revision read before the next key, then a name re-verification.
+    /// Read identities once, then check the whole scope after acquiring its keys.
     pub(crate) async fn acquire_installed_in<T: MysqlTransaction>(
         tx: &mut T,
         redis: Option<&'a R>,
@@ -418,96 +440,76 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
         tx: &mut T,
         redis: Option<&'a R>,
         user_id: i64,
-        mut names: Vec<String>,
+        names: Vec<String>,
         scoped: Vec<i64>,
     ) -> MysqlResult<Self> {
         let redis = redis.ok_or_else(|| coordination_error("plugin_write_unavailable"))?;
         if names.is_empty() {
             return Ok(Self::unleased(redis, user_id));
         }
-        let pairs: Vec<(i64, String)> = scoped.iter().copied().zip(names.iter().cloned()).collect();
-        names.sort();
-        names.dedup();
-        let installations = Some(scoped);
-        let one_attempt = names.len() > 1;
-        let deadline = Instant::now() + OPERATION_BUDGET;
-        let mut acquired: Option<PluginWriteLease<'a, R>> = None;
-        let wait = if one_attempt {
-            Duration::from_secs(1)
-        } else {
-            ACQUIRE_WAIT
-        };
-        for name in &names {
-            let attempt_deadline = (Instant::now() + wait).min(deadline);
-            let lease =
-                match Self::acquire_single(redis, user_id, name, one_attempt, attempt_deadline)
-                    .await
-                {
-                    Ok(lease) => lease,
-                    Err(error) => {
-                        if let Some(group) = acquired {
-                            group.release().await;
-                        }
-                        return Err(error);
-                    }
-                };
-            let revisions = match read_revisions_for(tx, user_id, name, &installations).await {
-                Ok(revisions) => revisions,
-                Err(error) => {
-                    let group = match acquired.take() {
-                        Some(mut group) => {
-                            group.include(lease);
-                            group
-                        }
-                        None => lease,
-                    };
-                    group.release().await;
-                    return Err(error);
-                }
-            };
-            let mut lease = lease;
-            lease.revisions = revisions;
-            // Source `_acquire_plugin_write_lock` re-reads the owned token
-            // after `read_plugin_revisions`, before the next key.
-            if let Err(error) = lease.verify_owned().await {
-                let group = match acquired.take() {
-                    Some(mut group) => {
-                        group.include(lease);
-                        group
-                    }
-                    None => lease,
-                };
-                group.release().await;
-                return Err(error);
-            }
-            match acquired.as_mut() {
-                Some(group) => group.include(lease),
-                None => acquired = Some(lease),
-            }
+        let scoped_names = names.clone();
+        let mut lease = Self::acquire_names_until(
+            Some(redis),
+            user_id,
+            names,
+            ACQUIRE_WAIT,
+            Instant::now() + OPERATION_BUDGET,
+        )
+        .await?
+        .for_installations(scoped);
+        lease.scoped_names = scoped_names;
+        if let Err(error) = async {
+            lease.verify_owned().await?;
+            lease.visit_scoped_revisions(tx, |_| {}).await?;
+            lease.verify_owned().await
         }
-        let mut lease = acquired.ok_or_else(|| coordination_error("plugin_write_conflict"))?;
-        // Source `acquire_plugin_write_locks` re-checks every held lease after
-        // the acquisition loop and before the installation name verification.
-        if let Err(error) = lease.verify_owned().await {
+        .await
+        {
             lease.release().await;
             return Err(error);
         }
-        for (id, expected) in &pairs {
-            let current = match installed_write_name(tx, user_id, *id).await {
-                Ok(name) => name,
-                Err(error) => {
-                    lease.release().await;
-                    return Err(error);
+        Ok(lease)
+    }
+
+    async fn visit_scoped_revisions<T: MysqlTransaction>(
+        &self,
+        tx: &mut T,
+        mut visit: impl FnMut(PluginRevision) + Send,
+    ) -> MysqlResult<()> {
+        let conflict = || coordination_error("plugin_write_conflict");
+        let ids = self.installation_ids().ok_or_else(conflict)?;
+        if ids.len() != self.scoped_names.len() {
+            return Err(conflict());
+        }
+        for (ids, names) in ids
+            .chunks(SCOPE_BATCH_SIZE)
+            .zip(self.scoped_names.chunks(SCOPE_BATCH_SIZE))
+        {
+            let mut rows: Vec<ScopedRevision> = tx
+                .fetch_all(scoped_revision_query(self.user_id, ids), ())
+                .await?;
+            if rows.len() != ids.len() {
+                return Err(conflict());
+            }
+            rows.sort_unstable_by_key(|row| row.id);
+            for ((id, name), row) in ids.iter().zip(names).zip(rows) {
+                // Lease keys use exact bytes, even with case-insensitive MySQL collations.
+                if row.id != *id || row.name != *name || is_coordination_key(name) {
+                    return Err(conflict());
                 }
-            };
-            if current != *expected {
-                lease.release().await;
-                return Err(coordination_error("plugin_write_conflict"));
+                let revision = std::str::from_utf8(&row.write_revision)
+                    .ok()
+                    .and_then(|text| text.parse::<i64>().ok())
+                    .filter(|value| (0..i64::MAX).contains(value))
+                    .ok_or_else(conflict)?;
+                visit(PluginRevision {
+                    id: row.id,
+                    name: row.name,
+                    revision,
+                });
             }
         }
-        check_revision_count(&installations, &lease.revisions)?;
-        lease.installations = installations;
-        Ok(lease)
+        Ok(())
     }
 }
 
@@ -519,54 +521,61 @@ pub(super) fn normalize_names(names: &mut Vec<String>) {
     }
 }
 
-/// `_response_scopes` followed by `acquire_plugin_write_locks`: the scope read
-/// projects ids only, then every installation's name is read separately.
+fn is_coordination_key(name: &str) -> bool {
+    matches!(name, "@account-policy" | "@sync-init" | "@empty")
+}
+
+const SCOPE_BATCH_SIZE: usize = 1024;
+
+fn id_list(ids: &[i64]) -> String {
+    ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",")
+}
+
+// Mirror installation_write_revision without transferring the entire document.
+// Missing fields default to zero. Explicit JSON null and malformed documents
+// must fail validation. Parse the integer as text to avoid signed cast overflow.
+fn scoped_revision_query(user_id: i64, ids: &[i64]) -> String {
+    format!(
+        "SELECT kinds.id, kinds.name, CASE WHEN JSON_TYPE(kinds.json) = 'OBJECT' AND \
+         COALESCE(JSON_TYPE(JSON_EXTRACT(kinds.json,'$.spec')) = 'OBJECT',true) AND \
+         COALESCE(JSON_TYPE(JSON_EXTRACT(kinds.json,'$.spec.writeRevision')) IN ('INTEGER','UNSIGNED INTEGER'),true) \
+         THEN COALESCE(JSON_UNQUOTE(JSON_EXTRACT(kinds.json,'$.spec.writeRevision')),'0') \
+         ELSE '-1' END AS write_revision FROM kinds WHERE kinds.user_id = {user_id} AND \
+         kinds.kind = 'InstalledPlugin' AND kinds.namespace = 'default' AND kinds.id IN ({})",
+        id_list(ids)
+    )
+}
+
 pub(in crate::plugins_installed) async fn installation_scope<T: MysqlTransaction>(
     tx: &mut T,
     user_id: i64,
     ids: Option<&[i64]>,
 ) -> MysqlResult<(Vec<String>, Vec<i64>)> {
     let ids_query = format!(
-        "SELECT kinds.id AS kinds_id FROM kinds WHERE kinds.user_id = {user_id} AND \
+        "SELECT kinds.id AS kinds_id, kinds.name AS kinds_name FROM kinds WHERE kinds.user_id = {user_id} AND \
          kinds.kind = 'InstalledPlugin' AND kinds.namespace = 'default'"
     );
-    let mut rows: Vec<InstallationId> = if let Some(ids) = ids {
+    let mut rows: Vec<InstallationIdentity> = if let Some(ids) = ids {
         let mut ids = ids.to_vec();
         ids.sort_unstable();
         ids.dedup();
         let mut rows = Vec::new();
-        for ids in ids.chunks(1024) {
-            let markers = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+        for ids in ids.chunks(SCOPE_BATCH_SIZE) {
+            let markers = id_list(ids);
             rows.extend(
-                tx.fetch_all::<_, _, InstallationId>(
+                tx.fetch_all::<_, _, InstallationIdentity>(
                     format!("{ids_query} AND kinds.id IN ({markers})"),
                     (),
                 )
                 .await?,
             );
         }
-        if rows.is_empty() && ids.is_empty() {
-            // SQLAlchemy renders an empty `IN` expansion as this always-false
-            // predicate instead of omitting the statement.
-            tx.fetch_all::<_, _, InstallationId>(
-                format!("{ids_query} AND kinds.id IN (NULL) AND (1 != 1)"),
-                (),
-            )
-            .await?
-        } else {
-            rows
-        }
+        rows
     } else {
         tx.fetch_all(ids_query, ()).await?
     };
     rows.sort_unstable_by_key(|row| row.id);
-    let mut names = Vec::with_capacity(rows.len());
-    let mut scoped = Vec::with_capacity(rows.len());
-    for row in rows {
-        names.push(installed_write_name(tx, user_id, row.id).await?);
-        scoped.push(row.id);
-    }
-    Ok((names, scoped))
+    Ok(rows.into_iter().map(|row| (row.name, row.id)).unzip())
 }
 
 /// `installed_write_name`: one installation's name by its exact identity.

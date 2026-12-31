@@ -1,16 +1,17 @@
 import { projectRefKey } from './standInProjects'
 import { standInRoleChoices } from './standInRoleChoices'
-import { DesktopSidebarNavItem } from '@/components/layout/DesktopSidebarPrimitives'
+import { DesktopSidebarActionItem } from '@/components/layout/DesktopSidebarPrimitives'
 import { usePortalTarget } from '@/components/topnav/workspaceTabPortalOwnership'
 import { createPortal } from 'react-dom'
-import { standInRoleName, type StandInRole, type StandInTeam } from '@/api/personalStandIn'
+import { standInRoleName, type StandInRole } from '@/api/personalStandIn'
 import { Tooltip } from '@/components/ui/tooltip'
-import { StandInUnreadBadge } from '@/features/notifications/StandInUnreadBadge'
+import { SidebarUnreadBadge } from '@/features/workspace-tabs/SidebarUnreadBadge'
 import { useTranslation } from '@/hooks/useTranslation'
 import { StandInIcon, type CollaborationProject } from '@wegent/collaboration'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { ArrowLeft, Check, Plus, UserRound, UsersRound } from 'lucide-react'
+import { ArrowLeft, Check, Plus, SlidersHorizontal, UserRound } from 'lucide-react'
 import { useMemo, type ComponentProps } from 'react'
+import { StandInDirectoryCreate } from './StandInDirectoryHeading'
 
 export function StandInNavigationButton({
   selected,
@@ -31,7 +32,7 @@ export function StandInNavigationButton({
       >
         {children}
         {unread && unread.count > 0 && (
-          <StandInUnreadBadge
+          <SidebarUnreadBadge
             count={unread.count}
             selected={selected}
             testId="stand-in-role-unread-count"
@@ -69,17 +70,13 @@ function StandInConversationHeading({ name, onBack }: { name: string; onBack(): 
 
 export function StandInNavigation({
   conversationName,
-  teams,
-  selectedTeam,
-  openTeam,
+  directoryTitle,
   assigning,
   unified,
   ...roles
 }: ComponentProps<typeof StandInRoleSelector> & {
   conversationName?: string
-  teams?: StandInTeam[]
-  selectedTeam?: string
-  openTeam(team: StandInTeam): void
+  directoryTitle?: string
   assigning: boolean
   unified: boolean
 }) {
@@ -89,11 +86,13 @@ export function StandInNavigation({
     role =>
       role.id === roles.roleId && (!roles.matchDevice || role.executionDeviceId === roles.deviceId)
   )
-  const title = assigning
-    ? t('standIn.assignment.title')
-    : selected?.name || t('standIn.personal.default_role')
+  const title =
+    directoryTitle ??
+    (assigning
+      ? t('standIn.assignment.title')
+      : selected?.name || t('standIn.personal.default_role'))
   const heading =
-    conversationName !== undefined ? (
+    !directoryTitle && conversationName !== undefined ? (
       <StandInConversationHeading name={conversationName} onBack={() => roles.chooseRole()} />
     ) : (
       <h2
@@ -113,26 +112,11 @@ export function StandInNavigation({
     <>
       {heading}
       {createPortal(
-        <>
-          <StandInRoleSelector {...roles} sidebar inactive={conversationName !== undefined} />
-          {!!teams?.length && (
-            <section className="mt-6">
-              <h3 className="sidebar-section-heading mb-2 px-2 text-text-secondary">
-                {t('standIn.assignment.teams')}
-              </h3>
-              {teams.map(team => (
-                <DesktopSidebarNavItem
-                  key={team.id}
-                  label={team.name}
-                  icon={UsersRound}
-                  testId={`stand-in-sidebar-team-${team.id}`}
-                  selected={selectedTeam === team.id}
-                  onClick={() => openTeam(team)}
-                />
-              ))}
-            </section>
-          )}
-        </>,
+        <StandInRoleSelector
+          {...roles}
+          sidebar
+          inactive={!!directoryTitle || conversationName !== undefined}
+        />,
         list
       )}
     </>
@@ -192,6 +176,7 @@ function StandInRoleSelector({
   retiredRoles,
   matchDevice,
   chooseRole,
+  onDetails,
   onCreate,
 }: {
   sidebar?: boolean
@@ -205,9 +190,11 @@ function StandInRoleSelector({
   retiredRoles: ReadonlySet<string>
   matchDevice: boolean
   chooseRole(id?: string, device?: string): void
+  onDetails(id?: string, device?: string): void
   onCreate(trigger: HTMLElement): void
 }) {
   const { t } = useTranslation('common')
+  const create = usePortalTarget(sidebar ? 'stand-in-sidebar-create' : null, false)
   const primaryName = t('standIn.personal.default_role')
   const unreadStatus = (name: string, role?: StandInRole) => {
     const count = unreadCount(role)
@@ -233,10 +220,17 @@ function StandInRoleSelector({
   if (sidebar) {
     const row = (name: string, selected: boolean, role?: StandInRole) => {
       const count = unreadCount(role)
+      const testId = role ? roleTestId(role) : 'stand-in-primary-open'
       return (
-        <DesktopSidebarNavItem
-          key={role ? roleTestId(role) : '@primary'}
-          testId={role ? roleTestId(role) : 'stand-in-primary-open'}
+        <DesktopSidebarActionItem
+          key={testId}
+          testId={testId}
+          action={{
+            label: t('standIn.workspace.details_title'),
+            icon: SlidersHorizontal,
+            testId: testId + '-details',
+            onSelect: () => onDetails(role?.id, role?.executionDeviceId),
+          }}
           label={name}
           tooltip={role ? roleScope(role).tooltip : primaryHelp}
           selected={selected && !inactive}
@@ -249,7 +243,7 @@ function StandInRoleSelector({
           }
           badge={
             count > 0 ? (
-              <StandInUnreadBadge count={count} testId="stand-in-role-unread-count" />
+              <SidebarUnreadBadge count={count} testId="stand-in-role-unread-count" />
             ) : undefined
           }
           onClick={() => chooseRole(role?.id, role?.executionDeviceId)}
@@ -257,26 +251,16 @@ function StandInRoleSelector({
       )
     }
     return (
-      <nav
-        data-testid="stand-in-role-selector"
-        aria-label={t('standIn.workspace.switch_role')}
-        className="mt-6"
-      >
-        <div className="sidebar-section-heading mb-2 flex items-center justify-between pl-2 pr-0.5 text-text-secondary">
-          <h3>{t('standIn.assignment.assistants')}</h3>
-          <ControlButton
-            type="button"
-            variant="ghost"
-            size="icon"
-            className="size-7"
-            aria-label={t('standIn.personal.create_title')}
-            tooltip={t('standIn.personal.create_title')}
-            data-testid="stand-in-create-role"
-            onClick={event => onCreate(event.currentTarget)}
-          >
-            <Plus className="size-4" aria-hidden="true" />
-          </ControlButton>
-        </div>
+      <nav data-testid="stand-in-role-selector" aria-label={t('standIn.workspace.switch_role')}>
+        {create &&
+          createPortal(
+            <StandInDirectoryCreate
+              createLabel={t('standIn.personal.create_title')}
+              createTestId="stand-in-create-role"
+              onCreate={onCreate}
+            />,
+            create
+          )}
         <div data-testid="stand-in-overview-status">
           {row(primaryName, !roleId)}
           {choices.map(({ value, label }) => {

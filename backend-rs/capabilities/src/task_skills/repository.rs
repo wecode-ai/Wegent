@@ -570,6 +570,97 @@ pub fn namespace_by_name_statement(name: &str) -> String {
     )
 }
 
+pub(super) enum SkillScope<'a> {
+    Personal(i64),
+    Group(&'a str),
+    Bound(&'a [i64]),
+}
+
+/// Preserve the database's case/accent matching and per-name LIMIT 1. Keep the
+/// original spelling as the map key even when two names match the same row.
+pub(super) async fn named_skills<M: Mysql>(
+    mysql: &M,
+    names: &[String],
+    scope: SkillScope<'_>,
+) -> MysqlResult<Vec<(String, KindRow)>> {
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Single-name execution requests can use the indexed point lookups directly.
+    if let [name] = names {
+        let row = match scope {
+            SkillScope::Personal(owner) => {
+                kinds_personal(mysql, owner, "Skill", "default", name).await?
+            }
+            SkillScope::Group(namespace) => kinds_group(mysql, "Skill", namespace, name).await?,
+            SkillScope::Bound(_) => return named_skill_batch(mysql, names, scope).await,
+        };
+        return Ok(row.into_iter().map(|row| (name.clone(), row)).collect());
+    }
+    named_skill_batch(mysql, names, scope).await
+}
+
+async fn named_skill_batch<M: Mysql>(
+    mysql: &M,
+    names: &[String],
+    scope: SkillScope<'_>,
+) -> MysqlResult<Vec<(String, KindRow)>> {
+    let filter = match scope {
+        SkillScope::Personal(owner) => {
+            format!("kinds.user_id = {owner} AND kinds.namespace = 'default'")
+        }
+        SkillScope::Group(namespace) => {
+            format!("kinds.namespace = '{}'", escape_sql_string(namespace))
+        }
+        SkillScope::Bound([]) => return Ok(Vec::new()),
+        SkillScope::Bound(ids) => format!("kinds.id IN ({})", skill_ids(ids)),
+    };
+    // Keep JSON_UNQUOTE coercible in the predicate so kinds.name controls matching.
+    // Cast only the result to clear the binary flag that prevents String decoding.
+    let names = serde_json::to_string(names).expect("Skill names serialize");
+    let rows: Vec<brz_mysql::MysqlRow> = mysql.fetch_all(
+        format!("SELECT {KIND_COLUMNS}, CAST(JSON_UNQUOTE(requested.requested_name) AS CHAR CHARACTER SET utf8mb4) AS requested_name FROM JSON_TABLE(?, '$[*]' COLUMNS(\
+            requested_name JSON PATH '$')) requested \
+            JOIN LATERAL (SELECT kinds.* FROM kinds WHERE {filter} AND kinds.kind = 'Skill' \
+            AND kinds.name = JSON_UNQUOTE(requested.requested_name) AND kinds.is_active = true LIMIT 1) kinds ON TRUE"),
+        (names,),
+    ).await?;
+    rows.into_iter()
+        .map(|row| {
+            Ok((
+                row.get_required("requested_name")?,
+                KindRow::from_mysql_row(row)?,
+            ))
+        })
+        .collect()
+}
+
+fn skill_ids(ids: &[i64]) -> String {
+    ids.iter()
+        .map(i64::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+pub(super) async fn active_skills_by_ids<M: Mysql>(
+    mysql: &M,
+    ids: &[i64],
+) -> MysqlResult<Vec<KindRow>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let list = skill_ids(ids);
+    mysql
+        .fetch_all(
+            format!(
+                "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.id IN ({list}) \
+                 AND kinds.kind = 'Skill' AND kinds.is_active = true"
+            ),
+            (),
+        )
+        .await
+}
+
 /// `skill_binding_service._get_active_skill`: an active Skill by id.
 pub async fn active_skill_by_id<M>(mysql: &M, skill_id: i64) -> MysqlResult<Option<KindRow>>
 where
@@ -744,34 +835,6 @@ where
              AND kinds.kind = 'Subscription' AND kinds.is_active = true \n LIMIT 1"
             ),
             (subscription_id,),
-        )
-        .await
-}
-
-/// `skill_resolution.find_skill_by_name` binding fallback: an active Skill
-/// bound by id, matched by name (`Kind.id.in_(ids)` with the name filter).
-pub async fn skill_by_bound_ids<M>(
-    mysql: &M,
-    ids: &[i64],
-    skill_name: &str,
-) -> MysqlResult<Option<KindRow>>
-where
-    M: Mysql,
-{
-    let list = ids
-        .iter()
-        .map(|id| id.to_string())
-        .collect::<Vec<String>>()
-        .join(", ");
-    mysql
-        .fetch_optional(
-            &format!(
-                "SELECT {KIND_COLUMNS} \nFROM kinds \nWHERE kinds.id IN ({list}) \
-             AND kinds.kind = 'Skill' AND kinds.name = '{escaped}' \
-             AND kinds.is_active = true \n LIMIT 1",
-                escaped = escape_sql_string(skill_name)
-            ),
-            (),
         )
         .await
 }

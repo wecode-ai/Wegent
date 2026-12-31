@@ -318,7 +318,8 @@ pub(super) async fn authorize_http(
                 (&conversation_device, runtime),
                 (cmd.turn.as_deref().ok_or_else(denied)?, cmd.comment_event),
             ))
-            .await?,
+            .await?
+            .0,
         }),
         None => {
             crate::issue_assignment::require_dispatch_devices(

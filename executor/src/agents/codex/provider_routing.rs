@@ -3,6 +3,26 @@
 
 use super::*;
 use plugin_selection::NativeTool;
+use supervisor_review::Destination;
+
+impl CodexAppServerClient {
+    /// Bind the saved review to the same route the launch path will validate.
+    pub(crate) fn supervisor_route(model_config: &Value) -> Result<String, String> {
+        let request = ExecutionRequest {
+            model_config: model_config.clone(),
+            ..Default::default()
+        };
+        let provider = request_provider(&request)?;
+        let model = codex_request_model(&request);
+        if let Some((upstream, _)) = request_upstream(&request)? {
+            return Destination::Proxy(&upstream).identity(&provider, model.as_deref());
+        }
+        let (config, _) = native_provider::read_config(&request_home(&request)?)
+            .map_err(|_| "Cannot read the Codex service configuration".to_owned())?;
+        let selected = native_provider::selected_provider(&config, &provider, request.cwd())?;
+        Destination::Native(&selected).identity(&provider, model.as_deref())
+    }
+}
 
 /// Resolve the same inference route for ordinary tasks and personal stand-ins.
 pub(super) fn request_upstream(
@@ -92,6 +112,7 @@ pub(super) fn configure_request_provider(
     launch.inference_model_provider = Some(provider.clone());
     log_route(request, route, &provider, launch.thread_model.as_deref())?;
     let search = if let Some((mut upstream, _)) = upstream {
+        Destination::Proxy(&upstream).verify(request, &provider, launch.thread_model.as_deref())?;
         inject_session_headers(&mut upstream.default_headers, &request.task_id);
         upstream.routing_model_id = launch.thread_model.clone();
         let official = upstream.is_official_chatgpt_codex();
@@ -102,8 +123,9 @@ pub(super) fn configure_request_provider(
         } else {
             NativeTool::Unavailable
         };
-        let official_websocket =
-            official && native_provider::websocket_preference(user_config).unwrap_or(false);
+        let official_websocket = official
+            && launch.member_routes.is_empty()
+            && native_provider::websocket_preference(user_config).unwrap_or(false);
         configure_codex_router(
             launch,
             route_scope,
@@ -115,6 +137,9 @@ pub(super) fn configure_request_provider(
         )?;
         search
     } else {
+        if !launch.member_routes.is_empty() {
+            return Err("Fixed cloud team members require a routed Codex provider".to_owned());
+        }
         launch.model_provider = Some(codex_model_catalog::PROVIDER_ID.to_owned());
         let headers = if is_builtin_codex_provider(&provider) {
             Vec::new()
@@ -125,8 +150,14 @@ pub(super) fn configure_request_provider(
                 &request.task_id,
             )
         };
+        let selected = native_provider::selected_provider(user_config, &provider, request.cwd())?;
+        Destination::Native(&selected).verify(
+            request,
+            &provider,
+            launch.thread_model.as_deref(),
+        )?;
         let (overrides, search) =
-            native_provider::with_headers(user_config, &provider, headers, request.cwd())?;
+            native_provider::with_headers(user_config, &provider, headers, selected);
         launch.config_overrides.extend(overrides);
         search
     };

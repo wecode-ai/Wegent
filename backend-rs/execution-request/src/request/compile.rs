@@ -177,10 +177,11 @@ pub(super) async fn build(
     // `_find_model_with_namespace` reads the caller's groups only after the
     // private and referenced Model reads miss, so the resolver owns that read.
     let agent_config = bot_spec.get("agent_config").cloned().unwrap_or(Value::Null);
+    let mut fixed_spec = None;
     let (mut model_config, model_name) = if let Some(config) = runtime_model.as_ref() {
         (config.clone(), None)
     } else {
-        let model_name = match resolve_model_name(&bot_spec, force_override, override_model_name) {
+        let model_name = match request_model_name(&bot_spec, force_override, override_model_name) {
             Some(name) => name,
             // `get_model_config_for_bot`: `ValueError(f"Bot {bot.name} has no model
             // configured")`.
@@ -188,7 +189,7 @@ pub(super) async fn build(
         };
         // `get_model_config_for_bot` owns the flat Chat Shell config: one
         // `_resolve_model_for_bot` call.
-        let config = match selected_model(
+        let (config, snapshot) = model::flat_config(
             state,
             device,
             input,
@@ -196,45 +197,8 @@ pub(super) async fn build(
             &bot_spec,
             override_model_name,
         )
-        .await
-        .map_err(|error| compilation_model_error(input, "resolve_model", error))?
-        {
-            Some(model) => {
-                let spec = model.json.0.get("spec").cloned().unwrap_or(Value::Null);
-                let mut config = extract_model_config(&spec).map_err(|error| {
-                    tracing::error!(
-                        %error,
-                        task_id = input.task_id,
-                        subtask_id = input.assistant_subtask_id,
-                        request_id = input.request_id,
-                        model_name = %model.name,
-                        "failed to extract the model config"
-                    );
-                    FastApiError::internal()
-                })?;
-                config.insert("model_name".into(), Value::String(model.name.clone()));
-                if crate::model_config::media_model_type(&config["modelType"]) == Some("video") {
-                    config.insert("model_owner_id".into(), Value::from(model.user_id));
-                }
-                config.insert(
-                    "model_namespace".into(),
-                    Value::String(model.namespace.clone()),
-                );
-                config
-            }
-            // `_resolve_model_for_bot` returned no Model for the bot's modelRef.
-            None => {
-                tracing::warn!(
-                    task_id = input.task_id,
-                    subtask_id = input.assistant_subtask_id,
-                    request_id = input.request_id,
-                    step = "resolve_model",
-                    reason = "model_not_found",
-                    "execution request model lookup failed"
-                );
-                return Err(flat_model_config_error(Some(&model_name), &input.bot.name));
-            }
-        };
+        .await?;
+        fixed_spec = snapshot;
         (config, Some(model_name))
     };
     process_model_config_placeholders(
@@ -449,9 +413,9 @@ pub(super) async fn build(
         system_prompt
     };
 
-    // Bot config entry (`build_agent_config_for_bot`). A bot whose inline
-    // `agent_config.env` already carries `model` and `api_key` (and no forced
-    // override) returns it unchanged. Every other bot calls
+    // Fixed cloud bindings always reuse the authorized snapshot above.
+    // Only legacy bots can keep a complete inline env without a forced
+    // override. Other legacy bots call
     // `_resolve_model_for_bot` again — the flat config above is
     // `get_model_config_for_bot`, a separate call — so the private/referenced
     // Model reads and `_find_model_with_namespace`'s caller-group lookup run
@@ -463,7 +427,9 @@ pub(super) async fn build(
     // ACL's membership checks. Keep that order: moving this after
     // `resolve_knowledge` shifts the `erp:no_profile` reads behind the
     // `erp:membership` reads and desynchronizes the recorded Redis lane.
-    let bot_model_spec = if let Some(model_name) = model_name
+    let bot_model_spec = if fixed_spec.is_some() {
+        fixed_spec
+    } else if let Some(model_name) = model_name
         .as_deref()
         .filter(|_| !inline_agent_config_ready(&agent_config, force_override, override_model_name))
     {
@@ -484,12 +450,7 @@ pub(super) async fn build(
     let built_agent_config = if let Some(runtime_model) = runtime_model.as_ref() {
         serde_json::json!({"protocol": runtime_model.get("protocol"), "apiFormat": runtime_model.get("api_format"), "env": runtime_model})
     } else {
-        build_agent_config(
-            &agent_config,
-            force_override,
-            override_model_name,
-            bot_model_spec.as_ref(),
-        )
+        build_agent_config(&agent_config, bot_model_spec.as_ref())
     };
     // `_build_runtime_system_prompt` (`request_builder.py:2312`):
     // `get_bot_system_prompt` re-reads the bot's own Ghost by
@@ -517,7 +478,14 @@ pub(super) async fn build(
     let collaboration = collaboration_model(team_json);
     let coordinate_team = include_coordinate_members && collaboration == "coordinate";
     let mut member_configs = if coordinate_team {
-        coordinate::members(state, input, runtime_model.as_ref(), &shell_type).await?
+        coordinate::members(
+            state,
+            input,
+            runtime_model.as_ref(),
+            &shell_type,
+            base_image.as_deref(),
+        )
+        .await?
     } else {
         Vec::new()
     };

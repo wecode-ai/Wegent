@@ -1,3 +1,4 @@
+import { Activity } from 'react'
 import { render } from '@testing-library/react'
 import { afterEach, beforeEach, vi } from 'vitest'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
@@ -24,7 +25,10 @@ vi.mock('./NotificationEntitySurface', () => ({
 const harness = vi.hoisted(() => ({
   t: (key: string) => key,
   tabs: {
-    tabs: [],
+    tabs: [
+      { id: 'task', kind: 'task', contentRoute: '/' },
+      { id: 'board', kind: 'board', contentRoute: '/todo' },
+    ],
     activeTab: { kind: 'board', contentRoute: '/todo' },
     openTab: vi.fn(),
     selectTab: vi.fn(),
@@ -50,6 +54,15 @@ vi.mock('@/desktop/localStoragePersistence', () => ({
   readCommittedLocalStorageValue: async (key: string) => localStorage.getItem(key),
   commitLocalStorageValue: (...args: unknown[]) => harness.commitStorage(...args),
 }))
+// The desktop queue shares the workbench's device and account controls.
+vi.mock('@/features/workbench/useWorkbench', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/features/workbench/useWorkbench')>()),
+  useWorkbench: () => ({ state: { devices: [], user: null } }),
+}))
+vi.mock('@/features/auth/useAuth', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/features/auth/useAuth')>()),
+  useAuth: () => ({ logout: vi.fn() }),
+}))
 vi.mock('@/hooks/useTranslation', () => ({ useTranslation: () => ({ t: harness.t }) }))
 vi.mock('@/features/workspace-tabs/workspaceTabsContextValue', async importOriginal => ({
   ...(await importOriginal<typeof import('@/features/workspace-tabs/workspaceTabsContextValue')>()),
@@ -64,6 +77,7 @@ vi.mock('@/desktop/windowFocus', () => ({
 }))
 vi.mock('@/lib/runtime-environment', () => ({
   isElectronRuntime: () => harness.desktop,
+  isDesktopRuntime: () => harness.desktop,
   getDesktopWindowLabel: () => 'main',
 }))
 
@@ -88,7 +102,8 @@ export function view(
   active = false,
   initialError?: Error,
   listed = true,
-  running = false
+  running = false,
+  previousTabId?: string
 ) {
   if (initialError) harness.transcript.mockRejectedValue(initialError)
   else harness.transcript.mockResolvedValue({ ...interactionTranscript(payload), running })
@@ -107,12 +122,14 @@ export function view(
     markRuntimeTaskRead: harness.read,
     refresh: harness.refresh,
   }
-  const tree = (taskSource: TaskSource, accountKey = 'test:1') => (
+  const tree = (taskSource: TaskSource, accountKey = 'test:1', hidden = false) => (
     <NotificationTaskContext.Provider value={{ taskSource }}>
       <RuntimeInteractionsProvider accountKey={accountKey}>
         {probe}
         <RuntimeInteractionNotice />
-        <RuntimeInteractionsPage active={active} />
+        <Activity mode={hidden ? 'hidden' : 'visible'}>
+          <RuntimeInteractionsPage active={active} previousTabId={previousTabId} />
+        </Activity>
       </RuntimeInteractionsProvider>
     </NotificationTaskContext.Provider>
   )
@@ -120,8 +137,8 @@ export function view(
   return {
     ...rendered,
     taskSource,
-    rerenderSource: (source: TaskSource, accountKey?: string) =>
-      rendered.rerender(tree(source, accountKey)),
+    rerenderSource: (source: TaskSource, accountKey?: string, hidden = false) =>
+      rendered.rerender(tree(source, accountKey, hidden)),
   }
 }
 

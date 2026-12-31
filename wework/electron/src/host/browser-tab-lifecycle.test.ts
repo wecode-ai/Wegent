@@ -21,6 +21,84 @@ import { loadBrowserRuntimeScript } from './browser-runtime-scripts.js'
 import { prepareSubtitles, SUBTITLE_MAX_BYTES } from './browser-subtitles.js'
 import { resolveOwner, routeLabel, tabActions } from './browser-tab-actions.js'
 import { BrowserTabDirectory, tabDocumentId, type BrowserTab } from './browser-tab-directory.js'
+import { BrowserOpenTargets } from './browser-open-targets.js'
+
+test('prefers the task pane over unrelated focus and releases hidden and replaced owners', () => {
+  const targets = new BrowserOpenTargets()
+  const main = {
+    baseLabel: 'workspace-browser-a',
+    surfaceId: 'main-task',
+    visible: true,
+    active: true,
+  }
+  const second = { ...main, surfaceId: 'detached-task', baseLabel: 'workspace-browser-b' }
+  targets.update('main', 'first', main)
+  targets.update('workspace-2', 'second', second)
+  expect(targets.resolve(second.baseLabel, 'main')?.surfaceId).toBe(second.surfaceId)
+  expect(targets.resolve('workspace-browser', 'main')?.surfaceId).toBe(main.surfaceId)
+  expect(targets.resolve('workspace-browser-new', 'workspace-2')?.surfaceId).toBe(main.surfaceId)
+  targets.focusedWindow = 'workspace-2'
+  targets.update('workspace-2', 'split', { ...second, baseLabel: main.baseLabel, active: false })
+  const split = targets.resolve(main.baseLabel)
+  expect(split?.surfaceId).toBe(second.surfaceId)
+  targets.update('workspace-2', 'second', { ...second, active: false, visible: false })
+  expect(targets.resolve(second.baseLabel, 'main')?.surfaceId).toBe(second.surfaceId)
+  targets.update('main', 'first', { ...main, baseLabel: second.baseLabel })
+  expect(targets.resolve(second.baseLabel, 'workspace-2')?.surfaceId).toBe(main.surfaceId)
+  targets.update('main', 'replacement', { ...main, surfaceId: 'replacement' })
+  targets.update('main', 'first', null)
+  expect(targets.resolve('workspace-browser', 'main')?.surfaceId).toBe('replacement')
+  expect(split?.surface.isClosed()).toBe(false)
+  targets.clearWindow('workspace-2')
+  expect(split?.surface.isClosed()).toBe(true)
+  expect(targets.resolve(main.baseLabel)?.surfaceId).toBe('replacement')
+  targets.clearWindow('main')
+  targets.update('popout-window', 'popout', main)
+  expect(targets.resolve(second.baseLabel, 'popout-window')).toBeUndefined()
+  expect(targets.resolve(main.baseLabel, 'popout-window')?.surfaceId).toBe(main.surfaceId)
+})
+
+test('only the last pane on a workbench surface cancels its pending opens', () => {
+  const targets = new BrowserOpenTargets()
+  const task = { baseLabel: 'workspace-browser-a', surfaceId: 'task', active: true, visible: true }
+  targets.update('main', 'first', task)
+  targets.update('main', 'split', { ...task, active: false, baseLabel: 'workspace-browser-b' })
+  targets.update('main', 'other', { ...task, surfaceId: 'other', active: false, visible: false })
+  const pending = targets.resolve(task.baseLabel)!.surface
+  targets.update('main', 'first', { ...task, active: false, visible: false })
+  targets.update('main', 'first', null)
+  expect(pending.isClosed()).toBe(false)
+  targets.update('main', 'split', null)
+  expect(pending.isClosed()).toBe(true)
+  expect(targets.resolve(task.baseLabel)?.surfaceId).toBe('other')
+})
+
+test('a reloaded window can reclaim tasks before its old registrations finish releasing', async () => {
+  const targets = new BrowserOpenTargets()
+  const task = {
+    baseLabel: 'workspace-browser-last',
+    surfaceId: 'old',
+    active: false,
+    visible: false,
+  }
+  for (let i = 0; i < 300; i++) {
+    targets.update('main', String(i), { ...task, baseLabel: 'workspace-browser-' + i })
+  }
+  targets.update('main', 'last', task)
+  targets.clearWindow('main')
+  expect(targets.resolve(task.baseLabel)).toBeUndefined()
+  targets.update('main', 'active', {
+    ...task,
+    baseLabel: 'workspace-browser-other',
+    surfaceId: 'other',
+    active: true,
+    visible: true,
+  })
+  targets.update('main', 'last', { ...task, surfaceId: 'new' })
+  expect(targets.resolve(task.baseLabel)?.surfaceId).toBe('new')
+  await new Promise<void>(resolve => setImmediate(resolve))
+  expect(targets.resolve(task.baseLabel)?.surfaceId).toBe('new')
+})
 
 function subtitlePage(href: string, document: object) {
   return async (options: Record<string, unknown>) => {

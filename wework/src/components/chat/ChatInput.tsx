@@ -1,3 +1,5 @@
+import { recordComponentRenderDiagnostic } from '@wegent/collaboration/conversation/conversationDiagnostics'
+import type { WorkbenchModelPicker } from '@/components/layout/WorkbenchHarnessSelector'
 import { appendConversationMentionContext } from '@/lib/conversation-mentions'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
 import {
@@ -14,11 +16,13 @@ import { buildRefinedPluginPrompt, buildTrialTemplatePrompt } from '@/features/p
 import type { PluginTrialRefinementRequest } from '@/features/plugins/usePluginTrialPromptRefinement'
 import { ReplyPredictionProvider } from '@/features/reply-predictions/ReplyPredictionProvider'
 import { requiresNewConversationForModelSwitch } from '@/features/workbench/runtimeModelSelection'
-import { WorkbenchContext } from '@/features/workbench/workbenchContexts'
+import { ComposerPreferencesContext } from '@/features/workbench/workbenchContexts'
 import { useIsMobile } from '@/hooks/useIsMobile'
 import { usePersistentModeEnabled } from '@/features/app-preferences/useAppPreferencesState'
 import {
   getDefaultModelOptions,
+  isAntigravityModel,
+  isAntigravityProviderId,
   isSameModelSelection,
   MODEL_SELECTION_OPTION,
   withPersistentMode,
@@ -46,6 +50,7 @@ import type {
   RuntimeContextUsage,
   RuntimeGoal,
   RuntimeGoalExecutionStatus,
+  RuntimeName,
   RuntimePlanEventPayload,
   RuntimeTaskAddress,
   RuntimeTaskInteractionStatus,
@@ -57,7 +62,7 @@ import type {
 import type { GuidanceWorkbenchMessage, QueuedWorkbenchMessage } from '@/types/workbench'
 import type { CodeCommentContext, WorkspaceFileApi, WorkspaceTarget } from '@/types/workspace-files'
 import { findRuntimeTask } from '@wegent/chat-core/runtime-task-lookup'
-import { ComposerErrorBanner } from '@wegent/collaboration/composer'
+import { applySwarmCommandPrefix, ComposerErrorBanner } from '@wegent/collaboration/composer'
 import { PluginTrialSelectionContext } from '@wegent/collaboration/composer/PluginTrialSelectionContext'
 import { PluginTrialTemplateStrip } from '@wegent/collaboration/composer/PluginTrialTemplateStrip'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
@@ -89,7 +94,10 @@ import type { ComposerFollowUpBehavior } from './composer/composerTextareaTypes'
 import { ConversationEventContext } from './composer/ConversationEventContext'
 import { ProjectChatComposer } from './composer/ProjectChatComposer'
 import { TaskPlanProgress } from './composer/TaskPlanProgress'
-import type { ComposerCloudMentionCandidate } from './composer/composerMentionCandidates'
+import type {
+  ComposerCloudMentionCandidate,
+  ComposerCloudMentionSource,
+} from './composer/composerMentionCandidates'
 import type {
   ComposerExternalMentionCandidate,
   ComposerExternalMentionSource,
@@ -98,6 +106,7 @@ import {
   RUNTIME_COMMAND_APPROVAL_OPTION,
   RUNTIME_PERMISSION_MODE_OPTION,
   restrictedRuntimePermissionModes,
+  runtimeCommandApprovalMode,
   runtimePermissionMode,
 } from '@wegent/chat-core/runtime-permission'
 import type { ComposerPermissionControls } from '@wegent/collaboration/controls'
@@ -120,6 +129,8 @@ export interface ProjectChatControls {
   supportsModelProviderSwitch?: boolean
   modelSwitchMode?: 'session'
   requiresNewSession?: boolean
+  pendingHandoffDraft?: boolean
+  pendingHandoffRuntime?: RuntimeName | null
   onSessionStartConfirmed?(model: UnifiedModel): void
   selectedModelOptions: ModelOptions
   permissionControls?: ComposerPermissionControls | null
@@ -224,6 +235,7 @@ export interface ChatInputProps {
   requireText?: boolean
   allowEmptySubmit?: boolean
   error?: string | null
+  errorAction?: ReactNode
   onDismissError?: () => void
   disabledReason?: string
   placeholder?: string
@@ -267,14 +279,14 @@ export interface ChatInputProps {
   onResumeQueueWithInput?: (
     valueOverride?: string,
     options?: ChatSubmitOptions
-  ) => void | Promise<void>
+  ) => boolean | void | Promise<boolean | void>
   onClearQueue?: () => void
   onCancelGuidanceMessage?: (id: string) => void
   onClearCodeComments?: () => void
   onOpenSkillFile?: (path: string) => void
   workspaceTarget?: WorkspaceTarget | null
   workspaceFileApi?: WorkspaceFileApi
-  cloudMentionCandidates?: ComposerCloudMentionCandidate[]
+  cloudMentionSource?: ComposerCloudMentionSource
   externalMentionCandidates?: ComposerExternalMentionSource
   mentionScope?: 'all' | 'external'
   cloudProjectCandidates?: ComposerCloudMentionCandidate[]
@@ -296,6 +308,7 @@ export interface ChatInputProps {
   projectWorkBarMiddleContext?: ReactNode
   projectWorkBarTrailingContext?: ReactNode
   projectWorkBarEndContext?: ReactNode
+  workbenchPicker?: WorkbenchModelPicker
   modelSelectorOverride?: ReactNode
   onCompactContext?: () => void | Promise<void>
   goal?: RuntimeGoal | null
@@ -330,6 +343,7 @@ export interface ChatSubmitOptions {
 interface PendingQueuedSend {
   valueOverride?: string
   options?: ChatSubmitOptions
+  swarmMode?: boolean
 }
 
 interface PendingModelSelection {
@@ -386,6 +400,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     requireText = false,
     allowEmptySubmit = false,
     error,
+    errorAction,
     onDismissError,
     disabledReason,
     placeholder,
@@ -428,7 +443,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     onOpenSkillFile,
     workspaceTarget,
     workspaceFileApi,
-    cloudMentionCandidates,
+    cloudMentionSource,
     externalMentionCandidates,
     mentionScope,
     conversationMentionSource,
@@ -452,6 +467,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     projectWorkBar,
     projectWorkBarTrailingContext,
     projectWorkBarEndContext,
+    workbenchPicker,
     modelSelectorOverride,
     onCompactContext,
     goal,
@@ -479,15 +495,16 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   },
   ref
 ) {
+  recordComponentRenderDiagnostic('chat-input')
   const { t } = useTranslation('common')
   const isMobile = useIsMobile()
   const persistentModeEnabled = usePersistentModeEnabled()
   const { t: tChat } = useTranslation('chat')
-  const workbench = useContext(WorkbenchContext)
-  const sendKey = workbench?.state?.user?.preferences?.send_key ?? 'enter'
+  const preferences = useContext(ComposerPreferencesContext)
+  const sendKey = preferences.send_key ?? 'enter'
   const followUpBehavior: ComposerFollowUpBehavior = isPersistentTurnActive
     ? 'send-only'
-    : (workbench?.state?.user?.preferences?.follow_up_behavior ?? 'queue')
+    : (preferences.follow_up_behavior ?? 'queue')
   const [pendingQueuedSend, setPendingQueuedSend] = useState<PendingQueuedSend | null>(null)
   const [queuedEdit, setQueuedEdit] = useState<{
     scope: string
@@ -502,9 +519,24 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     [sequenceSteps]
   )
   const activeQueuedEdit = queuedEdit?.scope === messageSequenceTarget?.scope ? queuedEdit : null
+  const swarmDraftRevisionRef = useRef(0)
+  const externalSetValueDepthRef = useRef(0)
+  const runExternalSetValue = (nextValue: string, selectionOffset?: number) => {
+    externalSetValueDepthRef.current += 1
+    try {
+      composerRef.current?.setValue(nextValue, selectionOffset)
+    } finally {
+      externalSetValueDepthRef.current -= 1
+    }
+  }
   const changeComposerValue = activeQueuedEdit
     ? (value: string) => setQueuedEdit(edit => (edit && !edit.saving ? { ...edit, value } : edit))
-    : onChange
+    : (nextValue: string) => {
+        if (externalSetValueDepthRef.current === 0) {
+          swarmDraftRevisionRef.current += 1
+        }
+        onChange(nextValue)
+      }
   const [pendingModelSelection, setPendingModelSelection] = useState<PendingModelSelection | null>(
     null
   )
@@ -525,8 +557,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
       focus: () => composerRef.current?.focus(),
       getValue: () => composerRef.current?.getValue() ?? value,
       insertReference: reference => composerRef.current?.insertReference(reference),
-      setValue: (nextValue, selectionOffset) =>
-        composerRef.current?.setValue(nextValue, selectionOffset),
+      setValue: (nextValue, selectionOffset) => runExternalSetValue(nextValue, selectionOffset),
     }),
     [value]
   )
@@ -632,6 +663,10 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     listLocalApps: async () => [],
   }
   const planModeActive = controls.selectedModelOptions.collaborationMode === 'plan'
+  const [swarmDraft, setSwarmDraft] = useState<{ scope: string | undefined; active: boolean }>({
+    scope: controls.scopeKey,
+    active: false,
+  })
   const clearSequenceDraft = useStableEvent(
     (scope: string, expected: string, ids: number[], revision: number) => {
       if (
@@ -656,13 +691,19 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   }, [projectPhrases, runtimeWork, projectId])
   const taskId = projectWork?.currentRuntimeTask?.taskId
   const deviceId = projectWork?.currentRuntimeTask?.deviceId
-  const quotaWait = useMemo(
-    () =>
-      deviceId && taskId
-        ? findRuntimeTask(runtimeWork, { deviceId, taskId })?.runtimeHandle?.quotaWait
-        : undefined,
+  const currentRuntimeTaskSummary = useMemo(
+    () => (deviceId && taskId ? findRuntimeTask(runtimeWork, { deviceId, taskId }) : undefined),
     [runtimeWork, deviceId, taskId]
   )
+  const quotaWait = currentRuntimeTaskSummary?.runtimeHandle?.quotaWait
+  const effectiveModel = controls.selectedModel ?? controls.activeModel ?? null
+  const isAntigravityTool = effectiveModel
+    ? isAntigravityModel(effectiveModel)
+    : projectWork?.currentRuntimeTask?.runtime === 'acp' &&
+      isAntigravityProviderId(
+        projectWork.currentRuntimeTask.runtimeHandle?.providerInstanceId ??
+          currentRuntimeTaskSummary?.runtimeHandle?.providerInstanceId
+      )
   const applyTrialTemplate = (template: PluginPathComponent) => {
     if (activeQueuedEdit?.saving) return
     const editor = composerRef.current
@@ -692,7 +733,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
       onOpenSkillFile,
       workspaceTarget,
       workspaceFileApi,
-      cloudMentionCandidates,
+      cloudMentionSource,
       externalMentionCandidates,
       mentionScope,
       getConversationMentionCandidates,
@@ -708,7 +749,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
       onOpenSkillFile,
       workspaceTarget,
       workspaceFileApi,
-      cloudMentionCandidates,
+      cloudMentionSource,
       externalMentionCandidates,
       mentionScope,
       getConversationMentionCandidates,
@@ -739,8 +780,18 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
 
   const availableMenu = sequenceMenu ?? messageSequence?.menu
   const editingQueuedStep = Boolean(activeQueuedEdit)
-  const draftEditorHidden =
-    hideDraftEditor || Boolean(messageSequence?.draftOpen && !editingQueuedStep)
+  const sequenceDraftOpen = Boolean(messageSequence?.draftOpen)
+  const canUseSwarmMode = isAntigravityTool && !sequenceDraftOpen
+  if (swarmDraft.active && (!canUseSwarmMode || swarmDraft.scope !== controls.scopeKey)) {
+    setSwarmDraft({ scope: controls.scopeKey, active: false })
+  }
+  const swarmModeActive =
+    canUseSwarmMode &&
+    !goalDraftActive &&
+    !planModeActive &&
+    swarmDraft.scope === controls.scopeKey &&
+    swarmDraft.active
+  const draftEditorHidden = hideDraftEditor || Boolean(sequenceDraftOpen && !editingQueuedStep)
   const draftEditorReady =
     !sequenceQueueOnly && !editingQueuedStep && !draftEditorHidden && !disabled
   useImperativeHandle(draftEditorReadyRef, () => draftEditorReady, [draftEditorReady])
@@ -750,15 +801,43 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     [availableMenu, editingQueuedStep]
   )
 
-  const handleSetPlanMode = () => {
+  const handleSetPlanMode = useStableEvent(() => {
+    swarmDraftRevisionRef.current += 1
     if (goalDraftActive) {
       onCancelGoalDraft?.()
     }
+    setSwarmDraft(current =>
+      current.active ? { scope: controls.scopeKey, active: false } : current
+    )
     controls.setSelectedModelOption('collaborationMode', 'plan')
-  }
-  const handleClearPlanMode = () => {
+  })
+  const handleClearPlanMode = useStableEvent(() => {
     controls.setSelectedModelOption('collaborationMode', 'default')
-  }
+  })
+  const handleSetSwarmMode = useStableEvent(() => {
+    swarmDraftRevisionRef.current += 1
+    if (goalDraftActive) {
+      onCancelGoalDraft?.()
+    }
+    if (planModeActive) {
+      controls.setSelectedModelOption('collaborationMode', 'default')
+    }
+    setSwarmDraft({ scope: controls.scopeKey, active: true })
+  })
+  const handleClearSwarmMode = useStableEvent(() => {
+    swarmDraftRevisionRef.current += 1
+    setSwarmDraft(current =>
+      current.active ? { scope: controls.scopeKey, active: false } : current
+    )
+  })
+  const handleSetGoalEvent = useStableEvent(() => {
+    swarmDraftRevisionRef.current += 1
+    setSwarmDraft(current =>
+      current.active ? { scope: controls.scopeKey, active: false } : current
+    )
+    onSetGoal?.()
+  })
+  const handleSetGoal = onSetGoal ? handleSetGoalEvent : undefined
   const handleCompactContext = useCallback(() => {
     void onSubmit('/compact')
   }, [onSubmit])
@@ -798,16 +877,17 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   const requestModelSelection = (model: UnifiedModel | null, options?: ModelOptions) => {
     if (controls.fixedModelName) return false
     const selectionChangesModel = !isSameModel(controls.selectedModel, model)
-    const continueInNewConversation =
-      (controls.modelSwitchMode === 'session' && Boolean(controls.requiresNewSession && model)) ||
-      requiresNewConversationForModelSwitch(
-        controls.activeModel,
-        model,
-        controls.activeModelSelection,
-        controls.activeModelProvider,
-        controls.supportsModelProviderSwitch,
-        projectWork?.currentRuntimeTask?.runtime
-      )
+    const continueInNewConversation = controls.pendingHandoffDraft
+      ? false
+      : (controls.modelSwitchMode === 'session' && Boolean(controls.requiresNewSession && model)) ||
+        requiresNewConversationForModelSwitch(
+          controls.activeModel,
+          model,
+          controls.activeModelSelection,
+          controls.activeModelProvider,
+          controls.supportsModelProviderSwitch,
+          projectWork?.currentRuntimeTask?.runtime
+        )
     if (
       (controls.modelSwitchMode === 'session' && continueInNewConversation) ||
       (selectionChangesModel &&
@@ -826,6 +906,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     applyModelSelection(model, options)
     return true
   }
+  const selectModel = useStableEvent(requestModelSelection, controls.scopeKey)
 
   const selectPersistentModel = useStableEvent((model: UnifiedModel) => {
     const current = isSameModelSelection(model, controls.selectedModel)
@@ -889,12 +970,83 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     controls.onModelSelectorOpenChange?.(false, 'dismiss')
   }
 
-  const supportedPermissionModes = restrictedRuntimePermissionModes(
-    controls.selectedModel ?? controls.activeModel
-  )
+  const pendingFullAccessOnlyHandoff =
+    controls.pendingHandoffRuntime === 'acp' || controls.pendingHandoffRuntime === 'claude_code'
+  const supportedPermissionModes = pendingFullAccessOnlyHandoff
+    ? (['full-access'] as const)
+    : restrictedRuntimePermissionModes(controls.selectedModel ?? controls.activeModel)
   const permissionMode =
     controls.permissionControls?.value ?? runtimePermissionMode(controls.selectedModelOptions)
   const unsupportedPermission = supportedPermissionModes?.includes(permissionMode) === false
+  const {
+    pendingHandoffRuntime: controlPendingHandoffRuntime,
+    permissionControls: controlPermissionControls,
+    selectedModelOptions: controlSelectedModelOptions,
+    setSelectedModelOption: controlSetSelectedModelOption,
+  } = controls
+  const effectivePermissionControls = useMemo<ComposerPermissionControls | null | undefined>(() => {
+    const fullAccessOnlyTarget =
+      controlPendingHandoffRuntime === 'acp' || controlPendingHandoffRuntime === 'claude_code'
+    if (!fullAccessOnlyTarget || controlPermissionControls === null) {
+      return controlPermissionControls
+    }
+    const base: ComposerPermissionControls = controlPermissionControls ?? {
+      value: runtimePermissionMode(controlSelectedModelOptions),
+      commandApproval: runtimeCommandApprovalMode(controlSelectedModelOptions),
+      onCommandApprovalChange: mode =>
+        controlSetSelectedModelOption(RUNTIME_COMMAND_APPROVAL_OPTION, mode),
+      onChange: (mode, approval) => {
+        if (approval) controlSetSelectedModelOption(RUNTIME_COMMAND_APPROVAL_OPTION, approval)
+        controlSetSelectedModelOption(RUNTIME_PERMISSION_MODE_OPTION, mode)
+      },
+    }
+    return {
+      ...base,
+      supportedModes: ['full-access'],
+    }
+  }, [
+    controlPendingHandoffRuntime,
+    controlPermissionControls,
+    controlSelectedModelOptions,
+    controlSetSelectedModelOption,
+  ])
+
+  const restoreSwarmOnRejection = (
+    result: boolean | void | Promise<boolean | void>,
+    submitScope: string | undefined,
+    submitRevision: number
+  ) => {
+    const restoreSwarmDraft = () => {
+      if (swarmDraftRevisionRef.current !== submitRevision) return
+      setSwarmDraft(current =>
+        current.scope === submitScope ? { scope: submitScope, active: true } : current
+      )
+    }
+    void Promise.resolve(result).then(accepted => {
+      if (accepted === false) restoreSwarmDraft()
+    }, restoreSwarmDraft)
+  }
+
+  const submitToHost = (
+    valueOverride: string | undefined,
+    options: ChatSubmitOptions | undefined,
+    useSwarmPrefix: boolean
+  ) => {
+    const submitScope = controls.scopeKey
+    const submitRevision = ++swarmDraftRevisionRef.current
+    const preparedValue = useSwarmPrefix
+      ? applySwarmCommandPrefix(valueOverride ?? value)
+      : valueOverride
+    if (useSwarmPrefix) {
+      setSwarmDraft({ scope: submitScope, active: false })
+    }
+    const result =
+      options === undefined ? onSubmit(preparedValue) : onSubmit(preparedValue, options)
+    if (useSwarmPrefix) {
+      restoreSwarmOnRejection(result, submitScope, submitRevision)
+    }
+    return result
+  }
 
   const handleSubmit = (valueOverride?: string, options?: ChatSubmitOptions) => {
     if (activeQueuedEdit) {
@@ -905,36 +1057,46 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     const submittedValue = (valueOverride ?? value).trim()
     if (isPersistentTurnActive) {
       // Cover all submission paths, including an expanded editor and alternate shortcuts.
-      void onSubmit(valueOverride, { guideWhenBusy: true })
+      void submitToHost(valueOverride, { guideWhenBusy: true }, swarmModeActive)
       return
     }
     if (queuePaused && queuedMessages.length > 0 && submittedValue) {
-      setPendingQueuedSend({ valueOverride, options })
+      setPendingQueuedSend({ valueOverride, options, swarmMode: swarmModeActive })
       return
     }
-    if (options === undefined) {
-      void onSubmit(valueOverride)
-      return
-    }
-    void onSubmit(valueOverride, options)
+    void submitToHost(valueOverride, options, swarmModeActive)
   }
 
   const sendWithQueue = (clearQueue: boolean) => {
     if (!pendingQueuedSend || unsupportedPermission) return
-    const { valueOverride, options } = pendingQueuedSend
+    const { valueOverride, options, swarmMode } = pendingQueuedSend
+    const useSwarmPrefix = Boolean(swarmMode && isAntigravityTool)
     setPendingQueuedSend(null)
     if (clearQueue) {
       onClearQueue?.()
-      void onSubmit(valueOverride, options)
+      void submitToHost(valueOverride, options, useSwarmPrefix)
       return
     }
     if (onResumeQueueWithInput) {
-      composerRef.current?.setValue('', 0)
+      const submitScope = controls.scopeKey
+      const submitRevision = ++swarmDraftRevisionRef.current
+      const preparedValue = useSwarmPrefix
+        ? applySwarmCommandPrefix(valueOverride ?? value)
+        : valueOverride
+      if (useSwarmPrefix) {
+        setSwarmDraft({ scope: submitScope, active: false })
+      }
+      runExternalSetValue('', 0)
       onChange('')
-      void onResumeQueueWithInput(valueOverride, options)
+      const result = onResumeQueueWithInput(preparedValue, options)
+      if (useSwarmPrefix) {
+        restoreSwarmOnRejection(result, submitScope, submitRevision)
+      }
       return
     }
-    void Promise.resolve(onSubmit(valueOverride, options)).finally(() => onResumeQueue?.())
+    void Promise.resolve(submitToHost(valueOverride, options, useSwarmPrefix)).finally(() =>
+      onResumeQueue?.()
+    )
   }
 
   const composerProps = {
@@ -983,6 +1145,8 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   const dismissError = unsupportedPermission
     ? undefined
     : (controls.permissionError?.dismiss ?? onDismissError)
+  // The action belongs to the supplied error, not to a permission error shown in its place.
+  const bannerAction = unsupportedPermission || controls.permissionError ? undefined : errorAction
   const errorBanner = (
     <ComposerErrorBanner
       error={
@@ -991,18 +1155,23 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
           : (controls.permissionError?.message ?? error)
       }
       action={
-        dismissError && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            className="h-11 w-11 shrink-0 text-current md:h-7 md:w-7"
-            aria-label={t('workbench.dismiss_composer_error')}
-            data-testid="dismiss-chat-input-error"
-            onClick={dismissError}
-          >
-            <X className="h-4 w-4" aria-hidden="true" />
-          </Button>
+        (bannerAction || dismissError) && (
+          <>
+            {bannerAction}
+            {dismissError && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="h-11 w-11 shrink-0 text-current md:h-7 md:w-7"
+                aria-label={t('workbench.dismiss_composer_error')}
+                data-testid="dismiss-chat-input-error"
+                onClick={dismissError}
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </Button>
+            )}
+          </>
         )
       }
     />
@@ -1159,7 +1328,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             selectedModel={controls.selectedModel}
             activeModel={controls.activeModel}
             selectedModelOptions={controls.selectedModelOptions}
-            permissionControls={controls.permissionControls}
+            permissionControls={effectivePermissionControls}
             parallelSelection={controls.parallelSelection}
             modelSelectorOpenSignal={controls.modelSelectorOpenSignal}
             onModelSelectorOpenChange={controls.onModelSelectorOpenChange}
@@ -1174,8 +1343,8 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             onDismissAttachmentError={controls.dismissAttachmentError}
             contextUsage={controls.contextUsage}
             runtimeTokenMetricsAddress={runtimeTokenMetricsAddress}
-            onSelectModel={model => requestModelSelection(model)}
-            onSelectModelAndOptions={requestModelSelection}
+            onSelectModel={selectModel}
+            onSelectModelAndOptions={selectModel}
             onSelectModelOption={controls.setSelectedModelOption}
             onBlockedModelSelect={controls.onBlockedModelSelect}
             onFileSelect={files => {
@@ -1184,7 +1353,10 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             planModeActive={planModeActive}
             onSetPlanMode={handleSetPlanMode}
             onClearPlanMode={handleClearPlanMode}
-            onSetGoal={onSetGoal}
+            swarmModeActive={swarmModeActive}
+            onSetSwarmMode={canUseSwarmMode ? handleSetSwarmMode : undefined}
+            onClearSwarmMode={handleClearSwarmMode}
+            onSetGoal={handleSetGoal}
             onConfigureSupervisor={onConfigureSupervisor}
             supervisorEnabled={supervisorEnabled}
             supervisorPending={supervisorPending}
@@ -1224,6 +1396,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             projectWorkBar={projectWorkBar}
             projectWorkBarTrailingContext={projectWorkBarTrailingContext}
             projectWorkBarEndContext={projectWorkBarEndContext}
+            workbenchPicker={workbenchPicker}
             modelSelectorOverride={fixedModel ?? modelSelectorOverride}
             modelSelectorEmptyState={controls.modelSelectorEmptyState}
             modelSelectorCatalogNotice={controls.modelSelectorCatalogNotice}
@@ -1356,7 +1529,10 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
           planModeActive={planModeActive}
           onSetPlanMode={handleSetPlanMode}
           onClearPlanMode={handleClearPlanMode}
-          onSetGoal={onSetGoal}
+          swarmModeActive={swarmModeActive}
+          onSetSwarmMode={canUseSwarmMode ? handleSetSwarmMode : undefined}
+          onClearSwarmMode={handleClearSwarmMode}
+          onSetGoal={handleSetGoal}
           goalDraftActive={goalDraftActive}
           onCancelGoalDraft={onCancelGoalDraft}
           onRemoveAttachment={attachmentId => {
@@ -1369,11 +1545,9 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
           selectedModel={controls.selectedModel}
           activeModel={controls.activeModel}
           selectedModelOptions={controls.selectedModelOptions}
-          permissionControls={controls.permissionControls}
-          onSelectModel={model => requestModelSelection(model)}
-          onSelectModelAndOptions={
-            controls.setSelectedModelAndOptions ? requestModelSelection : undefined
-          }
+          permissionControls={effectivePermissionControls}
+          onSelectModel={selectModel}
+          onSelectModelAndOptions={controls.setSelectedModelAndOptions ? selectModel : undefined}
           onSelectModelOption={controls.setSelectedModelOption}
           onBlockedModelSelect={controls.onBlockedModelSelect}
           isModelSelectionReady={controls.isModelSelectionReady ?? true}

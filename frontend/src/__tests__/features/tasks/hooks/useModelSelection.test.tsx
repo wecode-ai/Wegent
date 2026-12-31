@@ -7,6 +7,7 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import { modelApis } from '@/apis/models'
 import {
   DEFAULT_MODEL_NAME,
+  allBotsHavePredefinedModel,
   useModelSelection,
   unifiedToModel,
   type Model,
@@ -247,6 +248,53 @@ describe('useModelSelection', () => {
     expect(result.current.forceOverride).toBe(false)
   })
 
+  it('keeps a fixed cloud default server-side even with an unrelated catalog model', async () => {
+    const selectedTeam: TeamWithBotDetails = {
+      ...mockTeam,
+      bots: [
+        {
+          bot_id: 1,
+          bot_prompt: '',
+          bot: {
+            execution_policy: { mode: 'user_select' },
+            model_policy: {
+              mode: 'fixed',
+              model: {
+                runtime: 'codex',
+                source: 'cloud',
+                provider: 'openai',
+                model_id: 'chat',
+                cloud_model: {
+                  type: 'group',
+                  namespace: 'team',
+                  resource_user_id: 42,
+                  name: 'chosen',
+                },
+              },
+            },
+          },
+        },
+      ],
+    }
+    ;(modelApis.getUnifiedModels as jest.Mock).mockResolvedValueOnce({ data: [mockModel] })
+    const { result } = renderHook(() =>
+      useModelSelection({ teamId: 1, taskId: null, selectedTeam })
+    )
+    await waitFor(() => expect(result.current.isLoading).toBe(false))
+    expect(result.current.showDefaultOption).toBe(true)
+    expect(result.current.isModelRequired).toBe(false)
+    expect(result.current.selectedModel?.name).toBe(DEFAULT_MODEL_NAME)
+    expect(result.current.getDisplayText()).toBe('chosen')
+    const [member] = selectedTeam.bots!
+    expect(
+      allBotsHavePredefinedModel({
+        ...selectedTeam,
+        bots: [{ ...member, bot: { ...member.bot, has_legacy_model_ref: true } }],
+      })
+    ).toBe(false)
+    expect(result.current.forceOverride).toBe(false)
+  })
+
   it('resolves the concrete bot preset model from bot config', async () => {
     ;(getModelFromConfig as jest.Mock).mockReturnValue(mockAdvancedModel.name)
     ;(getModelTypeFromConfig as jest.Mock).mockReturnValue(mockAdvancedModel.type)
@@ -372,6 +420,172 @@ describe('useModelSelection', () => {
       expect(result.current.selectedModel).toEqual(expect.objectContaining(mockModel))
     })
     expect(result.current.forceOverride).toBe(false)
+  })
+
+  it('restores the bound video model when task-detail team reports the wrong bind_model_type', async () => {
+    const seedance20: Model = {
+      name: 'Seedance-2.0',
+      displayName: 'Seedance 2.0',
+      provider: 'seedance',
+      modelId: 'doubao-seedance-2-0-260128',
+      type: 'public',
+      namespace: 'default',
+    }
+    const seedance26: Model = {
+      name: 'Seedance-2.6',
+      displayName: 'Seedance 2.6',
+      provider: 'seedance',
+      modelId: 'Doubao-Seedance-2.6-261215',
+      type: 'public',
+      namespace: 'default',
+    }
+    ;(getModelFromConfig as jest.Mock).mockReturnValue(seedance26.name)
+    ;(getModelTypeFromConfig as jest.Mock).mockReturnValue('user')
+    const teamWithMislabelledPublicModel: TeamWithBotDetails = {
+      ...mockTeam,
+      bots: [
+        {
+          bot_id: 1,
+          bot_prompt: '',
+          bot: {
+            agent_config: {
+              bind_model: seedance26.name,
+              bind_model_type: 'user',
+            },
+          },
+        },
+      ],
+    }
+    const modelLoad = mockDeferredModelsLoad([seedance20, seedance26])
+
+    const { result } = renderHook(() =>
+      useModelSelection({
+        teamId: teamWithMislabelledPublicModel.id,
+        taskId: 100,
+        selectedTeam: teamWithMislabelledPublicModel,
+        modelCategoryType: 'video',
+      })
+    )
+
+    await modelLoad.resolve()
+
+    await waitFor(() => {
+      expect(result.current.selectedModel).toEqual(expect.objectContaining(seedance26))
+    })
+  })
+
+  it('restores the configured public model when its name collides with a user model', async () => {
+    const userSeedance26: Model = {
+      name: 'Seedance-2.6',
+      displayName: 'Seedance 2.6',
+      provider: 'seedance',
+      modelId: 'user-seedance-2-6',
+      type: 'user',
+      namespace: 'default',
+    }
+    const publicSeedance26: Model = {
+      name: 'Seedance-2.6',
+      displayName: 'Seedance 2.6',
+      provider: 'seedance',
+      modelId: 'Doubao-Seedance-2.6-261215',
+      type: 'public',
+      namespace: 'default',
+    }
+    ;(getModelFromConfig as jest.Mock).mockReturnValue(publicSeedance26.name)
+    ;(getModelTypeFromConfig as jest.Mock).mockReturnValue('public')
+    ;(getModelNamespaceFromConfig as jest.Mock).mockReturnValue('default')
+    const teamBindingPublicModel: TeamWithBotDetails = {
+      ...mockTeam,
+      bots: [
+        {
+          bot_id: 1,
+          bot_prompt: '',
+          bot: {
+            agent_config: {
+              bind_model: publicSeedance26.name,
+              bind_model_type: 'public',
+            },
+          },
+        },
+      ],
+    }
+    // The catalog lists user models before public models for the same name.
+    const modelLoad = mockDeferredModelsLoad([userSeedance26, publicSeedance26])
+
+    const { result } = renderHook(() =>
+      useModelSelection({
+        teamId: teamBindingPublicModel.id,
+        taskId: 100,
+        taskModelId: publicSeedance26.name,
+        selectedTeam: teamBindingPublicModel,
+        modelCategoryType: 'video',
+      })
+    )
+
+    await modelLoad.resolve()
+
+    await waitFor(() => {
+      expect(result.current.selectedModel).toEqual(expect.objectContaining(publicSeedance26))
+    })
+    expect(result.current.selectedModel?.type).toBe('public')
+    expect(result.current.selectedModel?.modelId).toBe(publicSeedance26.modelId)
+  })
+
+  it('restores the recorded override model type instead of the bot binding on a name collision', async () => {
+    const userSeedance26: Model = {
+      name: 'Seedance-2.6',
+      displayName: 'Seedance 2.6',
+      provider: 'seedance',
+      modelId: 'user-seedance-2-6',
+      type: 'user',
+      namespace: 'default',
+    }
+    const publicSeedance26: Model = {
+      name: 'Seedance-2.6',
+      displayName: 'Seedance 2.6',
+      provider: 'seedance',
+      modelId: 'Doubao-Seedance-2.6-261215',
+      type: 'public',
+      namespace: 'default',
+    }
+    ;(getModelFromConfig as jest.Mock).mockReturnValue(userSeedance26.name)
+    ;(getModelTypeFromConfig as jest.Mock).mockReturnValue('public')
+    ;(getModelNamespaceFromConfig as jest.Mock).mockReturnValue('default')
+    const teamBindingPublicModel: TeamWithBotDetails = {
+      ...mockTeam,
+      bots: [
+        {
+          bot_id: 1,
+          bot_prompt: '',
+          bot: {
+            agent_config: {
+              bind_model: publicSeedance26.name,
+              bind_model_type: 'public',
+            },
+          },
+        },
+      ],
+    }
+    const modelLoad = mockDeferredModelsLoad([publicSeedance26, userSeedance26])
+
+    const { result } = renderHook(() =>
+      useModelSelection({
+        teamId: teamBindingPublicModel.id,
+        taskId: 100,
+        taskModelId: userSeedance26.name,
+        taskModelType: 'user',
+        selectedTeam: teamBindingPublicModel,
+        modelCategoryType: 'video',
+      })
+    )
+
+    await modelLoad.resolve()
+
+    await waitFor(() => {
+      expect(result.current.selectedModel).toEqual(expect.objectContaining(userSeedance26))
+    })
+    expect(result.current.selectedModel?.type).toBe('user')
+    expect(result.current.selectedModel?.modelId).toBe(userSeedance26.modelId)
   })
 
   it('selects the first available image model instead of the chat default option', async () => {

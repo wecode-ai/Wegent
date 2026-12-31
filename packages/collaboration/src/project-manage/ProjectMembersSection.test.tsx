@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { act, createRef } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setupTestRoot } from '../test/setupTestRoot'
+import { describe, expect, it, vi } from 'vitest'
 import { createCollaborationTranslator } from '../i18n'
 import { ProjectMembersSection } from './ProjectMembersSection'
 import type { ProjectManageHost, ProjectManageMember, ProjectManageProject } from './types'
@@ -67,18 +67,7 @@ function makeController(members = [inherited, direct]) {
 }
 
 describe('Project member settings presentation', () => {
-  let root: Root
-  let container: HTMLDivElement
-  beforeEach(() => {
-    globalThis.IS_REACT_ACT_ENVIRONMENT = true
-    container = document.createElement('div')
-    document.body.append(container)
-    root = createRoot(container)
-  })
-  afterEach(async () => {
-    await act(async () => root.unmount())
-    container.remove()
-  })
+  const view = setupTestRoot()
   async function render(
     options: {
       members?: ProjectManageMember[]
@@ -111,7 +100,7 @@ describe('Project member settings presentation', () => {
     }
     const onMembershipModeChange = vi.fn()
     await act(async () =>
-      root.render(
+      view.root.render(
         <ProjectMembersSection
           project={options.project ?? project}
           host={host}
@@ -125,7 +114,7 @@ describe('Project member settings presentation', () => {
     return { controller, onMembershipModeChange }
   }
   function find<T extends HTMLElement = HTMLElement>(id: string) {
-    return container.querySelector<T>(`[data-testid="${id}"]`)!
+    return view.container.querySelector<T>(`[data-testid="${id}"]`)!
   }
 
   it('keeps each member in five cells, with a separate localized role and named source', async () => {

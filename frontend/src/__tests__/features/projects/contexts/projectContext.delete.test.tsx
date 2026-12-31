@@ -56,11 +56,7 @@ jest.mock('@/hooks/use-toast', () => ({
   }),
 }))
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-  }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 jest.mock('@/lib/runtime-config', () => ({
   getApiBaseUrl: () => '/api',
@@ -284,17 +280,21 @@ describe('ProjectContext delete project behavior', () => {
 
     fireEvent.click(screen.getByText('toggle project'))
     await waitFor(() => {
-      expect(mockedProjectApis.updateProject).toHaveBeenLastCalledWith(42, {
-        is_expanded: false,
-      })
+      expect(mockedProjectApis.updateProject).toHaveBeenLastCalledWith(
+        42,
+        { is_expanded: false },
+        { includeTaskCount: false }
+      )
       expect(screen.getByTestId('project-expansion-state')).toHaveTextContent('collapsed')
     })
 
     fireEvent.click(screen.getByText('toggle project'))
     await waitFor(() => {
-      expect(mockedProjectApis.updateProject).toHaveBeenLastCalledWith(42, {
-        is_expanded: true,
-      })
+      expect(mockedProjectApis.updateProject).toHaveBeenLastCalledWith(
+        42,
+        { is_expanded: true },
+        { includeTaskCount: false }
+      )
       expect(screen.getByTestId('project-expansion-state')).toHaveTextContent('expanded')
     })
 

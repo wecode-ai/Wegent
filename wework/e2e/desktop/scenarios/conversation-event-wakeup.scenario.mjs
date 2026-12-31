@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { createMergeStory } from '../modules/conversation-event-merge.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import {
   CONVERSATION_EVENT_PROVIDER as PROVIDER,
@@ -67,6 +68,7 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
     captureScreenshot,
     restartDesktopApp,
   } = options
+  let mergeStory
   let active = false
   let phase = 'ordinary'
   let modelRequests = 0
@@ -423,7 +425,14 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
         ? { WEWORK_E2E_CONTROL_MCP_IDLE_TTL_MS: String(CONTROL_MCP_IDLE_TTL_MS) }
         : {}),
     },
-    prepareApp: context => source.prepareApp(context, [failedChecks]),
+    async prepareApp(context) {
+      await source.prepareApp(context, [failedChecks])
+      // The real gh transport fixture uses Unix sockets on macOS and a TLS proxy on Linux.
+      if (options.checkpoint === 'conversation-event-wakeup' && process.platform !== 'win32') {
+        mergeStory = await createMergeStory({ ...options, rpc }, MARKER + '_merge')
+        await mergeStory.prepareApp(context)
+      }
+    },
     async handleHttp(request, response, url) {
       if (
         !active ||
@@ -493,7 +502,9 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
         ? [assistantMessage('The queued message ran after the subscribed Goal.')]
         : phase === 'resumed_goal_seed'
           ? [assistantMessage('Ready to resume a Goal.')]
-          : modelEvents(body, phase)
+          : phase === 'merge'
+            ? mergeStory.respond(body)
+            : modelEvents(body, phase)
       const goalCompletion =
         phase === 'goal' &&
         modelOutput.find(({ item }) =>
@@ -1099,6 +1110,8 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
           if (phase === 'workflow') await verifyWorkflowReplay(control, getTask, match)
         }
         const restrictedCodexTaskId = await verifyRestrictedCodexEventWakeup(control)
+        phase = 'merge'
+        const githubProtocolWakeups = await mergeStory?.verify(control)
         await writeFile(
           join(resultDir, 'conversation-event-evidence.json'),
           JSON.stringify(
@@ -1107,6 +1120,7 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
               phases: [...completed],
               taskId: originalAddress.taskId,
               restrictedCodexTaskId,
+              githubProtocolWakeups,
               cancellationEvidence,
             },
             null,
@@ -1121,6 +1135,7 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
     cleanup() {
       releaseBusy()
       human.release()
+      return mergeStory?.cleanup()
     },
     diagnostics() {
       return { phase, modelRequests, questionOutput }

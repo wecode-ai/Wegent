@@ -1,5 +1,6 @@
 import { useActivePaneDiagnostics } from '@/components/layout/activePaneDiagnostics'
 import type { ScrollableMessageAreaProps } from '@wegent/collaboration/conversation'
+import type { ChatInputHandle } from '@/components/chat/ChatInput'
 import { PersonalPipelineConfirmation } from '@/components/chat/PersonalPipelineConfirmation'
 import { standInConversationTaskId, type StandInConversationScope } from '@/api/personalStandIn'
 import { useWorkbenchTaskReminders } from '@/features/workbench/runtimeTaskReminders'
@@ -30,6 +31,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { localRuntimeAttachments } from '@/lib/runtime-attachments'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
 import { getUnambiguousWorkbenchDeviceAliases } from '@/lib/workbench-device'
+import { findRuntimeProvider, getRuntimeProviderByShell } from '@/providers'
 import { createStandInOpenedReceipt } from '@/telemetry/standInOpenedReceipt'
 import { modelSelectionFromRuntimeHandle } from '@/features/workbench/runtimeContextUsage'
 import type { ModelSelectionConfig, RuntimeTaskAddress, RuntimeTaskSummary } from '@/types/api'
@@ -39,6 +41,11 @@ import {
   subscribeIdleResource,
 } from '@wegent/chat-core/async-resource'
 import type { WorkspaceStandInSettings } from '@wegent/collaboration'
+import {
+  ComposerContextButton,
+  extractComposerMarkdownSummary,
+} from '@wegent/collaboration/composer'
+import { parseComposerMentions } from '@wegent/collaboration/composer/composerMentions'
 import { composerIconActionDensity } from '@wegent/collaboration/controls/recipes'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { LayoutGrid } from 'lucide-react'
@@ -46,6 +53,7 @@ import {
   useCallback,
   useContext,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -62,6 +70,21 @@ import { StandInDelegatedWork } from './StandInDelegatedWork'
 import { StandInDelegationPopover, type StandInDelegationTasks } from './StandInDelegationPopover'
 import type { ExternalProjectDirectory } from './standInExternalApproval'
 import { useStandInConversationModel } from './useStandInConversationModel'
+
+// Only the typed message belongs in a schedule. Omit context chips and link destinations.
+function scheduleDraftText(draft: string) {
+  const parts: string[] = []
+  let offset = 0
+  for (const mention of parseComposerMentions(draft)) {
+    parts.push(draft.slice(offset, mention.start))
+    offset = mention.end
+  }
+  parts.push(draft.slice(offset))
+  return extractComposerMarkdownSummary(parts.join(''))
+    .segments.map(segment => (segment.kind === 'link' ? segment.label : segment.text))
+    .join('')
+    .trim()
+}
 
 export function StandInConversation({
   externalProjects,
@@ -82,6 +105,7 @@ export function StandInConversation({
   showTemplates,
   onSubmitWhileTemplatesOpen,
   onOpenTemplates,
+  onSchedule,
   delegationPopover,
   delegationTasks,
   renderDetails,
@@ -89,6 +113,7 @@ export function StandInConversation({
   services,
   scope,
   definition,
+  shellType,
   roleStopped,
   stoppedActions,
   readOnly: deviceReadOnly = false,
@@ -111,6 +136,7 @@ export function StandInConversation({
   showTemplates?: boolean
   onSubmitWhileTemplatesOpen?(): void
   onOpenTemplates?(trigger: HTMLElement, expanded: boolean): void
+  onSchedule?(text: string): void
   delegationPopover?: { anchor: HTMLElement; onClose(): void }
   delegationTasks?: StandInDelegationTasks
   renderDetails?(activeBranches: ReturnType<typeof activeStandInBranchRows>): ReactNode
@@ -118,6 +144,8 @@ export function StandInConversation({
   services?: WorkbenchServices
   scope?: StandInConversationScope
   definition?: PersonalAssistantDefinition
+  /** Execution tool of the assistant that runs this conversation. */
+  shellType?: string
   readOnly?: boolean
   roleStopped?: boolean
   stoppedActions?: ReactNode
@@ -126,6 +154,8 @@ export function StandInConversation({
   const [recordOpened] = useState(createStandInOpenedReceipt)
   const openedIdentity = roleId ? 'role' : 'primary'
   const readOnly = deviceReadOnly || Boolean(roleStopped)
+  const editor = useRef<ChatInputHandle>(null)
+  const schedule = !scope && !readOnly ? onSchedule : undefined
   const { t } = useTranslation('common')
   const identityTaskId = standInConversationTaskId(userId, roleId, scope)
   const workbench = useContext(WorkbenchContext)
@@ -155,8 +185,11 @@ export function StandInConversation({
   const { items: taskReminderItems } = useWorkbenchTaskReminders()
   const isSharedConversation = Boolean(scope?.startsWith('shared:'))
   const isPrimaryConversation = !scope && !roleId
-  const showModelSelector =
-    scope === 'collaboration' || isSharedConversation || (isPrimaryConversation && !settings?.model)
+  // Without a saved profile model the conversation owns its model. Resolve it from the assistant's
+  // device: the workbench catalog follows whichever project the main workspace has selected.
+  const showModelSelector = scope === 'collaboration' || isSharedConversation || !settings?.model
+  const ownsConversationModel =
+    showModelSelector && scope !== 'collaboration' && !isPrimaryConversation
   const devices = workbench?.state.devices
   const aliases = useMemo(() => getUnambiguousWorkbenchDeviceAliases(devices ?? []), [devices])
   const chatStream = (services ?? workbench?.services)?.chatStream
@@ -238,7 +271,11 @@ export function StandInConversation({
     sameConversationActiveModelState
   )
   const persistedModelSelection = confirmedActiveModel?.selection ?? null
-  const hasComposerModel = showModelSelector || Boolean(settings?.model)
+  // Only the primary assistant can switch tools; the Executor rejects other tools' models here.
+  const boundRuntime =
+    ownsConversationModel && !isSharedConversation
+      ? (findRuntimeProvider(address?.runtime) ?? getRuntimeProviderByShell(shellType))?.id
+      : undefined
   const modelControls = useStandInConversationModel(
     services ?? workbench?.services,
     {
@@ -248,16 +285,21 @@ export function StandInConversation({
       prompt: '',
       version: 0,
     },
-    active && !readOnly && hasComposerModel,
-    isSharedConversation
+    active && !readOnly,
+    ownsConversationModel
       ? { conversationKey: identityTaskId, selection: persistedModelSelection }
       : undefined,
     address || !showModelSelector
       ? (persistedModelSelection?.options?.providerInstanceId ?? settings?.model?.provider ?? null)
-      : null
+      : null,
+    boundRuntime
   )
-  const baseConversationModelControls =
-    !showModelSelector && modelControls.unavailable
+  // The Executor resolves an untouched default itself, including an agent's fixed model.
+  const executorChoosesModel =
+    ownsConversationModel && !isSharedConversation && modelControls.usesDefaultModel
+  const baseConversationModelControls = executorChoosesModel
+    ? { ...modelControls, unavailable: false, loading: Boolean(address) && modelControls.loading }
+    : !showModelSelector && modelControls.unavailable
       ? {
           ...modelControls,
           unavailableReason: undefined,
@@ -273,6 +315,7 @@ export function StandInConversation({
             error: t('standIn.errors.model_unavailable'),
           }
         : modelControls
+  const sendsModel = showModelSelector && !executorChoosesModel
   const conversationModelControls = confirmedActiveModel
     ? { ...baseConversationModelControls, confirmedActiveModel }
     : baseConversationModelControls
@@ -431,28 +474,42 @@ export function StandInConversation({
         renderStarter={readOnly ? undefined : templates}
         starterOpen={showTemplates}
         onValidSubmit={showTemplates ? onSubmitWhileTemplatesOpen : undefined}
+        assistantEditorRef={editor}
         renderComposerToolbarLeading={expanded =>
-          onOpenTemplates && (
-            <Tooltip
-              label={t(
-                expanded ? 'standIn.welcome.collapse_templates' : 'standIn.welcome.templates'
+          (onOpenTemplates || schedule) && (
+            <>
+              {onOpenTemplates && (
+                <Tooltip
+                  label={t(
+                    expanded ? 'standIn.welcome.collapse_templates' : 'standIn.welcome.templates'
+                  )}
+                >
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className={composerIconActionDensity + ' aria-expanded:bg-muted'}
+                    data-testid="stand-in-chat-templates"
+                    aria-label={t(
+                      expanded ? 'standIn.welcome.collapse_templates' : 'standIn.welcome.templates'
+                    )}
+                    aria-expanded={expanded}
+                    onClick={event => onOpenTemplates(event.currentTarget, expanded)}
+                  >
+                    <LayoutGrid aria-hidden="true" className="size-4" />
+                  </Button>
+                </Tooltip>
               )}
-            >
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                className={composerIconActionDensity + ' aria-expanded:bg-muted'}
-                data-testid="stand-in-chat-templates"
-                aria-label={t(
-                  expanded ? 'standIn.welcome.collapse_templates' : 'standIn.welcome.templates'
-                )}
-                aria-expanded={expanded}
-                onClick={event => onOpenTemplates(event.currentTarget, expanded)}
-              >
-                <LayoutGrid aria-hidden="true" className="size-4" />
-              </Button>
-            </Tooltip>
+              {schedule && (
+                <ComposerContextButton
+                  className="shrink-0 whitespace-nowrap"
+                  data-testid="stand-in-schedule-create"
+                  onClick={() => schedule(scheduleDraftText(editor.current?.getValue() ?? ''))}
+                >
+                  {t('standIn.workspace.schedule_setup')}
+                </ComposerContextButton>
+              )}
+            </>
           )
         }
         renderActivityResult={
@@ -494,10 +551,7 @@ export function StandInConversation({
         showModelSelector={showModelSelector}
         composerHeader={
           <>
-            {!showModelSelector &&
-            hasComposerModel &&
-            modelControls.unavailable &&
-            !modelControls.loading ? (
+            {!showModelSelector && modelControls.unavailable && !modelControls.loading ? (
               <Button
                 type="button"
                 variant="ghost"
@@ -520,7 +574,7 @@ export function StandInConversation({
           definition ? { assistantPrompt: definition.ghost.spec.systemPrompt } : undefined
         }
         allowMessagesDuringApproval
-        modelControls={hasComposerModel ? conversationModelControls : undefined}
+        modelControls={conversationModelControls}
         expanded
         active={active}
         searchActive={searchActive}
@@ -559,8 +613,8 @@ export function StandInConversation({
           }
           try {
             const result = await api.conversation(userId, deviceId, message, roleId, {
-              ...(showModelSelector ? options.executionModel : {}),
-              ...(showModelSelector && modelControls.selectedIdentity
+              ...(sendsModel ? options.executionModel : {}),
+              ...(sendsModel && modelControls.selectedIdentity
                 ? { runnerModel: modelControls.selectedIdentity }
                 : {}),
               ...(scope ? { conversationScope: scope } : {}),

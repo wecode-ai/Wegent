@@ -2,6 +2,7 @@
 
 @import './content-themes.css';
 @import './wework-theme.css';
+@import './desktop-text.css';
 @import './dsh-voice-input.css';
 @import '../components/common/SteppedDotSpinner.css';
 
@@ -87,10 +88,42 @@
     --dsw-focus-ring-color: transparent;
     --tw-ring-color: rgb(var(--color-focus));
   }
+
+  /* The property chip draws the keyboard outline around its trigger. */
+  :where(html:not([data-input-modality='pointer']))
+    .desktop-issue-property-chip
+    button.desktop-issue-property-trigger:focus-visible {
+    --dsw-focus-ring-color: transparent;
+  }
+
+  /* The wrapper owns keyboard focus for the whole field, including its icon. */
+  :where(html:not([data-input-modality='pointer']))
+    :is(.keyboard\:focus-within\:ring-2, .focus-within\:ring-2):has(
+      > input.outline-none:focus-visible
+    ) {
+    --tw-ring-color: rgb(var(--color-focus));
+  }
+
+  :where(html:not([data-input-modality='pointer']))
+    :is(.keyboard\:focus-within\:ring-2, .focus-within\:ring-2)
+    > input.outline-none:focus-visible {
+    --dsw-focus-ring-color: transparent;
+    --tw-ring-color: transparent;
+  }
 }
 
-.electron-titlebar-drag-region {
-  -webkit-app-region: drag;
+/* Docked toolbars share the free space with their title. Stretch only the
+   title and its flex row so sibling controls stay outside native drag bounds. */
+.workspace-pane-header > header > div:has(> :is(h1, h2)),
+.workspace-pane-header > header :is(h1, h2) {
+  flex-grow: 1;
+  align-self: stretch;
+  align-content: center;
+}
+
+.electron-titlebar-drag-region,
+.workspace-pane-header > header :is(h1, h2) {
+  -webkit-app-region: var(--titlebar-drag, drag);
 }
 
 .electron-titlebar-interactive-region {
@@ -106,14 +139,15 @@ input.content-find-input:focus-visible {
 }
 
 /* Native drag regions intercept clicks even beneath renderer overlays. */
-body[data-wework-anchor-popover-open] .electron-titlebar-drag-region,
-body[data-wework-file-preview-open] .electron-titlebar-drag-region,
-body[data-wework-debug-panel-expanded] .electron-titlebar-drag-region,
-body[data-collaboration-modal-open] .electron-titlebar-drag-region {
-  -webkit-app-region: no-drag;
+body[data-wework-anchor-popover-open],
+body[data-wework-file-preview-open],
+body[data-wework-debug-panel-expanded],
+body[data-collaboration-modal-open] {
+  --titlebar-drag: no-drag;
 }
 
 /* Match task and collaboration navigation text in every appearance. */
+.workspace-view-navigation,
 .collaboration-platform-sidebar,
 .interaction-queue {
   --color-text-primary: var(--color-sidebar-text-primary);
@@ -130,8 +164,9 @@ body[data-collaboration-modal-open] .electron-titlebar-drag-region {
   background: transparent;
 }
 
-.wework-collaboration-desktop .collaboration-platform-sidebar {
+.wework-collaboration-desktop .collaboration-platform-sidebar.collaboration-platform-sidebar-full {
   height: 100%;
+  overflow-y: hidden;
   padding-inline: 0;
   padding-bottom: 0;
   background: transparent;
@@ -140,7 +175,7 @@ body[data-collaboration-modal-open] .electron-titlebar-drag-region {
 
 .wework-collaboration-desktop
   .collaboration-navigation-content
-  > :not(.collaboration-platform-sidebar-footer) {
+  > :is(.collaboration-platform-brand, .collaboration-management) {
   margin-inline: 8px;
 }
 
@@ -246,11 +281,6 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   --font-size-ui: 14px;
   --font-size-code: 12px;
   --font-weight-ui: 445;
-  --text-xs: 12px;
-  --text-2xs: 10px;
-  --text-sm: 13px;
-  --text-base: 14px;
-  --text-md: 15px;
   --text-lg: 16px;
   --text-xl: 28px;
   --text-2xl: 36px;
@@ -259,7 +289,6 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   --text-heading-sm: 18px;
   --text-heading-md: 20px;
   --text-heading-lg: 24px;
-  --text-market-title: 22px;
   --diffs-font-size: 12px;
   --appearance-contrast: 50;
   --radius: 0.5rem;
@@ -285,8 +314,57 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   color: color-mix(in srgb, rgb(var(--color-focus)) 80%, rgb(var(--color-text-primary)) 20%);
 }
 
+.workspace-view-strip {
+  box-shadow: inset 0 -1px rgb(var(--color-sidebar-text-primary) / 0.1);
+}
+
+.workspace-view-strip > .workspace-view-tab {
+  flex: 1 1 auto;
+}
+
+.workspace-view-tab > .sidebar-count-badge {
+  @apply min-w-0 px-0.5 leading-[18px];
+}
+
+/* The route host owns the moving line across panel changes. */
+.workspace-view-indicator {
+  @apply pointer-events-none absolute z-popover hidden h-0.5;
+}
+
+.workspace-route-host[data-view-sliding] > .workspace-view-indicator {
+  @apply flex justify-center;
+}
+
+.workspace-view-indicator::after,
+.workspace-view-tab[aria-selected='true']::after {
+  @apply h-0.5 w-8 shrink-0 bg-sidebar-text-primary;
+  content: '';
+}
+
+.workspace-view-tab[aria-selected='true']::after {
+  @apply pointer-events-none absolute bottom-0;
+}
+
+.workspace-route-host[data-view-sliding] .workspace-view-tab[aria-selected='true']::after {
+  display: none;
+}
+
+.workspace-view-tab[aria-selected='false']:hover::before {
+  @apply pointer-events-none absolute inset-1 -z-10 rounded-lg bg-sidebar-text-primary/[0.03];
+  content: '';
+}
+
+.workspace-view-strip[data-compact-counts] .workspace-view-tab > .sidebar-count-badge {
+  @apply size-1.5 overflow-hidden bg-red-500 text-transparent;
+  transform: translateY(-0.4em);
+}
+
 .workspace-tab-strip-scrollbar {
   scrollbar-width: none;
+}
+
+.workspace-tab-strip-scrollbar.horizontal-scroll-fade:has(:focus-visible) {
+  mask-image: none;
 }
 
 .workspace-tab-strip-scrollbar::-webkit-scrollbar {
@@ -297,7 +375,7 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   0% {
     opacity: 0;
     transform: translateY(5px) scale(0.82);
-    width: 28px;
+    clip-path: inset(0 calc(100% - 28px) 0 0 round 8px);
   }
   62% {
     opacity: 1;
@@ -306,7 +384,7 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   100% {
     opacity: 1;
     transform: translateY(0) scale(1);
-    width: 144px;
+    clip-path: inset(0 round 8px);
   }
 }
 
@@ -634,6 +712,19 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
     @apply h-8;
   }
 
+  .sidebar-action-row {
+    @apply flex min-h-8 min-w-0 items-center justify-end gap-1 pr-1.5 text-sidebar-text-primary md:mt-0.5;
+  }
+
+  /* Icon rows and headings own the same inset here as in the directory. */
+  .sidebar-action-row .sidebar-row {
+    @apply font-semibold;
+  }
+
+  .sidebar-action-row > .sidebar-section-heading {
+    @apply mb-0 w-full pr-0;
+  }
+
   /* With the 4px rail gutter, center a 28px action 20px from the edge. */
   .sidebar-actions {
     @apply flex shrink-0 items-center gap-1 pr-0.5;
@@ -655,7 +746,73 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   }
 
   .sidebar-section-heading {
-    @apply mb-2 flex h-6 shrink-0 items-center px-2;
+    @apply mb-2 flex h-6 shrink-0 items-center px-2 text-xs font-medium leading-4 text-sidebar-text-secondary;
+  }
+}
+
+/* The shared collaboration tree uses the host's grid inside the desktop rail. */
+@media (min-width: 768px) and (hover: hover) {
+  .collaboration-platform-sidebar.collaboration-platform-sidebar-full .sidebar-directory {
+    .collaboration-primary-navigation,
+    .collaboration-workspace-tree,
+    .collaboration-ungrouped-projects,
+    .collaboration-workspace-group,
+    .collaboration-workspace-project-list {
+      @apply gap-0 px-0;
+    }
+
+    .collaboration-primary-navigation {
+      @apply pb-6;
+    }
+
+    .collaboration-pinned-projects {
+      @apply mb-6;
+    }
+
+    .collaboration-workspace-section-heading {
+      @apply sidebar-section-heading mx-0 min-h-6;
+    }
+
+    .collaboration-workspace-section-heading:has(
+      .collaboration-project-section-toggle[aria-expanded='false']
+    ) {
+      @apply mb-0;
+    }
+
+    :is(.collaboration-group-tree, .collaboration-workspace-section-heading)
+      + .collaboration-workspace-section-heading {
+      @apply mt-6;
+    }
+
+    .collaboration-workspace-section-actions,
+    .collaboration-workspace-toggle {
+      @apply right-0.5;
+    }
+
+    .collaboration-primary-navigation button,
+    .collaboration-workspace-row,
+    .collaboration-workspace-identity,
+    .collaboration-workspace-project-list .collaboration-workspace-project {
+      @apply sidebar-row min-h-8 gap-2 rounded-[10px] leading-5;
+      font-weight: var(--font-weight-ui);
+    }
+
+    .collaboration-primary-navigation button,
+    .collaboration-workspace-identity {
+      @apply pl-2;
+    }
+
+    .collaboration-primary-navigation:lang(zh) button > .truncate {
+      translate: none;
+    }
+
+    .collaboration-workspace-project-list .collaboration-workspace-project {
+      @apply pl-8;
+    }
+
+    .collaboration-workspace-project > :is(svg, .collaboration-project-sidebar-badge) {
+      @apply left-2;
+    }
   }
 }
 
@@ -1160,17 +1317,6 @@ button.plugin-operation-notice-dismiss svg {
 }
 
 /* Plugin market page: unlayered so Tailwind preflight cannot strip button backgrounds. */
-.plugin-market-title {
-  font-size: var(--text-market-title);
-  font-weight: 600;
-  letter-spacing: -0.012em;
-  line-height: 31px;
-}
-
-.plugin-market-header {
-  margin-bottom: 24px;
-}
-
 .plugin-market-body {
   container: plugin-market / inline-size;
   display: flex;
@@ -2402,12 +2548,163 @@ button.plugin-market-card-menu:active {
   }
 }
 
-/* The title, tools and tab strip share the native row in the main window. */
+/* Only subtract the fixed actions from pane headers when they share a row. */
+@media (width >= 768px) {
+  [data-unified-header] {
+    --titlebar-end-inset: var(--window-actions-width);
+  }
+
+  .workspace-split-header > [data-sidebar-collapsed] + *::before {
+    content: '';
+    position: absolute;
+    inset: 0 auto 0 0;
+    margin-block: auto;
+    height: 1.25rem;
+    border-left: 1px solid rgb(var(--color-border));
+    pointer-events: none;
+  }
+}
+
+/* Keep the native controls on the first row. Reflow the existing portal
+   targets so resizing never remounts a menu, tab or active conversation. */
+@media (width < 768px) {
+  .workspace-split-header {
+    display: grid;
+    height: auto;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-auto-rows: 3rem;
+  }
+
+  [data-unified-header] {
+    grid-area: 2 / 1 / 3 / -1;
+  }
+}
+
+@media (width < 560px) {
+  /* The tab strip and plain title fit beside the global actions. Only a
+     populated pane toolbar needs a full row of its own. */
+  [data-unified-header] {
+    grid-column: 1;
+  }
+
+  .workspace-window-actions,
+  [data-unified-header]:has(> .workspace-pane-header:not(:empty)) {
+    display: contents;
+  }
+
+  .workspace-split-header .workspace-global-actions {
+    grid-area: 2 / 2;
+    justify-self: end;
+    padding-right: 0.5rem;
+  }
+}
+
+/* Wrap whole action groups when the native frame leaves too little room for touch targets. */
+@media (width < 420px) {
+  .workspace-split-header {
+    grid-template-rows: minmax(3rem, auto);
+  }
+
+  .workspace-split-header [data-testid='window-frame-controls'] {
+    height: 3rem;
+    align-self: start;
+  }
+
+  .workspace-rail-header {
+    height: auto;
+    align-self: stretch;
+    flex-wrap: wrap;
+    gap: 0;
+    padding-right: 0;
+  }
+
+  /* Let the preview use spare drag space before scrolling its text. */
+  .workspace-rail-preview {
+    flex: 1 1 4rem;
+  }
+
+  .workspace-rail-header:has(> .workspace-rail-preview)
+    > :is(.electron-titlebar-drag-region, [data-testid='compact-titlebar-drag-region']) {
+    flex-grow: 0;
+  }
+
+  .workspace-rail-header > .electron-titlebar-drag-region {
+    min-width: 0;
+    height: auto;
+    align-self: stretch;
+  }
+
+  .workspace-rail-header [data-testid='application-menu-button'] {
+    margin-inline: 0;
+  }
+}
+
 [data-unified-header] [data-testid='workbench-main-header-left-controls'],
 [data-unified-header='tabs'] [data-testid='workbench-pane-task-title'] {
   display: none;
 }
 
-[data-unified-header] [data-testid='titlebar-actions'] {
-  background-color: rgb(var(--color-titlebar));
+@layer components {
+  @media (prefers-reduced-motion: no-preference) {
+    .sidebar-slide {
+      transition-property: width, background-color, visibility;
+      transition-duration: 300ms;
+      transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+    }
+  }
+}
+
+/* Extend the rail color behind the rounded corner without moving the divider. */
+.workspace-rail-surface {
+  --workspace-corner-radius: 12px;
+  box-shadow: var(--workspace-corner-radius) 0 rgb(var(--color-sidebar));
+}
+
+.workspace-rail-surface::after {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 100%;
+  width: var(--workspace-corner-radius);
+  border-top-left-radius: var(--workspace-corner-radius);
+  background-color: rgb(var(--color-bg-base));
+  outline: 0.5px solid rgb(var(--color-text-primary) / 8%);
+  clip-path: inset(0 0 0 -1px);
+  pointer-events: none;
+}
+
+.workspace-split-header
+  ~ [data-testid='app-route-host']
+  :is(.desktop-workbench-frame, .web-workbench-main) {
+  border-radius: 0;
+  box-shadow: -0.5px 0 rgb(var(--color-text-primary) / 8%);
+}
+
+/* The text travels within its native scroll range so manual input can take over anywhere. */
+@media (prefers-reduced-motion: no-preference) {
+  .pending-preview-scroll[data-horizontal-scroll-overflow]:not([data-manual-scroll]) {
+    --pan-ms: max(3000, calc(var(--horizontal-scroll-distance) * 34 + 1400));
+    --hold: calc(70000% / var(--pan-ms));
+    mask-image: none;
+  }
+
+  .pending-preview-scroll[data-horizontal-scroll-overflow]:not([data-manual-scroll])
+    > .pending-preview-content {
+    animation: pending-preview-pan calc(var(--pan-ms) * 1ms)
+      linear(0, 0 var(--hold), 1 calc(100% - var(--hold)), 1) infinite alternate;
+  }
+
+  button:is(:hover, :focus-within, :active)
+    .pending-preview-scroll[data-horizontal-scroll-overflow]:not([data-manual-scroll])
+    > .pending-preview-content {
+    animation-play-state: paused;
+  }
+}
+
+@keyframes pending-preview-pan {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(calc(-1px * var(--horizontal-scroll-distance)));
+  }
 }

@@ -85,6 +85,13 @@ const existingModel: ModelCRD = {
   status: { state: 'Available' },
 }
 
+function renderModelEditDialog(
+  props: Partial<React.ComponentProps<typeof ModelEditDialog>> &
+    Pick<React.ComponentProps<typeof ModelEditDialog>, 'model' | 'onSave'>
+) {
+  return render(<ModelEditDialog open onClose={jest.fn()} toast={jest.fn()} {...props} />)
+}
+
 describe('ModelEditDialog model spec modes', () => {
   beforeEach(() => {
     jest.restoreAllMocks()
@@ -307,15 +314,7 @@ describe('ModelEditDialog model spec modes', () => {
   it('uses JSON as the sole source of truth and preserves future fields on save', async () => {
     const user = userEvent.setup()
     const onSave = jest.fn().mockResolvedValue(true)
-    render(
-      <ModelEditDialog
-        open
-        model={existingModel}
-        onClose={jest.fn()}
-        toast={jest.fn()}
-        onSave={onSave}
-      />
-    )
+    renderModelEditDialog({ model: existingModel, onSave })
 
     await user.click(screen.getByTestId('model-spec-json-mode-button'))
     const editedSpec = {
@@ -344,15 +343,7 @@ describe('ModelEditDialog model spec modes', () => {
   it('preserves unknown spec, modelConfig, and env fields when saving the visual form', async () => {
     const user = userEvent.setup()
     const onSave = jest.fn().mockResolvedValue(true)
-    render(
-      <ModelEditDialog
-        open
-        model={existingModel}
-        onClose={jest.fn()}
-        toast={jest.fn()}
-        onSave={onSave}
-      />
-    )
+    renderModelEditDialog({ model: existingModel, onSave })
 
     fireEvent.change(screen.getByLabelText('common:models.base_url'), {
       target: { value: 'https://changed.example/v1' },
@@ -378,15 +369,7 @@ describe('ModelEditDialog model spec modes', () => {
   it('removes a cleared capability description when saving the form', async () => {
     const user = userEvent.setup()
     const onSave = jest.fn().mockResolvedValue(true)
-    render(
-      <ModelEditDialog
-        open
-        model={existingModel}
-        onClose={jest.fn()}
-        toast={jest.fn()}
-        onSave={onSave}
-      />
-    )
+    renderModelEditDialog({ model: existingModel, onSave })
 
     fireEvent.change(screen.getByTestId('model-capability-input'), { target: { value: '   ' } })
     await user.click(screen.getByRole('button', { name: 'common:actions.save' }))
@@ -405,15 +388,10 @@ describe('ModelEditDialog model spec modes', () => {
       version: '1.0.0',
       allowPersonalInstall: true,
     }
-    render(
-      <ModelEditDialog
-        open
-        model={{ ...existingModel, spec: { ...existingModel.spec, capability: publication } }}
-        onClose={jest.fn()}
-        toast={jest.fn()}
-        onSave={onSave}
-      />
-    )
+    renderModelEditDialog({
+      model: { ...existingModel, spec: { ...existingModel.spec, capability: publication } },
+      onSave,
+    })
 
     expect(screen.getByTestId('model-capability-input')).toHaveValue('Published capabilities')
     fireEvent.change(screen.getByTestId('model-capability-input'), {
@@ -475,15 +453,7 @@ describe('ModelEditDialog model spec modes', () => {
     const fetchAvailableModels = jest
       .spyOn(modelApis, 'fetchAvailableModels')
       .mockResolvedValue({ success: true, models: [] })
-    render(
-      <ModelEditDialog
-        open
-        model={existingModel}
-        onClose={jest.fn()}
-        toast={jest.fn()}
-        onSave={onSave}
-      />
-    )
+    renderModelEditDialog({ model: existingModel, onSave })
 
     await user.click(screen.getByTestId('model-spec-json-mode-button'))
     const runtimeSpec = {

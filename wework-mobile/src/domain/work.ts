@@ -51,7 +51,8 @@ export interface IndexedConversation {
 
 export function indexConversations(work: RuntimeWorkListResponse) {
   const tasks = new Map<string, IndexedConversation>()
-  return { tasks, items: collectConversations(work, tasks) }
+  const issueTasks = new Map<string, RuntimeTaskSummary>()
+  return { tasks, issueTasks, items: collectConversations(work, tasks, issueTasks) }
 }
 
 export function projectConversationStatus(
@@ -67,16 +68,17 @@ export function projectConversationStatus(
 
 function collectConversations(
   work: RuntimeWorkListResponse,
-  taskIndex?: Map<string, IndexedConversation>
+  taskIndex?: Map<string, IndexedConversation>,
+  issueTasks?: Map<string, RuntimeTaskSummary>
 ): ConversationItem[] {
   const items: ConversationItem[] = []
   for (const project of work.projects) {
     for (const workspace of project.deviceWorkspaces) {
-      items.push(...workspaceConversations(workspace, project.project, taskIndex))
+      items.push(...workspaceConversations(workspace, project.project, taskIndex, issueTasks))
     }
   }
   for (const workspace of work.chats) {
-    items.push(...workspaceConversations(workspace, null, taskIndex))
+    items.push(...workspaceConversations(workspace, null, taskIndex, issueTasks))
   }
   return items.sort((left, right) => right.updatedAt - left.updatedAt)
 }
@@ -178,7 +180,10 @@ export function runtimeWorkContainsTask(
 }
 
 export function taskAddress(
-  workspace: RuntimeDeviceWorkspace,
+  workspace: Pick<
+    RuntimeDeviceWorkspace,
+    'deviceId' | 'workspacePath' | 'workspaceKind' | 'worktreeId'
+  >,
   task: RuntimeTaskSummary
 ): RuntimeTaskAddress {
   return {
@@ -200,10 +205,11 @@ export function taskAddress(
   }
 }
 
-function workspaceConversations(
+export function workspaceConversations(
   workspace: RuntimeDeviceWorkspace,
   project: RuntimeProjectRef | null,
-  taskIndex?: Map<string, IndexedConversation>
+  taskIndex?: Map<string, IndexedConversation>,
+  issueTasks?: Map<string, RuntimeTaskSummary>
 ): ConversationItem[] {
   return workspace.tasks.map(task => {
     const address = taskAddress(workspace, task)
@@ -228,7 +234,12 @@ function workspaceConversations(
     }
     if (taskIndex) {
       const key = runtimeTaskKey(address)
-      if (!taskIndex.has(key)) taskIndex.set(key, { task, item })
+      if (!taskIndex.has(key)) {
+        taskIndex.set(key, { task, item })
+        const origin = task.runtimeHandle?.origin
+        if (origin && typeof origin === 'object' && 'loopItemId' in origin)
+          issueTasks?.set(key, task)
+      }
     }
     return item
   })

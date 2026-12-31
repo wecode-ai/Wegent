@@ -69,6 +69,27 @@ afterEach(async () => {
   await act(() => renderer.unmount())
 })
 describe('left-swipe archive affordance', () => {
+  it('keeps untouched rows idle and settles open rows on disable or close', async () => {
+    expect(motion.spring).not.toHaveBeenCalled()
+    await act(() => renderer.update(<SwipeArchiveRow {...props} disabled />))
+    expect(motion.spring).not.toHaveBeenCalled()
+    for (const next of [
+      { open: true, disabled: true },
+      { open: false, disabled: false },
+    ]) {
+      await act(() => renderer.update(<SwipeArchiveRow {...props} open />))
+      expect(motion.spring).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ toValue: -88 })
+      )
+      await act(() => renderer.update(<SwipeArchiveRow {...props} {...next} />))
+      expect(motion.spring).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ toValue: 0 })
+      )
+    }
+    expect(props.onArchive).not.toHaveBeenCalled()
+  })
   it('captures horizontal left intent while preserving vertical scrolling and ordinary taps', () => {
     expect(motion.config.onMoveShouldSetPanResponder!(event, gesture(-50, 3))).toBe(true)
     expect(motion.config.onMoveShouldSetPanResponder!(event, gesture(-4, 50))).toBe(false)
@@ -120,6 +141,15 @@ describe('left-swipe archive affordance', () => {
     expect(props.onArchive).not.toHaveBeenCalled()
   })
   it('returns to the closed state when a native scroll or cancellation takes the gesture', async () => {
+    await act(() => {
+      motion.config.onPanResponderGrant!(event, gesture(0))
+      motion.config.onPanResponderMove!(event, gesture(-40))
+      renderer.update(<SwipeArchiveRow {...props} disabled />)
+    })
+    expect(motion.spring).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ toValue: 0 })
+    )
     await act(() => motion.config.onPanResponderTerminate!(event, gesture(-40)))
     expect(props.onClose).toHaveBeenCalledOnce()
     expect(props.onArchive).not.toHaveBeenCalled()

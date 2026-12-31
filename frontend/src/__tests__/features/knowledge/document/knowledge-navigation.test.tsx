@@ -4,7 +4,7 @@
 import { render, screen } from '@testing-library/react'
 import { NavigationSection } from '@/features/knowledge/document/components/KnowledgeSidebar/NavigationSection'
 
-jest.mock('@/hooks/useTranslation', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
+jest.mock('@/hooks/useTranslation')
 
 it('shows an unknown count until a successful list, and only then shows zero', () => {
   const props = {

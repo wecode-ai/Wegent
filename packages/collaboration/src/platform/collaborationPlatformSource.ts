@@ -36,7 +36,7 @@ export interface PlatformLocationObservation {
 }
 export interface PlatformNavigationCache {
   cache: { workspaces: CollaborationWorkspace[]; projects: CollaborationProject[] }
-  status: 'unsettled' | 'partial' | 'complete'
+  status: 'unsettled' | 'partial' | 'cloud-stale' | 'complete'
   pending: object | null
 }
 export interface PlatformMutationOwner {
@@ -88,6 +88,7 @@ export function createCollaborationPlatformSource(
     workspaceNavigationContext: null,
     navigationProjects: [],
     navigationIncomplete: false,
+    navigationPending: false,
     projectLists: {},
     projects: [],
     projectIssues: {},
@@ -116,6 +117,7 @@ export function createCollaborationPlatformSource(
   const setState = (value: SetStateAction<CollaborationPlatformState>) => {
     if (!listeners.size) return
     state = typeof value === 'function' ? value(state) : value
+    if (!state.loading && state.refreshing) state = { ...state, refreshing: false }
     if (navigation.status === 'complete') projectIndex.observe(state.navigationProjects)
     listeners.forEach(listener => listener())
   }
@@ -151,7 +153,7 @@ export function createCollaborationPlatformSource(
       }
     )
   }
-  const load = async (force = false, unavailableMessage?: string) => {
+  const load = async (force = false, sameRoute = false, unavailableMessage?: string) => {
     if (!listeners.size || !observation) return
     const { location, loadFailedMessage } = observation
     const revision = ++loadRevision
@@ -181,13 +183,17 @@ export function createCollaborationPlatformSource(
     const market = rootView === 'agents' && atRoot && !teams ? api.resources : undefined
     // Only inbox and team directories collect extra data during the navigation read.
     const needsRootData = rootView === 'inbox' || rootView === 'teams'
-    const cachedRoot = atRoot && !force && navigation.status === 'complete' && !needsRootData
+    // A failed directory refresh invalidates only the cloud project partition.
+    const staleCloud = navigation.status === 'cloud-stale'
+    const cachedRoot =
+      atRoot && !force && !needsRootData && (navigation.status === 'complete' || staleCloud)
     if (!market) marketCatalog = undefined
     const marketResources = marketCatalog?.snapshot
     const projectLists: ProjectLists = {}
-    const refreshCloudProjects = cachedRoot && rootView === 'projects'
+    const refreshCloudProjects = cachedRoot && (rootView === 'projects' || staleCloud)
     if (refreshCloudProjects) {
       for (const source of sources) projectLists[source.projects.location ?? 'cloud'] = 'ready'
+      if (staleCloud) projectLists.cloud = 'loading'
     }
     if (atRoot && !cachedRoot) {
       for (const source of sources) projectLists[source.projects.location ?? 'cloud'] = 'loading'
@@ -205,7 +211,10 @@ export function createCollaborationPlatformSource(
         executionEnvironments: [],
         agentScope: marketResources ? current.agentScope : 'all',
         resources: marketResources ?? emptyResources,
+        navigationPending: !cachedRoot,
+        navigationIncomplete: false,
         loading: Boolean(market && !marketResources),
+        refreshing: false,
         projectLists: { ...projectLists },
         error: null,
       }))
@@ -237,6 +246,8 @@ export function createCollaborationPlatformSource(
         ...current,
         workspace: null,
         workspaceNavigationContext: null,
+        navigationPending: force || navigation.status !== 'complete',
+        navigationIncomplete: false,
         projects: [project],
         projectLists: {},
         navigationProjects: mergeNavigationProjects([[project], current.navigationProjects]),
@@ -275,6 +286,7 @@ export function createCollaborationPlatformSource(
             navigation.status = collections.complete ? 'complete' : 'partial'
             setState(current => ({
               ...current,
+              navigationPending: false,
               navigationIncomplete: !collections.complete,
             }))
           })
@@ -282,6 +294,7 @@ export function createCollaborationPlatformSource(
             if (isCurrent())
               setState(current => ({
                 ...current,
+                navigationPending: false,
                 navigationIncomplete: true,
               }))
           })
@@ -292,6 +305,7 @@ export function createCollaborationPlatformSource(
       if (!isCurrent()) return
       setState(current => ({
         ...current,
+        navigationPending: false,
         navigationIncomplete: true,
         projectLists: {},
         loading: false,
@@ -303,11 +317,14 @@ export function createCollaborationPlatformSource(
       setState(current => ({
         ...current,
         projectLists: { ...projectLists },
+        navigationPending: true,
+        navigationIncomplete: false,
         workspace: workspaceId ? current.workspace : null,
         workspaceNavigationContext: workspaceId ? current.workspaceNavigationContext : null,
         loading: workspaceId
           ? current.workspace?.id !== workspaceId
           : navigation.status !== 'complete',
+        refreshing: sameRoute && !current.error && (!current.loading || current.refreshing),
         error: null,
       }))
     if (!workspaceId) {
@@ -330,6 +347,7 @@ export function createCollaborationPlatformSource(
         projectRetries.size > 0 || (primaryNavigationSettled && !workspacesComplete)
       const listState = () => ({
         projectLists: { ...projectLists },
+        navigationPending: !primaryNavigationSettled || projectsLoading(projectLists),
         navigationIncomplete: navigationIncomplete(),
       })
       const saveNavigation = (
@@ -434,12 +452,14 @@ export function createCollaborationPlatformSource(
               if (!isCurrent()) return
               projectLists[location] = 'error'
               projectRetries.set(location, loadProjects)
+              if (refreshCloudProjects) navigation.status = 'cloud-stale'
               setState(current => ({ ...current, ...listState() }))
               return
             }
             if (!isCurrent()) return
             projectLists[location] = 'ready'
             if (refreshCloudProjects) {
+              navigation.status = projectRetries.size ? 'partial' : 'complete'
               const updated = projectIndex.replaceCloud(state.navigationProjects, projects)
               if (updated === state.navigationProjects && state.projectLists.cloud === 'ready')
                 return
@@ -525,6 +545,7 @@ export function createCollaborationPlatformSource(
         navigation.status = 'partial'
         setState(current => ({
           ...current,
+          navigationPending: false,
           navigationIncomplete: true,
           ...(!market && { loading: false, error: loadFailedMessage }),
         }))
@@ -603,7 +624,9 @@ export function createCollaborationPlatformSource(
       const canUseNavigationCache =
         !force &&
         (navigation.status === 'complete' ||
-          (navigation.status === 'partial' && targetCoveredByCache && !navigation.pending))
+          ((navigation.status === 'partial' || staleCloud) &&
+            targetCoveredByCache &&
+            !navigation.pending))
       const navigationCollections = canUseNavigationCache
         ? {
             ...cachedNavigation,
@@ -618,9 +641,10 @@ export function createCollaborationPlatformSource(
         workspaces,
         projects: navigationProjects,
       }
-      navigation.status = complete ? 'complete' : 'partial'
+      if (!canUseNavigationCache) navigation.status = complete ? 'complete' : 'partial'
       setState(current => ({
         ...current,
+        navigationPending: false,
         navigationIncomplete: !complete,
         navigationProjects,
         projects: navigationProjects.filter(project => project.workspace_id === workspaceId),
@@ -767,6 +791,7 @@ export function createCollaborationPlatformSource(
       if (!isCurrent()) return
       setState(current => ({
         ...current,
+        navigationPending: false,
         loading: false,
         error: loadFailedMessage,
       }))
@@ -863,7 +888,7 @@ export function createCollaborationPlatformSource(
     },
     projectUnavailable(projectId: string, message: string) {
       if (observation?.location.projectId !== projectId || !listeners.size) return
-      void load(true, message)
+      void load(true, false, message)
     },
     retryMarket: () => refreshMarket(),
     async retryProjects(location: CollaborationDomain) {
@@ -898,13 +923,15 @@ export function createCollaborationPlatformSource(
         route.projectId ? null : route.workspaceId,
         route.workspaceView,
         observation.loadFailedMessage,
-        observation.refreshKey,
       ]
       const force = observedRefresh !== next.refreshKey
       observedRefresh = next.refreshKey
-      if (!observedKeys || keys.some((value, index) => value !== observedKeys![index])) {
+      // A refresh invalidates the data, not the mounted page and its local edits.
+      const previous = observedKeys
+      const sameRoute = !!previous && keys.every((value, index) => value === previous[index])
+      if (force || !sameRoute) {
         observedKeys = keys
-        void load(force)
+        void load(force, sameRoute)
       } else if (returnedFromDelegation && marketCatalog) {
         refreshMarket()
       }

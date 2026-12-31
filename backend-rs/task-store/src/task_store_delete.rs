@@ -94,7 +94,38 @@ pub async fn delete_owned_task(
         .await
 }
 
-/// Use the same owner-filtered lookup for the executor list before cleanup.
+// Keep prompt/result blobs off the cleanup path. A migrated legacy task has
+// already passed its owner-index and copy checks in the same transaction.
+fn cleanup_query(
+    tasks: &str,
+    subtasks: &str,
+    task_id: i64,
+    owner: i64,
+    guard: Option<&MessageEditOwnership>,
+) -> String {
+    let mut query = format!(
+        "SELECT executor_namespace, executor_name FROM {subtasks} \
+         WHERE task_id = {task_id} AND OCTET_LENGTH(executor_name) > 0 \
+         AND (executor_deleted_at IS NULL OR executor_deleted_at = 0)"
+    );
+    let Some(guard) = guard else {
+        return query;
+    };
+    query.push_str(&format!(
+        " AND (EXISTS (SELECT 1 FROM {tasks} WHERE id = {task_id} AND user_id = {owner})"
+    ));
+    if matches!(guard, MessageEditOwnership::OwnershipProbe) {
+        // As in owner_matches_task_id, a single matching subtask owner also
+        // qualifies. The outer row guarantees the subtask set isn't empty.
+        query.push_str(&format!(
+            " OR NOT EXISTS (SELECT 1 FROM {subtasks} WHERE task_id = {task_id} AND NOT (user_id <=> {owner}))"
+        ));
+    }
+    query.push(')');
+    query
+}
+
+/// Resolve ownership and read only live executor references before cleanup.
 pub async fn cleanup_rows(
     mysql: &MysqlService,
     store: &dyn crate::task_store::TaskStore,
@@ -102,9 +133,15 @@ pub async fn cleanup_rows(
     owner: i64,
 ) -> MysqlResult<Vec<MysqlRow>> {
     let Some(lookup) = store.task_lookup(task_id) else {
-        return store
-            .list_subtasks_by_task_unfiltered(task_id, Some(owner))
-            .await;
+        let tables = store.message_edit_tables(task_id).await?;
+        let query = cleanup_query(
+            &tables.tasks,
+            &tables.subtasks,
+            task_id,
+            owner,
+            Some(&tables.ownership),
+        );
+        return mysql.fetch_all(query, ()).await;
     };
     mysql
         .with_transaction(async move |tx| {
@@ -115,14 +152,10 @@ pub async fn cleanup_rows(
                     .ok_or_else(|| MysqlError::InvalidQuery {
                         reason: "task owner changed before cleanup".into(),
                     })?;
-            let filter = tasks == crate::task_store::TASKS_TABLE;
-            let sql = crate::task_store::subtasks_by_task_unfiltered_statement(&subtasks, filter);
-            let mut args = vec![task_id];
-            if filter {
-                args.push(owner);
-            }
-            tx.fetch_all(crate::task_store_edit::edit_sql(sql, &args)?, ())
-                .await
+            let guard = (tasks == crate::task_store::TASKS_TABLE)
+                .then_some(&MessageEditOwnership::StatementFilter);
+            let query = cleanup_query(&tasks, &subtasks, task_id, owner, guard);
+            tx.fetch_all(query, ()).await
         })
         .await
 }
@@ -288,6 +321,44 @@ pub async fn project_deletion_executor_refs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cleanup_fetches_live_references_in_one_owner_scoped_read() {
+        use wegent_backend_test_support::mysql_rows::{MysqlRows, Value};
+
+        let db = MysqlRows::start(|_| {
+            vec![
+                ("executor_namespace", Value::Null),
+                ("executor_name", Value::Text("device-abc".into())),
+            ]
+        })
+        .await;
+        let store = crate::task_store::DefaultTaskStore::new(db.mysql.clone());
+        let rows = cleanup_rows(&db.mysql, &store, 42, 7).await.unwrap();
+        assert_eq!(rows[0].get_at::<String>(1).unwrap(), "device-abc");
+        let queries = db.queries();
+        assert_eq!(queries.len(), 1);
+        let sql = &queries[0];
+        assert!(sql.starts_with("SELECT executor_namespace, executor_name FROM subtasks "));
+        assert!(sql.contains("WHERE task_id = 42"));
+        assert!(sql.contains("executor_deleted_at IS NULL OR executor_deleted_at = 0"));
+        assert!(sql.contains("EXISTS (SELECT 1 FROM tasks WHERE id = 42 AND user_id = 7)"));
+        assert!(!sql.contains("OR NOT EXISTS"));
+
+        let sharded = cleanup_query(
+            "tasks_0007",
+            "subtasks_0007",
+            42,
+            7,
+            Some(&MessageEditOwnership::OwnershipProbe),
+        );
+        assert!(
+            sharded.contains("EXISTS (SELECT 1 FROM tasks_0007 WHERE id = 42 AND user_id = 7)")
+        );
+        assert!(sharded.contains(
+            "OR NOT EXISTS (SELECT 1 FROM subtasks_0007 WHERE task_id = 42 AND NOT (user_id <=> 7))"
+        ));
+    }
 
     #[tokio::test]
     async fn project_runtime_refs_include_unfinished_subtasks_without_executor_refs() {

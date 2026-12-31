@@ -120,7 +120,7 @@ pub struct DispatchInput<'a> {
     /// The assistant subtask row's executor identity.
     pub executor_name: &'a str,
     pub executor_namespace: &'a str,
-    /// `enable_tools`: `enable_chat_bot or current/inherited KB refs`.
+    pub created_git_repository: Option<&'a Value>,
     pub enable_tools: bool,
     /// The request's `{"type": "skill"}` names (`tool_settings.preload_skills`),
     /// which `build_execution_request` hands to the Skill compiler as
@@ -224,6 +224,7 @@ pub async fn dispatch_create(
         input.preload_skills,
         input.generation,
         input.marketplace_execution,
+        input.created_git_repository,
     )
     .await
     {
@@ -751,16 +752,9 @@ pub(crate) async fn dispatch_chat_turn(
     device_id: Option<&str>,
     owner_user_id: i64,
 ) -> Result<(), FastApiError> {
-    // Subscription dispatch verified its assistant before entering this seam.
+    // DeviceTurn::bind validates the committed assistant under the writer lock.
+    // A separate replica read can miss a just-created chat turn.
     let device_id = device_id.filter(|id| !id.is_empty());
-    if device_id.is_some() && !request.is_subscription {
-        super::recover_executor::verify_device_chat_binding(&state.requests.mysql, &state.requests.task_store, &request)
-            .await
-            .map_err(|error| {
-                tracing::error!(%error, task_id = request.task_id, "device assistant validation failed");
-                FastApiError::internal()
-            })?;
-    }
     let resolved_device =
         resolve_device_route_id(&state.requests.mysql, &request, device_id, owner_user_id).await?;
     let shell = routing::shell_type(&request);

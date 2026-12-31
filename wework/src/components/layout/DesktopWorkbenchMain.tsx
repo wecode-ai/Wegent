@@ -67,7 +67,8 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
   const splitGroups = props.splitGroups
   const assistantSurface = props.assistantSurface
   const assistantRetained = assistantSurface !== undefined
-  const assistantVisible = props.visible !== false && assistantSurface?.active === true
+  const assistantSelected = assistantSurface?.active === true
+  const assistantVisible = props.visible !== false && assistantSelected
   const retainTaskPanes = props.retainTaskPanes !== false
   const taskVisible = retainTaskPanes && props.visible !== false && !assistantVisible
   const splitMode = !assistantVisible && (splitGroups?.splitMode ?? false)
@@ -141,7 +142,6 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
     () => indexRuntimeWorkbenchPanes(state.runtimeWork),
     [state.runtimeWork]
   )
-  const runtimePaneKeys = useMemo(() => [...runtimePanes.keys()], [runtimePanes])
   const taskPaneKey = getWorkbenchPaneKey(props.activePane)
   const activePaneKey = assistantVisible ? assistantPaneKey : taskPaneKey
   const resolvePane = useCallback(
@@ -208,11 +208,10 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
     [refreshWorkLists]
   )
   const [workspaceSource] = useState(createDesktopWorkbenchWorkspaceSource)
-  const runtimePaneKeysKey = useMemo(() => JSON.stringify(runtimePaneKeys), [runtimePaneKeys])
   const { setResourceOwnersByPane, markBrowserOpenRequestHandled } = workspaceSource
   const workspaceObservation = workspaceSource.observe({
     activePaneKey,
-    runtimePaneKeysKey,
+    runtimePanes,
     resolveBrowserOpenRequestPaneKey,
     refreshRuntimeWork: refreshRuntimeWorkForBrowserOpen,
   })
@@ -362,7 +361,7 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
       layout={splitGroups.activeLayout}
       models={projectChat.models}
       showWorkbenchBackground={hasMainBackground}
-      validRuntimeKeys={runtimePaneKeys}
+      runtimePanes={runtimePanes}
       retainedResourceKeys={retainedResourceKeys}
       activeTestId={taskVisible ? 'desktop-workbench-main' : null}
       workbenchVisible={taskVisible}
@@ -392,7 +391,7 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
     >
       {retainTaskPanes && (
         <div
-          className={assistantVisible ? 'hidden' : 'contents'}
+          className={assistantSelected ? 'hidden' : 'contents'}
           aria-hidden={assistantVisible}
           inert={assistantVisible}
         >
@@ -401,7 +400,7 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
       )}
       {assistantSurface && (
         <div
-          className={assistantVisible ? 'contents' : 'hidden'}
+          className={assistantSelected ? 'contents' : 'hidden'}
           aria-hidden={!assistantVisible}
           inert={!assistantVisible}
         >

@@ -150,7 +150,8 @@ describe('shared composer catalog lifecycle', () => {
     expect(apps).toHaveBeenCalledTimes(1)
     expect(skills).toHaveBeenCalledTimes(2)
     expect(current).toMatchObject({ loadError: false, appsLoadError: true, skills: ['skill'] })
-    await act(async () => current.loadLocalMentions({ force: true }))
+    await act(async () => current.retryLocalMentions())
+    expect(skills).toHaveBeenCalledTimes(2)
     expect(current).toMatchObject({
       loadError: false,
       appsLoadError: false,

@@ -15,8 +15,10 @@
 //!    device routes (one owner-scoped alias query plus each device’s
 //!    strict Redis online read), reject App devices
 //!    (`remote_control_is_enabled`), then publish the Socket.IO Redis-adapter
-//!    `runtime:rpc` emit and await its acknowledgement (30 s timeout plus the
-//!    5 s ack grace);
+//!    `runtime:rpc` emit and await its acknowledgement. The workbench fan-out
+//!    is bounded per device and cancels when the live route closes, so one
+//!    stale or unreachable online entry cannot hold the whole response for the
+//!    generic 30 s RPC timeout plus 5 s ack grace;
 //! 3. the per-device workspace listings are merged by
 //!    `(owner_device_id, workspace_path, owner_project_key)`, ordered by device rank, the
 //!    workspace order reported by the device, and the lowercased path, then
@@ -52,6 +54,7 @@ use crate::runtime_work_projection::{
     runtime_workspace_kind_fields_from_tasks, workspace_order_key,
 };
 use crate::socketio_emit::{SOCKETIO_CHANNEL, emit_message_with_callback};
+use crate::socketio_rpc::{RouteGuard, RpcError, SocketIoRpc};
 
 /// Borrowed transport handles for the workbench and other Runtime callers.
 #[derive(Clone, Copy)]
@@ -71,8 +74,12 @@ impl<'a> From<&'a wegent_devices::DevicesState> for RuntimeRpcServices<'a> {
     }
 }
 
-/// `RUNTIME_LIST_TIMEOUT_SECONDS`.
-const RUNTIME_LIST_TIMEOUT_SECONDS: u64 = 30;
+/// Maximum wait for one device's `runtime.tasks.list` acknowledgement.
+///
+/// This is a workbench fan-out read: a stale online entry or unresponsive
+/// device must not hold `GET /api/runtime-work` for the generic Runtime RPC
+/// budget plus the acknowledgement grace.
+const RUNTIME_LIST_TIMEOUT_SECONDS: u64 = 3;
 /// `SOCKET_ACK_GRACE_SECONDS` added to the `sio.call` budget.
 pub(crate) const SOCKET_ACK_GRACE_SECONDS: u64 = 5;
 /// `LOCAL_EXECUTOR_NAMESPACE`.
@@ -85,6 +92,14 @@ const RUNTIME_TASKS_LIST_METHOD: &str = "runtime.tasks.list";
 const RUNTIME_RPC_ENCODING_KEY: &str = "__runtimeRpcEncoding";
 /// `RUNTIME_RPC_COMPRESSED_ENCODING`.
 const RUNTIME_RPC_COMPRESSED_ENCODING: &str = "gzip+base64+json";
+
+fn runtime_list_wait() -> Duration {
+    Duration::from_secs(RUNTIME_LIST_TIMEOUT_SECONDS)
+}
+
+fn runtime_method_wait(timeout_seconds: u64) -> Duration {
+    Duration::from_secs(timeout_seconds + SOCKET_ACK_GRACE_SECONDS)
+}
 /// GET /api/runtime-work: the runtime workbench free function, injecting the
 /// process-lifetime application state.
 #[brz_http_server::get("/api/runtime-work")]
@@ -146,39 +161,20 @@ pub(crate) async fn list_runtime_work(
             tracing::warn!(%error,user_id,"runtime route identity read failed");
             HashMap::new()
         });
-    let results = futures_util::future::join_all(online_devices.iter().map(|device| {
-        list_runtime_workspaces_for_device(
-            state,
-            numeric_user_id,
-            device,
-            routes.get(device.device_id()),
-            pending_only,
-        )
-    }))
-    .await;
-
-    let mut grouped = WorkspaceGroups::default();
-    for (device, result) in online_devices.into_iter().zip(results) {
-        match result {
-            Ok(entries) => {
-                for (key, listing) in entries {
-                    grouped.insert(key, listing);
-                }
-            }
-            Err(_) if pending_only => {
-                return Err(FastApiError::detail(
-                    brz_http_server::StatusCode::BAD_GATEWAY,
-                    "Failed to read pending runtime work",
-                ));
-            }
-            Err(reason) => tracing::warn!(
-                user_id = numeric_user_id,
-                device_id = device.device_id(),
-                reason,
-                "runtime work device listing failed"
-            ),
-        }
-    }
+    let targets = online_devices
+        .iter()
+        .map(|device| RuntimeListTarget {
+            device_id: device.device_id(),
+            identity: routes.get(device.device_id()),
+        })
+        .collect::<Vec<_>>();
+    let grouped = list_runtime_work_targets(
+        state.devices.as_ref().into(),
+        numeric_user_id,
+        &targets,
+        pending_only,
+    )
+    .await?;
 
     let mut entries: Vec<WorkspaceEntry> = grouped.into_entries();
     entries.sort_by(|left, right| {
@@ -236,18 +232,97 @@ pub(crate) async fn list_runtime_work(
     })
 }
 
+#[derive(Clone, Copy)]
+struct RuntimeListTarget<'a> {
+    device_id: &'a str,
+    identity: Option<&'a RuntimeRouteIdentity>,
+}
+
+/// Fan out `runtime.tasks.list` to all selected devices. Every device call is
+/// independent and one failure only drops that device's contribution, matching
+/// the source's `asyncio.gather(return_exceptions=True)` behavior.
+async fn list_runtime_work_targets(
+    services: RuntimeRpcServices<'_>,
+    user_id: i64,
+    targets: &[RuntimeListTarget<'_>],
+    pending_only: bool,
+) -> Result<WorkspaceGroups, FastApiError> {
+    let results =
+        futures_util::future::join_all(targets.iter().map(|target| {
+            list_runtime_workspaces_for_target(services, user_id, target, pending_only)
+        }))
+        .await;
+
+    let mut grouped = WorkspaceGroups::default();
+    for (target, result) in targets.iter().zip(results) {
+        match result {
+            Ok(entries) => {
+                for (key, listing) in entries {
+                    grouped.insert(key, listing);
+                }
+            }
+            Err(_) if pending_only => {
+                return Err(FastApiError::detail(
+                    brz_http_server::StatusCode::BAD_GATEWAY,
+                    "Failed to read pending runtime work",
+                ));
+            }
+            Err(reason) => tracing::warn!(
+                user_id,
+                device_id = target.device_id,
+                reason,
+                "runtime work device listing failed"
+            ),
+        }
+    }
+    Ok(grouped)
+}
+
 /// `_list_runtime_workspaces_for_device`: resolve the device Runtime route,
 /// call `runtime.tasks.list`, and project the reported workspaces.
-async fn list_runtime_workspaces_for_device(
-    state: &RuntimeWorkState,
+async fn list_runtime_workspaces_for_target(
+    services: RuntimeRpcServices<'_>,
     user_id: i64,
-    device: &DeviceItem,
-    identity: Option<&RuntimeRouteIdentity>,
+    target: &RuntimeListTarget<'_>,
     pending_only: bool,
 ) -> Result<Vec<WorkspaceEntry>, String> {
+    let (socket_id, mut route_guard) =
+        resolve_list_runtime_socket(services, user_id, target.identity).await?;
+    let result = call_runtime_tasks_list(
+        services,
+        user_id,
+        &socket_id,
+        pending_only,
+        route_guard.as_mut(),
+    )
+    .await?;
+    let mut result = match result {
+        Value::Object(object) => object,
+        _ => return Err("runtime_rpc_invalid_response".to_string()),
+    };
+    let Some(identity) = target.identity else {
+        return Err("device_not_found".to_string());
+    };
+    project_response_device_ids(
+        &mut result,
+        &identity.runtime_device_id,
+        &identity.logical_device_id,
+    );
+    project_workspaces(target.device_id, &result)
+}
+
+/// Resolve and validate the live Runtime socket from Redis. The route guard is
+/// created before the Redis read so a disconnect racing that read is observed
+/// when the callback waiter registers.
+async fn resolve_list_runtime_socket(
+    services: RuntimeRpcServices<'_>,
+    user_id: i64,
+    identity: Option<&RuntimeRouteIdentity>,
+) -> Result<(String, Option<RouteGuard>), String> {
     let identity = identity.ok_or_else(|| "device_not_found".to_owned())?;
+    let route_guard = services.socketio_rpc.map(SocketIoRpc::route_guard);
     let online = match read_online_state::<Value>(
-        state.devices.redis.as_ref(),
+        services.redis,
         user_id,
         &identity.runtime_device_id,
     )
@@ -257,6 +332,13 @@ async fn list_runtime_workspaces_for_device(
         Ok(_) => return Err("device_offline".to_string()),
         Err(_) => return Err("device_offline".to_string()),
     };
+    let status = online
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("online");
+    if !matches!(status, "online" | "busy") {
+        return Err("device_offline".to_string());
+    }
     let Some(socket_id) = online
         .get("socket_id")
         .filter(|value| python_truthy(value))
@@ -275,39 +357,32 @@ async fn list_runtime_workspaces_for_device(
     {
         return Err("remote_control_disabled".to_string());
     }
-
-    let result = call_runtime_tasks_list(state, user_id, socket_id, pending_only).await?;
-    let mut result = match result {
-        Value::Object(object) => object,
-        _ => return Err("runtime_rpc_invalid_response".to_string()),
-    };
-    project_response_device_ids(
-        &mut result,
-        &identity.runtime_device_id,
-        &identity.logical_device_id,
-    );
-    project_workspaces(device.device_id(), &result)
+    Ok((socket_id.to_string(), route_guard))
 }
 
 /// `runtime_rpc_service.call(method="runtime.tasks.list")`: register the
 /// callback waiter, publish the adapter emit, and await the acknowledgement.
 async fn call_runtime_tasks_list(
-    state: &RuntimeWorkState,
+    services: RuntimeRpcServices<'_>,
     user_id: i64,
     socket_id: &str,
     pending_only: bool,
+    route_guard: Option<&mut RouteGuard>,
 ) -> Result<Value, String> {
-    call_runtime_method(
-        state.devices.as_ref().into(),
+    call_runtime_method_envelope_with_wait(
+        services,
         user_id,
         socket_id,
-        RUNTIME_TASKS_LIST_METHOD,
-        if pending_only {
-            json!({"pendingOnly":true})
-        } else {
-            Value::Object(Map::new())
-        },
-        RUNTIME_LIST_TIMEOUT_SECONDS,
+        json!({
+            "method": RUNTIME_TASKS_LIST_METHOD,
+            "payload": if pending_only {
+                json!({"pendingOnly":true})
+            } else {
+                Value::Object(Map::new())
+            },
+        }),
+        runtime_list_wait(),
+        RuntimePeerClose::Cancel { route_guard },
     )
     .await
     .map_err(|error| {
@@ -348,43 +423,42 @@ impl std::fmt::Display for RuntimeCallError {
 
 /// `runtime_rpc_service.call`: register the callback waiter, publish the
 /// adapter emit for one `runtime:rpc` method, and await the acknowledgement.
-///
-/// The caller owns the method-specific timeout; the source's
-/// `SOCKET_ACK_GRACE_SECONDS` is added to the `sio.call` budget.
-pub(crate) async fn call_runtime_method(
-    state: RuntimeRpcServices<'_>,
-    user_id: i64,
-    socket_id: &str,
-    method: &str,
-    payload: Value,
-    timeout_seconds: u64,
-) -> Result<Value, RuntimeCallError> {
-    call_runtime_method_envelope(
-        state,
-        user_id,
-        socket_id,
-        json!({"method":method,"payload":payload}),
-        timeout_seconds,
-    )
-    .await
-}
-
+/// The Source's `SOCKET_ACK_GRACE_SECONDS` is added to the caller's timeout.
 pub async fn call_runtime_method_envelope(
     state: RuntimeRpcServices<'_>,
     user_id: i64,
     socket_id: &str,
-    mut request: Value,
+    request: Value,
     timeout_seconds: u64,
 ) -> Result<Value, RuntimeCallError> {
+    call_runtime_method_envelope_with_wait(
+        state,
+        user_id,
+        socket_id,
+        request,
+        runtime_method_wait(timeout_seconds),
+        RuntimePeerClose::SourceCompatible,
+    )
+    .await
+}
+
+async fn call_runtime_method_envelope_with_wait(
+    state: RuntimeRpcServices<'_>,
+    user_id: i64,
+    socket_id: &str,
+    mut request: Value,
+    wait: Duration,
+    peer_close: RuntimePeerClose<'_>,
+) -> Result<Value, RuntimeCallError> {
     stamp_request_id(&mut request);
-    let deadline = Duration::from_secs(timeout_seconds + SOCKET_ACK_GRACE_SECONDS);
     let ack = call_runtime_envelope(
         state,
         user_id,
         socket_id,
         LOCAL_EXECUTOR_NAMESPACE,
         request,
-        deadline,
+        wait,
+        peer_close,
     )
     .await?;
     decode_runtime_rpc_response(ack).map_err(|_| RuntimeCallError::Decode)
@@ -424,6 +498,7 @@ pub async fn call_runtime_rpc(
         namespace,
         json!({"method":method,"payload":payload}),
         wait,
+        RuntimePeerClose::SourceCompatible,
     )
     .await
 }
@@ -435,8 +510,9 @@ async fn call_runtime_envelope(
     namespace: &str,
     request: Value,
     wait: Duration,
+    peer_close: RuntimePeerClose<'_>,
 ) -> Result<Value, RuntimeCallError> {
-    call_socketio_event(
+    call_socketio_event_with(
         state,
         user_id,
         socket_id,
@@ -444,8 +520,18 @@ async fn call_runtime_envelope(
         RUNTIME_RPC_EVENT,
         request,
         wait,
+        peer_close,
     )
     .await
+}
+
+enum RuntimePeerClose<'a> {
+    /// Preserve the Source adapter behavior, which ignores peer-close advisories.
+    SourceCompatible,
+    /// Fail fast when the target route is closed or closes while pending.
+    Cancel {
+        route_guard: Option<&'a mut RouteGuard>,
+    },
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -458,6 +544,30 @@ pub async fn call_socketio_event(
     request: Value,
     wait: Duration,
 ) -> Result<Value, RuntimeCallError> {
+    call_socketio_event_with(
+        state,
+        user_id,
+        socket_id,
+        namespace,
+        event,
+        request,
+        wait,
+        RuntimePeerClose::SourceCompatible,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn call_socketio_event_with(
+    state: RuntimeRpcServices<'_>,
+    user_id: i64,
+    socket_id: &str,
+    namespace: &str,
+    event: &str,
+    request: Value,
+    wait: Duration,
+    peer_close: RuntimePeerClose<'_>,
+) -> Result<Value, RuntimeCallError> {
     let method = request["method"].as_str().unwrap_or(event).to_owned();
     let Some(rpc) = state.socketio_rpc else {
         return Err(RuntimeCallError::Unavailable(
@@ -469,16 +579,33 @@ pub async fn call_socketio_event(
             "socketio_rpc_unavailable".to_string(),
         ));
     };
-    // `sio.call` mirrors the Source adapter, which ignores the
-    // `runtime_peer_closed` advisory it does not understand, so this dispatch
-    // keeps waiting for the device acknowledgement or its own timeout instead
-    // of failing fast when the peer closes.
-    let call = rpc
-        .begin_ignoring_peer_close(socket_id, namespace)
-        .map_err(|error| {
-            tracing::warn!(%error, user_id, method, "runtime RPC callback registration failed");
-            RuntimeCallError::Unavailable("socketio_rpc_unavailable".to_string())
-        })?;
+    let call = match peer_close {
+        // `sio.call` mirrors the Source adapter, which ignores the
+        // `runtime_peer_closed` advisory it does not understand, so source-
+        // mirrored dispatches keep waiting for the acknowledgement or their
+        // own timeout instead of failing fast when the peer closes.
+        RuntimePeerClose::SourceCompatible => rpc.begin_ignoring_peer_close(socket_id, namespace),
+        RuntimePeerClose::Cancel { route_guard } => match route_guard {
+            Some(route_guard) => rpc.begin_for_route(socket_id, namespace, route_guard),
+            None => rpc.begin(socket_id, namespace),
+        },
+    }
+    .map_err(|error| {
+        let (outcome, closed, reason) = match error {
+            RpcError::Closed => (RuntimeCallError::Closed, true, "route closed".to_string()),
+            other => (
+                RuntimeCallError::Unavailable("socketio_rpc_unavailable".to_string()),
+                false,
+                other.to_string(),
+            ),
+        };
+        if closed {
+            tracing::debug!(user_id, method, %reason, "runtime RPC route closed before registration");
+        } else {
+            tracing::warn!(user_id, method, %reason, "runtime RPC callback registration failed");
+        }
+        outcome
+    })?;
     // The callback sequencer orders the ACK -> callback publishes behind the
     // earlier calls this process issued and still awaits. Register the exact
     // identity and this call's own acknowledgement budget at the allocation
@@ -504,13 +631,18 @@ pub async fn call_socketio_event(
         socket_id,
         Some((socket_id, call.id())),
     );
+    let publishing = (method == crate::runtime_work_goal::GOAL_GET).then(std::time::Instant::now);
     if let Err(error) = redis.publish(SOCKETIO_CHANNEL, message).await {
         tracing::warn!(%error, user_id, method, "runtime RPC publish failed");
         return Err(RuntimeCallError::Unavailable(
             "socketio_rpc_unavailable".to_string(),
         ));
     }
+    let published = publishing.map(|_| std::time::Instant::now());
     let outcome = call.wait(wait).await;
+    if let (Some(start), Some(sent)) = (publishing, published) {
+        crate::runtime_work_goal::record_goal_wait(sent - start, sent.elapsed());
+    }
     match outcome {
         Ok(args) => Ok(ack_argument(args)),
         Err(crate::socketio_rpc::RpcError::Timeout) => Err(RuntimeCallError::Timeout),
@@ -600,266 +732,4 @@ pub fn remote_control_is_enabled(device_type: RouteDeviceType) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::runtime_work_projection::{
-        LocalTaskSummary, iter_runtime_workspaces, local_task_summary, normalize_workspace_path,
-        runtime_task_kind_fields, runtime_workspace_kind_fields, task_workspace_path,
-    };
-
-    fn map(value: Value) -> Map<String, Value> {
-        value.as_object().expect("object").clone()
-    }
-
-    #[test]
-    fn rpc_envelopes_carry_a_fresh_uuid4_request_id() {
-        // `runtime_rpc_service.call` stamps `request_id` after the payload.
-        let mut request = json!({"method": "runtime.tasks.transcript", "payload": {}});
-        stamp_request_id(&mut request);
-        let id = request["request_id"]
-            .as_str()
-            .expect("request_id is a string");
-        assert_eq!(id.len(), 32);
-        assert!(id.bytes().all(|byte| byte.is_ascii_hexdigit()));
-        assert_eq!(id.chars().nth(12), Some('4'));
-        assert!(matches!(id.chars().nth(16), Some('8' | '9' | 'a' | 'b')));
-        let last_key = request
-            .as_object()
-            .and_then(|object| object.keys().next_back())
-            .map(String::as_str);
-        assert_eq!(last_key, Some("request_id"));
-        let mut other = json!({"method": "m", "payload": {}});
-        stamp_request_id(&mut other);
-        assert_ne!(other["request_id"], request["request_id"]);
-    }
-
-    fn task(value: Value) -> LocalTaskSummary {
-        local_task_summary(&map(value), "/work/project").expect("task validates")
-    }
-
-    #[test]
-    fn normalize_workspace_path_matches_the_source() {
-        assert_eq!(
-            normalize_workspace_path(" /a/b/ "),
-            Some("/a/b".to_string())
-        );
-        assert_eq!(normalize_workspace_path("/"), Some("/".to_string()));
-        assert_eq!(normalize_workspace_path("///"), Some("/".to_string()));
-        assert_eq!(normalize_workspace_path("   "), None);
-    }
-
-    #[test]
-    fn kind_fields_derive_from_the_processed_path() {
-        assert_eq!(
-            runtime_workspace_kind_fields("/home/.wegent-executor/workspace/chats"),
-            ("chat".to_string(), None)
-        );
-        assert_eq!(
-            runtime_workspace_kind_fields("/home/worktrees/enable-test/wegent"),
-            ("worktree".to_string(), Some("enable-test".to_string()))
-        );
-        assert_eq!(
-            runtime_workspace_kind_fields("/home/wegent"),
-            ("workspace".to_string(), None)
-        );
-        // A worktree token must be a plain path segment.
-        assert_eq!(
-            runtime_workspace_kind_fields("/home/worktrees/bad id/wegent"),
-            ("workspace".to_string(), None)
-        );
-    }
-
-    #[test]
-    fn task_kind_fields_prefer_the_reported_kind() {
-        let object = map(json!({
-            "workspaceKind": "worktree",
-            "worktreeId": " wt-1 ",
-        }));
-        assert_eq!(
-            runtime_task_kind_fields(&object, "/home/wegent"),
-            ("worktree".to_string(), Some("wt-1".to_string()))
-        );
-        let chat = map(json!({"workspaceKind": "chat", "worktreeId": "ignored"}));
-        assert_eq!(
-            runtime_task_kind_fields(&chat, "/home/wegent"),
-            ("chat".to_string(), None)
-        );
-        let fallback = map(json!({"workspaceKind": "unknown"}));
-        assert_eq!(
-            runtime_task_kind_fields(&fallback, "/home/worktrees/wt/wegent"),
-            ("worktree".to_string(), Some("wt".to_string()))
-        );
-    }
-
-    #[test]
-    fn task_projection_copies_model_selection_from_the_runtime_handle() {
-        let summary = task(json!({
-            "taskId": "runtime-1",
-            "title": "title",
-            "runtime": "codex",
-            "runtimeHandle": {"modelSelection": {"modelName": "gpt", "modelType": "runtime"}},
-            "extra": "ignored",
-        }));
-        let value = crate::json_contract_tests::serialized(summary).unwrap();
-        assert_eq!(value["taskId"], "runtime-1");
-        assert_eq!(value["modelSelection"]["modelName"], "gpt");
-        assert_eq!(value["modelSelection"]["options"], json!({}));
-        assert!(value.get("runtimeHandle").is_none());
-        assert!(value.get("extra").is_none());
-        assert_eq!(value["workspacePath"], "/work/project");
-        assert_eq!(value["workspaceKind"], "workspace");
-        assert_eq!(value["children"], json!([]));
-        assert_eq!(value["running"], false);
-    }
-
-    #[test]
-    fn task_projection_rejects_invalid_contract_values() {
-        assert!(local_task_summary(&map(json!({"title": "t", "runtime": "codex"})), "/p").is_err());
-        assert!(
-            local_task_summary(
-                &map(json!({"taskId": "1", "title": "t", "runtime": "other"})),
-                "/p"
-            )
-            .is_err()
-        );
-        assert!(
-            local_task_summary(
-                &map(json!({"taskId": "1", "title": "t", "runtime": "codex", "queuePosition": 0})),
-                "/p"
-            )
-            .is_err()
-        );
-        assert!(
-            local_task_summary(
-                &map(
-                    json!({"taskId": "1", "title": "t", "runtime": "codex", "modelSelection": {}})
-                ),
-                "/p"
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn task_workspace_path_prefers_the_task_reported_path() {
-        let object = map(json!({"workspacePath": "/task/path/"}));
-        assert_eq!(
-            task_workspace_path(&object, "/workspace").unwrap(),
-            "/task/path"
-        );
-        let object = map(json!({"workspacePath": ""}));
-        assert_eq!(
-            task_workspace_path(&object, "/workspace").unwrap(),
-            "/workspace"
-        );
-        let object = map(json!({"workspacePath": "   "}));
-        assert!(task_workspace_path(&object, "/workspace").is_err());
-    }
-
-    #[test]
-    fn owner_projects_share_a_path_and_replace_remote_projections_in_either_order() {
-        let direct = map(json!({"workspaces":[
-            {"workspacePath":"/same/", "projectKey":" alpha ", "tasks":[]},
-            {"workspacePath":"/same", "projectKey":"beta", "tasks":[]}
-        ]}));
-        let remote = map(json!({"workspaces":[
-            {"workspacePath":"/same", "workspaceSource":"remote", "remoteHostId":"app-record-7","projectKey":"hidden","tasks":[]},
-            {"workspacePath":"/other", "workspaceSource":"remote", "remoteHostId":"app-record-7","projectKey":"hidden","tasks":[]}
-        ]}));
-        for reverse in [false, true] {
-            let mut grouped = WorkspaceGroups::default();
-            let mut reports = [("app-record-7", &direct), ("relay", &remote)];
-            if reverse {
-                reports.reverse();
-            }
-            for (device, result) in reports {
-                for (key, listing) in project_workspaces(device, result).unwrap() {
-                    grouped.insert(key, listing);
-                }
-            }
-            let mut entries = grouped.into_entries();
-            entries.sort_by_key(|e| workspace_order_key(e, &HashMap::new()));
-            let refs: Vec<_> = entries
-                .into_iter()
-                .map(|((device, path, key), _)| {
-                    serde_json::to_value(RuntimeProjectRef::from_workspace(
-                        &device, &path, None, key,
-                    ))
-                    .unwrap()
-                })
-                .collect();
-            assert_eq!(refs.len(), 3);
-            assert_eq!(refs[0]["key"], "app-record-7:project:alpha");
-            assert_eq!(refs[0]["ownerProjectKey"], "alpha");
-            assert_eq!(refs[1]["key"], "app-record-7:/other");
-            assert!(refs[1].get("ownerProjectKey").is_none());
-            assert_eq!(refs[2]["ownerProjectKey"], "beta");
-        }
-    }
-
-    #[test]
-    fn explicit_workspace_kind_takes_precedence_and_acp_tasks_are_preserved() {
-        let result = map(json!({"workspaces":[
-            {"workspacePath":"/work","workspaceKind":"workspace","tasks":[
-                {"taskId":"test","runtime":"acp","title":"demo","workspaceKind":"chat"}
-            ]},
-            {"workspacePath":"/other","workspace_kind":"chat","tasks":[]}
-        ]}));
-        let entries = project_workspaces("device", &result).unwrap();
-        assert_eq!(
-            serde_json::to_value(&entries[0].1.tasks).unwrap()[0]["runtime"],
-            "acp"
-        );
-        for (((_, path, _), listing), expected) in entries.iter().zip(["workspace", "chat"]) {
-            assert_eq!(
-                runtime_workspace_kind_fields_from_tasks(
-                    path,
-                    &listing.tasks,
-                    listing.workspace_kind.as_deref()
-                ),
-                (expected.into(), None)
-            );
-        }
-    }
-
-    #[test]
-    fn workspace_iteration_skips_malformed_entries() {
-        let result = map(json!({
-            "workspaces": [
-                {"workspacePath": " /a ", "tasks": [], "label": " a ", "workspaceSource": " LOCAL "},
-                {"workspacePath": "", "tasks": []},
-                {"workspacePath": "/b"},
-                {"tasks": []},
-                "ignored",
-            ],
-        }));
-        let workspaces = iter_runtime_workspaces(&result);
-        assert_eq!(workspaces.len(), 1);
-        assert_eq!(workspaces[0].workspace_path, " /a ");
-        assert_eq!(workspaces[0].label.as_deref(), Some("a"));
-        assert_eq!(workspaces[0].workspace_source.as_deref(), Some("local"));
-    }
-
-    #[test]
-    fn ack_argument_unwraps_a_single_positional_value() {
-        assert_eq!(
-            ack_argument(json!([{"success": true}])),
-            json!({"success": true})
-        );
-        assert_eq!(ack_argument(json!([])), json!([]));
-    }
-
-    #[test]
-    fn compressed_rpc_responses_are_decompressed() {
-        let payload = json!({"success": true, "workspaces": []});
-        let raw = serde_json::to_vec(&payload).unwrap();
-        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-        std::io::Write::write_all(&mut encoder, &raw).unwrap();
-        let compressed = encoder.finish().unwrap();
-        let envelope = json!({
-            "__runtimeRpcEncoding": "gzip+base64+json",
-            "payload": base64::engine::general_purpose::STANDARD.encode(compressed),
-        });
-        assert_eq!(decode_runtime_rpc_response(envelope).unwrap(), payload);
-    }
-}
+mod tests;

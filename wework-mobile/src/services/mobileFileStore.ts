@@ -26,7 +26,6 @@ export interface FileLoadOptions {
   onProgress?: (loaded: number, total: number) => void
 }
 
-const TEXT_PREVIEW_BYTES = 256 * 1024
 const CACHE_FILE_COUNT = 30
 const CACHE_TARGET_BYTES = 256 * 1024 * 1024
 
@@ -44,7 +43,6 @@ interface CachedMobileFile {
 
 interface NativeFileRead {
   document: LoadedMobileFile
-  complete: boolean
   directory: import('expo-file-system').Directory
   cached: boolean
   leases: number
@@ -57,7 +55,7 @@ export interface MobileFileLease {
   invalidate: () => void
 }
 
-type FileReadResult = Pick<NativeFileRead, 'document' | 'complete'>
+type FileReadResult = Pick<NativeFileRead, 'document'>
 
 function selectFileDiff(
   text: string,
@@ -372,7 +370,7 @@ export class MobileFileStore {
         current.preview = loaded
     } else {
       current.preview = loaded
-      if (loaded.complete) current.complete = loaded
+      current.complete = loaded
     }
     this.cache.delete(key)
     this.cache.set(key, current)
@@ -428,7 +426,7 @@ export class MobileFileStore {
   ): LoadedMobileFile {
     return {
       ...file,
-      ...(complete && file.truncated ? { text: undefined, truncated: false } : {}),
+      ...(complete && file.kind === 'text' ? { text: undefined } : {}),
       lineStart: request.kind === 'workspace' ? request.lineStart : undefined,
       lineEnd: request.kind === 'workspace' ? request.lineEnd : undefined,
     }
@@ -465,7 +463,6 @@ export class MobileFileStore {
             : preview + '\n'
       file.write(text)
       return {
-        complete: true,
         document: {
           name,
           path: request.path ?? '',
@@ -490,7 +487,6 @@ export class MobileFileStore {
       if (!bytes.length) throw new Error('图片数据为空')
       file.write(bytes)
       return {
-        complete: true,
         document: {
           name,
           path: name,
@@ -545,7 +541,6 @@ export class MobileFileStore {
             mimeType = mimeTypeForFileName(name)
           }
           return {
-            complete: true,
             document: await this.describe(file, name, name, mimeType, options.complete),
           }
         }
@@ -567,7 +562,6 @@ export class MobileFileStore {
     }
     throwIfAborted(options.signal)
     return {
-      complete: true,
       document: await this.describe(file, name, name, mimeType, options.complete),
     }
   }
@@ -582,21 +576,21 @@ export class MobileFileStore {
     if (kind === 'text' && !options.complete) {
       const result = await this.api.readWorkspaceTextFile(deviceId, request.path, root, taskId)
       throwIfAborted(options.signal)
-      file.write(result.content)
-      return {
-        complete: !result.truncated,
-        document: {
-          name: result.name,
-          path: request.path,
-          size: result.size,
-          uri: file.uri,
-          mimeType: mimeTypeForFileName(result.name),
-          text: result.content,
-          truncated: result.truncated,
-          kind: 'text',
-          lineStart: request.lineStart,
-          lineEnd: request.lineEnd,
-        },
+      if (!result.truncated) {
+        file.write(result.content)
+        return {
+          document: {
+            name: result.name,
+            path: request.path,
+            size: result.size,
+            uri: file.uri,
+            mimeType: mimeTypeForFileName(result.name),
+            text: result.content,
+            kind: 'text',
+            lineStart: request.lineStart,
+            lineEnd: request.lineEnd,
+          },
+        }
       }
     }
     file.create()
@@ -623,10 +617,10 @@ export class MobileFileStore {
       mobileFileName(request),
       request.path,
       mimeTypeForFileName(request.path),
-      options.complete
+      // Decode chunked text in the WebView, where GB18030 is available.
+      options.complete || kind === 'text'
     )
     return {
-      complete: true,
       document: { ...loaded, lineStart: request.lineStart, lineEnd: request.lineEnd },
     }
   }
@@ -636,35 +630,25 @@ export class MobileFileStore {
     name: string,
     path: string,
     mimeType: string,
-    complete = false
+    metadataOnly = false
   ): Promise<LoadedMobileFile> {
     let kind = workspaceFilePreviewKind(name, mimeType)
     // Attachments preserve PC's spreadsheet presentation for CSV and TSV.
     if (path === name && /\.(csv|tsv)$/i.test(name)) kind = 'binary'
     const metadata = { name, path, size: file.size, uri: file.uri, mimeType }
-    // A complete load is a native share/download operation, never a JS text read.
-    if (complete || kind === 'binary')
+    // File-backed previews and native shares keep the original bytes.
+    if (metadataOnly || kind === 'binary')
       return { ...metadata, kind: kind === 'text' ? 'text' : 'binary' }
-    const handle = file.open()
-    let bytes: Uint8Array
-    try {
-      bytes = handle.readBytes(Math.min(file.size, TEXT_PREVIEW_BYTES))
-    } finally {
-      handle.close()
-    }
-    const truncated = file.size > bytes.byteLength
-    let text: string
-    if (kind === 'unknown') {
+    if (kind === 'unknown' && metadata.size > 4096) {
+      const handle = file.open()
       try {
-        text = new TextDecoder('utf-8', { fatal: true }).decode(bytes, { stream: truncated })
-      } catch {
-        return { ...metadata, kind: 'binary' }
+        if (handle.readBytes(4096).includes(0)) return { ...metadata, kind: 'binary' }
+      } finally {
+        handle.close()
       }
-      if (!isLikelyTextContent(new TextEncoder().encode(text)))
-        return { ...metadata, kind: 'binary' }
-    } else {
-      text = new TextDecoder().decode(bytes, { stream: truncated })
     }
-    return { ...metadata, kind: 'text', text, truncated }
+    const bytes = await file.bytes()
+    if (kind === 'unknown' && !isLikelyTextContent(bytes)) return { ...metadata, kind: 'binary' }
+    return { ...metadata, kind: 'text', text: new TextDecoder().decode(bytes) }
   }
 }

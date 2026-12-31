@@ -569,7 +569,11 @@ function ConnectedNotificationCenter({
           ref={buttonRef}
           type="button"
           data-testid="wework-notifications-button"
-          className={cn(PANE_HEADER_BUTTON_CLASS, 'relative')}
+          className={cn(
+            PANE_HEADER_BUTTON_CLASS,
+            'relative',
+            unreadCount > 0 && 'w-auto min-w-11 gap-1 px-1 md:w-auto'
+          )}
           aria-label={
             unreadCount > 0
               ? t('notifications.title_with_count', { count: unreadCount })
@@ -588,7 +592,7 @@ function ConnectedNotificationCenter({
           {unreadCount > 0 && (
             <span
               data-testid="wework-notifications-unread"
-              className="absolute right-0 top-0 min-w-4 rounded-full bg-text-primary px-1 text-xs text-background"
+              className="min-w-4 rounded-full bg-text-primary px-1 text-center text-xs tabular-nums text-background"
             >
               {unreadCount > 99 ? '99+' : unreadCount}
             </span>
@@ -596,7 +600,7 @@ function ConnectedNotificationCenter({
           {unreadCount === 0 && pendingInteractionCount > 0 && (
             <span
               data-testid="wework-notifications-pending-indicator"
-              className="absolute right-0 top-0 h-1.5 w-1.5 rounded-full bg-text-primary"
+              className="absolute bottom-1/2 left-1/2 mb-2 ml-2 h-1.5 w-1.5 rounded-full bg-text-primary"
             />
           )}
         </ControlButton>

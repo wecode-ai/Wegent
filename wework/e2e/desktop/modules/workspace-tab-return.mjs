@@ -83,3 +83,79 @@ export async function verifyWorkspaceTabReturn(control, detached, tabId, waitFor
   await control.command('contextMenu', selector)
   await control.command('click', '[data-testid="workspace-tab-unpin"]')
 }
+
+async function pinTab(control, id) {
+  await control.command('contextMenu', `[data-testid="workspace-tab-select-${id}"]`)
+  await control.command('clickWhenEnabled', '[data-testid="workspace-tab-pin"]', {
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await waitForSnapshot(
+    control,
+    snapshot => !snapshot.testIds.includes(`workspace-tab-close-${id}`),
+    `The extra tab ${id} was not pinned`
+  )
+}
+
+export async function verifyStartupPageSelection(control, tabId) {
+  const read = async () => JSON.parse(await control.command('getAppPreferences', 'body'))
+  const startup = '[data-testid="general-startup-workspace-tab"]'
+  const options = { visible: true, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+  const click = selector => control.command('clickWhenEnabled', selector, options)
+  const saved = async () => {
+    await control.command('waitFor', `${startup}:enabled`, options)
+    return read()
+  }
+  const selectStartup = async id => {
+    await click(startup)
+    await click(`[data-testid="general-fixed-tab-startup-${id}"]`)
+    const preferences = await saved()
+    assert.equal(preferences.startupWorkspaceTabId, id)
+    return preferences.fixedWorkspaceTabs
+  }
+
+  const before = await read()
+  await pinTab(control, tabId)
+  await click('[data-testid="workspace-tab-add"]')
+  await click('[data-testid="workspace-tab-add-task"]')
+  const selected = '[data-testid^="workspace-tab-select-task-"][aria-selected="true"]'
+  await control.command('waitFor', selected, options)
+  const second = await control.command('getAttribute', selected, { value: 'data-tab-id' })
+  assert.notEqual(second, tabId)
+  await pinTab(control, second)
+  await click('[data-testid="workspace-tab-select-main-workspace"]')
+  const pinned = (await read()).fixedWorkspaceTabs
+  assert.deepEqual(
+    pinned.slice(-2).map(tab => tab.id),
+    [tabId, second]
+  )
+
+  await click('[data-testid="settings-button"]')
+  await click('[data-testid="settings-menu-button"]')
+  await control.command('waitFor', `${startup}:enabled`, { timeoutMs: WORKBENCH_READY_TIMEOUT_MS })
+  for (const id of ['fixed-task', 'fixed-board', 'fixed-agent', 'pending-interactions']) {
+    assert.equal(
+      Number(await control.command('getElementCount', `[data-testid="general-fixed-tab-${id}"]`)),
+      0
+    )
+  }
+  assert.deepEqual(await selectStartup(tabId), pinned)
+  await click(`[data-testid="general-fixed-tab-up-${second}"]`)
+  const reordered = await saved()
+  assert.equal(reordered.startupWorkspaceTabId, tabId)
+  assert.deepEqual(reordered.fixedWorkspaceTabs, [
+    ...before.fixedWorkspaceTabs,
+    pinned.at(-1),
+    pinned.at(-2),
+  ])
+  assert.deepEqual(await selectStartup(before.startupWorkspaceTabId), reordered.fixedWorkspaceTabs)
+  for (const id of [second, tabId]) {
+    await click(`[data-testid="general-fixed-tab-remove-${id}"]`)
+    const preferences = await saved()
+    assert.equal(preferences.startupWorkspaceTabId, before.startupWorkspaceTabId)
+    assert.ok(!preferences.fixedWorkspaceTabs.some(tab => tab.id === id))
+  }
+  assert.deepEqual((await read()).fixedWorkspaceTabs, before.fixedWorkspaceTabs)
+  await click('[data-testid="settings-back-button"]')
+  await click(`[data-testid="workspace-tab-close-${second}"]`)
+  await control.command('waitFor', `[data-testid="workspace-tab-close-${tabId}"]`, options)
+}

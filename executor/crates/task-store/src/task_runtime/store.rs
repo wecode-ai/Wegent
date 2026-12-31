@@ -153,6 +153,9 @@ mod coordination_arrangements;
 #[path = "stand_in_telemetry.rs"]
 pub mod stand_in_telemetry;
 
+#[path = "reply_prediction_learning.rs"]
+pub mod reply_prediction_learning;
+
 const LOCAL_SCHEMA_VERSION: i64 = 11;
 pub const DEFAULT_WORK_ITEM_PROJECT_ID: &str = "default-work-items";
 const DEFAULT_WORK_ITEM_PROJECT_KEY: &str = "WORK";

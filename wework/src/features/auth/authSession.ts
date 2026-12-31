@@ -9,6 +9,7 @@ import { ApiError } from '@/api/http'
 import { getLocalUser } from '@/api/local/localSession'
 import { stripAppBasePath } from '@/config/runtime'
 import { isLocalFirstAppRuntime } from '@/lib/runtime-mode'
+import { clearSessionProjectSelections } from '@/features/todo/projectTaskSelectionState'
 import { clearPluginMarketplaceCache } from '@/features/plugins/pluginMarketplaceCache'
 import { track } from '@/telemetry/client'
 import type { User } from '@/types/api'
@@ -61,6 +62,8 @@ export function createAuthSession(
   let expirationDeferred = false
   let bootstrapWanted = false
   const patch = (value: Partial<AuthSnapshot>) => {
+    if (snapshot.user && 'user' in value && snapshot.user.id !== value.user?.id)
+      clearSessionProjectSelections()
     snapshot = { ...snapshot, ...value }
     listeners.forEach(listener => listener())
   }
@@ -190,6 +193,7 @@ export function createAuthSession(
     mutation = null
     expirationDeferred = false
     bootstrapWanted = false
+    clearSessionProjectSelections()
     clearPluginMarketplaceCache()
     if (isLocalFirstAppRuntime()) {
       removeToken()

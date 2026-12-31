@@ -60,6 +60,7 @@ use crate::runtime_work_transcript_transfer::{
 
 /// `RUNTIME_TRANSCRIPT_TIMEOUT_SECONDS`.
 const RUNTIME_TRANSCRIPT_TIMEOUT_SECONDS: u64 = 30;
+const SLOW_TRANSCRIPT_PACKET: Duration = Duration::from_secs(3);
 /// `runtime_rpc_service.call(method="runtime.tasks.transcript")`.
 const RUNTIME_TASKS_TRANSCRIPT_METHOD: &str = "runtime.tasks.transcript";
 /// `REMOTE_CONTROL_DISABLED_MESSAGE`.
@@ -389,7 +390,8 @@ async fn read_packet(
         payload["identityOnly"] = Value::Bool(true);
     }
     let allow_app_device_task_reading = services.im_question || request.project_session.is_some();
-    let result = call_transcript_rpc(
+    let route_started_at = Instant::now();
+    let (result, envelope_started_at) = call_transcript_rpc(
         services,
         rpc_user_id,
         &address.device_id,
@@ -397,13 +399,32 @@ async fn read_packet(
         allow_app_device_task_reading,
     )
     .await?;
-    tracing::info!(
-        user_id,
-        device_id = address.device_id,
-        local_task_id = address.task_id,
-        elapsed_ms = started_at.elapsed().as_millis() as u64,
-        "runtime transcript RPC completed"
-    );
+    let completed_at = Instant::now();
+    let elapsed = completed_at.duration_since(started_at);
+    if elapsed >= SLOW_TRANSCRIPT_PACKET {
+        // The envelope includes adapter publication, the device ACK and decoding.
+        tracing::info!(
+            user_id,
+            device_id = address.device_id,
+            local_task_id = address.task_id,
+            elapsed_ms = elapsed.as_millis() as u64,
+            prepare_ms = route_started_at.duration_since(started_at).as_millis() as u64,
+            route_ms = envelope_started_at
+                .duration_since(route_started_at)
+                .as_millis() as u64,
+            envelope_ms = completed_at.duration_since(envelope_started_at).as_millis() as u64,
+            continuation = request.transcript_transfer.is_some(),
+            "runtime transcript RPC completed"
+        );
+    } else {
+        tracing::info!(
+            user_id,
+            device_id = address.device_id,
+            local_task_id = address.task_id,
+            elapsed_ms = elapsed.as_millis() as u64,
+            "runtime transcript RPC completed"
+        );
+    }
     raise_runtime_rpc_failure(&result)?;
     if result.get("transcriptProtocolVersion").is_some() {
         return transcript_packet_from_value(&result).map_err(|()| {
@@ -600,7 +621,7 @@ async fn call_transcript_rpc(
     device_id: &str,
     payload: Value,
     allow_app_device_task_reading: bool,
-) -> Result<Value, FastApiError> {
+) -> Result<(Value, Instant), FastApiError> {
     let resolved;
     let identity = if let Some(route) = services.message_route {
         route
@@ -677,6 +698,7 @@ async fn call_transcript_rpc(
     if grant == crate::runtime_rpc_policy::TaskGrant::ProjectRead {
         request["appTaskAccessScope"] = Value::String("project-session".to_string());
     }
+    let envelope_started_at = Instant::now();
     let result = call_runtime_method_envelope(
         services.state.devices.as_ref().into(),
         user_id,
@@ -698,7 +720,7 @@ async fn call_transcript_rpc(
         }
         transcript_rpc_error(error, &identity.logical_device_id)
     })?;
-    let Some(mut result) = result.as_object().cloned() else {
+    let Value::Object(mut result) = result else {
         return Err(rpc_failure("Runtime RPC returned an invalid response"));
     };
     for key in ["deviceId", "device_id"] {
@@ -709,7 +731,7 @@ async fn call_transcript_rpc(
             );
         }
     }
-    Ok(Value::Object(result))
+    Ok((Value::Object(result), envelope_started_at))
 }
 
 /// `_classify_rpc_error` rendered as the endpoint's `502 {"detail": ...}`.

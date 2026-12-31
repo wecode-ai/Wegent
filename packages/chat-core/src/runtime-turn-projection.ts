@@ -7,7 +7,7 @@ import {
   stripPluginWorkspaceResultMarkers,
 } from "./plugin-workspace-result";
 import { parseCodeCommentContexts } from "./code-comment-context";
-import { appendHistory, historyPrefix, prependHistory } from './runtime-history-pages'
+import { appendHistory, historyPrefix, prependHistory, replaceHistoryRow } from './runtime-history-pages'
 import type {
   ProcessingBlock,
   RuntimeAssistantDisplayItem,
@@ -19,6 +19,25 @@ import type {
 type UserItem = Extract<RuntimeConversationItem, { type: "user_message" }>;
 type BlockItem = Extract<RuntimeConversationItem, { type: "block" }>;
 type DisplayBlock = Extract<RuntimeAssistantDisplayItem, { type: "block" }>;
+
+// Preserve detached dispatches for the graph without putting child content
+// into the root assistant's display blocks or persisting extra messages.
+type DetachedDispatch = { index: number; turnId: string; blocks: ProcessingBlock[] }
+type DetachedView = { entries: DetachedDispatch[]; source: ReturnType<typeof buildHierarchy> }
+const detached = new WeakMap<WorkbenchMessage[], DetachedView>()
+
+export function detachedSubagents(messages: WorkbenchMessage[]) {
+  return detached.get(messages)?.entries
+}
+
+function carryDetached(messages: WorkbenchMessage[], previous: WorkbenchMessage[], offset = 0) {
+  const view = detached.get(previous)
+  if (!view || messages === previous) return
+  detached.set(messages, offset ? {
+    source: view.source,
+    entries: view.entries.map(entry => ({ ...entry, index: entry.index + offset })),
+  } : view)
+}
 
 const displayBlocks = new WeakMap<BlockItem, DisplayBlock>();
 
@@ -134,6 +153,32 @@ function needsHierarchy(turn: RuntimeConversationTurn) {
   )
 }
 
+// When a retry retires one failed row, reuse its rendered prefix even if
+// an older page arrives before the next render. Hierarchies need recomputing.
+export function retainProjectionForRemoval(
+  before: RuntimeConversationTurn[],
+  after: RuntimeConversationTurn[],
+  removed: number
+) {
+  const view = views.get(before)
+  if (!view || !('messages' in view) || view.hierarchical || after.length < 2) return
+  const row = flatTurnProjections.get(before[removed])
+  if (!row) return
+  let end = view.messages.length
+  for (let i = before.length - 1; i > removed; i--) {
+    const later = flatTurnProjections.get(before[i])
+    if (!later) return
+    end -= later.messages.length
+  }
+  const first = flatTurnProjections.get(before[0])
+  if (!first) return
+  const prefix = historyPrefix(view.messages, end - row.messages.length, first.messages)
+  views.set(after, {
+    messages: appendHistory(prefix, view.messages.slice(end)),
+    hierarchical: false,
+  })
+}
+
 export function retainProjectionForPrepend(
   before: RuntimeConversationTurn[],
   after: RuntimeConversationTurn[],
@@ -169,8 +214,10 @@ function projectLivePrefix(prefix: LivePrefix) {
   const view = prefix.view
   if (!view || 'messages' in view) return view
   const page = projectRuntimeConversationTurns(view.prefix)
+  const messages = prependHistory(page, view.previous.messages, view.replaced)
+  carryDetached(messages, view.previous.messages, page.length - view.replaced)
   prefix.view = {
-    messages: prependHistory(page, view.previous.messages, view.replaced),
+    messages,
     hierarchical: view.previous.hierarchical,
   }
   return prefix.view
@@ -193,6 +240,18 @@ export function retainProjectionForTailItem(
   if (projection) precedingTailProjections.set(after, projection);
 }
 
+// Replacing the final text changes neither the first prose item nor the block order.
+interface DisplayLayout {
+  firstTextIndex: number
+  processingAfterText: boolean
+  prefixes?: WeakMap<object, {
+    segments: RuntimeDisplaySegment<unknown>[]
+    prose: string
+    processingAfterText: boolean
+  }>
+}
+const displayLayouts = new WeakMap<RuntimeAssistantDisplayItem[], DisplayLayout>()
+
 function updateTailProjection(
   turn: RuntimeConversationTurn,
   previous: FlatTurnProjection,
@@ -205,8 +264,12 @@ function updateTailProjection(
 
   let next: WorkbenchMessage;
   if (before.type === "assistant_text" && after.type === "assistant_text") {
-    const displayItems = items.slice();
-    displayItems[displayItems.length - 1] = { ...before, content: after.content };
+    const displayItems = replaceHistoryRow(items, items.length - 1, {
+      ...before,
+      content: after.content,
+    })
+    const layout = displayLayouts.get(items)
+    if (layout) displayLayouts.set(displayItems, layout)
     next = {
       ...message,
       content: message.content.slice(0, message.content.length - before.content.length) + after.content,
@@ -224,8 +287,7 @@ function updateTailProjection(
       lastBlock.id !== after.block.id
     ) return;
 
-    const nextBlocks = blocks.slice();
-    nextBlocks[nextBlocks.length - 1] = after.block;
+    const nextBlocks = replaceHistoryRow(blocks, blocks.length - 1, after.block)
     next = {
       ...message,
       blocks: nextBlocks,
@@ -233,9 +295,10 @@ function updateTailProjection(
     };
   }
 
-  const messages = previous.messages.slice();
-  messages[messages.length - 1] = next;
-  return { messages, textOnly: previous.textOnly };
+  return {
+    messages: replaceHistoryRow(previous.messages, previous.messages.length - 1, next),
+    textOnly: previous.textOnly,
+  }
 }
 
 export function runtimeAssistantViewId(
@@ -251,6 +314,17 @@ export function projectRuntimeConversationTurn(
   return projectRuntimeConversationTurns([turn]);
 }
 
+function reusableRows(turn: RuntimeConversationTurn, requireText: boolean) {
+  const cached = flatTurnProjections.get(turn)
+  if (cached) return !requireText || cached.textOnly ? cached.messages : undefined
+  const preceding = precedingTailProjections.get(turn)
+  if (!preceding || (requireText && !preceding.textOnly)) return
+  const updated = updateTailProjection(turn, preceding)
+  if (!updated) return
+  flatTurnProjections.set(turn, updated)
+  return updated.messages
+}
+
 /** Resolve child ownership before guidance or turn boundaries split assistant views. */
 export function projectRuntimeConversationTurns(
   turns: RuntimeConversationTurn[],
@@ -260,6 +334,22 @@ export function projectRuntimeConversationTurns(
   const prefix = livePrefixes.get(turns)
   let live = prefix && projectLivePrefix(prefix)
   let changed = retained?.prefix ?? turns
+  // appendHistory can return an input array for an empty prefix. Do not
+  // associate its detached dispatches with an independent tail projection.
+  if (live && !live.messages.length && detached.has(live.messages)) live = undefined
+  // A validated tail edit preserves item kinds. Even after a child thread,
+  // its cached text-only projection proves no earlier ownership can change.
+  const tailIndex = prefix && live ? prefix.count : 0
+  if (!retained && turns.length === tailIndex + 1) {
+    const rows = reusableRows(turns[tailIndex], live?.hierarchical ?? false)
+    if (rows) {
+      if (!live) return rows
+      const messages = appendHistory(live.messages, rows)
+      carryDetached(messages, live.messages)
+      views.set(turns, { messages, hierarchical: live.hierarchical })
+      return messages
+    }
+  }
   if (prefix && live) {
     const tail = turns.slice(prefix.count)
     // A new tool can change ownership of a child in an older turn.
@@ -269,24 +359,26 @@ export function projectRuntimeConversationTurns(
   // A child can keep streaming after guidance splits its parent's display
   // message, or after the root starts another turn. Resolve ownership first.
   const hierarchy = changed.some(needsHierarchy) ? resolveBlockHierarchy(turns) : undefined
-  const projected = (hierarchy ? turns : changed).flatMap(turn => {
-    const cached = flatTurnProjections.get(turn);
-    if (cached && (!hierarchy || cached.textOnly)) return cached.messages;
-    const preceding = precedingTailProjections.get(turn);
-    if (preceding && (!hierarchy || preceding.textOnly)) {
-      const updated = updateTailProjection(turn, preceding);
-      if (updated) {
-        flatTurnProjections.set(turn, updated);
-        return updated.messages;
-      }
+  let index = 0
+  const projectRows = (turn: RuntimeConversationTurn) => {
+    const rows = reusableRows(turn, Boolean(hierarchy))
+    if (rows) {
+      index += rows.length
+      return rows
     }
-    const messages = projectTurn(turn, hierarchy);
+    const messages = projectTurn(turn, hierarchy, index);
+    index += messages.length
     // Text projections are independent of child ownership across turns.
     const textOnly = isTextTurn(turn)
     if (!hierarchy || textOnly)
       flatTurnProjections.set(turn, { messages, textOnly });
     return messages;
-  });
+  }
+  // A live suffix already owns its rows. Flatten only when combining turns
+  // or when detached dispatch metadata needs a separate array identity.
+  const projected = !hierarchy && !retained && changed.length === 1
+    ? projectRows(changed[0])
+    : (hierarchy ? turns : changed).flatMap(projectRows)
   let messages = projected
   if (!hierarchy && retained)
     messages = prependHistory(projected, retained.previous.messages, retained.replaced)
@@ -302,6 +394,7 @@ export function projectRuntimeConversationTurns(
     if (active) {
       projected.length -= active.messages.length
       const earlier = live ? appendHistory(live.messages, projected) : projected
+      if (live) carryDetached(earlier, live.messages)
       livePrefixes.set(turns, {
         count: turns.length - 1,
         view: { messages: earlier, hierarchical: live?.hierarchical ?? false },
@@ -310,6 +403,11 @@ export function projectRuntimeConversationTurns(
       messages = appendHistory(earlier, active.messages)
     } else if (live) messages = appendHistory(live.messages, projected)
   }
+  if (hierarchy?.detached.length)
+    detached.set(messages, { entries: hierarchy.detached, source: hierarchy.source })
+  else if (!hierarchy && retained)
+    carryDetached(messages, retained.previous.messages, projected.length - retained.replaced)
+  else if (!hierarchy && live) carryDetached(messages, live.messages)
   if (turns.length > 1) {
     views.set(turns, {
       messages,
@@ -319,19 +417,40 @@ export function projectRuntimeConversationTurns(
   return messages
 }
 
+// Reuse a detached branch across text-only revisions. A changed block or
+// newly loaded ancestor requires rebuilding ownership from the canonical list.
+const pendingHierarchies = new WeakMap<ProcessingBlock, WeakRef<ReturnType<typeof buildHierarchy>>>()
+
 function resolveBlockHierarchy(turns: RuntimeConversationTurn[]) {
-  const blocks = turns.flatMap((turn) => processingBlocks(turn.items));
+  const blocks = turns.flatMap(turn => processingBlocks(turn.items))
+  const first = blocks[0]
+  const cached = first && pendingHierarchies.get(first)?.deref()
+  const hierarchy = cached && cached.blocks.length === blocks.length &&
+    blocks.every((block, index) => block === cached.blocks[index])
+    ? cached
+    : buildHierarchy(blocks)
+  if (first && hierarchy !== cached && hierarchy.groups.size)
+    pendingHierarchies.set(first, new WeakRef(hierarchy))
+  return { source: hierarchy, detached: [] as DetachedDispatch[] }
+}
+
+function buildHierarchy(blocks: ProcessingBlock[]) {
   const nonSubagentParentIds = new Set(
-    blocks
-      .filter((block) => block.type !== "subagent")
-      .map((block) => block.id),
-  );
-  const blocksById = new Map(
-    nestWorkbenchProcessingBlocks(blocks)
-      .filter((block) => block.type === "subagent")
-      .map((block) => [block.id, block]),
-  );
-  return { blocksById, nonSubagentParentIds };
+    blocks.filter(block => block.type !== 'subagent').map(block => block.id)
+  )
+  const blocksById = new Map<string, ProcessingBlock>()
+  const groups = new Map<string, ProcessingBlock[]>()
+  for (const block of nestWorkbenchProcessingBlocks(blocks)) {
+    if (block.type === 'subagent') blocksById.set(block.id, block)
+    const parent = block.parentToolUseId
+    if (!parent || nonSubagentParentIds.has(parent) ||
+        (block.type !== 'subagent' && block.type !== 'tool')) continue
+    const siblings = groups.get(parent)
+    if (siblings) siblings.push(block)
+    else groups.set(parent, [block])
+  }
+  const rows = groups.size ? new WeakMap<ProcessingBlock, ProcessingBlock[]>() : undefined
+  return { blocks, blocksById, nonSubagentParentIds, groups, rows }
 }
 
 function projectUserItem(
@@ -361,6 +480,7 @@ function projectUserItem(
 function projectTurn(
   turn: RuntimeConversationTurn,
   hierarchy: ReturnType<typeof resolveBlockHierarchy> | undefined,
+  start: number,
 ): WorkbenchMessage[] {
   // A send cancelled before native turn/start has no backend history to keep.
   // Do not project its optimistic prompt after a later turn has taken the tail.
@@ -376,6 +496,7 @@ function projectTurn(
   let blocks: ProcessingBlock[] = [];
   let text: string[] = [];
   let firstTextAt: string | undefined;
+  let firstTextIndex = -1
 
   let followsGuidance = false;
   let assistantAnchor = "assistant";
@@ -389,6 +510,21 @@ function projectTurn(
     const fileChanges = isLast ? turn.fileChanges : undefined;
     if (!displayItems.length && !fileChanges && !shouldProjectEmptyAssistant) {
       return;
+    }
+    if (blocks.length) {
+      // Before the first text every item is a block.
+      displayLayouts.set(displayItems, {
+        firstTextIndex,
+        processingAfterText: firstTextIndex >= 0 && blocks.length > firstTextIndex,
+      })
+    }
+    // Reuse the matching root row as well as its detached sibling groups.
+    const rows = hierarchy?.source.rows
+    if (rows && blocks.length) {
+      const previous = rows.get(blocks[0])
+      if (previous?.length === blocks.length && blocks.every((block, i) => block === previous[i]))
+        blocks = previous
+      else rows.set(blocks[0], blocks)
     }
     const createdAt =
       firstTextAt ??
@@ -429,6 +565,7 @@ function projectTurn(
     text = [];
     blocks = [];
     firstTextAt = undefined;
+    firstTextIndex = -1
     followsGuidance = false;
   };
 
@@ -464,10 +601,19 @@ function projectTurn(
       if (
         hierarchy &&
         item.block.parentToolUseId &&
-        !hierarchy.nonSubagentParentIds.has(item.block.parentToolUseId)
-      )
-        continue;
-      blocks.push(hierarchy?.blocksById.get(item.block.id) ?? item.block);
+        !hierarchy.source.nonSubagentParentIds.has(item.block.parentToolUseId)
+      ) {
+        const group = hierarchy.source.groups.get(item.block.parentToolUseId)
+        if (group && group[0].id === item.block.id) {
+          hierarchy.detached.push({
+            index: start + messages.length,
+            turnId: turn.id ?? turn.clientUserMessageId ?? item.id,
+            blocks: group,
+          })
+        }
+        continue
+      }
+      blocks.push(hierarchy?.source.blocksById.get(item.block.id) ?? item.block);
       // Content deltas reuse the canonical block items from earlier snapshots.
       let display = displayBlocks.get(item);
       if (!display) {
@@ -476,7 +622,10 @@ function projectTurn(
       }
       displayItems.push(display);
     } else {
-      if (text.length === 0) firstTextAt = item.createdAt;
+      if (text.length === 0) {
+        firstTextAt = item.createdAt
+        firstTextIndex = blocks.length
+      }
       text.push(item.content);
       displayItems.push({ id: item.id, type: item.type, content: item.content });
     }
@@ -643,6 +792,46 @@ function getOrderedRuntimeDisplaySegments<
   return segments
 }
 
+// A layout is shared only by replacements of the last text. The host may
+// filter tools differently as prose grows, so also key by the visible blocks.
+function projectLiveSegments<Block extends { id: string; type: string; anchorBlockId?: string }>(
+  layout: DisplayLayout,
+  items: RuntimeAssistantDisplayItem[],
+  blocks: Block[],
+  presentation: string
+) {
+  const tail = items.at(-1)
+  if (tail?.type !== 'assistant_text') return
+  layout.prefixes ??= new WeakMap()
+  const prefixes = layout.prefixes
+  let prefix = prefixes.get(blocks)
+  if (!prefix) {
+    const segments = getOrderedRuntimeDisplaySegments(items.slice(0, -1), blocks, false)
+    const first = segments.findIndex(segment => segment.kind === 'content')
+    prefix = {
+      segments,
+      prose: segments.filter(segment => segment.kind === 'content').map(s => s.content).join('\n\n'),
+      processingAfterText: first >= 0 && segments.some((s, i) => i > first && s.kind === 'processing'),
+    }
+    prefixes.set(blocks, prefix)
+  }
+  // The last item cannot introduce processing after prose.
+  if (!prefix.processingAfterText) return []
+  const segments = prefix.segments as RuntimeDisplaySegment<Block>[]
+  const content = stripPluginWorkspaceResultMarkers(tail.content)
+  if (!content) return prefix.prose === presentation ? segments : []
+  if (prefix.prose + '\n\n' + content !== presentation) return []
+  const last = segments.at(-1)
+  if (last?.kind === 'content')
+    return replaceHistoryRow(segments, segments.length - 1, {
+      ...last,
+      content: last.content + '\n\n' + content,
+    })
+  return appendHistory<RuntimeDisplaySegment<Block>>(segments, [
+    { kind: 'content', id: tail.id, content, sources: [] },
+  ])
+}
+
 interface RuntimeAssistantContent {
   id: string;
   content: string;
@@ -717,46 +906,59 @@ export function projectRuntimeAssistantDisplay<
   Block extends { id: string; type: string; anchorBlockId?: string },
 >(
   message: RuntimeAssistantContent,
-  blocks: Block[],
+  processing: Block[] | ((content: string) => Block[]),
   includeSearchSources = false,
   order?: RuntimeDisplayOrder<Block>
 ) {
   const prose =
     !includeSearchSources && order?.prose?.raw === message.content ? order.prose : undefined
   const presentation = getAssistantContentPresentation(message, prose)
+  // Some hosts hide processing blocks that duplicate the normalized final prose.
+  const blocks = typeof processing === 'function' ? processing(presentation.content) : processing
   const hasContent = Boolean(presentation.content)
   const items = message.runtimeDisplayItems
+  const layout = !order && items ? displayLayouts.get(items) : undefined
   const firstTextIndex = order
     ? (order.textIndices[0] ?? -1)
-    : (items?.findIndex((item) => item.type === 'assistant_text') ?? -1)
+    : (layout?.firstTextIndex ?? items?.findIndex((item) => item.type === 'assistant_text') ?? -1)
   const firstItem = items?.[firstTextIndex]
   // Tool history followed by prose already has the default presentation order.
+  const needsTimeline =
+    hasContent &&
+    blocks.length &&
+    firstTextIndex >= 0 &&
+    (order
+      ? order.lastBlockIndex > firstTextIndex
+      : (layout?.processingAfterText ??
+        items?.some((item, index) => index > firstTextIndex && item.type === 'block')))
+  const live =
+    needsTimeline && layout && items && !includeSearchSources
+      ? projectLiveSegments(layout, items, blocks, presentation.content)
+      : undefined
   const ordered =
-    (hasContent &&
-      blocks.length &&
-      firstTextIndex >= 0 &&
-      (order
-        ? order.lastBlockIndex > firstTextIndex
-        : items?.some((item, index) => index > firstTextIndex && item.type === 'block'))) ||
-    includeSearchSources
+    live ??
+    (needsTimeline || includeSearchSources
       ? getOrderedRuntimeDisplaySegments(
-          message.runtimeDisplayItems,
+          items,
           blocks,
           includeSearchSources,
           includeSearchSources ? undefined : order
         )
-      : []
-  const contentSegments = prose ? [] : ordered.filter(segment => segment.kind === 'content')
-  const firstProseIndex = prose ? -1 : ordered.findIndex(segment => segment.kind === 'content')
+      : [])
+  const contentSegments =
+    !live && !prose && ordered.length ? ordered.filter(segment => segment.kind === 'content') : undefined
+  const firstProseIndex = contentSegments?.length ? ordered.indexOf(contentSegments[0]) : -1
   // Per-item trimming only removes whitespace from the joined presentation.
   // An equal length means no separator or whitespace was lost between items.
-  const interleaved =
-    hasContent &&
-    (prose
-      ? !!order?.timelines.get(blocks)?.processingAfterText &&
-        prose.ordered.length === presentation.content.length
-      : contentSegments.map(segment => segment.content).join('\n\n') === presentation.content &&
-        ordered.some((segment, index) => index > firstProseIndex && segment.kind === 'processing'))
+  const interleaved = live
+    ? live.length > 0
+    : hasContent &&
+      (prose
+        ? !!order?.timelines.get(blocks)?.processingAfterText &&
+          prose.ordered.length === presentation.content.length
+        : !!contentSegments?.length &&
+          contentSegments.map(segment => segment.content).join('\n\n') === presentation.content &&
+          ordered.some((segment, index) => index > firstProseIndex && segment.kind === 'processing'))
   const finalRegion: AssistantProseRegion = {
     id: firstItem?.id ?? message.id,
     content: presentation.content,
@@ -766,7 +968,7 @@ export function projectRuntimeAssistantDisplay<
     finalRegion.sources = projectPluginWorkspaceResultText(
       message.content,
     ).sources.map((source) => ({ ...source, itemId: message.id }));
-  } else if (includeSearchSources) {
+  } else if (includeSearchSources && contentSegments) {
     let cursor = 0;
     for (const segment of contentSegments) {
       const offset = presentation.content.indexOf(segment.content, cursor);
@@ -781,16 +983,11 @@ export function projectRuntimeAssistantDisplay<
       cursor = offset + segment.content.length;
     }
   }
-  const segments: RuntimeDisplaySegment<Block>[] = interleaved
-    ? ordered
-    : [
-        ...(blocks.length
-          ? [{ id: blocks[0].id, kind: "processing" as const, blocks }]
-          : []),
-        ...(presentation.content
-          ? [{ kind: "content" as const, ...finalRegion }]
-          : []),
-      ];
+  const segments: RuntimeDisplaySegment<Block>[] = interleaved ? ordered : []
+  if (!interleaved) {
+    if (blocks.length) segments.push({ id: blocks[0].id, kind: 'processing', blocks })
+    if (presentation.content) segments.push({ kind: 'content', ...finalRegion })
+  }
   return {
     ...presentation,
     blocks,

@@ -1,5 +1,6 @@
 import { RuntimeTaskSnapshotIndex } from '@/features/workbench/runtimeTaskLifecycle/RuntimeTaskSnapshotIndex'
 import { isPersonalStandInTask } from '@/features/workbench/runtimeTaskNotificationContent'
+import { isStandInIdentityTask } from '@/lib/runtime-task-visibility'
 import type { StandInExecutorApi } from '@/api/standIn'
 import type { RuntimeTaskReminderItem } from '@/features/workbench/runtimeTaskReminders'
 
@@ -7,6 +8,13 @@ export interface UnlistedTaskCandidate {
   key: string
   address: RuntimeTaskReminderItem['address']
   signature: string
+  directIdentity?: boolean
+  live?: boolean
+}
+
+export interface PendingIdentityKeys {
+  keys(): Iterable<string>
+  subscribeMissing(listener: (key: string) => void): () => void
 }
 
 export function isStandInNotificationTask(task: RuntimeTaskReminderItem['task']): boolean {
@@ -14,9 +22,15 @@ export function isStandInNotificationTask(task: RuntimeTaskReminderItem['task'])
   return origin?.initiatedBy === 'stand_in' || isPersonalStandInTask({ task })
 }
 
-interface Retry {
+// Share a small RPC budget across inventory seeding, live updates and retries.
+const MAX_CONCURRENT_READS = 8
+
+interface PendingRead {
   candidate: UnlistedTaskCandidate
   attempt: number
+}
+
+interface Retry extends PendingRead {
   dueAt: number
   timer: ReturnType<typeof setTimeout>
 }
@@ -26,18 +40,40 @@ export function createUnlistedStandInTasksSource(
   reader: Pick<StandInExecutorApi, 'readTask'> | undefined
 ) {
   let loaded = new RuntimeTaskSnapshotIndex<RuntimeTaskReminderItem>()
-  const attempted = new Map<string, string>()
+  // Discovery starts when the subscription attaches, after the first render. Read
+  // outstanding keys at publication time so that first commit sees in-flight lookups.
+  const lookingUp = new Set<string>()
+  const missing = new Set<(key: string) => void>()
+  const pendingIdentityKeys: PendingIdentityKeys = {
+    keys: () => lookingUp.keys(),
+    subscribeMissing(listener) {
+      missing.add(listener)
+      return () => missing.delete(listener)
+    },
+  }
+  let snapshot = { loaded, pendingIdentityKeys }
+  const attempted = new Map<string, UnlistedTaskCandidate>()
   const ordinary = new Set<string>()
   const listeners = new Set<() => void>()
+  let inventory = new RuntimeTaskSnapshotIndex<PendingRead>()
+  let updates = new RuntimeTaskSnapshotIndex<PendingRead>()
+  let inventoryDue = false
+  let active = 0
   const retries = new Set<Retry>()
   let suspended: Retry[] = []
   let generation = 0
   const current = (candidate: UnlistedTaskCandidate, owner: number) =>
-    listeners.size > 0 &&
-    owner === generation &&
-    attempted.get(candidate.key) === candidate.signature
-  const publish = (next: typeof loaded) => {
+    listeners.size > 0 && owner === generation && attempted.get(candidate.key) === candidate
+  const publish = (next: typeof loaded, key: string) => {
+    // A confirmed identity enters via the loaded snapshot. A miss only invalidates
+    // that key's provisional route and must not rebuild the full reminder inventory.
+    if (lookingUp.delete(key)) {
+      const item = next.get(key)
+      if (!item || !isStandInIdentityTask(item.task)) missing.forEach(listener => listener(key))
+    }
+    if (next === loaded) return
     loaded = next
+    snapshot = { loaded, pendingIdentityKeys }
     listeners.forEach(listener => listener())
   }
   const schedule = (candidate: UnlistedTaskCandidate, attempt: number, dueAt: number) => {
@@ -49,7 +85,7 @@ export function createUnlistedStandInTasksSource(
       timer: setTimeout(
         () => {
           retries.delete(retry)
-          if (current(candidate, owner)) void read(candidate, attempt, owner)
+          if (current(candidate, owner)) enqueue(candidate, attempt)
         },
         Math.max(0, dueAt - Date.now())
       ),
@@ -65,12 +101,13 @@ export function createUnlistedStandInTasksSource(
       })
       if (!current(candidate, owner)) return
       if (!result.success || !result.task) {
-        publish(loaded.remove(candidate.key))
+        publish(loaded.remove(candidate.key), candidate.key)
         return
       }
       const task = result.task
       if (!isStandInNotificationTask(task)) {
         if (task.runtimeHandle?.origin) ordinary.add(candidate.key)
+        publish(loaded.remove(candidate.key), candidate.key)
         return
       }
       const item: RuntimeTaskReminderItem = {
@@ -85,30 +122,69 @@ export function createUnlistedStandInTasksSource(
         },
         projectName: '',
       }
-      publish(loaded.set(candidate.key, item))
+      publish(loaded.set(candidate.key, item), candidate.key)
     } catch (error) {
       if (!current(candidate, owner)) return
       console.warn('[Wework] Failed to read unlisted execution for collaboration notifications', {
         address: candidate.address,
         error,
       })
-      if (attempt >= 2) attempted.delete(candidate.key)
-      else schedule(candidate, attempt + 1, Date.now() + 500 * (attempt + 1))
+      if (attempt >= 2) {
+        // Transport errors end discovery without deleting a previously verified task.
+        attempted.delete(candidate.key)
+        publish(loaded, candidate.key)
+      } else schedule(candidate, attempt + 1, Date.now() + 500 * (attempt + 1))
     }
+  }
+  const drain = () => {
+    while (listeners.size && active < MAX_CONCURRENT_READS) {
+      // Give live changes the next slot, then alternate while both queues have work.
+      const takeUpdate = updates.size > 0 && (!inventoryDue || !inventory.size)
+      const next = (takeUpdate ? updates : inventory).values().next()
+      if (next.done) return
+      const { candidate, attempt } = next.value
+      if (takeUpdate) updates = updates.remove(candidate.key)
+      else inventory = inventory.remove(candidate.key)
+      inventoryDue = takeUpdate && inventory.size > 0
+      active++
+      void read(candidate, attempt, generation).finally(() => {
+        active--
+        drain()
+      })
+    }
+  }
+  const enqueue = (candidate: UnlistedTaskCandidate, attempt: number) => {
+    // Promote an inventory lookup on a live change, retaining one queued read per task.
+    if (candidate.live || updates.has(candidate.key)) {
+      inventory = inventory.remove(candidate.key)
+      updates = updates.set(candidate.key, { candidate, attempt })
+    } else inventory = inventory.set(candidate.key, { candidate, attempt })
+    drain()
   }
   const discover = (candidates: Iterable<UnlistedTaskCandidate>) => {
     if (reader) {
       for (const candidate of candidates) {
-        if (ordinary.has(candidate.key) || attempted.get(candidate.key) === candidate.signature)
+        if (
+          ordinary.has(candidate.key) ||
+          attempted.get(candidate.key)?.signature === candidate.signature
+        )
           continue
-        attempted.set(candidate.key, candidate.signature)
-        void read(candidate, 0, generation)
+        attempted.set(candidate.key, candidate)
+        if (candidate.directIdentity && !loaded.has(candidate.key)) lookingUp.add(candidate.key)
+        enqueue(candidate, 0)
       }
     }
   }
   return {
-    getSnapshot: () => loaded,
+    getSnapshot: () => snapshot,
     discover,
+    remove(key: string) {
+      inventory = inventory.remove(key)
+      updates = updates.remove(key)
+      attempted.delete(key)
+      ordinary.delete(key)
+      publish(loaded.remove(key), key)
+    },
     subscribe(listener: () => void, pending: UnlistedTaskCandidate[]) {
       listeners.add(listener)
       for (const retry of suspended) {
@@ -117,6 +193,7 @@ export function createUnlistedStandInTasksSource(
       }
       suspended = []
       discover(pending)
+      drain()
       return () => {
         listeners.delete(listener)
         if (listeners.size) return
@@ -127,7 +204,11 @@ export function createUnlistedStandInTasksSource(
         queueMicrotask(() => {
           if (listeners.size) return
           generation++
+          inventory = new RuntimeTaskSnapshotIndex<PendingRead>()
+          updates = new RuntimeTaskSnapshotIndex<PendingRead>()
+          inventoryDue = false
           attempted.clear()
+          lookingUp.clear()
           suspended = []
         })
       }

@@ -43,6 +43,7 @@ import {
 } from '@/components/topnav/TitlebarActionsPortal'
 import {
   usePortalTargetRef,
+  useWorkbenchHeaderVisible,
   useWorkspaceTabPortalTargetId,
 } from '@/components/topnav/workspaceTabPortalOwnership'
 import { DesktopTopBar } from './DesktopTopBar'
@@ -68,7 +69,8 @@ const MemoizedBottomWorkspacePanel = memo(function MemoizedBottomWorkspacePanel(
 }: {
   ref?: Ref<BottomWorkspacePanelHandle>
   panelKey: string
-  open: boolean
+  // An absent entry means this workspace has never opened the panel.
+  open: boolean | undefined
   active: boolean
   paneVisible: boolean
   context: BottomPanelRenderContext
@@ -83,9 +85,8 @@ const MemoizedBottomWorkspacePanel = memo(function MemoizedBottomWorkspacePanel(
   return (
     <BottomWorkspacePanel
       ref={ref}
-      open={open && paneVisible}
+      open={open}
       active={active && paneVisible}
-      preserveContent
       testIdsEnabled={active && paneVisible}
       currentProject={context.currentProject}
       devices={context.devices}
@@ -101,7 +102,7 @@ const MemoizedBottomWorkspacePanel = memo(function MemoizedBottomWorkspacePanel(
   )
 })
 export function DesktopWorkbenchPaneView({
-  model: baseModel,
+  model,
   renderAssistantContent,
 }: {
   model: ReturnType<typeof useDesktopWorkbenchPaneModel>
@@ -109,33 +110,41 @@ export function DesktopWorkbenchPaneView({
     rightWorkspaceAction: import('react').ReactNode
   ) => import('react').ReactNode
 }) {
+  const headerVisible = useWorkbenchHeaderVisible('task', model.workbenchVisible)
   const splitActionsPortalId = useWorkspaceTabPortalTargetId(WORKBENCH_SPLIT_ACTIONS_PORTAL_ID)
   const rightPanelPortalId = useWorkspaceTabPortalTargetId(TITLEBAR_RIGHT_PANEL_PORTAL_ID)
   const titlebarActionsPortalId = useWorkspaceTabPortalTargetId(TITLEBAR_ACTIONS_PORTAL_ID)
   const splitActionsPortalRef = usePortalTargetRef(splitActionsPortalId)
   const rightPanelPortalRef = usePortalTargetRef(rightPanelPortalId)
   const titlebarActionsPortalRef = usePortalTargetRef(titlebarActionsPortalId)
-  const model = {
-    ...baseModel,
-    ...createDesktopWorkbenchPaneChrome(baseModel, {
-      splitActionsPortalId,
-      splitActionsPortalRef,
-      rightPanelPortalId,
-      rightPanelPortalRef,
-      titlebarActionsPortalId,
-      titlebarActionsPortalRef,
-    }),
-  }
+  const {
+    paneTaskTitle,
+    topBarLeftContent,
+    showPageTopBar,
+    topRightActions,
+    desktopMainHeaderContent,
+    paneHeaderActions,
+  } = createDesktopWorkbenchPaneChrome(model, {
+    splitActionsPortalId,
+    splitActionsPortalRef,
+    rightPanelPortalId,
+    rightPanelPortalRef,
+    titlebarActionsPortalId,
+    titlebarActionsPortalRef,
+  })
   const assistantSurface = renderAssistantContent !== undefined
   const imageEditSubmission = useImageEditSubmission({
-    enabled: model.paneVisible && !model.issueExecutionReadOnly && !model.composerDisabled,
-    scope: model.paneSession.scopeKey,
-    upload: model.services.attachmentApi?.uploadAttachment,
+    enabled:
+      model.paneContext.paneVisible &&
+      !model.paneContext.issueExecutionReadOnly &&
+      !model.composerDisabled,
+    scope: model.paneContext.paneSession.scopeKey,
+    upload: model.paneContext.services.attachmentApi?.uploadAttachment,
     submit: model.submitPaneInput,
-    addDraftAttachment: model.projectChat.addExistingAttachmentForScope,
-    deleteAttachment: model.services.attachmentApi?.deleteAttachment,
-    replaceImageAttachment: model.projectChat.replaceImageAttachmentForScope,
-    releaseDraftAttachment: model.projectChat.releaseAttachmentForScope,
+    addDraftAttachment: model.paneContext.projectChat.addExistingAttachmentForScope,
+    deleteAttachment: model.paneContext.services.attachmentApi?.deleteAttachment,
+    replaceImageAttachment: model.paneContext.projectChat.replaceImageAttachmentForScope,
+    releaseDraftAttachment: model.paneContext.projectChat.releaseAttachmentForScope,
     getDraftAttachment: model.getDraftAttachment,
   })
   const {
@@ -146,31 +155,10 @@ export function DesktopWorkbenchPaneView({
     workspaceSessionApi,
     localHarnessSessions,
     onLocalHarnessSessionExit,
-    paneActive,
-    paneVisible,
-    paneHeaderActionsPortalId,
-    splitMode,
-    appPreferences,
-    background,
-    state,
-    workspaceFileApi,
     paneDeviceModels,
-    forkCurrentRuntimeTask,
-    prepareDeviceWorkspace,
-    deleteDeviceWorkspace,
-    getDeviceHomeDirectory,
-    getProjectWorkspaceRoot,
-    listDeviceDirectories,
-    createDeviceDirectory,
-    services,
-    openRuntimeTask,
-    t,
     harnessSessionPickerTarget,
     setHarnessSessionPickerTarget,
-    currentRuntimeTask,
-    currentProject,
     setTurnNavigationPortalTarget,
-    paneSession,
     fileOpenError,
     setFileOpenError,
     additionalHarnessError,
@@ -179,144 +167,173 @@ export function DesktopWorkbenchPaneView({
     supervisorDialogScopeKey,
     setSupervisorDialogTaskKey,
     supervisorDialogOpen,
-    runtimeWork,
-    currentRuntimeConversationSource,
-    currentProjectSpaceRuntimeTask,
-    runtimeTaskTitle,
-    workbenchTitle,
-    activeDeliveryItem,
-    associateRuntimeTaskWithExistingItem,
-    associateRuntimeTaskWithNewItem,
-    boundCloudItem,
-    boundCloudProject,
-    boundProjectSpaceApi,
-    clearCloudActionNotice,
-    closeTaskBoardAssociation,
-    clearTodoBindingError,
-    closeDeliveryDialog,
-    cloudActionNotice,
-    deliveryDialogOpen,
-    finishDelivery,
-    openBoundProjectSpaceTask,
-    projectSpaceContextRetryAction,
-    taskBoardAssociation,
-    todoBindingError,
-    workItemContextAvailable,
-    issueExecutionReadOnly,
-    supervisor,
-    setTaskSupervisor,
-    clearTaskSupervisor,
-    runTaskSupervisorNow,
-    workspaceProject,
-    workspaceTarget,
-    workspaceTargetError,
-    loadEnvironmentDiff,
-    devices,
     browserTransferSourceLabels,
-    temporaryChatInitialInputsRef,
-    rightPanelOpen,
-    rightPanelExpanded,
-    rightPanelExtensionTabs,
-    temporaryChatAddresses,
-    fileTabs,
-    reviewState,
-    browserStates,
     setRightPanelExpanded,
     setTemporaryChatAddresses,
     setFileWorkspaceDirty,
     subagentOverview,
     selectedSubagentBlock,
     selectedSubagentTranscript,
-    rightWorkspacePanelRef,
     bottomPanelOpenByKey,
     openFileRequest,
-    openAttachment,
     forkDialogOpen,
     setForkDialogOpen,
-    isDesktop,
-    setWorkbenchMainRef,
-    handleRightSplitResizeStart,
-    handleRightSplitResizeKeyDown,
-    rightPanelMinWidth,
-    rightPanelMaxWidth,
-    rightPanelTransitionDisabled,
-    rightPanelPresent,
-    rightPanelSlideOpen,
-    rightPanelSettled,
-    rightPanelMotionActive,
-    rightPanelTargetPx,
-    rightPanelLayoutExpanded,
-    rightPanelClosedFlowWidth,
-    rightPanelEnvFlowRatio,
-    rightPanelEnvSlideRatio,
-    finishRightPanelReveal,
-    finishRightPanelClosePrep,
-    finishRightPanelEnter,
-    finishRightPanelExit,
-    setEnvironmentInfoPanelRef,
-    environmentInfoDocked,
-    environmentInfoPanelExpanded,
-    environmentInfoPanelVisible,
-    chatColumnWidth,
-    chatColumnMaxWidth,
-    rightPanelShellWidth,
-    rightPanelInnerWidth,
-    temporaryChatAvailable,
-    canBrowseFiles,
-    effectiveRightPanelTabs,
-    effectiveRightPanelView,
-    shouldRenderRightPanel,
-    fileWorkspaceTargets,
-    fileWorkspaceTarget,
-    initialFileWorkspaceSelection,
-    startAdditionalHarnessSession,
-    harnessSessionPickerOptions,
-    rightHarnessWorkspaceActions,
-    bottomHarnessWorkspaceActions,
-    workspacePanelTarget,
-    workspacePanelPrefersLocalTerminal,
-    bottomPanelWorkspaceKey,
-    bottomPanelContextsToRender,
     rightPanelPlanContent,
     paneIsBusy,
     hasMainBackground,
-    backgroundTerminals,
-    openSubagentConversation,
-    openSubagentOverview,
-    rightWorkspaceExtensionScope,
-    updateBrowserState,
-    reloadSmartAppDevelopmentPreview,
-    verifySmartAppDevelopmentPreview,
-    addSmartAppDevelopmentPlugin,
-    selectRightPanelTab,
     closeRightPanelTab,
-    closedBrowserTabs,
-    reopenClosedBrowserTab,
-    togglePinBrowserTab,
-    closeOtherBrowserTabs,
-    closeBrowserTabsToRight,
-    selectReviewView,
-    selectFilesView,
-    selectFileWorkspaceTarget,
-    openFileTab,
     retargetFileTab,
-    handleFileWorkspaceSelectionChange,
-    selectBrowserView,
-    selectTerminalView,
-    selectChatView,
-    selectPlanView,
-    openWorkspaceFileFromMessage,
-    applyReviewPatch,
-    refreshReview,
-    reviewViewOptions,
-    closeBottomPanelContext,
-    handleTerminalTabsEmpty,
-    paneTaskTitle,
-    topBarLeftContent,
-    showPageTopBar,
-    topRightActions,
-    desktopMainHeaderContent,
-    paneHeaderActions,
+    paneContext: {
+      paneActive,
+      paneVisible,
+      paneHeaderActionsPortalId,
+      splitMode,
+      appPreferences,
+      background,
+      state,
+      workspaceFileApi,
+      forkCurrentRuntimeTask,
+      prepareDeviceWorkspace,
+      deleteDeviceWorkspace,
+      getDeviceHomeDirectory,
+      getProjectWorkspaceRoot,
+      listDeviceDirectories,
+      createDeviceDirectory,
+      services,
+      openRuntimeTask,
+      t,
+      currentRuntimeTask,
+      currentProject,
+      paneSession,
+      runtimeWork,
+      currentRuntimeConversationSource,
+      currentProjectSpaceRuntimeTask,
+      runtimeTaskTitle,
+      workbenchTitle,
+      activeDeliveryItem,
+      associateRuntimeTaskWithExistingItem,
+      associateRuntimeTaskWithNewItem,
+      boundCloudItem,
+      boundCloudProject,
+      boundProjectSpaceApi,
+      clearCloudActionNotice,
+      closeTaskBoardAssociation,
+      clearTodoBindingError,
+      closeDeliveryDialog,
+      cloudActionNotice,
+      deliveryDialogOpen,
+      finishDelivery,
+      openBoundProjectSpaceTask,
+      projectSpaceContextRetryAction,
+      taskBoardAssociation,
+      todoBindingError,
+      workItemContextAvailable,
+      issueExecutionReadOnly,
+      supervisor,
+      workspaceProject,
+      workspaceTarget,
+      workspaceTargetError,
+      loadEnvironmentDiff,
+      devices,
+    },
+    conversationActions: { setTaskSupervisor, clearTaskSupervisor, runTaskSupervisorNow },
+    panelResources: { temporaryChatInitialInputsRef },
+    panelSnapshot: {
+      rightPanelOpen,
+      rightPanelExpanded,
+      rightPanelExtensionTabs,
+      temporaryChatAddresses,
+      fileTabs,
+      reviewState,
+      browserStates,
+      closedBrowserTabs,
+    },
+    paneLayout: {
+      rightWorkspacePanelRef,
+      isDesktop,
+      setWorkbenchMainRef,
+      handleRightSplitResizeStart,
+      handleRightSplitResizeKeyDown,
+      rightPanelMinWidth,
+      rightPanelMaxWidth,
+      rightPanelTransitionDisabled,
+      rightPanelPresent,
+      rightPanelSlideOpen,
+      rightPanelSettled,
+      rightPanelMotionActive,
+      rightPanelTargetPx,
+      rightPanelLayoutExpanded,
+      rightPanelClosedFlowWidth,
+      rightPanelEnvFlowRatio,
+      rightPanelEnvSlideRatio,
+      finishRightPanelReveal,
+      finishRightPanelClosePrep,
+      finishRightPanelEnter,
+      finishRightPanelExit,
+      setEnvironmentInfoPanelRef,
+      environmentInfoDocked,
+      environmentInfoPanelExpanded,
+      environmentInfoPanelVisible,
+      chatColumnWidth,
+      chatColumnMaxWidth,
+      rightPanelShellWidth,
+      rightPanelInnerWidth,
+      temporaryChatAvailable,
+      canBrowseFiles,
+      effectiveRightPanelTabs,
+      effectiveRightPanelView,
+      shouldRenderRightPanel,
+    },
+    fileActions: {
+      openAttachment,
+      selectReviewView,
+      selectFilesView,
+      selectFileWorkspaceTarget,
+      openFileTab,
+      handleFileWorkspaceSelectionChange,
+      openWorkspaceFileFromMessage,
+      applyReviewPatch,
+      refreshReview,
+      reviewViewOptions,
+    },
+    workspaceTargets: {
+      fileWorkspaceTargets,
+      fileWorkspaceTarget,
+      initialFileWorkspaceSelection,
+      workspacePanelTarget,
+      workspacePanelPrefersLocalTerminal,
+      bottomPanelWorkspaceKey,
+      bottomPanelContextsToRender,
+    },
+    harnessActions: {
+      startAdditionalHarnessSession,
+      harnessSessionPickerOptions,
+      rightHarnessWorkspaceActions,
+      bottomHarnessWorkspaceActions,
+    },
+    panelActions: {
+      backgroundTerminals,
+      openSubagentConversation,
+      openSubagentOverview,
+      rightWorkspaceExtensionScope,
+      addSmartAppDevelopmentPlugin,
+      selectRightPanelTab,
+      reopenClosedBrowserTab,
+      togglePinBrowserTab,
+      closeOtherBrowserTabs,
+      closeBrowserTabsToRight,
+      selectTerminalView,
+      selectChatView,
+      selectPlanView,
+      closeBottomPanelContext,
+      handleTerminalTabsEmpty,
+    },
+    browserActions: {
+      updateBrowserState,
+      reloadSmartAppDevelopmentPreview,
+      verifySmartAppDevelopmentPreview,
+      selectBrowserView,
+    },
   } = model
   const subagentsVisible = rightPanelOpen && effectiveRightPanelView === 'subagents'
   const [subagentFocus, setSubagentFocus] = useState<{ activityId: string }>()
@@ -337,24 +354,27 @@ export function DesktopWorkbenchPaneView({
       if (event.defaultPrevented) return
       if (rightPanelOpen) {
         event.preventDefault()
-        if (effectiveRightPanelView === 'launcher') model.toggleRightPanel()
-        else model.navigateRightWorkspace(() => void closeRightPanelTab(effectiveRightPanelView))
-      } else if (!assistantSurface && model.bottomPanelOpen) {
+        if (effectiveRightPanelView === 'launcher') model.panelActions.toggleRightPanel()
+        else
+          model.panelActions.navigateRightWorkspace(
+            () => void closeRightPanelTab(effectiveRightPanelView)
+          )
+      } else if (!assistantSurface && model.workspaceTargets.bottomPanelOpen) {
         event.preventDefault()
         bottomPanelRef.current?.closeActiveTab()
       } else if (
         event.detail !== null &&
-        event.detail === model.workspaceTabId &&
+        event.detail === model.paneContext.workspaceTabId &&
         isDesktop &&
         presentation === 'workbench' &&
         getDesktopWindowLabel() === 'main' &&
         !assistantSurface &&
         !splitMode &&
-        !model.isBootstrapping &&
+        !model.paneContext.isBootstrapping &&
         !model.activeLocalHarnessSession
       ) {
         event.preventDefault()
-        if (model.hasConversation) model.startNewChat()
+        if (model.hasConversation) model.paneContext.startNewChat()
         else void requestWindowClose()
       }
     },
@@ -379,7 +399,7 @@ export function DesktopWorkbenchPaneView({
       {!assistantSurface &&
       desktopMainHeaderContent &&
       paneActive &&
-      workbenchVisible &&
+      headerVisible &&
       !splitMode ? (
         <WorkbenchMainHeaderPortal>{desktopMainHeaderContent}</WorkbenchMainHeaderPortal>
       ) : null}
@@ -439,7 +459,7 @@ export function DesktopWorkbenchPaneView({
             renderAssistantContent(
               <RightWorkspaceToggle
                 open={rightPanelOpen}
-                onToggle={model.toggleRightPanel}
+                onToggle={model.panelActions.toggleRightPanel}
                 className="h-11 w-11 md:h-8 md:w-8"
               />
             )
@@ -450,7 +470,7 @@ export function DesktopWorkbenchPaneView({
                 open={openOverviewAt}
                 resumed={subagentOverview.resumed}
               >
-                <DesktopWorkbenchConversationView model={model} />
+                <DesktopWorkbenchConversationView model={model} showPageTopBar={showPageTopBar} />
               </SubagentOverviewProvider>
             </CloudIssueLinkContext.Provider>
           )}
@@ -558,7 +578,7 @@ export function DesktopWorkbenchPaneView({
                 currentProject={workspaceProject}
                 canBrowseFiles={canBrowseFiles}
                 currentRuntimeTask={currentRuntimeConversationSource}
-                projectChatOverride={model.paneProjectChat}
+                projectChatOverride={model.paneContext.paneProjectChat}
                 devices={devices}
                 workspaceTarget={workspacePanelTarget}
                 fileWorkspaceTarget={fileWorkspaceTarget}
@@ -681,7 +701,9 @@ export function DesktopWorkbenchPaneView({
                 }
                 onRestoreConversation={() => setRightPanelExpanded(false)}
                 onForwardToMainComposer={
-                  !assistantSurface && !model.isBootstrapping && !model.activeLocalHarnessSession
+                  !assistantSurface &&
+                  !model.paneContext.isBootstrapping &&
+                  !model.activeLocalHarnessSession
                     ? model.addSelectionToConversation
                     : undefined
                 }
@@ -719,7 +741,7 @@ export function DesktopWorkbenchPaneView({
               key={context.key}
               ref={active ? bottomPanelRef : null}
               panelKey={context.key}
-              open={active && (bottomPanelOpenByKey[context.key] ?? false)}
+              open={bottomPanelOpenByKey[context.key]}
               active={active}
               paneVisible={paneVisible && workbenchVisible}
               context={context}
@@ -732,36 +754,38 @@ export function DesktopWorkbenchPaneView({
           )
         })}
       <>
-        <HarnessSessionPickerDialog
-          open={harnessSessionPickerTarget !== null}
-          options={harnessSessionPickerOptions}
-          onClose={() => setHarnessSessionPickerTarget(null)}
-          onSelect={(harnessId, model) =>
-            startAdditionalHarnessSession(harnessId, harnessSessionPickerTarget ?? 'main', model)
-          }
-        />
-        <TaskForkDialog
-          key={forkDialogOpen ? `fork-open-${currentRuntimeTask?.taskId ?? 'none'}` : 'fork-closed'}
-          open={forkDialogOpen}
-          source={currentRuntimeTask}
-          runtimeWork={runtimeWork}
-          currentProject={currentProject}
-          devices={devices}
-          requiresStop={paneIsBusy}
-          onOpenChange={setForkDialogOpen}
-          onStopCurrentResponse={() => paneSession.pauseCurrentResponse()}
-          onPrepareDeviceWorkspace={prepareDeviceWorkspace}
-          onDeleteDeviceWorkspace={deleteDeviceWorkspace}
-          onGetDeviceHomeDirectory={getDeviceHomeDirectory}
-          onGetProjectWorkspaceRoot={getProjectWorkspaceRoot}
-          onListDeviceDirectories={listDeviceDirectories}
-          onCreateDeviceDirectory={createDeviceDirectory}
-          onFork={async target => {
-            await forkCurrentRuntimeTask(target, {
-              source: currentRuntimeTask ?? undefined,
-            })
-          }}
-        />
+        {harnessSessionPickerTarget !== null && (
+          <HarnessSessionPickerDialog
+            options={harnessSessionPickerOptions}
+            onClose={() => setHarnessSessionPickerTarget(null)}
+            onSelect={(harnessId, model) =>
+              startAdditionalHarnessSession(harnessId, harnessSessionPickerTarget, model)
+            }
+          />
+        )}
+        {forkDialogOpen && currentRuntimeTask && (
+          <TaskForkDialog
+            key={currentRuntimeTask.taskId}
+            source={currentRuntimeTask}
+            runtimeWork={runtimeWork}
+            currentProject={currentProject}
+            devices={devices}
+            requiresStop={paneIsBusy}
+            onOpenChange={setForkDialogOpen}
+            onStopCurrentResponse={() => paneSession.pauseCurrentResponse()}
+            onPrepareDeviceWorkspace={prepareDeviceWorkspace}
+            onDeleteDeviceWorkspace={deleteDeviceWorkspace}
+            onGetDeviceHomeDirectory={getDeviceHomeDirectory}
+            onGetProjectWorkspaceRoot={getProjectWorkspaceRoot}
+            onListDeviceDirectories={listDeviceDirectories}
+            onCreateDeviceDirectory={createDeviceDirectory}
+            onFork={async target => {
+              await forkCurrentRuntimeTask(target, {
+                source: currentRuntimeTask,
+              })
+            }}
+          />
+        )}
         <TaskSupervisorControl
           open={supervisorDialogOpen && !issueExecutionReadOnly}
           supervisor={supervisor}
@@ -796,21 +820,19 @@ export function DesktopWorkbenchPaneView({
           action={projectSpaceContextRetryAction}
         />
         <TransientNotice message={cloudActionNotice} onClear={clearCloudActionNotice} />
-        <TaskBoardAssociationDialog
-          key={
-            taskBoardAssociation
-              ? `board-association-${taskBoardAssociation.project.project_store}:${taskBoardAssociation.project.id}`
-              : 'board-association-closed'
-          }
-          project={taskBoardAssociation?.project ?? null}
-          currentProject={boundCloudProject}
-          items={taskBoardAssociation?.items ?? []}
-          loading={taskBoardAssociation?.loading ?? false}
-          pending={taskBoardAssociation?.pending ?? false}
-          onClose={closeTaskBoardAssociation}
-          onCreate={associateRuntimeTaskWithNewItem}
-          onSelect={associateRuntimeTaskWithExistingItem}
-        />
+        {taskBoardAssociation && (
+          <TaskBoardAssociationDialog
+            key={`${taskBoardAssociation.project.project_store}:${taskBoardAssociation.project.id}`}
+            project={taskBoardAssociation.project}
+            currentProject={boundCloudProject}
+            items={taskBoardAssociation.items}
+            loading={taskBoardAssociation.loading}
+            pending={taskBoardAssociation.pending}
+            onClose={closeTaskBoardAssociation}
+            onCreate={associateRuntimeTaskWithNewItem}
+            onSelect={associateRuntimeTaskWithExistingItem}
+          />
+        )}
         {deliveryDialogOpen && activeDeliveryItem && currentRuntimeTask && boundProjectSpaceApi && (
           <DeliveryDialog
             item={activeDeliveryItem}
@@ -829,7 +851,7 @@ export function DesktopWorkbenchPaneView({
     return (
       <>
         {content}
-        {model.panelActionDialogs}
+        {model.panelActions.panelActionDialogs}
       </>
     )
 
@@ -838,7 +860,7 @@ export function DesktopWorkbenchPaneView({
       <ImageEditProvider actions={imageEditSubmission} scope={paneSession.scopeKey}>
         {content}
       </ImageEditProvider>
-      {model.panelActionDialogs}
+      {model.panelActions.panelActionDialogs}
     </AttachmentPreviewContext.Provider>
   )
 }

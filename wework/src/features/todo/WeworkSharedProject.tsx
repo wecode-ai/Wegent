@@ -63,7 +63,7 @@ import {
   useIssueTaskExecutionStates,
   useIssueTaskLifecycleLookup,
 } from './issueTaskExecutionStates'
-import { TodoEditor } from './TodoEditor'
+import { TodoEditor } from './IssueEditorViews'
 
 import { workItemComposerReference } from './workItemTaskInput'
 import {
@@ -656,7 +656,7 @@ export function WeworkSharedProject({
                 onOpen={closeDrawers}
               />
             )}
-          {personalIssue?.presentation === 'drawer' ? (
+          {personalIssue?.onDetailExpandedChange || personalIssue?.presentation === 'drawer' ? (
             <ControlButton
               variant="unstyled"
               type="button"

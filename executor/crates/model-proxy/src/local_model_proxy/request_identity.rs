@@ -167,7 +167,9 @@ pub(super) fn authorize_task_thread(
 pub(super) fn request_thread_identity(body: &[u8]) -> Option<RequestThreadIdentity> {
     // Route lookup and authorization only need metadata, never the full tool history.
     #[derive(serde::Deserialize)]
-    struct Envelope {
+    struct Envelope<'a> {
+        #[serde(borrow, default)]
+        model: std::borrow::Cow<'a, str>,
         client_metadata: Value,
     }
     // Serde also accepts positional arrays for structs. Only objects carry routing metadata.
@@ -175,7 +177,11 @@ pub(super) fn request_thread_identity(body: &[u8]) -> Option<RequestThreadIdenti
         return None;
     }
     let request = serde_json::from_slice::<Envelope>(body).ok()?;
-    RequestThreadIdentity::from_metadata(&request.client_metadata)
+    let mut identity = RequestThreadIdentity::from_metadata(&request.client_metadata)?;
+    if request.model.starts_with(MEMBER_MODEL_PREFIX) {
+        identity.member_model = Some(request.model.into_owned());
+    }
+    Some(identity)
 }
 
 impl RequestThreadIdentity {
@@ -200,6 +206,7 @@ impl RequestThreadIdentity {
                     })
             });
         Some(RequestThreadIdentity {
+            member_model: None,
             thread_id,
             turn_id: metadata
                 .get("turn_id")

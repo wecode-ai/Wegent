@@ -8,6 +8,8 @@ import {
 import type { ScopedDraftStore } from './scopedDraftStore'
 import { getRuntimeTaskChatScopeKey } from './workbenchProviderHelpers'
 
+type Bind = (address: RuntimeTaskAddress) => void
+
 interface Admission {
   steps: QueuedWorkbenchMessage[]
   followers: Map<string, RuntimePaneQueuedMessage>
@@ -15,7 +17,13 @@ interface Admission {
   scopes: Set<string>
   retainQueue?: (address: RuntimeTaskAddress) => () => void
   error?: string
-  retry: () => void
+  /**
+   * Repeats a launch the device may have received exactly as it was sent, so it is recognised.
+   * Unset while nothing was sent.
+   */
+  relaunch?: () => Promise<RuntimeTaskAddress>
+  /** Takes the target of the pane now showing the message, because the submitting pane may be gone. */
+  retry: (target?: unknown) => void
 }
 
 interface AdmissionScope {
@@ -105,11 +113,11 @@ export function cancelFailedSequenceAdmission(owner: ScopedDraftStore, key: stri
   }
 }
 
-export function admitSequence(
+export function admitSequence<Target>(
   owner: ScopedDraftStore,
   key: string,
   steps: QueuedWorkbenchMessage[],
-  send: (bind: (address: RuntimeTaskAddress) => void) => Promise<RuntimeTaskAddress>,
+  send: (bind: Bind, target?: Target) => Promise<RuntimeTaskAddress>,
   failureMessage: string
 ) {
   const scope = getScope(owner, key)
@@ -120,8 +128,8 @@ export function admitSequence(
     revision: Symbol(),
     scopes: new Set([key]),
     followers: new Map(),
-    retry: () => {
-      if (admission.error) start()
+    retry: target => {
+      if (admission.error) start(admission.relaunch ?? (bind => send(bind, target as Target)))
     },
   }
   scope.current = admission
@@ -135,12 +143,12 @@ export function admitSequence(
     target.listeners.forEach(listener => listener())
   }
 
-  function start() {
+  function start(launch: (bind: Bind) => Promise<RuntimeTaskAddress> = send) {
     if (admission.error !== undefined) {
       admission.error = undefined
       publish(owner, admission)
     }
-    void send(bind).then(
+    void launch(bind).then(
       address => {
         if (admission.followers.size) {
           const releaseQueue = admission.retainQueue?.(address)
@@ -162,5 +170,5 @@ export function admitSequence(
     )
   }
 
-  return start
+  return () => start()
 }

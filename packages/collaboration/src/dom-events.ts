@@ -27,36 +27,37 @@ import {
 } from "./editorFocus";
 import { isolateModalBackground } from "./controls/dialogAccessibility";
 import { isImeComposingEvent } from "@wegent/chat-core/ime";
+import { SCROLLBAR_DRAG_POSITION_EVENT } from './conversation/conversationScrollWrite'
 import { onLayoutResizingSettled } from "./layoutResizing";
 export { focusEditorTarget } from "./editorFocus";
 export type { EditorFocusTarget, EditorFocusGuard } from "./editorFocus";
 export { createBodyFlagRef, createScopedFlagRef } from "./domFlagRefs";
 
-/** Schedule a one-shot callback when a host clears `data-layout-resizing="true"`, retargeting safely to the latest callback. */
-export function useLayoutResizingSettle(onSettle: () => void) {
-  const latestOnSettle = useRef(onSettle);
-  const pendingRef = useRef<{ host: HTMLElement; cancel: () => void } | null>(
-    null,
-  );
-  useLayoutEffect(() => {
-    latestOnSettle.current = onSettle;
-  }, [onSettle]);
-  useLayoutEffect(
-    () => () => {
-      pendingRef.current?.cancel();
-      pendingRef.current = null;
-    },
-    [],
-  );
-  return useCallback((host: HTMLElement) => {
-    if (pendingRef.current?.host === host) return;
-    pendingRef.current?.cancel();
-    const cancel = onLayoutResizingSettled(host, () => {
-      if (pendingRef.current?.cancel === cancel) pendingRef.current = null;
-      latestOnSettle.current();
-    });
-    pendingRef.current = { host, cancel };
-  }, []);
+/** Share native scroll and synchronous thumb drag updates while a viewport has deferred content. */
+export function observeViewportScroll(
+  scrollElementRef: RefObject<HTMLElement | null>,
+  onViewportChange: () => void
+) {
+  let pending: { host: HTMLElement; cancel: () => void } | undefined
+  const onScroll = (event: Event) => {
+    const scroller = scrollElementRef.current
+    if (!scroller || event.target !== scroller) return
+    if (scroller.dataset.layoutResizing !== 'true') return onViewportChange()
+    if (pending?.host === scroller) return
+    pending?.cancel()
+    const cancel = onLayoutResizingSettled(scroller, () => {
+      pending = undefined
+      onViewportChange()
+    })
+    pending = { host: scroller, cancel }
+  }
+  window.addEventListener('scroll', onScroll, { capture: true, passive: true })
+  window.addEventListener(SCROLLBAR_DRAG_POSITION_EVENT, onScroll, true)
+  return () => {
+    pending?.cancel()
+    window.removeEventListener('scroll', onScroll, true)
+    window.removeEventListener(SCROLLBAR_DRAG_POSITION_EVENT, onScroll, true)
+  }
 }
 
 export interface DomEventOptions extends AddEventListenerOptions {
@@ -799,7 +800,8 @@ export function useElementWidth<T extends HTMLElement>(
   {
     initialMeasure = true,
     resetKey,
-  }: { initialMeasure?: boolean; resetKey?: unknown } = {},
+    ignoreZero = false,
+  }: { initialMeasure?: boolean; resetKey?: unknown; ignoreZero?: boolean } = {},
 ) {
   const [measurement, setMeasurement] = useState<{
     key: unknown;
@@ -809,6 +811,7 @@ export function useElementWidth<T extends HTMLElement>(
     (element: T | null) => {
       if (!enabled || !element) return;
       const update = (raw: number) => {
+        if (ignoreZero && raw === 0) return;
         const next = quantizeSize(raw);
         setMeasurement((current) =>
           current.key === resetKey && current.width === next
@@ -828,7 +831,7 @@ export function useElementWidth<T extends HTMLElement>(
       observer.observe(element, { box: "border-box" });
       return () => observer.disconnect();
     },
-    [enabled, initialMeasure, resetKey],
+    [enabled, initialMeasure, resetKey, ignoreZero],
   );
   const width = enabled && measurement.key === resetKey ? measurement.width : 0;
   return [width, attach] as const;
@@ -1180,11 +1183,13 @@ export function useReadableScrollRequest(
     ready = true,
     contentVersion,
     occlusionSelector,
+    leadingContext,
   }: {
     enabled?: boolean;
     ready?: boolean;
     contentVersion?: unknown;
     occlusionSelector?: string;
+    leadingContext?: RefObject<HTMLElement | null>;
   } = {},
 ): { request: unknown; locatedAt: number } | null {
   const memory = useRef<{
@@ -1210,7 +1215,7 @@ export function useReadableScrollRequest(
     if (memory.current.position.cancelled) return;
     return observeReadableScrollRequest(
       node,
-      { selector, occlusionSelector, ready },
+      { selector, occlusionSelector, ready, leadingContext },
       memory.current.position,
       () => setReceipt({ request, locatedAt: Date.now() }),
     );
@@ -1222,6 +1227,7 @@ export function useReadableScrollRequest(
     ready,
     contentVersion,
     occlusionSelector,
+    leadingContext,
   ]);
   return receipt;
 }
@@ -1336,6 +1342,28 @@ export function useConversationFrameProbeOwner(
 const HORIZONTAL_SCROLL_MAX_FADE_PX = 16;
 const HORIZONTAL_SCROLL_OVERFLOW_TOLERANCE_PX = 1;
 
+/** Reuse an existing strip's resize and scroll observers when it owns tab visibility. */
+export function updateHorizontalScrollFade(element: HTMLElement): void {
+  const maximum = Math.max(0, element.scrollWidth - element.clientWidth);
+  const overflowing =
+    element.clientWidth > 0 &&
+    maximum > HORIZONTAL_SCROLL_OVERFLOW_TOLERANCE_PX;
+  const start = overflowing
+    ? Math.max(0, Math.min(maximum, Math.abs(element.scrollLeft)))
+    : 0;
+  const end = overflowing ? maximum - start : 0;
+  element.style.setProperty("--horizontal-scroll-distance", String(maximum));
+  element.style.setProperty(
+    "--horizontal-scroll-fade-start",
+    `${Math.min(HORIZONTAL_SCROLL_MAX_FADE_PX, start)}px`,
+  );
+  element.style.setProperty(
+    "--horizontal-scroll-fade-end",
+    `${Math.min(HORIZONTAL_SCROLL_MAX_FADE_PX, end)}px`,
+  );
+  element.toggleAttribute("data-horizontal-scroll-overflow", overflowing);
+}
+
 /** Track horizontal overflow and edge fade distances for single-row scroll strips. */
 export function useHorizontalScrollFade(
   element: HTMLElement | null,
@@ -1343,25 +1371,7 @@ export function useHorizontalScrollFade(
 ): void {
   useEffect(() => {
     if (!enabled || !element) return;
-    const update = () => {
-      const maximum = Math.max(0, element.scrollWidth - element.clientWidth);
-      const overflowing =
-        element.clientWidth > 0 &&
-        maximum > HORIZONTAL_SCROLL_OVERFLOW_TOLERANCE_PX;
-      const start = overflowing
-        ? Math.max(0, Math.min(maximum, Math.abs(element.scrollLeft)))
-        : 0;
-      const end = overflowing ? maximum - start : 0;
-      element.style.setProperty(
-        "--horizontal-scroll-fade-start",
-        `${Math.min(HORIZONTAL_SCROLL_MAX_FADE_PX, start)}px`,
-      );
-      element.style.setProperty(
-        "--horizontal-scroll-fade-end",
-        `${Math.min(HORIZONTAL_SCROLL_MAX_FADE_PX, end)}px`,
-      );
-      element.toggleAttribute("data-horizontal-scroll-overflow", overflowing);
-    };
+    const update = () => updateHorizontalScrollFade(element);
 
     let resizeObserver: ResizeObserver | null = null;
     const observed = new Set<Element>();
@@ -1406,10 +1416,39 @@ export function useHorizontalScrollFade(
       mutationObserver?.disconnect();
       element.removeEventListener("scroll", update);
       element.removeAttribute("data-horizontal-scroll-overflow");
+      element.style.removeProperty("--horizontal-scroll-distance");
       element.style.removeProperty("--horizontal-scroll-fade-start");
       element.style.removeProperty("--horizontal-scroll-fade-end");
     };
   }, [element, enabled]);
+}
+
+// One observer per scrolling list. Keep the rows themselves available to focus and sorting.
+const rowObservers = new WeakMap<Element, IntersectionObserver>()
+const rowListeners = new WeakMap<Element, (visible: boolean) => void>()
+
+export function observeRowProximity(
+  element: HTMLElement,
+  viewport: Element | null,
+  listener: (visible: boolean) => void
+) {
+  if (!viewport || typeof IntersectionObserver === 'undefined') {
+    listener(true)
+    return
+  }
+  let observer = rowObservers.get(viewport)
+  if (!observer) {
+    observer = new IntersectionObserver(entries => {
+      for (const entry of entries) rowListeners.get(entry.target)?.(entry.isIntersecting)
+    }, { root: viewport, rootMargin: '384px 0px' })
+    rowObservers.set(viewport, observer)
+  }
+  rowListeners.set(element, listener)
+  observer.observe(element)
+  return () => {
+    observer.unobserve(element)
+    rowListeners.delete(element)
+  }
 }
 
 const animationObservers = new WeakMap<Document, IntersectionObserver>()

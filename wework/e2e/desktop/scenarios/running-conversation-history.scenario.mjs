@@ -36,6 +36,7 @@ import {
   verifyReleasedHistoryPosition,
 } from '../modules/history-read-cancellation.mjs'
 import { verifyRuntimeReceiptRecovery } from '../modules/runtime-receipt-recovery.mjs'
+import { verifyBrowserWindowOwnership } from '../modules/browser-window-ownership.mjs'
 import {
   LEGACY_PROMPT,
   LEGACY_ATTACHMENT_PREVIEW,
@@ -241,8 +242,21 @@ async function verifyMoveToProject(control, { taskId, executorHome, timeoutMs })
   return { ...moved, projectId: workbench.currentProject.id }
 }
 
+async function openConversationWindow(control, trigger) {
+  const [ready] = await Promise.all([
+    control.awaitReadyAfter(control.readyCount, WORKBENCH_READY_TIMEOUT_MS),
+    trigger(),
+  ])
+  assert.ok(ready.windowLabel.startsWith('workspace-'), 'Expected a separate workspace window')
+  const detached = {
+    command: (...args) => control.commandForWindow(ready.windowLabel, ...args),
+  }
+  control.activateWindow('main')
+  await detached.command('waitFor', EXPAND_WINDOW, { visible: true, enabled: true })
+  return detached
+}
+
 async function verifyCompactConversationWindow(control, taskId, startedAt, record) {
-  await control.command('waitFor', EXPAND_WINDOW, { visible: true, enabled: true })
   const titlebarVisibleMs = performance.now() - startedAt
   await waitForWorkbenchTask(control, taskId, 'New window opened the wrong conversation')
   await control.command('waitFor', COMPOSER_SELECTOR, { visible: true, enabled: true })
@@ -598,21 +612,14 @@ export function createDesktopScenario({
       })
 
       const renameInput = `[data-testid="rename-runtime-local-task-input-${taskId}"]`
-      const connected = control.awaitReadyAfter(control.readyCount, WORKBENCH_READY_TIMEOUT_MS)
       let doubleClickStartedAt
-      const [ready] = await Promise.all([
-        connected,
+      const conversationWindow = await openConversationWindow(control, () =>
         control.command('doubleClick', taskRow, {
           onStarted: () => {
             doubleClickStartedAt = performance.now()
           },
-        }),
-      ])
-      assert.ok(ready.windowLabel.startsWith('workspace-'), 'Expected a separate workspace window')
-      const conversationWindow = {
-        command: (...args) => control.commandForWindow(ready.windowLabel, ...args),
-      }
-      control.activateWindow('main')
+        })
+      )
       await verifyCompactConversationWindow(
         conversationWindow,
         taskId,
@@ -626,6 +633,7 @@ export function createDesktopScenario({
       await captureScreenshot(control, 'running-conversation-history-00-double-click.png', 'body')
       await captureScreenshot(conversationWindow, 'running-conversation-history-00-compact.png')
       await verifyConversationWindowExpansion(conversationWindow, taskId, captureScreenshot)
+      await verifyBrowserWindowOwnership(control, conversationWindow, executorHome, taskId)
       await control.command('waitFor', '[data-testid="desktop-views"]', { visible: true })
       await control.command('waitFor', taskRow, { visible: true })
 
@@ -675,6 +683,22 @@ export function createDesktopScenario({
         resultDir,
         timeoutMs: uiTimeoutMs,
       })
+
+      // Open a different task without leaving the history being read in the main window.
+      await control.command('contextMenu', taskRow)
+      const menuWindow = await openConversationWindow(control, () =>
+        control.command(
+          'clickWhenEnabled',
+          `[data-testid="runtime-local-task-menu-open-new-window-${taskId}"]`
+        )
+      )
+      await waitForWorkbenchTask(menuWindow, taskId, 'The menu opened the wrong conversation')
+      await waitForWorkbenchTask(
+        control,
+        switchTaskId,
+        'The menu switched the original conversation'
+      )
+
       await restartDesktopApp({
         // The physical in-flight cancellation has been verified. All remaining
         // races use transport gates, so paging need not repeat the artificial delay.

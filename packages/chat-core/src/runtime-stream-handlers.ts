@@ -28,6 +28,7 @@ export {
 import { isRecord } from "./runtime-transcript-blocks";
 import type {
   ChatStreamHandlers,
+  RuntimeTaskHandoffEventPayload,
   RuntimeTransportReplacedPayload,
   RuntimeWorkChangedPayload,
 } from "./runtime-stream-types";
@@ -54,7 +55,7 @@ import type {
   RuntimeConversationTurn,
 } from "./runtime-conversation";
 import { findHistoryTurn } from "./runtime-history-index";
-import { isTerminalTurnStatus } from "./runtime-turn-merge";
+import { isRuntimeReplySettled } from "./runtime-turn-merge";
 import { RUNTIME_RECONNECTING_TOOL_NAME } from "./runtime-turn-helpers";
 
 import {
@@ -174,6 +175,7 @@ export interface RuntimeTaskStreamHandlers {
   onRuntimeGoalUpdated?: (payload: RuntimeGoalEventPayload) => void;
   onRuntimeGoalCleared?: (payload: RuntimeGoalEventPayload) => void;
   onRuntimeSupervisorUpdated?: (payload: RuntimeSupervisorEventPayload) => void;
+  onRuntimeTaskHandoff?: (payload: RuntimeTaskHandoffEventPayload) => void;
   onRuntimeTurnUpdated?: (payload: RuntimeTurnUpdatedPayload) => void;
   onRuntimePlanUpdated?: (payload: RuntimePlanEventPayload) => void;
   onGuidanceApplied?: (payload: RuntimeGuidanceAppliedPayload) => void;
@@ -252,6 +254,10 @@ export interface RuntimeConversationStreamHandlers {
     address: RuntimeTaskAddress,
     payload: RuntimeSupervisorEventPayload,
   ) => void;
+  onRuntimeTaskHandoff?: (
+    address: RuntimeTaskAddress,
+    payload: RuntimeTaskHandoffEventPayload,
+  ) => void;
   onRuntimeTurnUpdated?: (
     address: RuntimeTaskAddress,
     payload: RuntimeTurnUpdatedPayload,
@@ -273,24 +279,23 @@ export function createRuntimeConversationStreamHandlers(
   handlers: RuntimeConversationStreamHandlers,
   diagnostics?: RuntimeStreamDiagnostics,
 ): ChatStreamHandlers {
-  const taskHandlers = new Map<
-    string,
-    {
-      handlers: ChatStreamHandlers;
-      activeTurnIds: Set<string>;
-    }
-  >();
+  type TaskEntry = {
+    address: RuntimeTaskAddress;
+    handlers: ChatStreamHandlers;
+  };
+  const taskHandlers = new Map<string, TaskEntry>();
+  // Only inactive tasks participate in eviction. A stream can have more
+  // active tasks than the cache limit without scanning them on each delta.
+  const settled = new Set<string>();
+  let recent: TaskEntry | undefined;
 
   const evictSettledTaskHandlers = () => {
-    while (taskHandlers.size > MAX_RUNTIME_TASK_STREAM_HANDLERS) {
-      let settledKey: string | undefined;
-      for (const [key, entry] of taskHandlers) {
-        if (entry.activeTurnIds.size > 0) continue;
-        settledKey = key;
-        break;
-      }
-      if (settledKey === undefined) return;
-      taskHandlers.delete(settledKey);
+    while (settled.size && taskHandlers.size > MAX_RUNTIME_TASK_STREAM_HANDLERS) {
+      const key = settled.values().next().value;
+      if (key === undefined) return;
+      if (taskHandlers.get(key) === recent) recent = undefined;
+      settled.delete(key);
+      taskHandlers.delete(key);
     }
   };
 
@@ -302,25 +307,32 @@ export function createRuntimeConversationStreamHandlers(
       });
       return null;
     }
-    const address = {
-      deviceId: payload.deviceId,
-      taskId: payload.taskId,
-    };
-    const key = `${address.deviceId}:${address.taskId}`;
+    if (
+      recent?.address.deviceId === payload.deviceId &&
+      recent.address.taskId === payload.taskId
+    ) return recent;
+
+    const { deviceId, taskId } = payload;
+    const key = `${deviceId.length}:${deviceId}${taskId}`;
     const existing = taskHandlers.get(key);
     if (existing) {
-      taskHandlers.delete(key);
-      taskHandlers.set(key, existing);
+      if (settled.delete(key)) settled.add(key);
+      recent = existing;
       return existing;
     }
 
+    const address = { deviceId, taskId };
     const activeTurnIds = new Set<string>();
+    const finishTurn = (turnId: string) => {
+      if (activeTurnIds.delete(turnId) && !activeTurnIds.size) settled.add(key);
+    };
     const streamHandlers = createRuntimeTaskStreamHandlers(
       address,
       {
         getTurns: () => handlers.getTurns?.(address),
         onMessageAction: (action) => handlers.onMessageAction(address, action),
         onAssistantStart: (turnId) => {
+          settled.delete(key);
           activeTurnIds.add(turnId);
           handlers.onAssistantStart?.(address, turnId);
         },
@@ -337,11 +349,11 @@ export function createRuntimeConversationStreamHandlers(
             responseSizeBytes,
           ),
         onAssistantSettled: (turnId, ...settlement) => {
-          activeTurnIds.delete(turnId);
+          finishTurn(turnId);
           handlers.onAssistantSettled?.(address, turnId, ...settlement);
         },
         onAssistantRecovered: (turnId) => {
-          activeTurnIds.delete(turnId);
+          finishTurn(turnId);
           handlers.onAssistantRecovered?.(address, turnId);
         },
         onContextUsageUpdated: (usage) =>
@@ -362,6 +374,8 @@ export function createRuntimeConversationStreamHandlers(
           handlers.onRuntimeGoalCleared?.(address, payload),
         onRuntimeSupervisorUpdated: (payload) =>
           handlers.onRuntimeSupervisorUpdated?.(address, payload),
+        onRuntimeTaskHandoff: (payload) =>
+          handlers.onRuntimeTaskHandoff?.(address, payload),
         onRuntimeTurnUpdated: (payload) =>
           handlers.onRuntimeTurnUpdated?.(address, payload),
         onRuntimePlanUpdated: (payload) =>
@@ -371,19 +385,28 @@ export function createRuntimeConversationStreamHandlers(
       },
       diagnostics,
     );
-    const created = { handlers: streamHandlers, activeTurnIds };
+    const created = { address, handlers: streamHandlers };
     taskHandlers.set(key, created);
+    settled.add(key);
+    recent = created;
     return created;
   };
 
+  let dispatchDepth = 0;
   const forward = (
     payload: { deviceId?: string; taskId?: string },
     dispatch: (streamHandlers: ChatStreamHandlers) => void,
   ) => {
     const entry = resolve(payload);
     if (!entry) return;
-    dispatch(entry.handlers);
-    evictSettledTaskHandlers();
+    // A prompt callback can dispatch another task before this turn becomes active.
+    dispatchDepth++;
+    try {
+      dispatch(entry.handlers);
+    } finally {
+      dispatchDepth--;
+      if (!dispatchDepth) evictSettledTaskHandlers();
+    }
   };
 
   return {
@@ -412,6 +435,8 @@ export function createRuntimeConversationStreamHandlers(
       forward(payload, (entry) => entry.onRuntimeGoalCleared?.(payload)),
     onRuntimeSupervisorUpdated: (payload) =>
       forward(payload, (entry) => entry.onRuntimeSupervisorUpdated?.(payload)),
+    onRuntimeTaskHandoff: (payload) =>
+      forward(payload, (entry) => entry.onRuntimeTaskHandoff?.(payload)),
     onRuntimeTurnUpdated: (payload) =>
       forward(payload, (entry) => entry.onRuntimeTurnUpdated?.(payload)),
     onRuntimePlanUpdated: (payload) =>
@@ -428,15 +453,7 @@ export function hasSettledRuntimeReply(
   turnId: string,
 ): boolean {
   const turn = turns?.[findHistoryTurn(turns, turnId)];
-  if (!turn || turn.orderOnly || !isTerminalTurnStatus(turn.status))
-    return false;
-  // Claude and ACP persist the submitted user row as done before queue admission.
-  // Its delivery status alone cannot settle the assistant's turn.
-  return (
-    turn.status !== "done" ||
-    turn.completedAt != null ||
-    turn.items.some((item) => item.type !== "user_message")
-  );
+  return turn !== undefined && isRuntimeReplySettled(turn);
 }
 
 export function createRuntimeTaskStreamHandlers(
@@ -683,6 +700,7 @@ export function createRuntimeTaskStreamHandlers(
             turnId: subtaskId,
             role: "user",
             content: user.message,
+            ...(user.attachments?.length ? { attachments: user.attachments } : {}),
             status: "done",
             source: user.source as MessageSource,
             createdAt: new Date(user.createdAt).toISOString(),
@@ -1332,6 +1350,10 @@ export function createRuntimeTaskStreamHandlers(
     onRuntimeSupervisorUpdated: (payload) => {
       if (!isRuntimeTaskStreamPayload(address, payload)) return;
       handlers.onRuntimeSupervisorUpdated?.(payload);
+    },
+    onRuntimeTaskHandoff: (payload) => {
+      if (!isRuntimeTaskStreamPayload(address, payload)) return;
+      handlers.onRuntimeTaskHandoff?.(payload);
     },
     onRuntimeTurnUpdated: (payload) => {
       if (!isRuntimeTaskStreamPayload(address, payload)) return;

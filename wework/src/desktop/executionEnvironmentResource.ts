@@ -51,9 +51,11 @@ export function createExecutionEnvironmentResource() {
     }
     listeners.forEach(listener => listener())
   }
-  const receive = (next: ExecutionEnvironmentStatus) => {
+  const receive = (next: ExecutionEnvironmentStatus, fromEvent = false) => {
     if (
       next.state === 'error' ||
+      (next.errorCode === 'python_runtime_login_required' &&
+        (fromEvent || next.errorCode !== python?.errorCode)) ||
       (next.state === 'downloading' && python?.state !== 'downloading')
     ) {
       snapshot = { ...snapshot, noticeRevision: snapshot.noticeRevision + 1 }
@@ -76,7 +78,7 @@ export function createExecutionEnvironmentResource() {
     const unlisten = subscribeDesktopHostEvents(event => {
       if (current !== generation || event.type !== 'python-runtime-status') return
       eventRevision++
-      receive(event.payload as unknown as ExecutionEnvironmentStatus)
+      receive(event.payload as unknown as ExecutionEnvironmentStatus, true)
       publish()
     })
     const stopQuery = query.subscribe(publish)
@@ -105,7 +107,7 @@ export function createExecutionEnvironmentResource() {
         },
         error => {
           if (current === generation && listeners.size && revision === eventRevision && python) {
-            receive({ ...python, state: 'error' })
+            receive({ ...python, state: 'error', phase: null, errorCode: undefined })
           }
           throw error
         }

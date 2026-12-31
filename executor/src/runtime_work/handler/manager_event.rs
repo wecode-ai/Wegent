@@ -137,6 +137,9 @@ impl RuntimeWorkRpcHandler {
         {
             return Err(denied());
         }
+        // The event continues the decision, not the original comment reply.
+        // A directed reply would publish the decision comment a second time.
+        request.extra.remove("issue_comment_trigger_id");
         request.backend_url = Some(connection.backend_url);
         request.auth_token = Some(token);
         request

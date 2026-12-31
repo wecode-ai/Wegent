@@ -4,6 +4,7 @@ import {
   reduceRuntimeConversationTurns,
 } from '@wegent/chat-core/runtime-conversation-turns'
 import type { RuntimeConversationTurn } from '@wegent/chat-core/runtime-conversation'
+import { subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { createSubagentCollector } from './blocks/subagentTurns'
 import { SubagentAvatar } from './avatars/SubagentAvatar'
 import { getDisplayProcessingBlocks } from './assistantMessagePresentation'
@@ -14,7 +15,9 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createCollaborationTranslator } from '../i18n'
 import { ConversationTranslationProvider } from './ConversationTranslation'
-import { AssistantMessage } from './AssistantMessage'
+import { AssistantMessage, BatchedAssistantMessageContext } from './AssistantMessage'
+import { browserMarkdownServices } from '../markdown/MarkdownServices'
+import { MainComposerActionContext } from './mainComposerAction'
 import * as presentation from './assistantMessagePresentation'
 import * as diagnostics from './conversationDiagnostics'
 import * as references from './codexReferences'
@@ -155,6 +158,72 @@ it('keeps a parallel assignment focused and selectable as the runtime assigns it
 })
 
 describe('processing clock render isolation', () => {
+  it('updates batched Markdown in place and uses the settled reply for actions and references', async () => {
+    const copy = vi.spyOn(browserMarkdownServices, 'copyText').mockResolvedValue(undefined)
+    const append = vi.fn()
+    const command = tool()
+    let toolReads = 0
+    const row: WorkbenchMessage = {
+      id: 'reply',
+      role: 'assistant',
+      status: 'streaming',
+      createdAt: new Date().toISOString(),
+      content: 'Preparing',
+      blocks: [
+        {
+          ...command,
+          get type() {
+            toolReads++
+            return command.type
+          },
+        },
+      ],
+    }
+    const reply = (message: WorkbenchMessage) => (
+      <AssistantMessage
+        message={message}
+        isActiveTurn={message.status === 'streaming'}
+        imageServices={{ identity: () => '', load: vi.fn(), download: vi.fn() }}
+        devices={[]}
+        onOpenWorkspaceFile={vi.fn()}
+      />
+    )
+    const active = reply(row)
+    const update = (message: WorkbenchMessage) => {
+      const snapshot = { messages: [message], turns: [] }
+      const batch =
+        message.status === 'streaming'
+          ? { getSnapshot: () => snapshot, subscribe: subscribeIdleResource }
+          : null
+      render(
+        <MainComposerActionContext.Provider value={{ label: 'Forward', append }}>
+          <BatchedAssistantMessageContext.Provider value={batch}>
+            {batch ? active : reply(message)}
+          </BatchedAssistantMessageContext.Provider>
+        </MainComposerActionContext.Provider>
+      )
+    }
+    const element = (id: string) => container.querySelector<HTMLElement>(`[data-testid="${id}"]`)!
+    update(row)
+    const body = element('assistant-message-content')
+    const renders = vi.spyOn(diagnostics, 'recordComponentRenderDiagnostic')
+    toolReads = 0
+    update({ ...row, content: 'Preparing **report**' })
+    expect(body.querySelector('strong')?.textContent).toBe('report')
+    expect(toolReads).toBe(0)
+    expect(renders).toHaveBeenCalledWith('assistant-message')
+    expect(renders).not.toHaveBeenCalledWith('assistant-message-content')
+    const content = 'Prepared [report](/workspace/report.md)'
+    update({ ...row, status: 'done', content })
+    expect(renders).toHaveBeenCalledWith('assistant-message-content')
+    expect(element('assistant-message-content')).toBe(body)
+    expect(element('codex-reference-list').textContent).toContain('report')
+    await act(async () => element('copy-message-button').click())
+    act(() => element('forward-to-main-composer-button').click())
+    expect(copy).toHaveBeenCalledWith(content)
+    expect(append).toHaveBeenCalledWith(content)
+  })
+
   it('keeps tool presentation stable while separate reasoning updates remain visible', () => {
     const summaryTiming = vi.spyOn(summary, 'useProcessingSummaryDuration')
     const countTools = vi.spyOn(activity, 'countProcessingToolCalls')
@@ -906,4 +975,50 @@ it('keeps sibling avatars through late arrivals, inline guidance and paged histo
   const allocated = collect(nested(['late', 'x', 'y'], 'parent-thread'), true)
   expect(avatars(allocated).slice(2)).toEqual(avatars(initial).slice(1))
   expect(allocated.resumed?.get('x')).toMatchObject({ assignmentGroup: 'x', assignmentIndex: 0 })
+})
+
+it('keeps an early child clickable without a false leader, edge or delivery until its parent arrives', () => {
+  const collect = createSubagentCollector()
+  const open = vi.fn()
+  const worker = {
+    type: 'subagent' as const,
+    id: 'worker',
+    title: 'Worker',
+    createdAt: 1,
+    status: 'streaming' as const,
+  }
+  const root: WorkbenchMessage = {
+    id: 'start',
+    role: 'assistant',
+    content: '',
+    createdAt: '',
+    status: 'streaming',
+    blocks: [{ ...worker, agentPath: '/root/worker' }],
+  }
+  const child = { ...root, blocks: [{ ...worker, agentPath: '/root/team/worker' }] }
+  const parent = {
+    ...root,
+    id: 'late',
+    blocks: [
+      { ...worker, id: 'team', title: 'Team', agentPath: '/root/team', status: 'done' as const },
+    ],
+  }
+  const show = (messages: WorkbenchMessage[]) => {
+    const [turn] = collect(messages, true).turns
+    render(<SubagentTurnGraph turn={turn} onOpenSubagent={open} />)
+    return container.querySelector<HTMLButtonElement>('[aria-label="Open Worker subagent"]')!
+  }
+  expect(show([root]).getAttribute('aria-description')).toContain('Assigned by')
+  for (const cycle of [1, 2]) {
+    const early = show([child])
+    expect(early.getAttribute('aria-description')).toContain('Working')
+    expect(early.getAttribute('aria-description')).not.toContain('Assigned by')
+    expect(container.querySelectorAll('.subagent-map-edge, .subagent-map-delivery')).toHaveLength(0)
+    act(() => early.click())
+    expect(open).toHaveBeenCalledTimes(cycle)
+    expect(open).toHaveBeenCalledWith('worker')
+    expect(show([child, parent]).getAttribute('aria-description')).toContain('Assigned by Team')
+    expect(container.querySelectorAll('.subagent-map-edge')).toHaveLength(2)
+    expect(container.querySelectorAll('.subagent-map-delivery')).toHaveLength(1)
+  }
 })

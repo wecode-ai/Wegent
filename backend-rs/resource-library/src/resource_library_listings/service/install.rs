@@ -7,9 +7,7 @@
 use super::super::{
     agent_bindings_sync as grants,
     models::{Listing, format_datetime, resource_type_for_kind},
-    repository::{
-        KIND_COLUMNS, KindRow, RESOURCE_MEMBER_COLUMNS, ResourceMemberRow, quote_literal,
-    },
+    repository::{KindRow, RESOURCE_MEMBER_COLUMNS, ResourceMemberRow, quote_literal},
     skill_bindings::user_default_skill_ids,
 };
 use super::{
@@ -32,6 +30,7 @@ use serde::Serialize;
 use serde_json::Value;
 use wegent_access::{group_membership::ErpContext, namespace_projection::NAMESPACE_COLUMNS};
 use wegent_backend_persistence::transaction_outcome::{self, Completion};
+use wegent_backend_persistence::transaction_view::TransactionView;
 
 #[derive(Serialize)]
 struct Installation {
@@ -67,6 +66,7 @@ struct Binding {
     user_id: i64,
     created_at: NaiveDateTime,
     updated_at: NaiveDateTime,
+    install_count: i64,
 }
 
 fn namespace(body: &Value) -> Result<&str, FastApiError> {
@@ -108,52 +108,37 @@ async fn install_resource_library_listing(
         .parse::<i64>()
         .map_err(|_| detail::validation_error(listing_id))?;
     let target = namespace(&body)?;
-    let uid = i64::from(user.id);
+    install(state, id, user.id, &user.user_name, target).await
+}
+
+async fn install(
+    state: &ResourceLibraryState,
+    id: i64,
+    user_id: i32,
+    current_user_name: &str,
+    target: &str,
+) -> Result<Installation, FastApiError> {
+    let uid = i64::from(user_id);
     let erp = ErpContext {
         erp: state.erp.as_ref(),
         redis: state.redis.as_ref(),
     };
-    let (binding_id, skill) = transaction_outcome::run(
+    let (binding, current) = transaction_outcome::run(
         &state.mysql,
-        async |tx| install_locked(tx, state, id, user.id, target).await,
+        async |tx| install_locked(tx, state, id, user_id, target).await,
         internal_error_body,
     )
     .await?;
-    let binding: Binding = state
-        .mysql
-        .fetch_one(refresh_sql(binding_id, skill), ())
-        .await
-        .map_err(internal_error)?;
-    // Source re-reads the expired caller when building the Skill binding response.
-    let caller_name: String = if skill {
-        let sql = wegent_identity::user_reader::USER_BY_ID_REFRESH_QUERY.replacen(
-            '?',
-            &uid.to_string(),
-            1,
-        );
-        let caller: MysqlRow = state
-            .mysql
-            .fetch_one(sql, ())
-            .await
-            .map_err(internal_error)?;
-        caller
-            .get_required("users_user_name")
-            .map_err(internal_error)?
-    } else {
-        user.user_name.clone()
-    };
-    let current: KindRow = state
-        .mysql
-        .fetch_one(grants::refresh_kind_statement(id), ())
-        .await
-        .map_err(internal_error)?;
+    let skill = current.kinds_kind == "Skill";
     let listing = project_listing(
         &state.mysql,
         &erp,
         &Source::from(&current),
         uid,
-        ListingContext::CurrentUser {
-            current_user_name: &caller_name,
+        ListingContext::Installed {
+            current_user_name,
+            install_count: binding.install_count,
+            personal: target == "default",
         },
     )
     .await
@@ -198,28 +183,24 @@ async fn install_locked(
     id: i64,
     user_id: i32,
     target: &str,
-) -> Result<Completion<(i64, bool)>, FastApiError> {
+) -> Result<Completion<(Binding, KindRow)>, FastApiError> {
     let uid = i64::from(user_id);
     let erp = ErpContext {
         erp: state.erp.as_ref(),
         redis: state.redis.as_ref(),
     };
     let raw: MysqlRow = tx
-        .fetch_optional(detail::source_statement(id), ())
+        .fetch_optional(format!("{} FOR UPDATE", detail::source_statement(id)), ())
         .await
         .map_err(internal_error)?
         .ok_or_else(|| FastApiError::not_found("Capability resource not found"))?;
     let Json(document) = raw
         .get_required::<Json<Value>>("kinds_json")
         .map_err(internal_error)?;
-    let original = KindRow::from_mysql_row(raw).map_err(internal_error)?;
-    if !detail::is_public(&Source::from(&original)) {
+    let source = KindRow::from_mysql_row(raw).map_err(internal_error)?;
+    if !detail::is_public(&Source::from(&source)) {
         return Err(FastApiError::not_found("Capability not found"));
     }
-    let statement = format!(
-        "SELECT {KIND_COLUMNS} \nFROM kinds \nWHERE kinds.id = {id} AND kinds.is_active = true FOR UPDATE"
-    );
-    let source: KindRow = tx.fetch_one(statement, ()).await.map_err(internal_error)?;
     let team = source.kinds_kind == "Team";
     let skill = source.kinds_kind == "Skill";
     if !skill && source.kinds_user_id == 0 {
@@ -260,10 +241,7 @@ async fn install_locked(
     }
     let binding_id = if skill {
         let active = if personal {
-            let view = wegent_backend_persistence::transaction_view::TransactionView::new(
-                tx,
-                &state.mysql,
-            );
+            let view = TransactionView::new(tx, &state.mysql);
             user_default_skill_ids(&view, &erp, uid)
                 .await
                 .map_err(internal_error)?
@@ -293,7 +271,13 @@ async fn install_locked(
     } else {
         bind_member(tx, &source, uid, target).await?
     };
-    Ok(Completion::Commit((binding_id, skill)))
+    // Insert results only contain the id. Read database-generated timestamps
+    // and the counter on the writer before a lagging replica can hide the grant.
+    let binding: Binding = tx
+        .fetch_one(binding_sql(binding_id, skill, id), ())
+        .await
+        .map_err(internal_error)?;
+    Ok(Completion::Commit((binding, source)))
 }
 
 async fn increment_install_count(
@@ -301,28 +285,19 @@ async fn increment_install_count(
     id: i64,
 ) -> Result<(), FastApiError> {
     let statement = format!(
-        "SELECT marketplace_resources.kind_id \nFROM marketplace_resources \nWHERE marketplace_resources.kind_id = {id}"
-    );
-    let _: Vec<MysqlRow> = tx.fetch_all(statement, ()).await.map_err(internal_error)?;
-    let statement = format!(
         "UPDATE marketplace_resources SET install_count=(marketplace_resources.install_count + 1), updated_at=now() WHERE marketplace_resources.kind_id = {id}"
     );
     tx.execute(statement, ()).await.map_err(internal_error)?;
     Ok(())
 }
 
-fn refresh_sql(id: i64, skill: bool) -> String {
-    let (table, cols) = if skill {
-        ("kinds", KIND_COLUMNS)
-    } else {
-        ("resource_members", RESOURCE_MEMBER_COLUMNS)
-    };
-    let fields = cols
-        .split(", ")
-        .map(|c| c.split(" AS ").next().unwrap_or(c))
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!("SELECT {fields} \nFROM {table} \nWHERE {table}.id = {id}")
+fn binding_sql(binding_id: i64, skill: bool, listing_id: i64) -> String {
+    let table = if skill { "kinds" } else { "resource_members" };
+    format!(
+        "SELECT id, user_id, created_at, updated_at, \
+         COALESCE((SELECT install_count FROM marketplace_resources WHERE kind_id = {listing_id}), 0) AS install_count \
+         FROM {table} WHERE id = {binding_id}"
+    )
 }
 
 async fn bind_member(
@@ -415,11 +390,65 @@ mod tests {
         );
         assert!(namespace(&serde_json::json!({"target_namespace":""})).is_err());
     }
+
+    #[tokio::test]
+    async fn personal_install_returns_the_new_grant_before_replication() {
+        use super::super::group_installs::tests::kind;
+        use std::sync::Arc;
+        use wegent_backend_test_support::mysql_rows::{MysqlRows, TextWriteReply, Value as Cell};
+        use wegent_directory::erp_provider::NoopErpProvider;
+        use wegent_git_repositories::repository_tokens::StoredRepositoryTokens;
+        use wegent_identity::user_reader::PublicUserReader;
+        use wegent_task_store::task_store::DefaultTaskStore;
+
+        let writer = MysqlRows::start_results_with_text_writes(
+            |sql| {
+                let row = if sql.contains("FROM kinds") {
+                    kind(42, "Model", "demo", r#"{"spec":{"capability":{"visibility":"public","publishStatus":"published"}}}"#)
+                } else if sql.contains("FROM resource_members WHERE id = 1") {
+                    vec![
+                        ("id", Cell::I64(1)),
+                        ("user_id", Cell::I64(7)),
+                        ("created_at", Cell::DateTime),
+                        ("updated_at", Cell::DateTime),
+                        ("install_count", Cell::I64(3)),
+                    ]
+                } else {
+                    return (vec![("id", Cell::I64(0))], vec![]);
+                };
+                (row.clone(), vec![row])
+            },
+            |sql| sql.starts_with("INSERT INTO resource_members").then_some(TextWriteReply::Inserted),
+        ).await;
+        let replica = MysqlRows::start_results(|_| (vec![("id", Cell::I64(0))], vec![])).await;
+        let mysql = wegent_backend_persistence::connection::connect_read_write(
+            &writer.url,
+            Some(&replica.url),
+        )
+        .unwrap();
+        let state = ResourceLibraryState {
+            git_http: brz_http::Client::builder().build().unwrap(),
+            user_reader: Arc::new(PublicUserReader::new(mysql.clone())),
+            repository_tokens: Arc::new(StoredRepositoryTokens),
+            task_store: Arc::new(DefaultTaskStore::new(mysql.clone())),
+            erp: Arc::new(NoopErpProvider),
+            redis: None,
+            entity_resolvers: crate::permissions::EntityResolvers::public(mysql.clone()),
+            mysql,
+        };
+        let installed = install(&state, 42, 7, "caller", "default").await.unwrap();
+        assert_eq!((installed.id, installed.listing_id), (1, 42));
+        assert_eq!(installed.installed_reference.name, "demo");
+        assert_eq!(installed.listing.install_count, 3);
+        assert!(installed.listing.is_installed);
+    }
+
     #[test]
-    fn refresh_is_unaliased() {
-        let sql = refresh_sql(3, false);
-        assert!(sql.contains("resource_members.`role`"));
-        assert!(!sql.contains(" AS "));
-        assert!(sql.ends_with("WHERE resource_members.id = 3"));
+    fn binding_query_uses_distinct_binding_and_listing_keys() {
+        for (skill, table) in [(true, "kinds"), (false, "resource_members")] {
+            let sql = binding_sql(3, skill, 42);
+            assert!(sql.contains("WHERE kind_id = 42"));
+            assert!(sql.ends_with(&format!("FROM {table} WHERE id = 3")));
+        }
     }
 }

@@ -8,12 +8,9 @@ import { Fragment, createContext, memo, useContext, useMemo, useState } from 're
 import type { HTMLAttributes, OlHTMLAttributes, ReactNode } from 'react'
 import { Folder, Link2 } from 'lucide-react'
 import {
-  Block,
   Streamdown,
-  type BlockProps,
   defaultRehypePlugins,
   defaultRemarkPlugins,
-  parseMarkdownIntoBlocks,
   type ExtraProps,
   type StreamdownProps,
 } from 'streamdown'
@@ -44,6 +41,7 @@ import {
 } from './assistantMarkdownLinks'
 import {
   hasMarkdownReferenceDefinitions,
+  isOversizedAtomicMarkdownChunk,
   splitStaticMarkdownChunks,
 } from './assistantMarkdownWindowing'
 import { splitCodexInlineVisualizations } from './codex-directives'
@@ -53,8 +51,19 @@ import { getRecognizedLink } from './link-preview'
 import { createTableMarkdownRehypePlugins } from './markdownTableSource'
 import { preprocessCjkEmphasis } from './preprocessCjkEmphasis'
 import { normalizeMathDelimiters, remarkMathDelimiters } from './remarkMathDelimiters'
-import { isPlainMarkdownProse, remarkPlainProse } from './remarkPlainProse'
-import { useBufferedStreamingText } from './useBufferedStreamingText'
+import { remarkPlainProse } from './remarkPlainProse'
+import {
+  AssistantMarkdownBlock,
+  MarkdownSourceLinesContext,
+  createProseComponents,
+  createStreamingBlockParser,
+  sourceLineData,
+  StreamingBlocks,
+  StreamingListLayout,
+  StreamingTail,
+  StreamingMarkdownBlock,
+} from './streamingMarkdownBlocks'
+import { splitStreamingProse, useBufferedStreamingText, type StreamingProseSource } from './useBufferedStreamingText'
 
 const ASSISTANT_MARKDOWN_LINK_CLASS = [
   'inline-flex min-w-0 max-w-full items-center gap-1 rounded-md px-0.5 align-baseline',
@@ -77,91 +86,16 @@ const STREAMING_DIAGRAM_LANGUAGES = new Map([
   ['weworkstreamingpuml', 'puml'],
 ])
 const MarkdownStreamingContext = createContext(false)
-const MarkdownSourceLinesContext = createContext(false)
 const completeMarkdownSource = (content: string) => [content]
 
-// Reuse only a list boundary already established by Streamdown. A rewrite,
-// Markdown syntax or trailing whitespace can change block boundaries.
-function createStreamingBlockParser() {
-  let previous: { source: string; blocks: string[]; list: string } | undefined
-  return (source: string): string[] => {
-    if (previous && source.startsWith(previous.source)) {
-      const { list, blocks } = previous
-      const delta = source.slice(previous.source.length)
-      if (!delta) return blocks
-      const lastLine = list.slice(list.lastIndexOf('\n') + 1)
-      if (!/\s$/.test(delta) && isPlainMarkdownProse(lastLine + delta)) {
-        const next = source.slice(previous.source.length - list.length)
-        const updated = blocks.slice()
-        updated[updated.length - 1] = next
-        previous = { source, blocks: updated, list: next }
-        return updated
-      }
-    }
-
-    const blocks = parseMarkdownIntoBlocks(source)
-    const list = blocks.at(-1)
-    previous =
-      list?.startsWith('- ') &&
-      !/\s$/.test(list) &&
-      source.endsWith(list) &&
-      isPlainMarkdownProse(list)
-        ? { source, blocks, list }
-        : undefined
-    return blocks
-  }
-}
-
 const markdownPlugins = { math }
-const plainRemarkPlugins = [remarkPlainProse]
-const plainRehypePlugins: NonNullable<StreamdownProps['rehypePlugins']> = []
-
-const AssistantMarkdownBlock = memo(function AssistantMarkdownBlock(props: BlockProps) {
-  // Plain prose cannot contain URLs. Omit the transform so Streamdown skips
-  // walking the entire list for links on every append.
-  // Use the same Block and element components so streaming preserves row identity.
-  const sourceLineAnchors = useContext(MarkdownSourceLinesContext)
-  return !sourceLineAnchors && isPlainMarkdownProse(props.content) ? (
-    <Block
-      {...props}
-      remarkPlugins={plainRemarkPlugins}
-      rehypePlugins={plainRehypePlugins}
-      urlTransform={undefined}
-    />
-  ) : (
-    <Block {...props} />
-  )
-})
 // Math nodes can originate in delimiters, raw HTML or a language-math fence.
 const mathSyntax = /[$<\\]|```|~~~/
 
-type ListItemProps = { children?: ReactNode } & ExtraProps
-
-// A loose Markdown list wraps text in a paragraph between two line breaks.
-// Only reuse that exact shape or a tight list's literal text. Inline markup,
-// annotations and nested lists must always reach React.
-function listParagraphText(node: Element | undefined) {
-  if (node?.children.length !== 3) return
-  const [start, paragraph, end] = node.children
-  if (start.type !== 'text' || start.value !== '\n' || end.type !== 'text' || end.value !== '\n')
-    return
-  if (paragraph.type !== 'element' || paragraph.tagName !== 'p' || paragraph.children.length !== 1)
-    return
-  const text = paragraph.children[0]
-  if (text.type === 'text') return text.value
-}
-
-function sameListText(previous: ListItemProps, next: ListItemProps) {
-  if (typeof previous.children === 'string') return previous.children === next.children
-  const text = listParagraphText(previous.node)
-  return text !== undefined && text === listParagraphText(next.node)
-}
-
-function sourceLineData(node: Element | undefined, enabled: boolean) {
-  if (!enabled) return {}
-  const line = node?.position?.start?.line
-  return { 'data-source-line': line }
-}
+// Any citation, visualization, reference definition, CJK emphasis, math,
+// HTML or fence needs at least one of these markers. Ordinary Markdown
+// still goes through Streamdown, including custom remark plugins.
+const preprocessingMarker = /[:*\\$<`~\uE200]/
 
 // A document may span several independent Markdown trees around visualizations.
 // React attaches their heading refs in document order during the same commit.
@@ -182,6 +116,7 @@ function createHeadingRef(index: React.RefObject<Map<string, HTMLHeadingElement>
 export interface AssistantMarkdownProps {
   content: string
   isStreaming?: boolean
+  prose?: StreamingProseSource
   textBatched?: boolean
   preserveLineBreaks?: boolean
   variant?: 'default' | 'document' | 'process' | 'user'
@@ -242,20 +177,26 @@ export const AssistantMarkdown = memo(function AssistantMarkdown(props: Assistan
 }, areAssistantMarkdownPropsEqual)
 
 function BufferedAssistantMarkdown({
+  prose,
   flushIntervalMs,
   textBatched,
   ...props
 }: AssistantMarkdownProps & { flushIntervalMs: number }) {
   // Keep the renderer mounted through settlement and skip parsing superseded appends.
+  const stream = props.isStreaming && !props.headingIndex && !props.sourceLineAnchors ? prose : undefined
+  const structure = useMemo(() => stream && splitStreamingProse(stream), [stream])
   const content = useBufferedStreamingText(
     props.content,
     Boolean(props.isStreaming && !textBatched),
-    flushIntervalMs
+    flushIntervalMs,
+    prose,
+    structure
   )
-  return <AssistantMarkdownContent {...props} content={content} />
+  return <AssistantMarkdownContent {...props} structure={structure} content={content} />
 }
 
 const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
+  structure,
   content,
   isStreaming = false,
   preserveLineBreaks = false,
@@ -266,7 +207,7 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
   renderVisualization: renderVisualizationOverride,
   renderLink,
   extraRemarkPlugins,
-}: AssistantMarkdownProps) {
+}: AssistantMarkdownProps & { structure?: ReturnType<typeof splitStreamingProse> }) {
   const services = useMarkdownServices()
   const renderVisualization = renderVisualizationOverride ?? services.renderVisualization
   const showVisualizations = variant !== 'user' && Boolean(renderVisualization)
@@ -274,11 +215,17 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
     variant === 'default' || variant === 'process' || isStreaming
       ? ('streaming' as const)
       : ('static' as const)
+  // Leave larger sources to the existing Markdown windowing path.
+  const needsPreprocessing = useMemo(
+    () => isOversizedAtomicMarkdownChunk(content) || preprocessingMarker.test(content),
+    [content]
+  )
   // Resolve opaque content markers before Streamdown splits paragraphs into
   // independent blocks; a marker may span more than one Markdown paragraph.
   const displayContent = useMemo(
-    () =>
-      preprocessCjkEmphasis(
+    () => {
+      if (!needsPreprocessing) return content
+      return preprocessCjkEmphasis(
         normalizeMathDelimiters(
           protectComposerReferenceLinks(
             variant === 'user'
@@ -286,13 +233,16 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
               : stripUnsupportedContentReferenceCitations(content)
           )
         )
-      ),
-    [content, variant]
+      )
+    },
+    [content, variant, needsPreprocessing]
   )
   // Only unfinished annotation syntax depends on the stream lifecycle. Plain text keeps
   // the same plugin identities so completed blocks retain their parsed trees.
   const annotationsStreaming =
-    isStreaming && /:(?:codex-file-citation|codex-followup)[[{][^\n}]*$/.test(displayContent)
+    isStreaming &&
+    needsPreprocessing &&
+    /:(?:codex-file-citation|codex-followup)[[{][^\n}]*$/.test(displayContent)
   const remarkPlugins = useMemo<StreamdownProps['remarkPlugins']>(() => {
     const plugins: NonNullable<StreamdownProps['remarkPlugins']> = [
       ...Object.values(defaultRemarkPlugins),
@@ -311,28 +261,31 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
   // Keep live block identities through completion. Settled history already has display chunks.
   const parseWindowInOnePass = windowMarkdown && !hasStreamed
   const contentParts = useMemo(() => {
+    if (!needsPreprocessing) {
+      return [{ kind: 'markdown' as const, content: displayContent, wholeSource: false }]
+    }
     const parts = showVisualizations
       ? splitCodexInlineVisualizations(displayContent)
       : [{ kind: 'markdown' as const, content: displayContent }]
-    return parts.flatMap<AssistantMarkdownPart>(part => {
-      if (part.kind === 'visualization') return [part]
+    const result: AssistantMarkdownPart[] = []
+    for (const part of parts) {
+      if (part.kind === 'visualization') {
+        result.push(part)
+        continue
+      }
       const wholeSource = hasMarkdownReferenceDefinitions(part.content)
-      const chunks =
-        windowMarkdown && !wholeSource ? splitStaticMarkdownChunks(part.content) : [part.content]
-      return chunks.map(content => ({
-        kind: 'markdown',
-        content,
-        wholeSource,
-      }))
-    })
-  }, [displayContent, windowMarkdown, showVisualizations])
+      if (windowMarkdown && !wholeSource && isOversizedAtomicMarkdownChunk(part.content)) {
+        for (const content of splitStaticMarkdownChunks(part.content))
+          result.push({ kind: 'markdown', content, wholeSource })
+      } else {
+        result.push({ kind: 'markdown', content: part.content, wholeSource })
+      }
+    }
+    return result
+  }, [displayContent, windowMarkdown, showVisualizations, needsPreprocessing])
   // A single streamed chunk has no sibling to window. Keep its mounted layout
   // through completion and let the conversation row own offscreen virtualization.
   const keepSingleStreamedChunk = hasStreamed && contentParts.length === 1
-  const splitStreamingBlocks = useMemo(
-    () => (isStreaming ? createStreamingBlockParser() : undefined),
-    [isStreaming]
-  )
   const indexedContent = headingIndex ? displayContent : undefined
   const headingRef = useMemo(
     () => headingIndex && indexedContent ? createHeadingRef(headingIndex) : undefined,
@@ -365,23 +318,7 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
   const components = useMemo(
     () => ({
       ...headings,
-      p: ({ children, node }: { children?: ReactNode } & ExtraProps) => (
-        <p
-          data-scroll-anchor
-          {...sourceLineData(node, sourceLineAnchors)}
-          className={`${variant === 'process' ? 'mb-1.5' : variant === 'user' ? 'mb-2 whitespace-pre-wrap' : 'mb-3'} min-w-0 break-words ${variant === 'user' ? 'leading-5' : 'leading-6'}`}
-        >
-          {children}
-        </p>
-      ),
-      ul: ({ children, node }: { children?: ReactNode } & ExtraProps) => (
-        <ul
-          {...sourceLineData(node, sourceLineAnchors)}
-          className={`${variant === 'process' ? 'mb-1.5 space-y-0.5' : 'mb-3 space-y-1.5'} list-disc pl-5`}
-        >
-          {children}
-        </ul>
-      ),
+      ...createProseComponents(variant, sourceLineAnchors),
       ol: ({ children, start, node }: OlHTMLAttributes<HTMLOListElement> & ExtraProps) => (
         <ol
           start={start}
@@ -390,20 +327,6 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
         >
           {children}
         </ol>
-      ),
-      li: memo(
-        function MarkdownListItem({ children, node }: ListItemProps) {
-          return (
-            <li
-              data-scroll-anchor
-              {...sourceLineData(node, sourceLineAnchors)}
-              className={`min-w-0 break-words ${variant === 'user' ? 'leading-5' : 'leading-6'} ${variant === 'process' ? '' : 'pl-1'}`}
-            >
-              {children}
-            </li>
-          )
-        },
-        sourceLineAnchors ? undefined : sameListText
       ),
       strong: ({ children }: { children?: ReactNode }) => (
         <strong className={variant === 'document' ? 'font-semibold' : 'font-medium'}>
@@ -503,6 +426,13 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
     }),
     [headings, variant, sourceLineAnchors]
   )
+  const blocks = useMemo(
+    () =>
+      hasStreamed && !sourceLineAnchors
+        ? createStreamingBlockParser(components.li, !extraRemarkPlugins?.length)
+        : undefined,
+    [hasStreamed, sourceLineAnchors, components.li, extraRemarkPlugins?.length]
+  )
   // Streamdown's memo comparator skips the plugin and component props. Refresh
   // its context when those inputs change, and retain it across text deltas.
   const linkSafety = useMemo(
@@ -523,37 +453,53 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
             const key = `markdown-${index}`
             const isLastPart = index === contentParts.length - 1
             const partStreaming = isStreaming && (!windowMarkdown || isLastPart)
+            const source =
+              !needsPreprocessing || variant === 'user'
+                ? part.content
+                : prepareAssistantMarkdownContent(part.content, partStreaming)
+            const complete = streamdownMode === 'static' || part.wholeSource || parseWindowInOnePass
+            const projection =
+              isLastPart && !complete ? blocks?.project(source, partStreaming) : undefined
             const markdown = (
               <MarkdownStreamingContext.Provider key={key} value={partStreaming}>
-                <Streamdown
-                  mode={streamdownMode}
-                  BlockComponent={AssistantMarkdownBlock}
-                  parseIncompleteMarkdown={partStreaming}
-                  plugins={mathSyntax.test(part.content) ? markdownPlugins : undefined}
-                  parseMarkdownIntoBlocksFn={
-                    streamdownMode === 'static' || part.wholeSource || parseWindowInOnePass
-                      ? completeMarkdownSource
-                      : isLastPart
-                        ? splitStreamingBlocks
-                        : undefined
-                  }
-                  isAnimating={false}
-                  controls={false}
-                  linkSafety={linkSafety}
-                  lineNumbers={false}
-                  urlTransform={transformMarkdownUrl}
-                  components={components}
-                  rehypePlugins={
-                    part.content.includes('<')
-                      ? htmlMarkdownRehypePlugins
-                      : tableMarkdownRehypePlugins
-                  }
-                  remarkPlugins={remarkPlugins}
-                >
-                  {variant === 'user'
-                    ? part.content
-                    : prepareAssistantMarkdownContent(part.content, partStreaming)}
-                </Streamdown>
+                <StreamingBlocks.Provider value={projection ? blocks : undefined}>
+                  <StreamingListLayout value={projection?.tail?.layout}>
+                    <StreamingTail
+                      tail={projection?.tail}
+                      structure={!needsPreprocessing && projection?.tail?.source === content ? structure : undefined}
+                    >
+                      <Streamdown
+                        mode={streamdownMode}
+                        BlockComponent={hasStreamed ? StreamingMarkdownBlock : AssistantMarkdownBlock}
+                        parseIncompleteMarkdown={partStreaming}
+                        plugins={
+                          needsPreprocessing && mathSyntax.test(part.content) ? markdownPlugins : undefined
+                        }
+                        parseMarkdownIntoBlocksFn={
+                          complete
+                            ? completeMarkdownSource
+                            : isLastPart
+                              ? blocks?.parse
+                              : undefined
+                        }
+                        isAnimating={false}
+                        controls={false}
+                        linkSafety={linkSafety}
+                        lineNumbers={false}
+                        urlTransform={transformMarkdownUrl}
+                        components={components}
+                        rehypePlugins={
+                          needsPreprocessing && part.content.includes('<')
+                            ? htmlMarkdownRehypePlugins
+                            : tableMarkdownRehypePlugins
+                        }
+                        remarkPlugins={remarkPlugins}
+                      >
+                        {projection?.content ?? source}
+                      </Streamdown>
+                    </StreamingTail>
+                  </StreamingListLayout>
+                </StreamingBlocks.Provider>
               </MarkdownStreamingContext.Provider>
             )
             return windowMarkdown ? (
@@ -667,6 +613,7 @@ function areAssistantMarkdownPropsEqual(
   next: AssistantMarkdownProps
 ): boolean {
   return (
+    previous.prose === next.prose &&
     previous.content === next.content &&
     previous.isStreaming === next.isStreaming &&
     previous.textBatched === next.textBatched &&

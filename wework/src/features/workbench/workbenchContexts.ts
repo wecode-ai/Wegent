@@ -1,9 +1,13 @@
-import { createContext } from 'react'
+import { createContext, type RefObject } from 'react'
+import type { UserPreferences } from '@/types/api'
 import type { WorkbenchContextValue, WorkbenchPaneContextValue } from './workbenchContextTypes'
 import type { RuntimeTaskReminderState } from './runtimeTaskReminders'
 
 export const WorkbenchContext = createContext<WorkbenchContextValue | null>(null)
 export const WorkbenchPaneContext = createContext<WorkbenchPaneContextValue | null>(null)
+export const ComposerPreferencesContext = createContext<
+  Pick<UserPreferences, 'send_key' | 'follow_up_behavior'>
+>({})
 export const RuntimeTaskRemindersContext = createContext<RuntimeTaskReminderState | null>(null)
 export const WorkbenchQueueActionsContext = createContext<Pick<
   WorkbenchContextValue,
@@ -24,8 +28,22 @@ export const WorkbenchSidebarRemindersContext = createContext<
   | (Pick<
       RuntimeTaskReminderState,
       'unreadTaskKeys' | 'markRuntimeTaskRead' | 'unreadKeySource'
-    > & { standInUnreadCount: number })
+    > & { standInUnreadCount: number; taskUnreadCount: number })
   | null
 >(null)
 
 export const WorkbenchOwnerLeaseContext = createContext<(() => () => void) | null>(null)
+
+// Switching to the task view commits its actions before the originating sidebar continues.
+export type TaskNavigation = Pick<
+  WorkbenchPaneContextValue,
+  | 'startNewChat'
+  | 'startStandaloneChat'
+  | 'startNewProjectChat'
+  | 'selectStandaloneDevice'
+  | 'openStandaloneWorkspace'
+  | 'openRuntimeTask'
+>
+export const ActiveTaskNavigationContext = createContext<RefObject<TaskNavigation | null> | null>(
+  null
+)

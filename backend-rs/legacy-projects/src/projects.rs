@@ -597,10 +597,14 @@ fn pydantic_datetime(value: NaiveDateTime) -> String {
 
 /// GET /api/projects: the projects free function, injecting the process-lifetime
 /// application state.
+///
+/// Dual authentication: this principal accepts a JWT user session and a
+/// personal API key (`X-API-Key` or `Authorization: Bearer wg-...`); both
+/// resolve the same `users` row and keep the ownership checks unchanged.
 #[brz_http_server::get("/api/projects")]
 async fn list_projects(
     #[inject(state)] state: &Arc<ProjectsState>,
-    #[auth] current_user: crate::auth::SessionUser,
+    #[auth] current_user: crate::flexible_auth::SessionOrApiKeyUser,
     include_tasks: Option<String>,
     client_origin: Option<String>,
     include_task_count: Option<String>,
@@ -622,7 +626,7 @@ async fn list_projects(
 /// Handler body for `GET /api/projects`.
 async fn projects_list(
     state: &Arc<ProjectsState>,
-    user: &crate::auth::SessionUser,
+    user: &crate::flexible_auth::SessionOrApiKeyUser,
     params: &ListProjectsParams,
 ) -> Result<ProjectListResponse, FastApiError> {
     let user_id = i64::from(user.id);
@@ -686,6 +690,12 @@ async fn projects_list(
     })
 }
 
+/// Project creation stores an unset color as an empty string. Other rows
+/// use SQL NULL. Both represent the same optional color on the wire.
+fn project_color(color: Option<String>) -> Option<String> {
+    color.filter(|value| !value.is_empty())
+}
+
 fn project_item(
     project: ProjectRow,
     tasks: Vec<ProjectTaskItem>,
@@ -694,7 +704,7 @@ fn project_item(
     ProjectItem {
         name: project.projects_name,
         description: project.projects_description.unwrap_or_default(),
-        color: project.projects_color,
+        color: project_color(project.projects_color),
         client_origin: project.projects_client_origin,
         config: project.projects_config.map(|config| config.0),
         id: project.projects_id,
@@ -709,10 +719,13 @@ fn project_item(
 }
 
 /// Detail access is restricted to the owner, even if the project is shared.
+///
+/// Dual authentication (JWT session or personal API key); both credentials
+/// resolve the same owner row, so the ownership predicate is unchanged.
 #[brz_http_server::get("/api/projects/:project_id")]
 async fn get_project(
     #[inject(state)] state: &Arc<ProjectsState>,
-    #[auth] user: crate::auth::SessionUser,
+    #[auth] user: crate::flexible_auth::SessionOrApiKeyUser,
     project_id: &str,
     client_origin: Option<String>,
 ) -> Result<ProjectItem, FastApiError> {
@@ -816,7 +829,7 @@ fn clear_project_label(task_json: &serde_json::Value) -> serde_json::Value {
 /// the store, then clear its project link and rewrite its CRD JSON.
 async fn remove_project_task(
     state: &Arc<ProjectsState>,
-    user: &crate::auth::SessionUser,
+    user: &crate::flexible_auth::SessionOrApiKeyUser,
     project_id: i64,
     task_id: i64,
     client_origin: &str,
@@ -842,10 +855,13 @@ async fn remove_project_task(
 ///
 /// Removes a task from a project without deleting the task: it verifies the
 /// project belongs to the current user, then clears the task's project link.
+///
+/// Dual authentication (JWT session or personal API key); the project
+/// ownership check binds the resolved user id either way.
 #[brz_http_server::delete("/api/projects/:project_id/tasks/:task_id")]
 async fn remove_task_from_project(
     #[inject(state)] state: &Arc<ProjectsState>,
-    #[auth] current_user: crate::auth::SessionUser,
+    #[auth] current_user: crate::flexible_auth::SessionOrApiKeyUser,
     project_id: i64,
     task_id: i64,
     client_origin: Option<String>,
@@ -863,6 +879,10 @@ use delete::delete_project;
 #[cfg(test)]
 #[path = "projects_detail_tests.rs"]
 mod detail_tests;
+
+#[cfg(test)]
+#[path = "projects_auth_tests.rs"]
+mod auth_tests;
 
 /// `delete_project_endpoint`'s dependency failure: the source wraps any
 /// exception as `500 {"detail": "Failed to delete project: <error>"}`.

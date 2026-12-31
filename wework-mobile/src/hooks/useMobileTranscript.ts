@@ -1,3 +1,4 @@
+import { restoredPages } from './transcriptPresentation'
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 
 import { chatReducer, type ChatAction } from '@/domain/chatReducer'
@@ -698,6 +699,7 @@ export function useMobileTranscript(
             entry.turnClients.retire(id)
           }
           entry.messages = hydrated.messages
+          restoredPages.add(entry.messages)
           entry.edges = hydrated.edges
           const reachedStart = transcript.hasMoreBefore === false && !transcript.beforeCursor
           const reset = firstPage || changedThread || hydrated.resetPagination || reachedStart

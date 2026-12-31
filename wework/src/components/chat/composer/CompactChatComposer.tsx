@@ -41,6 +41,7 @@ import {
   Image,
   Maximize2,
   Minimize2,
+  Network,
   PencilLine,
   Plus,
   ShieldCheck,
@@ -61,6 +62,7 @@ import { AttachmentBadges } from './AttachmentBadges'
 import { debugComposerEvent, textMetrics } from './composerDebug'
 import type {
   ComposerCloudMentionCandidate,
+  ComposerCloudMentionSource,
   ComposerConversationMentionCandidate,
 } from './composerMentionCandidates'
 import { applyWorkspacePathTransfer } from './composerPathTransfer'
@@ -107,7 +109,7 @@ interface CompactChatComposerProps {
   onOpenSkillFile?: (path: string) => void
   workspaceTarget?: WorkspaceTarget | null
   workspaceFileApi?: WorkspaceFileApi
-  cloudMentionCandidates?: ComposerCloudMentionCandidate[]
+  cloudMentionSource?: ComposerCloudMentionSource
   externalMentionCandidates?: import('./composerTextareaTypes').ComposerExternalMentionSource
   getConversationMentionCandidates?: () => ComposerConversationMentionCandidate[]
   cloudProjectCandidates?: ComposerCloudMentionCandidate[]
@@ -116,6 +118,9 @@ interface CompactChatComposerProps {
   planModeActive?: boolean
   onSetPlanMode?: () => void
   onClearPlanMode?: () => void
+  swarmModeActive?: boolean
+  onSetSwarmMode?: () => void
+  onClearSwarmMode?: () => void
   onSetGoal?: () => void
   onSelectPersistentModel?: (model: UnifiedModel) => void
   goalDraftActive?: boolean
@@ -172,7 +177,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
       onOpenSkillFile,
       workspaceTarget,
       workspaceFileApi,
-      cloudMentionCandidates,
+      cloudMentionSource,
       getConversationMentionCandidates,
       externalMentionCandidates,
       cloudProjectCandidates,
@@ -181,6 +186,9 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
       planModeActive = false,
       onSetPlanMode,
       onClearPlanMode,
+      swarmModeActive = false,
+      onSetSwarmMode,
+      onClearSwarmMode,
       onSetGoal,
       onSelectPersistentModel,
       goalDraftActive = false,
@@ -371,6 +379,11 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
       onSetPlanMode?.()
     }
 
+    const handleSetSwarmMode = () => {
+      setContextSheetOpen(false)
+      onSetSwarmMode?.()
+    }
+
     const canExpandInput = explicitLineCount > 4 || (geometry?.elements[0]?.scrollHeight ?? 0) > 124
     const showRuntimeTokenMetrics = Boolean(
       runtimeTokenMetricsEnabled && runtimeTokenMetricsAddress && composerWidth >= 640
@@ -392,6 +405,33 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
         nextTurn={isStreaming && modelChangePending}
       />
     )
+
+    const renderActiveModePill = (className: string) =>
+      goalDraftActive ? (
+        <GoalDraftPill onCancel={onCancelGoalDraft} className={className} />
+      ) : planModeActive ? (
+        <ComposerModePill
+          label={t('workbench.plan_mode', '计划模式')}
+          icon={ClipboardList}
+          testId="plan-mode-pill"
+          cancelTestId="cancel-plan-mode-button"
+          cancelLabel={t('workbench.disable_plan_mode', '关闭计划模式')}
+          onCancel={onClearPlanMode}
+          className={className}
+          title={t('workbench.collaboration_mode', '运行模式')}
+        />
+      ) : swarmModeActive ? (
+        <ComposerModePill
+          label={t('workbench.swarm_mode', '蜂群模式')}
+          icon={Network}
+          testId="swarm-mode-pill"
+          cancelTestId="cancel-swarm-mode-button"
+          cancelLabel={t('workbench.disable_swarm_mode', '关闭蜂群模式')}
+          onCancel={onClearSwarmMode}
+          className={className}
+          title={t('workbench.collaboration_mode', '运行模式')}
+        />
+      ) : null
 
     return (
       <div ref={observeComposerWidth} className="w-full" data-testid="compact-composer">
@@ -433,20 +473,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
             {disabledReason}
           </div>
         )}
-        {goalDraftActive ? (
-          <GoalDraftPill onCancel={onCancelGoalDraft} className="mb-2" />
-        ) : planModeActive ? (
-          <ComposerModePill
-            label={t('workbench.plan_mode', '计划模式')}
-            icon={ClipboardList}
-            testId="plan-mode-pill"
-            cancelTestId="cancel-plan-mode-button"
-            cancelLabel={t('workbench.disable_plan_mode', '关闭计划模式')}
-            onCancel={onClearPlanMode}
-            className="mb-2"
-            title={t('workbench.collaboration_mode', '运行模式')}
-          />
-        ) : null}
+        {!fullscreenInputOpen && renderActiveModePill('mb-2')}
         {!fullscreenInputOpen &&
           (modelSelectorOverride === undefined ? (
             <div className="mb-2 flex min-w-0 items-center justify-end gap-2">
@@ -537,7 +564,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
               onOpenSkillFile={onOpenSkillFile}
               workspaceTarget={workspaceTarget}
               workspaceFileApi={workspaceFileApi}
-              cloudMentionCandidates={cloudMentionCandidates}
+              cloudMentionSource={cloudMentionSource}
               getConversationMentionCandidates={getConversationMentionCandidates}
               externalMentionCandidates={externalMentionCandidates}
               cloudProjectCandidates={cloudProjectCandidates}
@@ -551,6 +578,8 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
               selectedModelOptions={selectedModelOptions}
               planModeActive={planModeActive}
               onSetPlanMode={onSetPlanMode}
+              swarmModeActive={swarmModeActive}
+              onSetSwarmMode={onSetSwarmMode}
               onSetGoal={onSetGoal}
               onSelectPersistentModel={onSelectPersistentModel}
               onSelectModel={onSelectModel}
@@ -722,6 +751,18 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
                   <span>{t('workbench.plan_mode', '计划模式')}</span>
                 </ControlButton>
               )}
+              {onSetSwarmMode && !swarmModeActive && (
+                <ControlButton
+                  variant="unstyled"
+                  type="button"
+                  data-testid="mobile-set-swarm-mode-button"
+                  onClick={handleSetSwarmMode}
+                  className="flex h-14 w-full items-center gap-4 rounded-2xl px-4 text-left text-base font-semibold text-text-primary hover:bg-muted"
+                >
+                  <Network className="h-6 w-6 shrink-0 text-text-secondary" />
+                  <span>{t('workbench.swarm_mode', '蜂群模式')}</span>
+                </ControlButton>
+              )}
               {onSetGoal && (
                 <ControlButton
                   variant="unstyled"
@@ -758,8 +799,11 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
             data-testid="fullscreen-input-sheet"
             className="fixed inset-0 z-modal flex h-dvh flex-col bg-background px-5 pb-[max(18px,env(safe-area-inset-bottom))] pt-[max(18px,env(safe-area-inset-top))] text-text-primary"
           >
-            <div className="mb-2 flex min-w-0 justify-end">
-              {modelSelectorOverride ?? renderModelSelector(fullscreenModelSelectorControl)}
+            <div className="mb-2 flex min-w-0 items-center justify-between gap-2">
+              <div className="min-w-0">{renderActiveModePill('')}</div>
+              <div className="ml-auto flex min-w-0 justify-end">
+                {modelSelectorOverride ?? renderModelSelector(fullscreenModelSelectorControl)}
+              </div>
             </div>
             <div className="relative min-h-0 flex-1">
               <ControlButton
@@ -795,7 +839,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
                 onOpenSkillFile={onOpenSkillFile}
                 workspaceTarget={workspaceTarget}
                 workspaceFileApi={workspaceFileApi}
-                cloudMentionCandidates={cloudMentionCandidates}
+                cloudMentionSource={cloudMentionSource}
                 getConversationMentionCandidates={getConversationMentionCandidates}
                 externalMentionCandidates={externalMentionCandidates}
                 cloudProjectCandidates={cloudProjectCandidates}
@@ -809,6 +853,8 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
                 selectedModelOptions={selectedModelOptions}
                 planModeActive={planModeActive}
                 onSetPlanMode={onSetPlanMode}
+                swarmModeActive={swarmModeActive}
+                onSetSwarmMode={onSetSwarmMode}
                 onSetGoal={onSetGoal}
                 onSelectPersistentModel={onSelectPersistentModel}
                 onSelectModel={onSelectModel}

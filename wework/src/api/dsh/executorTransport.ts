@@ -1,4 +1,5 @@
 import {
+  BackgroundQueueTimeoutError,
   scheduleDshRequest,
   executorRequestPriority,
   dshRpcTimeoutMs,
@@ -64,7 +65,7 @@ interface DshExecutorEventEnvelope {
 }
 
 interface PendingExecutorEvents {
-  events: DshExecutorEventEnvelope[]
+  events: Array<DshExecutorEventEnvelope | undefined>
   throughSubscriber: number
   next?: PendingExecutorEvents
 }
@@ -81,6 +82,14 @@ interface DshExecutorErrorBody {
 export interface DshExecutorRequestOptions {
   signal?: AbortSignal
   priority?: DshRequestPriority
+}
+
+export function isExecutorTransportFailure(cause: unknown): boolean {
+  if (cause instanceof BackgroundQueueTimeoutError) return false
+  if (!(cause instanceof DshExecutorTransportError)) return true
+  if (['request_timeout', 'request_cancelled', 'runtime_read_busy'].includes(cause.code))
+    return false
+  return cause.retryable || cause.code === 'protocol_mismatch' || /^http_\d+$/.test(cause.code)
 }
 
 export class DshExecutorTransportError extends Error {
@@ -378,6 +387,9 @@ function connectDshExecutorEventStream(
   const delivery = new MessageChannel()
   let head: PendingExecutorEvents | undefined
   let tail: PendingExecutorEvents | undefined
+  // Reuse one bounded block across deliveries. Never retain a drained payload
+  // or link to the remaining queue while idle.
+  let spare: PendingExecutorEvents | undefined
   let headIndex = 0
   let deliveryScheduled = false
   function scheduleDelivery() {
@@ -395,8 +407,14 @@ function connectDshExecutorEventStream(
       | undefined
     while (head) {
       const { events, throughSubscriber, next } = head
-      const event = events[headIndex++]
+      // Only a detached spare can have an empty slot.
+      const event = events[headIndex++]!
       if (headIndex === events.length) {
+        if (events.length === 1) {
+          spare = head
+          spare.next = undefined
+          events[0] = undefined
+        }
         head = next
         headIndex = 0
         if (!head) tail = undefined
@@ -463,7 +481,12 @@ function connectDshExecutorEventStream(
       tail.events.push(event)
       return
     }
-    const block = { events: [event], throughSubscriber }
+    const block = spare ?? { events: [event], throughSubscriber }
+    if (spare) {
+      spare.throughSubscriber = throughSubscriber
+      spare.events[0] = event
+      spare = undefined
+    }
     if (tail) tail.next = block
     else head = block
     tail = block
@@ -580,7 +603,7 @@ function connectDshExecutorEventStream(
     source = null
     delivery.port1.close()
     delivery.port2.close()
-    head = tail = undefined
+    head = tail = spare = undefined
   }
 }
 

@@ -97,7 +97,9 @@ export function createLocalWorkspaceApi(
       .map(decorateProject)
   const projectAgentApi = detailServices?.localProjectChatAgentApi
   const localExecutionDevices = async () => {
-    const devices = await detailServices?.deviceApi.listDevices()
+    const devices = await detailServices?.deviceApi.listDevices({
+      includeWorktreeCapabilities: false,
+    })
     return (devices ?? []).filter(
       device => device.device_type === 'local' || device.device_type === 'app'
     )
@@ -271,9 +273,10 @@ export function createLocalWorkspaceApi(
     }
   }
   const workspace = async (): Promise<CollaborationWorkspace> => {
-    const [items, environments, agents, backingProject] = await Promise.all([
+    const [items, devices, agents, backingProject] = await Promise.all([
       loadWorkspaceCatalog('projects', projects),
-      loadWorkspaceCatalog('execution-environments', executionEnvironments),
+      // Each eligible device contributes one environment regardless of its installed tools.
+      loadWorkspaceCatalog('execution-environments', localExecutionDevices),
       loadWorkspaceCatalog('agents-summary', localAgentResources),
       loadWorkspaceCatalog('workspace-settings', () =>
         delivery.projects.get(DEFAULT_WORK_ITEM_PROJECT_ID)
@@ -292,7 +295,7 @@ export function createLocalWorkspaceApi(
       access_role: 'Owner',
       member_count: 1,
       agent_count: agents.length,
-      execution_environment_count: environments.length,
+      execution_environment_count: devices.length,
       project_count: items.length,
       created_by_user_id: userId,
       version: backingProject.version,

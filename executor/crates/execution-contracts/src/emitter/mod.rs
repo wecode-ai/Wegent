@@ -357,12 +357,26 @@ impl ResponsesEventBuilder {
         name: &str,
         input: &Value,
         parent_tool_use_id: Option<&str>,
+        title: Option<&str>,
+        status: Option<&str>,
     ) -> EventEnvelope {
-        let title = input.get("description").and_then(Value::as_str);
+        let description = input.get("description").and_then(Value::as_str);
+        let title = title
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .or_else(|| {
+                input
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+            })
+            .or(description);
         let agent_type = input
             .get("subagent_type")
             .or_else(|| input.get("agent_type"))
             .and_then(Value::as_str);
+        let status = status.unwrap_or("queued");
         let mut block = json!({
             "id": tool_use_id,
             "type": "subagent",
@@ -370,12 +384,17 @@ impl ResponsesEventBuilder {
             "tool_name": name,
             "tool_input": input,
             "title": title,
-            "description": input.get("description").and_then(Value::as_str),
+            "description": description,
             "agent_type": agent_type,
-            "status": "queued",
+            "status": status,
             "timestamp": current_epoch_millis(),
             "children": []
         });
+        if matches!(status, "streaming" | "queued" | "running") {
+            block["agent_status"] = json!("running");
+        } else if matches!(status, "done" | "completed") {
+            block["agent_status"] = json!("done");
+        }
         if let Some(parent_tool_use_id) = parent_tool_use_id {
             block["parent_tool_use_id"] = json!(parent_tool_use_id);
         }
@@ -444,6 +463,7 @@ impl ResponsesEventBuilder {
         output: Option<&str>,
         summary: Option<&str>,
         parent_tool_use_id: Option<&str>,
+        agent_status: Option<&str>,
     ) -> EventEnvelope {
         let mut updates = json!({});
         if let Some(status) = status {
@@ -457,6 +477,14 @@ impl ResponsesEventBuilder {
         }
         if let Some(parent_tool_use_id) = parent_tool_use_id {
             updates["parent_tool_use_id"] = json!(parent_tool_use_id);
+        }
+        let derived_agent_status = agent_status.or(match status {
+            Some("streaming" | "queued" | "running") => Some("running"),
+            Some("done" | "completed" | "error" | "failed") => Some("done"),
+            _ => None,
+        });
+        if let Some(agent_status) = derived_agent_status {
+            updates["agent_status"] = json!(agent_status);
         }
         self.envelope(
             "response.block.updated",

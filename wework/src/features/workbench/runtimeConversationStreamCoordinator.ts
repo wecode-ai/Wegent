@@ -7,7 +7,11 @@ import {
   createRuntimeConversationStreamHandlers,
   type RuntimeConversationStreamHandlers,
 } from './runtimePaneMessages'
-import { clearRuntimeTokenMetrics } from '@wegent/chat-core/runtime-token-metrics'
+import {
+  recoverMetricTask,
+  resetStreamMetrics,
+  settleMetricTurn,
+} from './runtimeStreamTokenMetrics'
 
 interface Registration {
   active: boolean
@@ -96,7 +100,10 @@ function ensureSubscription(): void {
 }
 
 function disposeSubscription(): void {
-  coordinator.unsubscribe?.()
+  if (coordinator.unsubscribe) {
+    coordinator.unsubscribe()
+    resetStreamMetrics()
+  }
   coordinator.unsubscribe = null
   coordinator.sourceStream = null
 }
@@ -138,6 +145,7 @@ function createDelegatingHandlers(coordinator: Coordinator): ChatStreamHandlers 
       activeHandlers(coordinator)?.onAssistantResponseSize?.(...args),
     onAssistantSettled: (...args) => {
       logCoordinatorStage('assistant-settled', { taskId: args[0].taskId, turnId: args[1] })
+      settleMetricTurn(args[0], args[1])
       activeHandlers(coordinator)?.onAssistantSettled?.(...args)
     },
     onContextUsageUpdated: (...args) =>
@@ -157,6 +165,7 @@ function createDelegatingHandlers(coordinator: Coordinator): ChatStreamHandlers 
     onRuntimeGoalCleared: (...args) => activeHandlers(coordinator)?.onRuntimeGoalCleared?.(...args),
     onRuntimeSupervisorUpdated: (...args) =>
       activeHandlers(coordinator)?.onRuntimeSupervisorUpdated?.(...args),
+    onRuntimeTaskHandoff: (...args) => activeHandlers(coordinator)?.onRuntimeTaskHandoff?.(...args),
     onRuntimeTurnUpdated: (...args) => activeHandlers(coordinator)?.onRuntimeTurnUpdated?.(...args),
     onRuntimePlanUpdated: (...args) => activeHandlers(coordinator)?.onRuntimePlanUpdated?.(...args),
     onRuntimeTransportReplaced: (...args) =>
@@ -164,7 +173,7 @@ function createDelegatingHandlers(coordinator: Coordinator): ChatStreamHandlers 
     onAssistantRecovered: (...args) => {
       const [address] = args
       activeHandlers(coordinator)?.onAssistantRecovered?.(...args)
-      clearRuntimeTokenMetrics(address)
+      recoverMetricTask(address)
     },
   } satisfies RuntimeConversationStreamHandlers
   return import.meta.env.VITE_WEWORK_E2E === 'true'

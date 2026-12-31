@@ -1,3 +1,4 @@
+import { verifyInputLayout, verifyNarrowLayout } from '../modules/human-interaction-layout.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
 import assert from 'node:assert/strict'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
@@ -29,8 +30,16 @@ import {
   handleDismissAllModel,
   verifyDismissAll,
 } from '../modules/human-interaction-dismiss-all.mjs'
-import { verifyPendingPreview, verifyTaskNavigation } from '../modules/workbench-navigation.mjs'
-import { verifyPendingInteractionsTab } from '../modules/pending-interactions-tab.mjs'
+import {
+  readReplyPresentation,
+  selectDesktopView,
+  verifyPendingPreview,
+  verifyTaskNavigation,
+} from '../modules/workbench-navigation.mjs'
+import {
+  reopenClearedInbox,
+  verifyPendingInteractionsTab,
+} from '../modules/pending-interactions-tab.mjs'
 import { writeIssueInteractionIdentities } from '../modules/human-interaction-identity-diagnostics.mjs'
 import { verifyInteractionTime } from '../modules/human-interaction-time.mjs'
 import {
@@ -42,7 +51,6 @@ import { createPersistentInteractionNoticeCase } from '../modules/human-interact
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { readProjectChatMessages } from '../modules/project-chat-snapshot.mjs'
 import { waitForElementInsideScroller, waitForSnapshot } from '../modules/conversation-layout.mjs'
-import { until } from '../modules/plugin-regression-fixture.mjs'
 import {
   assignHumanInteractionIssueToResponsible,
   startHumanInteractionIssue,
@@ -64,79 +72,6 @@ const HIDDEN_TASK_TITLE = '隐藏执行的订单规则 Review'
 const CONTEXT =
   '已检查现有订单校验实现：旧规则保留客户自定义阈值，新规则改用统一阈值。直接切换会改变存量客户的校验结果。当前尚未修改代码，需要先明确兼容性要求。'
 
-async function verifyInputLayout(control, page) {
-  const sidebar = `${page} [data-testid="interactions-sidebar-frame"]`
-  const frame = `${page} [data-testid="interactions-workbench-frame"]`
-  const handle = `${sidebar} [data-testid="interactions-sidebar-resize-handle"]`
-  const refresh = `${sidebar} [data-testid="interactions-refresh"]`
-  const bounds = async selector =>
-    JSON.parse(await control.command('getElementMetrics', selector))[0]
-  const width = async () =>
-    Number(await control.command('getAttribute', handle, { value: 'aria-valuenow' }))
-  const waitForWidth = expected =>
-    until(
-      () => bounds(sidebar),
-      value => Math.abs(value.width - expected) <= 1,
-      `The pending list must have width ${expected}px`,
-      3000
-    )
-  const verifyAlignment = async () => {
-    const side = await bounds(sidebar)
-    const detail = await bounds(frame)
-    const refreshBounds = await bounds(refresh)
-    assert.ok(Math.abs(detail.left - side.right) <= 1, 'The detail must follow the list edge')
-    assert.ok(
-      refreshBounds.width > 0 && refreshBounds.right < side.right,
-      'Refresh must fit inside the list'
-    )
-  }
-  await control.command('waitFor', handle, { visible: true, timeoutMs: 3000 })
-  assert.equal(
-    await control.command('getComputedStyleValue', frame, { value: 'border-top-left-radius' }),
-    '16px'
-  )
-  assert.equal(await control.command('getAttribute', handle, { value: 'role' }), 'separator')
-  assert.equal(
-    Number(
-      await control.command('getElementCount', `${sidebar} .interaction-queue > header button`)
-    ),
-    1,
-    'The pending list header should retain only its refresh action'
-  )
-  await verifyAlignment()
-  const initial = await width()
-  const maximum = Number(await control.command('getAttribute', handle, { value: 'aria-valuemax' }))
-  const grow = initial + 16 <= maximum
-  const resized = initial + (grow ? 16 : -16)
-  const handleBounds = await bounds(handle)
-  const startX = Math.floor(handleBounds.left + handleBounds.width / 2)
-  await control.command('dragBy', handle, {
-    value: JSON.stringify({ x: resized - startX, y: 0 }),
-  })
-  await waitForWidth(resized)
-  await verifyAlignment()
-  const title = `${sidebar} [data-testid="interaction-list-title"]`
-  const lineHeight = parseFloat(
-    await control.command('getComputedStyleValue', title, { value: 'line-height' })
-  )
-  const titleBounds = await bounds(title)
-  assert.ok(
-    titleBounds.height > 0 && titleBounds.height <= lineHeight + 1,
-    'The queue title must stay on one line beside the timestamp after resizing'
-  )
-  await control.command('nativePress', handle, { key: grow ? 'ArrowLeft' : 'ArrowRight' })
-  await waitForWidth(initial)
-  await control.command('nativePress', handle, {
-    key: process.platform === 'win32' ? 'Control+B' : 'Meta+B',
-  })
-  await waitForWidth(0)
-  await control.command('clickWhenEnabled', `${TITLEBAR} [data-testid="expand-sidebar-button"]`, {
-    timeoutMs: 3000,
-  })
-  await waitForWidth(initial)
-  await verifyAlignment()
-}
-
 export function createDesktopScenario({
   checkpoint,
   executorHome,
@@ -147,7 +82,7 @@ export function createDesktopScenario({
   uiTimeoutMs,
 }) {
   let held
-  const persistentNotice = createPersistentInteractionNoticeCase()
+  const persistentNotice = createPersistentInteractionNoticeCase(uiTimeoutMs)
   let cloud
   let environment
   let issueFixture
@@ -248,7 +183,7 @@ export function createDesktopScenario({
         })
       }
       await verifyPendingInteractionsTab(control, 0, { openFromMenu: true })
-      await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
+      await selectDesktopView(control, 'task', uiTimeoutMs)
       await createSingleRootLocalProject(control, workspacePath, 'human-interactions')
       await selectE2EModel(control)
       if (checkpoint === 'human-interactions-issue') {
@@ -441,8 +376,9 @@ export function createDesktopScenario({
       )
       await captureScreenshot(control, '03-expanded-quick-reply-draft.png')
       await control.command('click', '[data-testid="interaction-notice-dismiss"]')
+      let previewPresentation
       if (checkpoint === 'human-interactions') {
-        await verifyPendingPreview(control, {
+        previewPresentation = await verifyPendingPreview(control, {
           question: QUESTION,
           context: CONTEXT,
           draft: ANSWER,
@@ -478,7 +414,7 @@ export function createDesktopScenario({
         openFromMenu: true,
         expectedProjectCount: 0,
       })
-      if (checkpoint === 'human-interactions') await verifyInputLayout(control, page)
+      if (checkpoint === 'human-interactions') await verifyInputLayout(control, page, TITLEBAR)
       const openPendingContext = async () => {
         if (issueFixture) return
         await control.command(
@@ -493,6 +429,13 @@ export function createDesktopScenario({
         await control.command('waitFor', `${page} [data-testid="interaction-reply"]`, {
           visible: true,
         })
+        if (previewPresentation) {
+          assert.deepEqual(
+            await readReplyPresentation(control, page, 'interaction-question'),
+            previewPresentation,
+            'Opening a question keeps its text, reply destination and typography'
+          )
+        }
         await captureScreenshot(control, '05-request-processing.png')
       }
       await openPendingContext()
@@ -515,6 +458,17 @@ export function createDesktopScenario({
       const readingOptions = {
         clipToViewport: true,
         ...(issueFixture ? { occluderSelector: `${page} .task-detail-comment-bar` } : {}),
+      }
+      const scrollToIssueDraft = async target => {
+        await waitForElementInsideScroller(
+          control,
+          contextParagraph,
+          readingViewport,
+          'Reopening the Issue must restore the original context before scrolling to the draft',
+          uiTimeoutMs,
+          readingOptions
+        )
+        await control.command('scrollIntoViewAsUser', target)
       }
       await control.command('waitFor', contextParagraph, { text: CONTEXT, visible: true })
       assert.equal(
@@ -675,69 +629,15 @@ export function createDesktopScenario({
           join(resultDir, 'narrow-context-metrics.json'),
           JSON.stringify(focusDiagnostics.narrowContext, null, 2)
         )
-        const [entity] = JSON.parse(
-          await control.command(
-            'getElementMetrics',
-            `${page} [data-testid="interaction-entity-container"]`
-          )
-        )
-        const questionRegion = `${page} [data-testid="interaction-question-heading"]`
-        assert.ok(
-          (await control.command('getText', questionRegion)).trim(),
-          'The selected item must have a readable detail title'
-        )
-        const narrowElements = {}
-        for (const [name, selector] of Object.entries({ questionRegion, input, submit })) {
-          narrowElements[name] = JSON.parse(await control.command('getElementMetrics', selector))
-        }
-        focusDiagnostics.narrowLayout = {
-          viewport: {
-            width: entity.viewportWidth,
-            height: entity.viewportHeight,
-            devicePixelRatio: entity.devicePixelRatio,
-          },
-          entity,
-          questionRegionKind: 'original-notification-question',
-          ...narrowElements,
-        }
-        await writeFile(
-          join(resultDir, 'narrow-layout-metrics.json'),
-          JSON.stringify(focusDiagnostics.narrowLayout, null, 2)
-        )
-        assert.ok(
-          entity.scrollWidth <= entity.clientWidth + 1,
-          'The original entity must fit its narrow container'
-        )
-        await captureScreenshot(control, '05b-entity-narrow.png')
-        assert.equal(entity.viewportWidth, 480, 'The actual narrow content width must be 480')
-        assert.equal(entity.viewportHeight, 760, 'The actual narrow content height must be 760')
-        assert.equal(
-          narrowElements.questionRegion.length,
-          1,
-          'The selected question must have one detail heading'
-        )
-        const [questionBounds] = narrowElements.questionRegion
-        assert.ok(
-          questionBounds.width > 0 &&
-            questionBounds.height > 0 &&
-            questionBounds.left >= 0 &&
-            questionBounds.top >= 0 &&
-            questionBounds.right <= entity.viewportWidth &&
-            questionBounds.bottom <= entity.viewportHeight &&
-            questionBounds.scrollWidth <= questionBounds.clientWidth + 1,
-          'The detail title must be readable inside the narrow viewport'
-        )
-        assert.equal(narrowElements.submit.length, 1, 'The pending entity must have one submit')
-        const [submitBounds] = narrowElements.submit
-        assert.ok(
-          submitBounds.width > 0 &&
-            submitBounds.height > 0 &&
-            submitBounds.left >= 0 &&
-            submitBounds.top >= 0 &&
-            submitBounds.right <= entity.viewportWidth &&
-            submitBounds.bottom <= entity.viewportHeight,
-          'The narrow submit button must fit completely inside the actual content viewport'
-        )
+        await verifyNarrowLayout(control, {
+          page,
+          input,
+          submit,
+          issue: Boolean(issueFixture),
+          focusDiagnostics,
+          resultDir,
+          captureScreenshot,
+        })
         await control.command('click', `${page} [data-testid="interactions-back-to-list"]`)
         await control.command('waitFor', `${page} [data-testid="interaction-list-item"]`, {
           text: QUESTION,
@@ -747,6 +647,7 @@ export function createDesktopScenario({
         await verifyInteractionTime(control, page, { visible: 'list', expected: questionTime })
         await control.command('click', `${page} [data-testid="interaction-list-item"]`)
         await openPendingContext()
+        if (issueFixture) await scrollToIssueDraft(input)
         await control.command('waitFor', input, { visible: true })
         assert.equal(await control.command('getValue', input), ANSWER)
       } finally {
@@ -760,10 +661,22 @@ export function createDesktopScenario({
       if (issueFixture) {
         // The restored reading position can leave the Issue's in-flow composer below the viewport.
         await control.command('waitFor', `${submit}:not(:disabled)`)
-        await control.command('scrollIntoView', submit)
+        await scrollToIssueDraft(submit)
       }
       await control.command('waitFor', `${submit}:not(:disabled)`, { visible: true })
       assert.equal(await control.command('getValue', input), ANSWER)
+      const waitForOriginalTask = (taskId, message) =>
+        waitForSnapshot(
+          control,
+          value => {
+            const url = new URL(value.location)
+            return (
+              url.pathname.endsWith('/runtime-tasks') && url.searchParams.get('taskId') === taskId
+            )
+          },
+          message,
+          uiTimeoutMs
+        )
       await captureScreenshot(control, '06-draft-survives-reload.png')
       if (issueFixture) {
         const execution = issueDiagnostics.find(
@@ -775,17 +688,9 @@ export function createDesktopScenario({
         await control.command('scrollIntoView', executionAction)
         await control.command('waitFor', `${executionAction}:not(:disabled)`, { visible: true })
         await control.command('click', executionAction)
-        await waitForSnapshot(
-          control,
-          value => {
-            const url = new URL(value.location)
-            return (
-              url.pathname.endsWith('/runtime-tasks') &&
-              url.searchParams.get('taskId') === execution.runtimeAddress.taskId
-            )
-          },
-          'The execution action must navigate to its original task',
-          uiTimeoutMs
+        await waitForOriginalTask(
+          execution.runtimeAddress.taskId,
+          'The execution action must navigate to its original task'
         )
         await control.command('waitFor', `${ORIGINAL} [data-testid="message-assistant"]`, {
           text: CONTEXT,
@@ -811,7 +716,7 @@ export function createDesktopScenario({
         })
         await control.command('click', '[data-testid="wework-notifications-pending"]')
         await control.command('waitFor', `${submit}:not(:disabled)`)
-        await control.command('scrollIntoView', submit)
+        await scrollToIssueDraft(submit)
         await control.command('waitFor', `${submit}:not(:disabled)`, { visible: true })
         assert.equal(await control.command('getValue', input), ANSWER)
         await captureScreenshot(control, '06b-return-to-container-with-draft.png')
@@ -834,6 +739,11 @@ export function createDesktopScenario({
           ANSWER,
           modelResponseTimeoutMs
         )
+        await waitForOriginalTask(
+          canonical.runtime_task_id,
+          'Clearing the inbox must return to the original execution'
+        )
+        await reopenClearedInbox(control)
         await writeIssueInteractionIdentities({
           control,
           canonical,
@@ -972,17 +882,9 @@ export function createDesktopScenario({
         return
       }
       await control.command('click', `${page} [data-testid="interaction-open-original"]`)
-      await waitForSnapshot(
-        control,
-        value => {
-          const url = new URL(value.location)
-          return (
-            url.pathname.endsWith('/runtime-tasks') &&
-            url.searchParams.get('taskId') === originalTaskId
-          )
-        },
-        'The container must navigate to its original task before reading the transcript',
-        uiTimeoutMs
+      await waitForOriginalTask(
+        originalTaskId,
+        'The container must navigate to its original task before reading the transcript'
       )
       await control.command('waitFor', `${ORIGINAL} [data-testid="message-assistant"]`, {
         text: COMPLETION,

@@ -50,10 +50,7 @@ async fn tool(
 #[test]
 fn every_interaction_capability_shares_discovery_and_business_contracts() {
     let _guard = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
+    crate::test_env::runtime()
         .block_on(async {
             let root = tempfile::tempdir().unwrap();
             let _env = EnvGuard::home(root.path().to_str().unwrap());
@@ -348,10 +345,7 @@ fn every_interaction_capability_shares_discovery_and_business_contracts() {
 #[test]
 fn generated_interaction_uses_existing_operations_and_real_persistence() {
     let _guard = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
+    crate::test_env::runtime()
         .block_on(async {
             let root = tempfile::tempdir().unwrap();
             let _env = EnvGuard::home(root.path().to_str().unwrap());
@@ -529,10 +523,7 @@ fn generated_interaction_restore_uses_native_unarchive_and_preserves_failures() 
     use std::os::unix::fs::PermissionsExt;
 
     let _guard = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
+    crate::test_env::runtime()
         .block_on(async {
             let root = tempfile::tempdir().unwrap();
             let _env = EnvGuard::home(root.path().to_str().unwrap());
@@ -648,14 +639,10 @@ fn late_goal_denial_releases_prepared_route_without_native_mutation() {
     let _env = EnvGuard::home(path);
     let _codex = EnvGuard::set("CODEX_HOME", path);
     let _executor_codex = EnvGuard::set("WEGENT_CODEX_HOME", path);
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            check_late_goal_denial(false).await;
-            check_late_goal_denial(true).await;
-        });
+    crate::test_env::runtime().block_on(async {
+        check_late_goal_denial(false).await;
+        check_late_goal_denial(true).await;
+    });
 }
 
 async fn check_late_goal_denial(native_activation: bool) {

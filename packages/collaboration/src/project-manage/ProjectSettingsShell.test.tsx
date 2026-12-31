@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { Activity, act, useCallback, useState } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { setupTestRoot } from '../test/setupTestRoot'
+import { expect, it, vi } from 'vitest'
 import { ProjectSettingsShell } from './ProjectSettingsShell'
 import {
   RetainedProjectSettingsPages,
@@ -15,20 +15,8 @@ const RetainedPages = (props: ProjectSettingsPagesProps) => (
   <RetainedProjectSettingsPages {...props} boundary={Activity} />
 )
 
-let container: HTMLDivElement
-let root: Root
 
-beforeEach(() => {
-  globalThis.IS_REACT_ACT_ENVIRONMENT = true
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
-})
-
-afterEach(async () => {
-  await act(async () => root.unmount())
-  container.remove()
-})
+const view = setupTestRoot()
 
 it('retains drafts while pausing hidden-page effects and never mounts unvisited pages', async () => {
   const started = vi.fn()
@@ -54,7 +42,7 @@ it('retains drafts while pausing hidden-page effects and never mounts unvisited 
   }
   const render = (selected = 'environment', scope = 'project-a') =>
     act(async () => {
-      root.render(
+      view.root.render(
         <ProjectSettingsShell
           pageRenderer={RetainedPages}
           scopeKey={scope}
@@ -70,8 +58,8 @@ it('retains drafts while pausing hidden-page effects and never mounts unvisited 
       )
     })
   await render()
-  const frame = container.querySelector('[data-testid="project-settings-shell-content"]')!
-  const input = container.querySelector<HTMLInputElement>('[data-testid="draft-environment"]')!
+  const frame = view.container.querySelector('[data-testid="project-settings-shell-content"]')!
+  const input = view.container.querySelector<HTMLInputElement>('[data-testid="draft-environment"]')!
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
       input,
@@ -87,12 +75,12 @@ it('retains drafts while pausing hidden-page effects and never mounts unvisited 
     input.closest('[data-testid="project-settings-shell-page-environment"]')?.getAttribute('style')
   ).toContain('display: none')
   await render()
-  expect(container.querySelector('[data-testid="draft-environment"]')).toBe(input)
+  expect(view.container.querySelector('[data-testid="draft-environment"]')).toBe(input)
   expect(input.value).toBe('pnpm install')
   await render('environment', 'project-b')
   expect(frame.isConnected).toBe(true)
-  expect(container.querySelector('[data-testid="project-settings-shell-content"]')).toBe(frame)
+  expect(view.container.querySelector('[data-testid="project-settings-shell-content"]')).toBe(frame)
   expect(
-    container.querySelector<HTMLInputElement>('[data-testid="draft-environment"]')!.value
+    view.container.querySelector<HTMLInputElement>('[data-testid="draft-environment"]')!.value
   ).toBe('')
 })

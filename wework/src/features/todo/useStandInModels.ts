@@ -85,6 +85,20 @@ function isAuthorizationFailure(error: unknown): boolean {
   )
 }
 
+function isCatalogTimeout(error: unknown): boolean {
+  return (error as { code?: unknown } | undefined)?.code === 'model_catalog_timeout'
+}
+
+async function readCatalog(read: () => Promise<CatalogResult>): Promise<CatalogResult> {
+  try {
+    return await raceWithTimeout(read(), 15_000, () =>
+      Object.assign(new Error('Model catalog timed out'), { code: 'model_catalog_timeout' })
+    )
+  } catch (error) {
+    return { error }
+  }
+}
+
 function publishedSource(previous: SourceState, result: CatalogResult): SourceState {
   const baseline = isAuthorizationFailure(result.error) ? emptySource() : previous
   const nativeModels = result.error && baseline.valid ? baseline.nativeModels : undefined
@@ -138,13 +152,17 @@ function createStandInModelCatalog(
       billingPending: invalidate === 'billing' || previous.billingPending || previous.billingFailed,
       error: null,
     })
-    let result: CatalogResult
-    try {
-      result = await raceWithTimeout(read(), 15_000, () =>
-        Object.assign(new Error('Model catalog timed out'), { code: 'model_catalog_timeout' })
-      )
-    } catch (error) {
-      result = { error }
+    let result = await readCatalog(read)
+    // A stalled device read usually succeeds once the device is free again. Billing reads share
+    // one request per provider event, so repeating them would only wait on the same request.
+    if (
+      source === 'native' &&
+      invalidate !== 'billing' &&
+      isCatalogTimeout(result.error) &&
+      listeners.size &&
+      revision === revisions[source]
+    ) {
+      result = await readCatalog(read)
     }
     if (listeners.size && revision === revisions[source]) {
       if (result.error) reportStandInError(`load_${source}_model_catalog`, result.error, deviceId)
@@ -291,7 +309,9 @@ export function useStandInModels(
   draft: WorkspaceStandInSettings,
   active = true,
   backgroundPurpose?: 'review' | 'learning' | 'cloudOnly',
-  boundProvider: string | null = null
+  boundProvider: string | null = null,
+  /** Limits the catalog to the execution tool that the assistant cannot switch. */
+  boundRuntime?: RunnerModelIdentity['runtime']
 ) {
   const cloudOnly = backgroundPurpose === 'cloudOnly'
   const deviceId = cloudOnly ? undefined : draft.executionDeviceId
@@ -328,7 +348,8 @@ export function useStandInModels(
   const readyCatalog = cloudOnly || (services?.standInApi && deviceId) ? catalog : null
   const defaultProvider = getDefaultRuntimeProvider()
   const defaultRuntimeId = defaultProvider.id
-  const preferredRuntime = backgroundPurpose === 'review' ? defaultRuntimeId : draft.model?.runtime
+  const preferredRuntime =
+    backgroundPurpose === 'review' ? defaultRuntimeId : (boundRuntime ?? draft.model?.runtime)
   const runtimes = readyCatalog?.native.runtimes
   const supportsPurposeCloud = (providerId: RunnerModelIdentity['runtime']) => {
     const caps = getRuntimeProvider(providerId).capabilities
@@ -342,17 +363,21 @@ export function useStandInModels(
     supportsPurposeCloud(preferredProvider.id) &&
     (!runtimes || runtimes.has(preferredProvider.id))
       ? preferredProvider.id
-      : !runtimes || runtimes.has(defaultRuntimeId)
-        ? defaultRuntimeId
-        : listRuntimeProviders().find(
-            provider => supportsPurposeCloud(provider.id) && runtimes?.has(provider.id)
-          )?.id
+      : boundRuntime
+        ? undefined
+        : !runtimes || runtimes.has(defaultRuntimeId)
+          ? defaultRuntimeId
+          : listRuntimeProviders().find(
+              provider => supportsPurposeCloud(provider.id) && runtimes?.has(provider.id)
+            )?.id
   const reportedModels = readyCatalog?.native.nativeModels
   const useAppKey =
     boundProvider === 'antigravity_app' ||
     (boundProvider !== 'antigravity' && readyCatalog?.native.useAppKey === true)
   const nativeCatalog = useMemo(() => {
-    const nativeModels = reportedModels ?? []
+    const nativeModels = (reportedModels ?? []).filter(
+      model => !boundRuntime || model.runtime === boundRuntime
+    )
     const entries = runnerModelCatalog(
       nativeModels,
       [],
@@ -362,7 +387,7 @@ export function useStandInModels(
       ? entries.map(entry => entry.model)
       : conversationRunnerModels(nativeModels)
     return { entries, models }
-  }, [backgroundPurpose, defaultRuntimeId, reportedModels])
+  }, [backgroundPurpose, boundRuntime, defaultRuntimeId, reportedModels])
   const nativeValid = Boolean(readyCatalog?.native.valid)
   const cloudValid = Boolean(readyCatalog?.cloud.valid)
   const cloudModels = readyCatalog?.cloud.cloudModels

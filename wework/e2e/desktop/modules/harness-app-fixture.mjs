@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { readFile, readdir, stat, rm, writeFile, mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
+import { fetchLocalRuntime } from './runtime-request.mjs'
 import {
   extractZipFixture,
   createZipFixture,
@@ -73,6 +74,58 @@ export async function setExperimentalFeatures(control, enabled, uiTimeoutMs) {
       timeoutMs: uiTimeoutMs,
     }
   )
+}
+
+export async function openWorkbenchMenu(control, timeoutMs) {
+  const options = { visible: true, timeoutMs }
+  await control.command('clickWhenEnabled', '[data-testid="workbench-launcher"]', options)
+  await control.command(
+    'waitFor',
+    '[data-testid="workbench-launcher-menu"] [data-testid="workspace-tab-add-smart-app"]',
+    { ...options, text: '管理工作台' }
+  )
+  assert.equal(
+    Number(
+      await control.command(
+        'getElementCount',
+        '[data-testid="workspace-tab-add-smart-app-experimental-badge"]'
+      )
+    ),
+    0,
+    'Workbench management must not be marked experimental'
+  )
+}
+
+export async function verifyInstalledWorkbenchMenu(control, timeoutMs) {
+  await openWorkbenchMenu(control, timeoutMs)
+  const menu = '[data-testid="workbench-launcher-menu"]'
+  const installed = `workspace-tab-add-smart-app-${INSTALLATION_ID}`
+  await control.command('waitFor', `${menu} [data-testid="${installed}"]`, {
+    visible: true,
+    stableMs: 300,
+    timeoutMs,
+  })
+  const [list, ...entries] = JSON.parse(
+    await control.command(
+      'getElementMetrics',
+      `${menu} :is([data-testid="workbench-launcher-list"], [role="menuitem"], [role="separator"])`,
+      { value: JSON.stringify({ includeText: true, attributeNames: ['role'] }) }
+    )
+  )
+  const manage = entries.pop()
+  const separator = entries.pop()
+  assert.equal(list.testId, 'workbench-launcher-list')
+  assert.equal(separator?.attributes.role, 'separator')
+  assert.equal(manage?.testId, 'workspace-tab-add-smart-app', 'Manage workbenches must be last')
+  assert.ok(list.bottom <= separator.top && separator.bottom <= manage.top)
+  assert.ok(manage.hitTestVisible, 'Management must be reachable below the workbenches')
+  assert.ok(
+    entries.some(item => item.testId === installed),
+    'Expected the installed workbench'
+  )
+  for (const item of entries) {
+    assert.match(item.testId, /^workspace-tab-add-smart-app-/, 'Only show custom workbenches')
+  }
 }
 
 export async function waitForElementCount(control, selector, expected, timeoutMs, message) {
@@ -233,7 +286,7 @@ export async function createOfficialSource(resultDir, packagePath) {
   return source
 }
 
-export async function createLocalDshPlugin(resultDir) {
+export async function createLocalDshPlugin(resultDir, dependencies = { 'node-pty': '1.1.0' }) {
   const pluginPath = join(resultDir, 'local-dsh-plugin')
   await mkdir(pluginPath, { recursive: true })
   await writeFile(
@@ -244,9 +297,7 @@ export async function createLocalDshPlugin(resultDir) {
         version: '0.1.0',
         type: 'module',
         files: ['cordis.patch.yml'],
-        dependencies: {
-          'node-pty': '1.1.0',
-        },
+        dependencies,
         dsh: { bundle: { patch: './cordis.patch.yml' } },
       },
       null,
@@ -255,4 +306,60 @@ export async function createLocalDshPlugin(resultDir) {
   )
   await writeFile(join(pluginPath, 'cordis.patch.yml'), '[]\n')
   return pluginPath
+}
+
+export async function dshRequest(control, baseUrl, method, payload) {
+  const response = await fetchLocalRuntime(
+    control,
+    new URL(`api/${method}`, normalizeBaseUrl(baseUrl)),
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        type: 'client-request',
+        rpcId: randomUUID(),
+        method,
+        payload: { args: payload },
+      }),
+      timeoutMs: 60_000,
+    }
+  )
+  assert.equal(response.ok, true, `DSH ${method} returned HTTP ${response.status}`)
+  const message = await response.json()
+  assert.equal(message.type, 'server-response', `DSH ${method} returned an unexpected message`)
+  assert.equal(
+    message.result.ok,
+    true,
+    `DSH ${method} failed: ${JSON.stringify(message.result.error)}`
+  )
+  return message.result.value
+}
+
+function normalizeBaseUrl(baseUrl) {
+  return baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`
+}
+
+export async function waitForDshValue(
+  read,
+  accept,
+  timeoutMs,
+  message = 'DSH did not expose the expected model providers'
+) {
+  const startedAt = Date.now()
+  let lastError = null
+  while (Date.now() - startedAt < timeoutMs) {
+    try {
+      const value = await read()
+      if (accept(value)) return value
+    } catch (error) {
+      lastError = error
+    }
+    await delay(200)
+  }
+  if (lastError) throw lastError
+  throw new Error(message)
+}
+
+export function delay(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms))
 }

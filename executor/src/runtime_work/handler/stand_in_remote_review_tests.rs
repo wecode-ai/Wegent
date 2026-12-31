@@ -418,6 +418,26 @@ async fn personal_calendar_releases_only_the_next_day_after_the_original_command
     let routed = snapshot(&ready).await.unwrap();
     assert_eq!(routed["events"].as_array().unwrap().len(), 1);
     assert_eq!(routed["events"][0]["id"], event_id(&tomorrow));
+    // A failed dispatch keeps its original claim across polls. Once the run
+    // settles it must no longer reserve every subsequent calendar occurrence.
+    let fail_dispatch = |run: &AutomationRun, batch: &str| {
+        store
+            .save_stand_in_processing_state(7, &json!({"batchId":batch}))
+            .unwrap();
+        let mut action = store
+            .queue_stand_in_action(
+                7,
+                "device",
+                batch,
+                "create_work",
+                json!({"eventIds":[event_id(run)],"roleId":"@primary"}),
+            )
+            .unwrap();
+        action["status"] = json!("failed");
+        store.save_stand_in_action(7, &action).unwrap();
+    };
+    fail_dispatch(&tomorrow, "failed-batch");
+    assert_eq!(snapshot(&ready).await.unwrap()["events"], json!([]));
     insert_receipt(&restored, &tomorrow, CommandState::Queued);
     restored.reconcile_arrangement(&tomorrow).await.unwrap();
     assert_eq!(snapshot(&ready).await.unwrap()["events"], json!([]));
@@ -427,7 +447,166 @@ async fn personal_calendar_releases_only_the_next_day_after_the_original_command
     let routed = snapshot(&ready).await.unwrap();
     assert_eq!(routed["events"].as_array().unwrap().len(), 1);
     assert_eq!(routed["events"][0]["id"], event_id(&last));
+    // Old executors could leave the dispatch pending after recording the failed
+    // start. The user may have archived that task before installing the fix.
+    let binding = last.coordination.as_ref().unwrap();
+    let mut link = RuntimeTaskLink {
+        local_task_id: binding.task_id.clone(),
+        runtime_handle: json!({"executionRequest":{"standInSchedule":{
+            "id":last.automation_id,"runId":last.id,"userId":7,
+            "version":binding.automation_version,"roleId":binding.role_id
+        }}}),
+        ..Default::default()
+    };
+    apply_local_task_failure(
+        &mut link,
+        &AppIpcError::new("runtime_queue_failed", "unknown"),
+    );
+    link.status = "archived".into();
+    restored.upsert_local_task(link.clone());
+    assert!(!restored.recover_pending_calendar_claim(&last, 7).unwrap());
+    link.runtime_handle["startupFailure"]["code"] = json!("runtime_schedule_capacity");
+    restored.upsert_local_task(link);
+    assert!(!restored.recover_pending_calendar_claim(&last, 8).unwrap());
+    fail_dispatch(&last, "archived-batch");
+    // Failed recovery must preserve the claim without failing the entire snapshot.
+    let temp = root.path().join("automations.json.tmp");
+    std::fs::create_dir(&temp).unwrap();
+    assert_eq!(snapshot(&ready).await.unwrap()["events"], json!([]));
+    assert_eq!(
+        restored.automation_store.get_run(&last.id).unwrap().status,
+        AutomationRunStatus::Pending
+    );
+    assert!(store
+        .claimed_stand_in_event_ids(7)
+        .unwrap()
+        .contains(event_id(&last).as_str().unwrap()));
+    std::fs::remove_dir(temp).unwrap();
+    assert_eq!(snapshot(&ready).await.unwrap()["events"], json!([]));
+    let recovered = restored.automation_store.get_run(&last.id).unwrap();
+    assert_eq!(recovered.status, AutomationRunStatus::NeedsAttention);
+    assert!(restored.calendar_claim_released(&recovered, 7));
+    assert!(store
+        .stand_in_events(7)
+        .unwrap()
+        .iter()
+        .any(|e| e["runId"] == last.id && e["status"] == "cancelled"));
     assert_eq!(restored.command_journal.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn rejected_calendar_dispatch_without_a_receipt_settles_the_run() {
+    let root = tempfile::tempdir().unwrap();
+    let handler = handler(root.path());
+    let run = due(&handler);
+    let mut entry = handler.automation_store.get("once").unwrap();
+    entry.prompt = "Changed before admission".into();
+    handler.automation_store.update(entry).unwrap();
+
+    let error = handler
+        .dispatch_arrangement(&run, &json!({}))
+        .await
+        .unwrap_err();
+
+    let settled = handler.automation_store.get_run(&run.id).unwrap();
+    assert_eq!(settled.status, AutomationRunStatus::NeedsAttention);
+    assert_eq!(settled.error, Some(error.message));
+    assert!(settled.task_id.is_none());
+    assert!(handler.calendar_claim_released(&settled, 7));
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)] // Isolate the scheduled task's workspace.
+async fn calendar_capacity_rejection_releases_the_claim_without_a_receipt() {
+    let _lock = crate::test_env::lock();
+    let root = tempfile::tempdir().unwrap();
+    let _home = ScalarEnv::set("WEGENT_EXECUTOR_HOME", root.path().to_str().unwrap());
+    let _workspace = ScalarEnv::set(
+        "WEGENT_STANDALONE_WORKSPACE_ROOT",
+        root.path().to_str().unwrap(),
+    );
+    let mut handler = handler(root.path());
+    queue_stand_in_turns(&mut handler, root.path());
+    let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+    store.materialize_implicit_primary(7, "device").unwrap();
+    let settings = store.personal_stand_in(7, "device").unwrap();
+    let mut entry = automation();
+    entry.task_request["standInCalendar"] = json!({});
+    handler.automation_store.create(entry).unwrap();
+    let (_, run) = handler
+        .automation_store
+        .due(chrono::Utc::now())
+        .unwrap()
+        .pop()
+        .unwrap();
+
+    let error = handler
+        .dispatch_arrangement(&run, &settings)
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.code, "runtime_schedule_capacity");
+    assert_eq!(
+        handler.arrangement_receipt(&run).await.unwrap_err().code,
+        "not_found"
+    );
+    let stored = handler.automation_store.get_run(&run.id).unwrap();
+    assert_eq!(stored.status, AutomationRunStatus::NeedsAttention);
+    assert_eq!(stored.error, Some(error.message));
+    assert!(stored.task_id.is_none());
+    assert!(handler.calendar_claim_released(&stored, 7));
+}
+
+#[tokio::test]
+async fn rejected_calendar_account_releases_the_claim_without_a_command() {
+    let root = tempfile::tempdir().unwrap();
+    let handler = handler(root.path());
+    let run = due(&handler);
+    let mut entry = handler.automation_store.get("once").unwrap();
+    entry.conversation_mode = ConversationMode::Independent;
+    entry.task_request["standInOwner"]["accountScope"] = json!({});
+    let result = handler
+        .admit_arrangement(entry, json!({"runtime":"claude_code"}))
+        .await;
+    let error = handler
+        .finish_arrangement_dispatch(
+            &run,
+            result.map(|_| ()),
+            handler.arrangement_receipt(&run).await,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, "permission_denied");
+    assert!(handler.command_journal.lock().unwrap().is_empty());
+    let stored = handler.automation_store.get_run(&run.id).unwrap();
+    assert!(stored.task_id.is_none());
+    assert!(handler.calendar_claim_released(&stored, 7));
+}
+
+#[test]
+fn unconfirmed_calendar_dispatch_keeps_the_claim_and_original_error() {
+    let root = tempfile::tempdir().unwrap();
+    let handler = handler(root.path());
+    let run = due(&handler);
+    for code in ["lookup_failed", "not_found"] {
+        let result = handler.finish_arrangement_dispatch(
+            &run,
+            Err(DispatchFailure::Unconfirmed(AppIpcError::new(
+                "ipc",
+                "lost response",
+            ))),
+            Err(AppIpcError::new(code, "receipt unavailable")),
+        );
+        assert_eq!(result.unwrap_err().code, "ipc");
+        let stored = handler.automation_store.get_run(&run.id).unwrap();
+        assert!(!handler.calendar_claim_released(&stored, 7));
+    }
+    let stored = handler.automation_store.get_run(&run.id).unwrap();
+    assert_eq!(stored.status, AutomationRunStatus::NeedsAttention);
+    insert_receipt(&handler, &run, CommandState::RecoveryRequired);
+    assert!(!handler.calendar_claim_released(&stored, 7));
+    insert_receipt(&handler, &run, CommandState::Settled);
+    assert!(handler.calendar_claim_released(&stored, 7));
+    assert!(!handler.calendar_claim_released(&stored, 8));
 }
 
 #[test]

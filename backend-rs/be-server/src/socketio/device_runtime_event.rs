@@ -2,8 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! `/local-executor` `runtime:event`: project the durable half and relay the
-//! envelope to Wework Runtime subscribers.
+//! `/local-executor` `runtime:event`: relay live events and project durable activity
+//! in independent receive order on each device connection.
 //!
 //! Source: `app/api/ws/device_namespace.py::on_runtime_event` ->
 //! `_forward_runtime_event`, plus `_project_chat_runtime_event_sync` and the
@@ -20,6 +20,7 @@ use brz_mysql::MysqlService;
 use brz_redis::RedisService;
 use serde_json::{Map, Value, json};
 use sha2::{Digest as _, Sha256};
+use std::sync::Arc;
 use wegent_project_notifications::IssueImRecipientResolver;
 
 use crate::json_compat::{
@@ -27,6 +28,7 @@ use crate::json_compat::{
 };
 use crate::socketio::device_lifecycle::publish_room_event;
 use crate::socketio::runtime::SocketRuntime;
+use crate::socketio::runtime_event_order::{RuntimeEventOrder, Turn};
 use crate::socketio::runtime_projection::{self, Projected, RuntimeIdentity};
 
 pub use wegent_socket_adapter::{
@@ -85,32 +87,61 @@ pub fn live_channel(user_id: i64, device_id: &str, task_id: &str) -> String {
 /// `_forward_runtime_event`'s envelope: the client mapping with `payload`
 /// replaced by its nested mapping plus the logical device identity.
 #[must_use]
-pub fn working_envelope(data: &Map<String, Value>, logical_device_id: &str) -> Value {
-    let mut envelope = data.clone();
+fn working_envelope(mut envelope: Map<String, Value>, logical_device_id: &str) -> Value {
     envelope.remove("appRemoteTaskAccessEnabled");
-    match envelope.get("payload") {
-        Some(Value::Object(nested)) => {
-            let mut nested = nested.clone();
-            nested.insert("deviceId".into(), Value::String(logical_device_id.into()));
-            nested.insert("device_id".into(), Value::String(logical_device_id.into()));
-            envelope.insert("payload".into(), Value::Object(nested));
-        }
-        _ => {
-            envelope.insert(
-                "payload".into(),
-                json!({
-                    "deviceId": logical_device_id,
-                    "device_id": logical_device_id,
-                }),
-            );
-        }
+    let mut event = Value::Object(envelope);
+    if !event["payload"].is_object() {
+        event["payload"] = json!({});
     }
-    Value::Object(envelope)
+    set_device(&mut event, logical_device_id);
+    event
+}
+
+fn set_device(event: &mut Value, device_id: &str) {
+    event["payload"]["deviceId"] = Value::String(device_id.into());
+    event["payload"]["device_id"] = Value::String(device_id.into());
 }
 
 #[path = "device_platform_mirror.rs"]
 mod platform_projection;
-pub(super) use platform_projection::{MirrorCache, platform_mirror};
+use platform_projection::MirrorCache;
+pub(super) use platform_projection::platform_mirror;
+
+// Socket.IO's binary placeholder visitor borrows the first key of every map.
+// Lifecycle events include task snapshots whose escaped keys require owned strings.
+pub(super) struct RuntimeFrame(pub Value);
+
+impl<'de> serde::Deserialize<'de> for RuntimeFrame {
+    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        let raw = <&serde_json::value::RawValue>::deserialize(input)?;
+        serde_json::from_str(raw.get())
+            .map(Self)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+/// One stream per socket. The same handler carries its frame through both
+/// stages, so slow projections need neither detached work nor a payload copy.
+#[derive(Default)]
+pub(super) struct EventStream {
+    delivery: RuntimeEventOrder<()>,
+    effects: RuntimeEventOrder<()>,
+    mirrors: MirrorCache,
+}
+
+pub(super) struct EventTurn {
+    delivery: Turn<()>,
+    stream: Arc<EventStream>,
+}
+
+impl EventStream {
+    pub(super) fn enter(self: &Arc<Self>) -> EventTurn {
+        EventTurn {
+            delivery: self.delivery.enter(&()),
+            stream: Arc::clone(self),
+        }
+    }
+}
 
 pub(super) const ROLE_RESULT_READY_EVENT: &str = "runtime.stand_in.role_task.result_ready";
 
@@ -159,15 +190,16 @@ pub(crate) struct Projection<'a> {
     pub recipient: Option<&'a dyn IssueImRecipientResolver>,
 }
 
-/// `_forward_runtime_event`: project, relay to the Runtime namespace room,
-/// publish on the Task live channel, then run the IM-only side effects.
+/// Personal delivery is authorized independently of project activity. Restricted
+/// devices still need a project message before they can relay anything.
 pub(super) async fn forward(
     projection: Projection<'_>,
-    runtime: &std::sync::Arc<SocketRuntime>,
+    runtime: &Arc<SocketRuntime>,
     session: &super::session::SessionSnapshot,
-    data: &Map<String, Value>,
-    cache: &MirrorCache,
+    data: Map<String, Value>,
+    EventTurn { delivery, stream }: EventTurn,
 ) -> Result<Value, crate::BoxError> {
+    delivery.wait().await;
     let user_id = session.user_id;
     let device_id = session
         .device
@@ -179,8 +211,9 @@ pub(super) async fn forward(
         .logical_device_id
         .as_deref()
         .unwrap_or(device_id);
+    let is_app = session.device.device_type == Some(super::device::DeviceType::App);
     let personal_allowed = wegent_runtime_work::personal_events_allowed(
-        session.device.device_type == Some(super::device::DeviceType::App),
+        is_app,
         data.get("appRemoteTaskAccessEnabled"),
     );
     let envelope = working_envelope(data, logical_device_id);
@@ -188,31 +221,50 @@ pub(super) async fn forward(
     let cache = envelope["event"]
         .as_str()
         .filter(|event| event.ends_with(".delta"))
-        .map(|_| cache);
+        .map(|_| &stream.mirrors);
     let mirror =
         platform_mirror(projection.task_store, session, &envelope["payload"], cache).await?;
-    let project_message = !mirror
-        && project_event(
-            projection.mysql,
-            projection.redis,
-            projection.recipient,
-            runtime,
-            user_id,
-            device_id,
-            &envelope,
-        )
-        .await?;
-    let relay_envelope = if session.device.device_type == Some(super::device::DeviceType::App) {
-        working_envelope(envelope.as_object().expect("event object"), device_id)
-    } else {
-        envelope.clone()
+
+    // Reserve the projection position before handing live delivery to the
+    // next frame. Both stages keep socket order even if a database read stalls.
+    let effects = stream.effects.enter(&());
+    let identity = RuntimeIdentity::parse(&envelope);
+    let project = async {
+        effects.wait().await;
+        let Some(identity) = identity.as_ref().filter(|_| !mirror) else {
+            return Ok(false);
+        };
+        project_event(projection, runtime, user_id, device_id, identity).await
     };
-    if personal_allowed || project_message {
-        relay_runtime_event(projection.redis, runtime, user_id, &relay_envelope).await;
+    let relay = async {
+        let app_route = (is_app && device_id != logical_device_id).then(|| {
+            let mut event = envelope.clone();
+            set_device(&mut event, device_id);
+            event
+        });
+        let event = app_route.as_ref().unwrap_or(&envelope);
+        relay_runtime_event(projection.redis, runtime, user_id, event).await;
+        if personal_allowed {
+            publish_live(projection.redis, user_id, device_id, event).await;
+        }
+    };
+    // A terminal notification can cause a client to start the next activity.
+    // Commit the preceding activity before making that transition visible.
+    let terminal = identity
+        .as_ref()
+        .is_some_and(RuntimeIdentity::settles_execution);
+    if personal_allowed && !terminal {
+        relay.await;
+        drop(delivery);
+        project.await?;
+    } else {
+        let project_message = project.await?;
+        if personal_allowed || project_message {
+            relay.await;
+        }
+        drop(delivery);
     }
-    if personal_allowed {
-        publish_live(projection.redis, user_id, device_id, &relay_envelope).await;
-    }
+    // Keep the effects turn through IM delivery, without delaying live progress.
     let mut reply = accepted();
     if !mirror {
         if let Some(receipt) = forward_channel_event(
@@ -240,25 +292,22 @@ pub(super) async fn forward(
 }
 
 async fn project_event(
-    mysql: &MysqlService,
-    redis: Option<&RedisService>,
-    issue_im_recipient: Option<&dyn IssueImRecipientResolver>,
-    runtime: &std::sync::Arc<SocketRuntime>,
+    projection: Projection<'_>,
+    runtime: &Arc<SocketRuntime>,
     user_id: i64,
     device_id: &str,
-    envelope: &Value,
+    identity: &RuntimeIdentity<'_>,
 ) -> Result<bool, crate::BoxError> {
-    if let Some(identity) = RuntimeIdentity::parse(envelope)
-        && let Some(projected) = runtime_projection::project(
-            mysql,
-            redis,
-            issue_im_recipient,
-            runtime,
-            user_id,
-            device_id,
-            &identity,
-        )
-        .await?
+    let Projection {
+        mysql,
+        redis,
+        recipient,
+        ..
+    } = projection;
+    if let Some(projected) = runtime_projection::project(
+        mysql, redis, recipient, runtime, user_id, device_id, identity,
+    )
+    .await?
     {
         let project_message = python_truthy(&projected.message);
         if let Some((activity, allow_review)) = &projected.terminal_activity {

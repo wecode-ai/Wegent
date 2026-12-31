@@ -10,9 +10,7 @@ import {
   useKnowledgeBaseFormNavigation,
 } from '@/features/knowledge/document/components/KnowledgeBaseForm'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 jest.mock('@/features/knowledge/multimodal/hooks/useMultimodalFeatureEnabled', () => ({
   useMultimodalFeatureEnabled: () => false,

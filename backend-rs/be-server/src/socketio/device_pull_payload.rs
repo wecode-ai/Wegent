@@ -483,7 +483,18 @@ async fn compile_wire(
     }
     execution_request["subtask_id"] = json!(prepared.runtime_turn_id);
     execution_request["new_session"] = json!(!continuing);
-    if offer.device.is_some() {
+    let investigation = context["read_only_investigation"] == true;
+    if investigation {
+        ensure!(
+            context["dispatch_role"] == "member" && request["runtime"] == "codex",
+            "Read-only investigation requires a Codex member"
+        );
+        request["runtimePermissionMode"] = json!("plan");
+        request["origin"]["read_only_investigation"] = json!(true);
+        // Older Executors default to their no-tools path instead of a writable turn.
+        execution_request["enable_tools"] = json!(false);
+    }
+    if investigation || offer.device.is_some() {
         constrain_shared_runtime(&mut request)?;
     }
     let options = &request["modelOptions"];

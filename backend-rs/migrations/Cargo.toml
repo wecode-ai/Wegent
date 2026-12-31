@@ -12,6 +12,7 @@ test-support = []
 [dependencies]
 anyhow.workspace = true
 brz-mysql.workspace = true
+semver = "1"
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["preserve_order"] }
 sha1.workspace = true

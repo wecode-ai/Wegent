@@ -81,6 +81,8 @@ export class RendererHealthService extends EventEmitter<{
   }
 
   failed(reason: string): void {
+    // Propagating a failed load through its restart must preserve the crash limit.
+    if (this.current.reason === 'renderer_crash_limit') return
     this.transition('failed', this.current.generation, reason)
   }
 

@@ -102,6 +102,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
     executionBinding,
     executionDetail,
     flashedCommentId,
+    focusedQuestion,
     revealedCommentId,
     unreadReveal,
     humanDispatchForCard,
@@ -116,6 +117,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
     messageRuntimeAddress,
     newCommentDraft,
     notificationComposer,
+    openDiscussion,
     onOpenRuntimeTask,
     onOpenTask,
     onStartHumanTaskFromReply,
@@ -449,7 +451,10 @@ function TaskActivityContent(props: TaskActivityViewProps) {
             ? {
                 label: cardReplyLabel(target, humanDispatch),
                 active: replyTarget?.root.messageId === rootId,
-                onClick: () => beginReply(target),
+                onClick: () => {
+                  openDiscussion?.()
+                  beginReply(target)
+                },
               }
             : undefined
         if (managerEvent) {
@@ -579,6 +584,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
       <IssueChangeRequestBadges api={services.deviceApi} badges={task.badges ?? []} />
       <IssueHumanRequests
         key={`${projectLocation}:${project.id}:${task.id}`}
+        focusedQuestion={focusedQuestion}
         services={services}
         projectId={String(project.id)}
         issueId={task.id}
@@ -785,7 +791,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
           ) : null
         }
         composer={
-          issueTimeline && (linear || client?.executeTaskComment) ? (
+          openDiscussion ? null : issueTimeline && (linear || client?.executeTaskComment) ? (
             <div
               ref={replyComposerRef}
               {...(replyTarget

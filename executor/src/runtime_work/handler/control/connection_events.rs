@@ -9,10 +9,12 @@ mod arm;
 pub(in crate::runtime_work::handler) mod ci;
 mod cloud;
 mod conditions;
+mod git_target;
 mod goal_reconciliation;
 mod guidance;
 mod inquiries;
 pub(in crate::runtime_work::handler) use inquiries::InquiryIntake;
+mod merge_failure;
 mod observations;
 mod observers;
 mod poll_schedule;
@@ -425,6 +427,27 @@ impl RuntimeWorkRpcHandler {
         self.save_event_subscription_replacing(id, record, &[])
     }
 
+    #[cfg(test)]
+    pub(in crate::runtime_work::handler) fn save_event_subscription_for_test(
+        &self,
+        id: &str,
+        record: &Value,
+    ) -> Result<(), AppIpcError> {
+        self.save_event_subscription(id, record)
+    }
+
+    #[cfg(test)]
+    pub(in crate::runtime_work::handler) fn read_event_subscription_for_test(
+        &self,
+        id: &str,
+    ) -> Result<Value, AppIpcError> {
+        event_store::read(
+            &self.event_subscription_path(),
+            event_store::Scope::Row("operations", id),
+            |state| Ok(state["operations"][id].clone()),
+        )
+    }
+
     fn save_event_subscription_replacing(
         &self,
         id: &str,
@@ -476,6 +499,16 @@ impl RuntimeWorkRpcHandler {
             &self.event_subscription_path(),
             scope,
             |transaction, state| {
+                // A delayed admission cannot recreate a receipt after conversation deletion.
+                if matches!(
+                    persisted["status"].as_str(),
+                    Some("preparing" | "armed" | "pending" | "resuming_goal" | "delivered")
+                ) && state["operations"][id]["status"] != persisted["status"]
+                    && merge_failure::is_merge_wait(&persisted)
+                    && self.store.read_loaded_task(task, |_| ()).is_none()
+                {
+                    return Err(invalid("Conversation no longer exists"));
+                }
                 let mut delta = None;
                 for old_id in superseded {
                     let old = state["operations"]
@@ -850,6 +883,10 @@ impl RuntimeWorkRpcHandler {
         }
         let key = args["subscription_key"].as_str().unwrap();
         if key.len() > 256 {
+            if operation == "subscribe_connection_events" {
+                return Err(workbench_control::event_arguments::Step::Subscribe
+                    .error("subscription_key", "expected at most 256 bytes"));
+            }
             return Err(invalid("subscription_key exceeds 256 bytes"));
         }
         let id = self.subscription_id(task, key);

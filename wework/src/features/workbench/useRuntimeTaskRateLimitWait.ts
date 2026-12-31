@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useSyncExternalStore } from 'react'
-import { isRuntimeRateLimitWaitBlock } from '@wegent/chat-core/runtime-conversation-turns'
+import { hasRuntimeRateLimitWait } from '@wegent/chat-core/runtime-conversation-turns'
 import type { RuntimeTaskAddress } from '@/types/api'
 import {
   getRuntimeConversationTurns,
@@ -17,13 +17,12 @@ export function useRuntimeTaskRateLimitWait(address: RuntimeTaskAddress): boolea
     [stableAddress]
   )
   const getSnapshot = useCallback(
-    () =>
-      getRuntimeConversationTurns(stableAddress).some(
-        turn =>
-          (turn.status === 'streaming' || turn.status === 'pending') &&
-          turn.items.some(item => item.type === 'block' && isRuntimeRateLimitWaitBlock(item.block))
-      ),
+    () => isRuntimeTaskRateLimitWaiting(stableAddress),
     [stableAddress]
   )
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+}
+
+export function isRuntimeTaskRateLimitWaiting(address: RuntimeTaskAddress): boolean {
+  return hasRuntimeRateLimitWait(getRuntimeConversationTurns(address))
 }

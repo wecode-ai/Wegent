@@ -1,3 +1,4 @@
+import type { WorkbenchModelPicker } from '@/components/layout/WorkbenchHarnessSelector'
 import { ComposerToolbar as SharedComposerToolbar } from '@wegent/collaboration/composer'
 
 import { useCallback, useState, type ComponentProps, type ReactNode } from 'react'
@@ -57,6 +58,7 @@ interface ComposerToolbarProps extends Pick<
   onSelectModelAndOptions?: (model: UnifiedModel, options: ModelOptions) => void
   onSelectModelOption: (optionId: string, value: string) => void
   onBlockedModelSelect?: (model: UnifiedModel, message?: string) => void
+  workbenchPicker?: WorkbenchModelPicker
   modelSelectorOverride?: ReactNode
   modelSelectorEmptyState?: ReactNode
   modelSelectorCatalogNotice?: ReactNode
@@ -64,6 +66,9 @@ interface ComposerToolbarProps extends Pick<
   planModeActive?: boolean
   onSetPlanMode?: () => void
   onClearPlanMode?: () => void
+  swarmModeActive?: boolean
+  onSetSwarmMode?: () => void
+  onClearSwarmMode?: () => void
   onSetGoal?: () => void
   onConfigureSupervisor?: () => void
   supervisorEnabled?: boolean
@@ -72,7 +77,7 @@ interface ComposerToolbarProps extends Pick<
   goalDraftActive?: boolean
   onCancelGoalDraft?: () => void
   showWorkspaceMenu?: boolean
-  projectWorkMenuContext?: Omit<ComponentProps<typeof PopoutWorkspaceMenu>, 'disabled'>
+  projectWorkMenuContext?: ComponentProps<typeof PopoutWorkspaceMenu>['projectWork']
   projectPhrases?: QuickPhrase[]
   sequenceMenu?: MessageSequenceMenu
   onQuickPhraseSelect: (phrase: QuickPhrase) => void
@@ -128,6 +133,7 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
           <ModelSelector
             {...modelProps}
             hasConversationContext={props.hasConversationContext}
+            workbenchPicker={props.workbenchPicker}
             emptyState={props.modelSelectorEmptyState}
             catalogNotice={props.modelSelectorCatalogNotice}
           />
@@ -147,7 +153,7 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
         }
         workspaceMenu={
           props.showWorkspaceMenu && props.projectWorkMenuContext ? (
-            <PopoutWorkspaceMenu {...props.projectWorkMenuContext} disabled={disabled} />
+            <PopoutWorkspaceMenu projectWork={props.projectWorkMenuContext} disabled={disabled} />
           ) : null
         }
         renderFeatureMenus={(compact, permissionSelector) => (

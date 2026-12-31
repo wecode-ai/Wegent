@@ -34,8 +34,6 @@ import {
   useSyncExternalStore,
 } from 'react'
 
-import { FileChangesReviewPanel } from '@/components/chat/FileChangesReviewPanel'
-
 import { CentralHarnessTerminal } from '@/components/layout/CentralHarnessTerminal'
 
 import { MacOSTitleBarDragRegion } from '@/components/layout/MacOSTitleBarDragRegion'
@@ -55,7 +53,7 @@ import { isWorkspaceFileTab } from './workspaceFileTabs'
 
 import { WorkspacePanelCards } from './WorkspacePanelCards'
 
-import { BackgroundTerminalPanel } from './BackgroundTerminalPanel'
+import { BackgroundTerminalPanel, FileChangesReviewPanel } from './WorkspacePanelViews'
 import { TemporaryChatPanel } from './TemporaryChatPanel'
 
 import { DshSidebarExtensionPanel } from './DshSidebarExtensionPanel'
@@ -249,6 +247,7 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
   })
   const [pluginDialog, setPluginDialog] = useState<{
     tab: RightWorkspaceBrowserTab
+    viewId: string
     installationId: string
     displayName: string
   } | null>(null)
@@ -363,7 +362,7 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
         className={cn(
           'electron-titlebar-interactive-region relative z-chrome flex min-w-0 shrink-0 items-center pointer-events-auto',
           renderTabsInTitlebar
-            ? 'h-[38px] w-full gap-1 bg-transparent pl-4'
+            ? 'h-[38px] w-full gap-1 bg-transparent pl-1'
             : cn(
                 'h-10 gap-1.5 px-3',
                 platform === 'win' ? '' : 'border-b border-border',
@@ -673,14 +672,16 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
                       </div>
                       <div className="min-w-0 truncate text-sm font-medium text-text-primary">
                         {developmentPreview.displayName}
-                        <span className="ml-2 text-xs font-normal text-text-secondary">
+                        <span
+                          className="ml-2 text-xs font-normal text-text-secondary"
+                          title={developmentPreview.error}
+                        >
                           {developmentPreview.status === 'starting'
                             ? t('workbench.smart_app_preview_starting')
                             : developmentPreview.status === 'reloading'
                               ? t('workbench.smart_app_preview_reloading')
-                              : developmentPreview.status === 'error'
-                                ? developmentPreview.error
-                                : t('workbench.smart_app_preview_ready')}
+                              : (developmentPreview.error ??
+                                t('workbench.smart_app_preview_ready'))}
                         </span>
                       </div>
                     </div>
@@ -699,6 +700,7 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
                         onClick={() =>
                           setPluginDialog({
                             tab,
+                            viewId: developmentPreview.viewId,
                             installationId: developmentPreview.installationId,
                             displayName: developmentPreview.displayName,
                           })
@@ -845,7 +847,8 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
               ? onAddSmartAppDevelopmentPlugin(
                   pluginDialog.tab,
                   pluginDialog.installationId,
-                  pluginSpec
+                  pluginSpec,
+                  pluginDialog.viewId
                 )
               : Promise.reject(new Error('Smart app plugin installation is unavailable'))
           }

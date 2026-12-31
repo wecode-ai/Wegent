@@ -15,6 +15,7 @@ export const acpProvider: RuntimeProvider = {
   ...acpDescriptor,
   modelPolicy: acpModelPolicy,
   conversationPolicy: createDefaultConversationPolicy({
+    resumesGoalWithContinuationMessage: true,
     messageSequence: {
       supported: true,
       normalOnly: true,

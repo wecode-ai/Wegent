@@ -8,7 +8,9 @@ import type {
 import { commandExecutionPayload } from '@wegent/chat-core/command-execution'
 import {
   MAX_VISIBLE_RUNTIME_PROCESSING_BLOCKS,
+  isKnownTextAppend,
   projectRuntimeConversationTurns,
+  runtimeTurnTailRevisionKey,
   sameTurnsBeforeLast,
 } from '@wegent/chat-core/runtime-conversation-turns'
 
@@ -16,6 +18,7 @@ type Conversation = ReturnType<typeof getRuntimeConversationSnapshot>
 
 export interface PaneTranscript {
   getSnapshot: () => Conversation
+  readDisplaySnapshot: (atDeadline?: boolean) => Conversation
   getTerminalMessages: () => Conversation['messages']
   subscribe: (listener: (textOnly?: boolean) => void) => () => void
 }
@@ -92,54 +95,113 @@ export function isTranscriptOnlyCommandUpdate(previous: Conversation, current: C
   )
 }
 
-function isReasoningUpdate(before: RuntimeConversationTurn, after: RuntimeConversationTurn) {
-  if (!equalExcept(before, after, 'items', 'streamingThinkingContent')) return false
-  return before.items.every((item, index) => {
-    const next = after.items[index]
-    return (
-      item === next ||
-      (item.type === 'block' &&
-        next.type === 'block' &&
-        item.block.type === 'thinking' &&
-        next.block.type === 'thinking' &&
-        item.block.status === 'streaming' &&
-        equalExcept(item, next, 'block') &&
-        equalExcept(item.block, next.block, 'content', 'contentOriginalChars', 'contentTruncated'))
-    )
-  })
+function isReasoningUpdate(
+  item: RuntimeConversationItem | undefined,
+  next: RuntimeConversationItem | undefined
+) {
+  return (
+    item === next ||
+    (item?.type === 'block' &&
+      next?.type === 'block' &&
+      item.block.type === 'thinking' &&
+      next.block.type === 'thinking' &&
+      item.block.status === 'streaming' &&
+      equalExcept(item, next, 'block') &&
+      equalExcept(item.block, next.block, 'content', 'contentOriginalChars', 'contentTruncated'))
+  )
+}
+
+function hasConnectorAuth(previous: Conversation, current: Conversation) {
+  return (
+    latestConnectorAuthMessage(previous.messages) || latestConnectorAuthMessage(current.messages)
+  )
+}
+
+function isFirstReplyText(
+  previous: Conversation,
+  current: Conversation,
+  before: RuntimeConversationTurn,
+  after: RuntimeConversationTurn
+) {
+  // The empty streaming row already established the turn and its controls.
+  // Only its first prose item can arrive without changing the pane structure.
+  const row = previous.messages.at(-1)
+  const reply = current.messages.at(-1)
+  const text = after.items.at(-1)
+  return (
+    before.items.length <= 1 &&
+    after.items.length === before.items.length + 1 &&
+    before.items.every((item, i) => item.type === 'user_message' && item === after.items[i]) &&
+    text?.type === 'assistant_text' &&
+    !!text.content &&
+    row?.role === 'assistant' &&
+    row.status === 'streaming' &&
+    !row.content &&
+    reply?.content === text.content &&
+    previous.messages.length === current.messages.length &&
+    equalExcept(row, reply, 'content', 'runtimeDisplayItems', 'createdAt')
+  )
 }
 
 /** Updates to an established reply's text or reasoning can leave the pane chrome untouched. */
-export function isTranscriptOnlyStreamingUpdate(previous: Conversation, current: Conversation) {
+export function isTranscriptOnlyStreamingUpdate(
+  previous: Conversation,
+  current: Conversation,
+  atDisplayDeadline = false
+) {
   const before = previous.turns.at(-1)
   const after = current.turns.at(-1)
   if (
     !before ||
     !after ||
     before.status !== 'streaming' ||
-    !sameTurnsBeforeLast(previous.turns, current.turns) ||
-    before.items.length !== after.items.length
+    !sameTurnsBeforeLast(previous.turns, current.turns)
   ) {
     return false
   }
-  if (isReasoningUpdate(before, after)) return true
-  if (
-    !equalExcept(before, after, 'items') ||
-    before.items.some(
-      (item, index) => index < before.items.length - 1 && item !== after.items[index]
+  if (before.items.length !== after.items.length) {
+    return (
+      isFirstReplyText(previous, current, before, after) &&
+      equalExcept(before, after, 'items') &&
+      !hasConnectorAuth(previous, current)
     )
-  ) {
-    return false
   }
-
   const first = before.items.at(-1)
   const next = after.items.at(-1)
-  // Authorization is derived from the tail message, including its live text.
-  if (latestConnectorAuthMessage(previous.messages) || latestConnectorAuthMessage(current.messages))
+  const appended = first && next && isKnownTextAppend(first, next)
+  // An opportunistic paint must not rescan a whole answer to prove prefix identity.
+  if (atDisplayDeadline && !appended) return false
+  // The turn reducer shares this key only when all items before the tail are unchanged.
+  const sharedPrefix = runtimeTurnTailRevisionKey(before) === runtimeTurnTailRevisionKey(after)
+  // Tail revisions preserve turn metadata except thinking content. Recorded appends
+  // preserve item metadata except the stream offset, even across buffered updates.
+  if (sharedPrefix && appended) {
+    return (
+      before.streamingThinkingContent === after.streamingThinkingContent &&
+      !hasConnectorAuth(previous, current)
+    )
+  }
+  if (!equalExcept(before, after, 'items', 'streamingThinkingContent')) return false
+  if (isReasoningUpdate(first, next)) {
+    return (
+      sharedPrefix ||
+      before.items.every((item, index) => isReasoningUpdate(item, after.items[index]))
+    )
+  }
+  if (
+    before.streamingThinkingContent !== after.streamingThinkingContent ||
+    (!sharedPrefix &&
+      before.items.some(
+        (item, index) => index < before.items.length - 1 && item !== after.items[index]
+      ))
+  )
     return false
+  // Authorization is derived from the tail message, including its live text.
+  if (hasConnectorAuth(previous, current)) return false
   if (first?.type === 'assistant_text' && next?.type === 'assistant_text') {
     return (
-      equalExcept(first, next, 'content', 'streamTextOffset') && grows(first.content, next.content)
+      equalExcept(first, next, 'content', 'streamTextOffset') &&
+      (appended || grows(first.content, next.content))
     )
   }
   if (

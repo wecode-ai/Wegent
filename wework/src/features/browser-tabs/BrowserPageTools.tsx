@@ -9,6 +9,7 @@ import { browserDisplay, DEFAULT_BROWSER_DISPLAY, siteOrigin } from './browserPr
 import { BrowserDialog } from './BrowserDialog'
 import { BookmarkBar, BookmarkPage } from './BrowserBookmarkEditor'
 import { BrowserSiteRules } from './BrowserSiteRules'
+import { tracePermissionDialog } from './browserPermissionDiagnostics'
 
 interface ToolOptions {
   active: boolean
@@ -37,6 +38,14 @@ export function useBrowserPageTools({
   const [dismissedBookmarkRequest, setDismissedBookmarkRequest] = useState(0)
   const [notice, setNotice] = useState<'copied' | 'failed' | null>(null)
   if (dialog && (dialog.url !== url || dialog.documentId !== documentId)) {
+    if (import.meta.env.VITE_WEWORK_E2E === 'true' && dialog.kind === 'site') {
+      // Concurrent renders can be abandoned. Only a detach confirms removal.
+      tracePermissionDialog('invalidate-attempt', {
+        active,
+        urlChanged: dialog.url !== url,
+        documentChanged: dialog.documentId !== documentId,
+      })
+    }
     setDialog(null)
   }
   const { data } = useSyncExternalStore(
@@ -58,6 +67,8 @@ export function useBrowserPageTools({
       ? { kind: 'bookmark' as const, url }
       : null)
   const close = () => {
+    if (import.meta.env.VITE_WEWORK_E2E === 'true' && dialog?.kind === 'site')
+      tracePermissionDialog('close-request', { active })
     setDialog(null)
     if (bookmarkRequest && bookmarkRequest.id > dismissedBookmarkRequest) {
       setDismissedBookmarkRequest(bookmarkRequest.id)

@@ -92,7 +92,10 @@ export function runtimeTaskLoadTargetFromAddress(
 
 export const runtimeTranscriptPaneKey = runtimeConversationKey
 
-export function runtimeTaskLoadAddressKey(address: RuntimeTaskAddress): string {
+export function runtimeTaskLoadAddressKey(
+  address: RuntimeTaskAddress,
+  confirmedThreadId?: string | null
+): string {
   const runtimeHandleThreadId =
     typeof address.runtimeHandle?.threadId === 'string'
       ? address.runtimeHandle.threadId.trim()
@@ -105,7 +108,8 @@ export function runtimeTaskLoadAddressKey(address: RuntimeTaskAddress): string {
     identity: runtimeTranscriptPaneIdentityKey(address),
     projectSession: address.projectSession ?? null,
     runtime: address.runtime ?? null,
-    threadId: address.threadId?.trim() || runtimeHandleThreadId || null,
+    threadId:
+      address.threadId?.trim() || runtimeHandleThreadId || confirmedThreadId?.trim() || null,
     workspaceKind: address.workspaceKind ?? null,
     worktreeId: address.worktreeId ?? null,
   })
@@ -212,7 +216,8 @@ export function runtimeAddressDebug(address: RuntimeTaskAddress): Record<string,
 export function summarizeWorkbenchMessages(
   messages: WorkbenchMessage[]
 ): Record<string, unknown>[] {
-  return messages.map(message => ({
+  // Retain the most recent diagnostic page without traversing a long conversation.
+  return messages.slice(-DEFAULT_RUNTIME_TRANSCRIPT_PAGE_SIZE).map(message => ({
     id: message.id,
     role: message.role,
     status: message.status,
@@ -223,20 +228,18 @@ export function summarizeWorkbenchMessages(
   }))
 }
 
-export function debugRuntimePaneMessageFlow(event: string, details: Record<string, unknown>) {
-  if (!event.startsWith('transcript-load-') && !isRuntimeDebugEnabled()) return
-  if (
+export function debugRuntimePaneMessageFlow(
+  event: string,
+  readDetails: () => Record<string, unknown>
+) {
+  const capture =
     event.startsWith('transcript-load-') &&
     (import.meta.env.MODE === 'e2e' || import.meta.env.VITE_WEWORK_E2E === 'true')
-  ) {
-    logRuntimeTaskCreateStage(event, details)
-  }
-  if (isRuntimeDebugEnabled()) {
-    console.debug('[Wework] Runtime pane message flow', {
-      event,
-      ...details,
-    })
-  }
+  const debug = isRuntimeDebugEnabled()
+  if (!capture && !debug) return
+  const details = readDetails()
+  if (capture) logRuntimeTaskCreateStage(event, details)
+  if (debug) console.debug('[Wework] Runtime pane message flow', { event, ...details })
 }
 
 export function isRuntimeDebugEnabled(): boolean {

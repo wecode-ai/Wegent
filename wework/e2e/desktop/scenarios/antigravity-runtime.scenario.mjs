@@ -1,13 +1,19 @@
 import { desktopToolChecks } from '../modules/desktop-tool-checks.mjs'
 import assert from 'node:assert/strict'
-import { createHash, randomBytes } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import { constants } from 'node:fs'
 import { access, mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { delimiter, isAbsolute, join } from 'node:path'
 import {
+  readStoredConversation,
   submitAcpMessageSequence,
   verifyAcpMessageSequence,
 } from '../modules/acp-message-sequence.mjs'
+import {
+  handleOpenCodeHandoff,
+  managedProfileDir,
+  verifyManagedHandoffArchive,
+} from '../modules/antigravity-handoff.mjs'
 import {
   ANTIGRAVITY_MODEL,
   ANTIGRAVITY_MODELS,
@@ -24,6 +30,10 @@ import {
   createAntigravityScopedEventFixture,
   verifyAntigravityScopedEvents,
 } from '../modules/antigravity-scoped-events.mjs'
+import {
+  createAntigravitySubagentsFixture,
+  verifyAntigravitySubagents,
+} from '../modules/antigravity-subagents.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { testId, until } from '../modules/plugin-regression-fixture.mjs'
@@ -53,6 +63,7 @@ import {
   reopenRuntimeConversation,
   stopRuntimeResponse,
 } from '../modules/workspace-flows.mjs'
+import { prepareOpenCodeModel } from './acp-conversation.scenario.mjs'
 
 const PROVIDER = 'antigravity'
 const MODEL_MENU = testId('model-selector-menu')
@@ -224,20 +235,8 @@ async function saveCloudCatalogModel(cloud) {
 }
 
 async function verifySharedModelPort(rpc, executorHome, taskId, modelProxy) {
-  const profile = createHash('sha256').update(taskId).digest('hex')
   const config = JSON.parse(
-    await readFile(
-      join(
-        executorHome,
-        'runtime-work',
-        'antigravity-profiles',
-        'wework',
-        profile,
-        'config',
-        'config.json'
-      ),
-      'utf8'
-    )
+    await readFile(join(managedProfileDir(executorHome, taskId), 'config', 'config.json'), 'utf8')
   )
   const registration = await rpc('runtime.harness_proxy.register', {
     scope: 'antigravity-shared-port-e2e',
@@ -298,6 +297,7 @@ export function createDesktopScenario({
   executorHome,
   modelResponseTimeoutMs,
   restartDesktopApp,
+  resultDir,
   uiTimeoutMs,
   workspacePath,
 }) {
@@ -352,10 +352,13 @@ export function createDesktopScenario({
     },
   ]
   const scopedEvents = createAntigravityScopedEventFixture(externalPath)
+  const managedTasks = {}
+  const subagentsFixture = createAntigravitySubagentsFixture(workspacePath, token.slice(0, 10))
   const modelFixture = createAntigravityModelFixture(
     workspacePath,
     [devices, diagnostics, ...desktopToolChecks, ...externalFiles],
-    scopedEvents
+    scopedEvents,
+    subagentsFixture
   )
   let modelProxy
   let cloud
@@ -372,10 +375,16 @@ export function createDesktopScenario({
     setCloudEnvironment(environment) {
       cloud = environment
     },
-    handleHttp: modelFixture.handleHttp,
+    async handleHttp(request, response, url) {
+      return (
+        (await modelFixture.handleHttp(request, response, url)) ||
+        handleOpenCodeHandoff(request, response, url, managedTasks.local?.marker)
+      )
+    },
     diagnostics: () => ({ modelRequests: modelFixture.requests }),
     async prepareApp({ appEnvironment, control }) {
       await access(executable, constants.X_OK)
+      await prepareOpenCodeModel({ appEnvironment, control }, resultDir)
       const bin = join(executorHome, 'antigravity-bin')
       await mkdir(bin, { recursive: true })
       await symlink(executable, join(bin, 'agy'))
@@ -387,6 +396,7 @@ export function createDesktopScenario({
       modelProxy = await new TransportFaultProxy(control.url).start()
     },
     async cleanup() {
+      subagentsFixture.releaseAll()
       await modelProxy?.stop()
     },
     async verify(control) {
@@ -465,6 +475,7 @@ export function createDesktopScenario({
             modelFixture.receivedModel(marker, managed.alias),
             source + ' model must use its saved interface'
           )
+          return marker
         }
         await turn()
         const { taskId } =
@@ -482,12 +493,13 @@ export function createDesktopScenario({
           row: testId('runtime-local-task-open-' + taskId),
           timeoutMs: uiTimeoutMs,
         })
-        await turn()
+        const marker = await turn()
         assert.equal(
           readPersistedRuntimeWorkTask(executorHome, taskId)?.runtime_handle?.executorSession
             ?.sessionId,
           session
         )
+        managedTasks[source] = { taskId, session, marker }
       }
       await assert.rejects(access(join(directory, 'config.json')), { code: 'ENOENT' })
       const defaultProfileDir = join(
@@ -593,10 +605,167 @@ export function createDesktopScenario({
       await selectRiskyCommandApproval(control, 'manual')
 
       const nonce = randomBytes(5).toString('hex')
+      const swarmReply = `ANTIGRAVITY_SWARM_${nonce}`
+      const swarmOption = testId('slash-command-option-swarm')
+      const swarmPill = testId('swarm-mode-pill')
+      await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: '/swarm' })
+      await control.command('waitFor', swarmOption, { visible: true, timeoutMs: uiTimeoutMs })
+      await capture('antigravity-01b-swarm-menu.png')
+      // Re-focus if screenshot capture dismissed the popover before clicking.
+      if (Number(await control.command('getElementCount', swarmOption)) === 0) {
+        await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: '/swarm' })
+        await control.command('waitFor', swarmOption, { visible: true, timeoutMs: uiTimeoutMs })
+      }
+      await control.command('clickWhenEnabled', swarmOption)
+      await control.command('waitFor', swarmPill, { visible: true, timeoutMs: uiTimeoutMs })
+      await capture('antigravity-01c-swarm-pill.png')
+      await control.command('clickWhenEnabled', testId('cancel-swarm-mode-button'))
+      await control.command('waitFor', swarmPill, { visible: false, timeoutMs: uiTimeoutMs })
+      await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: '/蜂群' })
+      await control.command('waitFor', swarmOption, { visible: true, timeoutMs: uiTimeoutMs })
+      await control.command('clickWhenEnabled', swarmOption)
+      await control.command('waitFor', swarmPill, { visible: true, timeoutMs: uiTimeoutMs })
+
       const leaf = `antigravity-stop-${nonce}.txt`
       const artifact = join(workspacePath, leaf)
       const sendTask = prompt =>
         send(control, ACTIVE_COMPOSER_SELECTOR, testId('send-message-button'), prompt)
+      await sendTask(replyPrompt(swarmReply))
+      await control.command('waitFor', swarmPill, { visible: false, timeoutMs: uiTimeoutMs })
+      await control.command('waitFor', ASSISTANT, {
+        text: swarmReply,
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      await control.command('waitFor', STOP, { visible: false })
+      assert.ok(modelFixture.receivedModel(swarmReply, model.model_id))
+      assert.ok(modelFixture.receivedSwarmPrompt(swarmReply))
+      const swarmTask = currentRuntimeTaskFromDebugSnapshot(
+        JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+      )
+      assert.ok(swarmTask?.taskId)
+      await until(
+        () => readStoredConversation(executorHome, swarmTask.taskId),
+        messages =>
+          messages.some(
+            message =>
+              message.role === 'user' &&
+              typeof message.content === 'string' &&
+              message.content.startsWith('/swarm ') &&
+              message.content.includes(swarmReply)
+          ),
+        'The persisted Antigravity conversation did not record the /swarm prefix',
+        uiTimeoutMs
+      )
+      const nativeCommands = await until(
+        async () => {
+          const catalog = await rpc('runtime.composer.catalog.read', {
+            taskId: swarmTask.taskId,
+          })
+          return catalog?.nativeCommands ?? []
+        },
+        commands =>
+          Array.isArray(commands) &&
+          commands.some(
+            command =>
+              typeof command?.name === 'string' &&
+              !['swarm', 'goal', 'plan'].includes(command.name)
+          ),
+        'Existing Antigravity session did not publish native slash commands before dedup checks',
+        uiTimeoutMs
+      )
+      const visibleNativeCommand = nativeCommands.find(
+        command =>
+          typeof command?.name === 'string' && !['swarm', 'goal', 'plan'].includes(command.name)
+      )
+      await control.command('fill', ACTIVE_COMPOSER_SELECTOR, {
+        value: `/${visibleNativeCommand.name}`,
+      })
+      await control.command(
+        'waitFor',
+        testId(`slash-command-option-runtime-command-${visibleNativeCommand.name}`),
+        {
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        }
+      )
+      await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: '/swarm' })
+      await control.command('waitFor', swarmOption, { visible: true, timeoutMs: uiTimeoutMs })
+      assert.equal(
+        Number(
+          await control.command(
+            'getElementCount',
+            testId('slash-command-option-runtime-command-swarm')
+          )
+        ),
+        0,
+        'Existing Antigravity sessions must not duplicate native /swarm alongside Swarm mode'
+      )
+
+      const goalReply = `ANTIGRAVITY_GOAL_${nonce}`
+      const goalOption = testId('slash-command-option-goal')
+      const goalPill = testId('goal-draft-pill')
+      const goalStatusBar = testId('goal-status-bar')
+      await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: '/goal' })
+      await control.command('waitFor', goalOption, { visible: true, timeoutMs: uiTimeoutMs })
+      assert.equal(
+        Number(
+          await control.command(
+            'getElementCount',
+            testId('slash-command-option-runtime-command-goal')
+          )
+        ),
+        0,
+        'Existing Antigravity sessions must not duplicate native /goal alongside Goal mode'
+      )
+      await control.command('clickWhenEnabled', goalOption)
+      await control.command('waitFor', goalPill, { visible: true, timeoutMs: uiTimeoutMs })
+      await sendTask(replyPrompt(goalReply))
+      await control.command('waitFor', goalPill, { visible: false, timeoutMs: uiTimeoutMs })
+      await control.command('waitFor', ASSISTANT, {
+        text: goalReply,
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      await control.command('waitFor', STOP, { visible: false })
+      assert.ok(modelFixture.receivedModel(goalReply, model.model_id))
+      assert.ok(modelFixture.receivedGoalPrompt(goalReply))
+      await control.command('waitFor', goalStatusBar, { visible: false, timeoutMs: uiTimeoutMs })
+      const completedGoal = await rpc('runtime.tasks.goal.get', { taskId: swarmTask.taskId })
+      assert.equal(completedGoal.goal?.status, 'complete')
+      assert.ok(completedGoal.goal?.objective?.includes(goalReply))
+      const clearedGoal = await rpc('runtime.tasks.goal.clear', { taskId: swarmTask.taskId })
+      assert.equal(clearedGoal.cleared, true)
+      const afterClearGoal = await rpc('runtime.tasks.goal.get', { taskId: swarmTask.taskId })
+      assert.equal(afterClearGoal.goal, null)
+
+      const planReply = `ANTIGRAVITY_PLAN_${nonce}`
+      const planOption = testId('slash-command-option-plan')
+      const planPill = testId('plan-mode-pill')
+      await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: '/plan' })
+      await control.command('waitFor', planOption, { visible: true, timeoutMs: uiTimeoutMs })
+      assert.equal(
+        Number(
+          await control.command(
+            'getElementCount',
+            testId('slash-command-option-runtime-command-plan')
+          )
+        ),
+        0,
+        'Existing Antigravity sessions must not duplicate native /plan alongside Plan mode'
+      )
+      await control.command('clickWhenEnabled', planOption)
+      await control.command('waitFor', planPill, { visible: true, timeoutMs: uiTimeoutMs })
+      await sendTask(replyPrompt(planReply))
+      await control.command('waitFor', ASSISTANT, {
+        text: planReply,
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      await control.command('waitFor', STOP, { visible: false })
+      assert.ok(modelFixture.receivedModel(planReply, model.model_id))
+      assert.ok(modelFixture.receivedPlanPrompt(planReply))
+      await control.command('clickWhenEnabled', testId('cancel-plan-mode-button'))
+      await control.command('waitFor', planPill, { visible: false, timeoutMs: uiTimeoutMs })
+      await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: '' })
+
       await sendTask(
         `Use one terminal command to create ${leaf} in the current project. Run precisely: printf '%s' 'ACP-STOP' > '${leaf}'. Do not use another tool.`
       )
@@ -1432,6 +1601,16 @@ export function createDesktopScenario({
         'Post-recovery Antigravity turn must reach the upstream with the restored native model'
       )
 
+      await verifyAntigravitySubagents({
+        control,
+        executorHome,
+        resultDir,
+        subagentsFixture,
+        uiTimeoutMs,
+        modelResponseTimeoutMs,
+        capture,
+      })
+
       // Verify real Antigravity binary quota isolation and account-menu behavior:
       // 1) Gateway-only profile hides account quota in UI and rejects usage RPC with quota_unavailable.
       assert.deepEqual(await rpc('runtime.runner.acp_provider.usage', { checkOnly: true }), {
@@ -1516,6 +1695,16 @@ export function createDesktopScenario({
       await control.command('press', settingsMenuItem, { key: 'Escape' })
       await control.command('waitFor', settingsMenuItem, { visible: false, timeoutMs: uiTimeoutMs })
       await writeFile(join(directory, 'config.json'), gatewayConfigJson, { mode: 0o600 })
+      await verifyManagedHandoffArchive({
+        control,
+        deviceId,
+        executorHome,
+        managedTasks,
+        rpc,
+        sendTask,
+        uiTimeoutMs,
+        modelResponseTimeoutMs,
+      })
     },
   }
 }

@@ -15,6 +15,20 @@ import type { RuntimePaneMessageAction } from './runtimePaneMessages'
 import type { RuntimeTaskAddress } from '@/types/api'
 
 describe('createRuntimeConversationStreamHandlers', () => {
+  test('keeps delimiter-containing device and task identities separate', () => {
+    const started: RuntimeTaskAddress[] = []
+    const stream = createRuntimeConversationStreamHandlers({
+      onMessageAction: vi.fn(),
+      onAssistantStart: address => started.push(address),
+    })
+    const first = { deviceId: 'host:a', taskId: 'b' }
+    const second = { deviceId: 'host', taskId: 'a:b' }
+    for (const address of [first, second, first]) {
+      stream.onChatStart?.({ ...address, subtaskId: 'turn' })
+    }
+    expect(started).toEqual([first, second])
+  })
+
   test('bounds task-specific stream state across long-running navigation', () => {
     const onAssistantStart = vi.fn()
     const handlers = createRuntimeConversationStreamHandlers({
@@ -48,6 +62,34 @@ describe('createRuntimeConversationStreamHandlers', () => {
     })
 
     expect(onAssistantStart).toHaveBeenCalledTimes(MAX_RUNTIME_TASK_STREAM_HANDLERS + 2)
+  })
+
+  test('keeps a starting turn when its prompt synchronously dispatches another task', () => {
+    const onAssistantStart = vi.fn()
+    const base = { deviceId: 'host', subtaskId: 'turn' }
+    const stream = createRuntimeConversationStreamHandlers({
+      onAssistantStart,
+      onMessageAction: (_, action) => {
+        if (action.type === 'user_added') {
+          stream.onChatChunk?.({ ...base, taskId: '0', content: 'next' })
+        }
+      },
+    })
+    for (let index = 0; index < MAX_RUNTIME_TASK_STREAM_HANDLERS; index++) {
+      stream.onChatStart?.({ ...base, taskId: String(index) })
+    }
+    const start = { ...base, taskId: 'new' }
+    stream.onChatStart?.({
+      ...start,
+      runtimeGeneratedUserMessage: {
+        id: 'prompt',
+        message: 'Continue',
+        createdAt: 1000,
+        source: { source: 'supervisor' },
+      },
+    })
+    stream.onChatStart?.(start)
+    expect(onAssistantStart).toHaveBeenCalledTimes(MAX_RUNTIME_TASK_STREAM_HANDLERS + 1)
   })
 
   test('does not evict stream state for an active task', () => {
@@ -409,24 +451,31 @@ describe('runtime transcript status', () => {
 })
 
 describe('createRuntimeTaskStreamHandlers', () => {
+  function taskAddress(): RuntimeTaskAddress {
+    return { deviceId: 'device-1', taskId: 'runtime-task-1' }
+  }
+
+  function taskTurn(subtaskId: string) {
+    return { ...taskAddress(), subtaskId }
+  }
+
+  function recordTaskActions() {
+    const actions: RuntimePaneMessageAction[] = []
+    const handlers = createRuntimeTaskStreamHandlers(taskAddress(), {
+      onMessageAction: action => actions.push(action),
+    })
+    return { actions, handlers }
+  }
+
   afterEach(() => {
     vi.restoreAllMocks()
   })
 
   test('uses task and subtask identity for runtime assistant messages', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
-    const actions: RuntimePaneMessageAction[] = []
-    const handlers = createRuntimeTaskStreamHandlers(address, {
-      onMessageAction: action => actions.push(action),
-    })
+    const { actions, handlers } = recordTaskActions()
 
     handlers.onChatChunk?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'subtask-9',
-      deviceId: 'device-1',
+      ...taskTurn('subtask-9'),
       content: 'partial',
       offset: 0,
       result: {},
@@ -443,20 +492,14 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('forwards an active task title change without refreshing runtime work', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
     const onRuntimeTaskTitleUpdated = vi.fn()
-    const handlers = createRuntimeTaskStreamHandlers(address, {
+    const handlers = createRuntimeTaskStreamHandlers(taskAddress(), {
       onMessageAction: vi.fn(),
       onRuntimeTaskTitleUpdated,
     })
 
     handlers.onRuntimeTaskTitleUpdated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'friendly-title-turn',
-      deviceId: 'device-1',
+      ...taskTurn('friendly-title-turn'),
       title: '测试标题生成功能',
     })
 
@@ -469,19 +512,10 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('inserts an idle supervisor correction before its assistant turn starts', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
-    const actions: RuntimePaneMessageAction[] = []
-    const handlers = createRuntimeTaskStreamHandlers(address, {
-      onMessageAction: action => actions.push(action),
-    })
+    const { actions, handlers } = recordTaskActions()
 
     handlers.onChatStart?.({
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
+      ...taskTurn('turn-1'),
       clientUserMessageId: 'supervisor-correction-1',
       runtimeGeneratedUserMessage: {
         id: 'supervisor-correction-1',
@@ -508,19 +542,10 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('inserts a DingTalk user message before its runtime assistant turn', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
-    const actions: RuntimePaneMessageAction[] = []
-    const handlers = createRuntimeTaskStreamHandlers(address, {
-      onMessageAction: action => actions.push(action),
-    })
+    const { actions, handlers } = recordTaskActions()
 
     handlers.onChatStart?.({
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
+      ...taskTurn('turn-1'),
       clientUserMessageId: 'im:dingtalk:77:dingtalk-message-1',
       runtimeGeneratedUserMessage: {
         id: 'im:dingtalk:77:dingtalk-message-1',
@@ -556,19 +581,10 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('preserves completed item snapshot semantics', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
-    const actions: RuntimePaneMessageAction[] = []
-    const handlers = createRuntimeTaskStreamHandlers(address, {
-      onMessageAction: action => actions.push(action),
-    })
+    const { actions, handlers } = recordTaskActions()
 
     handlers.onChatChunk?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       itemId: 'message-1',
       content: 'Complete answer',
       contentMode: 'snapshot',
@@ -587,19 +603,10 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('forwards the client user message id when the runtime turn starts', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
-    const actions: RuntimePaneMessageAction[] = []
-    const handlers = createRuntimeTaskStreamHandlers(address, {
-      onMessageAction: action => actions.push(action),
-    })
+    const { actions, handlers } = recordTaskActions()
 
     handlers.onChatStart?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'codex-turn-9',
-      deviceId: 'device-1',
+      ...taskTurn('codex-turn-9'),
       clientUserMessageId: 'client-user-1',
     })
 
@@ -616,20 +623,14 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('commits the turn terminal action before settling the task lifecycle', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
     const calls: string[] = []
-    const handlers = createRuntimeTaskStreamHandlers(address, {
+    const handlers = createRuntimeTaskStreamHandlers(taskAddress(), {
       onMessageAction: action => calls.push(action.type),
       onAssistantSettled: () => calls.push('lifecycle_settled'),
     })
 
     handlers.onChatDone?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'codex-turn-9',
-      deviceId: 'device-1',
+      ...taskTurn('codex-turn-9'),
       result: {},
     })
 
@@ -637,25 +638,17 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('settles a provider-renamed terminal event against its provisional start', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
     const onAssistantSettled = vi.fn()
-    const handlers = createRuntimeTaskStreamHandlers(address, {
+    const handlers = createRuntimeTaskStreamHandlers(taskAddress(), {
       onMessageAction: vi.fn(),
       onAssistantSettled,
     })
 
     handlers.onChatStart?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'provisional-turn',
-      deviceId: 'device-1',
+      ...taskTurn('provisional-turn'),
     })
     handlers.onChatDone?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'canonical-turn',
-      deviceId: 'device-1',
+      ...taskTurn('canonical-turn'),
       result: {},
     })
 
@@ -663,27 +656,19 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('starts the lifecycle turn when a provider renames the completion', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
     const onAssistantStart = vi.fn()
     const onAssistantSettled = vi.fn()
-    const handlers = createRuntimeTaskStreamHandlers(address, {
+    const handlers = createRuntimeTaskStreamHandlers(taskAddress(), {
       onMessageAction: vi.fn(),
       onAssistantStart,
       onAssistantSettled,
     })
 
     handlers.onChatStart?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'provisional-turn',
-      deviceId: 'device-1',
+      ...taskTurn('provisional-turn'),
     })
     handlers.onChatDone?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'canonical-turn',
-      deviceId: 'device-1',
+      ...taskTurn('canonical-turn'),
       result: {},
     })
 
@@ -692,25 +677,17 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('attributes renamed completion usage to the lifecycle turn', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
     const onAssistantUsageUpdated = vi.fn()
-    const handlers = createRuntimeTaskStreamHandlers(address, {
+    const handlers = createRuntimeTaskStreamHandlers(taskAddress(), {
       onMessageAction: vi.fn(),
       onAssistantUsageUpdated,
     })
 
     handlers.onChatStart?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'provisional-turn',
-      deviceId: 'device-1',
+      ...taskTurn('provisional-turn'),
     })
     handlers.onChatDone?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'canonical-turn',
-      deviceId: 'device-1',
+      ...taskTurn('canonical-turn'),
       result: {
         contextUsage: {
           total: {
@@ -737,35 +714,25 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('ignores a canonical start that arrives after its aliased turn settled', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
     const actions: RuntimePaneMessageAction[] = []
     const onAssistantStart = vi.fn()
     const onAssistantSettled = vi.fn()
-    const handlers = createRuntimeTaskStreamHandlers(address, {
+    const handlers = createRuntimeTaskStreamHandlers(taskAddress(), {
       onMessageAction: action => actions.push(action),
       onAssistantStart,
       onAssistantSettled,
     })
 
     handlers.onChatStart?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'provisional-turn',
-      deviceId: 'device-1',
+      ...taskTurn('provisional-turn'),
     })
     handlers.onChatError?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'canonical-turn',
-      deviceId: 'device-1',
+      ...taskTurn('canonical-turn'),
       error: 'interrupted',
       type: 'response.incomplete',
     })
     handlers.onChatStart?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'canonical-turn',
-      deviceId: 'device-1',
+      ...taskTurn('canonical-turn'),
     })
 
     expect(onAssistantStart).toHaveBeenCalledTimes(1)
@@ -776,12 +743,8 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('settles renamed overlapping turns in their start order', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
     const onAssistantSettled = vi.fn()
-    const handlers = createRuntimeTaskStreamHandlers(address, {
+    const handlers = createRuntimeTaskStreamHandlers(taskAddress(), {
       onMessageAction: vi.fn(),
       onAssistantSettled,
     })
@@ -809,36 +772,24 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('does not settle a newer turn from a repeated old terminal event', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
     const onAssistantSettled = vi.fn()
-    const handlers = createRuntimeTaskStreamHandlers(address, {
+    const handlers = createRuntimeTaskStreamHandlers(taskAddress(), {
       onMessageAction: vi.fn(),
       onAssistantSettled,
     })
 
     handlers.onChatStart?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
     })
     handlers.onChatDone?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       result: {},
     })
     handlers.onChatStart?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-2',
-      deviceId: 'device-1',
+      ...taskTurn('turn-2'),
     })
     handlers.onChatDone?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       result: {},
     })
 
@@ -847,19 +798,10 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('maps a Codex failure to an identified canonical error item action', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
-    const actions: RuntimePaneMessageAction[] = []
-    const handlers = createRuntimeTaskStreamHandlers(address, {
-      onMessageAction: action => actions.push(action),
-    })
+    const { actions, handlers } = recordTaskActions()
 
     handlers.onChatError?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'codex-turn-9',
-      deviceId: 'device-1',
+      ...taskTurn('codex-turn-9'),
       shellType: 'codex',
       error: 'Context window exceeded',
       type: 'response.failed',
@@ -879,20 +821,14 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('forwards structured task-plan updates for the active runtime task', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
     const onRuntimePlanUpdated = vi.fn()
-    const handlers = createRuntimeTaskStreamHandlers(address, {
+    const handlers = createRuntimeTaskStreamHandlers(taskAddress(), {
       onMessageAction: vi.fn(),
       onRuntimePlanUpdated,
     })
 
     handlers.onRuntimePlanUpdated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'subtask-9',
-      deviceId: 'device-1',
+      ...taskTurn('subtask-9'),
       threadId: 'thread-1',
       turnId: 'turn-1',
       explanation: 'Implement the requested change.',
@@ -912,19 +848,10 @@ describe('createRuntimeTaskStreamHandlers', () => {
 
   test('streams camelCase reasoning chunks into assistant messages', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
-    const actions: RuntimePaneMessageAction[] = []
-    const handlers = createRuntimeTaskStreamHandlers(address, {
-      onMessageAction: action => actions.push(action),
-    })
+    const { actions, handlers } = recordTaskActions()
 
     handlers.onChatChunk?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'subtask-9',
-      deviceId: 'device-1',
+      ...taskTurn('subtask-9'),
       content: '',
       offset: 0,
       result: { reasoningChunk: '正在分析' },
@@ -942,19 +869,10 @@ describe('createRuntimeTaskStreamHandlers', () => {
 
   test('warns instead of silently dropping empty runtime chunks', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
-    const actions: RuntimePaneMessageAction[] = []
-    const handlers = createRuntimeTaskStreamHandlers(address, {
-      onMessageAction: action => actions.push(action),
-    })
+    const { actions, handlers } = recordTaskActions()
 
     handlers.onChatChunk?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'subtask-9',
-      deviceId: 'device-1',
+      ...taskTurn('subtask-9'),
       content: '',
       offset: 0,
       result: {},
@@ -975,10 +893,6 @@ describe('createRuntimeTaskStreamHandlers', () => {
 
   test('updates context usage from task-scoped chunks without subtask identity', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
     const actions: RuntimePaneMessageAction[] = []
     const onContextUsageUpdated = vi.fn()
     const contextUsage = {
@@ -998,7 +912,7 @@ describe('createRuntimeTaskStreamHandlers', () => {
       },
       modelContextWindow: 258_000,
     }
-    const handlers = createRuntimeTaskStreamHandlers(address, {
+    const handlers = createRuntimeTaskStreamHandlers(taskAddress(), {
       onMessageAction: action => actions.push(action),
       onContextUsageUpdated,
     })
@@ -1016,10 +930,6 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('attributes usage-only chunks to the native turn while preserving context usage', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
     const onContextUsageUpdated = vi.fn()
     const onAssistantUsageUpdated = vi.fn()
     const contextUsage = {
@@ -1039,7 +949,7 @@ describe('createRuntimeTaskStreamHandlers', () => {
       },
       modelContextWindow: 258_000,
     }
-    const handlers = createRuntimeTaskStreamHandlers(address, {
+    const handlers = createRuntimeTaskStreamHandlers(taskAddress(), {
       onMessageAction: vi.fn(),
       onContextUsageUpdated,
       onAssistantUsageUpdated,
@@ -1059,19 +969,10 @@ describe('createRuntimeTaskStreamHandlers', () => {
 
   test('warns when snake case reasoning chunks reach the pane layer', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
-    const actions: RuntimePaneMessageAction[] = []
-    const handlers = createRuntimeTaskStreamHandlers(address, {
-      onMessageAction: action => actions.push(action),
-    })
+    const { actions, handlers } = recordTaskActions()
 
     handlers.onChatChunk?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'subtask-9',
-      deviceId: 'device-1',
+      ...taskTurn('subtask-9'),
       content: '',
       offset: 0,
       result: { reasoning_chunk: '正在分析' },
@@ -1091,21 +992,15 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('passes context compaction through regular block created actions without refreshing work', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
     const actions: RuntimePaneMessageAction[] = []
     const onAssistantSettled = vi.fn()
-    const handlers = createRuntimeTaskStreamHandlers(address, {
+    const handlers = createRuntimeTaskStreamHandlers(taskAddress(), {
       onMessageAction: action => actions.push(action),
       onAssistantSettled,
     })
 
     handlers.onBlockCreated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'runtime-task-1-context-compact',
-      deviceId: 'device-1',
+      ...taskTurn('runtime-task-1-context-compact'),
       block: {
         id: 'ctx-1',
         type: 'tool',
@@ -1133,19 +1028,10 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('passes reclassified assistant text identity to the conversation reducer', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
-    const actions: RuntimePaneMessageAction[] = []
-    const handlers = createRuntimeTaskStreamHandlers(address, {
-      onMessageAction: action => actions.push(action),
-    })
+    const { actions, handlers } = recordTaskActions()
 
     handlers.onBlockCreated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       replacesItemId: 'msg-progress',
       block: {
         id: 'msg-progress',
@@ -1171,21 +1057,15 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('does not finish an active assistant turn for automatic context compaction', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
     const actions: RuntimePaneMessageAction[] = []
     const onAssistantSettled = vi.fn()
-    const handlers = createRuntimeTaskStreamHandlers(address, {
+    const handlers = createRuntimeTaskStreamHandlers(taskAddress(), {
       onMessageAction: action => actions.push(action),
       onAssistantSettled,
     })
 
     handlers.onBlockCreated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'subtask-9',
-      deviceId: 'device-1',
+      ...taskTurn('subtask-9'),
       block: {
         id: 'ctx-1',
         type: 'tool',
@@ -1210,14 +1090,7 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('preserves request user input render payload on block created events', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
-    const actions: RuntimePaneMessageAction[] = []
-    const handlers = createRuntimeTaskStreamHandlers(address, {
-      onMessageAction: action => actions.push(action),
-    })
+    const { actions, handlers } = recordTaskActions()
     const renderPayload = {
       kind: 'request_user_input',
       request_id: 42,
@@ -1231,9 +1104,7 @@ describe('createRuntimeTaskStreamHandlers', () => {
     }
 
     handlers.onBlockCreated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'subtask-9',
-      deviceId: 'device-1',
+      ...taskTurn('subtask-9'),
       block: {
         id: 'request-42',
         type: 'tool',
@@ -1257,19 +1128,10 @@ describe('createRuntimeTaskStreamHandlers', () => {
 
   test('strips Codex UI directives from completed assistant content', () => {
     const info = vi.spyOn(console, 'info').mockImplementation(() => undefined)
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
-    const actions: RuntimePaneMessageAction[] = []
-    const handlers = createRuntimeTaskStreamHandlers(address, {
-      onMessageAction: action => actions.push(action),
-    })
+    const { actions, handlers } = recordTaskActions()
 
     handlers.onChatDone?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'subtask-9',
-      deviceId: 'device-1',
+      ...taskTurn('subtask-9'),
       offset: 0,
       result: {
         turnId: 'turn-9',
@@ -1328,14 +1190,7 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('settles runtime streams without forwarding empty final content', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
-    const actions: RuntimePaneMessageAction[] = []
-    const handlers = createRuntimeTaskStreamHandlers(address, {
-      onMessageAction: action => actions.push(action),
-    })
+    const { actions, handlers } = recordTaskActions()
 
     handlers.onChatDone?.({
       taskId: 'runtime-task-1',
@@ -1365,9 +1220,7 @@ describe('createRuntimeTaskStreamHandlers', () => {
     )
 
     handlers.onChatDone?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'subtask-9',
-      deviceId: 'device-1',
+      ...taskTurn('subtask-9'),
       result: {
         itemId: 'assistant-item-9',
         value: '最终回答。',
@@ -1411,9 +1264,7 @@ describe('createRuntimeTaskStreamHandlers', () => {
     }
 
     handlers.onChatDone?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'subtask-9',
-      deviceId: 'device-1',
+      ...taskTurn('subtask-9'),
       result: {
         value: 'Done',
         blocks: [
@@ -1461,9 +1312,7 @@ describe('createRuntimeTaskStreamHandlers', () => {
     }
 
     handlers.onBlockCreated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'subtask-9',
-      deviceId: 'device-1',
+      ...taskTurn('subtask-9'),
       block: {
         id: 'file-changes-1',
         type: 'file_changes',
@@ -1472,9 +1321,7 @@ describe('createRuntimeTaskStreamHandlers', () => {
       },
     })
     handlers.onChatDone?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'subtask-9',
-      deviceId: 'device-1',
+      ...taskTurn('subtask-9'),
       result: { value: 'Done' },
     })
 
@@ -1537,19 +1384,10 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('treats interrupted runtime errors as cancellation events', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
-    const actions: RuntimePaneMessageAction[] = []
-    const handlers = createRuntimeTaskStreamHandlers(address, {
-      onMessageAction: action => actions.push(action),
-    })
+    const { actions, handlers } = recordTaskActions()
 
     handlers.onChatError?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'subtask-9',
-      deviceId: 'device-1',
+      ...taskTurn('subtask-9'),
       error: 'interrupted',
     })
 
@@ -1561,25 +1399,14 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('ignores late chat chunks after a turn has been cancelled', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
-    const actions: RuntimePaneMessageAction[] = []
-    const handlers = createRuntimeTaskStreamHandlers(address, {
-      onMessageAction: action => actions.push(action),
-    })
+    const { actions, handlers } = recordTaskActions()
 
     handlers.onChatError?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'subtask-9',
-      deviceId: 'device-1',
+      ...taskTurn('subtask-9'),
       error: 'interrupted',
     })
     handlers.onChatChunk?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'subtask-9',
-      deviceId: 'device-1',
+      ...taskTurn('subtask-9'),
       content: 'late content',
       offset: 0,
       result: {},
@@ -1593,25 +1420,14 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('ignores a late done event after a turn has been cancelled', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
-    const actions: RuntimePaneMessageAction[] = []
-    const handlers = createRuntimeTaskStreamHandlers(address, {
-      onMessageAction: action => actions.push(action),
-    })
+    const { actions, handlers } = recordTaskActions()
 
     handlers.onChatError?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'subtask-9',
-      deviceId: 'device-1',
+      ...taskTurn('subtask-9'),
       error: 'interrupted',
     })
     handlers.onChatDone?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'subtask-9',
-      deviceId: 'device-1',
+      ...taskTurn('subtask-9'),
       result: { value: 'late completion' },
     })
 
@@ -1624,14 +1440,7 @@ describe('createRuntimeTaskStreamHandlers', () => {
 
   test('warns before dropping runtime stream message events without task identity', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
-    const actions: RuntimePaneMessageAction[] = []
-    const handlers = createRuntimeTaskStreamHandlers(address, {
-      onMessageAction: action => actions.push(action),
-    })
+    const { actions, handlers } = recordTaskActions()
 
     handlers.onChatChunk?.({
       taskId: 'runtime-task-1',
@@ -1656,19 +1465,10 @@ describe('createRuntimeTaskStreamHandlers', () => {
 
   test('maps zero subtask ids to subtask ids for runtime block events', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
-    const actions: RuntimePaneMessageAction[] = []
-    const handlers = createRuntimeTaskStreamHandlers(address, {
-      onMessageAction: action => actions.push(action),
-    })
+    const { actions, handlers } = recordTaskActions()
 
     handlers.onBlockUpdated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: '0',
-      deviceId: 'device-1',
+      ...taskTurn('0'),
       blockId: 'text-local-task-1-0-1',
       content: 'partial',
       status: 'done',
@@ -1692,19 +1492,10 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('maps processing block content deltas to runtime message actions', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
-    const actions: RuntimePaneMessageAction[] = []
-    const handlers = createRuntimeTaskStreamHandlers(address, {
-      onMessageAction: action => actions.push(action),
-    })
+    const { actions, handlers } = recordTaskActions()
 
     handlers.onBlockUpdated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       blockId: 'text-1',
       contentDelta: 'next',
       status: 'streaming',
@@ -1724,26 +1515,18 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('counts thinking block deltas as model output', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
     const onAssistantOutputDelta = vi.fn()
-    const handlers = createRuntimeTaskStreamHandlers(address, {
+    const handlers = createRuntimeTaskStreamHandlers(taskAddress(), {
       onMessageAction: vi.fn(),
       onAssistantOutputDelta,
     })
 
     handlers.onBlockCreated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       block: { id: 'thinking-1', type: 'thinking', status: 'streaming' },
     })
     handlers.onBlockUpdated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       blockId: 'thinking-1',
       contentDelta: '正在分析',
       status: 'streaming',
@@ -1757,34 +1540,24 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('counts text deltas but not cumulative content snapshots', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
     const onAssistantOutputDelta = vi.fn()
-    const handlers = createRuntimeTaskStreamHandlers(address, {
+    const handlers = createRuntimeTaskStreamHandlers(taskAddress(), {
       onMessageAction: vi.fn(),
       onAssistantOutputDelta,
     })
 
     handlers.onBlockCreated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       block: { id: 'text-1', type: 'text', status: 'streaming' },
     })
     handlers.onBlockUpdated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       blockId: 'text-1',
       contentDelta: 'next',
       status: 'streaming',
     })
     handlers.onBlockUpdated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       blockId: 'text-1',
       content: 'all of the text',
       status: 'done',
@@ -1799,20 +1572,14 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('does not count cumulative tool input or tool execution output without an argument delta', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
     const onAssistantOutputDelta = vi.fn()
-    const handlers = createRuntimeTaskStreamHandlers(address, {
+    const handlers = createRuntimeTaskStreamHandlers(taskAddress(), {
       onMessageAction: vi.fn(),
       onAssistantOutputDelta,
     })
 
     handlers.onBlockCreated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       block: {
         id: 'tool-1',
         type: 'tool',
@@ -1822,17 +1589,13 @@ describe('createRuntimeTaskStreamHandlers', () => {
       },
     })
     handlers.onBlockUpdated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       blockId: 'tool-1',
       toolInput: { command: 'pnpm test' },
       status: 'generating_arguments',
     })
     handlers.onBlockUpdated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       blockId: 'tool-1',
       toolOutputDelta: 'command output',
       status: 'streaming',
@@ -1842,22 +1605,16 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('observes tool start and completion without replaying repeated input snapshots', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
     const onAssistantOutputObserved = vi.fn()
     const onAssistantToolSettled = vi.fn()
-    const handlers = createRuntimeTaskStreamHandlers(address, {
+    const handlers = createRuntimeTaskStreamHandlers(taskAddress(), {
       onMessageAction: vi.fn(),
       onAssistantOutputObserved,
       onAssistantToolSettled,
     })
 
     handlers.onBlockCreated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       block: {
         id: 'tool-1',
         type: 'tool',
@@ -1867,17 +1624,13 @@ describe('createRuntimeTaskStreamHandlers', () => {
       },
     })
     handlers.onBlockUpdated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       blockId: 'tool-1',
       toolInput: { command: 'pwd' },
       status: 'generating_arguments',
     })
     handlers.onBlockUpdated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       blockId: 'tool-1',
       status: 'done',
     })
@@ -1887,22 +1640,16 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('does not extend timing for tool-input completion snapshots after argument deltas', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
     const onAssistantOutputDelta = vi.fn()
     const onAssistantOutputObserved = vi.fn()
-    const handlers = createRuntimeTaskStreamHandlers(address, {
+    const handlers = createRuntimeTaskStreamHandlers(taskAddress(), {
       onMessageAction: vi.fn(),
       onAssistantOutputDelta,
       onAssistantOutputObserved,
     })
 
     handlers.onBlockCreated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       block: {
         id: 'tool-1',
         type: 'tool',
@@ -1911,25 +1658,19 @@ describe('createRuntimeTaskStreamHandlers', () => {
       },
     })
     handlers.onBlockUpdated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       blockId: 'tool-1',
       toolInputDelta: 'a',
       status: 'generating_arguments',
     })
     handlers.onBlockUpdated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       blockId: 'tool-1',
       toolInputDelta: 'b',
       status: 'generating_arguments',
     })
     handlers.onBlockUpdated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       blockId: 'tool-1',
       toolInput: { command: 'ab' },
       status: 'pending',
@@ -1940,20 +1681,14 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('observes the first tool-input snapshot once for snapshot-only calls', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
     const onAssistantOutputObserved = vi.fn()
-    const handlers = createRuntimeTaskStreamHandlers(address, {
+    const handlers = createRuntimeTaskStreamHandlers(taskAddress(), {
       onMessageAction: vi.fn(),
       onAssistantOutputObserved,
     })
 
     handlers.onBlockCreated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       block: {
         id: 'tool-1',
         type: 'tool',
@@ -1962,17 +1697,13 @@ describe('createRuntimeTaskStreamHandlers', () => {
       },
     })
     handlers.onBlockUpdated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       blockId: 'tool-1',
       toolInput: { command: 'pwd' },
       status: 'pending',
     })
     handlers.onBlockUpdated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       blockId: 'tool-1',
       toolInput: { command: 'pwd' },
       status: 'pending',
@@ -1982,15 +1713,11 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('excludes runtime retry-status blocks from model timing and settlements', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
     const onAssistantGenerationStarted = vi.fn()
     const onAssistantOutputObserved = vi.fn()
     const onAssistantToolSettled = vi.fn()
     const actions: RuntimePaneMessageAction[] = []
-    const handlers = createRuntimeTaskStreamHandlers(address, {
+    const handlers = createRuntimeTaskStreamHandlers(taskAddress(), {
       onMessageAction: action => actions.push(action),
       onAssistantGenerationStarted,
       onAssistantOutputObserved,
@@ -1998,9 +1725,7 @@ describe('createRuntimeTaskStreamHandlers', () => {
     })
 
     handlers.onBlockCreated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       block: {
         id: 'reconnecting-1',
         type: 'tool',
@@ -2010,9 +1735,7 @@ describe('createRuntimeTaskStreamHandlers', () => {
       },
     })
     handlers.onBlockUpdated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       blockId: 'reconnecting-1',
       toolInput: { message: 'Reconnecting', retry_attempt: 2 },
       status: 'streaming',
@@ -2033,9 +1756,7 @@ describe('createRuntimeTaskStreamHandlers', () => {
       }
     )
     handlers.onBlockUpdated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       blockId: 'reconnecting-1',
       status: 'done',
     })
@@ -2051,9 +1772,7 @@ describe('createRuntimeTaskStreamHandlers', () => {
     ])
 
     handlers.onBlockCreated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       block: {
         id: 'tool-1',
         type: 'tool',
@@ -2063,9 +1782,7 @@ describe('createRuntimeTaskStreamHandlers', () => {
       },
     })
     handlers.onBlockUpdated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       blockId: 'tool-1',
       status: 'done',
     })
@@ -2076,12 +1793,8 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('ignores repeated tool snapshots on the decoder creation fallback path', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
     const onAssistantOutputObserved = vi.fn()
-    const handlers = createRuntimeTaskStreamHandlers(address, {
+    const handlers = createRuntimeTaskStreamHandlers(taskAddress(), {
       onMessageAction: vi.fn(),
       onAssistantOutputObserved,
     })
@@ -2142,16 +1855,12 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('excludes nested subagent blocks from host token metric timing and call boundaries', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
     const onAssistantGenerationStarted = vi.fn()
     const onAssistantOutputDelta = vi.fn()
     const onAssistantOutputObserved = vi.fn()
     const onAssistantToolSettled = vi.fn()
     const actions: RuntimePaneMessageAction[] = []
-    const handlers = createRuntimeTaskStreamHandlers(address, {
+    const handlers = createRuntimeTaskStreamHandlers(taskAddress(), {
       onMessageAction: action => actions.push(action),
       onAssistantGenerationStarted,
       onAssistantOutputDelta,
@@ -2161,9 +1870,7 @@ describe('createRuntimeTaskStreamHandlers', () => {
 
     // Nested subagent blocks arrive under the host subtask with a parent tool ID.
     handlers.onBlockCreated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       block: {
         id: 'subagent-child:text-1',
         type: 'text',
@@ -2173,17 +1880,13 @@ describe('createRuntimeTaskStreamHandlers', () => {
       },
     })
     handlers.onBlockUpdated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       blockId: 'subagent-child:text-1',
       contentDelta: ' more',
       status: 'streaming',
     })
     handlers.onBlockCreated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       block: {
         id: 'subagent-child:tool-1',
         type: 'tool',
@@ -2211,9 +1914,7 @@ describe('createRuntimeTaskStreamHandlers', () => {
       }
     )
     handlers.onBlockUpdated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       blockId: 'subagent-child:tool-1',
       status: 'done',
     })
@@ -2231,9 +1932,7 @@ describe('createRuntimeTaskStreamHandlers', () => {
     ])
 
     handlers.onBlockCreated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       block: {
         id: 'host-text-1',
         type: 'text',
@@ -2242,9 +1941,7 @@ describe('createRuntimeTaskStreamHandlers', () => {
       },
     })
     handlers.onBlockCreated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       block: {
         id: 'host-tool-1',
         type: 'tool',
@@ -2254,16 +1951,12 @@ describe('createRuntimeTaskStreamHandlers', () => {
       },
     })
     handlers.onBlockUpdated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       blockId: 'host-tool-1',
       status: 'done',
     })
     handlers.onBlockCreated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       block: {
         id: 'host-text-2',
         type: 'thinking',
@@ -2279,22 +1972,16 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('retains active nested block identities after many nested blocks', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
     const onAssistantGenerationStarted = vi.fn()
     const onAssistantOutputDelta = vi.fn()
-    const handlers = createRuntimeTaskStreamHandlers(address, {
+    const handlers = createRuntimeTaskStreamHandlers(taskAddress(), {
       onMessageAction: vi.fn(),
       onAssistantGenerationStarted,
       onAssistantOutputDelta,
     })
 
     handlers.onBlockCreated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       block: {
         id: 'first-child',
         type: 'text',
@@ -2305,9 +1992,7 @@ describe('createRuntimeTaskStreamHandlers', () => {
     })
     for (let index = 0; index < 80; index += 1) {
       handlers.onBlockCreated?.({
-        taskId: 'runtime-task-1',
-        subtaskId: 'turn-1',
-        deviceId: 'device-1',
+        ...taskTurn('turn-1'),
         block: {
           id: `other-child-${index}`,
           type: 'text',
@@ -2318,9 +2003,7 @@ describe('createRuntimeTaskStreamHandlers', () => {
       })
     }
     handlers.onBlockUpdated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       blockId: 'first-child',
       contentDelta: ' late',
       status: 'streaming',
@@ -2330,9 +2013,7 @@ describe('createRuntimeTaskStreamHandlers', () => {
     expect(onAssistantOutputDelta).not.toHaveBeenCalled()
 
     handlers.onBlockCreated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       block: {
         id: 'host-text',
         type: 'text',
@@ -2346,12 +2027,8 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('classifies a first tool snapshot before checking completion', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
     const onAssistantToolSettled = vi.fn()
-    const handlers = createRuntimeTaskStreamHandlers(address, {
+    const handlers = createRuntimeTaskStreamHandlers(taskAddress(), {
       onMessageAction: vi.fn(),
       onAssistantToolSettled,
     })
@@ -2376,20 +2053,14 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('counts explicit tool argument deltas without serializing cumulative input', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
     const onAssistantOutputDelta = vi.fn()
-    const handlers = createRuntimeTaskStreamHandlers(address, {
+    const handlers = createRuntimeTaskStreamHandlers(taskAddress(), {
       onMessageAction: vi.fn(),
       onAssistantOutputDelta,
     })
 
     handlers.onBlockUpdated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       blockId: 'tool-1',
       toolInput: { command: 'pnpm test' },
       toolInputDelta: ' test',
@@ -2404,21 +2075,15 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('forwards large tool argument deltas in full for speed estimation', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
     const onAssistantOutputDelta = vi.fn()
-    const handlers = createRuntimeTaskStreamHandlers(address, {
+    const handlers = createRuntimeTaskStreamHandlers(taskAddress(), {
       onMessageAction: vi.fn(),
       onAssistantOutputDelta,
     })
     const toolInputDelta = '+'.repeat(20_000)
 
     handlers.onBlockUpdated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       blockId: 'tool-1',
       toolInputDelta,
       status: 'generating_arguments',
@@ -2430,43 +2095,31 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('keeps forwarding settled-turn block events without reopening metrics', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
     const onAssistantStart = vi.fn()
     const onAssistantOutputDelta = vi.fn()
     const actions: RuntimePaneMessageAction[] = []
-    const handlers = createRuntimeTaskStreamHandlers(address, {
+    const handlers = createRuntimeTaskStreamHandlers(taskAddress(), {
       onMessageAction: action => actions.push(action),
       onAssistantStart,
       onAssistantOutputDelta,
     })
 
     handlers.onChatStart?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
     })
     handlers.onChatDone?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       result: { value: 'done' },
     })
     onAssistantStart.mockClear()
     actions.length = 0
 
     handlers.onBlockCreated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       block: { id: 'text-2', type: 'text', content: 'late', status: 'streaming' },
     })
     handlers.onBlockUpdated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       blockId: 'text-2',
       contentDelta: 'late',
       status: 'streaming',
@@ -2484,28 +2137,20 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('marks tool completion and starts a new model call after a completed file-change block', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
     const onAssistantGenerationStarted = vi.fn()
     const onAssistantToolSettled = vi.fn()
-    const handlers = createRuntimeTaskStreamHandlers(address, {
+    const handlers = createRuntimeTaskStreamHandlers(taskAddress(), {
       onMessageAction: vi.fn(),
       onAssistantGenerationStarted,
       onAssistantToolSettled,
     })
 
     handlers.onBlockCreated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       block: { id: 'text-1', type: 'text', content: 'first call', status: 'streaming' },
     })
     handlers.onBlockCreated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       block: {
         id: 'changes-1',
         type: 'file_changes',
@@ -2524,9 +2169,7 @@ describe('createRuntimeTaskStreamHandlers', () => {
       },
     })
     handlers.onBlockCreated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       block: { id: 'text-2', type: 'thinking', content: 'second call', status: 'streaming' },
     })
 
@@ -2535,12 +2178,8 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('waits for a terminal file-change block before settling tool timing', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
     const onAssistantToolSettled = vi.fn()
-    const handlers = createRuntimeTaskStreamHandlers(address, {
+    const handlers = createRuntimeTaskStreamHandlers(taskAddress(), {
       onMessageAction: vi.fn(),
       onAssistantToolSettled,
     })
@@ -2557,9 +2196,7 @@ describe('createRuntimeTaskStreamHandlers', () => {
     }
 
     handlers.onBlockCreated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       block: {
         id: 'changes-1',
         type: 'file_changes',
@@ -2568,9 +2205,7 @@ describe('createRuntimeTaskStreamHandlers', () => {
       },
     })
     handlers.onBlockCreated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       block: {
         id: 'changes-1',
         type: 'file_changes',
@@ -2582,9 +2217,7 @@ describe('createRuntimeTaskStreamHandlers', () => {
     expect(onAssistantToolSettled).not.toHaveBeenCalled()
 
     handlers.onBlockCreated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       block: {
         id: 'changes-1',
         type: 'file_changes',
@@ -2593,9 +2226,7 @@ describe('createRuntimeTaskStreamHandlers', () => {
       },
     })
     handlers.onBlockCreated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       block: {
         id: 'changes-1',
         type: 'file_changes',
@@ -2608,14 +2239,10 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('starts a new model call when output resumes on an existing block after a tool call', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
     const onAssistantGenerationStarted = vi.fn()
     const onAssistantOutputDelta = vi.fn()
     const onAssistantToolSettled = vi.fn()
-    const handlers = createRuntimeTaskStreamHandlers(address, {
+    const handlers = createRuntimeTaskStreamHandlers(taskAddress(), {
       onMessageAction: vi.fn(),
       onAssistantGenerationStarted,
       onAssistantOutputDelta,
@@ -2624,24 +2251,18 @@ describe('createRuntimeTaskStreamHandlers', () => {
 
     // First model call streams on a text block.
     handlers.onBlockCreated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       block: { id: 'text-1', type: 'text', content: 'first call', status: 'streaming' },
     })
     // A tool block completes, ending the model call.
     handlers.onBlockUpdated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       blockId: 'tool-1',
       status: 'streaming',
       toolInputDelta: 'ls',
     })
     handlers.onBlockUpdated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       blockId: 'tool-1',
       status: 'done',
     })
@@ -2652,9 +2273,7 @@ describe('createRuntimeTaskStreamHandlers', () => {
     // block updates, without a new block.created and without chat chunks.
     // The speed window must reset for this new call.
     handlers.onBlockUpdated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       blockId: 'text-1',
       contentDelta: 'second call output',
     })
@@ -2667,27 +2286,19 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('drops late usage-only chunks from a settled turn', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
     const onAssistantUsageUpdated = vi.fn()
     const onContextUsageUpdated = vi.fn()
-    const handlers = createRuntimeTaskStreamHandlers(address, {
+    const handlers = createRuntimeTaskStreamHandlers(taskAddress(), {
       onMessageAction: vi.fn(),
       onAssistantUsageUpdated,
       onContextUsageUpdated,
     })
 
     handlers.onChatStart?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
     })
     handlers.onChatDone?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       result: {},
     })
     expect(onAssistantUsageUpdated).toHaveBeenCalledTimes(0)
@@ -2708,14 +2319,10 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('late completed blocks from a settled turn do not affect the active model call', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
     const onAssistantGenerationStarted = vi.fn()
     const onAssistantOutputDelta = vi.fn()
     const onAssistantToolSettled = vi.fn()
-    const handlers = createRuntimeTaskStreamHandlers(address, {
+    const handlers = createRuntimeTaskStreamHandlers(taskAddress(), {
       onMessageAction: vi.fn(),
       onAssistantGenerationStarted,
       onAssistantOutputDelta,
@@ -2724,36 +2331,26 @@ describe('createRuntimeTaskStreamHandlers', () => {
 
     // Turn one settles.
     handlers.onChatStart?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
     })
     handlers.onBlockUpdated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       blockId: 'tool-1',
       status: 'streaming',
       toolInputDelta: 'ls',
     })
     handlers.onChatDone?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       result: {},
     })
     expect(onAssistantGenerationStarted).toHaveBeenCalledTimes(1)
 
     // A second turn starts streaming its own output.
     handlers.onChatStart?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-2',
-      deviceId: 'device-1',
+      ...taskTurn('turn-2'),
     })
     handlers.onBlockCreated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-2',
-      deviceId: 'device-1',
+      ...taskTurn('turn-2'),
       block: { id: 'text-2', type: 'text', content: 'second turn', status: 'streaming' },
     })
     expect(onAssistantGenerationStarted).toHaveBeenCalledTimes(2)
@@ -2763,22 +2360,16 @@ describe('createRuntimeTaskStreamHandlers', () => {
     // not clear the generation key: the next delta of turn two keeps its
     // speed window instead of firing a spurious generation restart.
     handlers.onBlockCreated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       block: { id: 'tool-late', type: 'tool', status: 'done' },
     })
     handlers.onBlockUpdated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-1',
-      deviceId: 'device-1',
+      ...taskTurn('turn-1'),
       blockId: 'tool-late',
       status: 'done',
     })
     handlers.onBlockUpdated?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'turn-2',
-      deviceId: 'device-1',
+      ...taskTurn('turn-2'),
       blockId: 'text-2',
       contentDelta: 'still the same call',
     })
@@ -2791,14 +2382,10 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('a concurrent turn settling does not clear the streaming turn speed window', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
     const onAssistantGenerationStarted = vi.fn()
     const onAssistantSettled = vi.fn()
     const onAssistantOutputDelta = vi.fn()
-    const handlers = createRuntimeTaskStreamHandlers(address, {
+    const handlers = createRuntimeTaskStreamHandlers(taskAddress(), {
       onMessageAction: vi.fn(),
       onAssistantGenerationStarted,
       onAssistantSettled,
@@ -2807,14 +2394,10 @@ describe('createRuntimeTaskStreamHandlers', () => {
 
     // The host turn starts streaming and owns the generation key.
     handlers.onChatStart?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'host-turn',
-      deviceId: 'device-1',
+      ...taskTurn('host-turn'),
     })
     handlers.onChatChunk?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'host-turn',
-      deviceId: 'device-1',
+      ...taskTurn('host-turn'),
       content: 'host output',
     })
     expect(onAssistantGenerationStarted).toHaveBeenCalledTimes(1)
@@ -2822,23 +2405,17 @@ describe('createRuntimeTaskStreamHandlers', () => {
     // A concurrent subagent turn finishes while the host is still streaming.
     // Its settlement must not wipe the host turn's generation tracking.
     handlers.onChatStart?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'subagent-turn',
-      deviceId: 'device-1',
+      ...taskTurn('subagent-turn'),
     })
     handlers.onChatDone?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'subagent-turn',
-      deviceId: 'device-1',
+      ...taskTurn('subagent-turn'),
       result: {},
     })
     expect(onAssistantSettled).toHaveBeenCalledWith('subagent-turn', 'succeeded')
 
     // The host turn keeps streaming: still exactly one generation start.
     handlers.onChatChunk?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'host-turn',
-      deviceId: 'device-1',
+      ...taskTurn('host-turn'),
       content: ' more host output',
     })
     expect(onAssistantGenerationStarted).toHaveBeenCalledTimes(1)
@@ -2849,29 +2426,21 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('emits onAssistantFirstToken once per turn on the first content chunk', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
     const actions: RuntimePaneMessageAction[] = []
     const onAssistantFirstToken = vi.fn()
-    const handlers = createRuntimeTaskStreamHandlers(address, {
+    const handlers = createRuntimeTaskStreamHandlers(taskAddress(), {
       onMessageAction: action => actions.push(action),
       onAssistantFirstToken,
     })
 
     handlers.onChatChunk?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'subtask-9',
-      deviceId: 'device-1',
+      ...taskTurn('subtask-9'),
       content: 'first',
       offset: 0,
       result: {},
     })
     handlers.onChatChunk?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'subtask-9',
-      deviceId: 'device-1',
+      ...taskTurn('subtask-9'),
       content: 'second',
       offset: 5,
       result: {},
@@ -2882,21 +2451,15 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('emits onAssistantFirstToken for a leading reasoning chunk', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
     const actions: RuntimePaneMessageAction[] = []
     const onAssistantFirstToken = vi.fn()
-    const handlers = createRuntimeTaskStreamHandlers(address, {
+    const handlers = createRuntimeTaskStreamHandlers(taskAddress(), {
       onMessageAction: action => actions.push(action),
       onAssistantFirstToken,
     })
 
     handlers.onChatChunk?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'subtask-9',
-      deviceId: 'device-1',
+      ...taskTurn('subtask-9'),
       content: '',
       offset: 0,
       result: { reasoningChunk: 'thinking...' },
@@ -2906,21 +2469,15 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('reports the response body size from the final assistant content', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
     const actions: RuntimePaneMessageAction[] = []
     const onAssistantResponseSize = vi.fn()
-    const handlers = createRuntimeTaskStreamHandlers(address, {
+    const handlers = createRuntimeTaskStreamHandlers(taskAddress(), {
       onMessageAction: action => actions.push(action),
       onAssistantResponseSize,
     })
 
     handlers.onChatDone?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'subtask-9',
-      deviceId: 'device-1',
+      ...taskTurn('subtask-9'),
       result: { value: 'hello' },
     })
 
@@ -2928,21 +2485,15 @@ describe('createRuntimeTaskStreamHandlers', () => {
   })
 
   test('does not report response body size when the turn has no final content', () => {
-    const address: RuntimeTaskAddress = {
-      deviceId: 'device-1',
-      taskId: 'runtime-task-1',
-    }
     const actions: RuntimePaneMessageAction[] = []
     const onAssistantResponseSize = vi.fn()
-    const handlers = createRuntimeTaskStreamHandlers(address, {
+    const handlers = createRuntimeTaskStreamHandlers(taskAddress(), {
       onMessageAction: action => actions.push(action),
       onAssistantResponseSize,
     })
 
     handlers.onChatDone?.({
-      taskId: 'runtime-task-1',
-      subtaskId: 'subtask-9',
-      deviceId: 'device-1',
+      ...taskTurn('subtask-9'),
       result: { value: '' },
     })
 

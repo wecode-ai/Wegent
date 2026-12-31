@@ -613,42 +613,403 @@ async fn claude_event_sink_drops_events_after_cancellation_starts() {
     );
 }
 
-#[test]
-fn claude_goal_uses_native_print_mode_command_and_persists_state() {
-    let (_directory, handler) = isolated_handler();
-    let link = RuntimeTaskLink::new_pending_with_runtime(
-        "claude-task-1".to_owned(),
-        "/tmp/project".to_owned(),
-        "Goal task".to_owned(),
+const CLAUDE_TASK: &str = "claude-task-1";
+const OBJECTIVE: &str = "all focused tests pass";
+
+fn open_goal_handler(dir: &tempfile::TempDir) -> RuntimeWorkRpcHandler {
+    let handler =
+        super::super::tests::isolated_runtime_work_handler_for_device(dir.path(), "device-1");
+    handler.turn_scheduler.lock().unwrap().settings = RuntimeSettings::uniform(0);
+    handler
+}
+
+fn goal_fixture(sqlite: bool) -> (tempfile::TempDir, RuntimeWorkRpcHandler) {
+    let directory = tempfile::tempdir().unwrap();
+    let mut handler = open_goal_handler(&directory);
+    if sqlite {
+        handler.store = RuntimeWorkStore::open_device(
+            directory.path().join("index.json"),
+            &directory.path().join("tasks.sqlite"),
+            true,
+        );
+    }
+    let mut link = RuntimeTaskLink::new_pending_with_runtime(
+        CLAUDE_TASK.into(),
+        directory.path().display().to_string(),
+        "Goal task".into(),
         "claude_code",
     );
+    link.status = "done".into();
     handler.upsert_local_task(link);
-    let mut request = ExecutionRequest {
-        prompt: Value::String("original visible message".to_owned()),
-        ..ExecutionRequest::default()
-    };
+    (directory, handler)
+}
 
-    handler.prepare_claude_goal(
-        "claude-task-1",
-        &mut request,
-        &json!({
-            "initialGoal": {
-                "objective": "all focused tests pass",
-                "status": "active",
-            },
-        }),
-    );
+async fn queue_input(
+    handler: &RuntimeWorkRpcHandler,
+    turn: &str,
+    client: Option<&str>,
+    budget: Option<u64>,
+) {
+    let mut payload = json!({
+        "taskId":CLAUDE_TASK, "message":turn, "queueIfBusy":true,
+        "executionRequest":{"prompt":turn, "task_id":CLAUDE_TASK, "subtask_id":turn}
+    });
+    if let Some(client) = client {
+        payload["clientUserMessageId"] = json!(client);
+    }
+    if let Some(budget) = budget {
+        payload["initialGoal"] =
+            json!({"objective":OBJECTIVE,"status":"active","tokenBudget":budget});
+    }
+    let receipt = handler
+        .dispatch("runtime.tasks.send", payload)
+        .await
+        .unwrap();
+    assert_eq!(receipt["status"], "queued", "{receipt}");
+}
 
-    assert_eq!(request.prompt, json!("/goal all focused tests pass"));
-    assert!(is_claude_goal_invocation(&request));
-    let stored = handler
-        .local_task_link("claude-task-1")
-        .expect("stored Claude task");
-    assert_eq!(stored.goal_status.as_deref(), Some("active"));
-    assert_eq!(
-        stored.runtime_handle["goal"]["objective"],
-        "all focused tests pass"
+async fn finish_queued_input(handler: &RuntimeWorkRpcHandler, turn: &str, prompt: &str) -> Value {
+    let mut queued = handler
+        .turn_scheduler
+        .lock()
+        .unwrap()
+        .queued_turns
+        .pop_front()
+        .unwrap();
+    assert_eq!(queued.runtime, "claude_code");
+    assert_eq!(queued.request.subtask_id, turn);
+    assert_eq!(queued.request.prompt, prompt);
+    if prompt.is_empty() {
+        assert_eq!(queued.request.extra[RESUME_GOAL_ONLY_MARKER], true);
+    }
+    crate::runtime_work::api_context::inject_current_session(
+        &mut queued.request,
+        &handler.device_id,
+        CLAUDE_TASK,
     );
+    settle_claude_turn(
+        handler,
+        CLAUDE_TASK,
+        &queued.request,
+        ExecutionOutcome::Completed {
+            content: format!("answer {turn}"),
+        },
+    )
+    .await;
+    let mut response = handler
+        .dispatch("runtime.tasks.get", json!({"taskId":CLAUDE_TASK}))
+        .await
+        .unwrap();
+    response["task"].take()
+}
+
+#[tokio::test]
+async fn claude_goal_uses_native_print_mode_command_and_persists_state() {
+    let (_dir, handler) = goal_fixture(true);
+    for (goal, followup, early) in [("first", "follow-up", false), ("next", "last", true)] {
+        queue_input(&handler, goal, early.then_some(goal), Some(500)).await;
+        let stored = handler.local_task_link(CLAUDE_TASK).unwrap();
+        assert_eq!(stored.goal_status.as_deref(), Some("active"));
+        assert_eq!(stored.goal_execution_status.as_deref(), Some("running"));
+        assert_eq!(stored.runtime_handle["goal"]["objective"], OBJECTIVE);
+        if early {
+            queue_input(&handler, followup, Some(followup), None).await;
+            let saved = turns::read_runtime_turn_state(&handler.turn_queue_path).unwrap();
+            assert_eq!(
+                saved.active_goal_turns[CLAUDE_TASK].request.subtask_id,
+                goal
+            );
+            assert_eq!(
+                saved.queued_turns.back().unwrap().request.subtask_id,
+                followup
+            );
+        }
+        let result = finish_queued_input(&handler, goal, "/goal all focused tests pass").await;
+        assert_eq!(result["goalStatus"], "complete");
+        assert_eq!(result["goalExecutionStatus"], Value::Null);
+        assert!(!handler
+            .active_goal_turns
+            .lock()
+            .unwrap()
+            .contains_key(CLAUDE_TASK));
+        if !early {
+            assert_eq!(result["status"], "done");
+            queue_input(&handler, followup, Some(followup), None).await;
+        }
+        let result = finish_queued_input(&handler, followup, followup).await;
+        assert_eq!(result["status"], "done");
+        assert_eq!(result["goalStatus"], "complete");
+        assert_eq!(result["goalExecutionStatus"], Value::Null);
+    }
+}
+
+#[test]
+fn failed_claude_goal_handoff_waits_for_explicit_retry_after_restart() {
+    crate::test_env::run_with_executor_home(async {
+        let (dir, handler) = goal_fixture(true);
+        handler.store.update_task(CLAUDE_TASK, |link| {
+            link.runtime = "acp".into();
+            link.runtime_handle = json!({
+                "providerInstanceId":"draft", "providerRevision":"v1",
+                "executorSession":{"sessionId":"draft"},
+                "messages":[{"id":"start","role":"user","turnId":"first","content":"Write a draft"}]
+            });
+        });
+        let goal = json!({"objective":OBJECTIVE, "status":"active","tokenBudget":500});
+        let send = json!({
+            "address":{"deviceId":"device-1","runtime":"acp"},
+            "handoffTaskId":CLAUDE_TASK,"handoffTarget":{"runtime":"claude_code"},
+            "initialGoal":goal,"clientUserMessageId":"review","message":OBJECTIVE,
+            "executionRequest":{"task_id":CLAUDE_TASK,"subtask_id":"review","prompt":OBJECTIVE,"new_session":true}
+        });
+        let receipt = handler
+            .handle_app_runtime_rpc(
+                json!({"method":"runtime.tasks.send","payload":send}),
+                LocalEndpointRole::Owner,
+            )
+            .await
+            .unwrap();
+        assert_eq!(receipt["status"], "queued");
+        let (before, remaining, turn) = {
+            let mut scheduler = handler.turn_scheduler.lock().unwrap();
+            let before = scheduler.clone();
+            let turn = scheduler.force_start(CLAUDE_TASK).unwrap();
+            (before, scheduler.queued_turns.snapshot(), turn)
+        };
+        handler
+            .commit_reserved_turns(before, remaining, std::slice::from_ref(&turn))
+            .await
+            .unwrap();
+        let mut request = turn.request;
+        crate::runtime_work::api_context::inject_current_session(
+            &mut request,
+            &handler.device_id,
+            CLAUDE_TASK,
+        );
+        let request = &request;
+        let (segment, _) = providers::handoff_launch(request).unwrap();
+        assert!(handler.claude_goal_for_turn(CLAUDE_TASK, request).is_some());
+        let failure = || ExecutionOutcome::Failed {
+            message: "Rejected".into(),
+        };
+        let mut stale = request.clone();
+        stale
+            .extra
+            .insert("handoffLaunchToken".into(), json!("expired"));
+        settle_claude_turn(&handler, CLAUDE_TASK, &stale, failure()).await;
+        assert_eq!(
+            handler.get_task(&json!({"taskId":CLAUDE_TASK})).unwrap()["task"]
+                ["goalExecutionStatus"],
+            "running"
+        );
+        assert!(handler.claude_goal_for_turn(CLAUDE_TASK, request).is_some());
+        settle_claude_turn(&handler, CLAUDE_TASK, request, failure()).await;
+        assert!(handler.claude_goal_for_turn(CLAUDE_TASK, request).is_none());
+        let check = |handler: &RuntimeWorkRpcHandler| {
+            let result = handler.get_task(&json!({"taskId":CLAUDE_TASK})).unwrap();
+            let task = &result["task"];
+            assert_eq!(task["status"], "failed");
+            assert_eq!(task["running"], false);
+            assert_eq!(task["goalStatus"], "active");
+            assert_eq!(task["goalExecutionStatus"], "needsAttention");
+            assert_eq!(
+                handler
+                    .store
+                    .handoff_retry_input(CLAUDE_TASK, segment)
+                    .unwrap()["initialGoal"],
+                goal
+            );
+        };
+        check(&handler);
+        let resources = RuntimeWorkResources {
+            store: RuntimeWorkStore::open_device(
+                dir.path().join("index.json"),
+                &dir.path().join("tasks.sqlite"),
+                false,
+            ),
+            turn_queue_path: handler.turn_queue_path.as_ref().clone(),
+            runtime_settings: RuntimeSettings::uniform(0),
+            ..RuntimeWorkResources::from_env("device-1", "/bin/false")
+        };
+        drop(handler);
+        let restarted = RuntimeWorkRpcHandler::from_resources(
+            resources,
+            None,
+            Arc::new(Mutex::new(None)),
+            None,
+        );
+        check(&restarted);
+        assert!(!restarted.is_queued_local_task(CLAUDE_TASK));
+        let retry = restarted.handle_app_runtime_rpc(json!({
+            "method":"runtime.tasks.handoff.retry","payload":{
+                "taskId":CLAUDE_TASK,"segmentId":segment,"expectedFirstTurnId":request.subtask_id
+            }
+        }), LocalEndpointRole::Owner).await.unwrap();
+        assert_eq!(retry["status"], "queued");
+        let replacement = {
+            let scheduler = restarted.turn_scheduler.lock().unwrap();
+            assert_eq!(scheduler.queued_turns.len(), 1);
+            scheduler.queued_turns[0].request.clone()
+        };
+        assert_ne!(replacement.subtask_id, request.subtask_id);
+        assert_eq!(replacement.prompt, format!("/goal {OBJECTIVE}"));
+        let claim = restarted
+            .claude_goal_for_turn(CLAUDE_TASK, &replacement)
+            .unwrap();
+        assert_eq!(claim.identity["objective"], goal["objective"]);
+        assert_eq!(claim.identity["tokenBudget"], goal["tokenBudget"]);
+    });
+}
+
+async fn finish_replacement(handler: &RuntimeWorkRpcHandler, original: &str) -> Value {
+    let replacement = handler.active_goal_turns.lock().unwrap()[CLAUDE_TASK]
+        .request
+        .subtask_id
+        .clone();
+    assert!(!replacement.is_empty());
+    assert_ne!(replacement, original);
+    let done = finish_queued_input(handler, &replacement, "/goal all focused tests pass").await;
+    let link = handler.local_task_link(CLAUDE_TASK).unwrap();
+    let messages = link.runtime_handle["messages"].as_array().unwrap();
+    for turn in [original, replacement.as_str()] {
+        for role in ["user", "assistant"] {
+            assert_eq!(
+                messages
+                    .iter()
+                    .filter(|m| m["role"] == role && m["turnId"] == turn)
+                    .count(),
+                1
+            );
+        }
+    }
+    done
+}
+
+#[tokio::test]
+async fn failed_claude_goal_keeps_a_replacement_admitted_during_the_turn() {
+    let (_dir, handler) = goal_fixture(true);
+    queue_input(&handler, "old", Some("older"), Some(500)).await;
+    let turn = handler
+        .turn_scheduler
+        .lock()
+        .unwrap()
+        .queued_turns
+        .pop_front()
+        .unwrap();
+    let sink = start_claude_turn(&handler, CLAUDE_TASK, &turn.request);
+    assert!(sink.transcript.lock().unwrap().launched_goal.is_some());
+    queue_input(&handler, "new", Some("newer"), Some(500)).await;
+    settle_claude_sink(
+        &sink,
+        ExecutionOutcome::Failed {
+            message: "Rejected".into(),
+        },
+    )
+    .await;
+    let task = handler.get_task(&json!({"taskId":CLAUDE_TASK})).unwrap();
+    assert_eq!(task["task"]["goalExecutionStatus"], "running");
+    let done = finish_replacement(&handler, "old").await;
+    assert_eq!(done["goalStatus"], "complete");
+    assert_eq!(done["goalExecutionStatus"], Value::Null);
+}
+
+#[tokio::test]
+async fn earlier_claude_goal_cannot_settle_a_replacement_with_the_same_objective() {
+    for queued in [false, true] {
+        let (_dir, handler) = goal_fixture(true);
+        queue_input(&handler, "same", Some("older"), Some(500)).await;
+        if queued {
+            queue_input(&handler, "same", Some("newer"), Some(1000)).await;
+        } else {
+            handler.dispatch("runtime.tasks.goal.set", json!({
+                "taskId":CLAUDE_TASK, "objective":OBJECTIVE,"status":"active","tokenBudget":1000
+            })).await.unwrap();
+        }
+        let result = finish_queued_input(&handler, "same", "/goal all focused tests pass").await;
+        assert_eq!(result["goalStatus"], "active");
+        assert_eq!(
+            handler.local_task_link(CLAUDE_TASK).unwrap().runtime_handle["goal"]["tokenBudget"],
+            1000
+        );
+        if queued {
+            assert_eq!(result["goalExecutionStatus"], "running");
+            let done = finish_replacement(&handler, "same").await;
+            assert_eq!(done["goalStatus"], "complete");
+            assert_eq!(done["goalExecutionStatus"], Value::Null);
+        } else {
+            assert_eq!(result["goalExecutionStatus"], Value::Null);
+        }
+        assert!(!handler
+            .active_goal_turns
+            .lock()
+            .unwrap()
+            .contains_key(CLAUDE_TASK));
+    }
+}
+
+#[tokio::test]
+async fn interrupted_claude_goal_settles_without_resending_the_command() {
+    for replacement in [false, true] {
+        let (directory, handler) = goal_fixture(false);
+        queue_input(&handler, "review", Some("review"), Some(500)).await;
+        let (before, remaining, started) = {
+            let mut scheduler = handler.turn_scheduler.lock().unwrap();
+            let before = scheduler.clone();
+            let started = scheduler.force_start(CLAUDE_TASK).unwrap();
+            (before, scheduler.queued_turns.snapshot(), started)
+        };
+        handler
+            .commit_reserved_turns(before, remaining, &[started])
+            .await
+            .unwrap();
+        drop(handler);
+        let restarted = open_goal_handler(&directory);
+        if replacement {
+            queue_input(&restarted, "review", Some("another"), Some(1000)).await;
+        }
+        let mut result = finish_queued_input(&restarted, "review", "").await;
+        if replacement {
+            assert_eq!(result["goalStatus"], "active");
+            result = finish_replacement(&restarted, "review").await;
+        }
+        assert_eq!(result["goalStatus"], "complete");
+        assert_eq!(result["goalExecutionStatus"], Value::Null);
+        assert!(!restarted
+            .active_goal_turns
+            .lock()
+            .unwrap()
+            .contains_key(CLAUDE_TASK));
+    }
+}
+
+#[tokio::test]
+async fn restored_claude_goal_keeps_a_follow_up_from_an_older_executor_separate() {
+    let (directory, handler) = goal_fixture(false);
+    queue_input(&handler, "goal", Some("goal"), Some(500)).await;
+    queue_input(&handler, "later", Some("later"), None).await;
+    // Older executors also registered the ordinary queued input as Goal recovery.
+    let saved = turns::read_runtime_turn_state(&handler.turn_queue_path).unwrap();
+    let later = saved.queued_turns.back().unwrap().clone();
+    assert!(!is_claude_goal_invocation(&later.request));
+    turns::write_runtime_turn_state(
+        &handler.turn_queue_path,
+        &saved.queued_turns,
+        &HashMap::from([(CLAUDE_TASK.into(), later)]),
+        &saved.commands,
+    )
+    .unwrap();
+    drop(handler);
+    let restarted = open_goal_handler(&directory);
+    let result = finish_queued_input(&restarted, "goal", "/goal all focused tests pass").await;
+    assert_eq!(result["goalStatus"], "complete");
+    let done = finish_queued_input(&restarted, "later", "later").await;
+    assert_eq!(done["status"], "done");
+    assert_eq!(done["goalExecutionStatus"], Value::Null);
+    assert!(!restarted
+        .active_goal_turns
+        .lock()
+        .unwrap()
+        .contains_key(CLAUDE_TASK));
 }
 
 #[test]
@@ -1287,11 +1648,29 @@ async fn claude_atomic_outcome_reports_failed_storage_without_publishing_success
     let (cancel, _cancel_rx) = oneshot::channel();
     let (_stopped, stop) = oneshot::channel();
     let execution = handler.start_local_task_execution(task.into(), cancel, stop);
-    let request = ExecutionRequest {
+    let mut request = ExecutionRequest {
         task_id: task.into(),
         subtask_id: "turn".into(),
         ..Default::default()
     };
+    handler.prepare_claude_goal(
+        task,
+        &mut request,
+        &json!({"initialGoal":{"objective":"Review the draft"}}),
+    );
+    handler
+        .queue_turn(SpawnTurnRequest::new(
+            task.into(),
+            "claude_code".into(),
+            request.clone(),
+        ))
+        .await
+        .unwrap();
+    crate::runtime_work::api_context::inject_current_session(
+        &mut request,
+        &handler.device_id,
+        task,
+    );
     let sink = ShellRuntimeEventSink::new(
         handler.clone(),
         "claude_code",
@@ -1299,6 +1678,7 @@ async fn claude_atomic_outcome_reports_failed_storage_without_publishing_success
         execution,
         request,
     );
+    assert!(sink.transcript.lock().unwrap().launched_goal.is_some());
     let completion = ScheduledTurnGuard::new(handler.clone(), task.into(), execution, None, None);
     assert!(
         !handler
@@ -1320,6 +1700,7 @@ async fn claude_atomic_outcome_reports_failed_storage_without_publishing_success
 
     let mut terminal = Vec::new();
     while let Ok(event) = receiver.try_recv() {
+        assert_ne!(event["event"], "runtime.goal.updated");
         let kind = event["event"].as_str();
         if matches!(kind, Some("response.completed" | "response.failed")) {
             terminal.push(event);
@@ -1329,6 +1710,8 @@ async fn claude_atomic_outcome_reports_failed_storage_without_publishing_success
     assert_eq!(terminal[0]["event"], "response.failed");
     let reopened = RuntimeWorkStore::open_device(index, &database, false);
     let restored = reopened.get_task(task).unwrap();
+    assert_eq!(restored.goal_status.as_deref(), Some("active"));
+    assert_eq!(restored.goal_execution_status.as_deref(), Some("running"));
     assert_eq!(
         restored.runtime_handle["executorSession"]["sessionId"],
         "original"
@@ -1340,30 +1723,40 @@ async fn claude_atomic_outcome_reports_failed_storage_without_publishing_success
     );
 }
 
-async fn settle_project_stage(
+async fn settle_claude_turn(
     handler: &RuntimeWorkRpcHandler,
     task: &str,
     request: &ExecutionRequest,
     outcome: ExecutionOutcome,
 ) {
+    settle_claude_sink(&start_claude_turn(handler, task, request), outcome).await;
+}
+
+fn start_claude_turn(
+    handler: &RuntimeWorkRpcHandler,
+    task: &str,
+    request: &ExecutionRequest,
+) -> ShellRuntimeEventSink {
     let (cancel, _cancel_rx) = oneshot::channel();
     let (_stopped, stop) = oneshot::channel();
-    let sink = ShellRuntimeEventSink {
-        runtime: "claude_code",
-        handler: handler.clone(),
-        local_task_id: task.into(),
-        execution_id: handler.start_local_task_execution(task.into(), cancel, stop),
-        request: request.clone(),
-        transcript: Default::default(),
-        requires_task_link: false,
-        permission_revision: Some(uuid::Uuid::nil()),
-    };
+    ShellRuntimeEventSink::new(
+        handler.clone(),
+        "claude_code",
+        task.into(),
+        handler.start_local_task_execution(task.into(), cancel, stop),
+        request.clone(),
+    )
+}
+
+async fn settle_claude_sink(sink: &ShellRuntimeEventSink, outcome: ExecutionOutcome) {
+    let handler = &sink.handler;
+    let task = &sink.local_task_id;
     let completion =
-        ScheduledTurnGuard::new(handler.clone(), task.into(), sink.execution_id, None, None);
+        ScheduledTurnGuard::new(handler.clone(), task.clone(), sink.execution_id, None, None);
     handler
         .finish_shell_outcome(
-            &sink,
-            &ResponsesEventBuilder::new(task, &request.subtask_id, ""),
+            sink,
+            &ResponsesEventBuilder::new(task, &sink.request.subtask_id, ""),
             outcome,
             vec![],
             &completion,
@@ -1469,7 +1862,7 @@ async fn project_form_wait_keeps_the_claim_until_answer_or_cancellation() {
         let wait = ExecutionOutcome::WaitingForUserInput {
             stop_reason: "tool_deferred".into(),
         };
-        settle_project_stage(&handler, task, &first.request, wait).await;
+        settle_claude_turn(&handler, task, &first.request, wait).await;
         assert_eq!(
             store
                 .execution_by_runtime_task_id(task)
@@ -1516,7 +1909,7 @@ async fn project_form_wait_keeps_the_claim_until_answer_or_cancellation() {
             assert_eq!(queued.request.extra["user_id"], 0);
             assert_eq!(queued.request.bot[0]["id"], "author");
             assert_eq!(queued.request.prompt, "Use statute 42");
-            settle_project_stage(
+            settle_claude_turn(
                 &handler,
                 task,
                 &queued.request,
@@ -1561,7 +1954,7 @@ async fn project_form_wait_keeps_the_claim_until_answer_or_cancellation() {
                     .status,
                 "running"
             );
-            settle_project_stage(
+            settle_claude_turn(
                 &handler,
                 task,
                 &next.request,

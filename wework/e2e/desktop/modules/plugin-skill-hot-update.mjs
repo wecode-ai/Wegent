@@ -24,6 +24,7 @@ import {
   createSingleRootLocalProject,
   selectE2EModel,
 } from './shared.mjs'
+import { ACTIVE_WORKSPACE } from './workbench-navigation.mjs'
 import { waitForWorkbenchDebugState } from './workspace-flows.mjs'
 
 function latestSkillCatalog(body) {
@@ -163,11 +164,15 @@ export function createPluginSkillHotUpdate({
 
   async function openConversation(control) {
     await control.command('navigate', 'body', { value: '/' })
-    await control.command('click', testId(`runtime-local-task-row-${identity.taskId}`))
+    // Retained workspaces can list the same task, but only the active one can navigate.
+    const openTask = `${ACTIVE_WORKSPACE} ${testId(`runtime-local-task-open-${identity.taskId}`)}`
+    const deadline = Date.now() + uiTimeoutMs
+    await control.command('clickWhenEnabled', openTask, { visible: true, timeoutMs: uiTimeoutMs })
     await waitForWorkbenchDebugState(
       control,
       state => state.workbench?.currentRuntimeTask?.taskId === identity.taskId,
-      'The original skill hot update conversation did not reopen'
+      'The original skill hot update conversation did not reopen',
+      deadline - Date.now()
     )
   }
 

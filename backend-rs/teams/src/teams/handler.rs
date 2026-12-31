@@ -74,11 +74,8 @@ impl ListTeamsQuery {
         if page < 1 || !(1..=100).contains(&limit) {
             return Err(HttpError::invalid_query_parameter());
         }
-        let scope = self.scope.unwrap_or_else(|| "all".to_string());
-        if !matches!(scope.as_str(), "personal" | "group" | "all") {
-            // The source raises ValueError -> 500 for an invalid scope.
-            return Err(HttpError::internal("invalid scope"));
-        }
+        let scope = validate_literal("scope", self.scope, &["personal", "group", "all"])?
+            .unwrap_or_else(|| "all".to_string());
         let source_filter = validate_literal(
             "source_filter",
             self.source_filter,
@@ -566,6 +563,17 @@ mod tests {
 
     #[test]
     fn literal_query_parameters_reject_unknown_values() {
+        let bad_scope = ListTeamsQuery {
+            scope: Some("created".into()),
+            ..query()
+        }
+        .validate()
+        .unwrap_err();
+        assert_eq!(bad_scope.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            bad_scope.detail(),
+            "Input should be 'personal', 'group', 'all' (scope)"
+        );
         let bad_source = ListTeamsQuery {
             source_filter: Some("bogus".into()),
             ..query()

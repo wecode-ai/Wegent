@@ -192,10 +192,7 @@ fn settings_rpc_persists_independent_partial_updates_and_rejects_invalid_limits(
     let root = tempfile::tempdir().unwrap();
     let _home =
         super::super::tests::ScalarEnv::set("WEGENT_EXECUTOR_HOME", root.path().to_str().unwrap());
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
+    crate::test_env::runtime()
         .block_on(async {
             let handler = RuntimeWorkRpcHandler::new("concurrency-test", "/bin/false");
             let patch=|command:&str,key:Value|json!({"overrides":{(command):key}});
@@ -271,10 +268,7 @@ fn creation_persists_the_resolved_origin_for_follow_up_ownership() {
     let root = tempfile::tempdir().unwrap();
     let _home =
         super::super::tests::ScalarEnv::set("WEGENT_EXECUTOR_HOME", root.path().to_str().unwrap());
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
+    crate::test_env::runtime()
         .block_on(async {
             let mut handler = RuntimeWorkRpcHandler::new("origin-concurrency", "/bin/false");
             super::super::tests::native_history_test_support::install_native_model_discovery(

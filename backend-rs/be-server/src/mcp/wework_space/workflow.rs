@@ -26,7 +26,9 @@ use wegent_project_coordination::{
     project_chat_message::{
         InsertMessage, insert_message_on, message_activity_key, shared_message_payload,
     },
-    project_group_access::{coordination_key, current_dispatch_id, member_id},
+    project_group_access::{
+        coordination_key, current_dispatch_id, manager_reply_decision_id, member_id,
+    },
 };
 mod plan;
 mod reply;
@@ -241,7 +243,20 @@ async fn admit(
         }
         manager.group = snapshot.clone();
     }
-    if root["pending_reply"].is_object()
+    let submitting = name == "submit_workflow_plan";
+    let plan = submitting
+        .then(|| plan::normalize(&a["plan"]))
+        .transpose()?;
+    let investigation = plan.as_ref().is_some_and(|v| v["investigation"] == true);
+    if investigation
+        && (manager.reply().is_none()
+            || manager.intent["origin_context"]["dispatch_protocol_version"] != 2)
+    {
+        return Err(invalid(
+            "Investigation requires a signed device manager reply",
+        ));
+    }
+    if (!investigation && root["pending_reply"].is_object())
         || (row_missing && manager.group.get("snapshot_sha256").is_some())
         || !wegent_project_coordination::project_execution::dispatch::matches_group(
             &manager.group,
@@ -251,7 +266,6 @@ async fn admit(
         return Err(denied());
     }
     manager.group = root["group"].clone();
-    let submitting = name == "submit_workflow_plan";
     if comment_event {
         let reply = manager.reply().ok_or_else(denied)?;
         if name != "update_issue_status"
@@ -303,8 +317,7 @@ async fn admit(
     }
     let mut effects = Effects::default();
     let mut next = "active";
-    let result = if submitting {
-        let plan = plan::normalize(&a["plan"])?;
+    let result = if let Some(plan) = plan {
         let round = plan["round_id"]
             .as_str()
             .ok_or_else(|| invalid("Missing round"))?;
@@ -323,7 +336,22 @@ async fn admit(
         let digest = hash(crate::json_compat::python_json_compact(&input));
         let previous:Option<(Json<Value>,)>=tx.fetch_optional("SELECT metadata FROM project_chat_messages WHERE message_id=? AND project_id=? AND task_id=? FOR UPDATE",(mid.as_str(),issue.cloud_project_id.as_str(),key)).await.map_err(internal)?;
         if let Some(reply) = manager.reply() {
-            reply.require_plan(&root, root_row, &mid, previous.as_ref().map(|(Json(v),)| v))?;
+            if investigation {
+                reply.admit_investigation(
+                    &mut root,
+                    root_row,
+                    &mid,
+                    previous.as_ref().map(|(Json(v),)| v),
+                )?;
+            } else {
+                reply.admit_plan(
+                    &mut root,
+                    root_row,
+                    &status,
+                    &mid,
+                    previous.as_ref().map(|(Json(v),)| v),
+                )?;
+            }
         }
         if let Some((Json(prior),)) = previous {
             manager.receipt(&prior, &digest, "request_digest")?;
@@ -378,7 +406,21 @@ async fn admit(
         let execution_url = task_id.map(|task_id| format!("{frontend}/chat?taskId={task_id}"));
         let mut data = json!({"execution_url":execution_url,"request_digest":digest,"submission_result":result,"dispatch_role":"manager","activity_type":"manager_assignment","dispatch_id":manager.dispatch,"manager_runtime_task_id":manager.turn,"coordination_round_id":round,"dispatch_assignments":assignments,"backend_task_id":task_id});
         if let Some(reply) = manager.reply() {
-            reply.hand_back(&mut root, &mut data);
+            if investigation {
+                data["investigation_execution_id"] = json!(reply.execution);
+                data["investigation_comment_id"] = json!(reply.comment);
+                data["investigation_question_id"] = root
+                    .get("pending_reply")
+                    .filter(|q| q.is_object())
+                    .unwrap_or(&root["manager_answer"]["question"])["question_id"]
+                    .clone();
+                data["manager_reply_execution_id"] = root["manager_reply_execution_id"].clone();
+                if !root["pending_reply"].is_object() {
+                    data["manager_reply_comment_id"] = root["manager_reply_comment_id"].clone();
+                }
+            } else {
+                reply.hand_back(&mut root, &mut data);
+            }
         }
         manager.message(tx, &issue, &mid, &mid, "", data).await?;
         if let Some(batch) = previous_batch
@@ -472,7 +514,16 @@ async fn admit(
             ));
             let mut data = json!({"dispatch_role":"manager","activity_type":"manager_status_comment","dispatch_id":manager.dispatch,"target_status":target,"reason":a["reason"],"manager_runtime_task_id":manager.turn});
             public.record_digest(&mut data);
-            let message_id = store::new_uuid();
+            let message_id = match manager.reply() {
+                Some(reply) => manager_reply_decision_id(
+                    &issue.cloud_project_id,
+                    key,
+                    &manager.dispatch,
+                    reply.execution,
+                    receipt,
+                ),
+                None => store::new_uuid(),
+            };
             let inserted = manager
                 .message(tx, &issue, &message_id, &client, &public.text, data)
                 .await?;
@@ -773,7 +824,7 @@ impl Manager {
         }
         Ok(())
     }
-    fn follows_batch(&self, batch: &Batch) -> bool {
+    fn follows_batch(&self, batch: &Batch, root: &Value) -> bool {
         let meta = &batch.metadata;
         batch.agent == self.agent
             && meta["dispatch_id"] == self.dispatch
@@ -781,7 +832,17 @@ impl Manager {
             && meta["coordination_round_id"].as_str().is_some_and(|round| {
                 !round.is_empty()
                     && match self.reply() {
-                        Some(reply) => reply.comment > batch.id,
+                        Some(reply) => {
+                            reply.comment > batch.id
+                                || (crate::project_activity_comments::investigation_matches(
+                                    root, meta,
+                                ) && root["manager_reply_execution_id"] == reply.execution
+                                    && (self.first == manager_round_turn(&self.dispatch, round)
+                                        || (root["manager_answer"]["execution_id"]
+                                            == reply.execution
+                                            && root["manager_answer"]["comment_id"]
+                                                == reply.comment)))
+                        }
                         None => self.first == manager_round_turn(&self.dispatch, round),
                     }
             })
@@ -809,7 +870,7 @@ impl Manager {
             return Ok(None);
         };
         let batch = load_batch(tx, project, issue, id).await?;
-        if (self.has_device_turn && !self.follows_batch(&batch))
+        if (self.has_device_turn && !self.follows_batch(&batch, root))
             || (!self.has_device_turn && !batch.metadata["manager_answer_execution_id"].is_null())
         {
             return Err(Error::detail(

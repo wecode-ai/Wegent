@@ -141,121 +141,6 @@ impl GlobalCapabilityStore {
         report
     }
 
-    fn rebase_retained_runtime_owners(
-        &self,
-        manifest: &mut Value,
-        old_roots: &BTreeMap<PathBuf, String>,
-        report: &mut PluginRuntimeRecoveryReport,
-    ) {
-        let owners = object_map(manifest.get("plugin_runtime_owners")).unwrap_or_default();
-        for (old, owner) in owners {
-            let Some(key) = owner.as_str() else { continue };
-            let path = Path::new(&old);
-            let Some(version) = path.file_name().and_then(|name| name.to_str()) else {
-                continue;
-            };
-            let Some(runtime) = path
-                .parent()
-                .and_then(Path::parent)
-                .and_then(Path::parent)
-                .and_then(Path::parent)
-                .and_then(Path::parent)
-                .and_then(Path::file_name)
-                .and_then(|name| name.to_str())
-            else {
-                continue;
-            };
-            let plugin_root = path
-                .parent()
-                .and_then(Path::parent)
-                .and_then(Path::parent)
-                .and_then(Path::parent);
-            let known = plugin_root
-                .and_then(|root| old_roots.get(root))
-                .map(String::as_str);
-            let field = if let Some(field) = known {
-                field
-            } else {
-                match runtime {
-                    "claude" | ".claude" => "claude_link",
-                    "codex" | ".codex" => "codex_link",
-                    _ => continue,
-                }
-            };
-            let cache_name = version;
-            let retained = field == "codex_link" && cache_selection::is_retained(path);
-            let version = if retained {
-                let Some(version) = cache_selection::archived_version(path) else {
-                    continue;
-                };
-                version
-            } else {
-                version
-            };
-            let (name, marketplace) = split_plugin_key(key);
-            let spec = PluginSyncSpec::from_manifest_entry(
-                key,
-                &json!({"name":name,"marketplace":marketplace,"version":version}),
-            );
-            if checked_spec(
-                key,
-                &json!({"name":spec.name,"marketplace":spec.marketplace,"version":spec.version}),
-            )
-            .is_err()
-                || !historical_cache_path(path, &spec, field)
-            {
-                continue;
-            }
-            if self.codex_only_plugins && field == "claude_link" {
-                ensure_object_field(manifest, "plugin_runtime_owners").remove(&old);
-                continue;
-            }
-            let target = if retained {
-                self.codex_plugins_dir
-                    .join(cache_selection::RETAINED_CACHE)
-                    .join(&spec.marketplace)
-                    .join(&spec.name)
-                    .join(cache_name)
-            } else if field == "codex_link" {
-                self.plugin_codex_link(&spec)
-            } else {
-                self.plugins_dir
-                    .join("cache")
-                    .join(&spec.marketplace)
-                    .join(&spec.name)
-                    .join(version)
-            };
-            let next = target.to_string_lossy().into_owned();
-            if next == old {
-                continue;
-            }
-            if manifest
-                .get("plugin_runtime_owners")
-                .and_then(|owners| owners.get(&next))
-                .and_then(Value::as_str)
-                .is_some_and(|other| other != key)
-            {
-                report.failed.insert(
-                    key.to_owned(),
-                    "Conflicting retained runtime ownership; preserving both records".into(),
-                );
-                continue;
-            }
-            let active = manifest.get("plugins").and_then(|plugins| plugins.get(key));
-            if !active.is_some_and(|entry| entry_owns_path(entry, &target, field)) {
-                // Reinstall must prove a relocated retained directory against its
-                // freshly verified package before it can claim the path.
-                ensure_object_field(manifest, "plugin_runtime_relocated_owners")
-                    .insert(next.clone(), json!(key));
-            }
-            ensure_object_field(manifest, "plugin_runtime_owner_origins")
-                .insert(next.clone(), json!({"key":key,"path":old}));
-            ensure_object_field(manifest, "plugin_runtime_owners").remove(&old);
-            ensure_object_field(manifest, "plugin_runtime_owners").insert(next, json!(key));
-            marketplace_sources::rebase(manifest, key, field, path, &target);
-        }
-    }
-
     fn recover_plugin(
         &self,
         key: &str,
@@ -707,6 +592,7 @@ impl GlobalCapabilityStore {
                     .is_some_and(|entry| entry_owns_path(entry, &path, field))
                 && !shared_packages::owns_retained_plugin_runtime(manifest, &spec.key, &path)
             {
+                log_runtime_conflict(spec, &path, field, old.as_ref(), manifest);
                 return Err(CapabilitySyncError::invalid_payload(
                     "Plugin runtime destination is occupied by an unmanaged item",
                 ));
@@ -1000,7 +886,16 @@ pub(super) fn validate_package_identity(
         if !source.is_file() {
             continue;
         }
-        let value: Value = serde_json::from_slice(&fs::read(source)?)?;
+        let value: Value = serde_json::from_slice(&fs::read(source)?).map_err(|source| {
+            CapabilitySyncError::MetadataJson {
+                document: if manifest == CODEX_PLUGIN_MANIFEST_PATH {
+                    "Codex plugin manifest"
+                } else {
+                    "Claude plugin manifest"
+                },
+                source,
+            }
+        })?;
         let matches = value["name"].as_str().is_some_and(|name| {
             name == spec.name
                 || (spec.marketplace == PERSONAL_SHARED_PLUGIN_MARKETPLACE

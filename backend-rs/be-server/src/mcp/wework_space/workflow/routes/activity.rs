@@ -290,7 +290,7 @@ FOR UPDATE OF m",
         )
         .await
         .map_err(internal)?;
-    } else {
+    } else if !card.investigation {
         plan::project_owner(
             tx,
             &issue,
@@ -349,6 +349,7 @@ async fn begin_shared_manager_turn(
 }
 
 struct Card {
+    investigation: bool,
     id: String,
     agent: String,
     name: String,
@@ -390,6 +391,7 @@ fn member(
         }
     }
     Ok(Card {
+        investigation: false,
         id: hash(format!("{}\0{}\0{assignment}", r.dispatch, r.round)),
         agent: field(entry, "agent_id", 128)?.into(),
         name: entry["agent_name"].as_str().unwrap_or("AI").into(),
@@ -405,6 +407,46 @@ fn member(
         changed,
     })
 }
+
+fn resume_allowed(root: &Value, batch: &Value) -> bool {
+    if batch["investigation_execution_id"]
+        .as_i64()
+        .is_some_and(|id| id > 0)
+    {
+        return crate::project_activity_comments::investigation_matches(root, batch);
+    }
+    !root["pending_reply"].is_object() && root["manager_reply_execution_id"].is_null()
+}
+
+#[test]
+fn only_investigation_may_resume_with_unchanged_confirmation() {
+    let waiting = json!({"pending_reply":{"question_id":3}});
+    let mut batch = json!({"investigation_execution_id":4,"investigation_question_id":3});
+    assert!(!resume_allowed(&waiting, &json!({})));
+    assert!(resume_allowed(&waiting, &batch));
+    let answered = json!({"manager_reply_execution_id":5});
+    assert!(!resume_allowed(&answered, &batch));
+    let mut admitted = json!({"manager_reply_execution_id":5,"manager_reply_comment_id":6,"manager_answer":{"execution_id":5,"comment_id":6,"question":{"question_id":3}}});
+    assert!(resume_allowed(&admitted, &batch));
+    batch["manager_reply_execution_id"] = json!(4);
+    batch["manager_reply_comment_id"] = json!(6);
+    assert!(resume_allowed(&admitted, &batch));
+    batch["manager_reply_comment_id"] = json!(7);
+    assert!(!resume_allowed(&admitted, &batch));
+    batch["manager_reply_comment_id"] = json!(6);
+    admitted["manager_answer"]["question"]["question_id"] = json!(2);
+    assert!(!resume_allowed(&admitted, &batch));
+    batch["manager_reply_execution_id"] = json!(2);
+    assert!(!resume_allowed(&waiting, &batch));
+    let mut restored = json!({"pending_reply":{"question_id":3,"after_comment_id":6}});
+    assert!(resume_allowed(&restored, &batch));
+    restored["pending_reply"]["question_id"] = json!(4);
+    assert!(!resume_allowed(&restored, &batch));
+    batch["investigation_question_id"] = Value::Null;
+    batch["manager_reply_execution_id"] = json!(5);
+    assert!(resume_allowed(&answered, &batch));
+}
+
 async fn resume(
     tx: &mut Tx,
     board: &Board<'_>,
@@ -419,17 +461,20 @@ async fn resume(
         &[&issue.cloud_project_id, r.issue, r.dispatch],
     );
     let (Json(meta),):(Json<Value>,)=tx.fetch_optional("SELECT metadata FROM project_chat_messages WHERE message_id=? AND message_type='coordination' AND status='active' FOR UPDATE",(root,)).await.map_err(internal)?.ok_or_else(denied)?;
-    if meta["last_batch"] != batch
-        || meta["pending_reply"].is_object()
-        || !meta["manager_reply_execution_id"].is_null()
-    {
-        return Err(Error::detail(
+    let conflict = || {
+        Error::detail(
             StatusCode::CONFLICT,
             "Manager resume does not match a finished round",
-        ));
+        )
+    };
+    if meta["last_batch"] != batch {
+        return Err(conflict());
     }
     let batch = load_batch(tx, &issue.cloud_project_id, r.issue, batch).await?;
     let data = &batch.metadata;
+    if !resume_allowed(&meta, data) {
+        return Err(conflict());
+    }
     if batch.agent != run.agent_id
         || data["activity_type"] != "manager_assignment"
         || data["dispatch_id"] != r.dispatch
@@ -463,6 +508,7 @@ async fn resume(
         .filter(|a| a.cloud_project_id == issue.cloud_project_id && a.status == "active")
         .ok_or_else(denied)?;
     Ok(Card {
+        investigation: data["investigation_execution_id"].is_i64(),
         id: manager_resume_id(r.dispatch, r.round),
         agent: run.agent_id.clone(),
         name: if agent.title.is_empty() {

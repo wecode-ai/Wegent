@@ -37,6 +37,20 @@ pub fn coordination_key(domain: &str, parts: &[&str]) -> String {
     format!("{:x}", Sha256::digest(key.as_bytes()))
 }
 
+/// Each signed manager reply has at most one progress and one final decision.
+pub fn manager_reply_decision_id(
+    project: &str,
+    issue: &str,
+    dispatch: &str,
+    execution: i64,
+    receipt: &str,
+) -> String {
+    coordination_key(
+        "manager_reply_decision",
+        &[project, issue, dispatch, &execution.to_string(), receipt],
+    )
+}
+
 pub fn current_dispatch(assigned: &Value, context: &Value) -> bool {
     if context["dispatch_protocol_version"] == 2 {
         if !current_dispatch_id(assigned).is_some_and(|id| context["dispatch_id"] == id) {

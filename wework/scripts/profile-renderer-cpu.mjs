@@ -17,6 +17,83 @@ export async function buildCpuSampler() {
   return sampler
 }
 
+// The idle marker identifies the actual renderer thread without probing the page
+// during input. Do not use another window if this one was replaced.
+export function sampleInputThread(pid, idleTrace) {
+  const tid = idleTrace?.traceEvents?.find(
+    event => event.pid === pid && event.name === 'wework-profile:idle-end'
+  )?.tid
+  if (![pid, tid].every(id => Number.isSafeInteger(id) && id > 0)) {
+    return { completed: { unavailable: true, reason: 'missing-idle-thread' } }
+  }
+  const request = run(
+    process.env.WEWORK_PROFILE_CPU_SAMPLER,
+    ['--input', String(pid), String(tid)],
+    {
+      timeout: 6000,
+    }
+  )
+  const completed = request
+    .then(({ stdout }) => ({
+      pid,
+      tid,
+      columns: [
+        'startUs',
+        'endUs',
+        'machRunState',
+        'priority',
+        'processFaults',
+        'processPageins',
+        'threadCpuNs',
+        'processCpuNs',
+        'processRunnableThreads',
+        'processContextSwitches',
+        'processPriority',
+        'hostBusyTicks',
+        'hostIdleTicks',
+      ],
+      samples: stdout
+        .trim()
+        .split('\n')
+        .map(row => JSON.parse(row)),
+    }))
+    .catch(error => ({
+      unavailable: true,
+      reason: 'input-sampling',
+      code: error.code ?? error.name,
+    }))
+  return { completed, stop: () => request.child.stdin?.destroy() }
+}
+
+// Only use samples wholly inside this task on the measured renderer thread.
+// Runnable snapshots do not prove continuous execution between observations.
+export function summarizeInputScheduling(input, task) {
+  if (!input?.samples || input.pid !== task.pid || input.tid !== task.tid) return null
+  const index = Object.fromEntries(input.columns.map((name, i) => [name, i]))
+  const rows = input.samples.filter(
+    row => row[index.startUs] >= task.ts && row[index.endUs] <= task.ts + task.dur
+  )
+  if (rows.length < 2) return null
+  const first = rows[0]
+  const last = rows.at(-1)
+  const delta = column => last[column] - first[column]
+  const busy = delta(index.hostBusyTicks)
+  const idle = delta(index.hostIdleTicks)
+  const validTicks =
+    first[index.hostBusyTicks] >= 0 && first[index.hostIdleTicks] >= 0 && busy >= 0 && idle >= 0
+  const runnable = rows.map(row => row[index.processRunnableThreads])
+  return {
+    samples: rows.length,
+    spanMs: delta(index.startUs) / 1000,
+    runnableSamples: rows.filter(row => row[index.machRunState] === 1).length,
+    processRunnableRange: [Math.min(...runnable), Math.max(...runnable)],
+    processContextSwitches: delta(index.processContextSwitches),
+    threadCpuMs: delta(index.threadCpuNs) / 1e6,
+    processCpuMs: delta(index.processCpuNs) / 1e6,
+    hostBusyPercent: validTicks && busy + idle > 0 ? (100 * busy) / (busy + idle) : null,
+  }
+}
+
 export function parseCpuCounters(stdout, rendererPids, executorPid) {
   const remaining = new Set([...rendererPids, executorPid])
   assert.equal(remaining.size, rendererPids.length + 1, 'Measured PIDs must be distinct')

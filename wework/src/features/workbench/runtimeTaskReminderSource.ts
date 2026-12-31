@@ -14,6 +14,7 @@ import {
 import { sendSystemNotification } from './runtimeTaskSystemNotifications'
 
 interface Input {
+  inSidebar: (key: string) => boolean
   runningProjectIssues?: RuntimeTaskReminderState['runningProjectIssues']
   items: RuntimeTaskReminderItem[]
   listedItems: RuntimeTaskReminderItem[]
@@ -88,6 +89,8 @@ export function createRuntimeTaskReminderSource(store: RuntimeTaskLifecycleStore
   let input: Input | undefined
   const markRuntimeTaskRead = (address: RuntimeTaskAddress) => store.markRead(address)
   let snapshot = { ...EMPTY_RUNTIME_TASK_REMINDERS, markRuntimeTaskRead }
+  let unreadSnapshot = { unreadTaskKeys: snapshot.unreadTaskKeys, taskUnreadCount: 0 }
+  let observedMembership: Input['inSidebar'] | undefined
   let previousUnread: ReadonlySet<string> = new Set()
   const notified = new Set<string>()
   const awaitingMetadata = new Map<string, WeworkNotificationPreferences>()
@@ -135,34 +138,37 @@ export function createRuntimeTaskReminderSource(store: RuntimeTaskLifecycleStore
   function publishSnapshot(
     current: Input,
     unreadTaskKeys: ReadonlySet<string>,
-    changedUnreadKeys: ReadonlySet<string>
+    changedUnreadKeys: ReadonlySet<string>,
+    taskUnreadCount: number
   ) {
     const { unreadMessageCounts, items, preferences, runningProjectIssues } = current
     const hasRunningTasks = store.getSidebarSnapshot().runningTaskKeys.size > 0
-    if (
-      unreadTaskKeys === snapshot.unreadTaskKeys &&
-      unreadMessageCounts === snapshot.unreadMessageCounts &&
-      items === snapshot.items &&
-      runningProjectIssues === snapshot.runningProjectIssues &&
-      preferences === snapshot.preferences &&
-      hasRunningTasks === snapshot.hasRunningTasks
-    )
-      return
     const unreadChanged = unreadTaskKeys !== snapshot.unreadTaskKeys
-    snapshot = projectRuntimeTaskReminders({
-      unreadTaskKeys,
-      unreadMessageCounts,
-      hasRunningTasks,
-      runningProjectIssues,
-      preferences,
-      items,
-      markRuntimeTaskRead,
-    })
-    current.publish?.(snapshot)
+    const sidebarChanged = unreadChanged || taskUnreadCount !== unreadSnapshot.taskUnreadCount
+    if (sidebarChanged) unreadSnapshot = { unreadTaskKeys, taskUnreadCount }
+    if (
+      unreadChanged ||
+      unreadMessageCounts !== snapshot.unreadMessageCounts ||
+      items !== snapshot.items ||
+      runningProjectIssues !== snapshot.runningProjectIssues ||
+      preferences !== snapshot.preferences ||
+      hasRunningTasks !== snapshot.hasRunningTasks
+    ) {
+      snapshot = projectRuntimeTaskReminders({
+        unreadTaskKeys,
+        unreadMessageCounts,
+        hasRunningTasks,
+        runningProjectIssues,
+        preferences,
+        items,
+        markRuntimeTaskRead,
+      })
+      current.publish?.(snapshot)
+    }
     if (unreadChanged) {
       for (const listener of unreadKeyListeners) listener(changedUnreadKeys)
-      for (const listener of listeners) listener()
     }
+    if (sidebarChanged) for (const listener of listeners) listener()
   }
   function reconcile() {
     if (!input || !listeners.size) return
@@ -231,7 +237,7 @@ export function createRuntimeTaskReminderSource(store: RuntimeTaskLifecycleStore
               store.markRead(item.address)
           }
         const unreadKeys = store.getSnapshot().unreadTaskKeys
-        const visibleUnread = new Set<string>()
+        const next = new Set<string>()
         if (unreadKeys.size)
           for (const key of unreadKeys) {
             const item = reminderItemsByKey(current.listedItems).get(key)
@@ -242,20 +248,36 @@ export function createRuntimeTaskReminderSource(store: RuntimeTaskLifecycleStore
               (current.notificationPreferences[runtimeTaskNotificationCategory(item)].in_app ||
                 standInOrigin(item))
             ) {
-              visibleUnread.add(item.key)
+              next.add(item.key)
             }
           }
-        const next = new Set([
-          ...[...unreadKeys].filter(key => visibleUnread.has(key)),
-          ...[...current.unreadMessageCounts].filter(([, count]) => count > 0).map(([key]) => key),
-        ])
+        for (const [key, count] of current.unreadMessageCounts) {
+          if (count > 0) next.add(key)
+        }
         const previous = snapshot.unreadTaskKeys
         const changedUnreadKeys = new Set<string>()
-        for (const key of next) if (!previous.has(key)) changedUnreadKeys.add(key)
-        if (next.size !== previous.size || changedUnreadKeys.size) {
-          for (const key of previous) if (!next.has(key)) changedUnreadKeys.add(key)
+        // Reuse the existing unread diff. With stable visibility only changed keys need a lookup.
+        const sameScope = observedMembership === current.inSidebar
+        let taskUnreadCount = sameScope ? unreadSnapshot.taskUnreadCount : 0
+        for (const key of next) {
+          const added = !previous.has(key)
+          if (added) changedUnreadKeys.add(key)
+          if ((added || !sameScope) && current.inSidebar(key)) taskUnreadCount++
         }
-        publishSnapshot(current, changedUnreadKeys.size ? next : previous, changedUnreadKeys)
+        if (next.size !== previous.size || changedUnreadKeys.size) {
+          for (const key of previous) {
+            if (next.has(key)) continue
+            changedUnreadKeys.add(key)
+            if (sameScope && current.inSidebar(key)) taskUnreadCount--
+          }
+        }
+        observedMembership = current.inSidebar
+        publishSnapshot(
+          current,
+          changedUnreadKeys.size ? next : previous,
+          changedUnreadKeys,
+          taskUnreadCount
+        )
       } while (pending && listeners.size)
     } finally {
       reconciling = false
@@ -263,6 +285,7 @@ export function createRuntimeTaskReminderSource(store: RuntimeTaskLifecycleStore
   }
   return {
     getSnapshot: () => snapshot.unreadTaskKeys,
+    getUnreadSnapshot: () => unreadSnapshot,
     subscribeKeyChanges(listener: (keys: ReadonlySet<string>) => void) {
       unreadKeyListeners.add(listener)
       return () => {

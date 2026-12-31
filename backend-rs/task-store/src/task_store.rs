@@ -60,8 +60,8 @@ pub use crate::task_store_edit::*;
 pub use crate::task_store_executor_reference::{
     AssistantExecutor, SubtaskPairInsert, consume_executor_reference,
     create_subtask_pair_with_executor_reference, create_subtask_pair_with_resolved_executor,
-    latest_assistant_executor_statement, resolve_executor_reference_on,
-    task_for_update_first_statement,
+    latest_assistant_executor_since_statement, latest_assistant_executor_statement,
+    resolve_executor_reference_on, task_for_update_first_statement,
 };
 pub use crate::task_store_project_count::{
     TaskStoreProjectCount, active_task_status_predicate, count_active_project_tasks_read,
@@ -105,6 +105,12 @@ impl<M: Mysql> TaskStore for DefaultTaskStore<M> {
     async fn get_regular_active_task(&self, task_id: i64) -> MysqlResult<Option<MysqlRow>> {
         self.mysql
             .fetch_optional(regular_active_task_statement(TASKS_TABLE), (task_id,))
+            .await
+    }
+
+    async fn regular_active_task_owner(&self, task_id: i64) -> MysqlResult<Option<i64>> {
+        self.mysql
+            .fetch_optional(regular_active_task_owner_statement(TASKS_TABLE), (task_id,))
             .await
     }
 

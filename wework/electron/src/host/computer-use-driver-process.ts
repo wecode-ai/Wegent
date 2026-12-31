@@ -8,10 +8,15 @@ import type {
   WindowStateOutput,
 } from '@trycua/cua-driver'
 import type { DriverRequest, DriverResponse } from './computer-use-driver-protocol.js'
+import type { DesktopWindow } from './computer-use-delivery.js'
+import type { PreviewFrame } from './computer-use-preview.js'
+import type { ApprovalRisk } from './computer-use-targets.js'
 
 const LIFECYCLE_TIMEOUT_MS = 10_000
 const CANCELLATION_TIMEOUT_MS = 5_000
-type Result = string | ToolResult | ListWindowsOutput | WindowStateOutput | undefined
+type Result = string | ToolResult | ListWindowsOutput | WindowStateOutput | PreviewFrame | undefined
+type Authorize = (tool: string, pids: number[], risk?: ApprovalRisk) => Promise<void>
+type TargetListener = (target?: DesktopWindow) => void
 
 // Native AX calls against this app must cross a process boundary so AppKit
 // dispatches them on the app's main thread instead of the driver's Rust worker.
@@ -22,17 +27,39 @@ export class ComputerUseDriverProcess {
   private readonly exited: Promise<void>
   private readonly pending = new Map<
     number,
-    { resolve: (result: Result) => void; reject: (error: Error) => void }
+    {
+      resolve: (result: Result) => void
+      reject: (error: Error) => void
+      onTarget?: TargetListener
+      authorize?: Authorize
+    }
   >()
 
   /** Bind generation-scoped replies and observe native worker termination. */
   private constructor(
     private readonly child: ChildProcess,
-    private readonly onExit: (error: Error) => void
+    private readonly onExit?: (error: Error) => void
   ) {
     child.on('message', (message: DriverResponse) => {
       const pending = this.pending.get(message.id)
       if (!pending) return
+      if ('event' in message) {
+        if (message.event === 'target') pending.onTarget?.(message.target)
+        else if (message.event === 'authorize') {
+          const { id, sequence, tool, pids } = message
+          const reply = (allowed: boolean, error?: string) => {
+            if (!this.stopped && this.pending.get(id) === pending)
+              this.send({ id, method: 'decision', sequence, allowed, error })
+          }
+          if (!pending.authorize) reply(false)
+          else
+            void pending.authorize(tool, pids, message.risk).then(
+              () => reply(true),
+              error => reply(false, error instanceof Error ? error.message : 'App access denied')
+            )
+        }
+        return
+      }
       this.pending.delete(message.id)
       if (message.ok) pending.resolve(message.result)
       else pending.reject(new Error(message.error))
@@ -54,7 +81,53 @@ export class ComputerUseDriverProcess {
 
   /** Start a host-owned native process and wait until its driver is ready. */
   static async create(onExit: (error: Error) => void): Promise<ComputerUseDriverProcess> {
-    const execPath = (process as NodeJS.Process & { helperExecPath: string }).helperExecPath
+    const driver = this.spawn(false, onExit)
+    try {
+      await driver.lifecycle('start')
+      return driver
+    } catch (error) {
+      driver.stopped = true
+      driver.child.kill('SIGKILL')
+      await driver.exited
+      throw error
+    }
+  }
+
+  /** Only the explicit Settings check may raise the macOS direct capture alert.
+   * Its short-lived worker never serves MCP requests or returns pixels to the UI. */
+  static async verifyPreview(target: () => DesktopWindow, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted()
+    const probe = this.spawn(true)
+    // This worker has no writes or shared state to drain. Bound startup,
+    // capture and teardown together, including cancellation before readiness.
+    const terminate = () => {
+      probe.stopped = true
+      probe.child.kill('SIGKILL')
+    }
+    signal.addEventListener('abort', terminate, { once: true })
+    try {
+      await probe.lifecycle('start')
+      signal.throwIfAborted()
+      const frame = await probe.preview(target())
+      signal.throwIfAborted()
+      if (!frame) throw new Error('Window preview unavailable')
+    } finally {
+      signal.removeEventListener('abort', terminate)
+      if (!probe.stopped) terminate()
+      await probe.exited
+    }
+  }
+
+  private static spawn(
+    allowCaptureAlert: boolean,
+    onExit?: (error: Error) => void
+  ): ComputerUseDriverProcess {
+    // Cua checks the enclosing .app of the worker executable. The nested macOS
+    // Helper is a different bundle from the one the user approved.
+    const execPath =
+      process.platform === 'darwin'
+        ? process.execPath
+        : (process as NodeJS.Process & { helperExecPath: string }).helperExecPath
     if (!execPath) throw new Error('Electron Node helper is unavailable')
     const child = fork(
       fileURLToPath(new URL('./computer-use-driver-worker.js', import.meta.url)),
@@ -62,21 +135,17 @@ export class ComputerUseDriverProcess {
       {
         execPath,
         execArgv: [],
-        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+        env: {
+          ...process.env,
+          ELECTRON_RUN_AS_NODE: '1',
+          CUA_DRIVER_ALLOW_BRIEF_FOREGROUND: '0',
+          CUA_DRIVER_ALLOW_CAPTURE_CONSENT_ALERT: allowCaptureAlert ? '1' : '0',
+        },
         stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
         serialization: 'advanced',
       }
     )
-    const driver = new ComputerUseDriverProcess(child, onExit)
-    try {
-      await driver.lifecycle('start')
-      return driver
-    } catch (error) {
-      driver.stopped = true
-      child.kill('SIGKILL')
-      await driver.exited
-      throw error
-    }
+    return new ComputerUseDriverProcess(child, onExit)
   }
 
   /** Read the SDK catalog without maintaining a second tool registry. */
@@ -103,15 +172,36 @@ export class ComputerUseDriverProcess {
     })) as WindowStateOutput
   }
 
+  async preview(target: DesktopWindow, signal?: AbortSignal): Promise<PreviewFrame | undefined> {
+    return (await this.requestWithSignal(
+      { id: ++this.nextId, method: 'preview', target },
+      signal
+    )) as PreviewFrame | undefined
+  }
+
   /** Forward cancellation to this request and await the native call's result. */
   async callTool(
     name: string,
     argumentsJson: string,
-    options?: { signal?: AbortSignal }
+    options?: {
+      signal?: AbortSignal
+      backgroundOnly?: boolean
+      onTarget?: TargetListener
+      authorize?: Authorize
+    }
   ): Promise<ToolResult> {
     return (await this.requestWithSignal(
-      { id: ++this.nextId, method: 'callTool', name, argumentsJson },
-      options?.signal
+      {
+        id: ++this.nextId,
+        method: 'callTool',
+        name,
+        argumentsJson,
+        backgroundOnly: options?.backgroundOnly !== false,
+        preview: Boolean(options?.onTarget),
+      },
+      options?.signal,
+      options?.onTarget,
+      options?.authorize
     )) as ToolResult
   }
 
@@ -120,7 +210,12 @@ export class ComputerUseDriverProcess {
   }
 
   /** A blocked native worker must not keep cancellation pending indefinitely. */
-  private async requestWithSignal(message: DriverRequest, signal?: AbortSignal): Promise<Result> {
+  private async requestWithSignal(
+    message: DriverRequest,
+    signal?: AbortSignal,
+    onTarget?: TargetListener,
+    authorize?: Authorize
+  ): Promise<Result> {
     signal?.throwIfAborted()
     let cancellationTimer: ReturnType<typeof setTimeout> | undefined
     const abort = () => {
@@ -135,7 +230,7 @@ export class ComputerUseDriverProcess {
     }
     signal?.addEventListener('abort', abort, { once: true })
     try {
-      return await this.request(message)
+      return await this.request(message, onTarget, authorize)
     } finally {
       clearTimeout(cancellationTimer)
       signal?.removeEventListener('abort', abort)
@@ -173,13 +268,17 @@ export class ComputerUseDriverProcess {
   }
 
   /** Correlate a trusted worker reply with its caller within this generation. */
-  private request(message: DriverRequest): Promise<Result> {
+  private request(
+    message: DriverRequest,
+    onTarget?: TargetListener,
+    authorize?: Authorize
+  ): Promise<Result> {
     if (this.failure) return Promise.reject(this.failure)
     if (this.stopped && message.method !== 'shutdown') {
       return Promise.reject(new Error('Computer use driver is stopped'))
     }
     return new Promise((resolve, reject) => {
-      this.pending.set(message.id, { resolve, reject })
+      this.pending.set(message.id, { resolve, reject, onTarget, authorize })
       this.send(message)
     })
   }
@@ -204,6 +303,6 @@ export class ComputerUseDriverProcess {
     this.failure = error
     for (const pending of this.pending.values()) pending.reject(error)
     this.pending.clear()
-    if (!this.stopped) this.onExit(error)
+    if (!this.stopped) this.onExit?.(error)
   }
 }

@@ -59,6 +59,9 @@ select_shared_boundary_checkpoints() {
 select_shared_feature_checkpoints() {
   local path="$1"
   case "$path" in
+    wework/e2e/desktop/modules/cloud-checkpoint-flows.mjs)
+      select_target "cloud:cloud-project-creation"
+      ;;
     executor/src/agents/codex* | executor/crates/model-proxy/* | backend-rs/responses-*/*)
       select_target "core:codex-responses-continuation"
       select_target "core:codex-cloud-config-recovery"

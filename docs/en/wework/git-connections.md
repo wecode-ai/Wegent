@@ -87,6 +87,8 @@ Missing CLIs, required login, insufficient permissions, rate limits, network err
 
 Native read endpoints, providers, activation boundaries and UI tests cover CLI sources. Live GitLab integration remains unverified. Real-account checks and internal protocol integration are reported separately.
 
+The GitHub merge wait in `conversation-event-wakeup` is a protocol integration test. For this scenario only, a local service may simulate GitHub REST and GraphQL responses in addition to model inference. This makes failure, recovery, conflict and review changes reproducible on one PR. Electron, Codex, `gh`, the collector, Executor and SQLite run normally. The test creates or modifies no real PR and does not verify compatibility with live GitHub.
+
 The stand-in-git protocol integration retains real Backend, Redis and Executor signature, deduplication, collection and acknowledgement checks for the underlying Webhook capability. Its APIs remain available internally; the current connection UI exposes no setup entry and new CLI sources do not use them.
 
 The readonly extension using the execution device's native GitHub login verifies selected-repository activity GET and saving a CLI repository source without creating a cloud receiver. It also verifies readonly tools and native rejection of a write in the underlying protocol work conversation. Enable it explicitly with WEWORK_GIT_READONLY_REPOSITORY=owner/repository in the same checkpoint. Real gh permits only identity, the selected repository and its activity GETs, plus version queries. Test data and code workspaces remain isolated without copying credentials. Real personal activity reads, newly triggered platform events and successful external writes remain unverified.

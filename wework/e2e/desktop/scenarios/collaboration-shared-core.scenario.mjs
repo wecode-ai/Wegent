@@ -1,3 +1,5 @@
+import { assertSidebarNavigation } from '../modules/workbench-navigation.mjs'
+import { verifySplitFrame } from '../modules/layout-metrics.mjs'
 import { showAllCollaborationIssues } from '../modules/collaboration-board-flows.mjs'
 import {
   clickControlWithMouse,
@@ -174,15 +176,40 @@ async function verifySharedDesktopLayout(control) {
   const taskHandle = `${taskSidebar} [data-testid="sidebar-resize-handle"]`
   const header = '[data-testid="chrome-titlebar"]'
   const boardCollapse = `${header} [data-testid="collapse-sidebar-button"]`
-  const boardSearch = `${header} [data-testid="collaboration-issue-search-open"]`
+  const navigation = `${boardSidebar} [data-testid="desktop-view-navigation"]`
+  const rowIds = [
+    'workspace-rail-brand',
+    'workbench-launcher',
+    'collaboration-issue-search-open',
+    'sidebar-more-tools',
+    'desktop-views',
+    'collaboration-primary-create-issue',
+  ]
+  const rowSelectors = rowIds.map(id => `${navigation} [data-testid="${id}"]`)
+  rowSelectors.push(`${rowSelectors.at(-1)} > span`)
+  const [, , boardSearch] = rowSelectors
   const verifyBoardAlignment = async () => {
     await control.command('waitFor', boardCollapse, { visible: true, timeoutMs: 3000 })
     await control.command('waitFor', boardSearch, { visible: true, timeoutMs: 3000 })
     const sidebarBounds = await metrics(boardSidebar)
     const mainBounds = await metrics(frame)
     const collapseBounds = await metrics(boardCollapse)
-    const searchBounds = await metrics(boardSearch)
+    const controls = JSON.parse(
+      await control.command('getElementMetrics', rowSelectors.join(', '), {
+        value: 'includeText',
+      })
+    )
+    assert.deepEqual(
+      controls.slice(0, -1).map(item => item.testId),
+      rowIds,
+      'Expected one ordered Collaboration sidebar header, view strip and create action'
+    )
+    const [brand, launcher, search, more, views, create, label] = controls
+    assertSidebarNavigation(brand, launcher, search, more, views, create, label)
     const homeBounds = await metrics(`${boardSidebar} [data-testid="collaboration-primary-home"]`)
+    assert.equal(create.left, homeBounds.left, 'Align New issue with My work')
+    assert.equal(homeBounds.top, create.bottom, 'Place My work directly below New issue')
+    assert.equal(homeBounds.height, 32, 'Keep My work on a single sidebar row')
     assert.equal(
       await style(`${ACTIVE_WORKBENCH_SELECTOR} .collaboration-platform-app`, 'display'),
       'flex'
@@ -196,21 +223,28 @@ async function verifySharedDesktopLayout(control) {
       'The collapse button must be inside the sidebar header'
     )
     assert.ok(
-      collapseBounds.right <= searchBounds.left + 1,
-      'The collapse button must appear before the search button'
+      collapseBounds.right <= search.left &&
+        collapseBounds.bottom <= Math.min(brand.top, search.top),
+      'Keep the sidebar title and search below the window controls'
     )
+    assert.equal(sidebarBounds.right - more.right, 10, 'Keep the sidebar toolbar inset')
     assert.ok(
-      searchBounds.left >= sidebarBounds.left && searchBounds.right < sidebarBounds.right,
-      'The search button must be inside the sidebar header'
+      create.left >= sidebarBounds.left && more.right < sidebarBounds.right,
+      'The action row must fit inside the Collaboration sidebar'
     )
     assert.ok(
       homeBounds.right < sidebarBounds.right,
       'The navigation row must retain its right inset'
     )
     assert.equal(
-      Number(await control.command('getElementCount', `${boardCollapse}, ${boardSearch}`)),
+      Number(
+        await control.command(
+          'getElementCount',
+          `${boardCollapse}, :is(${header}, ${ACTIVE_WORKBENCH_SELECTOR}) [data-testid="collaboration-issue-search-open"]`
+        )
+      ),
       2,
-      'The Collaboration header should contain the collapse and search actions'
+      'Collaboration must expose exactly one collapse button and one issue search button'
     )
   }
   const initial = await metrics(boardSidebar)
@@ -224,7 +258,7 @@ async function verifySharedDesktopLayout(control) {
   await control.command('nativePress', boardHandle, { key: 'ArrowLeft' })
   await waitForWidth(boardSidebar, boardWidth)
   await verifyBoardAlignment()
-  assert.equal(await style(frame, 'border-top-left-radius'), '16px')
+  await verifySplitFrame(control, frame)
   assert.equal(
     await style(
       `${boardSidebar} [data-testid="collaboration-platform-sidebar"]`,
@@ -238,7 +272,7 @@ async function verifySharedDesktopLayout(control) {
   await control.command('waitFor', taskSidebar, { visible: true, timeoutMs: 3000 })
   await waitForWidth(taskSidebar, boardWidth)
   await control.command('waitFor', frame, { visible: true, timeoutMs: 3000 })
-  assert.equal(await style(frame, 'border-top-left-radius'), '16px')
+  await verifySplitFrame(control, frame)
   assert.equal(await style(frame, 'box-shadow'), boardShadow)
   const maximum = Number(
     await control.command('getAttribute', taskHandle, { value: 'aria-valuemax' })
@@ -1375,16 +1409,17 @@ export function createDesktopScenario({
         await control.command('waitFor', scoped('[data-testid="work-item-new-task-chat-panel"]'), {
           timeoutMs: uiTimeoutMs,
         })
-        await control.command(
-          'waitFor',
-          scoped(
-            '[data-testid="work-item-new-task-chat-panel"] [data-composer-reference-kind="issue"]'
-          ),
-          {
-            text: ISSUE_TITLE,
-            timeoutMs: uiTimeoutMs,
-          }
+        const issueHref = `wework-issue://${encodeURIComponent(project.id)}/${encodeURIComponent(issue.id)}`
+        const issueChip = scoped(
+          `[data-testid="work-item-new-task-chat-panel"] [data-composer-reference-kind="issue"][data-composer-skill-reference$="](${issueHref})"]`
         )
+        // The chip renders its label in segments. A page's innerText can insert
+        // a line break inside the issue key, so check the visible chip itself.
+        await control.command('waitFor', issueChip, {
+          visible: true,
+          text: `${issue.id} · ${ISSUE_TITLE}`,
+          timeoutMs: uiTimeoutMs,
+        })
         await control.command(
           'waitFor',
           scoped(
@@ -1396,10 +1431,8 @@ export function createDesktopScenario({
         )
         const bridgeSnapshot = await snapshot(control)
         assert.ok(
-          bridgeSnapshot.text.includes(project.name) &&
-            bridgeSnapshot.text.includes(issue.id) &&
-            bridgeSnapshot.text.includes(ISSUE_TITLE),
-          'The Wework local Task bridge did not retain the Project and Issue context'
+          bridgeSnapshot.text.includes(project.name),
+          'The Wework local Task bridge did not retain the Project name'
         )
         await capture(control, 'collaboration-shared-core-07-local-task-bridge.png')
 

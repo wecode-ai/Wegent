@@ -4,6 +4,7 @@
 
 import { useCallback, useMemo, useState } from "react";
 import { hasTooManyTags } from "../tagging";
+import type { CollaborationTranslate } from '../i18n'
 import type { IssueParticipationSource } from '../issueParticipation'
 import {
   buildStandardCloudBoardBreadcrumb,
@@ -245,7 +246,8 @@ export function createStandardCloudBoardColumns<
         type: "tag" as const,
         dotClass: getDotClass(groupBy, tag),
         groupValue: tag,
-        key: `tag-${tag}`,
+        // The empty lane owns tag-untagged. Use a distinct namespace for its literal namesake.
+        key: tag === 'untagged' ? `tag:${tag}` : `tag-${tag}`,
         label: tag,
         status: "",
       })),
@@ -787,12 +789,10 @@ export function useStandardCloudBoardController<
   const [lastMove, setLastMove] = useState<{
     itemId: string;
     columnKey: string;
+    groupBy: ProjectBoardGroupBy
     scope?: string;
   } | null>(null);
-  const [moveError, setMoveError] = useState<{
-    message: string;
-    scope?: string;
-  } | null>(null);
+  const [moveError, setMoveError] = useState<{ message: string; scope?: string } | null>(null)
   const [uncontrolledCurrentParentId, setUncontrolledCurrentParentId] =
     useState<string | null>(null);
   const currentParentId =
@@ -864,6 +864,7 @@ export function useStandardCloudBoardController<
               setLastMove({
                 itemId,
                 columnKey: column.key,
+                groupBy: boardState.groupBy,
                 scope: stateOptions.viewScope,
               });
           })
@@ -939,7 +940,8 @@ export function useStandardCloudBoardController<
     return indexBoardHierarchy(visible)
   }, [items, view, tagFilter, currentUserId])
   const { groupBy, groupFilter, query } = boardState
-  const selectedColumn = groupFilter ? columns.find(column => column.key === groupFilter) : null
+  const columnByKey = useMemo(() => new Map(columns.map(column => [column.key, column])), [columns])
+  const selectedColumn = groupFilter ? columnByKey.get(groupFilter) : null
   const { layer, hiddenByColumn } = useMemo(() => {
     const search = query.trim().toLocaleLowerCase()
     if (!search && !groupFilter) return { layer: hierarchy.layer(currentParentId), hiddenByColumn: 0 }
@@ -978,7 +980,15 @@ export function useStandardCloudBoardController<
     activeDragItemId,
     activeSourceColumnKey,
     setActiveSourceColumnKey,
-    lastMove: lastMove?.scope === stateOptions.viewScope ? lastMove : null,
+    getDropFeedback(translate: CollaborationTranslate, title: (item: T) => string) {
+      if (!lastMove || lastMove.scope !== stateOptions.viewScope || lastMove.groupBy !== groupBy) return null
+      const { itemId, columnKey } = lastMove
+      const item = byId.get(itemId)
+      const column = columnByKey.get(columnKey)
+      if (!item || !column || !matchesStandardCloudBoardColumn(item, column, groupBy, extensions)) return null
+      const message = translate('todo.board_drop_success', undefined, { title: title(item), action: column.label })
+      return { itemId, columnKey, message }
+    },
     moveError:
       moveError?.scope === stateOptions.viewScope
         ? (moveError?.message ?? null)

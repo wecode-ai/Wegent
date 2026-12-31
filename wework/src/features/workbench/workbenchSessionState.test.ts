@@ -31,7 +31,7 @@ test('restores and persists the active blank chat scope', () => {
   expect(onStandaloneChatKeyChange).toHaveBeenCalledWith(5)
 })
 
-test('isolates point snapshot and supervisor updates from unrelated task lifecycle state', () => {
+test('isolates single-task changes from unrelated task lifecycle state', () => {
   const store = new RuntimeTaskLifecycleStore('workbench-point-update')
   const session = createWorkbenchSessionState(LOCAL_USER, store, true)
   const address = { deviceId: 'local-installation', taskId: 'selected-task' }
@@ -98,6 +98,87 @@ test('isolates point snapshot and supervisor updates from unrelated task lifecyc
 
   expect(session.getSnapshot().state.runtimeWork?.chats[0].tasks[0].supervisor).toBeNull()
   expect(store.getTask(otherAddress)?.task?.title).toBe('Live title')
+  const creating = {
+    ...pointTask,
+    taskId: 'new-task',
+    status: 'creating',
+    running: true,
+    title: 'New task',
+    optimistic: true,
+  }
+  const creatingAddress = { ...remoteAddress, taskId: creating.taskId }
+  store.sendRequested(creatingAddress)
+  session.dispatch({
+    type: 'runtime_task_optimistic_upserted',
+    project: null,
+    workspace: inventory!.chats[0],
+    task: creating,
+  })
+  expect(store.getTask(creatingAddress)?.task).toMatchObject({
+    status: 'creating',
+    title: 'New task',
+  })
+  expect(store.getTask(otherAddress)?.task?.title).toBe('Live title')
+  session.setLifecycleEnabled(false)
+  store.sendRejected(creatingAddress)
+  const failed = { ...creating, status: 'failed', running: false, error: 'Offline' }
+  session.dispatch({
+    type: 'runtime_task_optimistic_upserted',
+    project: null,
+    workspace: inventory!.chats[0],
+    task: failed,
+  })
+  expect(store.getTask(creatingAddress)?.derived.isBusy).toBe(false)
+  expect(session.setLifecycleEnabled(true)).toBe(true)
+  session.dispatch({ type: 'runtime_work_load_failed', error: 'Offline' })
+  expect(session.getSnapshot().state.runtimeWork?.chats[0].tasks[0]).toMatchObject(failed)
+  expect(store.getTask(creatingAddress)).toMatchObject({
+    task: failed,
+    derived: { isBusy: false },
+  })
+  expect(store.getTask(otherAddress)?.task?.title).toBe('Live title')
+  session.dispatch({
+    type: 'runtime_task_optimistic_removed',
+    address: { ...address, taskId: creating.taskId },
+  })
+  expect(store.getTask(otherAddress)?.task?.title).toBe('Live title')
+  session.setLifecycleEnabled(false)
+  const confirmed = { ...pointTask, taskId: creating.taskId, title: 'Confirmed', running: true }
+  store.syncRuntimeTask(creatingAddress, confirmed)
+  session.dispatch({
+    type: 'runtime_task_optimistic_upserted',
+    project: null,
+    workspace: inventory!.chats[0],
+    task: creating,
+  })
+  expect(session.setLifecycleEnabled(true)).toBe(true)
+  expect(store.getTask(creatingAddress)?.task).toMatchObject(confirmed)
+  expect(store.getTask(otherAddress)?.task?.title).toBe('Live title')
+
+  session.setLifecycleEnabled(false)
+  session.dispatch({ type: 'runtime_work_refreshed', runtimeWork: inventory! })
+  store.syncRuntimeTask(otherAddress, { ...task, taskId: 'other-task', title: 'Updated elsewhere' })
+  session.dispatch({ type: 'runtime_work_refreshed', runtimeWork: inventory! })
+  session.setLifecycleEnabled(true)
+  expect(store.getTask(otherAddress)?.task?.title).toBe('Updated elsewhere')
+
+  session.dispatch({ type: 'runtime_work_load_started' })
+  session.setLifecycleEnabled(false)
+  store.syncRuntimeTask(otherAddress, { ...task, taskId: 'other-task', title: 'During read' })
+  session.dispatch({ type: 'runtime_work_refreshed', runtimeWork: inventory! })
+  expect(session.setLifecycleEnabled(true)).toBe(true)
+  expect(store.getTask(otherAddress)?.task?.title).toBe('During read')
+  session.dispatch({
+    type: 'runtime_work_refreshed',
+    runtimeWork: inventory!,
+    projectionOnly: true,
+  })
+  expect(store.getTask(otherAddress)?.task?.title).toBe('During read')
+
+  session.dispatch({ type: 'runtime_work_load_started' })
+  session.setLifecycleEnabled(false)
+  store.syncRuntimeTask(otherAddress, { ...task, taskId: 'other-task', title: 'Before return' })
+  expect(session.setLifecycleEnabled(true)).toBe(true)
   session.dispose()
 })
 

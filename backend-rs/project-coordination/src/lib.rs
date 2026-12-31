@@ -176,16 +176,6 @@ pub fn routes(
     brz_http_server::handlers!(state, mysql, attachment_http; group = project_coordination)
 }
 
-/// Registered paths and method bits used by the gateway ownership tests.
-pub fn registered_routes() -> Vec<(&'static str, u16)> {
-    brz_http_server::__private::inventory::iter::<__http_registry_project_coordination::Entry>
-        .into_iter()
-        .flat_map(|entry| {
-            (entry.0.routes)()
-                .iter()
-                .map(|route| (route.path, route.methods))
-        })
-        .collect()
-}
+wegent_http_compat::define_registered_routes!(__http_registry_project_coordination);
 
 use wegent_http_compat::validation::query_bool;

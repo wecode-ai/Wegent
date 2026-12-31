@@ -1,5 +1,6 @@
 //! Validate and attach one durable wait to the current conversation.
 use super::*;
+use workbench_control::event_arguments::Step::Subscribe;
 
 /// Cloud registrations are immutable. A reused client key must not transfer
 /// an old decision to a different manager turn or an unprivileged session.
@@ -99,14 +100,29 @@ impl RuntimeWorkRpcHandler {
         records: &serde_json::Map<String, Value>,
         args: &Value,
         key: &str,
-        filter: Value,
+        mut filter: Value,
     ) -> Result<Value, AppIpcError> {
         let task = &link.local_task_id;
         let id = self.subscription_id(task, key);
+        let timer = args["source"]["providerId"] == timer::ID;
+        let ci_binding = (!timer).then(|| ci::binding(link)).flatten();
+        let manager = super::super::super::manager_event::binding(link, &context.request);
+        let same_manager = |record: &Value| record.get("manager_binding") == manager.as_ref();
+        let renewal = if args["git_wait"] == "merge" {
+            merge_failure::renew(
+                self,
+                link,
+                ci_binding.as_ref(),
+                manager.as_ref(),
+                &args["source"],
+                &mut filter,
+            )?
+        } else {
+            None
+        };
         validate_filter(&filter)?;
         let mut intent = json!({"source":args["source"],"match":filter,
             "continuation":args["continuation"],"wait_for_event":args["wait_for_event"].as_bool().unwrap_or(false)});
-        let timer = args["source"]["providerId"] == timer::ID;
         let seconds = if timer {
             timer::duration(args, &intent["match"])?
         } else {
@@ -120,11 +136,11 @@ impl RuntimeWorkRpcHandler {
         if matches!(args["git_wait"].as_str(), Some("checks" | "merge")) {
             intent["source"]["observeCurrentStatus"] = json!(true);
         } else if intent["source"].get("observeCurrentStatus").is_some() {
-            return Err(invalid("Current Git status observation requires git_wait"));
+            return Err(Subscribe.error(
+                "source.observeCurrentStatus",
+                "omit this field, set git_wait on the subscription",
+            ));
         }
-        let ci_binding = (!timer).then(|| ci::binding(link)).flatten();
-        let manager = super::super::super::manager_event::binding(link, &context.request);
-        let same_manager = |record: &Value| record.get("manager_binding") == manager.as_ref();
         let mut migrated_key = None;
         let merge = args["git_wait"] == "merge";
         if let Some(record) = records.get(&id) {
@@ -140,8 +156,9 @@ impl RuntimeWorkRpcHandler {
                         &previous_intent,
                     ))
             {
-                return Err(invalid(
-                    "subscription_key already belongs to different subscription arguments",
+                return Err(Subscribe.error(
+                    "subscription_key",
+                    "already bound to different arguments, use a fresh key for a new wait",
                 ));
             }
             session::validate(record, link)?;
@@ -192,14 +209,15 @@ impl RuntimeWorkRpcHandler {
         let key = migrated_key.as_deref().unwrap_or(key);
         let id = self.subscription_id(task, key);
         if args["continuation"].as_str().unwrap().len() > 16_384 {
-            return Err(invalid("Continuation exceeds 16384 bytes"));
+            return Err(Subscribe.error("continuation", "expected at most 16384 bytes"));
         }
         let session = session::binding(link)?;
         let mut source = intent["source"].clone();
         for field in ["providerId", "profile", "kind", "id", "name"] {
             if source[field].as_str().is_none_or(|v| v.trim().is_empty()) {
-                return Err(invalid(
-                    "Use an exact discovered connection resource as source",
+                return Err(Subscribe.error(
+                    &format!("source.{field}"),
+                    "expected the non-empty string from discovery",
                 ));
             }
         }
@@ -325,6 +343,7 @@ impl RuntimeWorkRpcHandler {
             record["status"] = json!("preparing");
         }
         self.save_event_subscription_replacing(&id, &record, &superseded)?;
+        drop(renewal);
         for old_id in superseded {
             self.remove_queued_event_continuation(old_id, &records[old_id])
                 .await?;

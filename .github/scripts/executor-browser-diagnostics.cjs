@@ -1,0 +1,136 @@
+// Observe the browser process without logging launch arguments or raw browser stderr.
+const { subscribe } = require("node:diagnostics_channel");
+const { readFileSync } = require("node:fs");
+const { basename } = require("node:path");
+
+function counters(file) {
+  try {
+    return readFileSync("/sys/fs/cgroup/" + file, "utf8")
+      .split("\n")
+      .filter((line) => /^(oom|oom_kill|max) [0-9]+$/.test(line))
+      .join(", ");
+  } catch {
+    return "unavailable";
+  }
+}
+
+// Chromium's suffix may include page text, URLs or credentials. Match only
+// native headers, then classify the rest without printing it.
+function nativeMarker(line, browserPid) {
+  const match =
+    /^\[(?:(\d{1,10}):\d{1,10}:)?\d{4}\/\d{6}(?:\.\d+)?:(FATAL|ERROR):(?:[a-z0-9_.-]+\/)*([a-z0-9_]{1,80}\.(?:cc|cpp|c|h|mm))(?::(\d{1,8})|\((\d{1,8})\))\]/.exec(
+      line,
+    );
+  if (!match) return;
+  const [, pid, level, file, colon, parens] = match;
+  const category =
+    [
+      ["out-of-space", "No space left on device"],
+      ["out-of-memory", "Cannot allocate memory"],
+      ["file-limit", "Too many open files"],
+      ["resource-limit", "Resource temporarily unavailable"],
+      ["check-failed", "Check failed:"],
+    ].find(([, text]) => line.includes(text))?.[0] ?? "unclassified";
+  const browser = pid === browserPid;
+  if (level === "ERROR") {
+    const origin = !pid ? "unknown" : browser ? "browser" : "other";
+    return {
+      level,
+      browser,
+      classified: category !== "unclassified",
+      label: "origin=" + origin + " reason=" + category,
+    };
+  }
+  return {
+    browser,
+    level,
+    label: `pid=${pid ?? "unknown"} source=${file}:${colon ?? parens} reason=${category}`,
+  };
+}
+
+function observeStderr(child) {
+  if (!child.stderr) return;
+  const browserPid = String(child.pid);
+  const counts = { bytes: 0, lines: 0, truncated: 0, v8Fatal: 0, signals: 0 };
+  const markers = { FATAL: undefined, ERROR: undefined };
+  let prefix = "";
+  let truncated = false;
+  function finishLine() {
+    counts.lines++;
+    if (truncated) counts.truncated++;
+    if (/^# Fatal error\b/.test(prefix)) counts.v8Fatal++;
+    if (/^Received signal \d+\b/.test(prefix)) counts.signals++;
+    const marker = nativeMarker(prefix, browserPid);
+    if (marker) {
+      // Subprocesses share stderr. Prefer the browser's own marker.
+      const previous = markers[marker.level];
+      if (
+        !previous ||
+        (!previous.browser && marker.browser) ||
+        (marker.browser === previous.browser && !previous.classified && marker.classified)
+      ) {
+        markers[marker.level] = marker;
+      }
+    }
+    prefix = "";
+    truncated = false;
+  }
+  child.stderr.on("data", (chunk) => {
+    counts.bytes += chunk.length;
+    // Native prefixes are ASCII. One character per byte keeps the cap and
+    // truncation counts independent of how UTF-8 sequences were split.
+    const data = chunk.toString("latin1");
+    for (let start = 0; start < data.length; ) {
+      const newline = data.indexOf("\n", start);
+      const end = newline < 0 ? data.length : newline;
+      const limit = start + 512 - prefix.length;
+      if (end > limit) truncated = true;
+      prefix += data.slice(start, Math.min(end, limit));
+      if (newline < 0) break;
+      finishLine();
+      start = newline + 1;
+    }
+  });
+  // The last stderr bytes may arrive after the process exit event.
+  child.once("close", (code, signal) => {
+    if (code === 0 && !signal) return;
+    if (prefix) finishLine();
+    console.error(
+      "[executor-browser]",
+      basename(child.spawnfile),
+      child.pid,
+      markers.FATAL?.label ?? "no-fatal-marker",
+      "error-marker",
+      markers.ERROR?.label ?? "none",
+      JSON.stringify(counts),
+    );
+  });
+}
+
+subscribe("child_process", ({ process: child }) => {
+  child.once("spawn", () => {
+    if (
+      !/^(chrome|chromium|chrome-headless-shell|chrome_headless_shell|headless_shell)$/.test(
+        basename(child.spawnfile),
+      )
+    )
+      return;
+    const report = (event) => {
+      console.error(
+        "[executor-browser]",
+        new Date().toISOString(),
+        child.pid,
+        event,
+        "memory.events",
+        counters("memory.events"),
+        "pids.events",
+        counters("pids.events"),
+      );
+    };
+    report("started");
+    observeStderr(child);
+    child.once("exit", (code, signal) =>
+      report(`exit=${code} signal=${signal}`),
+    );
+  });
+});

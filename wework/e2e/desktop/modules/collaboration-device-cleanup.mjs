@@ -1,3 +1,4 @@
+import { selectDesktopView } from './workbench-navigation.mjs'
 import { openCollaborationCatalog } from './collaboration-sidebar-navigation.mjs'
 import assert from 'node:assert/strict'
 import { REMOTE_DOCKER_DEVICE_ID } from './shared.mjs'
@@ -129,7 +130,7 @@ export async function verifyCollaborationDeviceCleanup({
   await control.command('clickWhenEnabled', '[data-testid="confirm-delete-device-button"]')
   await control.command('waitFor', historyCard, { visible: false })
   await control.command('waitFor', otherCard)
-  await control.command('clickWhenEnabled', '[data-testid="workspace-tab-select-fixed-board"]')
+  await selectDesktopView(control, 'board', timeoutMs)
   assert.equal(
     (await cloud.queryDatabase('SELECT is_active FROM kinds WHERE id = %s', [historyId]))[0]
       .is_active,

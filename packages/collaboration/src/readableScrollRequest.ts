@@ -6,6 +6,7 @@ export interface ReadableScrollMemory {
 export interface ReadableScrollOptions {
   selector: string
   occlusionSelector?: string
+  leadingContext?: { readonly current: HTMLElement | null }
   ready: boolean
 }
 
@@ -40,7 +41,7 @@ function revealTarget(
   target: HTMLElement,
   viewport: HTMLElement | null,
   bounds: ReturnType<typeof readingBounds>
-): boolean {
+): DOMRect {
   target.scrollIntoView?.({
     behavior: 'instant',
     block: target.getBoundingClientRect().height > bounds.height ? 'start' : 'center',
@@ -52,7 +53,7 @@ function revealTarget(
       viewport.scrollTop += rect.top - top
     }
   }
-  return isReadable(target.getBoundingClientRect(), bounds)
+  return target.getBoundingClientRect()
 }
 
 function isReadable(rect: DOMRect, bounds: ReturnType<typeof readingBounds>): boolean {
@@ -65,7 +66,7 @@ function isReadable(rect: DOMRect, bounds: ReturnType<typeof readingBounds>): bo
 /** Observe one native anchor until the reader cancels or the committed owner detaches. */
 export function observeReadableScrollRequest(
   container: HTMLElement,
-  { selector, occlusionSelector, ready }: ReadableScrollOptions,
+  { selector, occlusionSelector, ready, leadingContext }: ReadableScrollOptions,
   memory: ReadableScrollMemory,
   onLocated: () => void
 ): () => void {
@@ -124,9 +125,18 @@ export function observeReadableScrollRequest(
     const bounds = readingBounds(viewport, occlusionSelector)
     const rect = anchor.getBoundingClientRect()
     if (bounds.width <= 0 || bounds.height <= 0 || rect.height <= 0) return
-    if (memory.located && isReadable(rect, bounds)) return
-    if (!revealTarget(anchor, viewport, bounds)) return
-    if (!memory.located) onLocated()
+    const visible =
+      memory.located && isReadable(rect, bounds) ? rect : revealTarget(anchor, viewport, bounds)
+    if (!isReadable(visible, bounds)) return
+    // Include a related form above the message only when the source stays fully readable.
+    const context = leadingContext?.current
+    if (viewport && context && viewport.contains(context)) {
+      const form = context.getBoundingClientRect()
+      if (form.height > 0 && form.top < bounds.top && visible.bottom - form.top <= bounds.height)
+        viewport.scrollTop += form.top - bounds.top
+    }
+    if (memory.located) return
+    onLocated()
     memory.located = true
     mutations.disconnect()
   }

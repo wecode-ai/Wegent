@@ -46,7 +46,11 @@ export function buildLocalRuntimeExecutionRequest(
 ): Record<string, unknown> {
   const baseSeed = input.taskId || `${input.runtime}:${input.workspacePath ?? ''}:${input.message}`
   const [derivedTaskId, subtaskId] = createRuntimeExecutionIdsFromSeed(
-    input.newSession ? baseSeed : `${baseSeed}:${input.turnSeed}`
+    input.newSession
+      ? input.taskId
+        ? `${baseSeed}:session:${input.turnSeed}`
+        : baseSeed
+      : `${baseSeed}:${input.turnSeed}`
   )
   const taskId = input.taskId || derivedTaskId
   const claudeRuntime = ['claude', 'claudecode', 'claude_code'].includes(
@@ -113,12 +117,12 @@ export function buildLocalRuntimeExecutionRequest(
     preload_skills: preloadSkills,
     user_selected_skills: preloadSkills,
     additional_skills: input.additionalSkills ?? [],
+    ...(workspaceProject || input.runtimeProjectKey ? { workspace_source: input.workspaceSource } : {}),
     ...(workspaceProject
       ? {
           workspace: {
             project: workspaceProject,
           },
-          workspace_source: input.workspaceSource,
           project_workspace_path: input.workspacePath,
         }
       : {}),

@@ -4,6 +4,9 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import { runnerModelKey, type RunnerModel } from '../agent-form/runnerRouting'
+import { ProjectAgentPages } from '../platform/ProjectAgentPages'
+import type { CollaborationPlatformHostAdapter } from '../platform/types'
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -245,6 +248,160 @@ describe("ProjectAgentConfiguration", () => {
       );
     });
   }
+
+  it.each([false, true])(
+    'keeps both saved values (legacy %s) until the replacement model is chosen and the write succeeds',
+    async legacy => {
+      const agent = projectAgent({
+        runtime: 'codex',
+        wegent_team_id: null,
+        ...(legacy
+          ? { execution_device_id: 'mac-key', model: 'Local model' }
+          : {
+              executionPolicy: { mode: 'fixed' as const, environment_id: 'mac' },
+              modelPolicy: {
+                mode: 'fixed',
+                model: {
+                  runtime: 'codex',
+                  provider: 'local',
+                  model_id: 'Local model',
+                  source: 'native',
+                },
+              },
+            }),
+      })
+      const { api, list, update } = createApi({ agents: [agent] })
+      const devices = vi.fn(async () => [
+        { id: 'mac', device_key: 'mac-key', name: 'My Mac', status: 'offline' },
+      ])
+      Object.assign(api.projects, { listExecutionEnvironments: devices })
+      const cloud = vi.fn(async () => [])
+      const host = {
+        ...hostedCreationHost,
+        listTemplateAgentEnvironments: devices,
+        listTemplateCloudAgentModels: cloud,
+      } as ProjectAgentConfigurationHost
+      await act(async () =>
+        root.render(
+          <ProjectAgentPages
+            api={api}
+            locale="zh-CN"
+            workspaces={[]}
+            isCurrent={() => true}
+            host={{} as CollaborationPlatformHostAdapter}
+          >
+            <ProjectAgentConfiguration
+              api={api}
+              host={host}
+              project={project}
+              onError={vi.fn()}
+              translate={(_key, fallback) => fallback}
+            />
+          </ProjectAgentPages>
+        )
+      )
+      const device = 'project-agent-device-project-agent-1'
+      expect(element(device).textContent).toContain('My Mac · 离线')
+      await click(device)
+      expect(cloud).not.toHaveBeenCalled()
+      await click('project-device-project_pool')
+      expect(element(device).textContent).toContain('My Mac')
+      expect(element('project-agent-model-project-agent-1').textContent).toContain('Local model')
+      await click('project-model-cancel')
+      expect(update).not.toHaveBeenCalled()
+      await click(device)
+      await click('project-device-project_pool')
+      update.mockRejectedValueOnce(new Error('conflict'))
+      await click('project-model-inherit')
+      expect(element(device).textContent).toContain('My Mac')
+      expect(document.body.textContent).toContain('保存失败')
+      await click('project-model-inherit')
+      expect(element(device).textContent).toContain('项目设备自动分配')
+      expect(element('project-agent-model-project-agent-1').textContent).toContain('委托时选择')
+      expect(devices).toHaveBeenCalledTimes(1)
+      expect(list).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it.each([false, true])(
+    'saves a cloud choice once and retains the device (legacy %s) with management rights',
+    async legacy => {
+      const model: RunnerModel = {
+        source: 'cloud',
+        runtime: 'codex',
+        provider: 'openai',
+        model_id: 'cloud-id',
+        cloud_model: { type: 'public', name: 'Cloud A', namespace: 'default', resource_user_id: 1 },
+        label: 'Cloud A',
+        local_model_id: '',
+        account_label: '',
+        is_default: false,
+      }
+      const agent = projectAgent({
+        runtime: 'codex',
+        wegent_team_id: null,
+        ...(legacy
+          ? { execution_device_id: 'mac-key' }
+          : { executionPolicy: { mode: 'project_pool' as const } }),
+      })
+      const { api, update } = createApi({ agents: [agent] })
+      const expectedDevice = legacy ? 'My Mac' : '项目设备自动分配'
+      Object.assign(api.projects, {
+        listExecutionEnvironments: async () => [
+          { id: '42', device_key: 'mac-key', name: 'My Mac', status: 'online' },
+        ],
+      })
+      const host = {
+        ...hostedCreationHost,
+        listTemplateAgentEnvironments: async () => [],
+        listTemplateCloudAgentModels: async () => [model],
+      }
+      const renderRoster = (canManage: boolean) =>
+        act(async () =>
+          root.render(
+            <ProjectAgentPages
+              api={api}
+              locale="zh-CN"
+              workspaces={[]}
+              isCurrent={() => true}
+              host={{} as CollaborationPlatformHostAdapter}
+            >
+              <ProjectAgentConfiguration
+                api={api}
+                host={host}
+                project={project}
+                canManage={canManage}
+                onError={vi.fn()}
+                translate={(_key, fallback) => fallback}
+              />
+            </ProjectAgentPages>
+          )
+        )
+      await renderRoster(false)
+      expect(element('project-agent-row-project-agent-1').textContent).toContain(expectedDevice)
+      expect(
+        container.querySelector('[data-testid="project-agent-model-project-agent-1"]')
+      ).toBeNull()
+      expect(
+        container.querySelector('[data-testid="project-agent-device-project-agent-1"]')
+      ).toBeNull()
+      await renderRoster(true)
+      const trigger = 'project-agent-model-project-agent-1'
+      const option = 'project-model-' + encodeURIComponent(runnerModelKey(model))
+      await click(trigger)
+      await click(option)
+      expect(element(trigger).textContent).toContain('Cloud A')
+      expect(element('project-agent-device-project-agent-1').textContent).toContain(expectedDevice)
+      await click(trigger)
+      await click(option)
+      expect(update).toHaveBeenCalledTimes(1)
+      if (legacy)
+        expect(update.mock.calls[0][2].executionPolicy).toEqual({
+          mode: 'fixed',
+          environment_id: '42',
+        })
+    }
+  )
 
   it("confirms deletion and preserves the Agent when cancelled", async () => {
     const { api, remove } = createApi();

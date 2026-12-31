@@ -1576,7 +1576,8 @@
     },
     "device_type": {
       "local": "Local Device",
-      "cloud": "Cloud Device"
+      "cloud": "Cloud Device",
+      "remote": "Remote Device"
     },
     "bind_shell": {
       "claudecode": "Claude Code",

@@ -6,11 +6,7 @@ import { fireEvent, render, screen } from '@testing-library/react'
 
 import { PromptDraftComparisonPanel } from '@/features/prompt-draft/components/PromptDraftComparisonPanel'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-  }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 describe('PromptDraftComparisonPanel', () => {
   test('renders previous and next prompts with diff summary and decision buttons', () => {

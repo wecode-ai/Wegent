@@ -5,7 +5,10 @@ import { issueAssignmentRevision, sameIssueAssignment } from './issueAssignmentR
 import { useIssueActivityHistory } from './useIssueActivityHistory'
 import { isPublicStandInMessage } from './issueActivityRole'
 import { useActivityExecutionBinding } from './useActivityExecutionStatus'
-import { useNotificationEntity } from '@/features/notifications/NotificationEntityContext'
+import {
+  ReplyDestinationContext,
+  useNotificationEntity,
+} from '@/features/notifications/NotificationEntityContext'
 import { useIssueActivityScroll } from '@wegent/collaboration/issue-detail/useIssueActivityScroll'
 import { useTaskActivityState } from './useTaskActivityState'
 import { useFocusRequest } from '@wegent/collaboration/dom-events'
@@ -540,6 +543,9 @@ export function useTaskActivityController({
     notificationEntity?.projectId === project.id &&
     notificationEntity?.issueId === task.id &&
     notificationEntity?.store === project.project_store
+  const replyDestination = useContext(ReplyDestinationContext)
+  const openDiscussion =
+    ownsNotification && replyDestination?.showPrivateReply ? replyDestination.toggle : null
   const filterScope = ownsNotification ? (notificationEntity?.id ?? null) : focusedCommentRequestKey
   const [filters, setFilters] = useState<{
     scope: typeof filterScope
@@ -630,12 +636,14 @@ export function useTaskActivityController({
       ? notificationFocus.commentId
       : null
     : undefined
+  const questionRef = useRef<HTMLDivElement>(null)
   const flashedCommentId = useFocusedComment(
     listRef,
     threadMessages,
     notificationCommentId !== undefined ? notificationCommentId : focusedCommentId,
     filterScope,
-    !loading && Boolean(activityLoaded) && !activityHistory.loading
+    !loading && Boolean(activityLoaded) && !activityHistory.loading,
+    ownsNotification ? questionRef : undefined
   )
   const effectiveCommentProject =
     selectedCommentProjectId !== ''
@@ -1295,6 +1303,7 @@ export function useTaskActivityController({
     activityTranslate,
     approveTaskRun,
     assignedAgent,
+    openDiscussion,
     beginReply,
     canApproveCurrentRun,
     checkVisibleRead,
@@ -1316,6 +1325,7 @@ export function useTaskActivityController({
     executionBinding,
     executionDetail,
     flashedCommentId,
+    focusedQuestion: ownsNotification ? { id: notificationEntity.id, ref: questionRef } : undefined,
     revealedCommentId: notificationCommentId ?? focusedCommentId,
     unreadReveal,
     humanDispatchForCard,

@@ -6,7 +6,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
 import { subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { ChevronDown, Columns3, ListTodo, RotateCw } from 'lucide-react'
+import { ChevronDown, Columns3, ListFilter, RotateCw } from 'lucide-react'
 import {
   createPriorityLifecycleAttentionSource,
   setsIntersect,
@@ -55,12 +55,15 @@ export function DesktopSidebarTaskViewControl({
         : priorityLabel
   const active = action === 'board' ? boardActive : action === 'priority' && priorityActive
   const needsAttention = action === 'priority' && priorityNeedsAttention && !priorityActive
-  const Icon = action === 'collapse-read' ? RotateCw : action === 'board' ? Columns3 : ListTodo
+  const Icon = action === 'collapse-read' ? RotateCw : action === 'board' ? Columns3 : ListFilter
 
   return (
     <span
       data-testid="runtime-task-view-control"
-      className="sidebar-view-split inline-flex shrink-0 items-center rounded-lg"
+      className={cn(
+        'sidebar-view-split inline-flex shrink-0 items-center rounded-lg text-text-secondary transition-colors hover:bg-sidebar-hover has-[[aria-expanded=true]]:bg-sidebar-hover',
+        active && 'bg-sidebar-active text-sidebar-text-primary hover:bg-sidebar-active'
+      )}
     >
       <TitlebarTooltip
         label={label}
@@ -80,10 +83,7 @@ export function DesktopSidebarTaskViewControl({
           data-testid="runtime-priority-filter-button"
           onClick={onRun}
           aria-pressed={action === 'collapse-read' ? undefined : active}
-          className={cn(
-            'relative flex h-7 shrink-0 items-center justify-center rounded-l-lg text-text-secondary hover:bg-sidebar-hover hover:text-sidebar-text-primary focus-visible:outline-none keyboard:focus-visible:ring-1 keyboard:focus-visible:ring-focus wework:keyboard:focus-visible:ring-blue-500',
-            active && 'bg-sidebar-active text-sidebar-text-primary'
-          )}
+          className="relative flex h-7 shrink-0 items-center justify-center rounded-lg text-inherit hover:text-sidebar-text-primary focus-visible:outline-none keyboard:focus-visible:ring-1 keyboard:focus-visible:ring-focus max-md:size-11 wework:keyboard:focus-visible:ring-blue-500"
           aria-label={
             needsAttention
               ? t('workbench.priority_filter_needs_attention', '按优先级筛选，需要关注')
@@ -110,7 +110,7 @@ export function DesktopSidebarTaskViewControl({
         items={[
           {
             label: t('workbench.priority_filter', '按优先级筛选'),
-            icon: ListTodo,
+            icon: ListFilter,
             testId: 'runtime-task-view-priority',
             shortcut: priorityShortcut ?? undefined,
             onSelect: () => onSelect('priority'),
@@ -144,7 +144,7 @@ export function DesktopSidebarTaskViewControl({
         ]}
         density="dense"
         unstyledTrigger
-        triggerClassName="flex shrink-0 items-center justify-center rounded-r-lg text-text-secondary hover:bg-sidebar-hover hover:text-sidebar-text-primary aria-expanded:text-sidebar-text-primary focus-visible:outline-none keyboard:focus-visible:ring-1 keyboard:focus-visible:ring-focus [&_svg]:size-3 [&_svg]:-translate-x-0.5 wework:keyboard:focus-visible:ring-blue-500"
+        triggerClassName="flex shrink-0 items-center justify-center rounded-lg text-inherit hover:text-sidebar-text-primary aria-expanded:text-sidebar-text-primary focus-visible:outline-none keyboard:focus-visible:ring-1 keyboard:focus-visible:ring-focus [&_svg]:size-3 [&_svg]:-translate-x-0.5 wework:keyboard:focus-visible:ring-blue-500"
       />
     </span>
   )
@@ -159,26 +159,24 @@ export const DesktopSidebarTaskViewControlWithAttention = memo(
     unreadTaskKeys,
     ...props
   }: Omit<DesktopSidebarTaskViewControlProps, 'priorityNeedsAttention'> & {
-    attentionIndex: DesktopSidebarPriorityAttentionIndex
+    attentionIndex: DesktopSidebarPriorityAttentionIndex | null
     unreadTaskKeys: ReadonlySet<string>
   }) {
     const lifecycleStore = useRuntimeTaskLifecycleReadStore()
-    const canShowAttention = props.action === 'priority' && !props.priorityActive
+    const canShowAttention = attentionIndex !== null
     const staticNeedsAttention = useMemo(
       () =>
         canShowAttention &&
-        (attentionIndex.hasNativeWaiting ||
-          setsIntersect(unreadTaskKeys, attentionIndex.reminderKeys)),
+        (attentionIndex.hasNativeWaiting || setsIntersect(unreadTaskKeys, attentionIndex.keys)),
       [attentionIndex, canShowAttention, unreadTaskKeys]
     )
-    const trackLifecycle =
-      canShowAttention && !staticNeedsAttention && attentionIndex.lifecycleKeys.size > 0
+    const trackLifecycle = canShowAttention && !staticNeedsAttention && attentionIndex.keys.size > 0
     const lifecycleAttentionSource = useMemo(
       () =>
         trackLifecycle
-          ? createPriorityLifecycleAttentionSource(attentionIndex.lifecycleKeys, lifecycleStore)
+          ? createPriorityLifecycleAttentionSource(attentionIndex.keys, lifecycleStore)
           : null,
-      [attentionIndex.lifecycleKeys, lifecycleStore, trackLifecycle]
+      [attentionIndex, lifecycleStore, trackLifecycle]
     )
     const lifecycleNeedsAttention = useSyncExternalStore(
       lifecycleAttentionSource ? lifecycleAttentionSource.subscribe : subscribeIdleResource,

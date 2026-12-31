@@ -74,18 +74,20 @@ impl Archive {
         let mut by_name = BTreeMap::new();
         let mut contents = Vec::with_capacity(archive.len());
         for index in 0..archive.len() {
-            let name = archive
-                .by_index(index)
-                .map_err(|_| bad_request("Invalid plugin ZIP"))?
-                .name()
-                .to_owned();
-            let mut member = archive
+            let member = archive
                 .by_index(index)
                 .map_err(|_| bad_request("Invalid plugin ZIP"))?;
+            let name = member.name().to_owned();
+            let size = member.size();
             let mut content = Vec::new();
+            // Keep inflation within the entry sizes checked by the security scan.
             member
+                .take(size.saturating_add(1))
                 .read_to_end(&mut content)
                 .map_err(|_| bad_request("Invalid plugin ZIP"))?;
+            if content.len() as u64 != size {
+                return Err(bad_request("Invalid plugin ZIP"));
+            }
             by_name.insert(name.clone(), index);
             names.push(name);
             contents.push(content);
@@ -114,6 +116,13 @@ fn bad_request(detail: impl Into<String>) -> FastApiError {
 
 /// `plugin_package_parser.parse_package`.
 pub fn parse(package: &[u8]) -> Result<UploadInfo, FastApiError> {
+    parse_with_contents(package).map(|(parsed, _)| parsed)
+}
+
+/// Keep entries in ZIP order for publication's canonical source digest.
+pub(super) fn parse_with_contents(
+    package: &[u8],
+) -> Result<(UploadInfo, Vec<Vec<u8>>), FastApiError> {
     if package.len() > MAX_PLUGIN_PACKAGE_SIZE_BYTES {
         return Err(FastApiError::detail(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -144,7 +153,7 @@ pub fn parse(package: &[u8]) -> Result<UploadInfo, FastApiError> {
     if name.is_empty() {
         return Err(bad_request("Plugin manifest must include a non-empty name"));
     }
-    Ok(UploadInfo {
+    let parsed = UploadInfo {
         display_name: display_name(&manifest, &name),
         description: description(&manifest),
         version: manifest
@@ -156,7 +165,8 @@ pub fn parse(package: &[u8]) -> Result<UploadInfo, FastApiError> {
         components,
         interface,
         name,
-    })
+    };
+    Ok((parsed, archive.contents))
 }
 
 fn read_manifest(archive: &Archive) -> Result<(String, Value, bool), FastApiError> {

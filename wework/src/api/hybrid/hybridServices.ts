@@ -1,4 +1,4 @@
-import { cloudAutomationTargetsKey, eligibleCloudAutomationDevices } from './cloudAutomationDevices'
+import { createHybridAutomationApi } from './hybridAutomationApi'
 import type { RuntimeTaskArchiveRequest } from '../../../../packages/chat-core/src/runtime-management-types'
 import {
   createLocalDevicePluginApi,
@@ -89,7 +89,6 @@ import {
   notifyWorkbenchArchivesChanged,
   notifyWorkbenchCloudSearchResults,
   rememberSearchResults,
-  notifyWorkbenchAutomationsChanged,
 } from '@/features/workbench/workbenchCloudDataEvents'
 import { requestCloudModelCatalogSync } from '@/features/model-settings/cloudModelCatalogSyncRequest'
 import { LOCAL_MODEL_NAME_PREFIX } from '@/features/model-settings/localModelSettings'
@@ -99,6 +98,8 @@ import i18n from '@/i18n'
 import { isRemoteTaskDevice, isUsableDevice } from '@/lib/device-capabilities'
 import { shouldUseCloudDeviceCommand } from '@extensions/device-command-routing'
 import { readElectronLocalFile } from '@/lib/electron-local-file'
+import { getErrorMessage } from '@/lib/error-message'
+import { attachmentUploadError } from '@/api/attachments'
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import type { LocalExecutorEvent } from '@/desktop/localExecutor'
 import { EMPTY_RUNTIME_WORK } from '@/features/workbench/workbenchCloudStatus'
@@ -137,7 +138,6 @@ import type {
   UnifiedModelListResponse,
   User,
 } from '@/types/api'
-import type { Automation } from '@/types/automation'
 import type { DeviceInfo } from '@/types/devices'
 import { mergeProjectPluginCatalogs } from '@/features/plugins/projectPluginCatalog'
 
@@ -157,7 +157,14 @@ async function uploadLocalAttachmentToCloud(
     throw new Error(`Attachment ${attachment.filename} has no local file path`)
   }
 
-  const file = new File([await readElectronLocalFile(localPath)], attachment.filename, {
+  const content = await readElectronLocalFile(localPath).catch(cause => {
+    throw attachmentUploadError(
+      attachment.filename,
+      getErrorMessage(cause, 'Local file read failed'),
+      'attachment_local_file'
+    )
+  })
+  const file = new File([content], attachment.filename, {
     type: attachment.mime_type || 'application/octet-stream',
   })
   return uploadAttachment(file)
@@ -485,10 +492,6 @@ export function createHybridWorkbenchServices(
       api: NonNullable<WorkbenchServices['runtimeWorkApi']>
     }
   >()
-  const cloudAutomationApis = new Map<string, NonNullable<WorkbenchServices['automationApi']>>()
-  const rememberedCloudAutomations = new Map<string, Automation[]>()
-  const cloudAutomationRequests = new Map<string, Promise<void>>()
-  const automationDevices = new Map<string, string>()
   const localDeviceIds = new Set<string>([LOCAL_DEVICE_ID])
   let rememberedLocalDevices: DeviceInfo[] = []
   const localRuntimeInstanceIds = new Set<string>()
@@ -544,6 +547,7 @@ export function createHybridWorkbenchServices(
       )
     ) {
       localRuntimeProjectKeys.clear()
+      automations.invalidateLocal()
     }
     rememberedLocalDevices = devices
     localDeviceIds.clear()
@@ -559,6 +563,7 @@ export function createHybridWorkbenchServices(
   }
   const revokeLocalRuntimeIdentity = () => {
     identityRequests.invalidate()
+    automations.invalidateLocal()
     rememberedLocalDevices = []
     runtimeDevices = indexDevices()
     localDeviceIds.clear()
@@ -595,13 +600,25 @@ export function createHybridWorkbenchServices(
     revision: number
   ) => {
     if (revision < rememberedCloudDevicesRevision) return
-    const automationTargetsChanged =
-      cloudAutomationTargetsKey(rememberedCloudDevices) !== cloudAutomationTargetsKey(devices)
+    const previous = runtimeDevices
     rememberedCloudDevices = devices
     rememberedAppDeviceRegistrations = appDeviceRegistrations
     rememberedCloudDevicesRevision = revision
     refreshRuntimeDevices()
-    if (automationTargetsChanged) notifyWorkbenchAutomationsChanged()
+    for (const id of remoteDeviceCatalogs.deviceIds()) {
+      const catalog = remoteDeviceCatalogs.get(id)
+      if (!catalog?.hasListeners()) continue
+      try {
+        const current = runtimeDevices.resolve(id)
+        if (!current || !isRemoteTaskDevice(current) || !isUsableDevice(current)) continue
+        const before = previous.resolve(id)
+        // Discovering an already online device for the initial read is not a reconnect.
+        if (before ? !isUsableDevice(before) : catalog.getState().error) catalog.reconnect()
+      } catch (error) {
+        if (!(error instanceof AmbiguousExecutorIdentityError)) throw error
+      }
+    }
+    automations.observe(devices)
   }
   const rememberLocalRuntimeWorkDevices = (work: RuntimeWorkListResponse) => {
     work.projects.forEach(project => {
@@ -695,6 +712,15 @@ export function createHybridWorkbenchServices(
     }
     const api = createRuntimeWorkApiFromIpc(
       (method, params, _deviceId, requestOptions) => {
+        if (method === 'runtime.tasks.list' && requestOptions?.signal) {
+          return cloudRuntimeIpc.request(
+            method,
+            params,
+            logicalDeviceId,
+            undefined,
+            requestOptions.signal
+          )
+        }
         const handle = params?.runtimeHandle as { wegentTeam?: { id?: number } } | undefined
         if (method === 'runtime.tasks.create' && handle?.wegentTeam?.id) {
           // The Backend caps execution at 600 seconds and allows five more for its ACK.
@@ -729,16 +755,10 @@ export function createHybridWorkbenchServices(
   const runtimeApi = (deviceId?: string | null, getCloudRuntimeApi = cloudRuntimeApi) =>
     isLocalDeviceId(deviceId) ? localServices.runtimeWorkApi! : getCloudRuntimeApi(deviceId)
   const cloudRuntimeHttpApi = () => cloudServices.runtimeWorkApi!
-  const automationApiForDevice = (deviceId?: string | null) => {
-    const logicalDeviceId = deviceId?.trim()
-    if (!logicalDeviceId || isLocalDeviceId(logicalDeviceId)) {
-      return localServices.automationApi!
-    }
-    const cached = cloudAutomationApis.get(logicalDeviceId)
-    if (cached) return cached
+  const createCloudAutomationApi = (logicalDeviceId: string) => {
     const request = <T>(method: string, params?: Record<string, unknown>) =>
       cloudRuntimeIpc.request<T>(method, params, logicalDeviceId)
-    const api = createAutomationApiFromIpc(
+    return createAutomationApiFromIpc(
       request,
       (method, params) => request(method, params as Record<string, unknown>),
       {
@@ -751,8 +771,6 @@ export function createHybridWorkbenchServices(
       logicalDeviceId,
       'cloud'
     )
-    cloudAutomationApis.set(logicalDeviceId, api)
-    return api
   }
   const deviceApi = (deviceId?: string | null) =>
     isLocalDeviceId(deviceId) ? localServices.deviceApi : cloudServices.deviceApi
@@ -878,6 +896,7 @@ export function createHybridWorkbenchServices(
       return runtime === localServices.runtimeWorkApi ? local : remote
     }
     const api: ProjectDevicePluginApi = {
+      getCacheScope: () => `${local.getCacheScope()}:${remote.getCacheScope()}`,
       observeDevice: device => remote.observeDevice?.(device),
       invalidate() {
         local.invalidate?.()
@@ -1500,6 +1519,23 @@ export function createHybridWorkbenchServices(
     resolveRuntimeSupervisor(data) {
       return routeByAddress(data.address).resolveRuntimeSupervisor(data)
     },
+    listHandoffSegments(address, options) {
+      return (
+        routeByAddress(address).listHandoffSegments?.(address, options) ??
+        Promise.resolve({
+          success: true,
+          taskId: address.taskId,
+          activeSegmentId: null,
+          segments: [],
+        })
+      )
+    },
+    retryHandoffSegment(data) {
+      return (
+        routeByAddress(data.address).retryHandoffSegment?.(data) ??
+        Promise.resolve({ accepted: false, taskId: data.address.taskId, code: 'unsupported' })
+      )
+    },
     openRuntimeWorkspace(data: RuntimeWorkspaceOpenRequest) {
       return runtimeApiForDevice(data.deviceId).then(api => api.openRuntimeWorkspace(data))
     },
@@ -1739,134 +1775,16 @@ export function createHybridWorkbenchServices(
       return runtimeApiForDevice(data.target.deviceId).then(api => api.forkRuntimeTask(data))
     },
   }
-  const rememberAutomationRoutes = (deviceId: string, automations: Automation[]) => {
-    automations.forEach(automation => automationDevices.set(automation.id, deviceId))
-  }
-  const sameAutomationVersions = (left: Automation[], right: Automation[]) =>
-    left.length === right.length &&
-    left.every(automation =>
-      right.some(
-        candidate => candidate.id === automation.id && candidate.version === automation.version
-      )
-    )
-  const writeCloudAutomation = (deviceId: string, automation: Automation) => {
-    if (isLocalDeviceId(deviceId)) return
-    const current = rememberedCloudAutomations.get(deviceId) ?? []
-    rememberedCloudAutomations.set(deviceId, [
-      ...current.filter(candidate => candidate.id !== automation.id),
-      automation,
-    ])
-  }
-  const removeCloudAutomation = (deviceId: string, automationId: string) => {
-    if (isLocalDeviceId(deviceId)) return
-    const current = rememberedCloudAutomations.get(deviceId) ?? []
-    rememberedCloudAutomations.set(
-      deviceId,
-      current.filter(automation => automation.id !== automationId)
-    )
-  }
-  const refreshCloudAutomationsInBackground = () => {
-    eligibleCloudAutomationDevices(rememberedCloudDevices).forEach(device => {
-      const deviceId = device.device_id
-      if (cloudAutomationRequests.has(deviceId)) return
-      const request = automationApiForDevice(deviceId)
-        .listAutomations()
-        .then(response => {
-          const previous = rememberedCloudAutomations.get(deviceId) ?? []
-          rememberAutomationRoutes(deviceId, response.items)
-          rememberedCloudAutomations.set(deviceId, response.items)
-          if (!sameAutomationVersions(previous, response.items)) {
-            notifyWorkbenchAutomationsChanged()
-          }
-        })
-        .catch(error => {
-          console.warn('[Wework] Failed to refresh cloud automations in background', {
-            deviceId,
-            error,
-          })
-        })
-        .finally(() => {
-          cloudAutomationRequests.delete(deviceId)
-        })
-      cloudAutomationRequests.set(deviceId, request)
-    })
-  }
-  const automationMutationDeviceId = (data: { taskRequest: { deviceId?: string } }) => {
-    const deviceId = data.taskRequest?.deviceId?.trim()
-    if (!deviceId) throw new Error('Automation target device is required')
-    return deviceId
-  }
-  const automationDeviceId = async (automationId: string) => {
-    const known = automationDevices.get(automationId)
-    if (known) return known
-    await automationApi.listAutomations()
-    const discovered = automationDevices.get(automationId)
-    if (!discovered) throw new Error(`Automation ${automationId} was not found`)
-    return discovered
-  }
-  const automationApi: NonNullable<WorkbenchServices['automationApi']> = {
-    async listAutomations(deviceId) {
-      if (deviceId) {
-        const response = await automationApiForDevice(deviceId).listAutomations()
-        rememberAutomationRoutes(deviceId, response.items)
-        return response
-      }
-      const localResponse = await localServices.automationApi!.listAutomations()
-      rememberAutomationRoutes(LOCAL_DEVICE_ID, localResponse.items)
-      refreshCloudAutomationsInBackground()
-      return {
-        items: [...localResponse.items, ...Array.from(rememberedCloudAutomations.values()).flat()],
-      }
+  const automations = createHybridAutomationApi({
+    userId: Number(options.user.id),
+    signal: account?.signal,
+    localApi: localServices.automationApi!,
+    cloudApi: createCloudAutomationApi,
+    resolve: id => (isLocalDeviceId(id) ? LOCAL_DEVICE_ID : runtimeDevices.resolve(id)?.device_id),
+    discover: async id => {
+      await runtimeApiForDevice(id)
     },
-    async getAutomation(automationId) {
-      const deviceId = await automationDeviceId(automationId)
-      const response = await automationApiForDevice(deviceId).getAutomation(automationId)
-      rememberAutomationRoutes(deviceId, [response.automation])
-      return response
-    },
-    async createAutomation(data) {
-      const deviceId = automationMutationDeviceId(data)
-      const response = await automationApiForDevice(deviceId).createAutomation(data)
-      rememberAutomationRoutes(deviceId, [response.automation])
-      writeCloudAutomation(deviceId, response.automation)
-      return response
-    },
-    async updateAutomation(automationId, data) {
-      const deviceId = automationDevices.get(automationId) ?? automationMutationDeviceId(data)
-      const response = await automationApiForDevice(deviceId).updateAutomation(automationId, data)
-      rememberAutomationRoutes(deviceId, [response.automation])
-      writeCloudAutomation(deviceId, response.automation)
-      return response
-    },
-    async deleteAutomation(automationId) {
-      const deviceId = await automationDeviceId(automationId)
-      const response = await automationApiForDevice(deviceId).deleteAutomation(automationId)
-      automationDevices.delete(automationId)
-      removeCloudAutomation(deviceId, automationId)
-      return response
-    },
-    async toggleAutomation(automationId, enabled) {
-      const deviceId = await automationDeviceId(automationId)
-      const response = await automationApiForDevice(deviceId).toggleAutomation(
-        automationId,
-        enabled
-      )
-      rememberAutomationRoutes(deviceId, [response.automation])
-      writeCloudAutomation(deviceId, response.automation)
-      return response
-    },
-    async runAutomationNow(automationId) {
-      const deviceId = await automationDeviceId(automationId)
-      return automationApiForDevice(deviceId).runAutomationNow(automationId)
-    },
-    async listAutomationRuns(automationId) {
-      if (automationId) {
-        const deviceId = await automationDeviceId(automationId)
-        return automationApiForDevice(deviceId).listAutomationRuns(automationId)
-      }
-      return localServices.automationApi!.listAutomationRuns()
-    },
-  }
+  })
 
   const cloudRuntimeChatStream = createRuntimeChatStream({
     request: (method, params) => {
@@ -1988,6 +1906,7 @@ export function createHybridWorkbenchServices(
           selection => materializeCodexTaskModelConfig(selection, { cloudModelGateway }, false)
         ).predict(data)
       },
+      learning: localServices.replyPredictionApi?.learning,
     },
     aitableApi: localServices.aitableApi,
     dwsApi: localServices.dwsApi,
@@ -2549,7 +2468,7 @@ export function createHybridWorkbenchServices(
       },
     },
     projectDevicePluginApi,
-    automationApi,
+    automationApi: automations.api,
     attachmentApi: {
       uploadAttachment: localServices.attachmentApi!.uploadAttachment,
       deleteAttachment: localServices.attachmentApi!.deleteAttachment,
@@ -2637,6 +2556,7 @@ function filterRuntimeChatStreamHandlers(
     onRuntimeGoalCleared: route(handlers.onRuntimeGoalCleared),
     onRuntimeMessageSequenceChanged: route(handlers.onRuntimeMessageSequenceChanged),
     onRuntimeSupervisorUpdated: route(handlers.onRuntimeSupervisorUpdated),
+    onRuntimeTaskHandoff: route(handlers.onRuntimeTaskHandoff),
     onRuntimeTurnUpdated: route(handlers.onRuntimeTurnUpdated),
     onRuntimePlanUpdated: route(handlers.onRuntimePlanUpdated),
     onGuidanceApplied: route(handlers.onGuidanceApplied),

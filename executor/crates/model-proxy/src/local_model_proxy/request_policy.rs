@@ -141,9 +141,19 @@ pub(super) async fn prepare(
             status: StatusCode::BAD_REQUEST,
             detail,
         })?;
+    // Subscription requests return before protocol conversion. Keep their original
+    // bytes when no native tool declaration needs updating.
+    let body = if upstream.codex_request_mode == CodexRequestMode::OfficialSubscription {
+        super::progressive_tools::prepare(body).map_err(|error| HttpError {
+            status: StatusCode::BAD_REQUEST,
+            detail: format!("Invalid native Code Mode request: {error}"),
+        })?
+    } else {
+        std::borrow::Cow::Borrowed(body)
+    };
     let body = match upstream.model_id.as_deref() {
-        Some(model_id) => rewrite_request_model(body, model_id)?,
-        None => body.to_vec(),
+        Some(model_id) => rewrite_request_model(&body, model_id)?,
+        None => body.into_owned(),
     };
     let (body, normalized_reasoning_items, foreign_history_keys) = if upstream
         .is_official_chatgpt_codex()
@@ -185,6 +195,8 @@ pub(super) async fn prepare(
     };
     // Fork cleanup needs the native item types before Responses normalization.
     let mut request = super::request_preparation::parse_request(&body)?;
+    // Apply discovery guidance on the same parsed value as fork and history cleanup.
+    super::progressive_tools::apply(&mut request);
     let stripped_encrypted_content = prepare_fork_request(
         &mut request,
         forked && upstream.api_format == "openai-responses",

@@ -6,8 +6,113 @@ use super::*;
 
 mod custom_mcp_projection;
 
+fn terminal_manager_status(status: &str) -> Option<&'static str> {
+    match status {
+        "done" => Some("completed"),
+        "failed" => Some("failed"),
+        "cancelled" => Some("cancelled"),
+        _ => None,
+    }
+}
+
+// The native binding and terminal state are persisted in the same task record.
+// Queuing a new request can leave the preceding native turn visible.
+fn manager_outcome(task: &RuntimeTaskLink, request: &str) -> Option<&'static str> {
+    let handle = &task.runtime_handle;
+    if task.running {
+        return None;
+    }
+    // These providers bind the request at launch and clear completed_at in
+    // the same store update. A queued request has no terminal receipt yet.
+    if matches!(task.runtime.as_str(), "claude_code" | "acp") {
+        if request.is_empty() || handle["lastTurnId"] != request {
+            return None;
+        }
+        if task.status == "interrupted" && task.turn_status.as_deref() == Some("interrupted") {
+            return Some("cancelled");
+        }
+        task.completed_at?;
+        return terminal_manager_status(&task.status);
+    }
+    let native = handle["turnIdsBySubtask"][request]
+        .as_str()
+        .filter(|id| !id.is_empty())?;
+    if task.runtime != "codex" || request.is_empty() || handle["lastRequestTurnId"] != request {
+        return None;
+    }
+    let Some(state) = task.execution_state.as_ref() else {
+        let latest = handle["lastTurnId"].as_str().filter(|id| !id.is_empty())?;
+        let completed = task.completed_at?;
+        let receipt = &handle["managerContinuation"];
+        if native != latest
+            && !(receipt["request"] == request
+                && receipt["opening"] == native
+                && receipt["latest"] == latest
+                && receipt["completedAt"] == completed
+                && receipt["status"] == task.status.as_str())
+        {
+            return None;
+        }
+        return terminal_manager_status(&task.status);
+    };
+    if state
+        .latest_turn_id
+        .as_deref()
+        .is_none_or(|latest| handle["lastTurnId"] != latest)
+        || state.request_turn_id.as_deref() != Some(native)
+        || state.turn_id.is_some()
+    {
+        return None;
+    }
+    match state.execution_outcome.as_deref() {
+        Some("succeeded" | "completed") => Some("completed"),
+        Some("cancelled") => Some("cancelled"),
+        Some("failed") => Some("failed"),
+        _ => None,
+    }
+}
+
 pub(super) const REMOTE_PERSONAL_RUNTIME_IDENTITY: &str = "remote_personal_runtime_identity";
 pub(super) const COMPILED_CONTINUATION_ACCOUNT: &str = "compiledContinuationAccount";
+
+// Only the desktop send route can turn a handoff address into an executable task.
+// Older executors cannot resolve this address as an ordinary continuation.
+pub(super) fn bind_handoff_task(
+    payload: &mut Value,
+    desktop_send: bool,
+) -> Result<(), AppIpcError> {
+    if payload.get("handoffTaskId").is_none()
+        && payload["handoffTarget"].is_null()
+        && payload["handoff_target"].is_null()
+    {
+        return Ok(());
+    }
+    if !desktop_send {
+        return Err(AppIpcError::new(
+            "handoff_not_allowed",
+            "Switching execution tools requires a local desktop send",
+        ));
+    }
+    let invalid = || AppIpcError::new("bad_request", "Invalid handoff address or target");
+    let task = id_field(payload, "handoffTaskId").ok_or_else(invalid)?;
+    if runtime_task_id(payload).is_some()
+        || !payload["address"].is_object()
+        || !payload["handoffTarget"].is_object()
+        || !payload["handoff_target"].is_null()
+        || !payload["action"].is_null()
+        || !payload["requestUserInputResponse"].is_null()
+        || !payload["request_user_input_response"].is_null()
+    {
+        return Err(invalid());
+    }
+    payload
+        .as_object_mut()
+        .ok_or_else(invalid)?
+        .remove("handoffTaskId");
+    payload["taskId"] = json!(task);
+    payload["address"]["taskId"] = Value::String(task);
+    Ok(())
+}
 
 pub(super) fn bind_compiled_continuation(
     payload: &mut Value,
@@ -315,6 +420,7 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
     }
 
     fn backend_connection_changed(&self) {
+        self.invalidate_stale_owner();
         self.quota_wake.notify_one();
         super::super::connection_host::clear_account_manifests();
         self.trigger_managed_connection_packages_sync(false);
@@ -574,6 +680,20 @@ impl RuntimeWorkRpcHandler {
                 .map(Value::take)
                 .filter(Value::is_object)
                 .unwrap_or_else(|| json!({}));
+            if matches!(
+                method.as_str(),
+                "runtime.tasks.send"
+                    | "runtime.tasks.interrupt_and_send"
+                    | "runtime.tasks.rollback"
+            ) {
+                bind_handoff_task(
+                    &mut payload,
+                    method == "runtime.tasks.send" && app_role == Some(LocalEndpointRole::Owner),
+                )?;
+            }
+            if let Some(root) = payload.as_object_mut() {
+                crate::runtime_work::api_context::strip_untrusted_portable_handoff_context(root);
+            }
             // Only a live Backend socket can supply the authorized recipient.
             // General IPC dispatch and scoped task grants cannot initiate a turn.
             if method == "runtime.a2a.turn" {
@@ -586,6 +706,9 @@ impl RuntimeWorkRpcHandler {
                 if let Some(request) = payload.get_mut(field).and_then(Value::as_object_mut) {
                     request.remove(COMPILED_CONTINUATION_ACCOUNT);
                     request.remove(RESTORED_TURN_MARKER);
+                    crate::runtime_work::api_context::strip_untrusted_portable_handoff_context(
+                        request,
+                    );
                 }
             }
             if app_role.is_none() {
@@ -896,7 +1019,7 @@ impl RuntimeWorkRpcHandler {
                     ))
                 }
             };
-            let Some((mut snapshot, member)) = self.store.read_reconcile_task(&task_id, |task| {
+            let Some((mut snapshot, member, manager)) = self.store.read_reconcile_task(&task_id, |task| {
                 let origin = &task.runtime_handle["origin"];
                 let bound = match origin["type"].as_str() {
                     Some("board_task" | "board_comment") => {
@@ -920,7 +1043,9 @@ impl RuntimeWorkRpcHandler {
                     // A missing snapshot would incorrectly settle or requeue the stale execution.
                     json!({"status": "unknown", "running": false})
                 };
-                (snapshot, member)
+                let manager = bound && origin["dispatchRole"] == "manager" && !task.running
+                    && task.runtime_handle["executionRequest"]["user_id"].as_i64() == Some(owner);
+                (snapshot, member, turn_id.filter(|_|manager).and_then(|id|manager_outcome(task,id)))
             }).map_err(|_| AppIpcError::new(
                 "runtime_unavailable",
                 "Could not read the requested task state",
@@ -930,15 +1055,22 @@ impl RuntimeWorkRpcHandler {
             snapshot["taskId"] = json!(task_id);
             snapshot["executionId"] = json!(execution_id);
             if let Some(turn_id) = turn_id.filter(|turn_id| {
-                member && *turn_id == format!("{task_id}-execution-{execution_id}")
+                (member || manager.is_some())
+                    && *turn_id == format!("{task_id}-execution-{execution_id}")
             }) {
-                let result = self.store.portable_turn(&task_id, turn_id).map_err(|_| {
+                let unavailable = |_| {
                     AppIpcError::new(
                         "execution_outcome_unavailable",
                         "Could not read the execution result",
                     )
-                })?;
-                if let Some(content) = result
+                };
+                if let Some(status) = manager {
+                    snapshot["executionOutcome"] =
+                        json!({"turnId":turn_id,"executionId":execution_id,"status":status});
+                } else if let Some(content) = self
+                    .store
+                    .portable_turn(&task_id, turn_id)
+                    .map_err(unavailable)?
                     .as_ref()
                     .filter(|result| result["status"] == "completed")
                     .and_then(|result| result["text"].as_str())
@@ -1419,6 +1551,141 @@ mod outcome_tests {
         );
         drop(handler);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn provider_receipt_is_bound_to_the_launched_request() {
+        use crate::runtime_work::local_execution::PersistedLocalExecution;
+        for runtime in ["claude_code", "acp"] {
+            let mut task = RuntimeTaskLink::new_pending_with_runtime(
+                "task".into(),
+                "".into(),
+                "Issue".into(),
+                runtime,
+            );
+            task.runtime_handle =
+                json!({"lastTurnId":"request","origin":{"dispatchRole":"manager"}});
+            task.running = false;
+            task.status = "done".into();
+            assert_eq!(manager_outcome(&task, "request"), None);
+            task.completed_at = Some(1);
+            for (status, expected) in [
+                ("done", "completed"),
+                ("failed", "failed"),
+                ("cancelled", "cancelled"),
+            ] {
+                task.status = status.into();
+                assert_eq!(manager_outcome(&task, "request"), Some(expected));
+                assert_eq!(manager_outcome(&task, "next"), None);
+                let saved = PersistedLocalExecution::from_runtime(&task).unwrap();
+                task.completed_at = None;
+                saved.restore(&mut task);
+                assert_eq!(manager_outcome(&task, "request"), Some(expected));
+            }
+            let previous = PersistedLocalExecution::from_runtime(&task).unwrap();
+            task.runtime_handle["lastTurnId"] = json!("next");
+            task.running = true;
+            task.status = "running".into();
+            task.completed_at = None;
+            let tail =
+                json!({"role":"assistant","turnId":"request","status":"done","completedAt":1});
+            let saved =
+                PersistedLocalExecution::from_runtime_with_latest_message(&task, Some(&tail))
+                    .unwrap();
+            task.running = false;
+            saved.restore(&mut task);
+            assert_eq!(manager_outcome(&task, "next"), Some("cancelled"));
+            assert_eq!(manager_outcome(&task, "request"), None);
+            task.running = true;
+            let mut current = tail.clone();
+            current["turnId"] = json!("next");
+            let committed =
+                PersistedLocalExecution::from_runtime_with_latest_message(&task, Some(&current))
+                    .unwrap();
+            task.running = false;
+            committed.restore(&mut task);
+            assert_eq!(manager_outcome(&task, "next"), Some("completed"));
+            let legacy: PersistedLocalExecution =
+                serde_json::from_value(json!({"status":"done","completed_at":1})).unwrap();
+            task.runtime_handle["messages"] = json!([tail]);
+            legacy.clone().restore(&mut task);
+            assert_eq!(manager_outcome(&task, "next"), None);
+            task.runtime_handle["messages"] = json!([current]);
+            legacy.restore(&mut task);
+            assert_eq!(manager_outcome(&task, "next"), Some("completed"));
+            previous.restore(&mut task);
+            assert_eq!(manager_outcome(&task, "next"), None);
+        }
+    }
+
+    #[tokio::test]
+    async fn manager_goal_keeps_the_opening_request() {
+        use crate::runtime_work::lifecycle::{begin_native_request, settle_native_execution};
+        let (mut handler, root) =
+            super::super::tests::isolated_runtime_work_handler("manager-goal");
+        let index = root.join("index.json");
+        let database = root.join("tasks.sqlite");
+        handler.store = RuntimeWorkStore::open_device(index.clone(), &database, true);
+        let mut task = RuntimeTaskLink::new_pending_with_runtime(
+            "task".into(),
+            "".into(),
+            "Issue".into(),
+            "codex",
+        );
+        begin_native_request(&mut task);
+        let state = task.execution_state.as_mut().unwrap();
+        state.request_turn_id = Some("opening".into());
+        state.latest_turn_id = Some("opening".into());
+        task.runtime_handle = json!({"origin":{"dispatchRole":"manager"}});
+        handler.upsert_local_task(task);
+        handler.record_runtime_turn_id("task", "request", "opening", None);
+        handler.record_runtime_turn_id("task", "continuation", "continuation", None);
+        let mut task = handler.local_task_link("task").unwrap();
+        task.execution_state.as_mut().unwrap().latest_turn_id = Some("continuation".into());
+        settle_native_execution(&mut task, "succeeded");
+        assert_eq!(manager_outcome(&task, "request"), Some("completed"));
+        assert_eq!(manager_outcome(&task, "next"), None);
+        handler.store.try_upsert_task(task).unwrap();
+        handler.store = RuntimeWorkStore::open_device(index, &database, true);
+        let mut task = handler.local_task_link("task").unwrap();
+        assert!(task.execution_state.is_none());
+        assert_eq!(manager_outcome(&task, "request"), Some("completed"));
+        assert_eq!(manager_outcome(&task, "next"), None);
+        task.runtime_handle["lastRequestTurnId"] = json!("next");
+        task.runtime_handle["turnIdsBySubtask"]["next"] = json!("opening");
+        assert_eq!(manager_outcome(&task, "next"), None);
+        task.runtime_handle["lastRequestTurnId"] = json!("request");
+        task.runtime_handle["managerContinuation"] = Value::Null;
+        assert_eq!(manager_outcome(&task, "request"), None);
+        drop(handler);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn manager_receipt_requires_current_native_binding() {
+        use crate::runtime_work::lifecycle::{begin_native_request, settle_native_execution};
+        let mut task = RuntimeTaskLink::new_pending_with_runtime(
+            "task".into(),
+            "".into(),
+            "Issue".into(),
+            "codex",
+        );
+        task.runtime_handle = json!({"lastTurnId":"native","lastRequestTurnId":"req","turnIdsBySubtask":{"req":"native"}});
+        for (outcome, status) in [
+            ("succeeded", "completed"),
+            ("failed", "failed"),
+            ("cancelled", "cancelled"),
+        ] {
+            begin_native_request(&mut task);
+            let state = task.execution_state.as_mut().unwrap();
+            state.request_turn_id = Some("native".into());
+            state.latest_turn_id = Some("native".into());
+            settle_native_execution(&mut task, outcome);
+            assert_eq!(manager_outcome(&task, "req"), Some(status));
+            task.execution_state = None;
+            assert_eq!(manager_outcome(&task, "req"), Some(status));
+            assert_eq!(manager_outcome(&task, "next"), None);
+        }
     }
 
     #[tokio::test]

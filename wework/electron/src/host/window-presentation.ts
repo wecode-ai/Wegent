@@ -57,15 +57,32 @@ export function registerApplicationActivation(
   })
 }
 
-export function createSingleFlight<T>(action: () => Promise<T>): () => Promise<T> {
-  let pending: Promise<T> | null = null
-  return () => {
-    if (pending) return pending
-    const current = action().finally(() => {
+/** Opens share the latest load. A restart owns the full transition, including
+ * pinned window restoration. Requests before the next restart starts share it. */
+export function createPrimaryDshLifecycle(
+  load: () => Promise<void>,
+  restart: (loadDocument: () => Promise<void>) => Promise<void>
+) {
+  let pending: Promise<void> | null = null
+  let queuedRestart: Promise<void> | null = null
+  function enqueue(action: () => Promise<void>) {
+    const previous = pending ?? Promise.resolve()
+    const current = previous.then(action, action).finally(() => {
       if (pending === current) pending = null
     })
     pending = current
     return current
+  }
+  return {
+    load: () => pending ?? enqueue(load),
+    restart() {
+      if (queuedRestart) return queuedRestart
+      queuedRestart = enqueue(() => {
+        queuedRestart = null
+        return restart(load)
+      })
+      return queuedRestart
+    },
   }
 }
 

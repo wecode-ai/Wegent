@@ -1,5 +1,7 @@
 import '../../../packages/collaboration/src/test/setup'
 import * as matchers from '@testing-library/jest-dom/matchers'
+import { createInstance } from 'i18next'
+import { initReactI18next } from 'react-i18next'
 import { afterAll, beforeEach, expect, vi } from 'vitest'
 import type {} from 'vitest/jsdom'
 import { setTimeout as yieldToTimers } from 'node:timers/promises'
@@ -10,6 +12,10 @@ import {
   type WeworkDshSlotName,
 } from '@/features/dsh-runtime/dshUiSlots'
 import { clearDshUiModuleCache, importDshUiModule } from '@/features/dsh-runtime/dshUiModules'
+
+// Isolated components mount without the desktop entry point. Keep the test
+// instance separate so tests importing the desktop dictionaries own their locale.
+await createInstance().use(initReactI18next).init({ lng: 'en', resources: {}, fallbackLng: false })
 
 expect.extend(matchers)
 
@@ -70,6 +76,7 @@ const testApps = [
     descriptionKey: 'workbench.app_wegent_description',
     description: '构建并交付可嵌入业务的云端智能体',
     mode: 'iframe',
+    embeddedWorkbench: true,
     requiresAuth: true,
     requiresCloud: true,
     urlSource: 'cloud-web',
@@ -83,7 +90,9 @@ const testSidebarNavigation = [
   {
     id: 'automations.navigation',
     activeItem: 'automation',
-    icon: 'alarm-clock',
+    view: 'assistant',
+    placement: 'shortcut',
+    icon: 'clock',
     labelKey: 'workbench.automation',
     label: '已安排',
     order: 10,
@@ -115,6 +124,7 @@ const testSidebarNavigation = [
   {
     id: 'cloud-work.navigation',
     activeItem: 'cloud-work',
+    icon: 'cloud',
     labelKey: 'workbench.cloud_work_entry',
     label: '云端工作',
     module: 'plugins/wework-ui-cloud-work-sidebar.js',
@@ -256,7 +266,9 @@ const testSettings = [
   ...(id === 'connections' ? { module: 'plugins/wework-ui-connections-settings.js' } : {}),
   ...settingsGroups[group as keyof typeof settingsGroups],
   ...(id === 'model-settings' ? { aliases: ['/settings/personal'] } : {}),
-  ...(id === 'browser' ? { aliases: ['/settings/browser/history'] } : {}),
+  ...(id === 'browser'
+    ? { aliases: ['/settings/browser/history', '/settings/browser/passwords'] }
+    : {}),
   ...(id === 'keyboard-shortcuts' || id === 'appshots' ? { desktopOnly: true } : {}),
 }))
 

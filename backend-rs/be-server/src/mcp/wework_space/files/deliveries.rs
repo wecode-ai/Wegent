@@ -658,7 +658,13 @@ impl Board<'_> {
             updated["read_revisions"] = json!({})
         }
         updated["read_revisions"][self.user.to_string()] = json!(next);
-        tx.execute("UPDATE loop_items SET current_delivery_id=?,metadata=?,version=version+1,updated_at=UTC_TIMESTAMP() WHERE id=? AND resource_type='task'",(row.id.as_str(),updated.to_string(),self.item)).await?;
+        // Task timestamps use the database session zone, unlike delivery timestamps.
+        tx.execute(
+            "UPDATE loop_items SET current_delivery_id=?,metadata=?,version=version+1,updated_at=now() \
+             WHERE id=? AND resource_type='task'",
+            (row.id.as_str(), updated.to_string(), self.item),
+        )
+        .await?;
         let final_row: Delivery = tx
             .fetch_optional(format!("{DELIVERY} AND id=?"), (self.item, row.id.as_str()))
             .await?

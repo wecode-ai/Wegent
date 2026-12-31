@@ -36,6 +36,13 @@ import {
   verifyGroupBotProbe,
 } from '../../utils/group-bot-capabilities'
 import { modelToolDefinitions } from '../../utils/model-tool-discovery'
+import {
+  checkRoutingEdits,
+  checkDeniedRouting,
+  seedRouting,
+  cleanupRouting,
+  createRoutingTeam,
+} from '../../utils/bot-routing'
 import { ADMIN_USER, REGULAR_USER } from '../../config/test-users'
 import { createApiClient } from '../../utils/api-client'
 import { startLocalCodexDevice } from '../../utils/artifact-device-fixture'
@@ -1159,6 +1166,118 @@ with SessionLocal() as db:
       }
     )
   }
+
+  test('routed bots retain legacy bindings until explicit rebind and enforce fixed cloud identity', async ({
+    page,
+    request,
+  }) => {
+    const prefix = 'e2e-routing-' + Date.now()
+    const owner = Number((await getCurrentUser(request)).id)
+    const headers = authHeaders()
+    const resources: { path: string; headers: Record<string, string> }[] = []
+    const workerPrompt = prefix + '-worker-policy'
+    try {
+      const ids: number[] = []
+      for (const role of ['leader', 'worker', 'denied']) {
+        const botName = prefix + '-' + role
+        ids.push(
+          await createBot(request, {
+            botName,
+            shellName: CODEX_SHELL_NAME,
+            modelName: CODEX_MODEL_NAME,
+            systemPrompt: role === 'worker' ? workerPrompt : prefix + '-original',
+          })
+        )
+        resources.unshift({ path: 'bots/' + botName, headers })
+      }
+      const [leaderId, workerId, deniedId] = ids
+      const policies = await seedRouting(
+        request,
+        headers,
+        owner,
+        prefix,
+        CODEX_MODEL_SERVER_URL,
+        resources
+      )
+      const teamId = await createRoutingTeam(request, headers, prefix, [leaderId], resources)
+      await test.step('Edit a stale binding, reload and explicitly use the saved policy', async () => {
+        await checkRoutingEdits(page, prefix, owner, teamId, leaderId, policies.leader)
+      })
+      await test.step('Reject an inaccessible model even with a same-name personal model', async () => {
+        await createRoutingTeam(request, headers, prefix + '-denied', [deniedId], resources)
+        await checkDeniedRouting(request, headers, prefix, owner, createdTaskIds)
+        expect(
+          (await loadCapturedModelRequests(request)).some(c =>
+            extractText(c.body).includes(prefix + '-forbidden')
+          )
+        ).toBe(false)
+      })
+      await test.step('Send without selecting a model and verify both native model requests', async () => {
+        const team = await createRoutingTeam(
+          request,
+          headers,
+          prefix + '-team',
+          [leaderId, workerId],
+          resources
+        )
+        const prompt = prefix + '-delegate'
+        const assignment = prefix + '-assignment'
+        const result = prefix + '-done'
+        await configureToolScenario(request, prompt, [
+          {
+            toolCalls: [
+              {
+                toolName: 'spawn_agent',
+                arguments: {
+                  task_name: 'review',
+                  agent_type: prefix + '-worker-' + workerId,
+                  message: assignment,
+                  fork_turns: 'none',
+                },
+              },
+            ],
+          },
+          { toolCalls: [{ toolName: 'wait_agent', arguments: { timeout_ms: 10000 } }] },
+          { responseContent: result },
+        ])
+        await configureToolScenario(
+          request,
+          workerPrompt,
+          [{ responseContent: prefix + '-reviewed' }],
+          {
+            'x-openai-subagent': 'collab_spawn',
+          }
+        )
+        await openTaskPage(page, '/chat', team, 'chat')
+        await expect(page.getByTestId('message-input')).toHaveAttribute(
+          'data-team-id',
+          String(team)
+        )
+        await sendMessage(page, prompt)
+        const taskId = await waitForTaskId(page)
+        createdTaskIds.add(taskId)
+        await expect(page.getByTestId('messages-container')).toContainText(result, {
+          timeout: RESPONSE_TIMEOUT_MS,
+        })
+        await waitForBackendTerminal(request, taskId)
+        const captures = (await loadCapturedModelRequests(request)).filter(isOpenAIResponsesRequest)
+        const leader = captures.find(c => extractText(c.body).includes(prompt))
+        const worker = captures.find(
+          c =>
+            c.headers['x-openai-subagent'] === 'collab_spawn' &&
+            JSON.stringify(c.body).includes(assignment) &&
+            JSON.stringify(c.body).includes(workerPrompt)
+        )
+        expect(leader?.body).toMatchObject({ model: policies.leader.model.model_id })
+        expect(worker?.body).toMatchObject({ model: policies.worker.model.model_id })
+      })
+    } finally {
+      await cleanupFixtureStages([
+        () => cleanupCreatedTasks(request),
+        () => cleanupRouting(request, resources),
+      ])
+    }
+  })
 
   test('standalone Codex Coordinate delegates to its configured worker Bot', async ({
     page,
@@ -2371,7 +2490,7 @@ assert info and info["runtime_features"]["projectTaskClose"] is True`
       let completedExecutionId: number | undefined
       let taskId: number | undefined
       try {
-        const { teamId, leader, worker } = await createClaudeCoordinateTeam(
+        const { teamId, leader, worker, follower } = await createClaudeCoordinateTeam(
           api,
           name,
           CLAUDE_SHELL_NAME,
@@ -2383,6 +2502,8 @@ assert info and info["runtime_features"]["projectTaskClose"] is True`
         const prompt = 'Delegate the verification for ' + name
         const assignment = 'Verify the calculation for ' + name
         const child = 'Verified by worker ' + name
+        const followerAssignment = 'Review the verification plan for ' + name
+        const followerReply = 'Reviewed by device-following Bot ' + name
         const final = 'Subscription verification complete ' + name
         const leaderTool = 'mcp__' + leader.serverId + '__' + leader.tool
         const workerTool = 'mcp__' + worker.serverId + '__' + worker.tool
@@ -2390,6 +2511,7 @@ assert info and info["runtime_features"]["projectTaskClose"] is True`
           { toolCalls: [{ toolName: workerTool, arguments: { code: '6 * 14' } }] },
           { responseContent: child },
         ])
+        await configureToolScenario(request, follower.prompt, [{ responseContent: followerReply }])
         await configureToolScenario(request, prompt, [
           {
             toolCalls: [
@@ -2415,6 +2537,19 @@ assert info and info["runtime_features"]["projectTaskClose"] is True`
                   description: 'Verify with the worker',
                   subagent_type: worker.agent,
                   prompt: assignment,
+                  run_in_background: false,
+                },
+              },
+            ],
+          },
+          {
+            toolCalls: [
+              {
+                toolName: 'Agent',
+                arguments: {
+                  description: 'Review with the device-following Bot',
+                  subagent_type: follower.agent,
+                  prompt: followerAssignment,
                   run_in_background: false,
                 },
               },
@@ -2477,7 +2612,9 @@ assert info and info["runtime_features"]["projectTaskClose"] is True`
           )
           .toBe('COMPLETED')
         completedExecutionId = executionId
-        const detail = await api.get('/api/tasks/' + taskId)
+        const detail = await api.get<{
+          subtasks: Array<{ role: string; result?: { value?: string } }>
+        }>('/api/tasks/' + taskId)
         expect(detail.data).toMatchObject({
           status: 'COMPLETED',
           subtasks: expect.arrayContaining([
@@ -2494,13 +2631,31 @@ assert info and info["runtime_features"]["projectTaskClose"] is True`
             }),
           ]),
         })
+        const reply = detail.data?.subtasks.find(subtask => subtask.role === 'ASSISTANT')?.result
+          ?.value
+        expect(reply).not.toMatch(/capability_mode|different Bot capability modes/)
         const bodies = (await loadCapturedModelRequests(request)).map(c => c.body)
         const parent = bodies.filter(body => JSON.stringify(body).includes(prompt))
         const member = bodies.filter(body => {
           const text = JSON.stringify(body)
           return text.includes(assignment) && text.includes(worker.prompt) && !text.includes(prompt)
         })
+        const followerRequests = bodies.filter(body => {
+          const text = JSON.stringify(body)
+          return (
+            text.includes(followerAssignment) &&
+            text.includes(follower.prompt) &&
+            !text.includes(prompt)
+          )
+        })
         expect(JSON.stringify(parent)).toContain(child)
+        expect(JSON.stringify(parent)).toContain(followerReply)
+        expect(followerRequests.length).toBeGreaterThan(0)
+        expect(
+          followerRequests
+            .flatMap(modelToolDefinitions)
+            .some(tool => [leader.serverId, worker.serverId].some(id => tool.name.includes(id)))
+        ).toBe(false)
         expect(JSON.stringify(parent)).toContain(leader.marker)
         expect(JSON.stringify(member)).toContain(worker.marker)
         expect(JSON.stringify(member)).not.toContain(leader.marker)
@@ -2684,6 +2839,154 @@ assert info and info["runtime_features"]["projectTaskClose"] is True`
       expect(removed.status()).toBe(200)
     }
   })
+
+  test('Responses rejects a missing or invalid code workspace before creating a task', async ({
+    request,
+  }) => {
+    const user = await getCurrentUser(request)
+    const latestResource = () =>
+      runIsolatedDatabasePython(
+        '-c',
+        { user_id: user.id },
+        15_000,
+        `import json, os
+from app.db.session import SessionLocal
+from app.models.task import TaskResource
+payload = json.loads(os.environ["WEGENT_ISOLATED_DATABASE_REQUEST"])
+with SessionLocal() as db:
+    latest = (db.query(TaskResource.id)
+              .filter(TaskResource.user_id == payload["user_id"],
+                      TaskResource.kind.in_(["Task", "Workspace"]))
+              .order_by(TaskResource.id.desc()).first())
+    print(latest[0] if latest else 0)`
+      )
+    const before = await latestResource()
+    for (const [tool, status] of [
+      [{ type: 'wegent_code_bot' }, 400],
+      [
+        {
+          type: 'wegent_code_bot',
+          workspace: { git_url: 'https://example.test/repo.git', branch: ' ' },
+        },
+        422,
+      ],
+    ] as const) {
+      const rejected = await request.post(`${API_BASE_URL}/api/v1/responses`, {
+        headers: authHeaders(),
+        data: {
+          model: `default#${deviceTeam.name}`,
+          input: 'Reject invalid workspace',
+          tools: [tool],
+        },
+        timeout: 10_000,
+      })
+      expect(rejected.status(), await rejected.text()).toBe(status)
+    }
+    expect(await latestResource()).toBe(before)
+  })
+
+  for (const stream of [true, false]) {
+    test(`Responses code bot checks out develop and reuses it on follow-up (stream=${stream})`, async ({
+      request,
+    }) => {
+      const git = await createGitHttpFixture({ withDevelop: true })
+      const marker = makeContextToken('responses_checkout')
+      const stateFile = '.wegent-e2e-checkout'
+      const turn = async (previous?: string) => {
+        const input = `Verify ${previous ? 'the resumed' : 'initial'} checkout for ${marker}`
+        const reply = `Verified ${input}`
+        const outputs = await configureCodingGitTurn(
+          request,
+          'ClaudeCode',
+          input,
+          [
+            `test "$(git remote get-url origin)" = '${git.url}'`,
+            'test "$(git branch --show-current)" = develop',
+            'grep -Fx "# Device Git E2E on develop" README.md',
+            previous
+              ? `test "$(cat '${stateFile}')" = '${marker}:'"$(pwd -P)"`
+              : `echo '${marker}:'"$(pwd -P)" > '${stateFile}'`,
+          ],
+          reply
+        )
+        const data = previous
+          ? { input, previous_response_id: previous }
+          : {
+              input,
+              execution: { type: 'wegent', device_id: TRADITIONAL_DEVICE_ID },
+              tools: [
+                { type: 'wegent_code_bot', workspace: { git_url: git.url, branch: 'develop' } },
+              ],
+            }
+        const response = stream
+          ? await createTraditionalDeviceStream(request, data)
+          : await queueCodeResponse(request, data)
+        if (previous) expect(response.id).toBe(previous)
+        if (stream) expect(deviceResponseText(response)).toBe(reply)
+        await assertCodingCommandOutputs(request, 'ClaudeCode', outputs)
+        await waitForBackendTerminal(request, Number(response.id.slice(5)), 30_000)
+        const persisted = await readDeviceResponse(request, response.id)
+        expect(persisted.status).toBe('completed')
+        expect(deviceResponseText(persisted)).toContain(reply)
+        return response.id
+      }
+      try {
+        const id = await test.step('Check initial clone and answer', () => turn(), {
+          timeout: 60_000,
+        })
+        const taskId = id.slice(5)
+        // Standalone tasks use a managed checkout. Explicit paths use the plain event.
+        const log = await readFile(
+          join(__dirname, '../../../../executor/compaction-executor.log'),
+          'utf8'
+        )
+        expect(
+          log.includes(`git clone finished task_id=${taskId} `),
+          'Executor cloned the task repository'
+        ).toBe(true)
+        expect(
+          ['git workspace prepared', 'git managed workspace prepared'].some(event =>
+            log.includes(`${event} task_id=${taskId} `)
+          ),
+          'Executor prepared the task workspace'
+        ).toBe(true)
+        await test.step(
+          'Reuse the checkout without sending tools or execution again',
+          () => turn(id),
+          { timeout: 60_000 }
+        )
+        const detail = await request.get(`${API_BASE_URL}/api/tasks/${taskId}`, {
+          headers: authHeaders(),
+          timeout: 10_000,
+        })
+        expect(detail.status()).toBe(200)
+        expect(await detail.json()).toMatchObject({
+          git_url: git.url,
+          branch_name: 'develop',
+          device_id: TRADITIONAL_DEVICE_ID,
+        })
+      } finally {
+        await git.close()
+      }
+    })
+  }
+
+  async function queueCodeResponse(
+    request: APIRequestContext,
+    data: Record<string, unknown>
+  ): Promise<DeviceResponseObject> {
+    const response = await request.post(`${API_BASE_URL}/api/v1/responses`, {
+      headers: authHeaders(),
+      data: { model: `default#${deviceTeam.name}`, stream: false, background: false, ...data },
+      timeout: 15_000,
+    })
+    expect(response.status(), await response.text()).toBe(200)
+    const queued = (await response.json()) as DeviceResponseObject
+    expect(queued.id).toMatch(/^resp_\d+$/)
+    createdTaskIds.add(Number(queued.id.slice(5)))
+    expect(queued.status).toBe('queued')
+    return queued
+  }
 
   test('device Git project runs without server AES keys on the executor', async ({ request }) => {
     const gitFixture = await createGitHttpFixture()
@@ -4146,7 +4449,7 @@ assert info and info["runtime_features"]["projectTaskClose"] is True`
   ): Promise<string[]> {
     const markers: string[] = []
     const commandStep = (items: string[]): PhaseRegressionStep => {
-      const marker = makeContextToken('git_success')
+      const marker = makeContextToken(`git_success_${crypto.randomUUID()}`)
       markers.push(marker)
       const command = ['set -eu', ...items, `printf '%s\\n' '${marker}'`].join('\n')
       return {

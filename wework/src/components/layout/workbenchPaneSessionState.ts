@@ -1,3 +1,4 @@
+import { RuntimeTaskKeySet } from '@/features/workbench/runtimeTaskLifecycle/RuntimeTaskKeySet'
 import { type SetStateAction } from 'react'
 
 import type { RuntimeTaskAddress, RuntimeTurnNavigationItem } from '@/types/api'
@@ -16,23 +17,33 @@ import {
   runtimeTaskLoadAddressKey,
 } from './workbenchPaneSessionHelpers'
 
-export interface PaneSessionState {
-  codeCommentContexts: CodeCommentContext[]
-  browserAnnotationCommand: BrowserAnnotationCommand | null
-  localError: string | null
-  answeredRequestUserInputIds: ReadonlySet<string>
+export interface PaneTranscriptState {
   transcriptLoadingKey: string | null
   transcriptError: unknown
-  transcriptReloadVersion: number
   transcriptHasMoreBefore: boolean
   transcriptBeforeCursor: string | null
   transcriptLoadingMoreBeforeKey: string | null
   transcriptFullContent: boolean
   loadedTranscriptRanges: LoadedTranscriptRange[]
   turnNavigation: RuntimeTurnNavigationItem[]
+}
+export interface PaneSessionState extends PaneTranscriptState {
+  codeCommentContexts: CodeCommentContext[]
+  browserAnnotationCommand: BrowserAnnotationCommand | null
+  localError: string | null
+  answeredRequestUserInputIds: RuntimeTaskKeySet
+  transcriptReloadVersion: number
   pendingGoalState: PendingRuntimeGoalState | null
   retainedRuntimeTaskLoadTarget: RuntimeTaskLoadTarget | null
   draftMessages: WorkbenchMessage[]
+}
+// A read-scope change must not notify the pane solely because both lists are empty.
+export const EMPTY_TRANSCRIPT_PAGE = {
+  transcriptHasMoreBefore: false,
+  transcriptBeforeCursor: null,
+  transcriptFullContent: false,
+  loadedTranscriptRanges: [],
+  turnNavigation: [],
 }
 export type PaneSessionStateActions = {
   [Key in keyof PaneSessionState as `set${Capitalize<Key>}`]: (
@@ -46,17 +57,13 @@ export function createPaneSessionState(
     codeCommentContexts: [],
     browserAnnotationCommand: null,
     localError: null,
-    answeredRequestUserInputIds: (() => new Set())(),
+    answeredRequestUserInputIds: new RuntimeTaskKeySet(),
     transcriptLoadingKey: (() =>
       currentRuntimeTask ? runtimeTaskLoadAddressKey(currentRuntimeTask) : null)(),
     transcriptError: null,
     transcriptReloadVersion: 0,
-    transcriptHasMoreBefore: false,
-    transcriptBeforeCursor: null,
+    ...EMPTY_TRANSCRIPT_PAGE,
     transcriptLoadingMoreBeforeKey: null,
-    transcriptFullContent: false,
-    loadedTranscriptRanges: [],
-    turnNavigation: [],
     pendingGoalState: null,
     retainedRuntimeTaskLoadTarget: (() =>
       currentRuntimeTask ? runtimeTaskLoadTargetFromAddress(currentRuntimeTask) : null)(),

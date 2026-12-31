@@ -372,7 +372,7 @@ pub(crate) fn session_path(body: Option<&Value>) -> Result<&str, FastApiError> {
         None | Some(Value::Null) => Ok(""),
         Some(Value::Object(fields)) => match fields.get("path") {
             None | Some(Value::Null) => Ok(""),
-            Some(Value::String(path)) => Ok(path.trim()),
+            Some(Value::String(path)) => Ok(path),
             Some(value) => Err(validation_error(vec![pydantic_error(
                 "string_type",
                 &["body", "path"],

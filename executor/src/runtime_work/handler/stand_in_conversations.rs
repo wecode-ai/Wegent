@@ -1,4 +1,5 @@
 //! Persistent identity conversations share the ordinary Runtime task lifecycle.
+use super::dispatch::boxed_rpc;
 use super::providers::conversation_runner_model;
 use super::stand_in::settings_error;
 use super::stand_in_shared_conversation::{
@@ -382,28 +383,35 @@ impl RuntimeWorkRpcHandler {
         mut prepared: Value,
         activity: bool,
     ) -> Result<Value, AppIpcError> {
-        let existing = runtime_task_id(&prepared).and_then(|task| self.local_task_link(&task));
-        let result = if existing.is_some() {
+        // A failed Issue startup can re-enter task creation from the send path.
+        // Construct only the selected admission future outside this poll frame.
+        let existing = runtime_task_id(&prepared)
+            .is_some_and(|task| self.store.read_task(&task, |_| ()).is_some());
+        let result = if existing {
             prepared["queueIfBusy"] = json!(true);
             if activity {
-                self.send_identity_activity(prepared).await?
+                boxed_rpc(|| self.send_identity_activity(prepared)).await?
             } else if prepared["origin"]["type"] == "issue_dispatch" {
-                self.send_owner_message(
-                    prepared,
-                    Some(super::tasks::OwnerMessage::IssueWakeup),
-                    None,
-                )
+                boxed_rpc(|| {
+                    self.send_owner_message(
+                        prepared,
+                        Some(super::tasks::OwnerMessage::IssueWakeup),
+                        None,
+                    )
+                })
                 .await?
             } else {
-                self.send_message_from_owner(prepared, true).await?
+                boxed_rpc(|| self.send_message_from_owner(prepared, true)).await?
             }
         } else {
-            self.create_task_with_initial_permissions(
-                prepared,
-                super::tasks::TaskStartInput::from_message(activity, true),
-                None,
-                None,
-            )
+            boxed_rpc(|| {
+                self.create_task_with_initial_permissions(
+                    prepared,
+                    super::tasks::TaskStartInput::from_message(activity, true),
+                    None,
+                    None,
+                )
+            })
             .await?
         };
         super::stand_in_execution::accepted_stand_in_result(result)
@@ -1254,13 +1262,9 @@ mod model_selection_tests {
         let (handler, root) =
             super::super::tests::isolated_runtime_work_handler("account-conversation");
         // Drop the runtime before removing directories that background tasks can write.
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(verify_account_conversation_instruction_scopes(
-                handler, &root,
-            ));
+        crate::test_env::runtime().block_on(verify_account_conversation_instruction_scopes(
+            handler, &root,
+        ));
         fs::remove_dir_all(root).unwrap();
     }
 

@@ -1,8 +1,16 @@
 import type { WorkspaceTabsContextValue } from './workspaceTabsContextValue'
-import { INTERACTIONS_TAB_ID } from '@/features/notifications/RuntimeInteractionsContext'
+import {
+  INTERACTIONS_PATH,
+  INTERACTIONS_TAB_ID,
+} from '@/features/notifications/RuntimeInteractionsContext'
 import type { WorkspaceTab, WorkspaceTabKind } from './workspaceTabs'
+import { harnessAppInstallationIdFromPath } from '../../../electron/src/shared/smart-app-route'
 
 export const DEFAULT_AVAILABLE_KINDS: WorkspaceTabKind[] = ['task', 'board', 'agent', 'auxiliary']
+
+export function showUnifiedTabStrip(tabs: readonly WorkspaceTab[]) {
+  return tabs.length > 1 || Boolean(tabs[0]?.contentRoute.startsWith('/app/harness-'))
+}
 
 function isTaskView(route: string) {
   const path = route.split('?', 1)[0]
@@ -22,6 +30,7 @@ interface TabIndex {
   byId: Map<string, WorkspaceTab>
   primary: Partial<Record<MainKind, WorkspaceTab>>
   byRoute: Map<string, WorkspaceTab>
+  independent: Map<string, WorkspaceTab>
   main: Map<string, WorkspaceTab>
   extra: WorkspaceTab[]
   launcher?: WorkspaceTab
@@ -39,6 +48,7 @@ function indexTabs(tabs: readonly WorkspaceTab[]) {
     byId: new Map(),
     primary: {},
     byRoute: new Map(),
+    independent: new Map(),
     main: new Map(),
     extra: [],
   }
@@ -60,14 +70,94 @@ function indexTabs(tabs: readonly WorkspaceTab[]) {
     if (tab === index.primary.task || tab === index.primary.board || tab.id === INTERACTIONS_TAB_ID)
       index.main.set(tab.id, tab)
     else if (tab.fixed && tab.kind === 'agent' && tab.id === 'fixed-agent') index.launcher = tab
-    else index.extra.push(tab)
+    else {
+      index.extra.push(tab)
+      if (!index.independent.has(tab.contentRoute)) index.independent.set(tab.contentRoute, tab)
+    }
   }
   indexes.set(tabs, index)
   return index
 }
 
+interface AppTabs {
+  tabIds: Set<string>
+  retained: number
+  mountedTabId?: string
+}
+
+export type WorkspaceAppTabs = ReadonlyMap<string, AppTabs>
+
+interface MountedTabs {
+  ids: ReadonlySet<string>
+  nativeWorkbenchKinds: ReadonlyMap<string, MainKind>
+}
+
+interface MountedProjection {
+  surfaces: MountedTabs
+  apps: WorkspaceAppTabs
+}
+
+// A pin can be open before its first visit. Project runtime ownership and
+// mounted surfaces together so both use the same surviving tab identities.
+export function projectMountedTabs(
+  tabs: readonly WorkspaceTab[],
+  activeId: string,
+  previous?: MountedProjection
+): MountedProjection {
+  const ids = new Set<string>()
+  const nativeWorkbenchKinds = new Map<string, MainKind>()
+  const apps = new Map<string, AppTabs>()
+  const prior = previous?.surfaces
+  let changed = !prior?.ids.has(activeId)
+  for (const tab of tabs) {
+    const visited = tab.id === activeId || prior?.ids.has(tab.id)
+    if (visited) ids.add(tab.id)
+    const priorKind = prior?.nativeWorkbenchKinds.get(tab.id)
+    const kind = tab.kind === 'task' || tab.kind === 'board' ? tab.kind : priorKind
+    if (kind) nativeWorkbenchKinds.set(tab.id, kind)
+    if (kind !== priorKind) changed = true
+    if (!tab.contentRoute.startsWith('/app/harness-')) continue
+    const id = harnessAppInstallationIdFromPath(tab.contentRoute.split(/[?#]/, 1)[0])
+    if (!id) continue
+    let app = apps.get(id)
+    if (!app) {
+      app = { tabIds: new Set(), retained: 0 }
+      apps.set(id, app)
+    }
+    app.tabIds.add(tab.id)
+    if (previous?.apps.get(id)?.tabIds.has(tab.id)) app.retained++
+    if (visited) app.mountedTabId = tab.id
+  }
+  const surfaces =
+    !changed &&
+    prior &&
+    ids.size === prior.ids.size &&
+    nativeWorkbenchKinds.size === prior.nativeWorkbenchKinds.size
+      ? prior
+      : { ids, nativeWorkbenchKinds }
+  return { surfaces, apps }
+}
+
 export function primaryWorkspaceTab(tabs: readonly WorkspaceTab[], kind: MainKind) {
   return indexTabs(tabs).primary[kind]
+}
+
+export function workspaceContentTab(
+  tabs: Pick<WorkspaceTabsContextValue, 'activeTab' | 'backdrop'>
+) {
+  return tabs.backdrop ?? tabs.activeTab
+}
+
+// Sidebar-only destinations keep the current content surface until it closes.
+export function previousWorkspaceTabId(
+  previous: { activeTabId: string; previousTabId?: string },
+  tabs: readonly WorkspaceTab[],
+  activeTabId: string
+) {
+  const active = workspaceTabForId(tabs, activeTabId)
+  if (!active?.contentRoute.startsWith(INTERACTIONS_PATH)) return undefined
+  const id = previous.previousTabId ?? previous.activeTabId
+  return id !== activeTabId && workspaceTabForId(tabs, id) ? id : undefined
 }
 
 export function isMainWorkspaceTab(tabs: readonly WorkspaceTab[], id: string) {
@@ -106,7 +196,10 @@ export function workspaceDisplayTabs(
 }
 
 export function openPrimaryWorkspaceView(
-  workspace: Pick<WorkspaceTabsContextValue, 'tabs' | 'activeTabId' | 'selectTab' | 'openTab'>,
+  workspace: Pick<
+    WorkspaceTabsContextValue,
+    'tabs' | 'activeTabId' | 'selectTab' | 'openTab' | 'previousTaskView'
+  >,
   view: MainKind | 'assistant',
   restore = false
 ) {
@@ -118,9 +211,37 @@ export function openPrimaryWorkspaceView(
     return
   }
   const path = existing.contentRoute.split('?', 1)[0]
-  if (view === 'assistant' && path !== '/stand-in')
-    workspace.selectTab(existing.id, { contentRoute: '/stand-in' })
-  else if (view === 'task' && !isTaskView(path))
-    workspace.selectTab(existing.id, { contentRoute: '/' })
-  else if (restore || existing.id !== workspace.activeTabId) workspace.selectTab(existing.id)
+  if ((view === 'assistant' && path !== '/stand-in') || (view === 'task' && !isTaskView(path))) {
+    const previous = workspace.previousTaskView
+    const returning =
+      previous?.id === existing.id &&
+      (view === 'assistant'
+        ? previous.contentRoute.split('?', 1)[0] === '/stand-in'
+        : isTaskView(previous.contentRoute))
+    workspace.selectTab(
+      existing.id,
+      returning
+        ? { contentRoute: previous.contentRoute, title: previous.title }
+        : { contentRoute: view === 'assistant' ? '/stand-in' : '/' }
+    )
+  } else if (restore || existing.id !== workspace.activeTabId) workspace.selectTab(existing.id)
+}
+
+/** A rail destination always remains available, even if it is showing the same page. */
+export function openWorkspacePage(
+  workspace: Pick<
+    WorkspaceTabsContextValue,
+    'tabs' | 'activeTab' | 'activeTabId' | 'selectTab' | 'openTab'
+  >,
+  route: string,
+  title: string
+) {
+  const [path, query] = route.split('?')
+  const params = new URLSearchParams(query)
+  params.delete('focusRequest')
+  params.delete('settingsRequest')
+  const contentRoute = params.size ? path + '?' + params : path
+  const existing = indexTabs(workspace.tabs).independent.get(contentRoute)
+  if (existing && existing.id !== workspace.activeTabId) workspace.selectTab(existing.id)
+  else workspace.openTab(workspace.activeTab.kind, { contentRoute, title })
 }

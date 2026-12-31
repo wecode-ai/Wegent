@@ -1,5 +1,9 @@
 import type { RuntimeWorkListResponse } from '@/types/api'
-import { findRuntimeProjectWorkByUiId } from '@wegent/chat-core/runtime-task-lookup'
+import {
+  findRuntimeProjectWorkByUiId,
+  findRuntimeTaskWorkspaceProject,
+  resolveRuntimeTaskWorkspacePath,
+} from '@wegent/chat-core/runtime-task-lookup'
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 import {
   buildRuntimeTaskTitle,
@@ -125,11 +129,19 @@ describe('workbenchRuntimeHelpers', () => {
     expect(otherProjectId).toHaveBeenCalled()
     otherProjectId.mockClear()
     expect(findRuntimeTaskProjectWork(inventory, address)).toBe(project)
+    expect(findRuntimeTaskWorkspaceProject(inventory, address)).toBeNull()
     expect(findRuntimeProjectWorkByUiId(inventory, 17)).toBe(project)
     expect(findRuntimeProjectWorkByUiId(inventory, 19)).toBe(otherProject)
     expect(findRuntimeProjectWorkByUiId(inventory, 21)).toBeNull()
     expect(otherProjectId).not.toHaveBeenCalled()
     otherTaskId.mockClear()
+    expect(resolveRuntimeTaskWorkspacePath(inventory, address)).toBeNull()
+    expect(resolveRuntimeTaskWorkspacePath(inventory, { ...address, deviceId: 'other' })).toBe(
+      '/workspace/other'
+    )
+    expect(
+      resolveRuntimeTaskWorkspacePath(inventory, { ...address, workspacePath: '/explicit' })
+    ).toBe('/explicit')
 
     const updated = updateRuntimeWorkTask(inventory, address, { title: 'Accepted' })
     expect(findRuntimeTask(updated, address)?.title).toBe('Accepted')
@@ -145,7 +157,19 @@ describe('workbenchRuntimeHelpers', () => {
 
     const reidentified = updateRuntimeWorkTask(updated, address, { taskId: 'new-id' })
     expect(findRuntimeTask(reidentified, address)).toBeNull()
+    expect(resolveRuntimeTaskWorkspacePath(reidentified, address)).toBe('/workspace/other')
     expect(findRuntimeTask(reidentified, { ...address, taskId: 'new-id' })?.title).toBe('Accepted')
+
+    const second = {
+      ...otherProject,
+      deviceWorkspaces: [{ ...workspace('local'), workspacePath: '/worktree' }],
+    }
+    const shared = { ...inventory, projects: [project, second] }
+    const source = { deviceId: 'local', taskId: 'shared' }
+    expect(findRuntimeTaskWorkspaceProject(shared, source)).toBe(project)
+    expect(findRuntimeTaskWorkspaceProject(shared, { ...source, workspacePath: '/worktree' })).toBe(
+      second
+    )
   })
 
   test.each([null])('does not create a runtime list from %s', runtimeWork => {

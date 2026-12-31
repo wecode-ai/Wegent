@@ -1,5 +1,5 @@
 {
-  "revision": "a41c72d9e63b",
+  "revision": "e9574ac8bd12",
   "tables": [
     {
       "table": "background_executions",
@@ -320,7 +320,8 @@
       "table": "smart_app_submissions",
       "statements": [
         "CREATE TABLE smart_app_submissions (\n\tid BIGINT NOT NULL COMMENT 'Smart app submission primary key' AUTO_INCREMENT, \n\tsmart_app_id BIGINT NOT NULL COMMENT 'Target Smart app ID; logical reference without database foreign key' DEFAULT '0', \n\towner_user_id BIGINT NOT NULL COMMENT 'Submitting owner user ID' DEFAULT '0', \n\tversion VARCHAR(50) NOT NULL COMMENT 'Submitted semantic version' DEFAULT '', \n\tstatus VARCHAR(20) NOT NULL COMMENT 'Submission status: uploading, scanning, published, rejected, or cancelled' DEFAULT 'uploading', \n\tstaging_storage_key VARCHAR(500) NOT NULL COMMENT 'Temporary package object-storage key' DEFAULT '', \n\tsha256 VARCHAR(64) NOT NULL COMMENT 'Expected lowercase package SHA-256 hex digest' DEFAULT '', \n\tsize_bytes BIGINT NOT NULL COMMENT 'Expected package size in bytes' DEFAULT '0', \n\tmetadata_json JSON NOT NULL COMMENT 'Submission listing, asset, recipient, and extension snapshot' DEFAULT ('{}'), \n\terror_message VARCHAR(1000) NOT NULL COMMENT 'Rejected submission error; empty means no error' DEFAULT '', \n\tcreated_at DATETIME(6) NOT NULL COMMENT 'Creation time' DEFAULT CURRENT_TIMESTAMP(6), \n\tupdated_at DATETIME(6) NOT NULL COMMENT 'Last update time' DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6), \n\tPRIMARY KEY (id)\n)CHARSET=utf8mb4 ENGINE=InnoDB COMMENT='Two-phase Smart app publication submissions'",
-        "CREATE INDEX idx_smart_app_submissions_owner ON smart_app_submissions (owner_user_id, status)"
+        "CREATE INDEX idx_smart_app_submissions_owner ON smart_app_submissions (owner_user_id, status)",
+        "CREATE INDEX idx_smart_app_submissions_pending ON smart_app_submissions (smart_app_id, version, owner_user_id, status) COMMENT 'ab581e36f7c2:added'"
       ]
     },
     {

@@ -731,19 +731,16 @@ pub fn subtasks_by_task_unfiltered_statement(table: &str, owner_filter: bool) ->
     )
 }
 
-/// Read failed assistant rows before the bulk soft deletion.
+/// Read only the fields needed by the after-commit failure metrics.
 pub fn failed_assistant_subtasks_statement(table: &str, owner_filter: bool) -> String {
-    if owner_filter {
-        return format!(
-            "SELECT {projection} \nFROM {table} \nWHERE {predicate} \
-             AND {table}.`role` = 'ASSISTANT' AND {table}.status = 'FAILED'",
-            projection = subtask_projection(table),
-            predicate = qualified_task_predicate(table)
-        );
-    }
+    let predicate = if owner_filter {
+        qualified_task_predicate(table)
+    } else {
+        format!("{table}.task_id = ?")
+    };
     format!(
-        "{} AND {table}.`role` = 'ASSISTANT' AND {table}.status = 'FAILED'",
-        subtasks_by_task_unfiltered_statement(table, false)
+        "SELECT id, `role`, created_at, error_message, result \nFROM {table} \nWHERE {predicate} \
+         AND {table}.`role` = 'ASSISTANT' AND {table}.status = 'FAILED'"
     )
 }
 
@@ -952,7 +949,10 @@ pub use update_statements::{update_subtask_running_statement, update_subtask_ter
 
 #[path = "task_store_statements_recent_team.rs"]
 mod recent_team_statements;
-pub use recent_team_statements::{recent_task_team_refs_statement, recent_team_mode_predicate};
+pub use recent_team_statements::{
+    RECENT_TEAM_REF_COLUMNS, recent_task_team_refs_statement, recent_team_mode_predicate,
+    recent_team_source,
+};
 
 #[cfg(test)]
 #[path = "task_store_statements_creation_tests.rs"]

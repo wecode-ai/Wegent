@@ -17,10 +17,7 @@ impl ControlService for Service {
 #[test]
 fn managed_control_is_injected_for_personal_claude_runs_and_removed_for_delegation() {
     let _guard = crate::test_env::lock();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     let mut request = ExecutionRequest {
         direct_owner_id: Some(7),
         ..Default::default()

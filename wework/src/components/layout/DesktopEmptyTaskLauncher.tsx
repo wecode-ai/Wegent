@@ -3,7 +3,7 @@ import { useConversationFind } from '@/components/chat/useConversationFind'
 import { DshContributionSlotSurface } from '@/features/dsh-runtime/DshContributionSlotSurface'
 import { WEWORK_DSH_SLOTS } from '@/features/dsh-runtime/dshUiSlots'
 import { useTranslation } from '@/hooks/useTranslation'
-import homeTips from '@/i18n/locales/en/homeTips.json'
+import type homeTips from '@/i18n/locales/en/homeTips.json'
 import { focusComposerAtEnd, WORKBENCH_NEW_CHAT_FOCUS_EVENT } from '@/lib/workbenchComposerFocus'
 import { focusEditorTarget, useDOMEvent } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
@@ -12,25 +12,34 @@ import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
 
 const EMPTY_CONVERSATION = { messages: [] }
 
-const TIP_COUNT = homeTips.items.length
-let nextHomeTipIndex = Math.floor(Math.random() * TIP_COUNT)
+const initialTip = Math.random()
+let nextHomeTipIndex: number | undefined
 
-function takeNextTip(current?: number) {
-  const index = nextHomeTipIndex === current ? (current + 1) % TIP_COUNT : nextHomeTipIndex
-  nextHomeTipIndex = (index + 1) % TIP_COUNT
+function takeNextTip(count: number, current?: number) {
+  const next = nextHomeTipIndex ?? Math.floor(initialTip * count)
+  const index = next === current ? (current + 1) % count : next
+  nextHomeTipIndex = (index + 1) % count
   return index
 }
 
 function HomeTip() {
-  const { t } = useTranslation(['common', 'homeTips'])
-  const [index, setIndex] = useState(nextHomeTipIndex)
+  const { t, i18n } = useTranslation(['common', 'homeTips'])
+  const tips: typeof homeTips = i18n.getResourceBundle(
+    i18n.resolvedLanguage ?? i18n.language,
+    'homeTips'
+  )
+  const count = tips.items.length
+  const [index, setIndex] = useState(() => nextHomeTipIndex ?? Math.floor(initialTip * count))
   const claimed = useRef(false)
   // Claim once at commit so panes mounting together receive consecutive tips.
-  const showTip = useCallback((node: HTMLDivElement | null) => {
-    if (!node || claimed.current) return
-    claimed.current = true
-    setIndex(takeNextTip())
-  }, [])
+  const showTip = useCallback(
+    (node: HTMLDivElement | null) => {
+      if (!node || claimed.current) return
+      claimed.current = true
+      setIndex(takeNextTip(count))
+    },
+    [count]
+  )
   const nextLabel = t('workbench.next_home_tip')
 
   return (
@@ -42,7 +51,7 @@ function HomeTip() {
         <Lightbulb aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
         <span aria-live="polite" aria-atomic="true" className="min-w-0 text-pretty break-words">
           <span className="mr-1 font-medium text-text-primary">
-            {t(`homeTips:modules.${homeTips.items[index].module}`)}
+            {t(`homeTips:modules.${tips.items[index].module}`)}
           </span>{' '}
           {t(`homeTips:items.${index}.text`)}
         </span>
@@ -55,7 +64,7 @@ function HomeTip() {
           className="gap-1 px-2 text-text-secondary hover:text-text-primary max-md:min-w-11"
           aria-label={nextLabel}
           data-testid="home-next-tip"
-          onClick={() => setIndex(takeNextTip(index))}
+          onClick={() => setIndex(takeNextTip(count, index))}
         >
           <span className="[@container(max-width:28rem)]:hidden">{nextLabel}</span>
           <ChevronRight aria-hidden="true" />
@@ -152,6 +161,7 @@ export function DesktopEmptyTaskLauncher({
     [onOpenProjectSelector, projectName, t]
   )
 
+  const contentWidth = 'mx-auto w-[min(46rem,calc(100%_-_2rem))] min-w-0 shrink-0'
   return (
     <section
       ref={attachLauncher}
@@ -165,23 +175,25 @@ export function DesktopEmptyTaskLauncher({
     >
       <ConversationFindBar find={find} />
       {!compact && (
-        <div className="flex min-h-0 flex-1 items-center justify-center pb-8">
-          <DshContributionSlotSurface
-            attachedClassName="w-full"
-            slot={WEWORK_DSH_SLOTS.home}
-            props={{ heading, onSelectSuggestion: selectSuggestion, showWorkbenchBackground }}
-          />
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+          <div className="my-auto shrink-0 pb-8">
+            <DshContributionSlotSurface
+              attachedClassName="w-full"
+              slot={WEWORK_DSH_SLOTS.home}
+              props={{ heading, onSelectSuggestion: selectSuggestion, showWorkbenchBackground }}
+            />
+          </div>
+          {visible && (
+            <div className={contentWidth}>
+              <HomeTip />
+            </div>
+          )}
         </div>
       )}
       <div
         data-testid="desktop-empty-composer-dock"
-        className={
-          compact
-            ? 'w-full min-w-0 shrink-0'
-            : 'mx-auto w-[min(46rem,calc(100%_-_2rem))] min-w-0 shrink-0'
-        }
+        className={compact ? 'w-full min-w-0 shrink-0' : contentWidth}
       >
-        {visible && !compact && <HomeTip />}
         {connectorAuthCard}
         {composer}
       </div>

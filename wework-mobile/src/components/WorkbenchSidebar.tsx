@@ -1,8 +1,8 @@
 import { InterfaceIcon } from './InterfaceIcon'
 import workbenchLogo from '../../assets/wework-logo-transparent.png'
-import { useWorkspace } from './workspaceContext'
+import { useWorkspace, type WorkspaceName } from './workspaceContext'
 import Ionicons from '@expo/vector-icons/Ionicons'
-import { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode, type MutableRefObject } from 'react'
 import {
   ActivityIndicator,
   Animated,
@@ -33,6 +33,7 @@ import type { DeviceInfo } from '@/types/runtime'
 
 interface WorkbenchSidebarProps {
   visible: boolean
+  quota?: ReactNode
   dragging?: boolean
   progress?: Animated.Value
   releaseVelocityRef?: MutableRefObject<number>
@@ -62,6 +63,7 @@ const SIDEBAR_SPRING = {
 
 export function WorkbenchSidebar({
   visible,
+  quota,
   dragging = false,
   progress: externalProgress,
   releaseVelocityRef,
@@ -81,9 +83,9 @@ export function WorkbenchSidebar({
   refreshingDevices = false,
 }: WorkbenchSidebarProps) {
   const workspace = useWorkspace()
-  const choose = (collaboration: boolean) => {
+  const choose = (name: WorkspaceName) => {
     onDismiss()
-    workspace?.select(collaboration)
+    workspace?.select(name)
   }
   const theme = useTheme()
   const tokens = mobileTokens(theme.dark)
@@ -272,9 +274,9 @@ export function WorkbenchSidebar({
         >
           <Pressable
             accessibilityRole="button"
-            accessibilityState={{ selected: !workspace?.collaboration }}
-            onPress={() => choose(false)}
-            style={[styles.entry, !workspace?.collaboration && selectedStyle]}
+            accessibilityState={{ selected: (workspace?.active ?? 'home') === 'home' }}
+            onPress={() => choose('home')}
+            style={[styles.entry, (workspace?.active ?? 'home') === 'home' && selectedStyle]}
             testID="workbench-sidebar-home"
           >
             <Image source={workbenchLogo} style={styles.logo} />
@@ -282,42 +284,50 @@ export function WorkbenchSidebar({
               Wework
             </Text>
           </Pressable>
-          {workspace && (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityState={{ selected: workspace.collaboration }}
-              accessibilityLabel={
-                workspace.count ? '协作，待我处理 ' + workspace.count + ' 项' : '协作'
-              }
-              onPress={() => choose(true)}
-              style={[styles.entry, workspace.collaboration && selectedStyle]}
-              testID="workbench-sidebar-collaboration"
-            >
-              <InterfaceIcon
-                name="people-outline"
-                size={24}
-                color={theme.dark ? '#66aeff' : '#1466d4'}
-              />
-              <Text variant="bodyLarge" style={[styles.entryTitle, styles.body]}>
-                协作
-              </Text>
-              {!!workspace.count && (
-                <Text
-                  style={{
-                    paddingHorizontal: 7,
-                    paddingVertical: 2,
-                    borderRadius: 14,
-                    overflow: 'hidden',
-                    backgroundColor: theme.colors.surfaceVariant,
-                    color: theme.colors.onSurfaceVariant,
-                  }}
+          {workspace &&
+            (['collaboration', 'pending'] as const).map(name => {
+              const collaboration = name === 'collaboration'
+              const selected = workspace.active === name
+              const title = collaboration ? '协作' : '待办'
+              const count = collaboration ? workspace.count : workspace.pendingCount
+              const action = collaboration ? '待我处理' : '待处理'
+              return (
+                <Pressable
+                  key={name}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected }}
+                  accessibilityLabel={count ? title + '，' + action + ' ' + count + ' 项' : title}
+                  onPress={() => choose(name)}
+                  style={[styles.entry, selected && selectedStyle]}
+                  testID={'workbench-sidebar-' + name}
                 >
-                  {workspace.count}
-                </Text>
-              )}
-            </Pressable>
-          )}
+                  <InterfaceIcon
+                    name={collaboration ? 'people-outline' : 'checkbox-outline'}
+                    size={24}
+                    color={theme.dark ? '#66aeff' : '#1466d4'}
+                  />
+                  <Text variant="bodyLarge" style={[styles.entryTitle, styles.body]}>
+                    {title}
+                  </Text>
+                  {!!count && (
+                    <Text
+                      style={{
+                        paddingHorizontal: 7,
+                        paddingVertical: 2,
+                        borderRadius: 14,
+                        overflow: 'hidden',
+                        backgroundColor: theme.colors.surfaceVariant,
+                        color: theme.colors.onSurfaceVariant,
+                      }}
+                    >
+                      {count}
+                    </Text>
+                  )}
+                </Pressable>
+              )
+            })}
         </ScrollView>
+        {visible && quota}
         <View collapsable={false} ref={deviceDockRef} style={styles.bottomDock}>
           <LiquidGlassGroup spacing={8} style={styles.bottomDockGroup}>
             {devices && devicePinScope && onSelectDevice && onSelectAllDevices ? (

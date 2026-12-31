@@ -137,6 +137,18 @@ export function createStandInCloudPeerClient({
     ) {
       const primaryTaskId = `stand-in-chat-${userId}-primary`
       const primaryConversation = testId('stand-in-conversation')
+      async function verifyOfflineStopAfterReload(client) {
+        await reloadMainWindow(client)
+        // The control bridge reconnects before the account and device have been rediscovered.
+        await client.command('waitFor', testId('stand-in-instance-stopping'), {
+          timeoutMs: CLOUD_ASSISTANT_READY_TIMEOUT_MS,
+        })
+        await client.command(
+          'waitFor',
+          `${testId('stand-in-instance-stopping')} ${testId('stand-in-instance-retry-stop')}:disabled`,
+          { visible: true }
+        )
+      }
       async function verifySavedLocalBinding(control, localDevice) {
         await setPrimaryDevice(localDevice)
         await rpc(control, 'runtime.stand_in.personal.lifecycle', {
@@ -207,6 +219,7 @@ export function createStandInCloudPeerClient({
         await peerControl.start({ modelPort: 0, controlPort: 0 })
         const peerEnv = {
           ...preparedApp.appEnvironment,
+          WEWORK_LIVE_LOGS: '1',
           WEWORK_E2E_CONTROL_URL: peerControl.controlUrl,
         }
         peerApp = spawn(preparedApp.appBinary, resolveElectronLaunchArguments(), {
@@ -288,13 +301,7 @@ export function createStandInCloudPeerClient({
         await control.command('clickWhenEnabled', testId('stand-in-instance-stop-confirm'))
         await control.command('waitFor', testId('stand-in-device-stopping'))
         await control.command('navigate', 'body', { value: '/stand-in' })
-        await reloadMainWindow(control)
-        await control.command('waitFor', testId('stand-in-instance-stopping'))
-        await control.command(
-          'waitFor',
-          `${testId('stand-in-instance-stopping')} ${testId('stand-in-instance-retry-stop')}:disabled`,
-          { visible: true }
-        )
+        await verifyOfflineStopAfterReload(control)
         const pending = (await readCloudAssistant()).assistant?.stopIntents?.find(
           intent => intent.deviceId === CLOUD_DEVICE_ID
         )
@@ -309,23 +316,15 @@ export function createStandInCloudPeerClient({
           'Offline cancellation must not expose a legacy owner-zero binding'
         )
         await observeDevice(peerControl, CLOUD_DEVICE_ID, '离线', 'peer')
-        await reloadMainWindow(peerControl)
-        await peerControl
-          .command('waitFor', testId('stand-in-instance-stopping'))
-          .catch(async error => {
-            const failedAt = Date.now()
-            const condition = failedWaitCondition(error, peerControl.commandHistory)
-            const evidenceDir = join(resultDir, 'peer-offline-stop-evidence')
-            await mkdir(evidenceDir, { recursive: true })
-              .then(() => captureFailureFollowup(peerControl, evidenceDir, { condition, failedAt }))
-              .catch(() => {})
-            throw error
-          })
-        await peerControl.command(
-          'waitFor',
-          `${testId('stand-in-instance-stopping')} ${testId('stand-in-instance-retry-stop')}:disabled`,
-          { visible: true }
-        )
+        await verifyOfflineStopAfterReload(peerControl).catch(async error => {
+          const failedAt = Date.now()
+          const condition = failedWaitCondition(error, peerControl.commandHistory)
+          const evidenceDir = join(resultDir, 'electron-logs', 'peer-offline-stop-evidence')
+          await mkdir(evidenceDir, { recursive: true })
+            .then(() => captureFailureFollowup(peerControl, evidenceDir, { condition, failedAt }))
+            .catch(() => {})
+          throw error
+        })
         await cloud.restartCloudExecutor()
         await observeDevice(control, CLOUD_DEVICE_ID, '在线')
         await control.command('waitFor', testId('stand-in-instance-stopping'))

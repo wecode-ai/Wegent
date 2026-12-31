@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import { deferred } from '@/test/deferred'
 import '@testing-library/jest-dom'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 
@@ -33,14 +34,6 @@ jest.mock('@/features/common/UserContext', () => ({
 jest.mock('@/features/feed/components/RentSubscriptionDialog', () => ({
   RentSubscriptionDialog: () => null,
 }))
-
-function deferred<T>() {
-  let resolve!: (value: T) => void
-  const promise = new Promise<T>(promiseResolve => {
-    resolve = promiseResolve
-  })
-  return { promise, resolve }
-}
 
 describe('MarketPageInline', () => {
   test('ignores a stale response after a newer search completes', async () => {

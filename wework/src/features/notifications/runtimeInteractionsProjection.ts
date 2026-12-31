@@ -6,6 +6,7 @@ import type { InteractionHistory, RuntimeInteractionsValue } from './RuntimeInte
 import type { RuntimeInteraction } from './runtimeInteractions'
 import {
   isResolvedIssueQuestion,
+  issueQuestionIdentities,
   issueQuestionIdentity,
   issueQuestionHandoff,
   hasRecordedIssueResolution,
@@ -72,9 +73,7 @@ export function selectPendingRuntimeInteractions({
       }
     })
     .sort((a, b) => b.createdAt - a.createdAt)
-  const sharedQuestions = new Set(
-    issueInteractions.items.map(issueQuestionIdentity).filter(Boolean)
-  )
+  const sharedQuestions = issueQuestionIdentities(issueInteractions.items)
   const runtimeQuestions = new Map(
     runtime.flatMap(item => {
       const identity = issueQuestionIdentity(item)

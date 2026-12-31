@@ -24,6 +24,61 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+it('keeps the opened message readable as a short transcript fills in, then follows a local send', () => {
+  const viewport = document.createElement('div')
+  let height = 431
+  Object.defineProperties(viewport, {
+    clientHeight: { value: height },
+    scrollHeight: { get: () => height },
+  })
+  const prompt = {
+    id: 'prompt',
+    role: 'user',
+    content: 'Review',
+    status: 'done',
+    createdAt: '',
+  } as const
+  const context = { ...prompt, id: 'context', role: 'assistant' } as const
+  const input: ConversationScrollInput = {
+    messages: [prompt, context],
+    scrollRef: { current: viewport },
+    initialScrollPosition: 'latest',
+    messageTarget: { messageId: context.id, requestKey: 'open' },
+  }
+  const ports = {
+    scrollRef: input.scrollRef,
+    externalScrollInteractionRef: undefined,
+    contentRef: { current: null },
+    virtualizerRef: { current: null },
+    owner: { lease: null },
+  }
+  const state = createConversationScrollState(null, input)
+  const dispose = state.subscribe(() => {})
+  try {
+    state.update({ ...input, messages: [], messageTarget: undefined }, ports)
+    // The child starts navigation before the controller commits the first page.
+    state.handleTurnNavigationScrollTargetChange(context.id)
+    state.update(input, ports)
+    state.handleTurnNavigationScrollTargetChange(null)
+    height = 581
+    state.handleContentLayoutChange()
+    expect(viewport.scrollTop).toBe(0)
+    const messages = [...input.messages, { ...prompt, id: 'answer' }, { ...context, id: 'result' }]
+    state.update({ ...input, messages }, ports)
+    expect(viewport.scrollTop).toBe(0)
+    expect(state.getSnapshot().showScrollButton).toBe(true)
+    // A local send can precede the next message while earlier pages are loading.
+    const latest = { ...input, messageTarget: 'latest', loading: true, messages } as const
+    state.update(latest, ports)
+    expect(viewport.scrollTop).toBe(150)
+    height += 40
+    state.update({ ...latest, messages: [...messages, { ...prompt, id: 'followup' }] }, ports)
+    expect(viewport.scrollTop).toBe(190)
+  } finally {
+    dispose()
+  }
+})
+
 it('offers a jump after restoring a reader and follows a growing bottom during the jump', () => {
   const key = 'restore-reading'
   cacheConversationScrollSnapshot(key, { pinnedToBottom: false, distanceFromBottomPx: 600 })
@@ -438,6 +493,12 @@ it('retargets native follow on layout changes and ignores earlier scrollend even
   expect(scrollTo).toHaveBeenCalledExactlyOnceWith({ top: 1360, behavior: 'smooth' })
   expect(state.getSnapshot().virtualAnchorToEnd).toBe(false)
 
+  const readOffset = vi.spyOn(viewport, 'scrollTop', 'get')
+  viewport.scrollTop = 900
+  state.scroll()
+  expect(readOffset).not.toHaveBeenCalled()
+  readOffset.mockRestore()
+
   scrollHeight += 100
   state.handleVirtualLayoutChange()
   requestFrame.mock.lastCall?.[0](32)
@@ -463,6 +524,8 @@ it('retargets native follow on layout changes and ignores earlier scrollend even
 })
 
 it('restores the bottom immediately after width changes even while streaming', () => {
+  const motion = { matches: false }
+  vi.stubGlobal('matchMedia', () => motion)
   let nextFrameId = 0
   const requestFrame = vi.fn((_callback: FrameRequestCallback) => ++nextFrameId)
   const cancelFrame = vi.fn()
@@ -519,13 +582,14 @@ it('restores the bottom immediately after width changes even while streaming', (
   state.handleVirtualLayoutChange()
   expect(requestFrame).not.toHaveBeenCalled()
   notifyResize()
-  requestFrame.mock.lastCall?.[0](16)
+  expect(requestFrame).not.toHaveBeenCalled()
   expect(scrollTo).toHaveBeenLastCalledWith({ top: 1360, behavior: 'smooth' })
 
   // A native width observation can arrive before the virtual list finishes its
   // new row measurements. Cancel the old smooth target and its queued retarget.
   scrollHeight += 100
   notifyResize()
+  expect(requestFrame).toHaveBeenCalledOnce()
   const pendingFrameId = nextFrameId
   width = 420
   scrollHeight = 3200
@@ -553,9 +617,25 @@ it('restores the bottom immediately after width changes even while streaming', (
   )
   expect(requestFrame).toHaveBeenCalledTimes(previousFrameCount)
   notifyResize()
-  expect(requestFrame).toHaveBeenCalledTimes(previousFrameCount + 1)
-  requestFrame.mock.calls[previousFrameCount][0](32)
+  expect(requestFrame).toHaveBeenCalledTimes(previousFrameCount)
   expect(scrollTo).toHaveBeenLastCalledWith({ top: 2960, behavior: 'smooth' })
+  // A preference change must apply to the next retarget without remounting.
+  motion.matches = true
+  scrollHeight += 100
+  notifyResize()
+  requestFrame.mock.lastCall?.[0](48)
+  expect(viewport.scrollTop).toBe(3060)
+
+  // The native scroll event establishes touch direction after the input event.
+  motion.matches = false
+  state.markInput(new Event('touchmove'))
+  scrollTo.mockClear()
+  scrollHeight += 60
+  notifyResize()
+  viewport.scrollTop -= 40
+  state.scroll()
+  expect(state.getSnapshot().mode).toBe('read')
+  expect(scrollTo).not.toHaveBeenCalled()
   releaseContent()
   dispose()
 })

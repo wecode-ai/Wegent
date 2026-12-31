@@ -2677,10 +2677,7 @@ mod tests {
             fs::write(&claude, "#!/bin/sh\nprintf '2.1.310 (Claude Code)\\n'\n").unwrap();
             fs::set_permissions(&claude, fs::Permissions::from_mode(0o700)).unwrap();
 
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
+            let runtime = crate::test_env::runtime();
             runtime.block_on(async {
                 let (api, server) = serve_skill_archive_responses(BTreeMap::from([
                     (44, skill_zip_bytes("leader-skill")),
@@ -2696,15 +2693,16 @@ mod tests {
                     auth_token: Some("fixture-token".into()),
                     backend_url: Some(api),
                     bot: json!([
-                        {"id": 1, "name": "lead", "shell_type": "ClaudeCode",
+                        {"id": 1, "name": "lead", "shell_type": "ClaudeCode", "capability_mode": "manual",
                          "native_capability_scope": "bot", "skills": ["leader-skill"],
                          "skill_refs": {"leader-skill": {"skill_id": 44, "namespace": "default"}}},
-                        {"id": 2, "name": "worker", "shell_type": "ClaudeCode",
+                        {"id": 2, "name": "worker", "shell_type": "ClaudeCode", "capability_mode": "manual",
                          "skills": ["member-skill"],
                          "skill_refs": {"member-skill": {"skill_id": 45, "namespace": "default"}}},
-                        {"id": 3, "name": "peer", "shell_type": "ClaudeCode",
+                        {"id": 3, "name": "peer", "shell_type": "ClaudeCode", "capability_mode": "manual",
                          "skills": ["member-skill"], "preload_skills": ["member-skill"],
-                         "skill_refs": {"member-skill": {"skill_id": 45, "namespace": "default"}}}
+                         "skill_refs": {"member-skill": {"skill_id": 45, "namespace": "default"}}},
+                        {"id": 4, "name": "observer", "shell_type": "ClaudeCode", "capability_mode": "follow_device"}
                     ]),
                     ..Default::default()
                 };
@@ -2754,9 +2752,17 @@ mod tests {
                 };
                 let worker = &roles["worker-2"];
                 assert!(worker.get("skills").is_none());
+                let observer = &roles["observer-4"];
+                assert!(observer.is_object());
+                assert!(observer.get("skills").is_none());
+                assert!(observer.get("mcpServers").is_none());
                 if device {
                     assert!(spec.args().iter().any(|arg| arg == "--strict-mcp-config"));
                     assert!(worker["disallowedTools"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!("mcp__lead__*")));
+                    assert!(observer["disallowedTools"]
                         .as_array()
                         .unwrap()
                         .contains(&json!("mcp__lead__*")));
@@ -2830,13 +2836,18 @@ mod tests {
             .err()
             .unwrap()
             .contains("field: plugins"));
-        request.bot[1]["plugins"] = Value::Null;
-        request.bot[1]["capability_mode"] = json!("follow_device");
-        assert!(super::super::coordinate_dispatch::prepare(&mut request)
+        request.bot[1] =
+            json!({"id":2,"shell_type":"ClaudeCode","capability_mode":"follow_device"});
+        assert!(coordinate_roles(&request, "ClaudeCode")
+            .err()
+            .unwrap()
+            .contains("field: mcp_servers"));
+        let mut same_grants = request.clone();
+        same_grants.bot[1]["mcp_servers"] = request.bot[0]["mcp_servers"].clone();
+        assert!(coordinate_roles(&same_grants, "ClaudeCode")
             .err()
             .unwrap()
             .contains("field: capability_mode"));
-        request.bot[1]["capability_mode"] = Value::Null;
         request.bot[0]["native_capability_scope"] = Value::Null;
         assert!(!claude_coordinate_enabled(&request).unwrap());
         assert!(validate_coordinate_grant_source(&request).is_err());
@@ -3448,10 +3459,7 @@ mod tests {
     #[test]
     fn device_attachment_preparation_keeps_existing_legacy_paths() {
         let _lock = crate::test_env::lock();
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
+        let runtime = crate::test_env::runtime();
         let temp = tempfile::tempdir().unwrap();
         let legacy = temp
             .path()
@@ -3507,10 +3515,7 @@ mod tests {
     #[test]
     fn null_interactive_form_answer_keeps_claude_attachment_processing() {
         let _lock = crate::test_env::lock();
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
+        let runtime = crate::test_env::runtime();
         runtime.block_on(async {
             let temp = env::temp_dir().join(format!(
                 "claude-null-interactive-attachment-{}",
@@ -3804,10 +3809,7 @@ mod tests {
         let _lock = crate::test_env::lock();
         let temp = tempfile::tempdir().unwrap();
         let _workbench = EnvGuard::set("WEGENT_WORKBENCH_HOME", temp.path().to_str().unwrap());
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
+        let runtime = crate::test_env::runtime();
         runtime.block_on(async {
             let skills_dir = temp.path().join("skills");
             let archive_a = skill_zip_bytes("agent-skill-a");

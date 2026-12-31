@@ -219,7 +219,7 @@ export const settingsMessages: Record<'en' | 'zh-CN', Record<string, string>> = 
     'todo.no_project_agents': 'No project Agents yet',
   },
   'zh-CN': {
-    'todo.project_leader_agent': '项目 Leader',
+    'todo.project_leader_agent': '项目负责人',
     'todo.project_leader_empty': '未指定',
     'todo.project_assists_agent': '{{name}}的协作成员',
     'todo.project_creator': '项目创建者',

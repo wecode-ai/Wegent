@@ -37,12 +37,23 @@ async fn recipients<T: brz_mysql::FromMysqlRow + Send>(
     .await
 }
 
+// Bound the prepared statement size, including the five parameters per
+// installation in the revision-checked UPDATE.
+pub(super) const BATCH_SIZE: usize = 256;
+
+#[derive(Clone, Copy)]
+pub(super) enum Cause {
+    AccessChange,
+    ListingDeletion,
+}
+
 pub(super) async fn stage<'a>(
     tx: &mut MysqlTransactionService,
     app: &'a PluginState,
     held: &mut Vec<Lease<'a>>,
     plugin: i64,
     rows: &[Recipient],
+    cause: Cause,
 ) -> MysqlResult<Vec<(i64, i64)>> {
     if rows.is_empty() {
         return Ok(Vec::new());
@@ -51,23 +62,30 @@ pub(super) async fn stage<'a>(
     // lease only for those accounts, alongside their installation leases.
     let mut users = rows.iter().map(|r| r.0).collect::<Vec<_>>();
     users.dedup();
-    let (filter, args) = id_in_clause("user_id", &users);
-    let existing: Vec<(i64,)> = tx
-        .fetch_all(
-            format!(
-                "SELECT user_id FROM kinds WHERE {filter} AND kind='PluginSyncState' \
-         AND namespace='plugin-sync' AND name='account' AND is_active=true"
-            ),
-            args,
-        )
-        .await?;
     let mut missing: HashSet<_> = users.iter().copied().collect();
-    for (user,) in existing {
-        if !missing.remove(&user) {
-            return Err(coordination_error("plugin_write_conflict"));
+    for batch in users.chunks(BATCH_SIZE) {
+        let (filter, args) = id_in_clause("user_id", batch);
+        let existing: Vec<(i64,)> = tx
+            .fetch_all(
+                format!(
+                    "SELECT user_id FROM kinds WHERE {filter} AND kind='PluginSyncState' \
+         AND namespace='plugin-sync' AND name='account' AND is_active=true"
+                ),
+                args,
+            )
+            .await?;
+        for (user,) in existing {
+            if !missing.remove(&user) {
+                return Err(coordination_error("plugin_write_conflict"));
+            }
         }
     }
-    let deadline = Instant::now() + OPERATION_BUDGET;
+    let (budget, wait) = match cause {
+        Cause::AccessChange => (OPERATION_BUDGET, ACQUIRE_WAIT),
+        Cause::ListingDeletion if rows.len() > 1 => (ACQUIRE_WAIT, std::time::Duration::ZERO),
+        Cause::ListingDeletion => (ACQUIRE_WAIT, ACQUIRE_WAIT),
+    };
+    let deadline = Instant::now() + budget;
     for group in rows.chunk_by(|a, b| a.0 == b.0) {
         let mut names: Vec<_> = group.iter().map(|row| row.2.clone()).collect();
         if missing.contains(&group[0].0) {
@@ -78,19 +96,29 @@ pub(super) async fn stage<'a>(
                 app.redis.as_ref(),
                 group[0].0,
                 names,
-                ACQUIRE_WAIT,
+                wait,
                 deadline,
             )
             .await?,
         );
     }
     verify(held).await?;
-    if !missing.is_empty() {
-        initialize_missing_accounts(tx, rows, &missing).await?;
+    for batch in rows.chunks(BATCH_SIZE) {
+        if batch.iter().any(|r| missing.contains(&r.0)) {
+            initialize_missing_accounts(tx, batch, &missing).await?;
+        }
+        let ids = batch.iter().map(|r| r.1).collect::<Vec<_>>();
+        deactivate(tx, batch, plugin, &ids).await?;
+        if matches!(cause, Cause::AccessChange) {
+            mark_uninstalling(tx, &ids).await?;
+            let mut batch_users = batch.iter().map(|r| r.0).collect::<Vec<_>>();
+            batch_users.dedup();
+            missing_devices(tx, batch, &batch_users, &ids).await?;
+        }
     }
-    let ids = rows.iter().map(|r| r.1).collect::<Vec<_>>();
-    deactivate(tx, rows, plugin, &ids).await?;
-    stage_removals(tx, rows, &users, &ids).await?;
+    for batch in users.chunks(BATCH_SIZE) {
+        advance_accounts(tx, batch).await?;
+    }
     Ok(rows.iter().map(|(user, id, ..)| (*user, *id)).collect())
 }
 
@@ -239,10 +267,8 @@ async fn deactivate(
     Ok(())
 }
 
-async fn stage_removals(
+pub(super) async fn mark_uninstalling(
     tx: &mut MysqlTransactionService,
-    rows: &[Recipient],
-    users: &[i64],
     ids: &[i64],
 ) -> MysqlResult<()> {
     let (filter, args) = id_in_clause("d.installed_kind_id", ids);
@@ -250,7 +276,10 @@ async fn stage_removals(
         "UPDATE plugin_device_installations d JOIN kinds k ON k.id=d.installed_kind_id AND k.user_id=d.user_id \
          SET d.state='uninstalling',d.error_code='',d.error_message='',d.updated_at=NOW() \
          WHERE k.kind='InstalledPlugin' AND k.namespace='default' AND k.is_active=false AND {filter}"),args).await?;
-    missing_devices(tx, rows, users, ids).await?;
+    Ok(())
+}
+
+async fn advance_accounts(tx: &mut MysqlTransactionService, users: &[i64]) -> MysqlResult<()> {
     let (filter, args) = id_in_clause("user_id", users);
     let advance = crate::plugins_installed::periodic_policy::ADVANCE_DESIRED;
     let changed = tx.execute(format!(

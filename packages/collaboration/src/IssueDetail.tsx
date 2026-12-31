@@ -110,7 +110,7 @@ interface IssueCreateProps {
   normalizePastedFiles?(files: File[]): Promise<File[]>
   onClose(): void
   onCreated(issue: CollaborationIssue): void | Promise<void>
-  onError(): void
+  onError?(): void
 }
 
 const browserDueDateExtensions = {
@@ -175,7 +175,7 @@ export function IssueCreate({
         onClose={onClose}
         onCreated={onCreated}
         onCreateError={() => {
-          onError()
+          onError?.()
           return false
         }}
         translate={editorTranslate}

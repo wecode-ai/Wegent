@@ -1,4 +1,20 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import {
+  needsCloudUnlinkVerification,
+  verifyCloudUnlink,
+  findProjectSpaceContextForTaskInStores,
+  rememberProjectSpaceTaskBinding,
+  subscribeProjectSpaceTaskBindingChanged,
+  forgetProjectSpaceTaskBinding,
+  projectSpaceForRuntimeTask,
+  publishProjectSpaceTaskBindingChanged,
+  unlinkProjectTaskContext,
+} from '@/features/todo/projectSpaceSelection'
+import {
+  clearTaskProjectSelection,
+  setProjectSelectionOwner,
+} from '@/features/todo/projectTaskSelectionState'
+import { createLocalDeliveryApi } from './local/localDelivery'
 import { createDeliveryApi } from './deliveries'
 import { createProjectAutomationApi } from './projectAutomations'
 import { createDeviceApi } from './devices'
@@ -66,6 +82,315 @@ describe('createHttpClient', () => {
     } finally {
       window.removeEventListener('wework-notifications-changed', listener)
     }
+  })
+
+  test('preserves an unrelated Issue and clears the selection on an empty writer receipt', async () => {
+    const api = createDeliveryApi(createHttpClient({ baseUrl: '/api' }))
+    const task = { deviceId: 'device', taskId: 'task' }
+    const project = { projectStore: 'backend', projectId: '42' } as const
+    const unlink = () => unlinkProjectTaskContext(api, task, project, 'ITEM-2')
+    fetchMock
+      .mockResolvedValueOnce(Response.json({ current: { cloud_project_id: '43' } }))
+      .mockResolvedValueOnce(Response.json({}))
+      .mockResolvedValueOnce(Response.json({ current: null }))
+    await unlink()
+    expect(projectSpaceForRuntimeTask(task)).toEqual({ projectId: '43', projectStore: 'backend' })
+    publishProjectSpaceTaskBindingChanged({ type: 'bound', task, project, itemId: 'ITEM-2' })
+    expect(fetchMock.mock.calls[0][0]).toContain('/v1/loop-items/ITEM-2/tasks')
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({
+      ...task,
+      expectedProjectId: '42',
+    })
+    await expect(unlink()).rejects.toThrow('Missing cloud unlink receipt')
+    await verifyCloudUnlink(task)
+    expect(projectSpaceForRuntimeTask(task)).toBeUndefined()
+    expect(fetchMock.mock.calls.map(call => call[1].method)).toEqual(['DELETE', 'DELETE', 'GET'])
+  })
+
+  test('uses the local unlink receipt and ignores older cloud receipts after a new selection', async () => {
+    const task = { deviceId: 'device', taskId: 'pending-unlink' }
+    const request = vi.fn().mockResolvedValue({ projectId: 'selected' })
+    const local = createLocalDeliveryApi(request)
+    const api = createDeliveryApi(createHttpClient({ baseUrl: '/api' }))
+    const board = { projectStore: 'local', projectId: 'selected' } as const
+    const cloud = { projectStore: 'backend', projectId: '42' } as const
+    try {
+      await unlinkProjectTaskContext(local, task, { ...board, projectId: 'old' }, 'B')
+      expect(projectSpaceForRuntimeTask(task)).toEqual(board)
+      expect(request).toHaveBeenCalledWith('runtime_tasks.unbind', {
+        device_id: task.deviceId,
+        task_id: task.taskId,
+        item_id: 'B',
+      })
+      for (const current of [{ cloud_project_id: '43' }, null]) {
+        fetchMock.mockResolvedValueOnce(Response.json({ current }))
+        const pending = unlinkProjectTaskContext(api, task, cloud, 'C')
+        publishProjectSpaceTaskBindingChanged({ type: 'bound', task, project: board, itemId: 'D' })
+        await pending
+        expect(projectSpaceForRuntimeTask(task)).toEqual(board)
+      }
+      expect(request).toHaveBeenCalledOnce()
+      request.mockResolvedValueOnce({ projectId: null })
+      await unlinkProjectTaskContext(local, task, board, 'D')
+      expect(projectSpaceForRuntimeTask(task)).toBeUndefined()
+      expect(request).toHaveBeenCalledTimes(2)
+    } finally {
+      forgetProjectSpaceTaskBinding(task, board)
+    }
+  })
+
+  test('a stale 404 and double remove cannot lose a committed cloud deletion', async () => {
+    const task = { deviceId: 'device', taskId: 'stale-lookup' }
+    const cloud = { projectStore: 'backend', projectId: '42' } as const
+    const lookup = Promise.withResolvers<never>()
+    const writer = Promise.withResolvers<Response>()
+    const api = createDeliveryApi(createHttpClient({ baseUrl: '/api' }))
+    const changes = vi.fn()
+    const unsubscribe = subscribeProjectSpaceTaskBindingChanged(changes)
+    try {
+      rememberProjectSpaceTaskBinding(task, cloud)
+      const read = findProjectSpaceContextForTaskInStores(task, undefined, {
+        findCloudContextForTask: () => lookup.promise,
+      })
+      fetchMock.mockReturnValueOnce(writer.promise).mockRejectedValueOnce(new Error('duplicate'))
+      const remove = () => unlinkProjectTaskContext(api, task, cloud, 'B')
+      const first = remove()
+      const second = remove()
+      const results = Promise.allSettled([first, second])
+      lookup.reject(new ApiError('missing', 404))
+      await expect(read).rejects.toThrow()
+      expect(projectSpaceForRuntimeTask(task)).toBeUndefined()
+      writer.resolve(Response.json({ current: null }))
+      expect((await results).map(result => result.status)).toEqual(['fulfilled', 'fulfilled'])
+      expect(fetchMock).toHaveBeenCalledOnce()
+      expect(changes).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ type: 'unbound', itemId: 'B', selectedProject: undefined })
+      )
+      expect(projectSpaceForRuntimeTask(task)).toBeUndefined()
+    } finally {
+      unsubscribe()
+      forgetProjectSpaceTaskBinding(task, cloud)
+    }
+  })
+
+  test('orders distinct removals and honors a replacement before a queued removal', async () => {
+    const task = { deviceId: 'device', taskId: 'queue' }
+    const project = { projectStore: 'backend', projectId: '42' } as const
+    const api = createDeliveryApi(createHttpClient({ baseUrl: '/api' }))
+    const remove = (item: string) => unlinkProjectTaskContext(api, task, project, item)
+    try {
+      for (const replace of [false, true]) {
+        const first = Promise.withResolvers<Response>()
+        fetchMock.mockReset().mockReturnValueOnce(first.promise)
+        if (!replace) fetchMock.mockResolvedValueOnce(Response.json({ current: null }))
+        const pending = Promise.all([remove('B'), remove('A'), remove('A')])
+        if (replace)
+          publishProjectSpaceTaskBindingChanged({ type: 'bound', task, project, itemId: 'C' })
+        first.resolve(Response.json({ current: { cloud_project_id: '42' } }))
+        await pending
+        expect(fetchMock).toHaveBeenCalledTimes(replace ? 1 : 2)
+        expect(projectSpaceForRuntimeTask(task)).toEqual(replace ? project : undefined)
+      }
+      fetchMock
+        .mockResolvedValueOnce(Response.json({ detail: 'Binding changed' }, { status: 409 }))
+        .mockResolvedValueOnce(Response.json({ current: null }))
+      const results = await Promise.allSettled([remove('C'), remove('B')])
+      expect(results.map(result => result.status)).toEqual(['rejected', 'fulfilled'])
+      expect(projectSpaceForRuntimeTask(task)).toBeUndefined()
+    } finally {
+      clearTaskProjectSelection(task)
+    }
+  })
+
+  test.each([null, { cloud_project_id: '42' }])(
+    'checks the writer after a timed-out removal with selection %j',
+    async current => {
+      const task = { deviceId: 'device', taskId: 'timeout' }
+      const project = { projectStore: 'backend', projectId: '42' } as const
+      const api = createDeliveryApi(createHttpClient({ baseUrl: '/api' }))
+      const deadline = new AbortController()
+      const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(deadline.signal)
+      try {
+        fetchMock
+          .mockImplementationOnce(
+            (_url, init: RequestInit) =>
+              new Promise((_, reject) =>
+                init.signal?.addEventListener('abort', () => reject(init.signal?.reason))
+              )
+          )
+          .mockResolvedValueOnce(Response.json({ current }))
+        const removal = unlinkProjectTaskContext(api, task, project, 'B')
+        const queued = current && unlinkProjectTaskContext(api, task, project, 'A')
+        deadline.abort(new DOMException('expired', 'TimeoutError'))
+        if (queued) {
+          await expect(removal).rejects.toMatchObject({ name: 'TimeoutError' })
+          await expect(queued).rejects.toMatchObject({ name: 'TimeoutError' })
+        } else await removal
+        expect(fetchMock.mock.calls.map(call => call[1].method)).toEqual(['DELETE', 'GET'])
+        expect(fetchMock.mock.calls[1][0]).toContain('/runtime-tasks/cloud-selection?')
+        expect(needsCloudUnlinkVerification(task)).toBe(Boolean(current))
+      } finally {
+        timeout.mockRestore()
+        clearTaskProjectSelection(task)
+      }
+    }
+  )
+
+  test('a late lost DELETE is verified without replacing a newer selection or cancelling its queue', async () => {
+    const task = { deviceId: 'device', taskId: 'overlap' }
+    const cloud = { projectStore: 'backend', projectId: '42' } as const
+    const board = { projectStore: 'local', projectId: 'other' } as const
+    const api = createDeliveryApi(createHttpClient({ baseUrl: '/api' }))
+    setProjectSelectionOwner('first')
+    try {
+      for (const current of [null, { cloud_project_id: '42' }]) {
+        const deletion = Promise.withResolvers<Response>()
+        const receipt = Promise.withResolvers<{ projectId: string }>()
+        const local = createLocalDeliveryApi(vi.fn().mockReturnValueOnce(receipt.promise))
+        fetchMock
+          .mockReturnValueOnce(deletion.promise)
+          .mockResolvedValueOnce(Response.json({ current }))
+        publishProjectSpaceTaskBindingChanged({ type: 'bound', task, project: cloud, itemId: 'A' })
+        const pending = unlinkProjectTaskContext(api, task, cloud, 'A')
+        publishProjectSpaceTaskBindingChanged({ type: 'bound', task, project: board, itemId: 'B' })
+        const removeOther = () => unlinkProjectTaskContext(local, task, board, 'C')
+        const next = removeOther()
+        deletion.reject(new TypeError('missing receipt'))
+        await pending
+        await vi.waitFor(() => expect(needsCloudUnlinkVerification(task)).toBe(true))
+        await verifyCloudUnlink(task, api)
+        expect(needsCloudUnlinkVerification(task)).toBe(false)
+        expect(projectSpaceForRuntimeTask(task)).toEqual(board)
+        expect(removeOther()).toBe(next)
+        receipt.resolve({ projectId: board.projectId })
+        await next
+      }
+      expect(fetchMock.mock.calls.map(call => call[1].method)).toEqual([
+        'DELETE',
+        'GET',
+        'DELETE',
+        'GET',
+      ])
+    } finally {
+      clearTaskProjectSelection(task)
+      setProjectSelectionOwner(undefined)
+    }
+  })
+
+  test('a same-project rebind survives verification after a session change', async () => {
+    const task = { deviceId: 'device', taskId: 'rebound' }
+    const project = { projectStore: 'backend', projectId: '42' } as const
+    const api = createDeliveryApi(createHttpClient({ baseUrl: '/api' }))
+    const deletion = Promise.withResolvers<Response>()
+    const changes = vi.fn()
+    const unsubscribe = subscribeProjectSpaceTaskBindingChanged(changes)
+    setProjectSelectionOwner('first')
+    try {
+      fetchMock
+        .mockReturnValueOnce(deletion.promise)
+        .mockResolvedValueOnce(Response.json({ current: null }))
+      const removal = unlinkProjectTaskContext(api, task, project, 'A')
+      publishProjectSpaceTaskBindingChanged({ type: 'bound', task, project, itemId: 'B' })
+      setProjectSelectionOwner('second')
+      deletion.reject(new TypeError('offline'))
+      await removal
+      expect(needsCloudUnlinkVerification(task)).toBe(false)
+      setProjectSelectionOwner('first')
+      expect(needsCloudUnlinkVerification(task)).toBe(true)
+      expect(needsCloudUnlinkVerification(task, true)).toBe(false)
+      await verifyCloudUnlink(task, api)
+      expect(changes).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ type: 'bound', itemId: 'B' })
+      )
+      expect(needsCloudUnlinkVerification(task)).toBe(false)
+      expect(fetchMock.mock.calls.map(call => call[1].method)).toEqual(['DELETE', 'GET'])
+    } finally {
+      unsubscribe()
+      clearTaskProjectSelection(task)
+      setProjectSelectionOwner(undefined)
+    }
+  })
+
+  test('a credential change during DELETE or verification never replays or consumes another session’s unlink', async () => {
+    const task = { deviceId: 'device', taskId: 'interrupted' }
+    const project = { projectStore: 'backend', projectId: '42' } as const
+    let account = 'first'
+    const api = createDeliveryApi(createHttpClient({ baseUrl: '/api', getToken: () => account }))
+    const deletion = Promise.withResolvers<Response>()
+    const verification = Promise.withResolvers<Response>()
+    fetchMock
+      .mockReturnValueOnce(deletion.promise)
+      .mockReturnValueOnce(verification.promise)
+      .mockResolvedValueOnce(Response.json({ current: null }))
+    setProjectSelectionOwner(account)
+    try {
+      const removal = unlinkProjectTaskContext(api, task, project, 'A')
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce())
+      account = 'second'
+      deletion.resolve(Response.json({ current: { cloud_project_id: 'old' } }))
+      await expect(removal).rejects.toThrow('Missing cloud unlink receipt')
+      setProjectSelectionOwner(account)
+      expect(needsCloudUnlinkVerification(task)).toBe(false)
+      account = 'first'
+      setProjectSelectionOwner(account)
+      expect(needsCloudUnlinkVerification(task)).toBe(true)
+      const first = verifyCloudUnlink(task, api)
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+      setProjectSelectionOwner('second')
+      setProjectSelectionOwner(account)
+      verification.resolve(Response.json({ current: { cloud_project_id: 'old' } }))
+      await first
+      expect(needsCloudUnlinkVerification(task)).toBe(true)
+      expect(projectSpaceForRuntimeTask(task)).toBeUndefined()
+      await verifyCloudUnlink(task, api)
+      expect(needsCloudUnlinkVerification(task)).toBe(false)
+      expect(fetchMock.mock.calls.map(call => call[1].method)).toEqual(['DELETE', 'GET', 'GET'])
+      expect(fetchMock.mock.calls[2][0]).toContain('/runtime-tasks/cloud-selection?')
+    } finally {
+      clearTaskProjectSelection(task)
+      setProjectSelectionOwner(undefined)
+    }
+  })
+
+  test('verification uses the renewed credentials of the same owner', async () => {
+    const task = { deviceId: 'device', taskId: 'refresh' }
+    const project = { projectStore: 'backend', projectId: '42' } as const
+    let token = 'before'
+    const api = createDeliveryApi(createHttpClient({ baseUrl: '/api', getToken: () => token }))
+    fetchMock
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(Response.json({ current: null }))
+    setProjectSelectionOwner('first')
+    try {
+      await expect(unlinkProjectTaskContext(api, task, project, 'A')).rejects.toThrow(
+        'Missing cloud unlink receipt'
+      )
+      token = 'after'
+      await verifyCloudUnlink(task, api)
+      expect(needsCloudUnlinkVerification(task)).toBe(false)
+      expect(fetchMock.mock.calls.map(call => call[1].method)).toEqual(['DELETE', 'GET'])
+    } finally {
+      clearTaskProjectSelection(task)
+      setProjectSelectionOwner(undefined)
+    }
+  })
+
+  test('deleting a task discards its uncertain and outstanding receipts', async () => {
+    const task = { deviceId: 'device', taskId: 'removed' }
+    const project = { projectStore: 'backend', projectId: '42' } as const
+    const api = createDeliveryApi(createHttpClient({ baseUrl: '/api' }))
+    fetchMock.mockResolvedValueOnce(Response.json({}))
+    await expect(unlinkProjectTaskContext(api, task, project, 'A')).rejects.toThrow(
+      'Missing cloud unlink receipt'
+    )
+    expect(needsCloudUnlinkVerification(task)).toBe(true)
+    clearTaskProjectSelection(task)
+    expect(needsCloudUnlinkVerification(task)).toBe(false)
+    fetchMock.mockResolvedValueOnce(Response.json({ current: { cloud_project_id: 'other' } }))
+    const pending = unlinkProjectTaskContext(api, task, project, 'B')
+    clearTaskProjectSelection(task)
+    await pending
+    expect(projectSpaceForRuntimeTask(task)).toBeUndefined()
   })
 
   test('reports an absent cloud task binding without warning or changing the error', async () => {

@@ -1,5 +1,5 @@
 import { ArrowDown } from 'lucide-react'
-import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useMemo, useRef, useState } from 'react'
 import {
   ScrollArea,
   ScrollAreaContent,
@@ -21,7 +21,6 @@ import { getConversationScrollSnapshot } from './conversationViewportCache'
 import type { ScrollableMessageAreaProps } from './scrollableMessageTypes'
 import { useConversationScrollController } from './useConversationScrollController'
 import { useConversationSearchTarget } from './useConversationSearchTarget'
-import { findLayoutResizingHost, onLayoutResizingSettled } from '../layoutResizing'
 export const ScrollableMessageArea = memo(function ScrollableMessageArea(
   props: ScrollableMessageAreaProps
 ) {
@@ -116,6 +115,7 @@ function ScrollableMessagePaneContent({
     stickyFooterRef,
     contentFooterRef,
     scrollTailHeight,
+    composerOverlayHeight,
     virtualizerRef,
     currentScrollKey,
     showScrollButton,
@@ -146,42 +146,8 @@ function ScrollableMessagePaneContent({
     loadedTranscriptRanges,
     autoScrollSuspended,
     initialScrollPosition,
+    messageTarget,
   })
-  // The composer is a sticky overlay inside the scroller, so its height is part of
-  // the viewport that the turn navigation must stay out of.
-  const hasStickyFooter = Boolean(stickyFooter)
-  const [composerOverlayHeight, setComposerOverlayHeight] = useState(0)
-  useLayoutEffect(() => {
-    const footer = stickyFooterRef.current
-    const measure = () => setComposerOverlayHeight(footer?.offsetHeight ?? 0)
-    measure()
-    if (!footer || typeof ResizeObserver === 'undefined') return
-    let cancelSettle: (() => void) | null = null
-    const observer = new ResizeObserver(() => {
-      const resizingHost = findLayoutResizingHost(footer)
-      if (resizingHost) {
-        if (!cancelSettle) {
-          cancelSettle = onLayoutResizingSettled(
-            resizingHost,
-            () => {
-              cancelSettle = null
-              measure()
-            },
-            { staggerFrame: true }
-          )
-        }
-        return
-      }
-      measure()
-    })
-    observer.observe(footer)
-    return () => {
-      cancelSettle?.()
-      cancelSettle = null
-      observer.disconnect()
-    }
-  }, [hasStickyFooter, stickyFooterRef])
-
   const hasMessages = messages.length > 0
   const firstMessage = messages[0]
   const firstAssistantMessage = messages.find(message => message.role === 'assistant')
@@ -235,12 +201,16 @@ function ScrollableMessagePaneContent({
     onNavigationTargetChange: handleTurnNavigationScrollTargetChange,
     onNavigationFailure: onSearchNavigationFailure,
   })
+  const openingTarget = messageTarget === 'latest' ? undefined : messageTarget
   const scrollToBottomButton = showScrollButton ? (
     <ControlButton
       variant="unstyled"
       type="button"
       data-testid="scroll-to-bottom-button"
-      onClick={handleScrollToBottom}
+      onClick={() => {
+        openingTarget?.onJumpToLatest?.()
+        handleScrollToBottom()
+      }}
       className={cn(
         'absolute bottom-4 left-1/2 z-10 flex h-9 w-9 -translate-x-1/2 items-center justify-center rounded-full border border-border bg-surface text-text-primary shadow-sm hover:bg-muted',
         scrollButtonClassName
@@ -443,7 +413,7 @@ function ScrollableMessagePaneContent({
         </div>
       )}
       <MessageTurnNavigation
-        messageTarget={messageTarget}
+        messageTarget={openingTarget}
         key={currentScrollKey ?? 'keyless-conversation'}
         translate={translate}
         messages={messages}

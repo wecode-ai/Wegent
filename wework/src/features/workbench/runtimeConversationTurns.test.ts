@@ -3,6 +3,7 @@
 import type { ProcessingBlock, RuntimeConversationTurn, WorkbenchMessage } from '@/types/workbench'
 import { describe, expect, test, vi } from 'vitest'
 import {
+  hasRuntimeRateLimitWait,
   MAX_VISIBLE_RUNTIME_PROCESSING_BLOCKS,
   appendAcceptedRuntimeConversationUser,
   mergeRuntimeConversationTurns,
@@ -245,6 +246,7 @@ describe('runtimeConversationTurns', () => {
         subtaskId: 'turn-1',
         type: 'tool',
         toolName: 'runtime_reconnecting',
+        toolInput: { retry_reason: 'rate_limit' },
         status: 'streaming',
         createdAt: 100,
       },
@@ -261,6 +263,16 @@ describe('runtimeConversationTurns', () => {
       id: 'reconnecting-turn-1',
       block: { status: 'streaming' },
     })
+    expect(hasRuntimeRateLimitWait(turns)).toBe(true)
+    const resumed = reduceRuntimeConversationTurns(turns, {
+      type: 'assistant_chunk',
+      subtaskId: 'turn-1',
+      content: 'Ready',
+      blocks: [],
+    })
+    expect(hasRuntimeRateLimitWait(resumed)).toBe(false)
+    expect(hasRuntimeRateLimitWait([...turns, { ...resumed[0], id: 'turn-2' }])).toBe(true)
+    expect(hasRuntimeRateLimitWait(turns)).toBe(true)
   })
 
   test('settles a reconnecting block when the turn reaches an error terminal state', () => {

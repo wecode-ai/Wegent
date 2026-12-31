@@ -383,6 +383,21 @@ jest.mock('@/features/tasks/components/selector/ModelSelector', () => ({
   allBotsHavePredefinedModel: () => true,
 }))
 
+function renderChatArea(
+  props: Partial<React.ComponentProps<typeof ChatArea>> &
+    Pick<React.ComponentProps<typeof ChatArea>, 'externalDraftRequest'>
+) {
+  return render(
+    <ChatArea
+      teams={[]}
+      isTeamsLoading={false}
+      taskType="knowledge"
+      showRepositorySelector={false}
+      {...props}
+    />
+  )
+}
+
 describe('ChatArea queue message handler mounting', () => {
   beforeEach(() => {
     mockCurrentUser = null
@@ -574,19 +589,13 @@ describe('ChatArea queue message handler mounting', () => {
     const onExternalDraftConsumed = jest.fn()
     const replaceStateSpy = jest.spyOn(window.history, 'replaceState')
 
-    render(
-      <ChatArea
-        teams={[]}
-        isTeamsLoading={false}
-        taskType="knowledge"
-        showRepositorySelector={false}
-        externalDraftRequest={{
-          requestId: 'presentation-1',
-          message: '请根据当前选中的知识库文档生成PPT',
-        }}
-        onExternalDraftConsumed={onExternalDraftConsumed}
-      />
-    )
+    renderChatArea({
+      externalDraftRequest: {
+        requestId: 'presentation-1',
+        message: '请根据当前选中的知识库文档生成PPT',
+      },
+      onExternalDraftConsumed,
+    })
 
     await waitFor(() => {
       expect(mockSelectTask).toHaveBeenCalledWith(null)
@@ -625,18 +634,12 @@ describe('ChatArea queue message handler mounting', () => {
       subtasks: [],
     } as unknown as TaskDetail
 
-    render(
-      <ChatArea
-        teams={[]}
-        isTeamsLoading={false}
-        taskType="knowledge"
-        showRepositorySelector={false}
-        externalDraftRequest={{
-          requestId: 'presentation-with-task',
-          message: '请根据当前选中的知识库文档生成PPT',
-        }}
-      />
-    )
+    renderChatArea({
+      externalDraftRequest: {
+        requestId: 'presentation-with-task',
+        message: '请根据当前选中的知识库文档生成PPT',
+      },
+    })
 
     await waitFor(() => {
       expect(mockSelectTask).toHaveBeenCalledWith(null)
@@ -658,18 +661,12 @@ describe('ChatArea queue message handler mounting', () => {
     mockTaskInputMessage = '尚未发送的内容'
     mockSearchParams = new URLSearchParams('taskId=42')
 
-    render(
-      <ChatArea
-        teams={[]}
-        isTeamsLoading={false}
-        taskType="knowledge"
-        showRepositorySelector={false}
-        externalDraftRequest={{
-          requestId: 'presentation-cancel',
-          message: '请根据当前选中的知识库文档生成PPT',
-        }}
-      />
-    )
+    renderChatArea({
+      externalDraftRequest: {
+        requestId: 'presentation-cancel',
+        message: '请根据当前选中的知识库文档生成PPT',
+      },
+    })
 
     expect(screen.getByText('knowledge_draft.confirm_title')).toBeInTheDocument()
     fireEvent.click(screen.getByTestId('knowledge-draft-cancel'))
@@ -689,18 +686,12 @@ describe('ChatArea queue message handler mounting', () => {
     mockSearchParams = new URLSearchParams('taskId=42')
     window.history.replaceState({}, '', '/chat?taskId=42')
 
-    render(
-      <ChatArea
-        teams={[]}
-        isTeamsLoading={false}
-        taskType="knowledge"
-        showRepositorySelector={false}
-        externalDraftRequest={{
-          requestId: 'presentation-confirm',
-          message: '请根据当前选中的知识库文档生成PPT',
-        }}
-      />
-    )
+    renderChatArea({
+      externalDraftRequest: {
+        requestId: 'presentation-confirm',
+        message: '请根据当前选中的知识库文档生成PPT',
+      },
+    })
 
     expect(screen.getByText('knowledge_draft.confirm_title')).toBeInTheDocument()
     expect(mockSelectTask).not.toHaveBeenCalled()
@@ -724,16 +715,7 @@ describe('ChatArea queue message handler mounting', () => {
       requestId: 'presentation-1',
       message: '请根据当前选中的知识库文档生成PPT',
     }
-    const { rerender } = render(
-      <ChatArea
-        teams={[]}
-        isTeamsLoading={false}
-        taskType="knowledge"
-        showRepositorySelector={false}
-        externalDraftRequest={request}
-        onExternalDraftConsumed={onExternalDraftConsumed}
-      />
-    )
+    const { rerender } = renderChatArea({ externalDraftRequest: request, onExternalDraftConsumed })
 
     rerender(
       <ChatArea

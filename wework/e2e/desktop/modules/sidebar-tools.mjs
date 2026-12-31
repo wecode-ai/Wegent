@@ -1,7 +1,7 @@
 import { DEFAULT_STEP_TIMEOUT_MS } from './shared.mjs'
 
-const moreTools =
-  '[data-workspace-tab-content][aria-hidden="false"] [data-testid="sidebar-more-tools"]'
+const activeWorkspace = '[data-workspace-tab-content][aria-hidden="false"]'
+const moreTools = `${activeWorkspace} [data-testid="sidebar-more-tools"]`
 
 async function toggleSidebarTools(control, open) {
   const state = open ? '[data-open]' : ':not([data-open])'
@@ -30,4 +30,29 @@ export async function withSidebarTools(control, check, required) {
   } finally {
     if (shouldOpen) await closeSidebarTools(control)
   }
+}
+
+const taskView = `${activeWorkspace} [data-testid="runtime-task-view-control"]`
+const taskViewTrigger = `${taskView} [data-testid="runtime-task-view-menu-button"]`
+const taskViewPrimary = `${taskView} [data-testid="runtime-priority-filter-button"]`
+const taskViewMenu = '[data-testid="runtime-task-view-menu"]'
+
+export async function openTaskViewMenu(control) {
+  await control.command('clickWhenEnabled', taskViewTrigger, { visible: true })
+  await control.command('waitFor', taskViewMenu, { visible: true })
+}
+
+export async function clickTaskViewAction(control, selector) {
+  await control.command('clickWhenEnabled', selector, { visible: true })
+  await control.command('waitFor', taskViewMenu, { visible: false })
+  await control.command('waitFor', moreTools + ':not([data-open])', { visible: true })
+}
+
+export async function selectTaskViewAction(control, action) {
+  await openTaskViewMenu(control)
+  await clickTaskViewAction(control, `[data-testid="runtime-task-view-${action}"]`)
+}
+
+export async function runPrimaryTaskViewAction(control, constraint = '') {
+  await clickTaskViewAction(control, taskViewPrimary + constraint)
 }

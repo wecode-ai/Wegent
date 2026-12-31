@@ -87,6 +87,9 @@ export interface WorkbenchSelectionOptions {
   navigate?: boolean
 }
 
+// A sidebar can belong to a different tab from the composer it opens.
+export type ProjectInventory = Pick<WorkbenchState, 'projects' | 'runtimeWork'>
+
 export type ArchiveRuntimeTaskOptions = {
   force?: boolean
 }
@@ -104,7 +107,7 @@ export type ArchiveRuntimeTaskResult = {
 export type RefreshWorkLists = (options?: {
   onRuntimeWorkRefreshed?: () => void
   syncCloud?: boolean
-  refreshDevices?: boolean
+  refreshDevices?: boolean | { unlessOnline: string }
   unarchivedTasks?: RuntimeTaskAddress[]
 }) => Promise<void>
 
@@ -246,6 +249,9 @@ export interface RuntimePaneGuidanceResult {
 export interface RuntimeTaskModelSelectionControls {
   billingModelUnavailable?: boolean
   fixedModelName?: string
+  /** Task-local edits and handoff commits advance this revision, catalog refreshes do not. */
+  selectionRevision?: number
+  activeSegmentId?: string | null
   /** Whether the conversation's persisted selection has been loaded, even when it has none. */
   selectionResolved: boolean
   /** Whether the resolved selection can be used to send, i.e. its model is available. */
@@ -276,6 +282,8 @@ export interface WorkbenchContextValue {
     goalDraftActiveByScope: Readonly<Record<string, boolean>>
     personalHomeTaskDraftStore: PersonalHomeTaskDraftStore
     setGoalDraftActiveForScope: (scopeKey: string, active: boolean) => void
+    /** Clears goal mode of a scope and, with a target, turns it on there if it was active. */
+    moveGoalDraftToScope: (scopeKey: string, targetScopeKey: string | null) => void
     models: UnifiedModel[]
     activeModelDeviceId?: string | null
     modelProviderInstances?: import('@/types/api').UnifiedModelListResponse['providerInstances']
@@ -288,7 +296,7 @@ export interface WorkbenchContextValue {
     supportsModelProviderSwitch?: boolean
     selectedModelOptions: ModelOptions
     selectionRevision?: number
-    modelSelectionDiagnostics?: ModelSelectionDiagnostics
+    getModelSelectionDiagnostics?: () => ModelSelectionDiagnostics
     isModelCatalogReady: boolean
     isModelSelectionReady: boolean
     onModelSelectorOpenChange?: (open: boolean, closeReason?: ModelSelectorCloseReason) => void
@@ -320,8 +328,9 @@ export interface WorkbenchContextValue {
     setRuntimeTaskSelectedModel: (address: RuntimeTaskAddress, model: UnifiedModel | null) => void
     setRuntimeTaskSelectedModelAndOptions: (
       address: RuntimeTaskAddress,
-      model: UnifiedModel,
-      options: ModelOptions
+      model: UnifiedModel | null,
+      options: ModelOptions,
+      origin?: 'handoff'
     ) => void
     setRuntimeTaskSelectedModelOption: (
       address: RuntimeTaskAddress,
@@ -362,6 +371,7 @@ export interface WorkbenchContextValue {
     handleFileSelectForScope: (scopeKey: string, files: File | File[]) => Promise<void>
     addExistingAttachment: (attachment: Attachment) => void
     addExistingAttachmentForScope: (scopeKey: string, attachment: Attachment) => void
+    mergeAttachmentsForScope: (scopeKey: string, attachments: Attachment[]) => void
     replaceImageAttachmentForScope: (
       scopeKey: string,
       attachmentId: number,
@@ -410,7 +420,7 @@ export interface WorkbenchContextValue {
     options?: { allowLocalSkills?: boolean; initialText?: string }
   ) => Promise<boolean>
   startStandaloneChat: (deviceId?: string) => void
-  startNewProjectChat: (projectId: number) => void
+  startNewProjectChat: (projectId: number, inventory?: ProjectInventory) => void
   openRuntimeTask: (address: RuntimeTaskAddress) => Promise<void>
   cancelRuntimeTask: (address: RuntimeTaskAddress) => Promise<void>
   forceStartRuntimeTask: (address: RuntimeTaskAddress) => Promise<void>
@@ -595,14 +605,13 @@ export type WorkbenchPaneState = Pick<
   | 'projects'
   | 'devices'
   | 'runtimeWork'
-  | 'runtimeWorkLoad'
   | 'standaloneDeviceId'
   | 'standaloneWorkspacePath'
   | 'selectedDeviceWorkspaceId'
   | 'pendingProjectWorkspaceProjectId'
   | 'user'
   | 'error'
->
+> & { initialWorkLoadSettled: boolean }
 
 export type WorkbenchPaneContextValue = Omit<
   WorkbenchContextValue,

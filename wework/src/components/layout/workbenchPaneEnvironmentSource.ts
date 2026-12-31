@@ -2,14 +2,16 @@ import { createWorkbenchDeviceReconnect } from '@/features/workbench/workbenchDe
 import { pollWorkbenchPresentation } from '@/desktop/workbenchWindowActivity'
 import type { WorkbenchPaneContextValue } from '@/features/workbench/workbenchContextTypes'
 import type { DeviceInfo, ProjectWithTasks } from '@/types/api'
-import type { EnvironmentInfo } from '@/types/environment'
+import type { EnvironmentInfo, EnvironmentReadError } from '@/types/environment'
 import type { WorkspaceTarget } from '@/types/workspace-files'
 import { resolveWorkspaceTarget } from '@/lib/workspace-target'
-import { findWorkbenchDevice } from '@/lib/workbench-device'
+import { environmentReadError } from '@/lib/environment-read-error'
+import { findWorkbenchDevice, sameEnvironmentDevices } from '@/lib/workbench-device'
 import { configuredWorkspacePath, executionDeviceId } from '@/lib/project-workspace'
 import { isCloudDevice } from '@/lib/device-selection'
 import { isRemoteTaskDevice } from '@/lib/device-capabilities'
 import { resolveEnvironmentExecutionDeviceId } from './workbenchPaneEnvironmentHelpers'
+import { equalExcept } from './workbenchPaneConversationPresentation'
 import type { WorkbenchPaneIdentity } from './workbenchPaneIdentity'
 
 interface EnvironmentSourceInput {
@@ -26,58 +28,55 @@ interface EnvironmentSourceInput {
 }
 interface EnvironmentSnapshot {
   workspaceTarget: WorkspaceTarget | null
-  workspaceTargetError: string | null
+  workspaceTargetError: EnvironmentReadError | null
   workspaceTargetResolving: boolean
   environmentInfo: EnvironmentInfo
 }
 
-function environmentReadKey({
-  workspaceProject,
-  workspaceRoots,
-  devices,
-  autoLoad,
-}: EnvironmentSourceInput) {
-  // Project projections contain task lists that change during execution.
-  return JSON.stringify([
-    workspaceProject?.config?.execution?.targetType,
-    workspaceProject?.config?.workspace?.source,
-    workspaceProject ? configuredWorkspacePath(workspaceProject) : null,
-    workspaceProject ? executionDeviceId(workspaceProject) : null,
-    workspaceRoots,
-    autoLoad,
-    devices.map(device => [
-      device.device_id,
-      device.device_type,
-      device.execution_target_id,
-      device.app_device_id,
-      device.runtime_instance_id,
-      device.socket_device_id,
-      device.is_default,
-      device.status,
-      device.runtime_routes,
-      device.runtime_features,
-    ]),
-  ])
+function sameEnvironmentQuery(previous: EnvironmentSourceInput, next: EnvironmentSourceInput) {
+  const a = previous.workspaceProject
+  const b = next.workspaceProject
+  return (
+    previous.autoLoad === next.autoLoad &&
+    previous.apiOwner === next.apiOwner &&
+    previous.loadEnvironmentInfo === next.loadEnvironmentInfo &&
+    previous.getProjectWorkspaceRoot === next.getProjectWorkspaceRoot &&
+    (a === b ||
+      (a?.config?.execution?.targetType === b?.config?.execution?.targetType &&
+        a?.config?.workspace?.source === b?.config?.workspace?.source &&
+        (a && configuredWorkspacePath(a)) === (b && configuredWorkspacePath(b)) &&
+        (a && executionDeviceId(a)) === (b && executionDeviceId(b)))) &&
+    (previous.workspaceRoots === next.workspaceRoots ||
+      (previous.workspaceRoots.length === next.workspaceRoots.length &&
+        previous.workspaceRoots.every((root, index) => root === next.workspaceRoots[index]))) &&
+    sameEnvironmentDevices(previous.devices, next.devices)
+  )
 }
 
 /** A pane workspace owns target resolution, partial environment reads and active-run polling. */
 export function createWorkbenchPaneEnvironmentSource(initial: EnvironmentSourceInput) {
   const reconnect = createWorkbenchDeviceReconnect()
   let input = initial
-  let readKey: string | undefined
   const directTarget = input.currentRuntimeTask
     ? input.runtimeWorkspaceTarget
     : input.projectRuntimeWorkspaceTarget
   let snapshot: EnvironmentSnapshot = {
     workspaceTarget: directTarget,
     workspaceTargetError:
-      input.currentRuntimeTask && !directTarget ? 'Workspace is not ready' : null,
+      input.currentRuntimeTask && !directTarget ? environmentReadError('workspace', null) : null,
     workspaceTargetResolving: !input.currentRuntimeTask && !directTarget,
     environmentInfo: {
       additions: '',
       deletions: '',
       executionTarget: 'local',
       ...(input.autoLoad ? { loading: true, branchLoading: true } : {}),
+      ...(input.autoLoad && directTarget
+        ? {
+            deviceId: directTarget.deviceId,
+            workspacePath: directTarget.path,
+            workspaceRoots: input.workspaceRoots,
+          }
+        : {}),
     },
   }
   const listeners = new Set<() => void>()
@@ -95,7 +94,8 @@ export function createWorkbenchPaneEnvironmentSource(initial: EnvironmentSourceI
     listeners.forEach(listener => listener())
   }
   function updateEnvironmentInfo(change: (info: EnvironmentInfo) => EnvironmentInfo) {
-    publish({ environmentInfo: change(snapshot.environmentInfo) })
+    const environmentInfo = change(snapshot.environmentInfo)
+    if (!equalExcept(snapshot.environmentInfo, environmentInfo)) publish({ environmentInfo })
   }
   async function load({
     force,
@@ -154,7 +154,7 @@ export function createWorkbenchPaneEnvironmentSource(initial: EnvironmentSourceI
         ...info,
         loading: false,
         branchLoading: false,
-        error: workspaceTargetError ?? 'Workspace is not ready',
+        error: workspaceTargetError ?? environmentReadError('workspace', null),
       }))
       logLoad('workspace_not_ready', { error: workspaceTargetError })
       return
@@ -206,17 +206,19 @@ export function createWorkbenchPaneEnvironmentSource(initial: EnvironmentSourceI
           workspaceDeviceId: actualDevice?.device_id,
         })
         updateEnvironmentInfo(current => {
-          const preserveCurrentFields =
+          const refreshingBranch =
             loading &&
+            current.branchName === info.branchName &&
             current.workspacePath === info.workspacePath &&
             current.deviceId === info.deviceId
           return {
             ...info,
-            ...(preserveCurrentFields && !info.additions && current.additions
-              ? { additions: current.additions }
+            ...(refreshingBranch && !info.error && !info.additions && !info.deletions
+              ? { additions: current.additions, deletions: current.deletions }
               : {}),
-            ...(preserveCurrentFields && !info.deletions && current.deletions
-              ? { deletions: current.deletions }
+            // An absent key is pending. An explicit undefined clears the previous remote.
+            ...(refreshingBranch && !('remoteUrl' in info)
+              ? { remoteUrl: current.remoteUrl, createPullRequestUrl: current.createPullRequestUrl }
               : {}),
             workspaceRoots,
             executionDeviceId,
@@ -234,9 +236,7 @@ export function createWorkbenchPaneEnvironmentSource(initial: EnvironmentSourceI
       }
       const info = await loadEnvironmentInfo(latestWorkspaceProject, latestActiveWorkspaceTarget, {
         ...(force ? { force: true } : {}),
-        ...(shareInflight === false || (force && taskRefreshAtStart)
-          ? { shareInflight: false }
-          : {}),
+        shareInflight: shareInflight ?? !(force && taskRefreshAtStart),
         onPartialInfo: partialInfo => applyEnvironmentInfo(partialInfo, true),
       })
       if (
@@ -258,7 +258,7 @@ export function createWorkbenchPaneEnvironmentSource(initial: EnvironmentSourceI
           ...info,
           loading: false,
           branchLoading: false,
-          error: error instanceof Error ? error.message : 'Failed to load environment info',
+          error: environmentReadError(activeWorkspaceTarget ? 'git' : 'workspace', error),
         }))
       }
     }
@@ -289,8 +289,7 @@ export function createWorkbenchPaneEnvironmentSource(initial: EnvironmentSourceI
           return
         publish({
           workspaceTarget: null,
-          workspaceTargetError:
-            error instanceof Error ? error.message : 'Failed to resolve workspace',
+          workspaceTargetError: environmentReadError('workspace', error),
           workspaceTargetResolving: false,
         })
       }
@@ -309,20 +308,15 @@ export function createWorkbenchPaneEnvironmentSource(initial: EnvironmentSourceI
     },
     updateEnvironmentInfo,
     load,
+    retry: () => load({ force: true, showLoading: true, shareInflight: true }),
     subscribe(listener: () => void, next: EnvironmentSourceInput, active: boolean) {
-      const nextReadKey = environmentReadKey(next)
-      const queryChanged =
-        readKey !== nextReadKey ||
-        input.apiOwner !== next.apiOwner ||
-        input.loadEnvironmentInfo !== next.loadEnvironmentInfo ||
-        input.getProjectWorkspaceRoot !== next.getProjectWorkspaceRoot
+      const queryChanged = started && !sameEnvironmentQuery(input, next)
       const wasPolling = input.autoLoad && taskBusy
       const shouldPoll = next.autoLoad && active
       const taskFinished = taskBusy && !active
       if (taskFinished) pendingTaskRefresh = Symbol()
       taskBusy = active
       input = next
-      readKey = nextReadKey
       listeners.add(listener)
       reconnect.update({
         deviceId: snapshot.workspaceTarget?.deviceId,
