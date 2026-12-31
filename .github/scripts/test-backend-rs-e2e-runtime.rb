@@ -266,6 +266,10 @@ Dir.mktmpdir("backend-rs-runtime-contract") do |directory|
   end
   run.call("Restore content-addressed Backend Rust E2E binary", true)
   environment["RUNTIME_HEAD_SHA"] = git.call("rev-parse", "HEAD")
+  environment["PLATFORM_E2E"] = "false"
+  run.call("Describe Backend Rust E2E artifact", true)
+  raise "Desktop-only run staged attachments" if File.exist?(File.join(directory, ".ci-artifacts/backend-rs-attachments"))
+  environment["PLATFORM_E2E"] = "true"
   run.call("Describe Backend Rust E2E artifact", true)
   {
     ".ci-artifacts" => ["wegent-backend-rs"],

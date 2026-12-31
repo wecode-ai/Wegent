@@ -85,6 +85,8 @@ jobs:
           if [[ "$BEFORE" =~ ^[0-9a-f]{40}$ ]] && git merge-base --is-ancestor "$BEFORE" "$HEAD_SHA" &&
             git diff --quiet --no-renames "$BEFORE" "$HEAD_SHA" -- backend-rs shared/rust shared/assets shared/data shared/protocol \
               packages/smart-app-sdk/wegent.js wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json \
+              .github/workflows/e2e-tests.yml .github/scripts/restore-fork-backend.mjs .github/scripts/runtime-artifact.mjs \
+              .github/scripts/resolve-backend-rs-e2e-runtime.sh .github/scripts/resolve-ci-image.mjs \
               .dockerignore .github/runtime-images .github/ci .github/actions/setup-rust-cache .github/scripts/resolve-backend-rs-e2e-dependencies.sh; then
             echo "sha=$BEFORE" >> "$GITHUB_OUTPUT"
           fi
@@ -265,6 +267,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           PREVIOUS_HEAD: ${{ needs.changes.outputs.previous_backend_head }}
+          PLATFORM_E2E: ${{ needs.changes.outputs.platform_e2e }}
           IMAGE: ${{ steps.runtime.outputs.image }}
         run: node .github/scripts/restore-fork-backend.mjs
 
@@ -333,10 +336,12 @@ jobs:
 
       - name: Describe Backend Rust E2E artifact
         env:
+          PLATFORM_E2E: ${{ needs.changes.outputs.platform_e2e }}
           RUNTIME_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           IMAGE: ${{ steps.runtime.outputs.image }}
         run: |
           node .github/scripts/runtime-artifact.mjs create .ci-artifacts backend-rs "$IMAGE" wegent-backend-rs
+          if [[ "$PLATFORM_E2E" != "true" ]]; then exit 0; fi
           mkdir -p .ci-artifacts/backend-rs-attachments
           mv .ci-artifacts/attachment-s3-e2e .ci-artifacts/attachment-hosting-e2e \
             .ci-artifacts/backend-rs-attachments/

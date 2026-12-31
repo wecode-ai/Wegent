@@ -377,10 +377,32 @@ test("a fork update needs both verified Linux bundles from its own previous head
     false,
   );
   assert.deepEqual(readdirSync(out), []);
+  for (const interrupt of [
+    () => new Response(null, { status: 503 }),
+    () => {
+      throw new DOMException("timeout", "TimeoutError");
+    },
+  ]) {
+    const failed = (path) =>
+      path.endsWith("5/zip") ? interrupt() : request(path);
+    assert.equal(await restoreForkBackend(event, image, out, failed), false);
+    assert.deepEqual(readdirSync(out), []);
+  }
   const data = archives.get("artifacts/5/zip");
   archives.delete("artifacts/5/zip");
   assert.equal(await restoreForkBackend(event, image, out, request), false);
   assert.deepEqual(readdirSync(out), []);
+  run.display_title = "E2E Tests · PR #7 · opened";
+  job.steps[2].conclusion = "skipped";
+  const desktop = join(root, "desktop");
+  assert.equal(
+    await restoreForkBackend(event, image, desktop, request, false),
+    true,
+  );
+  assert.deepEqual(readdirSync(desktop), ["wegent-backend-rs"]);
+  assert.equal(await restoreForkBackend(event, image, out, request), false);
+  job.steps[2].conclusion = "success";
+  run.display_title = "E2E Tests · PR #7 · ready_for_review";
   archives.set("artifacts/5/zip", Buffer.from("changed"));
   await assert.rejects(
     restoreForkBackend(event, image, out, request),

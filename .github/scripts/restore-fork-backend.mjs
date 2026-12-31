@@ -31,19 +31,42 @@ const bundles = [
 
 async function github(path) {
   assert(process.env.GITHUB_TOKEN);
-  const response = await fetch(
-    `https://api.github.com/repos/${repository}/actions/${path}`,
-    {
-      headers: { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` },
-      signal: AbortSignal.timeout(path.endsWith("/zip") ? 120000 : 15000),
-    },
-  );
-  if (response.status === 404 || response.status === 410) return null;
+  return fetch(`https://api.github.com/repos/${repository}/actions/${path}`, {
+    headers: { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` },
+    signal: AbortSignal.timeout(path.endsWith("/zip") ? 120000 : 15000),
+  });
+}
+
+// Transport errors make the cache unavailable. Invalid metadata, local I/O
+// errors and integrity failures must still fail the job.
+async function optionalTransfer(operation) {
+  try {
+    return await operation();
+  } catch (error) {
+    if (
+      error.name !== "TimeoutError" &&
+      error.name !== "AbortError" &&
+      !(error instanceof TypeError && error.cause)
+    )
+      throw error;
+    console.warn("GitHub artifact transfer interrupted, building from source");
+    return null;
+  }
+}
+
+async function lookup(request, path) {
+  const response = await request(path);
+  if (
+    !response ||
+    [404, 410, 429].includes(response.status) ||
+    response.status >= 500
+  )
+    return null;
   assert(response.ok, `GitHub Actions returned ${response.status}`);
   return response;
 }
 
-async function candidates(event, request) {
+async function candidates(event, request, required) {
   const { head, base, number } = event.pull_request;
   const { before } = event;
   assert.equal(event.repository.full_name, repository);
@@ -54,7 +77,8 @@ async function candidates(event, request) {
   assert.equal(event.after, head.sha);
   assert.notEqual(before, head.sha);
   assert.match(before, /^[a-f0-9]{40}$/);
-  const response = await request(
+  const response = await lookup(
+    request,
     `workflows/e2e-tests.yml/runs?event=pull_request&head_sha=${before}&per_page=10`,
   );
   if (!response) return null;
@@ -65,7 +89,9 @@ async function candidates(event, request) {
       r.head_repository?.id === head.repo.id &&
       r.repository.id === base.repo.id &&
       r.head_branch === head.ref &&
-      r.display_title === `E2E Tests · PR #${number} · synchronize` &&
+      ["opened", "ready_for_review", "reopened", "synchronize"].some(
+        (action) => r.display_title === `E2E Tests · PR #${number} · ${action}`,
+      ) &&
       r.path === ".github/workflows/e2e-tests.yml" &&
       r.event === "pull_request" &&
       r.run_attempt === 1 &&
@@ -75,8 +101,8 @@ async function candidates(event, request) {
   if (!run) return null;
   assert(Number.isSafeInteger(run.id) && run.id > 0);
   const [jobs, artifacts] = await Promise.all([
-    request(`runs/${run.id}/attempts/1/jobs?per_page=100`),
-    request(`runs/${run.id}/artifacts?per_page=100`),
+    lookup(request, `runs/${run.id}/attempts/1/jobs?per_page=100`),
+    lookup(request, `runs/${run.id}/artifacts?per_page=100`),
   ]);
   if (!jobs || !artifacts) return null;
   const job = (await jobs.json()).jobs.find(
@@ -94,11 +120,12 @@ async function candidates(event, request) {
   if (
     !passed("Describe Backend Rust E2E artifact") ||
     !passed("Upload Backend Rust E2E runtime") ||
-    !passed("Upload Backend Rust attachment E2E binaries")
+    (required.length > 1 &&
+      !passed("Upload Backend Rust attachment E2E binaries"))
   )
     return null;
   const list = (await artifacts.json()).artifacts;
-  const pair = bundles.map(([name]) =>
+  const selected = required.map(([name]) =>
     list.find(
       (a) =>
         a.name === name &&
@@ -110,13 +137,13 @@ async function candidates(event, request) {
         a.workflow_run.head_repository_id === head.repo.id,
     ),
   );
-  return pair.every(Boolean) ? pair : null;
+  return selected.every(Boolean) ? selected : null;
 }
 
 async function unpack(artifact, files, stage, before, image, request) {
   assert(Number.isSafeInteger(artifact.id) && artifact.id > 0);
   assert.match(artifact.digest, /^sha256:[a-f0-9]{64}$/);
-  const response = await request(`artifacts/${artifact.id}/zip`);
+  const response = await lookup(request, `artifacts/${artifact.id}/zip`);
   if (!response) return false;
   const dir = join(stage, artifact.name);
   mkdirSync(dir);
@@ -169,12 +196,16 @@ export async function restoreForkBackend(
   image,
   destination,
   request = github,
+  platform = true,
 ) {
   assert.match(
     image,
     /^ghcr\.io\/wecode-ai\/wegent-backend-rs-e2e:v3-noble-[a-f0-9]{64}$/,
   );
-  const pair = await candidates(event, request);
+  const required = platform ? bundles : bundles.slice(0, 1);
+  const pair = await optionalTransfer(() =>
+    candidates(event, request, required),
+  );
   if (!pair) return false;
   mkdirSync(destination, { recursive: true });
   const stage = mkdtempSync(join(destination, ".backend-"));
@@ -182,13 +213,15 @@ export async function restoreForkBackend(
     // Wait for both transfers to settle before deleting their staging area.
     const results = await Promise.allSettled(
       pair.map((a, i) =>
-        unpack(a, bundles[i][1], stage, event.before, image, request),
+        optionalTransfer(() =>
+          unpack(a, required[i][1], stage, event.before, image, request),
+        ),
       ),
     );
     for (const result of results)
       if (result.status === "rejected") throw result.reason;
     if (results.some((r) => !r.value)) return false;
-    for (const [bundle, files] of bundles)
+    for (const [bundle, files] of required)
       for (const file of files)
         renameSync(join(stage, bundle, file), join(destination, file));
     console.log(
@@ -211,10 +244,13 @@ if (
     execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
     event.after,
   );
+  assert(["true", "false"].includes(process.env.PLATFORM_E2E));
   const hit = await restoreForkBackend(
     event,
     process.env.IMAGE,
     ".ci-artifacts",
+    github,
+    process.env.PLATFORM_E2E === "true",
   );
   appendFileSync(process.env.GITHUB_OUTPUT, `hit=${hit}\n`);
 }
