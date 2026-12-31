@@ -35,6 +35,53 @@ const applied = (id: string) => ({
 })
 
 describe('shared PC and Web conversation queue', () => {
+  it.each(['one', 'two'])(
+    'preserves admission order when %s finishes preparing first',
+    async first => {
+      const { queue, port, transition } = setup()
+      const finish = {
+        one: queue.beginPreparation(message('one'), 'Preparing'),
+        two: queue.beginPreparation(message('two'), 'Preparing'),
+      }
+      const order = first === 'one' ? (['one', 'two'] as const) : (['two', 'one'] as const)
+      for (const id of order) {
+        finish[id]({ ...message(id), content: 'Prepared ' + id })
+        await queue.send(id, port)
+        expect(vi.mocked(port.send).mock.calls.map(([m]) => m.content)).toEqual(
+          id === 'two' && first === 'two' ? [] : ['Prepared one']
+        )
+      }
+      transition()
+      await queue.pump(port, false)
+      expect(vi.mocked(port.send).mock.calls.map(([m]) => m.content)).toEqual([
+        'Prepared one',
+        'Prepared two',
+      ])
+    }
+  )
+
+  it('lets an explicit interrupt pass a preparation without delivering incomplete content', async () => {
+    const { queue, port, transition } = setup()
+    const finish = queue.beginPreparation(message('one'), 'Preparing')
+    queue.enqueue(message('two'))
+    await expect(queue.send('one', port, 'interrupt')).resolves.toBe(false)
+    await expect(queue.send('two', port, 'interrupt')).resolves.toBe(true)
+    finish(message('one'))
+    transition()
+    await queue.pump(port, false)
+    expect(vi.mocked(port.send).mock.calls.map(([m]) => m.id)).toEqual(['two', 'one'])
+  })
+
+  it('allows editing or removing an incomplete reply but never delivers it', async () => {
+    const { queue, port } = setup()
+    const item = message('one')
+    queue.beginPreparation(item, 'Preparing')({ ...item, status: 'failed', error: 'Unavailable' })
+    expect(queue.canDeliver(item.id)).toBe(false)
+    await expect(queue.guide(item.id, port, true)).resolves.toBe(false)
+    await expect(queue.send(item.id, port)).resolves.toBe(false)
+    expect(queue.take(item.id)?.content).toBe(item.content)
+  })
+
   it.each(['before', 'after'])(
     'drains successive replies when each turn returns to the same idle state (%s send acknowledgement)',
     async acknowledgement => {

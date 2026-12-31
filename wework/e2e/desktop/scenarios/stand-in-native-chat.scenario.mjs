@@ -53,6 +53,7 @@ const NOTIFICATION_RESULT_ID = 'native-chat-notification-result'
 const NOTIFICATION_RESPONSE_ID = 'native-chat-notification'
 const CHAT =
   '[data-workspace-tab-content][aria-hidden="false"] [data-testid="stand-in-conversation"]'
+const TRANSCRIPT = `${CHAT} [data-testid="right-workspace-chat-scroll-area"]`
 const WAITING = `${CHAT} [data-testid="message-assistant-waiting"]`
 const PROGRESS = `${CHAT} [data-testid="assistant-progress"]`
 const QUOTE_PREVIEW = `${CHAT} [data-testid="assistant-message-quote-preview"]`
@@ -183,7 +184,7 @@ async function verifyReopenedQuote(control, userReply, captureScreenshot) {
   const { element } = await waitForElementInsideScroller(
     control,
     reply,
-    `${CHAT} [data-testid="right-workspace-chat-scroll-area"]`,
+    TRANSCRIPT,
     'The reply must remain visible below the collapsed quote after reopening'
   )
   assert.ok(element.hitTestVisible, 'The long quote must not obscure the reply')
@@ -576,13 +577,8 @@ export function createNativeChatStory(options, sessions) {
           true,
           'The parent must successfully use native mailbox wait, not poll tool errors'
         )
-        await control.command(
-          'waitFor',
-          `${CHAT} [data-testid="message-assistant"]:has([data-runtime-item-id="native-chat-followup"]):not(:has([data-runtime-item-id="native-chat-result"]))`,
-          {
-            text: '第二句话已收到',
-          }
-        )
+        const followUp = `${CHAT} [data-testid="message-assistant"]:has([data-runtime-item-id="native-chat-followup"]):not(:has([data-runtime-item-id="native-chat-result"]))`
+        await control.command('waitFor', followUp, { text: '第二句话已收到' })
         await control.command(
           'waitFor',
           `${CHAT} [data-testid="message-assistant"]:has([data-runtime-item-id="native-chat-result"]):not(:has([data-runtime-item-id="native-chat-followup"]))`,
@@ -593,6 +589,8 @@ export function createNativeChatStory(options, sessions) {
         await control.command('waitFor', `${CHAT} [data-testid="processing-duration-label"]`, {
           visible: false,
         })
+        // The long answer can move the earlier acknowledgement outside the virtualized window.
+        await control.command('scrollIntoViewAsUser', followUp, { value: 'end' })
         await control.command('waitFor', initialAcknowledgement, {
           text: ACKNOWLEDGEMENT,
           visible: true,
@@ -606,6 +604,7 @@ export function createNativeChatStory(options, sessions) {
           '0',
           'The acknowledgement stays visible without exposing the tool timeline'
         )
+        await control.command('scrollToBottomAsUser', TRANSCRIPT)
         await control.command('waitFor', badge, { visible: false })
         const after = await rpc('runtime.tasks.get', { taskId: 'stand-in-chat-9001-primary' })
         assert.equal(

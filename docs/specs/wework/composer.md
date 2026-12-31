@@ -90,11 +90,13 @@ sequenceDiagram
         Chat->>Composer: Preview the author and text in this chat, preserving the draft
     end
     Composer->>Chat: Submit text or images from this draft
+    Chat->>Chat: Show or enqueue the reply before waiting for quote or attachment preparation
     opt Reply with a quote
+        Chat->>Chat: Finish pending text extraction in the reserved queue position
+        Note over Chat: On failure, show the error and keep the reply for editing without sending it
         Chat->>Chat: Prepend the Markdown quote and resolve mentions only from new input
         Note over Chat: No history read, attachment transfer or approval comes from the quote
     end
-    Chat->>Chat: Show the message or enqueue it before attachment preparation
     opt Remote executor or enabled peer App
         Chat->>Chat: Upload local files and retain their attachment IDs
     end

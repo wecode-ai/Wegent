@@ -19,18 +19,16 @@ type Editor = RefObject<ChatInputHandle | null>
 export function StandInQuoteActions({
   draft,
   editor,
-  onError,
   children,
 }: {
   draft?: MessageQuoteDraft
   editor: Editor
-  onError(message: string): void
   children: ReactNode
 }) {
   const { t } = useTranslation('common')
   const quote = useStableEvent((input: QuoteInput) => {
     if (!draft) return
-    draft.quote(input, reason => onError(t('standIn.quote_' + reason)))
+    draft.quote(input)
     // Let the selection popover release the transcript range before focusing the editor.
     queueMicrotask(() => focusEditorTarget(editor.current))
   }, draft)
@@ -53,11 +51,11 @@ export function StandInQuotePreview({
   editor,
 }: {
   draft: MessageQuoteDraft
-  source: string | null
+  source: ReturnType<MessageQuoteDraft['read']>
   editor: Editor
 }) {
   const { t } = useTranslation('common')
-  const quote = useMemo(() => source && readMessageQuote(source), [source])
+  const quote = useMemo(() => typeof source === 'string' && readMessageQuote(source), [source])
   const remove = t('standIn.remove_quote')
   return (
     <div
@@ -68,6 +66,10 @@ export function StandInQuotePreview({
         <DesktopConversationTranslation>
           <MessageQuote key={draft.revision()} quote={quote} />
         </DesktopConversationTranslation>
+      ) : typeof source !== 'string' && 'error' in source ? (
+        <span role="alert" className="flex-1 text-destructive">
+          {t('standIn.quote_' + source.error)}
+        </span>
       ) : (
         <span role="status" className="flex-1">
           {t('standIn.quote_preparing')}

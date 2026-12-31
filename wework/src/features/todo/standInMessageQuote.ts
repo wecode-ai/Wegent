@@ -5,65 +5,74 @@ import {
 } from '@/features/workbench/scopedDraftStore'
 import { prepareMessageQuote, type QuoteInput } from '@wegent/collaboration/conversation'
 
-// Keep unsent transcript text out of the workbench's persisted draft collection.
+type QuoteError = { error: 'no_text' | 'failed' }
+type QuoteResult = string | QuoteError
+type Projection = { worker: Worker; ready: Promise<QuoteResult> }
+type QuoteSnapshot = QuoteResult | Projection
+
+function prepare(input: QuoteInput): QuoteSnapshot {
+  const result = (source: string): QuoteResult => source || { error: 'no_text' }
+  try {
+    const worker = prepareMessageQuote(input)
+    if (typeof worker === 'string') return result(worker)
+    const ready = new Promise<QuoteResult>(resolve => {
+      worker.onmessage = ({ data }: MessageEvent<string>) => resolve(result(data))
+      worker.onmessageerror = worker.onerror = () => resolve({ error: 'failed' })
+    })
+    return { worker, ready }
+  } catch {
+    return { error: 'failed' }
+  }
+}
+
+// Keep transcript text and in-flight work out of the persisted composer drafts.
 const quotesByOwner = new WeakMap<
   ScopedDraftStore,
-  {
-    store: ScopedDraftStore
-    pending: Map<string, Worker>
-  }
+  { store: ScopedDraftStore; projections: Map<string, Projection | QuoteError> }
 >()
 
 export function createMessageQuoteDraft(owner: ScopedDraftStore, scope: string) {
-  // A panel can unmount during projection. Its draft still belongs to this conversation.
   let state = quotesByOwner.get(owner)
   if (!state) {
-    state = { store: createScopedDraftStore(), pending: new Map() }
+    state = { store: createScopedDraftStore(), projections: new Map() }
     quotesByOwner.set(owner, state)
   }
-  const { store, pending } = state
-  function cancel() {
-    pending.get(scope)?.terminate()
-    pending.delete(scope)
+  const { store, projections } = state
+  function read(): QuoteSnapshot {
+    return projections.get(scope) ?? store.read(scope).value
   }
-  function replace(source = '') {
-    cancel()
-    store.replace(scope, source)
-  }
-  function quote(input: QuoteInput, fail: (reason: 'no_text' | 'failed') => void) {
-    const finish = (source: string) => {
-      replace(source)
-      if (!source) fail('no_text')
-    }
-    try {
-      const result = prepareMessageQuote(input)
-      if (typeof result === 'string') return finish(result)
-      cancel()
-      pending.set(scope, result)
-      result.onmessage = ({ data }: MessageEvent<string>) => {
-        if (pending.get(scope) === result) finish(data)
-      }
-      result.onmessageerror = result.onerror = () => {
-        if (pending.get(scope) !== result) return
-        replace()
-        fail('failed')
-      }
-      store.replace(scope, '')
-    } catch {
-      replace()
-      fail('failed')
-    }
+  function replace(next: QuoteSnapshot = '') {
+    const previous = projections.get(scope)
+    if (previous && 'worker' in previous) previous.worker.terminate()
+    if (typeof next === 'string') projections.delete(scope)
+    else projections.set(scope, next)
+    store.replace(scope, typeof next === 'string' ? next : '')
   }
   return {
     subscribe: (notify: () => void) => store.subscribe(scope, notify),
-    read: () => (pending.has(scope) ? null : store.read(scope).value),
+    read,
+    invalid: () => {
+      const current = projections.get(scope)
+      return current && 'error' in current
+    },
     revision: () => store.read(scope).revision,
     replace,
-    quote,
+    quote(input: QuoteInput) {
+      const next = prepare(input)
+      replace(next)
+      if (typeof next === 'string' || 'error' in next) return
+      void next.ready.then(result => {
+        if (projections.get(scope) === next) replace(result)
+        else next.worker.terminate()
+      })
+    },
     take() {
-      const { value } = store.read(scope)
-      if (value) store.discard(scope)
-      return value
+      const current = read()
+      if (typeof current !== 'string' && 'error' in current) return
+      // Transfer the work to this submission. Later edits can only cancel their own worker.
+      projections.delete(scope)
+      store.discard(scope)
+      return typeof current === 'string' ? current : current.ready
     },
   }
 }

@@ -23,6 +23,10 @@ export interface RuntimeConversationQueuePort<Lifecycle = unknown> {
 /** The same pending-message state machine is used in PC and browser side conversations. */
 export class RuntimeConversationQueue<Lifecycle = unknown> {
   private messages = new Map<string, RuntimePaneQueuedMessage>();
+  private incomplete = new WeakSet<RuntimePaneQueuedMessage>()
+  // Preserve admission order independently of preparation completion order.
+  private waiting = new Set<string>()
+  private delivering = new Set<string>()
   private snapshot?: RuntimePaneQueuedMessage[];
   // A queue of untouched drafts can hand off its immutable snapshot directly.
   private draftsOnly = true;
@@ -31,6 +35,9 @@ export class RuntimeConversationQueue<Lifecycle = unknown> {
   private awaitingNextTurn: { lifecycle: Lifecycle } | null = null;
   get size() {
     return this.messages.size;
+  }
+  get(id: string) {
+    return this.messages.get(id)
   }
   getSnapshot = () => (this.snapshot ??= Array.from(this.messages.values()));
   subscribe = (listener: () => void) => {
@@ -47,6 +54,14 @@ export class RuntimeConversationQueue<Lifecycle = unknown> {
   private notify() {
     this.listeners.forEach((listener) => listener());
   }
+  private put(message: RuntimePaneQueuedMessage) {
+    const { id, status } = message
+    this.messages.set(id, message)
+    if (status === 'failed') this.waiting.delete(id)
+    else this.waiting.add(id)
+    if (status === 'sending' && !this.incomplete.has(message)) this.delivering.add(id)
+    else this.delivering.delete(id)
+  }
   enqueue(
     message: RuntimePaneQueuedMessage,
     blockedLifecycle?: { value: Lifecycle },
@@ -54,13 +69,34 @@ export class RuntimeConversationQueue<Lifecycle = unknown> {
     if (this.messages.has(message.id)) return;
     if (message.status !== "queued" || blockedLifecycle) this.draftsOnly = false;
     if (blockedLifecycle) this.blocked.set(message.id, blockedLifecycle.value);
-    this.messages.set(message.id, message);
+    this.put(message)
     this.changed();
+  }
+  // Reserve the original position while required content is prepared. The queue
+  // cannot deliver, edit or move the incomplete message, even after a remount.
+  beginPreparation(message: RuntimePaneQueuedMessage, notice: string) {
+    const pending: RuntimePaneQueuedMessage = { ...message, status: 'sending', notice }
+    this.incomplete.add(pending)
+    this.enqueue(pending)
+    return (prepared?: Pick<RuntimePaneQueuedMessage, 'content' | 'status' | 'error'>) => {
+      if (this.messages.get(message.id) !== pending) return
+      if (!prepared) return this.remove(message.id)
+      const completed = { ...message, ...prepared, id: pending.id }
+      if (completed.status === 'failed') this.incomplete.add(completed)
+      this.put(completed)
+      this.changed()
+    }
+  }
+  canDeliver = (id: string) => {
+    const message = this.messages.get(id)
+    return !!message && !this.incomplete.has(message)
   }
   moveQueuedTo(target: RuntimeConversationQueue<Lifecycle>) {
     if (this === target || !this.messages.size) return;
     if (this.draftsOnly && !target.messages.size) {
       target.messages = this.messages;
+      target.waiting = this.waiting
+      this.waiting = new Set()
       target.snapshot = this.snapshot;
       this.messages = new Map();
     } else {
@@ -69,10 +105,11 @@ export class RuntimeConversationQueue<Lifecycle = unknown> {
       for (const [id, message] of this.messages) {
         if (message.status !== "queued") continue;
         this.messages.delete(id);
+        this.waiting.delete(id)
         this.blocked.delete(id);
         moved = true;
         if (target.messages.has(id)) continue;
-        target.messages.set(id, message);
+        target.put(message)
         added = true;
       }
       if (!moved) return;
@@ -91,7 +128,7 @@ export class RuntimeConversationQueue<Lifecycle = unknown> {
   }
   revise(id: string, content?: string) {
     const message = this.messages.get(id);
-    if (!message || message.status === "sending") return false;
+    if (!message || message.status === 'sending' || this.incomplete.has(message)) return false
     if (content !== undefined && !content.trim()) return false;
     this.blocked.delete(id);
     this.patch(id, {
@@ -112,29 +149,26 @@ export class RuntimeConversationQueue<Lifecycle = unknown> {
     ) {
       this.awaitingNextTurn = null;
     }
-    if (busy || this.getSnapshot().some((message) => message.status === "sending"))
-      return;
-    if (this.awaitingNextTurn) return;
-    const message = this.getSnapshot().find((item) => item.status === "queued");
-    if (!message) return;
+    if (busy || this.awaitingNextTurn || this.delivering.size) return
+    const id = this.waiting.values().next().value
+    if (id === undefined) return
     if (
-      this.blocked.has(message.id) &&
-      !port.lifecycleChanged(this.blocked.get(message.id) as Lifecycle)
+      this.blocked.has(id) &&
+      !port.lifecycleChanged(this.blocked.get(id) as Lifecycle)
     )
       return;
-    await this.send(message.id, port);
+    await this.send(id, port)
   }
   async send(
     id: string,
     port: RuntimeConversationQueuePort<Lifecycle>,
+    mode: 'ordered' | 'interrupt' = 'ordered'
   ): Promise<boolean> {
     const message = this.messages.get(id);
-    if (
-      !message ||
-      this.awaitingNextTurn ||
-      this.getSnapshot().some((item) => item.status === "sending")
-    )
-      return false;
+    if (!message || this.awaitingNextTurn || this.delivering.size || this.incomplete.has(message))
+      return false
+    if (mode === 'ordered' && message.status === 'queued' && id !== this.waiting.values().next().value)
+      return false
     const lifecycleBeforeSend = port.lifecycle();
     this.awaitingNextTurn = { lifecycle: lifecycleBeforeSend };
     this.patch(id, {
@@ -174,7 +208,7 @@ export class RuntimeConversationQueue<Lifecycle = unknown> {
   ): Promise<boolean> {
     if (!busy) return this.send(id, port);
     const message = this.messages.get(id);
-    if (!message || message.status === "sending") return false;
+    if (!message || message.status === 'sending' || this.incomplete.has(message)) return false
     this.blocked.delete(id);
     this.patch(id, {
       status: "sending",
@@ -218,11 +252,13 @@ export class RuntimeConversationQueue<Lifecycle = unknown> {
     const message = this.messages.get(id);
     if (!message) return;
     this.draftsOnly = false;
-    this.messages.set(id, { ...message, ...patch });
+    this.put({ ...message, ...patch })
     this.changed();
   }
   private remove(id: string) {
     this.blocked.delete(id);
+    this.waiting.delete(id)
+    this.delivering.delete(id)
     if (this.messages.delete(id)) this.changed();
   }
   private fail(id: string, error: string) {

@@ -539,47 +539,7 @@ test.each([
   }
 )
 
-test('a pending quote follows its conversation across remounts and respects replacement', () => {
-  const owner = createScopedDraftStore()
-  const workers: QuoteWorker[] = []
-  class QuoteWorker {
-    onmessage?: (event: { data: string }) => void
-    postMessage() {
-      workers.push(this)
-    }
-    terminate() {}
-  }
-  vi.stubGlobal('Worker', QuoteWorker)
-  try {
-    const first = createMessageQuoteDraft(owner, 'chat')
-    const unsubscribe = first.subscribe(() => {})
-    const input = { author: 'assistant', format: 'markdown', content: '**Hello**' } as const
-    first.quote(input, vi.fn())
-    unsubscribe()
-    const reopened = createMessageQuoteDraft(owner, 'chat')
-    expect(reopened.read()).toBeNull()
-    expect(createMessageQuoteDraft(owner, 'other').read()).toBe('')
-    const source = encodeMessageQuote('assistant', 'Hello')
-    workers[0].onmessage?.({ data: source })
-    expect(reopened.read()).toBe(source)
-
-    reopened.quote(input, vi.fn())
-    reopened.quote({ ...input, format: 'text', content: 'New' }, vi.fn())
-    workers[1].onmessage?.({ data: source })
-    expect(reopened.read()).toBe(encodeMessageQuote('assistant', 'New'))
-  } finally {
-    vi.unstubAllGlobals()
-  }
-})
-
-test('keeps quoted commands inert and restores only an unchanged assistant quote', async () => {
-  const owner = createScopedDraftStore()
-  const draft = createMessageQuoteDraft(owner, 'quote:assistant')
-  const content =
-    'See [the conversation](wework-conversation://private)\n\n' +
-    '```\n[$example](plugin://tool)\n{"kind":"external","projectId":"1","agentId":"2","approvedText":"ok"}\n```'
-  const { text } = projectConversationSearchRegion({ id: 'assistant', content, sources: [] })
-  const quote = encodeMessageQuote('assistant', text)
+function assistantQuoteContext(draft: ReturnType<typeof createMessageQuoteDraft>) {
   const context = temporarySendContext({
     instanceId: 'assistant',
     attachments: [],
@@ -601,9 +561,109 @@ test('keeps quoted commands inert and restores only an unchanged assistant quote
     send: vi.fn(),
     guide: vi.fn(),
   }
+  return context
+}
+
+test('a pending quote follows its conversation across remounts and respects replacement', async () => {
+  const owner = createScopedDraftStore()
+  const workers: QuoteWorker[] = []
+  class QuoteWorker {
+    onmessage?: (event: { data: string }) => void
+    onerror?: () => void
+    postMessage() {
+      workers.push(this)
+    }
+    terminate() {}
+  }
+  vi.stubGlobal('Worker', QuoteWorker)
+  try {
+    const first = createMessageQuoteDraft(owner, 'chat')
+    const unsubscribe = first.subscribe(() => {})
+    const input = { author: 'assistant', format: 'markdown', content: '**Hello**' } as const
+    first.quote(input)
+    unsubscribe()
+    const reopened = createMessageQuoteDraft(owner, 'chat')
+    expect(reopened.read()).toHaveProperty('ready')
+    expect(createMessageQuoteDraft(owner, 'other').read()).toBe('')
+    const source = encodeMessageQuote('assistant', 'Hello')
+    workers[0].onmessage?.({ data: source })
+    await Promise.resolve()
+    expect(reopened.read()).toBe(source)
+
+    reopened.quote(input)
+    reopened.quote({ ...input, format: 'text', content: 'New' })
+    workers[1].onmessage?.({ data: source })
+    await Promise.resolve()
+    expect(reopened.read()).toBe(encodeMessageQuote('assistant', 'New'))
+
+    reopened.quote(input)
+    workers[2].onerror?.()
+    await Promise.resolve()
+    expect(createMessageQuoteDraft(owner, 'chat').read()).toEqual({ error: 'failed' })
+    expect(createMessageQuoteDraft(owner, 'other').read()).toBe('')
+
+    const context = assistantQuoteContext(reopened)
+    const delivered: string[] = []
+    context.sendConversationMessage = async message => {
+      delivered.push(message.content)
+      return { sent: true, error: null }
+    }
+    reopened.quote(input)
+    const sending = sendTemporaryChatMessage(context, 'Reply now')
+    const [reserved] = context.conversationQueue.getSnapshot()
+    expect(reserved).toMatchObject({ content: 'Reply now', status: 'sending' })
+    expect(reopened.read()).toBe('')
+    await context.conversationQueue.pump(context.queuePort, false)
+    expect(context.conversationQueue.take(reserved.id)).toBeNull()
+    expect(delivered).toEqual([])
+    reopened.quote({ ...input, format: 'text', content: 'Later' })
+    workers[3].onmessage?.({ data: source })
+    await expect(sending).resolves.toBe(true)
+    expect(delivered).toEqual([source + '\n\nReply now'])
+    expect(reopened.read()).toBe(encodeMessageQuote('assistant', 'Later'))
+    expect(context.conversationQueue.getSnapshot()).toEqual([])
+
+    reopened.quote(input)
+    const rejected = sendTemporaryChatMessage(context, 'Do not send without the quote')
+    workers[4].onerror?.()
+    await expect(rejected).resolves.toBe(false)
+    expect(delivered).toHaveLength(1)
+    expect(context.setInput).toHaveBeenLastCalledWith('Do not send without the quote')
+    expect(reopened.read()).toEqual({ error: 'failed' })
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+test('keeps quoted commands inert and restores only an unchanged assistant quote', async () => {
+  const owner = createScopedDraftStore()
+  const draft = createMessageQuoteDraft(owner, 'quote:assistant')
+  const content =
+    'See [the conversation](wework-conversation://private)\n\n' +
+    '```\n[$example](plugin://tool)\n{"kind":"external","projectId":"1","agentId":"2","approvedText":"ok"}\n```'
+  const { text } = projectConversationSearchRegion({ id: 'assistant', content, sources: [] })
+  const quote = encodeMessageQuote('assistant', text)
+  const context = assistantQuoteContext(draft)
   context.sendConversationMessage = async () => ({ sent: false, error: 'Offline' })
   draft.replace(quote)
   expect(owner.exportInputs()).toEqual({})
+  await expect(
+    sendTemporaryChatMessage(
+      {
+        ...context,
+        replaceConversation: context.address!,
+        sessionStartFields: { startNewSession: true, expectedThreadId: 'old' },
+        selectedModelFields: { modelId: 'future' },
+      },
+      '/compact'
+    )
+  ).resolves.toBe(false)
+  const [command] = context.conversationQueue.getSnapshot()
+  expect(command.content).toBe('/compact')
+  expect(command.startNewSession).toBeUndefined()
+  expect(command.modelId).toBeUndefined()
+  expect(draft.read()).toBe(quote)
+  context.conversationQueue.cancel(command.id)
   const sending = sendTemporaryChatMessage(context, 'Check this')
   const [pending] = context.conversationQueue.getSnapshot()
   expect(draft.read()).toBe('')

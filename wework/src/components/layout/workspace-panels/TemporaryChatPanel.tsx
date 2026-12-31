@@ -1661,6 +1661,7 @@ export function TemporaryChatPanel({
                       setError(null)
                     }}
                     onSubmit={send}
+                    onCompactContext={() => void send('/compact')}
                     clearOnSubmit={
                       opening || !(nativeConversation && address && draft?.beginSubmission)
                     }
@@ -1669,7 +1670,7 @@ export function TemporaryChatPanel({
                       (nativeConversation && sending)
                     }
                     submitDisabled={
-                      quoteSource === null ||
+                      (typeof quoteSource !== 'string' && 'error' in quoteSource) ||
                       taskModelIdentityPending ||
                       requiresConversationToolSelection ||
                       taskModelSelection?.billingModelUnavailable === true
@@ -1754,7 +1755,9 @@ export function TemporaryChatPanel({
                       (showProjectWorkBar && projectWork ? conversationToolSelector : undefined)
                     }
                     queuedMessages={approvalQueue?.messages ?? visibleQueuedMessages}
-                    canExpediteQueuedMessage={approvalQueue?.canExpedite}
+                    canExpediteQueuedMessage={id =>
+                      conversationQueue.canDeliver(id) && approvalQueue?.canExpedite(id) !== false
+                    }
                     onCancelQueuedMessage={cancelQueuedMessage}
                     onSendQueuedAsGuidance={opening ? undefined : guideQueuedMessage}
                     onEditQueuedMessage={editQueuedMessage}
@@ -1918,7 +1921,6 @@ export function TemporaryChatPanel({
               showComposer && (!pendingRequest || showComposerWhilePending) ? quoteDraft : undefined
             }
             editor={assistantEditor}
-            onError={setError}
           >
             {layout}
           </StandInQuoteActions>
