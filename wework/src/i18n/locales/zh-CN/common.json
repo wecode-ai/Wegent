@@ -3080,6 +3080,8 @@
     "smart_apps_update_available": "有可用更新",
     "smart_apps_wework_official": "Wework 官方",
     "smart_apps_publisher": "发布者：{{name}}",
+    "smart_apps_prepare_listing": "填写上架信息",
+    "smart_apps_prepare_version": "填写新版信息",
     "smart_apps_publish_version": "发布新版本",
     "smart_apps_publish_smart_app": "发布智能工作台",
     "smart_apps_publish": "发布",

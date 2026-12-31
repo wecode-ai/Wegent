@@ -1,0 +1,155 @@
+import { createHash } from 'node:crypto'
+import type { ToolResult } from '@trycua/cua-driver'
+import { objectArgs, type DesktopWindow } from './computer-use-delivery.js'
+
+type Args = Record<string, unknown>
+
+// Only the native path sheet navigates within an Open panel. Its label echoes
+// the path, so words such as "publish" in that label are not button actions.
+function pathField(rows: unknown[], snapshot: string, index: number) {
+  const node = (i: unknown, role: string, depth: number) => {
+    if (typeof i !== 'number' || !Number.isSafeInteger(i) || i < 0) return
+    const row = rows[i]
+    if (
+      objectArgs(row) &&
+      row.role === role &&
+      row.depth === depth &&
+      row.element_index === i &&
+      row.element_token === snapshot + ':' + i &&
+      !row.in_web_content &&
+      !row.is_password &&
+      (depth === 0 ? row.subrole === 'AXStandardWindow' : row.subrole == null)
+    )
+      return row
+  }
+  const field = node(index, 'AXTextField', 3)
+  if (
+    field?.automation_id !== 'PathTextField' ||
+    field.enabled !== true ||
+    !Array.isArray(field.actions) ||
+    !field.actions.includes('AXConfirm') ||
+    typeof field.value !== 'string' ||
+    field.label !== field.value ||
+    !field.value.startsWith('/') ||
+    field.value.length > 4096 ||
+    /[\r\n\0]/.test(field.value)
+  )
+    return
+  const sheet = node(field.parent_index, 'AXSheet', 2)
+  if (sheet?.automation_id !== 'GoToWindow' || sheet.label !== 'GoToWindow') return
+  const panel = node(sheet.parent_index, 'AXSheet', 1)
+  if (panel?.automation_id !== 'open-panel' || panel.parent_index !== 0 || !node(0, 'AXWindow', 0))
+    return
+  return {
+    token: field.element_token,
+    digest: createHash('sha256').update(field.value).digest('hex'),
+  }
+}
+
+const keys = new Set([
+  'pid',
+  'window_id',
+  'scope',
+  'session',
+  'element_token',
+  'delivery_mode',
+  'key',
+  'modifiers',
+  'ui_tree_revision',
+])
+
+export function openPanelPath(state: Args, index: number, scope: string) {
+  const revision = state.ui_tree_revision
+  if (
+    typeof state.snapshot_id !== 'string' ||
+    !Array.isArray(state.elements) ||
+    !Number.isSafeInteger(revision) ||
+    state.degraded
+  )
+    return
+  const field = pathField(state.elements, state.snapshot_id, index)
+  if (field) return { ...field, revision, scope }
+}
+export type OpenPanelPath = NonNullable<ReturnType<typeof openPanelPath>>
+
+export function matchesPathReturn(path: OpenPanelPath, args: Args, scope?: string) {
+  return (
+    scope === path.scope &&
+    args.element_token === path.token &&
+    args.delivery_mode === 'background' &&
+    typeof args.key === 'string' &&
+    /^(return|enter)$/i.test(args.key) &&
+    (args.modifiers === undefined || (Array.isArray(args.modifiers) && !args.modifiers.length)) &&
+    (args.ui_tree_revision === undefined || args.ui_tree_revision === path.revision) &&
+    Object.keys(args).every(key => keys.has(key))
+  )
+}
+
+export async function navigateOpenPanel(
+  call: (name: string, json: string, options?: { signal: AbortSignal }) => Promise<ToolResult>,
+  target: DesktopWindow,
+  session: unknown,
+  path: OpenPanelPath,
+  signal: AbortSignal
+) {
+  const result = await call(
+    'get_window_state',
+    JSON.stringify({
+      ...target,
+      session,
+      tree_format: 'elements',
+      include_screenshot: false,
+      max_elements: 512,
+      max_depth: 3,
+    }),
+    { signal }
+  )
+  const state: unknown =
+    result.isError === false &&
+    !result.degraded &&
+    result.structuredJson &&
+    JSON.parse(result.structuredJson)
+  const changed = 'The file picker changed or could not be verified. Read this window again.'
+  if (
+    !objectArgs(state) ||
+    state.pid !== target.pid ||
+    state.window_id !== target.window_id ||
+    state.degraded ||
+    state.truncated !== false ||
+    state.elements_complete !== true ||
+    !Array.isArray(state.elements) ||
+    state.elements.length > 512 ||
+    state.elements.length !== state.total_element_count ||
+    state.elements.length !== state.returned_element_count ||
+    typeof state.snapshot_id !== 'string' ||
+    !/^s[0-9a-f]{8}$/.test(state.snapshot_id) ||
+    state.ui_tree_revision !== path.revision
+  )
+    throw new Error(changed)
+  let token: unknown
+  for (const [i, row] of state.elements.entries()) {
+    if (
+      !objectArgs(row) ||
+      row.element_index !== i ||
+      row.element_token !== state.snapshot_id + ':' + i
+    )
+      throw new Error(changed)
+    if (row.automation_id !== 'PathTextField') continue
+    const current = pathField(state.elements, state.snapshot_id, i)
+    if (token || current?.digest !== path.digest) throw new Error(changed)
+    token = current.token
+  }
+  if (!token) throw new Error(changed)
+  signal.throwIfAborted()
+  return call(
+    'press_key',
+    JSON.stringify({
+      ...target,
+      session,
+      delivery_mode: 'background',
+      key: 'return',
+      element_token: token,
+      ui_tree_revision: path.revision,
+    })
+  )
+}

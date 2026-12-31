@@ -3089,6 +3089,8 @@
     "smart_apps_update_available": "Update available",
     "smart_apps_wework_official": "Wework official",
     "smart_apps_publisher": "Publisher: {{name}}",
+    "smart_apps_prepare_listing": "Prepare listing",
+    "smart_apps_prepare_version": "Prepare new version",
     "smart_apps_publish_version": "Publish new version",
     "smart_apps_publish_smart_app": "Publish Smart app",
     "smart_apps_publish": "Publish",

@@ -1,4 +1,5 @@
 import { CuaDriver, GetWindowStateInput, ListWindowsInput } from '@trycua/cua-driver'
+import { navigateOpenPanel } from './computer-use-open-panel.js'
 import { clickVerified } from './computer-use-clicks.js'
 import { objectArgs, prepareDesktopCall } from './computer-use-delivery.js'
 import {
@@ -207,7 +208,7 @@ async function runTool(
       request.backgroundOnly !== false,
       deliveryTools
     )
-    const access = targets?.prepare(name, prepared.args)
+    const access = targets?.prepare(name, prepared.args, request.approvalScope)
     // Only accelerate a fully matched plan. Unmatched batches retain whole-batch preflight.
     const snapshot = targets?.clicks
     const plan = access?.risk && snapshot?.plan(name, access.args, request.approvalScope)
@@ -226,10 +227,22 @@ async function runTool(
               .target
       respond({ id: request.id, event: 'target', target })
     }
-    if (plan && snapshot) {
+    if (access?.navigation || (plan && snapshot)) {
       const action = actions.get(request.id)
       if (!action) throw new Error('Computer use action ended')
       action.cancellable = true
+    }
+    if (access?.navigation) {
+      const { target, path } = access.navigation
+      return navigateOpenPanel(
+        native.callTool.bind(native),
+        target,
+        effective.session,
+        path,
+        signal
+      )
+    }
+    if (plan && snapshot) {
       try {
         return await clickVerified(
           native.callTool.bind(native),

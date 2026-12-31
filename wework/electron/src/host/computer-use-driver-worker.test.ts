@@ -481,6 +481,173 @@ test.each(['darwin', 'win32'])(
   }
 )
 
+async function startTargetWorker(
+  native: (name: string, json: string) => Promise<unknown>,
+  target: { pid: number; window_id: number },
+  scope: string,
+  prompts: unknown[]
+) {
+  mocks.create.mockReturnValue({
+    callTool: native,
+    listToolsJson: async () =>
+      JSON.stringify({
+        tools: ['click', 'run_steps', 'press_key'].map(name => ({
+          name,
+          inputSchema: { properties: { delivery_mode: {} } },
+        })),
+      }),
+  })
+  const responses = new Map<number, (reply: DriverResponse) => void>()
+  const send = (msg: DriverResponse) => {
+    if ('event' in msg && msg.event === 'authorize') {
+      if (msg.risk) prompts.push(msg.risk)
+      receive({ method: 'decision', id: msg.id, sequence: msg.sequence, allowed: !msg.risk })
+    } else responses.get(msg.id)!(msg)
+    return true
+  }
+  Object.defineProperty(process, 'send', { configurable: true, value: send })
+  await import('./computer-use-driver-worker.js')
+  const receive = process
+    .listeners('message')
+    .find(listener => !originalMessages.includes(listener))!
+  let id = 0
+  const rpc = (name?: string, fields = {}, approvalScope = scope) =>
+    new Promise(resolve => {
+      responses.set(++id, resolve)
+      receive(
+        name
+          ? {
+              id,
+              method: 'callTool',
+              name,
+              argumentsJson: JSON.stringify({ ...target, ...fields }),
+              approvalScope,
+            }
+          : { id, method: 'start' }
+      )
+    })
+  await rpc()
+  return rpc
+}
+
+test('binds a background Return to the current native Open panel path only', async () => {
+  Object.defineProperty(process, 'platform', { value: 'darwin' })
+  const target = { pid: 12, window_id: 29 }
+  const scope = 'file-selection'
+  const prompts: string[] = []
+  const writes: unknown[] = []
+  let serial = 0
+  let path = '/tmp/publish/example.png'
+  let change: Record<string, unknown> = {}
+  let panel = 'open-panel'
+  let revision = 48
+  const native = async (name: string, json: string) => {
+    const args = JSON.parse(json)
+    if (name !== 'get_window_state') {
+      writes.push({ name, ...args })
+      return { isError: false, text: 'ok' }
+    }
+    const snapshot_id = 's' + (++serial).toString(16).padStart(8, '0')
+    const elements = [
+      { role: 'AXWindow', subrole: 'AXStandardWindow' },
+      { role: 'AXSheet', automation_id: panel },
+      { role: 'AXSheet', automation_id: 'GoToWindow', label: 'GoToWindow' },
+      {
+        role: 'AXTextField',
+        automation_id: 'PathTextField',
+        label: path,
+        value: path,
+        enabled: true,
+        actions: ['AXConfirm'],
+        ...change,
+      },
+    ].map((row, i) => ({
+      parent_index: i - 1,
+      ...row,
+      depth: i,
+      element_index: i,
+      element_token: snapshot_id + ':' + i,
+    }))
+    return {
+      isError: false,
+      structuredJson: JSON.stringify({
+        ...target,
+        snapshot_id,
+        ui_tree_revision: revision,
+        elements,
+        elements_complete: true,
+        truncated: false,
+        total_element_count: 4,
+        returned_element_count: 4,
+      }),
+    }
+  }
+  const rpc = await startTargetWorker(native, target, scope, prompts)
+  const read = async () => {
+    await rpc('get_window_state')
+    return { key: 'Return', element_token: 's' + serial.toString(16).padStart(8, '0') + ':3' }
+  }
+  for (const name of ['publish', 'search']) {
+    path = '/tmp/' + name + '/example.png'
+    const args = await read()
+    expect(await rpc('press_key', args)).toMatchObject({ ok: true })
+    expect(writes.at(-1)).toEqual({
+      ...target,
+      name: 'press_key',
+      key: 'return',
+      delivery_mode: 'background',
+      element_token: 's' + serial.toString(16).padStart(8, '0') + ':3',
+      ui_tree_revision: 48,
+    })
+    expect(await rpc('press_key', args)).toMatchObject({ ok: false })
+  }
+  expect(prompts).toEqual(['unverified', 'unverified'])
+  for (const extra of [
+    { modifiers: ['cmd'] },
+    { x: 10, y: 20 },
+    { ui_tree_revision: 1 },
+    { key: 'cmd+return' },
+  ]) {
+    expect(await rpc('press_key', { ...(await read()), ...extra })).toMatchObject({ ok: false })
+  }
+  expect(await rpc('press_key', await read(), 'another')).toMatchObject({ ok: false })
+  expect(await rpc('run_steps', { steps: [{ press_key: await read() }] })).toMatchObject({
+    ok: false,
+  })
+  for (change of [
+    { in_web_content: true },
+    { is_password: true },
+    { parent_index: 1 },
+    { actions: [] },
+    { label: 'Publish' },
+  ]) {
+    expect(await rpc('press_key', await read())).toMatchObject({ ok: false })
+  }
+  change = {}
+  panel = 'save-panel'
+  expect(await rpc('press_key', await read())).toMatchObject({ ok: false })
+  panel = 'open-panel'
+  for (const mutate of [
+    () => {
+      path = '/tmp/other.png'
+    },
+    () => {
+      revision++
+    },
+    () => {
+      panel = 'save-panel'
+    },
+  ]) {
+    const args = await read()
+    mutate()
+    expect(await rpc('press_key', args)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('file picker changed'),
+    })
+  }
+  expect(writes).toHaveLength(2)
+})
+
 test('refreshes only unambiguous native button clicks and stops the batch on a changed target', async () => {
   Object.defineProperty(process, 'platform', { value: 'darwin' })
   const target = { pid: 12, window_id: 29 }
@@ -551,46 +718,7 @@ test('refreshes only unambiguous native button clicks and stops the batch on a c
       }),
     }
   }
-  mocks.create.mockReturnValue({
-    callTool: native,
-    listToolsJson: async () =>
-      JSON.stringify({
-        tools: ['click', 'run_steps'].map(name => ({
-          name,
-          inputSchema: { properties: { delivery_mode: {} } },
-        })),
-      }),
-  })
-  const responses = new Map<number, (reply: DriverResponse) => void>()
-  const send = (msg: DriverResponse) => {
-    if ('event' in msg && msg.event === 'authorize') {
-      if (msg.risk) prompts.push(msg.risk)
-      receive({ method: 'decision', id: msg.id, sequence: msg.sequence, allowed: !msg.risk })
-    } else responses.get(msg.id)!(msg)
-    return true
-  }
-  Object.defineProperty(process, 'send', { configurable: true, value: send })
-  await import('./computer-use-driver-worker.js')
-  const receive = process
-    .listeners('message')
-    .find(listener => !originalMessages.includes(listener))!
-  let id = 0
-  const rpc = (name?: string, fields = {}, approvalScope = scope) =>
-    new Promise(resolve => {
-      responses.set(++id, resolve)
-      receive(
-        name
-          ? {
-              id,
-              method: 'callTool',
-              name,
-              argumentsJson: JSON.stringify({ ...target, ...fields }),
-              approvalScope,
-            }
-          : { id, method: 'start' }
-      )
-    })
-  await rpc()
+  const rpc = await startTargetWorker(native, target, scope, prompts)
   const point = { x: 40, y: 30 }
   for (const invalid of [
     { ...point, modifier: 'cmd' },

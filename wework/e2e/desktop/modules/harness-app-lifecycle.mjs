@@ -72,11 +72,16 @@ export async function verifyHarnessLifecycle(
     'clickWhenEnabled',
     `[data-testid="smart-app-created-publish-${INSTALLATION_ID}"]`,
     {
+      text: '填写上架信息',
       timeoutMs: uiTimeoutMs,
     }
   )
   await control.command('waitFor', '[data-testid="smart-app-publish-dialog"]', {
     text: '选择文件',
+    timeoutMs: uiTimeoutMs,
+  })
+  await control.command('waitFor', '[data-testid="smart-app-publish-submit"]', {
+    text: '发布',
     timeoutMs: uiTimeoutMs,
   })
   const publishDialogText = await control.command(
@@ -778,7 +783,7 @@ async function verifySmartAppAssetInheritance(
   await control.command(
     'clickWhenEnabled',
     `[data-testid="smart-app-created-publish-${INSTALLATION_ID}"]`,
-    { text: '发布新版本', timeoutMs: uiTimeoutMs }
+    { text: '填写新版信息', timeoutMs: uiTimeoutMs }
   )
   await control.command('waitFor', '[data-testid="smart-app-publish-dialog"]', {
     timeoutMs: uiTimeoutMs,

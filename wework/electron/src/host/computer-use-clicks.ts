@@ -271,7 +271,7 @@ function revalidate(state: unknown, snapshot: ClickSnapshot, expected: Button, f
     ? state.elements.find(r => objectArgs(r) && r.element_index === expected.index)
     : state.elements[expected.index]
   if (!objectArgs(row)) return
-  const tags = indexControls(state.snapshot_id, [row])
+  const tags = indexControls(state.snapshot_id, [row])?.tags
   if (
     !tags ||
     button(row, expected.index, state.snapshot_id, tags)?.signature !== expected.signature
