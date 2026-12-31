@@ -6799,6 +6799,12 @@
     },
     "retry": "重试",
     "handoff": {
+      "more": "{{title}} 的更多操作",
+      "less": "收起详情",
+      "previous": "查看前 {{count}} 次更新",
+      "collapse": "收起历史更新",
+      "deferred": "已暂缓",
+      "reviewChoice": "核对指示 · {{label}}",
       "details": "查看详情",
       "kept": "保留在工作报告中，不会自动催促。",
       "resume": "继续处理",

@@ -26,6 +26,7 @@ export { MainComposerActionContext, prepareMessageQuote } from './mainComposerAc
 export * from './UserMessageEditForm'
 export * from './UserMessage'
 export * from './MessageList'
+export type { ActivityResultGroup } from './activityResults'
 export { findMessageIndex } from './messageHistory'
 export * from './conversationScrollWrite'
 export { getScrollViewportElement } from './scrollViewportElement'
