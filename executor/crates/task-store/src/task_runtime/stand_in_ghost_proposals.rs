@@ -440,74 +440,6 @@ impl LocalTaskStore {
         Ok(true)
     }
 
-    pub fn ghost_learning_report(
-        &self,
-        user: i64,
-        device: &str,
-        role: Option<&str>,
-    ) -> Result<Value, TaskRuntimeError> {
-        let mut db = self.connection()?;
-        ensure_report_index(&db)?;
-        let tx = db.transaction()?;
-        let mut settings = read_personal(&tx, user, device)?;
-        if !role_device_matches(&settings, role, device) {
-            return Err(TaskRuntimeError::VersionConflict);
-        }
-        let owner = owner_key(user, device, role);
-        let (revision, last_accepted_score) =
-            latest_applied_ghost_on(&tx, &mut settings, &owner, role)?;
-        let Some(row) = latest_evaluation(&tx, &owner)? else {
-            return Ok(json!({"iterations":0,"history":[],"latest":null,"revision":revision}));
-        };
-        let iterations = match row.iteration {
-            Some(count) => count,
-            None => history::evaluation_count(&tx, &owner)?,
-        };
-        let data: Value =
-            serde_json::from_str(&row.metadata).map_err(|_| invalid("Invalid Ghost evaluation"))?;
-        let stale = row.status == "pending"
-            && visible_cases(&tx, user, device, role, &data["evidence"])?.is_none();
-        let status = if stale { "obsolete" } else { &row.status };
-        let comparison = if stale {
-            &Value::Null
-        } else {
-            &data["comparison"]
-        };
-        let judgments = if data["judgments"].is_array()
-            && visible_cases(&tx, user, device, role, &data["evidence"])?.is_some()
-        {
-            &data["judgments"]
-        } else {
-            &Value::Null
-        };
-        let decisions = judgments.as_array().map(Vec::as_slice).unwrap_or_default();
-        let blocker = decisions.iter().find(|row| {
-            matches!(
-                row["verdict"].as_str(),
-                Some("baseline_better" | "duplicate" | "insufficient")
-            )
-        });
-        let blocked_by = blocker.map(|row| &row["verdict"]);
-        let current = prompt_digest(&identity(&mut settings, role)?["prompt"]);
-        let current_score = if comparison["baselinePrompt"] == current {
-            comparison["baselineScore"].as_f64()
-        } else if status == "accepted" && comparison["candidatePrompt"] == current {
-            comparison["candidateScore"].as_f64()
-        } else {
-            previous_score(&tx, &owner, &current)?
-        };
-        Ok(json!({
-            "iterations":iterations,"revision":revision,"lastAcceptedScore":last_accepted_score,
-            "history":history::recent(&tx, &owner, iterations, &row, status, comparison, blocked_by)?,
-            "latest":{"status":status,"evaluatedAt":row.evaluated_at,"currentScore":current_score,
-                "blockedBy":blocked_by,"blockReason":blocker.map(|row| &row["reason"]),
-                "checked":decisions.iter().filter(|row| row["round"] == "initial").count(),
-                "pendingProposalId":(status == "pending").then_some(row.id),
-                "baselineScore":comparison["baselineScore"],"candidateScore":comparison["candidateScore"],
-                "sampleCount":comparison["sampleCount"],"dimensions":comparison["dimensions"],"judgments":judgments}
-        }))
-    }
-
     /// Manual conversation drafts keep their existing slot and take precedence over background work.
     pub fn stand_in_proposal_for_device(
         &self,
@@ -545,8 +477,14 @@ impl LocalTaskStore {
             let previous = profile["prompt"].clone();
             profile["prompt"] = data["prompt"].clone();
             let id: String = row.get(0)?;
+            let excluded: HashSet<_> =
+                sampling::excluded_cases(&data["sampling"]["excluded"]).collect();
             let examples: Vec<_> = cases
                 .iter()
+                .filter(|case| {
+                    excluded.is_empty()
+                        || !excluded.contains(sampling::version_digest(case).as_str())
+                })
                 .map(|case| {
                     json!({
                         "id": case["id"],
@@ -748,13 +686,23 @@ mod tests {
                     "actionability":{"score":"notApplicable"},"clarity":{"score":2}}
             })
         };
-        let sampling = GhostSampling::from_cases(now(), evidence.as_array().unwrap());
+        let duplicate = store.save_verified_training_memory(7, "mac", json!({
+            "content":"Follow-up", "scope":{"kind":"personal"},
+            "evidence":{"taskId":"follow-up","messageId":"follow-up","trainingCase":{
+                "roleId":"@primary","group":"follow-up","scene":"follow-up","expected":"Ask urgency","kind":"demonstration"}}
+        })).unwrap();
+        let duplicate = json!({"id":duplicate["id"],"version":duplicate["version"]});
+        evidence
+            .as_array_mut()
+            .unwrap()
+            .extend([extra.clone(), duplicate.clone()]);
+        let mut sampling = GhostSampling::from_cases(now(), evidence.as_array().unwrap());
+        sampling.exclude(&duplicate, None);
         let comparisons = json!([
             {"caseId":evidence[1]["id"],"baseline":"Infer","candidate":"Ask","reason":"Clarifies","candidateWon":true,
                 "dimensionRounds":[round(1),round(2)]},
             {"caseId":extra["id"],"baseline":"Confirm","candidate":"Confirm","reason":"Equivalent","candidateWon":false}
         ]);
-        evidence.as_array_mut().unwrap().push(extra.clone());
         store
             .propose_trained_ghost(
                 7,
@@ -787,6 +735,12 @@ mod tests {
             ])
         );
         let proposal = store.stand_in_proposal_for_device(7, "mac", None).unwrap();
+        let examples = proposal["training"]["cases"].as_array().unwrap();
+        assert_eq!(examples.len(), 3);
+        assert!(examples.iter().all(|case| case["id"] != duplicate["id"]));
+        assert_eq!(get()["latest"]["excludedCount"], 1);
+        assert_eq!(get()["latest"]["sampleCount"], 2);
+        assert!(get()["latest"]["blockedBy"].is_null());
         let id = proposal["id"].as_str().unwrap();
         assert_eq!(get()["latest"]["pendingProposalId"], id);
         let settings = store
@@ -794,6 +748,8 @@ mod tests {
             .unwrap();
         assert_eq!(get()["latest"]["currentScore"], 75.0);
         assert_eq!(get()["latest"]["dimensions"], dimensions);
+        assert_eq!(get()["latest"]["excludedCount"], 1);
+        let sampling = GhostSampling::from_cases(now(), &[evidence[0].clone(), extra.clone()]);
         let judgments = [json!({
             "caseId":evidence[0]["id"],"round":"initial","verdict":"baseline_better",
             "reason":"The revised responsibilities omit a required verification."
@@ -825,6 +781,13 @@ mod tests {
         assert_eq!(report["latest"]["blockReason"], judgments[0]["reason"]);
         assert_eq!(report["latest"]["checked"], 1);
         assert_eq!(report["history"][0]["blockedBy"], "baseline_better");
+        let (pool, _) = store
+            .ghost_training_pool(7, "mac", None, settings["version"].as_i64().unwrap())
+            .unwrap()
+            .unwrap();
+        assert!(pool
+            .iter()
+            .any(|case| case["id"] == duplicate["id"] && case["quarantined"] == true));
         store
             .undo_trained_ghost(
                 7,

@@ -34,6 +34,7 @@ function LearningSummary({
   const number = new Intl.NumberFormat(language, { maximumFractionDigits: 1 })
   const date = new Intl.DateTimeFormat(language, { dateStyle: 'medium', timeStyle: 'short' })
   const { latest } = report
+  const excludedCount = latest?.excludedCount ?? 0
   const outcome = (result: StandInLearningResult) => {
     if (result.status !== 'unchanged') return null
     if (result.blockedBy) return t(`standIn.workspace.learning_report.outcome.${result.blockedBy}`)
@@ -142,6 +143,11 @@ function LearningSummary({
             </time>
           </p>
         )}
+        {excludedCount > 0 && (
+          <p className="text-sm text-text-secondary" data-testid="stand-in-learning-excluded">
+            {t('standIn.workspace.learning_report.excluded', { count: excludedCount })}
+          </p>
+        )}
         {latest?.blockReason && (
           <p
             className="break-words text-sm text-text-secondary"
@@ -202,13 +208,11 @@ function LearningSummary({
       </dl>
       {latest && (
         <p className="text-text-secondary">
-          {latest.blockedBy && latest.checked
-            ? t('standIn.workspace.learning_report.stopped', { count: latest.checked })
-            : latest.sampleCount == null
-              ? t('standIn.workspace.learning_report.no_score')
-              : t('standIn.workspace.learning_report.score_help', {
-                  count: latest.sampleCount,
-                })}
+          {latest.sampleCount != null
+            ? t('standIn.workspace.learning_report.score_help', { count: latest.sampleCount })
+            : latest.blockedBy && latest.checked
+              ? t('standIn.workspace.learning_report.stopped', { count: latest.checked })
+              : t('standIn.workspace.learning_report.no_score')}
         </p>
       )}
       {!!report.history?.length && (
