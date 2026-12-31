@@ -174,9 +174,8 @@ function ProjectChatAgentEditorContent({
   const [capabilitiesActive, setCapabilitiesActive] = useState(false)
   const needs = useMemo(() => templateCapabilityNeeds(template), [template])
   const readSkills = capabilitiesActive || needs.skills
-  const readPlugins =
-    capabilitiesActive ||
-    (needs.plugins && supportsRuntimeCapability(runtime, 'supportsAgentPlugins'))
+  const supportsPlugins = supportsRuntimeCapability(runtime, 'supportsAgentPlugins')
+  const readPlugins = supportsPlugins && (capabilitiesActive || needs.plugins)
   const [saveOperation] = useState(createAgentResourceSaveOperation)
   const { saving, error: saveError } = useSyncExternalStore(
     saveOperation.subscribe,
@@ -286,7 +285,7 @@ function ProjectChatAgentEditorContent({
       ? formatOperationError(skillSnapshot.error, t('workbench.agent_creator_skills_load_failed'))
       : null
   const pluginLoadError =
-    pluginSnapshot.status === 'error'
+    readPlugins && pluginSnapshot.status === 'error'
       ? formatOperationError(pluginSnapshot.error, t('workbench.agent_creator_plugins_load_failed'))
       : null
   const assistant = useAssistantImport({
@@ -298,7 +297,7 @@ function ProjectChatAgentEditorContent({
         ? () => assistantTemplates(personal, t('standIn.memory.review_primary'))
         : undefined,
     skills,
-    plugins: supportsRuntimeCapability(runtime, 'supportsAgentPlugins') ? plugins : EMPTY_PLUGINS,
+    plugins: supportsPlugins ? plugins : EMPTY_PLUGINS,
     pending: (needs.skills && loadingSkills) || (needs.plugins && loadingPlugins),
     failed: (needs.skills && !!skillLoadError) || (needs.plugins && !!pluginLoadError),
     apply: setTemplate,
@@ -433,7 +432,7 @@ function ProjectChatAgentEditorContent({
                   }))
             : [],
         plugins:
-          capabilityMode === 'manual' && supportsRuntimeCapability(runtime, 'supportsAgentPlugins')
+          capabilityMode === 'manual' && supportsPlugins
             ? plugins
                 .filter(plugin => effectiveSelectedPluginSet.has(plugin.id))
                 .map(agentPluginBinding)
@@ -441,8 +440,11 @@ function ProjectChatAgentEditorContent({
         mcpServers,
       }
       if (template) {
-        const valid = await validateTemplateBindings(definition, skillsResource, pluginsResource)
-        if (!saveOperation.owns(token)) return
+        const [valid, allowed] = await Promise.all([
+          validateTemplateBindings(definition, skillsResource, pluginsResource),
+          assistant.validateSource(),
+        ])
+        if (!saveOperation.owns(token) || !allowed) return
         if (!valid) {
           setError(t('workbench.agent_creator_capabilities_changed'))
           return
@@ -593,7 +595,7 @@ function ProjectChatAgentEditorContent({
               })
             }}
             pluginError={pluginLoadError}
-            pluginsEnabled={supportsRuntimeCapability(runtime, 'supportsAgentPlugins')}
+            pluginsEnabled={supportsPlugins}
             plugins={plugins}
             selectedPluginIds={effectiveSelectedPluginSet}
             selectedSkillKeys={effectiveSelectedSkillSet}

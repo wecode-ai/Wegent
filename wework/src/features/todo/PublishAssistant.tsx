@@ -13,6 +13,7 @@ import {
   AgentStudioContext,
   canShareWithProject,
   createSharedAgentBindingInput,
+  normalizeProjectAgent,
   type CollaborationProject,
   type SharedWorkspaceApi,
 } from '@wegent/collaboration'
@@ -33,7 +34,7 @@ import { useStandInPanelNavigation } from './useStandInPanelNavigation'
 export interface PublishHandle {
   requestLeave(action: () => void): void
 }
-type PublishSource = { id: string; name: string; device?: string }
+type PublishSource = { id: string; name: string; device?: string; deviceName?: string | null }
 export type Publication =
   | { mode: 'create'; source: PublishSource }
   | { mode: 'notice' | 'edit'; agent: PublishedAgent }
@@ -125,11 +126,16 @@ function PublishedAssistant({
     }),
     [label, view]
   )
+  const [discard, setDiscard] = useState(false)
+  const navigation = useStandInPanelNavigation(publication.mode === 'edit', false, () =>
+    setDiscard(true)
+  )
   useImperativeHandle(ref, () => ({
-    requestLeave(action) {
-      close()
-      action()
-    },
+    requestLeave: action =>
+      navigation.requestLeave(() => {
+        close()
+        action()
+      }),
   }))
   if (publication.mode === 'notice') {
     const summary = agent.projectName
@@ -142,7 +148,6 @@ function PublishedAssistant({
         visible={active}
         testId="publish-success"
         tone="success"
-        duration={7000}
         message={t(`standIn.personal.${summary}`, {
           name: agent.name,
           group: agent.groupName,
@@ -163,9 +168,10 @@ function PublishedAssistant({
         workspaceName={groupName}
         pluginApi={services.pluginApi}
         deviceApi={services.deviceApi}
-        onClose={close}
+        onClose={() => navigation.requestLeave(close)}
         onSaved={async () => close()}
       />
+      <DiscardDialog {...{ discard, navigation, setDiscard, close }} name={agent.name} editing />
     </AgentStudio>
   )
 }
@@ -362,11 +368,21 @@ function PublishDraft({
         ])
         pending = { ...copy, groupId: undefined }
       }
-      if (copy.projectId)
-        await api.agents.create(
-          copy.projectId,
-          createSharedAgentBindingInput({ name: copy.name, team_id: copy.teamId })
-        )
+      if (copy.projectId) {
+        // A lost response can leave a committed binding behind.
+        const existing =
+          saved &&
+          !saved.groupId &&
+          (await api.agents.list(copy.projectId, { forceRefresh: true })).some(row => {
+            const binding = normalizeProjectAgent(row)
+            return binding.status === 'active' && binding.wegentTeamId === copy.teamId
+          })
+        if (!existing)
+          await api.agents.create(
+            copy.projectId,
+            createSharedAgentBindingInput({ name: copy.name, team_id: copy.teamId })
+          )
+      }
       change({ mode: 'notice', agent: copy })
     } catch (cause) {
       setSaved(pending)
@@ -417,7 +433,9 @@ function PublishDraft({
             <p role="status">{t('standIn.loading')}</p>
           ) : (
             <div role="alert">
-              {t('standIn.personal.copy_failed')}
+              {source.deviceName
+                ? t('standIn.personal.source_read_failed', { device: source.deviceName })
+                : t('standIn.personal.copy_failed')}
               <Button
                 variant="ghost"
                 data-testid="publish-retry"
@@ -471,23 +489,44 @@ function PublishDraft({
           })
         }
       />
-      <ConfirmDialog
-        open={discard}
-        title={t('standIn.personal.discard_copy')}
-        description={t('standIn.personal.from_assistant', { name: source.name })}
-        cancelLabel={t('standIn.personal.keep_editing')}
-        confirmLabel={t('standIn.personal.discard')}
-        cancelTestId="publish-keep"
-        confirmTestId="publish-discard"
-        onClose={() => {
-          navigation.cancelLeave()
-          setDiscard(false)
-        }}
-        onConfirm={() => {
-          setDiscard(false)
-          navigation.confirmLeave(close)
-        }}
-      />
+      <DiscardDialog {...{ discard, navigation, setDiscard, close }} name={source.name} />
     </AgentStudio>
+  )
+}
+
+function DiscardDialog({
+  discard,
+  navigation,
+  setDiscard,
+  close,
+  name,
+  editing,
+}: {
+  discard: boolean
+  navigation: ReturnType<typeof useStandInPanelNavigation>
+  setDiscard(value: boolean): void
+  close(): void
+  name: string
+  editing?: boolean
+}) {
+  const { t } = useTranslation('common')
+  return (
+    <ConfirmDialog
+      open={discard}
+      title={t(editing ? 'standIn.personal.discard_agent_edits' : 'standIn.personal.discard_copy')}
+      description={editing ? name : t('standIn.personal.from_assistant', { name })}
+      cancelLabel={t('standIn.personal.keep_editing')}
+      confirmLabel={t('standIn.personal.discard')}
+      cancelTestId="publish-keep"
+      confirmTestId="publish-discard"
+      onClose={() => {
+        navigation.cancelLeave()
+        setDiscard(false)
+      }}
+      onConfirm={() => {
+        setDiscard(false)
+        navigation.confirmLeave(close)
+      }}
+    />
   )
 }

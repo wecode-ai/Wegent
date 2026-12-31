@@ -415,7 +415,12 @@
     {
       "id": "assistantTemplates",
       "module": "assistants",
-      "text": "When adding an assistant manually, use Import from agent to choose an agent you maintain or browse by project. When creating an agent, use Import assistant to reuse an assistant’s instructions and available capabilities."
+      "text": "In Assistants, add an assistant manually and select Import from agent. Choose an agent you maintain or browse by project."
+    },
+    {
+      "id": "importAssistant",
+      "module": "assistants",
+      "text": "In Collaboration, create an agent and select Import assistant to reuse its instructions and available capabilities."
     },
     {
       "id": "assistantDevice",

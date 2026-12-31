@@ -294,6 +294,9 @@ describe('runtime composer plugin source', () => {
     ])
     expect(read).toHaveBeenCalledTimes(1)
     expect(await source.listApps()).toHaveLength(1)
+    await expect(source.listCapabilities({ skills: false, plugins: true })).rejects.toThrow(
+      'Could not read the installed Codex plugins'
+    )
   })
 
   it('keeps confirmed app bindings usable when only skill discovery failed', async () => {

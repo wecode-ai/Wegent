@@ -250,7 +250,7 @@ function CreatorContent({
       if (template) {
         const [valid, allowed] = await Promise.all([
           validateTemplateBindings(spec, skillsResource, pluginsResource),
-          publish?.validate(),
+          publish ? publish.validate() : assistant.validateSource(),
         ])
         if (!saveOperation.owns(token) || allowed === false) return
         if (!valid) {

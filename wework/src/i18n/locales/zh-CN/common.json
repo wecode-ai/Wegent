@@ -7148,6 +7148,8 @@
       "group_incomplete": "已创建「{{name}}」，尚未共享给「{{group}}」。",
       "project_incomplete": "已创建「{{name}}」，尚未加入项目「{{project}}」。",
       "share_failed": "请检查共享权限和网络连接，然后继续分享。",
+      "source_read_failed": "无法读取「{{device}}」上的助理。请确认设备在线且仍有访问权限，再重试。",
+      "discard_agent_edits": "放弃对智能体的未保存修改？",
       "discard_copy": "放弃当前副本草稿？原助理不会改变。",
       "share_group": "已创建「{{name}}」并共享给「{{group}}」",
       "share_project": "已创建「{{name}}」并加入项目「{{project}}」",

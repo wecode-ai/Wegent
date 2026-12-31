@@ -123,6 +123,7 @@ export function useAssistantImport({
   const [displayName, setDisplayName] = useState(template?.name ?? '')
   const [edit, setSystemPrompt] = useState<string>()
   const [replace, setReplace] = useState<TemplateOption>()
+  const [origin, setOrigin] = useState<TemplateOption>()
   const [reading, setReading] = useState(false)
   const [readError, setReadError] = useState(false)
   const index = useMemo(
@@ -155,6 +156,7 @@ export function useAssistantImport({
     setReading(true)
     try {
       const source = await option.read()
+      setOrigin(option)
       setDisplayName(source.name)
       setSystemPrompt(undefined)
       apply(source)
@@ -268,6 +270,13 @@ export function useAssistantImport({
     setDisplayName,
     systemPrompt,
     setSystemPrompt,
+    async validateSource() {
+      if (!origin) return true
+      const current = await origin.read(true).catch(() => null)
+      const valid = !!current && current.prompt === template?.prompt
+      setReadError(!valid)
+      return valid
+    },
     savedPrompt: checked?.prompt ?? systemPrompt,
     removeSkill(skill: AgentCapabilitySkill) {
       if (template) removeReference(new Set([toComposerSkill(skill).path]))

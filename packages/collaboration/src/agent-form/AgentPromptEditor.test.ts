@@ -153,6 +153,23 @@ describe('agent template capability transfer', () => {
       unsubscribe()
     }
   })
+  it('round trips skill paths containing parentheses', () => {
+    for (const path of ['/work(2)/review/SKILL.md', 'C:\\work(2)\\review\\SKILL.md']) {
+      const catalog = indexTemplateCatalog({
+        skills: [{ ...skill, path }],
+        apps: [],
+      })
+      const draft = prepareAgentTemplate(
+        {
+          name: 'Review',
+          prompt: '[$review](skill:///default/review/SKILL.md)',
+        },
+        catalog
+      )
+      expect(draft.prompt).toContain('work\\(2\\)')
+      expect(prepareAgentTemplate(draft, catalog)).toEqual(draft)
+    }
+  })
   it('skips ambiguous paths and disabled plugins and respects explicit exclusions', () => {
     const path = 'skill:///default/review/SKILL.md'
     const target = { ...skill, path }

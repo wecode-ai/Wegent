@@ -7159,6 +7159,8 @@
       "group_incomplete": "Created “{{name}}”, but sharing with “{{group}}” is incomplete.",
       "project_incomplete": "Created “{{name}}”, but it hasn’t joined the project “{{project}}” yet.",
       "share_failed": "Check your sharing permissions and network connection, then resume sharing.",
+      "source_read_failed": "Could not read the assistant on {{device}}. Check that the device is online and you still have access, then retry.",
+      "discard_agent_edits": "Discard unsaved changes to this agent?",
       "discard_copy": "Discard this draft? The original assistant stays unchanged.",
       "share_group": "Created “{{name}}” and shared it with “{{group}}”.",
       "share_project": "Created “{{name}}” and added it to the project “{{project}}”.",

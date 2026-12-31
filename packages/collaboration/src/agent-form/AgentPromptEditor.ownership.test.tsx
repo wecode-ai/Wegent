@@ -107,11 +107,15 @@ test('opens the live reference picker at the prompt caret without losing the dra
 
 test('protects the imported draft when another assistant is selected and replacement is cancelled', async () => {
   const created: string[] = []
+  let available = true
   const load = vi.fn(async () =>
     ['First', 'Second'].map(name => ({
       name,
       id: name,
-      read: async () => ({ name, prompt: name + ' instructions' }),
+      read: async () => {
+        if (!available) throw Error('Access revoked')
+        return { name, prompt: name + ' instructions' }
+      },
     }))
   )
   const listSkills = vi.fn(async () => [])
@@ -161,6 +165,11 @@ test('protects the imported draft when another assistant is selected and replace
   await click('agent-template-open')
   await click('agent-template-select-option-Second')
   await click('agent-template-cancel')
+  available = false
+  await click('test-resource-create')
+  expect(created).toEqual([])
+  expect((element('test-display-name') as HTMLInputElement).value).toBe('First')
+  available = true
   await click('test-resource-create')
   expect(created).toEqual(['First instructions'])
   expect(listSkills).not.toHaveBeenCalled()

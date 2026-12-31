@@ -76,10 +76,10 @@ export function createRuntimeComposerPluginSource(
     pending = request
     return request
   }
-  const availableApps = (snapshot: RuntimeComposerCatalogSnapshot) => {
+  const availableApps = (snapshot: RuntimeComposerCatalogSnapshot, requireComplete = false) => {
     const apps = composerAppsFromRuntimeSnapshot(snapshot, address.deviceId, translate)
     const unavailable = snapshot.unavailableSources
-    if (unavailable?.length && !apps.some(isComposerAppSelectable)) {
+    if (unavailable?.length && (requireComplete || !apps.some(isComposerAppSelectable))) {
       if (unavailable.includes('codex-marketplaces'))
         throw new Error('Could not read the installed Codex plugins')
       if (unavailable.includes('claude-plugins') || unavailable.includes('cloud-installed-plugins'))
@@ -95,7 +95,7 @@ export function createRuntimeComposerPluginSource(
         throw new Error('Could not read the installed Codex skills')
       return {
         skills: needs.skills ? snapshot.skills : [],
-        apps: needs.plugins ? availableApps(snapshot) : [],
+        apps: needs.plugins ? availableApps(snapshot, true) : [],
       }
     },
     listApps: () => {

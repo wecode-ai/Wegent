@@ -1186,7 +1186,13 @@ export function StandInOverviewPage({
                       setProfile(null)
                       setPublication({
                         mode: 'create',
-                        source: { id, name, device: device ?? primaryDeviceId },
+                        source: {
+                          id,
+                          name,
+                          device: device ?? primaryDeviceId,
+                          deviceName: findWorkbenchDevice(props.devices, device ?? primaryDeviceId)
+                            ?.name,
+                        },
                       })
                     })
                 : undefined

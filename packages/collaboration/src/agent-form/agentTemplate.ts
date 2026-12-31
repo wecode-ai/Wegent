@@ -48,7 +48,7 @@ export function templatePlugins(plugins: UnifiedAgentPluginRef[], local = false)
 export interface TemplateOption {
   id: string
   name: string
-  read(): Promise<AgentTemplate>
+  read(refresh?: boolean): Promise<AgentTemplate>
 }
 
 export interface TemplateCatalog {
