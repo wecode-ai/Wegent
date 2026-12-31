@@ -12,14 +12,17 @@ export interface AppPrompt {
   executable?: string
   identifier?: string
   canRemember: boolean
+  canAllowSession?: boolean
   risk?: ComputerUseRisk
   step?: BatchStep
 }
-type Decision = 'once' | 'always' | 'deny'
+export type Decision = 'session' | 'once' | 'always' | 'deny'
 
 /** The bridge admits a single action. Each script step may request another app. */
 export class ComputerUseConsent {
   private readonly storage: ComputerUseAppAccess
+  // Never persist transport identities. Bounded eviction can only require new consent.
+  private readonly sessions = new Map<string, Set<string>>()
   private active?: { prompt: AppPrompt; respond: (decision: Decision) => void }
   private identity?: { helper: ComputerUseAppResolver; owner: AbortController }
   private idle?: NodeJS.Timeout
@@ -33,7 +36,23 @@ export class ComputerUseConsent {
     this.storage = new ComputerUseAppAccess(home)
   }
 
-  closeResolver() {
+  stop() {
+    this.sessions.clear()
+    this.closeResolver()
+  }
+
+  private rememberSession(id: string, scope: string) {
+    let scopes = this.sessions.get(id)
+    if (!scopes) {
+      if (this.sessions.size >= 256) this.sessions.delete(this.sessions.keys().next().value!)
+      scopes = new Set()
+      this.sessions.set(id, scopes)
+    }
+    if (scopes.size >= 256) scopes.delete(scopes.values().next().value!)
+    scopes.add(scope)
+  }
+
+  private closeResolver() {
     clearTimeout(this.idle)
     this.identity?.owner.abort()
     this.identity = undefined
@@ -78,6 +97,7 @@ export class ComputerUseConsent {
   }
 
   async revoke(id: string) {
+    this.sessions.delete(id)
     await this.storage.revoke(id)
     this.revision++
   }
@@ -87,7 +107,8 @@ export class ComputerUseConsent {
     if (
       !active ||
       active.prompt.requestId !== id ||
-      (decision === 'always' && !active.prompt.canRemember)
+      (decision === 'always' && !active.prompt.canRemember) ||
+      (decision === 'session' && !active.prompt.canAllowSession)
     )
       throw new Error('App request is no longer available')
     this.active = undefined
@@ -117,26 +138,30 @@ export class ComputerUseConsent {
   }
 
   /** A launch grant binds to the same installed executable as subsequent window reads. */
-  private async allowLaunch(launch: AppLaunch, signal: AbortSignal) {
+  private async allowLaunch(launch: AppLaunch, signal: AbortSignal, scope?: string) {
     const { app } = launch
-    const trusted = await this.storage.has(app.id, app)
+    const temporary = scope && this.sessions.get(app.id)?.has(scope)
+    const trusted = !temporary && (await this.storage.has(app.id, app))
     signal.throwIfAborted()
-    const choice = trusted
-      ? undefined
-      : await this.ask(
-          {
-            name: app.name,
-            tool: 'launch_app',
-            executable: app.executable,
-            identifier: app.id.slice(0, 8),
-            canRemember: true,
-          },
-          signal
-        )
+    const choice =
+      temporary || trusted
+        ? undefined
+        : await this.ask(
+            {
+              name: app.name,
+              tool: 'launch_app',
+              executable: app.executable,
+              identifier: app.id.slice(0, 8),
+              canRemember: true,
+              canAllowSession: Boolean(scope),
+            },
+            signal
+          )
     await launch.verify()
     signal.throwIfAborted()
     if (trusted && !(await this.storage.has(app.id, app)))
       throw new Error('Application approval revoked')
+    if (choice === 'session' && scope) this.rememberSession(app.id, scope)
     if (choice === 'always') {
       await this.storage.allow(app)
       this.revision++
@@ -144,7 +169,7 @@ export class ComputerUseConsent {
   }
 
   /** One approval is scoped to this invocation, never to subsequent calls or another process. */
-  forAction(signal: AbortSignal, pausePreview: () => void, launch?: AppLaunch) {
+  forAction(signal: AbortSignal, pausePreview: () => void, launch?: AppLaunch, scope?: string) {
     const admitted = new Set<string>()
     return async (tool: string, pids: number[], risk?: ApprovalRisk) => {
       signal.throwIfAborted()
@@ -152,7 +177,7 @@ export class ComputerUseConsent {
         if (tool !== 'launch_app' || pids.length || risk !== undefined)
           throw new Error('Unexpected application launch')
         pausePreview()
-        return this.allowLaunch(launch, signal)
+        return this.allowLaunch(launch, signal, scope)
       }
       if (!pids.length) {
         pausePreview()
@@ -163,13 +188,17 @@ export class ComputerUseConsent {
       const keys = apps.map(app => JSON.stringify([app.id, app.instance]))
       const unchecked = apps.filter((_, index) => !admitted.has(keys[index]))
       const trusted = await this.storage.approved(unchecked)
-      const remember = new Set<string>()
+      const remember = new Map<string, Decision>()
       let prompted = false
       for (const [index, app] of apps.entries()) {
         signal.throwIfAborted()
         const key = keys[index]
         if (admitted.has(key)) continue
-        if (!remember.has(app.id) && !trusted.has(app.id)) {
+        if (
+          !remember.has(app.id) &&
+          !trusted.has(app.id) &&
+          !(scope && this.sessions.get(app.id)?.has(scope))
+        ) {
           prompted = true
           pausePreview()
           const decision = await this.ask(
@@ -179,10 +208,11 @@ export class ComputerUseConsent {
               identifier: app.id.slice(0, 8),
               tool,
               canRemember: true,
+              canAllowSession: Boolean(scope),
             },
             signal
           )
-          if (decision === 'always') remember.add(app.id)
+          if (decision !== 'once') remember.set(app.id, decision)
         }
         admitted.add(key)
       }
@@ -221,7 +251,15 @@ export class ComputerUseConsent {
           if (current.size !== trusted.size) throw new Error('Application approval revoked')
         }
         for (const app of apps) {
-          if (!remember.delete(app.id)) continue
+          const choice = remember.get(app.id)
+          if (!choice) continue
+          remember.delete(app.id)
+          signal.throwIfAborted()
+          if (choice === 'session' && scope) {
+            this.rememberSession(app.id, scope)
+            continue
+          }
+          if (choice !== 'always') throw new Error('Invalid app approval scope')
           signal.throwIfAborted()
           await this.storage.allow(app)
           this.revision++

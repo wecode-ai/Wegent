@@ -22,6 +22,7 @@ export type DriverRequest =
       method: 'callTool'
       name: string
       argumentsJson: string
+      approvalScope?: string
       backgroundOnly?: boolean
       preview?: boolean
     }
@@ -81,6 +82,7 @@ export function isDriverRequest(value: unknown): value is DriverRequest {
       return (
         typeof request.name === 'string' &&
         typeof request.argumentsJson === 'string' &&
+        (request.approvalScope === undefined || typeof request.approvalScope === 'string') &&
         (request.backgroundOnly === undefined || typeof request.backgroundOnly === 'boolean') &&
         (request.preview === undefined || typeof request.preview === 'boolean')
       )

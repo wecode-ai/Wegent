@@ -1,6 +1,40 @@
 import assert from 'node:assert/strict'
 import { withExecutorMcp } from './connector-mcp-client.mjs'
 
+/** A second transport must see its own prompt, checked by the following app-access scenario. */
+export async function verifyComputerUseConversation(
+  control,
+  executorBinary,
+  recordPath,
+  target,
+  timeoutMs
+) {
+  const button = '[data-testid="computer-use-app-session"]'
+  await control.command('focusMainWindow', 'body')
+  await withExecutorMcp(
+    {
+      binary: executorBinary,
+      args: ['computer-use-mcp-server', recordPath],
+      environment: process.env,
+      serverName: 'wegent-computer-use',
+      timeoutMs,
+    },
+    async ({ request }) => {
+      const observe = () =>
+        request('tools/call', {
+          name: 'verify_state',
+          arguments: { ...target, expect: [{ window: { exists: true } }] },
+        })
+      const first = observe()
+      await control.command('waitFor', button, { visible: true, enabled: true, timeoutMs })
+      await control.command('nativePress', button, { key: 'Enter' })
+      assert.equal((await first).structuredContent?.exists, true)
+      await control.command('waitFor', button, { visible: false, timeoutMs })
+      assert.equal((await observe()).structuredContent?.exists, true)
+    }
+  )
+}
+
 /** Exercise the real Executor, host bridge, and sandbox over separate MCP calls. */
 export async function verifyComputerUseScriptState({
   executorBinary,

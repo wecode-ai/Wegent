@@ -185,6 +185,7 @@ export class ComputerUseDriverProcess {
     argumentsJson: string,
     options?: {
       signal?: AbortSignal
+      approvalScope?: string
       backgroundOnly?: boolean
       onTarget?: TargetListener
       authorize?: Authorize
@@ -196,6 +197,7 @@ export class ComputerUseDriverProcess {
         method: 'callTool',
         name,
         argumentsJson,
+        approvalScope: options?.approvalScope,
         backgroundOnly: options?.backgroundOnly !== false,
         preview: Boolean(options?.onTarget),
       },

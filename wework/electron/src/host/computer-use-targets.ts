@@ -8,6 +8,7 @@ import {
   windowTools,
   type DesktopWindow,
 } from './computer-use-delivery.js'
+import { ClickSnapshot } from './computer-use-clicks.js'
 import { actionRisk, indexControls, type ComputerUseRisk } from './computer-use-risk.js'
 
 export interface BatchStep {
@@ -118,6 +119,7 @@ export const persistentRecording = new Set([
 
 /** Decide app scope before either a preview or a native action can run. */
 export class ComputerUseTargets {
+  clicks?: ClickSnapshot
   private readonly sessions = new Map<Session, Snapshots>()
   // Each native snapshot owns a distinct window object. Only a token resolved
   // through that session's index can retrieve its control categories.
@@ -253,7 +255,7 @@ export class ComputerUseTargets {
     }
   }
 
-  observe(name: string, args: Args, result: ToolResult): ToolResult | undefined {
+  observe(name: string, args: Args, result: ToolResult, scope?: string): ToolResult | undefined {
     if (result.isError !== false) return
     if (name === 'end_session') this.sessions.delete(sessionOf(args))
     if (
@@ -273,6 +275,10 @@ export class ComputerUseTargets {
     if (!objectArgs(state) || state.pid !== window.pid || state.window_id !== window.window_id)
       throw new Error('Unexpected native window identity')
     const { elements } = state
+    const controls =
+      typeof state.snapshot_id === 'string' ? indexControls(state.snapshot_id, elements) : undefined
+    if (scope && controls && !result.degraded && process.platform === 'darwin')
+      this.clicks = new ClickSnapshot(window, session, scope, state, controls, args)
     // Native markdown reads include private structured rows for the risk check only.
     let output: ToolResult | undefined
     if (
@@ -295,7 +301,6 @@ export class ComputerUseTargets {
       this.sessions.set(session, snapshots)
     }
     snapshots.bind(window, state.snapshot_id)
-    const controls = indexControls(state.snapshot_id, elements)
     if (controls) this.controls.set(window, controls)
     return output
   }

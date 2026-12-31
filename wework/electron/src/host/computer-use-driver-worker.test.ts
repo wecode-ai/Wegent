@@ -1,4 +1,5 @@
 import { mkdtemp, rm } from 'node:fs/promises'
+import type { DriverResponse } from './computer-use-driver-protocol.js'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -479,3 +480,131 @@ test.each(['darwin', 'win32'])(
     await vi.waitFor(() => expect(mocks.shutdown).toHaveBeenCalledOnce())
   }
 )
+
+test('refreshes only unambiguous native button clicks and stops the batch on a changed target', async () => {
+  Object.defineProperty(process, 'platform', { value: 'darwin' })
+  const target = { pid: 12, window_id: 29 }
+  let snapshot = 0
+  let label = 'Next'
+  let overlap = false
+  const writes: string[] = []
+  const prompts: string[] = []
+  const scope = 'test-transport'
+  const native = async (name: string, json: string) => {
+    const args = JSON.parse(json)
+    if (name === 'get_window_state') {
+      const snapshot_id = 's' + (++snapshot).toString(16).padStart(8, '0')
+      const row = {
+        element_index: 0,
+        element_token: snapshot_id + ':0',
+        frame: { x: 100, y: 200, w: 70, h: 40 },
+        role: 'AXButton',
+        label,
+        actions: ['AXPress'],
+        enabled: true,
+      }
+      const elements = overlap
+        ? [row, { ...row, label: 'Delete', element_index: 1, element_token: snapshot_id + ':1' }]
+        : [row]
+      return {
+        isError: false,
+        structuredJson: JSON.stringify({
+          ...target,
+          snapshot_id,
+          coordinate_frame: 'window',
+          ui_tree_revision: snapshot,
+          window_bounds: { x: 100, y: 200, width: 160, height: 100 },
+          screenshot_width: 320,
+          screenshot_height: 200,
+          screenshot_frame_valid: true,
+          elements,
+          returned_element_count: elements.length,
+          total_element_count: elements.length,
+          elements_complete: true,
+          truncated: false,
+        }),
+      }
+    }
+    const click = name === 'click' ? args : args.steps[0].click
+    expect(click.x).toBeUndefined()
+    expect(click.ui_tree_revision).toBe(snapshot)
+    writes.push(click.element_token)
+    if (name === 'run_steps') label = 'Delete'
+    return {
+      isError: false,
+      text: 'click',
+      structuredJson: JSON.stringify({
+        executed: 1,
+        ok: true,
+        steps: [{ ok: true, message: 'sent' }],
+      }),
+    }
+  }
+  mocks.create.mockReturnValue({
+    callTool: native,
+    listToolsJson: async () =>
+      JSON.stringify({
+        tools: ['click', 'run_steps'].map(name => ({
+          name,
+          inputSchema: { properties: { delivery_mode: {} } },
+        })),
+      }),
+  })
+  const responses = new Map<number, (reply: DriverResponse) => void>()
+  const send = (msg: DriverResponse) => {
+    if ('event' in msg && msg.event === 'authorize') {
+      if (msg.risk) prompts.push(msg.risk)
+      receive({ method: 'decision', id: msg.id, sequence: msg.sequence, allowed: !msg.risk })
+    } else responses.get(msg.id)!(msg)
+    return true
+  }
+  Object.defineProperty(process, 'send', { configurable: true, value: send })
+  await import('./computer-use-driver-worker.js')
+  const receive = process
+    .listeners('message')
+    .find(listener => !originalMessages.includes(listener))!
+  let id = 0
+  const rpc = (name?: string, fields = {}, approvalScope = scope) =>
+    new Promise(resolve => {
+      responses.set(++id, resolve)
+      receive(
+        name
+          ? {
+              id,
+              method: 'callTool',
+              name,
+              argumentsJson: JSON.stringify({ ...target, ...fields }),
+              approvalScope,
+            }
+          : { id, method: 'start' }
+      )
+    })
+  await rpc()
+  const point = { x: 40, y: 30 }
+  for (const invalid of [
+    { ...point, modifier: 'cmd' },
+    { ...point, count: 2 },
+    { ...point, x: 300 },
+    { ...point, button: 'right' },
+    { ...point, capture_id: 'unknown' },
+  ]) {
+    await rpc('get_window_state')
+    expect(await rpc('click', invalid)).toMatchObject({ ok: false })
+  }
+  await rpc('get_window_state')
+  expect(await rpc('click', point, 'other')).toMatchObject({ ok: false })
+  overlap = true
+  await rpc('get_window_state')
+  expect(await rpc('click', point)).toMatchObject({ ok: false })
+  expect(prompts).toHaveLength(7)
+  expect(writes).toEqual([])
+  overlap = false
+  await rpc('get_window_state')
+  expect(await rpc('click', point)).toMatchObject({ ok: true })
+  expect(await rpc('click', point)).toMatchObject({ ok: true })
+  expect(writes).toEqual(['s00000009:0', 's0000000a:0'])
+  const reply = await rpc('run_steps', { steps: [{ click: point }, { click: point }] })
+  expect(reply).toMatchObject({ ok: false, error: expect.stringContaining('after 1 clicks') })
+  expect(writes).toEqual(['s00000009:0', 's0000000a:0', 's0000000b:0'])
+  expect(prompts).toHaveLength(7)
+})

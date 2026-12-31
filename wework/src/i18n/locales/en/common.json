@@ -4095,6 +4095,8 @@
       "end_session": "End a computer use session",
       "parse_visual_regions": "Analyze parts of a screenshot"
     },
+    "computer_use_app_prompt_session": "Allow this conversation",
+    "computer_use_app_prompt_session_scope": "Allow once covers this request. Conversation access ends when computer use disconnects. Always allow applies to future tasks until revoked in Settings.",
     "computer_use_app_prompt_scope": "Allow once covers this request. Always allow also covers future access and standard launches of this app. Revoke it in Settings → Computer use.",
     "computer_use_app_prompt_global_scope": "This action can affect the entire desktop, clipboard, or other apps. WeWork won’t remember this choice.",
     "computer_use_app_prompt_writes": "Clicks and typing follow the task’s approval settings. You’ll still be asked about detected sensitive actions.",

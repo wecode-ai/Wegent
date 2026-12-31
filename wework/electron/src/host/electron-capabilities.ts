@@ -1081,7 +1081,7 @@ export function createElectronCapabilityRouter(
     computerUse.listApps(params.after === undefined ? undefined : stringParam(params, 'after'))
   )
   router.register('computerUse.resolveApp', params => {
-    const decision = enumParam(params, 'decision', ['deny', 'once', 'always'])
+    const decision = enumParam(params, 'decision', ['deny', 'once', 'session', 'always'])
     if (!decision || Object.keys(params).length !== 2) invalidParam('decision')
     return computerUse.resolveApp(
       requiredWindow(window),

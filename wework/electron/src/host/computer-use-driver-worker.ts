@@ -1,4 +1,5 @@
 import { CuaDriver, GetWindowStateInput, ListWindowsInput } from '@trycua/cua-driver'
+import { clickVerified } from './computer-use-clicks.js'
 import { objectArgs, prepareDesktopCall } from './computer-use-delivery.js'
 import {
   ComputerUseTargets,
@@ -207,8 +208,12 @@ async function runTool(
       deliveryTools
     )
     const access = targets?.prepare(name, prepared.args)
+    // Only accelerate a fully matched plan. Unmatched batches retain whole-batch preflight.
+    const snapshot = targets?.clicks
+    const plan = access?.risk && snapshot?.plan(name, access.args, request.approvalScope)
+    if (targets && !plan && !(name === 'click' && !access?.risk)) targets.clicks = undefined
     if (access?.pids) {
-      await askHost(request.id, name, access.pids, signal, access.risk)
+      await askHost(request.id, name, access.pids, signal, plan ? undefined : access.risk)
       signal.throwIfAborted()
     }
     const effective = access?.args ?? prepared.args
@@ -220,6 +225,23 @@ async function runTool(
           : prepareDesktopCall(name, effective, request.backgroundOnly !== false, deliveryTools)
               .target
       respond({ id: request.id, event: 'target', target })
+    }
+    if (plan && snapshot) {
+      const action = actions.get(request.id)
+      if (!action) throw new Error('Computer use action ended')
+      action.cancellable = true
+      try {
+        return await clickVerified(
+          native.callTool.bind(native),
+          snapshot,
+          name,
+          effective,
+          plan,
+          signal
+        )
+      } finally {
+        if (name === 'run_steps' && targets) targets.clicks = undefined
+      }
     }
     if (name === 'verify_state') {
       return verifyWindow(
@@ -240,7 +262,7 @@ async function runTool(
       (effective.tree_format === undefined || effective.tree_format === 'markdown')
     const inputArgs = includeElements ? { ...effective, tree_format: 'both' } : effective
     const result = await native.callTool(name, JSON.stringify(inputArgs), options)
-    return targets?.observe(name, effective, result) ?? result
+    return targets?.observe(name, effective, result, request.approvalScope) ?? result
   }
   if (request.name === 'run_script') {
     const result = await runDesktopScript(args, call, requestSignal)

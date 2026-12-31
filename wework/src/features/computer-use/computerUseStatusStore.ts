@@ -37,6 +37,8 @@ function isAppRequest(value: unknown): value is NonNullable<Activity['pendingApp
     request.risk === 'payment' ||
     request.risk === 'unverified'
   return (
+    (request.canAllowSession === undefined ||
+      (typeof request.canAllowSession === 'boolean' && request.canRemember === true)) &&
     typeof request.requestId === 'string' &&
     request.requestId.length > 0 &&
     typeof request.name === 'string' &&
