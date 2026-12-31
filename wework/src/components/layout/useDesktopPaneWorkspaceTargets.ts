@@ -5,7 +5,7 @@ import { isRemoteTaskDevice } from '@/lib/device-capabilities'
 import type { WorkspaceFileOpenRequest, WorkspaceTarget } from '@/types/workspace-files'
 import { getWeworkDevInstanceInfo } from '@/lib/wework-dev-instance'
 import { type WorkbenchPaneIdentity } from './workbenchPaneIdentity'
-import { type BottomPanelRenderContext } from './desktopWorkbenchPaneTypes'
+import { type WorkspacePanelRenderContext } from './desktopWorkbenchPaneTypes'
 import { useWorkbenchPaneEnvironment } from './useWorkbenchPaneEnvironment'
 import type { RuntimeTaskAddress } from '@/types/api'
 import type { LocalHarnessWorkbenchSession } from './localHarnessWorkbench'
@@ -29,7 +29,7 @@ interface Input {
   selectedFileWorkspaceTargetKey: DesktopPaneWorkspaceSnapshot['selectedFileWorkspaceTargetKey']
   selectedWorkspaceFile: DesktopPaneWorkspaceSnapshot['selectedWorkspaceFile']
   bottomPanelOpenByKey: Record<string, boolean>
-  bottomPanelContexts: BottomPanelRenderContext[]
+  bottomPanelContexts: WorkspacePanelRenderContext[]
   openFileRequest: WorkspaceFileOpenRequest | null
 }
 export function useDesktopPaneWorkspaceTargets({
@@ -210,18 +210,31 @@ export function useDesktopPaneWorkspaceTargets({
         preferLocalTerminal: preferLocalWorkspaceTerminal,
       })
   const bottomPanelOpen = bottomPanelOpenByKey[bottomPanelWorkspaceKey] ?? false
-  const activeBottomPanelContext: BottomPanelRenderContext = {
-    key: bottomPanelWorkspaceKey,
-    currentProject: workspaceProject,
-    devices,
-    workspaceTarget: workspacePanelTarget,
-    preferLocalTerminal: workspacePanelPrefersLocalTerminal,
-    terminalContextTitle: workbenchTitle,
-  }
-  const inactiveBottomPanelContexts = bottomPanelContexts.filter(
+  const taskId = activeLocalHarnessSession ? undefined : currentRuntimeTask?.taskId
+  const activePanelContext = useMemo<WorkspacePanelRenderContext>(
+    () => ({
+      key: bottomPanelWorkspaceKey,
+      taskId,
+      currentProject: workspaceProject,
+      devices,
+      workspaceTarget: workspacePanelTarget,
+      preferLocalTerminal: workspacePanelPrefersLocalTerminal,
+      terminalContextTitle: workbenchTitle,
+    }),
+    [
+      bottomPanelWorkspaceKey,
+      taskId,
+      workspaceProject,
+      devices,
+      workspacePanelTarget,
+      workspacePanelPrefersLocalTerminal,
+      workbenchTitle,
+    ]
+  )
+  const inactivePanelContexts = bottomPanelContexts.filter(
     context => context.key !== bottomPanelWorkspaceKey
   )
-  const bottomPanelContextsToRender = [...inactiveBottomPanelContexts, activeBottomPanelContext]
+  const bottomPanelContextsToRender = [...inactivePanelContexts, activePanelContext]
   return {
     activeDeviceId,
     effectiveWorkspaceTarget,
@@ -235,10 +248,9 @@ export function useDesktopPaneWorkspaceTargets({
     preferLocalWorkspaceTerminal,
     canPrepareHarnessWorktree,
     workspacePanelTarget,
-    workspacePanelPrefersLocalTerminal,
     bottomPanelWorkspaceKey,
     bottomPanelOpen,
-    activeBottomPanelContext,
+    activePanelContext,
     bottomPanelContextsToRender,
   }
 }

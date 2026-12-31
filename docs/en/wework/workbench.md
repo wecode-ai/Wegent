@@ -423,7 +423,9 @@ Citation paths preserve literal filenames, including Unicode, spaces, percent si
 
 Press `⌘J` on macOS or `Ctrl+J` on Windows to show or hide the bottom panel. Hiding the panel keeps terminal sessions and their commands running. To end a session, click **×** on its terminal tab.
 
-Select **+** in the bottom tab bar to choose **Terminal**, **IDE**, or **Desktop**, depending on the active device's capabilities. Terminal starts in the active project or the task's Git worktree. IDE opens in the system default browser. When available, Desktop opens in Wework's built-in browser.
+Select **+** in the bottom tab bar to choose **Terminal**, **IDE**, or **Desktop**, depending on the active device's capabilities. IDE opens in the system default browser. When available, Desktop opens in Wework's built-in browser.
+
+Open terminals keep their working directory, running commands, and output when you switch tasks or a task enters or leaves the queue. New terminals start in the current project directory or the task's Git worktree once it is ready. If you opened a terminal in the project directory while the task was queued, select **+** → **Terminal** after the worktree is ready to open another terminal there.
 
 When diagnosing a terminal that does not repaint after a task switch, frontend logs record the terminal type, task and session identifiers, activation phase, xterm row and column count, container dimensions, and hidden state. They never record terminal output, commands, or workspace paths.
 
