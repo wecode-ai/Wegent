@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 import { mobileOperableDevices } from '@/domain/deviceOrdering'
 import type { RuntimeApi } from '@/services/runtimeApi'
@@ -36,11 +36,14 @@ export function useWorkspaceWorktree(
   const [snapshot, setSnapshot] = useState<WorktreeSnapshot | null>(null)
   const [revision, setRevision] = useState(0)
   const deviceId = worktreeWorkspaceDeviceId(workspace)
-  const device = mobileOperableDevices(devices).find(
-    item =>
-      item.device_id === deviceId ||
-      item.runtime_routes?.some(route => route.device_id === deviceId)
-  )
+  const device = useMemo(() => {
+    if (deviceId == null) return undefined
+    return mobileOperableDevices(devices).find(
+      item =>
+        item.device_id === deviceId ||
+        item.runtime_routes?.some(route => route.device_id === deviceId)
+    )
+  }, [devices, deviceId])
   const workspaceKey = JSON.stringify([
     preference?.session,
     workspace?.deviceId,

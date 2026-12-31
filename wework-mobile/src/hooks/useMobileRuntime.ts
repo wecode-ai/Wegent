@@ -159,12 +159,16 @@ export function useMobileRuntime(
     [devices, cloudConnection.connected, local, local?.status.deviceId, local?.status.accountScope]
   )
   const { onlineById, onlineDevices } = runtimeDeviceIndex(visibleDevices)
-  const target = mobileModelTarget({
-    address: currentAddress,
-    devices: visibleDevices,
-    selectedWorkspace,
-    selectedDeviceId,
-  })
+  const target = useMemo(
+    () =>
+      mobileModelTarget({
+        address: currentAddress,
+        devices: visibleDevices,
+        selectedWorkspace,
+        selectedDeviceId,
+      }),
+    [currentAddress, visibleDevices, selectedWorkspace, selectedDeviceId]
+  )
   const permissionScope = useMemo(
     () =>
       target.permissionDeviceId
