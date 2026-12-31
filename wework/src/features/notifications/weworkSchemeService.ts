@@ -46,7 +46,8 @@ export function createWeworkSchemeService() {
   let generation = 0
   let navigationOrder = 0
   let focusRequest = 0
-  let pendingUrls = new Map<string, SchemeRequest>()
+  // Deduplicate in-place URLs, but retain each explicit tab or window request.
+  let pendingRequests = new Set<SchemeRequest>()
   const openedSchemeIds = new Set<number>()
   let dispose: (() => void) | undefined
   let running = false
@@ -57,8 +58,7 @@ export function createWeworkSchemeService() {
     deferInRenderer: boolean,
     cloud: CloudConnectionContextValue | null
   ) => {
-    if (deferInRenderer)
-      pendingUrls.set(typeof request === 'string' ? request : request.url, request)
+    if (deferInRenderer) pendingRequests.add(request)
     if (input && cloud?.status !== 'restoring' && cloud?.status !== 'connecting')
       navigateWorkspaceTab(input.tabs, 'task', '/settings/connections')
     return false
@@ -98,7 +98,7 @@ export function createWeworkSchemeService() {
       const app = resolveDshApp(destination.appId)
       if (!app) {
         if (getDshApps().length === 0) {
-          if (deferInRenderer) pendingUrls.set(url, request)
+          if (deferInRenderer) pendingRequests.add(request)
           return false
         }
         console.warn('[Wework] Rejected an unregistered DSH app deep link')
@@ -278,12 +278,12 @@ export function createWeworkSchemeService() {
     }
   }
   function retryPendingSchemes() {
-    const pending = pendingUrls
-    pendingUrls = new Map()
+    const pending = pendingRequests
+    pendingRequests = new Set()
     const revision = generation
     // Let the renderer commit each independent tab before opening the next one.
     const replay = async () => {
-      for (const request of pending.values()) {
+      for (const request of pending) {
         if (!input || revision !== generation) return
         if (typeof request === 'string') void open(request)
         else {

@@ -1320,7 +1320,7 @@
     {
       "id": "openCurrentWorkspaceTab",
       "module": "workbench",
-      "text": "按住 ⌘（Windows、Linux 用 Ctrl）点击左侧栏的任务、助理、项目或事项即可在新标签页打开。右键还可以选择在新窗口中打开。"
+      "text": "按住 ⌘（Windows、Linux 用 Ctrl）点击侧栏的任务、助理或「协作」中的项目和事项，即可在新标签页打开。右键还可以选择在新窗口中打开。"
     },
     {
       "id": "openPendingPreview",

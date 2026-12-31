@@ -81,7 +81,9 @@ In narrow windows, the strip reveals the current tab and fits each tab within th
 
 On Windows and Linux, the mobile layout places workspace tabs below the window action bar, keeping the application menu, notifications, feedback and window controls available.
 
-Hold `⌘` on macOS or `Ctrl` on Windows or Linux and click a view, task, assistant or project in the left sidebar to open it in a separate top tab. The original page stays open. You can also use this shortcut on an issue in **My work**, a project list or a board. In **Pending**, it opens the source task or issue. If the destination is already open in another separate tab, WeWork switches to it. You can also right-click these entries and choose **Open in new tab** or **Open in new window**. To move an existing tab out of this window, right-click its sidebar view and choose **Move tab to new window**.
+Hold `⌘` on macOS or `Ctrl` on Windows or Linux and click a view, task or assistant in the left sidebar to open it in a separate top tab. The original page stays open. You can also use this shortcut on an issue in **My work**, a project list or a board. In **Pending**, it opens the source task or issue. If the destination is already open in another separate tab, WeWork switches to it. You can also right-click these entries and choose **Open in new tab** or **Open in new window**.
+
+To open a project in a new tab or window, switch to **Collaboration** and use the same shortcut or right-click menu on a project in the sidebar. In the **Task** sidebar, holding the modifier key while clicking a project name only expands or collapses its task group.
 
 To keep the current page open separately in **Task**, **Assistants** or **Collaboration**, choose **More tools → Open in new tab**. Select the new tab above the right pane to return to that page. Select **Main window** to return to the main views.
 
@@ -97,7 +99,9 @@ Drag top tabs to reorder them. Right-click for **Pin/Unpin tab**, **Close other 
 
 Task and Workspace tabs retain their mounted interface while they are in the background instead of recreating it whenever the user returns. Unsent drafts, the selected project, board routes, and panel state therefore restore immediately, and background tabs do not restart the workbench runtime. The first Task workbench centrally prewarms the Codex app catalog needed by composers; mounting a composer or switching tabs does not request the catalog again. A Workspace board loads task-composer model and skill catalogs on demand only when the user creates a runtime task from an issue, avoiding the complete Task-workbench startup cost during ordinary board browsing.
 
-When many tabs are open, the tab list scrolls horizontally while **+** and the feedback button remain visible. A tab can also be moved to a separate window from its context menu. After the move succeeds, the source window removes the tab and the destination window contains only the moved tab and its state; it does not create the three default tabs again. If destination-window creation fails, the source tab remains unchanged.
+When many tabs are open, the tab list scrolls horizontally while **+** and the feedback button remain visible.
+
+To move an existing independent tab, right-click that tab in the top tab bar and choose **Open in new window**. The tab leaves the original window and keeps its state as the only tab in the new window. If the new window fails to open, the original tab stays in place.
 
 On macOS, after switching to another app, clicking the Wework icon in the Dock returns to the most recently used workbench window, including a separate tab window. If that window has closed, Wework returns to the main window.
 

@@ -5,7 +5,7 @@ import type { CollaborationPlatformLocation } from './types'
 export type CollaborationPage = Partial<
   Pick<
     CollaborationPlatformLocation,
-    'rootView' | 'workspaceId' | 'projectId' | 'issueId' | 'collaborationDomain'
+    'rootView' | 'workspaceId' | 'workspaceView' | 'projectId' | 'issueId' | 'collaborationDomain'
   >
 >
 

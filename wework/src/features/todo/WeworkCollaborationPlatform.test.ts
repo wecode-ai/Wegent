@@ -1078,9 +1078,14 @@ describe('Wework collaboration workspace API', () => {
       screen.getByTestId('collaboration-platform-open-local-workspace').click()
     })
 
-    expect(onActiveProjectChange).toHaveBeenCalledWith(null)
+    expect(onActiveProjectChange).toHaveBeenCalledWith(
+      null,
+      '/todo?workspaceId=wework-local-workspace'
+    )
     expect(getProject).toHaveBeenCalledTimes(1)
     expect(screen.getByTestId('collaboration-platform-location')).toHaveTextContent('workspace')
+    fireEvent.click(screen.getByTestId('collaboration-platform-open-agents'))
+    expect(onActiveProjectChange).toHaveBeenLastCalledWith(null, '/todo?rootView=agents')
   })
 
   it.each([
@@ -1109,7 +1114,7 @@ describe('Wework collaboration workspace API', () => {
       })
       expect(get).toHaveBeenCalledWith('previous-project')
       if (reset) {
-        expect(onActiveProjectChange).toHaveBeenCalledWith(null)
+        expect(onActiveProjectChange).toHaveBeenCalledWith(null, '/todo')
         expect(screen.getByTestId('collaboration-platform-location')).not.toHaveTextContent(
           'previous-project'
         )
@@ -1249,7 +1254,8 @@ describe('Wework collaboration workspace API', () => {
       expect.objectContaining({
         id: 'project-b',
         location: 'cloud',
-      })
+      }),
+      '/todo?projectStore=backend&projectId=project-b'
     )
   })
 

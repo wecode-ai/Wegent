@@ -13,8 +13,11 @@ export function collaborationPageRoute(page: CollaborationPage): string {
   }
   if (page.issueId) return weworkDestinationRoute({ kind: 'personal-issue', issueId: page.issueId })
   const params = new URLSearchParams()
-  if (page.workspaceId) params.set('workspaceId', page.workspaceId)
-  else if (page.rootView && page.rootView !== 'home') params.set('rootView', page.rootView)
+  if (page.workspaceId) {
+    params.set('workspaceId', page.workspaceId)
+    if (page.workspaceView && page.workspaceView !== 'home')
+      params.set('workspaceView', page.workspaceView)
+  } else if (page.rootView && page.rootView !== 'home') params.set('rootView', page.rootView)
   if (page.collaborationDomain === 'cloud') params.set('collaborationDomain', 'cloud')
   return params.size ? `/todo?${params}` : '/todo'
 }
@@ -28,13 +31,29 @@ export function collaborationEntryLocation(route?: string): CollaborationPlatfor
     collaborationDomain: params.get('collaborationDomain') === 'cloud' ? 'cloud' : 'local',
   }
   const workspaceId = params.get('workspaceId')
-  if (workspaceId) return { ...location, workspaceId }
+  if (workspaceId) {
+    const workspaceView = params.get('workspaceView')
+    switch (workspaceView) {
+      case 'projects':
+      case 'members':
+      case 'agents':
+      case 'collaboration-participants':
+      case 'collaboration-groups':
+      case 'execution-environments':
+      case 'settings':
+        return { ...location, workspaceId, workspaceView }
+      default:
+        return { ...location, workspaceId }
+    }
+  }
   const rootView = params.get('rootView')
   switch (rootView) {
     case 'projects':
     case 'agents':
     case 'teams':
     case 'devices':
+    case 'inbox':
+    case 'stand-in':
     case 'templates':
     case 'issues-assigned':
     case 'issues-created':

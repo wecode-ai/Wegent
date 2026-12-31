@@ -462,8 +462,11 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
   const setLocation: Dispatch<SetStateAction<CollaborationPlatformLocation>> = next => {
     const current = navigation.getSnapshot().location
     const target = typeof next === 'function' ? next(current) : next
-    if (target.projectId && target.projectId !== current.projectId) navigation.navigate(target)
-    else navigation.updateLocation(target)
+    if (target.projectId && target.projectId === current.projectId) {
+      navigation.updateLocation(target)
+    } else {
+      navigation.navigate(target)
+    }
   }
   const navigatePlatform = useCallback<typeof navigation.navigate>(
     (...args) => {

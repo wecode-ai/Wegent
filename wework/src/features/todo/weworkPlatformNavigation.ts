@@ -3,8 +3,9 @@ import type { CollaborationPlatformLocation, CollaborationProject } from '@wegen
 import type { WeworkCollaborationPlatformProps } from './weworkCollaborationTypes'
 import { LOCAL_WORKSPACE_ID } from './localWorkspaceApi'
 import { initialLocation, routeProjectLocation } from './weworkCollaborationRuntime'
-import { collaborationEntryLocation } from './collaborationPageRoute'
-import type { LocatedProjectSpace } from './projectSpaceSelection'
+import { collaborationEntryLocation, collaborationPageRoute } from './collaborationPageRoute'
+import { projectSpaceContentRoute } from './projectSpaceRoute'
+import { projectSpaceRef, type LocatedProjectSpace } from './projectSpaceSelection'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 import { getDesktopWindowLabel, isElectronRuntime } from '@/lib/runtime-environment'
 
@@ -153,7 +154,14 @@ export function createWeworkPlatformNavigation(
       })
   }
   function publishActiveProject(project: LocatedProjectSpace | null) {
-    if (active()) input.onActiveProjectChange?.(project)
+    if (!active()) return
+    // Project detail owns its focus requests. Other pages retain their exact sidebar destination.
+    input.onActiveProjectChange?.(
+      project,
+      project
+        ? projectSpaceContentRoute(projectSpaceRef(project))
+        : collaborationPageRoute(snapshot.location)
+    )
   }
   return {
     getProjectStore(projectId: string): 'local' | 'cloud' | undefined {
