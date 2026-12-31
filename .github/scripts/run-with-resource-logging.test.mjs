@@ -446,7 +446,7 @@ test('executor browser failures retain only a bounded Chromium diagnostic', () =
         write(' https://private.invalid/?secret\n')
         write('[504:504:1230/090048.3:FATAL:other.cc:2] secret\n')
         write('[1230/090048.3:ERROR:secret.cc:2] secret\n')
-        write('[504:504:1230/090048.3:ERROR:secret.cc:2] secret\n')
+        write('[504:504:1230/090048.3:ERROR:net/socket/ssl_client_socket_impl.cc:924] net_error -202 secret\n')
         const split = Buffer.from('x'.repeat(511) + '字\n')
         child.stderr.emit('data', split.subarray(0, 512))
         child.stderr.emit('data', split.subarray(512))

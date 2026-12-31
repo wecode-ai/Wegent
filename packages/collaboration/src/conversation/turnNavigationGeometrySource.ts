@@ -6,14 +6,12 @@ import type {
   UserTurn,
 } from './turnNavigationTypes'
 import {
+  createTurnLookup,
   getMessageAnchorById,
   getTurnVisibilityBounds,
   equalStringArrays,
 } from './turnNavigationUtils'
-import {
-  getScrollViewportBounds,
-  getContentPositionForViewportY,
-} from './conversationViewportScroll'
+import { getScrollViewportBounds } from './conversationViewportScroll'
 import { getSelfLayoutResizingHost, onLayoutResizingSettled } from '../layoutResizing'
 
 /** Anchors, visible markers and pending loads share one committed conversation viewport. */
@@ -31,6 +29,7 @@ export function createTurnNavigationGeometrySource() {
   let ownerContent: HTMLElement | null = null
   let detachedOwner: object | null = null
   let onLoadOwnerInvalidated: ((owner: object) => void) | undefined
+  let lookup: ReturnType<typeof createTurnLookup> | undefined
   let measured: MeasuredScrollGeometry | null = null
   let timer: ReturnType<typeof setTimeout> | undefined
   let detach: (() => void) | undefined
@@ -61,51 +60,43 @@ export function createTurnNavigationGeometrySource() {
     const content = contentRef.current
     const userTurns = turns.current
     if (!scroller || !content || userTurns.length === 0) {
-      snapshot = { markers: [], activeMarkerIds: [] }
+      lookup = undefined
       measured = null
+      if (!loadOwner && !snapshot.markers.length) return
+      snapshot = { markers: [], activeMarkerIds: [] }
       publish()
       return
     }
 
-    const anchorByMessageId = getMessageAnchorById(content)
-    const visibilityByTurnId = getTurnVisibilityBounds(
-      userTurns,
-      messages.current,
-      anchorByMessageId,
-      scroller
+    const previous = snapshot
+    let changed = Boolean(loadOwner) || lookup?.turns !== userTurns
+    if (!lookup || lookup.turns !== userTurns || lookup.messages !== messages.current) {
+      lookup = createTurnLookup(userTurns, messages.current)
+    }
+    const { boundsByTurnId, targets } = getTurnVisibilityBounds(
+      lookup, getMessageAnchorById(content), scroller
     )
-    const nextMarkers = userTurns.map(turn => {
-      const anchor = anchorByMessageId.get(turn.id)
-      const visibleBounds = visibilityByTurnId.get(turn.id)
-      if (!anchor) {
-        return {
-          ...turn,
-          loaded: false,
-          targetTop: null,
-          visibleTop: visibleBounds?.top ?? null,
-          visibleBottom: visibleBounds?.bottom ?? null,
-        }
-      }
-
-      const anchorRect = anchor.getBoundingClientRect()
-      const targetTop = getContentPositionForViewportY(scroller, anchorRect.top)
-      return {
-        ...turn,
-        loaded: true,
-        targetTop,
-        visibleTop: visibleBounds?.top ?? targetTop,
-        visibleBottom:
-          visibleBounds?.bottom ?? getContentPositionForViewportY(scroller, anchorRect.bottom),
-      }
+    const nextMarkers = userTurns.map((turn, index) => {
+      const anchor = targets.get(turn.id)
+      const bounds = boundsByTurnId.get(turn.id) ?? anchor
+      const targetTop = anchor?.top ?? null
+      const visibleTop = bounds?.top ?? null
+      const visibleBottom = bounds?.bottom ?? null
+      const prior = previous.markers[index]
+      if (!changed && prior?.targetTop === targetTop &&
+          prior.visibleTop === visibleTop && prior.visibleBottom === visibleBottom) return prior
+      changed = true
+      return { ...turn, loaded: Boolean(anchor), targetTop, visibleTop, visibleBottom }
     })
 
     measured = {
       scrollHeight: scroller.scrollHeight,
       clientHeight: scroller.clientHeight,
     }
-    snapshot = { ...snapshot, markers: nextMarkers }
+    // Pending jumps must recheck newly mounted anchors even at identical coordinates.
+    if (changed) snapshot = { ...snapshot, markers: nextMarkers }
     updateActiveMarkers(nextMarkers)
-    publish()
+    if (snapshot !== previous) publish()
   }
   const schedule = (reason: string) => {
     if (timer !== undefined || !listeners.size) return
