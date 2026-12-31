@@ -2677,6 +2677,25 @@ describe('creating a conversation on the only computer', () => {
     }
   )
 
+  it('delivers the queued message once when a hidden idle list precedes completion', async () => {
+    mocks.devices.mockResolvedValue({ items: [computer, socketDevice] })
+    const { actions, address, complete } = await openRunning()
+    await actions.submit('queue', 'next', [])
+    mocks.listWork.mockImplementation(async (id: string) => workFor(id))
+    await act(() => state.selectDevice(socketDevice.device_id))
+    await act(() => state.startNewConversation())
+    const idle = workFor(address.deviceId)
+    idle.chats[0]!.tasks[0]!.running = false
+    mocks.listWork.mockResolvedValueOnce(idle)
+    await act(async () => {
+      await state.refreshWork(address.deviceId)
+    })
+    expect(mocks.sendMessage).not.toHaveBeenCalled()
+    await act(async () => complete())
+    expect(mocks.sendMessage).toHaveBeenCalledOnce()
+    expect(actions.queue!.getSnapshot()).toEqual([])
+  })
+
   it('shares one causal observation when reads overlap a newer running event', async () => {
     mocks.listWork.mockResolvedValue(workFor('app-record-11'))
     const transcript = deferred<{ taskId: string; running: boolean; messages: [] }>()

@@ -83,6 +83,28 @@ export class RuntimeTaskLifecycleProjection {
     return { deviceId, version: ++this.clock, confirmations }
   }
 
+  private readonly backgroundReads = new WeakMap<RuntimeWorkListResponse, number>()
+
+  recordBackgroundWork(
+    work: RuntimeWorkListResponse,
+    previous?: RuntimeWorkListResponse,
+    read?: WorkRead
+  ) {
+    // Model edits copy the list without observing a new task status.
+    const version = read?.version ?? (previous && this.backgroundReads.get(previous))
+    if (version !== undefined) this.backgroundReads.set(work, version)
+    if (read && this.workReads.get(read.deviceId) === read.confirmations)
+      this.workReads.delete(read.deviceId)
+  }
+
+  supersedesHistory(work: RuntimeWorkListResponse, observation: RuntimeTranscriptObservation) {
+    return (
+      this.transcriptRequestByTask.get(observation.key) === observation.requestId &&
+      (this.revisionByTask.get(observation.key) ?? 0) <= observation.requestId &&
+      (this.backgroundReads.get(work) ?? 0) > observation.requestId
+    )
+  }
+
   private readonly pendingSends = new Map<string, number>()
 
   finishSend(transition: RuntimeSendTransition) {
@@ -104,15 +126,9 @@ export class RuntimeTaskLifecycleProjection {
     return this.revisionByTask.get(key)
   }
 
-  private beginTaskRead(deviceId: string) {
-    // Zero registers a device with pending reads without publishing a status change.
-    if (!this.deviceVersions.has(deviceId)) this.deviceVersions.set(deviceId, 0)
-    return ++this.clock
-  }
-
   observeStatus(address: RuntimeTaskAddress, token = Symbol()) {
     const key = runtimeTaskKey(address)
-    const version = this.beginTaskRead(address.deviceId)
+    const version = ++this.clock
     const pending = this.pendingSends.has(key)
     this.statusReads.set(key, { token, version })
     return (running: boolean, previous?: boolean) => {
@@ -337,7 +353,7 @@ export class RuntimeTaskLifecycleProjection {
 
   transcriptRequested(address: RuntimeTaskAddress): RuntimeTranscriptObservation {
     const key = runtimeTaskKey(address)
-    const requestId = this.beginTaskRead(address.deviceId)
+    const requestId = ++this.clock
     this.transcriptRequestByTask.set(key, requestId)
     return {
       key,
@@ -357,31 +373,20 @@ export class RuntimeTaskLifecycleProjection {
     return this.setRunning(observation.deviceId, observation.key, running)
   }
 
-  syncWork(
-    work: RuntimeWorkListResponse,
-    read?: WorkRead,
-    background?: { openTaskKey: string | null }
-  ): boolean {
+  syncWork(work: RuntimeWorkListResponse, read?: WorkRead): boolean {
     if (read && this.workReads.get(read.deviceId) === read.confirmations)
       this.workReads.delete(read.deviceId)
     let changed = false
     for (const project of work.projects) {
       for (const workspace of project.deviceWorkspaces) {
-        changed = this.syncWorkspace(workspace, read, background) || changed
+        changed = this.syncWorkspace(workspace, read) || changed
       }
     }
-    for (const workspace of work.chats)
-      changed = this.syncWorkspace(workspace, read, background) || changed
+    for (const workspace of work.chats) changed = this.syncWorkspace(workspace, read) || changed
     return changed
   }
 
-  private syncWorkspace(
-    workspace: RuntimeDeviceWorkspace,
-    read?: WorkRead,
-    background?: { openTaskKey: string | null }
-  ): boolean {
-    // Devices without reads or overrides have no lifecycle state to reconcile.
-    if (!this.deviceVersions.has(workspace.deviceId)) return false
+  private syncWorkspace(workspace: RuntimeDeviceWorkspace, read?: WorkRead): boolean {
     const version = read?.version
     let changed = false
     for (const task of workspace.tasks) {
@@ -392,13 +397,6 @@ export class RuntimeTaskLifecycleProjection {
         ((this.revisionByTask.get(key) ?? 0) > version || this.pendingSends.has(key))
       )
         continue
-      // A hidden list cannot take over from a live override in the visible sidebar.
-      // Keep matching overrides stable and expose the open task even without an event.
-      const projected = this.runningByTask.get(key)
-      const retained =
-        background && (projected !== undefined || key === background.openTaskKey)
-          ? task.running
-          : undefined
       if (version !== undefined) {
         this.invalidateOlderTranscript(key, version)
         const status = this.statusReads.get(key)
@@ -407,18 +405,25 @@ export class RuntimeTaskLifecycleProjection {
         if (confirmed && confirmed.version > version) {
           if (confirmed.running === undefined) continue
           // Confirmation alone must not cancel a queued recovery for a later event.
-          const override = confirmed.running === task.running ? retained : confirmed.running
+          const override = confirmed.running === task.running ? undefined : confirmed.running
           changed = this.setRunning(workspace.deviceId, key, override) || changed
           continue
         }
       }
-      if (version === undefined && projected === true && !task.running) continue
-      if (!task.running) this.activeTurns.delete(key)
-      if (projected !== task.running) {
-        if (version === undefined || (projected === undefined && retained === undefined)) continue
+      if (
+        version !== undefined &&
+        this.runningByTask.has(key) &&
+        this.runningByTask.get(key) !== task.running
+      ) {
+        if (!task.running) this.activeTurns.delete(key)
         this.revisionByTask.set(key, version)
+        changed = this.setRunning(workspace.deviceId, key, undefined) || changed
+        continue
       }
-      changed = this.setRunning(workspace.deviceId, key, retained) || changed
+      if (task.running === false && this.runningByTask.get(key) !== true)
+        this.activeTurns.delete(key)
+      if (this.runningByTask.get(key) !== task.running) continue
+      changed = this.setRunning(workspace.deviceId, key, undefined) || changed
     }
     return changed
   }

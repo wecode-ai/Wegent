@@ -343,20 +343,35 @@ export function useMobileRuntime(
       const observation = lifecycle.transcriptRequested(address)
       return (transcript: RuntimeTranscriptResponse) => {
         clearFailure(`transcript:${key}`)
+        // Only a history response overtaken by a hidden device list needs to consult
+        // that snapshot. Never publish a hidden list as a terminal event for a queue.
+        const work = workByDeviceRef.current[address.deviceId]
+        const current = currentAddressRef.current
+        let running = transcript.running
+        if (
+          typeof running === 'boolean' &&
+          work &&
+          lifecycle.supersedesHistory(work, observation)
+        ) {
+          const listed = indexConversations(work).tasks.get(observation.key)?.task.running
+          if (typeof listed === 'boolean') {
+            const open = current && runtimeTaskKey(current) === observation.key
+            running =
+              open && lifecycle.runningOverride(observation.key) === undefined ? listed : undefined
+          }
+        }
         const becameIdle =
-          transcript.running === false &&
+          running === false &&
           lifecycle.isRunning(observation.key, tasksRef.current.get(observation.key)?.task)
         const projectionChanged =
-          typeof transcript.running === 'boolean' &&
-          lifecycle.transcriptReceived(observation, transcript.running)
-        if (transcript.running === true && projectionChanged) clearMobileTaskOutcome(address)
+          typeof running === 'boolean' && lifecycle.transcriptReceived(observation, running)
+        if (running === true && projectionChanged) clearMobileTaskOutcome(address)
         if (projectionChanged) {
           publishTaskLifecycle()
           if (becameIdle) retryCatalog(address)
         }
-        if (transcript.running === false && lifecycle.runningOverride(observation.key) === false)
+        if (running === false && lifecycle.runningOverride(observation.key) === false)
           clearStoppingTask(address)
-        const current = currentAddressRef.current
         if (transcript.title && current && runtimeTranscriptKey(current) === key)
           setCurrentTitle(transcript.title)
       }
@@ -543,7 +558,6 @@ export function useMobileRuntime(
 
   const { commitDeviceWork, captureDeviceWork, reloadWork, reloadAllWork, loadMissingWork } =
     useRuntimeWorkLists({
-      currentAddressRef,
       local,
       stream,
       workByDeviceRef,
