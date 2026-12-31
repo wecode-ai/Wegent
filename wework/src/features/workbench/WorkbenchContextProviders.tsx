@@ -87,22 +87,16 @@ const WorkbenchReminderProvider = memo(function WorkbenchReminderProvider({
     services,
     publish,
   })
-  const {
-    unreadTaskKeys,
-    taskUnreadCount,
-    standInUnreadCount,
-    markRuntimeTaskRead,
-    unreadKeySource,
-  } = runtimeTaskReminders
+  const { unreadTaskKeys, unreadByView, markRuntimeTaskRead, unreadKeySource } =
+    runtimeTaskReminders
   const sidebarReminders = useMemo(
     () => ({
       unreadTaskKeys,
-      taskUnreadCount,
-      standInUnreadCount,
+      unreadByView,
       markRuntimeTaskRead,
       unreadKeySource,
     }),
-    [unreadTaskKeys, taskUnreadCount, standInUnreadCount, markRuntimeTaskRead, unreadKeySource]
+    [unreadTaskKeys, unreadByView, markRuntimeTaskRead, unreadKeySource]
   )
   return (
     <RuntimeTaskRemindersContext.Provider value={runtimeTaskReminders}>

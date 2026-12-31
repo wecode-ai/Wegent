@@ -969,7 +969,7 @@ it.each(['missing', 'removed', 'unreachable', 'confirmed', 'missing with sibling
       () => useRuntimeTaskReminders({ ...inputs, runtimeWork: inventory }),
       { wrapper }
     )
-    expect(original.result.current.standInUnreadCount).toBe(1)
+    expect(original.result.current.unreadByView.assistant.count).toBe(1)
     original.unmount()
     const frames: number[] = []
     const nextInventory =
@@ -978,12 +978,12 @@ it.each(['missing', 'removed', 'unreachable', 'confirmed', 'missing with sibling
         : { projects: [], chats: [], totalTasks: 0 }
     const next = renderHook(
       () => {
-        const { standInUnreadCount } = useRuntimeTaskReminders({
+        const { unreadByView } = useRuntimeTaskReminders({
           ...inputs,
           runtimeWork: nextInventory,
         })
-        frames.push(standInUnreadCount)
-        return standInUnreadCount
+        frames.push(unreadByView.assistant.count)
+        return unreadByView.assistant.count
       },
       { wrapper }
     )
@@ -1074,6 +1074,7 @@ it('shows and announces only the current chat count across sessions and device a
     makeDevice('local', 'local'),
     makeDevice('cloud', 'cloud', { runtimeInstanceId: 'cloud-runtime' }),
   ]
+  store.syncDevices(devices)
   const services = { personalAssistantAccountApi: accountApi }
   const windowOwner = renderHook(() =>
     useWindowStandInDirectory(store.messageReceipts, 7, services)
@@ -1174,7 +1175,7 @@ it('shows and announces only the current chat count across sessions and device a
     )
   })
   expect(result.current.standInUnreadCount).toBe(1)
-  act(() => store.messageReceipts.markRead(items[2].key))
+  act(() => result.current.markAllStandInRead())
   expect(result.current.standInUnreadCount).toBe(0)
   expect(coldPanel.result.current).toBe(0)
   expect(result.current.unreadMessageCounts.get(items[1].key)).toBe(1)

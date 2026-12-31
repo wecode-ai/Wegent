@@ -91,6 +91,7 @@ Both panes start at the top edge of the main window. Preserve the reader’s pos
 - 左侧四个主视图各自恢复上次选中的页面，切换时不增加顶栏标签。任务、助理和协作的「更多工具 → 在新标签页中打开」将当前页面单独打开，之后从顶栏标签返回。
 - 侧栏标签和助理列表共用灰色数字角标，仅在数量大于 0 时显示。协作仅有部分数据且已知数量大于 0 时显示 `n+`。任务和助理未读数超过 99 时显示 `99+`，读屏保留完整未读数。
 - 「任务」和折叠项目按设备和任务 ID 统计侧栏未读任务，遵循项目及离线设备的显示设置。折叠和「显示更多」不影响计数。「按优先级筛选」可查看全部未读任务。
+- 右键点击「任务」或「助理」标签可选择「全部已读」，当前标签也可从「更多工具」操作。只标记该标签角标统计的内容，不切换页面，不处理待办。没有未读时禁用。
 - 切换视图时下划线移到新标签，原页面在 150ms 内淡出。启用减少动态效果时直接切换。
 - 在「个人助理」标题行右侧、「+」前放小号文字按钮「已安排」。点击后在同一列表管理独立安排和可见的个人助理日程，不新增侧栏行或第二排标签。切回对话后保留草稿。
 - 助理更换设备后，已安排列表仍显示当前账号可访问、来源可核实的原设备日程，并在助理名旁标明设备。查看历史、暂停、修改和删除都使用日程所在设备。新建日程仍使用助理当前绑定的设备。
@@ -121,6 +122,7 @@ Both panes start at the top edge of the main window. Preserve the reader’s pos
   is available, show `n+` for a positive subtotal. For tasks and assistants, display
   `99+` above 99 and keep the full count accessible to screen readers.
 - Count unread sidebar tasks once per device and task ID in Task and on collapsed projects. Apply project and offline device visibility settings before counting. Folding and Show more leave counts unchanged. Filter by priority exposes every counted task.
+- Offer Mark all read in the Task and Assistants tab context menus and in More tools for the selected tab. Acknowledge only the items counted by that tab, keep the current page and pending work intact, and disable the command when the count is zero.
 - Move the underline to the selected tab and fade out the previous view over
   150ms. Switch immediately when reduced motion is enabled.
 - Place Scheduled as a small text button just before + in the Personal

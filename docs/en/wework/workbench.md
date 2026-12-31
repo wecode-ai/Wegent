@@ -49,6 +49,8 @@ The tabs below the title are **Task**, **Assistants**, **Collaboration** and **P
 
 **Task** counts each unread task once. A collapsed project shows its own unread count. Click the arrow next to **New task** and choose **Filter by priority** to find unread tasks, including those in collapsed projects or behind **Show more**. Opening an unread task reduces the count. Hidden projects and filtered-out offline tasks are excluded.
 
+Right-click **Task** or **Assistants** in the sidebar and choose **Mark all read** without switching pages. For the current tab, you can also choose **More tools → Mark all read**. This clears only the unread tasks or direct assistant messages counted in that tab’s badge. The other tab’s unread items and all pending work stay intact. The command is disabled when the tab has no unread items.
+
 In **Task** or **Collaboration**, click **New task** or **New issue** below the tabs. In **Assistants**, select **More tools → Delegate work**. Enter the details on the right. Select a list item to return to existing work.
 
 In **Task**, the button next to **New task** has two parts. Click the icon on the left to run the current action or the arrow on the right to open **Task views**. The three-line filter icon indicates **Filter by priority**. In any main view, use **More tools** to open **Plugins**, **Applications** or **Cloud work**.

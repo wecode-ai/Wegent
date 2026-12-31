@@ -1,4 +1,13 @@
-import { memo, useCallback, useContext, useRef, type ReactNode } from 'react'
+import {
+  memo,
+  useCallback,
+  useContext,
+  useRef,
+  useState,
+  type ReactNode,
+  type SyntheticEvent,
+} from 'react'
+import { MailOpen } from 'lucide-react'
 import { observeChildLayout, useMutationEvent } from '@wegent/collaboration/dom-events'
 import { SIDEBAR_VIEWS, type SidebarView } from '@/features/dsh-runtime/dshSidebarNavigation'
 import { TabsList, TabsRoot, TabsTab } from '@wegent/collaboration/controls/Tabs'
@@ -10,6 +19,11 @@ import {
   openPrimaryWorkspaceView,
 } from '@/features/workspace-tabs/workspaceDisplayTabs'
 import { switchWorkspaceView } from '@/features/workspace-tabs/switchWorkspaceView'
+import { WorkspaceTabMenu } from '@/features/workspace-tabs/WorkspaceTabContextMenu'
+import {
+  workspaceTabMenuTarget,
+  type TabMenuTarget,
+} from '@/features/workspace-tabs/workspaceTabMenuTarget'
 import { preloadWorkspaceView } from '@/features/workspace-tabs/workspaceViewModules'
 import {
   AssignmentCountContext,
@@ -18,7 +32,10 @@ import {
 import { WorkspaceTabText } from '@/features/workspace-tabs/CollaborationTabExposure'
 import { SidebarCountBadge } from '@/features/workspace-tabs/SidebarCountBadge'
 import { SidebarUnreadBadge } from '@/features/workspace-tabs/SidebarUnreadBadge'
-import { useWorkbenchSidebarReminders } from '@/features/workbench/runtimeTaskReminders'
+import {
+  useWorkbenchSidebarReminders,
+  type SidebarUnread,
+} from '@/features/workbench/runtimeTaskReminders'
 import { useTranslation } from '@/hooks/useTranslation'
 import { WORKBENCH_LAUNCHER_PORTAL_ID } from '@/components/topnav/TitlebarActionsPortal'
 import {
@@ -26,6 +43,7 @@ import {
   useWorkspaceTabPortalTargetId,
 } from '@/components/topnav/workspaceTabPortalOwnership'
 import { SidebarTools } from './SidebarTools'
+import { DesktopSidebarNavItem } from './DesktopSidebarPrimitives'
 
 interface Props {
   view: SidebarView | null
@@ -34,8 +52,47 @@ interface Props {
   menuActions?: (close: () => void) => ReactNode
 }
 
+type UnreadView = keyof SidebarUnread
+type SidebarMenuTarget = TabMenuTarget & { view: UnreadView; label: string }
+
+function supportsRead(view: SidebarView | null): view is UnreadView {
+  return view === 'task' || view === 'assistant'
+}
+
+function SidebarReadAction({
+  view,
+  close,
+  target,
+}: {
+  view: UnreadView
+  close: () => void
+  target?: SidebarMenuTarget
+}) {
+  const { t } = useTranslation('common')
+  const { count, markAllRead } = useWorkbenchSidebarReminders().unreadByView[view]
+  const action = {
+    label: t('notifications.read_all'),
+    testId: `sidebar-${view}-mark-all-read`,
+    icon: MailOpen,
+    disabled: count === 0,
+  }
+  const read = () => {
+    close()
+    markAllRead()
+  }
+  if (!target) return <DesktopSidebarNavItem {...action} onClick={read} />
+  return (
+    <WorkspaceTabMenu
+      contextMenu={target}
+      close={close}
+      label={target.label}
+      actions={[{ ...action, onSelect: read }]}
+    />
+  )
+}
+
 function TaskNavigationBadge() {
-  const { taskUnreadCount: count } = useWorkbenchSidebarReminders()
+  const { count } = useWorkbenchSidebarReminders().unreadByView.task
   if (count <= 0) return null
   return (
     <SidebarUnreadBadge
@@ -48,15 +105,9 @@ function TaskNavigationBadge() {
 }
 
 export function AssistantNavigationBadge() {
-  const { standInUnreadCount } = useWorkbenchSidebarReminders()
-  if (standInUnreadCount <= 0) return null
-  return (
-    <SidebarUnreadBadge
-      count={standInUnreadCount}
-      testId="personal-stand-in-unread-count"
-      showTitle
-    />
-  )
+  const { count } = useWorkbenchSidebarReminders().unreadByView.assistant
+  if (count <= 0) return null
+  return <SidebarUnreadBadge count={count} testId="personal-stand-in-unread-count" showTitle />
 }
 
 const CollaborationTabLabel = memo(function CollaborationTabLabel({ label }: { label: string }) {
@@ -164,6 +215,16 @@ export function DesktopViewNavigation({ view, action, searchAction, menuActions 
   )
   const navigation = useRef<HTMLDivElement>(null)
   const stripRef = useRef<HTMLDivElement>(null)
+  const [menu, setMenu] = useState<SidebarMenuTarget | null>(null)
+  const openTabMenu = (
+    event: SyntheticEvent<HTMLElement, MouseEvent | KeyboardEvent>,
+    view: SidebarView,
+    label: string
+  ) => {
+    if (!supportsRead(view)) return
+    const target = workspaceTabMenuTarget(event.nativeEvent, event.currentTarget)
+    if (target) setMenu({ ...target, view, label })
+  }
   const observeNavigation = useCallback((strip: HTMLDivElement | null) => {
     stripRef.current = strip
     if (!strip) return
@@ -228,7 +289,20 @@ export function DesktopViewNavigation({ view, action, searchAction, menuActions 
           data-testid="desktop-sidebar-header-actions"
         >
           {searchAction}
-          <SidebarTools placement="menu" view={view ?? 'task'} menuActions={menuActions} />
+          <SidebarTools
+            placement="menu"
+            view={view ?? 'task'}
+            menuActions={
+              supportsRead(view)
+                ? close => (
+                    <>
+                      <SidebarReadAction view={view} close={close} />
+                      {menuActions?.(close)}
+                    </>
+                  )
+                : menuActions
+            }
+          />
         </div>
       </div>
       <TabsRoot
@@ -251,6 +325,8 @@ export function DesktopViewNavigation({ view, action, searchAction, menuActions 
               appearance="surface"
               key={value}
               value={value}
+              onContextMenu={event => openTabMenu(event, value, label)}
+              onKeyDown={event => openTabMenu(event, value, label)}
               onPointerEnter={() => preloadWorkspaceView(value)}
               onFocus={() => preloadWorkspaceView(value)}
               type="button"
@@ -282,6 +358,7 @@ export function DesktopViewNavigation({ view, action, searchAction, menuActions 
           <PendingViewTab tabId={workspaceTabForId(workspace.tabs, INTERACTIONS_TAB_ID)?.id} />
         </TabsList>
       </TabsRoot>
+      {menu && <SidebarReadAction view={menu.view} target={menu} close={() => setMenu(null)} />}
       {action && <div className="sidebar-action-row">{action}</div>}
     </div>
   )

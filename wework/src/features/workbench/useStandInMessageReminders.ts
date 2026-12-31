@@ -157,5 +157,9 @@ export function useStandInMessageReminders(
     [directory, direct, owner, tabs]
   )
   const standInUnreadCount = useSyncExternalStore(observeDirectory, directory.getSnapshot)
-  return { unreadMessageCounts, standInUnreadCount }
+  const markAllStandInRead = useCallback(
+    () => store.markManyRead(directory.unreadAddresses()),
+    [store, directory]
+  )
+  return { unreadMessageCounts, standInUnreadCount, markAllStandInRead }
 }

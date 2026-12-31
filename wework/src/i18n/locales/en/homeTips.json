@@ -1391,6 +1391,11 @@
       "id": "quoteAssistantMessage",
       "module": "assistants",
       "text": "In an assistant chat, select a sentence and choose Quote selection. The author and sentence appear above the composer so you can ask a follow-up."
+    },
+    {
+      "id": "sidebarMarkAllRead",
+      "module": "sidebar",
+      "text": "Right-click Task or Assistants in the sidebar and choose Mark all read. You stay on the same page and keep the other tab’s unread items."
     }
   ]
 }
