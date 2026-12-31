@@ -353,15 +353,18 @@ struct ActiveCodexTurn {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CodexResponseValueOrigin {
     Final,
+    Unphased,
     ProcessFallback,
     Empty,
 }
 
 impl CodexResponseValueOrigin {
-    pub(crate) fn as_str(self) -> &'static str {
+    pub(crate) fn for_event(self, request: &ExecutionRequest) -> &'static str {
         match self {
             Self::Final => "final",
-            Self::ProcessFallback => "process_fallback",
+            // Legacy Issue replies have no phase. Other consumers retain the original wire value.
+            Self::Unphased if collaboration::is_public_issue_request(request) => "final",
+            Self::Unphased | Self::ProcessFallback => "process_fallback",
             Self::Empty => "empty",
         }
     }

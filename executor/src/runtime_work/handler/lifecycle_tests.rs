@@ -358,6 +358,45 @@ fn native_completion_publishes_full_result_once_without_an_rpc_callback() {
 }
 
 #[test]
+fn native_issue_completion_keeps_the_started_phase_across_unphased_snapshots() {
+    let (mut handler, root, mut request) = setup("native-issue-started-phase");
+    request
+        .extra
+        .insert("origin".into(), json!({"type":"board_task"}));
+    handler.register_thread_event_route("thread-1", "task-1".into(), request, false);
+    let (sender, mut events) = broadcast::channel(32);
+    handler.event_tx = Some(sender);
+    for (turn, phase, expected) in [
+        ("turn-1", Some("commentary"), "process_fallback"),
+        ("turn-2", None, "final"),
+    ] {
+        handler.route_codex_notification(notification("turn/started", turn));
+        handler.route_codex_notification(json!({"method":"item/started","params":{
+            "threadId":"thread-1","turnId":turn,
+            "item":{"type":"agentMessage","id":"item","phase":phase,"text":""}
+        }}));
+        for delta in ["Check", "ing"] {
+            handler.route_codex_notification(json!({"method":"item/agentMessage/delta","params":{
+                "threadId":"thread-1","turnId":turn,"itemId":"item","delta":delta
+            }}));
+        }
+        let item = json!({"type":"agentMessage","id":"item","text":"Checking"});
+        handler.route_codex_notification(json!({"method":"item/completed","params":{
+            "threadId":"thread-1","turnId":turn,"item":item
+        }}));
+        let mut completed = notification("turn/completed", turn);
+        completed["params"]["turn"]["items"] = json!([item]);
+        handler.route_codex_notification(completed);
+        let terminal = std::iter::from_fn(|| events.try_recv().ok())
+            .find(|event| event["event"] == "response.completed")
+            .unwrap();
+        assert_eq!(terminal["payload"]["data"]["value"], "Checking");
+        assert_eq!(terminal["payload"]["data"]["valueOrigin"], expected);
+    }
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
 fn native_child_output_uses_its_parent_turn_before_rpc_binding() {
     let (mut handler, root, _) = setup("native-child-before-rpc-binding");
     let (sender, mut events) = broadcast::channel(32);

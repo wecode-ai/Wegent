@@ -11,6 +11,17 @@ fn issue_origin(request: &ExecutionRequest) -> Option<&Value> {
     })
 }
 
+pub(super) fn is_public_issue_request(request: &ExecutionRequest) -> bool {
+    issue_origin(request).is_some_and(|origin| {
+        origin["publicConversation"] != false
+            && (origin["type"] != "project_automation" || !origin["loopItemId"].is_null())
+            && request
+                .extra
+                .get("conversationContext")
+                .is_none_or(Value::is_null)
+    })
+}
+
 pub(super) fn is_project_collaboration_agent(request: &ExecutionRequest) -> bool {
     issue_origin(request).is_some_and(|origin| {
         matches!(origin["dispatchRole"].as_str(), Some("manager" | "member"))

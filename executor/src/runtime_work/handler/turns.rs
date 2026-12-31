@@ -5194,7 +5194,7 @@ impl RuntimeWorkRpcHandler {
             .as_ref()
             .map(|turn| &turn.outcome)
             .map_err(String::as_str);
-        let settlement = TurnSettlement::from_outcome(outcome);
+        let settlement = TurnSettlement::from_codex(result.as_ref().map_err(String::as_str));
         self.record_project_router_assessment(request, outcome);
         let Some(settlement) = settlement else { return };
         match result {
@@ -5284,7 +5284,7 @@ impl RuntimeWorkRpcHandler {
                         &event_request,
                         json!({
                             "value": content,
-                            "valueOrigin": response_value_origin.as_str(),
+                            "valueOrigin": response_value_origin.for_event(&event_request),
                             "turnId": active_turn.map(|turn| &turn.turn_id),
                             "itemId": response_item_id,
                             "startedAt": turn.started_at_ms,

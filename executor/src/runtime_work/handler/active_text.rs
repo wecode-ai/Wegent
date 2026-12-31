@@ -43,6 +43,9 @@ impl RuntimeWorkRpcHandler {
             transcript.unfinished_response_id = Some(item_id.clone());
         }
         if let Some(existing) = transcript.item_mut(&item_id) {
+            if params.get("phase").is_some() || params.get("channel").is_some() {
+                crate::codex_phase::inherit_agent_message_phase(existing, params);
+            }
             if let Some(object) = existing.as_object_mut() {
                 match object.entry("text").or_insert_with(|| json!("")) {
                     Value::String(text) => text.push_str(&delta),
@@ -52,13 +55,15 @@ impl RuntimeWorkRpcHandler {
             }
             return;
         }
-        let item = json!({
+        let mut item = json!({
             "id": item_id,
             "type": text_item_type,
             "text": delta,
             "status": "inProgress",
+            "lifecycleCompleted": false,
             "createdAt": now_ms(),
         });
+        crate::codex_phase::inherit_agent_message_phase(&mut item, params);
         transcript.push_item(item_id, item);
     }
 }

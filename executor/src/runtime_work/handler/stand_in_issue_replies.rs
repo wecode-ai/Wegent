@@ -263,9 +263,12 @@ impl RuntimeWorkRpcHandler {
             }
             _ => return,
         };
-        let Some((true, stand_in, unprompted)) = self.store.read_task(task, |link| {
-            let eligible = is_public_issue_origin(&link.runtime_handle["origin"])
-                && !super::super::util::stored_private_discussion(&link.runtime_handle)
+        let Some((eligible, stand_in, unprompted, local)) = self.store.read_task(task, |link| {
+            let public = is_public_issue_origin(&link.runtime_handle["origin"])
+                && !super::super::util::stored_private_discussion(&link.runtime_handle);
+            let local = link.runtime_handle["origin"]["projectStore"] == "local"
+                && notification.method == "item/completed";
+            let current = (public || local)
                 && crate::runtime_work::lifecycle::native_execution_state(link).is_none_or(
                     |state| {
                         state.latest_turn_id == codex_notification_turn_id(message)
@@ -275,13 +278,20 @@ impl RuntimeWorkRpcHandler {
                     },
                 );
             (
-                eligible,
+                public && current,
                 link.runtime_handle["origin"]["initiatedBy"] == "stand_in",
                 link.runtime_handle["standInPublicTurn"]["triggerCommentId"].is_null(),
+                local && current,
             )
         }) else {
             return;
         };
+        if local {
+            self.project_local_issue_reply(task, message, item);
+        }
+        if !eligible {
+            return;
+        }
         if notification.method == "turn/started" {
             let trigger_comment_id = self
                 .active_local_executions
@@ -413,6 +423,32 @@ impl RuntimeWorkRpcHandler {
             return;
         }
         self.sync_public_issue_replies(task);
+    }
+
+    fn project_local_issue_reply(&self, task: &str, message: &CodexNotification, item: &Value) {
+        let Some(text) = item["text"].as_str().filter(|text| !text.trim().is_empty()) else {
+            return;
+        };
+        let Some((thread, turn)) =
+            codex_notification_thread_id(message).zip(codex_notification_turn_id(message))
+        else {
+            return;
+        };
+        // Use the privacy of the originating turn even if a follow-up is already admitted.
+        let private = self
+            .active_codex_transcript_items
+            .lock()
+            .ok()
+            .and_then(|items| {
+                let active = items.get(task)?;
+                (active.thread_id == thread
+                    && active.turn_id == turn
+                    && active.item(item["id"].as_str()?).is_some())
+                .then_some(active.private_discussion)
+            });
+        if let Some(private) = private {
+            self.project_queue_progress(task, text, private);
+        }
     }
 
     pub(super) fn sync_public_issue_replies(&self, task: &str) {

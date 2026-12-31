@@ -635,6 +635,16 @@ fn public_issue_replies_are_distinct_durable_messages_not_turn_aggregates() {
         json!({"method":"item/started","params":{"threadId":"parent","turnId":"turn",
             "item":{"id":"Tracked","type":"agentMessage","phase":"commentary"}}}),
     );
+    for delta in ["Tra", "cked"] {
+        mapper.lock().unwrap().map(
+            &None,
+            "mac",
+            "issue-chat",
+            &ExecutionRequest::default(),
+            json!({"method":"item/agentMessage/delta","params":{"threadId":"parent",
+                "turnId":"turn","itemId":"Tracked","delta":delta}}),
+        );
+    }
     for id in ["Tracked", "Received"] {
         handler.persist_public_issue_reply_for_request(
             "issue-chat",

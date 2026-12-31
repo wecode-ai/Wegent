@@ -54,7 +54,8 @@ Reconnect and restart may redeliver the same event. Execution and publication re
 project authority, role connection and original assignment or mention.
 Execution reuses stand-in chat dispatch and native subagents. Final replies from the public Issue's root thread enter the durable outbox
 and become separate idempotent comments. The Executor uses the phase observed at message start when completion omits it.
-Messages with no known phase retain their existing behavior. `commentary` stays in the task conversation and is never posted automatically.
+Legacy messages with no known phase are eligible for publication only after completion. `commentary` stays in the task conversation and is never posted automatically.
+The same rules apply to local project execution comments. A turn with only process messages updates execution status without publishing the last progress message as a result.
 Explicit comments and assignment receipts keep their own publication flows.
 Reasoning, tools, raw child output and private conversations are never published. Comments expose no private Runtime address and
 use `comment_only` to prevent ordinary execution loops. Busy follow-up wakeups remain durably queued while the composer stays available.
