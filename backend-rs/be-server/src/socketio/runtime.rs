@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Instant;
 
 use brz_socket_io::Server;
+use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::mpsc;
 
@@ -62,12 +63,46 @@ pub(crate) const DEVICE_COMMAND_ACK_LIMITS: DeviceCommandAckLimits = DeviceComma
 /// half. The socket runtime owns them, so a stopped gateway can be released.
 static LOCAL_EMITTERS: Mutex<Weak<SocketEmitters>> = Mutex::new(Weak::new());
 
-pub(crate) fn disconnect_executor(sid: &str) -> bool {
-    let emitters = LOCAL_EMITTERS
+pub(crate) fn local_emitters() -> Option<Arc<SocketEmitters>> {
+    LOCAL_EMITTERS
         .lock()
         .expect("local emitters lock")
-        .upgrade();
-    emitters.is_some_and(|e| e.disconnect_executor(sid))
+        .upgrade()
+}
+
+pub(crate) fn disconnect_executor(sid: &str) -> bool {
+    local_emitters().is_some_and(|e| e.disconnect_executor(sid))
+}
+
+pub(crate) struct BotAccessNotifications(pub Option<brz_redis::RedisService>);
+
+#[derive(Deserialize)]
+struct DelegatedDisconnect<'a> {
+    host_id: &'a str,
+    actor_id: i32,
+    target_id: i32,
+}
+
+#[async_trait::async_trait]
+impl wegent_backend_users::state::BotAccessNotifier for BotAccessNotifications {
+    async fn revoked(&self, actor_id: i32, target_id: i32) {
+        use crate::socketio_emit::{SOCKETIO_CHANNEL, host_id};
+        use brz_redis::Redis as _;
+
+        if let Some(emitters) = local_emitters() {
+            emitters.disconnect_impersonation(actor_id, target_id);
+        }
+        // One grant can have live sockets on several gateways at the same time.
+        if let Some(redis) = &self.0 {
+            let message = serde_json::json!({
+                "method": "disconnect", "host_id": host_id(),
+                "actor_id": actor_id, "target_id": target_id,
+            });
+            if let Err(error) = redis.publish(SOCKETIO_CHANNEL, message.to_string()).await {
+                tracing::error!(%error, actor_id, target_id, "delegated disconnect publish failed");
+            }
+        }
+    }
 }
 
 /// Registers the process emitters for local first delivery.
@@ -86,11 +121,7 @@ pub(crate) async fn deliver_local_emit(
     skip_sid: Option<&str>,
     payload: &Value,
 ) {
-    let emitters = LOCAL_EMITTERS
-        .lock()
-        .expect("local emitters lock")
-        .upgrade();
-    let Some(emitters) = emitters else {
+    let Some(emitters) = local_emitters() else {
         return;
     };
     let args = [payload.clone()];
@@ -331,7 +362,8 @@ impl SocketRuntime {
                     Arc::downgrade(&state.completion_hooks().mutations.views),
                 ))),
             )
-            .map_err(|error| -> BoxError { format!("Socket.IO emitters: {error}").into() })?,
+            .map_err(|error| -> BoxError { format!("Socket.IO emitters: {error}").into() })?
+            .with_stalled_cleanup(super::handlers::stalled_cleanup(state, self)),
         );
         let (history_sender, history_accounts) =
             mpsc::channel(wegent_plugin_runtime::BuiltinHistoryQueue::CAPACITY);
@@ -453,9 +485,15 @@ impl SocketRuntime {
         let emit_jobs = self.emit_jobs.clone();
         let in_flight = self.in_flight.get().cloned();
         Arc::new(move |message: Value| {
-            if message["method"] == "disconnect" && message["namespace"] == EXECUTOR_NAMESPACE {
-                if let Some(sid) = message["sid"].as_str() {
-                    emitters.disconnect_executor(sid);
+            if message["method"] == "disconnect" {
+                if message["namespace"] == EXECUTOR_NAMESPACE {
+                    if let Some(sid) = message["sid"].as_str() {
+                        emitters.disconnect_executor(sid);
+                    }
+                } else if let Ok(revoked) = DelegatedDisconnect::deserialize(&message)
+                    && !crate::socketio_emit::is_local_host(revoked.host_id)
+                {
+                    emitters.disconnect_impersonation(revoked.actor_id, revoked.target_id);
                 }
                 return;
             }

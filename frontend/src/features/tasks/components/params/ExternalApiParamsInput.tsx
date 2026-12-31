@@ -4,17 +4,18 @@
 
 'use client'
 
-import React, { useState, useEffect, useCallback } from 'react'
+import React, { useState, useEffect, useCallback, useMemo } from 'react'
 import { Label } from '@/components/ui/label'
 import { Button } from '@/components/ui/button'
 import { teamApis } from '@/apis/team'
+import { accountDraftKey } from '@/apis/user'
 import {
   Accordion,
   AccordionContent,
   AccordionItem,
   AccordionTrigger,
 } from '@/components/ui/accordion'
-import { useTranslation } from 'react-i18next'
+import { useTranslation } from '@/hooks/useTranslation'
 import { Loader2, RefreshCw } from 'lucide-react'
 
 interface ExternalApiParamsInputProps {
@@ -112,7 +113,8 @@ export default function ExternalApiParamsInput({
   onAppModeChange,
   initialParams = {},
 }: ExternalApiParamsInputProps) {
-  const { t } = useTranslation()
+  const { t } = useTranslation('common')
+  const userValuesCacheKey = useMemo(() => accountDraftKey(`team_${teamId}_params`), [teamId])
   const [isLoading, setIsLoading] = useState(false)
   const [isRefreshing, setIsRefreshing] = useState(false)
   const [paramFields, setParamFields] = useState<ParameterField[]>([])
@@ -138,7 +140,6 @@ export default function ExternalApiParamsInput({
           }
 
           // Load user input values from localStorage
-          const userValuesCacheKey = `team_${teamId}_params`
           let cachedParams: Record<string, string> = {}
           try {
             const cached = localStorage.getItem(userValuesCacheKey)
@@ -190,7 +191,6 @@ export default function ExternalApiParamsInput({
           }
 
           // Load user input values from localStorage
-          const userValuesCacheKey = `team_${teamId}_params`
           let cachedParams: Record<string, string> = {}
           try {
             const cached = localStorage.getItem(userValuesCacheKey)
@@ -237,7 +237,7 @@ export default function ExternalApiParamsInput({
         setIsRefreshing(false)
       }
     },
-    [teamId, initialParams, onParamsChange, onAppModeChange, t]
+    [teamId, userValuesCacheKey, initialParams, onParamsChange, onAppModeChange, t]
   )
 
   // Handle refresh button click
@@ -283,9 +283,8 @@ export default function ExternalApiParamsInput({
     onParamsChange(newValues)
 
     // Save to localStorage for this team
-    const cacheKey = `team_${teamId}_params`
     try {
-      localStorage.setItem(cacheKey, JSON.stringify(newValues))
+      localStorage.setItem(userValuesCacheKey, JSON.stringify(newValues))
     } catch (e) {
       console.error('Failed to save params to localStorage:', e)
     }

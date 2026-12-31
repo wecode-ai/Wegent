@@ -173,7 +173,7 @@ async fn preview(
 async fn consent(
     #[inject(mysql)] mysql: &MysqlService,
     #[inject(redis)] redis: &Option<RedisService>,
-    #[auth] user: SessionUser,
+    #[auth] user: wegent_identity::auth::DirectAccountSession,
     id: String,
     decision: String,
 ) -> Result<HttpResponse<Value>> {

@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { signInDesktopCloud, disconnectDesktopCloud } from './desktop-cloud-login.mjs'
 import { DESKTOP_CONTROL_DELIVERY_TIMEOUT_MS, DESKTOP_CONTROL_RESULT_GRACE_MS } from './shared.mjs'
-import { until } from './plugin-regression-fixture.mjs'
+import { pluginApi, testId, until } from './plugin-regression-fixture.mjs'
 import { withNativePluginDecision } from './native-plugin-approval.mjs'
 import { invokeLocalHost } from './runtime-request.mjs'
 
@@ -101,6 +102,71 @@ export async function verifyRealCloudCredentials({
     'Signing back in to the same cloud must preserve the device identity'
   )
   await disconnectDesktopCloud(control)
+}
+
+export async function verifyBotImpersonation(control, cloud, owner) {
+  assert.equal(owner.role, 'user', 'A regular account must be able to create its own bot')
+  const click = selector => control.command('clickWhenEnabled', selector, { visible: true })
+  const wait = (id, text) => control.command('waitFor', testId(id), { visible: true, text })
+  const name = `e2ebot-${randomUUID().slice(0, 8)}`
+  await control.command('navigate', 'body', { value: '/' })
+  await wait('desktop-sidebar-account', owner.user_name)
+  await click(testId('settings-button'))
+  await click(testId('impersonation-menu-button'))
+  await wait('bot-account-name')
+  await wait('bot-account-owner', owner.user_name)
+  assert.equal(
+    Number(
+      await control.command(
+        'getElementCount',
+        '[data-testid^="bot-owner-"], [data-testid="impersonation-search"]'
+      )
+    ),
+    0,
+    'A regular account must not be offered owner selection or user search'
+  )
+  await control.command('fill', testId('bot-account-name'), { value: name })
+  await click(testId('bot-account-create'))
+  await wait('impersonation-created', name)
+
+  const { items } = await pluginApi(cloud, '/users/impersonation-targets')
+  assert.equal(items.length, 1, 'A fresh owner must only see its own bot')
+  const [bot] = items
+  assert.equal(bot.user_name, name)
+  assert.equal(bot.auth_source, 'bot')
+  assert.equal(bot.owner_id, owner.id)
+  await click(`${testId('impersonation-created')} ${testId(`impersonate-user-${bot.id}`)}`)
+  const banner = await wait('impersonation-banner', name)
+  assert.ok(banner.includes(owner.user_name), 'The return account must remain visible')
+  await wait('desktop-sidebar-account', name)
+
+  // A local task can still resolve a device folder under the temporary identity.
+  await click(testId('project-work-button'))
+  await click(testId('add-local-project-option'))
+  await control.command('waitFor', testId('confirm-device-folder-picker-button') + ':enabled', {
+    visible: true,
+  })
+  await click(testId('cancel-device-folder-picker-button'))
+  await control.command('waitFor', testId('device-folder-path-input'), { visible: false })
+
+  // An unavailable Wegent entry opens the connection dialog instead of the embedded tab.
+  await click(testId('workspace-tab-add'))
+  await click(testId('workspace-tab-add-agent'))
+  await wait('app-iframe-wegent')
+  await control.command(
+    'waitFor',
+    `${testId('app-iframe-wegent')}[data-embedded-browser-label^="app-wegent-temporary:"]:not([data-src])`,
+    { visible: true }
+  )
+  const tabId = await control.command('getAttribute', testId('app-iframe-wegent'), {
+    value: 'data-workspace-tab-id',
+  })
+  assert.ok(tabId, 'The embedded Wegent view must belong to an open workspace tab')
+  await click(testId(`workspace-tab-close-${tabId}`))
+  await wait('desktop-sidebar-account', name)
+  await click(testId('impersonation-exit'))
+  await control.command('waitFor', testId('impersonation-banner'), { visible: false })
+  await wait('desktop-sidebar-account', owner.user_name)
 }
 
 export async function verifyNativePluginAdmission({

@@ -135,6 +135,31 @@ describe('default workbench project-space services', () => {
     expect(services.projectChatClient).not.toBe(mocks.backendServices.projectChatClient)
   })
 
+  test.each([true, false])(
+    'keeps local projects available during impersonation (local-first %s)',
+    localFirst => {
+      vi.mocked(isLocalFirstAppRuntime).mockReturnValue(localFirst)
+      const services = createDefaultWorkbenchServices({
+        isConnected: true,
+        impersonating: true,
+        backendUrl: 'https://backend.example.com',
+        apiBaseUrl: 'https://backend.example.com/api',
+        socketBaseUrl: 'https://backend.example.com',
+        socketPath: '/socket.io',
+        getToken: () => 'token',
+        user: { id: 2, user_name: 'bot', email: '' },
+      })
+      expect(services.projectSpaceApis?.defaultLocation).toBe('cloud')
+      expect(services.projectSpaceApis?.local).toBe(mocks.localDeliveryApi)
+      if (!localFirst) {
+        expect(services.localParticipationIdentity).toBe(
+          mocks.localServices.localParticipationIdentity
+        )
+        expect(services.localProjectChatClient).toBe(mocks.localServices.localProjectChatClient)
+      }
+    }
+  )
+
   test('rejects a connected cloud runtime without authenticated user identity', () => {
     vi.mocked(isLocalFirstAppRuntime).mockReturnValue(true)
 

@@ -61,6 +61,11 @@ pub trait LifecycleEffects: Send + Sync {
         display_name: String,
     );
 
+    fn join_device_rooms(
+        &self,
+        socket_id: &str,
+        rooms: [String; 2],
+    ) -> Result<(), brz_socket_io::ClientError>;
     fn registered(&self, user_id: i64, route_id: &str);
     fn enqueue_plugin_removal(&self, user_id: i64, route_id: &str);
     fn heartbeat_completed(&self, user_id: i64, route_id: String, runtime_auth_missing: bool);

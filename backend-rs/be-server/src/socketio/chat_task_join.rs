@@ -238,7 +238,10 @@ pub async fn join_task(
         })
         .expect("a task:join acknowledgement serializes"),
     };
-    Ok(Reply::payload(ack).join(room))
+    runtime
+        .emitters()
+        .join_rooms(CHAT_NAMESPACE, socket_id, [room])?;
+    Ok(Reply::payload(ack))
 }
 
 /// `task:join`'s access probe statements in Source order:

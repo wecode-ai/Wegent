@@ -150,7 +150,11 @@ body {
 
   /* Smart height that works on both mobile and desktop */
   .smart-h-screen {
-    height: min(100vh, 100dvh);
+    height: calc(min(100vh, 100dvh) - var(--account-banner-height, 0px));
+  }
+
+  body:has([data-impersonating]) {
+    --account-banner-height: 2.75rem;
   }
 
   /* Touch-friendly optimizations */
