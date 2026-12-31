@@ -17,7 +17,11 @@ import { StandInQuoteActions, StandInQuotePreview } from '@/features/todo/StandI
 import { useMessageQuoteDraft } from '@/features/todo/standInMessageQuote'
 import { approvalQueueView, readApprovalAttachment } from '@/features/todo/standInExternalApproval'
 import { sendTemporaryConversationMessage } from './temporaryChatConversationSend'
-import { sendTemporaryChatMessage, temporaryChatRequiresText } from './temporaryChatSend'
+import {
+  createTemporaryChatDraftRevision,
+  sendTemporaryChatMessage,
+  temporaryChatRequiresText,
+} from './temporaryChatSend'
 import { ImageEditProvider } from '@/components/chat/image-preview/ImageEditContext'
 import { useImageEditSubmission } from '../useImageEditSubmission'
 import type { RuntimePaneSendOptions } from '../workbenchPaneSessionTypes'
@@ -1104,6 +1108,11 @@ export function TemporaryChatPanel({
   const quoteScope =
     isAssistantView && address && !readOnly ? `${instanceId}:${address.taskId}` : null
   const { quoteDraft, quoteSource } = useMessageQuoteDraft(projectChat.draftStore, quoteScope)
+  const readDraftRevision = createTemporaryChatDraftRevision(
+    sessionCommands,
+    quoteDraft,
+    attachmentSelection.getSnapshot
+  )
   const quotePreview = quoteDraft && quoteSource !== '' && (
     <StandInQuotePreview draft={quoteDraft} source={quoteSource} editor={assistantEditor} />
   )
@@ -1179,6 +1188,7 @@ export function TemporaryChatPanel({
         setAcceptedSourceMessageIds,
         takeExternalApproval: externalDelivery.take,
         quoteDraft,
+        readDraftRevision,
         onValidatedSubmit: () => {
           releaseFocus()
           if (isAssistantView && address) remindOnUse?.(address.deviceId)
@@ -1646,7 +1656,7 @@ export function TemporaryChatPanel({
                 <ComposerCatalogContext.Provider value={composerCatalog}>
                   <BufferedChatInput
                     inputRef={isAssistantView ? assistantEditor : undefined}
-                    readDraftRevision={quoteDraft?.revision}
+                    readDraftRevision={readDraftRevision}
                     predictionAddress={showAssistantWaiting ? null : address}
                     value={input}
                     replaceDraftKey={replaceDraftKey}

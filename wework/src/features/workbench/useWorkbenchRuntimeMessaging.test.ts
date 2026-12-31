@@ -1,7 +1,11 @@
 import i18n from '@/i18n'
+import { createBufferedComposerModel } from '@/components/layout/bufferedComposerModel'
 import { createPaneSubmissionCommands } from '@/components/layout/workbenchPaneSubmissionCommands'
 import { createPaneQueueGoalCommands } from '@/components/layout/workbenchPaneQueueGoalCommands'
-import { sendTemporaryChatMessage } from '@/components/layout/workspace-panels/temporaryChatSend'
+import {
+  createTemporaryChatDraftRevision,
+  sendTemporaryChatMessage,
+} from '@/components/layout/workspace-panels/temporaryChatSend'
 import { createTemporaryChatSession } from '@/components/layout/workspace-panels/temporaryChatSession'
 import {
   encodeMessageQuote,
@@ -77,6 +81,7 @@ test('queues saved image comments in a temporary chat and restores them as attac
     captureAttachmentsForScope: () => [image],
     canSendWithCurrentModel: () => true,
     sessionCommands: { isCurrent: () => true, getDraftEditVersion: () => 0 },
+    readDraftRevision: () => 0,
     setError: vi.fn(),
     setInput: vi.fn(),
     setTrialGuide: vi.fn(),
@@ -161,6 +166,7 @@ function temporarySendContext({
     setAddress: vi.fn(),
     setGoalDraftActive: vi.fn(),
     setAcceptedSourceMessageIds: vi.fn(),
+    readDraftRevision: () => 0,
     sessionCommands: {
       isCurrent: () => true,
       markCreatedAddress: vi.fn(),
@@ -525,7 +531,7 @@ test.each([
     context.nativeConversation = true
     context.address = null
     context.setInput = setInput
-    context.sessionCommands.getDraftEditVersion = () => draftEditVersion
+    context.readDraftRevision = () => draftEditVersion
     context.createTask = vi.fn(async () => {
       if (newer) draftEditVersion += 1
       return false
@@ -551,6 +557,7 @@ function assistantQuoteContext(draft: ReturnType<typeof createMessageQuoteDraft>
   context.nativeConversation = true
   context.isAssistantView = true
   context.quoteDraft = draft
+  context.readDraftRevision = draft.revision
   context.conversationQueue = new RuntimeConversationQueue()
   context.queuePort = {
     lifecycle: () => 0,
@@ -564,8 +571,7 @@ function assistantQuoteContext(draft: ReturnType<typeof createMessageQuoteDraft>
   return context
 }
 
-test('a pending quote follows its conversation across remounts and respects replacement', async () => {
-  const owner = createScopedDraftStore()
+function installQuoteWorkers() {
   const workers: QuoteWorker[] = []
   class QuoteWorker {
     onmessage?: (event: { data: string }) => void
@@ -576,6 +582,12 @@ test('a pending quote follows its conversation across remounts and respects repl
     terminate() {}
   }
   vi.stubGlobal('Worker', QuoteWorker)
+  return workers
+}
+
+test('a pending quote follows its conversation across remounts and respects replacement', async () => {
+  const owner = createScopedDraftStore()
+  const workers = installQuoteWorkers()
   try {
     const first = createMessageQuoteDraft(owner, 'chat')
     const unsubscribe = first.subscribe(() => {})
@@ -630,10 +642,76 @@ test('a pending quote follows its conversation across remounts and respects repl
     expect(delivered).toHaveLength(1)
     expect(context.setInput).toHaveBeenLastCalledWith('Do not send without the quote')
     expect(reopened.read()).toEqual({ error: 'failed' })
+    expect(context.conversationQueue.getSnapshot()).toEqual([])
   } finally {
     vi.unstubAllGlobals()
   }
 })
+
+test.for([
+  { failure: 'preparation', edit: 'text' },
+  { failure: 'delivery', edit: 'text' },
+  { failure: 'preparation', edit: 'attachment' },
+])(
+  'a late quote $failure failure preserves the remounted editor’s new $edit',
+  async ({ failure, edit }, { onTestFinished }) => {
+    const workers = installQuoteWorkers()
+    onTestFinished(() => vi.unstubAllGlobals())
+    const owner = createScopedDraftStore()
+    const draft = createMessageQuoteDraft(owner, 'chat')
+    draft.quote({ author: 'assistant', format: 'markdown', content: '**Hello**' })
+    const context = assistantQuoteContext(draft)
+    context.sendConversationMessage = async () => ({ sent: false, error: 'Offline' })
+    const image = attachment()
+    const newer = attachment({ id: -2, filename: 'newer.png', local_path: '/tmp/newer.png' })
+    const { result } = renderHook(() => useWorkbenchAttachments({ scopeKey: context.instanceId }))
+    act(() => result.current.addExistingAttachment(image))
+    context.captureAttachmentsForScope = result.current.captureAttachmentsForScope
+    context.sideChatProjectChat = result.current
+    context.setInput = value =>
+      owner.write('reply', typeof value === 'string' ? value : value(owner.read('reply').value))
+    let edits = 0
+    context.sessionCommands.getDraftEditVersion = () => edits
+    context.readDraftRevision = createTemporaryChatDraftRevision(
+      context.sessionCommands,
+      draft,
+      result.current.getSnapshot
+    )
+    const editor = () =>
+      createBufferedComposerModel({
+        value: owner.read('reply').value,
+        clearOnSubmit: true,
+        readDraftRevision: context.readDraftRevision,
+        onDraftEdit: () => edits++,
+        onChange: context.setInput,
+        onSubmit: value => sendTemporaryChatMessage(context, value),
+      })
+    const original = editor()
+    const unmount = original.subscribe(() => {})
+    let pending: ReturnType<typeof original.handleSubmit>
+    act(() => {
+      pending = original.handleSubmit('Earlier reply')
+    })
+    unmount()
+    const current = editor()
+    const flush = current.subscribe(() => {})
+    if (edit === 'text') current.setDraft('Newer draft')
+    else act(() => result.current.addExistingAttachment(newer))
+    flush()
+    const source = encodeMessageQuote('assistant', 'Hello')
+    if (failure === 'preparation') workers[0].onerror?.()
+    else workers[0].onmessage?.({ data: source })
+    await act(async () => {
+      await pending
+    })
+    expect(owner.read('reply').value).toBe(edit === 'text' ? 'Newer draft' : '')
+    const content = failure === 'preparation' ? 'Earlier reply' : source + '\n\nEarlier reply'
+    expect(context.conversationQueue.getSnapshot()).toMatchObject([
+      { content, status: 'failed', attachments: [image] },
+    ])
+    expect(result.current.attachments).toEqual(edit === 'attachment' ? [newer] : [])
+  }
+)
 
 test('keeps quoted commands inert and restores only an unchanged assistant quote', async () => {
   const owner = createScopedDraftStore()
