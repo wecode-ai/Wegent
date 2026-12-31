@@ -366,23 +366,10 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
     String(props.activeProjectRef?.projectId) === DEFAULT_WORK_ITEM_PROJECT_ID
       ? null
       : (props.activeProjectRef ?? null)
-  const [navigationOwner, setNavigationOwner] = useState(() => ({
+  const createNavigationOwner = () => ({
     scope: templateScope,
-    source: createWeworkPlatformNavigation({
-      api: null,
-      activeProject,
-      focusedItemId: props.focusedItemId,
-      focusedCommentId: props.focusedCommentId,
-      focusedCommentRequestKey: props.focusedCommentRequestKey,
-      onActiveProjectChange: props.onActiveProjectChange,
-      startupActive: props.startupActive,
-    }),
-  }))
-  let currentNavigation = navigationOwner
-  if (navigationOwner.scope !== templateScope) {
-    currentNavigation = {
-      scope: templateScope,
-      source: createWeworkPlatformNavigation({
+    source: createWeworkPlatformNavigation(
+      {
         api: null,
         activeProject,
         focusedItemId: props.focusedItemId,
@@ -390,8 +377,14 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
         focusedCommentRequestKey: props.focusedCommentRequestKey,
         onActiveProjectChange: props.onActiveProjectChange,
         startupActive: props.startupActive,
-      }),
-    }
+      },
+      props.projectContentRoute
+    ),
+  })
+  const [navigationOwner, setNavigationOwner] = useState(createNavigationOwner)
+  let currentNavigation = navigationOwner
+  if (navigationOwner.scope !== templateScope) {
+    currentNavigation = createNavigationOwner()
     setNavigationOwner(currentNavigation)
   }
   const navigation = currentNavigation.source

@@ -1,6 +1,7 @@
 import { track } from '@/telemetry/client'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
-import { WEWORK_OPEN_SCHEME_EVENT } from './schemeEvents'
+import { WEWORK_OPEN_SCHEME_EVENT, type SchemeRequest } from './schemeEvents'
+import { openIndependentPage } from '@/features/workspace-tabs/useOpenSidebarPage'
 import type { CloudConnectionContextValue } from '@/features/cloud-connection/CloudConnectionContext'
 import type { TFunction } from 'i18next'
 import { createHttpClient } from '@/api/http'
@@ -45,24 +46,35 @@ export function createWeworkSchemeService() {
   let generation = 0
   let navigationOrder = 0
   let focusRequest = 0
-  const pendingUrls = new Set<string>()
+  let pendingUrls = new Map<string, SchemeRequest>()
   const openedSchemeIds = new Set<number>()
   let dispose: (() => void) | undefined
   let running = false
   let requested = false
   let previousCloud = ''
   const deferForCloud = (
-    url: string,
+    request: SchemeRequest,
     deferInRenderer: boolean,
     cloud: CloudConnectionContextValue | null
   ) => {
-    if (deferInRenderer) pendingUrls.add(url)
+    if (deferInRenderer)
+      pendingUrls.set(typeof request === 'string' ? request : request.url, request)
     if (input && cloud?.status !== 'restoring' && cloud?.status !== 'connecting')
       navigateWorkspaceTab(input.tabs, 'task', '/settings/connections')
     return false
   }
-  async function open(url: string, deferInRenderer = true): Promise<boolean> {
+  async function open(request: SchemeRequest, deferInRenderer = true): Promise<boolean> {
     if (!input) return false
+    const url = typeof request === 'string' ? request : request.url
+    const navigate = (tabs: WorkspaceTabsContextValue, kind: 'board' | 'task', route: string) => {
+      if (typeof request === 'string') navigateWorkspaceTab(tabs, kind, route)
+      else
+        return openIndependentPage(
+          tabs,
+          { kind, contentRoute: route, title: request.title },
+          request.target
+        )
+    }
     const revision = generation
     let destination = parseWeworkScheme(url)
     if (!destination) return true
@@ -74,7 +86,8 @@ export function createWeworkSchemeService() {
       })
       return true
     }
-    const order = ++navigationOrder
+    // Only in-place navigation supersedes an earlier in-place request.
+    const order = typeof request === 'string' ? ++navigationOrder : undefined
     if (destination.kind === 'interaction') {
       const currentTabs = input.tabs
       const contentRoute = weworkDestinationRoute(destination)
@@ -85,14 +98,14 @@ export function createWeworkSchemeService() {
       const app = resolveDshApp(destination.appId)
       if (!app) {
         if (getDshApps().length === 0) {
-          if (deferInRenderer) pendingUrls.add(url)
+          if (deferInRenderer) pendingUrls.set(url, request)
           return false
         }
         console.warn('[Wework] Rejected an unregistered DSH app deep link')
         return true
       }
       if (app.requiresCloud && (!input.connection?.isConnected || !input.connection.token)) {
-        return deferForCloud(url, deferInRenderer, input.connection)
+        return deferForCloud(request, deferInRenderer, input.connection)
       }
       const contentRoute =
         app.mode === 'native' ? app.path || '/' : `/app/${encodeURIComponent(destination.appId)}`
@@ -128,7 +141,7 @@ export function createWeworkSchemeService() {
         (destination.kind === 'board' && destination.projectStore !== 'local')) &&
       (!cloud?.isConnected || !cloud.token)
     ) {
-      return deferForCloud(url, deferInRenderer, cloud)
+      return deferForCloud(request, deferInRenderer, cloud)
     }
     if (destination.kind === 'personal-issue' && cloud) {
       const client = createHttpClient({
@@ -148,7 +161,7 @@ export function createWeworkSchemeService() {
       )
         return false
       // A superseded native request is consumed so it cannot replay on the next drain.
-      if (order !== navigationOrder) return true
+      if (order !== undefined && order !== navigationOrder) return true
       if (movedProjectId) {
         destination = {
           kind: 'board',
@@ -168,7 +181,7 @@ export function createWeworkSchemeService() {
       const isCurrent = () =>
         input &&
         revision === generation &&
-        order === navigationOrder &&
+        (order === undefined || order === navigationOrder) &&
         input.connection?.user?.id === userId &&
         input.connection?.apiBaseUrl === apiBaseUrl
       const sameConnectivity = () => input?.connection?.isConnected === cloud?.isConnected
@@ -193,7 +206,7 @@ export function createWeworkSchemeService() {
           }).catch(() => null)
           if (!input || !isCurrent()) return true
           if (sameConnectivity() && current?.task?.taskId === taskId) {
-            navigateWorkspaceTab(
+            await navigate(
               input.tabs,
               'task',
               `/stand-in?${new URLSearchParams({ deviceId, userId: String(origin.userId), profileId: roleId ?? '@primary' })}`
@@ -203,7 +216,7 @@ export function createWeworkSchemeService() {
         }
       }
     }
-    navigateWorkspaceTab(
+    await navigate(
       input.tabs,
       destination.kind === 'task' || destination.kind === 'assistant' ? 'task' : 'board',
       weworkDestinationRoute(
@@ -265,9 +278,21 @@ export function createWeworkSchemeService() {
     }
   }
   function retryPendingSchemes() {
-    const pending = [...pendingUrls]
-    pendingUrls.clear()
-    pending.forEach(url => void open(url))
+    const pending = pendingUrls
+    pendingUrls = new Map()
+    const revision = generation
+    // Let the renderer commit each independent tab before opening the next one.
+    const replay = async () => {
+      for (const request of pending.values()) {
+        if (!input || revision !== generation) return
+        if (typeof request === 'string') void open(request)
+        else {
+          await open(request)
+          if (request.target === 'tab') await new Promise(resolve => setTimeout(resolve, 0))
+        }
+      }
+    }
+    void replay()
     void drain()
   }
   return {
@@ -275,7 +300,7 @@ export function createWeworkSchemeService() {
       input = next
       const starting = !dispose
       if (!dispose) {
-        const custom = (event: Event) => void open((event as CustomEvent<string>).detail)
+        const custom = (event: Event) => void open((event as CustomEvent<SchemeRequest>).detail)
         const click = (event: MouseEvent) => {
           const target = event.target instanceof Element ? event.target.closest('a[href]') : null
           const url = target?.getAttribute('href')

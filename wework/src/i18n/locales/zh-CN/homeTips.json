@@ -1320,7 +1320,7 @@
     {
       "id": "openCurrentWorkspaceTab",
       "module": "workbench",
-      "text": "想保留当前页面？在任务、助理或协作中选「更多工具 → 在新标签页中打开」，之后点顶栏标签就能回到该页。"
+      "text": "按住 ⌘（Windows、Linux 用 Ctrl）点击左侧栏的任务、助理、项目或事项即可在新标签页打开。右键还可以选择在新窗口中打开。"
     },
     {
       "id": "openPendingPreview",

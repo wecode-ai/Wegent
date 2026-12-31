@@ -3,6 +3,7 @@ import type { CollaborationPlatformLocation, CollaborationProject } from '@wegen
 import type { WeworkCollaborationPlatformProps } from './weworkCollaborationTypes'
 import { LOCAL_WORKSPACE_ID } from './localWorkspaceApi'
 import { initialLocation, routeProjectLocation } from './weworkCollaborationRuntime'
+import { collaborationEntryLocation } from './collaborationPageRoute'
 import type { LocatedProjectSpace } from './projectSpaceSelection'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 import { getDesktopWindowLabel, isElectronRuntime } from '@/lib/runtime-environment'
@@ -28,12 +29,14 @@ export interface PlatformNavigationInput {
   issueLogin?: boolean
   startupActive: WeworkCollaborationPlatformProps['startupActive']
 }
-export function createWeworkPlatformNavigation(initial: PlatformNavigationInput) {
+export function createWeworkPlatformNavigation(
+  initial: PlatformNavigationInput,
+  entryRoute?: string
+) {
   let snapshot = {
-    location: {
-      ...(routeProjectLocation(initial.activeProject ?? null, initial.focusedItemId ?? null) ??
-        initialLocation),
-    },
+    location:
+      routeProjectLocation(initial.activeProject ?? null, initial.focusedItemId ?? null) ??
+      collaborationEntryLocation(entryRoute),
     personalHomeEntryKey: 0,
     activationRevision: 0,
   }

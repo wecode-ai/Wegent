@@ -1,3 +1,4 @@
+import { WorkspaceMenus } from './WorkspaceTabContextMenu'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
 import {
   resumeHarnessAppTab,
@@ -361,7 +362,9 @@ function WorkspaceTabsSession({ children, ...options }: WorkspaceTabsProviderPro
     <WorkspaceTabActivityContext.Provider value={isWorkspaceTabActive}>
       <WorkspaceTabsSessionContext.Provider value={store}>
         <WorkspaceTabsReaderContext.Provider value={readTabs}>
-          <WorkspaceTabsContext.Provider value={value}>{children}</WorkspaceTabsContext.Provider>
+          <WorkspaceTabsContext.Provider value={value}>
+            <WorkspaceMenus>{children}</WorkspaceMenus>
+          </WorkspaceTabsContext.Provider>
         </WorkspaceTabsReaderContext.Provider>
       </WorkspaceTabsSessionContext.Provider>
     </WorkspaceTabActivityContext.Provider>

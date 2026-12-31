@@ -1131,6 +1131,7 @@
     "workspace_tab_close": "关闭 {{title}}",
     "collaboration_assignment_count": "{{title}} · 协作中分给我的未完成事项共 {{count}} 个",
     "workspace_tab_open_page": "在新标签页中打开",
+    "workspace_tab_move_new_window": "将标签页移到新窗口",
     "workspace_tab_open_new_window": "在新窗口中打开",
     "workspace_tab_main": "主窗口",
     "workspace_tab_return_to_main": "移回主窗口",
