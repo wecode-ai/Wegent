@@ -391,12 +391,23 @@ export function replaceHistoryRow<T>(previous: T[], index: number, row: T) {
 }
 
 function historyView<T>(pages: Pages<T>, length: number): T[] {
+  // Most streaming revisions only expose the tail. Allocate bound traversal
+  // methods once, and only for views that need a full read.
+  let methods: ReturnType<typeof readers<T>> | undefined
   const view: T[] = new Proxy<T[]>([], {
     get(target, key, receiver) {
       if (key === 'length') return length
-      if (Object.hasOwn(methods, key)) return methods[key as keyof typeof methods]
+      if (key === 'at') return Array.prototype.at
       const index = indexOfKey(key)
-      return index >= 0 ? readRow(pages, index) : Reflect.get(target, key, receiver)
+      if (index >= 0) {
+        const tail = pages.suffix[0]
+        if (index === length - 1 && tail && 'rows' in tail)
+          return tail.rows[tail.start + tail.size - 1]
+        return readRow(pages, index)
+      }
+      methods ??= readers(pages, view)
+      if (Object.hasOwn(methods, key)) return methods[key as keyof typeof methods]
+      return Reflect.get(target, key, receiver)
     },
     has(target, key) {
       const index = indexOfKey(key)
@@ -416,7 +427,6 @@ function historyView<T>(pages: Pages<T>, length: number): T[] {
     defineProperty: () => false,
     deleteProperty: () => false,
   })
-  const methods = readers(pages, view)
   snapshots.set(view, pages)
   return view
 }
