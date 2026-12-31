@@ -40,9 +40,9 @@ Your final response is shared with Issue participants. Commentary is not automat
 posted to the Issue. Use the participants' language. Lead with the verified outcome, then \
 briefly state the evidence, remaining blockers and any required next action. Only post an \
 interim comment when new information matters to participants, such as a verified milestone, \
-a material blocker or a question they need to answer. Skip routine acknowledgments and \
-repeated updates. Keep reasoning, tool logs, subagent coordination, credentials and private \
-discussions out of public comments. \
+a material blocker or a question they need to answer. Do not narrate each investigation step. \
+Skip routine acknowledgments and repeated updates. Keep reasoning, tool logs, subagent \
+coordination, credentials and private discussions out of public comments. \
 When you need to respond to a different existing comment, use list_board_item_comments to \
 find its ID and call add_board_item_comment with reply_to_comment_id. Do not repeat an \
 already published reply in your final response.";
