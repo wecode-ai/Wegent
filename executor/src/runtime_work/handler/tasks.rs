@@ -2174,7 +2174,9 @@ impl RuntimeWorkRpcHandler {
                             turn.request.extra.get("providerInstanceId").cloned(),
                         )
                     });
-                let reservation = manager_reply.map(|reply| reply.bind(self)).transpose()?;
+                let reservation = manager_reply
+                    .map(|reply| reply.bind(self, &turn.request.subtask_id))
+                    .transpose()?;
                 let schedule_result = super::dispatch::boxed_rpc(|| {
                     self.schedule_turn(*turn, admission, permission_source)
                 })
@@ -3389,7 +3391,7 @@ impl RuntimeWorkRpcHandler {
             let provider_stopped = matches!(
                 tokio::time::timeout(
                     Duration::from_secs(10),
-                    self.interrupt_codex_active_turn(thread_id),
+                    self.interrupt_codex_active_turn(thread_id, None),
                 )
                 .await,
                 Ok(super::archives::CodexInterruptOutcome::Stopped)
@@ -3456,9 +3458,10 @@ impl RuntimeWorkRpcHandler {
         )
     }
 
-    async fn interrupt_codex_active_turn(
+    pub(super) async fn interrupt_codex_active_turn(
         &self,
         thread_id: &str,
+        expected_turn: Option<&str>,
     ) -> super::archives::CodexInterruptOutcome {
         use super::archives::CodexInterruptOutcome;
         let thread = match self.read_codex_recent_turns(thread_id).await {
@@ -3485,6 +3488,9 @@ impl RuntimeWorkRpcHandler {
                 CodexInterruptOutcome::ReadFailed
             };
         };
+        if expected_turn.is_some_and(|id| id != turn_id) {
+            return CodexInterruptOutcome::StillActive;
+        }
         if let Err(error) = self
             .codex_app_server
             .request(
@@ -4910,11 +4916,12 @@ impl RuntimeWorkRpcHandler {
         let provider_stop = async {
             use super::archives::CodexInterruptOutcome;
             match (is_codex, had_active_local_execution, thread_id.as_deref()) {
-                (true, false, Some(thread_id)) => {
-                    tokio::time::timeout_at(deadline, self.interrupt_codex_active_turn(thread_id))
-                        .await
-                        .unwrap_or(CodexInterruptOutcome::StillActive)
-                }
+                (true, false, Some(thread_id)) => tokio::time::timeout_at(
+                    deadline,
+                    self.interrupt_codex_active_turn(thread_id, None),
+                )
+                .await
+                .unwrap_or(CodexInterruptOutcome::StillActive),
                 _ => CodexInterruptOutcome::Stopped,
             }
         };

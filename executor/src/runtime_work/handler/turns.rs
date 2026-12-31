@@ -4284,19 +4284,55 @@ impl RuntimeWorkRpcHandler {
         let Some(subtask) = subtask else {
             return Ok(());
         };
+        let removed = self
+            .remove_queued_subtask(task, &subtask, |turn| {
+                turn.request
+                    .extra
+                    .get("runtime_command_id")
+                    .and_then(Value::as_str)
+                    == Some(operation)
+            })
+            .await?;
+        drop(guard);
+        if removed {
+            self.wake_message_sequence(task);
+        }
+        Ok(())
+    }
+
+    pub(super) async fn remove_queued_manager_reply(
+        &self,
+        task: &str,
+        subtask: &str,
+    ) -> Result<bool, AppIpcError> {
+        let guard = self.turn_queue_operation.lock().await;
+        let removed = self.remove_queued_subtask(task, subtask, |_| true).await?;
+        drop(guard);
+        if removed {
+            self.wake_message_sequence(task);
+        }
+        Ok(removed)
+    }
+
+    // The caller holds turn_queue_operation across lookup, removal and persistence.
+    // Only entries with the same task and subtask can have their ordinal shifted.
+    async fn remove_queued_subtask(
+        &self,
+        task: &str,
+        subtask: &str,
+        matches: impl Fn(&SpawnTurnRequest) -> bool,
+    ) -> Result<bool, AppIpcError> {
         let (before, after, seq, removed, still_busy) = {
             let mut scheduler = self.turn_scheduler.lock().expect("turn scheduler poisoned");
             let queue = &mut scheduler.queued_turns;
-            let entries = queue.entries_for_task_subtask(task, &subtask);
+            let entries = queue.entries_for_task_subtask(task, subtask);
             let Some(seq) = entries.iter().find_map(|(_, seq, turn)| {
-                (turn.platform_command.is_none()
-                    && turn.request.extra.get("runtime_command_id")?.as_str()? == operation)
-                    .then_some(*seq)
+                (turn.platform_command.is_none() && matches(turn)).then_some(*seq)
             }) else {
-                return Ok(());
+                return Ok(false);
             };
-            let removed = queue.remove_by_seq(seq).expect("indexed event turn");
-            let after = queue.entries_for_task_subtask(task, &subtask);
+            let removed = queue.remove_by_seq(seq).expect("indexed queued turn");
+            let after = queue.entries_for_task_subtask(task, subtask);
             let busy = queue.contains_task(task) || scheduler.active_task_ids.contains_key(task);
             (entries, after, seq, removed, busy)
         };
@@ -4313,9 +4349,7 @@ impl RuntimeWorkRpcHandler {
             return Err(error);
         }
         self.settle_removed_queued_tasks(task, (!still_busy).then_some(task));
-        drop(guard);
-        self.wake_message_sequence(task);
-        Ok(())
+        Ok(true)
     }
 
     pub(super) async fn remove_queued_turn(

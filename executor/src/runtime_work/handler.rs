@@ -780,6 +780,7 @@ impl StartupReconciliationState {
 }
 
 struct ActiveLocalExecution {
+    provider_turn_id: Option<String>,
     delegation: Option<Box<stand_in_outcome::AcceptedDelegation>>,
     platform_task: Option<(
         String,
