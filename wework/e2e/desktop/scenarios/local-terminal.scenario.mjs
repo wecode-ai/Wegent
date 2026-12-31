@@ -510,9 +510,6 @@ async function startClaudeConversation({
   runtimeMenuScreenshot,
   modelMenuScreenshot,
   readyScreenshot,
-  toolCalls,
-  expectedAssistantText,
-  responseTimeoutMs = timeoutMs,
 }) {
   await chooseTaskHarness(control, ACTIVE_WORKBENCH_SELECTOR, harnessId, timeoutMs, async () => {
     await control.command('waitFor', testId('workbench-harness-option-codex'), {
@@ -562,15 +559,6 @@ async function startClaudeConversation({
     'clickWhenEnabled',
     `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`,
     { timeoutMs }
-  )
-  await approveClaudeTools(control, toolCalls, timeoutMs)
-  await control.command(
-    'waitFor',
-    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
-    {
-      text: expectedAssistantText,
-      timeoutMs: responseTimeoutMs,
-    }
   )
 }
 
@@ -734,6 +722,7 @@ async function verifyHarnessWorkbenchChrome({
 export async function createDesktopScenario({
   captureScreenshot,
   uiTimeoutMs,
+  modelResponseTimeoutMs,
   workbenchReadyTimeoutMs,
   workspacePath,
   resultDir,
@@ -963,14 +952,28 @@ export async function createDesktopScenario({
         runtimeMenuScreenshot: 'local-harness-15-claude-code-runtime-menu.png',
         modelMenuScreenshot: 'local-harness-16-claude-code-model-menu.png',
         readyScreenshot: 'local-harness-17-claude-code-ready.png',
-        toolCalls: CLAUDE_PARALLEL_TOOL_CALLS,
-        expectedAssistantText: CLAUDE_PARALLEL_TOOL_COMPLETION,
-        responseTimeoutMs: Math.max(uiTimeoutMs, 30_000),
       })
+      // The CLI must reach the model before the UI can show any tool approvals.
+      await waitForRequests(
+        harnessModelRequests,
+        requests =>
+          assertPromptRequest(
+            requests,
+            CLAUDE_PARALLEL_TOOL_PROMPT,
+            'deepseek-v4-pro',
+            'responses'
+          ),
+        modelResponseTimeoutMs
+      )
+      await approveClaudeTools(control, CLAUDE_PARALLEL_TOOL_CALLS, uiTimeoutMs)
+      await control.command(
+        'waitFor',
+        `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
+        { text: CLAUDE_PARALLEL_TOOL_COMPLETION, timeoutMs: modelResponseTimeoutMs }
+      )
       await waitForRequests(
         harnessModelRequests,
         requests => {
-          assertPromptRequest(requests, CLAUDE_PARALLEL_TOOL_PROMPT, 'deepseek-v4-pro', 'responses')
           assert.ok(
             requests.some(
               request =>
