@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 const EXECUTOR_PATH = '/wework/executor/v1'
 const READ_PLUGIN_MANIFEST = 'executor.plugins.manifest.read'
 const READ_COMPOSER_CATALOG = 'runtime.composer.catalog.read'
+const ONCE_AT_STARTUP = new Set(['todos.my_work', 'runtime.automation_runs.missed'])
 const BOOTSTRAP_REQUESTS = new Set([
   'runtime.keybindings.get',
   'executor.backend.configure',
@@ -26,7 +27,7 @@ const BOOTSTRAP_REQUESTS = new Set([
   'projects.list',
   'files.list',
   'todos.list',
-  'todos.my_work',
+  ...ONCE_AT_STARTUP,
 ])
 
 /** Retain protocol identity and flags, never RPC bodies, headers or query strings. */
@@ -138,7 +139,10 @@ export function assertIdleExecutorTraffic(rows, windows) {
     'Consent was written more than once'
   )
   assert.equal(count('executor.events'), 1, 'Renderer subscribers opened duplicate SSE streams')
-  assert.equal(count('todos.my_work'), 1, 'Pending Issues must load once at startup')
+  for (const method of ONCE_AT_STARTUP) {
+    assert.equal(count(method), 1, method + ' must load once at startup')
+    assert.equal(rows.find(row => row.method === method).status, 200, method + ' failed at startup')
+  }
   assert.ok(count('runtime.runner.catalog') <= 2, 'Startup reloaded the execution tool catalog')
   assert.ok(count(READ_COMPOSER_CATALOG) <= 1, 'Startup reloaded the composer catalog')
   const consent = rows.find(row => row.method === 'runtime.stand_in.telemetry.configure')
@@ -192,7 +196,7 @@ export function assertIdleExecutorTraffic(rows, windows) {
           'runtime.worktrees.capabilities',
           'runtime.stand_in.telemetry.configure',
           'executor.events',
-          'todos.my_work',
+          ...ONCE_AT_STARTUP,
           'runtime.runner.catalog',
           READ_COMPOSER_CATALOG,
         ].includes(row.method)
