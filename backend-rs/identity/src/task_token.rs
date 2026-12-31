@@ -58,12 +58,13 @@ pub struct RuntimeBinding {
 
 /// Only the Linux E2E image can opt into the accelerated renewal clock.
 pub fn runtime_lifetime(seconds: i64) -> i64 {
-    if option_env!("WEGENT_DESKTOP_E2E_BUILD") == Some("1")
-        && std::env::var("WEGENT_E2E_RUNTIME_RENEWAL").as_deref() == Ok("1")
-    {
-        8
-    } else {
-        seconds
+    if option_env!("WEGENT_DESKTOP_E2E_BUILD") != Some("1") {
+        return seconds;
+    }
+    match std::env::var("WEGENT_E2E_RUNTIME_RENEWAL").as_deref() {
+        Ok("local-pause") => 6,
+        Ok("1") => 8,
+        _ => seconds,
     }
 }
 

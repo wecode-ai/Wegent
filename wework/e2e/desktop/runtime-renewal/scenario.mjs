@@ -146,7 +146,7 @@ export async function createDesktopScenario({
       application = child
     },
     backendEnv: {
-      WEGENT_E2E_RUNTIME_RENEWAL: '1',
+      WEGENT_E2E_RUNTIME_RENEWAL: kind === 'local' ? 'local-pause' : '1',
       // Isolate renewal from the periodic sweep that otherwise kills the
       // process before it can observe the renewal decision. Dispatch stays live.
       ...(groupCase ? { ROBOT_QUEUE_SCAN_INTERVAL_SECONDS: '600' } : {}),

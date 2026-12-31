@@ -28,7 +28,7 @@ export async function pauseUntilExpired(app, pid) {
   process.kill(pid, 'SIGSTOP')
   process.once('exit', resume)
   // Hold the producer through expiry even if a rotation raced the plugin's startup.
-  const timer = setTimeout(resume, 8000 + 1200)
+  const timer = setTimeout(resume, 6000 + 1200)
   try {
     await waitForValue(
       async () =>
