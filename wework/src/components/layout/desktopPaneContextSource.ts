@@ -21,8 +21,9 @@ function hasResolvedExecutionAddress(current: RuntimeTaskAddress, resolved: Runt
     current.workspacePath === resolved.workspacePath &&
     current.workspaceKind === resolved.workspaceKind &&
     current.worktreeId === resolved.worktreeId &&
-    JSON.stringify(current.runtimeHandle?.modelSelection ?? null) ===
-      JSON.stringify(resolved.runtimeHandle?.modelSelection ?? null)
+    (current.runtimeHandle?.modelSelection === resolved.runtimeHandle?.modelSelection ||
+      JSON.stringify(current.runtimeHandle?.modelSelection ?? null) ===
+        JSON.stringify(resolved.runtimeHandle?.modelSelection ?? null))
   )
 }
 
