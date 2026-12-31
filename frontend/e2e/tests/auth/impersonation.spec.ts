@@ -18,13 +18,12 @@ import { buildStorageState, getJwtExpiryMs } from '../../utils/auth-state'
 const accountMenu = (page: Page) =>
   page.getByTestId('task-sidebar').getByTestId('user-floating-menu-toggle')
 
-async function openAccounts(page: Page, username: string) {
+async function openSignedInChat(page: Page, username: string) {
   await page.addInitScript(() => localStorage.setItem('user_onboarding_completed', 'true'))
   await page.goto('/chat', { waitUntil: 'domcontentloaded' })
   await expect(accountMenu(page), 'Signed-in account in the task sidebar').toContainText(username, {
     timeout: 8000,
   })
-  await openAccountDialog(page)
 }
 
 async function openAccountDialog(page: Page) {
@@ -50,6 +49,14 @@ async function switchAndReturn(page: Page, targetId: number, target: string, act
     timeout: 8000,
   })
   await expect(page.getByTestId('impersonation-banner')).toHaveCount(0)
+}
+
+// Let both operations finish registering resources before fixture teardown on failure.
+async function prepareNextActor<T>(setup: Promise<T>, identityCheck: Promise<void>) {
+  const [actor, check] = await Promise.allSettled([setup, identityCheck])
+  if (actor.status === 'rejected') throw actor.reason
+  if (check.status === 'rejected') throw check.reason
+  return actor.value
 }
 
 async function createBotAccount(page: Page, name: string, ownerId: number, created: number[]) {
@@ -169,31 +176,35 @@ test('transferring a bot preserves other maintainers until the new owner removes
     })
     contexts.push(context)
     const page = await context.newPage()
+    await openSignedInChat(page, username)
     return { page, api }
   }
 
   const user = await createUser()
   const ownerId = user.id
-  await openAccounts(page, ADMIN_USER.username)
+  await openSignedInChat(page, ADMIN_USER.username)
+  await openAccountDialog(page)
   const search = page.getByTestId('account-search')
   await search.fill(user.user_name, { timeout: 5000 })
   await page.getByTestId(`account-owner-${ownerId}`).click({ timeout: 5000 })
   const name = `e2e-bot-${ownerId}`
   const botId = await createBotAccount(page, name, ownerId, botIds)
   await search.fill(user.user_name, { timeout: 3000 })
-  await switchAndReturn(page, ownerId, user.user_name, ADMIN_USER.username)
 
-  const { page: owner, api: ownerApi } = await signIn(user.user_name, user.password)
-  await openAccounts(owner, user.user_name)
+  // Open each dialog only after the corresponding grant so it reads current access.
+  const { page: owner, api: ownerApi } = await prepareNextActor(
+    signIn(user.user_name, user.password),
+    switchAndReturn(page, ownerId, user.user_name, ADMIN_USER.username)
+  )
+  await openAccountDialog(owner)
   await expect(owner.getByTestId(`account-row-${botId}`)).toContainText(name, { timeout: 5000 })
   await expect(owner.getByTestId('account-search')).toHaveCount(0)
   await expect(owner.locator('[data-testid^="account-owner-"]')).toHaveCount(0)
   const ownId = await createBotAccount(owner, `e2e-own-bot-${ownerId}`, ownerId, botIds)
-  await switchAndReturn(owner, botId, name, user.user_name)
 
-  const { page: maintainer, api: memberApi } = await signIn(
-    REGULAR_USER.username,
-    REGULAR_USER.password
+  const { page: maintainer, api: memberApi } = await prepareNextActor(
+    signIn(REGULAR_USER.username, REGULAR_USER.password),
+    switchAndReturn(owner, botId, name, user.user_name)
   )
   const member = await memberApi.get<{ id: number }>('/api/users/me')
   expect(member.status).toBe(200)
@@ -206,12 +217,13 @@ test('transferring a bot preserves other maintainers until the new owner removes
   await owner.getByTestId('bot-maintainer-add').click({ timeout: 3000 })
   await expect(owner.getByTestId(membership)).toContainText(REGULAR_USER.username)
 
-  await openAccounts(maintainer, REGULAR_USER.username)
+  await openAccountDialog(maintainer)
   await expect(maintainer.getByTestId(`account-row-${botId}`)).toContainText(name)
   await expect(maintainer.getByTestId(manage)).toHaveCount(0)
-  await switchAndReturn(maintainer, botId, name, REGULAR_USER.username)
-
-  const other = await createUser()
+  const other = await prepareNextActor(
+    createUser(),
+    switchAndReturn(maintainer, botId, name, REGULAR_USER.username)
+  )
   const botPath = `/api/users/bot-accounts/${botId}`
   const grant = `${botPath}/maintainers/${other.id}`
   const transfer = { expected_owner_id: ownerId, owner_id: other.id }
