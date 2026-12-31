@@ -612,12 +612,13 @@ mod recovery_tests {
             .requests()
             .into_iter()
             .map(|q| q.sql)
-            .skip_while(|s| s != "BEGIN")
+            .skip_while(|s| s != "BEGIN" && !s.contains("automation_run_id"))
             // The pool can initialize a new physical connection after rollback.
             .filter(|s| !s.starts_with("SET sql_mode="))
             .collect();
         assert_eq!(commands.len(), 8, "{commands:?}");
-        assert!(commands[1].contains("automation_run_id"));
+        assert!(commands[0].contains("automation_run_id"));
+        assert_eq!(commands[1], "BEGIN");
         assert!(commands[2].contains("EXISTS (SELECT 1"));
         assert!(commands[3].contains("loop_items.id = 'issue'"));
         assert!(commands[4].ends_with("FOR UPDATE"));
