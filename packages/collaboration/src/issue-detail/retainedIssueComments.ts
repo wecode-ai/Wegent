@@ -17,6 +17,7 @@ export function retainedIssueComment(scope: string): RetainedIssueComment {
   if (existing) return existing
   const draft = createWebCommentDraft({ retained: true })
   const selection = createIssueCommentAttachmentSelection({ retained: true })
+  let subscribers = 0
   const comment: RetainedIssueComment = {
     selection,
     draft: {
@@ -24,8 +25,14 @@ export function retainedIssueComment(scope: string): RetainedIssueComment {
       subscribe(listener) {
         comments.set(scope, comment)
         const unsubscribe = draft.subscribe(listener)
+        let subscribed = true
+        subscribers++
         return () => {
+          if (!subscribed) return
+          subscribed = false
           unsubscribe()
+          // The same Issue can be open in two places. The last one to leave drops an empty entry.
+          if (--subscribers) return
           const { draft: text, sending } = draft.getSnapshot()
           const { attachments, uploadingFiles } = selection.getSnapshot()
           if (!text && !sending && !attachments.length && !uploadingFiles.size)
