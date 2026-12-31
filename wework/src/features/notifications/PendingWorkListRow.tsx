@@ -1,4 +1,4 @@
-import { memo, type Ref } from 'react'
+import { memo, type MouseEvent, type Ref } from 'react'
 import { CircleCheck, CircleMinus, X } from 'lucide-react'
 import {
   CollapsiblePanel,
@@ -124,7 +124,7 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
   expanded?: boolean
   dismissLabel: string
   dismissDisabled: boolean
-  onSelect: (id: string) => void
+  onSelect: (id: string, event: MouseEvent) => void
   onDismiss: (id: string) => void
 }) {
   const history = historyLabel !== null
@@ -153,7 +153,8 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
           'flex min-h-12 w-full items-start rounded-[10px] px-2 py-1.5 text-left text-text-primary keyboard:focus-visible:ring-1 keyboard:focus-visible:ring-inset',
           !history && 'pr-12 md:pr-9'
         )}
-        onClick={() => onSelect(id)}
+        onClick={event => onSelect(id, event)}
+        onContextMenu={event => onSelect(id, event)}
       >
         <span className="min-w-0 flex-1">
           <span className="flex min-w-0 items-start justify-between gap-2">

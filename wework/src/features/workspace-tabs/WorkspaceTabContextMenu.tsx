@@ -1,5 +1,11 @@
 import { workspaceTabForId } from './workspaceDisplayTabs'
-import { useState, type CSSProperties } from 'react'
+import { useState, type ReactNode } from 'react'
+import {
+  WorkspaceMenuContext,
+  type WorkspaceMenu,
+  openIndependentPage,
+  pageMenuItems,
+} from './useOpenSidebarPage'
 import { useDocumentEvent } from '@wegent/collaboration/dom-events'
 import { Pencil, Pin } from 'lucide-react'
 import { TextInputDialog } from '@/components/common/TextInputDialog'
@@ -26,27 +32,27 @@ import {
   returnWorkspaceTabToMain,
 } from './workspaceWindow'
 
-type MenuPosition = CSSProperties & {
-  left: number
-  top: number
+export function WorkspaceMenus({ children }: { children: ReactNode }) {
+  const [menu, setMenu] = useState<WorkspaceMenu | null>(null)
+  return (
+    <WorkspaceMenuContext.Provider value={setMenu}>
+      {children}
+      <WorkspaceTabContextMenu contextMenu={menu} setContextMenu={setMenu} />
+    </WorkspaceMenuContext.Provider>
+  )
 }
 
-interface TabContextMenuState extends MenuPosition {
-  tabId: string
-}
-
-function clampMenuPosition(position: MenuPosition, width: number, height: number): MenuPosition {
-  return {
-    left: Math.max(8, Math.min(position.left, window.innerWidth - width - 8)),
-    top: Math.max(8, Math.min(position.top, window.innerHeight - height - 8)),
-  }
-}
-
-export function WorkspaceTabContextMenu() {
+function WorkspaceTabContextMenu({
+  contextMenu,
+  setContextMenu,
+}: {
+  contextMenu: WorkspaceMenu | null
+  setContextMenu: (menu: WorkspaceMenu | null) => void
+}) {
   const { t } = useTranslation('common')
-  const { tabs, detachTab, closeTab, closeOtherTabs, updateTab } = useWorkspaceTabs()
+  const workspace = useWorkspaceTabs()
+  const { tabs, detachTab, closeTab, closeOtherTabs, updateTab } = workspace
   const appPreferences = useAppPreferencesState()
-  const [contextMenu, setContextMenu] = useState<TabContextMenuState | null>(null)
   const [rename, setRename] = useState<WorkspaceTab | null>(null)
   const showMenu = (event: MouseEvent | KeyboardEvent) => {
     const trigger =
@@ -61,13 +67,13 @@ export function WorkspaceTabContextMenu() {
       event instanceof MouseEvent
         ? { left: event.clientX, top: event.clientY }
         : { left: left + 12, top: bottom + 4 }
-    setContextMenu({ tabId, ...clampMenuPosition(position, 196, 112) })
+    setContextMenu({ tabId, ...position })
   }
   useDocumentEvent('contextmenu', showMenu)
   useDocumentEvent('keydown', event => {
     if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) showMenu(event)
   })
-  const source = contextMenu ? workspaceTabForId(tabs, contextMenu.tabId) : null
+  const source = contextMenu?.tabId ? workspaceTabForId(tabs, contextMenu.tabId) : null
   const contextTab = source && namedWorkspaceTab(source)
   const detachedWindow = getDesktopWindowLabel().startsWith('workspace-')
   const target = rename && workspaceTabForId(tabs, rename.id)
@@ -174,16 +180,11 @@ export function WorkspaceTabContextMenu() {
         }}
       />
     )
-  if (!contextTab) return null
-  return (
-    <ActionMenu
-      hideTrigger
-      contextMenuPosition={contextMenu}
-      onContextMenuClose={() => setContextMenu(null)}
-      ariaLabel={contextTab.title}
-      menuTestId="workspace-tab-context-menu"
-      width={196}
-      items={[
+  const page = contextMenu?.page
+  const sourceTitle = page?.title ?? contextTab?.title
+  if (!contextMenu || sourceTitle === undefined) return null
+  const tabItems = contextTab
+    ? [
         {
           testId: contextTab.fixed ? 'workspace-tab-unpin' : 'workspace-tab-pin',
           label: t(
@@ -211,7 +212,11 @@ export function WorkspaceTabContextMenu() {
           : []),
         {
           testId: 'workspace-tab-open-new-window',
-          label: t('workbench.workspace_tab_open_new_window', '在新窗口中打开'),
+          label: t(
+            page
+              ? 'workbench.workspace_tab_move_new_window'
+              : 'workbench.workspace_tab_open_new_window'
+          ),
           onSelect: () => void openContextTabInNewWindow(),
         },
         ...(detachedWindow
@@ -231,6 +236,23 @@ export function WorkspaceTabContextMenu() {
             setContextMenu(null)
           },
         },
+      ]
+    : []
+  return (
+    <ActionMenu
+      hideTrigger
+      contextMenuPosition={contextMenu}
+      onContextMenuClose={() => setContextMenu(null)}
+      ariaLabel={sourceTitle}
+      menuTestId={
+        contextMenu.menuTestId ??
+        (contextTab ? 'workspace-tab-context-menu' : 'workspace-page-context-menu')
+      }
+      width={196}
+      items={[
+        ...(page ? pageMenuItems(t, target => openIndependentPage(workspace, page, target)) : []),
+        ...(contextMenu.extraItems ?? []),
+        ...tabItems,
       ]}
     />
   )

@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import { ActionMenu, type ActionMenuItem } from '../controls/ActionMenu'
 import { ProjectWorkbenchContext } from '../project-shell/ProjectShell'
+import { useCollaborationLink } from './CollaborationPageNavigation'
 import {
   CollaborationPrimaryNavigation,
   CollaborationManagementNavigation,
@@ -29,7 +30,11 @@ import type {
   CollaborationWorkspace,
   CollaborationWorkspaceNavigationContext,
 } from '../types'
-import type { CollaborationDomain, CollaborationPlatformHostAdapter } from './types'
+import type {
+  CollaborationDomain,
+  CollaborationPlatformHostAdapter,
+  CollaborationPlatformLocation,
+} from './types'
 import type { PlatformMessages } from './platformMessages'
 import { createExpansionStore, ProjectSection, WorkspaceExpansion } from './WorkspaceExpansion'
 import { WorkspaceSections, WorkspaceRowMenu } from './WorkspaceManager'
@@ -215,16 +220,7 @@ export const CollaborationPlatformNavigation = memo(function CollaborationPlatfo
   const fullSidebar = host.capabilities.sidebarPresentation !== 'context'
   const SidebarList = host.SidebarList ?? DefaultSidebarList
   const projectSettings = Boolean(host.location.projectId && host.location.projectView === 'manage')
-  const openWorkspaceHome = (workspaceId: string, collaborationDomain: CollaborationDomain) =>
-    navigationHost.navigate({
-      platformView: 'spaces',
-      collaborationDomain,
-      workspaceId,
-      workspaceView: 'home',
-      projectId: null,
-      projectView: 'board',
-      issueId: null,
-    })
+  const link = useCollaborationLink()
   const localWorkspace = workspaces.find(
     workspace => localSupport !== false && workspace.location === 'local'
   )
@@ -348,7 +344,19 @@ export const CollaborationPlatformNavigation = memo(function CollaborationPlatfo
                   : `collaboration-workspace-home-${candidate.id}`
               }
               aria-current={workspaceActive ? 'page' : undefined}
-              onClick={() => openWorkspaceHome(candidate.id, candidate.location)}
+              {...link(
+                (): CollaborationPlatformLocation => ({
+                  platformView: 'spaces',
+                  collaborationDomain: candidate.location,
+                  workspaceId: candidate.id,
+                  workspaceView: 'home',
+                  projectId: null,
+                  projectView: 'board',
+                  issueId: null,
+                }),
+                candidate.name,
+                navigationHost.navigate
+              )}
             >
               <span className="collaboration-workspace-folder" aria-hidden="true">
                 {groups.pinned.has(groupKey) ? <Pin /> : <FolderOpen />}
@@ -677,23 +685,61 @@ function ProjectNavigationRow({
   onFocusRestored(): void
 }) {
   const rowButton = useRef<HTMLButtonElement>(null)
+  const link = useCollaborationLink()
   useFocusRequest(rowButton, focusRequest, { enabled: Boolean(focusRequest) })
   const isLocal = project.project_store === 'local'
-  const collaborationDomain = isLocal ? 'local' : 'cloud'
   const [position, setPosition] = useState<{ left: number; top: number } | null>(null)
-  const canManage = canAccessCollaborationProjectView(project, 'manage')
+  const board = (): CollaborationPlatformLocation => ({
+    platformView: 'spaces',
+    workspaceId: project.workspace_id ?? null,
+    collaborationDomain: isLocal ? 'local' : 'cloud',
+    workspaceView: 'projects',
+    projectId: project.id,
+    projectView: 'board',
+    issueId: null,
+  })
+  const items: ActionMenuItem[] = pinAction ? [pinAction] : []
+  if (canAccessCollaborationProjectView(project, 'manage')) {
+    items.push(
+      {
+        label: messages.projectSettings,
+        icon: Settings,
+        testId: `collaboration-project-settings-${project.id}`,
+        onSelect: () =>
+          host.navigate({ ...board(), projectView: 'manage', projectSettingsSection: 'members' }),
+      },
+      {
+        label: messages.archiveProject,
+        testId: `collaboration-project-archive-${project.id}`,
+        onSelect: () => onArchiveProject(project),
+      }
+    )
+  }
+  const menuId = `collaboration-project-menu-${project.id}`
+  const { onClick, onContextMenu } = link(
+    board,
+    project.name,
+    host.navigate,
+    items,
+    `${menuId}-menu`
+  )
   return (
     <div
       {...drag}
-      onContextMenu={
-        pinAction
-          ? event => {
-              event.preventDefault()
-              event.stopPropagation()
-              setPosition({ left: event.clientX, top: event.clientY })
-            }
-          : undefined
-      }
+      onContextMenu={event => {
+        if (onContextMenu) {
+          if (event.defaultPrevented) return
+          const target = event.target
+          if (!(target instanceof Element) || !event.currentTarget.contains(target)) return
+          const button = target.closest('button')
+          if (button && button !== rowButton.current) return
+          if (onContextMenu(event)) return
+        }
+        if (!pinAction) return
+        event.preventDefault()
+        event.stopPropagation()
+        setPosition({ left: event.clientX, top: event.clientY })
+      }}
       className={`collaboration-workspace-project-row${isLocal ? ' has-offline-project' : ''}`}
     >
       <ControlButton
@@ -707,17 +753,7 @@ function ProjectNavigationRow({
         aria-current={host.location.projectId === project.id ? 'page' : undefined}
         aria-label={project.name}
         data-testid={`collaboration-workspace-project-${project.id}`}
-        onClick={() =>
-          host.navigate({
-            platformView: 'spaces',
-            workspaceId: project.workspace_id ?? null,
-            collaborationDomain,
-            workspaceView: 'projects',
-            projectId: project.id,
-            projectView: 'board',
-            issueId: null,
-          })
-        }
+        onClick={onClick}
       >
         {host.renderProjectSidebarBadge?.(project) ??
           (pinnedInWorkbench && !isLocal && <PanelsTopLeft aria-hidden="true" />)}
@@ -748,43 +784,16 @@ function ProjectNavigationRow({
         )
       ) : null}
       <div className="collaboration-project-row-actions">
-        {(pinAction || canManage) && (
+        {items.length > 0 && (
           <ActionMenu
             contextMenuPosition={position}
             onContextMenuClose={() => setPosition(null)}
             ariaLabel={`${messages.projectActions} · ${project.name}`}
-            testId={`collaboration-project-menu-${project.id}`}
+            testId={menuId}
             density="dense"
             showTriggerTooltip={false}
             triggerClassName="collaboration-sidebar-action"
-            items={[
-              ...(pinAction ? [pinAction] : []),
-              ...(canManage
-                ? [
-                    {
-                      label: messages.projectSettings,
-                      icon: Settings,
-                      testId: `collaboration-project-settings-${project.id}`,
-                      onSelect: () =>
-                        host.navigate({
-                          platformView: 'spaces',
-                          collaborationDomain,
-                          workspaceId: project.workspace_id ?? null,
-                          workspaceView: 'projects',
-                          projectId: project.id,
-                          projectView: 'manage',
-                          projectSettingsSection: 'members',
-                          issueId: null,
-                        }),
-                    },
-                    {
-                      label: messages.archiveProject,
-                      testId: `collaboration-project-archive-${project.id}`,
-                      onSelect: () => onArchiveProject(project),
-                    },
-                  ]
-                : []),
-            ]}
+            items={items}
           />
         )}
       </div>
