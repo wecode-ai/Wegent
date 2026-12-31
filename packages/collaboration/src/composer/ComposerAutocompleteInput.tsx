@@ -147,7 +147,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
   translate: t,
   appsStore: hostAppsStore,
   catalogEvents = EMPTY_EVENTS,
-  compareApps,
+  createAppComparator,
   resolveAppLogo = noAppLogo,
   onSelectApp,
   onOpenMarketplace,
@@ -208,14 +208,16 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
   const [ownAppsStore] = useState(() => createComposerCatalogStore<LocalDeviceApp>())
   const [actionError, setActionError] = useState<string | null>(null)
   const filterSlashCommands = useCallback(
-    (commands: SlashCommand[], query: string, hasDraft: boolean) =>
-      filterSharedSlashCommands(
+    (commands: SlashCommand[], query: string, hasDraft: boolean) => {
+      const compare = createAppComparator?.()
+      return filterSharedSlashCommands(
         commands,
         query,
         hasDraft,
-        compareApps ? (left, right) => compareApps(left.app!, right.app!) : undefined
-      ),
-    [compareApps]
+        compare ? (left, right) => compare(left.app!, right.app!) : undefined
+      )
+    },
+    [createAppComparator]
   )
   const menuRef = useRef<HTMLDivElement>(null)
   const [popupAnchor, setPopupAnchor] = useState<HTMLDivElement | null>(null)
@@ -290,7 +292,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
     searchReferences ? cloudMentionSource : undefined,
     conversationMentionCandidates,
     t,
-    compareApps
+    createAppComparator
   )
 
   const filteredExternalMentionCandidates = useMemo(() => {
