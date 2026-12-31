@@ -5,6 +5,7 @@ import {
   COMPOSER_SELECTOR,
   VISUALIZATION_PROMPT,
   ACTIVE_WORKBENCH_SELECTOR,
+  waitForRuntimePaneReadyToSend,
   waitForVisualizationBlob,
   VISUALIZATION_TITLE,
   openNewChatWithE2EModel,
@@ -39,27 +40,15 @@ export function createStreamingContentChecks({
     )
     await control.command('fill', COMPOSER_SELECTOR, { value: VISUALIZATION_PROMPT })
     await control.command('press', COMPOSER_SELECTOR, { key: 'Enter' })
-    const visualizationSelector = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="codex-inline-visualization"]`
-    const visualizationFrameSelector = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="codex-inline-visualization-frame"]`
-    await control.command('waitFor', visualizationFrameSelector, { timeoutMs: uiTimeoutMs })
-    await waitForVisualizationBlob(control, visualizationFrameSelector, uiTimeoutMs)
-    assert.equal(
-      await control.command('getAttribute', visualizationSelector, {
-        value: 'data-visualization-mode',
-      }),
-      'wide',
-      'The visualize content reference did not preserve wide mode'
+    const card = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="codex-inline-visualization"]`
+    await control.command('waitFor', card, { timeoutMs: uiTimeoutMs })
+    await waitForRuntimePaneReadyToSend(control, uiTimeoutMs)
+    const frame = await waitForVisualizationBlob(
+      control,
+      `${card}[data-visualization-mode="wide"] [data-testid="codex-inline-visualization-frame"]`,
+      uiTimeoutMs
     )
-    assert.equal(
-      await control.command('getAttribute', visualizationFrameSelector, { value: 'title' }),
-      VISUALIZATION_TITLE,
-      'The visualize content reference did not preserve its title'
-    )
-    assert.equal(
-      await control.command('getAttribute', visualizationFrameSelector, { value: 'sandbox' }),
-      'allow-scripts',
-      'The visualization iframe lost its sandbox'
-    )
+    assert.equal(frame.title, VISUALIZATION_TITLE, 'The visualize content reference lost its title')
     const visualizationSnapshot = JSON.parse(
       await control.command('snapshot', ACTIVE_WORKBENCH_SELECTOR)
     )

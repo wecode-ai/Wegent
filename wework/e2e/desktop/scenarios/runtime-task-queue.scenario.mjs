@@ -12,6 +12,7 @@ import { createConcurrencyExecutionVerification } from '../modules/runtime-concu
 import { createGoalConcurrencyVerification } from '../modules/runtime-goal-concurrency.mjs'
 import { createBoardRefreshVerification } from '../modules/board-refresh-isolation.mjs'
 import { verifyIndependentConcurrencySettings } from '../modules/runtime-concurrency-settings.mjs'
+import { openSettingsFromAccountMenu } from '../modules/preferences-automation-flows.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { readRequestBody } from '../modules/response-protocol.mjs'
 import assert from 'node:assert/strict'
@@ -226,8 +227,7 @@ export function createDesktopScenario({
           timeoutMs: uiTimeoutMs,
         })
       }
-      await control.command('click', '[data-testid="settings-button"]')
-      await control.command('click', '[data-testid="settings-menu-button"]')
+      await openSettingsFromAccountMenu(control)
       await control.command(
         'waitFor',
         '[data-testid="general-max-concurrent-tasks-select"]:enabled',
@@ -602,9 +602,9 @@ export function createDesktopScenario({
       )
       assert.equal(requests.length, 5, 'The regression task did not wait at concurrency one')
 
-      await control.command('click', '[data-testid="settings-button"]')
-      await control.command('click', '[data-testid="settings-menu-button"]')
+      await openSettingsFromAccountMenu(control)
       await control.command('waitFor', '[data-testid="general-max-concurrent-tasks-select"]', {
+        enabled: true,
         timeoutMs: uiTimeoutMs,
       })
       await control.command('select', '[data-testid="general-max-concurrent-tasks-select"]', {

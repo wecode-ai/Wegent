@@ -93,7 +93,6 @@ async function detachVisualizationTab(control, uiTimeoutMs) {
     windowLabel: ready.windowLabel,
     command: (...args) => control.commandForWindow(ready.windowLabel, ...args),
   }
-  await detached.command('waitFor', FRAME, { timeoutMs: uiTimeoutMs })
   await waitForVisualizationBlob(detached, FRAME, uiTimeoutMs)
   control.activateWindow('main')
   // Transferring the task can select the interactions tab in the source window.
@@ -459,7 +458,6 @@ export function createInteractiveVisualizationChecks({
       )
       await control.command('press', COMPOSER_SELECTOR, { key: 'Enter' })
       try {
-        await control.command('waitFor', FRAME, { timeoutMs: uiTimeoutMs })
         await waitForVisualizationBlob(control, FRAME, uiTimeoutMs)
         await verifyWindowMessageBudget(control)
       } finally {
@@ -514,7 +512,6 @@ export function createInteractiveVisualizationChecks({
       const readyCount = control.readyCount
       await main.command('reloadMainWindow', 'body')
       await control.awaitReadyAfter(readyCount)
-      await control.command('waitFor', FRAME, { timeoutMs: uiTimeoutMs })
       await waitForVisualizationBlob(control, FRAME, uiTimeoutMs)
       await waitForInterest(control, '105.48')
       assert.equal(await frameAction(control, 'text', '#isolation'), 'isolated')
