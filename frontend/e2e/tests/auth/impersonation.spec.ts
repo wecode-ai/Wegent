@@ -2,11 +2,17 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import { expect, test, type BrowserContext, type Page } from '@playwright/test'
+import {
+  expect,
+  test as base,
+  type APIRequestContext,
+  type BrowserContext,
+  type Page,
+} from '@playwright/test'
 import { createAuthenticatedSocketClient } from '../../../../packages/chat-core/src/socket/authenticatedSocketClient'
 import { ADMIN_USER, REGULAR_USER } from '../../config/test-users'
 import { DataBuilders } from '../../fixtures/data-builders'
-import { createApiClient } from '../../utils/api-client'
+import { createApiClient, type ApiClient } from '../../utils/api-client'
 import { buildStorageState, getJwtExpiryMs } from '../../utils/auth-state'
 
 const accountMenu = (page: Page) =>
@@ -85,17 +91,45 @@ async function transferBot(owner: Page, botId: number, name: string, username: s
   expect((await transfer).status()).toBe(204)
 }
 
+async function loginApi(request: APIRequestContext, username: string, password: string) {
+  const api = createApiClient(request)
+  const result = await api.login(username, password, 1)
+  expect(result.status).toBe(200)
+  return { api, token: result.data!.access_token }
+}
+
+interface AccountResources {
+  admin: ApiClient
+  userIds: number[]
+  botIds: number[]
+  contexts: BrowserContext[]
+  clients: ReturnType<typeof createAuthenticatedSocketClient>[]
+}
+
+// Playwright tears this fixture down before disposing the request used to delete accounts.
+const test = base.extend<{ accounts: AccountResources }>({
+  accounts: async ({ request }, use) => {
+    const { api: admin } = await loginApi(request, ADMIN_USER.username, ADMIN_USER.password)
+    const accounts: AccountResources = { admin, userIds: [], botIds: [], contexts: [], clients: [] }
+    try {
+      await use(accounts)
+    } finally {
+      for (const client of accounts.clients) client.dispose()
+      for (const context of accounts.contexts) await context.close()
+      for (const id of accounts.botIds) expect((await admin.adminDeleteUser(id)).status).toBe(204)
+      for (const id of accounts.userIds) expect((await admin.adminDeleteUser(id)).status).toBe(204)
+    }
+  },
+})
+
 test('transferring a bot preserves other maintainers until the new owner removes them', async ({
   page,
   browser,
   baseURL,
   request,
+  accounts,
 }) => {
-  const { api: admin } = await loginApi(ADMIN_USER.username, ADMIN_USER.password)
-  const userIds: number[] = []
-  const botIds: number[] = []
-  const contexts: BrowserContext[] = []
-  const clients: ReturnType<typeof createAuthenticatedSocketClient>[] = []
+  const { admin, userIds, botIds, contexts, clients } = accounts
 
   async function openChat(token: string) {
     const client = createAuthenticatedSocketClient({
@@ -127,14 +161,8 @@ test('transferring a bot preserves other maintainers until the new owner removes
     userIds.push(id)
     return { ...user, id }
   }
-  async function loginApi(username: string, password: string) {
-    const api = createApiClient(request)
-    const result = await api.login(username, password, 1)
-    expect(result.status).toBe(200)
-    return { api, token: result.data!.access_token }
-  }
   async function signIn(username: string, password: string) {
-    const { api, token } = await loginApi(username, password)
+    const { api, token } = await loginApi(request, username, password)
     const context = await browser.newContext({
       baseURL,
       storageState: buildStorageState(baseURL!, token, getJwtExpiryMs(token)),
@@ -144,99 +172,92 @@ test('transferring a bot preserves other maintainers until the new owner removes
     return { page, api }
   }
 
-  try {
-    const user = await createUser()
-    const ownerId = user.id
-    await openAccounts(page, ADMIN_USER.username)
-    const search = page.getByTestId('account-search')
-    await search.fill(user.user_name, { timeout: 5000 })
-    await page.getByTestId(`account-owner-${ownerId}`).click({ timeout: 5000 })
-    const name = `e2e-bot-${ownerId}`
-    const botId = await createBotAccount(page, name, ownerId, botIds)
-    await search.fill(user.user_name, { timeout: 3000 })
-    await switchAndReturn(page, ownerId, user.user_name, ADMIN_USER.username)
+  const user = await createUser()
+  const ownerId = user.id
+  await openAccounts(page, ADMIN_USER.username)
+  const search = page.getByTestId('account-search')
+  await search.fill(user.user_name, { timeout: 5000 })
+  await page.getByTestId(`account-owner-${ownerId}`).click({ timeout: 5000 })
+  const name = `e2e-bot-${ownerId}`
+  const botId = await createBotAccount(page, name, ownerId, botIds)
+  await search.fill(user.user_name, { timeout: 3000 })
+  await switchAndReturn(page, ownerId, user.user_name, ADMIN_USER.username)
 
-    const { page: owner, api: ownerApi } = await signIn(user.user_name, user.password)
-    await openAccounts(owner, user.user_name)
-    await expect(owner.getByTestId(`account-row-${botId}`)).toContainText(name, { timeout: 5000 })
-    await expect(owner.getByTestId('account-search')).toHaveCount(0)
-    await expect(owner.locator('[data-testid^="account-owner-"]')).toHaveCount(0)
-    const ownId = await createBotAccount(owner, `e2e-own-bot-${ownerId}`, ownerId, botIds)
-    await switchAndReturn(owner, botId, name, user.user_name)
+  const { page: owner, api: ownerApi } = await signIn(user.user_name, user.password)
+  await openAccounts(owner, user.user_name)
+  await expect(owner.getByTestId(`account-row-${botId}`)).toContainText(name, { timeout: 5000 })
+  await expect(owner.getByTestId('account-search')).toHaveCount(0)
+  await expect(owner.locator('[data-testid^="account-owner-"]')).toHaveCount(0)
+  const ownId = await createBotAccount(owner, `e2e-own-bot-${ownerId}`, ownerId, botIds)
+  await switchAndReturn(owner, botId, name, user.user_name)
 
-    const { page: maintainer, api: memberApi } = await signIn(
-      REGULAR_USER.username,
-      REGULAR_USER.password
-    )
-    const member = await memberApi.get<{ id: number }>('/api/users/me')
-    expect(member.status).toBe(200)
-    const manage = `bot-manage-${botId}`
-    const membership = `bot-maintainer-${member.data!.id}`
-    await openAccountDialog(owner)
-    await owner.getByTestId(manage).click({ timeout: 5000 })
-    await expect(owner.getByTestId('bot-current-owner')).toContainText(user.user_name)
-    await findMember(owner, REGULAR_USER.username)
-    await owner.getByTestId('bot-maintainer-add').click({ timeout: 3000 })
-    await expect(owner.getByTestId(membership)).toContainText(REGULAR_USER.username)
+  const { page: maintainer, api: memberApi } = await signIn(
+    REGULAR_USER.username,
+    REGULAR_USER.password
+  )
+  const member = await memberApi.get<{ id: number }>('/api/users/me')
+  expect(member.status).toBe(200)
+  const manage = `bot-manage-${botId}`
+  const membership = `bot-maintainer-${member.data!.id}`
+  await openAccountDialog(owner)
+  await owner.getByTestId(manage).click({ timeout: 5000 })
+  await expect(owner.getByTestId('bot-current-owner')).toContainText(user.user_name)
+  await findMember(owner, REGULAR_USER.username)
+  await owner.getByTestId('bot-maintainer-add').click({ timeout: 3000 })
+  await expect(owner.getByTestId(membership)).toContainText(REGULAR_USER.username)
 
-    await openAccounts(maintainer, REGULAR_USER.username)
-    await expect(maintainer.getByTestId(`account-row-${botId}`)).toContainText(name)
-    await expect(maintainer.getByTestId(manage)).toHaveCount(0)
-    await switchAndReturn(maintainer, botId, name, REGULAR_USER.username)
+  await openAccounts(maintainer, REGULAR_USER.username)
+  await expect(maintainer.getByTestId(`account-row-${botId}`)).toContainText(name)
+  await expect(maintainer.getByTestId(manage)).toHaveCount(0)
+  await switchAndReturn(maintainer, botId, name, REGULAR_USER.username)
 
-    const other = await createUser()
-    const botPath = `/api/users/bot-accounts/${botId}`
-    const grant = `${botPath}/maintainers/${other.id}`
-    const transfer = { expected_owner_id: ownerId, owner_id: other.id }
-    expect((await memberApi.post(`${botPath}/transfer`, transfer)).status).toBe(403)
-    expect((await memberApi.put(grant)).status).toBe(403)
-    expect((await admin.put(grant)).status).toBe(204)
-    expect((await memberApi.delete(grant)).status).toBe(403)
+  const other = await createUser()
+  const botPath = `/api/users/bot-accounts/${botId}`
+  const grant = `${botPath}/maintainers/${other.id}`
+  const transfer = { expected_owner_id: ownerId, owner_id: other.id }
+  expect((await memberApi.post(`${botPath}/transfer`, transfer)).status).toBe(403)
+  expect((await memberApi.put(grant)).status).toBe(403)
+  expect((await admin.put(grant)).status).toBe(204)
+  expect((await memberApi.delete(grant)).status).toBe(403)
 
-    // Keep this maintainer's delegated session open across both changes of authority.
-    const { api: otherApi } = await loginApi(other.user_name, other.password)
-    const switchToBot = () =>
-      otherApi.post<{ access_token: string }>('/api/auth/impersonate', { user_id: botId })
-    const session = await switchToBot()
-    expect(session.status).toBe(200)
-    const botSession = createApiClient(request, undefined, session.data!.access_token)
+  // Keep this maintainer's delegated session open across both changes of authority.
+  const { api: otherApi } = await loginApi(request, other.user_name, other.password)
+  const switchToBot = () =>
+    otherApi.post<{ access_token: string }>('/api/auth/impersonate', { user_id: botId })
+  const session = await switchToBot()
+  expect(session.status).toBe(200)
+  const botSession = createApiClient(request, undefined, session.data!.access_token)
 
-    const prior = await ownerApi.post<{ access_token: string }>('/api/auth/impersonate', {
-      user_id: botId,
-    })
-    expect(prior.status).toBe(200)
-    const [priorChat, retainedChat] = await Promise.all([
-      openChat(prior.data!.access_token),
-      openChat(session.data!.access_token),
-    ])
-    await transferBot(owner, botId, name, REGULAR_USER.username)
-    await priorChat.expectRevoked('Transfer closes the previous owner’s existing chat session')
-    await expect(owner.getByTestId(`account-row-${ownId}`)).toBeVisible()
-    await expect(owner.getByTestId(`account-row-${botId}`)).toHaveCount(0)
-    expect((await ownerApi.post('/api/auth/impersonate', { user_id: botId })).status).toBe(403)
-    await openAccountDialog(maintainer)
-    await maintainer.getByTestId(manage).click({ timeout: 5000 })
-    await expect(maintainer.getByTestId('bot-current-owner')).toContainText(REGULAR_USER.username)
-    await expect(maintainer.getByTestId(membership)).toHaveCount(0)
-    const retained = maintainer.getByTestId(`bot-maintainer-${other.id}`)
-    await expect(retained).toContainText(other.user_name)
-    const current = await botSession.get<{ id: number }>('/api/users/me')
-    expect(current.status).toBe(200)
-    expect(current.data?.id).toBe(botId)
-    expect((await switchToBot()).status).toBe(200)
+  const prior = await ownerApi.post<{ access_token: string }>('/api/auth/impersonate', {
+    user_id: botId,
+  })
+  expect(prior.status).toBe(200)
+  const [priorChat, retainedChat] = await Promise.all([
+    openChat(prior.data!.access_token),
+    openChat(session.data!.access_token),
+  ])
+  await transferBot(owner, botId, name, REGULAR_USER.username)
+  await priorChat.expectRevoked('Transfer closes the previous owner’s existing chat session')
+  await expect(owner.getByTestId(`account-row-${ownId}`)).toBeVisible()
+  await expect(owner.getByTestId(`account-row-${botId}`)).toHaveCount(0)
+  expect((await ownerApi.post('/api/auth/impersonate', { user_id: botId })).status).toBe(403)
+  await openAccountDialog(maintainer)
+  await maintainer.getByTestId(manage).click({ timeout: 5000 })
+  await expect(maintainer.getByTestId('bot-current-owner')).toContainText(REGULAR_USER.username)
+  await expect(maintainer.getByTestId(membership)).toHaveCount(0)
+  const retained = maintainer.getByTestId(`bot-maintainer-${other.id}`)
+  await expect(retained).toContainText(other.user_name)
+  const current = await botSession.get<{ id: number }>('/api/users/me')
+  expect(current.status).toBe(200)
+  expect(current.data?.id).toBe(botId)
+  expect((await switchToBot()).status).toBe(200)
 
-    expect(retainedChat.socket.connected, 'Other maintainer stays connected after transfer').toBe(
-      true
-    )
-    await maintainer.getByTestId(`bot-maintainer-remove-${other.id}`).click({ timeout: 3000 })
-    await expect(retained).toHaveCount(0, { timeout: 5000 })
-    await retainedChat.expectRevoked('Removal closes the maintainer’s existing chat session')
-    expect((await botSession.getCurrentUser()).status).toBe(401)
-    expect((await switchToBot()).status).toBe(403)
-  } finally {
-    for (const client of clients) client.dispose()
-    for (const context of contexts) await context.close()
-    for (const id of botIds) expect((await admin.adminDeleteUser(id)).status).toBe(204)
-    for (const id of userIds) expect((await admin.adminDeleteUser(id)).status).toBe(204)
-  }
+  expect(retainedChat.socket.connected, 'Other maintainer stays connected after transfer').toBe(
+    true
+  )
+  await maintainer.getByTestId(`bot-maintainer-remove-${other.id}`).click({ timeout: 3000 })
+  await expect(retained).toHaveCount(0, { timeout: 5000 })
+  await retainedChat.expectRevoked('Removal closes the maintainer’s existing chat session')
+  expect((await botSession.getCurrentUser()).status).toBe(401)
+  expect((await switchToBot()).status).toBe(403)
 })
