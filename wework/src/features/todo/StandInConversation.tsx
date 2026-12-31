@@ -282,9 +282,12 @@ export function StandInConversation({
       prompt: '',
       version: 0,
     },
-    active && !readOnly && !needsModel,
-    persistedModelSelection?.options?.providerInstanceId ?? settings?.model?.provider ?? null,
-    boundRuntime
+    {
+      active: active && !readOnly && !needsModel,
+      boundProvider:
+        persistedModelSelection?.options?.providerInstanceId ?? settings?.model?.provider,
+      boundRuntime,
+    }
   )
   const conversationModelControls = {
     ...modelControls,

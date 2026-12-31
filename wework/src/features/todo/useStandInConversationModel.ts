@@ -29,12 +29,19 @@ function selectionIndex(models: UnifiedModel[]) {
 export function useStandInConversationModel(
   services: WorkbenchServices | undefined,
   settings: WorkspaceStandInSettings,
-  active = true,
-  boundProvider: string | null = null,
-  boundRuntime?: RunnerModelIdentity['runtime']
+  {
+    active = true,
+    boundProvider = null,
+    boundRuntime,
+  }: {
+    active?: boolean
+    boundProvider?: string | null
+    boundRuntime?: RunnerModelIdentity['runtime']
+  } = {}
 ): ConversationModelControls & {
   refreshModelCatalog(): void
   retryCatalog(): void
+  selectedIdentity: RunnerModelIdentity | null
 } {
   const catalog = useStandInModels(
     services,
@@ -86,6 +93,7 @@ export function useStandInConversationModel(
     models: catalog.models,
     findModel: catalogIndex.find,
     selectedModel: model,
+    selectedIdentity,
     selectedModelOptions: options,
     loading,
     unavailable: !loading && !selectedIdentity,
