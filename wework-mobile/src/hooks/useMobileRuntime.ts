@@ -184,10 +184,18 @@ export function useMobileRuntime(
   )
   const permissionPreference = useRuntimePermissionPreference(permissionScope)
   const pendingSignals = useMemo(() => createPendingSignals(lifecycle), [cache, lifecycle])
-  const conversations = useMemo(
-    () => projectConversationStatus(items, taskRunningByKey),
-    [items, taskRunningByKey]
-  )
+  // A disconnect can temporarily switch from the preferred device to local work.
+  const projectList = useMemo(() => {
+    const lists = new WeakMap<ConversationItem[], ConversationItem[]>()
+    return (rows: ConversationItem[]) => {
+      const cached = lists.get(rows)
+      if (cached) return cached
+      const projected = projectConversationStatus(rows, taskRunningByKey)
+      lists.set(rows, projected)
+      return projected
+    }
+  }, [taskRunningByKey])
+  const conversations = projectList(items)
   const currentEntry = currentAddress ? tasks.get(runtimeTaskKey(currentAddress)) : undefined
   const currentTask = currentEntry?.task
   const deviceModels = useMobileModels(

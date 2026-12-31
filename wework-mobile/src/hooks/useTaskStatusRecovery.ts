@@ -26,10 +26,6 @@ export function useTaskStatusRecovery(options: {
   const latest = useRef(options)
   latest.current = options
   const { runningKeys } = options
-  const active = useMemo(
-    () => lifecycle.runningKeys(runningKeys, tasks),
-    [lifecycle, runningKeys, tasks]
-  )
   const recovery = useMemo(() => {
     const waiting = new Set<string>()
     const reading = new Set<string>()
@@ -195,15 +191,7 @@ export function useTaskStatusRecovery(options: {
     }
   }, [api, lifecycle, identity])
   useEffect(() => recovery.start(), [recovery])
-  useEffect(
-    () =>
-      lifecycle.subscribeRunning((key, running) => {
-        if (!tasks.has(key)) return
-        if (running ?? runningKeys.has(key)) active.add(key)
-        else active.delete(key)
-      }),
-    [active, lifecycle, runningKeys, tasks]
-  )
+  useEffect(() => lifecycle.trackRunningKeys(runningKeys, tasks), [lifecycle, runningKeys, tasks])
   const reconcile = useMemo(
     () => (local?: boolean) => {
       const current = latest.current.currentAddress.current
@@ -214,14 +202,14 @@ export function useTaskStatusRecovery(options: {
         (local === undefined || local === isPhoneLocalDeviceId(current.deviceId))
       )
         recovery.schedule(selected)
-      for (const key of active) {
+      for (const key of lifecycle.runningKeys(runningKeys, tasks)) {
         if (key === selected) continue
         const address = tasks.get(key)?.item.address
         if (address && (local === undefined || local === isPhoneLocalDeviceId(address.deviceId)))
           recovery.schedule(key)
       }
     },
-    [active, tasks, recovery]
+    [lifecycle, runningKeys, tasks, recovery]
   )
   useEffect(() => {
     let previous = AppState.currentState

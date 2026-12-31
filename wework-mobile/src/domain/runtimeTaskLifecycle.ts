@@ -141,16 +141,39 @@ export class RuntimeTaskLifecycleProjection {
     else this.runningByTask.set(key, running)
     if (running) this.runningOverrides.add(key)
     else this.runningOverrides.delete(key)
+    this.runningVersion++
     for (const listener of this.runningListeners) listener(key, running)
     return true
   }
 
-  // Cached inventories can be revisited after stream events changed the running tasks.
+  private runningVersion = 0
+  private readonly runningIndexes = new WeakMap<
+    ReadonlyMap<string, unknown>,
+    { version: number; active: Set<string> }
+  >()
+
+  // Keep the visible inventory current by delta. Reuse it on reconnect if no
+  // events arrived while hidden. A missed delta invalidates that inventory.
   runningKeys(snapshot: ReadonlySet<string>, tasks: ReadonlyMap<string, unknown>) {
+    const cached = this.runningIndexes.get(tasks)
+    if (cached?.version === this.runningVersion) return cached.active
     const active = new Set<string>()
     for (const key of snapshot) if (this.runningByTask.get(key) !== false) active.add(key)
     for (const key of this.runningOverrides) if (tasks.has(key)) active.add(key)
+    this.runningIndexes.set(tasks, { version: this.runningVersion, active })
     return active
+  }
+
+  trackRunningKeys(snapshot: ReadonlySet<string>, tasks: ReadonlyMap<string, unknown>) {
+    this.runningKeys(snapshot, tasks)
+    return this.subscribeRunning((key, running) => {
+      const index = this.runningIndexes.get(tasks)
+      if (!index || index.version !== this.runningVersion - 1) return
+      index.version = this.runningVersion
+      if (!tasks.has(key)) return
+      if (running ?? snapshot.has(key)) index.active.add(key)
+      else index.active.delete(key)
+    })
   }
 
   isRunning(key: string, task?: RuntimeTaskSummary) {
@@ -314,7 +337,7 @@ export class RuntimeTaskLifecycleProjection {
         if (status && status.version < version) this.statusReads.delete(key)
         const confirmed = read?.confirmations.get(key)
         if (confirmed && confirmed.version > version) {
-          this.revisionByTask.set(key, confirmed.version)
+          // Confirmation alone must not cancel a queued recovery for a later event.
           const override = confirmed.running === task.running ? undefined : confirmed.running
           changed = this.setRunning(key, override) || changed
           continue

@@ -2394,38 +2394,56 @@ describe('creating a conversation on the only computer', () => {
     expect(state.running).toBe(false)
   })
 
-  it('retains completion changes during a trailing read after an external start', async () => {
-    mocks.listWork.mockResolvedValue(workFor('app-record-11'))
-    await mount()
-    const item = state.conversations[0]!
-    const next = deferred<{ taskId: string; running: boolean }>()
-    mocks.collaborationTask
-      .mockResolvedValueOnce({ taskId: 'task', running: true })
-      .mockReturnValueOnce(next.promise)
-      .mockResolvedValue({ taskId: 'task', running: false })
-    const [event] = mocks.lifecycleSubscribe.mock.lastCall!
-    vi.useFakeTimers()
-    try {
-      const notify = () => event(item.address, { name: 'runtime.work.changed', payload: {} })
-      await act(async () => {
-        notify()
-        notify()
-      })
-      expect(mocks.collaborationTask).toHaveBeenCalledTimes(2)
-      await act(async () => {
-        notify()
-        next.resolve({ taskId: 'task', running: true })
-      })
-      expect(mocks.collaborationTask).toHaveBeenCalledTimes(2)
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(1000)
-      })
-      expect(mocks.collaborationTask).toHaveBeenCalledTimes(3)
-      expect(state.conversations[0]?.running).toBe(false)
-    } finally {
-      vi.useRealTimers()
+  it.each([false, true])(
+    'retains completion during a trailing read (overlapping list=%s)',
+    async overlapping => {
+      const work = workFor('app-record-11')
+      if (overlapping) work.chats[0]!.tasks[0]!.running = true
+      mocks.listWork.mockResolvedValue(work)
+      await mount()
+      const item = state.conversations[0]!
+      const pending = deferred<RuntimeWorkListResponse>()
+      let refresh: Promise<unknown> | undefined
+      if (overlapping) {
+        mocks.listWork.mockReturnValueOnce(pending.promise)
+        await act(async () => {
+          refresh = state.refreshWork(item.address.deviceId)
+        })
+      }
+      const next = deferred<{ taskId: string; running: boolean }>()
+      mocks.collaborationTask
+        .mockResolvedValueOnce({ taskId: 'task', running: true })
+        .mockReturnValueOnce(next.promise)
+        .mockResolvedValue({ taskId: 'task', running: false })
+      const [event] = mocks.lifecycleSubscribe.mock.lastCall!
+      vi.useFakeTimers()
+      try {
+        const notify = () => event(item.address, { name: 'runtime.work.changed', payload: {} })
+        await act(async () => {
+          notify()
+          notify()
+        })
+        expect(mocks.collaborationTask).toHaveBeenCalledTimes(2)
+        await act(async () => {
+          notify()
+          next.resolve({ taskId: 'task', running: true })
+        })
+        expect(mocks.collaborationTask).toHaveBeenCalledTimes(2)
+        if (overlapping)
+          await act(async () => {
+            pending.resolve({ ...work })
+            await refresh
+          })
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1000)
+        })
+        expect(mocks.collaborationTask).toHaveBeenCalledTimes(3)
+        expect(state.conversations[0]?.running).toBe(false)
+      } finally {
+        vi.useRealTimers()
+      }
     }
-  })
+  )
 
   it('coalesces recovery reads and ignores a completion snapshot overtaken by a new turn', async () => {
     const work = workFor('app-record-11')
