@@ -166,9 +166,13 @@ import {
   getRuntimeConversationQueuePaused,
   getRuntimeConversationTurns,
   isRuntimeConversationArchived,
+  runtimeConversationKey,
   setRuntimeConversationGoal,
 } from './runtimeConversationCache'
-import { cacheRuntimeConversationTurns } from './runtimeConversationCacheStore'
+import {
+  cacheRuntimeConversationTurns,
+  notifyRuntimeConversation,
+} from './runtimeConversationCacheStore'
 import { resetRuntimeConversationQueueControllersForTests } from './runtimeConversationQueueController'
 import {
   RuntimeTaskLifecycleStore,
@@ -1727,10 +1731,40 @@ function ProjectSendProbe({
           void paneSession.send(undefined, {
             onRuntimeTaskSubmissionRestored: onSubmissionRestored,
             onParallelTasksReady: () => {},
+            runtime: 'claude_code',
+            runtimeExecutablePath: '/tmp/claude',
+            runtimePermissionMode: 'default',
+            modelSelection: {
+              modelName: 'shared-model',
+              modelType: 'runtime',
+              options: { runnerModelRuntime: 'claude_code', runnerModelProvider: 'account' },
+            },
             parallelModels: [
               {
-                label: 'Second model',
-                selection: { modelName: 'override-model', modelType: 'user', options: {} },
+                label: 'Codex',
+                runtime: 'codex',
+                selection: {
+                  modelName: 'shared-model',
+                  modelType: 'user',
+                  options: {
+                    weworkCloudModelNamespace: 'team',
+                    weworkCloudModelResourceUserId: '42',
+                  },
+                },
+              },
+              {
+                label: 'Antigravity',
+                runtime: 'acp',
+                selection: {
+                  modelName: 'shared-model',
+                  modelType: 'runtime',
+                  options: {
+                    providerInstanceId: 'antigravity',
+                    nativeModelId: 'shared-model',
+                    permissionMode: 'full-access',
+                    commandApproval: 'manual',
+                  },
+                },
               },
             ],
           })
@@ -8418,11 +8452,20 @@ describe('WorkbenchProvider runtime tasks', () => {
         runtimeExecutablePath: '/tmp/claude',
         modelId: 'local-model:claude-test',
         modelType: 'runtime',
-        modelOptions: expect.objectContaining({ reasoning: 'high' }),
+        modelOptions: expect.objectContaining({
+          reasoning: 'high',
+          permissionMode: 'full-access',
+          commandApproval: 'manual',
+        }),
         modelSelection: {
           modelName: 'local-model:claude-test',
           modelType: 'runtime',
-          options: { collaborationMode: 'default', reasoning: 'high' },
+          options: {
+            collaborationMode: 'default',
+            reasoning: 'high',
+            permissionMode: 'full-access',
+            commandApproval: 'manual',
+          },
         },
       })
     )
@@ -9394,9 +9437,17 @@ describe('WorkbenchProvider runtime tasks', () => {
   test('restores the project selection with a newer draft when only the primary parallel task fails', async () => {
     const onSubmissionRestored = vi.fn()
     const primary = Promise.withResolvers<never>()
-    const accept = acceptTaskCreation('claude_code')
+    const create = vi.fn(
+      async ({ deviceId, taskId, workspacePath, runtime }: RuntimeTaskCreateRequest) => ({
+        accepted: true,
+        deviceId,
+        taskId,
+        workspacePath,
+        runtime,
+      })
+    )
     const runtimeWorkApi = createRuntimeWorkApiMock({
-      createRuntimeTask: vi.fn(accept).mockImplementationOnce(() => primary.promise),
+      createRuntimeTask: create.mockImplementationOnce(() => primary.promise),
     })
 
     renderWorkbench(
@@ -9412,7 +9463,34 @@ describe('WorkbenchProvider runtime tasks', () => {
     await waitForProbeText('standalone-device-id', 'device-1')
     await userEvent.click(screen.getByText('set input'))
     await userEvent.click(screen.getByText('send to parallel models'))
-    await waitFor(() => expect(runtimeWorkApi.createRuntimeTask).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(3))
+    const requests = create.mock.calls.map(([request]) => request)
+    expect(requests).toMatchObject([
+      {
+        runtime: 'claude_code',
+        runtimeExecutablePath: '/tmp/claude',
+        runtimePermissionMode: 'default',
+        modelOptions: { runnerModelProvider: 'account', commandApproval: 'manual' },
+      },
+      {
+        runtime: 'codex',
+        modelOptions: { weworkCloudModelNamespace: 'team', weworkCloudModelResourceUserId: '42' },
+      },
+      {
+        runtime: 'acp',
+        providerInstanceId: 'antigravity',
+        modelOptions: {
+          nativeModelId: 'shared-model',
+          permissionMode: 'full-access',
+          commandApproval: 'manual',
+        },
+      },
+    ])
+    for (const request of requests.slice(1)) {
+      expect(request.runtimeExecutablePath).toBeUndefined()
+      expect(request.runtimePermissionMode).toBeUndefined()
+      expect(request.modelOptions?.runnerModelProvider).toBeUndefined()
+    }
     await waitFor(() =>
       expect(screen.getByTestId('current-runtime-task-address')).not.toHaveTextContent('none')
     )
@@ -12852,20 +12930,21 @@ describe('WorkbenchProvider runtime tasks', () => {
   test('displays pending foreground text before notifying subscribers once at cache publication', async () => {
     const address = runtimeTaskAddress()
     const runtimeWorkApi = createRuntimeWorkApiMock()
-    let transcript!: ReturnType<typeof useWorkbenchPaneSession>['transcript']
+    let pane!: ReturnType<typeof useWorkbenchPaneSession>
     function Probe() {
       const session = useWorkbenchPaneSession({
         currentRuntimeTask: address,
         separateTranscript: true,
       })
       useLayoutEffect(() => {
-        transcript = session.transcript
-      }, [session.transcript])
+        pane = session
+      }, [session])
       return null
     }
     renderWorkbench(<Probe />, createWorkbenchServices({ runtimeWorkApi }))
     await waitFor(() => expect(runtimeWorkApi.getRuntimeTranscript).toHaveBeenCalled())
     const subtaskId = 'foreground-turn'
+    const { transcript } = pane
     const append = (content: string) =>
       applyRuntimeConversationAction(address, {
         type: 'assistant_chunk',
@@ -12898,6 +12977,18 @@ describe('WorkbenchProvider runtime tasks', () => {
         vi.advanceTimersByTime(100)
       })
       expect(published).toEqual(['First second'])
+      // A task notification can arrive before the next text batch is due.
+      const before = pane
+      const terminal = transcript.getTerminalMessages()
+      act(() => {
+        append(' third')
+        notifyRuntimeConversation(runtimeConversationKey(address))
+        expect(published).toEqual(['First second', 'First second third'])
+        vi.advanceTimersByTime(100)
+      })
+      expect(published).toEqual(['First second', 'First second third'])
+      expect(pane === before).toBe(true)
+      expect(transcript.getTerminalMessages()).toBe(terminal)
       unsubscribe()
     } finally {
       vi.useRealTimers()

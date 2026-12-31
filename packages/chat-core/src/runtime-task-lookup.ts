@@ -25,6 +25,7 @@ type DeviceTasks = Map<string, TaskLocations>
 
 // Published inventory membership and order are immutable. Summary updates share the index.
 interface Inventory {
+  membership: object
   uniqueWorkspace: Map<string, WorkspaceTasks | null>
   tasks: Map<string, DeviceTasks>
   projects: Map<number, number>
@@ -99,7 +100,7 @@ function inventory(runtimeWork: RuntimeWorkListResponse): Inventory {
       addWorkspace(workspace, projectIndex, index)
     )
   })
-  const result = { tasks: index, projects, uniqueWorkspace }
+  const result = { membership: {}, tasks: index, projects, uniqueWorkspace }
   inventories.set(runtimeWork, result)
   return result
 }
@@ -113,6 +114,23 @@ function workspaceAt(runtimeWork: RuntimeWorkListResponse, location: WorkspaceTa
 
 function findTaskLocations(runtimeWork: RuntimeWorkListResponse, address: RuntimeTaskAddress) {
   return inventory(runtimeWork).tasks.get(address.deviceId)?.get(address.taskId)
+}
+
+/** Stable across summary edits only. Never cache task or workspace objects by this key. */
+export function runtimeTaskMembershipKey(work: RuntimeWorkListResponse): object {
+  return inventory(work).membership
+}
+
+/** A saved pane belongs to an exact device, even when a host alias was listed first. */
+export function findExactRuntimeTaskEntry(
+  work: RuntimeWorkListResponse | null,
+  address: RuntimeTaskAddress
+) {
+  if (!work) return null
+  const location = findTaskLocations(work, address)?.firstExact
+  if (!location) return null
+  const workspace = workspaceAt(work, location)
+  return { workspace, task: workspace.tasks[location.taskIndexes[0]] }
 }
 
 /** Resolve the first matching project, including when its task is outside the current page. */

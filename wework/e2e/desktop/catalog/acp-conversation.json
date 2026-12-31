@@ -15,6 +15,7 @@
     "wework/dsh/ui-core-settings/src/ConversationProvidersSettings.tsx",
     "wework/e2e/desktop/modules/local-issue-dispatch.mjs",
     "wework/e2e/desktop/modules/acp-message-sequence.mjs",
+    "wework/e2e/desktop/modules/acp-provider-tasks.mjs",
     "executor/src/runtime_work/handler/message_sequences.rs",
     "wework/scripts/lib/codex-free-installation.mjs",
     "executor/src/runtime_work/codex_global_state.rs",

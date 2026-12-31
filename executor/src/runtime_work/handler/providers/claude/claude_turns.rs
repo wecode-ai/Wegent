@@ -526,6 +526,7 @@ impl RuntimeWorkRpcHandler {
         let local_task_id = &turn.local_task_id;
         let request = &mut turn.request;
         let protected = request.stand_in_task_permissions.is_some();
+        approvals::validate_workspace_access(request)?;
         let delivered_policy = apply_claude_stand_in_policy_update(request)
             .then_some(delivered_policy)
             .flatten();
@@ -591,11 +592,7 @@ impl RuntimeWorkRpcHandler {
                     let completion = guard;
                     if !protected {
                         handler.recall_stand_in_context(&mut request).await;
-                        let approval_required =
-                            crate::runtime_work::stand_in_requires_confirmation(&request);
-                        request
-                            .extra
-                            .insert("claude_tool_approval".into(), json!(approval_required));
+                        approvals::configure_tool_review(&mut request);
                     }
                     let model = string_field(&request.model_config, "model_id").unwrap_or_default();
                     let builder =

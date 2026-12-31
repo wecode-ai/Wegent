@@ -65,7 +65,14 @@ test('keeps the selected terminal path through a failed recheck until recovery',
     .mockRejectedValueOnce(new Error('Executor unavailable'))
     .mockResolvedValueOnce([{ ...cli, installed: false, executable_path: null }])
   const { result, rerender } = renderHook(
-    (detect: boolean) => useLocalHarnessCatalog(true, defaultLocalHarnessPreferences, detect),
+    (detect: boolean) =>
+      useLocalHarnessCatalog({
+        enabled: true,
+        preferences: defaultLocalHarnessPreferences,
+        detect,
+        ownershipKey: 'owner',
+        deviceId: 'device-a',
+      }),
     { initialProps: false }
   )
   expect(result.current.refreshLocalHarnesses).toBeUndefined()

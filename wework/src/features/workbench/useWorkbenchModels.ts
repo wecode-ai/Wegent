@@ -27,6 +27,7 @@ import {
   getSelectionKey,
   toSelectionConfig,
   toDefaultModelSelectionConfig,
+  withDraftPolicy,
   type UseWorkbenchModelsOptions,
 } from './workbenchModelSelection'
 
@@ -208,11 +209,8 @@ export function useWorkbenchModels({
       const currentSelection = source.getSelectedModelForScope(targetScopeKey)
       const currentOptions = getSelectedModelOptionsForScope(targetScopeKey)
       const resolved = resolveOptions(model, currentSelection, currentOptions)
-      const nextOptions = persistentModeEnabled ? resolved : withoutPersistentMode(resolved)
-      const commandApproval = currentOptions[RUNTIME_COMMAND_APPROVAL_OPTION]
-      if (model && commandApproval !== undefined) {
-        nextOptions[RUNTIME_COMMAND_APPROVAL_OPTION] ??= commandApproval
-      }
+      const allowed = persistentModeEnabled ? resolved : withoutPersistentMode(resolved)
+      const nextOptions = model ? withDraftPolicy(allowed, currentOptions) : allowed
       logModelLoading(traceId, 'workbench.selection_changed', {
         scopeFingerprint: modelSelectionScopeFingerprint(targetScopeKey),
         previousModelFingerprint:

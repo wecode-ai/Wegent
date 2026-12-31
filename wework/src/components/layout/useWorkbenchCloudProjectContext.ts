@@ -220,6 +220,7 @@ export function useWorkbenchCloudProjectContext(options: UseWorkbenchCloudProjec
     openBoundProjectSpaceTask: source.openBoundProjectSpaceTask,
     openIssueExecutionSource: source.openIssueExecutionSource,
     pendingCloudProject,
+    hasExplicitPendingProject: Boolean(pendingCloudProject && !pending?.automatic),
     pendingTodoItem,
     prepareSubmission: source.prepareSubmission,
     removeCloudProjectContext:

@@ -14,7 +14,7 @@
     "packages/collaboration/src/composer/ProjectChatComposer.module.css",
     "packages/collaboration/src/controls/ModelSelector.tsx",
     "packages/collaboration/src/controls/ModelSelectorDesktopSources.tsx",
-    "packages/collaboration/src/controls/ModelSelectorParallelOptions.tsx",
+    "packages/collaboration/src/controls/ModelSelectorDesktopPanel.tsx",
     "packages/collaboration/src/controls/modelSelectorPopover.ts",
     "wework/src/components/layout/DesktopSidebar.tsx",
     "wework/src/components/layout/DesktopSidebarTaskRow.tsx",
@@ -30,6 +30,13 @@
     "wework/src/components/layout/workbenchSplitGroups.ts",
     "wework/src/components/layout/workbenchSplitLayout.ts",
     "wework/src/features/workbench/useWorkbenchRuntimeMessaging.ts",
-    "wework/src/features/workbench/workbenchContextTypes.ts"
+    "wework/src/features/workbench/workbenchContextTypes.ts",
+    "wework/src/components/layout/WorkbenchHarnessSelector.tsx",
+    "wework/src/components/layout/WorkbenchToolList.tsx",
+    "wework/src/components/layout/WorkbenchParallelTasks.tsx",
+    "wework/src/components/layout/parallelTaskTargets.ts",
+    "wework/src/components/layout/useWorkbenchToolSearch.ts",
+    "wework/src/components/layout/workbenchToolDirectory.ts",
+    "wework/src/components/chat/composer/ModelSelector.tsx"
   ]
 }

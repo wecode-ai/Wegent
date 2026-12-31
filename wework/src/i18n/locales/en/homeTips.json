@@ -755,7 +755,7 @@
     {
       "id": "multiModel",
       "module": "composer",
-      "text": "When starting a standard Codex task, choose Select multiple models to compare up to four answers to the same question side by side."
+      "text": "In a new regular task, click the model name at the bottom right, then the Multi-select icon next to All tools on the left. Set up to four parallel tasks and click Multi-select next time to restore your list."
     },
     {
       "id": "reopen",

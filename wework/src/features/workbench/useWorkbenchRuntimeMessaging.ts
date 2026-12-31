@@ -2365,6 +2365,9 @@ export function useWorkbenchRuntimeMessaging({
         options?.forceNewTask || !isOptionsLocked,
         options?.additionalSkills
       )
+      if (options?.modelSelection === null && options.nativeModelOptions) {
+        prepared.intent.modelOptions = options.nativeModelOptions
+      }
       if (sequenceAttachmentIds.length) {
         prepared.intent.attachmentIds = [
           ...new Set([...(prepared.intent.attachmentIds ?? []), ...sequenceAttachmentIds]),

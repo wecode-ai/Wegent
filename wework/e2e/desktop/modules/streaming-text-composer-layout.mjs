@@ -28,7 +28,6 @@ const WORK_BAR_TRACK_SELECTOR = `${WORK_BAR_SELECTOR} [data-testid="project-work
 const WORK_BAR_CONTROL_SELECTORS = [
   `${WORK_BAR_SELECTOR} [data-testid="project-work-button"]`,
   `${WORK_BAR_SELECTOR} [data-testid="project-space-context-pill"]`,
-  `${WORK_BAR_SELECTOR} [data-testid="workbench-harness-selector"]`,
   `${WORK_BAR_SELECTOR} [data-testid="execution-mode-button"]`,
   `${WORK_BAR_SELECTOR} [data-testid="project-branch-button"]`,
 ]
@@ -69,6 +68,14 @@ async function waitForWorkBarState(control, timeoutMs, predicate, description) {
 }
 
 async function readWorkBarControls(control) {
+  assert.equal(
+    await control.command(
+      'getElementCount',
+      `${WORK_BAR_SELECTOR} [data-testid="workbench-harness-selector"]`
+    ),
+    '0',
+    'Executor selection belongs in the composer footer'
+  )
   const controlMetrics = []
   for (const selector of WORK_BAR_CONTROL_SELECTORS) {
     const matches = JSON.parse(await control.command('getElementMetrics', selector))
