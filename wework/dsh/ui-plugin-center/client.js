@@ -40,6 +40,7 @@ window.__ModuleLoader__.load({
       id: 'plugin-center.navigation',
       activeItem: 'plugins',
       placement: 'account',
+      accountOrder: 5,
       icon: 'puzzle',
       labelKey: 'workbench.plugins',
       label: '插件',

@@ -4,7 +4,7 @@ sidebar_position: 9
 
 # Settings and data
 
-Open **bottom-left account menu → Settings**, then select a page from the grouped navigation. See [Interface navigation and feature locations](./interface-navigation.md) for all entries, visibility conditions and missing-entry checks.
+Click the gear on the left of the status bar to open **Settings** directly, then select a page from the grouped navigation. See [Interface navigation and feature locations](./interface-navigation.md) for all entries, visibility conditions and missing-entry checks.
 
 Settings cover language and startup behavior, the top-level tab activated when the main workspace opens, appearance, local Codex and compatible models, cloud models configured in Wegent and synchronized to Wework, proxies, local coding harnesses, context and default principles for the personal supervisor, quick phrases, keybindings, worktrees, browser data, and archived conversations.
 
@@ -98,7 +98,7 @@ If General shows a preference loading error, choose Retry at the bottom. If **Fi
 <!-- ui-source: dsh/ui-core-settings/src/RuntimeConcurrencySettings.tsx -->
 <!-- ui-source: dsh/ui-core-settings/src/GeneralDownloadsSettings.tsx -->
 
-Open **bottom-left account menu → Settings → Personal → General**. The page groups basic preferences, downloads, runtime, AI assistance, privacy and the popout window. Most switches save immediately; check the page for save errors.
+Click the gear on the left of the status bar and choose **Personal → General**. The page groups basic preferences, downloads, runtime, AI assistance, privacy and the popout window. Most switches save immediately; check the page for save errors.
 
 The workbench remains open when the settings file is damaged or unreadable, and the original file is preserved. This does not authorize importing or removing native Codex credentials or replacing the active shortcut with a default. Affected setting changes report a failure and can be retried after repairing the file.
 
@@ -141,7 +141,7 @@ Voice guidance, the model preparation dialog, and the General voice section foll
 
 <a id="voice-input-model"></a>
 
-Open **bottom-left account menu → Settings → Personal → General**, then find **Voice input** below the basic preferences. This section appears when the official voice plugin has loaded; Experimental features is not required. Choose a recognition model and follow the preparation prompts, then return to the task composer microphone to record. Opening settings does not download a model or start recording. See [Voice input](./tasks.md#voice-input) for model choices and transcription controls.
+Click the gear on the left of the status bar and choose **Personal → General**, then find **Voice input** below the basic preferences. This section appears when the official voice plugin has loaded; Experimental features is not required. Choose a recognition model and follow the preparation prompts, then return to the task composer microphone to record. Opening settings does not download a model or start recording. See [Voice input](./tasks.md#voice-input) for model choices and transcription controls.
 
 During first-time setup, select the model's preparation status to expand disk, memory, and time estimates along with the preparation steps.
 
@@ -249,7 +249,7 @@ If a version-notice card appears in the sidebar after an upgrade, open its versi
 
 ### Switch identity
 
-After signing in to Wegent, open **Bottom-left account menu → Switch identity**. Owners and maintainers can select the bot accounts they own or maintain. Administrators can also enter the start of a username in **Search by username prefix** and click **Search** to find any user. The current account and disabled accounts are unavailable for switching.
+After signing in to Wegent, click your username or email at the left end of the status bar and choose **Switch identity** from **Account and settings**. Owners and maintainers can select the bot accounts they own or maintain. Administrators can also enter the start of a username in **Search by username prefix** and click **Search** to find any user. The current account and disabled accounts are unavailable for switching.
 
 1. All signed-in users can create bot accounts. The creation form opens automatically if you have no accounts to switch to. Otherwise, click **Create bot account** below the list. Administrators can search for another active user and select **Create bot for user**. Enter a **Bot username** of 2 to 50 characters, such as `build-bot`. Check the owner and click **Create**.
 2. Click **Impersonate** next to the target account. The title bar shows the active identity. Hover over the return button to see the original account. Local tasks remain available. Cloud actions and the embedded Wegent page in this window use the selected account’s permissions.
@@ -264,15 +264,27 @@ Owners and administrators can select **Manage** next to a bot account. Enter the
 
 <a id="account-menu-quota-details"></a>
 
-### Account-menu quota details
+### Check model quota
 
-Open the **bottom-left account menu** and expand **Codex quota remaining**, **Antigravity quota remaining** or the cloud quota row to inspect periods and usage. Inspect loading errors before retrying. The Codex row is hidden when the local subscription is off; **Antigravity quota remaining** appears only when an official Antigravity account profile is signed in under **Settings → Coding → Coding tools** without an enabled custom gateway, showing 5-hour and 7-day remaining percentages and reset times grouped under **Gemini** and **Claude / GPT**; the cloud quota name can be server-defined. This differs from model selection and tray display preferences.
+The full desktop workspace fetches quota automatically when it’s ready. Find **Model quota** just to the left of the bell in the lower-right corner. It shows periods and remaining percentages by model or model group, with short progress bars when space allows. If you’re signed in to the cloud, it also shows your cloud balance.
+
+If no figures are available, the icon remains visible. Hover over it for a hint. Click the summary or icon for details by period and any reset times the provider reports. Select **Refresh** for current figures. Missing percentages never appear as 0%.
+
+If a refresh fails, a warning icon appears next to the last confirmed figures for that account. Open the quota details to see the error and try again. Switching accounts clears the previous account’s figures.
+
+| Source | How to read the figures |
+| --- | --- |
+| Codex | Enable the local subscription and sign in with a ChatGPT account to see the remaining percentages for the account’s shared 5-hour and 7-day limits. If Codex reports independent limits for specific models, each group appears separately. Wework skips subscription quota requests when you use an API key. |
+| Antigravity | Check each period’s remaining percentage by model group, such as **Gemini** or **Claude / GPT**. Sign in to an official account under **Settings → Coding → Coding tools** and keep the custom gateway disabled. |
+| Wegent | Sign in to the cloud to see your balance. The details show the amount in yuan, and the status bar displays **¥** before the amount. |
+
+You can also open the [Account and settings](./workbench.md#workspace-status-bar) menu and expand **Codex quota remaining**, **Antigravity quota remaining** or the cloud quota row. If loading fails, check the error message and retry.
 
 <!-- ui-source: dsh/ui-core-settings/src/AboutSettingsPage.tsx -->
 
 Under **Settings → Personal → About**, toggle **Automatic updates** and **Receive Beta updates**. The latter opts into prerelease updates; it does not immediately replace the running version. Check About for the actual version. Update, restart and diagnostic export retain their own confirmation flows.
 
-Open the account menu in the lower-left corner of Wework and select **About** to view the app name, version, update channel, and project links.
+Choose **About** from the [Account and settings](./workbench.md#workspace-status-bar) menu to view the app name, version, update channel, and project links.
 The version shown in the About page is read from the running Electron application package metadata,
 so it matches the version shown by the macOS **About Wework** system menu. Release builds that
 inject a version through the Electron configuration use that value in both places.

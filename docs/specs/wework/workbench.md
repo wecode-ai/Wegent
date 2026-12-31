@@ -91,7 +91,8 @@ Both panes start at the top edge of the main window. Preserve the reader’s pos
   Open in new tab opens the current page separately. Select its top tab
   to return to that page.
 - 打开右栏时，标题区与正文的分隔线随栏宽同步移动。协作单页模式将「我的工作」和右侧「助理」放进各自顶栏，避免重复显示页面名称。
-- Keep each open side panel aligned with its header through resizes. Show the online device count and Plugins beside the account. Pinned tools stay available in More tools.
+- 侧栏列表延伸到状态栏。状态栏左侧依次放置「登录 Wegent」、「插件」、设备数和设置齿轮。点击齿轮直接进入设置。登录后在原登录位置显示当前用户名。点击用户名、登录旁的下拉箭头或本地用户图标可打开「账户与设置」菜单。只有本机时，从该菜单打开「我的设备」。注册其他电脑、远程或云端设备后，点击云朵打开设备列表。数字统计除本机外在线的设备，含忙碌设备，全部离线时显示 0。
+- Keep each open side panel aligned with its header through resizes. The sidebar list extends to the status bar. On the left, show Sign in to Wegent, Plugins, the device count and the settings gear. After sign-in, replace the sign-in action with the current account name. The gear opens Settings directly. Open the account menu from the username, the arrow beside Sign in or the local user icon. Keep My devices in that menu when only this computer is registered. Otherwise the cloud icon opens the list and shows the online count for other devices, including busy ones. Show zero when all are offline. Pinned tools stay available in More tools.
 - 四个视图共用窗口栏下方的标题行。左侧依次显示 WeWork 和「工作台」，右侧依次是放大镜和「…」（更多工具）。任务、助理和待处理视图搜索会话，协作视图查找事项。菜单内容随视图切换。
 - 主窗口的「工作台」在窄侧栏保留文字。收起或隐藏侧栏时，入口移至左上角侧栏开关旁。菜单只列本机已添加的自定义工作台。空列表显示提示。长列表单独滚动，分隔线下方固定显示「管理工作台」，点击进入「应用 → 智能工作台 → 市场」。
 - 标题下方依次为任务、助理、协作、待处理四个标签。底线贯穿整栏，选中标签加下划线。常规窗口中，标签栏下方留 8px，主操作行高 32px，与列表首行的中心相距 32px。「新建任务」右侧的任务视图分体按钮沿用侧栏样式，三条横线表示优先级筛选。左侧图标执行当前操作，右侧箭头打开菜单。协作主操作行显示「新建事项」。助理视图的「交办工作」在标题行的「更多工具」中。新建或交办时在右侧填写。待处理入口旁的数字只统计仍需处理的工作。直接切换标签即可离开待处理。
@@ -419,7 +420,20 @@ flowchart TD
 
 ## Notification inbox and unread count
 
-The title-bar bell is the product's single notification inbox. Its badge is the
+完整桌面工作台的状态栏固定在窗口底部。云端或本机服务需要关注时才显示提示。中间留空，右侧依次显示模型额度、铃铛与反馈问题。工作台就绪后自动显示各模型或共享额度组的剩余百分比和云端余额。短条表示该组各周期中最低的剩余百分比。空间不足时先隐藏短条，仍放不下时保留额度图标。点击可查看所有额度和重置时间，也可手动刷新。
+切换页面时保留同一组入口，通知面板在铃铛上方打开。精简会话窗口进入完整版后才显示状态栏。
+
+The full desktop workspace shows cloud and local service warnings when action is
+needed. Keep the middle clear. Model quota, the bell and feedback stay on the
+right across pages. Once ready, the workspace shows the cloud balance and
+remaining percentages by model or shared group. Each bar shows the lowest
+remaining percentage across the group's periods. Hide bars first as space
+narrows, then show only a quota icon. Open it for the full list, reset
+times and manual refresh.
+The inbox opens above the bell. A focused conversation gains the status bar
+when expanded to the full workspace.
+
+The status bar bell is the product's single notification inbox. Its badge is the
 sum of unread items from every registered source. The macOS Dock badge mirrors
 that sum. It does not count tray-menu rows. A tray preference may hide the
 unread-task section in the tray, but must never change the bell or Dock total.
@@ -538,7 +552,7 @@ flowchart LR
 - Preserve the current local task list and read actions while disconnected.
   Show cloud unavailability in the popover rather than disabling the whole bell.
   Never discard already loaded cloud items because a refresh fails.
-- Keep the compact, neutral title-bar bell and row design. Unread rows have a
+- Keep the compact, neutral status bar bell and row design. Unread rows have a
   quiet neutral fill. Read rows have no fill. Cap the visual count at `99+`,
   keep its exact numeric value for the Dock, and give every action a stable
   test ID and accessible name.

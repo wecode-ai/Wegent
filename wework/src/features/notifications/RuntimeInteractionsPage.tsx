@@ -1,6 +1,5 @@
 import { WorkbenchErrorBoundary } from '@/components/common/WorkbenchErrorBoundary'
 import { DesktopWorkbenchSplitLayout } from '@/components/layout/DesktopWorkbenchSplitLayout'
-import { WorkspaceSidebarAccount } from '@/components/layout/DesktopSidebarAccount'
 import { useIsDesktop } from '@/hooks/useIsDesktop'
 import { useTranslation } from '@/hooks/useTranslation'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
@@ -706,7 +705,6 @@ export function RuntimeInteractionsPage({
               />
             </div>
           )}
-          {unified && <WorkspaceSidebarAccount />}
         </section>
         <section
           data-interaction-overlay={retainWorkspace || undefined}

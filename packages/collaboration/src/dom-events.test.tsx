@@ -711,7 +711,7 @@ test("observes target and ancestor mutations while enabled and disconnects on di
   expect(observed).toEqual([]);
 });
 
-test('keeps the notification anchor readable when content above it grows in a fixed viewport', () => {
+test('keeps the notification anchor readable as preceding content and sticky overlays move', () => {
   const frames: FrameRequestCallback[] = []
   const requestFrame = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => {
     frames.push(callback)
@@ -739,8 +739,10 @@ test('keeps the notification anchor readable when content above it grows in a fi
     }
   )
   view.container.style.overflowY = 'auto'
-  view.container.innerHTML = '<div><aside></aside><div><article data-message></article></div></div>'
+  view.container.innerHTML =
+    '<div><aside></aside><div><article data-message></article></div></div><footer></footer>'
   const content = view.container.firstElementChild as HTMLElement
+  const footer = view.container.lastElementChild as HTMLElement
   const list = content.lastElementChild as HTMLElement
   const target = list.firstElementChild as HTMLElement
   const question = content.firstElementChild as HTMLElement
@@ -749,15 +751,21 @@ test('keeps the notification anchor readable when content above it grows in a fi
   vi.spyOn(question, 'getBoundingClientRect').mockImplementation(
     () => new DOMRect(0, 345 - view.container.scrollTop, 600, 276)
   )
-  vi.spyOn(view.container, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 200, 800, 620))
+  const viewport = vi.spyOn(view.container, 'getBoundingClientRect')
+  viewport.mockReturnValue(new DOMRect(0, 200, 800, 620))
+  let footerTop = 820
+  vi.spyOn(footer, 'getBoundingClientRect').mockImplementation(
+    () => new DOMRect(0, footerTop, 600, 151)
+  )
   let anchorTop = 781
+  let anchorHeight = 134
   vi.spyOn(target, 'getBoundingClientRect').mockImplementation(
-    () => new DOMRect(0, anchorTop - view.container.scrollTop, 600, 134)
+    () => new DOMRect(0, anchorTop - view.container.scrollTop, 600, anchorHeight)
   )
   const located = vi.fn()
   const stop = observeReadableScrollRequest(
     list,
-    { selector: '[data-message]', ready: true, leadingContext },
+    { selector: '[data-message]', ready: true, leadingContext, occlusionSelector: 'footer' },
     { located: false, cancelled: false },
     located
   )
@@ -779,6 +787,18 @@ test('keeps the notification anchor readable when content above it grows in a fi
     flushFrame()
     expect(target.getBoundingClientRect().bottom).toBeLessThanOrEqual(820)
     expect(located).toHaveBeenCalledTimes(1)
+
+    // The question scrolls away. The same footer becomes sticky without a resize.
+    viewport.mockReturnValue(new DOMRect(0, 200, 461, 365))
+    anchorHeight = 214
+    resizeContent!(view.container)
+    flushFrame()
+    footerTop = 398
+    flushFrame()
+    expect(target.getBoundingClientRect().top).toBeCloseTo(200)
+    expect(located).toHaveBeenCalledTimes(1)
+    flushFrame()
+    expect(frames).toHaveLength(0)
 
     view.container.dispatchEvent(new WheelEvent('wheel'))
     const readerScrollTop = view.container.scrollTop

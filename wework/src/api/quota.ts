@@ -24,13 +24,13 @@ interface QuotaResponse {
 }
 
 export interface QuotaApi {
-  fetchQuota(): Promise<QuotaData | null>
+  fetchQuota(signal?: AbortSignal): Promise<QuotaData | null>
 }
 
 export function createQuotaApi(client: HttpClient): QuotaApi {
   return {
-    async fetchQuota(): Promise<QuotaData | null> {
-      const response = await client.get<QuotaResponse>('/quota/claude/quota')
+    async fetchQuota(signal): Promise<QuotaData | null> {
+      const response = await client.get<QuotaResponse>('/quota/claude/quota', { signal })
       if (!response.data) {
         return null
       }

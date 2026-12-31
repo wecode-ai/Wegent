@@ -223,10 +223,14 @@ export function createWorkbenchDataRefreshSource(
   const dispatch = (action: WorkbenchAction) => {
     if (isActive()) stateSource.dispatch(action)
   }
-  let cachedRemoteRuntimeWork = {
-    ownershipKey: cacheScope,
-    runtimeWork: readCachedRemoteRuntimeWork(cacheScope),
-  }
+  // Device-only surfaces never own the account's persisted task inventory.
+  let cachedRemoteRuntimeWork = initial.devicesOnly
+    ? null
+    : { ownershipKey: cacheScope, runtimeWork: readCachedRemoteRuntimeWork(cacheScope) }
+  const listDevices = () =>
+    observation.devicesOnly
+      ? transport.executorClient.commands.listDevices({ includeWorktreeCapabilities: false })
+      : transport.executorClient.commands.listDevices()
   let rawLocalDevices: DeviceInfo[] | null = null
   const updateRawLocalDevices = (devices: DeviceInfo[]) => {
     rawLocalDevices = localDeviceSnapshot(devices)
@@ -449,9 +453,11 @@ export function createWorkbenchDataRefreshSource(
     }
     pruneConfirmedRemovedHostsToLocalWork(work)
   }
-  let cloudRuntimeState: CloudRuntimeState = transport.cloudBackgroundApi
-    ? createCloudRuntimeStateWithCache(cachedRemoteRuntimeWork.runtimeWork)
-    : EMPTY_CLOUD_RUNTIME_STATE
+  const initialCloudRuntimeState = () =>
+    transport.cloudBackgroundApi && cachedRemoteRuntimeWork
+      ? createCloudRuntimeStateWithCache(cachedRemoteRuntimeWork.runtimeWork)
+      : EMPTY_CLOUD_RUNTIME_STATE
+  let cloudRuntimeState: CloudRuntimeState = initialCloudRuntimeState()
   let deviceInventory: CloudWorkCheckStatus = 'idle'
   let lastSettledDeviceInventory: CloudWorkCheckStatus = 'idle'
   let cloudWorkStatus = selectCloudWorkStatus(cloudRuntimeState, deviceInventory)
@@ -547,7 +553,7 @@ export function createWorkbenchDataRefreshSource(
   const markRuntimeTasksArchived = (addresses: RuntimeTaskAddress[]) => {
     if (!isActive()) return
 
-    if (cachedRemoteRuntimeWork.ownershipKey !== cacheScope || addresses.length === 0) return
+    if (cachedRemoteRuntimeWork?.ownershipKey !== cacheScope || addresses.length === 0) return
     archivedTasks.add(addresses)
     const archivedAddresses = archivedTasks.items
     const runtimeWork = writeCachedRemoteRuntimeWork(
@@ -569,6 +575,7 @@ export function createWorkbenchDataRefreshSource(
     cloudDevices: DeviceInfo[],
     nextCloudState: CloudRuntimeState
   ): CloudRuntimeState => {
+    if (!cachedRemoteRuntimeWork) return nextCloudState
     const prunedCache = filterUnknownRemoteRuntimeWork(
       cachedRemoteRuntimeWork.runtimeWork,
       cloudDevices
@@ -857,7 +864,7 @@ export function createWorkbenchDataRefreshSource(
             ? selectAuthoritativeCloudDevices(cloudRuntimeState)
             : undefined
       const reconciledRuntimeWorkResult =
-        filteredRuntimeWorkResult?.status === 'fulfilled'
+        cachedRemoteRuntimeWork && filteredRuntimeWorkResult?.status === 'fulfilled'
           ? {
               status: 'fulfilled' as const,
               value: reconcileCachedRemoteRuntimeWork(
@@ -867,7 +874,7 @@ export function createWorkbenchDataRefreshSource(
               ),
             }
           : runtimeWorkResult
-      if (reconciledRuntimeWorkResult?.status === 'fulfilled') {
+      if (cachedRemoteRuntimeWork && reconciledRuntimeWorkResult?.status === 'fulfilled') {
         liveCloudWorkGeneration++
         latestLiveCloudRuntimeWork = reconciledRuntimeWorkResult.value
         cachedRemoteRuntimeWork = {
@@ -1016,7 +1023,6 @@ export function createWorkbenchDataRefreshSource(
     )
 
   const startBootstrap = (transportChanged: boolean) => {
-    const executorClient = transport.executorClient
     const isCurrent = captureOwner()
     const deviceRevision = ++deviceListRevision
     const traceId = createModelLoadingTrace()
@@ -1036,10 +1042,7 @@ export function createWorkbenchDataRefreshSource(
             })
           })
           .catch(error => console.error('[Wework] Workbench task bootstrap failed', error))
-    const devicesRequest = timedWorkbenchBootstrapRequest(
-      'devices',
-      executorClient.commands.listDevices()
-    ).then(result => {
+    const devicesRequest = timedWorkbenchBootstrapRequest('devices', listDevices()).then(result => {
       if (!isCurrent() || deviceRevision !== deviceListRevision) return
       if (!transport.cloudBackgroundApi?.listDevices) settleDeviceInventory(result)
       if (result.status === 'fulfilled') updateRawLocalDevices(result.value)
@@ -1101,7 +1104,6 @@ export function createWorkbenchDataRefreshSource(
 
   const refreshWorkLists: RefreshWorkLists = async options => {
     if (!isActive()) return
-    const executorClient = transport.executorClient
     const state = readState()
     const user = readUser()
     const isCurrent = captureOwner()
@@ -1118,7 +1120,7 @@ export function createWorkbenchDataRefreshSource(
     const reportsDeviceInventory = !transport.cloudBackgroundApi?.listDevices
     const devicesRequest = !refreshDeviceList
       ? Promise.resolve(readState().devices)
-      : loadDevicesForRefresh(executorClient, cacheScope)
+      : loadDevicesForRefresh(listDevices, cacheScope)
           .then(rawDevices => {
             if (!ownsDeviceRead()) return
             if (reportsDeviceInventory)
@@ -1206,7 +1208,7 @@ export function createWorkbenchDataRefreshSource(
   ) => {
     if (!isActive()) return
 
-    if (cachedRemoteRuntimeWork.ownershipKey !== cacheScope) return
+    if (cachedRemoteRuntimeWork?.ownershipKey !== cacheScope) return
     const normalizedWorkspace = workspace
       ? {
           deviceId: workspace.deviceId.trim(),
@@ -1338,7 +1340,6 @@ export function createWorkbenchDataRefreshSource(
     if (!isActive()) return
     const listCloudDevices = transport.cloudBackgroundApi?.listDevices
     if (options?.cloudOnly && listCloudDevices) return refreshCloudDeviceInventory(listCloudDevices)
-    const executorClient = transport.executorClient
     const state = readState()
     const user = readUser()
     const isCurrent = captureOwner()
@@ -1347,7 +1348,7 @@ export function createWorkbenchDataRefreshSource(
     let devices: DeviceInfo[]
     try {
       devices = await loadDevicesForRefresh(
-        executorClient,
+        listDevices,
         cacheScope,
         options?.cloudOnly ? { useCacheFallback: false } : options
       )
@@ -1553,7 +1554,7 @@ export function createWorkbenchDataRefreshSource(
   const updateRuntimeProject = (update: RuntimeProjectUpdate) => {
     if (!isActive()) return
 
-    if (cachedRemoteRuntimeWork.ownershipKey !== cacheScope) return
+    if (cachedRemoteRuntimeWork?.ownershipKey !== cacheScope) return
     lastProjectMutationRevision = ++workListRefreshRevision
     cancelCloudBackground()
     const projectUpdate = (work: RuntimeWorkListResponse) =>
@@ -1719,9 +1720,7 @@ export function createWorkbenchDataRefreshSource(
         }
         if (!projectionInitialized || previousHasCloud !== Boolean(transport.cloudBackgroundApi)) {
           projectionInitialized = true
-          const cloud = transport.cloudBackgroundApi
-            ? createCloudRuntimeStateWithCache(cachedRemoteRuntimeWork.runtimeWork)
-            : EMPTY_CLOUD_RUNTIME_STATE
+          const cloud = initialCloudRuntimeState()
           updateCloudRuntimeState(cloud)
           const work = readState().runtimeWork
           if (work)

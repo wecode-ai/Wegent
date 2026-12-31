@@ -23,6 +23,8 @@ export function createAsyncResource<T>(
   options: {
     initialData?: T
     refreshOnSubscribe?: boolean
+    /** Only direct reloads may opt into work that automatic reads must avoid. */
+    loadOnExplicitReload?: typeof load
     delayMs?: number
     refreshIntervalMs?: number
     refreshIntervalMode?: 'fixed' | 'after-settle'
@@ -64,7 +66,7 @@ export function createAsyncResource<T>(
       if (options.refreshEnabled?.() !== false) void reload()
     }, options.refreshIntervalMs)
   }
-  const reload = (): Promise<void> => {
+  const reload = (requestData = load): Promise<void> => {
     const current = ++revision
     if (options.refreshIntervalMode === 'after-settle') {
       clearInterval(refreshTimer)
@@ -82,7 +84,7 @@ export function createAsyncResource<T>(
     controller = new AbortController()
     let request: Promise<T>
     try {
-      request = delayedRequest(load, controller.signal, options.delayMs ?? 0)
+      request = delayedRequest(requestData, controller.signal, options.delayMs ?? 0)
     } catch (error) {
       request = Promise.reject(error)
     }
@@ -115,7 +117,7 @@ export function createAsyncResource<T>(
     key,
     getSnapshot: () => snapshot,
     hasSubscribers: () => listeners.size > 0,
-    reload,
+    reload: () => reload(options.loadOnExplicitReload),
     update(change: (data: T | undefined) => T | undefined) {
       if (!listeners.size) return
       const current = ++revision

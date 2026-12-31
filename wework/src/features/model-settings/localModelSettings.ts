@@ -106,6 +106,18 @@ export type LocalModelCatalogSnapshot = Pick<LocalModelConfig, 'id' | 'updatedAt
 
 export const LOCAL_MODEL_SETTINGS_STORAGE_KEY = 'wework.localModelSettings.v1'
 export const LOCAL_MODEL_SETTINGS_CHANGED_EVENT = 'wework:local-model-settings-changed'
+export type LocalModelSettingsChange = CustomEvent<{
+  configs?: LocalModelSettingsEventConfig[]
+  providerDeviceId?: string
+  providerKind?: string
+  catalogOnly?: boolean
+}>
+
+export function notifyLocalCatalogChanged() {
+  window.dispatchEvent(
+    new CustomEvent(LOCAL_MODEL_SETTINGS_CHANGED_EVENT, { detail: { catalogOnly: true } })
+  )
+}
 export const conversationProviderEvents = new EventTarget()
 export type ConversationProviderChange = CustomEvent<{
   deviceId: string
@@ -145,9 +157,11 @@ export function matchesProviderDevice(deviceId: string | null | undefined, local
   return Boolean(local && deviceId && (deviceId === local || isLocalWorkbenchDeviceAlias(deviceId)))
 }
 
-export function notifyProviderModelsChanged(deviceId: string | undefined) {
+export function notifyProviderModelsChanged(deviceId: string | undefined, providerKind?: string) {
   window.dispatchEvent(
-    new CustomEvent(LOCAL_MODEL_SETTINGS_CHANGED_EVENT, { detail: { providerDeviceId: deviceId } })
+    new CustomEvent(LOCAL_MODEL_SETTINGS_CHANGED_EVENT, {
+      detail: { providerDeviceId: deviceId, providerKind },
+    })
   )
 }
 // Other windows must re-read their own executor, never accept a billing
@@ -164,7 +178,7 @@ if (providerInvalidations) {
         detail: { deviceId: data.deviceId, billingOnly: data.modelsChanged === false },
       })
     )
-    if (data.modelsChanged === true) notifyProviderModelsChanged(data.deviceId)
+    if (data.modelsChanged === true) notifyProviderModelsChanged(data.deviceId, data.providerKind)
   }
 }
 export const LOCAL_MODEL_NAME_PREFIX = 'local-model:'
