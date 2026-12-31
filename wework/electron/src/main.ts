@@ -253,6 +253,7 @@ import {
   applyWorkbenchBackgroundPolicy,
   workbenchBackgroundThrottling,
 } from './host/window-background-policy.js'
+import { sandboxedWebPreferences, workbenchWebPreferences } from './host/window-web-preferences.js'
 import { redactLog, runtimeLogFlushIntervalMs } from './runtime/rotating-log.js'
 import { GlobalShortcutController } from './host/global-shortcut-controller.js'
 import {
@@ -332,23 +333,6 @@ isolateDevelopmentEnvironment(process.env, {
   homeDirectory: process.env.HOME?.trim() || app.getPath('home'),
 })
 const dshPreloadPath = resolve(packageRoot, 'dist/dsh-preload.cjs')
-
-function workbenchWebPreferences(): Electron.WebPreferences {
-  return {
-    backgroundThrottling: workbenchBackgroundThrottling(process.platform),
-    preload: dshPreloadPath,
-    nodeIntegration: false,
-    contextIsolation: true,
-    sandbox: true,
-    webviewTag: true,
-    // The loaded workbench already uses about 60 MiB. Start near that size
-    // and let V8 adapt as conversations grow, with one marking worker.
-    // One proactive pass still reclaims discarded conversations.
-    additionalArguments: [
-      '--js-flags=--initial-old-space-size=64 --memory-reducer-gc-count=1 --concurrent-marking-max-worker-num=1',
-    ],
-  }
-}
 
 const startupSplashPreloadPath = resolve(packageRoot, 'dist/startup-splash-preload.cjs')
 const browserAnnotationPreloadPath = resolve(packageRoot, 'dist/browser-annotation-preload.cjs')
@@ -1499,7 +1483,7 @@ async function openWorkspaceWindow(
     title: input.title,
     backgroundColor: desktopAppearance.current().backgroundColor,
     show: false,
-    webPreferences: workbenchWebPreferences(),
+    webPreferences: workbenchWebPreferences(dshPreloadPath),
   })
   workspaceWindows.set(input.label, workspaceWindow)
   secureDshContents(workspaceWindow.webContents, dshUrl)
@@ -1652,11 +1636,8 @@ async function createAuxiliaryWindow(
     type: isSystemDrag && process.platform === 'darwin' ? 'panel' : undefined,
     backgroundColor: '#00000000',
     webPreferences: {
+      ...sandboxedWebPreferences(dshPreloadPath),
       backgroundThrottling: workbenchBackgroundThrottling(process.platform),
-      preload: dshPreloadPath,
-      nodeIntegration: false,
-      contextIsolation: true,
-      sandbox: true,
     },
   })
   if (isSystemDrag) pendingSystemDragWindow = auxiliaryWindow
@@ -1753,15 +1734,8 @@ async function openProcessExplorerWindow(): Promise<void> {
     autoHideMenuBar: true,
     backgroundColor: desktopAppearance.current().backgroundColor,
     show: false,
-    webPreferences: {
-      // Keep the default throttling: the explorer pauses sampling while
-      // `document.hidden`, which stays false on macOS and Linux when
-      // background throttling is disabled.
-      preload: dshPreloadPath,
-      nodeIntegration: false,
-      contextIsolation: true,
-      sandbox: true,
-    },
+    // The explorer relies on the default throttling to pause sampling while hidden.
+    webPreferences: sandboxedWebPreferences(dshPreloadPath),
   })
   processExplorerWindow = window
   window.removeMenu()
@@ -1942,7 +1916,7 @@ async function createWindow(
     title: windowTitle,
     backgroundColor: startupTheme === 'dark' ? '#181818' : '#fafafa',
     show: false,
-    webPreferences: workbenchWebPreferences(),
+    webPreferences: workbenchWebPreferences(dshPreloadPath),
   })
   installE2ERendererCpuProfiling(mainWindow.webContents)
   observeWorkbenchWindowActivity(mainWindow)
@@ -1953,11 +1927,8 @@ async function createWindow(
     backgroundColor: startupTheme === 'dark' ? '#05070d' : '#fafafa',
     show: false,
     webPreferences: {
+      ...sandboxedWebPreferences(startupSplashPreloadPath),
       backgroundThrottling: false,
-      preload: startupSplashPreloadPath,
-      nodeIntegration: false,
-      contextIsolation: true,
-      sandbox: true,
     },
   })
   startupSplash = new StartupSplash({
