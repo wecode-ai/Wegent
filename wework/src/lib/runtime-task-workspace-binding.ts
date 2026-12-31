@@ -54,7 +54,9 @@ function selectedWorkspace(
   return available.length === 1 ? available[0] : null
 }
 
-function normalizedRuntimeWorkspaceRoots(roots: { path: string }[] | null | undefined): string[] {
+export function normalizedRuntimeWorkspaceRoots(
+  roots: { path: string }[] | null | undefined
+): string[] {
   return [
     ...new Set((roots ?? []).map(root => normalizeRuntimeWorkspacePath(root.path)).filter(Boolean)),
   ]

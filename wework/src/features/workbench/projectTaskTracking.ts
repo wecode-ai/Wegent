@@ -14,14 +14,24 @@ export class ProjectSpaceTaskContextIncompleteError extends Error {
 }
 
 export interface ProjectTaskRuntimeContext {
+  linked_at?: string | null
   project: CloudProject
   loop_item: CloudLoopItem | null
 }
 
+export type CheckTaskBinding = (projectId: string, linkedAt?: string | null) => void
+
 export interface ProjectTaskRuntimeApi {
-  findCloudContextForTask(task: RuntimeTaskAddress): Promise<ProjectTaskRuntimeContext>
+  findCloudContextForTask(
+    task: RuntimeTaskAddress,
+    check?: CheckTaskBinding
+  ): Promise<ProjectTaskRuntimeContext>
   bindTask(issueId: string, task: RuntimeTaskAddress, taskTitle?: string | null): Promise<void>
-  unbindCloudContext(task: RuntimeTaskAddress): Promise<void>
+  verifyCloudSelection?(task: RuntimeTaskAddress): Promise<string | null>
+  unbindCloudContext(
+    task: RuntimeTaskAddress,
+    issue?: { projectId: string; itemId: string }
+  ): Promise<string | null | void>
   trackProjectTask(
     projectId: string,
     task: RuntimeTaskAddress,
@@ -64,9 +74,10 @@ export function createCloudProjectTaskRuntimeApi(
   const existing = cloudRuntimeApis.get(port)
   if (existing) return existing
   const api: ProjectTaskRuntimeApi = {
-    async findCloudContextForTask(task) {
+    async findCloudContextForTask(task, check) {
       const sharedTask = toWorkspaceRuntimeTaskAddress(task)
       const context = await port.findCloudContextForTask(sharedTask)
+      check?.(context.project.id, context.linkedAt)
       let issue: Awaited<ReturnType<WeworkWorkspaceRuntimePort['findIssueForTask']>> | null = null
       if (context.issueId) {
         try {
@@ -85,14 +96,18 @@ export function createCloudProjectTaskRuntimeApi(
       }
       return {
         project: toCloudProject(context.project),
+        linked_at: context.linkedAt,
         loop_item: issue ? toCloudLoopItem(issue) : null,
       }
     },
     async bindTask(issueId, task, taskTitle) {
       await port.bindTask(issueId, toWorkspaceRuntimeTaskAddress(task), taskTitle)
     },
-    unbindCloudContext(task) {
-      return port.unbindCloudContext(toWorkspaceRuntimeTaskAddress(task))
+    verifyCloudSelection(task) {
+      return port.verifyCloudSelection(toWorkspaceRuntimeTaskAddress(task))
+    },
+    unbindCloudContext(task, issue) {
+      return port.unbindCloudContext(toWorkspaceRuntimeTaskAddress(task), issue)
     },
     async trackProjectTask(projectId, task, title, description) {
       const result = await port.trackProjectTask(

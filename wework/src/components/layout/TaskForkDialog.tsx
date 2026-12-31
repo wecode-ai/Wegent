@@ -2,6 +2,10 @@ import { ProjectCreateDialog } from '@/components/projects/ProjectCreateDialog'
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/hooks/useTranslation'
 import { runtimeProjectToProject, runtimeProjectUiId } from '@/lib/runtime-project'
+import {
+  findRuntimeProjectWorkByUiId,
+  findRuntimeTaskWorkspaceProject,
+} from '@wegent/chat-core/runtime-task-lookup'
 import { cn } from '@/lib/utils'
 import type {
   DeleteDeviceWorkspaceRequest,
@@ -9,7 +13,6 @@ import type {
   DeviceWorkspacePrepareRequest,
   DeviceWorkspacePrepareResponse,
   ProjectWithTasks,
-  RuntimeDeviceWorkspace,
   RuntimeProjectWork,
   RuntimeTaskAddress,
   RuntimeTaskForkTarget,
@@ -31,8 +34,7 @@ interface TargetOption {
 }
 
 interface TaskForkDialogProps {
-  open: boolean
-  source: RuntimeTaskAddress | null
+  source: RuntimeTaskAddress
   runtimeWork: RuntimeWorkListResponse | null
   currentProject?: ProjectWithTasks | null
   devices?: DeviceInfo[]
@@ -54,36 +56,15 @@ function targetKey(target: RuntimeTaskForkTarget): string {
   return `${target.deviceId}:${target.workspacePath}`
 }
 
-function runtimeTaskMatches(address: RuntimeTaskAddress, workspace: RuntimeDeviceWorkspace) {
-  if (workspace.deviceId !== address.deviceId) return false
-  const matchedTask = workspace.tasks.some(task => task.taskId === address.taskId)
-  if (!matchedTask) return false
-
-  const addressPath = address.workspacePath?.trim()
-  if (!addressPath) return true
-  return workspace.workspacePath === addressPath
-}
-
 function findSourceProjectWork(
   runtimeWork: RuntimeWorkListResponse | null,
-  source: RuntimeTaskAddress | null,
+  source: RuntimeTaskAddress,
   currentProject?: ProjectWithTasks | null
 ): RuntimeProjectWork | null {
   if (!runtimeWork) return null
-  if (source) {
-    const matched = runtimeWork.projects.find(project =>
-      project.deviceWorkspaces.some(workspace => runtimeTaskMatches(source, workspace))
-    )
-    if (matched) return matched
-  }
-
-  if (currentProject) {
-    return (
-      runtimeWork.projects.find(
-        project => runtimeProjectUiId(project.project) === currentProject.id
-      ) ?? null
-    )
-  }
+  const matched = findRuntimeTaskWorkspaceProject(runtimeWork, source)
+  if (matched) return matched
+  if (currentProject) return findRuntimeProjectWorkByUiId(runtimeWork, currentProject.id)
 
   if (runtimeWork.projects.length === 1) {
     return runtimeWork.projects[0]
@@ -97,7 +78,6 @@ function getDeviceLabel(device: DeviceInfo) {
 }
 
 export function TaskForkDialog({
-  open,
   source,
   runtimeWork,
   currentProject,
@@ -129,7 +109,7 @@ export function TaskForkDialog({
     () => sourceProjectWork?.deviceWorkspaces ?? [],
     [sourceProjectWork]
   )
-  const sourceDeviceId = source?.deviceId ?? null
+  const sourceDeviceId = source.deviceId
   const options = useMemo<TargetOption[]>(() => {
     const seen = new Set<string>()
     const nextOptions: TargetOption[] = []
@@ -145,7 +125,7 @@ export function TaskForkDialog({
 
       seen.add(key)
       const sameWorkspace =
-        source?.deviceId === target.deviceId && source.workspacePath === target.workspacePath
+        source.deviceId === target.deviceId && source.workspacePath === target.workspacePath
       const disabled = sameWorkspace || !workspace.available
       nextOptions.push({
         key,
@@ -188,8 +168,6 @@ export function TaskForkDialog({
     currentProject ?? (sourceProjectWork ? runtimeProjectToProject(sourceProjectWork) : null)
 
   const dialogRef = useRef<HTMLElement>(null)
-
-  if (!open || !source) return null
 
   const handleSubmit = async () => {
     if (submitting) return
@@ -243,7 +221,7 @@ export function TaskForkDialog({
           onClose={() => {
             if (!submitting) onOpenChange(false)
           }}
-          active={open && Boolean(source)}
+          active
           initialFocus={'[data-testid="task-fork-confirm-button"]:not([disabled])'}
           render={
             <section

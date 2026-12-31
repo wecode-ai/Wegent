@@ -308,6 +308,8 @@ export async function createDesktopScenario({
         })
         await verifyHarnessLifecycle(control, {
           packagePath,
+          electronUserDataDirectory,
+          pluginPath: await createLocalDshPlugin(resultDir, {}),
           uiTimeoutMs,
           captureScreenshot,
           importedPackagePath,

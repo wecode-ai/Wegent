@@ -2,7 +2,7 @@ import { type QuestionDiscussionTab } from '@/features/notifications/questionDis
 import { type McpAppPanelTab } from '@/features/mcp-apps/workspacePanels'
 
 import type { ReactNode, Ref } from 'react'
-import { type FileChangesReviewViewOption } from '@/components/chat/FileChangesReviewPanel'
+import type { FileChangesReviewViewOption } from '@/components/chat/FileChangesReviewPanel'
 
 import type { LocalHarnessWorkbenchSession } from '@/components/layout/localHarnessWorkbench'
 
@@ -87,6 +87,7 @@ export interface RightWorkspaceBrowserState {
   openRequest: EmbeddedBrowserOpenRequest | null
   developmentPreview?: {
     installationId: string
+    viewId: string
     displayName: string
     workspaceTabId?: string
     status: 'starting' | 'ready' | 'reloading' | 'error'
@@ -151,7 +152,8 @@ export interface RightWorkspacePanelProps {
   onAddSmartAppDevelopmentPlugin?: (
     tab: RightWorkspaceBrowserTab,
     installationId: string,
-    pluginSpec: string
+    pluginSpec: string,
+    viewId: string
   ) => Promise<void>
   onVerifySmartAppDevelopmentPreview?: (
     tab: RightWorkspaceBrowserTab,

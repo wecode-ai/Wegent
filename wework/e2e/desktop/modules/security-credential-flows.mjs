@@ -15,7 +15,25 @@ export async function verifyRealCloudCredentials({
   restartDesktopApp,
   resultDir,
 }) {
-  const user = await signInDesktopCloud(control, cloud, { backendUrl: proxy.url })
+  const signIn = async () => {
+    assert.equal(proxy.jsonRule, null)
+    let publicKey
+    proxy.jsonRule = {
+      matches: entry => entry.method === 'POST' && entry.path === '/api/auth/wework/sessions',
+      select: request => {
+        publicKey = request.device_public_key
+        return null
+      },
+    }
+    try {
+      const user = await signInDesktopCloud(control, cloud, { backendUrl: proxy.url })
+      assert.ok(publicKey?.x && publicKey?.y, 'Sign-in must submit a device public key')
+      return { user, publicKey }
+    } finally {
+      proxy.jsonRule = null
+    }
+  }
+  const { user, publicKey } = await signIn()
   const cloudCredentialsPath = join(
     electronUserDataDirectory,
     'protected-credentials',
@@ -76,6 +94,13 @@ export async function verifyRealCloudCredentials({
   const cleared = JSON.parse(await readFile(cloudCredentialsPath, 'utf8'))
   assert.equal(cleared.version, 3)
   assert.equal(cleared.ciphertext, null, 'Logout must leave an empty marker')
+  const next = await signIn()
+  assert.equal(next.user.id, user.id)
+  assert.ok(
+    next.publicKey.x === publicKey.x && next.publicKey.y === publicKey.y,
+    'Signing back in to the same cloud must preserve the device identity'
+  )
+  await disconnectDesktopCloud(control)
 }
 
 export async function verifyNativePluginAdmission({

@@ -44,11 +44,13 @@
   @apply m-0 gap-2 rounded-none border-0 border-t border-solid border-border px-4 py-4 text-sm text-text-primary;
 }
 
+/* Keep the heading separate. Bundling it with the disclosure selector into
+   :is() makes Blink track unrelated div ancestors across the workspace. */
 .wework-voice-settings [data-speech-provider] > strong {
+  order: -1;
   @apply font-medium;
 }
 
-.wework-voice-settings [data-speech-provider] > strong,
 .wework-voice-settings [data-speech-provider] > div:has(> [data-disclosure-row]) {
   order: -1;
 }

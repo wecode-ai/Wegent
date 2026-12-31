@@ -11,6 +11,7 @@ import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { readPersistedRuntimeWorkTask } from '../modules/runtime-task-evidence.mjs'
 import { writeStoppedRunningHistoryFixtures } from '../modules/running-history-fixtures.mjs'
 import { waitForSingleProjectByTitle } from '../modules/project-identity-flows.mjs'
+import { waitForValue } from '../modules/wait.mjs'
 import { reloadMainWindow, waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
 import { selectWorkbenchTheme } from '../modules/appearance-theme.mjs'
 import { selectE2EModel } from '../modules/shared.mjs'
@@ -63,6 +64,38 @@ const selectionStorySource = [
 ].join('\n\n')
 const activePane = '[data-testid="desktop-workbench-main"][data-active-workbench-pane="true"]'
 const selector = id => `[data-testid="${id}"]`
+
+async function verifyLinkedIssueMenu(control, lastId, timeoutMs) {
+  const ids = ['task-linked-issues', 'task-linked-issues-popover', lastId]
+  const targets = ids.map(selector).join(', ')
+  const value = JSON.stringify({ attributeNames: ['data-testid'] })
+  const deadlineAt = Date.now() + timeoutMs
+  const [trigger, panel] = await waitForValue(
+    async () => {
+      const rows = JSON.parse(
+        await control.command('getElementMetrics', targets, { value, deadlineAt })
+      )
+      return ids.map(id => rows.find(row => row.attributes['data-testid'] === id && row.visible))
+    },
+    ([button, menu, item]) =>
+      button &&
+      menu &&
+      item?.hitTestVisible &&
+      item.visibleIntersection?.width >= item.width - 1 &&
+      item.visibleIntersection?.height >= item.height - 1,
+    'The last linked issue must be fully visible and clickable before scrolling',
+    timeoutMs
+  )
+  assert.ok(
+    panel.top >= 7 &&
+      panel.bottom <= panel.viewportHeight - 7 &&
+      panel.left >= 7 &&
+      panel.right <= panel.viewportWidth - 7,
+    'The linked issues popover must fit inside the viewport'
+  )
+  const gap = Math.max(trigger.top - panel.bottom, panel.top - trigger.bottom)
+  assert.ok(Math.abs(gap - 4) <= 1, `Expected a 4px linked issues trigger gap, got ${gap}px`)
+}
 
 export function createDesktopScenario({
   captureScreenshot,
@@ -732,7 +765,17 @@ export function createDesktopScenario({
       await click(control, selector('independent-issue-close'))
       await click(control, selector('task-linked-issues'))
       await wait(control, selector(`task-linked-issue-${issue.id}`), { visible: true })
+      // The first private share is last in the newest-first list of four issues.
+      const lastLink = `task-linked-issue-${privateIssue.id}`
+      await verifyLinkedIssueMenu(control, lastLink, uiTimeoutMs)
       await captureScreenshot(control, '04a-task-linked-issue.png')
+      await click(control, selector(lastLink))
+      await wait(control, `${dialog}[aria-label=${JSON.stringify(privateIssue.title)}]`, {
+        visible: true,
+      })
+      await click(control, selector('independent-issue-open-source'))
+      await wait(control, dialog, { visible: false })
+      await click(control, selector('task-linked-issues'))
       await click(control, selector(`task-linked-issue-${issue.id}`))
       await wait(control, selector('independent-issue-open-source'), { visible: true })
       await click(control, selector('independent-issue-open-source'))
@@ -961,8 +1004,14 @@ export function createDesktopScenario({
       await initializeFixtureAssistant(cloud.backendUrl, colleagueToken, deviceId)
       await switchPersonalPluginAccount(control, { ...cloud, authToken: colleagueToken })
       await prepareStandInOnboardingFixture(control, cloud, uiTimeoutMs, colleagueToken)
-      const badge = selector('workspace-tab-issue-assignment-count')
-      await wait(control, badge, { text: '0' })
+      assert.equal(
+        (await request('/v1/me/issue-assignment-count', { token: colleagueToken })).count,
+        0
+      )
+      const boardTab = `[data-workspace-tab-content][aria-hidden="false"] ${selector('workspace-tab-select-fixed-board')}`
+      const badge = `${boardTab} ${selector('workspace-tab-issue-assignment-count')}`
+      await wait(control, `${boardTab} [data-issue-assignment-count="0"]`, { visible: true })
+      assert.equal(Number(await control.command('getElementCount', badge)), 0)
       const userId = colleague.id
       const catalog = await requestExecutor(control, 'runtime.runner.catalog', {}, uiTimeoutMs)
       const model = catalog.models.find(item => item.runtime === 'codex' && item.is_default)
@@ -1004,7 +1053,7 @@ export function createDesktopScenario({
         saved.roles[0].independentIssuesEnabledAfter,
         'Enable the assistant rule before assigning'
       )
-      await click(control, selector('workspace-tab-select-fixed-board'))
+      await click(control, boardTab)
       await click(control, selector('collaboration-primary-home'))
       await wait(control, selector('personal-home-empty'), { visible: true })
 
@@ -1037,15 +1086,19 @@ export function createDesktopScenario({
           version: revoked.version,
         },
       })
-      await wait(control, badge, { text: '1' })
+      await wait(control, badge, { text: '1', visible: true })
       await wait(control, selector('personal-home-items-region'), {
         text: revoked.title,
         visible: true,
       })
       await captureScreenshot(control, '11-assignee-collaboration-tab.png')
-      await click(control, selector('workspace-tab-select-fixed-board'))
-      await click(control, selector('collaboration-primary-issues-assigned'))
-      await wait(control, 'body', { text: revoked.title })
+      await click(control, boardTab)
+      await click(control, selector('personal-home-scope-assigned'))
+      await wait(control, '[data-testid="personal-home-scope-assigned"][aria-pressed="true"]')
+      await wait(control, '[data-testid="personal-home-items-region"][aria-busy="false"]', {
+        text: revoked.title,
+        visible: true,
+      })
       const deadline = Date.now() + Math.min(modelResponseTimeoutMs, 45000)
       const commentsPath = `/v1/personal-issues/${issue.id}/comments`
       let published = []

@@ -1,11 +1,27 @@
 import { useCallback, useSyncExternalStore } from 'react'
 import type { RuntimeTaskAddress } from '@/types/api'
 import {
+  EMPTY_HANDOFF_SEGMENTS,
   EMPTY_RUNTIME_CONVERSATION_SNAPSHOT,
+  getRuntimeConversationHandoffSegments,
   getRuntimeConversationSnapshot,
   isLocalComposerAction,
   subscribeRuntimeConversation,
+  subscribeRuntimeConversationMetadata,
 } from './runtimeConversationCache'
+
+export function useRuntimeConversationHandoffSegments(address: RuntimeTaskAddress | null) {
+  const subscribe = useCallback(
+    (listener: () => void) =>
+      address ? subscribeRuntimeConversationMetadata(address, listener) : () => {},
+    [address]
+  )
+  const getSnapshot = useCallback(
+    () => (address ? getRuntimeConversationHandoffSegments(address) : EMPTY_HANDOFF_SEGMENTS),
+    [address]
+  )
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+}
 
 /** A pane reads the shared conversation; it never owns another transcript copy. */
 export function useRuntimeConversationSnapshot(address: RuntimeTaskAddress | null) {

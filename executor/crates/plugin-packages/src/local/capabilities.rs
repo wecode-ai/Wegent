@@ -172,6 +172,11 @@ pub enum CapabilitySyncError {
     Io(#[from] io::Error),
     #[error("JSON error: {0}")]
     Json(#[from] serde_json::Error),
+    #[error("JSON error in {document}: {source}")]
+    MetadataJson {
+        document: &'static str,
+        source: serde_json::Error,
+    },
     #[error("ZIP error: {0}")]
     Zip(#[from] zip::result::ZipError),
     #[error("{0}")]

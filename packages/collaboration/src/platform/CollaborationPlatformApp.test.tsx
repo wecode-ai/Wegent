@@ -692,18 +692,14 @@ async function createPersonalProject() {
 async function renderIssueWithCollaborationGroup() {
   const { api } = createApi({ initialGroups: [collaborationGroup] })
   api.projects.listCollaborationGroups = vi.fn(async () => [collaborationGroup])
-  await render(
-    <PlatformHarness
-      api={api}
-      start={{
-        ...initialLocation,
-        workspaceId: workspace.id,
-        workspaceView: 'projects',
-        projectId: project.id,
-        issueId: issue.id,
-      }}
-    />
-  )
+  await renderPlatform(api, {
+    start: {
+      workspaceId: workspace.id,
+      workspaceView: 'projects',
+      projectId: project.id,
+      issueId: issue.id,
+    },
+  })
   return api
 }
 
@@ -750,10 +746,34 @@ async function change(
   })
 }
 
+type HarnessProps = Parameters<typeof PlatformHarness>[0]
+
+function renderPlatform(
+  api: SharedWorkspaceApi,
+  {
+    start,
+    capabilities,
+    ...props
+  }: Omit<HarnessProps, 'api' | 'start' | 'capabilities'> & {
+    start?: Partial<CollaborationPlatformLocation>
+    capabilities?: Partial<HarnessProps['capabilities']>
+  } = {}
+) {
+  return render(
+    <PlatformHarness
+      api={api}
+      start={start && { ...initialLocation, ...start }}
+      capabilities={capabilities && { automation: false, dingtalkAitable: false, ...capabilities }}
+      {...props}
+    />
+  )
+}
+
 function PlatformHarness({
   onInvitedIssueViewed,
   onProjectCreationStep,
   accountScope = 'backend:account-7',
+  projectPins,
   templateStore,
   projectTemplateRequest,
   refreshKey,
@@ -784,6 +804,7 @@ function PlatformHarness({
   onInvitedIssueViewed?(): void
   onProjectCreationStep?: CollaborationPlatformHostAdapter['onProjectCreationStep']
   accountScope?: string
+  projectPins?: CollaborationPlatformHostAdapter['projectPins']
   templateStore?: CollaborationPlatformHostAdapter['templateStore']
   projectTemplateRequest?: CollaborationPlatformHostAdapter['projectTemplateRequest']
   refreshKey?: string
@@ -816,6 +837,7 @@ function PlatformHarness({
     onInvitedIssueViewed,
     onProjectCreationStep,
     accountScope,
+    projectPins,
     templateStore,
     projectTemplateRequest,
     cloudAccess,
@@ -909,6 +931,7 @@ beforeEach(() => {
     removeEventListener: vi.fn(),
   }))
   HTMLElement.prototype.scrollIntoView = vi.fn()
+  window.localStorage.clear()
   container = document.createElement('div')
   document.body.append(container)
   root = createRoot(container)
@@ -926,17 +949,13 @@ afterEach(async () => {
 describe('CollaborationPlatformApp real component flow', () => {
   it('keeps settings navigation reachable and collapses it after a navigation round trip', async () => {
     const { api } = createApi()
-    await render(
-      <PlatformHarness
-        api={api}
-        start={{
-          ...initialLocation,
-          platformView: 'spaces',
-          projectId: project.id,
-          projectView: 'manage',
-        }}
-      />
-    )
+    await renderPlatform(api, {
+      start: {
+        platformView: 'spaces',
+        projectId: project.id,
+        projectView: 'manage',
+      },
+    })
     const toggle = () => byTestId('collaboration-settings-navigation-toggle')
     expect(toggle().getAttribute('aria-expanded')).toBe('false')
     await click(toggle())
@@ -967,17 +986,12 @@ describe('CollaborationPlatformApp real component flow', () => {
     'keeps the contextual section toggle only in %s navigation',
     async projectNavigation => {
       const { api } = createApi()
-      await render(
-        <PlatformHarness
-          api={api}
-          capabilities={{
-            automation: false,
-            dingtalkAitable: false,
-            sidebarPresentation: 'context',
-            projectNavigation,
-          }}
-        />
-      )
+      await renderPlatform(api, {
+        capabilities: {
+          sidebarPresentation: 'context',
+          projectNavigation,
+        },
+      })
       const selector = '[data-testid="collaboration-workspaces-section-toggle"]'
       const tree = `[data-testid="collaboration-workspace-tree-${workspace.id}"]`
       expect(container.querySelector(tree)).not.toBeNull()
@@ -1029,13 +1043,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     const renderProject = vi.fn((context: CollaborationProjectRendererContext) => (
       <div data-testid="standalone-project">{context.project.name}</div>
     ))
-    await render(
-      <PlatformHarness
-        api={api}
-        start={{ ...initialLocation, projectId: standalone.id }}
-        renderProject={renderProject}
-      />
-    )
+    await renderPlatform(api, { start: { projectId: standalone.id }, renderProject })
     expect(
       container.querySelector('[data-testid="collaboration-platform-opening-project"]')
     ).toBeNull()
@@ -1069,16 +1077,11 @@ describe('CollaborationPlatformApp real component flow', () => {
         },
       ],
     })
-    await render(
-      <PlatformHarness
-        api={api}
-        capabilities={{
-          automation: false,
-          dingtalkAitable: false,
-          projectNavigation: 'projects',
-        }}
-      />
-    )
+    await renderPlatform(api, {
+      capabilities: {
+        projectNavigation: 'projects',
+      },
+    })
     expect(byTestId('collaboration-project-tree').textContent).not.toContain('本地项目')
     expect(byTestId('collaboration-project-tree').textContent).toContain(project.name)
     expect(
@@ -1111,16 +1114,11 @@ describe('CollaborationPlatformApp real component flow', () => {
 
   it('creates a remote project without first creating or selecting a space', async () => {
     const { api } = createApi({ initialWorkspaces: [], initialProjects: [] })
-    await render(
-      <PlatformHarness
-        api={api}
-        capabilities={{
-          automation: false,
-          dingtalkAitable: false,
-          projectNavigation: 'projects',
-        }}
-      />
-    )
+    await renderPlatform(api, {
+      capabilities: {
+        projectNavigation: 'projects',
+      },
+    })
     expect(byTestId('collaboration-first-project-starter')).toBeTruthy()
     await createPersonalProject()
     await change(
@@ -1144,16 +1142,11 @@ describe('CollaborationPlatformApp real component flow', () => {
         initialWorkspaces: [{ ...workspace, access_role: role }],
         initialProjects: [],
       })
-      await render(
-        <PlatformHarness
-          api={api}
-          capabilities={{
-            automation: false,
-            dingtalkAitable: false,
-            projectNavigation: 'projects',
-          }}
-        />
-      )
+      await renderPlatform(api, {
+        capabilities: {
+          projectNavigation: 'projects',
+        },
+      })
       await createPersonalProject()
       const select = portalByTestId('collaboration-project-workspace-select') as HTMLSelectElement
       const values = (await sdkSelectItems(select)).map(option => option.value)
@@ -1169,16 +1162,11 @@ describe('CollaborationPlatformApp real component flow', () => {
         initialWorkspaces: [workspace, groupWorkspace, localWorkspace],
         initialProjects: [],
       })
-      await render(
-        <PlatformHarness
-          api={api}
-          capabilities={{
-            automation: false,
-            dingtalkAitable: false,
-            projectNavigation: 'projects',
-          }}
-        />
-      )
+      await renderPlatform(api, {
+        capabilities: {
+          projectNavigation: 'projects',
+        },
+      })
       await createPersonalProject()
       const name = portalByTestId('collaboration-project-name-input') as HTMLInputElement
       await change(name, 'Grouped remote project')
@@ -1204,16 +1192,11 @@ describe('CollaborationPlatformApp real component flow', () => {
 
   it('opens and collapses projects under their space without duplicating projects', async () => {
     const { api } = createApi()
-    await render(
-      <PlatformHarness
-        api={api}
-        capabilities={{
-          automation: false,
-          dingtalkAitable: false,
-          projectNavigation: 'projects',
-        }}
-      />
-    )
+    await renderPlatform(api, {
+      capabilities: {
+        projectNavigation: 'projects',
+      },
+    })
     const groupedProjectId = `collaboration-workspace-project-${project.id}`
     expect(byTestId(groupedProjectId).textContent).toContain(project.name)
     expect(byTestId(`collaboration-workspace-project-${project.id}`)).toBeTruthy()
@@ -1298,17 +1281,12 @@ describe('CollaborationPlatformApp real component flow', () => {
         initialWorkspaces: [localWorkspace, workspace],
         initialProjects: [],
       })
-      await render(
-        <PlatformHarness
-          api={api}
-          capabilities={{
-            automation: false,
-            dingtalkAitable: false,
-            projectNavigation: 'projects',
-            projectLocation,
-          }}
-        />
-      )
+      await renderPlatform(api, {
+        capabilities: {
+          projectNavigation: 'projects',
+          projectLocation,
+        },
+      })
       await createPersonalProject()
       await change(
         portalByTestId('collaboration-project-name-input') as HTMLInputElement,
@@ -1327,19 +1305,14 @@ describe('CollaborationPlatformApp real component flow', () => {
   it('requests login for cloud creation when only the local personal group is loaded', async () => {
     const { api } = createApi({ initialWorkspaces: [localWorkspace], initialProjects: [] })
     const requestLogin = vi.fn()
-    await render(
-      <PlatformHarness
-        api={api}
-        cloudAccess={{ authenticated: false, requestLogin }}
-        capabilities={{
-          automation: false,
-          dingtalkAitable: false,
-          projectNavigation: 'projects',
-          projectLocation: 'cloud',
-          workspaceLocations: ['local', 'cloud'],
-        }}
-      />
-    )
+    await renderPlatform(api, {
+      cloudAccess: { authenticated: false, requestLogin },
+      capabilities: {
+        projectNavigation: 'projects',
+        projectLocation: 'cloud',
+        workspaceLocations: ['local', 'cloud'],
+      },
+    })
     await createPersonalProject()
     expect(requestLogin).toHaveBeenCalledOnce()
     expect(document.querySelector('[data-testid="collaboration-project-create-dialog"]')).toBeNull()
@@ -1351,17 +1324,12 @@ describe('CollaborationPlatformApp real component flow', () => {
       initialWorkspaces: [localWorkspace],
       initialProjects: [],
     })
-    await render(
-      <PlatformHarness
-        api={api}
-        capabilities={{
-          automation: false,
-          dingtalkAitable: false,
-          projectNavigation: 'projects',
-          projectLocation: 'local',
-        }}
-      />
-    )
+    await renderPlatform(api, {
+      capabilities: {
+        projectNavigation: 'projects',
+        projectLocation: 'local',
+      },
+    })
     await createPersonalProject()
     expect(byTestId('collaboration-project-tree').textContent).not.toContain('本地空间')
     expect(
@@ -1397,16 +1365,11 @@ describe('CollaborationPlatformApp real component flow', () => {
       initialWorkspaces: [defaultSpace, groupWorkspace],
       initialProjects: [],
     })
-    await render(
-      <PlatformHarness
-        api={api}
-        capabilities={{
-          automation: false,
-          dingtalkAitable: false,
-          projectNavigation: 'projects',
-        }}
-      />
-    )
+    await renderPlatform(api, {
+      capabilities: {
+        projectNavigation: 'projects',
+      },
+    })
     await createPersonalProject()
     const select = portalByTestId('collaboration-project-workspace-select') as HTMLSelectElement
     expect((await sdkSelectItems(select)).map(option => option.value)).toEqual([
@@ -1432,17 +1395,12 @@ describe('CollaborationPlatformApp real component flow', () => {
       initialProjects: [],
     })
     const requestLogin = vi.fn()
-    await render(
-      <PlatformHarness
-        api={api}
-        cloudAccess={{ authenticated: false, requestLogin }}
-        capabilities={{
-          automation: false,
-          dingtalkAitable: false,
-          projectNavigation: 'projects',
-        }}
-      />
-    )
+    await renderPlatform(api, {
+      cloudAccess: { authenticated: false, requestLogin },
+      capabilities: {
+        projectNavigation: 'projects',
+      },
+    })
     await createPersonalProject()
     expect(requestLogin).toHaveBeenCalledOnce()
     expect(document.querySelector('[data-testid="collaboration-project-create-dialog"]')).toBeNull()
@@ -1465,18 +1423,14 @@ describe('CollaborationPlatformApp real component flow', () => {
         await request.promise
         projects.splice(0, 1)
       })
-      await render(
-        <PlatformHarness
-          api={api}
-          start={{
-            ...initialLocation,
-            collaborationDomain: store === 'local' ? 'local' : 'cloud',
-            workspaceId: space.id,
-            projectId: project.id,
-          }}
-          renderProject={() => <div>Project board</div>}
-        />
-      )
+      await renderPlatform(api, {
+        start: {
+          collaborationDomain: store === 'local' ? 'local' : 'cloud',
+          workspaceId: space.id,
+          projectId: project.id,
+        },
+        renderProject: () => <div>Project board</div>,
+      })
       await click(byTestId(`collaboration-project-menu-${project.id}`))
       await click(portalByTestId(`collaboration-project-archive-${project.id}`))
       await click(byTestId('collaboration-project-archive-confirm'))
@@ -1503,7 +1457,7 @@ describe('CollaborationPlatformApp real component flow', () => {
         projects.splice(0, 1)
       })
     api.projects.archive = archive
-    await render(<PlatformHarness api={api} />)
+    await renderPlatform(api)
     await click(byTestId(`collaboration-project-menu-${project.id}`))
     await click(portalByTestId(`collaboration-project-archive-${project.id}`))
     expect(byTestId('collaboration-project-archive-dialog').textContent).toContain(project.name)
@@ -1529,7 +1483,7 @@ describe('CollaborationPlatformApp real component flow', () => {
   it('hides archive for read-only cloud members', async () => {
     const { api, projects } = createApi()
     projects[0] = { ...project, access_role: 'Viewer' }
-    await render(<PlatformHarness api={api} />)
+    await renderPlatform(api)
     expect(byTestId(`collaboration-workspace-project-${project.id}`)).toBeTruthy()
     expect(
       container.querySelector(`[data-testid="collaboration-project-menu-${project.id}"]`)
@@ -1539,7 +1493,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     const kind = 'devices'
     const { api } = createApi()
     const manageResource = vi.fn()
-    await render(<PlatformHarness api={api} manageResource={manageResource} />)
+    await renderPlatform(api, { manageResource })
     await click(byTestId(`collaboration-primary-${kind}`))
     const button = byTestId(`collaboration-${kind}-page`).querySelector<HTMLButtonElement>(
       '.collaboration-resource-settings-button'
@@ -1560,7 +1514,7 @@ describe('CollaborationPlatformApp real component flow', () => {
       },
     })
     const manageResource = vi.fn()
-    await render(<PlatformHarness api={api} manageResource={manageResource} />)
+    await renderPlatform(api, { manageResource })
     await click(byTestId('collaboration-primary-agents'))
 
     const row = byTestId(`collaboration-agents-row-${agent.id}`)
@@ -1578,7 +1532,7 @@ describe('CollaborationPlatformApp real component flow', () => {
 
   it('deletes an agent resource after confirmation', async () => {
     const { api } = createApi()
-    await render(<PlatformHarness api={api} />)
+    await renderPlatform(api)
     await click(byTestId('collaboration-primary-agents'))
     await click(byTestId(`collaboration-agents-profile-${agent.id}`))
     await click(byTestId(`collaboration-agents-delete-${agent.id}`))
@@ -1609,7 +1563,7 @@ describe('CollaborationPlatformApp real component flow', () => {
         execution_environments: [],
       },
     })
-    await render(<PlatformHarness api={api} />)
+    await renderPlatform(api)
     await click(byTestId('collaboration-primary-agents'))
 
     await click(byTestId(`collaboration-agents-profile-${protectedAgent.id}`))
@@ -1621,7 +1575,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     'does not present Runtime as an agent attribute in %s',
     async locale => {
       const { api } = createApi()
-      await render(<PlatformHarness api={api} locale={locale} />)
+      await renderPlatform(api, { locale })
       await click(byTestId('collaboration-primary-agents'))
       const page = byTestId('collaboration-agents-page')
       expect(page.textContent?.toLowerCase()).not.toContain('runtime')
@@ -1635,7 +1589,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     const { api } = createApi({
       initialWorkspaces: [localWorkspace, workspace],
     })
-    await render(<PlatformHarness api={api} />)
+    await renderPlatform(api)
     const row = (id: string) =>
       byTestId(`collaboration-workspace-tree-${id}`).querySelector('.collaboration-workspace-row')!
     expect(container.querySelector('[data-testid="collaboration-domain-local"]')).toBeNull()
@@ -1690,33 +1644,29 @@ describe('CollaborationPlatformApp real component flow', () => {
       <AgentStudioContext.Consumer>{studio => studio?.access?.(false)}</AgentStudioContext.Consumer>
     )
     const showMarket = (authenticated: boolean) =>
-      render(
-        <PlatformHarness
-          api={api}
-          start={{
-            ...initialLocation,
-            rootView: 'agents',
-            collaborationDomain: 'local',
-          }}
-          cloudAccess={{ authenticated, requestLogin }}
-          currentUser={{ id: 7, name: 'Alice' }}
-          projectAgentConfiguration={{
-            renderDialog: ({ children }) => children,
-            renderProjectAgentEditor: () => accessPanel,
-            renderAgentCreator: ({ namespace, onCreated }) => (
-              <>
-                {accessPanel}
-                <button
-                  data-testid="save-cloud-agent"
-                  onClick={() => onCreated({ name: cloud.name, teamId: cloud.team_id! })}
-                >
-                  {namespace}
-                </button>
-              </>
-            ),
-          }}
-        />
-      )
+      renderPlatform(api, {
+        start: {
+          rootView: 'agents',
+          collaborationDomain: 'local',
+        },
+        cloudAccess: { authenticated, requestLogin },
+        currentUser: { id: 7, name: 'Alice' },
+        projectAgentConfiguration: {
+          renderDialog: ({ children }) => children,
+          renderProjectAgentEditor: () => accessPanel,
+          renderAgentCreator: ({ namespace, onCreated }) => (
+            <>
+              {accessPanel}
+              <button
+                data-testid="save-cloud-agent"
+                onClick={() => onCreated({ name: cloud.name, teamId: cloud.team_id! })}
+              >
+                {namespace}
+              </button>
+            </>
+          ),
+        },
+      })
     await showMarket(false)
     await click(byTestId('collaboration-agents-create'))
     expect(requestLogin).toHaveBeenCalledOnce()
@@ -1733,7 +1683,9 @@ describe('CollaborationPlatformApp real component flow', () => {
     })
     await click(byTestId('save-cloud-agent'))
     expect(byTestId(`collaboration-agents-row-${cloud.id}`)).toBeTruthy()
-    expect(container.querySelector(`[data-testid="collaboration-agents-row-${local.id}"]`)).toBeNull()
+    expect(
+      container.querySelector(`[data-testid="collaboration-agents-row-${local.id}"]`)
+    ).toBeNull()
     await click(byTestId('collaboration-agents-scope-mine'))
     await click(byTestId(`collaboration-agents-manage-${local.id}`))
     expect(byTestId('agent-studio-local-access')).toBeTruthy()
@@ -1836,12 +1788,9 @@ describe('CollaborationPlatformApp real component flow', () => {
 
   it('keeps collaboration-group owner choices available without cloud spaces', async () => {
     const { api } = createApi({ initialWorkspaces: [localWorkspace] })
-    await render(
-      <PlatformHarness
-        api={api}
-        workspaceOwnerOptions={[{ namespace: 'engineering', label: 'Engineering' }]}
-      />
-    )
+    await renderPlatform(api, {
+      workspaceOwnerOptions: [{ namespace: 'engineering', label: 'Engineering' }],
+    })
     await click(byTestId('collaboration-primary-teams'))
     await click(byTestId('collaboration-teams-create'))
     expect(byTestId('collaboration-teams-create-cloud-personal')).toBeTruthy()
@@ -2092,7 +2041,7 @@ describe('CollaborationPlatformApp real component flow', () => {
 
   it('closes compact navigation after selecting a destination or pressing Escape', async () => {
     const { api } = createApi()
-    await render(<PlatformHarness api={api} />)
+    await renderPlatform(api)
     const toggle = byTestId('collaboration-navigation-toggle')
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
     const content = document.getElementById(toggle.getAttribute('aria-controls')!)
@@ -2121,18 +2070,20 @@ describe('CollaborationPlatformApp real component flow', () => {
 
   it('pauses hidden home work while compact navigation preserves its draft', async () => {
     const { api } = createApi()
-    await render(
-      <PlatformHarness
-        api={api}
-        renderPersonalHome={({ contentVisible }) => (
+    const page = (refreshKey: string) =>
+      renderPlatform(api, {
+        refreshKey,
+        renderPersonalHome: ({ contentVisible }) => (
           <section data-testid="home-visibility" data-active={String(contentVisible)}>
             <input data-testid="home-draft" defaultValue="Unfinished work" />
           </section>
-        )}
-      />
-    )
+        ),
+      })
+    await page('initial')
     const draft = byTestId('home-draft') as HTMLInputElement
     draft.value = 'Keep this draft'
+    await page('refresh')
+    expect(byTestId('home-draft')).toBe(draft)
     await click(byTestId('collaboration-navigation-toggle'))
     expect(byTestId('home-visibility').getAttribute('data-active')).toBe('false')
     expect(byTestId('home-draft')).toBe(draft)
@@ -2144,18 +2095,15 @@ describe('CollaborationPlatformApp real component flow', () => {
   it('records a Markdown heading as the Issue title without flattening its body', async () => {
     const { api } = createApi()
     const content = '# 客户反馈处理流程\n\n本周需要整理反馈。\n\n## 验收结果\n- 保留草稿'
-    await render(
-      <PlatformHarness
-        api={api}
-        currentUser={{ id: 7, name: '李明' }}
-        renderPersonalHome={({ createIssue }) => <>{createIssue}</>}
-        renderIssueComposer={props => (
-          <button data-testid="record-markdown" onClick={() => props.onSubmit(content)}>
-            Record
-          </button>
-        )}
-      />
-    )
+    await renderPlatform(api, {
+      currentUser: { id: 7, name: '李明' },
+      renderPersonalHome: ({ createIssue }) => <>{createIssue}</>,
+      renderIssueComposer: props => (
+        <button data-testid="record-markdown" onClick={() => props.onSubmit(content)}>
+          Record
+        </button>
+      ),
+    })
     await click(byTestId('record-markdown'))
     expect(api.issues.create).toHaveBeenCalledWith(
       project.id,
@@ -2184,7 +2132,11 @@ describe('CollaborationPlatformApp real component flow', () => {
         initialWorkspaces: [workspace],
         initialProjects: [project],
       })
-      cloudApi.projects.list = vi.fn().mockRejectedValue(new Error('projects offline'))
+      const pending = deferred<CollaborationProject[]>()
+      cloudApi.projects.list = vi
+        .fn()
+        .mockReturnValueOnce(pending.promise)
+        .mockRejectedValue(new Error('projects offline'))
 
       await render(
         <PlatformHarness
@@ -2202,6 +2154,11 @@ describe('CollaborationPlatformApp real component flow', () => {
         />
       )
 
+      expect(byTestId(`collaboration-workspace-project-${localProject.id}`)).toBeTruthy()
+      expect(container.querySelector('[data-testid="collaboration-navigation-error"]')).toBeNull()
+      pending.reject(new Error('projects offline'))
+      await flush()
+
       expect(byTestId('collaboration-navigation-error').textContent).toContain(
         '部分分组或项目加载失败'
       )
@@ -2218,8 +2175,13 @@ describe('CollaborationPlatformApp real component flow', () => {
       expect(cloudApi.projects.list).toHaveBeenCalledTimes(2)
       expect(byTestId(`collaboration-workspace-project-${localProject.id}`)).toBeTruthy()
 
-      vi.mocked(cloudApi.projects.list).mockResolvedValue([project])
+      const retry = deferred<CollaborationProject[]>()
+      vi.mocked(cloudApi.projects.list).mockReturnValueOnce(retry.promise)
       await click(byTestId('collaboration-navigation-retry'))
+      expect(container.querySelector('[data-testid="collaboration-navigation-error"]')).toBeNull()
+      expect(byTestId(`collaboration-workspace-project-${localProject.id}`)).toBeTruthy()
+      retry.resolve([project])
+      await flush()
 
       expect(cloudApi.projects.list).toHaveBeenCalledTimes(3)
       expect(container.querySelector('[data-testid="collaboration-navigation-error"]')).toBeNull()
@@ -2252,6 +2214,230 @@ describe('CollaborationPlatformApp real component flow', () => {
 
     expect(api.workspaces.list).toHaveBeenCalledTimes(2)
     expect(toggle().getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('moves whole workspaces between peer personal categories without granting workspace permissions', async () => {
+    const { api } = createApi({
+      initialWorkspaces: [{ ...workspace, access_role: 'Viewer' }, groupWorkspace],
+      initialProjects: [project],
+    })
+    const open = (accountScope = 'one') =>
+      renderPlatform(api, { accountScope, capabilities: { projectNavigation: 'projects' } })
+    const tree = () => byTestId('collaboration-project-tree')
+    const workspaceRow = () => byTestId('collaboration-workspace-tree-' + workspace.id)
+    const projectRow = () => byTestId('collaboration-workspace-project-' + project.id)
+    const menu = () =>
+      click(workspaceRow().querySelector('.collaboration-workspace-action-trigger')!)
+    const saveName = async (name: string) => {
+      await change(portalByTestId('workspace-group-name') as HTMLInputElement, name)
+      await click(portalByTestId('workspace-group-save'))
+    }
+    await open()
+    expect(container.querySelector('[data-testid^="workspace-section-category:"]')).toBeNull()
+    await menu()
+    expect(
+      document.querySelector('[data-testid="collaboration-workspace-nav-settings"]')
+    ).toBeNull()
+    expect(
+      document.querySelector('[data-testid="collaboration-workspace-nav-create-project"]')
+    ).toBeNull()
+    await click(portalByTestId('workspace-move'))
+    expect(document.querySelector('[data-testid^="workspace-move-target-"]')).toBeNull()
+    await click(portalByTestId('workspace-create-and-move'))
+    await saveName('Test')
+    const custom = () =>
+      container.querySelector<HTMLElement>('[data-testid^="workspace-section-category:"]')!
+    expect(custom().parentElement).toBe(tree().parentElement)
+    expect(custom().contains(workspaceRow())).toBe(true)
+    expect(workspaceRow().contains(projectRow())).toBe(true)
+    expect(tree().contains(workspaceRow())).toBe(false)
+    await click(byTestId('collaboration-section-toggle-workspaces'))
+    await click(byTestId('workspace-move-undo'))
+    expect(tree().contains(workspaceRow())).toBe(true)
+    await menu()
+    await click(portalByTestId('workspace-move'))
+    await click(document.querySelector('[data-testid^="workspace-move-target-category:"]')!)
+    await open('two')
+    expect(custom()).toBeNull()
+    expect(tree().contains(workspaceRow())).toBe(true)
+    await render(<></>)
+    await open()
+    expect(custom().contains(projectRow())).toBe(true)
+    await click(container.querySelector('[data-testid^="workspace-group-menu-category:"]')!)
+    await click(portalByTestId('workspace-group-remove'))
+    await click(portalByTestId('workspace-group-delete-confirm'))
+    expect(custom()).toBeNull()
+    expect(tree().contains(projectRow())).toBe(true)
+    expect(api.projects.create).not.toHaveBeenCalled()
+  })
+
+  it('preserves personal categories when a rename fails and saves the retry', async () => {
+    const { api } = createApi()
+    const open = () => renderPlatform(api, { capabilities: { projectNavigation: 'projects' } })
+    const saveName = async (name: string) => {
+      await change(portalByTestId('workspace-group-name') as HTMLInputElement, name)
+      await click(portalByTestId('workspace-group-save'))
+    }
+    await open()
+    await click(byTestId('workspace-group-create'))
+    await saveName('Work')
+    const heading = () =>
+      container.querySelector('[data-testid^="collaboration-section-toggle-category:"]')!
+    await click(container.querySelector('[data-testid^="workspace-group-menu-category:"]')!)
+    await click(portalByTestId('workspace-group-rename'))
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+      throw new DOMException('Quota exceeded', 'QuotaExceededError')
+    })
+    try {
+      await saveName('Daily')
+      expect(heading().textContent).toBe('Work')
+      expect(portalByTestId('workspace-group-name-overlay').textContent).toContain('无法保存')
+    } finally {
+      write.mockRestore()
+    }
+    await click(portalByTestId('workspace-group-save'))
+    await render(<></>)
+    await open()
+    expect(heading().textContent).toBe('Daily')
+  })
+
+  it('saves personal sidebar layout without changing workspace ownership and restores hidden groups', async () => {
+    const second = { ...project, id: 'second', name: 'Second' }
+    const { api } = createApi({
+      initialWorkspaces: [workspace, { ...groupWorkspace, access_role: 'Viewer' }],
+      initialProjects: [project, second],
+    })
+    const open = (accountScope = 'first') =>
+      renderPlatform(api, { accountScope, capabilities: { projectNavigation: 'projects' } })
+    const tree = () => byTestId('collaboration-project-tree')
+    const key = 'workspace:' + groupWorkspace.id
+    const group = () => byTestId('collaboration-workspace-tree-' + workspace.id)
+    const projectRow = (id: string) =>
+      byTestId('collaboration-workspace-project-' + id).parentElement!
+    const drag = async (from: HTMLElement, to: HTMLElement) => {
+      const dataTransfer = { setData: vi.fn() }
+      await act(async () => {
+        for (const type of ['dragstart', 'dragover', 'drop', 'dragend']) {
+          const event = Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
+            dataTransfer,
+          })
+          ;(type === 'dragstart' || type === 'dragend' ? from : to).dispatchEvent(event)
+        }
+      })
+    }
+    await open()
+    const initial = group().querySelector('nav')!.textContent
+    await drag(projectRow(project.id), projectRow(second.id))
+    const sorted = group().querySelector('nav')!.textContent
+    expect(sorted).not.toBe(initial)
+    await click(byTestId('collaboration-section-toggle-workspaces'))
+    await click(byTestId('layout-open-workspaces'))
+    const manager = () => portalByTestId('layout-list-workspaces')
+    const row = () => portalByTestId('layout-row-' + key)
+    await drag(row(), portalByTestId('layout-row-personal'))
+    expect(manager().querySelector('[data-testid^="layout-row-"]')).toBe(row())
+    await click(portalByTestId('layout-pin-' + key))
+    await click(portalByTestId('layout-visible-personal'))
+    await click(portalByTestId('layout-done'))
+    await click(byTestId('collaboration-section-toggle-workspaces'))
+    expect(tree().firstElementChild?.textContent).toContain(groupWorkspace.name)
+    expect(tree().textContent).not.toContain('个人分组')
+    await open('second')
+    expect(tree().textContent).toContain('个人分组')
+    await render(<></>)
+    await open()
+    expect(tree().textContent).not.toContain('个人分组')
+    expect(group().querySelector('nav')!.textContent).toBe(sorted)
+    await click(byTestId('layout-open-workspaces'))
+    expect(portalByTestId('layout-pin-' + key).getAttribute('aria-pressed')).toBe('true')
+    await click(portalByTestId('layout-reset'))
+    await click(portalByTestId('layout-done'))
+    expect(tree().firstElementChild?.textContent).toContain('个人分组')
+    expect(group().querySelector('nav')!.textContent).toBe(initial)
+  })
+
+  it('restores sidebar sections independently without resetting nested groups', async () => {
+    const pinned = { ...project, id: 'pinned' }
+    const { api } = createApi({ initialProjects: [project, pinned] })
+    const open = (accountScope: string) =>
+      renderPlatform(api, {
+        accountScope,
+        capabilities: { projectNavigation: 'projects' },
+        projectPins: {
+          keys: ['backend:pinned'],
+          heading: '常用项目',
+          pinLabel: '置顶',
+          unpinLabel: '取消置顶',
+          saveError: '保存失败',
+          setPinned: async () => {},
+        },
+      })
+    const section = (name: string) => byTestId('collaboration-section-toggle-' + name)
+    const nested = () => byTestId('collaboration-workspace-toggle-' + workspace.id)
+    await open('one')
+    await click(byTestId('workspace-group-create'))
+    await change(portalByTestId('workspace-group-name') as HTMLInputElement, 'Personal')
+    await click(portalByTestId('workspace-group-save'))
+    const custom = () =>
+      container.querySelector('[data-testid^="collaboration-section-toggle-category:"]')!
+    await click(nested())
+    await click(section('workspaces'))
+    await click(section('pinned'))
+    expect(container.querySelector('[data-testid="collaboration-project-tree"]')).toBeNull()
+    expect(
+      container.querySelector('[data-testid="collaboration-workspace-project-pinned"]')
+    ).toBeNull()
+    await render(<></>)
+    await open('one')
+    expect(section('pinned').getAttribute('aria-expanded')).toBe('false')
+    expect(section('workspaces').getAttribute('aria-expanded')).toBe('false')
+    expect(custom().getAttribute('aria-expanded')).toBe('true')
+    await click(section('workspaces'))
+    expect(nested().getAttribute('aria-expanded')).toBe('false')
+    await click(custom())
+    expect(byTestId('workspace-group-create')).toBeTruthy()
+    await open('two')
+    expect(custom()).toBeNull()
+    expect(byTestId('collaboration-workspace-project-pinned')).toBeTruthy()
+    await open('one')
+    expect(custom().getAttribute('aria-expanded')).toBe('false')
+    expect(section('workspaces').getAttribute('aria-expanded')).toBe('true')
+  })
+
+  it('remembers manual expansion per account when reopening a selected project', async () => {
+    const { api } = createApi({
+      initialWorkspaces: [workspace, localWorkspace],
+      initialProjects: [
+        project,
+        { ...project, id: 'personal', workspace_id: localWorkspace.id, project_store: 'local' },
+      ],
+    })
+    const personal = () => byTestId(`collaboration-workspace-toggle-${localWorkspace.id}`)
+    const toggle = () => byTestId(`collaboration-workspace-toggle-${workspace.id}`)
+    const open = (accountScope: string) =>
+      renderPlatform(api, {
+        accountScope,
+        capabilities: { projectNavigation: 'projects' },
+        start: { projectId: project.id, workspaceId: workspace.id },
+      })
+
+    await open('first')
+    await click(personal())
+    expect(toggle().getAttribute('aria-expanded')).toBe('true')
+    await click(toggle())
+    await render(<></>)
+    await open('first')
+    expect(toggle().getAttribute('aria-expanded')).toBe('false')
+    expect(personal().getAttribute('aria-expanded')).toBe('false')
+    await open('second')
+    expect(toggle().getAttribute('aria-expanded')).toBe('true')
+    await open('first')
+    expect(toggle().getAttribute('aria-expanded')).toBe('false')
+    await click(toggle())
+    await render(<></>)
+    await open('first')
+    expect(toggle().getAttribute('aria-expanded')).toBe('true')
+    expect(personal().getAttribute('aria-expanded')).toBe('false')
   })
 
   it('enters a cached local workspace without retrying an unavailable cloud source', async () => {
@@ -2434,7 +2620,7 @@ describe('CollaborationPlatformApp real component flow', () => {
       ]),
     }
 
-    await render(<PlatformHarness api={api} start={{ ...initialLocation, rootView: 'inbox' }} />)
+    await renderPlatform(api, { start: { rootView: 'inbox' } })
     expect(byTestId('collaboration-home-work-human-work-1')).toBeTruthy()
     expect(container.querySelector('[data-testid="collaboration-my-work-human-filter"]')).toBeNull()
     expect(byTestId('collaboration-work-group-assigned')).toBeTruthy()
@@ -2447,7 +2633,7 @@ describe('CollaborationPlatformApp real component flow', () => {
   it('reports readiness only after the initial platform data is loaded', async () => {
     const { api } = createApi()
     const onReady = vi.fn()
-    await render(<PlatformHarness api={api} onReady={onReady} />)
+    await renderPlatform(api, { onReady })
 
     expect(api.workspaces?.list).toHaveBeenCalledOnce()
     expect(onReady).toHaveBeenCalledOnce()
@@ -2455,7 +2641,7 @@ describe('CollaborationPlatformApp real component flow', () => {
 
   it('lists projects directly under their workspace on the spaces page', async () => {
     const { api } = createApi()
-    await render(<PlatformHarness api={api} />)
+    await renderPlatform(api)
 
     expect(api.projects.list).toHaveBeenCalledWith()
     expect(byTestId(`collaboration-workspace-${workspace.id}`)).toBeTruthy()
@@ -2479,7 +2665,7 @@ describe('CollaborationPlatformApp real component flow', () => {
   it('opens the project board and settings without a trailing conversation action', async () => {
     const { api } = createApi()
     const openProjectConversation = vi.fn()
-    await render(<PlatformHarness api={api} openProjectConversation={openProjectConversation} />)
+    await renderPlatform(api, { openProjectConversation })
     const projectButton = byTestId(`collaboration-workspace-project-${project.id}`)
     expect(projectButton.querySelector('svg')).toBeNull()
     expect(
@@ -2504,7 +2690,7 @@ describe('CollaborationPlatformApp real component flow', () => {
         ...(emptyWorkspaces ? { initialWorkspaces: [] } : {}),
       })
       const createIndependentIssue = vi.fn()
-      await render(<PlatformHarness api={api} createIndependentIssue={createIndependentIssue} />)
+      await renderPlatform(api, { createIndependentIssue })
       expect(byTestId('collaboration-first-issue-starter').textContent).toContain('从第一件事开始')
       expect(
         container.querySelector('[data-testid="collaboration-first-project-create"]')
@@ -2518,7 +2704,7 @@ describe('CollaborationPlatformApp real component flow', () => {
 
   it('starts the first project from collaboration home and preserves its workspace', async () => {
     const { api } = createApi({ initialProjects: [] })
-    await render(<PlatformHarness api={api} />)
+    await renderPlatform(api)
 
     expect(byTestId('collaboration-first-project-starter')).toBeTruthy()
     await chooseBlankProjectCreation()
@@ -2537,7 +2723,7 @@ describe('CollaborationPlatformApp real component flow', () => {
 
   it('selects workspace people and searched people before creating a project', async () => {
     const { api } = createApi({ initialProjects: [] })
-    await render(<PlatformHarness api={api} currentUser={{ id: 1, name: '我' }} />)
+    await renderPlatform(api, { currentUser: { id: 1, name: '我' } })
     await chooseBlankProjectCreation()
     await click(byTestId('collaboration-project-create-add-collaborator'))
     await click(portalByTestId('collaboration-project-create-member-' + member.user_id))
@@ -2564,7 +2750,7 @@ describe('CollaborationPlatformApp real component flow', () => {
 
   it('removes a selected person before project creation', async () => {
     const { api } = createApi({ initialProjects: [] })
-    await render(<PlatformHarness api={api} currentUser={{ id: 1, name: '我' }} />)
+    await renderPlatform(api, { currentUser: { id: 1, name: '我' } })
     await chooseBlankProjectCreation()
     await click(byTestId('collaboration-project-create-add-collaborator'))
     await click(portalByTestId('collaboration-project-create-member-' + member.user_id))
@@ -2577,7 +2763,7 @@ describe('CollaborationPlatformApp real component flow', () => {
   it('shows people search failures and recovers on the next query', async () => {
     const { api } = createApi({ initialProjects: [] })
     vi.mocked(api.members.searchUsers).mockRejectedValueOnce(new Error('offline'))
-    await render(<PlatformHarness api={api} />)
+    await renderPlatform(api)
     await chooseBlankProjectCreation()
     await click(byTestId('collaboration-project-create-add-collaborator'))
     await change(
@@ -2602,7 +2788,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     const { api } = createApi({ initialProjects: [] })
     const pending = deferred<CollaborationProject>()
     api.projects.create = vi.fn(() => pending.promise)
-    await render(<PlatformHarness api={api} currentUser={{ id: 1, name: '我' }} />)
+    await renderPlatform(api, { currentUser: { id: 1, name: '我' } })
     await chooseBlankProjectCreation()
     await click(byTestId('collaboration-project-create-add-collaborator'))
     await click(portalByTestId('collaboration-project-create-member-' + member.user_id))
@@ -2632,7 +2818,7 @@ describe('CollaborationPlatformApp real component flow', () => {
   it('keeps collaborator edits locked after project setup partially fails', async () => {
     const { api } = createApi({ initialProjects: [] })
     vi.mocked(api.members.add).mockRejectedValueOnce(new Error('Member service unavailable'))
-    await render(<PlatformHarness api={api} currentUser={{ id: 1, name: '我' }} />)
+    await renderPlatform(api, { currentUser: { id: 1, name: '我' } })
     await chooseBlankProjectCreation()
     await click(byTestId('collaboration-project-create-add-collaborator'))
     await change(
@@ -2682,17 +2868,12 @@ describe('CollaborationPlatformApp real component flow', () => {
     }))
     api.agents.create = vi.fn(async () => localAgent)
 
-    await render(
-      <PlatformHarness
-        api={api}
-        capabilities={{
-          automation: false,
-          dingtalkAitable: false,
-          workspaceLocations: ['local'],
-        }}
-        start={{ ...initialLocation, collaborationDomain: 'local' }}
-      />
-    )
+    await renderPlatform(api, {
+      capabilities: {
+        workspaceLocations: ['local'],
+      },
+      start: { collaborationDomain: 'local' },
+    })
 
     expect(container.textContent).not.toContain('下一步再选择保存在本地或云端')
     await chooseBlankProjectCreation()
@@ -2760,9 +2941,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     api.agents.list = emptyAsync([])
     api.agents.create = vi.fn(async () => currentDeviceAgent)
 
-    await render(
-      <PlatformHarness api={api} start={{ ...initialLocation, workspaceId: workspace.id }} />
-    )
+    await renderPlatform(api, { start: { workspaceId: workspace.id } })
 
     await chooseBlankProjectCreation('collaboration-workspace-project-create')
     expect(container.textContent).not.toContain('当前设备智能体')
@@ -2805,17 +2984,12 @@ describe('CollaborationPlatformApp real component flow', () => {
         execution_environments: [],
       }))
 
-      await render(
-        <PlatformHarness
-          api={api}
-          capabilities={{
-            automation: false,
-            dingtalkAitable: false,
-            workspaceLocations: ['local'],
-          }}
-          start={{ ...initialLocation, collaborationDomain: 'local' }}
-        />
-      )
+      await renderPlatform(api, {
+        capabilities: {
+          workspaceLocations: ['local'],
+        },
+        start: { collaborationDomain: 'local' },
+      })
       await chooseBlankProjectCreation()
       if (removeAfterSelection) {
         await click(byTestId('collaboration-project-create-add-collaborator'))
@@ -2934,26 +3108,23 @@ describe('CollaborationPlatformApp real component flow', () => {
       },
     })
 
-    await render(
-      <PlatformHarness
-        api={api}
-        start={{ ...initialLocation, workspaceId: workspace.id }}
-        generateProjectCollaborationGroupDraft={generateProjectCollaborationGroupDraft}
-        loadProjectCollaborationGroupGenerationModels={async () => ({
-          models: [
-            {
-              modelName: 'gpt-5.6-sol',
-              modelType: 'runtime',
-              displayName: 'GPT-5.6 Sol',
-            },
-          ],
-          defaultSelection: {
+    await renderPlatform(api, {
+      start: { workspaceId: workspace.id },
+      generateProjectCollaborationGroupDraft,
+      loadProjectCollaborationGroupGenerationModels: async () => ({
+        models: [
+          {
             modelName: 'gpt-5.6-sol',
             modelType: 'runtime',
+            displayName: 'GPT-5.6 Sol',
           },
-        })}
-      />
-    )
+        ],
+        defaultSelection: {
+          modelName: 'gpt-5.6-sol',
+          modelType: 'runtime',
+        },
+      }),
+    })
     await chooseBlankProjectCreation('collaboration-workspace-project-create')
     for (const candidate of agents) {
       await click(byTestId('collaboration-project-create-add-collaborator'))
@@ -3150,17 +3321,12 @@ describe('CollaborationPlatformApp real component flow', () => {
       execution_environments: [],
     }))
 
-    await render(
-      <PlatformHarness
-        api={api}
-        capabilities={{
-          automation: false,
-          dingtalkAitable: false,
-          workspaceLocations: ['local'],
-        }}
-        start={{ ...initialLocation, collaborationDomain: 'local' }}
-      />
-    )
+    await renderPlatform(api, {
+      capabilities: {
+        workspaceLocations: ['local'],
+      },
+      start: { collaborationDomain: 'local' },
+    })
 
     exposeExistingAgent = true
     await chooseBlankProjectCreation()
@@ -3194,15 +3360,12 @@ describe('CollaborationPlatformApp real component flow', () => {
       initialWorkspaces: [workspace, designWorkspace],
       initialProjects: [],
     })
-    await render(
-      <PlatformHarness
-        api={api}
-        workspaceOwnerOptions={[
-          { label: '个人', namespace: 'default' },
-          { label: '设计团队', namespace: 'design' },
-        ]}
-      />
-    )
+    await renderPlatform(api, {
+      workspaceOwnerOptions: [
+        { label: '个人', namespace: 'default' },
+        { label: '设计团队', namespace: 'design' },
+      ],
+    })
 
     await chooseBlankProjectCreation()
     await click(byTestId(`collaboration-project-workspace-${designWorkspace.id}`))
@@ -3223,17 +3386,12 @@ describe('CollaborationPlatformApp real component flow', () => {
       initialWorkspaces: [workspace, localWorkspace],
       initialProjects: [],
     })
-    await render(
-      <PlatformHarness
-        api={api}
-        capabilities={{
-          automation: false,
-          dingtalkAitable: false,
-          projectLocation: 'cloud',
-        }}
-        start={{ ...initialLocation, collaborationDomain: 'local' }}
-      />
-    )
+    await renderPlatform(api, {
+      capabilities: {
+        projectLocation: 'cloud',
+      },
+      start: { collaborationDomain: 'local' },
+    })
 
     await chooseBlankProjectCreation()
 
@@ -3247,18 +3405,13 @@ describe('CollaborationPlatformApp real component flow', () => {
       initialWorkspaces: [localWorkspace],
       initialProjects: [],
     })
-    await render(
-      <PlatformHarness
-        api={api}
-        cloudAccess={{ authenticated: false, requestLogin: vi.fn() }}
-        capabilities={{
-          automation: false,
-          dingtalkAitable: false,
-          projectLocation: 'cloud',
-          workspaceLocations: ['local', 'cloud'],
-        }}
-      />
-    )
+    await renderPlatform(api, {
+      cloudAccess: { authenticated: false, requestLogin: vi.fn() },
+      capabilities: {
+        projectLocation: 'cloud',
+        workspaceLocations: ['local', 'cloud'],
+      },
+    })
 
     expect(
       container.querySelector(`[data-testid="collaboration-workspace-${localWorkspace.id}"]`)
@@ -3272,18 +3425,13 @@ describe('CollaborationPlatformApp real component flow', () => {
       initialWorkspaces: [localWorkspace],
       initialProjects: [],
     })
-    await render(
-      <PlatformHarness
-        api={api}
-        cloudAccess={{ authenticated: true, requestLogin: vi.fn() }}
-        capabilities={{
-          automation: false,
-          dingtalkAitable: false,
-          projectLocation: 'cloud',
-          workspaceLocations: ['local', 'cloud'],
-        }}
-      />
-    )
+    await renderPlatform(api, {
+      cloudAccess: { authenticated: true, requestLogin: vi.fn() },
+      capabilities: {
+        projectLocation: 'cloud',
+        workspaceLocations: ['local', 'cloud'],
+      },
+    })
 
     await click(byTestId('collaboration-workspace-create'))
     await change(byTestId('collaboration-workspace-name-input') as HTMLInputElement, '云端研发空间')
@@ -3294,7 +3442,7 @@ describe('CollaborationPlatformApp real component flow', () => {
 
   it('preserves workspace creation DOM and drafts while templates initialize and refresh in the same account scope', async () => {
     const { api } = createApi()
-    await render(<PlatformHarness api={api} />)
+    await renderPlatform(api)
     await click(byTestId('collaboration-workspace-create'))
     const name = byTestId('collaboration-workspace-name-input') as HTMLInputElement
     const description = byTestId('collaboration-workspace-description-input') as HTMLTextAreaElement
@@ -3307,9 +3455,7 @@ describe('CollaborationPlatformApp real component flow', () => {
         ownerId: 7,
         persistence: { read: async () => [], write: async () => {} },
       })
-      await render(
-        <PlatformHarness api={api} templateStore={templateStore} refreshKey={refreshKey} />
-      )
+      await renderPlatform(api, { templateStore, refreshKey })
       expect(byTestId('collaboration-workspace-name-input')).toBe(name)
       expect(byTestId('collaboration-workspace-description-input')).toBe(description)
       expect(name.value).toBe('Unsaved workspace')
@@ -3324,12 +3470,12 @@ describe('CollaborationPlatformApp real component flow', () => {
     'clears workspace drafts when the account scope changes to %s before templates are ready',
     async accountScope => {
       const { api } = createApi()
-      await render(<PlatformHarness api={api} />)
+      await renderPlatform(api)
       await click(byTestId('collaboration-workspace-create'))
       const oldName = byTestId('collaboration-workspace-name-input') as HTMLInputElement
       await change(oldName, 'Previous account draft')
 
-      await render(<PlatformHarness api={api} accountScope={accountScope} />)
+      await renderPlatform(api, { accountScope })
       expect(
         container.querySelector('[data-testid="collaboration-workspace-name-input"]')
       ).toBeNull()
@@ -3378,13 +3524,7 @@ describe('CollaborationPlatformApp real component flow', () => {
         </button>
       </div>
     ))
-    await render(
-      <PlatformHarness
-        api={api}
-        renderStandInPage={renderStandInPage}
-        start={{ ...initialLocation, rootView: 'stand-in' }}
-      />
-    )
+    await renderPlatform(api, { renderStandInPage, start: { rootView: 'stand-in' } })
     expect(container.querySelector('[data-testid="collaboration-primary-stand-in"]')).toBeNull()
     expect(byTestId('stand-in-settings-page').textContent).toContain(project.name)
     expect(renderStandInPage).toHaveBeenCalled()
@@ -3406,13 +3546,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     const renderStandInPage = vi.fn(({ projects }) => (
       <div data-testid="stand-in-settings-page">{projects.map(row => row.name).join(', ')}</div>
     ))
-    await render(
-      <PlatformHarness
-        api={api}
-        renderStandInPage={renderStandInPage}
-        start={{ ...initialLocation, rootView: 'stand-in' }}
-      />
-    )
+    await renderPlatform(api, { renderStandInPage, start: { rootView: 'stand-in' } })
     expect(container.querySelector('[data-testid="collaboration-primary-stand-in"]')).toBeNull()
     expect(byTestId('stand-in-settings-page').textContent).toContain(project.name)
     expect(byTestId('stand-in-settings-page').textContent).toContain(sharedProject.name)
@@ -3421,14 +3555,11 @@ describe('CollaborationPlatformApp real component flow', () => {
   it('keeps the personal Stand-in editor mounted while navigation refreshes', async () => {
     const { api } = createApi()
     const renderStandInPage = () => <input data-testid="stand-in-draft" defaultValue="saved" />
-    await render(
-      <PlatformHarness
-        api={api}
-        refreshKey="active"
-        start={{ ...initialLocation, rootView: 'stand-in' }}
-        renderStandInPage={renderStandInPage}
-      />
-    )
+    await renderPlatform(api, {
+      refreshKey: 'active',
+      start: { rootView: 'stand-in' },
+      renderStandInPage,
+    })
     expect(container.querySelector('[data-testid="collaboration-primary-stand-in"]')).toBeNull()
     const editor = byTestId('stand-in-draft') as HTMLInputElement
     editor.value = 'unsaved'
@@ -3439,14 +3570,11 @@ describe('CollaborationPlatformApp real component flow', () => {
           finishRefresh = resolve
         })
     )
-    await render(
-      <PlatformHarness
-        api={api}
-        refreshKey="inactive"
-        start={{ ...initialLocation, rootView: 'stand-in' }}
-        renderStandInPage={renderStandInPage}
-      />
-    )
+    await renderPlatform(api, {
+      refreshKey: 'inactive',
+      start: { rootView: 'stand-in' },
+      renderStandInPage,
+    })
     expect(byTestId('stand-in-draft')).toBe(editor)
     expect(editor.value).toBe('unsaved')
     await act(async () => {
@@ -3467,34 +3595,31 @@ describe('CollaborationPlatformApp real component flow', () => {
         assignee_user_id: target === 'self' ? 7 : null,
         assignee_agent_id: target === 'agent' ? agent.id : null,
       })
-      await render(
-        <PlatformHarness
-          api={api}
-          currentUser={{ id: 7, name: '李明' }}
-          renderPersonalHome={({ createIssue, createdIssue }) => (
-            <div>
-              {createIssue}
-              <output
-                data-testid="created-home-issue"
-                data-start={String(Boolean(createdIssue?.task))}
-              >
-                {createdIssue?.issue.description}
-              </output>
-            </div>
-          )}
-          renderIssueComposer={props => (
-            <div>
-              {props.ownerControl}
-              <button
-                data-testid="submit-home-work"
-                onClick={() => props.onSubmit('Ship the change')}
-              >
-                Create
-              </button>
-            </div>
-          )}
-        />
-      )
+      await renderPlatform(api, {
+        currentUser: { id: 7, name: '李明' },
+        renderPersonalHome: ({ createIssue, createdIssue }) => (
+          <div>
+            {createIssue}
+            <output
+              data-testid="created-home-issue"
+              data-start={String(Boolean(createdIssue?.task))}
+            >
+              {createdIssue?.issue.description}
+            </output>
+          </div>
+        ),
+        renderIssueComposer: props => (
+          <div>
+            {props.ownerControl}
+            <button
+              data-testid="submit-home-work"
+              onClick={() => props.onSubmit('Ship the change')}
+            >
+              Create
+            </button>
+          </div>
+        ),
+      })
       await click(byTestId('collaboration-issue-owner'))
       await click(
         document.querySelector<HTMLElement>(
@@ -3516,23 +3641,20 @@ describe('CollaborationPlatformApp real component flow', () => {
       const { api } = createApi()
       if (memberFailure)
         vi.mocked(api.members.list).mockRejectedValueOnce(new Error('member load failed'))
-      await render(
-        <PlatformHarness
-          api={api}
-          renderPersonalHome={({ createIssue }) => <>{createIssue}</>}
-          renderIssueComposer={props => (
-            <div>
-              <output data-testid="reference-error">{props.error}</output>
-              <button data-testid="reference-on" onClick={() => props.onChange('#')}>
-                Reference
-              </button>
-              <button data-testid="reference-off" onClick={() => props.onChange('')}>
-                Clear
-              </button>
-            </div>
-          )}
-        />
-      )
+      await renderPlatform(api, {
+        renderPersonalHome: ({ createIssue }) => <>{createIssue}</>,
+        renderIssueComposer: props => (
+          <div>
+            <output data-testid="reference-error">{props.error}</output>
+            <button data-testid="reference-on" onClick={() => props.onChange('#')}>
+              Reference
+            </button>
+            <button data-testid="reference-off" onClick={() => props.onChange('')}>
+              Clear
+            </button>
+          </div>
+        ),
+      })
       const previous = byTestId('reference-error').textContent
       expect(Boolean(previous)).toBe(memberFailure)
       vi.mocked(api.issues.list).mockRejectedValueOnce(new Error('offline'))
@@ -3551,20 +3673,17 @@ describe('CollaborationPlatformApp real component flow', () => {
       .mockRejectedValueOnce(new Error('Executor offline'))
       .mockResolvedValue({ deviceId: 'mac', taskId: 'stand-in-human' })
     api.standIn = { get: vi.fn(), save: vi.fn(), run }
-    await render(
-      <PlatformHarness
-        api={api}
-        currentUser={{ id: 7, name: '李明' }}
-        renderIssueComposer={props => (
-          <button
-            data-testid="manual-stand-in"
-            onClick={() => props.onSubmit('Handle this Issue', 'mac', 'review')}
-          >
-            Create
-          </button>
-        )}
-      />
-    )
+    await renderPlatform(api, {
+      currentUser: { id: 7, name: '李明' },
+      renderIssueComposer: props => (
+        <button
+          data-testid="manual-stand-in"
+          onClick={() => props.onSubmit('Handle this Issue', 'mac', 'review')}
+        >
+          Create
+        </button>
+      ),
+    })
     await click(byTestId('manual-stand-in'))
     expect(api.issues.create).toHaveBeenCalledWith(
       project.id,
@@ -3580,19 +3699,16 @@ describe('CollaborationPlatformApp real component flow', () => {
 
   it('preserves mention candidates when reselecting the current Issue project', async () => {
     const { api } = createApi()
-    await render(
-      <PlatformHarness
-        api={api}
-        renderIssueComposer={props => (
-          <button
-            data-testid="reselect-issue-project"
-            onClick={() => props.onSelectProject(props.projectId)}
-          >
-            {props.members.map(candidate => candidate.id).join(',')}
-          </button>
-        )}
-      />
-    )
+    await renderPlatform(api, {
+      renderIssueComposer: props => (
+        <button
+          data-testid="reselect-issue-project"
+          onClick={() => props.onSelectProject(props.projectId)}
+        >
+          {props.members.map(candidate => candidate.id).join(',')}
+        </button>
+      ),
+    })
     const candidates = byTestId('reselect-issue-project').textContent
     expect(candidates).not.toBe('')
     await click(byTestId('reselect-issue-project'))
@@ -3604,7 +3720,7 @@ describe('CollaborationPlatformApp real component flow', () => {
   it('uses collaboration home as a guided new Issue entry', async () => {
     const { api } = createApi()
     api.projects.listExecutionEnvironments = vi.fn(async () => [])
-    await render(<PlatformHarness api={api} />)
+    await renderPlatform(api)
 
     expect(byTestId('collaboration-issue-home')).toBeTruthy()
     expect(
@@ -3636,7 +3752,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     api.projects.listExecutionEnvironments = vi.fn(async () => [
       { ...environment, status: 'offline' as const },
     ])
-    await render(<PlatformHarness api={api} />)
+    await renderPlatform(api)
 
     await click(byTestId('issue-execution-environment-notice-action'))
 
@@ -3668,7 +3784,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     }
     const { api } = createApi({ initialProjects: [readyProject] })
 
-    await render(<PlatformHarness api={api} />)
+    await renderPlatform(api)
 
     expect(container.querySelector('[data-testid="issue-execution-environment-notice"]')).toBeNull()
   })
@@ -3696,19 +3812,15 @@ describe('CollaborationPlatformApp real component flow', () => {
       return initializedProject
     })
 
-    await render(
-      <PlatformHarness
-        api={api}
-        start={{
-          ...initialLocation,
-          workspaceId: workspace.id,
-          workspaceView: 'projects',
-          projectId: project.id,
-          projectView: 'manage',
-          projectSettingsSection: 'environments',
-        }}
-      />
-    )
+    await renderPlatform(api, {
+      start: {
+        workspaceId: workspace.id,
+        workspaceView: 'projects',
+        projectId: project.id,
+        projectView: 'manage',
+        projectSettingsSection: 'environments',
+      },
+    })
     await waitForUi(0)
     await click(byTestId('collaboration-project-execution-environment-actions-toggle-21'))
     await click(portalByTestId('collaboration-project-execution-environment-initialize-21'))
@@ -3728,7 +3840,7 @@ describe('CollaborationPlatformApp real component flow', () => {
       initialProjects: [{ ...project, access_role: 'Viewer' }],
     })
     api.projects.listExecutionEnvironments = vi.fn(async () => [])
-    await render(<PlatformHarness api={api} />)
+    await renderPlatform(api)
 
     expect(container.querySelector('[data-testid="issue-execution-environment-notice"]')).toBeNull()
   })
@@ -3740,7 +3852,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     api.projects.listExecutionEnvironments = vi.fn(async () => [
       { ...environment, status: 'offline' as const },
     ])
-    await render(<PlatformHarness api={api} />)
+    await renderPlatform(api)
 
     expect(byTestId('issue-execution-environment-notice').textContent).toContain(
       '请联系项目 Owner 或 Maintainer'
@@ -3752,7 +3864,7 @@ describe('CollaborationPlatformApp real component flow', () => {
 
   it('submits a human owner atomically with the create request', async () => {
     const { api } = createApi()
-    await render(<PlatformHarness api={api} />)
+    await renderPlatform(api)
     await click(byTestId('collaboration-issue-owner'))
     await click(portalByTestId('collaboration-issue-owner-7'))
     await click(byTestId('collaboration-issue-guide-2'))
@@ -3766,6 +3878,23 @@ describe('CollaborationPlatformApp real component flow', () => {
       notifyAssignee: true,
     })
     expect(api.issues.update).not.toHaveBeenCalled()
+  })
+
+  it('keeps a rejected creation on its draft without leaving a workspace error after retry', async () => {
+    const { api } = createApi()
+    vi.mocked(api.issues.create).mockRejectedValueOnce(new Error('Assignee unavailable'))
+    await renderPlatform(api, {
+      start: { workspaceId: workspace.id, workspaceView: 'projects', projectId: project.id },
+    })
+    await click(byTestId('collaboration-issue-create'))
+    await change(byTestId('cloud-todo-title') as HTMLInputElement, '重新指派')
+    await click(byTestId('cloud-todo-create-confirm'))
+    expect(byTestId('cloud-todo-save-error').textContent).toContain('Assignee unavailable')
+    expect((byTestId('cloud-todo-title') as HTMLInputElement).value).toBe('重新指派')
+
+    await click(byTestId('cloud-todo-create-confirm'))
+    expect(document.querySelector('[data-testid="collaboration-issue-create-dialog"]')).toBeNull()
+    expect(document.querySelector('[data-testid="collaboration-error"]')).toBeNull()
   })
 
   it.each(['unassigned', 'uninitialized', 'offline'] as const)(
@@ -3799,17 +3928,13 @@ describe('CollaborationPlatformApp real component flow', () => {
               },
             ]
       )
-      await render(
-        <PlatformHarness
-          api={api}
-          start={{
-            ...initialLocation,
-            workspaceId: workspace.id,
-            workspaceView: 'projects',
-            projectId: project.id,
-          }}
-        />
-      )
+      await renderPlatform(api, {
+        start: {
+          workspaceId: workspace.id,
+          workspaceView: 'projects',
+          projectId: project.id,
+        },
+      })
 
       await click(byTestId('collaboration-issue-create'))
 
@@ -3845,7 +3970,7 @@ describe('CollaborationPlatformApp real component flow', () => {
         },
       },
     ])
-    await render(<PlatformHarness api={api} />)
+    await renderPlatform(api)
     await click(byTestId('collaboration-issue-owner'))
     expect(
       document.querySelector(`[data-testid="collaboration-issue-owner-agent:${agent.id}"]`)
@@ -3863,7 +3988,7 @@ describe('CollaborationPlatformApp real component flow', () => {
 
   it('saves a selected project agent as the Issue owner', async () => {
     const { api } = createApi()
-    await render(<PlatformHarness api={api} />)
+    await renderPlatform(api)
     await click(byTestId('collaboration-issue-owner'))
     await click(
       document.querySelector<HTMLElement>(
@@ -3901,17 +4026,12 @@ describe('CollaborationPlatformApp real component flow', () => {
       initialProjects: [cloudProject],
     })
 
-    await render(
-      <PlatformHarness
-        api={api}
-        capabilities={{
-          automation: false,
-          dingtalkAitable: false,
-          workspaceLocations: ['local', 'cloud'],
-          sidebarPresentation: 'full',
-        }}
-      />
-    )
+    await renderPlatform(api, {
+      capabilities: {
+        workspaceLocations: ['local', 'cloud'],
+        sidebarPresentation: 'full',
+      },
+    })
 
     expect(container.querySelector('.collaboration-workspace-location-heading')).toBeNull()
     expect(
@@ -3931,23 +4051,17 @@ describe('CollaborationPlatformApp real component flow', () => {
     })
     const pending = deferred<CollaborationProject>()
     api.projects.create = vi.fn(() => pending.promise)
-    await render(
-      <PlatformHarness
-        api={api}
-        start={{
-          ...initialLocation,
-          collaborationDomain: 'local',
-          workspaceId: localWorkspace.id,
-        }}
-        capabilities={{
-          automation: false,
-          dingtalkAitable: false,
-          workspaceLocations: ['local', 'cloud'],
-          projectNavigation: 'projects',
-          projectLocation: 'local',
-        }}
-      />
-    )
+    await renderPlatform(api, {
+      start: {
+        collaborationDomain: 'local',
+        workspaceId: localWorkspace.id,
+      },
+      capabilities: {
+        workspaceLocations: ['local', 'cloud'],
+        projectNavigation: 'projects',
+        projectLocation: 'local',
+      },
+    })
     await createPersonalProject()
     const expectNoDialogImports = () => {
       const dialog = portalByTestId('collaboration-project-name-input').closest('[role="dialog"]')
@@ -3977,20 +4091,15 @@ describe('CollaborationPlatformApp real component flow', () => {
       initialWorkspaces: [localWorkspace, { ...workspace, is_system_default: true }],
       initialProjects: [],
     })
-    await render(
-      <PlatformHarness
-        api={api}
-        start={{ ...initialLocation, workspaceId: localWorkspace.id, collaborationDomain: 'local' }}
-        capabilities={{
-          automation: false,
-          dingtalkAitable: false,
-          projectNavigation: 'projects',
-          projectLocation: 'cloud',
-          workspaceLocations: ['local', 'cloud'],
-        }}
-        cloudAccess={{ authenticated: true, requestLogin: vi.fn() }}
-      />
-    )
+    await renderPlatform(api, {
+      start: { workspaceId: localWorkspace.id, collaborationDomain: 'local' },
+      capabilities: {
+        projectNavigation: 'projects',
+        projectLocation: 'cloud',
+        workspaceLocations: ['local', 'cloud'],
+      },
+      cloudAccess: { authenticated: true, requestLogin: vi.fn() },
+    })
     await click(byTestId('collaboration-workspace-project-create'))
     await change(portalByTestId('collaboration-project-name-input') as HTMLInputElement, 'Solo')
     await click(portalByTestId('collaboration-project-create-confirm'))
@@ -4010,9 +4119,7 @@ describe('CollaborationPlatformApp real component flow', () => {
         initialProjects: [],
         initialIssues: [],
       })
-      await render(
-        <PlatformHarness api={api} start={{ ...initialLocation, workspaceId: workspace.id }} />
-      )
+      await renderPlatform(api, { start: { workspaceId: workspace.id } })
 
       const trigger = byTestId(triggerId)
       const other = byTestId(otherId)
@@ -4040,12 +4147,7 @@ describe('CollaborationPlatformApp real component flow', () => {
       initialProjects: [],
       initialIssues: [],
     })
-    await render(
-      <PlatformHarness
-        api={api}
-        start={{ ...initialLocation, workspaceId: localWorkspace.id }}
-      />
-    )
+    await renderPlatform(api, { start: { workspaceId: localWorkspace.id } })
 
     expect(container.textContent).toContain('创建第一个协作项目')
     expect(container.textContent).not.toContain('选择当前设备上的项目文件夹')
@@ -4067,28 +4169,25 @@ describe('CollaborationPlatformApp real component flow', () => {
       const { api } = createApi({
         initialProjects: store === 'invited' ? [] : [linkedProject],
       })
-      await render(
-        <PlatformHarness
-          api={api}
-          renderProject={() => <div />}
-          renderPersonalHome={({ onOpenIssue }) => (
-            <button
-              data-testid="test-my-home-open"
-              onClick={() =>
-                onOpenIssue({
-                  ...issue,
-                  invited_only: store === 'invited',
-                  project_key: project.project_key,
-                  project_name: project.name,
-                  has_active_task: false,
-                })
-              }
-            >
-              Open Issue
-            </button>
-          )}
-        />
-      )
+      await renderPlatform(api, {
+        renderProject: () => <div />,
+        renderPersonalHome: ({ onOpenIssue }) => (
+          <button
+            data-testid="test-my-home-open"
+            onClick={() =>
+              onOpenIssue({
+                ...issue,
+                invited_only: store === 'invited',
+                project_key: project.project_key,
+                project_name: project.name,
+                has_active_task: false,
+              })
+            }
+          >
+            Open Issue
+          </button>
+        ),
+      })
       expect(byTestId('collaboration-primary-home').textContent).toContain('首页')
       await click(byTestId('test-my-home-open'))
       expect(JSON.parse(byTestId('test-location').textContent!)).toMatchObject({
@@ -4105,17 +4204,12 @@ describe('CollaborationPlatformApp real component flow', () => {
       initialWorkspaces: [localWorkspace, workspace],
     })
 
-    await render(
-      <PlatformHarness
-        api={api}
-        capabilities={{
-          automation: false,
-          dingtalkAitable: false,
-          workspaceLocations: ['local', 'cloud'],
-          sidebarPresentation: 'full',
-        }}
-      />
-    )
+    await renderPlatform(api, {
+      capabilities: {
+        workspaceLocations: ['local', 'cloud'],
+        sidebarPresentation: 'full',
+      },
+    })
 
     const sidebar = byTestId('collaboration-platform-sidebar')
     const brand = sidebar.querySelector('.collaboration-platform-brand')
@@ -4161,18 +4255,14 @@ describe('CollaborationPlatformApp real component flow', () => {
       },
     } as unknown as SharedWorkspaceApi
 
-    await render(
-      <PlatformHarness
-        api={api}
-        navigationApis={[navigationApi]}
-        start={{
-          ...initialLocation,
-          workspaceId: workspace.id,
-          workspaceView: 'projects',
-          projectId: project.id,
-        }}
-      />
-    )
+    await renderPlatform(api, {
+      navigationApis: [navigationApi],
+      start: {
+        workspaceId: workspace.id,
+        workspaceView: 'projects',
+        projectId: project.id,
+      },
+    })
 
     expect(listNavigationProjects).toHaveBeenCalledOnce()
     expect(listNavigationWorkspaces).toHaveBeenCalledOnce()
@@ -4194,7 +4284,7 @@ describe('CollaborationPlatformApp real component flow', () => {
   it('opens a project from cached navigation without listing navigation again', async () => {
     const { api } = createApi()
 
-    await render(<PlatformHarness api={api} />)
+    await renderPlatform(api)
 
     expect(api.workspaces?.list).toHaveBeenCalledOnce()
     expect(api.projects.list).toHaveBeenCalledOnce()
@@ -4221,16 +4311,12 @@ describe('CollaborationPlatformApp real component flow', () => {
     }
     const { api } = createApi({ initialIssues: [issue, child] })
 
-    await render(
-      <PlatformHarness
-        api={api}
-        start={{
-          ...initialLocation,
-          workspaceId: workspace.id,
-          projectId: project.id,
-        }}
-      />
-    )
+    await renderPlatform(api, {
+      start: {
+        workspaceId: workspace.id,
+        projectId: project.id,
+      },
+    })
 
     const toggle = byTestId('cloud-board-parent-layout')
     expect(toggle.textContent).toContain('按父事项')
@@ -4262,16 +4348,12 @@ describe('CollaborationPlatformApp real component flow', () => {
     const pending = deferred<CollaborationWorkspace[]>()
     vi.mocked(api.workspaces!.list).mockReturnValue(pending.promise)
 
-    await render(
-      <PlatformHarness
-        api={api}
-        start={{
-          ...initialLocation,
-          workspaceId: workspace.id,
-          projectId: project.id,
-        }}
-      />
-    )
+    await renderPlatform(api, {
+      start: {
+        workspaceId: workspace.id,
+        projectId: project.id,
+      },
+    })
 
     expect(byTestId(`cloud-todo-card-${issue.id}`)).toBeTruthy()
     expect(api.issues.getBoardSnapshot).toHaveBeenCalledExactlyOnceWith(project.id)
@@ -4289,17 +4371,13 @@ describe('CollaborationPlatformApp real component flow', () => {
       const snapshot =
         deferred<Awaited<ReturnType<SharedWorkspaceApi['issues']['getBoardSnapshot']>>>()
       vi.mocked(api.issues.getBoardSnapshot).mockReturnValue(snapshot.promise)
-      await render(
-        <PlatformHarness
-          api={api}
-          start={{
-            ...initialLocation,
-            workspaceId: workspace.id,
-            projectId: project.id,
-            projectView,
-          }}
-        />
-      )
+      await renderPlatform(api, {
+        start: {
+          workspaceId: workspace.id,
+          projectId: project.id,
+          projectView,
+        },
+      })
       const skeleton = byTestId('collaboration-root')
       expect(skeleton.getAttribute('aria-busy')).toBe('true')
       expect(skeleton.getAttribute('role')).toBe('status')
@@ -4335,16 +4413,12 @@ describe('CollaborationPlatformApp real component flow', () => {
       initialProjects: [project, localProject],
     })
 
-    await render(
-      <PlatformHarness
-        api={api}
-        start={{
-          ...initialLocation,
-          collaborationDomain: 'local',
-          projectId: localProject.id,
-        }}
-      />
-    )
+    await renderPlatform(api, {
+      start: {
+        collaborationDomain: 'local',
+        projectId: localProject.id,
+      },
+    })
 
     expect(
       byTestId(`collaboration-workspace-toggle-${localWorkspace.id}`).getAttribute('aria-expanded')
@@ -4366,9 +4440,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     }>()
     api.issues.getBoardSnapshot = vi.fn(() => projectSnapshot.promise)
 
-    await render(
-      <PlatformHarness api={api} start={{ ...initialLocation, workspaceId: workspace.id }} />
-    )
+    await renderPlatform(api, { start: { workspaceId: workspace.id } })
 
     expect(byTestId('collaboration-workspace-home')).toBeTruthy()
     expect(api.issues.getBoardSnapshot).toHaveBeenCalledWith(project.id)
@@ -4422,17 +4494,12 @@ describe('CollaborationPlatformApp real component flow', () => {
           ],
         },
       ])
-      await render(
-        <PlatformHarness
-          api={api}
-          capabilities={{
-            automation: false,
-            dingtalkAitable: false,
-            workspaceLocations: ['local', 'cloud'],
-            sidebarPresentation: 'full',
-          }}
-        />
-      )
+      await renderPlatform(api, {
+        capabilities: {
+          workspaceLocations: ['local', 'cloud'],
+          sidebarPresentation: 'full',
+        },
+      })
       await click(byTestId('collaboration-primary-teams'))
       const page = byTestId('collaboration-teams-page')
       expect(page.textContent).toContain(`${count} 成员`)
@@ -4463,17 +4530,12 @@ describe('CollaborationPlatformApp real component flow', () => {
     const { api } = createApi({
       initialGroups: [collaborationGroup],
     })
-    await render(
-      <PlatformHarness
-        api={api}
-        capabilities={{
-          automation: false,
-          dingtalkAitable: false,
-          workspaceLocations: ['local', 'cloud'],
-          sidebarPresentation: 'full',
-        }}
-      />
-    )
+    await renderPlatform(api, {
+      capabilities: {
+        workspaceLocations: ['local', 'cloud'],
+        sidebarPresentation: 'full',
+      },
+    })
 
     await click(byTestId('collaboration-primary-teams'))
     await click(byTestId(`collaboration-teams-delete-${collaborationGroup.id}`))
@@ -4497,17 +4559,12 @@ describe('CollaborationPlatformApp real component flow', () => {
       initialWorkspaces: [localWorkspace, workspace, groupWorkspace],
     })
 
-    await render(
-      <PlatformHarness
-        api={api}
-        capabilities={{
-          automation: false,
-          dingtalkAitable: false,
-          workspaceLocations: ['local', 'cloud'],
-          sidebarPresentation: 'full',
-        }}
-      />
-    )
+    await renderPlatform(api, {
+      capabilities: {
+        workspaceLocations: ['local', 'cloud'],
+        sidebarPresentation: 'full',
+      },
+    })
     vi.mocked(api.workspaces!.listMembers).mockClear()
 
     await click(byTestId('collaboration-primary-teams'))
@@ -4551,7 +4608,7 @@ describe('CollaborationPlatformApp real component flow', () => {
       },
     ])
 
-    await render(<PlatformHarness api={api} />)
+    await renderPlatform(api)
     await click(byTestId('collaboration-primary-teams'))
 
     const page = byTestId('collaboration-teams-page')
@@ -4593,7 +4650,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     const { api } = createApi({ initialGroups: [collaborationGroup] })
     api.projects.listCollaborationGroups = vi.fn(async () => [projectGroup])
 
-    await render(<PlatformHarness api={api} />)
+    await renderPlatform(api)
     await click(byTestId('collaboration-primary-teams'))
     await flush()
     await flush()
@@ -4633,7 +4690,7 @@ describe('CollaborationPlatformApp real component flow', () => {
       },
     ])
 
-    await render(<PlatformHarness api={api} />)
+    await renderPlatform(api)
     await click(byTestId('collaboration-primary-teams'))
 
     const leader = byTestId('collaboration-teams-row-group-agent-team-id').querySelector(
@@ -4651,13 +4708,10 @@ describe('CollaborationPlatformApp real component flow', () => {
     })
     const document = builtinCollaborationTemplates()[0].document
     const onHandled = vi.fn()
-    await render(
-      <PlatformHarness
-        api={api}
-        templateStore={templateStore}
-        projectTemplateRequest={{ key: 'requested', document, onHandled }}
-      />
-    )
+    await renderPlatform(api, {
+      templateStore,
+      projectTemplateRequest: { key: 'requested', document, onHandled },
+    })
     expect(onHandled).toHaveBeenCalledOnce()
     expect((byTestId('collaboration-project-name-input') as HTMLInputElement).value).toBe(
       document.spec.resources.collaboration.project.name
@@ -4701,13 +4755,7 @@ describe('CollaborationPlatformApp real component flow', () => {
       team_id: undefined,
       name: input.name,
     }))
-    await render(
-      <PlatformHarness
-        api={api}
-        templateStore={templateStore}
-        start={{ ...initialLocation, rootView: 'templates' }}
-      />
-    )
+    await renderPlatform(api, { templateStore, start: { rootView: 'templates' } })
     await click(byTestId('template-details-product-lifecycle'))
     await click(byTestId('template-use'))
     await click(byTestId('project-create-choose-template'))
@@ -4767,31 +4815,27 @@ describe('CollaborationPlatformApp real component flow', () => {
       ownerId: 7,
       persistence: { read: async () => [], write: async () => {} },
     })
-    await render(
-      <PlatformHarness
-        api={api}
-        templateStore={templateStore}
-        onProjectCreationStep={onProjectCreationStep}
-        start={{
-          ...initialLocation,
-          collaborationDomain: 'local',
-          rootView: 'templates',
-        }}
-        projectAgentConfiguration={{
-          resolveTemplateAgentRouting: async () => ({
-            executionPolicy: { mode: 'fixed', environment_id: environment.id },
-            modelPolicy: {
-              mode: 'fixed',
-              model: {
-                runtime: 'codex',
-                provider: 'openai',
-                model_id: 'default',
-              },
+    await renderPlatform(api, {
+      templateStore,
+      onProjectCreationStep,
+      start: {
+        collaborationDomain: 'local',
+        rootView: 'templates',
+      },
+      projectAgentConfiguration: {
+        resolveTemplateAgentRouting: async () => ({
+          executionPolicy: { mode: 'fixed', environment_id: environment.id },
+          modelPolicy: {
+            mode: 'fixed',
+            model: {
+              runtime: 'codex',
+              provider: 'openai',
+              model_id: 'default',
             },
-          }),
-        }}
-      />
-    )
+          },
+        }),
+      },
+    })
     await click(byTestId('template-details-product-lifecycle'))
     await click(byTestId('template-use'))
     await click(byTestId('collaboration-project-create-confirm'))
@@ -4826,13 +4870,7 @@ describe('CollaborationPlatformApp real component flow', () => {
       ownerId: 7,
       persistence: { read: async () => [], write: async () => {} },
     })
-    await render(
-      <PlatformHarness
-        api={api}
-        templateStore={templateStore}
-        start={{ ...initialLocation, rootView: 'templates' }}
-      />
-    )
+    await renderPlatform(api, { templateStore, start: { rootView: 'templates' } })
     await click(byTestId('template-details-product-lifecycle'))
     await click(byTestId('template-use'))
     const disclosure = byTestId('template-environment-selection') as HTMLDetailsElement
@@ -4857,13 +4895,7 @@ describe('CollaborationPlatformApp real component flow', () => {
       ownerId: 7,
       persistence: { read: async () => [], write: async () => {} },
     })
-    await render(
-      <PlatformHarness
-        api={api}
-        templateStore={templateStore}
-        start={{ ...initialLocation, rootView: 'templates' }}
-      />
-    )
+    await renderPlatform(api, { templateStore, start: { rootView: 'templates' } })
     await click(byTestId('template-details-product-lifecycle'))
     await click(byTestId('template-use'))
     await click(byTestId('collaboration-project-create-confirm'))
@@ -5013,19 +5045,14 @@ describe('CollaborationPlatformApp real component flow', () => {
         createGroup
           .mockResolvedValueOnce(collaborationGroup)
           .mockRejectedValueOnce(new Error('Second group unavailable'))
-      await render(
-        <PlatformHarness
-          api={api}
-          templateStore={templateStore}
-          currentUser={{ id: member.user_id, name: member.user_name }}
-          capabilities={{
-            automation: false,
-            dingtalkAitable: false,
-            workspaceLocations: ['local', 'cloud'],
-            sidebarPresentation: 'full',
-          }}
-        />
-      )
+      await renderPlatform(api, {
+        templateStore,
+        currentUser: { id: member.user_id, name: member.user_name },
+        capabilities: {
+          workspaceLocations: ['local', 'cloud'],
+          sidebarPresentation: 'full',
+        },
+      })
       await click(byTestId('collaboration-primary-teams'))
       await click(byTestId('collaboration-teams-create'))
       await click(byTestId('collaboration-teams-create-cloud-groups'))
@@ -5070,17 +5097,12 @@ describe('CollaborationPlatformApp real component flow', () => {
       initialWorkspaces: [localWorkspace, workspace, groupWorkspace],
     })
 
-    await render(
-      <PlatformHarness
-        api={api}
-        capabilities={{
-          automation: false,
-          dingtalkAitable: false,
-          workspaceLocations: ['local', 'cloud'],
-          sidebarPresentation: 'full',
-        }}
-      />
-    )
+    await renderPlatform(api, {
+      capabilities: {
+        workspaceLocations: ['local', 'cloud'],
+        sidebarPresentation: 'full',
+      },
+    })
 
     await click(byTestId('collaboration-primary-teams'))
     await click(byTestId('collaboration-primary-teams'))
@@ -5130,13 +5152,10 @@ describe('CollaborationPlatformApp real component flow', () => {
       initialResources: registeredResources,
     })
 
-    await render(
-      <PlatformHarness
-        api={api}
-        navigationApis={[localApi, cloudApi]}
-        start={{ ...initialLocation, rootView: 'devices' }}
-      />
-    )
+    await renderPlatform(api, {
+      navigationApis: [localApi, cloudApi],
+      start: { rootView: 'devices' },
+    })
 
     expect(api.resources!.devices.cloud).toHaveBeenCalledTimes(1)
     expect(api.resources!.list).not.toHaveBeenCalled()
@@ -5163,13 +5182,10 @@ describe('CollaborationPlatformApp real component flow', () => {
       throw new Error('Cloud unavailable')
     })
 
-    await render(
-      <PlatformHarness
-        api={api}
-        navigationApis={[localApi, cloudApi]}
-        start={{ ...initialLocation, rootView: 'devices' }}
-      />
-    )
+    await renderPlatform(api, {
+      navigationApis: [localApi, cloudApi],
+      start: { rootView: 'devices' },
+    })
 
     expect(api.resources!.devices.cloud).toHaveBeenCalledTimes(1)
     expect(api.resources!.list).not.toHaveBeenCalled()
@@ -5188,7 +5204,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     }
     api.projects.list = vi.fn(() => new Promise(() => {}))
     api.workspaces!.list = vi.fn(() => new Promise(() => {}))
-    await render(<PlatformHarness api={api} start={{ ...initialLocation, rootView: 'devices' }} />)
+    await renderPlatform(api, { start: { rootView: 'devices' } })
     expect(byTestId(`collaboration-devices-row-${environment.id}`)).toBeTruthy()
     expect(byTestId('collaboration-devices-loading')).toBeTruthy()
     expect(container.textContent).not.toContain('尚未添加设备')
@@ -5203,7 +5219,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     const cloud = vi.fn(async () => [availableEnvironment])
     const local = vi.fn(async () => [environment])
     api.resources!.devices = { local, cloud }
-    await render(<PlatformHarness api={api} start={{ ...initialLocation, rootView: 'devices' }} />)
+    await renderPlatform(api, { start: { rootView: 'devices' } })
     await click(byTestId('collaboration-primary-agents'))
     cloud.mockRejectedValueOnce(new Error('Cloud connection lost'))
     local.mockResolvedValue([])
@@ -5227,7 +5243,7 @@ describe('CollaborationPlatformApp real component flow', () => {
   it('does not turn an initial device failure into an empty result', async () => {
     const { api } = createApi()
     api.resources!.devices.cloud = vi.fn().mockRejectedValue(new Error('Access denied'))
-    await render(<PlatformHarness api={api} start={{ ...initialLocation, rootView: 'devices' }} />)
+    await renderPlatform(api, { start: { rootView: 'devices' } })
     expect(byTestId('collaboration-devices-error-cloud').textContent).toContain('云端设备加载失败')
     expect(container.textContent).not.toContain('尚未添加设备')
     expect(
@@ -5263,7 +5279,7 @@ describe('CollaborationPlatformApp real component flow', () => {
         },
       ]),
     }
-    await render(<PlatformHarness api={api} start={{ ...initialLocation, rootView: 'devices' }} />)
+    await renderPlatform(api, { start: { rootView: 'devices' } })
     expect(
       container.querySelector('[data-testid="collaboration-devices-row-local-entry"]')
     ).toBeNull()
@@ -5307,13 +5323,7 @@ describe('CollaborationPlatformApp real component flow', () => {
       },
     ])
     const manageResource = vi.fn()
-    await render(
-      <PlatformHarness
-        api={api}
-        manageResource={manageResource}
-        start={{ ...initialLocation, rootView: 'devices' }}
-      />
-    )
+    await renderPlatform(api, { manageResource, start: { rootView: 'devices' } })
     expect(container.querySelector('[data-testid="collaboration-devices-row-old-2"]')).toBeNull()
     const rows = () => [
       ...container.querySelectorAll<HTMLElement>('[data-testid^="collaboration-devices-row-"]'),
@@ -5359,19 +5369,14 @@ describe('CollaborationPlatformApp real component flow', () => {
       )
     )
 
-    await render(
-      <PlatformHarness
-        api={api}
-        manageResource={manageResource}
-        renderDeviceCreator={renderDeviceCreator}
-        capabilities={{
-          automation: false,
-          dingtalkAitable: false,
-          workspaceLocations: ['local', 'cloud'],
-          sidebarPresentation: 'full',
-        }}
-      />
-    )
+    await renderPlatform(api, {
+      manageResource,
+      renderDeviceCreator,
+      capabilities: {
+        workspaceLocations: ['local', 'cloud'],
+        sidebarPresentation: 'full',
+      },
+    })
 
     await click(byTestId('collaboration-primary-devices'))
 
@@ -5432,17 +5437,12 @@ describe('CollaborationPlatformApp real component flow', () => {
 
   it('uses context navigation without exposing storage location in the Web host', async () => {
     const { api } = createApi()
-    await render(
-      <PlatformHarness
-        api={api}
-        capabilities={{
-          automation: false,
-          dingtalkAitable: false,
-          workspaceLocations: ['cloud'],
-          sidebarPresentation: 'context',
-        }}
-      />
-    )
+    await renderPlatform(api, {
+      capabilities: {
+        workspaceLocations: ['cloud'],
+        sidebarPresentation: 'context',
+      },
+    })
 
     expect(container.querySelector('.collaboration-platform-brand')).toBeNull()
     expect(container.textContent).not.toContain('当前设备')
@@ -5451,15 +5451,12 @@ describe('CollaborationPlatformApp real component flow', () => {
 
   it('creates the first workspace and exposes platform and workspace navigation', async () => {
     const { api } = createApi({ initialWorkspaces: [], initialProjects: [] })
-    await render(
-      <PlatformHarness
-        api={api}
-        workspaceOwnerOptions={[
-          { label: '个人', namespace: 'default' },
-          { label: '研发团队', namespace: 'engineering' },
-        ]}
-      />
-    )
+    await renderPlatform(api, {
+      workspaceOwnerOptions: [
+        { label: '个人', namespace: 'default' },
+        { label: '研发团队', namespace: 'engineering' },
+      ],
+    })
 
     expect(container.textContent).toContain('还没有协作分组')
     expect(container.querySelector('[data-testid="collaboration-nav-resources"]')).toBeNull()
@@ -5527,7 +5524,7 @@ describe('CollaborationPlatformApp real component flow', () => {
   it('keeps only workspace creation in the spaces section header', async () => {
     const { api } = createApi()
     const manageResource = vi.fn()
-    await render(<PlatformHarness api={api} manageResource={manageResource} />)
+    await renderPlatform(api, { manageResource })
 
     expect(byTestId('collaboration-workspace-sidebar-create')).toBeTruthy()
     expect(
@@ -5554,9 +5551,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     const { api } = createApi({
       initialIssues: [runningIssue, failedIssue],
     })
-    await render(
-      <PlatformHarness api={api} start={{ ...initialLocation, workspaceId: workspace.id }} />
-    )
+    await renderPlatform(api, { start: { workspaceId: workspace.id } })
 
     expect(byTestId('collaboration-workspace-home')).toBeTruthy()
     expect(byTestId(`collaboration-workspace-operation-project-${project.id}`)).toBeTruthy()
@@ -5574,9 +5569,7 @@ describe('CollaborationPlatformApp real component flow', () => {
 
   it('opens workspace settings directly from the workspace home', async () => {
     const { api } = createApi()
-    await render(
-      <PlatformHarness api={api} start={{ ...initialLocation, workspaceId: workspace.id }} />
-    )
+    await renderPlatform(api, { start: { workspaceId: workspace.id } })
 
     await click(byTestId('collaboration-workspace-home-settings'))
 
@@ -5589,9 +5582,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     'collaboration-workspace-starter-create-project',
   ])('opens the cloud project form directly from %s', async testId => {
     const { api } = createApi({ initialProjects: [] })
-    await render(
-      <PlatformHarness api={api} start={{ ...initialLocation, workspaceId: workspace.id }} />
-    )
+    await renderPlatform(api, { start: { workspaceId: workspace.id } })
 
     const trigger = byTestId(testId)
     expect(trigger.getAttribute('aria-haspopup')).toBeNull()
@@ -5625,9 +5616,7 @@ describe('CollaborationPlatformApp real component flow', () => {
       }
     })
 
-    await render(
-      <PlatformHarness api={api} start={{ ...initialLocation, workspaceId: workspace.id }} />
-    )
+    await renderPlatform(api, { start: { workspaceId: workspace.id } })
 
     expect(byTestId('collaboration-workspace-home')).toBeTruthy()
     expect(
@@ -5644,13 +5633,7 @@ describe('CollaborationPlatformApp real component flow', () => {
 
   it('formats workspace operation times with the selected locale', async () => {
     const { api } = createApi()
-    await render(
-      <PlatformHarness
-        api={api}
-        locale="en"
-        start={{ ...initialLocation, workspaceId: workspace.id }}
-      />
-    )
+    await renderPlatform(api, { locale: 'en', start: { workspaceId: workspace.id } })
 
     expect(container.textContent).toContain('Sep')
   })
@@ -5659,18 +5642,13 @@ describe('CollaborationPlatformApp real component flow', () => {
     const { api } = createApi({ initialWorkspaces: [], initialProjects: [] })
     const ready = deferred<CollaborationWorkspace[]>()
     api.workspaces!.list = vi.fn(() => ready.promise)
-    await render(
-      <PlatformHarness
-        api={api}
-        capabilities={{
-          automation: false,
-          dingtalkAitable: false,
-          projectNavigation: 'projects',
-          projectLocation: 'local',
-        }}
-        start={{ ...initialLocation, collaborationDomain: 'local' }}
-      />
-    )
+    await renderPlatform(api, {
+      capabilities: {
+        projectNavigation: 'projects',
+        projectLocation: 'local',
+      },
+      start: { collaborationDomain: 'local' },
+    })
     await click(byTestId('collaboration-workspace-actions-collaboration-default-workspace'))
     expect(
       portalByTestId('collaboration-workspace-nav-create-project').getAttribute('aria-disabled')
@@ -5688,16 +5666,12 @@ describe('CollaborationPlatformApp real component flow', () => {
       name: 'Stored personal identity',
     }
     const { api } = createApi({ initialWorkspaces: [personal] })
-    await render(
-      <PlatformHarness
-        api={api}
-        start={{
-          ...initialLocation,
-          workspaceId: personal.id,
-          workspaceView: 'settings',
-        }}
-      />
-    )
+    await renderPlatform(api, {
+      start: {
+        workspaceId: personal.id,
+        workspaceView: 'settings',
+      },
+    })
     expect(
       (container.querySelector('.collaboration-workspace-settings input') as HTMLInputElement).value
     ).toBe('个人分组')
@@ -5718,16 +5692,12 @@ describe('CollaborationPlatformApp real component flow', () => {
     async role => {
       const managedWorkspace = { ...workspace, access_role: role }
       const { api } = createApi({ initialWorkspaces: [managedWorkspace] })
-      await render(
-        <PlatformHarness
-          api={api}
-          start={{
-            ...initialLocation,
-            workspaceId: workspace.id,
-            workspaceView: 'settings',
-          }}
-        />
-      )
+      await renderPlatform(api, {
+        start: {
+          workspaceId: workspace.id,
+          workspaceView: 'settings',
+        },
+      })
 
       expect(byTestId('collaboration-workspace-nav-settings')).toBeTruthy()
       await change(
@@ -5745,9 +5715,7 @@ describe('CollaborationPlatformApp real component flow', () => {
 
   it('keeps workspace settings mounted while refreshing another workspace section', async () => {
     const { api } = createApi()
-    await render(
-      <PlatformHarness api={api} start={{ ...initialLocation, workspaceId: workspace.id }} />
-    )
+    await renderPlatform(api, { start: { workspaceId: workspace.id } })
     const pendingWorkspaces = deferred<CollaborationWorkspace[]>()
     api.workspaces!.list = vi.fn(() => pendingWorkspaces.promise)
 
@@ -5765,16 +5733,12 @@ describe('CollaborationPlatformApp real component flow', () => {
     async role => {
       const restrictedWorkspace = { ...workspace, access_role: role }
       const { api } = createApi({ initialWorkspaces: [restrictedWorkspace] })
-      await render(
-        <PlatformHarness
-          api={api}
-          start={{
-            ...initialLocation,
-            workspaceId: workspace.id,
-            workspaceView: 'settings',
-          }}
-        />
-      )
+      await renderPlatform(api, {
+        start: {
+          workspaceId: workspace.id,
+          workspaceView: 'settings',
+        },
+      })
 
       expect(
         container.querySelector('[data-testid="collaboration-workspace-nav-settings"]')
@@ -5806,7 +5770,7 @@ describe('CollaborationPlatformApp real component flow', () => {
         throw new Error('Parent context must come from the project list')
       })
       const renderProject = vi.fn(() => <div data-testid="accessible-project">Project content</div>)
-      await render(<PlatformHarness api={api} renderProject={renderProject} />)
+      await renderPlatform(api, { renderProject })
 
       const parent = byTestId(`collaboration-workspace-${workspace.id}`)
       expect(parent.textContent).toContain(workspace.name)
@@ -5854,18 +5818,14 @@ describe('CollaborationPlatformApp real component flow', () => {
           : Promise.reject(new Error('Workspace access denied'))
       )
       api.projects.get = vi.fn().mockRejectedValue(new Error('Project access denied'))
-      await render(
-        <PlatformHarness
-          api={api}
-          onInvitedIssueViewed={onInvitedIssueViewed}
-          start={{
-            ...initialLocation,
-            workspaceId: workspace.id,
-            projectId: project.id,
-            issueId: issue.id,
-          }}
-        />
-      )
+      await renderPlatform(api, {
+        onInvitedIssueViewed,
+        start: {
+          workspaceId: workspace.id,
+          projectId: project.id,
+          issueId: issue.id,
+        },
+      })
       await click(byTestId('cloud-todo-collaborators'))
       expect(portalByTestId('cloud-todo-add-collaborator').hasAttribute('disabled')).toBe(false)
       expect(byTestId('collaboration-issue-comment')).toBeTruthy()
@@ -5892,17 +5852,13 @@ describe('CollaborationPlatformApp real component flow', () => {
     api.projects.get = vi.fn(() => pending.promise)
     api.projects.list = vi.fn(async () => [])
     const renderProject = vi.fn(() => <input data-testid="host-issue-draft" />)
-    await render(
-      <PlatformHarness
-        api={api}
-        renderProject={renderProject}
-        start={{
-          ...initialLocation,
-          projectId: project.id,
-          issueId: issue.id,
-        }}
-      />
-    )
+    await renderPlatform(api, {
+      renderProject,
+      start: {
+        projectId: project.id,
+        issueId: issue.id,
+      },
+    })
     expect(container.querySelector('[data-testid="collaboration-issue-comment"]')).toBeNull()
     expect(renderProject).not.toHaveBeenCalled()
     pending.resolve(project)
@@ -5925,17 +5881,13 @@ describe('CollaborationPlatformApp real component flow', () => {
     api.issues.markRead = vi.fn().mockResolvedValue(invited)
     api.projects.get = vi.fn().mockRejectedValue(new Error('Project access denied'))
     const renderProject = vi.fn(() => <div>Host project</div>)
-    await render(
-      <PlatformHarness
-        api={api}
-        renderProject={renderProject}
-        start={{
-          ...initialLocation,
-          projectId: project.id,
-          issueId: issue.id,
-        }}
-      />
-    )
+    await renderPlatform(api, {
+      renderProject,
+      start: {
+        projectId: project.id,
+        issueId: issue.id,
+      },
+    })
     expect(byTestId('collaboration-issue-comment')).toBeTruthy()
     expect(renderProject).not.toHaveBeenCalled()
   })
@@ -5953,17 +5905,13 @@ describe('CollaborationPlatformApp real component flow', () => {
       .mockResolvedValue(invited)
     api.issues.markRead = vi.fn().mockResolvedValue(invited)
     api.projects.get = vi.fn(() => new Promise(() => {}))
-    await render(
-      <PlatformHarness
-        api={api}
-        renderProject={() => <div>Host project</div>}
-        start={{
-          ...initialLocation,
-          projectId: project.id,
-          issueId: issue.id,
-        }}
-      />
-    )
+    await renderPlatform(api, {
+      renderProject: () => <div>Host project</div>,
+      start: {
+        projectId: project.id,
+        issueId: issue.id,
+      },
+    })
     expect(container.querySelector('[role="alert"]')?.textContent).toContain(
       'Issue temporarily unavailable'
     )
@@ -6004,13 +5952,7 @@ describe('CollaborationPlatformApp real component flow', () => {
           Project content
         </div>
       ))
-      await render(
-        <PlatformHarness
-          api={api}
-          start={{ ...initialLocation, workspaceId: groupWorkspace.id }}
-          renderProject={renderProject}
-        />
-      )
+      await renderPlatform(api, { start: { workspaceId: groupWorkspace.id }, renderProject })
       await click(byTestId(`collaboration-workspace-toggle-${workspace.id}`))
       const assertGuestNavigation = () => {
         const parent = byTestId(`collaboration-workspace-tree-${workspace.id}`)
@@ -6071,19 +6013,15 @@ describe('CollaborationPlatformApp real component flow', () => {
       </div>
     ))
 
-    await render(
-      <PlatformHarness
-        api={api}
-        renderProject={renderProject}
-        start={{
-          ...initialLocation,
-          workspaceId: workspace.id,
-          workspaceView: 'projects',
-          projectId: restrictedProject.id,
-          projectView: 'board',
-        }}
-      />
-    )
+    await renderPlatform(api, {
+      renderProject,
+      start: {
+        workspaceId: workspace.id,
+        workspaceView: 'projects',
+        projectId: restrictedProject.id,
+        projectView: 'board',
+      },
+    })
 
     expect(byTestId('restricted-custom-project').textContent).toBe(
       `${restrictedProject.name}:${workspace.name}`
@@ -6144,18 +6082,14 @@ describe('CollaborationPlatformApp real component flow', () => {
       return [restrictedProject, otherProject]
     })
 
-    await render(
-      <PlatformHarness
-        api={api}
-        start={{
-          ...initialLocation,
-          workspaceId: workspace.id,
-          workspaceView: 'projects',
-          projectId: restrictedProject.id,
-          projectView: 'board',
-        }}
-      />
-    )
+    await renderPlatform(api, {
+      start: {
+        workspaceId: workspace.id,
+        workspaceView: 'projects',
+        projectId: restrictedProject.id,
+        projectView: 'board',
+      },
+    })
 
     expect(byTestId('collaboration-board')).toBeTruthy()
     expect(byTestId('collaboration-empty-project')).toBeTruthy()
@@ -6238,16 +6172,12 @@ describe('CollaborationPlatformApp real component flow', () => {
   it('configures workspace members, agents, and execution environments through shared UI', async () => {
     vi.useFakeTimers()
     const { api } = createApi()
-    await render(
-      <PlatformHarness
-        api={api}
-        start={{
-          ...initialLocation,
-          workspaceId: workspace.id,
-          workspaceView: 'members',
-        }}
-      />
-    )
+    await renderPlatform(api, {
+      start: {
+        workspaceId: workspace.id,
+        workspaceView: 'members',
+      },
+    })
 
     await click(byTestId('collaboration-workspace-member-invite'))
     await change(byTestId('collaboration-workspace-member-search') as HTMLInputElement, '王芳')
@@ -6314,16 +6244,12 @@ describe('CollaborationPlatformApp real component flow', () => {
       initialIssues: [],
     })
     vi.mocked(api.workspaces!.listAgents).mockResolvedValue([localAgent])
-    await render(
-      <PlatformHarness
-        api={api}
-        start={{
-          ...initialLocation,
-          workspaceId: localWorkspace.id,
-          workspaceView: 'home',
-        }}
-      />
-    )
+    await renderPlatform(api, {
+      start: {
+        workspaceId: localWorkspace.id,
+        workspaceView: 'home',
+      },
+    })
 
     expect(byTestId('collaboration-workspace-starter')).toBeTruthy()
     expect(
@@ -6359,9 +6285,7 @@ describe('CollaborationPlatformApp real component flow', () => {
       initialGroups: [collaborationGroup],
     })
     api.projects.listCollaborationGroups = vi.fn(async () => [collaborationGroup])
-    await render(
-      <PlatformHarness api={api} start={{ ...initialLocation, workspaceId: workspace.id }} />
-    )
+    await renderPlatform(api, { start: { workspaceId: workspace.id } })
 
     await chooseBlankProjectCreation('collaboration-workspace-project-create')
     await change(byTestId('collaboration-project-name-input') as HTMLInputElement, project.name)
@@ -6452,18 +6376,14 @@ describe('CollaborationPlatformApp real component flow', () => {
       const { api } = createApi({ initialIssues: [assigned] })
       vi.mocked(api.members.list).mockResolvedValue([assignee])
       vi.mocked(api.issues.get).mockResolvedValue(assigned)
-      await render(
-        <PlatformHarness
-          api={api}
-          start={{
-            ...initialLocation,
-            workspaceId: workspace.id,
-            workspaceView: 'projects',
-            projectId: project.id,
-            issueId: issue.id,
-          }}
-        />
-      )
+      await renderPlatform(api, {
+        start: {
+          workspaceId: workspace.id,
+          workspaceView: 'projects',
+          projectId: project.id,
+          issueId: issue.id,
+        },
+      })
       const picker =
         entry === 'property'
           ? 'cloud-todo-detail-assignee'
@@ -6519,18 +6439,14 @@ describe('CollaborationPlatformApp real component flow', () => {
         priority: 'urgent',
         version: assigned.version + 1,
       })
-    await render(
-      <PlatformHarness
-        api={api}
-        start={{
-          ...initialLocation,
-          workspaceId: workspace.id,
-          workspaceView: 'projects',
-          projectId: project.id,
-          issueId: issue.id,
-        }}
-      />
-    )
+    await renderPlatform(api, {
+      start: {
+        workspaceId: workspace.id,
+        workspaceView: 'projects',
+        projectId: project.id,
+        issueId: issue.id,
+      },
+    })
     const priorityPicker = byTestId('cloud-todo-detail-priority')
     expect(byTestId('issue-property-grid').contains(priorityPicker)).toBe(true)
     expect(priorityPicker.closest('[hidden]')).toBeNull()
@@ -6600,19 +6516,15 @@ describe('CollaborationPlatformApp real component flow', () => {
     vi.mocked(api.members.list).mockResolvedValue([assignee])
     vi.mocked(api.issues.get).mockResolvedValue(assigned)
     vi.mocked(api.issues.update).mockResolvedValueOnce(updated)
-    await render(
-      <PlatformHarness
-        api={api}
-        start={{
-          ...initialLocation,
-          collaborationDomain: store === 'local' ? 'local' : 'cloud',
-          workspaceId: selectedWorkspace.id,
-          workspaceView: 'projects',
-          projectId: selectedProject.id,
-          issueId: issue.id,
-        }}
-      />
-    )
+    await renderPlatform(api, {
+      start: {
+        collaborationDomain: store === 'local' ? 'local' : 'cloud',
+        workspaceId: selectedWorkspace.id,
+        workspaceView: 'projects',
+        projectId: selectedProject.id,
+        issueId: issue.id,
+      },
+    })
     vi.mocked(api.issues.get).mockClear()
     const picker = 'cloud-todo-detail-assignee'
     await click(byTestId(picker))
@@ -6766,18 +6678,14 @@ describe('CollaborationPlatformApp real component flow', () => {
       const { api } = createApi({ initialIssues: [initial] })
       vi.mocked(api.members.list).mockResolvedValue([previous, reviewer, third])
       vi.mocked(api.issues.get).mockResolvedValue(initial)
-      await render(
-        <PlatformHarness
-          api={api}
-          start={{
-            ...initialLocation,
-            workspaceId: workspace.id,
-            workspaceView: 'projects',
-            projectId: project.id,
-            issueId: issue.id,
-          }}
-        />
-      )
+      await renderPlatform(api, {
+        start: {
+          workspaceId: workspace.id,
+          workspaceView: 'projects',
+          projectId: project.id,
+          issueId: issue.id,
+        },
+      })
       const picker = 'collaboration-issue-comment-form-assignee'
       await click(byTestId(picker))
       const returnOption = portalByTestId(`${picker}-return`)
@@ -6854,18 +6762,14 @@ describe('CollaborationPlatformApp real component flow', () => {
     api.projects.listCollaborationGroups = vi.fn(async () => {
       throw new Error('Directory unavailable')
     })
-    await render(
-      <PlatformHarness
-        api={api}
-        start={{
-          ...initialLocation,
-          workspaceId: workspace.id,
-          workspaceView: 'projects',
-          projectId: project.id,
-          issueId: issue.id,
-        }}
-      />
-    )
+    await renderPlatform(api, {
+      start: {
+        workspaceId: workspace.id,
+        workspaceView: 'projects',
+        projectId: project.id,
+        issueId: issue.id,
+      },
+    })
 
     await click(byTestId('cloud-todo-detail-assignee'))
 
@@ -6881,9 +6785,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     })
     api.members.list = emptyAsync([])
     api.agents.create = vi.fn(async () => agent)
-    await render(
-      <PlatformHarness api={api} start={{ ...initialLocation, workspaceId: workspace.id }} />
-    )
+    await renderPlatform(api, { start: { workspaceId: workspace.id } })
 
     await chooseBlankProjectCreation('collaboration-workspace-project-create')
     await change(byTestId('collaboration-project-name-input') as HTMLInputElement, project.name)
@@ -6927,9 +6829,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     })
     api.members.list = emptyAsync([])
     api.agents.create = vi.fn(async () => agent)
-    await render(
-      <PlatformHarness api={api} start={{ ...initialLocation, workspaceId: workspace.id }} />
-    )
+    await renderPlatform(api, { start: { workspaceId: workspace.id } })
 
     await chooseBlankProjectCreation('collaboration-workspace-project-create')
     await click(byTestId('collaboration-project-create-add-collaborator'))
@@ -6970,9 +6870,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     api.members.list = emptyAsync([])
     api.workspaces!.listExecutionEnvironments = emptyAsync([])
     api.projects.addExecutionEnvironment = vi.fn(async () => currentEnvironment)
-    await render(
-      <PlatformHarness api={api} start={{ ...initialLocation, workspaceId: workspace.id }} />
-    )
+    await renderPlatform(api, { start: { workspaceId: workspace.id } })
 
     await chooseBlankProjectCreation('collaboration-workspace-project-create')
     await change(byTestId('collaboration-project-name-input') as HTMLInputElement, project.name)
@@ -7002,9 +6900,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     api.workspaces!.addExecutionEnvironment = vi.fn(async () => {
       throw new Error('Insufficient permission')
     })
-    await render(
-      <PlatformHarness api={api} start={{ ...initialLocation, workspaceId: workspace.id }} />
-    )
+    await renderPlatform(api, { start: { workspaceId: workspace.id } })
     await chooseBlankProjectCreation('collaboration-workspace-project-create')
     await change(byTestId('collaboration-project-name-input') as HTMLInputElement, project.name)
     await click(byTestId('collaboration-project-create-confirm'))
@@ -7032,9 +6928,7 @@ describe('CollaborationPlatformApp real component flow', () => {
       throw new Error('environment setup failed')
     })
     api.agents.create = vi.fn(async () => agent)
-    await render(
-      <PlatformHarness api={api} start={{ ...initialLocation, workspaceId: workspace.id }} />
-    )
+    await renderPlatform(api, { start: { workspaceId: workspace.id } })
 
     await chooseBlankProjectCreation('collaboration-workspace-project-create')
     await change(byTestId('collaboration-project-name-input') as HTMLInputElement, project.name)
@@ -7061,9 +6955,7 @@ describe('CollaborationPlatformApp real component flow', () => {
       throw new Error('member setup failed')
     })
     api.agents.create = vi.fn(async () => agent)
-    await render(
-      <PlatformHarness api={api} start={{ ...initialLocation, workspaceId: workspace.id }} />
-    )
+    await renderPlatform(api, { start: { workspaceId: workspace.id } })
 
     await chooseBlankProjectCreation('collaboration-workspace-project-create')
     await change(byTestId('collaboration-project-name-input') as HTMLInputElement, project.name)
@@ -7093,17 +6985,13 @@ describe('CollaborationPlatformApp real component flow', () => {
       updated_at: '2026-09-12T02:00:00Z',
     })
 
-    await render(
-      <PlatformHarness
-        api={api}
-        start={{
-          ...initialLocation,
-          workspaceId: workspace.id,
-          projectId: project.id,
-          projectView: 'table',
-        }}
-      />
-    )
+    await renderPlatform(api, {
+      start: {
+        workspaceId: workspace.id,
+        projectId: project.id,
+        projectView: 'table',
+      },
+    })
 
     expect(api.assignments?.list).toHaveBeenCalledWith(issue.id)
     expect(byTestId(`collaboration-issue-table-row-${issue.id}`).textContent).toContain(
@@ -7128,16 +7016,12 @@ describe('CollaborationPlatformApp real component flow', () => {
       updated_at: '2026-09-12T02:00:00Z',
     }
     assignments.push(humanAssignment)
-    await render(
-      <PlatformHarness
-        api={api}
-        start={{
-          ...initialLocation,
-          workspaceId: workspace.id,
-          projectId: project.id,
-        }}
-      />
-    )
+    await renderPlatform(api, {
+      start: {
+        workspaceId: workspace.id,
+        projectId: project.id,
+      },
+    })
     expect(api.assignments?.list).not.toHaveBeenCalled()
 
     await click(byTestId('collaboration-tab-table'))
@@ -7225,6 +7109,29 @@ describe('Issue permission separation in the real shared editor', () => {
     )
     projects[0] = { ...project, access_role: 'Developer' }
     await render(home('start'))
+    const directory = deferred<CollaborationWorkspace[]>()
+    vi.mocked(api.workspaces!.list).mockReturnValueOnce(directory.promise)
+    const recheck = deferred<CollaborationProject[]>()
+    vi.mocked(api.projects.list).mockReturnValueOnce(recheck.promise)
+    await render(home('recheck'))
+    expect(composer.selectedProject).toBeUndefined()
+    expect(await composer.onSubmit('Work')).toBe(false)
+    expect(api.issues.create).not.toHaveBeenCalled()
+    await act(async () => {
+      composer.onDraftChange?.('New draft')
+      composer.onChange('New draft')
+    })
+    await act(async () => directory.resolve([workspace]))
+    expect(await composer.onSubmit('New draft')).toBe(false)
+    expect(api.issues.create).not.toHaveBeenCalled()
+    await act(async () => recheck.resolve([...projects]))
+    expect(composer.projectId).toBe(project.id)
+    expect(composer.value).toBe('New draft')
+    await act(async () => {
+      composer.onDraftChange?.('')
+      composer.onChange('')
+    })
+    expect(composer.projectId).toBe(project.id)
     const file = new File(['notes'], 'notes.txt')
     await act(async () => composer.onFileSelect(file))
     expect(composer.pendingFiles).toEqual([file])
@@ -7395,18 +7302,14 @@ describe('Issue permission separation in the real shared editor', () => {
 
   it('keeps the Issue drawer open when the same board card is clicked during dismissal', async () => {
     const { api } = createApi()
-    await render(
-      <PlatformHarness
-        api={api}
-        start={{
-          ...initialLocation,
-          platformView: 'spaces',
-          projectId: project.id,
-          projectView: 'board',
-          issueId: issue.id,
-        }}
-      />
-    )
+    await renderPlatform(api, {
+      start: {
+        platformView: 'spaces',
+        projectId: project.id,
+        projectView: 'board',
+        issueId: issue.id,
+      },
+    })
     expect(byTestId('collaboration-issue-detail')).not.toBeNull()
 
     const exit = Promise.withResolvers<void>()

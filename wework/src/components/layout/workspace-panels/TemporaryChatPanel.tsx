@@ -36,7 +36,9 @@ import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { conversationOutcomePresentation } from './conversationOutcomePresentation'
 import { selectPrivateHistory } from '@/lib/privateConversationHistory'
+import { OpenPendingInteractionButton } from '@/features/notifications/OpenPendingInteractionButton'
 import { useRuntimeInteractionInputHost } from '@/features/notifications/useRuntimeInteractionInputHost'
+import { PENDING_INPUT_ERROR, pendingInputBlocksSend } from './pendingInputSendGuard'
 
 import { RUNTIME_COMMAND_APPROVAL_OPTION } from '@wegent/chat-core/runtime-permission'
 import { modelSelectionKey } from '@wegent/collaboration/controls/model-ui'
@@ -63,6 +65,7 @@ import {
 } from '@wegent/collaboration/execution/runtimeConversationQueue'
 import { useCallback, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
+  findMessageIndex,
   getAssistantContentPresentation,
   TemporaryConversationLayout,
 } from '@wegent/collaboration/conversation'
@@ -92,7 +95,10 @@ import {
   DESKTOP_ASSISTANT_CONTENT_WIDTH_CLASS,
   DESKTOP_MESSAGE_LIST_CLASS,
 } from '@/components/layout/desktopChatLayout'
-import { DESKTOP_SCROLL_TO_BOTTOM_BUTTON_CLASS } from '@/components/layout/desktopWorkbenchMainHelpers'
+import {
+  DESKTOP_MESSAGE_LIST_SCROLL_BUTTON_CLASS,
+  DESKTOP_SCROLL_TO_BOTTOM_BUTTON_CLASS,
+} from '@/components/layout/desktopWorkbenchMainHelpers'
 import { useWorkbenchPaneContext } from '@/features/workbench/useWorkbench'
 import { TemporaryConnectionApprovals } from '@/components/plugins/TemporaryConnectionApprovals'
 import { useWorkbenchAttachments } from '@/features/workbench/useWorkbenchAttachments'
@@ -212,6 +218,7 @@ export function TemporaryChatPanel({
   projectWorkBarMiddleContext,
   projectWorkBarTrailingContext,
   composerHeader,
+  assistantEditorRef,
   renderComposerToolbarLeading,
   renderStarter,
   starterOpen,
@@ -231,7 +238,7 @@ export function TemporaryChatPanel({
   historySource,
   historySourceUnavailableText,
   onHistorySourceAvailabilityChange,
-  focusRequestKey,
+  focusRequestKey: requestedFocusKey,
   active = true,
   searchActive = false,
   requireFindFocus,
@@ -728,6 +735,11 @@ export function TemporaryChatPanel({
   const conversationQueue = runtimePaneQueue(lifecycleStore, opening ? null : address, instanceId)
   const messageViewId = useId()
   const [chatSession] = useState(createTemporaryChatSession)
+  const [releasedFocusKey, setReleasedFocusKey] = useState<string>()
+  const focusRequestKey = requestedFocusKey === releasedFocusKey ? undefined : requestedFocusKey
+  const releaseFocus = useCallback(() => {
+    if (focusRequestKey) setReleasedFocusKey(focusRequestKey)
+  }, [focusRequestKey])
   const storedDraft = useScopedDraft(projectChat.draftStore, `pane:${instanceId}`)
   const progressKey =
     isDefaultAssistant &&
@@ -972,6 +984,16 @@ export function TemporaryChatPanel({
   const showComposerWhilePending =
     allowMessagesDuringApproval &&
     (pendingRequest?.interactionKind ?? pendingRequest?.interaction_kind) === 'approval'
+  const sendBlockedByPendingInput =
+    nativeConversation &&
+    !showComposerWhilePending &&
+    pendingInputBlocksSend(
+      taskLifecycle?.interactionStatus,
+      pendingRequest,
+      hiddenRequestUserInputIds
+    )
+  // This is what stops the message, so an unrelated model catalog failure must not cover it.
+  const showsPendingInputNotice = sendBlockedByPendingInput && error === PENDING_INPUT_ERROR
   const externalDelivery = useStandInExternalDelivery(
     services.projectSpaceDetailServices?.cloud,
     externalProjects,
@@ -990,8 +1012,8 @@ export function TemporaryChatPanel({
       setError(t('workbench.harness_model_required'))
       return false
     }
-    if (nativeConversation && taskLifecycle?.interactionStatus && !showComposerWhilePending) {
-      setError(t('standIn.native_input_pending'))
+    if (sendBlockedByPendingInput) {
+      setError(PENDING_INPUT_ERROR)
       return false
     }
     if (requiresConversationToolSelection) {
@@ -1074,7 +1096,8 @@ export function TemporaryChatPanel({
     )
   }
 
-  const assistantEditor = useRef<ChatInputHandle>(null)
+  const localEditor = useRef<ChatInputHandle>(null)
+  const assistantEditor = assistantEditorRef ?? localEditor
   const [admittedMotion, setAdmittedMotion] = useState<AssistantMessageMotion>()
   const assistantMotion = admittedMotion ?? initialAssistantMessageMotion
   const animatedUserMessage = useMemo(() => {
@@ -1146,8 +1169,10 @@ export function TemporaryChatPanel({
         setGoalDraftActive,
         setAcceptedSourceMessageIds,
         takeExternalApproval: externalDelivery.take,
-        onValidatedSubmit:
-          isAssistantView && address ? () => remindOnUse?.(address.deviceId) : undefined,
+        onValidatedSubmit: () => {
+          releaseFocus()
+          if (isAssistantView && address) remindOnUse?.(address.deviceId)
+        },
         onValidSubmit,
         onComposerMessageAdmitted: isAssistantView ? animateAdmittedMessage : undefined,
         sessionCommands,
@@ -1361,16 +1386,19 @@ export function TemporaryChatPanel({
     }
   }
 
-  const sourceMessageId = sourceMessageIds?.find(id =>
-    presentation.messages.some(message => message.id === id)
-  )
-  const messageTarget = useMemo(
-    () =>
-      sourceMessageId && focusRequestKey
-        ? { messageId: sourceMessageId, requestKey: focusRequestKey }
-        : undefined,
-    [sourceMessageId, focusRequestKey]
-  )
+  const sourceMessageId = focusRequestKey
+    ? sourceMessageIds?.find(id => findMessageIndex(presentation.messages, id) >= 0)
+    : undefined
+  const messageTarget = useMemo(() => {
+    if (!requestedFocusKey) return undefined
+    if (!focusRequestKey) return 'latest'
+    if (!sourceMessageId) return undefined
+    return {
+      messageId: sourceMessageId,
+      requestKey: focusRequestKey,
+      onJumpToLatest: releaseFocus,
+    }
+  }, [sourceMessageId, focusRequestKey, requestedFocusKey, releaseFocus])
 
   const imageEditScope = JSON.stringify([instanceId, address?.deviceId, address?.taskId])
   const imageEditSubmission = useImageEditSubmission({
@@ -1455,6 +1483,9 @@ export function TemporaryChatPanel({
   const messageListWidthClass = isAssistantView
     ? DESKTOP_ASSISTANT_CONTENT_WIDTH_CLASS
     : DESKTOP_MESSAGE_LIST_CLASS
+  const scrollButtonClass = isAssistantView
+    ? DESKTOP_SCROLL_TO_BOTTOM_BUTTON_CLASS
+    : DESKTOP_MESSAGE_LIST_SCROLL_BUTTON_CLASS
   const toolbarLeading =
     renderComposerToolbarLeading?.(showStarter) ??
     (!showProjectWorkBar || !projectWork ? conversationToolSelector : undefined)
@@ -1683,7 +1714,16 @@ export function TemporaryChatPanel({
                       goalDraftActive,
                       sideChatProjectChat.attachments
                     )}
-                    error={modelError ?? error}
+                    error={
+                      showsPendingInputNotice
+                        ? t(PENDING_INPUT_ERROR)
+                        : (modelError ?? (error === PENDING_INPUT_ERROR ? null : error))
+                    }
+                    errorAction={
+                      showsPendingInputNotice ? (
+                        <OpenPendingInteractionButton address={address} request={pendingRequest} />
+                      ) : undefined
+                    }
                     placeholder={placeholder}
                     variant="desktop"
                     collapseWhenIdle={collapseComposerWhenIdle}
@@ -1758,7 +1798,7 @@ export function TemporaryChatPanel({
         messageListClassName={`${messageListWidthClass} ${
           hasExpandedComposerOverlay ? 'pb-2' : 'pb-4'
         } pt-5 ${isAssistantView ? 'assistant-chat-transcript' : ''}`}
-        scrollButtonClassName={expanded ? DESKTOP_SCROLL_TO_BOTTOM_BUTTON_CLASS : undefined}
+        scrollButtonClassName={expanded ? scrollButtonClass : undefined}
         renderActivityResult={renderActivityResult}
         renderGapAfterMessage={messageGaps && (message => messageGaps.get(message.id))}
         timelineItem={timelineItem}

@@ -1,5 +1,28 @@
 use super::*;
 
+// Probe each local Issue and the external (NULL) bucket once per batch.
+// Only the latter needs to inspect metadata.
+pub(super) const LINK_TARGETS: &str = "targets(item_key) AS (
+    SELECT item FROM requested UNION ALL SELECT NULL
+)";
+pub(super) const LINK_MATCH: &str = "loop_item_id IS targets.item_key AND device_id!=''
+    AND (targets.item_key IS NOT NULL OR
+        CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.external_item_id') END
+        IN (SELECT item FROM requested))";
+
+// Local Issues use the existing device/task index. Project-only and external
+// links use the history index on (loop_item_id, device_id). A scalar NULL
+// lookup keeps SQLite from walking every execution for an IS NULL filter.
+const ACTIVE_BINDINGS: &str = "WITH active AS (
+    SELECT * FROM loop_items WHERE device_id=?1 AND task_id=?2
+      AND resource_type='execution' AND unlinked_at IS NULL AND is_default IS NOT 0
+      AND loop_item_id IS NOT NULL
+    UNION ALL
+    SELECT * FROM loop_items WHERE device_id=?1 AND task_id=?2
+      AND resource_type='execution' AND unlinked_at IS NULL AND is_default IS NOT 0
+      AND loop_item_id IS (SELECT NULL) AND device_id!=''
+)";
+
 pub(super) fn save_solo_bot(metadata: &mut Value, id: &str, name: &str) {
     if metadata["collaboration_model"]
         .as_str()
@@ -135,10 +158,8 @@ pub(super) fn get_effective_binding(
     connection
         .query_row(
             &format!(
-                "SELECT {TASK_BINDING_COLUMNS}
-             FROM loop_items
-             WHERE resource_type = 'execution' AND device_id = ?1 AND task_id = ?2
-               AND unlinked_at IS NULL
+                "{ACTIVE_BINDINGS}
+             SELECT {TASK_BINDING_COLUMNS} FROM active
              ORDER BY
                  CASE
                      WHEN COALESCE(cloud_project_id, json_extract(metadata, '$.project_id'))
@@ -165,11 +186,9 @@ pub(super) fn get_binding_by_kind(
     connection
         .query_row(
             &format!(
-                "SELECT {TASK_BINDING_COLUMNS}
-             FROM loop_items
-             WHERE resource_type = 'execution' AND device_id = ?1 AND task_id = ?2
-               AND unlinked_at IS NULL
-               AND (
+                "{ACTIVE_BINDINGS}
+             SELECT {TASK_BINDING_COLUMNS} FROM active
+             WHERE (
                    COALESCE(cloud_project_id, json_extract(metadata, '$.project_id'))
                        = 'default-work-items'
                ) = ?3

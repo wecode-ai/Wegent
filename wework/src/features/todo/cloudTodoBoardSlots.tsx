@@ -39,7 +39,7 @@ import {
   type ProjectBoardGroupBy,
 } from '@wegent/collaboration/project-board'
 import { Tooltip } from '@/components/ui/tooltip'
-import { AITableView } from '@/features/todo/AITableView'
+import { AITableView } from '@/features/workspace-tabs/WorkspaceViews'
 import { CloudTodoBoardCard, type BoardCardProgressDisplay } from './CloudTodoBoardCard'
 import { CloudProjectManageView } from './CloudProjectManageView'
 import { canEditProjectSpaceIssue } from './projectSpaceSelection'
@@ -357,22 +357,7 @@ export function createCloudTodoBoardSlots(
             : undefined
         }
         customView={Boolean(savedViews.view)}
-        dropFeedback={
-          standardBoardController.lastMove
-            ? {
-                ...standardBoardController.lastMove,
-                message: boardTranslate('todo.board_drop_success', undefined, {
-                  title:
-                    boardItems.find(item => item.id === standardBoardController.lastMove?.itemId)
-                      ?.title ?? '',
-                  action:
-                    boardColumns.find(
-                      column => column.key === standardBoardController.lastMove?.columnKey
-                    )?.label ?? '',
-                }),
-              }
-            : null
-        }
+        dropFeedback={standardBoardController.getDropFeedback(boardTranslate, item => item.title)}
         viewNavigation={
           !isMyTasksBoard && !isAITableProject && !isExternalGitBoard ? (
             <BoardViewNavigation

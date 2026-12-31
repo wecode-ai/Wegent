@@ -7,9 +7,7 @@ import { useSearchParams } from 'next/navigation'
 import OpenWeworkPage from '@/app/open-wework/page'
 
 jest.mock('next/navigation', () => ({ useSearchParams: jest.fn() }))
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 describe('OpenWeworkPage', () => {
   it('renders a user-initiated desktop link and a web fallback', () => {

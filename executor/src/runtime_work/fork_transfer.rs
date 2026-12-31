@@ -639,6 +639,7 @@ pub fn build_imported_runtime_handle(fork_package: &Value) -> ForkTransferResult
         .unwrap_or_default();
 
     runtime_handle.remove("lastShellRevisionTurnId");
+    runtime_handle.remove("lastRetiredShellRevisionTurnId");
 
     if let Some(mut executor_session) = fork_package
         .get("executorSession")

@@ -345,11 +345,19 @@ fn pipeline_leader() -> KindRow {
 }
 
 #[tokio::test]
-async fn web_chat_dispatches_coordinate_workers_and_keeps_pipeline_on_its_current_bot() {
+async fn chat_and_responses_dispatch_coordinate_workers_and_isolate_pipeline_stages() {
     let leader = pipeline_leader();
-    for mode in ["coordinate", "pipeline", "solo"] {
+    for (mode, openapi, extra_worker) in [
+        ("coordinate", false, false),
+        ("coordinate", true, false),
+        ("coordinate", true, true),
+        ("pipeline", false, false),
+        ("solo", false, false),
+    ] {
         let fixture = MysqlRows::start_results(move |sql| {
-            // The pipeline resolves its current stage before loading dependent kinds.
+            if openapi && sql.contains("WHERE kinds.id =") && sql.contains("kinds.kind = 'Bot'") {
+                return kind_result(pipeline_leader());
+            }
             if mode == "pipeline" && sql.contains(
                 "kinds.user_id = 0 AND kinds.kind = ? AND kinds.namespace = ? AND kinds.name = ?",
             ) {
@@ -359,7 +367,7 @@ async fn web_chat_dispatches_coordinate_workers_and_keeps_pipeline_on_its_curren
         })
         .await;
         let state = crate::app_test_support::app(fixture.mysql.clone());
-        let team = stored_kind(
+        let mut team = stored_kind(
             1,
             0,
             "Team",
@@ -373,24 +381,67 @@ async fn web_chat_dispatches_coordinate_workers_and_keeps_pipeline_on_its_curren
                 ],
             }),
         );
+        if extra_worker {
+            team.json.0["spec"]["members"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"botRef":{"name":"editor"},"role":"editor"}));
+        }
         let mut input = chat_input(&team, &leader);
-        input.bot_ids = &[2, 3, 4];
-        let request = build_chat_execution_request(
-            state.execution_requests(),
-            &input,
-            false,
-            &[],
-            None,
-            None,
-            None,
-        )
-        .await
+        input.bot_ids = if extra_worker {
+            &[2, 3, 4, 5]
+        } else {
+            &[2, 3, 4]
+        };
+        input.subtask_bot_resolved = !openapi;
+        let request = if openapi {
+            super::build_execution_request(
+                state.execution_requests(),
+                &input,
+                &[],
+                None,
+                false,
+                None,
+            )
+            .await
+        } else {
+            build_chat_execution_request(
+                state.execution_requests(),
+                &input,
+                false,
+                &[],
+                None,
+                None,
+                None,
+            )
+            .await
+        }
         .unwrap_or_else(|error| panic!("mode={mode}: {error:?}; queries: {:?}", fixture.queries()));
         let configs = request.bot.as_array().expect("Bot configs");
         assert_eq!(configs[0]["id"], 2);
         assert_eq!(configs[0]["shell_type"], "ClaudeCode");
         if mode == "coordinate" {
-            assert_eq!(configs.len(), 3);
+            assert_eq!(
+                configs.len(),
+                if extra_worker { 4 } else { 3 },
+                "openapi={openapi}"
+            );
+            if extra_worker {
+                assert_eq!(configs[3]["id"], 5);
+            }
+            let queries = fixture.queries();
+            let lookups = |kind: &str| {
+                queries
+                    .iter()
+                    .filter(|query| query.contains("anon_1_owner_id") && query.contains(kind))
+                    .count()
+            };
+            assert_eq!(lookups("kinds.kind = 'Bot'"), 2);
+            assert_eq!(lookups("kinds.kind = 'Ghost'"), 1);
+            eprintln!(
+                "mode={mode} api={openapi} extra={extra_worker} queries={}",
+                queries.len()
+            );
             assert_eq!(configs[0]["skills"], json!([]));
             assert_eq!(configs[0]["mcp_servers"], json!([]));
             assert_eq!(configs[1]["skills"], json!([ANALYSIS_SKILL]));
@@ -419,6 +470,12 @@ async fn web_chat_dispatches_coordinate_workers_and_keeps_pipeline_on_its_curren
             );
             assert_eq!(configs[1]["id"], 3);
             assert_eq!(configs[1]["role"], "writer");
+            assert!(
+                configs[1]["system_prompt"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Writer instructions.")
+            );
             assert_eq!(
                 configs[1]["agent_config"]["env"]["model_id"],
                 "writer-model"
@@ -454,6 +511,16 @@ async fn web_chat_dispatches_coordinate_workers_and_keeps_pipeline_on_its_curren
     }
 }
 
+fn requested_kind(kind: KindRow) -> (Row, Vec<Row>) {
+    let mut row = vec![
+        ("anon_1_owner_id", SqlValue::I64(kind.user_id)),
+        ("anon_1_name", SqlValue::Text(kind.name.clone())),
+        ("anon_1_namespace", SqlValue::Text(kind.namespace.clone())),
+    ];
+    row.extend(kind_result(kind).0);
+    (row.clone(), vec![row])
+}
+
 fn coordinate_fixture(sql: &str) -> (Row, Vec<Row>) {
     if sql.contains("AS publish_status") && sql.contains("kinds.id IN (11)") {
         let row = vec![
@@ -484,7 +551,7 @@ fn coordinate_fixture(sql: &str) -> (Row, Vec<Row>) {
         ));
     }
     if sql.contains("kinds.kind = 'Bot'") {
-        let (id, name, namespace) = if sql.contains("kinds.namespace = ?") {
+        let (id, name, namespace) = if sql.contains("'writer' AS name") {
             (3, "writer", "reviews")
         } else {
             (4, "reviewer", "default")
@@ -500,7 +567,25 @@ fn coordinate_fixture(sql: &str) -> (Row, Vec<Row>) {
         }
         let mut bot = stored_kind(id, 0, "Bot", name, spec);
         bot.namespace = namespace.into();
-        return kind_result(bot);
+        if sql.contains("'editor' AS name") {
+            let mut editor = bot.clone();
+            editor.name = "editor".into();
+            editor.id = 5;
+            let (row, mut rows) = requested_kind(editor);
+            rows.push(requested_kind(bot).0);
+            return (row, rows);
+        }
+        return requested_kind(bot);
+    }
+    if sql.contains("kinds.kind = 'Ghost'") && sql.contains("anon_1_owner_id") {
+        assert!(sql.contains("kinds.user_id = anon_1.owner_id"));
+        return requested_kind(stored_kind(
+            12,
+            0,
+            "Ghost",
+            "writer-ghost",
+            json!({"systemPrompt":"Writer instructions."}),
+        ));
     }
     if sql.contains("kinds.kind = 'Shell'") {
         let (mut row, _) = kind_result(stored_kind(
@@ -707,6 +792,81 @@ async fn first_git_chat_dispatch_uses_written_workspace_while_replica_is_missing
         assert_eq!(execution.git_url().as_deref(), Some(repository.git_url));
         assert_eq!(execution.extra["branch_name"], repository.branch_name);
         assert!(!execution.skip_git_clone);
+    }
+}
+
+#[tokio::test]
+async fn code_bot_responses_keep_the_written_repository_and_tools_on_followup() {
+    use super::super::schema::parse_wegent_tools;
+    use crate::task_creation::build_workspace_payload;
+    use wegent_protocol::{OpenAIResponsesRequest, dispatch};
+
+    let settings = parse_wegent_tools(&[json!({"type":"wegent_code_bot","workspace":{
+        "git_url":"https://git.example.org/team/demo.git","branch":"develop"
+    }})])
+    .unwrap();
+    let repo = settings.code_workspace.as_ref().unwrap().repository();
+    let written = build_workspace_payload("workspace-3", "default", &repo);
+    let workspace_row = vec![("json", SqlValue::Text(written.to_string()))];
+    let fixture = MysqlRows::start_results(move |sql| {
+        if sql.contains("kind = 'Workspace'") {
+            return (workspace_row.clone(), vec![workspace_row.clone()]);
+        }
+        skill_fixture(sql, false, false)
+    })
+    .await;
+    let state = crate::app_test_support::app(fixture.mysql.clone());
+    let (team, bot) = chat_agent();
+    let task = json!({"metadata":{"labels":{"taskType":"code"}},
+        "spec":{"workspaceRef":{"name":"workspace-3","namespace":"default"}}});
+    let accounts = json!([
+        {"git_domain":"other.example.org","git_login":"wrong"},
+        {"git_domain":"https://git.example.org","git_login":"matched"}
+    ]);
+    let mut input = chat_input(&team, &bot);
+    input.task_json = &task;
+    input.user_git_info = &accounts;
+    for (tools, created) in [
+        (&settings, Some(repo.to_json())),
+        (&Default::default(), None),
+    ] {
+        input.enable_tools = tools.enable_tools(&task);
+        let request = super::build_execution_request(
+            state.execution_requests(),
+            &input,
+            &[],
+            None,
+            false,
+            created.as_ref(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            fixture
+                .queries()
+                .iter()
+                .filter(|sql| sql.contains("kind = 'Workspace'"))
+                .count(),
+            usize::from(created.is_none())
+        );
+        assert_eq!(request.user["git_login"], "matched");
+        assert_eq!(
+            request.workspace["repository"],
+            written["spec"]["repository"]
+        );
+        for stream in [true, false] {
+            let wire = serde_json::to_value(dispatch::assemble(&request, stream, false)).unwrap();
+            let execution = OpenAIResponsesRequest::from_value(wire)
+                .unwrap()
+                .to_execution_request();
+            assert_eq!(execution.extra["enable_tools"], true);
+            assert_eq!(
+                execution.git_url().as_deref(),
+                Some("https://git.example.org/team/demo.git")
+            );
+            assert_eq!(execution.extra["branch_name"], "develop");
+            assert!(!execution.skip_git_clone);
+        }
     }
 }
 

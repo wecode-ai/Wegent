@@ -660,13 +660,9 @@ fn question_files_restore_enabling_member_without_device_owner_substitution() {
 
 fn question_files_preserve_execution_identity(coordinator: bool) {
     let _lock = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(assert_question_files_preserve_execution_identity(
-            coordinator,
-        ));
+    crate::test_env::runtime().block_on(assert_question_files_preserve_execution_identity(
+        coordinator,
+    ));
 }
 
 async fn assert_question_files_preserve_execution_identity(coordinator: bool) {

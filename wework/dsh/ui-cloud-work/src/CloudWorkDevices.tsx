@@ -1,4 +1,5 @@
 import { useCallback, useDeferredValue, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useScrollRequest } from '@wegent/collaboration/dom-events'
 import { Cloud, Layers, Monitor, Search, Server, Wifi, WifiOff, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
@@ -11,6 +12,7 @@ import {
   cloudDeviceRestartKey,
   useWorkbenchCloudDeviceRestarts,
 } from '@/features/cloud-devices/useWorkbenchCloudDeviceRestarts'
+import { useStableEvent } from '@/features/workbench/useStableEvent'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { DeviceInfo } from '@/types/devices'
 import { DeviceCard, StatusPill } from './DeviceSection'
@@ -26,6 +28,7 @@ import {
   registeredComputers,
   type DeviceFilter,
 } from './cloudWorkInventory'
+import { finishCloudDeviceRequest, useCloudDeviceRequest } from './cloudDeviceNavigation'
 import { CloudWorkPagination } from './CloudWorkPagination'
 
 const deviceFilters = [
@@ -63,6 +66,7 @@ function DeviceRow({
   const restarting = useWorkbenchCloudDeviceRestarts()?.isRestarting(device)
   return (
     <div
+      data-selected-device={selected || undefined}
       data-testid={'connection-device-' + device.device_id}
       className={cn(
         'relative flex min-h-12 items-center gap-3 rounded-xl px-3 py-2 focus-within:ring-2 focus-within:ring-focus',
@@ -101,23 +105,28 @@ function DeviceRow({
     </div>
   )
 }
+
+type CatalogStatus = 'loading' | 'error' | 'ready'
+
 export function CloudWorkDevices({
   cloud,
   registrations,
   currentInstance,
+  navigationScope,
   onComputerChanged,
   onDeviceChanged,
-  pending,
-  failed,
+  deviceStatus,
+  computerStatus,
   renderAssistant,
 }: {
   cloud: DeviceInfo[]
   registrations?: DeviceInfo[]
   currentInstance?: string | null
+  navigationScope?: string
   onComputerChanged: (deletedId?: number) => Promise<void>
   onDeviceChanged: () => Promise<void>
-  pending: boolean
-  failed: boolean
+  deviceStatus: CatalogStatus
+  computerStatus: CatalogStatus
   renderAssistant?: (locate: (deviceId: string) => (() => void) | undefined) => ReactNode
 }) {
   const { t } = useTranslation('common')
@@ -130,12 +139,12 @@ export function CloudWorkDevices({
   const visibility = useProjectDeviceVisibility()
   const progress = useWorkbenchCloudDeviceRestarts()?.progress
   const computers = useMemo(() => {
-    const { current, others } = registeredComputers(registrations, currentInstance)
-    return { local: deviceGroups(current), others: deviceGroups(others) }
+    const { current, others, byInstance } = registeredComputers(registrations, currentInstance)
+    return { local: deviceGroups(current), others: deviceGroups(others), byInstance }
   }, [registrations, currentInstance])
 
   const [kind, setKind] = useState<DeviceKind>('any')
-  const [selectedId, select] = useState<string>()
+  const [selection, select] = useState<{ id: string; anchored?: boolean }>()
   const byType = useMemo(() => {
     const hosts: DeviceInfo[] = []
     const remote: DeviceInfo[] = []
@@ -164,36 +173,54 @@ export function CloudWorkDevices({
   }, [byType, progress])
   const deferredQuery = useDeferredValue(search.trim().toLowerCase())
   const query = search ? deferredQuery : ''
-  const includeComputers = kind === 'any' || kind === 'computer'
-
-  const groups = [
-    kind === 'any' || kind === 'cloud' ? hosts.matches(query) : noMatches,
-    includeComputers ? computers.local.matches(query) : noMatches,
-    kind === 'any' || kind === 'remote' ? byType.remote.matches(query) : noMatches,
-    includeComputers ? computers.others.matches(query) : noMatches,
-  ]
+  // Rendering and navigation must agree on the order of the four groups.
+  const inventory = useMemo(
+    () => [
+      { group: hosts, kind: 'cloud' },
+      { group: computers.local, kind: 'computer' },
+      { group: byType.remote, kind: 'remote' },
+      { group: computers.others, kind: 'computer' },
+    ],
+    [hosts, computers, byType.remote]
+  )
+  const groups = inventory.map(entry =>
+    kind === 'any' || kind === entry.kind ? entry.group.matches(query) : noMatches
+  )
   const count = (status: DeviceFilter) => groups.reduce((n, g) => n + g[status].length, 0)
-  const { rows, page, pages } = pageFor(requested, ...groups.map(g => g[filter]))
-  const selected = rows.find(d => d.device_id === selectedId) ?? rows[0]
-  const locate = useCallback(
+  const pageOf = useCallback(
     (id: string) => {
       let offset = 0
-      for (const group of [hosts, computers.local, byType.remote, computers.others]) {
+      for (const { group } of inventory) {
         const index = group.positions.get(id)
-        if (index !== undefined) {
-          const targetPage = Math.floor((index + offset) / pageSize)
-          return () => {
-            setKind('any')
-            setFilter('all')
-            setSearch('')
-            setPage(targetPage)
-            select(id)
-          }
-        }
+        if (index !== undefined) return Math.floor((index + offset) / pageSize)
         offset += group.results.all.length
       }
     },
-    [hosts, computers.local, computers.others, byType.remote]
+    [inventory]
+  )
+  // An external jump follows the device across catalog refreshes until the
+  // user navigates manually. If it vanishes, stay on the last visible page.
+  const anchoredPage =
+    selection?.anchored && !search && kind === 'any' && filter === 'all'
+      ? pageOf(selection.id)
+      : undefined
+  const { rows, page, pages } = pageFor(anchoredPage ?? requested, ...groups.map(g => g[filter]))
+  if (selection?.anchored && anchoredPage === undefined) select(undefined)
+  if (page !== requested) setPage(page)
+  const selected = rows.find(d => d.device_id === selection?.id) ?? rows[0]
+  const locate = useCallback(
+    (id: string) => {
+      const targetPage = pageOf(id)
+      if (targetPage === undefined) return
+      return () => {
+        setKind('any')
+        setFilter('all')
+        setSearch('')
+        setPage(targetPage)
+        select({ id, anchored: true })
+      }
+    },
+    [pageOf]
   )
   const kindLabels = {
     any: t('workbench.cloud_work_any_type'),
@@ -209,10 +236,52 @@ export function CloudWorkDevices({
   // Reserve one page from the unfiltered inventory, including a possible pager.
   const deviceCount = totals.cloud + totals.remote + totals.computer
   const pageRows = Math.min(deviceCount, pageSize)
-  if (page !== requested) setPage(page)
+
+  const request = useCloudDeviceRequest(navigationScope, selected)
+  const [applied, setApplied] = useState<typeof request>()
+  const [missing, setMissing] = useState(false)
+  const list = useRef<HTMLDivElement>(null)
+  if (request && request !== applied) {
+    const computerId = request.instance && computers.byInstance.get(request.instance)
+    const target = locate(request.deviceId) ?? (computerId ? locate(computerId) : undefined)
+    const status = request.catalog === 'computers' ? computerStatus : deviceStatus
+    // A failed read is not proof of absence. Keep the handoff for a retry.
+    if (target || status === 'ready') {
+      setApplied(request)
+      setMissing(!target)
+      target?.()
+    } else if (missing) setMissing(false)
+  }
+  useScrollRequest(list, missing ? '[role="alert"]' : '[data-selected-device]', request, {
+    enabled: !!request && request === applied,
+    onScroll(phase) {
+      if (phase === 'after' && request) finishCloudDeviceRequest(request)
+    },
+  })
+
+  const cancelNavigation = useStableEvent(() => {
+    if (request) finishCloudDeviceRequest(request)
+    setMissing(false)
+  }, navigationScope)
+  const locateFromAssistant = useCallback(
+    (id: string) => {
+      const target = locate(id)
+      if (!target) return
+      return () => {
+        cancelNavigation()
+        target()
+      }
+    },
+    [locate, cancelNavigation]
+  )
+  const openPage = (value: number) => {
+    cancelNavigation()
+    if (selection?.anchored) select(undefined)
+    setPage(value)
+  }
   const changeSearch = (value: string) => {
     setSearch(value)
-    setPage(0)
+    openPage(0)
   }
   const openTerminal = (terminal: DeviceTerminal) => {
     setTerminals(current => [
@@ -223,8 +292,24 @@ export function CloudWorkDevices({
 
   return (
     <>
-      {renderAssistant?.(locate)}
-      <div className="[container-type:inline-size]">
+      {renderAssistant?.(locateFromAssistant)}
+      <div ref={list} className="[container-type:inline-size]">
+        {missing && (
+          <div
+            role="alert"
+            className="mb-2 flex items-center justify-between gap-2 text-sm text-destructive"
+          >
+            {t('workbench.device_management_unavailable')}
+            <IconButton
+              type="button"
+              data-testid="cloud-work-clear-device-error"
+              aria-label={t('workbench.cloud_work_clear')}
+              onClick={() => setMissing(false)}
+            >
+              <X aria-hidden />
+            </IconButton>
+          </div>
+        )}
         <div className="grid min-w-0 grid-cols-1 grid-rows-[auto_23rem] rounded-2xl border border-border [@container_(min-width:675px)]:grid-cols-[minmax(280px,34%)_minmax(0,1fr)] [@container_(min-width:675px)]:grid-rows-[minmax(23rem,auto)]">
           <div className="flex min-w-0 flex-col rounded-t-2xl border-b border-border bg-surface/70 p-3 [@container_(min-width:675px)]:rounded-l-2xl [@container_(min-width:675px)]:rounded-tr-none [@container_(min-width:675px)]:border-b-0 [@container_(min-width:675px)]:border-r">
             <h2 className="sr-only">{t('workbench.cloud_work_devices')}</h2>
@@ -249,7 +334,7 @@ export function CloudWorkDevices({
               }))}
               onChange={value => {
                 setFilter(value)
-                setPage(0)
+                openPage(0)
               }}
             />
             <div className="mb-2 mt-3 flex items-center gap-2">
@@ -309,7 +394,7 @@ export function CloudWorkDevices({
                 }))}
                 onChange={value => {
                   setKind(value)
-                  setPage(0)
+                  openPage(0)
                 }}
               />
             </div>
@@ -327,7 +412,10 @@ export function CloudWorkDevices({
                   key={device.device_id}
                   current={computers.local.positions.has(device.device_id)}
                   selected={device === selected}
-                  onSelect={() => select(device.device_id)}
+                  onSelect={() => {
+                    cancelNavigation()
+                    select({ id: device.device_id })
+                  }}
                 />
               ))}
             </div>
@@ -337,7 +425,7 @@ export function CloudWorkDevices({
                   page={page}
                   pages={pages}
                   testId="cloud-work-devices"
-                  openPage={setPage}
+                  openPage={openPage}
                 />
               </div>
             )}
@@ -353,8 +441,8 @@ export function CloudWorkDevices({
               onOpenTerminal={openTerminal}
             />
           ) : (
-            !pending &&
-            !failed && (
+            deviceStatus === 'ready' &&
+            computerStatus === 'ready' && (
               <div
                 role="status"
                 data-testid="cloud-work-devices-empty"

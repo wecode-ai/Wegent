@@ -157,7 +157,7 @@ export function createGuidedReplies({
         )
         assert.ok(!afterB.some(row => row.body === firstAnswer), 'A 楼应保持单独的处理进度')
         releaseAnswerA()
-        await waitForValue(
+        const answerA = await waitForValue(
           listComments,
           rows => resultInThread(rows, firstQuestion, firstAnswer),
           'A 楼回复没有回到 A 楼',
@@ -181,16 +181,24 @@ export function createGuidedReplies({
         const guidedTurn = guidance.match(/(?:^| )turn_id=(\S+)/)?.[1]
         assert.ok(guidedTurn, '原生引导没有返回回合 ID')
         assert.equal(turns[0].match(/(?:^| )turn_id=(\S+)/)?.[1], guidedTurn)
-        for (const [card, text] of [
-          [firstCard, firstAnswer],
-          [secondCard, secondAnswer],
+        const answerB = resultInThread(afterB, secondQuestion, secondAnswer)
+        for (const [card, answer, text] of [
+          [firstCard, answerA, firstAnswer],
+          [secondCard, answerB, secondAnswer],
         ]) {
-          await control.command('waitFor', `[data-testid="${card}"]`, { text, timeoutMs })
+          assert.equal(answer.root_comment_id, card.slice('cloud-task-activity-card-'.length))
+          await control.command(
+            'waitFor',
+            `[data-testid="cloud-task-activity-card-${answer.id}"]`,
+            {
+              text,
+              timeoutMs,
+            }
+          )
         }
-        const secondRoot = secondCard.slice('cloud-task-activity-card-'.length)
         const secondReplies = await control.command(
           'getText',
-          `[data-testid="cloud-task-activity-replies-${secondRoot}"]`
+          `[data-testid="cloud-task-activity-card-${answerB.id}"]`
         )
         assert.ok(!secondReplies.includes('已完成'), 'B 楼的引导回执不应显示成一条已完成执行')
       } finally {

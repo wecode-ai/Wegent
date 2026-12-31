@@ -172,6 +172,8 @@ fn closed_session_child_events_cannot_leak_into_the_current_conversation() {
         routing.routes.insert(
             "old-child".into(),
             RuntimeThreadEventRoute {
+                delivery_gate: None,
+                chat_delivery: None,
                 approvals: crate::agents::CodexApprovalPolicy::resolve(&ExecutionRequest::default()),
                 goal_model_route: None,
                 goal_route_revision: 0,

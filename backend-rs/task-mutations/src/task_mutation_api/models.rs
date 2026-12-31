@@ -34,6 +34,14 @@ pub(crate) struct TaskArchiveBatchResponse {
     pub project: Option<ProjectResults>,
 }
 
+#[derive(Debug, Serialize)]
+pub(super) struct PersonalDeleteBatch {
+    pub message: &'static str,
+    pub count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_after_id: Option<String>,
+}
+
 #[derive(Debug, Default, Serialize)]
 pub(super) struct ProjectResults {
     pub failed_task_ids: Vec<String>,

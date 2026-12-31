@@ -1,3 +1,4 @@
+import { selectDesktopView } from '../modules/workbench-navigation.mjs'
 import assert from 'node:assert/strict'
 import {
   ACTIVE_COMPOSER_SELECTOR,
@@ -11,6 +12,7 @@ import { requestJson } from '../modules/collaboration-cloud-story-checks.mjs'
 import { readCloudProjectTask } from '../modules/cloud-attachment-flow.mjs'
 import { runtimeTransportGates } from '../modules/runtime-transport-gates.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
+import { waitForValue, withTimeout } from '../modules/wait.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import { waitForTranscriptState } from '../modules/transcript-restoration.mjs'
 import {
@@ -33,8 +35,6 @@ const FOLLOWUP =
 const EDITED_DESCRIPTION = 'SPACE_DISCOVERY_DESCRIPTION_AFTER_EDIT'
 const FOLLOWUP_COMPLETE = 'SPACE_FOLLOWUP_COMPLETE'
 const CONTEXT_GATE = 'cloud-follow-up-background-context'
-const BOARD_TAB = '[data-testid="workspace-tab-select-fixed-board"]'
-const TASK_TAB = '[data-testid="workspace-tab-select-fixed-task"]'
 const ASSISTANTS = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`
 
 // A standalone personal session: only model responses are synthetic.
@@ -69,7 +69,7 @@ function createDiscoveryStory({ uiTimeoutMs, modelResponseTimeoutMs }) {
       if (requestContainsToolOutput(body, callId())) {
         const result = readMcpToolOutput(body, callId())
         assert.doesNotThrow(() => JSON.parse(result), `${steps[stepIndex].name}: ${result}`)
-        steps[stepIndex].verify(JSON.parse(result))
+        await steps[stepIndex].verify(JSON.parse(result))
         stepIndex++
       }
       const responseId = followup ? 'space-followup' : 'space-discovery'
@@ -104,6 +104,9 @@ function createDiscoveryStory({ uiTimeoutMs, modelResponseTimeoutMs }) {
       project = target.project
       issue = target.issue
       let space
+      const runningIssue = Promise.withResolvers()
+      const linkedIssues = Promise.withResolvers()
+      let createdId
       steps = [
         { name: 'get_current_context', args: () => ({}), verify: assertUnbound },
         {
@@ -125,6 +128,7 @@ function createDiscoveryStory({ uiTimeoutMs, modelResponseTimeoutMs }) {
           verify: value => {
             assert.equal(value.id, issue.id)
             assert.equal(value.description, PRIVATE_DESCRIPTION)
+            if (!cloudFollowup) assert.equal(value.status, issue.status)
           },
         },
         {
@@ -199,6 +203,89 @@ function createDiscoveryStory({ uiTimeoutMs, modelResponseTimeoutMs }) {
           }
         )
       }
+      if (!cloudFollowup) {
+        steps.push(
+          {
+            name: 'link_current_task',
+            args: () => ({ space, item_id: issue.id }),
+            verify: value => {
+              assert.equal(value.state, 'linked')
+              // The scheduler projects the running task after the link transaction commits.
+              runningIssue.resolve(
+                waitForValue(
+                  target.readIssue,
+                  item => item.status === 'in_progress',
+                  'The linked Issue did not reflect the running task',
+                  uiTimeoutMs
+                )
+              )
+              return runningIssue.promise
+            },
+          },
+          {
+            name: 'get_current_context',
+            args: () => ({}),
+            verify: value => {
+              assert.deepEqual(value.space_ref, space)
+              assert.equal(value.item_id, issue.id)
+              assert.equal(value.item.status, 'in_progress')
+            },
+          },
+          {
+            name: 'create_board_item',
+            args: () => ({ space_id: project.id, item: { title: 'Second linked Issue' } }),
+            verify: value => {
+              createdId = value.id
+              assert.ok(createdId && createdId !== issue.id)
+              assert.equal(value.current_task_link.state, 'linked')
+              assert.equal(value.current_task_link.item_id, createdId)
+            },
+          },
+          {
+            name: 'get_current_context',
+            args: () => ({}),
+            verify: value => {
+              assert.deepEqual(value.space_ref, space)
+              assert.equal(value.item_id, createdId)
+              linkedIssues.resolve(target.readLinks(createdId))
+              return linkedIssues.promise
+            },
+          },
+          {
+            name: 'unlink_current_task',
+            args: () => ({ space, item_id: createdId }),
+            verify: value => {
+              assert.equal(value.state, 'unlinked')
+              assert.equal(value.item_id, createdId)
+            },
+          },
+          { name: 'get_current_context', args: () => ({}), verify: assertUnbound },
+          {
+            name: 'get_board_item',
+            args,
+            verify: value => {
+              assert.equal(value.id, issue.id)
+              assert.equal(value.status, 'in_progress')
+            },
+          },
+          {
+            name: 'link_current_task',
+            args: () => ({ space, item_id: issue.id }),
+            verify: value => {
+              assert.equal(value.state, 'linked')
+              assert.equal(value.item_id, issue.id)
+            },
+          },
+          {
+            name: 'get_current_context',
+            args: () => ({}),
+            verify: value => {
+              assert.deepEqual(value.space_ref, space)
+              assert.equal(value.item_id, issue.id)
+            },
+          }
+        )
+      }
       async function sendAndWait(prompt, completion) {
         await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: prompt })
         await control.command(
@@ -207,6 +294,14 @@ function createDiscoveryStory({ uiTimeoutMs, modelResponseTimeoutMs }) {
           { enabled: true, timeoutMs: uiTimeoutMs }
         )
         await control.command('press', ACTIVE_COMPOSER_SELECTOR, { key: 'Enter' })
+        if (!cloudFollowup) {
+          // Keep the renderer control channel free until both local reads complete.
+          await withTimeout(
+            Promise.all([runningIssue.promise, linkedIssues.promise]),
+            modelResponseTimeoutMs,
+            'Missing local Issue links'
+          )
+        }
         if (prompt === FOLLOWUP) {
           assert.ok(
             (
@@ -226,8 +321,31 @@ function createDiscoveryStory({ uiTimeoutMs, modelResponseTimeoutMs }) {
       await openProject()
       const prompt = target.member
         ? `${PROMPT} Invite ${target.member.user_name} to the Issue only, verify and revoke that invitation, then add them to the project and verify their role.`
-        : PROMPT
+        : PROMPT +
+          ' Link this conversation to that Issue, create another Issue and unlink only the second. Check that no Issue is selected and the first is still in progress, then link the first again.'
       await sendAndWait(prompt, COMPLETE)
+      if (!cloudFollowup) {
+        const before = await linkedIssues.promise
+        assert.equal(before.length, 2)
+        const original = before.find(link => link.loop_item_id === issue.id)
+        const second = before.find(link => link.loop_item_id === createdId)
+        assert.ok(original && second)
+        assert.equal(second.device_id, original.device_id)
+        assert.equal(second.task_id, original.task_id)
+        const remaining = await target.readLinks(createdId)
+        assert.deepEqual(
+          remaining.map(link => link.id),
+          [original.id]
+        )
+        await control.command(
+          'waitFor',
+          ACTIVE_WORKBENCH_SELECTOR + ' [data-testid="work-item-guide-summary-title"]',
+          {
+            text: issue.title,
+            timeoutMs: uiTimeoutMs,
+          }
+        )
+      }
       assert.equal(stepIndex, steps.length)
       const comments = await readComments(project, issue)
       assert.equal(comments.filter(comment => comment === COMMENT).length, 1)
@@ -297,7 +415,12 @@ export function createDesktopScenario(options) {
             project_id: project.id,
             todo: { title: 'On-demand Issue', description: PRIVATE_DESCRIPTION },
           })
-          return { project, issue }
+          return {
+            project,
+            issue,
+            readIssue: () => local('todos.get', { project_id: project.id, task_id: issue.id }),
+            readLinks: otherId => local('todos.bindings.batch', { task_ids: [issue.id, otherId] }),
+          }
         },
         async openProject() {
           await createSingleRootLocalProject(control, workspacePath, 'project-space-discovery')
@@ -356,8 +479,32 @@ export function createDesktopScenario(options) {
               executionContext: { workspacePath: address.workspacePath },
             })
             assert.equal(binding.task_id, address.taskId)
+            const projectId = binding.cloud_project_id
+            const second = await backend(`/api/v1/cloud-projects/${projectId}/loop-items`, {
+              title: 'Second cloud Issue',
+            })
+            const path = `/api/v1/loop-items/${second.id}/tasks`
+            const task = {
+              deviceId: address.deviceId,
+              taskId: address.taskId,
+              expectedProjectId: projectId,
+            }
+            const linked = await backend(path, { ...task, expectedBindingId: binding.id })
+            assert.equal(linked.loop_item_id, String(second.id))
+            assert.notEqual(linked.id, binding.id)
+            const receipt = await backend(path, { ...task, expectedBindingId: linked.id }, 'DELETE')
+            assert.equal(receipt.current, null)
+            // Only an explicit selection can reuse the first link for the follow-up.
+            const selected = await backend('/api/v1/loop-items/' + issue.id + '/tasks', {
+              ...task,
+              expectedBindingId: '',
+              executionContext: { workspacePath: address.workspacePath },
+            })
+            assert.equal(selected.id, binding.id)
+            assert.equal(selected.cloud_project_id, projectId)
+            assert.equal(selected.loop_item_id, issue.id)
             const gates = runtimeTransportGates(control)
-            await control.command('clickWhenEnabled', BOARD_TAB)
+            await selectDesktopView(control, 'board', uiTimeoutMs)
             await gates.arm({
               id: CONTEXT_GATE,
               kind: 'response',
@@ -368,7 +515,7 @@ export function createDesktopScenario(options) {
               ],
             })
             try {
-              await control.command('clickWhenEnabled', TASK_TAB)
+              await selectDesktopView(control, 'task', uiTimeoutMs)
               const held = await gates.wait(CONTEXT_GATE, undefined, uiTimeoutMs)
               assert.equal(String(held.value.result.loop_item?.id), issue.id)
               await followup()

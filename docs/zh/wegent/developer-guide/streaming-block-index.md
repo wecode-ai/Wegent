@@ -9,13 +9,14 @@ Python 和 Rust 共用 `chat:streaming:blocks:{subtask_id}` 列表，以及
 `block:{完整业务 ID}`，水位字段为 `_watermark` 和 `_watermark_id`。
 业务 ID 不设保留字：`_watermark_id`、`_watermark`、`block:a` 都是合法 ID。
 
-追加成功后根据 `RPUSH` 返回的列表长度记录位置。命中时只读取一个块；未命中时
-从水位开始补齐索引，因此没有索引的旧列表和其他写入端的追加仍可更新。
-位置校验失败或水位边界不匹配时重建索引。索引和列表使用相同的一小时 TTL，
-完成时一起清理。Rust 的普通查找与带偏移量文本追加复用同一个 Lua 查找函数。
+Rust 写入端按 `RPUSH` 返回的位置推进连续水位。普通查找和按偏移追加文本共用索引恢复流程。
+水位追上列表末尾后，最新的同 ID 块才会收到更新。索引和列表的有效期均为一小时，完成时一起清理。
 
-索引减少全列表网络传输和 JSON 解析；Redis `LINDEX`、`LSET` 访问列表中部仍是
-线性成本，不保证任意历史块更新为 O(1)。
+恢复时 Rust 从一条记录开始，根据上一页最大的记录调整下一页大小，每页最多 256 条。
+Rust 只提取 ID，Lua 核对水位和页尾后原子提交位置。大块边界另存摘要
+`_large_boundary`，正文原位更新时先复核该位置的 ID。
+Redis 4 的列表按条数读取，1 MiB 是分页目标，单个大块或大小突变都可能超过它。
+访问列表中部仍需线性定位。每轮修复以首个提交时的列表长度为目标。并发写入造成的重新尝试最多 4096 次，正常翻页不占重试次数。
 
 最低验证服务端版本为 Redis 4.0.11。租约确认在同一个 Lua 脚本中读取剩余
 `PTTL`，再使用 `SET XX PX` 更新令牌，保持原来的过期时间；不依赖 Redis 6
@@ -32,5 +33,6 @@ Python 和 Rust 共用 `chat:streaming:blocks:{subtask_id}` 列表，以及
 | Python/Rust 共用索引，旧端只追加列表 | 补齐遗漏索引，更新远离尾部的块不产生重复 | Python/Rust Redis 集成 |
 | 索引过期和清理 | 过期后从原列表恢复，清理同时删除列表与索引 | Python/Rust Redis 集成 |
 | 长流式 HTTP 回调 | 40 轮工具、思考、文本交替及特殊 ID 更新；最终 MySQL 内容、顺序和状态完整 | `responses_large_json` HTTP E2E |
+| 长对话中索引过期、工具 ID 重用 | 流式阶段只更新最后一条，完成时按 ID 合并到首次出现的位置，保留最新结果、超大输出和后续文本顺序 | `responses_large_json` HTTP E2E |
 
 测试复用现有 CI 的 MySQL、Redis 和 Responses HTTP 服务，不新增 CI 服务或分片。

@@ -1,19 +1,20 @@
 {
+  "backendMode": "cloud-flag",
   "resourceBudget": {
     "mode": "observe",
     "mysqlStatements": {
-      "expected": 2165,
-      "max": 3248
+      "expected": 1416,
+      "max": 2124
     },
     "mysqlRowsExamined": {
-      "expected": 420,
-      "max": 630
+      "expected": 1897,
+      "max": 2846
     },
     "redisCommands": {
-      "expected": 24818,
-      "max": 37227
+      "expected": 12358,
+      "max": 18537
     },
-    "reason": "Initial cloud estimate from the measured Goal lifecycle checkpoint, including background work. The Core variant uses no cloud services."
+    "reason": "Measured in one local cloud run with a retried creation, including background work. The Core variant uses no cloud services."
   },
   "order": 149200,
   "scenario": "./scenarios/message-sequence.scenario.mjs",
@@ -36,6 +37,7 @@
     "wework/src/components/chat/composer/ComposerMessageSequenceEditor.tsx",
     "wework/src/components/chat/composer/useComposerMessageSequence.tsx",
     "wework/src/api/runtimeMessageSequence.ts",
-    "wework/src/api/hybrid/hybridServices.ts"
+    "wework/src/api/hybrid/hybridServices.ts",
+    "wework/src/features/workbench/runtimeMessageSequenceAdmission.ts"
   ]
 }

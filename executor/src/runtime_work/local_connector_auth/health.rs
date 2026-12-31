@@ -73,8 +73,10 @@ pub(super) async fn probe_local_health(
 ) -> Result<Value, AppIpcError> {
     let prepare = payload["prepareRuntime"] == true;
     let prepare_tool = prepare
-        && (AuthIntent::from_request(payload) == AuthIntent::LocalWithSync
-            || prefers_local_login(spec, payload));
+        && (matches!(
+            AuthIntent::from_request(payload),
+            AuthIntent::LocalWithSync | AuthIntent::Local
+        ) || prefers_local_login(spec, payload));
     let tool = resolve_auth_tool(spec.tool.as_ref(), prepare_tool).await?;
     if !prepare
         && crate::python_runtime::managed_python_bridge_configured()
@@ -223,6 +225,14 @@ pub(super) async fn project_managed_health(
             json!({"status":"error","managedState":"unavailable","probeOutcome":"retryable_failure","reasonCode":error.code,"actionScope":"managed"})
         }
     };
+    // Only management views need a second, independent availability probe.
+    // The plugin health command can itself delegate back to this same broker.
+    if payload["chatRecovery"] == true {
+        if pending() && projected["probeOutcome"] != "retryable_failure" {
+            projected["localSyncPending"] = json!(true);
+        }
+        return Ok(projected);
+    }
     projected["localAvailable"] = if pending()
         || projected["localSyncPending"] == true
         || projected["managedState"] == "needs_auth"

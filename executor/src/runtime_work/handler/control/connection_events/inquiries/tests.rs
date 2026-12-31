@@ -23,11 +23,7 @@ fn event(id: &str, quote: Option<&str>) -> Value {
 #[test]
 fn dingtalk_inquiry_terminal_issue_cancels_idle_and_queued_feedback() {
     let _test_lock = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(verify_terminal_issue_inquiry_lifecycle());
+    crate::test_env::runtime().block_on(verify_terminal_issue_inquiry_lifecycle());
 }
 
 async fn verify_terminal_issue_inquiry_lifecycle() {

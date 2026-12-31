@@ -8,9 +8,7 @@ import { apiClient } from '@/apis/client'
 import type { DeviceInfo } from '@/apis/devices'
 import { useDeviceIde } from '@/features/devices/hooks/useDeviceIde'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
 jest.mock('sonner', () => ({ toast: { error: jest.fn() } }))
 
 const device: DeviceInfo = {

@@ -9,10 +9,12 @@ mod arm;
 pub(in crate::runtime_work::handler) mod ci;
 mod cloud;
 mod conditions;
+mod git_target;
 mod goal_reconciliation;
 mod guidance;
 mod inquiries;
 pub(in crate::runtime_work::handler) use inquiries::InquiryIntake;
+mod merge_failure;
 mod observations;
 mod observers;
 mod poll_schedule;
@@ -25,6 +27,7 @@ mod session;
 pub(in crate::runtime_work::handler) mod store;
 mod timer;
 use self::store as event_store;
+type SubscriptionGuard = Option<super::super::collection::TaskSendGuard>;
 
 pub(in crate::runtime_work::handler) const OWNER_INPUT: &str =
     "resume_event_goal_after_owner_input";
@@ -424,6 +427,27 @@ impl RuntimeWorkRpcHandler {
         self.save_event_subscription_replacing(id, record, &[])
     }
 
+    #[cfg(test)]
+    pub(in crate::runtime_work::handler) fn save_event_subscription_for_test(
+        &self,
+        id: &str,
+        record: &Value,
+    ) -> Result<(), AppIpcError> {
+        self.save_event_subscription(id, record)
+    }
+
+    #[cfg(test)]
+    pub(in crate::runtime_work::handler) fn read_event_subscription_for_test(
+        &self,
+        id: &str,
+    ) -> Result<Value, AppIpcError> {
+        event_store::read(
+            &self.event_subscription_path(),
+            event_store::Scope::Row("operations", id),
+            |state| Ok(state["operations"][id].clone()),
+        )
+    }
+
     fn save_event_subscription_replacing(
         &self,
         id: &str,
@@ -475,6 +499,16 @@ impl RuntimeWorkRpcHandler {
             &self.event_subscription_path(),
             scope,
             |transaction, state| {
+                // A delayed admission cannot recreate a receipt after conversation deletion.
+                if matches!(
+                    persisted["status"].as_str(),
+                    Some("preparing" | "armed" | "pending" | "resuming_goal" | "delivered")
+                ) && state["operations"][id]["status"] != persisted["status"]
+                    && merge_failure::is_merge_wait(&persisted)
+                    && self.store.read_loaded_task(task, |_| ()).is_none()
+                {
+                    return Err(invalid("Conversation no longer exists"));
+                }
                 let mut delta = None;
                 for old_id in superseded {
                     let old = state["operations"]
@@ -640,6 +674,9 @@ impl RuntimeWorkRpcHandler {
             event_store::Scope::TaskProjection(task),
             TaskProjection::Full,
         )?;
+        if record["source"]["providerId"] == timer::ID {
+            self.timer_schedule_changed.notify_one();
+        }
         // Admission now sees the durable cancellation, even if queue cleanup is interrupted.
         drop(queued_cancel);
         if let Some(task) = record["task_id"].as_str() {
@@ -778,6 +815,11 @@ impl RuntimeWorkRpcHandler {
             self.authorize_connection_event_target(context, &link)
                 .await?;
         }
+        let _registration = if operation == "subscribe_connection_events" {
+            Box::pin(self.prepare_comment_subscription(&link, context, &args)).await?
+        } else {
+            None
+        };
         let gate = self.task_send_gate(&format!("connection-events:{task}"));
         let _guard = gate.lock().await;
         // Assignment and delegation can change without changing the native
@@ -841,6 +883,10 @@ impl RuntimeWorkRpcHandler {
         }
         let key = args["subscription_key"].as_str().unwrap();
         if key.len() > 256 {
+            if operation == "subscribe_connection_events" {
+                return Err(workbench_control::event_arguments::Step::Subscribe
+                    .error("subscription_key", "expected at most 256 bytes"));
+            }
             return Err(invalid("subscription_key exceeds 256 bytes"));
         }
         let id = self.subscription_id(task, key);
@@ -914,9 +960,24 @@ impl RuntimeWorkRpcHandler {
         } else {
             event_store::Scope::Row("operations", &id)
         };
-        let records = event_store::read(&self.event_subscription_path(), scope, |state| {
+        let mut records = event_store::read(&self.event_subscription_path(), scope, |state| {
             Ok(state["operations"].as_object().unwrap().clone())
         })?;
+        let binding = super::super::manager_event::binding(&link, &context.request);
+        let successor = arm::successor_key(key, records.get(&id), binding.as_ref())?;
+        let key = if let Some(next) = successor.as_deref() {
+            let next_id = self.subscription_id(task, next);
+            if let Some(previous) = event_store::read(
+                &self.event_subscription_path(),
+                event_store::Scope::Row("operations", &next_id),
+                |state| Ok(state["operations"].get(&next_id).cloned()),
+            )? {
+                records.insert(next_id, previous);
+            }
+            next
+        } else {
+            key
+        };
         let subscription =
             Box::pin(self.arm_event_subscription(context, &link, &records, &args, key, filter))
                 .await?;
@@ -1278,7 +1339,7 @@ impl RuntimeWorkRpcHandler {
             return Ok(());
         }
         let gate = self.task_send_gate(&format!("connection-events:{task}"));
-        let _guard = gate.lock().await;
+        let mut guard = Some(gate.lock_owned().await);
         // A model may cancel or replace a subscription while collection was scheduled.
         let path = self.event_subscription_path();
         let scope = event_store::Scope::Row("operations", id);
@@ -1382,7 +1443,7 @@ impl RuntimeWorkRpcHandler {
             }
             return self.save_event_subscription(id, &record);
         }
-        self.collect_or_cancel_subscription(id, record, Some(project_observations))
+        self.collect_or_cancel_subscription(id, record, Some(project_observations), &mut guard)
             .await
     }
 
@@ -1391,14 +1452,19 @@ impl RuntimeWorkRpcHandler {
         id: &str,
         record: Value,
         mut local_batch: Option<&mut bool>,
+        guard: &mut SubscriptionGuard,
     ) -> Result<(), AppIpcError> {
         let cloud = local_batch.is_none();
         let local_wakeup = local_ci_wakeup(&record);
         let pending = (!cloud && local_ci_pending(&record) && record["operation_id"].is_null())
             .then(|| record.clone());
-        if let Err(error) =
-            Box::pin(self.collect_conversation_subscription(id, record, local_batch.as_deref_mut()))
-                .await
+        if let Err(error) = Box::pin(self.collect_conversation_subscription(
+            id,
+            record,
+            local_batch.as_deref_mut(),
+            guard,
+        ))
+        .await
         {
             let mut record = event_store::read(
                 &self.event_subscription_path(),
@@ -1409,7 +1475,8 @@ impl RuntimeWorkRpcHandler {
                 // Preserve the terminal outcome and its original error for maintenance.
                 return Err(error);
             }
-            let revoked = record["ci_binding"].is_string()
+            let revoked = (record["ci_binding"].is_string()
+                || record["manager_binding"].is_object())
                 && matches!(
                     error.code.as_str(),
                     "permission_denied"
@@ -1450,6 +1517,7 @@ impl RuntimeWorkRpcHandler {
         id: &str,
         mut record: Value,
         local_batch: Option<&mut bool>,
+        subscription_guard: &mut SubscriptionGuard,
     ) -> Result<(), AppIpcError> {
         let task = record["task_id"].as_str().unwrap().to_owned();
         let observing_ci = record["ci_binding"].is_string() && record["status"] == "armed";
@@ -1630,6 +1698,34 @@ impl RuntimeWorkRpcHandler {
                 self.save_event_subscription(id, &record)?;
             }
         }
+        let binding = record["manager_binding"].clone();
+        let callback = if binding.is_object() {
+            // Do not make cancellation wait for a device round trip. A newer
+            // capture or cancellation wins even if the RPC itself failed.
+            drop(subscription_guard.take());
+            let result = Box::pin(self.manager_callback(&link, &binding)).await;
+            *subscription_guard = Some(
+                self.task_send_gate(&format!("connection-events:{task}"))
+                    .lock_owned()
+                    .await,
+            );
+            let unchanged = event_store::read(
+                &self.event_subscription_path(),
+                event_store::Scope::Row("operations", id),
+                |state| Ok(state["operations"][id] == record),
+            )?;
+            if !unchanged {
+                return Ok(());
+            }
+            let current = self
+                .store
+                .read_task(&task, RuntimeTaskLink::event_identity_snapshot)
+                .ok_or_else(ci::denied)?;
+            session::validate(&record, &current)?;
+            Some(result?)
+        } else {
+            None
+        };
         // Serialize the final Goal check and durable send acceptance with user
         // pause/clear actions. Events accepted first may run; a pause accepted
         // first cancels the wait and can never be overwritten by collection.
@@ -1641,6 +1737,9 @@ impl RuntimeWorkRpcHandler {
             |state| Ok(state["operations"][id].clone()),
         )?;
         if record["status"] != "pending" {
+            return Ok(());
+        }
+        if binding != record["manager_binding"] {
             return Ok(());
         }
         let waiting_goal = record["waiting_goal"].clone();
@@ -1682,7 +1781,7 @@ impl RuntimeWorkRpcHandler {
             link,
             json!({"conversation_id":workbench_control::conversation_id(&self.device_id,&task),
             "request_key":request_key,"message":message,"queue_if_busy":true,"resource_event_keys":record["resource_event_keys"],
-            "user_message_presentation":event_user_message_presentation(&record)}),
+            "user_message_presentation":event_user_message_presentation(&record)}),callback,
         ))
         .await
         {

@@ -6,6 +6,7 @@ interface PageState {
   nextId: string | null
   history: boolean
   selected: string | null
+  closedId: string | null
   showList: boolean
   twoPanes: boolean
   routeId: string | null | undefined
@@ -18,8 +19,9 @@ interface PageState {
 }
 interface PageView {
   queue: PendingWorkQueue
+  hasHandledWork: boolean
   originId: string | null
-  onComplete(): void
+  onComplete?(): void
   owner: string
   active: boolean
   selectedId?: string | null
@@ -37,7 +39,14 @@ function projectState(state: PageState, view: PageView): PageState {
     next = {
       ...next,
       twoPanes: view.twoPanes,
-      ...(!view.twoPanes ? { showList: false, focusListRequested: false } : {}),
+      ...(!view.twoPanes
+        ? {
+            showList: Boolean(
+              next.closedId && (next.closedId === next.selected || (next.history && !next.selected))
+            ),
+            focusListRequested: false,
+          }
+        : {}),
     }
   if (next.routeId !== view.selectedId || next.originId !== view.originId)
     next = {
@@ -45,6 +54,7 @@ function projectState(state: PageState, view: PageView): PageState {
       originId: view.originId,
       nextId: null,
       routeId: view.selectedId,
+      closedId: null,
       selected: view.selectedId ?? null,
       history: false,
       showList: !view.selectedId,
@@ -62,8 +72,16 @@ function projectState(state: PageState, view: PageView): PageState {
     const nextId = next.selected ? (successor.get(next.selected) ?? null) : null
     if (nextId !== next.nextId) next = { ...next, nextId }
   }
+  // History previews its first entry without a selection. Pending deep links
+  // retain their own detail even when the linked request has expired.
+  const hasDetail = next.history ? view.hasHandledWork : Boolean(next.selected)
+  if (!view.twoPanes && !next.showList && !hasDetail) next = { ...next, showList: true }
   const viewed =
-    view.active && !next.history && (view.twoPanes || !next.showList) && next.selected
+    view.active &&
+    !next.history &&
+    (view.twoPanes || !next.showList) &&
+    next.selected &&
+    next.closedId !== next.selected
       ? (view.queue.byId.get(next.selected)?.request?.id ?? null)
       : null
   return next.viewed === viewed ? next : { ...next, viewed }
@@ -79,6 +97,7 @@ export function createRuntimeInteractionsPageState(
     originId: null,
     history: false,
     selected: selectedId ?? null,
+    closedId: null,
     showList: !selectedId,
     twoPanes,
     routeId: selectedId,
@@ -92,7 +111,6 @@ export function createRuntimeInteractionsPageState(
   let current: PageView | undefined
   let observation: { view: PageView; binding: PageObservation } | undefined
   let generation = 0
-  let attached = false
   let registered: { view: PageView; id: string | null } | undefined
   let finishPending = false
   const listeners = new Set<() => void>()
@@ -128,6 +146,7 @@ export function createRuntimeInteractionsPageState(
         'interactions',
         'originId',
         'queue',
+        'hasHandledWork',
         'onComplete',
       ]
       if (observation && keys.every(key => observation!.view[key] === view[key]))
@@ -149,7 +168,7 @@ export function createRuntimeInteractionsPageState(
           state = getSnapshot()
           if (
             !view.active ||
-            !view.originId ||
+            !view.onComplete ||
             state.history ||
             state.selected ||
             !previous?.active ||
@@ -166,20 +185,18 @@ export function createRuntimeInteractionsPageState(
           synchronize()
           if (
             view.active &&
-            (!attached ||
-              !previous?.active ||
-              previous.interactions?.refresh !== view.interactions?.refresh)
+            (!previous?.active || previous.interactions?.refresh !== view.interactions?.refresh)
           )
             void view.interactions?.refresh()
           const interactions = view.interactions
+          // Failed reads retain pending rows. An unrelated source error must not
+          // block a completed queue once all reads and writes have settled.
           if (
             finishPending &&
             interactions &&
             !interactions.loading &&
             !interactions.busy.size &&
-            !interactions.projectIssues?.loading &&
-            !Object.keys(interactions.errors).length &&
-            !Object.values(interactions.projectIssues?.errors ?? {}).some(Boolean)
+            !interactions.projectIssues?.loading
           ) {
             queueMicrotask(() => {
               if (
@@ -190,16 +207,18 @@ export function createRuntimeInteractionsPageState(
                 !state.selected
               ) {
                 finishPending = false
-                view.onComplete()
+                view.onComplete?.()
               }
             })
           }
-          attached = true
           return () => {
             listeners.delete(listener)
             queueMicrotask(() => {
               if (listeners.size) return
-              attached = false
+              // A hidden Activity can detach without publishing an inactive view.
+              current = undefined
+              // Escape only closes the preview for this visit, even when the tab is retained.
+              if (state.closedId !== null) state = { ...state, closedId: null }
               generation++
               registered?.view.interactions?.registerView(registered.view.owner, null)
               registered = undefined
@@ -227,9 +246,10 @@ export function createRuntimeInteractionsPageState(
     failDismiss: () => change({ dismissFailed: true }),
     setHistory(history: boolean) {
       finishPending = false
-      change({ history, selected: null, nextId: null })
+      change({ history, selected: null, nextId: null, closedId: null })
     },
-    setSelected: (selected: string) => change({ selected, nextId: null }),
+    closePreview: (closedId: string) => change({ closedId }),
+    setSelected: (selected: string) => change({ selected, nextId: null, closedId: null }),
     setShowList(value: boolean) {
       change({ showList: value, focusListRequested: false })
     },

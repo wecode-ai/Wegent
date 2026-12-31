@@ -31,10 +31,7 @@ import { configuredWorkspacePath } from '@/lib/project-workspace'
 import { navigateTo } from '@/lib/navigation'
 import { cn } from '@/lib/utils'
 import { findWorkbenchDevice, getProjectDeviceId } from '@/lib/workbench-device'
-import {
-  workspaceOpenerErrorMessage,
-  workspaceOpenerShortcutErrorMessage,
-} from '@/lib/workspace-opener-errors'
+import { workspaceOpenerErrorMessage } from '@/lib/workspace-opener-errors'
 import {
   resolveWorkspaceOpener,
   setPreferredWorkspaceOpener,
@@ -115,7 +112,7 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
       (codeServerDevice && supportsLocalTerminalLaunch(codeServerDevice)))
   )
 
-  const openers = useLocalWorkspaceOpeners(localWorkspaceEnabled)
+  const openers = useLocalWorkspaceOpeners(localWorkspaceEnabled, t)
   const availableOpeners = useMemo(
     () =>
       localWorkspaceEnabled
@@ -126,14 +123,7 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
     [localWorkspaceEnabled, openers.data, openerDisplayPreferences]
   )
   const refreshLocalWorkspaceOpeners = openers.refresh
-  const openerLoadError = !localWorkspaceEnabled
-    ? null
-    : openers.status === 'error'
-      ? String(openers.error)
-      : workspaceOpenerShortcutErrorMessage(
-          openers.data?.find(opener => opener.shortcutError)?.shortcutError,
-          t
-        )
+  const openerLoadError = openers.errorMessage
   const handleChooseOther = async () => {
     const picked = await pickLocalWorkspaceOpenerExe()
     if (picked) {
@@ -282,13 +272,13 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
           )}
         </div>
       )}
-      {localWorkspaceEnabled && openerLoadError && (
+      {openerLoadError && (
         <div
           role="alert"
           data-testid="workspace-opener-load-error"
           className="flex max-w-72 items-center gap-1 text-xs text-destructive"
         >
-          <Tooltip label={openerLoadError ?? ''} onlyWhenTruncated="not-full">
+          <Tooltip label={openerLoadError} onlyWhenTruncated="not-full">
             <span className="min-w-0 truncate">{openerLoadError}</span>
           </Tooltip>
           <Tooltip

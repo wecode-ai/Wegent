@@ -35,6 +35,9 @@ while IFS= read -r line; do
     printf '}\n'
     continue
   fi
+  if [ "$method" = thread_delete ] && [ -f "$directory/thread_delete.error-after-first.json" ]; then
+    mv "$directory/thread_delete.error-after-first.json" "$error_file" || exit 1
+  fi
   notification_file="$directory/$method.notifications.jsonl"
   if [ -f "$notification_file" ]; then
     cat "$notification_file"

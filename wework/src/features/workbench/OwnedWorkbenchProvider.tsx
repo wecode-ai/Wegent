@@ -1,9 +1,10 @@
-import { ProjectBridge } from './ProjectControl'
+import { useStableEvent } from './useStableEvent'
 import { useProgramAccount } from '@/features/todo/programAccount'
 import { recoverPrograms } from '@/features/todo/programRecovery'
 import { useHarnessAppLaunchInput } from '@/features/harness-apps/useHarnessAppLaunchInput'
 import { NotificationTaskRegistryContext } from '@/features/notifications/NotificationTaskSourceContext'
 import { WorkbenchContextProviders } from './WorkbenchContextProviders'
+import { ActiveTaskNavigationContext } from './workbenchContexts'
 import {
   useWorkbenchServiceGraph,
   useWorkbenchPluginApis,
@@ -46,13 +47,20 @@ import { workspaceTargetDeviceId } from '@/lib/workspace-target'
 import { WORKBENCH_NEW_CHAT_REQUEST_EVENT } from '@/lib/workbenchComposerFocus'
 import { normalizeAiModelId } from '@/telemetry/modelCatalog'
 import type { LocalDeviceApp, PluginPathComponent, RuntimeTaskAddress, User } from '@/types/api'
-import { useCallback, useContext, useMemo, useState, useSyncExternalStore } from 'react'
+import {
+  useCallback,
+  useContext,
+  useImperativeHandle,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import {
   getProjectWorkPreferenceKey,
   resolveProjectWorkPreferenceScope,
 } from './projectWorkPreferences'
 import { findModelForSelection, modelSelectionFromRuntimeHandle } from './runtimeContextUsage'
-import { defaultNewChatModelSelection } from './runtimeModelSelection'
+import { defaultNewChatModelSelection, restoreSessionModelSelection } from './runtimeModelSelection'
 import { RuntimeTaskLifecycleStore, useRuntimeTaskSummaryResolver } from './runtimeTaskLifecycle'
 import { useBlankPaneModelSelection } from './useBlankPaneModelSelection'
 import { useRuntimeTaskModelSelection } from './useRuntimeTaskModelSelection'
@@ -179,6 +187,7 @@ export function OwnedWorkbenchProvider({
     draftStore,
     goalDraftActiveByScope,
     setGoalDraftActiveForScope,
+    moveGoalDraftToScope,
     initialStandaloneChatKey,
     persistStandaloneChatKey,
   } = useWorkspaceTabDraftInput(workspaceTabId, ownershipKey)
@@ -220,6 +229,9 @@ export function OwnedWorkbenchProvider({
     [cloudConnection, onStartupReadyChange, programAccount, resolvedServices, workbenchIdentity]
   )
   const observation = session.observe({
+    get dataRefresh() {
+      return dataRefresh
+    },
     services: resolvedServices,
     cloudConnected: cloudConnection.isConnected,
     notificationRegistry,
@@ -278,6 +290,8 @@ export function OwnedWorkbenchProvider({
       return listLocalApps
     },
   })
+  // Child leases follow the session. The provider subscription commits each new observation.
+  const retainOwner = useStableEvent(observation.retain, session)
   const { state, currentContextUsage, projectExecutionMode, projectWorktreeBranch } =
     useSyncExternalStore(
       observation.subscribe,
@@ -386,7 +400,9 @@ export function OwnedWorkbenchProvider({
     setTrialPluginAppByScope,
   })
   const applyQueuedPluginTrialToFreshChat = useApplyQueuedPluginTrialToFreshChat({
-    state,
+    getSnapshot: stateSource.getSnapshot,
+    draftStore,
+    resumeTrials: session.consumeQueuedPluginTrial,
     ownershipKey,
     dispatch,
     user,
@@ -394,7 +410,9 @@ export function OwnedWorkbenchProvider({
   })
   const consumeQueuedPluginTrial = useConsumeQueuedPluginTrial({
     applyQueuedPluginTrialToFreshChat,
-    state,
+    getSnapshot: stateSource.getSnapshot,
+    draftStore,
+    resumeTrials: session.consumeQueuedPluginTrial,
     applyQueuedPluginTrial,
     dispatch,
     user,
@@ -435,19 +453,32 @@ export function OwnedWorkbenchProvider({
       : null
     return selection ? fixedProjectModelSelection(selection) : null
   }, [state.currentProject, state.currentRuntimeTask, state.runtimeWork])
-  const savedTaskModelSelection = resolveRuntimeTaskSummary(
-    state.currentRuntimeTask
-  )?.modelSelection
+  const savedTask = resolveRuntimeTaskSummary(state.currentRuntimeTask)
+  const savedTaskModelSelection = savedTask?.modelSelection
+  const taskHandle = savedTask?.runtimeHandle ?? state.currentRuntimeTask?.runtimeHandle
+  const savedProfile = taskHandle?.runtimePermissionProfile
+  const savedClaudeMode = taskHandle?.claudePermissionMode
   const modelSelectionConfig = useMemo(() => {
     if (state.currentRuntimeTask) {
-      return (
+      // Seed the automatic cache with session permissions before the picker
+      // can treat restored model options as a new user selection.
+      return restoreSessionModelSelection(
         savedTaskModelSelection ??
-        modelSelectionFromRuntimeHandle(state.currentRuntimeTask.runtimeHandle) ??
-        null
+          modelSelectionFromRuntimeHandle(state.currentRuntimeTask.runtimeHandle) ??
+          null,
+        savedProfile,
+        savedClaudeMode
       )
     }
     return projectModelSelection ?? getNewChatModelSelection(currentUser) ?? null
-  }, [currentUser, projectModelSelection, savedTaskModelSelection, state.currentRuntimeTask])
+  }, [
+    currentUser,
+    projectModelSelection,
+    savedTaskModelSelection,
+    savedProfile,
+    savedClaudeMode,
+    state.currentRuntimeTask,
+  ])
   const defaultModelSelectionConfig = defaultNewChatModelSelection
   const persistNewChatModelSelection = usePersistNewChatModelSelection({
     latestUserPreferencesRef,
@@ -602,6 +633,7 @@ export function OwnedWorkbenchProvider({
     updateRuntimeProject,
     markRuntimeTasksArchived: markRuntimeTasksArchivedInView,
     markRuntimeProjectRemoved,
+    dataRefresh,
     refreshWorkLists,
     refreshRuntimeTask,
     refreshDevices,
@@ -889,6 +921,7 @@ export function OwnedWorkbenchProvider({
     goalDraftActiveByScope,
     personalHomeTaskDraftStore,
     setGoalDraftActiveForScope,
+    moveGoalDraftToScope,
     models: conversationModels,
     activeModelDeviceId,
     modelProviderInstances: modelSelection.providerInstances,
@@ -901,7 +934,7 @@ export function OwnedWorkbenchProvider({
     supportsModelProviderSwitch,
     selectedModelOptions: modelSelection.selectedModelOptions,
     selectionRevision: modelSelection.selectionRevision,
-    modelSelectionDiagnostics: modelSelection.modelSelectionDiagnostics,
+    getModelSelectionDiagnostics: modelSelection.getModelSelectionDiagnostics,
     isModelCatalogReady: modelSelection.isCatalogReady,
     isModelSelectionReady: modelSelection.isSelectionReady && modelSelection.selectedModelAvailable,
     onModelSelectorOpenChange: handleModelSelectorOpenChange,
@@ -947,6 +980,7 @@ export function OwnedWorkbenchProvider({
     handleFileSelectForScope: attachmentSelection.handleFileSelectForScope,
     addExistingAttachment: attachmentSelection.addExistingAttachment,
     addExistingAttachmentForScope: attachmentSelection.addExistingAttachmentForScope,
+    mergeAttachmentsForScope: attachmentSelection.mergeAttachmentsForScope,
     replaceImageAttachmentForScope: attachmentSelection.replaceImageAttachmentForScope,
     getAttachment: attachmentSelection.getAttachment,
     getAttachmentForScope: attachmentSelection.getAttachmentForScope,
@@ -971,6 +1005,8 @@ export function OwnedWorkbenchProvider({
     () => createWorkbenchPaneActions(session.operations),
     [session.operations]
   )
+  const taskNavigation = useContext(ActiveTaskNavigationContext)
+  useImperativeHandle(taskRouteActive ? taskNavigation : null, () => paneActions, [paneActions])
   const paneValue: WorkbenchPaneContextValue = useWorkbenchPaneValue({
     ...paneActions,
     workspaceTabId,
@@ -1070,15 +1106,15 @@ export function OwnedWorkbenchProvider({
   }
   return (
     <WorkbenchContextProviders
+      syncRuntimeTaskLifecycle={syncRuntimeTaskLifecycle}
       value={value}
-      retainOwner={observation.retain}
+      retainOwner={retainOwner}
       publishTaskReminders={session.publishTaskReminders}
       paneValue={paneValue}
       sharedLifecycleStore={sharedLifecycleStore}
       lifecycleStore={lifecycleStore}
       refreshDevicesAfterRestart={session.operations.refreshDevicesAfterRestart}
     >
-      {syncRuntimeTaskLifecycle && <ProjectBridge />}
       {children}
     </WorkbenchContextProviders>
   )

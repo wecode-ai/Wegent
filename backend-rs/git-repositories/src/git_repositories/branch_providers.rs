@@ -9,6 +9,8 @@
 //! page the provider's branch list and map it into `app.schemas.github.Branch`
 //! rows. Unlike `get_repositories`, no Redis cache is involved.
 
+use std::time::{Duration, Instant};
+
 use brz_http::{Client, RequestBuilder};
 use serde_json::Value;
 
@@ -63,24 +65,47 @@ pub(crate) async fn get_branches(
         // an unknown type never matches and the route answers `[]`.
         return Ok(Vec::new());
     };
+    let started = (provider == Provider::Gitlab).then(Instant::now);
     let entries = resolve_gitlab_entries(resolver, git_info, provider).await;
-    for entry in entries {
-        if !domains_match(&entry.git_domain, git_domain) {
-            continue;
+    let timings = started.map(|start| (start, Instant::now()));
+    let mut pages = GitlabPageStats::default();
+    let result = match entries
+        .into_iter()
+        .find(|entry| domains_match(&entry.git_domain, git_domain))
+    {
+        Some(entry) => {
+            provider
+                .get_branches(client, &entry, repo_name, git_domain, &mut pages)
+                .await
         }
-        return match provider
-            .get_branches(client, &entry, repo_name, git_domain)
-            .await
-        {
-            Ok(branches) => Ok(branches),
-            Err(error) => Err(format!(
-                "Error getting branches from {}: {}",
-                kind,
-                error.message()
-            )),
-        };
+        None => Ok(Vec::new()),
+    };
+    if let Some((start, resolved)) = timings {
+        let finished = Instant::now();
+        // Match the Breeze HTTP server's slow request threshold.
+        if finished - start >= Duration::from_secs(3) {
+            let request_id =
+                wegent_http_compat::fallback::request_log_context().and_then(|(_, id)| id);
+            tracing::warn!(
+                request_id = request_id.as_deref(),
+                total_ms = (finished - start).as_millis(),
+                credentials_ms = (resolved - start).as_millis(),
+                pagination_ms = (finished - resolved).as_millis(),
+                page_requests = pages.requests,
+                auth_retries = pages.auth_retries,
+                branches = result.as_ref().ok().map(Vec::len),
+                failed = result.is_err(),
+                "slow GitLab branch listing"
+            );
+        }
     }
-    Ok(Vec::new())
+    result.map_err(|error| format!("Error getting branches from {}: {}", kind, error.message()))
+}
+
+#[derive(Default)]
+struct GitlabPageStats {
+    requests: u32,
+    auth_retries: u32,
 }
 
 /// `_resolve_tokens_for_user` over this provider's entries: every stored
@@ -119,13 +144,13 @@ pub fn domains_match(left: &str, right: &str) -> bool {
 }
 
 /// `shared.utils.url_util.normalize_domain`.
-fn normalize_domain(domain: &str) -> String {
+fn normalize_domain(domain: &str) -> &str {
     let domain = domain.trim();
     let domain = domain
         .strip_prefix("http://")
         .or_else(|| domain.strip_prefix("https://"))
         .unwrap_or(domain);
-    domain.trim_end_matches('/').to_string()
+    domain.trim_end_matches('/')
 }
 
 /// One `git_info` entry as the provider's `_get_git_infos` renders it: the
@@ -168,6 +193,7 @@ impl Provider {
         entry: &BranchEntry,
         repo_name: &str,
         git_domain: &str,
+        pages: &mut GitlabPageStats,
     ) -> Result<Vec<Branch>, BranchError> {
         // `_pick_git_info`'s exact-domain filter: the provider re-selects the
         // entry with `e.get("git_domain") == git_domain` (no normalization),
@@ -180,7 +206,7 @@ impl Provider {
             ));
         }
         match self {
-            Provider::Gitlab => gitlab_branches(client, entry, repo_name).await,
+            Provider::Gitlab => gitlab_branches(client, entry, repo_name, pages).await,
             Provider::Github | Provider::Gitee | Provider::Gitea => {
                 flat_branches(client, self, entry, repo_name).await
             }
@@ -306,6 +332,7 @@ async fn gitlab_branches(
     client: &Client,
     entry: &BranchEntry,
     repo_name: &str,
+    pages: &mut GitlabPageStats,
 ) -> Result<Vec<Branch>, BranchError> {
     if entry.git_token.is_empty() {
         return Err(BranchError::new(
@@ -329,7 +356,7 @@ async fn gitlab_branches(
             .header("authorization", format!("Bearer {}", entry.git_token))
             .header("accept", "application/json")
             .query(&query);
-        match send_gitlab_page(client, &url, &query, bearer, &entry.git_token).await? {
+        match send_gitlab_page(client, &url, &query, bearer, &entry.git_token, pages).await? {
             Some(items) if items.is_empty() => break,
             Some(items) => {
                 all.extend(items);
@@ -363,7 +390,9 @@ async fn send_gitlab_page(
     query: &[(String, String); 2],
     bearer: RequestBuilder,
     token: &str,
+    pages: &mut GitlabPageStats,
 ) -> Result<Option<Vec<Value>>, BranchError> {
+    pages.requests += 1;
     let response = bearer.send().await.map_err(|_| gitlab_request_error())?;
     let status = response.status().as_u16();
     if status == 404 {
@@ -377,6 +406,7 @@ async fn send_gitlab_page(
             .header("private-token", token)
             .header("accept", "application/json")
             .query(query);
+        pages.auth_retries += 1;
         let response = private.send().await.map_err(|_| gitlab_request_error())?;
         let status = response.status().as_u16();
         if status == 404 {

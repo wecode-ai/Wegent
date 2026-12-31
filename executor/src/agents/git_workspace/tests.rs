@@ -61,10 +61,7 @@ pub(super) fn create_local_repository(
 #[test]
 fn clones_and_reuses_repositories_beyond_windows_max_path() {
     let _lock = crate::test_env::lock();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = crate::test_env::runtime();
     runtime.block_on(async {
         let directory = tempfile::tempdir().unwrap();
         let source = create_local_repository(directory.path(), "source", "fixture.txt", "fixture");

@@ -20,10 +20,10 @@ use super::runner_annotation::{
 };
 use crate::board_snapshot::permissions::project_agent_grant;
 use crate::board_snapshot::repository::{
-    BoardSnapshotRepository, ProjectAccess, datetime_is_unset, has_permission,
+    BoardSnapshotRepository, ProjectMetadata, datetime_is_unset, has_permission, role_by_priority,
 };
 use crate::cloud_projects::LOOP_ITEMS_COLUMNS;
-use crate::cloud_projects::members::workspace_kind;
+use crate::cloud_projects::members::WorkspaceRef;
 
 pub(super) async fn eligible_runner<M: Mysql>(
     mysql: &M,
@@ -176,26 +176,56 @@ impl RunnerPredicate {
 pub(super) struct ExecutionGrant {
     role: String,
     default_issue_security: &'static str,
-    pub(super) workspace_id: Option<i64>,
+    pub(super) workspace: WorkspaceRef,
     pub(super) membership_mode: String,
     revoked_devices: BTreeSet<i64>,
 }
 
-impl From<ProjectAccess> for ExecutionGrant {
-    fn from(access: ProjectAccess) -> Self {
+impl ExecutionGrant {
+    fn new(role: String, workspace: WorkspaceRef, metadata: Option<Json<ProjectMetadata>>) -> Self {
         Self {
-            role: access.role,
-            default_issue_security: access.project.default_issue_security(),
-            workspace_id: access.workspace_id,
-            membership_mode: access.project.membership_mode().to_owned(),
-            revoked_devices: access
-                .project
-                .metadata
+            role,
+            workspace,
+            default_issue_security: ProjectMetadata::issue_security(&metadata),
+            membership_mode: ProjectMetadata::membership_mode(&metadata).to_owned(),
+            revoked_devices: metadata
                 .and_then(|m| m.0.legacy_device_revocations)
                 .unwrap_or_default()
                 .into_iter()
                 .collect(),
         }
+    }
+
+    /// The sweep consumes the effective role, never its provenance. Reuse the
+    /// active parent for this execution only, keeping each grant check fresh.
+    async fn for_sweep(
+        mysql: &impl Mysql,
+        project_id: i64,
+        user_id: i32,
+    ) -> MysqlResult<Option<Self>> {
+        #[derive(FromMysqlRow)]
+        struct Grant {
+            workspace_id: i64,
+            workspace_owner: i32,
+            workspace_kind: String,
+            priority: i64,
+            metadata: Option<Json<ProjectMetadata>>,
+        }
+
+        let sql = crate::cloud_projects::sweep_access_statement(user_id, project_id);
+        let Some(row): Option<Grant> = mysql.fetch_optional(sql, ()).await? else {
+            return Ok(None);
+        };
+        let workspace = WorkspaceRef::Joined {
+            id: row.workspace_id,
+            owner: row.workspace_owner,
+            valid_kind: row.workspace_kind == "CollaborationWorkspace",
+        };
+        Ok(Some(Self::new(
+            role_by_priority(row.priority)?,
+            workspace,
+            row.metadata,
+        )))
     }
 }
 
@@ -207,11 +237,15 @@ pub(super) struct RevocationChecks<'a> {
     pub(super) devices: super::revocation::DeviceChecks,
 }
 
-#[derive(Clone, Copy)]
 pub(super) enum IssueSource<'a> {
     Revocation(&'a super::revocation::AuthorityBatch),
     Queue(Option<&'a HashMap<String, IssueMeta>>),
-    Sweep(&'a dyn super::SweepAuthority),
+    Discovery(&'a dyn super::SweepAuthority),
+    Sweep(
+        &'a dyn super::SweepAuthority,
+        &'a mut super::revocation::SweepRows<IssueMeta>,
+        &'a mut super::revocation::SweepRows<ChatAgentRow>,
+    ),
 }
 
 #[derive(Clone, Copy)]
@@ -233,9 +267,10 @@ pub(super) async fn check_execution<M: Mysql>(
         return Ok(Some("not_accessible"));
     };
     let repository = BoardSnapshotRepository::new(mysql);
-    // `collaboration_permission_service.check(..., "execute", ...)`: the point
-    // access query plus permission sources.
     let check_role = || async {
+        if matches!(issues, IssueSource::Sweep(..)) {
+            return ExecutionGrant::for_sweep(mysql, project_id, execution.assigner_user_id).await;
+        }
         let result = match viewer_id {
             Some(viewer) => {
                 repository
@@ -248,7 +283,9 @@ pub(super) async fn check_execution<M: Mysql>(
                     .await
             }
         };
-        result.map(|access| access.map(ExecutionGrant::from))
+        result.map(|access| {
+            access.map(|a| ExecutionGrant::new(a.role, a.workspace_id.into(), a.project.metadata))
+        })
     };
     let retained_agent = batch.as_ref().and_then(|checks| checks.agent);
     let current;
@@ -273,20 +310,31 @@ pub(super) async fn check_execution<M: Mysql>(
     // The queue consumer owns a fresh session. Permission and issue scope
     // each load their own entity when there is no retained queue view.
     let fresh;
-    let issue = if let IssueSource::Revocation(batch) = issues {
-        batch.issues.get(&execution.loop_item_id)
-    } else if let IssueSource::Queue(Some(issues)) = issues {
-        issues.get(&execution.loop_item_id)
-    } else {
-        use super::queue_targets::load_issue;
-        // The sweep and project writer already hold the project in this transaction.
-        if matches!(issues, IssueSource::Queue(_))
-            && repository.project_entity(project_id).await?.is_none()
-        {
-            return Ok(Some("issue_or_resource_unavailable"));
+    let mut sweep_agents = None;
+    let mut sweep = None;
+    let mut writer = None;
+    let issue = match issues {
+        IssueSource::Revocation(batch) => {
+            writer = Some(batch);
+            batch.issues.get(&execution.loop_item_id)
         }
-        fresh = load_issue(mysql, &execution.loop_item_id).await?;
-        fresh.as_ref()
+        IssueSource::Queue(Some(issues)) => issues.get(&execution.loop_item_id),
+        IssueSource::Sweep(authority, rows, agents) => {
+            sweep = Some(authority);
+            sweep_agents = Some(agents);
+            let id = &execution.loop_item_id;
+            rows.resolve(id, super::queue_targets::load_issue(mysql, id))
+                .await?
+        }
+        source @ (IssueSource::Discovery(_) | IssueSource::Queue(None)) => {
+            if let IssueSource::Discovery(authority) = source {
+                sweep = Some(authority);
+            } else if repository.project_entity(project_id).await?.is_none() {
+                return Ok(Some("issue_or_resource_unavailable"));
+            }
+            fresh = super::queue_targets::load_issue(mysql, &execution.loop_item_id).await?;
+            fresh.as_ref()
+        }
     };
     let Some(issue) = issue else {
         return Ok(Some("issue_or_resource_unavailable"));
@@ -300,9 +348,9 @@ pub(super) async fn check_execution<M: Mysql>(
         .unwrap_or(read_access.default_issue_security);
     if !has_permission(&read_access.role, "Maintainer")
         && security == "related"
-        && !match issues {
-            IssueSource::Revocation(batch) => batch.related(mysql, execution).await?,
-            _ => {
+        && !match writer {
+            Some(batch) => batch.related(mysql, execution).await?,
+            None => {
                 crate::loop_tasks::loop_repository::is_related_item_on(
                     &mut &*mysql,
                     &execution.loop_item_id,
@@ -316,10 +364,7 @@ pub(super) async fn check_execution<M: Mysql>(
     }
     let agents = AgentReads {
         retained: retained_agent,
-        sweep: match issues {
-            IssueSource::Sweep(authority) => Some(authority),
-            IssueSource::Queue(_) | IssueSource::Revocation(_) => None,
-        },
+        sweep,
     };
     if !super::runner_group_authority::require_current_group(
         mysql,
@@ -329,6 +374,7 @@ pub(super) async fn check_execution<M: Mysql>(
         read_access,
         project_id,
         agents,
+        sweep_agents.as_deref_mut(),
         for_comment,
     )
     .await?
@@ -341,8 +387,10 @@ pub(super) async fn check_execution<M: Mysql>(
         None
     } else if let Some(agent) = retained_agent.filter(|a| a.id == id) {
         Some(agent)
-    } else if let IssueSource::Revocation(batch) = issues {
+    } else if let Some(batch) = writer {
         batch.agents.get(id)
+    } else if let Some(rows) = sweep_agents {
+        rows.resolve(id, chat_agent_by_id(mysql, id)).await?
     } else {
         fresh_agent = chat_agent_by_id(mysql, id).await?;
         fresh_agent.as_ref()
@@ -351,7 +399,7 @@ pub(super) async fn check_execution<M: Mysql>(
         mysql,
         redis,
         execution,
-        read_access.workspace_id,
+        read_access.workspace,
         id,
         execution.team_id,
         AgentReads {
@@ -420,7 +468,7 @@ pub(super) async fn require_agent_use<M: Mysql>(
     mysql: &M,
     redis: Option<&brz_redis::RedisService>,
     execution: &QueueExecution,
-    workspace_id: Option<i64>,
+    workspace_id: WorkspaceRef,
     agent_id: &str,
     mut team_id: Option<i64>,
     reads: AgentReads<'_>,
@@ -513,6 +561,12 @@ async fn active_runtime_profile(mysql: &impl Mysql, id: &str) -> MysqlResult<boo
     Ok(profile.is_some_and(|row| row.status == "active" && datetime_is_unset(row.deleted_at)))
 }
 
+pub(super) const AGENT_COLUMNS: &str =
+    "id AS loop_items_id, cloud_project_id AS loop_items_cloud_project_id,
+    status AS loop_items_status, created_by_user_id AS loop_items_created_by_user_id,
+    deleted_at AS loop_items_deleted_at, metadata AS loop_items_metadata, name AS loop_items_name,
+    title AS loop_items_title";
+
 /// `ProjectChatAgent.get`: the labeled `chat_agent` entity read.
 pub(crate) async fn chat_agent_by_id<M: Mysql>(
     mysql: &M,
@@ -520,7 +574,7 @@ pub(crate) async fn chat_agent_by_id<M: Mysql>(
 ) -> MysqlResult<Option<ChatAgentRow>> {
     let agent_id = agent_id.replace('\\', "\\\\").replace('\'', "''");
     let sql = format!(
-        "SELECT {LOOP_ITEMS_COLUMNS} \nFROM loop_items \n\
+        "SELECT {AGENT_COLUMNS} \nFROM loop_items \n\
          WHERE loop_items.id = '{agent_id}' AND loop_items.resource_type IN ('chat_agent')"
     );
     mysql.fetch_optional(sql, ()).await
@@ -535,7 +589,7 @@ pub(crate) struct AuthorizedAgent {
 pub(crate) async fn require_project_agent(
     mysql: &impl Mysql,
     project_id: &str,
-    workspace_id: Option<i64>,
+    workspace_id: impl Into<WorkspaceRef>,
     agent: &ChatAgentRow,
     user_id: i32,
 ) -> MysqlResult<Option<AuthorizedAgent>> {
@@ -558,13 +612,10 @@ pub(crate) async fn require_project_agent(
         };
         return Ok(Some(AuthorizedAgent { team: Some(team) }));
     } else {
-        let Some(workspace) = workspace_kind(mysql, workspace_id).await? else {
+        let Some((workspace, _)) = workspace_id.into().active(&mut &*mysql).await? else {
             return Ok(None);
         };
-        if workspace.kind != "CollaborationWorkspace" || !workspace.is_active {
-            return Ok(None);
-        }
-        let grant = project_agent_grant(mysql, workspace.id, &agent.id).await?;
+        let grant = project_agent_grant(mysql, workspace, &agent.id).await?;
         let allowed = grant.as_ref().map_or_else(
             || !truthy(&metadata["authorization_version"]),
             |grant| {
@@ -744,8 +795,7 @@ fn original_session(execution: &QueueExecution) -> bool {
         && execution.runtime_request["newSession"] == Value::Bool(false)
 }
 
-/// An unavailable historical device requires explicit repair. Treating it
-/// as an unbound issue would allow a different device to claim the work.
+/// Malformed explicit bindings must never make an Issue claimable elsewhere.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum IssueBinding {
     Unbound,
@@ -753,102 +803,29 @@ pub(super) enum IssueBinding {
     Unavailable,
 }
 
-/// `issue_binding`: the issue's explicit runner binding, else the unambiguous
-/// historical device.
 pub(super) async fn issue_binding(
     mysql: &impl Mysql,
     loop_item_id: &str,
     issues: Option<&HashMap<String, IssueMeta>>,
 ) -> MysqlResult<IssueBinding> {
-    let metadata = match issues {
-        Some(items) => items.get(loop_item_id).map(|i| i.metadata.clone()),
-        None => super::queue_targets::load_issue(mysql, loop_item_id)
-            .await?
-            .map(|i| i.metadata),
-    }
-    .unwrap_or_default();
-    if truthy(&metadata["runner_binding_conflict"]) {
-        return Ok(IssueBinding::Unavailable);
-    }
-    if !metadata["runner_binding"].is_null() {
-        return Ok(integer(&metadata["runner_binding"]["environment_id"])
-            .filter(|value| *value > 0)
-            .map(|id| IssueBinding::Device(id.to_string()))
-            .unwrap_or(IssueBinding::Unavailable));
-    }
-    historical_issue_binding(mysql, loop_item_id).await
-}
-
-/// `historical_issue_binding`: the distinct prior runner identities, resolved
-/// to one device id.
-async fn historical_issue_binding(
-    mysql: &impl Mysql,
-    loop_item_id: &str,
-) -> MysqlResult<IssueBinding> {
-    #[derive(FromMysqlRow)]
-    struct ExecutionHistory {
-        #[mysql(rename = "loop_item_executions_executor_owner_user_id")]
-        owner_id: Option<i64>,
-        #[mysql(rename = "loop_item_executions_runtime_device_id")]
-        alias: String,
-    }
-    #[derive(FromMysqlRow)]
-    struct ItemHistory {
-        #[mysql(rename = "loop_items_task_user_id")]
-        owner_id: Option<i64>,
-        #[mysql(rename = "loop_items_device_id")]
-        alias: String,
-    }
-    let issue = wegent_backend_persistence::sql_support::quote_sql_literal(loop_item_id);
-    let executions: Vec<ExecutionHistory> = mysql
-        .fetch_all(
-            format!(
-                "SELECT DISTINCT loop_item_executions.executor_owner_user_id AS \
-                 loop_item_executions_executor_owner_user_id, \
-                 loop_item_executions.runtime_device_id AS \
-                 loop_item_executions_runtime_device_id \nFROM loop_item_executions \n\
-                 WHERE loop_item_executions.loop_item_id = {issue} \
-                 AND loop_item_executions.runtime_device_id != ''"
-            ),
-            (),
-        )
-        .await?;
-    let items: Vec<ItemHistory> = mysql
-        .fetch_all(
-            format!(
-                "SELECT DISTINCT loop_items.task_user_id AS loop_items_task_user_id, \
-                 loop_items.device_id AS loop_items_device_id \nFROM loop_items \n\
-                 WHERE loop_items.loop_item_id = {issue} \
-                 AND loop_items.device_id IS NOT NULL AND loop_items.device_id != '' \
-                 AND loop_items.resource_type IN ('execution')"
-            ),
-            (),
-        )
-        .await?;
-    let mut resolved = None;
-    let mut conflict = false;
-    for (owner_id, alias) in executions
-        .into_iter()
-        .map(|row| (row.owner_id, row.alias))
-        .chain(items.into_iter().map(|row| (row.owner_id, row.alias)))
-    {
-        let device =
-            resolve_owned_device_alias(mysql, owner_id.unwrap_or_default(), &alias).await?;
-        if let Some(device) = device {
-            conflict |= resolved
-                .replace(device.id)
-                .is_some_and(|prior| prior != device.id);
-        } else {
-            conflict = true;
+    let loaded;
+    let issue = match issues {
+        Some(items) => items.get(loop_item_id),
+        None => {
+            loaded = super::queue_targets::load_issue(mysql, loop_item_id).await?;
+            loaded.as_ref()
         }
-    }
-    Ok(if conflict {
-        IssueBinding::Unavailable
-    } else if let Some(id) = resolved {
-        IssueBinding::Device(id.to_string())
-    } else {
-        IssueBinding::Unbound
-    })
+    };
+    let Some(issue) = issue else {
+        return Ok(IssueBinding::Unavailable);
+    };
+    Ok(
+        match crate::project_runner_recovery::issue_binding(&issue.metadata) {
+            Ok(Some(id)) => IssueBinding::Device(id),
+            Ok(None) => IssueBinding::Unbound,
+            Err(_) => IssueBinding::Unavailable,
+        },
+    )
 }
 
 /// `permits_runner_recovery`: a persisted recovery source may claim when no
@@ -944,7 +921,7 @@ async fn execution_device_authorized(
         .permits(
             mysql,
             project,
-            access.workspace_id,
+            access.workspace.id(),
             &access.revoked_devices,
             agent,
             id,

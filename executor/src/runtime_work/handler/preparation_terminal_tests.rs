@@ -183,7 +183,7 @@ fn control_launch_uses_the_connection_that_authorized_the_queued_turn() {
         ..Default::default()
     });
 
-    handler.apply_backend_connection_with_snapshot(&mut request, pinned, true);
+    RuntimeWorkRpcHandler::apply_backend_connection_with_snapshot(&mut request, pinned, true);
 
     assert_eq!(
         request.backend_url.as_deref(),

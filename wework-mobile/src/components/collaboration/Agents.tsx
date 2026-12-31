@@ -18,18 +18,25 @@ const scopes = [
 ] as const
 
 export function Agents({
+  visible,
   query,
   navigation,
   toolbar,
   bottomInset,
 }: {
+  visible: boolean
   query: string
   navigation: Navigation
   toolbar: React.ReactNode
   bottomInset: number
 }) {
-  const { service, userId, onLogin } = useCollaboration()
-  const state = useResource(service.agents, !!service.personal)
+  const { service, userId, onLogin, cloudReady } = useCollaboration()
+  // Keep the subscription across tab switches, but defer reconnect until visible.
+  const [observed, setObserved] = useState<typeof service.agents>()
+  const watching = cloudReady && (visible || observed === service.agents)
+  const resource = watching ? service.agents : undefined
+  if (observed !== resource) setObserved(resource)
+  const state = useResource(service.agents, watching)
   const [scope, setScope] = useState<(typeof scopes)[number][0]>('all')
   const { sub, colors, accent } = usePalette()
   const market = useMemo(
@@ -55,6 +62,15 @@ export function Agents({
       )}
     </>
   )
+  if (service.personal && !cloudReady)
+    return (
+      <View style={styles.page}>
+        {header}
+        <View style={{ paddingTop: top }}>
+          <Hint text="云端连接恢复后可查看智能体" />
+        </View>
+      </View>
+    )
   if (!service.personal)
     return (
       <View style={styles.page}>

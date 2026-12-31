@@ -44,7 +44,7 @@ use super::model_config::{
 use super::preflight;
 use super::resolution::{
     INVALID_MODEL_BINDING, KindRow, ModelResolutionError, flat_model_config_error,
-    resolve_model_for_bot_with_override, resolve_model_name,
+    request_model_name, resolve_model_for_bot_with_override,
 };
 use super::shell::{resolve_shell, shell_info};
 use super::skill_generation;
@@ -401,9 +401,22 @@ pub async fn build_execution_request(
     input: &BuildExecutionRequestInput<'_>,
     preload_skills: &[String],
     generation: Option<&Value>,
+    created_git_repository: Option<&Value>,
 ) -> Result<ExecutionRequest, FastApiError> {
     let requested: Vec<Value> = preload_skills.iter().cloned().map(Value::String).collect();
-    let request = build_request(state, input, false, &requested, generation, None).await?;
+    let request = build_request_with_runtime(
+        state,
+        input,
+        false,
+        &requested,
+        generation,
+        ExecutionOverrides {
+            created_git_repository,
+            include_coordinate_members: true,
+            ..Default::default()
+        },
+    )
+    .await?;
     if generation.is_some()
         && super::model_config::media_model_type(&request.model_config["modelType"]).is_none()
     {

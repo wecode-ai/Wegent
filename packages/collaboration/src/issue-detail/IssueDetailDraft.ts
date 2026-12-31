@@ -143,6 +143,7 @@ export function issueCreationAssignment(
 }
 
 function equalTags(left: string[], right: string[]): boolean {
+  if (left === right) return true
   return left.length === right.length && left.every((tag, index) => tag === right[index])
 }
 
@@ -232,22 +233,23 @@ function createIssueDraftState<TWorkflow>(
       cached.draft.description !==
         (options.normalizeDescription ?? identityDescription)(cached.source.description ?? ''))
   )
-  const dirty = () => {
-    const source = options.source ? from(options.source) : initialDraft
-    const title = options.source ? draft.title.trim() : draft.title
-    return (
-      title !== source.title ||
-      draft.description !== source.description ||
-      draft.status !== source.status ||
-      draft.priority !== source.priority ||
-      draft.parentId !== source.parentId ||
-      draft.startDate !== source.startDate ||
-      draft.dueDate !== source.dueDate ||
-      !equalTags(draft.tags, source.tags) ||
-      draft.assigneeTarget !== source.assigneeTarget ||
-      JSON.stringify(draft.workflow) !== JSON.stringify(source.workflow)
-    )
-  }
+  const differsFrom = (source: IssueDetailDraftValue<TWorkflow>, title = draft.title) =>
+    title !== source.title ||
+    draft.description !== source.description ||
+    draft.status !== source.status ||
+    draft.priority !== source.priority ||
+    draft.parentId !== source.parentId ||
+    draft.startDate !== source.startDate ||
+    draft.dueDate !== source.dueDate ||
+    !equalTags(draft.tags, source.tags) ||
+    draft.assigneeTarget !== source.assigneeTarget ||
+    (draft.workflow !== source.workflow &&
+      JSON.stringify(draft.workflow) !== JSON.stringify(source.workflow))
+  // Saving trims a title, but reopening an editor must restore exactly what was typed.
+  const dirty = () =>
+    options.source
+      ? differsFrom(from(options.source), draft.title.trim())
+      : differsFrom(initialDraft)
   let snapshot = { draft, dirty: dirty(), restoredContentDirty }
   const listeners = new Set<() => void>()
   let stored: string | null | undefined
@@ -281,9 +283,10 @@ function createIssueDraftState<TWorkflow>(
         else localStorage.setItem(options.storage.key, value)
       }
     }
-    if (!cacheKey || !cache || !baseline) return
-    if (JSON.stringify(baselineDraft) === JSON.stringify(draft)) cache.delete(cacheKey)
-    else cache.set(cacheKey, { source: baseline, draft, descriptionBase } as CachedIssueDraft)
+    if (!cacheKey || !cache || !baseline || !baselineDraft || snapshot.draft === draft) return
+    if (differsFrom(baselineDraft))
+      cache.set(cacheKey, { source: baseline, draft, descriptionBase })
+    else cache.delete(cacheKey)
   }
   const publish = () => {
     const nextDirty = dirty()

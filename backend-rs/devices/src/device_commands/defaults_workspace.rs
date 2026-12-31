@@ -26,6 +26,15 @@ pub(super) fn lookup(key: &str) -> Option<DeviceCommandSpec> {
             command: r#"sh -c 'case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) cygpath -w "$HOME" ;; * ) printf "%s\n" "$HOME" ;; esac'"#,
             post_processor: None,
         }),
+        // Return the home and the Docker entrypoint's volume marker in one
+        // request. Never read the identity or accept a caller-provided path.
+        "project_home" => Some(DeviceCommandSpec {
+            command: r#"sh -c 'test -n "$HOME" || exit 1
+if [ -f "$HOME/.wegent/.executor-home-id" ]; then printf "docker:%s" "$HOME"
+else printf "process:"; case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) cygpath -w "$HOME" ;; *) printf "%s" "$HOME" ;; esac
+fi'"#,
+            post_processor: None,
+        }),
         "project_workspace_root" => Some(DeviceCommandSpec {
             command: r#"sh -c 'printf %s "${WEGENT_EXECUTOR_PROJECTS_DIR:-${WECODE_HOME:-$HOME/.wecode}/wegent-executor/workspace/projects}"'"#,
             post_processor: None,

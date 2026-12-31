@@ -21,7 +21,8 @@ import type { WorkbenchMessage } from '@/types/workbench'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { RuntimeTaskAddress } from '@/types/api'
 import { setEmbeddedBrowserActiveTab } from '@/lib/embedded-browser'
-import { invokeDesktopHost } from '@/api/dsh/desktopHost'
+import type { BrowserOpenTarget } from '../../../electron/src/shared/browser-open-target'
+import { reportRendererReady } from '@/desktop/rendererStartup'
 import { getDesktopWindowLabel, isElectronRuntime } from '@/lib/runtime-environment'
 import { resolveLocalWorkbenchDeviceId } from '@/lib/workbench-device'
 import {
@@ -75,6 +76,7 @@ export interface DesktopPaneWorkspaceInput
   rightPanelSessionKey: string
   startupSurfaceReady: boolean
   startupSurfaceSource: string
+  observeQuestion?: () => () => void
   paneMessages: WorkbenchMessage[]
   activeBottomPanelContext: BottomPanelRenderContext
   environmentInfoDocked: boolean
@@ -86,7 +88,7 @@ export interface DesktopPaneWorkspaceInput
 }
 interface PaneAccountOwner {
   ownershipKey: string
-  sessions: Map<string, { retire(releaseResources: boolean): void }>
+  sessions: Map<string, { retire(replacement?: DesktopPaneWorkspaceState): void }>
 }
 const paneAccountOwners = new WeakMap<
   ReturnType<typeof createWorkspaceTabsSession>,
@@ -130,6 +132,17 @@ export function createDesktopPaneWorkspaceSession(
   let interactionView: InteractionView | undefined
   let viewed: InteractionView | undefined
   let canRegisterView = false
+  let observeQuestion: DesktopPaneWorkspaceInput['observeQuestion']
+  let stopQuestion: (() => void) | undefined
+  function reconcileQuestion(observe: DesktopPaneWorkspaceInput['observeQuestion']) {
+    if (observe !== observeQuestion) {
+      // Reuse live request watches while a streaming turn rebuilds a grouped form.
+      const stopPrevious = stopQuestion
+      observeQuestion = observe
+      stopQuestion = observe?.()
+      stopPrevious?.()
+    }
+  }
   function reconcileInteractionView() {
     const next = canRegisterView ? interactionView : undefined
     if (viewed === next) return
@@ -145,6 +158,33 @@ export function createDesktopPaneWorkspaceSession(
   let previousOwner: DesktopPaneWorkspaceInput | null = null
   let previousRetained = false
   let previousActiveBrowser: string | null = null
+  let browserTargetId: string | undefined
+  let browserTarget: BrowserOpenTarget | undefined
+  function syncBrowserTarget(
+    owner: DesktopPaneWorkspaceInput | null,
+    active = false,
+    visible = false
+  ) {
+    const send = window.weworkElectronLifecycle?.setBrowserOpenTarget
+    if (!send) return
+    if (!owner) {
+      if (browserTargetId && browserTarget) send(browserTargetId, null)
+      browserTarget = undefined
+      return
+    }
+    const surfaceId = owner.workspaceSource.browserSurfaceId
+    const baseLabel = owner.sourceBrowserLabel
+    if (
+      browserTarget?.surfaceId === surfaceId &&
+      browserTarget.baseLabel === baseLabel &&
+      browserTarget.active === active &&
+      browserTarget.visible === visible
+    )
+      return
+    browserTargetId ??= crypto.randomUUID()
+    browserTarget = { surfaceId, baseLabel, active, visible }
+    send(browserTargetId, browserTarget)
+  }
   let harnessServices: WorkbenchServices | null = null
   let previousHarnessScope: string | null = null
   const scopeSignature = (value: DesktopPaneWorkspaceInput) =>
@@ -241,9 +281,10 @@ export function createDesktopPaneWorkspaceSession(
   }
   const sidebarService = createDesktopPaneSidebarService(state)
   const browserService = createDesktopPaneBrowserService(state, resources)
-  function retire(releaseResources: boolean) {
+  function retire(replacement?: DesktopPaneWorkspaceState) {
     if (retired) return
     retired = true
+    syncBrowserTarget(null)
     state.retire()
     resources.centralHarnessRequestIdRef.current += 1
     resources.reviewRequestSequence.current += 1
@@ -255,8 +296,9 @@ export function createDesktopPaneWorkspaceSession(
     stopLaunch?.()
     stopLaunch = null
     canRegisterView = false
+    reconcileQuestion(undefined)
     reconcileInteractionView()
-    if (releaseResources) browserService.disposePreviews()
+    browserService.disposePreviews(replacement)
     stopState?.()
     stopState = null
     stopTabs?.()
@@ -274,7 +316,7 @@ export function createDesktopPaneWorkspaceSession(
     }
   }
   function checkLifetime() {
-    if (!isHeld()) retire(true)
+    if (!isHeld()) retire()
     else reconcile()
   }
   function schedule() {
@@ -382,15 +424,7 @@ export function createDesktopPaneWorkspaceSession(
       isElectronRuntime() &&
       getDesktopWindowLabel() === 'main'
     ) {
-      console.info('[startup][renderer]', { step: 'workbench-surface-ready', status: 'completed' })
-      void invokeDesktopHost<void>('renderer.startupReady', { source: input.startupSurfaceSource })
-        .then(() =>
-          console.info('[startup][renderer]', {
-            step: 'startup-ready-notification',
-            status: 'completed',
-          })
-        )
-        .catch(error => console.error('[Wework] Failed to reveal the ready workbench', error))
+      reportRendererReady(input.startupSurfaceSource)
     }
     previousReady = input.startupSurfaceReady
     previousReadySource = input.startupSurfaceSource
@@ -416,8 +450,11 @@ export function createDesktopPaneWorkspaceSession(
       !input.tabs ||
       !input.workspaceTabId ||
       input.tabs.getSessionSnapshot().state.activeTabId === input.workspaceTabId
-    const active =
-      input.paneActive && input.paneVisible && input.workbenchVisible && workspaceTabActive
+    const visible = input.paneVisible && input.workbenchVisible && workspaceTabActive
+    const active = input.paneActive && visible
+    syncBrowserTarget(observers ? input : null, active, visible)
+    // A visible split can receive an answer without marking its conversation as read.
+    reconcileQuestion(visible && observers > 0 ? input.observeQuestion : undefined)
     if (observers) sidebarService.reconcile({ ...input.sidebar, active })
     else sidebarService.suspend()
     canRegisterView = active && observers > 0
@@ -461,11 +498,10 @@ export function createDesktopPaneWorkspaceSession(
       }
     }
     if (observers) subagents.reconcile(input)
-    browserService.reconcile({
-      ...input.browser,
-      active: input.browser.active && workspaceTabActive,
-      visible: input.browser.visible && workspaceTabActive,
-    })
+    const browser = input.browser
+    browserService.reconcile(
+      workspaceTabActive ? browser : { ...browser, active: false, visible: false }
+    )
   }
   return {
     resources,
@@ -557,6 +593,9 @@ export function createDesktopPaneWorkspaceSession(
         if (base !== snapshot) {
           base = snapshot
           projected = projectDesktopPanePanels(snapshot, committedPanels, next)
+          // A pane can switch tasks before its subscription reconciles.
+          if (!subagents.matchesScope(next) && Object.keys(snapshot.subagentTranscripts).length)
+            projected = { ...projected, subagentTranscripts: {}, subagentBranches: undefined }
         }
         return projected
       }
@@ -574,7 +613,7 @@ export function createDesktopPaneWorkspaceSession(
             let group = owners.get(next.workspaceTabId)
             if (group && group.ownershipKey !== next.ownershipKey) {
               owners.delete(next.workspaceTabId)
-              for (const previous of [...group.sessions.values()]) previous.retire(true)
+              for (const previous of [...group.sessions.values()]) previous.retire()
               group = undefined
             }
             if (!group) {
@@ -583,7 +622,10 @@ export function createDesktopPaneWorkspaceSession(
             }
             if (accountOwner !== group) {
               const previous = group.sessions.get(next.paneKey)
-              previous?.retire(false)
+              if (previous) {
+                previous.retire(state)
+                browserService.adoptPreviews(next.browser.loadSmartPreview)
+              }
               owners.set(next.workspaceTabId, group)
               accountOwner = group
               group.sessions.set(next.paneKey, { retire })
@@ -609,11 +651,13 @@ export function createDesktopPaneWorkspaceSession(
             const closed = ++version
             queueMicrotask(() => {
               if (closed !== version || observers) return
+              syncBrowserTarget(null)
               subagents.suspend()
               canRegisterView = false
+              reconcileQuestion(undefined)
               reconcileInteractionView()
               sidebarService.suspend()
-              if (!isHeld()) retire(true)
+              if (!isHeld()) retire()
             })
           }
         },

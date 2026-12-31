@@ -7,20 +7,29 @@ set -euo pipefail
 # Only pass application settings, never CI credentials.
 image_file="$(dirname "$0")/legacy-image.txt"
 image=$(<"$image_file")
+prepare_image() {
+    # Parallel checkpoints share one Docker daemon. Only the cold pull needs
+    # serialization, so release the lock before starting individual backends.
+    if ! docker image inspect "$image" >/dev/null 2>&1; then
+        # Bound both the lock wait and download below the runner's six-minute silence limit.
+        timeout 5m flock -x "$image_file" bash -s -- "$image" <<'PULL'
+docker image inspect "$1" >/dev/null 2>&1 || docker pull "$1"
+PULL
+    fi
+}
+
+if [[ ${1:-} == --prepare-image ]]; then
+    prepare_image
+    exit 0
+fi
+
 name=${1:?container name required}
 port=${2:?port required}
 network=host
 args=()
 if [[ -f /.dockerenv ]]; then
     network="container:$(hostname)"
-    # Parallel checkpoints share one Docker daemon. Only the cold pull needs
-    # serialization, so release the lock before starting individual backends.
-    if ! docker image inspect "$image" >/dev/null 2>&1; then
-        # Bound both the lock wait and download below the runner's six-minute silence limit.
-        timeout 5m flock -x "$image_file" bash -c '
-            docker image inspect "$1" >/dev/null 2>&1 || docker pull "$1"
-        ' legacy-pull "$image"
-    fi
+    prepare_image
     args+=(--pull=never)
 fi
 for key in DATABASE_URL REDIS_URL SECRET_KEY ALGORITHM ENVIRONMENT INTERNAL_SERVICE_TOKEN \

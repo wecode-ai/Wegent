@@ -5,6 +5,7 @@ import {
   DESKTOP_CHECKPOINT_CI_HOSTS,
   DESKTOP_CHECKPOINT_GROUPS,
   expandDesktopCheckpoints,
+  needsDesktopBackend,
 } from './checkpoints.mjs'
 import {
   UPGRADE_CHECKPOINTS,
@@ -60,6 +61,16 @@ test('the CI profile checkpoint includes shared layout and model catalog regress
     'project-coordinator-publication',
     'project-coordination',
   ])
+})
+
+test('backend preparation distinguishes local, shared and scope-dependent flows', () => {
+  assert.equal(needsDesktopBackend('interrupted-task-recovery', 'core'), false)
+  assert.equal(needsDesktopBackend('project-working-methods', 'core'), true)
+  assert.equal(needsDesktopBackend('project-automation', 'core'), true)
+  for (const checkpoint of ['core-task-flow', 'async-turn-hooks']) {
+    assert.equal(needsDesktopBackend(checkpoint, 'core'), false)
+    assert.equal(needsDesktopBackend(checkpoint, 'cloud'), true)
+  }
 })
 
 test('group expansion preserves ordering and runs each checkpoint once', () => {

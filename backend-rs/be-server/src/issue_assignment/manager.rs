@@ -294,7 +294,8 @@ impl Manager {
     }
 
     /// A signed comment continuation runs as the commenter, on the original
-    /// manager's device. Only its own active queue turn can decide the Issue.
+    /// manager's device. After completion only a separately signed event can
+    /// reach the locked wait check in workflow admission.
     pub(crate) async fn decision_trigger(
         &self,
         tx: &mut Tx,
@@ -302,30 +303,76 @@ impl Manager {
         dispatch: &Execution,
         issue: &store::Node,
         session: (&str, &str),
-        turn: &str,
-    ) -> Result<i64, FastApiError> {
-        if self.batch != Some(0) {
-            return Err(denied());
-        }
+        decision: (&str, bool),
+    ) -> Result<(i64, Option<String>), FastApiError> {
+        let batch_id = self.batch.filter(|id| *id >= 0).ok_or_else(denied)?;
         let (device, runtime) = session;
         let user = i64::from(board.actor.id);
         let (reply, trigger) = self
             .authorized_reply(tx, board.lookup, dispatch, issue, user, device)
             .await?;
-        if !active_reply_turn(
-            &reply.status,
-            &reply.runtime_task_id,
-            reply.id,
-            runtime,
-            turn,
-        ) {
-            return Err(denied());
-        }
+        let resumed_round = if batch_id > 0 {
+            // A refreshed token names the exact finished investigation and reply.
+            let parent = dispatch.context();
+            let dispatch_id = parent["dispatch_id"].as_str().ok_or_else(denied)?;
+            let key = coordination_key(
+                "issue_coordination",
+                &[
+                    &dispatch.cloud_project_id,
+                    &dispatch.loop_item_id,
+                    dispatch_id,
+                ],
+            );
+            let active:Option<(String,)> = tx.fetch_optional(
+                "SELECT b.metadata->>'$.coordination_round_id' FROM project_chat_messages b
+                 JOIN project_chat_messages r ON r.message_id=? AND r.message_type='coordination'
+                 WHERE b.id=? AND b.project_id=? AND b.task_id=? AND b.agent_id=?
+                 AND r.status='active' AND r.metadata->>'$.last_batch'=b.message_id
+                 AND (r.metadata->'$.manager_answer.execution_id'=CAST(? AS SIGNED)
+                      OR (r.metadata->'$.manager_answer' IS NULL
+                          AND r.metadata->'$.pending_reply' IS NULL
+                          AND b.metadata->'$.manager_reply_execution_id'=r.metadata->'$.manager_reply_execution_id'
+                          AND b.metadata->'$.manager_reply_comment_id'=r.metadata->'$.manager_reply_comment_id'
+                          AND b.metadata->'$.investigation_comment_id'=r.metadata->'$.investigation_comment_id'))
+                 AND r.metadata->'$.manager_reply_execution_id'=CAST(? AS SIGNED)
+                 AND (b.metadata->'$.manager_reply_execution_id'=CAST(? AS SIGNED)
+                      OR (CAST(b.metadata->>'$.investigation_question_id' AS SIGNED)>0
+                          AND b.metadata->'$.investigation_question_id'=r.metadata->'$.manager_answer.question.question_id'
+                          AND (b.metadata->'$.manager_reply_comment_id' IS NULL OR b.metadata->'$.manager_reply_comment_id'=r.metadata->'$.manager_answer.comment_id')
+                          AND CAST(r.metadata->>'$.manager_reply_comment_id' AS SIGNED)>CAST(b.metadata->>'$.investigation_question_id' AS SIGNED)
+                          AND r.metadata->'$.manager_reply_comment_id'=r.metadata->'$.manager_answer.comment_id'))
+                 AND b.metadata->>'$.dispatch_id'=? AND b.metadata->>'$.activity_type'='manager_assignment'
+                 AND b.metadata->'$.investigation_execution_id' IS NOT NULL
+                 AND b.metadata->>'$.manager_runtime_task_id'=? FOR UPDATE",
+                (key,batch_id,dispatch.cloud_project_id.as_str(),dispatch.loop_item_id.as_str(),reply.agent_id.as_str(),reply.id,reply.id,reply.id,dispatch_id,runtime)
+            ).await.map_err(assignment_write_error)?;
+            let (round,) = active.ok_or_else(denied)?;
+            if decision.1
+                || round.is_empty()
+                || decision.0
+                    != crate::project_activity_comments::manager_round_turn(dispatch_id, &round)
+                || !matches!(reply.status.as_str(), "running" | "claimed" | "completed")
+            {
+                return Err(denied());
+            }
+            Some(round)
+        } else {
+            if !valid_reply_turn(
+                &reply.status,
+                &reply.runtime_task_id,
+                reply.id,
+                runtime,
+                decision,
+            ) {
+                return Err(denied());
+            }
+            None
+        };
         let (id,): (i64,) = tx.fetch_optional(
             format!("SELECT id FROM project_chat_messages WHERE message_id=? AND project_id=? AND task_id=? AND sender_type='user' AND sender_id=? AND {} FOR UPDATE",store::LIVE),
             (trigger,dispatch.cloud_project_id.as_str(),dispatch.loop_item_id.as_str(),user.to_string()),
         ).await.map_err(assignment_write_error)?.ok_or_else(denied)?;
-        Ok(id)
+        Ok((id, resumed_round))
     }
 
     async fn require_reply(
@@ -365,7 +412,11 @@ impl Manager {
                 || batch.task_id != dispatch.loop_item_id
                 || batch.agent_id != reply.agent_id
                 || batch.metadata.0["dispatch_id"] != dispatch.context()["dispatch_id"]
-                || batch.metadata.0["manager_reply_execution_id"] != reply.id
+                || (batch.metadata.0["manager_reply_execution_id"] != reply.id
+                    && !crate::project_activity_comments::investigation_matches(
+                        &root.metadata.0,
+                        &batch.metadata.0,
+                    ))
                 || batch.metadata.0["coordination_round_id"].is_null()
             {
                 return Err(denied());
@@ -442,8 +493,27 @@ pub(crate) async fn require_review_followup(
     allowed.map(|_| ()).ok_or_else(denied)
 }
 
-fn active_reply_turn(status: &str, task: &str, execution: i64, runtime: &str, turn: &str) -> bool {
-    matches!(status, "running" | "claimed")
+/// A wait is valid for exactly one discussion and the batch it observed.
+pub(crate) fn current_comment_wait(root: &Value, execution: i64) -> bool {
+    let wait = &root["comment_wait"];
+    wait["execution"] == execution
+        && execution > 0
+        && wait["batch"] == root["last_batch"]
+        && root["pending_reply"].is_null()
+        && root["manager_answer"].is_null()
+        && (root["manager_reply_execution_id"].is_null()
+            || root["manager_reply_execution_id"] == execution)
+}
+
+fn valid_reply_turn(
+    status: &str,
+    task: &str,
+    execution: i64,
+    runtime: &str,
+    decision: (&str, bool),
+) -> bool {
+    let (turn, signed_event) = decision;
+    (matches!(status, "running" | "claimed") || (signed_event && status == "completed"))
         && task == runtime
         && turn == format!("{task}-execution-{execution}")
 }
@@ -517,12 +587,12 @@ pub(crate) async fn complete_manager_dispatch(
 #[test]
 fn manager_decision_requires_the_active_reply_execution_and_its_session() {
     for status in ["running", "claimed"] {
-        assert!(active_reply_turn(
+        assert!(valid_reply_turn(
             status,
             "manager",
             4,
             "manager",
-            "manager-execution-4"
+            ("manager-execution-4", false)
         ));
     }
     for (status, runtime, turn) in [
@@ -532,7 +602,17 @@ fn manager_decision_requires_the_active_reply_execution_and_its_session() {
         ("running", "manager", "manager-execution-1"),
         ("running", "manager", "another-execution-4"),
     ] {
-        assert!(!active_reply_turn(status, "manager", 4, runtime, turn));
+        assert!(!valid_reply_turn(
+            status,
+            "manager",
+            4,
+            runtime,
+            (turn, false)
+        ));
+        assert_eq!(
+            valid_reply_turn(status, "manager", 4, runtime, (turn, true)),
+            status == "completed"
+        );
     }
 }
 

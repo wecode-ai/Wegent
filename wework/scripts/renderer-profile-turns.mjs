@@ -88,12 +88,32 @@ export function summarizeTurnStalls(turns, sanitizedEvents, events) {
     seen.add(key)
     let callback
     let gapUs = 0
+    let longestBefore
+    let longestAfter
+    let longestGc
     for (const event of sanitizedEvents) {
+      if (event.pid !== task.pid || event.tid !== task.tid || event.ph !== 'X') continue
+      const end = event.ts + event.dur
+      if (event.name === 'RunTask') {
+        // Tiny housekeeping tasks can separate two long tasks. Keep the longest
+        // task on either side whose nearest edge is within one turn duration.
+        const before = task.ts - end
+        const after = event.ts - (task.ts + task.dur)
+        if (before >= 0 && before <= task.dur && event.dur > (longestBefore?.dur ?? 0))
+          longestBefore = event
+        if (after >= 0 && after <= task.dur && event.dur > (longestAfter?.dur ?? 0))
+          longestAfter = event
+      }
+      // Only outer GC slices count. Nested V8 phases overlap their parent.
       if (
-        event.pid === task.pid &&
-        event.tid === task.tid &&
+        (event.name === 'MajorGC' || event.name === 'MinorGC') &&
+        event.ts >= task.ts &&
+        end <= task.ts + task.dur &&
+        event.dur > (longestGc?.dur ?? 0)
+      )
+        longestGc = event
+      if (
         event.name === 'FunctionCall' &&
-        event.ph === 'X' &&
         event.ts >= task.ts &&
         event.ts + event.dur <= task.ts + task.dur &&
         event.tdur >= 0 &&
@@ -109,6 +129,9 @@ export function summarizeTurnStalls(turns, sanitizedEvents, events) {
       otherRendererThreads: 0,
       otherProcesses: 0,
     }))
+    // Compare fully contained slices only. Summing nested slices double-counts waits.
+    // A missing slice says nothing about whether a thread was runnable.
+    const largestSliceGaps = { main: null, otherRendererThreads: null, otherProcesses: null }
     for (const event of events) {
       const offset = event.ts - callback.ts
       if (
@@ -121,13 +144,41 @@ export function summarizeTurnStalls(turns, sanitizedEvents, events) {
           event.dur === callback.dur)
       )
         continue
-      const bin = bins[Math.min(9, Math.floor((10 * offset) / callback.dur))]
-      if (event.pid !== task.pid) bin.otherProcesses++
-      else if (event.tid !== task.tid) bin.otherRendererThreads++
-      else bin.main++
+      const group =
+        event.pid !== task.pid
+          ? 'otherProcesses'
+          : event.tid !== task.tid
+            ? 'otherRendererThreads'
+            : 'main'
+      bins[Math.min(9, Math.floor((10 * offset) / callback.dur))][group]++
+      if (
+        !Number.isFinite(event.tdur) ||
+        event.tdur < 0 ||
+        !Number.isFinite(event.dur) ||
+        offset + event.dur > callback.dur
+      )
+        continue
+      const gap = event.dur - event.tdur
+      if (gap > (largestSliceGaps[group]?.gapUs ?? 0)) {
+        largestSliceGaps[group] = {
+          offsetUs: offset,
+          wallUs: event.dur,
+          threadCpuUs: event.tdur,
+          gapUs: gap,
+        }
+      }
     }
+    // Preserve the adjacent tasks before the trace is truncated. Missing thread
+    // clocks must stay distinct from a measured zero CPU duration.
+    const sample = event =>
+      event
+        ? { offsetUs: event.ts - task.ts, wallUs: event.dur, threadCpuUs: event.tdur ?? null }
+        : null
     stalls.push({
       taskStartUs: task.ts,
+      longestBefore: sample(longestBefore),
+      longestAfter: sample(longestAfter),
+      longestGc: sample(longestGc),
       callbackStartUs: callback.ts,
       wallUs: callback.dur,
       threadCpuUs: callback.tdur,
@@ -138,6 +189,7 @@ export function summarizeTurnStalls(turns, sanitizedEvents, events) {
       }),
       gapUs,
       sliceStartsByDecile: bins,
+      largestSliceGaps,
     })
   }
   return stalls

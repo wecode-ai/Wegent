@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { inCollaborationSidebar } from './collaboration-sidebar-navigation.mjs'
+import { inCollaborationSidebar, standInTab } from './collaboration-sidebar-navigation.mjs'
 import { until } from './plugin-regression-fixture.mjs'
 import {
   assistantMessage,
@@ -65,10 +65,7 @@ async function openCollaborationAssistantChat(control, uiTimeoutMs) {
   await control.command('waitFor', `${BOARD_CONTENT} [data-testid="personal-home"]`, {
     timeoutMs: uiTimeoutMs,
   })
-  await control.command(
-    'clickWhenEnabled',
-    `${BOARD_CONTENT} [data-testid="personal-home-tab-stand-in"]`
-  )
+  await control.command('clickWhenEnabled', standInTab)
   await control.command('waitFor', COLLAB_EDITOR, { timeoutMs: uiTimeoutMs })
 }
 
@@ -362,7 +359,10 @@ export function createCollaborationUnavailableModelSwitchRegression({
 
       // Return to the task tab so subsequent scenarios in the shared checkpoint
       // reload onto the main workbench sidebar (personal-stand-in-button).
-      await control.command('clickWhenEnabled', '[data-testid="workspace-tab-select-fixed-task"]')
+      await control.command('clickWhenEnabled', '[data-testid="workspace-tab-select-fixed-task"]', {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
       await control.command('waitFor', `${TASK_CONTENT}[aria-hidden="false"]`, {
         timeoutMs: uiTimeoutMs,
       })

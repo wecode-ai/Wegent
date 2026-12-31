@@ -14,7 +14,7 @@ use std::{
 use serde_json::Value;
 use tokio::{process::Command, time};
 
-use crate::process_environment;
+use crate::{local::native_git::clear_local_git_env, process_environment};
 
 pub(crate) const GIT_CURRENT_BRANCH_ARGV: &[&str] =
     &["git", "symbolic-ref", "--quiet", "--short", "HEAD"];
@@ -100,7 +100,7 @@ impl CommandHandler {
         }
 
         #[cfg(windows)]
-        if let Some(result) = execute_windows_builtin_command(&request) {
+        if let Some(result) = execute_windows_builtin_command(&request).await {
             return result;
         }
 
@@ -118,8 +118,22 @@ impl CommandHandler {
         let mut command = process_command(&request);
         command.env_clear();
         command.envs(build_env(&request.env));
-        if origin_remote_query {
-            clear_git_repository_environment(&mut command);
+        // Workspace reads must use the same repository as the cwd boundary check.
+        if origin_remote_query
+            || matches!(
+                request.command_key.as_deref(),
+                Some(
+                    "git_branch"
+                        | "git_branch_list"
+                        | "git_status_porcelain"
+                        | "git_is_worktree"
+                        | "git_diff_unstaged"
+                        | "git_diff_staged"
+                        | "git_diff_last_commit"
+                )
+            )
+        {
+            clear_local_git_env(command.as_std_mut());
         }
         log_directory_command_phase(&request, "environment_ready", started_at);
         if let Some(cwd) = request.cwd.as_deref() {
@@ -204,12 +218,6 @@ impl CommandHandler {
     }
 }
 
-fn clear_git_repository_environment(command: &mut Command) {
-    for key in ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CONFIG"] {
-        command.env_remove(key);
-    }
-}
-
 pub(crate) fn strip_http_userinfo(value: &str) -> Option<String> {
     if let Ok(mut url) = url::Url::parse(value.trim()) {
         if matches!(url.scheme(), "http" | "https") {
@@ -259,7 +267,7 @@ async fn execute_git_push_remote_url(
             .current_dir(request.cwd.as_deref().expect("validated workspace"))
             .stdin(Stdio::null())
             .kill_on_drop(true);
-        clear_git_repository_environment(&mut command);
+        clear_local_git_env(command.as_std_mut());
         async move { command.output().await }
     };
     let read = async {
@@ -393,18 +401,19 @@ async fn execute_directory_command(request: &CommandRequest) -> Option<CommandRe
         directory_command_output(request.cwd.as_deref().unwrap_or(".")).await
     };
     let mut result = match output {
-        Ok(output) => {
-            let (text, truncated) =
-                decode_and_truncate(output.as_bytes(), request.max_output_bytes);
-            let mut result = CommandResult::ok(text);
-            result.stdout_truncated = truncated;
-            result
-        }
+        Ok(output) => directory_result(&output, request.max_output_bytes),
         Err(error) => CommandResult::error(error.to_string(), 0.0, false),
     };
     result.duration = elapsed_seconds(started_at);
     log_directory_command_phase(request, "native_completed", started_at);
     Some(result)
+}
+
+fn directory_result(output: &str, limit: usize) -> CommandResult {
+    let (text, truncated) = decode_and_truncate(output.as_bytes(), limit);
+    let mut result = CommandResult::ok(text);
+    result.stdout_truncated = truncated;
+    result
 }
 
 async fn directory_command_output(path: &str) -> std::io::Result<String> {
@@ -426,9 +435,36 @@ pub(crate) use wegent_runtime_config::home::configured_home_dir;
 #[cfg(test)]
 use wegent_runtime_config::home::normalize_windows_home_path;
 
+#[cfg(any(windows, test))]
+async fn project_home_output(home: &Path) -> String {
+    let marker = home.join(".wegent").join(".executor-home-id");
+    let docker = tokio::fs::metadata(marker)
+        .await
+        .is_ok_and(|meta| meta.is_file());
+    let kind = if docker { "docker" } else { "process" };
+    format!("{kind}:{}", home.display())
+}
+
 #[cfg(windows)]
-fn execute_windows_builtin_command(request: &CommandRequest) -> Option<CommandResult> {
+async fn execute_windows_builtin_command(request: &CommandRequest) -> Option<CommandResult> {
     match request.command_key.as_deref() {
+        Some("project_home") => {
+            let Some(home) = configured_home_dir() else {
+                return Some(CommandResult::error(
+                    "HOME is not configured".into(),
+                    0.0,
+                    false,
+                ));
+            };
+            let timeout = Duration::from_secs_f64(request.timeout_seconds.max(0.001));
+            let start = Instant::now();
+            let mut result = match time::timeout(timeout, project_home_output(&home)).await {
+                Ok(output) => directory_result(&output, request.max_output_bytes),
+                Err(_) => CommandResult::error("Project home query timed out".into(), 0.0, true),
+            };
+            result.duration = elapsed_seconds(start);
+            Some(result)
+        }
         Some("home_dir") => Some(CommandResult::ok(
             configured_home_dir()
                 .map(|path| path.display().to_string())
@@ -494,6 +530,63 @@ fn elapsed_seconds(started_at: Instant) -> f64 {
 mod tests {
     use super::normalize_windows_home_path;
     use std::path::PathBuf;
+
+    #[tokio::test]
+    async fn workspace_reads_use_cwd_despite_inherited_repository_selectors() {
+        use super::{CommandHandler, CommandRequest};
+        use std::process::Command;
+
+        let workspace = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let mut command = Command::new("git");
+            super::clear_local_git_env(&mut command);
+            let status = command
+                .args(args)
+                .current_dir(workspace.path())
+                .status()
+                .unwrap();
+            assert!(status.success());
+        };
+        git(&["init", "--quiet"]);
+        std::fs::write(workspace.path().join("tracked.txt"), "workspace content\n").unwrap();
+        git(&["add", "tracked.txt"]);
+        for (key, argv, expected) in [
+            (
+                "git_diff_staged",
+                &["git", "diff", "--binary", "--cached", "--"][..],
+                "+workspace content",
+            ),
+            ("git_branch_list", super::GIT_BRANCH_LIST_ARGV, ""),
+            (
+                "git_status_porcelain",
+                &["git", "--no-optional-locks", "status", "--porcelain"],
+                "A  tracked.txt",
+            ),
+        ] {
+            let result = CommandHandler
+                .execute(CommandRequest {
+                    command_key: Some(key.into()),
+                    command: argv.join(" "),
+                    argv: argv.iter().map(|arg| (*arg).to_owned()).collect(),
+                    cwd: Some(workspace.path().to_string_lossy().into_owned()),
+                    env: [
+                        ("GIT_DIR".to_owned(), "foreign-git-dir".to_owned()),
+                        ("GIT_INDEX_FILE".to_owned(), "foreign-index".to_owned()),
+                    ]
+                    .into(),
+                    timeout_seconds: 10.0,
+                    max_output_bytes: 4096,
+                })
+                .await;
+            assert!(result.success, "{key} failed");
+            let output = result.stdout.as_str().unwrap();
+            if expected.is_empty() {
+                assert!(output.is_empty(), "{key}");
+            } else {
+                assert!(output.contains(expected), "{key}");
+            }
+        }
+    }
 
     #[tokio::test]
     async fn git_push_remote_url_obeys_git_precedence_and_pushurl() {
@@ -663,6 +756,23 @@ mod tests {
             assert!(result.success, "{:?}", result);
             assert_eq!(result.stdout["remoteUrl"], expected);
         }
+    }
+
+    #[tokio::test]
+    async fn project_home_only_reports_docker_for_a_volume_identity_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let data = home.join(".wegent");
+        std::fs::create_dir(&data).unwrap();
+        assert_eq!(
+            super::project_home_output(home).await,
+            format!("process:{}", home.display())
+        );
+        std::fs::write(data.join(".executor-home-id"), "private-id").unwrap();
+        assert_eq!(
+            super::project_home_output(home).await,
+            format!("docker:{}", home.display())
+        );
     }
 
     #[test]

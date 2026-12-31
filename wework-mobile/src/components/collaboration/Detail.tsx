@@ -1,3 +1,5 @@
+import { useOperationError } from './useOperationError'
+import { CommentDraft, useDraftScope } from './drafts'
 import { InlineBack } from '../InlineBack'
 import { ConversationEdgeMask } from '../ConversationEdgeMask'
 import { useNavigationInset } from './FloatingHeader'
@@ -44,7 +46,14 @@ import { getCollaborationIssueActionPermissions } from '../../../../packages/col
 import type { WorkspaceTaskBinding } from '../../../../packages/collaboration/src/ports/SharedWorkspaceApi'
 import type { Issue, IssueTarget } from '@/services/collaboration'
 import { showErrorAlert } from '@/services/errorAlerts'
-import { createAsyncResource, useCollaboration, useResource, type Screen } from './context'
+import {
+  createAsyncResource,
+  useCurrentProject,
+  useCollaboration,
+  useResource,
+  type Routes,
+  type Screen,
+} from './context'
 import {
   Action,
   Hint,
@@ -58,20 +67,69 @@ import {
 } from './controls'
 import { PeoplePicker } from './Compose'
 import { AgentRun } from './AgentRun'
+import { CommentRunnerPicker } from './CommentRunnerPicker'
 import { IssueBody } from './IssueBody'
 import { Disclosure, TaskRow, type DetailRow, type DetailSection } from './DetailRows'
 
 export function Detail({ route, navigation }: Screen<'issue'>) {
-  const target = route.params
-  const { service } = useCollaboration()
-  const resource = useMemo(
-    () => createAsyncResource(target.id, signal => service.detail(target, signal)),
-    [target, service]
+  return (
+    <IssueScreen
+      key={JSON.stringify([
+        route.params.project?.project_store,
+        route.params.projectId,
+        route.params.project?.id,
+        route.params.id,
+        route.params.rootCommentId,
+      ])}
+      route={route}
+      navigation={navigation}
+    />
   )
-  const state = useResource(resource)
+}
+
+function IssueScreen({ route, navigation }: Screen<'issue'>) {
+  const original = route.params
+  const { service, changed } = useCollaboration()
+  const projectId = original.project?.id ?? original.projectId
+  const { local, ready, catalog, projects, project } = useCurrentProject(
+    original.project,
+    projectId
+  )
+  const target = useMemo(() => {
+    if (!projectId) return original
+    return { ...original, project, projectId }
+  }, [original, project, projectId])
+  const { drafts, owner } = useDraftScope(local)
+  const draft = useMemo(() => {
+    const key = JSON.stringify([owner, projectId || null, target.id, target.rootCommentId])
+    return drafts.comments.get(key) ?? new CommentDraft(drafts.comments, key)
+  }, [drafts, owner, projectId, target.id, target.rootCommentId])
+  const reply = useSyncExternalStore(draft.subscribe, draft.reply)
+  // The draft outlives a connection, but edit permissions belong to the current session.
+  const resource = useMemo(
+    () => createAsyncResource(original.id, signal => service.detail(original, signal)),
+    [original, service, ready, catalog]
+  )
+  const state = useResource(resource, ready)
   const top = useNavigationInset()
+  const invited = !local && state.data?.invited_only
+  if (state.data && state.status !== 'error' && projectId && !invited && !project)
+    return (
+      <View style={[styles.page, { paddingTop: top }]}>
+        {projects.status === 'ready' ? (
+          <Hint text="项目已移除或无权访问" />
+        ) : (
+          <ResourceState state={projects} id="issue-project" retry={catalog.reload} />
+        )}
+      </View>
+    )
   return (
     <View style={styles.page}>
+      {!ready && (
+        <View style={{ paddingTop: top }}>
+          <Hint text={local ? '本机执行环境尚未就绪' : '云端连接恢复后可查看事项'} />
+        </View>
+      )}
       {(!state.data || state.status === 'error') && (
         <View style={{ paddingTop: top }}>
           <ResourceState state={state} id="detail" retry={resource.reload} />
@@ -79,10 +137,28 @@ export function Detail({ route, navigation }: Screen<'issue'>) {
       )}
       {state.data && state.status !== 'error' && (
         <IssueContent
+          draft={draft}
+          reply={reply}
+          setReply={draft.setReply}
           navigation={navigation}
           target={target}
           issue={state.data}
-          setIssue={updated => resource.update(() => updated)}
+          setIssue={(updated, background) => {
+            if (catalog !== (local ? service.localProjects : service.cloudProjects)) return
+            if (!resource.hasSubscribers()) {
+              changed(target)
+              return
+            }
+            const current = resource.getSnapshot().data
+            if (
+              !current ||
+              (background && current !== state.data) ||
+              updated.version < current.version
+            )
+              return
+            resource.update(() => updated)
+            changed(target, updated)
+          }}
         />
       )}
     </View>
@@ -90,17 +166,23 @@ export function Detail({ route, navigation }: Screen<'issue'>) {
 }
 
 function IssueContent({
+  draft,
+  reply,
+  setReply,
   navigation,
   issue,
   target,
   setIssue,
 }: {
+  draft: CommentDraft
+  reply?: Reply
+  setReply: (value: Reply | undefined) => void
   navigation: Screen<'issue'>['navigation']
   issue: Issue
-  target: IssueTarget
-  setIssue: (issue: Issue) => void
+  target: Routes['issue']
+  setIssue: (issue: Issue, background?: boolean) => void
 }) {
-  const { service, changed, userId, runtime } = useCollaboration()
+  const { service, userId, runtime } = useCollaboration()
   const { project } = target
   const { colors, sub } = usePalette()
   const permissions =
@@ -124,6 +206,7 @@ function IssueContent({
   )
   const messages = useSyncExternalStore(comments.subscribe, comments.getSnapshot)
   const active = useIsFocused()
+  const captureError = useOperationError(active, comments)
   useLayoutEffect(() => {
     comments.setActive?.(active)
   }, [active, comments])
@@ -134,7 +217,7 @@ function IssueContent({
         : { streamingBody: messages.live.streamingBody, subscribe: subscribeIdleResource },
     [active, messages.live]
   )
-  const [reply, setReply] = useState<Reply>()
+
   const files = useMemo(() => service.attachments(target), [service, target])
   useEffect(() => files.invalidate(), [files, issue.version])
   useEffect(() => () => files.dispose(), [files])
@@ -159,6 +242,11 @@ function IssueContent({
   const tasks = useRelatedTasks(target, canViewTasks && active)
   const [showUpdates, setShowUpdates] = useState(false)
   const discussion = useDiscussion(target, issue, messages, userId)
+  const focus = useDiscussionFocus(
+    active && !selectingOwner && messages.status === 'ready' ? discussion.focusIndex : -1,
+    canViewTasks ? 1 : 0,
+    top
+  )
   const sections = useMemo(() => {
     const rows: DetailSection[] = []
     if (canViewTasks)
@@ -179,14 +267,15 @@ function IssueContent({
     r => r.kind === 'agent' && String(r.id) === issue.assignee_agent_id
   )
   const team = resource?.team_id
-  async function perform(operation: () => Promise<void>, title: string) {
+  async function perform(operation: () => Promise<void>, title: string | (() => string)) {
     if (lock.current) return
+    const report = captureError()
     lock.current = true
     setBusy(true)
     try {
       await operation()
     } catch (error) {
-      showErrorAlert(error, { title })
+      report?.(error, typeof title === 'function' ? title() : title)
     } finally {
       lock.current = false
       setBusy(false)
@@ -197,7 +286,6 @@ function IssueContent({
     void perform(async () => {
       const next = await service.change(target, issue.version, fields)
       setIssue(next)
-      changed(target, next)
     }, '未能更新事项')
   }
   function markRead() {
@@ -208,20 +296,33 @@ function IssueContent({
         issue.content_revision ?? issue.version
       )
       setIssue(next)
-      changed(target, next)
     }, '未能标记已读')
   }
-  function send(body: string, clear: () => void) {
-    if (!body) return
-    void perform(async () => {
-      await comments.send(body, randomUUID(), reply?.id)
-      clear()
-      setReply(undefined)
-      files.invalidate()
-    }, '评论未发送')
+  function send() {
+    if (lock.current) return
+    const submission = draft.beginSend(randomUUID)
+    if (!submission) return
+    let persisted = false
+    void perform(
+      () =>
+        comments.send(submission.body, submission.clientId, submission.reply?.id, {
+          commentOnly: issue.invited_only || (!!project && !permissions.canStartWork),
+          externalAgent: submission.reply?.externalAgent,
+          onPersisted() {
+            persisted = true
+            submission.acknowledge()
+            files.invalidate()
+          },
+          onIssueUpdated: updated => setIssue(updated, true),
+        }),
+      () => (persisted ? '评论已发送，未能确认智能体执行' : '评论未发送')
+    ).finally(submission.finish)
   }
   return (
     <>
+      {active && comments.runners && messages.live && messages.status !== 'error' && (
+        <CommentRunnerHost source={comments.runners} />
+      )}
       {selectingOwner ? (
         <InlineBack onBack={cancelOwner}>
           <CollaborationViewport screen="owner">
@@ -245,6 +346,7 @@ function IssueContent({
         >
           <SectionList<DetailRow, DetailSection>
             {...scroll}
+            {...(target.rootCommentId && focus.listProps)}
             testID="collab-detail"
             style={styles.page}
             contentContainerStyle={[styles.body, { paddingTop: top }]}
@@ -414,6 +516,11 @@ function IssueContent({
               ) : (
                 <DiscussionRow
                   item={item}
+                  flash={
+                    focus.flash &&
+                    item.kind === 'comment' &&
+                    item.card.root.messageId === target.rootCommentId
+                  }
                   expanded={
                     item.kind === 'comment' && discussion.expanded(item.card.root.messageId)
                   }
@@ -445,6 +552,7 @@ function IssueContent({
       )}
       {permissions.canComment && (
         <CommentComposer
+          savedDraft={draft}
           onLayout={dock.onLayout}
           height={dock.height}
           bottom={bottom}
@@ -458,6 +566,72 @@ function IssueContent({
       )}
     </>
   )
+}
+
+function CommentRunnerHost({
+  source,
+}: {
+  source: NonNullable<ReturnType<typeof createIssueDiscussion>['runners']>
+}) {
+  const pending = useSyncExternalStore(source.subscribe, source.getSnapshot)
+  return pending ? (
+    <CommentRunnerPicker key={pending.id} pending={pending} close={() => source.close(pending)} />
+  ) : null
+}
+
+// One navigation request owns the scroll. Live updates must not pull the reader back.
+function useDiscussionFocus(index: number, sectionIndex: number, top: number) {
+  const ref = useRef<SectionList<DetailRow, DetailSection>>(null)
+  const finished = useRef(false)
+  const measured = useRef(-1)
+  const frame = useRef<number | undefined>(undefined)
+  const [flash, setFlash] = useState(false)
+  const locate = useCallback(() => {
+    if (index < 0 || finished.current || frame.current !== undefined) return
+    // Let the native list commit the cell measurements for this layout.
+    frame.current = requestAnimationFrame(() => {
+      frame.current = undefined
+      if (!ref.current || finished.current) return
+      finished.current = true
+      ref.current.scrollToLocation({
+        sectionIndex,
+        itemIndex: index + 1, // The section header occupies position zero.
+        animated: false,
+        viewOffset: top + 8,
+      })
+      if (finished.current) setFlash(true)
+    })
+  }, [index, sectionIndex, top])
+  useLayoutEffect(() => {
+    locate()
+    return () => {
+      if (frame.current !== undefined) cancelAnimationFrame(frame.current)
+      frame.current = undefined
+    }
+  }, [locate])
+  useEffect(() => {
+    if (!flash) return
+    const timer = setTimeout(() => setFlash(false), 2000)
+    return () => clearTimeout(timer)
+  }, [flash])
+  function onScrollToIndexFailed({
+    highestMeasuredFrameIndex,
+  }: {
+    highestMeasuredFrameIndex: number
+  }) {
+    // SectionList only exposes its measured range for variable-height rows.
+    finished.current = false
+    if (highestMeasuredFrameIndex <= measured.current) return
+    measured.current = highestMeasuredFrameIndex
+    ref.current?.getScrollResponder()?.scrollToEnd({ animated: false })
+  }
+  function onScrollBeginDrag() {
+    finished.current = true
+  }
+  return {
+    flash,
+    listProps: { ref, onContentSizeChange: locate, onScrollToIndexFailed, onScrollBeginDrag },
+  }
 }
 
 const commentInputID = 'collab-comment-input'
@@ -492,6 +666,7 @@ function useCommentDock(bottom: number, active: boolean, canComment: boolean) {
 }
 
 function CommentComposer({
+  savedDraft,
   onLayout,
   height,
   bottom,
@@ -502,6 +677,7 @@ function CommentComposer({
   busy,
   send,
 }: {
+  savedDraft: CommentDraft
   onLayout: (event: LayoutChangeEvent) => void
   height: number
   bottom: number
@@ -510,16 +686,17 @@ function CommentComposer({
   cancel: () => void
   hidden: boolean
   busy: boolean
-  send: (body: string, clear: () => void) => void
+  send: () => void
 }) {
-  const [draft, setDraft] = useState('')
+  const { text: draft, sending } = useSyncExternalStore(savedDraft.subscribe, savedDraft.read)
+  const setDraft = savedDraft.setText
   const { sub, dark, colors, accent } = usePalette()
   const input = useRef<TextInput>(null)
   useEffect(() => {
     if (reply) input.current?.focus()
   }, [reply])
   if (hidden) return null
-  const disabled = busy || !draft.trim()
+  const disabled = busy || !!sending || !draft.trim()
   const placeholder = reply ? '写回复…' : '发起新讨论…'
   return (
     <KeyboardStickyView
@@ -607,7 +784,7 @@ function CommentComposer({
             accessibilityLabel={reply ? '发送回复' : '发送讨论'}
             accessibilityState={{ disabled, busy }}
             disabled={disabled}
-            onPress={() => send(draft.trim(), () => setDraft(''))}
+            onPress={send}
             style={({ pressed }) => ({
               width: 44,
               height: 44,

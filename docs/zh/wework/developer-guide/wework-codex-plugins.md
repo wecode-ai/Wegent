@@ -71,7 +71,16 @@ Codex 安装成功但 `plugin/installed` 尚未确认时，安装回执保留原
 
 插件可以在 `connectors[].localAuth` 中声明设备侧授权。`local_qr` 用于二维码登录；`browser_oauth` 用于需要本机 CLI 打开浏览器的 OAuth。两种模式都必须提供相对插件根目录的 `health` 和 `start` 命令，二维码模式还必须提供非阻塞的 `poll` 命令。`authPolicy: on_install` 会在插件包完成本机同步后检查登录状态，未登录时由 Wework 显示授权界面；取消或失败会终止本次安装。首次使用和运行中授权检查继续作为凭据失效后的恢复入口。
 
-选择插件和发送消息不执行授权预检，不读取完整的 `plugin/installed`、`plugin/list` 或插件详情。模型按任务需要使用插件；实际调用报告未登录或凭据失效时，保留 `connector_auth_required`、准确的 `pluginKey` 和 `connectorSlug`，停止该插件操作并结束本轮回复，由 Wework 显示登录卡片。不能把网络故障、缺少业务权限或远程 MCP 的原生授权请求转成本地登录卡。
+选择插件和发送消息时不做授权预检，也不读取完整的 `plugin/installed`、`plugin/list` 或插件详情。托管命令有两种方式可以请求聊天授权。
+
+- 托管命令执行、OAuth 刷新开始或结束时，服务端可通过 `code: "connector_auth_required"` 要求检查登录状态。原有的 HTTP `detail`、设备通道 `error` 和刷新事务结果保持不变。存量插件无需升级。
+- 服务端已放行，但提供方确认当前凭据需要重新登录时，插件可在 Python SDK 的 `execute` 中调用 `require_login()`，或在 Go SDK 的 `Provider.Run` 中返回 `ErrLoginRequired`。SDK 用同一个固定标记结束命令。提供方自己的错误码留在插件内，新增原因无需修改服务端或客户端。
+
+Executor 通过当前聊天进程的 Broker 凭据定位会话，从安装和命令记录取得目标，在本轮的 `response.completed` 或 `response.failed` 中附加 `data.connectorAuth`，包含 `code`、`marketplaceId`、`pluginKey` 和 `connectorSlug`。如果命令指定了账号，或 SDK 报告凭据失效，Executor 会生成不透明的 `sdkRejection` 引用。它只在本机生效，校验当前用户、安装和连接器。指定账号的命令按该账号检查，不改写默认绑定。SDK 拒绝的凭据还会校验连接和凭据版本。插件不能指定其他授权目标。
+
+同一轮只保留最近 8 条尚未恢复的命令。相同命令重试成功后移除对应记录。相同授权目标合并，其他目标放入可选的 `alternatives` 列表。客户端逐个检查最新状态，跳过已断开或已恢复的目标，只为首个可登录的目标弹出一张卡片。后台调用和取消的轮次不会触发通知。
+
+如果连接器正在同步本机登录，先检查其他目标。没有可立即登录的目标时，Executor 等待同步结束后再次检查。同步等待合计最多 45 秒，超时不重复弹出登录。允许重新授权时，状态为 `need_login`、`managedState: "needs_auth"`、`probeOutcome: "reauth_required"` 和 `actionScope: "managed"`。即使平台显示已连接，Executor 也可以在确认仍是 SDK 刚拒绝的同一份凭据时为本次聊天请求登录。换账号或换凭据后旧标记失效。客户端不匹配 `reasonCode`。主动断开、关闭同步、等待恢复、账号不明确、网络故障、业务权限不足和远程 MCP 原生授权均不触发本地登录。绕过 Broker 的脚本仍需保留 `connector_auth_required`、准确的 `pluginKey` 和 `connectorSlug`。
 
 运行中恢复直接将插件和连接器身份传给 Executor，由设备侧解析本地 manifest，并绕过历史成功缓存检查登录状态；缺少完整身份时不猜测插件，也不枚举所有安装项。单次本地健康命令保留 45 秒超时上限，登录交互保留独立超时；健康检查不再阻塞消息发送。登录成功后发送一条从授权阻塞处继续的指令，不重发原始用户请求或重试整个失败轮次。
 

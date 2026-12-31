@@ -378,9 +378,7 @@ async fn list(
 ) -> Result<Value, FastApiError> {
     let issue = read_issue(state, item_id, user.id).await?;
     let access = require_cloud_project_role(&state.mysql, &issue.cloud_project_id, user.id).await?;
-    Ok(
-        json!({"items": requests(&issue).into_iter().map(|request| capabilities(&issue,request,user.id,&access.role)).collect::<Vec<_>>()}),
-    )
+    Ok(issue_access::list_response(&issue, user.id, &access.role))
 }
 
 #[brz_http_server::get("/api/v1/wework-human-requests", group = project_participation)]

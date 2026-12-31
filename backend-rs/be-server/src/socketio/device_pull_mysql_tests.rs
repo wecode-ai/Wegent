@@ -169,6 +169,14 @@ pub(crate) async fn verify_candidate_selection(mysql: MysqlService) {
     // Viewer in the same project and still needs its own authorization.
     assert_eq!(candidate.id, 4);
     verify_offline_pool_failover(&app, &runner, &candidate).await;
+    // Personal task links on two unrelated devices must not constrain the first Agent claim.
+    mysql.execute("UPDATE loop_items SET metadata=JSON_REMOVE(metadata,'$.runner_binding') WHERE id='issue-4'", ()).await.unwrap();
+    mysql.execute(
+        "INSERT INTO loop_items (id,resource_type,cloud_project_id,loop_item_id,task_user_id,device_id,task_id) VALUES
+         ('personal-a','execution','1001','issue-4',7,'old-a','personal-a'),
+         ('personal-b','execution','1001','issue-4',9,'old-b','personal-b')",
+        (),
+    ).await.unwrap();
     let prepared = claim::prepare_candidate(
         app.resource_lookup(),
         &candidate,
@@ -312,6 +320,19 @@ pub(crate) async fn verify_candidate_selection(mysql: MysqlService) {
         )
         .await
         .unwrap()
+    );
+    let claimed_issue = crate::background_jobs::project::store::get(&mysql, "task", "issue-4")
+        .await
+        .unwrap()
+        .unwrap();
+    let bound =
+        crate::background_jobs::project::runner_recovery::issue_binding(&claimed_issue.metadata.0)
+            .unwrap();
+    assert_eq!(
+        bound.as_deref(),
+        Some("2002"),
+        "{:?}",
+        claimed_issue.metadata.0
     );
     let reserved = unconfirmed_claim(&app.mysql, &command)
         .await

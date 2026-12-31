@@ -5,6 +5,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createCloudRuntimeIpcClient } from "./runtime-ipc";
 import { createSocketClient } from "./socket";
 
+import { testSocketOptions } from './testSocketOptions'
+
 const socket = {
   connected: true,
   emit: vi.fn(),
@@ -23,6 +25,14 @@ const onReconnect = vi.fn<(_callback: () => void) => () => void>(
 vi.mock("./socket", () => ({
   createSocketClient: vi.fn(() => ({
     socket,
+    getRawSocket: () => ({
+      timeout: (ms: number) => ({
+        emit(event: string, request: unknown, ack: (error: Error | null, result: unknown) => void) {
+          expect(ms).toBeGreaterThan(0)
+          socket.emit(event, request, (result: unknown) => ack(null, result))
+        },
+      }),
+    }),
     ensureConnected,
     connect,
     disconnect,
@@ -63,11 +73,7 @@ describe("createCloudRuntimeIpcClient", () => {
         },
       });
     });
-    const client = createCloudRuntimeIpcClient({
-      socketBaseUrl: "https://cloud.example.com",
-      socketPath: "/socket.io",
-      getToken: () => "token",
-    });
+    const client = createCloudRuntimeIpcClient(testSocketOptions());
 
     await expect(
       client.request("runtime.tasks.transcript", {}, "cloud-device"),
@@ -97,11 +103,7 @@ describe("createCloudRuntimeIpcClient", () => {
       expect(request.id).toMatch(/^cloud-runtime-/);
       acknowledge({ ok: true, result: { success: true } });
     });
-    const client = createCloudRuntimeIpcClient({
-      socketBaseUrl: "https://cloud.example.com",
-      socketPath: "/socket.io",
-      getToken: () => "token",
-    });
+    const client = createCloudRuntimeIpcClient(testSocketOptions());
 
     await expect(
       client.request("runtime.tasks.list", {}, "cloud-device"),
@@ -126,11 +128,7 @@ describe("createCloudRuntimeIpcClient", () => {
         },
       });
     });
-    const client = createCloudRuntimeIpcClient({
-      socketBaseUrl: "https://cloud.example.com",
-      socketPath: "/socket.io",
-      getToken: () => "token",
-    });
+    const client = createCloudRuntimeIpcClient(testSocketOptions());
     await expect(
       client.request(
         "runtime.stand_in.assignment_tasks",
@@ -164,11 +162,7 @@ describe("createCloudRuntimeIpcClient", () => {
     socket.emit.mockImplementation((_event, _request, acknowledge) => {
       acknowledge({ ok: false, error });
     });
-    const client = createCloudRuntimeIpcClient({
-      socketBaseUrl: "https://cloud.example.com",
-      socketPath: "/socket.io",
-      getToken: () => "token",
-    });
+    const client = createCloudRuntimeIpcClient(testSocketOptions());
     await expect(
       client.request(
         "runtime.tasks.guidance",
@@ -226,11 +220,7 @@ describe("createCloudRuntimeIpcClient", () => {
         error: { code, message, details: { taskReceipt: receipt } },
       });
     });
-    const client = createCloudRuntimeIpcClient({
-      socketBaseUrl: "https://cloud.example.com",
-      socketPath: "/socket.io",
-      getToken: () => "token",
-    });
+    const client = createCloudRuntimeIpcClient(testSocketOptions());
     await expect(
       client.request(method, { taskId: "task-1" }, "cloud-device"),
     ).resolves.toEqual(receipt);
@@ -246,6 +236,75 @@ describe("createCloudRuntimeIpcClient", () => {
     ).rejects.toMatchObject({ code: "forbidden" });
     client.dispose();
   });
+
+  it('keeps cloud task list filters and rejects a changed snapshot before publishing', async () => {
+    const content = Array.from({ length: 26000 }, (_, i) =>
+      createHash('sha256').update(String(i)).digest('hex')
+    ).join('')
+    const expected = { success: true, workspaces: [{ tasks: [{ title: content }] }] }
+    const bytes = gzipSync(JSON.stringify(expected))
+    const chunk = 360 * 1024
+    expect(bytes.length).toBeGreaterThan(2 * chunk)
+    let changed = false
+    const released: string[] = []
+    let abortAfterFirst: AbortController | undefined
+    socket.emit.mockImplementation((_event, request, acknowledge) => {
+      expect(request.device_id).toBe('cloud-device')
+      expect(request.params).toMatchObject({ pendingOnly: true, taskListProtocolVersion: 1 })
+      const cursor = request.params.taskListTransfer
+      if (cursor?.release) {
+        released.push(cursor.snapshotId)
+        acknowledge({ ok: true, result: { success: true } })
+        return
+      }
+      abortAfterFirst?.abort()
+      const offset = cursor?.offset ?? 0
+      if (cursor) expect(cursor.snapshotId).toBe('a'.repeat(32))
+      const end = Math.min(offset + chunk, bytes.length)
+      acknowledge({
+        ok: true,
+        result: {
+          success: true,
+          taskListProtocolVersion: 1,
+          transfer: {
+            snapshotId: (changed && offset ? 'b' : 'a').repeat(32),
+            offset,
+            totalBytes: bytes.length,
+            encoding: 'gzip+base64+json',
+            nextOffset: end < bytes.length ? end : null,
+            payload: bytes.subarray(offset, end).toString('base64'),
+          },
+        },
+      })
+    })
+    const client = createCloudRuntimeIpcClient({
+      socketBaseUrl: 'https://cloud.example.com',
+      socketPath: '/socket.io',
+      getToken: () => 'token',
+    })
+    const list = () => client.request('runtime.tasks.list', { pendingOnly: true }, 'cloud-device')
+    await expect(list()).resolves.toEqual(expected)
+    expect(released).toEqual([])
+    changed = true
+    await expect(list()).rejects.toThrow('incomplete cloud task list')
+    expect(released).toEqual(['a'.repeat(32)])
+    const controller = new AbortController()
+    abortAfterFirst = controller
+    const pending = client.request(
+      'runtime.tasks.list',
+      { pendingOnly: true },
+      'cloud-device',
+      undefined,
+      controller.signal
+    )
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+    expect(released).toEqual(['a'.repeat(32), 'a'.repeat(32)])
+    const waiting = new AbortController()
+    socket.emit.mockImplementationOnce(() => waiting.abort())
+    await expect(client.request('runtime.tasks.list', {}, 'cloud-device', undefined, waiting.signal))
+      .rejects.toMatchObject({ name: 'AbortError' })
+    expect(socket.off).toHaveBeenCalledWith('disconnect', socket.on.mock.calls.at(-1)?.[1])
+  })
 
   it('allows two queued frames on a slow link while keeping the executor deadline', async () => {
     const chunkSize = 360 * 1024
@@ -290,11 +349,7 @@ describe("createCloudRuntimeIpcClient", () => {
       setTimeout(deliver, offset === chunkSize ? 62_000 : 31_000)
       if (offset === 2 * chunkSize) notifyQueued()
     })
-    const client = createCloudRuntimeIpcClient({
-      socketBaseUrl: 'https://cloud.example.com',
-      socketPath: '/socket.io',
-      getToken: () => 'token',
-    })
+    const client = createCloudRuntimeIpcClient(testSocketOptions())
     vi.useFakeTimers()
     try {
       const reading = client.request(
@@ -313,11 +368,7 @@ describe("createCloudRuntimeIpcClient", () => {
   })
 
   it('bounds a missing frame and clears its wait immediately on cancellation', async () => {
-    const client = createCloudRuntimeIpcClient({
-      socketBaseUrl: 'https://cloud.example.com',
-      socketPath: '/socket.io',
-      getToken: () => 'token',
-    })
+    const client = createCloudRuntimeIpcClient(testSocketOptions())
     const read = (signal?: AbortSignal) =>
       client.request('runtime.tasks.transcript', {}, 'cloud-device', undefined, signal)
     vi.useFakeTimers()
@@ -339,29 +390,25 @@ describe("createCloudRuntimeIpcClient", () => {
     }
   })
 
-  it('abandons a closed view during the shared handshake without disconnecting other readers', async () => {
+  it.each(['runtime.tasks.transcript', 'runtime.tasks.list'])('%s abandons a closed view during the shared handshake without disconnecting other readers', async method => {
     let connected!: () => void
     const handshake = new Promise<void>(resolve => {
       connected = resolve
     })
     ensureConnected.mockReturnValue(handshake)
-    const client = createCloudRuntimeIpcClient({
-      socketBaseUrl: 'https://cloud.example.com',
-      socketPath: '/socket.io',
-      getToken: () => 'token',
-    })
+    const client = createCloudRuntimeIpcClient(testSocketOptions())
     socket.emit.mockImplementation((_event, _request, done) =>
       done({ ok: true, result: { turns: [] } })
     )
     const caller = new AbortController()
     const abandoned = client.request(
-      'runtime.tasks.transcript',
+      method,
       {},
       'one',
       undefined,
       caller.signal
     )
-    const reading = client.request('runtime.tasks.transcript', {}, 'two')
+    const reading = client.request(method, {}, 'two')
     caller.abort(new Error('view closed'))
     await expect(abandoned).rejects.toThrow('view closed')
     expect(socket.emit).not.toHaveBeenCalled()
@@ -376,11 +423,7 @@ describe("createCloudRuntimeIpcClient", () => {
       .spyOn(console, "warn")
       .mockImplementation(() => undefined);
     ensureConnected.mockRejectedValueOnce(new Error("socket unavailable"));
-    const client = createCloudRuntimeIpcClient({
-      socketBaseUrl: "https://cloud.example.com",
-      socketPath: "/socket.io",
-      getToken: () => "token",
-    });
+    const client = createCloudRuntimeIpcClient(testSocketOptions());
 
     await expect(
       client.request("runtime.tasks.list", {}, "cloud-device"),
@@ -410,11 +453,7 @@ describe("createCloudRuntimeIpcClient", () => {
     socket.emit.mockImplementation((_event, _request, callback) => {
       acknowledge = callback;
     });
-    const client = createCloudRuntimeIpcClient({
-      socketBaseUrl: "https://cloud.example.com",
-      socketPath: "/socket.io",
-      getToken: () => "token",
-    });
+    const client = createCloudRuntimeIpcClient(testSocketOptions());
 
     try {
       const request = client.request(
@@ -461,11 +500,7 @@ describe("createCloudRuntimeIpcClient", () => {
     socket.emit.mockImplementation((_event, _request, callback) => {
       acknowledge = callback;
     });
-    const client = createCloudRuntimeIpcClient({
-      socketBaseUrl: "https://cloud.example.com",
-      socketPath: "/socket.io",
-      getToken: () => "token",
-    });
+    const client = createCloudRuntimeIpcClient(testSocketOptions());
     try {
       const request = client.request(
         "runtime.tasks.list",
@@ -502,11 +537,7 @@ describe("createCloudRuntimeIpcClient", () => {
     void connected.then(() => {
       socket.connected = false;
     });
-    const client = createCloudRuntimeIpcClient({
-      socketBaseUrl: "https://cloud.example.com",
-      socketPath: "/socket.io",
-      getToken: () => "token",
-    });
+    const client = createCloudRuntimeIpcClient(testSocketOptions());
     try {
       const request = client
         .request("runtime.tasks.list", {}, "cloud-device", 10)
@@ -536,11 +567,7 @@ describe("createCloudRuntimeIpcClient", () => {
       });
       ack({ ok: true, result: { success: true } });
     });
-    const client = createCloudRuntimeIpcClient({
-      socketBaseUrl: "https://cloud.example.com",
-      socketPath: "/socket.io",
-      getToken: () => "token",
-    });
+    const client = createCloudRuntimeIpcClient(testSocketOptions());
 
     await expect(
       client.request(
@@ -564,11 +591,7 @@ describe("createCloudRuntimeIpcClient", () => {
       });
       ack({ ok: true, result: [] });
     });
-    const client = createCloudRuntimeIpcClient({
-      socketBaseUrl: "https://cloud.example.com",
-      socketPath: "/socket.io",
-      getToken: () => "token",
-    });
+    const client = createCloudRuntimeIpcClient(testSocketOptions());
 
     await expect(
       client.request("runtime.tasks.list", {}, "device-1"),
@@ -592,11 +615,7 @@ describe("createCloudRuntimeIpcClient", () => {
       });
       acknowledge = callback;
     });
-    const client = createCloudRuntimeIpcClient({
-      socketBaseUrl: "https://cloud.example.com",
-      socketPath: "/socket.io",
-      getToken: () => "token",
-    });
+    const client = createCloudRuntimeIpcClient(testSocketOptions());
 
     try {
       const request = client.request(
@@ -617,11 +636,7 @@ describe("createCloudRuntimeIpcClient", () => {
 
   it("bounds transcript search acknowledgement waits even when the relay never responds", async () => {
     vi.useFakeTimers();
-    const client = createCloudRuntimeIpcClient({
-      socketBaseUrl: "https://cloud.example.com",
-      socketPath: "/socket.io",
-      getToken: () => "token",
-    });
+    const client = createCloudRuntimeIpcClient(testSocketOptions());
 
     try {
       const request = client.request(
@@ -644,11 +659,7 @@ describe("createCloudRuntimeIpcClient", () => {
       expect(payload.timeout_seconds).toBe(600);
       ack({ ok: true, result: { success: true } });
     });
-    const client = createCloudRuntimeIpcClient({
-      socketBaseUrl: "https://cloud.example.com",
-      socketPath: "/socket.io",
-      getToken: () => "token",
-    });
+    const client = createCloudRuntimeIpcClient(testSocketOptions());
 
     await expect(
       client.request(
@@ -660,11 +671,7 @@ describe("createCloudRuntimeIpcClient", () => {
   });
 
   it("replaces the runtime socket after system resume", async () => {
-    const client = createCloudRuntimeIpcClient({
-      socketBaseUrl: "https://cloud.example.com",
-      socketPath: "/socket.io",
-      getToken: () => "token",
-    });
+    const client = createCloudRuntimeIpcClient(testSocketOptions());
 
     await client.reconnect();
 
@@ -674,11 +681,7 @@ describe("createCloudRuntimeIpcClient", () => {
   });
 
   it("invalidates missed history after reconnect and detaches both listeners", async () => {
-    const client = createCloudRuntimeIpcClient({
-      socketBaseUrl: "https://cloud.example.com",
-      socketPath: "/socket.io",
-      getToken: () => "token",
-    });
+    const client = createCloudRuntimeIpcClient(testSocketOptions());
     const handler = vi.fn();
     const cleanup = await client.subscribe(handler);
     expect(handler).not.toHaveBeenCalled();
@@ -708,11 +711,7 @@ describe("createCloudRuntimeIpcClient", () => {
         event,
       );
     });
-    const client = createCloudRuntimeIpcClient({
-      socketBaseUrl: "https://cloud.example.com",
-      socketPath: "/socket.io",
-      getToken: () => "token",
-    });
+    const client = createCloudRuntimeIpcClient(testSocketOptions());
     const handler = vi.fn();
 
     await client.subscribe(handler);
@@ -721,11 +720,7 @@ describe("createCloudRuntimeIpcClient", () => {
   });
 
   it("cleans up failed subscriptions and rejects a reconnect that never becomes ready", async () => {
-    const client = createCloudRuntimeIpcClient({
-      socketBaseUrl: "https://cloud.example.com",
-      socketPath: "/socket.io",
-      getToken: () => "token",
-    });
+    const client = createCloudRuntimeIpcClient(testSocketOptions());
     connect.mockRejectedValueOnce(new Error("Network unavailable"));
     await expect(client.subscribe(vi.fn())).rejects.toThrow(
       "Network unavailable",
@@ -759,11 +754,7 @@ describe("createCloudRuntimeIpcClient", () => {
   });
 
   it("preserves event sequence and detaches the exact subscription handler", async () => {
-    const client = createCloudRuntimeIpcClient({
-      socketBaseUrl: "https://cloud.example.com",
-      socketPath: "/socket.io",
-      getToken: () => "token",
-    });
+    const client = createCloudRuntimeIpcClient(testSocketOptions());
     const handler = vi.fn();
     const unsubscribe = await client.subscribe(handler);
     const [name, listener] = socket.on.mock.calls[0];
@@ -786,11 +777,7 @@ describe("createCloudRuntimeIpcClient", () => {
     ensureConnected.mockRejectedValueOnce(
       new Error("Socket.IO connection timed out"),
     );
-    const client = createCloudRuntimeIpcClient({
-      socketBaseUrl: "https://cloud.example.com",
-      socketPath: "/socket.io",
-      getToken: () => "token",
-    });
+    const client = createCloudRuntimeIpcClient(testSocketOptions());
     const handler = vi.fn();
     const subscription = client.subscribe(handler);
     await expect(subscription).resolves.toEqual(expect.any(Function));
@@ -815,11 +802,7 @@ describe("createCloudRuntimeIpcClient", () => {
   });
 
   it("requires an actual device address before connecting or sending", async () => {
-    const client = createCloudRuntimeIpcClient({
-      socketBaseUrl: "https://cloud.example.com",
-      socketPath: "/socket.io",
-      getToken: () => "token",
-    });
+    const client = createCloudRuntimeIpcClient(testSocketOptions());
     await expect(
       client.request("runtime.tasks.transcript", { taskId: "task-1" }),
     ).rejects.toThrow("missing deviceId");

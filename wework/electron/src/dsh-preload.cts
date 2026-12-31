@@ -22,11 +22,71 @@ contextBridge.exposeInMainWorld('weworkElectronFiles', {
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
 })
 
+// Keep password operations off the executor-accessible desktop capability router.
+contextBridge.exposeInMainWorld('weworkBrowserPasswords', {
+  request: (input: { action: string }) => {
+    if (
+      !['list', 'excluded', 'cancel-search'].includes(input.action) &&
+      !navigator.userActivation.isActive
+    )
+      return Promise.resolve({ error: 'failed' })
+    return ipcRenderer.invoke('browser-password:request', input)
+  },
+  subscribe: (listener: (data: unknown) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, data: unknown) => listener(data)
+    ipcRenderer.on('browser-password:event', handler)
+    return () => ipcRenderer.off('browser-password:event', handler)
+  },
+})
+
 contextBridge.exposeInMainWorld('weworkElectronClipboard', {
   writeText: (text: string) => ipcRenderer.invoke('clipboard:write-text', text),
 })
 
+type SmartAppWindowTabs = [installationId: string, tabIds: string[]][]
+type CleanupProgress = (completed: string[], stopped: string[]) => void
+const cleanups = new Map<string, CleanupProgress>()
+ipcRenderer.on(
+  'window:smart-apps-cleaned',
+  (_event, batch: string, completed: string[], stopped: string[]) => {
+    cleanups.get(batch)?.(completed, stopped)
+  }
+)
+
 contextBridge.exposeInMainWorld('weworkElectronLifecycle', {
+  restoreSmartAppWindows: (apps: SmartAppWindowTabs, activeTab: string | null) =>
+    ipcRenderer.invoke('window:smart-app', 'restore', apps, activeTab),
+  forgetSmartAppTabs: (tabs: SmartAppWindowTabs) =>
+    ipcRenderer.invoke('window:smart-app', 'forget-tabs', tabs),
+  stopUnusedSmartApps: async (ids: string[], releaseTabs = false, onProgress?: CleanupProgress) => {
+    const batch = ids.length > 1 && onProgress ? crypto.randomUUID() : undefined
+    if (batch && onProgress) cleanups.set(batch, onProgress)
+    try {
+      return await ipcRenderer.invoke(
+        'window:smart-app',
+        releaseTabs ? 'release-tabs' : 'unused',
+        ids,
+        batch
+      )
+    } finally {
+      if (batch) cleanups.delete(batch)
+    }
+  },
+  smartAppWindow: (action: string, installationId: string, viewId?: string) =>
+    ipcRenderer.invoke('window:smart-app', action, installationId, viewId),
+  onSmartAppStopped: (listener: (id: string, previewIds: string[]) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, id: string, previewIds: string[]) =>
+      listener(id, previewIds)
+    ipcRenderer.on('window:smart-app-stopped', handler)
+    return () => ipcRenderer.off('window:smart-app-stopped', handler)
+  },
+  onSmartAppsUnused: (listener: (ids: string[]) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, ids: string[]) => listener(ids)
+    ipcRenderer.on('window:smart-apps-unused', handler)
+    return () => ipcRenderer.off('window:smart-apps-unused', handler)
+  },
+  setBrowserOpenTarget: (id: string, target: unknown) =>
+    ipcRenderer.send('window:browser-open-target', id, target),
   getWorkbenchActivity: () => ipcRenderer.invoke('window:get-workbench-activity'),
   onWorkbenchActivityChanged: (listener: (activity: unknown) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, activity: unknown) => listener(activity)

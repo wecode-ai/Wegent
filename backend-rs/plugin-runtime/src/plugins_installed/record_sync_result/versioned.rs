@@ -288,16 +288,21 @@ fn removed_plugin_ids(payload: &Value) -> Vec<i64> {
         .unwrap_or_default()
 }
 
-/// `stable_plugin`: a payload item without its signed download fields.
+/// Compare dispatch and reload projections without generated download fields.
+/// For a package-free plugin, HTTP omits the checksum while the socket payload
+/// carries null. Normalize only that difference, after protocol validation.
 pub(super) fn stable_plugin(plugin: &Value) -> Value {
     let Value::Object(object) = plugin else {
         return plugin.clone();
     };
     let mut projected = Map::new();
     for (key, value) in object {
-        if key != "download_path" && key != "download_url_expires_at" {
-            projected.insert(key.clone(), value.clone());
+        if matches!(key.as_str(), "download_path" | "download_url_expires_at")
+            || (key == "checksum" && value.is_null() && !object.contains_key("download_path"))
+        {
+            continue;
         }
+        projected.insert(key.clone(), value.clone());
     }
     Value::Object(projected)
 }

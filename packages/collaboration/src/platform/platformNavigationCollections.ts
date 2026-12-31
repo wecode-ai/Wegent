@@ -29,6 +29,7 @@ export interface CollaborationPlatformState {
   workspaceNavigationContext: CollaborationWorkspaceNavigationContext | null
   navigationProjects: CollaborationProject[]
   navigationIncomplete: boolean
+  navigationPending: boolean
   projectLists: ProjectLists
   projects: CollaborationProject[]
   projectIssues: Record<string, WorkspaceProjectIssuesSnapshot>
@@ -41,6 +42,7 @@ export interface CollaborationPlatformState {
   agentScope?: ResourceScope
   marketPending?: boolean
   loading: boolean
+  refreshing?: boolean
   error: string | null
 }
 export const emptyResources: CollaborationPlatformResources = {

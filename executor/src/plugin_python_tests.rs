@@ -131,11 +131,7 @@ fn managed_environment_and_arguments_are_scoped_to_the_plugin_child() {
 #[test]
 fn preparation_failure_stops_before_script_execution() {
     let _lock = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(assert_preparation_failure());
+    crate::test_env::runtime().block_on(assert_preparation_failure());
 }
 
 async fn assert_preparation_failure() {

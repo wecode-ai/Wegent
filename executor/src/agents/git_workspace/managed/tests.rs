@@ -75,11 +75,7 @@ async fn prepare_request(request: ExecutionRequest) -> Result<ExecutionRequest, 
 
 fn with_environment(test: impl std::future::Future<Output = ()>) {
     let _lock = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(test);
+    crate::test_env::runtime().block_on(test);
 }
 
 #[test]

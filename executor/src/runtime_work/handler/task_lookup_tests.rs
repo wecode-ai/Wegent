@@ -151,6 +151,60 @@ async fn task_lookup_reports_missing_and_archived_without_device_offline_error()
 }
 
 #[tokio::test]
+async fn task_lookup_projects_only_the_current_owned_claude_edit() {
+    let (handler, root) = isolated_runtime_work_handler("lookup-claude-edit");
+    let mut link = RuntimeTaskLink::new_pending_with_runtime(
+        "task".into(),
+        root.to_string_lossy().into_owned(),
+        "Review".into(),
+        "claude_code",
+    );
+    link.runtime_handle["executorSession"] = json!({
+        "agent":"ClaudeCode", "sessionId":"private-session", "runtimeTaskId":"task",
+        "journalProject":"private-project",
+        "lastUserInput":{"turnId":"current","userId":"private-user","journalEnd":123}
+    });
+    handler.upsert_local_task(link);
+    let lookup = || handler.dispatch("runtime.tasks.get", json!({"taskId":"task"}));
+    let current = lookup().await.unwrap();
+    assert_eq!(
+        current["task"]["runtimeHandle"]["executorSession"],
+        json!({"runtimeTaskId":"task","lastUserInput":{"turnId":"current"}})
+    );
+    assert!(!current.to_string().contains("private-"));
+    let notification = handler
+        .dispatch(
+            "runtime.tasks.get",
+            json!({"taskId":"task","includeTaskPermissions":false}),
+        )
+        .await
+        .unwrap();
+    assert!(notification["task"]["runtimeHandle"]
+        .get("executorSession")
+        .is_none());
+
+    for (owner, input) in [
+        ("other", json!({"turnId":"unrelated"})),
+        ("task", Value::Null),
+    ] {
+        handler
+            .store
+            .update_task("task", |link| {
+                let session = &mut link.runtime_handle["executorSession"];
+                session["runtimeTaskId"] = json!(owner);
+                session["lastUserInput"] = input.clone();
+            })
+            .unwrap();
+        let cleared = lookup().await.unwrap();
+        assert_eq!(
+            cleared["task"]["runtimeHandle"].get("executorSession"),
+            Some(&Value::Null)
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn task_model_selection_survives_cold_lookup_and_transcript_read() {
     let (mut handler, root) = isolated_runtime_work_handler("api-cold-model-lookup");
     for model in ["model-a", "model-b"] {

@@ -1,3 +1,4 @@
+import type { WorkbenchModelPicker } from '@/components/layout/WorkbenchHarnessSelector'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
 import type {
   Attachment,
@@ -28,6 +29,7 @@ import { resolveStoredWorkspacePaths } from '@/lib/workspace-path-transfer'
 import { mergePopoutWorkspaceProjects } from '@/features/workbench/popoutWorkspaceContext'
 import type {
   ComposerCloudMentionCandidate,
+  ComposerCloudMentionSource,
   ComposerConversationMentionCandidate,
 } from './composerMentionCandidates'
 import {
@@ -99,7 +101,7 @@ interface ProjectChatComposerProps {
   onOpenSkillFile?: (path: string) => void
   workspaceTarget?: WorkspaceTarget | null
   workspaceFileApi?: WorkspaceFileApi
-  cloudMentionCandidates?: ComposerCloudMentionCandidate[]
+  cloudMentionSource?: ComposerCloudMentionSource
   getConversationMentionCandidates?: () => ComposerConversationMentionCandidate[]
   externalMentionCandidates?: ComposerExternalMentionSource
   mentionScope?: 'all' | 'external'
@@ -110,6 +112,9 @@ interface ProjectChatComposerProps {
   planModeActive?: boolean
   onSetPlanMode?: () => void
   onClearPlanMode?: () => void
+  swarmModeActive?: boolean
+  onSetSwarmMode?: () => void
+  onClearSwarmMode?: () => void
   onSetGoal?: () => void
   onSelectPersistentModel?: (model: UnifiedModel) => void
   onConfigureSupervisor?: () => void
@@ -145,6 +150,7 @@ interface ProjectChatComposerProps {
   projectWorkBarMiddleContext?: ReactNode
   projectWorkBarTrailingContext?: ReactNode
   projectWorkBarEndContext?: ReactNode
+  workbenchPicker?: WorkbenchModelPicker
   modelSelectorOverride?: ReactNode
   modelSelectorEmptyState?: ReactNode
   modelSelectorCatalogNotice?: ReactNode
@@ -202,7 +208,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
       onOpenSkillFile,
       workspaceTarget,
       workspaceFileApi,
-      cloudMentionCandidates,
+      cloudMentionSource,
       getConversationMentionCandidates,
       externalMentionCandidates,
       mentionScope,
@@ -213,6 +219,9 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
       planModeActive = false,
       onSetPlanMode,
       onClearPlanMode,
+      swarmModeActive = false,
+      onSetSwarmMode,
+      onClearSwarmMode,
       onSetGoal,
       onSelectPersistentModel,
       onConfigureSupervisor,
@@ -247,6 +256,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
       projectWorkBar,
       projectWorkBarTrailingContext,
       projectWorkBarEndContext,
+      workbenchPicker,
       modelSelectorOverride,
       modelSelectorEmptyState,
       modelSelectorCatalogNotice,
@@ -365,6 +375,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
           onDismissInputLeadingContext={onDismissInputLeadingContext}
           hasToolbarLeadingContext={Boolean(toolbarLeadingContext)}
           planModeActive={planModeActive}
+          swarmModeActive={swarmModeActive}
           goalDraftActive={goalDraftActive}
           collapseWhenIdle={collapseWhenIdle}
           alwaysShowComposerToolbar={alwaysShowComposerToolbar}
@@ -435,7 +446,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
               onOpenSkillFile={onOpenSkillFile}
               workspaceTarget={workspaceTarget}
               workspaceFileApi={workspaceFileApi}
-              cloudMentionCandidates={cloudMentionCandidates}
+              cloudMentionSource={cloudMentionSource}
               getConversationMentionCandidates={getConversationMentionCandidates}
               externalMentionCandidates={externalMentionCandidates}
               mentionScope={mentionScope}
@@ -450,6 +461,8 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
               selectedModelOptions={selectedModelOptions}
               planModeActive={planModeActive}
               onSetPlanMode={onSetPlanMode}
+              swarmModeActive={swarmModeActive}
+              onSetSwarmMode={onSetSwarmMode}
               onSetGoal={onSetGoal}
               onSelectPersistentModel={onSelectPersistentModel}
               onSelectModel={onSelectModel}
@@ -494,6 +507,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
               onSelectModelAndOptions={onSelectModelAndOptions}
               onSelectModelOption={onSelectModelOption}
               onBlockedModelSelect={onBlockedModelSelect}
+              workbenchPicker={workbenchPicker}
               modelSelectorOverride={modelSelectorOverride}
               modelSelectorEmptyState={modelSelectorEmptyState}
               modelSelectorCatalogNotice={modelSelectorCatalogNotice}
@@ -503,6 +517,9 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
               planModeActive={!hideDraftEditor && planModeActive}
               onSetPlanMode={hideDraftEditor ? undefined : onSetPlanMode}
               onClearPlanMode={onClearPlanMode}
+              swarmModeActive={!hideDraftEditor && swarmModeActive}
+              onSetSwarmMode={hideDraftEditor ? undefined : onSetSwarmMode}
+              onClearSwarmMode={onClearSwarmMode}
               onSetGoal={hideDraftEditor ? undefined : onSetGoal}
               onConfigureSupervisor={onConfigureSupervisor}
               supervisorEnabled={supervisorEnabled}

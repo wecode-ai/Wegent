@@ -140,6 +140,41 @@ it('debounces each live source and stops timers and reads after the last subscri
   }
 })
 
+it('restores failed live updates on refresh without duplicating active subscriptions', async () => {
+  vi.useFakeTimers()
+  try {
+    const release = vi.fn()
+    let changed!: () => void
+    const subscribe = vi
+      .fn(async (receive: () => void) => {
+        changed = receive
+        return release
+      })
+      .mockRejectedValueOnce(new Error('offline'))
+    const local = { listMyWork: vi.fn().mockResolvedValue({ items: [] }) }
+    const store = createPendingProjectIssuesStore({
+      local,
+      localViewer: 0,
+      localClient: {
+        subscribeLoopItemChanges: subscribe,
+      } as unknown as WorkbenchServices['projectChatClient'],
+    })
+    const stop = store.subscribe(vi.fn())
+    await vi.advanceTimersByTimeAsync(0)
+    expect(store.getSnapshot().errors['live:local']).toContain('offline')
+    await Promise.all([store.refresh(), store.refresh()])
+    expect(store.getSnapshot().errors['live:local']).toBeFalsy()
+    local.listMyWork.mockResolvedValue({ items: [item('after-reconnect')] })
+    changed()
+    await vi.advanceTimersByTimeAsync(200)
+    expect(store.getSnapshot().items.map(row => row.item.id)).toEqual(['after-reconnect'])
+    stop()
+    expect(release).toHaveBeenCalledOnce()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 it('releases a late subscription without publishing its detached read', async () => {
   vi.useFakeTimers()
   try {

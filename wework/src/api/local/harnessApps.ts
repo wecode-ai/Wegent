@@ -1,6 +1,41 @@
+import type { SmartAppStopMode } from '../../../electron/src/shared/smart-app-route'
 import { observeOperation } from '@/telemetry/observeOperation'
 import { trackBusinessEvent } from '@/telemetry/businessEvents'
-import { invokeDesktopHost } from '@/api/dsh/desktopHost'
+import {
+  DesktopHostError,
+  DesktopHostTransportError,
+  invokeDesktopHost,
+} from '@/api/dsh/desktopHost'
+
+// The runtime may already be using its routes. Only a confirmed failed start
+// or last-owner cleanup can release them.
+export class UnconfirmedSmartAppStart extends Error {}
+
+export function hostOwnsStartRoutes(error: unknown) {
+  return (
+    error instanceof UnconfirmedSmartAppStart ||
+    (error instanceof DesktopHostError && error.code === 'smart_app_start_failed')
+  )
+}
+
+async function recoverStart(error: unknown, installationId: string, startupId: string) {
+  // DSH stops waiting after dispatch, but Electron can still finish the start.
+  const hostTimedOut = error instanceof DesktopHostError && error.code === 'host_timeout'
+  if (!(error instanceof DesktopHostTransportError) && !hostTimedOut) throw error
+  let running: HarnessAppInstallation | null
+  try {
+    running = await invokeDesktopHost<HarnessAppInstallation | null>('smartApps.startResult', {
+      installationId,
+      startupId,
+    })
+  } catch (cause) {
+    throw new UnconfirmedSmartAppStart(error.message, { cause })
+  }
+  if (running === null) throw error
+  if (running?.id !== installationId || running.state !== 'running' || !running.webUrl)
+    throw new UnconfirmedSmartAppStart(error.message, { cause: error })
+  return running
+}
 
 export interface HarnessAppRouteTokens {
   proxyToken?: string | null
@@ -82,12 +117,11 @@ export interface HarnessAppSavedExport extends HarnessAppExport {
  * decision router route; the Electron host re-validates them and refuses to
  * inject them for an installation that was not granted the capability.
  */
-export interface SmartAppStartOptions {
+export interface SmartAppStartOptions extends HarnessAppRouteTokens {
   installationId: string
   modelBaseUrl?: string | null
   additionalModels?: Array<{ modelKey: string; displayName: string; baseUrl: string }>
   contextBaseUrl?: string | null
-  contextToken?: string | null
   decisionBaseUrl?: string | null
   decisionProtocolVersion?: number | null
 }
@@ -209,6 +243,13 @@ export const harnessAppsApi = {
   upload(archivePath: string, uploadUrl: string) {
     return invokeDesktopHost<void>('smartApps.upload', { archivePath, uploadUrl })
   },
+  listSummaries(signal: AbortSignal) {
+    return invokeDesktopHost<readonly { id: string; displayName: string }[]>(
+      'smartApps.listSummaries',
+      {},
+      signal
+    )
+  },
   list(installationId?: string) {
     return invokeDesktopHost<HarnessAppInstallation[]>(
       'smartApps.list',
@@ -238,6 +279,10 @@ export const harnessAppsApi = {
       () =>
         invokeDesktopHost<HarnessAppInstallation>('smartApps.start', {
           installationId: options.installationId,
+          startupId,
+          proxyToken: options.proxyToken,
+          additionalProxyTokens: options.additionalProxyTokens,
+          decisionToken: options.decisionToken,
           modelBaseUrl: options.modelBaseUrl ?? null,
           ...(options.additionalModels?.length
             ? { additionalModels: options.additionalModels }
@@ -246,14 +291,14 @@ export const harnessAppsApi = {
           contextToken: options.contextToken ?? null,
           decisionBaseUrl: options.decisionBaseUrl ?? null,
           decisionProtocolVersion: options.decisionProtocolVersion ?? null,
-        }),
+        }).catch(error => recoverStart(error, options.installationId, startupId)),
       result => result.state === 'running',
       { properties: { startup_id: startupId } }
     )
   },
-  stop(installationId: string) {
+  stop(installationId: string, mode: SmartAppStopMode = 'explicit') {
     return observeOperation('smart_app.stop', () =>
-      invokeDesktopHost<void>('smartApps.stop', { installationId })
+      invokeDesktopHost<void>('smartApps.stop', { installationId, mode })
     )
   },
   verify(installationId: string) {

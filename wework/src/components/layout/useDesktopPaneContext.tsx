@@ -1,3 +1,4 @@
+import { resolveRuntimeTaskWorkspacePath } from '@wegent/chat-core/runtime-task-lookup'
 import { supportsRuntimeCapability } from '@/providers'
 import type { DesktopWorkbenchPaneProps } from './desktopWorkbenchMainHelpers'
 import { createMcpAppConversationServices } from '@/features/mcp-apps/conversationServices'
@@ -5,12 +6,13 @@ import {
   createDesktopPaneContextSource,
   readDesktopPaneRuntimeTaskSummary,
 } from './desktopPaneContextSource'
-import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
+import { useCallback, useMemo, useSyncExternalStore } from 'react'
 import type { ProjectChatControls } from '@/components/chat/ChatInput'
 import { useExperimentalFeaturesEnabled } from '@/features/experimental-features/useExperimentalFeaturesEnabled'
 import { useAppPreferencesState } from '@/features/app-preferences/useAppPreferencesState'
 import { useWorkbenchPaneContext } from '@/features/workbench/useWorkbench'
 import { useRuntimeTaskLifecycleStore } from '@/features/workbench/runtimeTaskLifecycle'
+import { reconcileRuntimeTaskAddress } from '@/features/workbench/workbenchInventoryState'
 import { useBlankPaneModelSelection } from '@/features/workbench/useBlankPaneModelSelection'
 import { useRuntimeTaskModelSelection } from '@/features/workbench/useRuntimeTaskModelSelection'
 import { useWorkbenchModels } from '@/features/workbench/useWorkbenchModels'
@@ -51,6 +53,7 @@ import {
 } from './desktopWorkbenchMainHelpers'
 
 interface Input {
+  renderAssistantContent?: DesktopWorkbenchPaneProps['renderAssistantContent']
   pane: DesktopWorkbenchPaneProps['pane']
   workbenchVisible: DesktopWorkbenchPaneProps['workbenchVisible']
   presentation: DesktopWorkbenchPaneProps['presentation']
@@ -59,6 +62,7 @@ interface Input {
   activeLocalHarnessSession: DesktopWorkbenchPaneProps['activeLocalHarnessSession']
 }
 export function useDesktopPaneContext({
+  renderAssistantContent,
   pane,
   workbenchVisible,
   presentation,
@@ -66,6 +70,8 @@ export function useDesktopPaneContext({
   initialWorkspaceState,
   activeLocalHarnessSession,
 }: Input) {
+  // A custom surface supplies its own content and does not mount the task composer.
+  const ownsConversation = renderAssistantContent === undefined
   const paneActive = useWorkbenchPaneActive()
   const showComposerProjectMenuAction = presentation === 'popout'
   const alwaysShowComposerToolbar = presentation === 'popout'
@@ -108,10 +114,22 @@ export function useDesktopPaneContext({
   const deviceApi = services?.deviceApi
   const { t } = useTranslation('common')
   const { t: tChat } = useTranslation('chat')
-  const currentRuntimeTask = pane.currentRuntimeTask
   const currentProject = pane.currentProject
   const runtimeWork = state.runtimeWork
   const lifecycleStore = useRuntimeTaskLifecycleStore()
+  // A handoff event can reach a pinned or split pane before its task list refreshes.
+  const runtimeTaskSummary = readDesktopPaneRuntimeTaskSummary(
+    lifecycleStore,
+    runtimeWork,
+    pane.currentRuntimeTask
+  )
+  const currentRuntimeTask = useMemo(
+    () =>
+      pane.currentRuntimeTask && runtimeTaskSummary && (runtimeTaskSummary.handoffCount ?? 0) > 0
+        ? reconcileRuntimeTaskAddress(pane.currentRuntimeTask, runtimeTaskSummary)
+        : pane.currentRuntimeTask,
+    [pane.currentRuntimeTask, runtimeTaskSummary]
+  )
   const currentRuntimeProjectWork = currentProject
     ? (findRuntimeWorkProject(runtimeWork, currentProject.id) ?? undefined)
     : undefined
@@ -234,11 +252,12 @@ export function useDesktopPaneContext({
       },
       setRuntimeTaskSelectedModelAndOptions: (
         address: NonNullable<typeof currentRuntimeTask>,
-        model: (typeof splitModels)[number],
-        options: typeof splitSelectedModelOptions
+        model: (typeof splitModels)[number] | null,
+        options: typeof splitSelectedModelOptions,
+        origin?: 'handoff'
       ) => {
-        splitSetRuntimeTaskSelectedModelAndOptions(address, model, options)
-        projectChat.setRuntimeTaskSelectedModelAndOptions(address, model, options)
+        splitSetRuntimeTaskSelectedModelAndOptions(address, model, options, origin)
+        projectChat.setRuntimeTaskSelectedModelAndOptions(address, model, options, origin)
       },
       setRuntimeTaskSelectedModelOption: (
         address: NonNullable<typeof currentRuntimeTask>,
@@ -315,10 +334,7 @@ export function useDesktopPaneContext({
     projectChatOverride: usesSplitPaneModelCatalog ? paneProjectChat : undefined,
   })
   const startupSurfaceReady =
-    (state.runtimeWork !== null || state.runtimeWorkLoad.phase === 'error') &&
-    paneActive &&
-    paneVisible &&
-    workbenchVisible
+    state.initialWorkLoadSettled && paneActive && paneVisible && workbenchVisible
   const startupSurfaceSource = state.runtimeWork !== null ? 'task-list' : 'task-list-error'
   const refinePluginTrialPrompt = usePluginTrialPromptRefinement({
     source: currentRuntimeTask,
@@ -328,11 +344,6 @@ export function useDesktopPaneContext({
   const getPaneInput = paneSession.getInput
   const replacePaneInput = paneSession.replaceInput
   const getDraftEditVersion = paneSession.getDraftEditVersion
-  const runtimeTaskSummary = readDesktopPaneRuntimeTaskSummary(
-    lifecycleStore,
-    runtimeWork,
-    currentRuntimeTask
-  )
   const taskPermissions = useRuntimeTaskPermissions(
     currentRuntimeTask,
     runtimeTaskSummary,
@@ -462,9 +473,9 @@ export function useDesktopPaneContext({
     projectSpaceContextRetryAction,
     taskBoardAssociation,
     todoBindingError,
-    visibleCloudMentionCandidates,
+    cloudMentionSource,
   } = useWorkbenchCloudProjectContext({
-    active: paneActive && workbenchVisible,
+    active: ownsConversation && paneActive && workbenchVisible,
     currentRuntimeTask: currentProjectSpaceRuntimeTask,
     runtimeTaskCreationPending: paneSession.status.isCreatingTask,
     devices: state.devices,
@@ -478,29 +489,18 @@ export function useDesktopPaneContext({
   })
   const runtimeApi = services.runtimeWorkApi
   const taskApi = services.standInApi
-  const [contextOwner, setContextOwner] = useState(() => ({
-    lifecycleStore,
-    runtimeApi,
-    taskApi,
-    userId: state.user?.id,
-    paneKey,
-    source: createDesktopPaneContextSource(lifecycleStore),
-  }))
-  if (
-    contextOwner.lifecycleStore !== lifecycleStore ||
-    contextOwner.runtimeApi !== runtimeApi ||
-    contextOwner.taskApi !== taskApi ||
-    contextOwner.userId !== state.user?.id ||
-    contextOwner.paneKey !== paneKey
-  )
-    setContextOwner({
-      lifecycleStore,
+  // Switch the observation with its owner without rendering the entire pane first
+  // against the previous task's subscription.
+  const contextOwner = useMemo(
+    () => ({
       runtimeApi,
       taskApi,
       userId: state.user?.id,
       paneKey,
       source: createDesktopPaneContextSource(lifecycleStore),
-    })
+    }),
+    [lifecycleStore, runtimeApi, taskApi, state.user?.id, paneKey]
+  )
   const contextView = useMemo(
     () =>
       contextOwner.source.observe({
@@ -508,16 +508,18 @@ export function useDesktopPaneContext({
         current: currentRuntimeTask,
         resolved: boundRuntimeTaskAddress,
         runtimeWork,
+        subscribeTaskSummary: paneSession.subscribeTaskSummary,
         openTask: openRuntimeTask,
       }),
     [
-      contextOwner.source,
+      contextOwner,
       paneActive,
       paneVisible,
       workbenchVisible,
       currentRuntimeTask,
       boundRuntimeTaskAddress,
       runtimeWork,
+      paneSession.subscribeTaskSummary,
       openRuntimeTask,
     ]
   )
@@ -562,6 +564,7 @@ export function useDesktopPaneContext({
     conversationSummaryIsGitRepository,
     projectWork: paneProjectWork,
     refreshEnvironmentInfo,
+    retryEnvironmentInfo,
     commitEnvironmentChanges,
     commitAndPushEnvironmentChanges,
     pushEnvironmentChanges,
@@ -585,7 +588,7 @@ export function useDesktopPaneContext({
       if (!currentRuntimeTask) {
         return {
           task: { state: 'new-conversation' },
-          modelSelection: projectChat.modelSelectionDiagnostics,
+          modelSelection: projectChat.getModelSelectionDiagnostics?.(),
           runtime: {
             status: paneSession.status,
             goal: paneSession.goal,
@@ -603,7 +606,7 @@ export function useDesktopPaneContext({
       }
       const { messages } = transcript
       return {
-        modelSelection: projectChat.modelSelectionDiagnostics,
+        modelSelection: projectChat.getModelSelectionDiagnostics?.(),
         task: {
           taskId: currentRuntimeTask.taskId ?? null,
           deviceId: currentRuntimeTask.deviceId ?? null,
@@ -630,21 +633,8 @@ export function useDesktopPaneContext({
   useActivePaneDiagnostics(workbenchVisible && paneActive, paneDiagnostics)
   const isBootstrapping = state.isBootstrapping
   const devices = state.devices
-  const runtimeTaskWorkspacePath = useMemo(() => {
-    if (!runtimeWork || !currentRuntimeTask) return null
-    const workspaces = [
-      ...runtimeWork.chats,
-      ...runtimeWork.projects.flatMap(project => project.deviceWorkspaces),
-    ]
-    const matches = workspaces.filter(workspace =>
-      workspace.tasks.some(task => task.taskId === currentRuntimeTask.taskId)
-    )
-    return (
-      matches.find(workspace => workspace.deviceId === currentRuntimeTask.deviceId)
-        ?.workspacePath ?? (matches.length === 1 ? matches[0].workspacePath : null)
-    )
-  }, [currentRuntimeTask, runtimeWork])
   return {
+    ownsConversation,
     paneActive,
     showComposerProjectMenuAction,
     alwaysShowComposerToolbar,
@@ -730,7 +720,7 @@ export function useDesktopPaneContext({
     projectSpaceContextRetryAction,
     taskBoardAssociation,
     todoBindingError,
-    visibleCloudMentionCandidates,
+    cloudMentionSource,
     workItemContextAvailable,
     issueExecutionReadOnly,
     mcpAppConversationServices,
@@ -746,6 +736,7 @@ export function useDesktopPaneContext({
     paneProjectWork,
     projectWork,
     refreshEnvironmentInfo,
+    retryEnvironmentInfo,
     commitEnvironmentChanges,
     commitAndPushEnvironmentChanges,
     pushEnvironmentChanges,
@@ -755,6 +746,6 @@ export function useDesktopPaneContext({
     createEnvironmentBranch,
     isBootstrapping,
     devices,
-    runtimeTaskWorkspacePath,
+    runtimeTaskWorkspacePath: resolveRuntimeTaskWorkspacePath(runtimeWork, currentRuntimeTask),
   }
 }

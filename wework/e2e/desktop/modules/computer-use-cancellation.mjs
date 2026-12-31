@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { performance } from 'node:perf_hooks'
+import { workbenchWindow } from './computer-use-preview.mjs'
 
 const CANCELLATION_DEADLINE_MS = 5_000
 const NATIVE_TIMEOUT_MS = 10_000
@@ -16,6 +17,7 @@ export async function verifyComputerUseCancellation(control, record, timeoutMs) 
       body: JSON.stringify({ action: 'callTool', name, arguments: args }),
       signal,
     }).then(response => response.json())
+  const target = await workbenchWindow(control, record)
   const discovered = await request(
     'list_windows',
     { pid: record.pid },
@@ -25,7 +27,10 @@ export async function verifyComputerUseCancellation(control, record, timeoutMs) 
   assert.equal(discovered.data.isError, false)
   const { windows } = JSON.parse(discovered.data.structuredJson)
   const window = windows.find(
-    candidate => candidate.pid === record.pid && candidate.bounds.height > 100
+    candidate =>
+      candidate.pid === target.pid &&
+      candidate.window_id === target.window_id &&
+      candidate.bounds.height > 100
   )
   assert.ok(window, 'Cancellation requires the isolated host window')
 

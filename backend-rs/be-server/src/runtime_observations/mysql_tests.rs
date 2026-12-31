@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::Context;
-use brz_mysql::FromMysqlRow;
+use brz_mysql::{FromMysqlRow, MysqlTransaction};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use wegent_runtime_observations::test_support::{canonical_hash, command};
@@ -93,6 +93,15 @@ async fn verify_accounts(mysql: &brz_mysql::MysqlService) -> anyhow::Result<()> 
         "Concurrent first registrations must create one account ledger"
     );
     let lease = command(mysql, 981001, &json!({"action":"claim"})).await?;
+    // A collector must be able to read a committed lease while a writer holds the owner lock.
+    mysql.with_transaction(async |tx| {
+        tx.execute("UPDATE users SET is_active=1 WHERE id=981001", ()).await?;
+        let read = json!({"action":"read_lease","observationId":lease["observation"]["id"],"leaseId":lease["lease"]["id"]});
+        let result = tokio::time::timeout(std::time::Duration::from_secs(2), command(mysql, 981001, &read))
+            .await.expect("read_lease blocked on the writer's user lock")?;
+        assert_eq!(result["observation"], lease["observation"]);
+        Ok(())
+    }).await?;
     let before = command(mysql, 981001, &json!({"action":"list"})).await?;
     let invalid = json!({"action":"commit","observationId":lease["observation"]["id"],"leaseId":lease["lease"]["id"],"page":{"events":[{"id":"first","eventType":"document.updated"},7],"nextCheckpoint":{"cursor":999}}});
     anyhow::ensure!(command(mysql, 981001, &invalid).await.is_err());

@@ -92,6 +92,9 @@ export interface KnowledgeBaseDefaultRef {
 }
 
 export interface Bot {
+  has_legacy_model_ref?: boolean
+  execution_policy?: import('@wegent/collaboration').AgentExecutionPolicy | null
+  model_policy?: import('@wegent/collaboration').AgentModelPolicy | null
   id: number
   name: string
   namespace?: string // Namespace for group bots (default: 'default')
@@ -220,7 +223,10 @@ export interface Team {
 }
 
 /** Bot summary with only necessary fields for team list */
-export interface BotSummary {
+export interface BotSummary extends Pick<
+  Bot,
+  'execution_policy' | 'model_policy' | 'has_legacy_model_ref'
+> {
   agent_config?: Record<string, unknown>
   shell_type?: string
 }
@@ -373,6 +379,7 @@ export interface TaskDetail {
   team: Team
   workbench?: WorkbenchData | null
   model_id?: string | null // Model name used for this task
+  force_override_bot_model_type?: string | null // Recorded model type when overridden
   is_group_chat?: boolean // Whether this task is a group chat
   is_group_owner?: boolean // Whether current user is the group owner
   member_count?: number // Number of active members in the group

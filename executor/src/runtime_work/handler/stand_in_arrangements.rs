@@ -48,6 +48,39 @@ fn arrangement_error(message: impl Into<String>) -> AppIpcError {
     AppIpcError::new("arrangement_changed", message)
 }
 
+// Only the isolated admission task can advance this run's phase. A queue write
+// can outlive its caller, so a missing receipt after that point is inconclusive.
+tokio::task_local! {
+    static ARRANGEMENT_WRITE: (String, std::cell::Cell<bool>);
+}
+
+pub(super) fn note_command_write(key: &str) {
+    let _ = ARRANGEMENT_WRITE.try_with(|(expected, started)| {
+        if key == expected {
+            started.set(true);
+        }
+    });
+}
+
+enum DispatchFailure {
+    Rejected(AppIpcError),
+    Unconfirmed(AppIpcError),
+}
+
+impl DispatchFailure {
+    fn into_error(self) -> AppIpcError {
+        match self {
+            Self::Rejected(error) | Self::Unconfirmed(error) => error,
+        }
+    }
+}
+
+impl From<AppIpcError> for DispatchFailure {
+    fn from(error: AppIpcError) -> Self {
+        Self::Rejected(error)
+    }
+}
+
 impl RuntimeWorkRpcHandler {
     pub(super) fn arrangement_contexts(
         &self,
@@ -61,7 +94,16 @@ impl RuntimeWorkRpcHandler {
             .map_err(arrangement_error)?
             .into_iter()
             .collect();
-        for run in &self.automation_store.list_matching_runs(active) {
+        let mut runs = self.automation_store.list_matching_runs(active);
+        if let Err(error) =
+            self.automation_store
+                .coalesce_calendar_runs(&mut runs, chrono::Utc::now(), |run| {
+                    self.has_arrangement_receipt(run)
+                })
+        {
+            log_executor_event("Calendar backlog cleanup deferred", &[("error", error)]);
+        }
+        for run in runs.iter().filter(|run| active(run)) {
             if let Some(automation) = self.automation_store.get(&run.automation_id) {
                 if memory_review(&automation)
                     && run.status == AutomationRunStatus::Pending
@@ -256,16 +298,34 @@ impl RuntimeWorkRpcHandler {
         run: &AutomationRun,
     ) -> Result<Automation, AppIpcError> {
         let automation = self.arrangement_definition(run)?;
-        if !self
-            .automation_store
-            .allow_dispatch(&automation, run, chrono::Utc::now())
-            .map_err(arrangement_error)?
-        {
+        if !self.allow_arrangement_dispatch(&automation, run)? {
             return Err(arrangement_error(
-                "Scheduled execution skipped on a China non-workday",
+                "Scheduled occurrence is no longer eligible",
             ));
         }
         Ok(automation)
+    }
+
+    pub(super) fn allow_arrangement_dispatch(
+        &self,
+        automation: &Automation,
+        run: &AutomationRun,
+    ) -> Result<bool, AppIpcError> {
+        self.automation_store
+            .allow_calendar_dispatch(automation, run, chrono::Utc::now(), |candidate| {
+                self.has_arrangement_receipt(candidate)
+            })
+            .map_err(|error| AppIpcError::new("calendar_store_error", error))
+    }
+
+    fn has_arrangement_receipt(&self, run: &AutomationRun) -> bool {
+        run.coordination.as_ref().is_some_and(|binding| {
+            let key = super::command_journal::key(&binding.task_id, &command_id(run));
+            self.command_journal
+                .lock()
+                .expect("command journal poisoned")
+                .contains_key(&key)
+        })
     }
 
     pub(super) fn arrangement_definition(
@@ -280,9 +340,7 @@ impl RuntimeWorkRpcHandler {
             .automation_store
             .get(&run.automation_id)
             .ok_or_else(|| arrangement_error("The arrangement was cancelled"))?;
-        if automation.version != binding.automation_version
-            || automation.task_request["standInOwner"]["userId"] != binding.user_id
-            || automation.task_request["standInOwner"]["roleId"] != binding.role_id
+        if !automation.owns_arrangement(binding)
             || (!automation.enabled
                 && run.trigger != "manual"
                 && !matches!(
@@ -596,15 +654,6 @@ impl RuntimeWorkRpcHandler {
                     match self.dispatch_arrangement(&run, settings).await {
                         Ok(()) => action["status"] = json!("succeeded"),
                         Err(error) => {
-                            // A native acceptance may precede an IPC failure. Its receipt wins.
-                            if !self.reconcile_arrangement(&run).await? {
-                                self.settle_arrangement(
-                                    &run,
-                                    AutomationRunStatus::NeedsAttention,
-                                    None,
-                                    Some(error.message.clone()),
-                                )?;
-                            }
                             action["status"] = json!("failed");
                             action["error"] = json!({"code":error.code,"message":error.message});
                         }
@@ -618,11 +667,179 @@ impl RuntimeWorkRpcHandler {
         Ok(())
     }
 
+    // Older dispatches could fail before updating the run, leaving a claimed
+    // calendar event pending forever. Never replay work to establish its state.
+    pub(super) fn recover_pending_calendar_claim(
+        &self,
+        run: &AutomationRun,
+        user: i64,
+    ) -> Result<bool, AppIpcError> {
+        let Some(binding) = run.coordination.as_ref().filter(|b| b.user_id == user) else {
+            return Ok(false);
+        };
+        let gate = self.task_send_gate_for_canonical_id(&format!(
+            "automation-operation:{}",
+            run.automation_id
+        ));
+        let Ok(_guard) = gate.try_lock_owned() else {
+            return Ok(false);
+        };
+        if !self
+            .automation_store
+            .get_run(&run.id)
+            .is_some_and(|r| r.status == AutomationRunStatus::Pending)
+        {
+            return Ok(false);
+        }
+        let key = super::command_journal::key(&binding.task_id, &command_id(run));
+        let receipt = {
+            let journal = self
+                .command_journal
+                .lock()
+                .expect("command journal poisoned");
+            match journal.get(&key) {
+                Some(command)
+                    if command
+                        .turn
+                        .request
+                        .extra
+                        .get("user_id")
+                        .and_then(Value::as_i64)
+                        == Some(user)
+                        && (command.request_retired() || command.is_owner_abandoned()) =>
+                {
+                    Some(command.receipt())
+                }
+                Some(_) => return Ok(false),
+                None => None,
+            }
+        };
+        if let Some(receipt) = receipt {
+            self.apply_arrangement_receipt(run, Ok(receipt))?;
+        } else if let Some(reason) = self.calendar_start_rejection(run, &binding.task_id) {
+            self.settle_arrangement(
+                run,
+                AutomationRunStatus::NeedsAttention,
+                None,
+                Some(reason.into()),
+            )?;
+        } else {
+            return Ok(false);
+        }
+        log_executor_event(
+            "Recovered pending calendar claim",
+            &[("run_id", run.id.clone())],
+        );
+        Ok(self
+            .automation_store
+            .get_run(&run.id)
+            .is_some_and(|r| self.calendar_claim_released(&r, user)))
+    }
+
+    fn calendar_start_rejection(&self, run: &AutomationRun, task: &str) -> Option<&'static str> {
+        if !matches!(run.conversation_mode, Some(ConversationMode::Independent)) {
+            return None;
+        }
+        // Archiving changes the task status but retains its startup diagnostic.
+        // Only definite pre-admission errors prove that no queue write was attempted.
+        let reason = self.store.read_loaded_retained_task(task, |link| {
+            let handle = &link.runtime_handle;
+            let schedule = &handle["executionRequest"]["standInSchedule"];
+            if link.running
+                || !matches!(link.status.as_str(), "failed" | "archived")
+                || runtime_session_id_from_link(link).is_some()
+                || !Self::matches_schedule_binding(run, schedule, task)
+            {
+                return None;
+            }
+            match handle["startupFailure"]["code"].as_str()? {
+                "runtime_schedule_capacity" => Some(
+                    "Scheduled work could not start because execution capacity was unavailable",
+                ),
+                "RUNNER_MODEL_UNAVAILABLE" => Some(
+                    "Scheduled work could not start because the selected model was unavailable",
+                ),
+                _ => None,
+            }
+        })??;
+        (!self.is_busy_for_message_sequence(task)).then_some(reason)
+    }
+
+    pub(super) fn calendar_claim_released(&self, run: &AutomationRun, user: i64) -> bool {
+        if active(run) {
+            return false;
+        }
+        // A rejected admission has no task. Once admission was attempted, require
+        // a final receipt or an explicit owner disposition before releasing the claim.
+        if run.status != AutomationRunStatus::NeedsAttention || run.task_id.is_none() {
+            return true;
+        }
+        let Some(binding) = run.coordination.as_ref().filter(|b| b.user_id == user) else {
+            return false;
+        };
+        let key = super::command_journal::key(&binding.task_id, &command_id(run));
+        self.command_journal
+            .lock()
+            .expect("command journal poisoned")
+            .get(&key)
+            .is_some_and(|command| {
+                command
+                    .turn
+                    .request
+                    .extra
+                    .get("user_id")
+                    .and_then(Value::as_i64)
+                    == Some(user)
+                    && (command.request_retired() || command.is_owner_abandoned())
+            })
+    }
+
     pub(super) async fn dispatch_arrangement(
         &self,
         run: &AutomationRun,
         settings: &Value,
     ) -> Result<(), AppIpcError> {
+        let result = self.try_dispatch_arrangement(run, settings).await;
+        self.finish_arrangement_dispatch(run, result, self.arrangement_receipt(run).await)
+    }
+
+    fn finish_arrangement_dispatch(
+        &self,
+        run: &AutomationRun,
+        result: Result<(), DispatchFailure>,
+        receipt: Result<Value, AppIpcError>,
+    ) -> Result<(), AppIpcError> {
+        // A native acceptance may precede an IPC failure.
+        let confirmed = self.apply_arrangement_receipt(run, receipt);
+        if !matches!(confirmed, Ok(false)) {
+            return result
+                .map_err(DispatchFailure::into_error)
+                .and(confirmed.map(|_| ()));
+        }
+        let uncertain = !matches!(result, Err(DispatchFailure::Rejected(_)));
+        let task = run
+            .coordination
+            .as_ref()
+            .filter(|_| uncertain)
+            .map(|b| b.task_id.clone());
+        let error = result
+            .err()
+            .map(DispatchFailure::into_error)
+            .unwrap_or_else(|| arrangement_error("The scheduled command has no durable receipt"));
+        self.settle_arrangement(
+            run,
+            AutomationRunStatus::NeedsAttention,
+            task,
+            Some(error.message.clone()),
+        )?;
+        Err(error)
+    }
+
+    async fn try_dispatch_arrangement(
+        &self,
+        run: &AutomationRun,
+        settings: &Value,
+    ) -> Result<(), DispatchFailure> {
         let automation = self.current_arrangement(run)?;
         let binding = run
             .coordination
@@ -648,18 +865,9 @@ impl RuntimeWorkRpcHandler {
             run.scheduled_for,
         );
         payload["executionRequest"]["standInSchedule"] = json!({"id":automation.id,"version":automation.version,"runId":run.id,"scheduledFor":run.scheduled_for,"userId":binding.user_id,"roleId":binding.role_id,"settingsVersion":settings["version"],"manual":run.trigger=="manual","claimedOneTime":matches!(automation.schedule, crate::runtime_work::automations::AutomationSchedule::OneTime { .. }),"continuation":matches!(automation.conversation_mode,ConversationMode::ContinueThread),"askBeforeAct":ask_before_act});
-        let handler = self.clone();
-        let response = super::dispatch::isolated_admission(move || async move {
-            handler.admit_arrangement(automation, payload).await
-        })
-        .await?;
+        let response = self.admit_arrangement(automation, payload).await?;
         if response["accepted"] == false || response["success"] == false {
-            return Err(arrangement_error("The scheduled command was rejected"));
-        }
-        if !self.reconcile_arrangement(run).await? {
-            return Err(arrangement_error(
-                "The scheduled command has no durable receipt",
-            ));
+            return Err(arrangement_error("The scheduled command was rejected").into());
         }
         Ok(())
     }
@@ -668,49 +876,72 @@ impl RuntimeWorkRpcHandler {
         &self,
         automation: Automation,
         mut payload: Value,
-    ) -> Result<Value, AppIpcError> {
-        match automation.conversation_mode {
-            ConversationMode::Independent
-                if payload["runtime"].as_str().is_some_and(is_claude_runtime) =>
-            {
-                use super::stand_in_task_permissions::InitialStandInPermissions;
-                use crate::protocol::{StandInCommandApproval, StandInTaskPermissions};
-                let account = self
-                    .verified_schedule_account(&automation)
-                    .await?
-                    .ok_or_else(|| {
-                        arrangement_error("Create a new arrangement using this signed-in account")
-                    })?;
-                let connection = self
-                    .verified_grant_connection()
-                    .await?
-                    .filter(|connection| {
-                        super::turns::ControlAccountScope::from_connection(connection).as_ref()
-                            == Some(&account)
-                    })
-                    .ok_or_else(|| arrangement_error("The arrangement model account changed"))?;
-                super::providers::bind_scheduled_model(&mut payload, &connection)
-                    .map_err(arrangement_error)?;
-                let grant = InitialStandInPermissions {
-                    permissions: StandInTaskPermissions {
-                        command_approval: Some(StandInCommandApproval::Manual),
-                        ..Default::default()
-                    },
-                    account: Some(account),
-                    source: None,
+    ) -> Result<Value, DispatchFailure> {
+        // Account and model validation cannot have submitted a command.
+        let independent = matches!(automation.conversation_mode, ConversationMode::Independent);
+        let grant = if independent && payload["runtime"].as_str().is_some_and(is_claude_runtime) {
+            use super::stand_in_task_permissions::InitialStandInPermissions;
+            use crate::protocol::{StandInCommandApproval, StandInTaskPermissions};
+            let account = self
+                .verified_schedule_account(&automation)
+                .await?
+                .ok_or_else(|| {
+                    arrangement_error("Create a new arrangement using this signed-in account")
+                })?;
+            let connection = self
+                .verified_grant_connection()
+                .await?
+                .filter(|connection| {
+                    super::turns::ControlAccountScope::from_connection(connection).as_ref()
+                        == Some(&account)
+                })
+                .ok_or_else(|| arrangement_error("The arrangement model account changed"))?;
+            super::providers::bind_scheduled_model(&mut payload, &connection)
+                .map_err(arrangement_error)?;
+            Some(InitialStandInPermissions {
+                permissions: StandInTaskPermissions {
+                    command_approval: Some(StandInCommandApproval::Manual),
+                    ..Default::default()
+                },
+                account: Some(account),
+                source: None,
+            })
+        } else {
+            None
+        };
+        let key = super::command_journal::key(
+            payload["taskId"]
+                .as_str()
+                .ok_or_else(|| arrangement_error("Missing task ID"))?,
+            payload["commandId"]
+                .as_str()
+                .ok_or_else(|| arrangement_error("Missing command ID"))?,
+        );
+        let handler = self.clone();
+        super::dispatch::isolated_admission(move || {
+            ARRANGEMENT_WRITE.scope((key, std::cell::Cell::new(false)), async move {
+                let result = if independent {
+                    handler
+                        .create_task_with_initial_permissions(
+                            payload,
+                            super::tasks::TaskStartInput::Other,
+                            grant,
+                            None,
+                        )
+                        .await
+                } else {
+                    handler.send_message_from_event(payload).await
                 };
-                Box::pin(self.create_task_with_initial_permissions(
-                    payload,
-                    super::tasks::TaskStartInput::Other,
-                    Some(grant),
-                    None,
-                ))
-                .await
-            }
-            ConversationMode::Independent => Box::pin(self.create_task(payload)).await,
-            ConversationMode::ContinueThread => {
-                Box::pin(self.send_message_from_event(payload)).await
-            }
-        }
+                Ok(result.map_err(|error| {
+                    if ARRANGEMENT_WRITE.with(|(_, started)| started.get()) {
+                        DispatchFailure::Unconfirmed(error)
+                    } else {
+                        DispatchFailure::Rejected(error)
+                    }
+                }))
+            })
+        })
+        .await
+        .map_err(DispatchFailure::Unconfirmed)?
     }
 }

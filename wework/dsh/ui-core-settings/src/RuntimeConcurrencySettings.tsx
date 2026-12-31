@@ -21,17 +21,20 @@ const DEFAULT_RUNTIME_SETTINGS: RuntimeSettings = {
 const CONCURRENCY_SETTINGS = [
   {
     key: 'maxConcurrentTasks',
-    label: 'general_settings_max_concurrent_tasks',
+    label: 'workbench.general_settings_max_concurrent_tasks',
+    description: 'workbench.general_settings_max_concurrent_tasks_description',
     testId: 'general-max-concurrent-tasks-select',
   },
   {
     key: 'maxConcurrentStandInTasks',
-    label: 'general_settings_max_concurrent_stand_in_tasks',
+    label: 'workbench.general_settings_max_concurrent_stand_in_tasks',
+    description: 'workbench.general_settings_max_concurrent_stand_in_tasks_description',
     testId: 'general-max-concurrent-stand-in-tasks-select',
   },
   {
     key: 'maxConcurrentAgentTasks',
-    label: 'general_settings_max_concurrent_agent_tasks',
+    label: 'workbench.general_settings_max_concurrent_agent_tasks',
+    description: 'workbench.general_settings_max_concurrent_agent_tasks_description',
     testId: 'general-max-concurrent-agent-tasks-select',
   },
 ] as const
@@ -111,8 +114,8 @@ export function RuntimeConcurrencySettings() {
       {CONCURRENCY_SETTINGS.map(setting => (
         <SettingsRow
           key={setting.key}
-          label={t(`workbench.${setting.label}`)}
-          description={t(`workbench.${setting.label}_description`)}
+          label={t(setting.label)}
+          description={t(setting.description)}
           className={'py-4'}
           labelClassName={'font-normal'}
           children={
@@ -126,7 +129,7 @@ export function RuntimeConcurrencySettings() {
             >
               <SelectTrigger
                 data-testid={setting.testId}
-                aria-label={t(`workbench.${setting.label}`)}
+                aria-label={t(setting.label)}
                 className="w-24"
               />
               <SelectContent>

@@ -55,7 +55,7 @@
   overflow-y: hidden;
 }
 
-.project-work-bar-track[data-horizontal-scroll-overflow] {
+:is(.project-work-bar-track, .horizontal-scroll-fade)[data-horizontal-scroll-overflow] {
   -webkit-mask-image: linear-gradient(
     to right,
     transparent,
@@ -72,7 +72,7 @@
   );
 }
 
-.project-work-bar-track[data-horizontal-scroll-overflow]:where(:dir(rtl)) {
+:is(.project-work-bar-track, .horizontal-scroll-fade)[data-horizontal-scroll-overflow]:where(:dir(rtl)) {
   -webkit-mask-image: linear-gradient(
     to left,
     transparent,

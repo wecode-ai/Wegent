@@ -209,12 +209,32 @@ pub(in crate::plugins_installed) async fn reconcile_device_plugins(
             Some(&snapshot.binding),
         )
         .await?;
-        if !result.success || !result.errors.is_empty() || result.plugins.iter().any(is_failed_item)
-        {
-            return Err(FastApiError::detail(
-                brz_http_server::StatusCode::BAD_GATEWAY,
-                reconciliation_failure_detail(&result),
-            ));
+        let failed = result
+            .plugin_failure
+            .as_ref()
+            .map(|failure| &result.plugins[failure.index]);
+        if !result.success || !result.errors.is_empty() || failed.is_some() {
+            let (error, reason) = reconciliation_failure(&result, failed);
+            let failed_plugin_count = result
+                .plugin_failure
+                .as_ref()
+                .map_or(0, |failure| failure.count);
+            tracing::warn!(
+                request_id_hash = %crate::plugins_installed::builtin_cloud::request_id_hash(correlation_id.unwrap_or_default()),
+                device_record_id = binding.record_id(),
+                source = source(),
+                versioned,
+                acknowledged = result.acknowledged || result.versioned_rejection,
+                success = result.success,
+                top_level_error_count = result.errors.len(),
+                failed_plugin_count,
+                package_failure = error.detail_reason(),
+                installed_plugin_id = failed.and_then(|item| sync_device_writes::parse_int(&item.id)),
+                retryable = failed.and_then(|item| item.retryable.as_bool()),
+                reason,
+                "plugin_reconcile_failed"
+            );
+            return Err(error);
         }
         if result.scope.as_str() != Some("plugins") {
             return Err(FastApiError::detail(
@@ -522,8 +542,108 @@ async fn refresh_catalog_snapshot(
     outcome
 }
 
-fn is_failed_item(item: &SyncItem) -> bool {
-    item.status.as_str() == Some("failed")
+pub(super) fn reconciliation_failure<'a>(
+    result: &SyncResult,
+    failed: Option<&'a SyncItem>,
+) -> (FastApiError, &'a str) {
+    use brz_http_server::StatusCode;
+
+    let detail = reconciliation_failure_detail(result, failed);
+    if let Some((category, explanation)) = failed.and_then(package_integrity_failure) {
+        return (
+            FastApiError::detail_with_reason(
+                StatusCode::BAD_GATEWAY,
+                format!("{detail} ({explanation})"),
+                Some(category),
+            ),
+            "PLUGIN_PACKAGE_INTEGRITY_FAILED",
+        );
+    }
+    // A failed snapshot must never reach receipt persistence. Mixed failures
+    // retain the gateway error even if the first plugin has a local conflict.
+    if !result.success
+        && result.acknowledged
+        && result.scope == "plugins"
+        && result.errors.is_empty()
+        && result
+            .desired_plugin_snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot["plugin_sync"]["complete"] == true)
+        && let Some((reason, explanation)) = result
+            .plugin_failure
+            .as_ref()
+            .and_then(|failure| failure.conflict)
+    {
+        return (
+            FastApiError::detail(StatusCode::CONFLICT, format!("{detail} ({explanation})")),
+            reason,
+        );
+    }
+    (
+        FastApiError::detail(StatusCode::BAD_GATEWAY, detail),
+        failure_reason(result, failed),
+    )
+}
+
+// Shared-store executors report several failures under one code. Only translate
+// known, path-free messages. Never echo arbitrary device or filesystem details.
+fn package_integrity_failure(item: &SyncItem) -> Option<(&'static str, &'static str)> {
+    if item.operation != "upsert"
+        || item.stage != "package"
+        || item.error_code != "PLUGIN_PACKAGE_INTEGRITY_FAILED"
+        || item.retryable != false
+    {
+        return None;
+    }
+    let message = item.error.as_str()?;
+    match message {
+        "Invalid package SHA256 digest" => {
+            return Some(("invalid_digest", "The expected SHA256 digest is invalid"));
+        }
+        "Package archive SHA256 mismatch" => {
+            return Some((
+                "checksum_mismatch",
+                "The downloaded archive does not match its SHA256 digest",
+            ));
+        }
+        _ => {}
+    }
+    // A checksummed archive is extracted again during recovery. Only collapse
+    // the two errors if publication and recovery rejected it identically.
+    const RECOVERY: &str = "; package recovery failed: ";
+    const LONGEST: &str = "Published package integrity check failed; refusing to rewrite it";
+    if message.len() > 2 * LONGEST.len() + RECOVERY.len() {
+        return None;
+    }
+    let reason = match message.split_once(RECOVERY) {
+        Some((first, second)) if first == second => first,
+        Some(_) => return None,
+        None => message,
+    };
+    match reason {
+        "Unsafe archive entry path"
+        | "Archive links and special files are not permitted"
+        | "Duplicate archive entry path" => Some((
+            "unsafe_archive",
+            "The archive contains unsafe or duplicate entries",
+        )),
+        "Package contains too many entries" | "Expanded package is too large" => Some((
+            "archive_limit",
+            "The archive exceeds package extraction limits",
+        )),
+        "Package is missing its skill or plugin manifest"
+        | "Package has ambiguous manifest roots" => Some((
+            "invalid_manifest",
+            "The archive must contain one unambiguous plugin root",
+        )),
+        "Package records must be regular files"
+        | "Published package record identity mismatch"
+        | LONGEST => Some((
+            "invalid_cache",
+            "The local package or its publication record failed verification",
+        )),
+        _ => None,
+    }
 }
 
 /// Source `plugin_snapshot`: signed URLs and expirations are excluded, and
@@ -569,13 +689,65 @@ fn python_text(value: &Value) -> String {
     }
 }
 
+// Device errors, names and even code fields may contain arbitrary private text.
+pub(super) fn failure_reason<'a>(result: &SyncResult, failed: Option<&'a SyncItem>) -> &'a str {
+    if let Some(item) = failed {
+        return match item.error_code.as_str() {
+            Some(
+                code @ ("INVALID_CODEX_CONFIG"
+                | "PLUGIN_RUNTIME_METADATA_FAILED"
+                | "PLUGIN_PACKAGE_BUSY"
+                | "PLUGIN_DOWNLOAD_FAILED"
+                | "PLUGIN_CHECKSUM_MISMATCH"
+                | "PLUGIN_PACKAGE_INTEGRITY_FAILED"
+                | "PLUGIN_PACKAGE_EXTRACT_FAILED"
+                | "PLUGIN_PACKAGE_PREPARE_FAILED"
+                | "PLUGIN_PACKAGE_UNAVAILABLE"),
+            ) => code,
+            _ => "plugin_failed",
+        };
+    }
+    if result.acknowledged || result.versioned_rejection {
+        return if result.success {
+            "device_errors"
+        } else {
+            "device_rejected"
+        };
+    }
+    match result.error.as_deref() {
+        Some("Device returned invalid plugin acknowledgement success") => "invalid_ack_success",
+        Some("Device returned an invalid personal source acknowledgement") => {
+            "invalid_personal_source"
+        }
+        Some("Device returned invalid plugin acknowledgement items") => "invalid_ack_items",
+        Some("Device returned unexpected plugin acknowledgement items") => "unexpected_ack_items",
+        Some("Device returned an invalid plugin acknowledgement status") => "invalid_ack_status",
+        Some("Device returned a mismatched plugin operation") => "operation_mismatch",
+        Some("Device plugin sync capability changed; retry synchronization") => {
+            "capability_changed"
+        }
+        Some("device is offline") => "offline",
+        Some("connection closed") => "connection_closed",
+        Some("device not found or access denied") => "device_unavailable",
+        Some("Device binding changed; retry synchronization") => "binding_changed",
+        Some("Device returned a mismatched plugin snapshot acknowledgement") => "snapshot_mismatch",
+        Some("Device returned a mismatched plugin package acknowledgement") => "package_mismatch",
+        Some("Device returned a mismatched plugin removal acknowledgement") => "removal_mismatch",
+        Some("Device returned an obsolete plugin acknowledgement") => "obsolete_ack",
+        Some("Device did not acknowledge every requested plugin") => "incomplete_ack",
+        Some("Capability sync RPC returned invalid data") => "invalid_rpc_data",
+        Some("Device capability sync acknowledgement timed out") => "ack_timeout",
+        Some("Socket.IO Redis adapter is unavailable") => "adapter_unavailable",
+        _ => "unacknowledged",
+    }
+}
+
 /// Source `reconciliation_failure_detail`.
-pub(super) fn reconciliation_failure_detail(result: &SyncResult) -> String {
-    if let Some(failed) = result
-        .plugins
-        .iter()
-        .find(|item| item.status.as_str() == Some("failed"))
-    {
+pub(super) fn reconciliation_failure_detail(
+    result: &SyncResult,
+    failed: Option<&SyncItem>,
+) -> String {
+    if let Some(failed) = failed {
         let identity = failed
             .name
             .as_str()

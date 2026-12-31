@@ -1,5 +1,5 @@
 import type { ModelOptions, UnifiedModel } from '@wegent/chat-core/models'
-import { ChevronDown, ClipboardList, Clock3, CornerDownRight, Zap } from 'lucide-react'
+import { ChevronDown, ClipboardList, Clock3, CornerDownRight, Network, Zap } from 'lucide-react'
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { composerActionDensity, composerIconActionDensity } from '../controls/recipes'
 import { ActionMenu } from '../controls/ActionMenu'
@@ -71,6 +71,9 @@ export interface ComposerToolbarProps {
   planModeActive?: boolean
   onSetPlanMode?: () => void
   onClearPlanMode?: () => void
+  swarmModeActive?: boolean
+  onSetSwarmMode?: () => void
+  onClearSwarmMode?: () => void
   onSetGoal?: () => void
   onConfigureSupervisor?: () => void
   supervisorEnabled?: boolean
@@ -129,6 +132,9 @@ export function ComposerToolbar({
   planModeActive = false,
   onSetPlanMode,
   onClearPlanMode,
+  swarmModeActive = false,
+  onSetSwarmMode,
+  onClearSwarmMode,
   onSetGoal,
   onConfigureSupervisor,
   supervisorEnabled = false,
@@ -173,6 +179,8 @@ export function ComposerToolbar({
     const toolbar = toolbarRef.current
     if (!toolbar || typeof ResizeObserver === 'undefined') return
     const updateLayout = (width: number) => {
+      // A hidden composer has no layout. Keep its controls mounted until it has a width again.
+      if (width === 0) return
       setCompact(width < COMPACT_TOOLBAR_WIDTH)
       setHideLowPriorityStatusActions(width < LOW_PRIORITY_STATUS_ACTIONS_HIDE_WIDTH)
     }
@@ -245,6 +253,7 @@ export function ComposerToolbar({
             onDraw={showAttachmentActions ? onDraw : undefined}
             showAttachmentActions={showAttachmentActions}
             onSetPlanMode={showExecutionTools && !planModeActive ? onSetPlanMode : undefined}
+            onSetSwarmMode={showExecutionTools && !swarmModeActive ? onSetSwarmMode : undefined}
             onSetGoal={showExecutionTools || !showAttachmentActions ? onSetGoal : undefined}
             onConfigureSupervisor={showExecutionTools ? onConfigureSupervisor : undefined}
             supervisorEnabled={showExecutionTools && supervisorEnabled}
@@ -276,13 +285,25 @@ export function ComposerToolbar({
                 onCancel={onClearPlanMode}
                 title={t('workbench.collaboration_mode', '运行模式')}
               />
+            ) : swarmModeActive ? (
+              <ComposerModePill
+                translate={t}
+                label={t('workbench.swarm_mode', '蜂群模式')}
+                icon={Network}
+                testId="swarm-mode-pill"
+                cancelTestId="cancel-swarm-mode-button"
+                cancelLabel={t('workbench.disable_swarm_mode', '关闭蜂群模式')}
+                disabled={disabled}
+                onCancel={onClearSwarmMode}
+                title={t('workbench.collaboration_mode', '运行模式')}
+              />
             ) : null}
           </>
         )}
       </div>
       <div
         data-composer-toolbar-group="actions"
-        className="ml-auto flex min-w-40 flex-1 items-center justify-end gap-1.5"
+        className="ml-auto flex min-w-40 flex-1 items-center justify-end gap-1.5 max-md:flex-auto max-md:flex-wrap"
       >
         {showExecutionTools && !hideLowPriorityStatusActions ? statusActions : null}
         {showExecutionTools ? contextUsageIndicator : null}

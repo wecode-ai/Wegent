@@ -67,6 +67,15 @@ export function useWorkspaceTabDraftInput(workspaceTabId?: string, accountScope?
       return next
     })
   }, [])
+  const moveGoalDraftToScope = useCallback((scopeKey: string, targetScopeKey: string | null) => {
+    setGoalDraftActiveByScope(current => {
+      if (!current[scopeKey]) return current
+      const next = { ...current }
+      delete next[scopeKey]
+      if (targetScopeKey) next[targetScopeKey] = true
+      return next
+    })
+  }, [])
   useLayoutEffect(() => {
     if (!workspaceTabId) return
     const restore = () => {
@@ -98,6 +107,7 @@ export function useWorkspaceTabDraftInput(workspaceTabId?: string, accountScope?
     draftStore,
     goalDraftActiveByScope,
     setGoalDraftActiveForScope,
+    moveGoalDraftToScope,
     initialStandaloneChatKey,
     persistStandaloneChatKey: persistCurrentStandaloneChatKey,
   }

@@ -36,6 +36,11 @@ pub fn access_sql(user_id: i32, project_id: Option<i64>, workspace_id: Option<i6
     format!("{sql} ORDER BY loop_items.updated_at DESC, loop_items.id")
 }
 
+/// Keep the access projection mergeable for a task's indexed link lookup.
+pub(crate) fn readable_project_ids(user_id: i32) -> String {
+    scoped_access_sql(user_id, None, None, "loop_items.id AS project_id")
+}
+
 /// Navigation reveals the workspace identity only, never the projects or grants.
 pub fn readable_workspace_sql(user_id: i32, workspace_id: i64) -> String {
     let sql = scoped_access_sql(user_id, None, Some(workspace_id), "1 AS readable");

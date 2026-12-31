@@ -42,11 +42,15 @@ Choose **Collaboration → My work → Find issues** or the magnifying glass abo
 
 <a id="workspace-resource-controls"></a>
 
-The **Collaboration** tab counts open issues assigned to you under **Needs my action**, including local projects, cloud projects and independent issues. Opening an issue leaves the count unchanged. A **+** after the number indicates a partial count.
+The **Collaboration** tab counts open issues assigned to you under **Assigned to me**, including local projects, cloud projects and independent issues. Opening an issue leaves the count unchanged. A **+** after the number indicates a partial count.
 
-Open **Collaboration** on the desktop. Selecting **My work** or one of its issue lists automatically expands **Needs my action**, **Created by me** and **Participating** in the sidebar. On other pages, use the arrow beside **My work** to expand or collapse these lists.
+Open **Collaboration** on the desktop. Select **My work** in the sidebar. Choose **Assigned to me**, **Participating** or **Created by me** at the top of the content pane.
 
 **Projects** lists local and cloud projects. Select **Browse workflows** in the header to preview and reuse team roles. From an open project, select **Projects** next to its name to return to the list. Open **Agents** to find or manage an agent, delegate work or view **Execution devices**.
+
+In **Collaboration**, workspaces start under **Collaboration groups**. Click **+** beside that heading to create a personal group at the same level. Open **… → Move to group** on a workspace and select a destination or **Create group and move here**. The workspace moves with its projects. You can undo the move. Use **…** beside a custom heading to rename or delete it. Deletion returns its workspaces to **Collaboration groups**.
+
+Click the gear beside a heading or choose **… → Manage groups** on a workspace to reorder peers, pin them or uncheck them to hide them. The default group remains available. **Reset layout** returns all workspaces to the default group and clears manual order, group pins and hiding. It keeps custom groups and project pins. Click a heading or workspace arrow to collapse it independently. Layout changes are saved automatically for your account on this device. They do not change team membership, permissions or project ownership.
 
 Open **… → Pin project** on a project row to move it to **Favorite projects** near the top of the sidebar. Choose **Unpin project** in the same menu to return it to its original group. You can pin local and cloud projects. Pins are saved for the current account on this device.
 
@@ -241,7 +245,7 @@ Expand **Sub-issues** on the parent. When some items are complete, select **Inco
 
 ### Personal collaboration home
 
-On the desktop, open **Collaboration → My work**. When **Needs my action** finishes loading with no issues and the composer is closed, you can start here.
+On the desktop, open **Collaboration → My work**. When **Assigned to me** finishes loading with no issues and the composer is closed, you can start here.
 
 - **Track your own work**. Select **New issue**, keep **No project** and yourself as the assignee, enter a title and click **Create Issue**. The issue is private by default. You can also [delegate it to a teammate or agent](#independent-issues).
 - **Set up a team workflow with AI**. Select **Browse workflows** to review responsibilities and acceptance criteria before [creating a project or applying a template to an existing project](#template-controls).
@@ -270,6 +274,8 @@ In a wide window, drag the right sidebar divider to resize the panel or double-c
 
 The **Assistant tasks** entry above the chat shows pending items from the visible Issue list and running counts from known collaboration tasks. Counts appear only for known work; unread task sources are not treated as zero. Opening it uses the existing work list without additional background polling.
 
+Desktop **Discussion** lists messages from oldest to newest. Replies quote the original message in place. Deleting the original removes the quote and keeps the reply. Automatic assignments and empty execution records stay out of the discussion. When runs are linked, **Execution details** above the discussion shows their status and lets you open or reply to a task when authorized. Open **My tasks** for linked work and **History** for Issue changes. You can still reply to human assignments.
+
 In the desktop Issue details, properties, linked tasks, discussion, and history have separate sections. When a linked task is waiting for command approval, open its native approval card within the Issue to review the command and choose whether to allow it. DingTalk AI Table Issues read their fields from the source table. Select a member field and enter the DingTalk user and organization IDs. Choose **Add member** for a multiple-member field or **Select member** for a single-member field, then choose **Save** to write back to the table.
 
 The Issue comment toolbar adapts to its own width: sending uses an arrow in narrow panes, while assignment and lane movement retain separate controls. Open either picker to inspect its selected target. Sending still commits staged changes together.
@@ -278,13 +284,13 @@ Expand the composer, choose **Record an issue**, select a project and enter the 
 
 To begin immediately, switch to **Create task**. The draft and attachments carry over to the task composer with model, plugin, workspace, plan mode and voice controls. Submitting generates the issue title and starts the linked task. The list stays on the left and the new issue and task open on the right. If the task fails to start, retrying keeps the draft and reuses the same issue.
 
-The desktop **My work** page has three views. **Needs my action** opens by default and shows unfinished issues assigned to you. **Following** shows unfinished issues you participate in that are currently assigned elsewhere or unassigned. **Completed** only shows completed issues. All three exclude archived issues. Select a project heading to collapse or expand it, or use **Collapse all / Expand all** when multiple groups are visible.
+On the desktop, **My work** shows unfinished issues **Assigned to me** by default. Choose **Participating** or **Created by me** to see issues you participate in or started. Use the filter menu to show **Unfinished**, **Completed** or **All** issues in the selected list. When signed in to the cloud, choose **Show archived independent issues** to see archived issues. Under **Participating**, check **Exclude issues assigned to me** to see work assigned elsewhere or still unassigned. Select a project heading to collapse or expand it, or use **Collapse all / Expand all** when multiple groups are visible.
 
-**Needs my action** prioritizes questions, reviews and approvals addressed to you, followed by unstarted assignments, ongoing work and other unfinished issues. Within each category, priority precedes recent activity. **Following** keeps issues needing your intervention first and otherwise uses recent activity. New comments and execution completion count as activity. Execution heartbeats do not. Projects needing intervention come first, with other projects retaining their existing order. Both local and cloud stores apply ordering before pagination. Use **Issue order** above the list to select **Needs my attention**, **Longest assigned**, **Recent activity**, or **Priority**. The timer shows how long an issue has been assigned to you. It resets on reassignment and stays hidden when the assignment time is unknown. Newly created Issues appear near the top and open on the right. Use **Open in project** in the detail header to view the Issue in its project.
+**Assigned to me** prioritizes questions, reviews and approvals addressed to you, followed by unstarted assignments, ongoing work and other unfinished issues. Within each category, priority precedes recent activity. **Participating** keeps issues needing your intervention first and otherwise uses recent activity. New comments and execution completion count as activity. Execution heartbeats do not. Projects needing intervention come first, with other projects retaining their existing order. Both local and cloud stores apply ordering before pagination. Use **Issue order** above the list to select **Needs my attention**, **Longest assigned**, **Recent activity**, or **Priority**. The timer shows how long an issue has been assigned to you. It resets on reassignment and stays hidden when the assignment time is unknown. Newly created Issues appear near the top and open on the right. Use **Open in project** in the detail header to view the Issue in its project.
 
 Starting work through **Create task** prevents assistants from automatically taking over that assignment or reserving extra role tasks. Once AI title generation finishes, its title updates the new Issue's provisional title, preserving any manual title edit. A later reassignment can be handled by assistants again. Ordinary assignments made through **Record an issue** still follow assistant settings; one automatic assignment selects one matching role. A reservation awaiting Runtime creation shows **Waiting for assistant** and cannot open as a running task. After the Runtime creates the task, its original conversation becomes available.
 
-Select an issue in the home list for details or a linked task to open its execution. After creating an issue, the home page switches to **Needs my action** or **Following** based on the assignee.
+Select an issue in the home list for details or a linked task to open its execution. After creating an issue, the home page switches to **Assigned to me** or **Participating** based on the assignee.
 
 The right workspace uses the task interface's tab style and opens **Assistant** by default. The assistant tab remains available alongside at most one Issue detail tab. Selecting another Issue replaces the current detail without navigating the list. Selecting it again focuses that detail. The tab shows the Issue title, with its project and number in the tooltip. Closing the detail returns to the assistant. Unsubmitted edits are retained and restored when reopening the Issue. Only the visible stand-in conversation confirms messages as read. Details reuse the full board Issue workflow. Expand **My tasks** to see the linked executions. If you can create a task, select **Create task** in that section to open the conversation in the same right-hand tab. Linked tasks use the same second pane. Closing the conversation returns to the Issue and closing the Issue returns to the home list.
 
@@ -748,7 +754,11 @@ Opening a conversation does not enable background project coordination. For work
 
 ### Link an existing task
 
-In Issue details, expand **My tasks** and select **Link existing task**, search by title or ID, and select an existing task from your current task list. Saving the link adds it to the linked task list without starting it or changing the Issue status. A task has one active Issue link; any existing Issue link moves to the current Issue. Read-only Issues hide this action. A failed link keeps the picker open for retry.
+Creating one Issue in a personal conversation links it to the current task by default and keeps earlier Issue links. Say “Create it without linking this task” to opt out. Batch creation does not select an Issue automatically.
+
+Say “Link this task to DEV-42” to add an existing Issue. Select the title above the composer to open the current Issue. If you then link DEV-43, say “Unlink this task from DEV-43” to remove only that link. The task and both Issues remain available. The conversation does not switch back to DEV-42 automatically. To select it, say “Link this task to DEV-42” again.
+
+In Issue details, expand **My tasks** and select **Link existing task**, search by title or ID, and select an existing task from your current task list. Saving the link adds it to the linked task list without starting it or changing the Issue status. A personal task can link to multiple Issues. Open the original conversation from **My tasks** on any of them. Read-only Issues hide this action. A failed link keeps the picker open for retry.
 
 In Issue activity, click an attachment link or embedded image to preview it and download the original. Images, Markdown documents and other files share resource resolution and authenticated reads for the current Issue. An attachment ID identifies a file directly; local and relative paths match the link label and full basename exactly. Only a unique match opens. Execution paths are never read as files on the viewer's device.
 
@@ -894,7 +904,7 @@ Open an independent or project Issue from **Collaboration → My work → Partic
 
 When a cloud Issue is created, the creator and invited participants receive a notification in their connected private IM chats. When participants are added later, only the newly invited people receive an invitation notification. The message includes the Issue title and a link to open it, and follows the IM setting under **Notification settings → Collaboration notifications**. **Save without notifying** skips the assignee notification.
 
-Wegent on the web has the same New Issue, Needs my action, Created by me, and Participating entries in the Collaboration sidebar. Choose View issue on the web in an independent Issue notification to open the details in the matching list. Sign in to view the to-do, download shared attachments, and join the discussion.
+In Wegent on the web, the Collaboration sidebar offers **New issue**. Choose **Home**, then select **Assigned to me**, **Participating** or **Created by me** in the content pane. Choose View issue on the web in an independent Issue notification to open the details in the matching list. Sign in to view the to-do, download shared attachments, and join the discussion.
 
 <!-- ui-source: ../packages/collaboration/src/platform/IndependentIssueDialog.tsx -->
 <!-- ui-source: ../packages/collaboration/src/platform/IndependentIssueEditor.tsx -->
@@ -902,7 +912,7 @@ Wegent on the web has the same New Issue, Needs my action, Created by me, and Pa
 
 On the collaboration home and personal Issue pages, a small icon in the filter toolbar indicates loading and keeps existing rows in place during refresh.
 
-Select **Needs my action**, **Created by me** or **Participating** under **Collaboration → My work**. Each view includes local and cloud project issues and independent cloud issues for your account. Use **Show archived independent Issues** in the filter toolbar to include archived items. Rows show the creation time. When the list narrows, the status and assignee move below the title.
+Open **Collaboration → My work**. Choose **Assigned to me**, **Participating** or **Created by me** in the content pane. Each view includes local and cloud project issues and independent cloud issues for your account. Choose **Show archived independent issues** in the filter menu to view archived items. Rows show the creation time. When the list narrows, the status and assignee move below the title.
 
 On **My work**, selecting an issue opens a tab on the right. Saving a new or shared independent issue opens a detail drawer. In the three personal issue views, the drawer stays expanded when you switch issues. A linked task opens a second drawer. Close it to return to the issue, or select the project heading in the list to open its board.
 

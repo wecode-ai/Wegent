@@ -15,12 +15,14 @@ import { resolveMessageRunStatus } from './taskActivityMessageUtils'
 
 export function IssueManagerEvent({
   message,
+  timestamp = issueActivityTimestamp(message),
   task,
   onOpenExecution,
   onCancel,
   cancelling = false,
 }: {
   message: ProjectChatMessage
+  timestamp?: string
   task: CloudLoopItem
   onOpenExecution?: () => void
   onCancel?: () => void
@@ -34,7 +36,6 @@ export function IssueManagerEvent({
     message.metadata,
     executionDisplayStatus(status) ?? 'unknown'
   )
-  const timestamp = issueActivityTimestamp(message)
   return (
     <div
       data-testid={`cloud-task-manager-event-${message.messageId}`}

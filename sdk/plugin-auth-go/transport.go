@@ -17,7 +17,7 @@ import (
 )
 
 const MaxFrameBytes = 65536
-const Version = "0.3.0"
+const Version = "0.4.0"
 
 var ErrProtocol = errors.New("plugin_auth_invalid_transport")
 

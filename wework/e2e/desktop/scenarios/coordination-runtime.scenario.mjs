@@ -408,6 +408,22 @@ export function createDesktopScenario({
           text: 'ROUTER_NATIVE_WORK_COMPLETED',
         })
         await captureScreenshot(control, 'router-06-original-work-remains-authoritative.png')
+        // The pause checks wrote settings through RPC. Restoring the retained sidebar would
+        // reuse its pre-check version, so enter the primary assistant on the tested device.
+        await control.command('navigate', 'body', {
+          value: `/stand-in?${new URLSearchParams({
+            deviceId: initial.executionDeviceId,
+            profileId: '@primary',
+          })}`,
+        })
+        await control.command(
+          'waitFor',
+          '[data-testid="stand-in-primary-open"][aria-current="page"]',
+          {
+            visible: true,
+            timeoutMs: uiTimeoutMs,
+          }
+        )
         await planning.verify(control, (method, params) => rpc(control, method, params))
         return { taskId, workTurns, assessments, failedRequests }
       } finally {

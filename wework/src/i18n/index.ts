@@ -1,3 +1,4 @@
+import { staticLabels } from './staticLabels'
 import enInitiative from './locales/en/initiative.json'
 import zhInitiative from './locales/zh-CN/initiative.json'
 import enModelConnections from './locales/en/modelConnections.json'
@@ -26,6 +27,7 @@ const extensionNamespaces = Array.from(
 
 i18n
   .use(LanguageDetector)
+  .use(staticLabels)
   .use(initReactI18next)
   .init({
     resources: {
@@ -75,6 +77,7 @@ i18n
       'initiative',
       ...extensionNamespaces,
     ],
+    react: { bindI18nStore: 'added removed' },
     interpolation: { escapeValue: false },
   })
 

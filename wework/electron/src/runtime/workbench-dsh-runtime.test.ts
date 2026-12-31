@@ -1,6 +1,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { delimiter, dirname, join } from 'node:path'
 import { describe, expect, test, vi } from 'vitest'
+import { parse } from 'yaml'
 import {
   injectModelProviderPatch,
   prepareWorkbenchDshLaunch,
@@ -31,6 +32,11 @@ describe('workbench DSH runtime', () => {
       )
     ).toBe(false)
     expect(launch.environment.WEWORK_DSH_BROWSER_AUTH).toBe('1')
+    const patch = join(launch.environment.DSH_HOME!, 'profiles', 'web', 'cordis.patch.yml')
+    expect(parse(await readFile(patch, 'utf8'))).toContainEqual({
+      id: 'client-hmr',
+      disabled: true,
+    })
     await fixture.root.remove()
   })
 
@@ -57,6 +63,8 @@ describe('workbench DSH runtime', () => {
     const launch = await prepareWorkbenchDshLaunch(options)
     expect(launch.version).toBe('0.1.0-rc.8')
     expect(launch.environment.WEWORK_DSH_BROWSER_AUTH).toBe('legacy')
+    const patch = join(launch.environment.DSH_HOME!, 'profiles', 'web', 'cordis.patch.yml')
+    expect(parse(await readFile(patch, 'utf8'))).toEqual([])
     expect(launch.args).toContain('--require')
     expect(launch.args).toContain(join(launch.environment.DSH_HOME!, 'browser-auth.cjs'))
     expect(

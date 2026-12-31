@@ -18,7 +18,7 @@ interface WorkspaceSnapshot {
 }
 interface WorkspaceRouting {
   activePaneKey: string
-  runtimePaneKeysKey: string
+  runtimePanes: ReadonlyMap<string, unknown>
   resolveBrowserOpenRequestPaneKey(request: EmbeddedBrowserOpenRequest): string | null
   refreshRuntimeWork?: () => Promise<void>
 }
@@ -32,6 +32,7 @@ interface DeferredBrowserOpenRequest {
 
 /** Own retained pane state and native browser requests for this workbench surface. */
 export function createDesktopWorkbenchWorkspaceSource() {
+  const browserSurfaceId = crypto.randomUUID()
   let snapshot: WorkspaceSnapshot = { resourceOwnersByPane: {}, pendingBrowserOpenRequests: {} }
   const paneWorkspaceStates = new Map<string, WorkbenchPaneWorkspaceState>()
   const provisionalTransfers = new Map<string, symbol>()
@@ -43,7 +44,6 @@ export function createDesktopWorkbenchWorkspaceSource() {
   const listeners = new Set<() => void>()
   let routing: WorkspaceRouting | null = null
   let nativeListener: ReturnType<typeof listenEmbeddedBrowserOpenRequests> = null
-  let validPaneKeys = new Set<string>()
   let generation = 0
   let bindingGeneration = 0
   let refreshInFlight = false
@@ -152,6 +152,7 @@ export function createDesktopWorkbenchWorkspaceSource() {
       })
   }
   return {
+    browserSurfaceId,
     readPaneWorkspaceState: (key: string) => paneWorkspaceStates.get(key),
     rememberPaneWorkspaceState(key: string, value: WorkbenchPaneWorkspaceState) {
       provisionalTransfers.delete(key)
@@ -188,7 +189,11 @@ export function createDesktopWorkbenchWorkspaceSource() {
       }
     },
     hasPane(key: string) {
-      return key === routing?.activePaneKey || !key.startsWith('runtime:') || validPaneKeys.has(key)
+      return (
+        key === routing?.activePaneKey ||
+        !key.startsWith('runtime:') ||
+        routing?.runtimePanes.has(key) === true
+      )
     },
     subscribePaneOwners(listener: () => void) {
       paneOwnerListeners.add(listener)
@@ -205,11 +210,16 @@ export function createDesktopWorkbenchWorkspaceSource() {
         subscribe(listener: () => void) {
           const previousRouting = routing
           routing = next
-          if (previousRouting?.runtimePaneKeysKey !== next.runtimePaneKeysKey) {
-            const nextValidKeys = new Set<string>(JSON.parse(next.runtimePaneKeysKey))
-            // An unlisted task can be a newly admitted creation; only removals are authoritative.
-            for (const key of validPaneKeys) {
-              if (nextValidKeys.has(key)) continue
+          const previous = previousRouting?.runtimePanes
+          const panes = next.runtimePanes
+          let keysChanged = previous?.size !== panes.size
+          if (previous && previous !== panes) {
+            // Order changes notify owners too. Only a confirmed removal can discard pane state.
+            const orderedKeys = panes.keys()
+            for (const key of previous.keys()) {
+              if (!keysChanged && orderedKeys.next().value === key) continue
+              keysChanged = true
+              if (panes.has(key)) continue
               provisionalTransfers.delete(key)
               paneWorkspaceStates.delete(key)
               latestBrowserOpenOrder.delete(key)
@@ -217,12 +227,8 @@ export function createDesktopWorkbenchWorkspaceSource() {
               const removed = snapshot.pendingBrowserOpenRequests[key]
               if (removed) queueMicrotask(() => markBrowserOpenRequestHandled(key, removed.id))
             }
-            validPaneKeys = nextValidKeys
           }
-          if (
-            previousRouting?.runtimePaneKeysKey !== next.runtimePaneKeysKey ||
-            previousRouting?.activePaneKey !== next.activePaneKey
-          ) {
+          if (keysChanged || previousRouting?.activePaneKey !== next.activePaneKey) {
             for (const listener of paneOwnerListeners) listener()
             flushDeferredBrowserOpenRequests(true)
           }
@@ -260,7 +266,7 @@ export function createDesktopWorkbenchWorkspaceSource() {
                 timer: setTimeout(() => removeDeferredRequest(key), expiresAt - now),
               })
               requestRuntimeWorkRefresh()
-            })
+            }, browserSurfaceId)
           }
           return () => {
             listeners.delete(listener)

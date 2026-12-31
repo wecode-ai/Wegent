@@ -5,7 +5,7 @@ title: Python 插件账号认证 SDK
 
 # Python 插件账号认证 SDK
 
-这是 `accountAuth` 协议草案 v1 的公共 Python 实现，SDK 版本为 `0.8.0`。
+这是 `accountAuth` 协议草案 v1 的公共 Python 实现，SDK 版本为 `0.9.0`。
 支持 Python 3.9+，只使用标准库；SDK 源码随插件打包，不依赖运行时安装。
 邮箱插件已使用此实现。当前提供原生 `export`、`run` 和公开业务命令委托，
 已接入桌面与独立设备的 Backend Runner。OAuth 授权、刷新回调已接入原生链路；真实后端/桌面已通过合成 OAuth 服务的端到端验证，提供方撤销已接入持久化任务；真实服务方与 Windows 实机验收待完成，协议继续作为草案。
@@ -114,6 +114,23 @@ SDK 的唯一维护源位于本目录。修改此处、运行测试，再使用 
 仓库独立校验包内文件是否被修改，但它不是密码学签名，也不替代来源信任。
 不要手工修改插件内的 SDK 副本，不要从插件跨目录导入 Wegent 开发仓库。
 升级 SDK 后按插件仓库规则提升插件版本并发布；本次开发尚未发布软件包。
+
+## 在托管命令中请求重新登录
+
+当服务方确认当前凭据已失效且需要用户重新登录时，在 `execute` 中调用
+`require_login` 终止本次命令。网络故障、权限不足或可以自动刷新的凭据仍走原有处理。
+
+```python
+from wegent_plugin_auth import require_login
+
+if session_expired:
+    require_login(reason_code="session_expired")
+```
+
+可选的 `reason_code`、`message` 只留在插件进程内。SDK 在 `run` 失败记录中发送固定的
+`connector_auth_required`，由 Executor 根据当前命令确定插件与连接器。保留
+`raise SystemExit(adapter.main(...))`，让宿主收到非零退出码。存量插件可继续用原版 SDK，
+只有采用该接口的插件需要更新随包分发的 SDK。
 
 ## 传输与错误边界
 

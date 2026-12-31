@@ -8,7 +8,8 @@ import type {
 } from '@/api/standIn'
 import { getDshExtensionHost } from '@/features/dsh-runtime/dshExtensions'
 
-export const EMAIL_PROVIDER = '@wegent/dsh-connection-runtime/email'
+import { EMAIL_PROVIDER } from '@/api/standInProviders'
+export { EMAIL_PROVIDER }
 export const MAX_RENDERED_ACCOUNT_PAGES = 2
 export type EmailAccount = StandInEmailAccount
 export interface AccountIdLookup {

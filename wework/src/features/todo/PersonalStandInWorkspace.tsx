@@ -8,6 +8,7 @@ import {
 } from '@/api/personalAssistantAccount'
 import { Button } from '@/components/ui/button'
 import { CloudConnectionContext } from '@/features/cloud-connection/CloudConnectionContext'
+import type { ScheduleOwnerAddress } from '@/features/dsh-runtime/EmbeddedAutomations'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { WorkbenchContext } from '@/features/workbench/workbenchContexts'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
@@ -34,7 +35,19 @@ import {
 import { useDOMEvent } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { dequal } from 'dequal'
-import { useCallback, useContext, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import {
+  Activity,
+  createContext,
+  type ReactNode,
+  type Ref,
+  useCallback,
+  useContext,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import { createLocalWorkspaceApi } from './localWorkspaceApi'
 import { PersonalAssistantAccountSetup } from './PersonalAssistantAccountSetup'
 import {
@@ -54,9 +67,16 @@ import { StandInRoleLifecycle } from './StandInRoleLifecycle'
 import { StoppedStandInRoles } from './StoppedStandInRoles'
 import type { StandInStarterRequest } from './StandInWelcome'
 import { StandInRouteState, StandInRouteLoading } from './StandInRouteState'
+import { StandInSchedulePane } from './StandInSchedules'
+import { useStandInSchedules } from './standInScheduleContext'
 import type { StandInSettingsHandle } from './StandInSettingsPage'
 import { useStandInEntry } from './useStandInEntry'
 import { useStandInInstance } from './useStandInInstance'
+import {
+  useStandInRoleCatalog,
+  type StandInRoleCatalog,
+  type StandInRoleSource,
+} from './useStandInRoleCatalog'
 import { useStandInRoleDirectory } from './useStandInRoleDirectory'
 import type { PersonalHomeCollaborationWork } from './WeworkPersonalHome'
 import { createWeworkPlatformApi } from './weworkPlatformApi'
@@ -73,21 +93,92 @@ type PersonalStandInWorkspaceProps = {
   embedded?: boolean
   homeProjects?: CollaborationProject[]
   collaborationWork?: PersonalHomeCollaborationWork
-  rightWorkspaceAction?: import('react').ReactNode
+  rightWorkspaceAction?: ReactNode
+}
+
+type HostedDirectory = {
+  directory: StandInRoleCatalog
+  directoryIncomplete: boolean
+  preferredOwner?: ScheduleOwnerAddress
+}
+
+const FallbackTarget = createContext<{
+  directoryRef: Ref<HostedDirectory>
+  hosted: boolean
+}>({ directoryRef: null, hosted: false })
+
+function AssistantFallback({
+  children,
+  preferredOwner,
+  incomplete = false,
+  ...source
+}: StandInRoleSource & {
+  children: ReactNode
+  incomplete?: boolean
+  preferredOwner?: ScheduleOwnerAddress
+}) {
+  const { directoryRef } = useContext(FallbackTarget)
+  const directory = useStandInRoleCatalog(directoryRef ? source : {})
+  useImperativeHandle(
+    directoryRef,
+    () => ({ directory, directoryIncomplete: incomplete, preferredOwner }),
+    [directory, incomplete, preferredOwner]
+  )
+  // Keep the original lookup status and recovery actions above the schedule editor.
+  if (directoryRef && incomplete)
+    return <div className="max-h-[40%] shrink-0 overflow-y-auto">{children}</div>
+  // Hide only setup UI. Account and device discovery must stay subscribed.
+  return <Activity mode={directoryRef ? 'hidden' : 'visible'}>{children}</Activity>
+}
+
+function AssistantScheduleHost({
+  active,
+  userId,
+  children,
+}: {
+  active: boolean
+  userId: number
+  children: ReactNode
+}) {
+  const personal = useStandInSchedules()?.mode === 'personal'
+  const [directory, setDirectory] = useState<HostedDirectory | null>(null)
+  const hosted = personal && directory !== null
+  const target = useMemo(
+    () => ({ directoryRef: personal ? setDirectory : null, hosted }),
+    [personal, hosted]
+  )
+  return (
+    <FallbackTarget.Provider value={target}>
+      {children}
+      {hosted && <StandInSchedulePane active={active} userId={userId} {...directory} showBack />}
+    </FallbackTarget.Provider>
+  )
+}
+
+function renderAssistantFallback(content: ReactNode, incomplete = false) {
+  return <AssistantFallback incomplete={incomplete}>{content}</AssistantFallback>
 }
 
 export function PersonalStandInWorkspace(props: PersonalStandInWorkspaceProps) {
   const cloud = useContext(CloudConnectionContext)
   const workbench = useContext(WorkbenchContext)
+  const key = JSON.stringify([cloud?.apiBaseUrl, props.user.id])
+  const renderWorkspace = (content: ReactNode) =>
+    props.embedded ? (
+      content
+    ) : (
+      <AssistantScheduleHost key={key} active={props.active} userId={Number(props.user.id)}>
+        {content}
+      </AssistantScheduleHost>
+    )
   if (
     cloud?.isConnected &&
     cloud.user?.id === props.user.id &&
     props.user.id !== LOCAL_USER.id &&
     props.services.personalAssistantAccountApi
   ) {
-    const key = JSON.stringify([cloud.apiBaseUrl, props.user.id])
     const available = availableStandInDevices(props.devices)
-    return (
+    return renderWorkspace(
       <PersonalAssistantAccountSetup
         preferredDevice={(available.find(device => device.is_default) ?? available[0])?.device_id}
         initialEntry={parseStandInEntry(props.contentRoute)}
@@ -97,6 +188,7 @@ export function PersonalStandInWorkspace(props: PersonalStandInWorkspaceProps) {
         services={props.services}
         userId={Number(props.user.id)}
         active={props.active}
+        renderSetup={props.embedded ? undefined : renderAssistantFallback}
       >
         {(account, publishAccount, readAccount) => (
           <AccountStandInWorkspace
@@ -109,7 +201,8 @@ export function PersonalStandInWorkspace(props: PersonalStandInWorkspaceProps) {
       </PersonalAssistantAccountSetup>
     )
   }
-  return props.active ? <StandInCloudConnectionPrompt workspace={!props.embedded} /> : null
+  const prompt = props.active ? <StandInCloudConnectionPrompt workspace={!props.embedded} /> : null
+  return props.embedded ? prompt : renderWorkspace(renderAssistantFallback(prompt))
 }
 
 /** Use the account definition for navigation and keep execution state scoped to the account. */
@@ -136,6 +229,7 @@ function AccountStandInWorkspace({
 }) {
   const { t, i18n } = useTranslation('common')
   const cloud = useContext(CloudConnectionContext)
+  const { hosted } = useContext(FallbackTarget)
   const [reentry, setReentry] = useState(0)
   const refreshKey = (entryRequestKey ?? 0) + reentry
   useDOMEvent<CustomEvent<WorkspaceNavigationDetail>>(
@@ -162,13 +256,13 @@ function AccountStandInWorkspace({
   const target = binding?.target ?? undefined
   const deviceId = target?.deviceId
   const accountScope = JSON.stringify([userId, backendUrl, deviceId])
-  const assistantDeviceKey = JSON.stringify(
-    [
-      ...new Set(
-        [deviceId, localDeviceId, ...devices.flatMap(getWorkbenchDeviceIds)].filter(Boolean)
-      ),
-    ].sort()
-  )
+  // Keep settings services stable across device reordering and status updates.
+  const assistantDeviceKey = useMemo(() => {
+    const ids = new Set(devices.flatMap(getWorkbenchDeviceIds))
+    if (deviceId) ids.add(deviceId)
+    if (localDeviceId) ids.add(localDeviceId)
+    return JSON.stringify([...ids].sort())
+  }, [deviceId, localDeviceId, devices])
   const isKnownAssistantDevice = useMemo(() => {
     const known = new Set<string>(JSON.parse(assistantDeviceKey))
     return (id: string) => known.has(id)
@@ -328,7 +422,8 @@ function AccountStandInWorkspace({
           ? {
               deviceId: verifiedRole.deviceId,
               roleId: verifiedRole.profileId,
-              settingsRequestKey: settingsRequest ? key : undefined,
+              // Rebinding the Executor changes the selection scope, not the one-shot settings link.
+              settingsRequestKey: settingsRequest,
             }
           : undefined),
     }
@@ -345,6 +440,7 @@ function AccountStandInWorkspace({
   const [reportOpen, setReportOpen] = useState(false)
   const [pendingStarter, setPendingStarter] = useState<StandInStarterRequest>()
   // The workspace survives account updates that remount the overview on a new Executor.
+  const detailsState = useState<string | null>(null)
   const [openedSettingsRequest, setOpenedSettingsRequest] = useState<string>()
   const starterHome = !embedded && !scheduled && !creating && entry.kind === 'home'
   const api = useMemo(
@@ -391,12 +487,14 @@ function AccountStandInWorkspace({
     view.selectionScope === accountScope
       ? view.roleLocation
       : routeLocation?.location)
-  const selectedDefinition = account?.definitions.find(
-    entry => entry.roleId === requestedRoleLocation?.roleId
+  const requestedRoleId = requestedRoleLocation?.roleId ?? '@primary'
+  const selectedDefinition = useMemo(
+    () => account?.definitions.find(entry => entry.roleId === requestedRoleId),
+    [account?.definitions, requestedRoleId]
   )
   const roleLocation =
     !requestedRoleLocation ||
-    selectedDefinition ||
+    (requestedRoleLocation.roleId && selectedDefinition) ||
     isKnownAssistantDevice(requestedRoleLocation.deviceId)
       ? requestedRoleLocation
       : undefined
@@ -570,7 +668,36 @@ function AccountStandInWorkspace({
             : 'standIn.device_unavailable'
         )
   const description = showOfflineMessage ? t('standIn.instance.reconnect') : failure
-  return (
+  const roleSource =
+    !entryError && !entryLoading && target
+      ? {
+          account,
+          primaryDeviceId: deviceId,
+          roleLocations: directory?.roles,
+          isKnownAssistantDevice,
+        }
+      : undefined
+  const overviewAvailable = roleSource && !needsDevice && api
+  const preferredDevice =
+    hosted &&
+    overviewAvailable &&
+    target?.userId === ownerId &&
+    (binding?.status === 'active' || independentRole) &&
+    !assigning &&
+    !selectedDefinition?.stopped &&
+    !selectedDefinition?.startPending &&
+    !selectedDefinition?.stopPending
+      ? selectedDevice
+      : undefined
+  const preferredRole = roleLocation?.roleId ?? '@primary'
+  const preferredOwner = useMemo(
+    () =>
+      preferredDevice
+        ? { userId: ownerId, deviceId: preferredDevice, roleId: preferredRole }
+        : undefined,
+    [ownerId, preferredDevice, preferredRole]
+  )
+  const workspace = (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="personal-stand-in-workspace">
       {active && !embedded && blocked && !entryError && (
         <StandInAssignmentAction
@@ -689,6 +816,7 @@ function AccountStandInWorkspace({
       ) : api ? (
         <StandInOverviewPage
           key={JSON.stringify([ownerId, selectedDevice, contentRoute])}
+          detailsState={detailsState}
           ref={overview}
           rightWorkspaceAction={rightWorkspaceAction}
           stoppedContent={recoveryContent}
@@ -697,8 +825,7 @@ function AccountStandInWorkspace({
           primarySettingsActions={definitionBackupAction}
           groupVisibility={groupVisibility}
           roleLifecycleActions={roleLifecycleActions}
-          isKnownAssistantDevice={isKnownAssistantDevice}
-          account={account}
+          {...roleSource}
           onBindDevice={
             account && publishAccount && services.personalAssistantAccountApi
               ? async (roleId, device) => {
@@ -744,8 +871,6 @@ function AccountStandInWorkspace({
           pendingStarter={pendingStarter}
           onStarterRequestChange={setPendingStarter}
           initialDeviceId={selectedDevice}
-          primaryDeviceId={deviceId}
-          roleLocations={directory?.roles}
           localDeviceId={localDeviceId}
           entryRequestKey={entryRequestKey}
           entryRoute={contentRoute}
@@ -785,4 +910,17 @@ function AccountStandInWorkspace({
       )}
     </div>
   )
+  if (embedded) return workspace
+  // Keep the same schedule page until the user leaves, even as devices recover.
+  if (!overviewAvailable || hosted)
+    return (
+      <AssistantFallback
+        {...roleSource}
+        preferredOwner={preferredOwner}
+        incomplete={Boolean(entryError || entryLoading || !binding)}
+      >
+        {!overviewAvailable && workspace}
+      </AssistantFallback>
+    )
+  return workspace
 }

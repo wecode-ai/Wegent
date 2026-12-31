@@ -2,6 +2,13 @@ import { expect, test, vi } from 'vitest'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 import { createBrowserAgentApprovalSource } from '@/features/notifications/browserAgentApprovalSource'
 import { createWorkspaceBrowserSession } from '@/components/layout/workspace-panels/workspaceBrowserSession'
+import { createDesktopWorkbenchWorkspaceSource } from '@/components/layout/desktopWorkbenchWorkspaceSource'
+import { BrowserOpenTargets } from '../../electron/src/host/browser-open-targets'
+import {
+  hasPopulatedPassword,
+  passwordGuardFor,
+  trackFramePasswords,
+} from '../../electron/src/browser-password-fields'
 import type { BrowserSessionOptions } from '@/components/layout/workspace-panels/workspaceBrowserSessionTypes'
 
 type HostEvent = { type: string; sequence: number; payload: Record<string, unknown> }
@@ -43,6 +50,110 @@ import {
   listenEmbeddedBrowserFindRequests,
   listenEmbeddedBrowserTabEvents,
 } from './embedded-browser'
+
+test('handoff checks revealed fields moved into open shadow trees and same-origin frames', () => {
+  const guard = passwordGuardFor(document)
+  const host = document.createElement('div')
+  const frame = document.createElement('iframe')
+  document.body.append(host, frame)
+  try {
+    const input = document.createElement('input')
+    input.type = 'password'
+    input.value = 'synthetic-only'
+    host.append(input)
+    guard.remember(input)
+    input.type = 'text'
+    const nested = document.createElement('span')
+    host.attachShadow({ mode: 'open' }).append(nested)
+    nested.attachShadow({ mode: 'open' }).append(input)
+    expect(hasPopulatedPassword(document, guard)).toBe(true)
+    const child = frame.contentDocument!
+    const frameGuard = trackFramePasswords(frame.contentWindow!)
+    child.body.append(input)
+    expect(hasPopulatedPassword(child, frameGuard)).toBe(true)
+    input.value = ''
+    expect(hasPopulatedPassword(child, frameGuard)).toBe(false)
+    const otp = frame.contentDocument!.createElement('input')
+    otp.autocomplete = 'one-time-code'
+    otp.value = '123456'
+    frame.contentDocument!.body.attachShadow({ mode: 'open' }).append(otp)
+    expect(hasPopulatedPassword(child, frameGuard)).toBe(true)
+    otp.remove()
+    expect(hasPopulatedPassword(child, frameGuard)).toBe(false)
+  } finally {
+    host.remove()
+    frame.remove()
+  }
+})
+
+test('handoff protects frame-local revealed passwords without carrying IDs across navigation', () => {
+  const frame = document.createElement('iframe')
+  document.body.append(frame)
+  try {
+    for (let navigation = 0; navigation < 2; navigation++) {
+      if (navigation) frame.src = 'about:blank'
+      const frameGuard = trackFramePasswords(frame.contentWindow!)
+      const child = frame.contentDocument!
+      const input = child.createElement('input')
+      input.id = input.name = 'entry'
+      input.value = 'synthetic-only'
+      child.body.append(input)
+      expect(hasPopulatedPassword(child, frameGuard)).toBe(false)
+      input.type = 'password'
+      input.focus()
+      input.type = 'text'
+      expect(hasPopulatedPassword(child, frameGuard)).toBe(true)
+      input.value = ''
+      expect(hasPopulatedPassword(child, frameGuard)).toBe(false)
+    }
+  } finally {
+    frame.remove()
+  }
+})
+
+test('routes shared task requests once even when another window also knows the task', async () => {
+  host.reset()
+  const targets = new BrowserOpenTargets()
+  const baseLabel = 'workspace-browser-task'
+  const pane = 'runtime:local:task'
+  const main = createDesktopWorkbenchWorkspaceSource()
+  const detached = createDesktopWorkbenchWorkspaceSource()
+  const routing = {
+    activePaneKey: pane,
+    runtimePanes: new Map([[pane, {}]]),
+    resolveBrowserOpenRequestPaneKey: () => pane,
+  }
+  const stopMain = main.observe(routing).subscribe(() => {})
+  const stopDetached = detached.observe(routing).subscribe(() => {})
+  const target = { baseLabel, visible: true, active: true }
+  targets.update('main', 'first', { ...target, surfaceId: main.browserSurfaceId })
+  targets.update('workspace-2', 'second', { ...target, surfaceId: detached.browserSurfaceId })
+  function open(id: string) {
+    const surfaceId = targets.resolve(baseLabel, 'workspace-2')?.surfaceId
+    host.emit('browser.event', {
+      type: 'open-request',
+      payload: { id, source: 'agent', disposition: 'new-tab', baseLabel, surfaceId },
+    })
+  }
+  try {
+    open('one')
+    open('two')
+    expect(main.getSnapshot().pendingBrowserOpenRequests).toEqual({})
+    expect(detached.getSnapshot().pendingBrowserOpenRequests[pane]?.id).toBe('one')
+    detached.markBrowserOpenRequestHandled(pane, 'one')
+    expect(detached.getSnapshot().pendingBrowserOpenRequests[pane]?.id).toBe('two')
+    detached.markBrowserOpenRequestHandled(pane, 'two')
+    // A closing renderer can still receive a host event until its listener detaches.
+    targets.clearWindow('workspace-2')
+    open('three')
+    expect(main.getSnapshot().pendingBrowserOpenRequests[pane]?.id).toBe('three')
+    expect(detached.getSnapshot().pendingBrowserOpenRequests).toEqual({})
+  } finally {
+    stopMain()
+    stopDetached()
+    await new Promise<void>(resolve => queueMicrotask(resolve))
+  }
+})
 
 test('publishes one approval snapshot after closing more tabs than the host event history holds', async () => {
   host.reset()

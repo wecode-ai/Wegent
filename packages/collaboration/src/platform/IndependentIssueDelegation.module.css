@@ -18,3 +18,27 @@
   font-size: var(--text-lg);
   line-height: 1.625;
 }
+
+.form[data-embedded] {
+  width: min(44rem, calc(100% - 2rem));
+  margin-block: clamp(1rem, 10vh, 7rem) 1rem;
+  border: 1px solid rgb(var(--color-border));
+  border-radius: 1rem;
+  box-shadow: 0 4px 20px rgb(0 0 0 / 4%);
+}
+
+.form[data-embedded] .description {
+  min-height: clamp(8rem, 22vh, 16rem);
+  font-size: var(--text-base);
+  border-radius: 0.625rem;
+  background: rgb(var(--color-text-primary) / 2%);
+}
+
+@media (max-height: 580px) {
+  .form[data-embedded] {
+    margin-block: 0;
+    width: 100%;
+    border: 0;
+    box-shadow: none;
+  }
+}

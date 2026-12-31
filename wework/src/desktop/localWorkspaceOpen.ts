@@ -24,12 +24,36 @@ export async function takePendingLocalWorkspaceOpenRequests(): Promise<
   return invokeDesktopHost<LocalWorkspaceOpenRequest[]>('workspace.takePendingOpenRequests')
 }
 
+interface WorkspaceTarget {
+  open: OpenLocalWorkspaceHandler
+  onError?: (message: string) => void
+}
+
+// A window has one native queue. Transfer its consumer during a tab switch.
+let target: WorkspaceTarget | undefined
+let disconnect: UnlistenFn | undefined
+
 export function installLocalWorkspaceOpenListener(
   openLocalWorkspace: OpenLocalWorkspaceHandler,
   onError?: (message: string) => void
-): Promise<UnlistenFn> | null {
+): UnlistenFn | null {
   if (!isElectronRuntime()) return null
 
+  const owner = { open: openLocalWorkspace, onError }
+  target = owner
+  disconnect ??= listenForRequests()
+  return () => {
+    if (target !== owner) return
+    target = undefined
+    queueMicrotask(() => {
+      if (target) return
+      disconnect?.()
+      disconnect = undefined
+    })
+  }
+}
+
+function listenForRequests() {
   let drainPromise: Promise<void> | null = null
   let drainAgain = false
 
@@ -38,20 +62,23 @@ export function installLocalWorkspaceOpenListener(
       drainAgain = true
       return drainPromise
     }
+    const recipient = target
+    if (!recipient) return Promise.resolve()
     drainPromise = takePendingLocalWorkspaceOpenRequests()
       .then(async requests => {
         for (const request of requests) {
           const path = request.path?.trim()
           if (!path) continue
           const label = request.label?.trim()
-          await openLocalWorkspace(LOCAL_WORKSPACE_OPEN_DEVICE_ID, path, label || undefined)
+          // A batch belongs to the session that claimed it, including across account changes.
+          await recipient.open(LOCAL_WORKSPACE_OPEN_DEVICE_ID, path, label || undefined)
         }
       })
       .catch(error => {
         const message =
           error instanceof Error ? error.message : 'Failed to open local workspace from CLI'
         console.error('[Wework] Failed to open local workspace from CLI:', error)
-        onError?.(message)
+        recipient.onError?.(message)
       })
       .finally(() => {
         drainPromise = null
@@ -67,5 +94,5 @@ export function installLocalWorkspaceOpenListener(
   const unsubscribe = subscribeDesktopHostEvents(event => {
     if (event.type === LOCAL_WORKSPACE_OPEN_REQUESTED_EVENT) void drainRequests()
   })
-  return Promise.resolve(unsubscribe)
+  return unsubscribe
 }

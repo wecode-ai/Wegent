@@ -5,6 +5,17 @@ export interface IssueActivityThreadModel<T> {
   root: T
   replies: T[]
   displayReplies?: T[]
+  quote?: { targetId: string; author: string; text: string }
+  discussionAt?: string
+  replyContext?: IssueActivityThreadModel<T>
+}
+
+/** The dispatch supplies navigation. Its status cannot settle a different native turn. */
+export function turnStatus(message: ProjectChatMessage): ProjectChatMessage['status'] | undefined {
+  if (message.sender.type !== 'agent' || message.metadata.collaboration_turn_start !== true) return
+  const status = message.metadata.collaboration_turn_status
+  if (status === 'running') return 'streaming'
+  if (status === 'completed' || status === 'failed' || status === 'cancelled') return status
 }
 
 /** Keep discussions in place while execution cards follow their own lifecycle. */
@@ -12,6 +23,7 @@ export function groupIssueTimelineThreads(
   messages: ProjectChatMessage[]
 ): IssueActivityThreadModel<ProjectChatMessage>[] {
   const publishedResults = new Set<string>()
+  const startExecutions = new Map<string, ProjectChatMessage>()
   const firstStartByActivity = new Map<string, ProjectChatMessage>()
   const byId = new Map(messages.map(message => [message.messageId, message]))
   for (const message of messages) {
@@ -35,8 +47,8 @@ export function groupIssueTimelineThreads(
     )
       continue
     if (message.metadata.collaboration_turn_start === true) {
-      // A manual follow-up can reference the same execution. Keep its status,
-      // task link and replies on the original start regardless of arrival order.
+      // Route replies to the original discussion, but link each attested turn independently.
+      if (turnStatus(message)) startExecutions.set(message.messageId, activity)
       const first = firstStartByActivity.get(activityId)
       if (!first || message.sequenceNumber < first.sequenceNumber) {
         firstStartByActivity.set(activityId, message)
@@ -51,7 +63,6 @@ export function groupIssueTimelineThreads(
     }
   }
   const movedActivities = new Map<string, string>()
-  const startExecutions = new Map<string, ProjectChatMessage>()
   for (const [activityId, start] of firstStartByActivity) {
     const activity = byId.get(activityId)
     if (activity) {
@@ -67,6 +78,7 @@ export function groupIssueTimelineThreads(
     )
     .map(message => {
       const execution = startExecutions.get(message.messageId)
+      const status = turnStatus(message)
       if (execution) {
         const address = execution.runtimeAddress
         const sourceTraceState =
@@ -80,19 +92,19 @@ export function groupIssueTimelineThreads(
         return {
           ...message,
           // Preserve the discussion anchor and its reply target. Only the
-          // linked execution can supply a run state or a task navigation ID.
+          // linked execution can supply a task navigation ID.
           content: '',
           traceRef: execution.traceRef,
           traceState,
           runtimeAddress:
             traceState === 'restricted' || traceState === 'history-unavailable' ? null : address,
-          status: execution.status,
+          status: status ?? execution.status,
           metadata: {
             ...message.metadata,
-            execution_id: execution.metadata.execution_id,
+            execution_id: status ? undefined : execution.metadata.execution_id,
             dispatch_role: execution.metadata.dispatch_role,
             activity_type: execution.metadata.activity_type,
-            run_status: execution.metadata.run_status,
+            run_status: status ?? execution.metadata.run_status,
             workflow_task_title: execution.metadata.workflow_task_title,
           },
         }
@@ -105,8 +117,8 @@ export function groupIssueTimelineThreads(
         return {
           ...message,
           content: '',
-          status: 'pending' as const,
-          metadata: { ...message.metadata, run_status: 'unknown' },
+          status: status ?? ('pending' as const),
+          metadata: { ...message.metadata, run_status: status ?? 'unknown' },
           rootMessageId: root ?? message.rootMessageId,
           replyToMessageId: parent ?? message.replyToMessageId,
         }

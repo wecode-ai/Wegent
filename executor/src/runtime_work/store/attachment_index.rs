@@ -15,7 +15,7 @@ pub(super) const MESSAGE_SOURCE: usize = 1;
 const ATTACHMENT_SOURCES: [&str; 2] = ["userMessagePresentations", "messages"];
 
 #[derive(Clone, Default)]
-struct SourceAttachmentIndex {
+pub(super) struct SourceAttachmentIndex {
     slots: BTreeMap<usize, Vec<(Option<i64>, String)>>,
     paths: HashMap<String, usize>,
     by_id: HashMap<i64, HashMap<String, usize>>,
@@ -111,8 +111,8 @@ impl AttachmentIndex {
         self.sources[source].set_entry(ordinal, entry);
     }
 
-    pub(super) fn clear_source(&mut self, source: usize) {
-        self.sources[source] = SourceAttachmentIndex::default();
+    pub(super) fn clear_source(&mut self, source: usize) -> SourceAttachmentIndex {
+        std::mem::take(&mut self.sources[source])
     }
 
     pub(super) fn replace_source(&mut self, source: usize, handle: &Value) {

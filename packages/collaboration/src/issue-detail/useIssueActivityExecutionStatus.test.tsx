@@ -152,6 +152,25 @@ describe('shared Issue execution facts', () => {
     expect(status()).toBe('running')
   })
 
+  it('updates an open running receipt only for the identified turn', async () => {
+    const selected = {
+      ...message,
+      metadata: { ...message.metadata, collaboration_turn_start: true, collaboration_turn_status: 'running' },
+    }
+    vi.mocked(runtime.getTranscript).mockResolvedValue(transcript({ identified: true }))
+    await render({ open: true, selected })
+    expect(status('viewer')).toBe('streaming')
+    await act(async () =>
+      handlers.onMessageAction?.({
+        type: 'assistant_done',
+        subtaskId: 'turn-1',
+        itemId: 'answer',
+        content: 'Final',
+      })
+    )
+    expect(status('viewer')).toBe('done')
+  })
+
   it.each([true, false])(
     'shares facts and retains the original turn after closing (identified=%s)',
     async identified => {

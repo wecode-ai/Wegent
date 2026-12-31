@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { readProjectChatMessages } from './project-chat-snapshot.mjs'
 import { isTranscriptReadAdmissionBusy } from './runtime-read-admission.mjs'
@@ -247,7 +248,9 @@ export async function verifyRecordedMemberAccess({
 export async function assertManagerContinuedOnOriginalTask(runtimeLogPath, roundId) {
   const records = (await readFile(runtimeLogPath, 'utf8')).split('\n')
   const event = 'cloud collaboration manager continuation accepted round_id=' + roundId + ' '
-  const resumed = records.find(line => line.includes(event))
+  const accepted = records.filter(line => line.includes(event))
+  assert.equal(accepted.length, 1, '整轮交付只能触发一次负责人续跑')
+  const [resumed] = accepted
   assert.ok(resumed, 'The remote manager executor must accept the round continuation')
   const task = resumed.match(/ manager_task_id=(\S+)/)?.[1]
   assert.ok(task?.endsWith('-manager-initial'), '负责人续跑创建了替代会话')
@@ -256,5 +259,30 @@ export async function assertManagerContinuedOnOriginalTask(runtimeLogPath, round
       'runtime native turn boundary applying local_task_id=' + task + ' method=turn/started '
     )
   )
-  assert.equal(turns.length, 2, '负责人规划与人工交付后的评估应属于同一个会话的两个回合')
+  assert.equal(turns.length, 3, '负责人应依次规划、处理顶层评论、评估人工交付')
+  const requests = records.filter(line =>
+    line.includes('codex shared turn request started task_id=' + task + ' ')
+  )
+  assert.equal(requests.length, 3, '负责人会话应只有三个请求')
+  const threads = requests.map(line => line.match(/ thread_id=(\S+)/)?.[1])
+  assert.ok(threads[0] && threads.every(id => id === threads[0]), '三个回合必须沿用原线程')
+
+  const [plan, comment, assessment] = requests.map(line => line.match(/ subtask_id=(\S+)/)?.[1])
+  assert.equal(plan, task + '-initial')
+  assert.ok(
+    comment?.startsWith(task + '-execution-') && /-execution-[1-9]\d*$/.test(comment),
+    '第二回合应由顶层评论执行触发'
+  )
+  const monitor = records.find(
+    line =>
+      line.includes('cloud collaboration round monitoring started ') &&
+      line.includes(' round_id=' + roundId + ' manager_task_id=' + task)
+  )
+  const dispatch = monitor?.match(/ dispatch_id=(\S+)/)?.[1]
+  assert.ok(dispatch, '缺少本轮负责人派工记录')
+  // Match the executor's cloud_manager_round_turn_id for this dispatch and round.
+  const expected = createHash('sha256')
+    .update(JSON.stringify([dispatch, roundId]))
+    .digest('hex')
+  assert.equal(assessment, expected, '第三回合应评估本轮交付')
 }

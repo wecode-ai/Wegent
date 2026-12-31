@@ -6,8 +6,9 @@ export {
   projectRuntimeConversationTurns,
   appendRuntimeConversationGuidance,
 } from "./runtime-turns";
-export { retainProjectionForTailItem, runtimeTurnTailRevisionKey, sameTurnsBeforeLast } from "./runtime-turn-projection";
+export { detachedSubagents, retainProjectionForTailItem, runtimeTurnTailRevisionKey, sameTurnsBeforeLast } from "./runtime-turn-projection";
 export { appendAcceptedRuntimeConversationUser, hasVisibleAssistantText } from './runtime-turn-updates'
+export { isKnownTextAppend } from './runtime-turn-item-index'
 export { assistantTextRepresentationContent } from "./runtime-turn-merge";
 export {
   appendHistory,
@@ -22,6 +23,8 @@ export {
 export {
   SnapshotMap,
   findHistoryTurn,
+  findClientUserTurn,
+  removeHistoryTurn,
   hasStartedTurnForMessage,
   hasUnsettledHistory,
   indexRuntimeHistorySnapshot,

@@ -4,6 +4,7 @@ import {
   modelInterfaceProviderId,
   modelInterfaceRuntimeConfig,
 } from '../../../wework/electron/src/host/model-interface-runtime'
+import type { RunnerModel } from '@/types/runtime'
 import type { LocalRuntime } from './localRuntime'
 import { phoneModelProviders } from './phoneModelProviders'
 
@@ -63,6 +64,8 @@ export function phoneLocalRunnerModel(model: PhoneLocalModel) {
   }
 }
 
+class CatalogPendingError extends Error {}
+
 export class PhoneLocalModelStore {
   private mutation: Promise<unknown> = Promise.resolve()
   private listeners = new Set<() => void>()
@@ -71,12 +74,26 @@ export class PhoneLocalModelStore {
     object,
     {
       generation: number
+      incomplete?: boolean
       model: string | undefined
       providers: object
       local: object
     }
   >()
-  private appliedCatalogs = new WeakMap<object, { generation?: number; key: string }>()
+  private pending = new WeakMap<object, 'task' | 'terminal' | 'request'>()
+
+  hasPendingCatalog(runtime: object, commandExit = false) {
+    return commandExit ? this.pending.get(runtime) === 'terminal' : this.pending.has(runtime)
+  }
+
+  private appliedCatalogs = new WeakMap<
+    object,
+    {
+      generation?: number
+      key: string
+      entries: Map<string, Record<string, unknown>>
+    }
+  >()
 
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener)
@@ -106,10 +123,38 @@ export class PhoneLocalModelStore {
     }))
   }
 
+  private savedPending = new WeakMap<
+    object,
+    { error: CatalogPendingError; generation: number; providers: object; local: object }
+  >()
+
+  async applySavedChanges(runtime: LocalRuntime, refresh: () => Promise<void>) {
+    if (runtime.status.state !== 'running') return
+    const generation = runtime.status.generation
+    const providers = phoneModelProviders.configurationVersion
+    const local = this.mutation
+    try {
+      await this.sync(runtime)
+    } catch (error) {
+      // A successful save can finish while the picker reports pending capabilities.
+      if (!(error instanceof CatalogPendingError)) throw error
+      const pending = { error, generation, providers, local }
+      this.savedPending.set(runtime, pending)
+      try {
+        await refresh()
+      } finally {
+        if (this.savedPending.get(runtime) === pending) this.savedPending.delete(runtime)
+      }
+      return
+    }
+    await refresh()
+  }
+
   sync(
     runtime: Pick<LocalRuntime, 'request'> & { status?: { generation: number } },
     selectedModelId?: string,
-    reuseCurrent = false
+    reuseCurrent = false,
+    retainCatalog?: (catalog: { models: RunnerModel[]; errors?: string[] }) => void
   ): Promise<void> {
     const previous = this.synchronizations.get(runtime) ?? Promise.resolve()
     const operation = previous
@@ -123,17 +168,97 @@ export class PhoneLocalModelStore {
           reuseCurrent &&
           generation !== undefined &&
           synced?.generation === generation &&
+          !synced.incomplete &&
           synced.model === selectedModelId &&
           synced.providers === providers &&
           synced.local === local
         )
           return
+        if (synced) synced.incomplete = true
+        const listing = selectedModelId === undefined && reuseCurrent
+        const [provider, standalone] = await Promise.allSettled([
+          phoneModelProviders.runtimeConfiguration(),
+          this.list(),
+        ])
+        const configuration = provider.status === 'fulfilled' ? provider.value : null
+        const models = [
+          ...(standalone.status === 'fulfilled' ? standalone.value.map(phoneLocalRunnerModel) : []),
+          ...(configuration?.models ?? []),
+        ]
+        let failure =
+          provider.status === 'rejected'
+            ? provider.reason
+            : standalone.status === 'rejected'
+              ? standalone.reason
+              : null
+        if (
+          failure &&
+          !listing &&
+          (!selectedModelId || !models.some(m => m.model_id === selectedModelId))
+        )
+          throw failure
+        if (failure) {
+          // Replacement is authoritative. Never drop an entry from an unreadable source.
+          const existing = await runtime.request<{
+            models: RunnerModel[]
+            errors?: string[]
+          }>('runtime.runner.catalog')
+          const ids = new Set(models.map(model => model.model_id))
+          if (
+            !Array.isArray(existing.models) ||
+            existing.models.some(row => {
+              const id = row.local_model_id || row.model_id
+              return id?.startsWith('local-model:') && !ids.has(id)
+            })
+          ) {
+            retainCatalog?.(existing)
+            // A partial read cannot replace the catalog. Reuse only a verified, unchanged source.
+            const unchanged =
+              provider.status === 'fulfilled'
+                ? synced?.providers === providers &&
+                  phoneModelProviders.configurationVersion === providers
+                : synced?.local === local && this.mutation === local
+            if (
+              selectedModelId &&
+              unchanged &&
+              generation !== undefined &&
+              synced?.generation === generation &&
+              runtime.status?.generation === generation &&
+              Array.isArray(existing.models) &&
+              existing.models.some(
+                row => (row.local_model_id || row.model_id) === selectedModelId
+              ) &&
+              (!configuration?.catalogByModel.has(selectedModelId) ||
+                this.isApplied(runtime, generation, selectedModelId, configuration.catalogByModel))
+            )
+              return
+            throw failure
+          }
+        }
         this.syncedModels.delete(runtime)
-        const configuration = await phoneModelProviders.runtimeConfiguration()
-        // A pending provider edit must never prevent an existing standalone or official model from running.
-        if (selectedModelId === undefined || configuration.catalogByModel.has(selectedModelId))
-          await this.prepareProviderCatalog(runtime, configuration.catalogByModel)
-        const models = [...(await this.list()).map(phoneLocalRunnerModel), ...configuration.models]
+        const saved = listing ? this.savedPending.get(runtime) : undefined
+        if (
+          saved &&
+          saved.generation === generation &&
+          saved.providers === providers &&
+          saved.local === local
+        ) {
+          this.savedPending.delete(runtime)
+          failure ??= saved.error
+        } else if (
+          configuration &&
+          (selectedModelId === undefined ||
+            (configuration.catalogByModel.has(selectedModelId) &&
+              !this.isApplied(runtime, generation, selectedModelId, configuration.catalogByModel)))
+        ) {
+          try {
+            await this.prepareProviderCatalog(runtime, configuration.catalogByModel)
+            this.pending.delete(runtime)
+          } catch (error) {
+            if (!listing) throw error
+            failure ??= error
+          }
+        }
         if (new Set(models.map(model => model.model_id)).size !== models.length)
           throw new Error('本机模型 ID 重复，请检查单模型和服务商配置')
         await runtime.request('runtime.runner.local_models.replace', { models })
@@ -145,11 +270,26 @@ export class PhoneLocalModelStore {
             modelConfig: model.modelConfig,
           })),
         })
-        if (generation !== undefined && generation === runtime.status?.generation)
+        if (failure && listing) throw failure
+        if (!failure && generation !== undefined && generation === runtime.status?.generation)
           this.syncedModels.set(runtime, { generation, model: selectedModelId, providers, local })
       })
     this.synchronizations.set(runtime, operation)
     return operation
+  }
+
+  private isApplied(
+    runtime: object,
+    generation: number | undefined,
+    id: string,
+    entries: Map<string, Record<string, unknown>>
+  ) {
+    const applied = this.appliedCatalogs.get(runtime)
+    return (
+      !!applied &&
+      applied.generation === generation &&
+      JSON.stringify(applied.entries.get(id)) === JSON.stringify(entries.get(id))
+    )
   }
 
   private async prepareProviderCatalog(
@@ -160,18 +300,34 @@ export class PhoneLocalModelStore {
     const key = JSON.stringify(models)
     const previous = this.appliedCatalogs.get(runtime)
     if (
-      (!models.length && !previous) ||
-      (previous?.key === key && previous.generation === runtime.status?.generation)
+      !this.pending.has(runtime) &&
+      ((!models.length && !previous) ||
+        (previous?.key === key && previous.generation === runtime.status?.generation))
     )
       return
-    await runtime.request('runtime.codex.catalog.custom.write', { models })
-    const result = await runtime.request<{ restarted?: boolean }>(
-      'runtime.codex.app_server.restart',
-      { ifIdle: true }
+    const catalog = await runtime.request<{ alreadyLoaded?: boolean }>(
+      'runtime.codex.catalog.custom.write',
+      { models, checkLoaded: true }
     )
-    if (!result.restarted)
-      throw new Error('模型能力已保存，执行器正忙。请等当前任务完成后重试应用配置')
-    this.appliedCatalogs.set(runtime, { generation: runtime.status?.generation, key })
+    if (!catalog.alreadyLoaded) {
+      const result = await runtime.request<{
+        restarted?: boolean
+        activeTaskCount?: number
+        backgroundTerminalCount?: number
+      }>('runtime.codex.app_server.restart', { ifIdle: true })
+      if (!result.restarted) {
+        this.pending.set(
+          runtime,
+          result.activeTaskCount ? 'task' : result.backgroundTerminalCount ? 'terminal' : 'request'
+        )
+        throw new CatalogPendingError('模型配置已保存，执行器正忙，部分模型能力待应用')
+      }
+    }
+    this.appliedCatalogs.set(runtime, {
+      generation: runtime.status?.generation,
+      key,
+      entries: catalogByModel,
+    })
   }
 
   private async read(): Promise<PhoneLocalModel[]> {

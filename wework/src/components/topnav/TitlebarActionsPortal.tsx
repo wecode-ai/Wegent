@@ -7,10 +7,12 @@ import {
   WorkspaceTabPortalOwnerContext,
 } from './workspaceTabPortalOwnership'
 
-export const SIDEBAR_ACTIONS_TARGET = 'desktop-view-actions'
 export const TITLEBAR_ACTIONS_PORTAL_ID = 'titlebar-actions-portal'
+export const WORKSPACE_RAIL_ACTIONS_PORTAL_ID = 'workspace-rail-actions'
 export const TITLEBAR_RIGHT_PANEL_PORTAL_ID = 'titlebar-right-panel-portal'
+export const WORKBENCH_LAUNCHER_PORTAL_ID = 'workbench-launcher-portal'
 export const WORKBENCH_MAIN_HEADER_PORTAL_ID = 'workbench-main-header-portal'
+export const WORKBENCH_SIDE_HEADER_PORTAL_ID = 'workbench-side-header-portal'
 export const WORKBENCH_SPLIT_ACTIONS_PORTAL_ID = 'workbench-split-actions-portal'
 
 interface TitlebarActionsPortalProps {
@@ -46,10 +48,21 @@ export function TitlebarRightPanelPortal({ children }: TitlebarActionsPortalProp
   return portalTarget ? createOwnedPortal(children, portalTarget) : null
 }
 
+// Scoped header targets already belong to the displayed workspace. Only global
+// targets need the active navigation owner to hide inactive portals.
 export function WorkbenchMainHeaderPortal({ children }: TitlebarActionsPortalProps) {
   const portalTarget = usePortalTarget(WORKBENCH_MAIN_HEADER_PORTAL_ID, false)
 
-  return portalTarget ? createOwnedPortal(children, portalTarget) : null
+  return portalTarget ? createPortal(children, portalTarget) : null
+}
+
+/** Keep the same tab list inline outside the main window or when its sidebar is hidden. */
+export function WorkbenchSideHeaderPortal({
+  active,
+  children,
+}: TitlebarActionsPortalProps & { active: boolean }) {
+  const target = usePortalTarget(active ? WORKBENCH_SIDE_HEADER_PORTAL_ID : null, false)
+  return target ? createPortal(children, target) : children
 }
 
 export function WorkbenchSplitActionsPortal({ children }: TitlebarActionsPortalProps) {

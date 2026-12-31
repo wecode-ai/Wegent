@@ -24,6 +24,7 @@
 
 mod catalog;
 mod register;
+pub(crate) use register::random;
 
 use brz_json::FieldState as _;
 use brz_json::OpaqueJson;

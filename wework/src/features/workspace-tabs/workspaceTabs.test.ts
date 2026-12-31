@@ -1,7 +1,12 @@
 // @vitest-environment node
 
 import { describe, expect, test, vi } from 'vitest'
-import { workspaceDisplayTabs } from './workspaceDisplayTabs'
+import {
+  openWorkspacePage,
+  openPrimaryWorkspaceView,
+  previousWorkspaceTabId,
+  workspaceDisplayTabs,
+} from './workspaceDisplayTabs'
 import {
   closeWorkspaceTab,
   createWorkspaceTab,
@@ -25,6 +30,50 @@ const labels = {
 }
 
 describe('workspaceTabs', () => {
+  test('retains the content tab across sidebar navigation until it closes or is replaced', () => {
+    const app = createWorkspaceTab('auxiliary', labels, { id: 'app', contentRoute: '/sites' })
+    const inbox = createWorkspaceTab('auxiliary', labels, {
+      id: 'inbox',
+      contentRoute: '/pending-interactions?interaction=42',
+    })
+    const tabs = [app, inbox]
+    const previousTabId = previousWorkspaceTabId({ activeTabId: app.id }, tabs, inbox.id)
+    expect(previousTabId).toBe(app.id)
+    const browsing = { activeTabId: inbox.id, previousTabId }
+    expect(previousWorkspaceTabId(browsing, tabs, inbox.id)).toBe(app.id)
+    expect(previousWorkspaceTabId(browsing, [inbox], inbox.id)).toBeUndefined()
+    expect(previousWorkspaceTabId(browsing, tabs, app.id)).toBeUndefined()
+  })
+
+  test('keeps the main task and a separate page when returning from the assistant', () => {
+    const route = '/runtime-tasks?deviceId=laptop&taskId=42'
+    const task = createWorkspaceTab('task', labels, {
+      id: 'primary',
+      contentRoute: route,
+      fixed: true,
+      title: 'Review',
+    })
+    const assistant = { ...task, contentRoute: '/stand-in' }
+    const copy = { ...task, id: 'copy', fixed: false }
+    const workspace = {
+      tabs: [task],
+      activeTab: task,
+      activeTabId: task.id,
+      selectTab: vi.fn(),
+      openTab: vi.fn(),
+    }
+    openWorkspacePage(workspace, route, task.title)
+    expect(workspace.openTab).toHaveBeenCalledWith('task', { contentRoute: route, title: 'Review' })
+    const current = { ...workspace, tabs: [assistant, copy], previousTaskView: task }
+    openWorkspacePage(current, route + '&focusRequest=123', task.title)
+    expect(workspace.selectTab).toHaveBeenLastCalledWith('copy')
+    openPrimaryWorkspaceView(current, 'task')
+    expect(workspace.selectTab).toHaveBeenLastCalledWith('primary', {
+      contentRoute: route,
+      title: 'Review',
+    })
+    expect(workspaceDisplayTabs(current.tabs, copy.id).tabs).toEqual([assistant, copy])
+  })
   test('uses the registered route title independently of its hosting tab kind', () => {
     expect(workspaceTabTitle('task', '/plugins', labels)).toBe('插件')
     expect(workspaceTabTitle('auxiliary', '/sites?app_type=smart_app', labels)).toBe('站点')

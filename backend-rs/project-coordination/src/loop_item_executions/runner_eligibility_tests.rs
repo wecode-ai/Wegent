@@ -20,22 +20,37 @@ fn cloud_model_support_checks_reported_runtimes_before_catalog_models() {
     ));
 }
 
-// Source seqs 4852141 / 4852165: the historical binding reads two distinct
-// statements, not a UNION.
 #[tokio::test]
-async fn historical_binding_reads_match_the_recorded_statements() {
-    use crate::sql_test_support::KindQueryCapture;
-    let mysql = KindQueryCapture::default();
-    let binding = historical_issue_binding(&mysql, "WEWORK116DFF-37")
-        .await
-        .expect("captured");
-    assert_eq!(binding, IssueBinding::Unbound);
-    let queries: Vec<String> = mysql.queries().into_iter().map(|q| q.sql).collect();
-    assert_eq!(queries.len(), 2);
-    assert!(queries[0].contains("SELECT DISTINCT loop_item_executions.executor_owner_user_id"));
-    assert!(queries[0].contains("loop_item_executions.runtime_device_id != ''"));
-    assert!(queries[1].contains("SELECT DISTINCT loop_items.task_user_id"));
-    assert!(queries[1].contains("loop_items.resource_type IN ('execution')"));
+async fn only_agent_claims_bind_their_own_issue_without_history_queries() {
+    let mysql = crate::sql_test_support::KindQueryCapture::default();
+    let issue = |metadata| IssueMeta {
+        cloud_project_id: "1".into(),
+        metadata,
+    };
+    let issues = HashMap::from([
+        (
+            "personal".into(),
+            issue(json!({"runner_binding_conflict": true})),
+        ),
+        ("fresh".into(), issue(json!({}))),
+        (
+            "claimed".into(),
+            issue(json!({"runner_binding":{"environment_id":"42"}})),
+        ),
+    ]);
+    for id in ["fresh", "personal"] {
+        assert_eq!(
+            issue_binding(&mysql, id, Some(&issues)).await.unwrap(),
+            IssueBinding::Unbound
+        );
+    }
+    assert_eq!(
+        issue_binding(&mysql, "claimed", Some(&issues))
+            .await
+            .unwrap(),
+        IssueBinding::Device("42".into())
+    );
+    assert!(mysql.queries().is_empty());
 }
 
 // Source seq 4852260: the recovery availability probe.
@@ -139,7 +154,7 @@ async fn unshare_reuses_device_reads_but_never_another_executions_consent() {
     .await;
     let access = ExecutionGrant {
         role: "Developer".into(),
-        workspace_id: Some(7),
+        workspace: Some(7).into(),
         default_issue_security: "open",
         membership_mode: "inherit".into(),
         revoked_devices: BTreeSet::new(),
@@ -194,4 +209,74 @@ async fn unshare_reuses_device_reads_but_never_another_executions_consent() {
             assert_eq!(db.queries().len(), 2);
         }
     }
+}
+
+#[tokio::test]
+async fn sweep_reuses_the_parent_but_rechecks_each_agent_and_execution() {
+    use crate::sql_test_support::mysql_rows::{MysqlRows, Value as Cell};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let first = AtomicBool::new(true);
+    let db = MysqlRows::start_results(move |sql| {
+        if sql.contains("workspace_owner") {
+            let grant = vec![
+                ("workspace_id", Cell::I64(7)),
+                ("workspace_owner", Cell::I32(12)),
+                (
+                    "workspace_kind",
+                    Cell::Text("CollaborationWorkspace".into()),
+                ),
+                ("priority", Cell::I64(2)),
+                (
+                    "metadata",
+                    Cell::Text(r#"{"default_issue_security":"related"}"#.into()),
+                ),
+            ];
+            let rows = first.swap(false, Ordering::Relaxed).then(|| grant.clone());
+            return (grant, rows.into_iter().collect());
+        }
+        let status = if sql.contains("'disabled'") {
+            "rejected"
+        } else {
+            "approved"
+        };
+        let row = vec![
+            ("resource_members_role", Cell::Text("Developer".into())),
+            ("resource_members_status", Cell::Text(status.into())),
+        ];
+        (row.clone(), vec![row])
+    })
+    .await;
+    let access = ExecutionGrant::for_sweep(&db.mysql, 9, 12)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(access.role, "Developer");
+    assert_eq!(access.default_issue_security, "related");
+    for (id, allowed) in [("active", true), ("disabled", false)] {
+        let agent = ChatAgentRow {
+            id: id.into(),
+            cloud_project_id: "9".into(),
+            status: "active".into(),
+            created_by_user_id: Some(12),
+            deleted_at: None,
+            metadata: None,
+            name: None,
+            title: None,
+        };
+        assert_eq!(
+            require_project_agent(&db.mysql, "9", access.workspace, &agent, 12)
+                .await
+                .unwrap()
+                .is_some(),
+            allowed
+        );
+    }
+    assert_eq!(db.queries().len(), 3);
+    assert!(
+        ExecutionGrant::for_sweep(&db.mysql, 9, 12)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }

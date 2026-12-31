@@ -172,10 +172,12 @@ mod git_webhook_setup;
 mod goal_model_route;
 mod goal_status;
 mod group_model_turn;
+mod handoff;
 mod history_inventory;
 mod history_maintenance;
 mod hooks;
 pub(super) mod lifecycle;
+mod manager_event;
 mod mcp_app_source;
 mod mcp_approval_context;
 mod mcp_apps;
@@ -202,6 +204,7 @@ mod queries_projection;
 mod quota_recovery;
 mod robot_queue_rpc;
 mod runner_catalog;
+pub(super) use runner_catalog::{claude_explicit_provider, claude_service_endpoint};
 mod runner_cloud_models;
 mod runtime_owner;
 mod segment_retention;
@@ -240,6 +243,7 @@ mod stand_in_review;
 mod stand_in_role_cancellation;
 mod stand_in_role_delegation;
 mod stand_in_role_dependencies;
+mod stand_in_role_grant;
 mod stand_in_role_results;
 mod stand_in_schedules;
 mod stand_in_share_sync;
@@ -264,10 +268,13 @@ mod supervisor;
 use concurrency::{
     QueuedTurnSnapshot, ReservationOwner, RuntimeSettings, RuntimeTaskKind, RuntimeTurnScheduler,
 };
+pub(super) use supervisor::supervisor_deadline;
 
 mod assistant_history_pagination;
 mod generated_issue_title;
 mod keybindings;
+mod reply_prediction_learning;
+mod reply_prediction_learning_distill;
 mod system;
 mod tasks;
 mod text_generation;
@@ -325,7 +332,7 @@ use super::{
         visit_transcript_blocks_mut,
     },
     store::{runtime_work_dir, RuntimeWorkStore},
-    transcript::{normalized_user_request_content, notification_item, transcript_messages},
+    transcript::{notification_item, transcript_messages},
     transcript_page::transcript_page,
     util::{
         apply_runtime_payload_metadata, bool_field, cloud_project_id, execution_request, id_field,
@@ -621,6 +628,8 @@ enum RpcControl {
     Personal(Option<turns::ControlAccountScope>),
 }
 
+type SupervisorCancels = HashMap<String, (u64, watch::Sender<bool>)>;
+
 #[derive(Clone)]
 pub struct RuntimeWorkRpcHandler {
     #[cfg(test)]
@@ -676,12 +685,15 @@ pub struct RuntimeWorkRpcHandler {
     active_codex_turn_count: Arc<AtomicUsize>,
     live_acp_sessions: Arc<acp_sessions::AcpSessions<acp_turns::ParkedSession>>,
     active_text_generations: Arc<Mutex<HashMap<String, Option<oneshot::Sender<()>>>>>,
+    pending_reply_predictions: Arc<Mutex<reply_prediction_learning::PendingReplyPredictions>>,
+    pending_reply_prediction_count: Arc<AtomicUsize>,
+    reply_prediction_learning_cache:
+        Arc<Mutex<reply_prediction_learning::ReplyPredictionLearningCache>>,
     training_preflights: Arc<Mutex<HashMap<String, stand_in_training_progress::TrainingPreflight>>>,
     active_codex_transcript_items: Arc<Mutex<HashMap<String, ActiveCodexTranscriptItems>>>,
     codex_transcript_navigation_cache: Arc<Mutex<HashMap<String, CachedCodexTranscriptNavigation>>>,
     active_request_user_inputs: Arc<Mutex<HashMap<String, ActiveRequestUserInput>>>,
-    supervisor_evaluating: Arc<Mutex<HashSet<String>>>,
-    supervisor_model_configs: Arc<Mutex<HashMap<String, Value>>>,
+    supervisor_model_configs: Arc<Mutex<HashMap<String, Arc<supervisor::CachedSupervisorModel>>>>,
     runtime_model_configs: Arc<Mutex<HashMap<String, Value>>>,
     creation_model_profiles: Arc<Mutex<creation::CreationModelProfiles>>,
     submitted_model_bindings:
@@ -693,14 +705,14 @@ pub struct RuntimeWorkRpcHandler {
     notification_router: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
     local_issue_scheduler_started: Arc<AtomicBool>,
     local_binding_reconciliation_gate: Arc<AsyncMutex<()>>,
-    archived_delete_tx: mpsc::UnboundedSender<RuntimeTaskLink>,
+    archived_delete_tx: mpsc::UnboundedSender<archives::ArchivedDeleteKey>,
     automation_store: AutomationStore,
     task_store_path: Arc<PathBuf>,
     task_list_encoder: Arc<crate::local::backend::runtime_rpc_encoding::TaskListEncoder>,
     issue_store_pool: Arc<crate::task_runtime::LocalTaskStorePool>,
     store: RuntimeWorkStore,
     worktrees: WorktreeManager,
-    worktree_reconciliation_state: Arc<AsyncMutex<WorktreeReconciliationState>>,
+    worktree_reconciliation_state: Arc<AsyncMutex<StartupReconciliationState>>,
     worktree_cleanup_wake: Arc<Mutex<watch::Sender<()>>>,
     opened_workspace_roots: Arc<Mutex<HashSet<PathBuf>>>,
     hook_service: HookService,
@@ -725,7 +737,16 @@ pub struct RuntimeWorkRpcHandler {
     connection_event_recovery_deferred: Arc<AtomicBool>,
     ci_turn_released: broadcast::Sender<String>,
     connection_subscribers: Arc<Mutex<stand_in_ingress::ConnectionSubscribers>>,
+    timer_schedule_changed: Arc<tokio::sync::Notify>,
     connection_observation_wakeup: Arc<tokio::sync::Notify>,
+    boot_id: Arc<String>,
+    handoff_owner: Arc<Mutex<Option<tempfile::NamedTempFile>>>,
+    handoff_recovery_started: Arc<AtomicBool>,
+    supervisor_cancels: Arc<Mutex<SupervisorCancels>>,
+    supervisor_completions: Arc<OnceLock<mpsc::Sender<supervisor::CompletionWake>>>,
+    supervisor_eval_seq: Arc<std::sync::atomic::AtomicU64>,
+    supervisor_preparation: Arc<tokio::sync::Semaphore>,
+    supervisor_cli_semaphore: Arc<tokio::sync::Semaphore>,
 }
 
 struct CodexRuntimeProxyConfig {
@@ -743,9 +764,18 @@ impl Default for CodexRuntimeProxyConfig {
 }
 
 #[derive(Default)]
-struct WorktreeReconciliationState {
+struct StartupReconciliationState {
     completed: bool,
     last_attempt: Option<Instant>,
+}
+
+impl StartupReconciliationState {
+    fn due(&self) -> bool {
+        !self.completed
+            && self
+                .last_attempt
+                .is_none_or(|at| at.elapsed() >= WORKTREE_RECONCILIATION_RETRY_INTERVAL)
+    }
 }
 
 struct ActiveLocalExecution {
@@ -836,6 +866,8 @@ struct CachedCodexTranscriptNavigation {
 }
 
 struct RuntimeThreadEventRoute {
+    delivery_gate: Option<Arc<collection::TaskSendGate>>,
+    chat_delivery: Option<crate::plugin_account_auth::broker::chat::Delivery>,
     approvals: crate::agents::CodexApprovalPolicy,
     goal_model_route: Option<crate::agents::ModelActionRegistration>,
     goal_route_revision: u64,
@@ -852,6 +884,8 @@ struct RuntimeThreadEventRoute {
 #[derive(Default)]
 struct RuntimeThreadEventRouting {
     routes: HashMap<String, RuntimeThreadEventRoute>,
+    handoff_deliveries: BTreeMap<String, notifications::HandoffDeliveries>,
+    children_by_generation: HashMap<u64, BTreeMap<String, u64>>,
     pending_notifications: VecDeque<PendingCodexNotification>,
     replaying_route_generations: HashMap<String, u64>,
     next_route_generation: u64,
@@ -896,6 +930,7 @@ type ShellLaunch<'a> = Box<
 
 /// Authenticated Shell resources prepared synchronously while admission still owns the session.
 struct PreparedShell<'a> {
+    provider_turn_id: Option<String>,
     session: String,
     journal_session: String,
     command: Option<String>,
@@ -914,6 +949,7 @@ impl<'a> PreparedShell<'a> {
         prepare: impl FnOnce(u64, oneshot::Receiver<()>, Arc<ScheduledTurnGuard>) -> F + 'a,
     ) -> Self {
         Self {
+            provider_turn_id: None,
             session,
             journal_session,
             command,
@@ -1060,6 +1096,8 @@ impl RuntimeThreadEventRoute {
         generation: u64,
     ) -> Self {
         Self {
+            delivery_gate: None,
+            chat_delivery: None,
             approvals,
             goal_model_route: None,
             goal_route_revision: 0,
@@ -1171,30 +1209,62 @@ impl RuntimeWorkRpcHandler {
         // The shared task index also records Goal changes made by a rolled-back executor.
         // Clearing recovery ownership also updates this index before the queue deletion.
         // A restart during a failed delete must not resurrect the old recovery request.
-        let goal_is_inactive = |task: &str| {
+        let goal_recovery = |task: &str| {
             store.read_loaded_task(task, |link| {
-                link.goal_execution_status.is_none()
-                    || link
-                        .goal_status
-                        .as_deref()
-                        .is_some_and(|status| status != "active")
-            }) == Some(true)
+                (
+                    link.has_goal_recovery(),
+                    is_claude_runtime(&link.runtime)
+                        && link.goal_execution_status.as_deref() == Some("needsAttention"),
+                )
+            })
         };
+        // Older executors could replace a queued Claude /goal with an ordinary follow-up
+        // in the recovery journal. Only a single matching queued command can reclaim it.
+        let mut displaced_goals = HashMap::new();
         persisted_turns.queued_turns.retain(|turn| {
             let retained = turn.request.extra.get(RESUME_GOAL_ONLY_MARKER)
                 != Some(&Value::Bool(true))
-                || !goal_is_inactive(&turn.local_task_id);
+                || !matches!(goal_recovery(&turn.local_task_id), Some((false, _)));
             if !retained && turn.request.extra.contains_key(quota_recovery::MARKER) {
                 log_executor_event(
                     "quota recovery wait dropped on startup",
                     &[("task_id", turn.local_task_id.clone())],
                 );
             }
+            if retained
+                && claude_turns::displaced_goal(&store, &persisted_turns.active_goal_turns, turn)
+            {
+                displaced_goals
+                    .entry(turn.local_task_id.clone())
+                    .and_modify(|candidate| *candidate = None)
+                    .or_insert_with(|| Some(turn.clone()));
+            }
             retained
         });
         persisted_turns.active_goal_turns.retain(|task, turn| {
-            if goal_is_inactive(task) {
+            let recovery = goal_recovery(task);
+            if matches!(recovery, Some((false, _))) {
                 return false;
+            }
+            if let Some(candidate) = displaced_goals.remove(task) {
+                match candidate {
+                    Some(command) => *turn = command,
+                    None => {
+                        turn.request
+                            .extra
+                            .insert(GOAL_NEEDS_ATTENTION_MARKER.into(), json!(true));
+                    }
+                }
+            }
+            // A Claude failure commits with the reply before its separate
+            // recovery journal can be updated. Never replay that failed input.
+            if matches!(recovery, Some((_, true)))
+                && is_claude_runtime(&turn.runtime)
+                && claude_turns::is_claude_goal_invocation(&turn.request)
+            {
+                turn.request
+                    .extra
+                    .insert(GOAL_NEEDS_ATTENTION_MARKER.into(), json!(true));
             }
             let Some(id) = turn
                 .request
@@ -1261,6 +1331,11 @@ impl RuntimeWorkRpcHandler {
                         != Some(true)
                 }),
         );
+        // Every persisted first launch belongs to another boot. Its owner
+        // either still runs it or needs explicit recovery, never queue replay.
+        queued_turns.retain(|turn| {
+            turn.request.extra.get(handoff::HANDOFF_FIRST_TURN_EXTRA) != Some(&Value::Bool(true))
+        });
         for turn in &mut queued_turns {
             turn.bind_task_kind(&store);
             turn.request
@@ -1382,11 +1457,17 @@ impl RuntimeWorkRpcHandler {
             active_codex_turn_count: Arc::new(AtomicUsize::new(0)),
             live_acp_sessions: Arc::default(),
             active_text_generations: Arc::new(Mutex::new(HashMap::new())),
+            pending_reply_predictions: Arc::new(Mutex::new(
+                reply_prediction_learning::PendingReplyPredictions::default(),
+            )),
+            pending_reply_prediction_count: Arc::new(AtomicUsize::new(0)),
+            reply_prediction_learning_cache: Arc::new(Mutex::new(
+                reply_prediction_learning::ReplyPredictionLearningCache::default(),
+            )),
             training_preflights: Default::default(),
             active_codex_transcript_items: Arc::new(Mutex::new(HashMap::new())),
             codex_transcript_navigation_cache: Arc::new(Mutex::new(HashMap::new())),
             active_request_user_inputs: Arc::new(Mutex::new(HashMap::new())),
-            supervisor_evaluating: Arc::new(Mutex::new(HashSet::new())),
             supervisor_model_configs: Arc::new(Mutex::new(HashMap::new())),
             runtime_model_configs: Arc::new(Mutex::new(HashMap::new())),
             creation_model_profiles: Arc::default(),
@@ -1406,7 +1487,7 @@ impl RuntimeWorkRpcHandler {
             store,
             worktrees,
             worktree_reconciliation_state: Arc::new(AsyncMutex::new(
-                WorktreeReconciliationState::default(),
+                StartupReconciliationState::default(),
             )),
             worktree_cleanup_wake: Arc::new(Mutex::new(watch::channel(()).0)),
             opened_workspace_roots: Arc::new(Mutex::new(HashSet::new())),
@@ -1426,7 +1507,20 @@ impl RuntimeWorkRpcHandler {
             connection_event_recovery_deferred: Arc::new(AtomicBool::new(false)),
             ci_turn_released: broadcast::channel(64).0,
             connection_subscribers: Arc::new(Mutex::new(Default::default())),
+            timer_schedule_changed: Arc::new(tokio::sync::Notify::new()),
             connection_observation_wakeup: Arc::new(tokio::sync::Notify::new()),
+            boot_id: Arc::new(uuid::Uuid::new_v4().to_string()),
+            handoff_owner: Arc::default(),
+            handoff_recovery_started: Arc::default(),
+            supervisor_cancels: Arc::new(Mutex::new(HashMap::new())),
+            supervisor_completions: Arc::default(),
+            supervisor_eval_seq: Arc::new(std::sync::atomic::AtomicU64::new(1)),
+            supervisor_preparation: Arc::new(tokio::sync::Semaphore::new(
+                crate::runtime_work::supervisor_review::MAX_CLI_SUPERVISOR_CONCURRENCY,
+            )),
+            supervisor_cli_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                crate::runtime_work::supervisor_review::MAX_CLI_SUPERVISOR_CONCURRENCY,
+            )),
         };
         let queued = handler
             .turn_scheduler
@@ -1437,6 +1531,7 @@ impl RuntimeWorkRpcHandler {
         handler.project_quota_waits(&queued);
         handler.schedule_connection_event_indexes();
         handler.reconcile_command_recovery();
+        handler.spawn_handoff_recovery_once();
         handler.spawn_archived_delete_worker(archived_delete_rx);
         crate::workbench_control::register(&handler.device_id, Arc::new(handler.clone()));
         handler
@@ -1610,23 +1705,18 @@ impl RuntimeWorkRpcHandler {
     }
 
     fn apply_backend_connection(&self, request: &mut ExecutionRequest) {
-        self.apply_backend_connection_with_snapshot(request, None, false);
+        let connection = self.backend_connection_for_launch(request);
+        Self::apply_backend_connection_with_snapshot(request, connection, false);
     }
 
-    fn apply_backend_connection_with_snapshot(
+    fn backend_connection_for_launch(
         &self,
-        request: &mut ExecutionRequest,
-        pinned_connection: Option<ConnectionConfig>,
-        replace_unscoped_credentials: bool,
-    ) {
+        request: &ExecutionRequest,
+    ) -> Option<ConnectionConfig> {
         if request.is_local_project() {
-            request.clear_backend_credentials();
-            return;
+            return None;
         }
-        let project_credentials = Self::preserves_saved_grant_credentials(request);
-        let replace_connection_credentials =
-            replace_unscoped_credentials && pinned_connection.is_some() && !project_credentials;
-        let connection = pinned_connection.or_else(|| match self.backend_connection_snapshot() {
+        match self.backend_connection_snapshot() {
             Ok(connection) => connection,
             Err(error) => {
                 log_executor_event(
@@ -1635,7 +1725,22 @@ impl RuntimeWorkRpcHandler {
                 );
                 None
             }
-        });
+        }
+    }
+
+    // None is an offline snapshot, never a request to look up a later account.
+    fn apply_backend_connection_with_snapshot(
+        request: &mut ExecutionRequest,
+        connection: Option<ConnectionConfig>,
+        replace_unscoped_credentials: bool,
+    ) {
+        if request.is_local_project() {
+            request.clear_backend_credentials();
+            return;
+        }
+        let project_credentials = Self::preserves_saved_grant_credentials(request);
+        let replace_connection_credentials =
+            replace_unscoped_credentials && connection.is_some() && !project_credentials;
         // A saved assistant execution profile keeps its model route without its bearer.
         if let Some(connection) = connection.as_ref() {
             runner_cloud_models::restore_stand_in_gateway_credential(request, connection);

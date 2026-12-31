@@ -66,18 +66,17 @@ function TranscriptMessages({
   ...props
 }: ScrollableMessageAreaProps & {
   transcript?: LiveTranscript
-  selected?: ReturnType<LiveTranscript['getSnapshot']> | null
+  selected?: ReturnType<LiveTranscript['readDisplaySnapshot']> | null
 }) {
   const markdown = useMarkdownServices()
-  const { snapshot, batched } = usePresentedTranscript(
+  const { snapshot, batch } = usePresentedTranscript(
     transcript,
     selected,
     markdown.streamingTextFlushIntervalMs
   )
   // Find and block-only updates bypass the list buffer and still need Markdown batching.
-  const batchedId = batched ? (snapshot?.messages.at(-1)?.id ?? null) : null
   return (
-    <BatchedAssistantMessageContext.Provider value={batchedId}>
+    <BatchedAssistantMessageContext.Provider value={batch}>
       <SharedScrollableMessageArea
         {...props}
         messages={snapshot?.messages ?? props.messages}

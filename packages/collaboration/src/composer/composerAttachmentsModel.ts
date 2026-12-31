@@ -186,6 +186,26 @@ export function createComposerAttachmentsModel(
     })
   }
 
+  const mergeAttachmentsForScope = (scope: string, incoming: Attachment[]) => {
+    if (!incoming.length) return
+    if (incoming.length === 1) return addExistingAttachmentForScope(scope, incoming[0])
+    const additions: Attachment[] = []
+    const ids = new Set(getScopeSnapshot(scope).attachments.map(item => item.id))
+    for (const attachment of incoming) {
+      const retry = failedPreparationFile(attachment)
+      if (retry) void handleFileSelectForScope(scope, retry)
+      else if (!ids.has(attachment.id)) {
+        ids.add(attachment.id)
+        additions.push(attachment)
+      }
+    }
+    if (additions.length)
+      updateScopeState(scope, current => ({
+        ...current,
+        attachments: [...current.attachments, ...additions],
+      }))
+  }
+
   const adoptExternalAttachmentsForScope = (targetScopeKey: string, attachments: Attachment[]) => {
     updateScopeState(targetScopeKey, current =>
       current.attachments.length === attachments.length &&
@@ -541,14 +561,13 @@ export function createComposerAttachmentsModel(
     }
     sourcesByScope.delete(targetScopeKey)
     attachmentSourcesByScope.delete(targetScopeKey)
-    const scopedState = stateByScope[targetScopeKey] ?? emptyAttachmentState()
-    scopedState.attachments.forEach(releaseAttachmentPreview)
-    updateScopeState(targetScopeKey, current => ({
-      ...current,
-      attachments: [],
-      uploadingFiles: new Map(),
-      errors: new Map(),
-    }))
+    // Invalidate pending uploads even when there is no visible state to clear.
+    updateScopeState(targetScopeKey, current => {
+      if (!current.attachments.length && !current.uploadingFiles.size && !current.errors.size)
+        return current
+      current.attachments.forEach(releaseAttachmentPreview)
+      return emptyAttachmentState()
+    })
   }
 
   function createScopeActions(scopeKey: string) {
@@ -602,6 +621,7 @@ export function createComposerAttachmentsModel(
       addExistingAttachment,
       addExistingSourceAttachment,
       addExistingAttachmentForScope,
+      mergeAttachmentsForScope,
       replaceImageAttachmentForScope,
       getAttachment,
       getAttachmentForScope,

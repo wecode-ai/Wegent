@@ -19,7 +19,7 @@ import {
   assertFullscreenIssueComposerColumn,
   assertFullscreenIssueComposerColumnAtWindowSize,
 } from './issue-composer-layout.mjs'
-import { verifyWorkspaceTabReturn } from './workspace-tab-return.mjs'
+import { verifyStartupPageSelection } from './workspace-tab-return.mjs'
 import {
   verifyNewTaskBoardAssociation,
   waitForViewedIssueRead,
@@ -147,7 +147,7 @@ export async function selectCollaborationIssueAgent(
   agentId,
   timeoutMs = DEFAULT_STEP_TIMEOUT_MS
 ) {
-  await control.command('click', triggerSelector)
+  await control.command('clickWhenEnabled', triggerSelector, { visible: true, timeoutMs })
   const option = `[data-testid="cloud-todo-detail-assignee-option-agent:${agentId}"]`
   await control.command('waitFor', option, { visible: true, timeoutMs })
   await control.command('click', option)
@@ -868,6 +868,15 @@ async function verifyWorkspaceDocumentTabs(control) {
   )
   const primary = process.platform === 'darwin' ? 'Meta' : 'Control'
   const addedTab = `[data-testid="workspace-tab-select-board-${addedBoardTabSuffix}"]`
+  const [strip, addTab] = JSON.parse(
+    await control.command(
+      'getElementMetrics',
+      '[data-testid="workspace-tab-strip"], [data-testid="workspace-tab-add"]'
+    )
+  )
+  assert.ok(addTab.hitTestVisible, 'Keep New tab accessible after opening another tab')
+  assert.equal(addTab.left - strip.right, 4, 'Place New tab immediately after the tab strip')
+  assert.equal(addTab.top + addTab.height / 2, strip.top + strip.height / 2)
   const firstTab =
     '[data-testid="workspace-tab-strip"] > :first-child [data-testid="workspace-tab-select-main-workspace"]'
   for (const [from, key, to] of [
@@ -972,6 +981,7 @@ async function verifyWorkspaceDocumentTabs(control) {
     `[data-testid="chrome-titlebar"] [id="workbench-main-header-portal:${initialTaskTabId}"] [data-testid="toggle-right-workspace-panel-button"]`,
     { visible: true, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
   )
+  await verifyStartupPageSelection(control, addedTaskTabId)
   await control.command('click', `[data-testid="workspace-tab-close-${addedTaskTabId}"]`)
   await waitForSnapshot(
     control,
@@ -1042,6 +1052,10 @@ async function verifyWorkspaceTabsWithoutExperiments(control) {
   assert.ok(
     addMenuSnapshot.testIds.includes('workspace-tab-add-board'),
     'Disabling experiments removed project-space creation from the new-tab menu'
+  )
+  assert.ok(
+    !addMenuSnapshot.testIds.some(id => id.startsWith('workspace-tab-add-smart-app')),
+    'Custom workbenches and management belong in the workbench menu'
   )
   await captureVerificationScreenshot(control, 'workspace-tabs-00-experiments-disabled.png')
   await control.command('click', '[data-testid="workspace-tab-add"]')

@@ -440,8 +440,7 @@ pub async fn exchange(
                 .await?;
                 let lease = lease_slot.insert(lease);
                 changed_targets = lease.installation_ids().unwrap_or_default().to_vec();
-                lease.ensure_policy_on(transaction).await?;
-                let policy = lease.read_revision(transaction).await?;
+                let policy = lease.ensure_policy_on(transaction).await?;
                 let revisions = lease.read_plugin_revisions(transaction).await?;
                 if let Some(request) = request {
                     let result = automation::reconcile_on(
@@ -593,7 +592,7 @@ pub async fn exchange(
                 notifications::publish_recovery(mysql, redis, user_id, recovery).await;
             }
         }
-        return exchange_reply(outcome);
+        return exchange_reply(operation, outcome);
     }
     let outcome = mysql
         .with_transaction_options(options, async |transaction| {
@@ -631,7 +630,7 @@ pub async fn exchange(
             }
         })
         .await;
-    exchange_reply(outcome)
+    exchange_reply(operation, outcome)
 }
 
 async fn recovery_socket(
@@ -708,14 +707,16 @@ fn auth_exchange_error(error: connections::AuthFailure) -> brz_mysql::MysqlError
     })
 }
 
-fn exchange_reply(outcome: brz_mysql::MysqlResult<Value>) -> Value {
-    match outcome {
+fn exchange_reply(operation: &str, outcome: brz_mysql::MysqlResult<Value>) -> Value {
+    let mut reply = match outcome {
         Ok(value) => value,
         Err(brz_mysql::MysqlError::InvalidQuery { reason }) if is_refusal(&reason) => {
             refused(&reason)
         }
         Err(_) => refused(EXCHANGE_FAILED),
-    }
+    };
+    lifecycle_state::mark_chat_check(operation, &mut reply);
+    reply
 }
 
 fn is_refusal(reason: &str) -> bool {

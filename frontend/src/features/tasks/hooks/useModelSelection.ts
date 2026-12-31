@@ -89,6 +89,8 @@ export interface UseModelSelectionOptions {
   taskId: number | null
   /** Task's model_id from backend - used as fallback when no session preference exists */
   taskModelId?: string | null
+  /** Recorded model type when the task overrode the bot's bound model */
+  taskModelType?: string | null
   /** Initial force override value when restoring a persisted non-task selection */
   initialForceOverride?: boolean
   /** Currently selected team with bot details */
@@ -181,6 +183,69 @@ function modelMatchesConfiguredRef(
   return true
 }
 
+function findConfiguredModel(models: Model[], config: Record<string, unknown>): Model | undefined {
+  const modelName = getModelFromConfig(config)
+  if (!modelName) return undefined
+  const modelType = getModelTypeFromConfig(config)
+  const modelNamespace = getModelNamespaceFromConfig(config)
+  let fallback: Model | undefined
+  for (const model of models) {
+    if (model.name !== modelName && model.displayName !== modelName) continue
+    if (modelMatchesConfiguredRef(model, modelName, modelType, modelNamespace)) {
+      return model
+    }
+    // Older task-detail payloads can report a public model as bind_model_type
+    // "user"; still honor the configured reference by name when the strict
+    // type match is unavailable.
+    if (
+      !fallback &&
+      modelType === 'user' &&
+      model.type === 'public' &&
+      (!modelNamespace || modelNamespace === 'default' || model.namespace === modelNamespace)
+    ) {
+      fallback = model
+    }
+  }
+  return fallback
+}
+
+function findTaskModel(
+  models: Model[],
+  team: TeamWithBotDetails | null | undefined,
+  taskModelId: string,
+  taskModelType?: string | null
+): Model | undefined {
+  if (taskModelType) {
+    return models.find(
+      model =>
+        (model.name === taskModelId || model.displayName === taskModelId) &&
+        model.type === taskModelType
+    )
+  }
+  const boundConfig = team?.bots?.[0]?.bot?.agent_config as Record<string, unknown> | undefined
+  if (!boundConfig || getModelFromConfig(boundConfig) !== taskModelId) {
+    return models.find(m => m.name === taskModelId || m.displayName === taskModelId)
+  }
+  const modelType = getModelTypeFromConfig(boundConfig)
+  const modelNamespace = getModelNamespaceFromConfig(boundConfig)
+  let boundFallback: Model | undefined
+  let nameFallback: Model | undefined
+  for (const model of models) {
+    if (model.name !== taskModelId && model.displayName !== taskModelId) continue
+    if (modelMatchesConfiguredRef(model, taskModelId, modelType, modelNamespace)) {
+      return model
+    }
+    if (
+      !boundFallback &&
+      (!modelNamespace || modelNamespace === 'default' || model.namespace === modelNamespace)
+    ) {
+      boundFallback = model
+    }
+    if (!nameFallback) nameFallback = model
+  }
+  return boundFallback ?? nameFallback
+}
+
 function isTransientNetworkError(error: unknown): boolean {
   return (
     error instanceof TypeError &&
@@ -198,6 +263,29 @@ async function retryTransientNetworkFailure<T>(operation: () => Promise<T>): Pro
   }
 }
 
+// Leave the exact cloud reference on the bot. Selecting a catalog row by name
+// would send an override and could resolve to a different owner.
+function fixedCloudDefault(bot?: BotSummary): string | undefined {
+  const policy = bot?.model_policy
+  if (
+    !bot?.execution_policy ||
+    policy?.mode !== 'fixed' ||
+    bot.has_legacy_model_ref ||
+    bot.agent_config?.bind_model
+  ) {
+    return undefined
+  }
+  const model = policy.model
+  if (model?.source !== 'cloud' || !['codex', 'claude_code'].includes(model.runtime)) {
+    return undefined
+  }
+  const cloud = model.cloud_model
+  if (!cloud?.namespace || cloud.resource_user_id == null || !model.provider || !model.model_id) {
+    return undefined
+  }
+  return cloud.name?.trim() || undefined
+}
+
 /** Check if all bots in a team have predefined models */
 export function allBotsHavePredefinedModel(team: TeamWithBotDetails | null): boolean {
   if (!team || !team.bots || team.bots.length === 0) {
@@ -207,6 +295,7 @@ export function allBotsHavePredefinedModel(team: TeamWithBotDetails | null): boo
   return team.bots.every(botInfo => {
     const bot = botInfo.bot
     if (!bot) return false
+    if (fixedCloudDefault(bot)) return true
     if (!bot.agent_config) return false
     return isPredefinedModel(bot.agent_config as Record<string, unknown>)
   })
@@ -220,6 +309,7 @@ export function useModelSelection({
   teamId,
   taskId,
   taskModelId,
+  taskModelType,
   selectedTeam,
   enabled = true,
   modelCategoryType = 'llm',
@@ -242,6 +332,7 @@ export function useModelSelection({
   const prevTeamIdRef = useRef<number | null | undefined>(undefined)
   const prevTaskIdRef = useRef<number | null | undefined>(undefined)
   const prevTaskModelIdRef = useRef<string | null | undefined>(undefined)
+  const prevTaskModelTypeRef = useRef<string | null | undefined>(undefined)
   const hasInitializedRef = useRef(false)
   const isRestoringRef = useRef(false)
 
@@ -275,18 +366,7 @@ export function useModelSelection({
     const configuredModels = (selectedTeam?.bots ?? [])
       .map(botInfo => botInfo.bot?.agent_config as Record<string, unknown> | undefined)
       .filter((config): config is Record<string, unknown> => Boolean(config))
-      .map(config => {
-        const modelName = getModelFromConfig(config)
-        if (!modelName) return null
-        return models.find(model =>
-          modelMatchesConfiguredRef(
-            model,
-            modelName,
-            getModelTypeFromConfig(config),
-            getModelNamespaceFromConfig(config)
-          )
-        )
-      })
+      .map(config => findConfiguredModel(models, config))
       .filter((model): model is Model => Boolean(model))
 
     const uniqueKeys = new Set(configuredModels.map(model => `${model.name}:${model.type || ''}`))
@@ -353,18 +433,8 @@ export function useModelSelection({
     const firstBot = selectedTeam.bots[0]
     const botConfig = firstBot.bot?.agent_config as Record<string, unknown> | undefined
     if (botConfig) {
-      const bindModel = getModelFromConfig(botConfig)
-      if (bindModel) {
-        const foundModel = selectableModels.find(model =>
-          modelMatchesConfiguredRef(
-            model,
-            bindModel,
-            getModelTypeFromConfig(botConfig),
-            getModelNamespaceFromConfig(botConfig)
-          )
-        )
-        return foundModel || null
-      }
+      const foundModel = findConfiguredModel(selectableModels, botConfig)
+      return foundModel || null
     }
     return null
   }, [selectedTeam?.bots, selectableModels])
@@ -426,11 +496,14 @@ export function useModelSelection({
       hasInitializedRef.current &&
       prevTaskIdRef.current !== taskId &&
       (typeof prevTaskIdRef.current === 'number' || typeof taskId === 'number')
-    const taskModelChanged = hasInitializedRef.current && prevTaskModelIdRef.current !== taskModelId
+    const taskModelChanged =
+      hasInitializedRef.current &&
+      (prevTaskModelIdRef.current !== taskModelId || prevTaskModelTypeRef.current !== taskModelType)
 
     prevTeamIdRef.current = currentTeamId
     prevTaskIdRef.current = taskId
     prevTaskModelIdRef.current = taskModelId
+    prevTaskModelTypeRef.current = taskModelType
 
     // Case 1: Initial load or team/task changed - restore model
     if (!hasInitializedRef.current || teamChanged || taskChanged || taskModelChanged) {
@@ -444,7 +517,7 @@ export function useModelSelection({
       // admin. Keep it selected so the existing task can continue; the backend
       // still resolves persisted references by name.
       if (taskModelId && taskModelId !== DEFAULT_MODEL_NAME) {
-        const foundModel = models.find(m => m.name === taskModelId || m.displayName === taskModelId)
+        const foundModel = findTaskModel(models, selectedTeam, taskModelId, taskModelType)
         if (foundModel) {
           restoredModel = foundModel
         } else {
@@ -529,7 +602,7 @@ export function useModelSelection({
       // the real model so its type and capability metadata become available.
       const recordedModel =
         taskModelId && selectedModel.name === taskModelId && !selectedModel.type
-          ? models.find(m => m.name === taskModelId || m.displayName === taskModelId)
+          ? findTaskModel(models, selectedTeam, taskModelId, taskModelType)
           : undefined
       if (recordedModel) {
         isRestoringRef.current = true
@@ -569,6 +642,7 @@ export function useModelSelection({
     teamId,
     taskId,
     taskModelId,
+    taskModelType,
     compatibleProvider,
   ])
 
@@ -679,12 +753,14 @@ export function useModelSelection({
   }, [])
 
   /** Get bound model display names from team bots */
-  const getBoundModelDisplayNames = useCallback((): string[] => {
+  const boundModelDisplayNames = useMemo((): string[] => {
     if (!selectedTeam?.bots || selectedTeam.bots.length === 0) {
       return []
     }
     return selectedTeam.bots
       .map(botInfo => {
+        const fixed = fixedCloudDefault(botInfo.bot)
+        if (fixed) return fixed
         const config = botInfo.bot?.agent_config
         if (!config) return ''
         const modelName = getModelFromConfig(config as Record<string, unknown>)
@@ -694,6 +770,11 @@ export function useModelSelection({
       })
       .filter(Boolean)
   }, [selectedTeam?.bots, models])
+
+  const getBoundModelDisplayNames = useCallback(
+    () => boundModelDisplayNames,
+    [boundModelDisplayNames]
+  )
 
   /** Get display text for trigger button */
   const getDisplayText = useCallback((): string => {
@@ -707,8 +788,6 @@ export function useModelSelection({
       return t('common:task_submit.select_model', '选择模型')
     }
     if (selectedModel.name === DEFAULT_MODEL_NAME) {
-      const boundModelDisplayNames = getBoundModelDisplayNames()
-
       if (boundModelDisplayNames.length === 1) {
         return boundModelDisplayNames[0]
       } else if (boundModelDisplayNames.length > 1) {
@@ -717,19 +796,20 @@ export function useModelSelection({
       return t('common:task_submit.default_model', '默认')
     }
     return getModelDisplayTextHelper(selectedModel)
-  }, [selectedModel, isLoading, isModelRequired, getBoundModelDisplayNames, t])
+  }, [selectedModel, isLoading, isModelRequired, boundModelDisplayNames, t])
 
   // -------------------------------------------------------------------------
   // Return
   // -------------------------------------------------------------------------
-  const catalogSelection =
-    selectedModel &&
-    models.find(
+  const catalogSelection = useMemo(() => {
+    if (!selectedModel || selectedModel.name === DEFAULT_MODEL_NAME) return undefined
+    return models.find(
       model =>
         model.name === selectedModel.name &&
         model.type === selectedModel.type &&
         (model.namespace ?? 'default') === (selectedModel.namespace ?? 'default')
     )
+  }, [models, selectedModel])
 
   return {
     // State
@@ -749,7 +829,7 @@ export function useModelSelection({
     boundDefaultModel,
     displayModelGroup:
       selectedModel?.name === DEFAULT_MODEL_NAME
-        ? getBoundModelDisplayNames().length === 1
+        ? boundModelDisplayNames.length === 1
           ? boundDefaultModel?.modelGroup
           : undefined
         : (catalogSelection ?? selectedModel)?.modelGroup,

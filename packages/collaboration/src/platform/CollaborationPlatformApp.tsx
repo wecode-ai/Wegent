@@ -45,6 +45,7 @@ import type { CollaborationDomain, CollaborationWorkspaceView } from './types'
 import { navigateWithin } from './workspaceNavigation'
 import { CollaborationPlatformNavigation } from './CollaborationPlatformNavigation'
 import { currentRootView, ProjectWorkbench, rootLocation } from './CollaborationPrimaryNavigation'
+import { MyWorkRouteContext } from './MyWorkControls'
 import { useCollaborationPlatformController } from './useCollaborationPlatformController'
 import { isCurrentDeviceCollaborationAgent } from './useGroupConfiguration'
 import { workspaceIssueOperationState } from './workspaceOperations'
@@ -109,12 +110,14 @@ function CollaborationPlatformAppContent({
     delegationOpen,
     refreshKey,
   })
-  const { domainProjects, rootIssueProject, onSelectProject, hasDraft, onDraftProjectChange } =
+  const { domainProjects, rootIssueProject, onSelectProject, hasDraft, onDraftDirtyChange } =
     useIssueHomeProjects(state, host, rootPage === 'home')
   const showComposer = Boolean(domainProjects.length || hasDraft)
   const ownsPageRequests =
     isDevicePage || isStandInPage || isTemplatePage || isPersonalIssuesPage || isIssuePage
   const keepContent = ownsPageRequests || hasDraft
+  const navigationLoading = state.navigationPending || projectsLoading(state.projectLists)
+  const navigationFailed = state.navigationIncomplete && !navigationLoading
   const defaultProjectWorkspace = useMemo(
     () =>
       state.workspaces.find(
@@ -379,7 +382,8 @@ function CollaborationPlatformAppContent({
     }
   }
   let content: React.ReactNode
-  if (state.loading && !keepContent) {
+  const refreshingHome = state.refreshing && rootPage === 'home' && host.renderPersonalHome
+  if (state.loading && !refreshingHome && !keepContent) {
     content = (
       <ProjectLoadingSkeleton
         label={translate('common.loading', '正在加载…')}
@@ -523,8 +527,8 @@ function CollaborationPlatformAppContent({
           projects={state.navigationProjects}
           messages={messages}
           locale={locale}
-          navigationIncomplete={state.navigationIncomplete}
-          projectsLoading={projectsLoading(state.projectLists)}
+          navigationIncomplete={navigationFailed}
+          projectsLoading={navigationLoading}
           onCreateProject={startProjectCreation}
           onOpenProject={openProject}
           onOpenAutomation={
@@ -546,8 +550,8 @@ function CollaborationPlatformAppContent({
           onCreate={creation.useTemplate}
           catalog={{
             projects: state.navigationProjects,
-            loading: state.loading || projectsLoading(state.projectLists),
-            error: state.navigationIncomplete || Boolean(state.error),
+            loading: state.loading || navigationLoading,
+            error: navigationFailed || Boolean(state.error),
             retry: commands.reload,
           }}
           onApplied={(project, hasRule) => {
@@ -731,7 +735,7 @@ function CollaborationPlatformAppContent({
                 if (project) issueCreation.recordCreatedTask(project, issue, task, confirmed)
               }}
               draft={host.issueHomeDraft}
-              onDraftProjectChange={onDraftProjectChange}
+              onDraftDirtyChange={onDraftDirtyChange}
               renderTaskComposer={host.renderIssueComposer}
               currentUserId={
                 host.renderPersonalHome
@@ -786,6 +790,15 @@ function CollaborationPlatformAppContent({
     })
   }
 
+  if (isPersonalIssuesPage) {
+    content = (
+      <MyWorkRouteContext.Provider
+        value={scope => host.navigate(rootLocation(collaborationDomain, `issues-${scope}`))}
+      >
+        {content}
+      </MyWorkRouteContext.Provider>
+    )
+  }
   content = <IssueStatusProjects projects={state.navigationProjects}>{content}</IssueStatusProjects>
   const sidebar = (
     <CollaborationPlatformNavigation
@@ -798,7 +811,7 @@ function CollaborationPlatformAppContent({
       workspaces={state.workspaces}
       workspaceNavigationContext={state.workspaceNavigationContext}
       projects={state.navigationProjects}
-      navigationIncomplete={state.navigationIncomplete || (keepContent && Boolean(state.error))}
+      navigationIncomplete={navigationFailed || (keepContent && Boolean(state.error))}
       onRetryNavigation={commands.reload}
       canCreateWorkspace={canCreateCloudWorkspace}
       onCreateWorkspace={creation.openWorkspaceDialog}

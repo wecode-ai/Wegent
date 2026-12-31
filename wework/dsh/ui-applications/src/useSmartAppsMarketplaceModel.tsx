@@ -218,7 +218,7 @@ export function useSmartAppsMarketplaceModel({
     if (detail.type === 'stopped') {
       setInstalled(current =>
         current.map(item =>
-          item.id === detail.installationId
+          detail.installationIds.has(item.id)
             ? { ...item, state: 'installed', webUrl: null, error: null }
             : item
         )

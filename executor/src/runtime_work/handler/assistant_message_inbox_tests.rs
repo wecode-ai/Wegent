@@ -9,8 +9,13 @@ use axum::{
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-#[tokio::test]
-async fn durable_backend_assistant_message_is_delivered_once_and_acknowledged() {
+#[test]
+fn durable_backend_assistant_message_is_delivered_once_and_acknowledged() {
+    // Verifying the inbox owner clears process-wide connection manifests.
+    crate::test_env::run_with_executor_home(verify_assistant_message_inbox());
+}
+
+async fn verify_assistant_message_inbox() {
     let reads = Arc::new(AtomicUsize::new(0));
     let observed_reads = reads.clone();
     let devices = Arc::new(Mutex::new(Vec::new()));

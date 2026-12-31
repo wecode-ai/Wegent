@@ -7,7 +7,7 @@ import userEvent from '@testing-library/user-event'
 import { KnowledgeCreateSpaceSelect } from '@/features/knowledge/document/components/KnowledgeCreateSpaceSelect'
 import type { AvailableGroup } from '@/features/knowledge/document/components/CreateKnowledgeBaseDialog'
 
-jest.mock('@/hooks/useTranslation', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
+jest.mock('@/hooks/useTranslation')
 
 const spaces: AvailableGroup[] = [
   { id: 'personal', name: 'default', displayName: 'Personal', type: 'personal', canCreate: true },

@@ -95,6 +95,15 @@ export function emitDecodedResponseApiEvent(
       generatedUserMessage,
       "message",
     );
+    const source = asRecord(generatedUserMessage.source);
+    const attachments =
+      source.source === "handoff_retry" && Array.isArray(generatedUserMessage.attachments)
+        ? generatedUserMessage.attachments.filter(
+            (file): file is import("./runtime").Attachment =>
+              typeof file?.filename === "string" && file.status === "ready" &&
+              typeof file.mime_type === "string" && typeof file.file_extension === "string",
+          )
+        : undefined;
     handlers.onChatStart?.({
       ...base,
       ...(data.task
@@ -102,14 +111,15 @@ export function emitDecodedResponseApiEvent(
         : {}),
       shellType: stringField(payload, "runtime"),
       ...(generatedUserMessageId &&
-        generatedUserMessageContent && {
+        (generatedUserMessageContent || attachments?.length) && {
           runtimeGeneratedUserMessage: {
             id: generatedUserMessageId,
-            message: generatedUserMessageContent,
+            message: generatedUserMessageContent ?? "",
+            ...(attachments?.length ? { attachments } : {}),
             createdAt:
               optionalNumberField(generatedUserMessage, "createdAt") ??
               Date.now(),
-            source: asRecord(generatedUserMessage.source),
+            source,
           },
         }),
     });
@@ -312,6 +322,26 @@ export function emitDecodedResponseApiEvent(
     return;
   }
 
+  if (eventName === "runtime.task.handoff") {
+    handlers.onRuntimeTaskHandoff?.({
+      ...base,
+      ...(data.task && typeof data.task === "object"
+        ? { task: data.task as RuntimeSupervisorEventPayload["task"] }
+        : {}),
+      segment:
+        data.segment && typeof data.segment === "object"
+          ? (data.segment as import("./runtime-task-api-types").HandoffSegmentRecord)
+          : null,
+      ...(Array.isArray(data.segments)
+        ? {
+            segments:
+              data.segments as import("./runtime-task-api-types").HandoffSegmentRecord[],
+          }
+        : {}),
+    });
+    return;
+  }
+
   if (eventName === "runtime.turn.updated") {
     const status = stringField(data, "status");
     if (status !== "started" && status !== "settled") return;
@@ -462,6 +492,7 @@ export function emitDecodedResponseApiEvent(
       ...base,
       task: data.task as RuntimeTurnUpdatedPayload["task"],
       error: errorMessage(payload, data),
+      ...(data.connectorAuth !== undefined && { connectorAuth: data.connectorAuth }),
       type:
         stringField(asRecord(data.error), "code") ??
         stringField(asRecord(payload.error), "code") ??

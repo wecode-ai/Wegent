@@ -348,6 +348,9 @@ impl RuntimeWorkRpcHandler {
                         &[("code", error.code)],
                     );
                 }
+                handler
+                    .maybe_run_scheduled_reply_prediction_learning()
+                    .await;
                 let due = match handler.automation_store.due(Utc::now()) {
                     Ok(due) => due,
                     Err(error) => {
@@ -439,14 +442,15 @@ impl RuntimeWorkRpcHandler {
                 ConversationMode::Independent
             ));
             if matches!(automation.conversation_mode, ConversationMode::Independent) {
-                if let Some(extra) = payload["executionRequest"]["extra"].as_object_mut() {
+                // Extra request fields are flattened when an ExecutionRequest is serialized.
+                if let Some(request) = payload["executionRequest"].as_object_mut() {
                     for key in [
                         "origin",
                         "cloudProjectId",
                         "cloud_project_id",
                         "automation_info",
                     ] {
-                        extra.remove(key);
+                        request.remove(key);
                     }
                 }
             }
@@ -902,6 +906,8 @@ mod tests {
             "WEGENT_EXECUTOR_HOME",
             directory.path().to_str().unwrap(),
         );
+        // Keep first-use migrations out of the scheduler's credential refresh deadline.
+        LocalTaskStore::from_env().unwrap();
         tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true)
             .build().unwrap().block_on(async {
                 use axum::{http::HeaderMap, routing::get, Json, Router};
@@ -929,9 +935,10 @@ mod tests {
                         "modelOptions":{"weworkCloudModelNamespace":"default","weworkCloudModelResourceUserId":"0"},
                         "executionRequest":{"model_config":{"api_key":"expired-token"}}}
                 })).unwrap()).unwrap();
-                tokio::task::yield_now().await;
                 connection.lock().unwrap().as_mut().unwrap().auth_token = "rotated-token".into();
-                tokio::time::advance(Duration::from_secs(31)).await;
+                // Paused Tokio time advances when ready tasks have parked. A single yield
+                // cannot guarantee that the spawned scheduler registered its first tick.
+                tokio::time::sleep(Duration::from_secs(AUTOMATION_SCHEDULER_INTERVAL_SECONDS)).await;
                 tokio::time::resume();
                 tokio::time::timeout(Duration::from_secs(2), async {
                     loop {
@@ -939,7 +946,7 @@ mod tests {
                         if event["event"] == "runtime.automation_runs.changed"
                             && event["payload"]["automationId"] == automation.id { break; }
                     }
-                }).await.unwrap();
+                }).await.expect("scheduler must publish a run change after the first tick with rotated credentials");
                 let runs = handler.automation_store.list_runs(Some(&automation.id));
                 assert_eq!(runs.len(), 1);
                 assert_eq!(runs[0].status, AutomationRunStatus::Failed);

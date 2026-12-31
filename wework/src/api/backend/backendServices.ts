@@ -159,7 +159,10 @@ export function createBackendWorkbenchServices(
     let api = ownerRuntimeApis.get(deviceId)
     if (!api) {
       api = createRuntimeWorkApiFromIpc(
-        (method, params) => composerRuntimeIpc.request(method, params, deviceId),
+        (method, params, _deviceId, requestOptions) =>
+          requestOptions?.signal
+            ? composerRuntimeIpc.request(method, params, deviceId, undefined, requestOptions.signal)
+            : composerRuntimeIpc.request(method, params, deviceId),
         async () => deviceId
       )
       ownerRuntimeApis.set(deviceId, api)

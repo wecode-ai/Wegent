@@ -29,6 +29,7 @@ pub(in crate::agents) struct CoordinateRolePlan<'a> {
     pub warnings: BTreeMap<String, String>,
     pub member_mcps: BTreeMap<String, BTreeMap<String, Value>>,
     pub has_member_skills: bool,
+    pub mixed_capability_mode_members: usize,
 }
 
 /// Compiled once per invocation. Transport credentials stay separate from CLI arguments.
@@ -123,6 +124,8 @@ pub(in crate::agents) fn plan_coordinate_roles<'a>(
             native_role_tools(leader, bot, shell, exclusive.is_some(), shared_codex)?
         };
         if let Some(exclusive) = exclusive {
+            roles.mixed_capability_mode_members +=
+                usize::from(leader["capability_mode"] != bot["capability_mode"]);
             let (servers, unavailable) = if nonempty_grant(bot.get("mcp_servers"))
                 || nonempty_grant(bot.get("mcpServers"))
             {
@@ -240,13 +243,13 @@ fn native_role_tools(
     leader: &Value,
     bot: &Value,
     shell: &str,
-    shared_skills: bool,
+    scoped_claude: bool,
     shared_codex: bool,
 ) -> Result<Option<Vec<String>>, String> {
     let differing_field = BOT_GRANT_FIELDS.iter().copied().find(|key| {
         // Claude Coordinate roles bind shared Skills and ordinary MCPs separately.
         if *key == "preload_skills"
-            || ((shared_skills || shared_codex)
+            || ((scoped_claude || shared_codex)
                 && matches!(*key, "skills" | "skill_refs" | "mcpServers" | "mcp_servers"))
         {
             return false;
@@ -255,7 +258,11 @@ fn native_role_tools(
         let member = bot.get(key);
         (nonempty_grant(parent) || nonempty_grant(member)) && parent != member
     });
-    if differing_field.is_none() && leader["capability_mode"] == bot["capability_mode"] {
+    // The scoped Claude plan binds every member's MCPs and excludes the parent's
+    // unshared tools separately, even when the member has no explicit grants.
+    if differing_field.is_none()
+        && (scoped_claude || leader["capability_mode"] == bot["capability_mode"])
+    {
         return Ok(None);
     }
     if shell == "ClaudeCode"

@@ -1,4 +1,5 @@
 import type { RuntimeTaskAddress } from '@/types/api'
+import { hasPendingIssueInput } from '@wegent/collaboration'
 import { useMemo } from 'react'
 import type { RuntimeInteractionsValue } from './RuntimeInteractionsContext'
 import {
@@ -8,7 +9,11 @@ import {
   type RuntimeInteraction,
 } from './runtimeInteractions'
 import { weworkIssueScheme } from './scheme'
-import { projectDismissalId, projectItemId } from './usePendingProjectIssues'
+import {
+  projectDismissalId,
+  projectItemId,
+  type PendingProjectIssueWithAge,
+} from './usePendingProjectIssues'
 
 export interface PendingWorkRow {
   id: string
@@ -20,9 +25,11 @@ export interface PendingWorkRow {
   originalUrl?: string
   sourceMessageIds?: string[]
   waitingSince?: string | null
-  projectItem?: boolean
+  projectAction?: 'reply' | 'review' | 'handle'
+  followUp?: PendingProjectIssueWithAge['followUp']
   dismissalId?: string
   dismissed?: boolean
+  issueClosure?: RuntimeInteraction['issueClosure']
   request?: RuntimeInteraction
 }
 
@@ -54,6 +61,40 @@ export function groupWorkRows(rows: PendingWorkRow[], issues: PendingWorkRow[] =
 }
 
 export type PendingWorkQueue = ReturnType<typeof groupWorkRows>
+
+/** A draft outlives the bounded history. Use its saved question only if the original aged out. */
+export function useHandledWork(
+  interactions: RuntimeInteractionsValue | null,
+  pending: PendingWorkQueue['byId']
+) {
+  const history = interactions?.history
+  const drafts = interactions?.replyDrafts
+  const busy = interactions?.busy
+  const archived = useMemo(() => new Set(history?.map(item => item.id)), [history])
+  // Typing and queue refreshes preserve the retained draft index.
+  const orderedDrafts = useMemo(
+    () => [...(drafts ?? [])].sort((a, b) => b.interaction.answeredAt - a.interaction.answeredAt),
+    [drafts]
+  )
+  return useMemo(() => {
+    const unsent = new Map<string, string>()
+    const recent = history ?? []
+    const entries = []
+    let index = 0
+    for (const { interaction, text } of orderedDrafts) {
+      const { id } = interaction
+      if (!text || busy?.has(id) || pending.has(id)) continue
+      unsent.set(id, text)
+      if (archived.has(id)) continue
+      while (index < recent.length && recent[index].answeredAt >= interaction.answeredAt) {
+        entries.push(recent[index++])
+      }
+      entries.push(interaction)
+    }
+    entries.push(...recent.slice(index))
+    return { archived, unsent, entries }
+  }, [archived, history, orderedDrafts, busy, pending])
+}
 
 /** Merge requests and ordinary Issues before deriving the display and advance order. */
 export function usePendingWorkRows(interactions: RuntimeInteractionsValue | null) {
@@ -91,7 +132,12 @@ export function usePendingWorkRows(interactions: RuntimeInteractionsValue | null
         question: item.title,
         originalUrl: weworkIssueScheme(String(item.cloud_project_id), item.id, store),
         waitingSince,
-        projectItem: true,
+        followUp: project.followUp,
+        projectAction: hasPendingIssueInput(item)
+          ? 'reply'
+          : item.status === 'in_review'
+            ? 'review'
+            : 'handle',
       })
     }
     return groupWorkRows(rows, issues)

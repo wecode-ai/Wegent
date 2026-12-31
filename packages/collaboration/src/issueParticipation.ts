@@ -1,5 +1,5 @@
 import type { RequestUserInputQuestion } from '@wegent/chat-core/runtime'
-import { executionDisplayStatus } from './issue-detail/executionStatus'
+import { executionDisplayStatus, isExecutionTerminal } from './issue-detail/executionStatus'
 import type { IssueCoordination, IssuePendingReply } from './types'
 
 /** Shared Issue handoff state; execution progress is deliberately independent. */
@@ -52,10 +52,12 @@ export interface IssueParticipationSource {
   status?: string
   assignee_user_id?: number | null
   assignee_name?: string | null
+  assignee_agent_id?: string | null
+  assignee_team_id?: number | null
   created_by_user_id?: number
   created_by_user_name?: string | null
   execution_state?: string | null
-  ai_state?: { status?: string | null } | null
+  ai_state?: { status?: string | null; completed_at?: string | null } | null
   human_requests?: readonly IssueHumanRequest[]
   coordination?: Pick<IssueCoordination, 'pendingReply' | 'pendingMemberReplies'> | null
   processing_actor?: { kind: 'agent' | 'stand_in'; name: string } | null
@@ -68,8 +70,10 @@ export interface IssueParticipationSource {
   }[]
 }
 
-function isTerminal(item: IssueParticipationSource): boolean {
-  return ['completed', 'cancelled', 'archived'].includes(item.status ?? '')
+export type TerminalIssueStatus = 'completed' | 'cancelled' | 'archived'
+
+export function isTerminalIssueStatus(status: unknown): status is TerminalIssueStatus {
+  return status === 'completed' || status === 'cancelled' || status === 'archived'
 }
 
 function isPendingRequest(request: IssueHumanRequest): boolean {
@@ -80,7 +84,7 @@ export function pendingIssueHumanRequests(
   item: IssueParticipationSource,
   viewer?: IssueParticipationViewer
 ): IssueHumanRequest[] {
-  if (isTerminal(item)) return []
+  if (isTerminalIssueStatus(item.status)) return []
   return (
     item.human_requests?.filter(
       request =>
@@ -95,7 +99,7 @@ export function hasPendingIssueInput(item: IssueParticipationSource): boolean {
 }
 
 export function issueParticipation(item: IssueParticipationSource): 'ai' | 'human' | null {
-  if (isTerminal(item)) return null
+  if (isTerminalIssueStatus(item.status)) return null
   if (hasPendingIssueInput(item)) return 'human'
   return item.processing_actor ||
     executionDisplayStatus(item.execution_state ?? item.ai_state?.status) === 'running'
@@ -146,7 +150,7 @@ function earlierWait(current?: string | null, candidate?: string | null) {
 const inputByIssue = new WeakMap<IssueParticipationSource, PendingInputs | null>()
 
 function pendingInputs(item: IssueParticipationSource): PendingInputs | null {
-  if (isTerminal(item)) return null
+  if (isTerminalIssueStatus(item.status)) return null
   const { pendingReply, pendingMemberReplies } = item.coordination ?? {}
   if (!pendingReply && !pendingMemberReplies?.length && !item.human_requests?.length) return null
   const cached = inputByIssue.get(item)
@@ -210,11 +214,36 @@ export function issueNeedsUser(
     : matchesViewer(item.assignee_user_id ?? item.created_by_user_id, userId)
 }
 
+function executionCompletedAt(item: IssueParticipationSource) {
+  const rawCompletion = item.ai_state?.completed_at
+  // Legacy execution timestamps are naive UTC, not the viewer's local time.
+  return (
+    item.human_waiting_since ??
+    (rawCompletion && !/(?:Z|[+-]\d{2}:?\d{2})$/i.test(rawCompletion)
+      ? `${rawCompletion.replace(' ', 'T')}Z`
+      : rawCompletion)
+  )
+}
+
+/** Explain creator follow-up separately from an explicit human handoff. */
+export function issueCreatorFollowUp(item: IssueParticipationSource) {
+  if (
+    item.assignee_user_id != null ||
+    hasPendingIssueInput(item) ||
+    issueParticipation(item) !== 'human'
+  )
+    return null
+  const status = executionDisplayStatus(item.execution_state ?? item.ai_state?.status)
+  const completed = executionCompletedAt(item)
+  if (!status && !completed && item.assignee_agent_id == null && item.assignee_team_id == null)
+    return null
+  if (status && !isExecutionTerminal(status)) return { kind: 'progress', since: null } as const
+  return { kind: 'idle', since: completed ?? null } as const
+}
+
 /** Missing historical handoff evidence must not become an invented waiting age. */
 export function issueWaitingSince(
-  item: IssueParticipationSource & {
-    ai_state?: { status?: string | null; completed_at?: string | null } | null
-  },
+  item: IssueParticipationSource,
   userId: IssueParticipationViewer
 ): string | null {
   if (!issueNeedsUser(item, userId)) return null
@@ -237,20 +266,8 @@ export function issueWaitingSince(
         latestAssignment.to_id == null))
       ? latestAssignment.at
       : undefined
-  const rawCompletion = item.ai_state?.completed_at
-  // Legacy execution timestamps are naive UTC, not the viewer's local time.
-  const completed =
-    item.human_waiting_since ??
-    (rawCompletion && !/(?:Z|[+-]\d{2}:?\d{2})$/i.test(rawCompletion)
-      ? `${rawCompletion.replace(' ', 'T')}Z`
-      : rawCompletion)
-  if (
-    item.execution_state &&
-    (!['succeeded', 'failed', 'cancelled', 'skipped'].includes(
-      executionDisplayStatus(item.execution_state) ?? ''
-    ) ||
-      !completed)
-  )
+  const completed = executionCompletedAt(item)
+  if (item.execution_state && (!isExecutionTerminal(item.execution_state) || !completed))
     return null
   const candidates = [assignment, completed].filter(
     (value): value is string => Boolean(value) && Number.isFinite(Date.parse(value!))

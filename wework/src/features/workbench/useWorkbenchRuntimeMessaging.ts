@@ -26,6 +26,11 @@ import {
   isWeWorkCompatibleDevice,
 } from '@/lib/device-capabilities'
 import { modelSelectionKey } from '@/lib/model-ui'
+import { modelCatalogIndex as sharedModelCatalogIndex } from '@wegent/collaboration/controls/model-selector-utils'
+import {
+  modelFromTaskSnapshot,
+  modelRunnerRuntime,
+} from '@wegent/chat-core/runtime-model-selection'
 import { supervisorModelNeedsCodex } from '@/lib/supervisor-model-selection'
 import {
   resolvePreparingAttachments,
@@ -79,12 +84,17 @@ import type {
   UnifiedModel,
 } from '@/types/api'
 import type { WorkbenchMessage, WorkbenchState } from '@/types/workbench'
-import { findModelForSelection } from './runtimeContextUsage'
+import {
+  findModelForSelection,
+  runtimeModelSelectionIndex,
+  type ModelSelectionIndex,
+} from './runtimeContextUsage'
 import { normalizeTurnFileChanges } from './turnFileChanges'
 import type {
   CreateProjectRuntimeTaskOptions,
   CreateTemporaryRuntimeTaskOptions,
   ProjectRuntimeTaskDraft,
+  RefreshWorkLists,
   RuntimePaneActionOptions,
   RuntimePaneGuidanceResult,
   RuntimeTaskModelSelectionControls,
@@ -103,6 +113,7 @@ import {
   isRecord,
   isSameRuntimeTaskIdentity,
   mergeRuntimeTaskHandles,
+  workspaceOnDevice,
 } from './workbenchRuntimeHelpers'
 import type { WorkbenchRuntimeTasks } from './useWorkbenchRuntimeTasks'
 import {
@@ -110,6 +121,7 @@ import {
   beginRuntimeConversationOperation,
   getRuntimeConversationMessages,
   removeRuntimeConversationTurn,
+  runtimeConversationMessageHasStartedTurn,
   updateRuntimeConversationBlocks,
 } from './runtimeConversationCache'
 import { findFileChangesBySubtaskId } from './runtimePaneMessages'
@@ -315,7 +327,7 @@ interface UseWorkbenchRuntimeMessagingOptions {
     address: RuntimeTaskAddress
   ) => RuntimeTaskModelSelectionControls
   skillSelection: RuntimeMessagingSkillSelection
-  refreshWorkLists: () => Promise<void>
+  refreshWorkLists: RefreshWorkLists
   workspaceTabId?: string
 }
 
@@ -453,12 +465,12 @@ export function titleModelForGeneration(
 
 type RuntimeModelGuardRequest = Pick<
   RuntimeSendRequest,
-  'address' | 'modelId' | 'modelType' | 'modelOptions' | 'modelSelection'
+  'address' | 'modelId' | 'modelType' | 'modelOptions' | 'modelSelection' | 'handoffTarget'
 >
 
 interface ModelCatalogIndex {
-  bySelection: Map<string, UnifiedModel>
-  byModelKey: Map<string, UnifiedModel>
+  bySelection: ModelSelectionIndex
+  byModelKey: ReadonlyMap<string, UnifiedModel>
 }
 
 const CLOUD_IDENTITY_OPTION_KEYS = [
@@ -484,55 +496,16 @@ function modelProviderId(model: UnifiedModel): string | undefined {
   return model.runtime?.provider?.trim() || undefined
 }
 
-function catalogSelectionKey(
-  modelName: string,
-  modelType: string,
-  providerId: string,
-  namespace: string,
-  resourceUserId: string
-): string {
-  return `${modelName}\0${modelType}\0${providerId}\0${namespace}\0${resourceUserId}`
-}
-
-function buildModelCatalogIndex(models: readonly UnifiedModel[]): ModelCatalogIndex {
-  const bySelection = new Map<string, UnifiedModel>()
-  const byModelKey = new Map<string, UnifiedModel>()
-  for (const model of models) {
-    const modelKey = modelSelectionKey(model)
-    if (!byModelKey.has(modelKey)) byModelKey.set(modelKey, model)
-    const types = model.type ? ['', model.type] : ['']
-    const providerId = modelProviderId(model) ?? ''
-    const providers = providerId ? ['', providerId] : ['']
-    const namespace = model.namespace?.trim() ?? ''
-    const namespaces = namespace ? ['', namespace] : ['']
-    const resourceUserId = model.resourceUserId != null ? String(model.resourceUserId) : ''
-    const resourceUserIds = resourceUserId ? ['', resourceUserId] : ['']
-    for (const type of types) {
-      for (const provider of providers) {
-        for (const ns of namespaces) {
-          for (const uid of resourceUserIds) {
-            const key = catalogSelectionKey(model.name, type, provider, ns, uid)
-            if (!bySelection.has(key)) bySelection.set(key, model)
-          }
-        }
-      }
-    }
-  }
-  return { bySelection, byModelKey }
-}
-
 function lookupCatalogModelForSelection(
   index: ModelCatalogIndex,
   selection: ModelSelectionConfig
 ): UnifiedModel | null {
-  const key = catalogSelectionKey(
-    selection.modelName,
-    selection.modelType ?? '',
-    selectionProviderId(selection.options) ?? '',
-    selection.options?.weworkCloudModelNamespace?.trim() ?? '',
-    selection.options?.weworkCloudModelResourceUserId?.trim() ?? ''
-  )
-  return index.bySelection.get(key) ?? null
+  const provider = selectionProviderId(selection.options)
+  if (!provider) return index.bySelection.find(selection)
+  // The wire format may include a stale Codex ID alongside the effective runner.
+  const options: ModelOptions = { ...selection.options, runnerModelProvider: provider }
+  delete options.codexProviderId
+  return index.bySelection.find({ ...selection, options })
 }
 
 function explicitRequestModelSelection(
@@ -567,6 +540,12 @@ function matchesTaskModelSelection(
       return false
     }
     const savedOptions = saved.options ?? {}
+    if (
+      explicitOptions.runnerModelRuntime &&
+      savedOptions.runnerModelRuntime &&
+      explicitOptions.runnerModelRuntime !== savedOptions.runnerModelRuntime
+    )
+      return false
     const savedProvider = selectionProviderId(savedOptions)
     if (explicitProvider && savedProvider && explicitProvider !== savedProvider) {
       return false
@@ -581,6 +560,11 @@ function matchesTaskModelSelection(
   if (explicitSelection.modelType && selectedModel.type !== explicitSelection.modelType) {
     return false
   }
+  if (
+    explicitOptions.runnerModelRuntime &&
+    modelRunnerRuntime(selectedModel) !== explicitOptions.runnerModelRuntime
+  )
+    return false
   const selectedProvider = modelProviderId(selectedModel)
   if (explicitProvider && selectedProvider && explicitProvider !== selectedProvider) {
     return false
@@ -690,22 +674,25 @@ export function useWorkbenchRuntimeMessaging({
           )
         : undefined
       const responseAttachments = response ? requestUserInputResponseAttachments(response) : []
-      const request = await prepareRuntimeContinuationModel(
-        applyReadyRuntimeTaskModel(
-          responseAttachments.length
-            ? {
-                ...input,
-                ...(input.requestUserInputResponse
-                  ? { requestUserInputResponse: response }
-                  : { request_user_input_response: response }),
-                attachments: responseAttachments,
-              }
-            : input
-        ),
-        state.runtimeWork,
-        () => executorClient.runtime.listRuntimeWork(),
-        persistentModeEnabled
-      )
+      const preparedInput = responseAttachments.length
+        ? {
+            ...input,
+            ...(input.requestUserInputResponse
+              ? { requestUserInputResponse: response }
+              : { request_user_input_response: response }),
+            attachments: responseAttachments,
+          }
+        : input
+      // Handoff selects a new segment. Never fill its model from the outgoing task.
+      const request = input.handoffTarget
+        ? preparedInput
+        : await prepareRuntimeContinuationModel(
+            applyReadyRuntimeTaskModel(preparedInput),
+            state.runtimeWork,
+            () => executorClient.runtime.listRuntimeWork(),
+            persistentModeEnabled,
+            lifecycleStore.getTask(input.address)?.task
+          )
       if (!request.attachments?.length) return request
       const prepared = await prepareRuntimeAttachmentsForDevice(
         request.address.deviceId,
@@ -723,6 +710,7 @@ export function useWorkbenchRuntimeMessaging({
     [
       applyReadyRuntimeTaskModel,
       executorClient,
+      lifecycleStore,
       persistentModeEnabled,
       services.attachmentApi,
       state.devices,
@@ -731,12 +719,29 @@ export function useWorkbenchRuntimeMessaging({
   )
 
   const modelCatalogIndex = useMemo(
-    () => buildModelCatalogIndex(modelSelection.models),
+    () => ({
+      bySelection: runtimeModelSelectionIndex(modelSelection.models),
+      byModelKey: sharedModelCatalogIndex(modelSelection.models).byKey,
+    }),
     [modelSelection.models]
   )
 
   const blockRuntimeSendForUnavailableModel = useCallback(
     (request: RuntimeModelGuardRequest, options?: RuntimePaneActionOptions): boolean => {
+      if (request.handoffTarget) {
+        const target = request.handoffTarget.modelSelection
+        if (
+          !target ||
+          !lookupCatalogModelForSelection(modelCatalogIndex, target)?.compatibilityDisabled
+        )
+          return false
+        reportSendBlocked(
+          i18n.t('workbench.harness_model_required', '请选择可用的 Wework 模型'),
+          undefined,
+          options
+        )
+        return true
+      }
       const { address } = request
       const isCurrentTask =
         state.currentRuntimeTask && isSameRuntimeTaskIdentity(state.currentRuntimeTask, address)
@@ -897,11 +902,14 @@ export function useWorkbenchRuntimeMessaging({
           options?.onGuided?.()
           return true
         }
-        if (options?.silentBusyRetry && !userInputResponse) {
-          lifecycleStore.sendRequested(outboundRequest.address, {
-            clientUserMessageId: outboundRequest.clientUserMessageId,
-          })
-        }
+        const { address, clientUserMessageId } = outboundRequest
+        // A slot can open before the queue receipt reaches the pane. Once this
+        // exact message has started, re-queuing would roll back its live reply.
+        const startedBeforeQueueReceipt =
+          !userInputResponse &&
+          response.status === 'queued' &&
+          clientUserMessageId &&
+          runtimeConversationMessageHasStartedTurn(address, clientUserMessageId)
         if (userInputResponse) {
           // Terminal history may omit transient forms before work-list refresh finishes.
           updateRuntimeConversationBlocks(outboundRequest.address, block =>
@@ -909,15 +917,16 @@ export function useWorkbenchRuntimeMessaging({
           )
           lifecycleStore.userInputResponded(outboundRequest.address)
           if (response.status === 'queued') options?.onQueued?.(response)
-        } else if (response.status === 'queued') {
-          lifecycleStore.sendQueued(
-            outboundRequest.address,
-            response.queuePosition,
-            outboundRequest.clientUserMessageId
-          )
-          options?.onQueued?.(response)
-        } else {
-          lifecycleStore.sendAccepted(outboundRequest.address, outboundRequest.clientUserMessageId)
+        } else if (!startedBeforeQueueReceipt) {
+          if (options?.silentBusyRetry) {
+            lifecycleStore.sendRequested(address, { clientUserMessageId })
+          }
+          if (response.status === 'queued') {
+            lifecycleStore.sendQueued(address, response.queuePosition, clientUserMessageId)
+            options?.onQueued?.(response)
+          } else {
+            lifecycleStore.sendAccepted(address, clientUserMessageId)
+          }
         }
         options?.onAccepted?.(response)
         // Temporary conversations are absent from the task list and settle via their stream.
@@ -1155,7 +1164,8 @@ export function useWorkbenchRuntimeMessaging({
           { address, message: '' },
           state.runtimeWork,
           () => executorClient.runtime.listRuntimeWork(),
-          persistentModeEnabled
+          persistentModeEnabled,
+          lifecycleStore.getTask(address)?.task
         )
         const response = await executorClient.runtime.compactRuntimeTask({
           address,
@@ -1394,13 +1404,7 @@ export function useWorkbenchRuntimeMessaging({
       const overrideSelection = options?.modelSelection ?? null
       const selectedModel = hasOverrideSelection
         ? overrideSelection
-          ? (findModelForSelection(modelSelection.models, overrideSelection) ??
-            modelSelection.models.find(
-              model =>
-                model.name === overrideSelection.modelName &&
-                (!overrideSelection.modelType || model.type === overrideSelection.modelType)
-            ) ??
-            null)
+          ? findModelForSelection(modelSelection.models, overrideSelection)
           : null
         : (modelSelection.getSelectedModel?.() ??
           modelSelection.selectedModel ??
@@ -1525,7 +1529,7 @@ export function useWorkbenchRuntimeMessaging({
           : executionModel.modelOptions?.providerInstanceId ||
               hasProviderKeyPrefix(executionModel.modelId)
             ? 'acp'
-            : inferRuntimeName(null))
+            : inferRuntimeName(modelFromTaskSnapshot(overrideSelection)))
       const friendlyTitle =
         typeof options?.origin?.generatedIssueTitle === 'string' && !options?.ephemeral
           ? titleModelForGeneration(preferences, modelSelection.models, executionModel)
@@ -1617,6 +1621,9 @@ export function useWorkbenchRuntimeMessaging({
         runtimeTaskTarget = {
           ...workspaceBinding,
           deviceId: optimisticDeviceId,
+          ...(workspaceBinding.runtimeProjectKey && !options.taskCreateRequest?.workspaceSourceTask
+            ? { workspacePath: selectedProjectWorkspace.workspacePath }
+            : {}),
         }
       } else {
         if (!activeDeviceId) {
@@ -2094,36 +2101,56 @@ export function useWorkbenchRuntimeMessaging({
         })
         const resolvedWorkspacePath = address.workspacePath ?? optimisticWorkspacePath
         const optimisticTaskStillSelected = runtimeTasks.isCurrentRuntimeTask(optimisticAddress)
-        if (!resolvedSameIdentity && optimisticWorkspace) {
-          dispatch({ type: 'runtime_task_optimistic_removed', address: optimisticAddress })
-        }
-        if (resolvedWorkspacePath && !options?.ephemeral) {
-          dispatch({
-            type: 'runtime_task_optimistic_upserted',
-            project: runtimeProject,
-            workspace: buildOptimisticRuntimeWorkspace({
-              baseWorkspace: optimisticWorkspace,
-              devices: state.devices,
-              deviceId: address.deviceId,
-              workspacePath: resolvedWorkspacePath,
-              projectId: optimisticProjectId ?? null,
-              hasProject: projectId != null,
-              workspaceKind: workspaceExecution?.workspace?.source,
-            }),
-            task: buildOptimisticRuntimeTask({
+        lifecycleStore.batch(() => {
+          if (!resolvedSameIdentity) {
+            // Move the pending send before publishing a newer task at the resolved address.
+            lifecycleStore.rename(optimisticAddress, address)
+            if (optimisticWorkspace) {
+              dispatch({ type: 'runtime_task_optimistic_removed', address: optimisticAddress })
+            }
+          }
+          if (resolvedWorkspacePath && !options?.ephemeral) {
+            dispatch({
+              type: 'runtime_task_optimistic_upserted',
+              project: runtimeProject,
+              workspace: buildOptimisticRuntimeWorkspace({
+                baseWorkspace: optimisticWorkspace,
+                devices: state.devices,
+                deviceId: address.deviceId,
+                workspacePath: resolvedWorkspacePath,
+                projectId: optimisticProjectId ?? null,
+                hasProject: projectId != null,
+                workspaceKind: workspaceExecution?.workspace?.source,
+              }),
+              task: buildOptimisticRuntimeTask({
+                taskId: address.taskId,
+                workspacePath: resolvedWorkspacePath,
+                title: createRequest.title ?? buildRuntimeTaskTitle(displayMessage, intent.title),
+                runtime: address.runtime ?? runtime,
+                status: response.status ?? 'running',
+                queuePosition: response.queuePosition,
+                workspaceKind: workspaceExecution?.workspace?.source,
+                modelSelection: createModelSelection,
+              }),
+            })
+          }
+          // Publish the resolved identity, task and acceptance together before opening the view.
+          if (response.status === 'queued') {
+            lifecycleStore.syncRuntimeTask(address, {
               taskId: address.taskId,
-              workspacePath: resolvedWorkspacePath,
+              workspacePath: resolvedWorkspacePath ?? '',
               title: createRequest.title ?? buildRuntimeTaskTitle(displayMessage, intent.title),
               runtime: address.runtime ?? runtime,
-              status: response.status ?? 'running',
+              running: false,
+              status: 'queued',
               queuePosition: response.queuePosition,
-              workspaceKind: workspaceExecution?.workspace?.source,
-              modelSelection: createModelSelection,
-            }),
-          })
-        }
+              optimistic: true,
+            })
+          } else {
+            lifecycleStore.sendAccepted(address)
+          }
+        })
         if (!resolvedSameIdentity) {
-          lifecycleStore.rename(optimisticAddress, address)
           debugRuntimeCreateFlow('create-final-open', {
             taskId: address.taskId,
             runtime,
@@ -2141,19 +2168,14 @@ export function useWorkbenchRuntimeMessaging({
             navigate: !resolvedSameIdentity,
           })
         }
-        if (response.status === 'queued') {
-          lifecycleStore.syncRuntimeTask(address, {
-            taskId: address.taskId,
-            workspacePath: resolvedWorkspacePath ?? '',
-            title: createRequest.title ?? buildRuntimeTaskTitle(displayMessage, intent.title),
-            runtime: address.runtime ?? runtime,
-            running: false,
-            status: 'queued',
-            queuePosition: response.queuePosition,
-            optimistic: true,
+        // Acceptance commits the originating draft. A later inventory read
+        // must not switch the draft scope after the user has navigated away.
+        if (mainSurface && sourceBlankChatKey !== null) {
+          dispatch({
+            type: 'blank_chat_committed',
+            standaloneChatKey: sourceBlankChatKey,
+            background: !runtimeTasks.isCurrentRuntimeTask(address),
           })
-        } else {
-          lifecycleStore.sendAccepted(address)
         }
         const notifyCreated = ({ deviceId, taskId }: RuntimeTaskAddress) => {
           void notifyMainRuntimeWorkChanged({ deviceId, taskId }, workspaceTabId).catch(error => {
@@ -2176,7 +2198,12 @@ export function useWorkbenchRuntimeMessaging({
         }
         if (!options.launchBatch && options.refreshWorkListsOnResolve !== false) {
           try {
-            await refreshWorkLists()
+            await refreshWorkLists({
+              refreshDevices:
+                address.deviceId === optimisticAddress.deviceId
+                  ? { unlessOnline: address.deviceId }
+                  : true,
+            })
           } catch (error) {
             console.warn('[Wework] Runtime task accepted but work-list refresh failed', {
               deviceId: address.deviceId,
@@ -2184,13 +2211,6 @@ export function useWorkbenchRuntimeMessaging({
               error,
             })
           }
-        }
-        if (mainSurface && sourceBlankChatKey !== null) {
-          dispatch({
-            type: 'blank_chat_committed',
-            standaloneChatKey: sourceBlankChatKey,
-            background: !runtimeTasks.isCurrentRuntimeTask(address),
-          })
         }
         return address
       } catch (error) {
@@ -2212,7 +2232,14 @@ export function useWorkbenchRuntimeMessaging({
           }
         }
         lifecycleStore.sendRejected(optimisticAddress)
-        if (optimisticWorkspace && optimisticWorkspacePath && !options?.ephemeral) {
+        // The device never saw this task, so a retry must create it instead of following it up.
+        const failedBeforeDispatch = launchStage === 'attachments'
+        if (
+          optimisticWorkspace &&
+          optimisticWorkspacePath &&
+          !options?.ephemeral &&
+          !failedBeforeDispatch
+        ) {
           dispatch({
             type: 'runtime_task_optimistic_upserted',
             project: runtimeProject,
@@ -2666,7 +2693,7 @@ export function useWorkbenchRuntimeMessaging({
 }
 
 export function buildOptimisticRuntimeWorkspace({
-  baseWorkspace,
+  baseWorkspace: candidate,
   devices,
   deviceId,
   workspacePath,
@@ -2682,6 +2709,7 @@ export function buildOptimisticRuntimeWorkspace({
   hasProject?: boolean
   workspaceKind?: RuntimeDeviceWorkspace['workspaceKind']
 }): RuntimeDeviceWorkspace {
+  const baseWorkspace = workspaceOnDevice(candidate, deviceId, devices)
   const device = findWorkbenchDevice(devices, deviceId)
   return {
     ...baseWorkspace,

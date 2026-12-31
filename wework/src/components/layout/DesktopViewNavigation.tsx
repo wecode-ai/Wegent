@@ -1,10 +1,7 @@
-import { type ReactNode } from 'react'
+import { memo, useCallback, useContext, useRef, type ReactNode } from 'react'
+import { observeChildLayout, useMutationEvent } from '@wegent/collaboration/dom-events'
+import { SIDEBAR_VIEWS, type SidebarView } from '@/features/dsh-runtime/dshSidebarNavigation'
 import { TabsList, TabsRoot, TabsTab } from '@wegent/collaboration/controls/Tabs'
-import {
-  SIDEBAR_ACTIONS_TARGET,
-  WorkbenchPaneHeaderActionsPortal,
-} from '@/components/topnav/TitlebarActionsPortal'
-import { PendingPreview } from '@/features/notifications/PendingPreview'
 import { useOpenPendingQueue, usePendingSummary } from '@/features/notifications/usePendingQueue'
 import { INTERACTIONS_TAB_ID } from '@/features/notifications/RuntimeInteractionsContext'
 import {
@@ -12,33 +9,96 @@ import {
   workspaceTabForId,
   openPrimaryWorkspaceView,
 } from '@/features/workspace-tabs/workspaceDisplayTabs'
-import { useWorkspaceTabs } from '@/features/workspace-tabs/workspaceTabsContextValue'
+import { switchWorkspaceView } from '@/features/workspace-tabs/switchWorkspaceView'
+import { preloadWorkspaceView } from '@/features/workspace-tabs/workspaceViewModules'
+import {
+  AssignmentCountContext,
+  useWorkspaceTabs,
+} from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { WorkspaceTabText } from '@/features/workspace-tabs/CollaborationTabExposure'
-import { IssueAssignmentBadge } from '@/features/workspace-tabs/WorkspaceTabStrip'
+import { SidebarCountBadge } from '@/features/workspace-tabs/SidebarCountBadge'
+import { SidebarUnreadBadge } from '@/features/workspace-tabs/SidebarUnreadBadge'
+import { useWorkbenchSidebarReminders } from '@/features/workbench/runtimeTaskReminders'
 import { useTranslation } from '@/hooks/useTranslation'
-import { cn } from '@/lib/utils'
-
-type View = 'task' | 'board' | 'assistant' | 'pending'
+import { WORKBENCH_LAUNCHER_PORTAL_ID } from '@/components/topnav/TitlebarActionsPortal'
+import {
+  usePortalTargetRef,
+  useWorkspaceTabPortalTargetId,
+} from '@/components/topnav/workspaceTabPortalOwnership'
+import { SidebarTools } from './SidebarTools'
 
 interface Props {
-  view: View | null
-  action: ReactNode
-  headerActions?: ReactNode
-  assistantBadge?: ReactNode
+  view: SidebarView | null
+  action?: ReactNode
+  searchAction?: ReactNode
+  menuActions?: (close: () => void) => ReactNode
 }
 
-function PendingViewTab({ selected, tabId }: { selected: boolean; tabId?: string }) {
+function TaskNavigationBadge() {
+  const { taskUnreadCount: count } = useWorkbenchSidebarReminders()
+  if (count <= 0) return null
+  return (
+    <SidebarUnreadBadge
+      count={count}
+      unit="tasks"
+      testId="workspace-tab-task-unread-count"
+      showTitle
+    />
+  )
+}
+
+export function AssistantNavigationBadge() {
+  const { standInUnreadCount } = useWorkbenchSidebarReminders()
+  if (standInUnreadCount <= 0) return null
+  return (
+    <SidebarUnreadBadge
+      count={standInUnreadCount}
+      testId="personal-stand-in-unread-count"
+      showTitle
+    />
+  )
+}
+
+const CollaborationTabLabel = memo(function CollaborationTabLabel({ label }: { label: string }) {
+  const count = useContext(AssignmentCountContext)
+  const { t } = useTranslation('common')
+  const title = count
+    ? t('workbench.collaboration_assignment_count', { title: label, count })
+    : undefined
+  return (
+    <>
+      <WorkspaceTabText
+        className="workspace-view-label truncate"
+        exposure="entry_visible"
+        data-issue-assignment-count={count}
+      >
+        {label}
+      </WorkspaceTabText>
+      <SidebarCountBadge
+        count={count}
+        exposure="assignment_visible"
+        title={title}
+        aria-label={title}
+        data-testid="workspace-tab-issue-assignment-count"
+      />
+    </>
+  )
+})
+
+const PendingViewTab = memo(function PendingViewTab({ tabId }: { tabId?: string }) {
   const { t } = useTranslation('common')
   const interactions = usePendingSummary()
-  const count = interactions?.count ?? 0
   const projects = interactions?.projectsSupported
   const label = t('workbench.pending_view')
-  const known = interactions && (!projects || interactions.projectCount != null)
-  const title = known ? t('interactions.tab_title_with_count', { count }) : t('interactions.title')
+  const count =
+    interactions && (!projects || interactions.projectCount != null) ? interactions.count : null
+  const title = count ? t('interactions.tab_title_with_count', { count }) : t('interactions.title')
   return (
     <TabsTab
       appearance="surface"
       value="pending"
+      onPointerEnter={() => preloadWorkspaceView('pending')}
+      onFocus={() => preloadWorkspaceView('pending')}
       type="button"
       data-testid={`workspace-tab-select-${INTERACTIONS_TAB_ID}`}
       data-tab-kind="auxiliary"
@@ -54,64 +114,122 @@ function PendingViewTab({ selected, tabId }: { selected: boolean; tabId?: string
               ? 'unknown'
               : 'known'
       }
-      className={viewClass(selected)}
+      className={viewClass}
       aria-label={title}
       title={title}
       data-tooltip-label={title}
     >
-      <span className="truncate">{label}</span>
-      {known && (
-        <span
-          data-testid={`workspace-tab-pending-count-${INTERACTIONS_TAB_ID}`}
-          className={cn(
-            'shrink-0 rounded-full px-1.5 text-xs tabular-nums',
-            count ? 'bg-text-primary text-background' : 'bg-text-primary/[0.07] text-text-secondary'
-          )}
-        >
-          {count}
-        </span>
-      )}
+      <span className="workspace-view-label truncate">{label}</span>
+      <SidebarCountBadge
+        count={count}
+        data-testid={`workspace-tab-pending-count-${INTERACTIONS_TAB_ID}`}
+      />
     </TabsTab>
   )
+})
+
+// Measure the text even when the badge is clipped to a dot. Using its visible
+// width would make the strip alternate between dots and numbers.
+function fitNavigationCounts(strip: HTMLElement) {
+  const available = strip.clientWidth
+  if (!available) return
+  const range = document.createRange()
+  let required = 0
+  for (const tab of strip.querySelectorAll<HTMLElement>('.workspace-view-tab')) {
+    const style = getComputedStyle(tab)
+    required += parseFloat(style.paddingLeft) + parseFloat(style.paddingRight)
+    for (const item of tab.querySelectorAll('.workspace-view-label, .sidebar-count-badge')) {
+      range.selectNodeContents(item)
+      required += range.getBoundingClientRect().width
+      if (item.classList.contains('sidebar-count-badge')) {
+        const badge = getComputedStyle(item)
+        required +=
+          parseFloat(style.columnGap) +
+          parseFloat(badge.paddingLeft) +
+          parseFloat(badge.paddingRight)
+      }
+    }
+  }
+  strip.toggleAttribute('data-compact-counts', required > available)
 }
 
-function viewClass(selected: boolean) {
-  return cn(
-    'flex h-8 min-w-0 items-center justify-center gap-1 rounded-[10px] px-1 text-base keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-inset keyboard:focus-visible:ring-focus',
-    selected
-      ? 'bg-[rgb(var(--color-sidebar-active))] font-medium text-text-primary'
-      : 'text-text-secondary hover:bg-sidebar-hover hover:text-text-primary'
-  )
-}
+const viewClass =
+  'workspace-view-tab relative flex min-h-11 min-w-0 items-center justify-center gap-0.5 px-0.5 text-base font-medium md:min-h-10'
 
-export function DesktopViewNavigation({ view, action, headerActions, assistantBadge }: Props) {
+export function DesktopViewNavigation({ view, action, searchAction, menuActions }: Props) {
   const { t } = useTranslation('common')
   const workspace = useWorkspaceTabs()
+  const launcherRef = usePortalTargetRef(
+    useWorkspaceTabPortalTargetId(WORKBENCH_LAUNCHER_PORTAL_ID)
+  )
+  const navigation = useRef<HTMLDivElement>(null)
+  const stripRef = useRef<HTMLDivElement>(null)
+  const observeNavigation = useCallback((strip: HTMLDivElement | null) => {
+    stripRef.current = strip
+    if (!strip) return
+    const stop = observeChildLayout(strip, () => fitNavigationCounts(strip))
+    return () => {
+      stripRef.current = null
+      stop?.()
+    }
+  }, [])
+  useMutationEvent(
+    stripRef,
+    () => {
+      if (stripRef.current) fitNavigationCounts(stripRef.current)
+    },
+    { childList: true, characterData: true, subtree: true }
+  )
   const openQueue = useOpenPendingQueue()
   const task = primaryWorkspaceTab(workspace.tabs, 'task')
   const board = primaryWorkspaceTab(workspace.tabs, 'board')
   const select = (next: string) => {
-    if (next === view) return
-    if (next === 'pending') return openQueue()
-    if (next === 'task' || next === 'board' || next === 'assistant')
-      openPrimaryWorkspaceView(workspace, next, true)
+    const destination = SIDEBAR_VIEWS.find(value => value === next)
+    if (!destination) return
+    switchWorkspaceView(navigation, view, destination, () => {
+      if (
+        next === view &&
+        (!workspace.display || workspace.display.mainTabId === workspace.activeTabId)
+      )
+        return
+      if (destination === 'pending') return openQueue()
+      openPrimaryWorkspaceView(workspace, destination, true)
+    })
   }
   const destinations = [
-    { value: 'task', label: t('workbench.workspace_tab_task'), id: task?.id ?? 'fixed-task' },
-    { value: 'board', label: t('workbench.workspace_tab_board'), id: board?.id ?? 'fixed-board' },
+    {
+      value: 'task',
+      label: t('workbench.workspace_tab_task'),
+      id: task?.id ?? 'fixed-task',
+    },
     { value: 'assistant', label: t('workbench.assistant_view'), id: 'assistant' },
-  ]
+    {
+      value: 'board',
+      label: t('workbench.workspace_tab_board'),
+      id: board?.id ?? 'fixed-board',
+    },
+  ] as const
   return (
-    <div className="flex shrink-0 flex-col gap-1 px-1 pb-1" data-testid="desktop-view-navigation">
-      {headerActions && (
-        <WorkbenchPaneHeaderActionsPortal targetId={SIDEBAR_ACTIONS_TARGET}>
-          <div className="sidebar-actions" data-testid="desktop-sidebar-header-actions">
-            {headerActions}
-          </div>
-        </WorkbenchPaneHeaderActionsPortal>
-      )}
-      <div className="flex h-8 min-w-0 items-center gap-1 empty:hidden has-[>div:only-child:empty]:hidden">
-        {action}
+    <div
+      className="workspace-view-navigation flex shrink-0 flex-col gap-1 pt-0.5 md:gap-1.5 [container-type:inline-size]"
+      ref={navigation}
+      data-testid="desktop-view-navigation"
+    >
+      <div className="mx-1 flex min-h-8 items-center gap-1 pl-2 pr-0.5 [container-type:inline-size]">
+        <span
+          data-testid="workspace-rail-brand"
+          className="truncate text-heading-sm font-semibold text-text-primary [@container(width<232px)]:text-base"
+        >
+          {t('workbench.brand')}
+        </span>
+        <span ref={launcherRef} className="contents" />
+        <div
+          className="ml-auto flex shrink-0 items-center gap-1"
+          data-testid="desktop-sidebar-header-actions"
+        >
+          {searchAction}
+          <SidebarTools placement="menu" view={view ?? 'task'} menuActions={menuActions} />
+        </div>
       </div>
       <TabsRoot
         value={view}
@@ -123,16 +241,18 @@ export function DesktopViewNavigation({ view, action, headerActions, assistantBa
       >
         <TabsList
           appearance="surface"
-          render={<div />}
+          render={<div ref={observeNavigation} />}
           data-testid="desktop-views"
           aria-label={t('workbench.workspace_tabs')}
-          className="grid grid-cols-[1fr_1fr_1fr_1.35fr] items-center gap-0"
+          className="workspace-view-strip mx-1 isolate flex gap-0 text-base"
         >
           {destinations.map(({ value, label, id }) => (
             <TabsTab
               appearance="surface"
               key={value}
               value={value}
+              onPointerEnter={() => preloadWorkspaceView(value)}
+              onFocus={() => preloadWorkspaceView(value)}
               type="button"
               data-testid={
                 value === 'assistant' ? 'personal-stand-in-button' : `workspace-tab-select-${id}`
@@ -148,28 +268,21 @@ export function DesktopViewNavigation({ view, action, headerActions, assistantBa
               data-tab-kind={value}
               data-tab-id={id}
               title={label}
-              className={viewClass(view === value)}
+              className={viewClass}
             >
-              <WorkspaceTabText
-                className="truncate"
-                exposure={value === 'board' ? 'entry_visible' : undefined}
-              >
-                {label}
-              </WorkspaceTabText>
               {value === 'board' ? (
-                <IssueAssignmentBadge />
-              ) : value === 'assistant' ? (
-                assistantBadge
-              ) : null}
+                <CollaborationTabLabel label={label} />
+              ) : (
+                <span className="workspace-view-label truncate">{label}</span>
+              )}
+              {value === 'task' && <TaskNavigationBadge />}
+              {value === 'assistant' && <AssistantNavigationBadge />}
             </TabsTab>
           ))}
-          <PendingViewTab
-            selected={view === 'pending'}
-            tabId={workspaceTabForId(workspace.tabs, INTERACTIONS_TAB_ID)?.id}
-          />
+          <PendingViewTab tabId={workspaceTabForId(workspace.tabs, INTERACTIONS_TAB_ID)?.id} />
         </TabsList>
       </TabsRoot>
-      {view !== 'pending' && <PendingPreview />}
+      {action && <div className="sidebar-action-row">{action}</div>}
     </div>
   )
 }

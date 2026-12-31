@@ -9,6 +9,7 @@ mod authorization;
 mod reviews;
 mod token;
 mod usage;
+pub(crate) use token::pkce;
 
 use crate::{
     auth::{AdminUser, SessionUser},

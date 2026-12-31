@@ -1,5 +1,4 @@
 import { Button } from '@/components/ui/button'
-import { cn } from '@/lib/utils'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { RequestUserInputOption } from '@wegent/chat-core/runtime'
 import { isImeEnterEvent } from '@wegent/chat-core/ime'
@@ -47,11 +46,31 @@ export function RuntimeInteractionReply({
         <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
       </Button>
     )
+  const showInput = !options.length || custom || Boolean(draft)
+  const otherAnswer = !showInput && (question?.is_other || question?.isOther) && (
+    <Button
+      variant="ghost"
+      size="sm"
+      type="button"
+      data-testid="interaction-other-answer"
+      className="gap-1 px-2 font-normal text-text-secondary"
+      onClick={() => setCustom(true)}
+    >
+      {detail && <PencilLine aria-hidden="true" className="h-4 w-4" />}
+      {t('interactions.add_detail')}
+    </Button>
+  )
   return (
     <div
       data-testid="interaction-reply"
-      className={detail ? 'flex flex-wrap items-center gap-2' : 'space-y-3'}
+      className={detail ? 'flex min-w-0 flex-col gap-2' : 'space-y-3'}
     >
+      {detail && options.length > 0 && (
+        <div className="flex min-h-8 flex-wrap items-center justify-between gap-x-2 text-xs text-text-secondary">
+          <span>{t('interactions.quick_reply_hint')}</span>
+          {otherAnswer}
+        </div>
+      )}
       {options.length > 0 && (
         <ReplyOptions
           item={item}
@@ -63,9 +82,10 @@ export function RuntimeInteractionReply({
           respond={respond}
         />
       )}
-      {!options.length || custom || draft ? (
+      {!detail && otherAnswer}
+      {showInput && (
         <form
-          className={detail ? 'flex w-full max-w-xl items-center gap-2' : 'flex items-center gap-2'}
+          className="flex w-full items-center gap-2"
           onSubmit={event => {
             event.preventDefault()
             if (!disabled && draft.trim()) void respond(item, draft.trim())
@@ -102,18 +122,7 @@ export function RuntimeInteractionReply({
             )}
           </Button>
         </form>
-      ) : question?.is_other || question?.isOther ? (
-        <Button
-          variant="unstyled"
-          type="button"
-          data-testid="interaction-other-answer"
-          className="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2 text-sm font-normal text-text-secondary hover:bg-muted hover:text-text-primary md:min-h-9"
-          onClick={() => setCustom(true)}
-        >
-          {detail && <PencilLine aria-hidden="true" className="h-4 w-4" />}
-          {t('interactions.add_detail')}
-        </Button>
-      ) : null}
+      )}
       {errors[item.id] && (
         <p role="alert" className="w-full text-sm text-status-error">
           {errors[item.id]}
@@ -141,22 +150,24 @@ const ReplyOptions = memo(function ReplyOptions({
   respond: RuntimeInteractionsValue['respond']
 }) {
   const { t } = useTranslation('common')
-  const hint = detail ? t('interactions.quick_reply_hint') : null
-  const hintProps = hint ? { tooltip: hint, 'aria-description': hint } : undefined
+  const hint = detail ? t('interactions.quick_reply_hint') : undefined
   return (
-    <div className={detail ? 'contents' : 'flex flex-wrap gap-2'}>
+    <div
+      className={
+        detail
+          ? 'grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,14rem),1fr))] gap-2'
+          : 'flex flex-wrap gap-2'
+      }
+    >
       {options.map((option, index) => (
         <Button
           key={`${index}:${option.value ?? option.label}`}
           data-testid={`interaction-answer-${index}`}
           variant={detail ? 'outline' : !equalOptions && index === 0 ? 'primary' : 'secondary'}
-          {...hintProps}
+          aria-description={hint}
           className={
             detail
-              ? cn(
-                  'min-w-0 max-w-full justify-start whitespace-normal rounded-xl px-4 py-2.5 text-left text-base font-normal hover:border-text-secondary/40 hover:bg-muted',
-                  option.description && 'w-full'
-                )
+              ? 'min-w-0 w-full justify-start whitespace-normal rounded-lg px-3 py-2 text-left text-base font-normal'
               : undefined
           }
           autoFocus={autoFocus && index === 0}

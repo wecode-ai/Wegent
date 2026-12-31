@@ -12,6 +12,7 @@ import type { createRuntimeContextUsageStore } from '@wegent/chat-core/runtime-c
 import type { RuntimeTaskLifecycleStore } from '@/features/workbench/runtimeTaskLifecycle'
 import type { RuntimePaneMessageAction } from '@/features/workbench/runtimePaneMessages'
 import type { RuntimeConversationQueuePort } from '@wegent/collaboration/execution/runtimeConversationQueue'
+import { findMessageIndex } from '@wegent/collaboration/conversation'
 import { runtimePaneQueue } from './runtimePaneQueues'
 import {
   getRuntimeConversationMessages,
@@ -419,17 +420,15 @@ export function createTemporaryChatSession() {
       availabilityCallback = requested.onHistorySourceAvailabilityChange
       availabilityCallback?.(scoped.available)
     }
+    const targets = requested.focusRequestKey ? requested.sourceMessageIds : undefined
     const presentation =
-      requested.sourceMessageIds?.length && requested.hideProcessing
+      targets?.length && requested.hideProcessing
         ? conversationOutcomePresentation(scoped.messages, scoped.turns)
         : scoped
-    const targeted = requested.sourceMessageIds?.some(id =>
-      presentation.messages.some(message => message.id === id)
-    )
+    const targeted = targets?.some(id => findMessageIndex(presentation.messages, id) >= 0)
     if (
       requested.active &&
-      ((requested.historySource && !scoped.available) ||
-        (requested.focusRequestKey && requested.sourceMessageIds?.length && !targeted)) &&
+      ((requested.historySource && !scoped.available) || (targets?.length && !targeted)) &&
       !state.historyLoading &&
       !state.historyLoadingMoreBefore &&
       state.historyBeforeCursor &&

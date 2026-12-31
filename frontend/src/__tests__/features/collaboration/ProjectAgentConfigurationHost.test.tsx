@@ -7,9 +7,7 @@ import { fireEvent, render, screen } from '@testing-library/react'
 
 import { webProjectAgentConfigurationHost } from '@/features/collaboration/ProjectAgentConfigurationHost'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
 
 const dialogProps = {
   busy: false,

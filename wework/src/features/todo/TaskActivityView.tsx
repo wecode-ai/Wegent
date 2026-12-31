@@ -30,6 +30,7 @@ import {
   IssueActivityItems,
   isManagerDiscussionAnchor,
   issueActivitySender,
+  isIssueExecutionRecord,
   IssueActivityThread,
   IssueActivityTimelineRows,
 } from '@wegent/collaboration'
@@ -101,6 +102,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
     executionBinding,
     executionDetail,
     flashedCommentId,
+    focusedQuestion,
     revealedCommentId,
     unreadReveal,
     humanDispatchForCard,
@@ -115,6 +117,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
     messageRuntimeAddress,
     newCommentDraft,
     notificationComposer,
+    openDiscussion,
     onOpenRuntimeTask,
     onOpenTask,
     onStartHumanTaskFromReply,
@@ -139,6 +142,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
     services,
     setExecutionDetail,
     setExpandedActivityScope,
+    setExpandedExecutionScope,
     setNewCommentDraft,
     setReplyTarget,
     stopRuntimeTask,
@@ -149,6 +153,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
     taskSummaryForMessage,
     threadMessages,
     visibleActivity,
+    visibleExecutions,
   } = useTaskActivityController(props)
   const discussionAuthorLabel = activityTranslate('activity.issue_discussion_author')
   const discussionAuthorAllLabel = activityTranslate('activity.issue_discussion_author_all')
@@ -285,6 +290,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
       />
     ) : null
   function renderChatMessage(message: ProjectChatMessage, eventOnly = false) {
+    const discussionMessage = separateHistory && !isIssueExecutionRecord(message)
     const address = messageRuntimeAddress(message)
     const binding =
       linear && issueTimeline && address && !onOpenRuntimeTask
@@ -298,7 +304,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
         message={message}
         memberNames={memberNames}
         mentionTargets={projectMentionTargets}
-        executionTurnId={executionBinding.getTurnId(message)}
+        executionTurnId={discussionMessage ? undefined : executionBinding.getTurnId(message)}
         flash={message.messageId === flashedCommentId}
         mine={
           message.sender.type === 'user' &&
@@ -307,13 +313,16 @@ function TaskActivityContent(props: TaskActivityViewProps) {
         compact={compact}
         {...(linear && {
           plain: true,
-          showInlineExecutionStatus: issueTimeline,
+          discussion: discussionMessage,
+          showInlineExecutionStatus:
+            issueTimeline &&
+            (!discussionMessage || (message.type === 'agent_status' && !message.content)),
           agentRole: issueActivityRole(message),
           allowBackendExecutionFallback: !issueTimeline,
           eventOnly,
         })}
         taskAiState={task.ai_state}
-        executionDeviceName={deviceNameForMessage(message)}
+        executionDeviceName={discussionMessage ? undefined : deviceNameForMessage(message)}
         taskSummary={taskSummaryForMessage(message)}
         onOpenExecution={
           address && onOpenRuntimeTask
@@ -399,11 +408,183 @@ function TaskActivityContent(props: TaskActivityViewProps) {
       </div>
     )
   }
+  const renderTimeline = (rows: typeof visibleActivity, expand: (scope: string) => void) => (
+    <IssueActivityTimelineRows
+      rows={rows}
+      creator={creator}
+      memberName={userId => memberNameById(projectMembers, userId)}
+      translate={activityTranslate}
+      expandLabel={count => t('personalHome.expandActivity', { count })}
+      onExpand={() => expand(activityScope)}
+      collapseAgentProgress={separateHistory && discussionFilter !== 'unread'}
+      pinnedMessageIds={pinnedProgressMessageIds}
+      onProgressGroupOpen={checkVisibleRead}
+      renderAssignmentDetails={renderAssignmentDetails}
+      renderBeforeComment={card =>
+        separateHistory &&
+        discussionFilter === 'all' &&
+        !discussionAuthor &&
+        card.root.messageId === discussion.firstUnreadId ? (
+          <div
+            data-testid="issue-discussion-unread-divider"
+            className="desktop-issue-unread-divider"
+          >
+            {activityTranslate('activity.issue_discussion_new')}
+          </div>
+        ) : null
+      }
+      renderComment={(card, at) => {
+        const rootId = card.root.messageId
+        const role = issueActivityRole(card.root)
+        const managerEvent =
+          issueTimeline &&
+          (!separateHistory ||
+            !card.discussionAt ||
+            card.root.metadata.activity_type === 'manager_assignment') &&
+          role === 'manager' &&
+          !isManagerDiscussionAnchor(card.root.metadata) &&
+          typeof card.root.metadata.public_execution_reply !== 'string'
+        const target = card.replyContext ?? card
+        const humanDispatch = issueTimeline && Boolean(humanDispatchForCard(target))
+        const replyAction =
+          issueTimeline && (!managerEvent || (onStartHumanTaskFromReply && humanDispatch))
+            ? {
+                label: cardReplyLabel(target, humanDispatch),
+                active: replyTarget?.root.messageId === rootId,
+                onClick: () => {
+                  openDiscussion?.()
+                  beginReply(target)
+                },
+              }
+            : undefined
+        if (managerEvent) {
+          const address = messageRuntimeAddress(card.root)
+          const binding = address
+            ? taskBindings.find(
+                item => item.device_id === address.deviceId && item.task_id === address.taskId
+              )
+            : undefined
+          return (
+            <div
+              key={rootId}
+              data-testid={`cloud-task-activity-card-${rootId}`}
+              data-activity-at={at}
+            >
+              <div data-activity-sequence={card.root.sequenceNumber}>
+                <IssueManagerEvent
+                  message={card.root}
+                  timestamp={card.discussionAt}
+                  task={task}
+                  onOpenExecution={
+                    address && onOpenRuntimeTask
+                      ? () => onOpenRuntimeTask(address)
+                      : binding && onOpenTask
+                        ? () => onOpenTask(binding)
+                        : undefined
+                  }
+                />
+              </div>
+              {card.replies.length > 0 ? (
+                <div data-testid={`cloud-task-activity-replies-${rootId}`}>
+                  {card.replies.map(reply => renderActivityMessage(reply, { reply: replyAction }))}
+                </div>
+              ) : null}
+              <IssueTimelineActions rootId={rootId} reply={replyAction}>
+                {renderCommentChildAction(card.root)}
+                {renderDelete(card.root)}
+              </IssueTimelineActions>
+            </div>
+          )
+        }
+        const executions = issueTimeline
+          ? undefined
+          : [card.root, ...card.replies].filter(message => message.sender.type === 'agent')
+        const rootCopyMarkdown = issueMessageMarkdownForCopy(card.root)
+        const rootActionsNode = issueTimeline ? (
+          <IssueTimelineActions
+            rootId={rootId}
+            reply={replyAction}
+            copy={
+              rootCopyMarkdown
+                ? {
+                    label: t('workbench.task_activity_copy'),
+                    copiedLabel: t('workbench.task_activity_copied'),
+                    failedLabel: t('workbench.task_activity_copy_failed'),
+                    getContent: () => rootCopyMarkdown,
+                    copyText: copyTextToClipboard,
+                  }
+                : undefined
+            }
+          >
+            {renderCommentChildAction(card.root)}
+            {renderDelete(card.root)}
+          </IssueTimelineActions>
+        ) : null
+        return (
+          <IssueActivityThread
+            key={rootId}
+            thread={card}
+            cardAttributes={{ 'data-activity-at': at }}
+            renderMessage={(message, isRoot) =>
+              renderActivityMessage(message, {
+                isRoot,
+                reply: isRoot ? undefined : replyAction,
+              })
+            }
+            rootActions={rootActionsNode}
+            variant={issueTimeline ? 'timeline' : 'card'}
+            composer={
+              <>
+                <div data-testid={`cloud-task-activity-card-queue-${rootId}`}>
+                  <ConversationQueuePanel
+                    queuedMessages={replyQueue.messages(rootId)}
+                    guidanceMessages={[]}
+                    onCancelQueuedMessage={id => replyQueue.cancel(rootId, id)}
+                  />
+                </div>
+                {issueTimeline ? null : (
+                  <CardCommentComposer
+                    predictionAddress={boundCardSessionAddress(card, taskBindings)}
+                    rootId={rootId}
+                    projectId={project.id}
+                    disabled={!client}
+                    placeholder={t(
+                      issueReplyCopy[
+                        boundCardSessionAddress(card, taskBindings) ? 'execution' : 'discussion'
+                      ].placeholder
+                    )}
+                    aiError={replyQueue.error(rootId)}
+                    mentionCandidates={mentionCandidates}
+                    translate={activityTranslate}
+                    onSend={(text, mentions, attachments) =>
+                      sendCardReply(card, text, mentions, attachments)
+                    }
+                  />
+                )}
+              </>
+            }
+            events={
+              executions?.length
+                ? executions.map(message => renderActivityMessage(message, { eventOnly: true }))
+                : null
+            }
+            eventLabel={
+              executions?.length
+                ? t('workbench.task_activity_execution_count', { count: executions.length })
+                : undefined
+            }
+            eventTestId={`task-activity-events-toggle-${rootId}`}
+          />
+        )
+      }}
+    />
+  )
   return (
     <>
       <IssueChangeRequestBadges api={services.deviceApi} badges={task.badges ?? []} />
       <IssueHumanRequests
         key={`${projectLocation}:${project.id}:${task.id}`}
+        focusedQuestion={focusedQuestion}
         services={services}
         projectId={String(project.id)}
         issueId={task.id}
@@ -421,6 +602,11 @@ function TaskActivityContent(props: TaskActivityViewProps) {
         onOrderChange={checkVisibleRead}
         translate={activityTranslate}
         count={issueTimeline ? discussion.entries.length : threadMessages.length}
+        executionDetails={
+          visibleExecutions.length
+            ? renderTimeline(visibleExecutions, setExpandedExecutionScope)
+            : undefined
+        }
         discussionTotal={discussion.total}
         discussionUnread={discussion.unread}
         onMarkDiscussionRead={
@@ -605,7 +791,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
           ) : null
         }
         composer={
-          issueTimeline && (linear || client?.executeTaskComment) ? (
+          openDiscussion ? null : issueTimeline && (linear || client?.executeTaskComment) ? (
             <div
               ref={replyComposerRef}
               {...(replyTarget
@@ -705,188 +891,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
         }
       >
         {linear ? (
-          <IssueActivityTimelineRows
-            rows={visibleActivity}
-            creator={creator}
-            memberName={userId => memberNameById(projectMembers, userId)}
-            translate={activityTranslate}
-            expandLabel={count => t('personalHome.expandActivity', { count })}
-            onExpand={() => setExpandedActivityScope(activityScope)}
-            collapseAgentProgress={separateHistory && discussionFilter !== 'unread'}
-            pinnedMessageIds={pinnedProgressMessageIds}
-            onProgressGroupOpen={checkVisibleRead}
-            renderAssignmentDetails={renderAssignmentDetails}
-            renderBeforeComment={card =>
-              separateHistory &&
-              discussionFilter === 'all' &&
-              !discussionAuthor &&
-              card.root.messageId === discussion.firstUnreadId ? (
-                <div
-                  data-testid="issue-discussion-unread-divider"
-                  className="desktop-issue-unread-divider"
-                >
-                  {activityTranslate('activity.issue_discussion_new')}
-                </div>
-              ) : null
-            }
-            renderComment={(card, at) => {
-              const rootId = card.root.messageId
-              const role = issueActivityRole(card.root)
-              const managerEvent =
-                issueTimeline &&
-                role === 'manager' &&
-                !isManagerDiscussionAnchor(card.root.metadata) &&
-                typeof card.root.metadata.public_execution_reply !== 'string'
-              const humanDispatch = issueTimeline && Boolean(humanDispatchForCard(card))
-              const replyAction =
-                issueTimeline && (!managerEvent || (onStartHumanTaskFromReply && humanDispatch))
-                  ? {
-                      label: cardReplyLabel(card, humanDispatch),
-                      active: replyTarget?.root.messageId === rootId,
-                      onClick: () => beginReply(card),
-                    }
-                  : undefined
-              if (managerEvent) {
-                const address = messageRuntimeAddress(card.root)
-                const binding = address
-                  ? taskBindings.find(
-                      item => item.device_id === address.deviceId && item.task_id === address.taskId
-                    )
-                  : undefined
-                return (
-                  <div
-                    key={rootId}
-                    data-testid={`cloud-task-activity-card-${rootId}`}
-                    data-activity-at={at}
-                  >
-                    <div data-activity-sequence={card.root.sequenceNumber}>
-                      <IssueManagerEvent
-                        message={card.root}
-                        task={task}
-                        onOpenExecution={
-                          address && onOpenRuntimeTask
-                            ? () => onOpenRuntimeTask(address)
-                            : binding && onOpenTask
-                              ? () => onOpenTask(binding)
-                              : undefined
-                        }
-                      />
-                    </div>
-                    <div data-testid={`cloud-task-activity-replies-${rootId}`}>
-                      {card.replies.map(reply =>
-                        renderActivityMessage(reply, { reply: replyAction })
-                      )}
-                    </div>
-                    <IssueTimelineActions rootId={rootId} reply={replyAction}>
-                      {renderCommentChildAction(card.root)}
-                      {renderDelete(card.root)}
-                    </IssueTimelineActions>
-                  </div>
-                )
-              }
-              const executions = issueTimeline
-                ? undefined
-                : [card.root, ...card.replies].filter(message => message.sender.type === 'agent')
-              const rootCopyMarkdown = issueMessageMarkdownForCopy(card.root)
-              const visibleReplyCount = (card.displayReplies ?? card.replies).length
-              const rootActionsNode = issueTimeline ? (
-                <IssueTimelineActions
-                  rootId={rootId}
-                  reply={replyAction}
-                  copy={
-                    rootCopyMarkdown
-                      ? {
-                          label: t('workbench.task_activity_copy'),
-                          copiedLabel: t('workbench.task_activity_copied'),
-                          failedLabel: t('workbench.task_activity_copy_failed'),
-                          getContent: () => rootCopyMarkdown,
-                          copyText: copyTextToClipboard,
-                        }
-                      : undefined
-                  }
-                >
-                  {renderCommentChildAction(card.root)}
-                  {renderDelete(card.root)}
-                </IssueTimelineActions>
-              ) : null
-              return (
-                <IssueActivityThread
-                  key={rootId}
-                  thread={card}
-                  cardAttributes={{ 'data-activity-at': at }}
-                  renderMessage={(message, isRoot) =>
-                    renderActivityMessage(message, {
-                      isRoot,
-                      reply: isRoot ? undefined : replyAction,
-                    })
-                  }
-                  rootActions={rootActionsNode}
-                  variant={issueTimeline ? 'timeline' : 'card'}
-                  replyDisclosure={
-                    separateHistory && visibleReplyCount > 2
-                      ? {
-                          label: activityTranslate('activity.issue_discussion_replies', undefined, {
-                            count: visibleReplyCount,
-                          }),
-                          onOpen: checkVisibleRead,
-                          revealRevision:
-                            unreadReveal?.id === rootId ? unreadReveal.revision : undefined,
-                          reveal:
-                            replyTarget?.root.messageId === rootId ||
-                            (Boolean(revealedCommentId) &&
-                              card.replies.some(reply => reply.messageId === revealedCommentId)),
-                        }
-                      : undefined
-                  }
-                  composer={
-                    <>
-                      <div data-testid={`cloud-task-activity-card-queue-${rootId}`}>
-                        <ConversationQueuePanel
-                          queuedMessages={replyQueue.messages(rootId)}
-                          guidanceMessages={[]}
-                          onCancelQueuedMessage={id => replyQueue.cancel(rootId, id)}
-                        />
-                      </div>
-                      {issueTimeline ? null : (
-                        <CardCommentComposer
-                          predictionAddress={boundCardSessionAddress(card, taskBindings)}
-                          rootId={rootId}
-                          projectId={project.id}
-                          disabled={!client}
-                          placeholder={t(
-                            issueReplyCopy[
-                              boundCardSessionAddress(card, taskBindings)
-                                ? 'execution'
-                                : 'discussion'
-                            ].placeholder
-                          )}
-                          aiError={replyQueue.error(rootId)}
-                          mentionCandidates={mentionCandidates}
-                          translate={activityTranslate}
-                          onSend={(text, mentions, attachments) =>
-                            sendCardReply(card, text, mentions, attachments)
-                          }
-                        />
-                      )}
-                    </>
-                  }
-                  events={
-                    executions?.length
-                      ? executions.map(message =>
-                          renderActivityMessage(message, { eventOnly: true })
-                        )
-                      : null
-                  }
-                  eventLabel={
-                    executions?.length
-                      ? t('workbench.task_activity_execution_count', { count: executions.length })
-                      : undefined
-                  }
-                  eventTestId={`task-activity-events-toggle-${rootId}`}
-                />
-              )
-            }}
-          />
+          renderTimeline(visibleActivity, setExpandedActivityScope)
         ) : (
           <div
             className={

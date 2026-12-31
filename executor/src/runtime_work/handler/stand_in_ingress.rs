@@ -39,6 +39,7 @@ impl RuntimeWorkRpcHandler {
             return;
         }
         let handler = self.clone();
+        runtime.spawn(self.clone().run_timer_schedule());
         let mut released = self.ci_turn_released.subscribe();
         runtime.spawn(async move {
             loop {

@@ -163,6 +163,23 @@ it('edits a model without rendering or replacing provider credentials', async ()
   expect(provider.api_key_configured).toBe(true)
   expect(props.onBack).toHaveBeenCalledOnce()
 })
+it('finishes a persisted edit while capability activation awaits an idle executor', async () => {
+  await seed()
+  const props = callbacks()
+  const runtime = {
+    status: { state: 'running' },
+    request: vi.fn().mockResolvedValue({ restarted: false }),
+  } as unknown as LocalRuntime
+  await act(() => {
+    renderer = create(<PhoneModelEditorScreen {...props} providerId="service" runtime={runtime} />)
+  })
+  await act(() => control('local-model-modelId').props.onChangeText('new-upstream'))
+  await act(() => control('local-model-save').props.onPress())
+  expect(props.onChanged).toHaveBeenCalledOnce()
+  expect(props.onBack).toHaveBeenCalledOnce()
+  expect((await phoneModelProviders.providers()).providers[0].models).toHaveLength(2)
+})
+
 it('retries runtime synchronization without duplicating a newly saved model', async () => {
   await seed()
   const props = callbacks()
@@ -205,6 +222,11 @@ it('preserves malformed JSON text until explicit apply and supports recovery', a
   )
   await act(() => control('local-model-catalog-cancel').props.onPress())
   expect(control('local-model-save').props.disabled).toBe(false)
+  const entry = { slug: 'custom-profile', input_modalities: ['text'], extra: { enabled: true } }
+  await act(() => control('local-model-catalog').props.onChangeText(JSON.stringify(entry)))
+  await act(() => control('local-model-catalog-apply').props.onPress())
+  expect(control('local-model-save').props.disabled).toBe(false)
+  expect(JSON.parse(control('local-model-catalog').props.value)).toEqual(entry)
 })
 it('searches, discovers, adds and hides models while preserving existing overrides', async () => {
   await seed()

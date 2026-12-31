@@ -6,6 +6,7 @@ import { deliveryUpdateForm } from '@wegent/collaboration'
 import { getClientRequestCache, withRequestDeadline } from '@wegent/chat-core/request-cache'
 import { createIssueTaskBindingApi } from '@wegent/chat-core/issue-task-binding-api'
 import { ApiError, type HttpClient } from './http'
+import { unlinkCloudTask, verifyCloudSelection } from './cloudTaskUnlink'
 import type { ProjectChatAgent } from './projectChatAgents'
 import type { ProjectChatWorkspaceBindingInput } from './projectChatAgents'
 import type { CollaborationIssue } from '@wegent/collaboration'
@@ -1315,8 +1316,14 @@ export function createDeliveryApi(client: HttpClient) {
         return { item }
       })
     },
-    unbindCloudContext(task: RuntimeTaskAddress): Promise<void> {
-      return client.delete('/v1/runtime-tasks/cloud-context', task)
+    verifyCloudSelection(task: RuntimeTaskAddress) {
+      return verifyCloudSelection(client, task)
+    },
+    async unbindCloudContext(
+      task: RuntimeTaskAddress,
+      issue?: { projectId: string; itemId: string }
+    ): Promise<string | null | void> {
+      return unlinkCloudTask(client, task, issue)
     },
     listCloudProjectMembers(projectId: CloudProjectIdInput): Promise<CloudProjectMember[]> {
       return client.get(`/v1/cloud-projects/${projectId}/members`)

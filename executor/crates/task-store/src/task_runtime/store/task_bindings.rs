@@ -1,4 +1,7 @@
 use super::*;
+use binding_rows::{LINK_MATCH, LINK_TARGETS};
+
+mod related;
 
 impl LocalTaskStore {
     pub fn bind_task(
@@ -8,6 +11,18 @@ impl LocalTaskStore {
         external_item_id: Option<&str>,
         input: RuntimeTaskAddress,
         dispatch: Option<&Value>,
+    ) -> Result<TaskBinding, TaskRuntimeError> {
+        self.bind_task_if_current(project_id, item_id, external_item_id, input, dispatch, None)
+    }
+
+    pub fn bind_task_if_current(
+        &self,
+        project_id: &str,
+        item_id: Option<&str>,
+        external_item_id: Option<&str>,
+        input: RuntimeTaskAddress,
+        dispatch: Option<&Value>,
+        expected_binding_id: Option<&str>,
     ) -> Result<TaskBinding, TaskRuntimeError> {
         validate_name(&input.device_id, "device id")?;
         validate_name(&input.task_id, "task id")?;
@@ -24,6 +39,11 @@ impl LocalTaskStore {
             &input.task_id,
             system_binding,
         )?;
+        if expected_binding_id
+            .is_some_and(|expected| active.as_ref().map_or("", |row| row.id.as_str()) != expected)
+        {
+            return Err(TaskRuntimeError::VersionConflict);
+        }
         if let (Some(item_id), Some(workflow_node_id)) =
             (item_id, input.workflow_node_id.as_deref())
         {
@@ -116,27 +136,37 @@ impl LocalTaskStore {
                 && active.loop_item_id.as_deref() == target_item_id
                 && active.workflow_node_id == input.workflow_node_id;
             if same_target {
-                transaction.execute(
-                    "UPDATE loop_items SET task_title = ?1, backend_task_id = ?2,
-                            metadata = json_patch(COALESCE(metadata, '{}'), ?3),
-                            updated_at = ?4
-                     WHERE id = ?5",
-                    params![
-                        input.task_title,
-                        input.backend_task_id,
-                        metadata.to_string(),
-                        now(),
-                        active.id
-                    ],
-                )?;
+                related::refresh(&transaction, &active.id, &input, &metadata)?;
                 transaction.commit()?;
                 drop(connection);
                 return self.get_binding(&active.id);
             }
-            transaction.execute(
-                "UPDATE loop_items SET unlinked_at = ?1, updated_at = ?1 WHERE id = ?2",
-                params![now(), active.id],
-            )?;
+            let retain = !system_binding
+                && active.loop_item_id.is_some()
+                && target_item_id.is_some()
+                && input.workflow_node_id.is_none()
+                && dispatch.is_none()
+                && active.workflow_node_id.is_none()
+                && active.dispatch_id.is_none()
+                && active.human_assignment_id.is_none();
+            related::release(&transaction, &active, retain)?;
+        }
+        if !system_binding && input.workflow_node_id.is_none() && dispatch.is_none() {
+            if let Some(target) = item_id.or(external_item_id) {
+                if let Some(id) = related::target(
+                    &transaction,
+                    &input.device_id,
+                    &input.task_id,
+                    project_id,
+                    target,
+                )? {
+                    related::refresh(&transaction, &id, &input, &metadata)?;
+                    related::activate(&transaction, &id)?;
+                    transaction.commit()?;
+                    drop(connection);
+                    return self.get_binding(&id);
+                }
+            }
         }
         let id = insert_task_binding(
             &transaction,
@@ -393,10 +423,10 @@ impl LocalTaskStore {
                  SELECT binding.id, observation.observed_at, observation.target,
                         task.status, observation.task_id
                  FROM observations observation
-                 CROSS JOIN loop_items binding INDEXED BY ix_loop_items_bound_runtime_task
+                 CROSS JOIN loop_items binding
                    ON binding.task_id = observation.task_id
                    AND binding.resource_type = 'execution' AND binding.device_id = ?
-                   AND binding.unlinked_at IS NULL AND binding.loop_item_id IS NOT NULL
+                   AND binding.unlinked_at IS NULL AND binding.is_default IS NOT 0 AND binding.loop_item_id IS NOT NULL
                  LEFT JOIN binding_runtime_observations seen ON seen.binding_id=binding.id
                  LEFT JOIN loop_items task ON task.id=binding.loop_item_id AND task.resource_type='task'
                  WHERE json_extract(binding.metadata, '$.workflow_node_id') IS NULL
@@ -525,7 +555,7 @@ impl LocalTaskStore {
                  LEFT JOIN binding_runtime_observations seen ON seen.binding_id=binding.id
                  WHERE binding.resource_type = 'execution'
                    AND binding.device_id = ?2 AND binding.task_id = ?3
-                   AND binding.unlinked_at IS NULL AND binding.loop_item_id IS NOT NULL
+                   AND binding.unlinked_at IS NULL AND binding.is_default IS NOT 0 AND binding.loop_item_id IS NOT NULL
                    AND json_extract(binding.metadata, '$.workflow_node_id') IS NULL
                    AND NOT EXISTS (
                        SELECT 1
@@ -604,9 +634,12 @@ impl LocalTaskStore {
             if project_id.is_none() {
                 return Err(TaskRuntimeError::ProjectNotFound);
             }
-            let project_metadata = project_metadata
-                .and_then(|value| serde_json::from_str::<Value>(&value).ok())
-                .unwrap_or_else(|| json!({}));
+            let project_metadata: Value = serde_json::from_str(
+                project_metadata
+                    .as_deref()
+                    .ok_or(TaskRuntimeError::ProjectNotFound)?,
+            )
+            .map_err(|error| TaskRuntimeError::Invalid(error.to_string()))?;
             let status = previous_status.as_deref().map(|current| {
                 project_status::runtime_transition_status(&project_metadata, current, next_status)
             });
@@ -650,12 +683,13 @@ impl LocalTaskStore {
         item_ids: &[String],
     ) -> Result<Vec<TaskBinding>, TaskRuntimeError> {
         let connection = self.connection()?;
-        Self::list_task_bindings_from(&connection, item_ids)
+        Self::list_task_bindings_from(&connection, item_ids, true)
     }
 
     pub(super) fn list_task_bindings_from(
         connection: &Connection,
         item_ids: &[String],
+        include_external: bool,
     ) -> Result<Vec<TaskBinding>, TaskRuntimeError> {
         let item_ids = item_ids
             .iter()
@@ -665,20 +699,28 @@ impl LocalTaskStore {
         if item_ids.is_empty() {
             return Ok(Vec::new());
         }
-        let placeholders = std::iter::repeat_n("?", item_ids.len())
+        // Drive the lookup from the requested IDs. With IN, an unanalyzed
+        // database can scan every execution instead of seeking each Issue.
+        let placeholders = std::iter::repeat_n("(?)", item_ids.len())
             .collect::<Vec<_>>()
             .join(", ");
+        let (targets, predicate) = if include_external {
+            (LINK_TARGETS, LINK_MATCH)
+        } else {
+            (
+                "targets(item_key) AS (SELECT item FROM requested)",
+                "loop_item_id = targets.item_key AND device_id!=''",
+            )
+        };
         let mut statement = connection.prepare(&format!(
-            "SELECT {TASK_BINDING_COLUMNS}
-             FROM loop_items
+            "WITH requested(item) AS (VALUES {placeholders}), {targets}
+             SELECT {TASK_BINDING_COLUMNS}
+             FROM targets CROSS JOIN loop_items
              WHERE resource_type = 'execution' AND unlinked_at IS NULL
-               AND (
-                    loop_item_id IN ({placeholders})
-                    OR json_extract(metadata, '$.external_item_id') IN ({placeholders})
-               )
+               AND {predicate}
              ORDER BY linked_at DESC"
         ))?;
-        let parameters = item_ids.iter().copied().chain(item_ids.iter().copied());
+        let parameters = item_ids.iter().copied();
         let rows = statement.query_map(params_from_iter(parameters), map_task_binding)?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(TaskRuntimeError::from)
@@ -714,38 +756,65 @@ impl LocalTaskStore {
             .ok_or(TaskRuntimeError::TaskNotFound)
     }
 
+    pub fn unlink_issue(
+        &self,
+        device_id: &str,
+        task_id: &str,
+        project: &str,
+        item: &str,
+    ) -> Result<bool, TaskRuntimeError> {
+        if project == DEFAULT_WORK_ITEM_PROJECT_ID {
+            return Err(TaskRuntimeError::Invalid(
+                "Cannot unlink a system Issue".into(),
+            ));
+        }
+        let mut connection = self.connection()?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Some(id) = related::target(&tx, device_id, task_id, project, item)? else {
+            return Ok(false);
+        };
+        tx.execute(
+            "UPDATE loop_items SET unlinked_at=?1,updated_at=?1 WHERE id=?2 AND unlinked_at IS NULL",
+            params![now(), id],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
     pub fn unbind_task(
         &self,
         device_id: &str,
         task_id: &str,
         item_id: Option<&str>,
-    ) -> Result<(), TaskRuntimeError> {
-        let connection = self.connection()?;
-        let timestamp = now();
-        if let Some(item_id) = item_id {
-            connection.execute(
-                "UPDATE loop_items SET unlinked_at = ?1, updated_at = ?1
-                 WHERE resource_type = 'execution' AND device_id = ?2 AND task_id = ?3
-                   AND unlinked_at IS NULL
-                   AND (
-                       loop_item_id = ?4
-                       OR json_extract(metadata, '$.external_item_id') = ?4
-                   )
-                   AND COALESCE(cloud_project_id, json_extract(metadata, '$.project_id'))
-                       != 'default-work-items'",
-                params![timestamp, device_id, task_id, item_id],
-            )?;
+    ) -> Result<Option<String>, TaskRuntimeError> {
+        let mut connection = self.connection()?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let active = get_binding_by_kind(&tx, device_id, task_id, false)?;
+        let selected = if let Some(row) = active
+            .as_ref()
+            .filter(|row| item_id.is_none() || row.loop_item_id.as_deref() == item_id)
+        {
+            related::release(&tx, row, false)?;
+            None
         } else {
-            connection.execute(
-                "UPDATE loop_items SET unlinked_at = ?1, updated_at = ?1
-                 WHERE resource_type = 'execution' AND device_id = ?2 AND task_id = ?3
-                   AND unlinked_at IS NULL
-                   AND COALESCE(cloud_project_id, json_extract(metadata, '$.project_id'))
-                       != 'default-work-items'",
-                params![timestamp, device_id, task_id],
-            )?;
-        }
-        Ok(())
+            if let Some(item) = item_id {
+                tx.execute(
+                    &format!(
+                        "WITH requested(item) AS (VALUES (?4)), {LINK_TARGETS}
+                         UPDATE loop_items SET unlinked_at=?1,updated_at=?1 WHERE id IN (
+                             SELECT id FROM targets CROSS JOIN loop_items
+                             WHERE resource_type='execution' AND device_id=?2 AND task_id=?3
+                               AND is_default=0 AND unlinked_at IS NULL
+                               AND {LINK_MATCH}
+                         )"
+                    ),
+                    params![now(), device_id, task_id, item],
+                )?;
+            }
+            active.map(|row| row.cloud_project_id)
+        };
+        tx.commit()?;
+        Ok(selected)
     }
 
     fn get_binding(&self, id: &str) -> Result<TaskBinding, TaskRuntimeError> {

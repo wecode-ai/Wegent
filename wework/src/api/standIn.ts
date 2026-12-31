@@ -25,7 +25,7 @@ import { resolveRuntimeProviderExtension } from '@/providers'
 export interface StandInOnboardingResult {
   settings?: PersonalStandInSettings | null
   state: { version: number; completed: boolean; weeklyReview?: boolean }
-  reviewTemplate: Omit<Automation, 'source'>
+  reviewTemplate: Omit<Automation, 'source' | 'sourceDeviceId'>
 }
 
 export interface StandInBindingTarget {

@@ -14,6 +14,7 @@ import {
   BOTTOM_THRESHOLD,
   SCROLLED_TO_BOTTOM_THRESHOLD,
   type ConversationLayoutChangeReason,
+  type ScrollableMessageAreaProps,
   type UserViewportAnchor,
   type RuntimeTranscriptGap,
 } from './scrollableMessageTypes'
@@ -47,6 +48,7 @@ export interface ConversationScrollInput {
   isWaitingForAssistant?: boolean
   autoScrollSuspended?: boolean
   initialScrollPosition?: 'restore' | 'latest'
+  messageTarget?: ScrollableMessageAreaProps['messageTarget']
   onLoadTranscriptGap?: (gap: RuntimeTranscriptGap) => Promise<void> | void
 }
 type ScrollConfiguration = Omit<
@@ -487,7 +489,13 @@ export function createConversationScrollState(
       const resized = nextViewportWidth !== viewportWidth || nextContentWidth !== contentWidth
       viewportWidth = nextViewportWidth
       contentWidth = nextContentWidth
-      handleVirtualLayoutChange(resized ? 'resize' : undefined)
+      // Native layout is current in ResizeObserver. Start the smooth follow here,
+      // but keep coalescing retargets and virtual measurements in their own frame.
+      if (!resized && !inputActive && !layoutFrame && !followMotion && observesStreamingBottom()) {
+        handleContentLayoutChange()
+      } else {
+        handleVirtualLayoutChange(resized ? 'resize' : undefined)
+      }
     })
     layoutObserver = observer
     observer.observe(viewport)
@@ -513,15 +521,18 @@ export function createConversationScrollState(
     if (state.mode === 'read') preserveScrollPositionForNextLayout()
     traceHistoryLayout('captured')
   }
-  const finishNavigation = () => {
+  const finishNavigation = (keepReading = false) => {
     if (!owned()) return
     if (state.turnNavigationLoading || state.turnNavigationTargetMessageId) return
     if (state.mode !== 'navigate') return
     const viewport = scrollRef.current
     if (!viewport) return
     restoring = null
+    // An explicit reading target can fit before the rest of the transcript arrives.
     const nextMode =
-      getDistanceFromBottom(viewport) <= SCROLLED_TO_BOTTOM_THRESHOLD ? 'follow' : 'read'
+      !keepReading && getDistanceFromBottom(viewport) <= SCROLLED_TO_BOTTOM_THRESHOLD
+        ? 'follow'
+        : 'read'
     changeMode(nextMode)
     clearAnchor()
     if (nextMode === 'read') captureUserViewportAnchor()
@@ -529,14 +540,17 @@ export function createConversationScrollState(
   }
   const handleTurnNavigationScrollTargetChange = (messageId: string | null) => {
     if (!owned()) return
-    const wasNavigating = state.turnNavigationTargetMessageId !== null
+    const previousTarget = state.turnNavigationTargetMessageId
     publish({ turnNavigationTargetMessageId: messageId })
     if (messageId) {
       cancelMotion()
       changeMode('navigate')
       clearAnchor()
       restoring = null
-    } else if (wasNavigating) finishNavigation()
+    } else if (previousTarget !== null) {
+      const target = input?.messageTarget
+      finishNavigation(target !== 'latest' && previousTarget === target?.messageId)
+    }
   }
   const handleTurnNavigationLoadStateChange = (loading: boolean) => {
     if (!owned()) return
@@ -587,7 +601,11 @@ export function createConversationScrollState(
       previousInput.isWaitingForAssistant !== next.isWaitingForAssistant ||
       previousInput.autoScrollSuspended !== next.autoScrollSuspended ||
       previousInput.initialScrollPosition !== next.initialScrollPosition
-    if (changed) reconcile()
+    const followRequested =
+      next.messageTarget === 'latest' &&
+      previousInput?.messageTarget !== 'latest' &&
+      state.mode !== 'follow'
+    if (changed || followRequested) reconcile(followRequested)
     else if (
       refresh ||
       previousViewport !== state.viewport ||
@@ -595,7 +613,7 @@ export function createConversationScrollState(
     )
       handleContentLayoutChange()
   }
-  function reconcile() {
+  function reconcile(followRequested: boolean) {
     const previous = previousCommit
     const user = findLatestUserMessageId(messages)
     const guidance = findLatestGuidanceMessageId(messages)
@@ -620,6 +638,8 @@ export function createConversationScrollState(
           Date.parse(latestGuidance.createdAt) > Date.parse(previousTail.createdAt))
     const sent =
       !changed &&
+      // A synced reply may arrive after opening a message. Local submission releases the target.
+      (!input?.messageTarget || input.messageTarget === 'latest') &&
       !loading &&
       !previous.loading &&
       // A paged Goal history can contain only assistant replies. Distinguish a
@@ -637,6 +657,7 @@ export function createConversationScrollState(
       changed ||
       loaded ||
       sent ||
+      followRequested ||
       resumed ||
       loading ||
       previous?.loading ||
@@ -666,7 +687,7 @@ export function createConversationScrollState(
     if (
       (changed || loaded) &&
       messages.length > 0 &&
-      !(loaded && !changed && state.mode === 'read')
+      !(loaded && !changed && (state.mode === 'read' || state.mode === 'navigate'))
     ) {
       const snapshot =
         initialScrollPosition === 'latest'
@@ -683,12 +704,12 @@ export function createConversationScrollState(
         restoreConversationAnchor(viewport, snapshot)
       }
     }
-    if (sent) {
+    if (sent || followRequested) {
       clearAnchor()
       restoring = null
       changeMode('follow')
     }
-    if (changed || loaded || sent || resumed) handleContentLayoutChange()
+    if (changed || loaded || sent || resumed || followRequested) handleContentLayoutChange()
     // Stream commits can precede row measurement. Batch their bottom reads while
     // allowing the virtualizer to restore a newly materialized tail immediately.
     else if (streaming && state.mode === 'follow') {
@@ -779,10 +800,11 @@ export function createConversationScrollState(
         return
       }
       if (state.mode === 'read') handleContentLayoutChange()
+      // User input samples its own starting offset. Reading during native motion can flush styles.
       else if (followMotion === null) {
         // A queued stream layout already owns the next bottom measurement.
         if (!streaming || layoutFrame === null) follow()
-      } else readerState.lastScrollPosition = viewport.scrollTop
+      }
     }
   }
   const endInput = () => {

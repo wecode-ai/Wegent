@@ -311,7 +311,11 @@ pub(super) fn migrate(connection: &Connection) -> Result<(), TaskRuntimeError> {
     Ok(())
 }
 
-pub(super) const RUNTIME_QUERY_SCHEMA_IS_CURRENT_SQL: &str = "SELECT count(*) = 53 AND max(name = 'ix_stand_in_role_remote_due') = 0 FROM sqlite_master
+pub(super) const RUNTIME_QUERY_SCHEMA_IS_CURRENT_SQL: &str = "SELECT count(*) = 53 AND max(name = 'ix_stand_in_role_remote_due') = 0
+         AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name IN (
+             'local_issue_progress', 'clear_local_issue_progress', 'ix_current_task_link',
+             'ix_current_device_link', 'ix_retained_task_link', 'ix_current_issue_tasks', 'ix_issue_link_target'))
+         FROM sqlite_master
          WHERE (type = 'table' AND name IN (
                     'binding_runtime_observations', 'local_binding_reconciliation', 'local_binding_bootstrap',
                     'project_coordination_clock', 'project_coordination_changes', 'project_router_legacy_seen',
@@ -498,7 +502,21 @@ fn ensure_runtime_query_schema(connection: &Connection) -> Result<(), rusqlite::
         super::task_records::BOARD_ITEM_SQL
     ))?;
     assignment_receipts::ensure_assignment_receipt_indexes(connection)?;
-    LocalTaskStore::ensure_runtime_binding_journal(connection)
+    // The old journal trigger referred to ix_current_task_link by name.
+    // Replace it atomically with the cleanup of the retired link schema.
+    let tx = rusqlite::Transaction::new_unchecked(connection, TransactionBehavior::Immediate)?;
+    tx.execute_batch(
+        "DROP TRIGGER IF EXISTS enqueue_current_binding_reconciliation;
+         DROP TRIGGER IF EXISTS clear_local_issue_progress;
+         DROP TABLE IF EXISTS local_issue_progress;
+         DROP INDEX IF EXISTS ix_current_task_link;
+         DROP INDEX IF EXISTS ix_current_device_link;
+         DROP INDEX IF EXISTS ix_retained_task_link;
+         DROP INDEX IF EXISTS ix_current_issue_tasks;
+         DROP INDEX IF EXISTS ix_issue_link_target;",
+    )?;
+    LocalTaskStore::ensure_runtime_binding_journal(&tx)?;
+    tx.commit()
 }
 
 pub(super) fn schema_is_current(connection: &Connection) -> Result<bool, rusqlite::Error> {

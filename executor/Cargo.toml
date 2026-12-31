@@ -75,6 +75,7 @@ ctrlc = { version = "3.4", features = ["termination"], optional = true }
 dirs = "5"
 reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls", "stream"] }
 regex = "1.11"
+ring = "0.17"
 futures-util = "0.3"
 flate2 = "1.0"
 getrandom = "0.3"
@@ -87,7 +88,7 @@ fs2 = "0.4"
 notify = { version = "6.1", optional = true }
 portable-pty = "0.9"
 pulldown-cmark = { version = "0.13", default-features = false }
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.32", features = ["bundled","blob"] }
 serde = { version = "1.0", features = ["derive"] }
 # Forward opaque MCP metadata without changing serialized manifest key order.
 serde_json = { version = "1.0", features = ["preserve_order", "raw_value"] }

@@ -1,3 +1,8 @@
+import { createStandInChatDirectory } from '@/features/workbench/standInChatDirectory'
+import { createProfileObserver } from '@/api/assistantChatDirectory'
+import { WorkspaceTabPortalOwnerContext } from '@/components/topnav/workspaceTabPortalOwnership'
+import { WorkspaceTabsSessionContext } from '@/features/workspace-tabs/workspaceTabsContextValue'
+import { createWorkspaceTabsSession } from '@/features/workspace-tabs/workspaceTabsSession'
 import type { HttpClient } from '@/api/http'
 import { captureActivePaneDiagnostics } from '@/components/layout/activePaneDiagnostics'
 import { act, render, renderHook, screen, waitFor, within } from '@testing-library/react'
@@ -26,9 +31,14 @@ import {
 } from '@/features/workbench/runtimeTaskLifecycle'
 import {
   collectRuntimeTaskReminderItems,
+  useRuntimeTaskReminders,
   EMPTY_RUNTIME_TASK_REMINDERS,
 } from '@/features/workbench/runtimeTaskReminders'
-import { useStandInMessageReminders } from '@/features/workbench/useStandInMessageReminders'
+import {
+  StandInDirectoryContext,
+  useWindowStandInDirectory,
+  useStandInMessageReminders,
+} from '@/features/workbench/useStandInMessageReminders'
 import { defaultNotificationPreferences } from '@/features/notifications/notificationPreferences'
 import { runtimeItem } from '@/features/notifications/standInNotifications.fixtures'
 import {
@@ -842,6 +852,179 @@ it('keeps chat mounted and reads earlier runs only for the requested report peri
   expect(screen.queryByTestId('stand-in-report-row-issue')).not.toBeInTheDocument()
 })
 
+it('pauses queued assistant directory reads when the last workspace disconnects', async () => {
+  const { props } = standInOverviewFixture()
+  const store = new RuntimeTaskLifecycleStore('assistant-lookup-queue')
+  const devices = Array.from({ length: 10 }, (_, i) => makeDevice('device-' + i, 'cloud'))
+  const taskId = 'stand-in-chat-7-role-reviewer'
+  const items = devices.map(({ device_id: deviceId }) => ({
+    ...runtimeItem,
+    key: deviceId + '\0' + taskId,
+    address: { deviceId, taskId },
+    task: {
+      ...runtimeItem.task,
+      taskId,
+      runtimeHandle: { origin: { type: 'stand_in_identity', userId: 7, standInId: 'reviewer' } },
+    },
+  }))
+  for (const item of items) {
+    store.messageReceipts.observe(
+      item.key,
+      [{ id: 'reply', createdAt: Date.now() + 1, text: 'answer' }],
+      false
+    )
+  }
+  const profiles = createProfileObserver()
+  const personalGet = vi.fn(async (userId: number, executionDeviceId: string) => {
+    const profile = { userId, executionDeviceId, version: 1, roles: [] }
+    await Promise.resolve()
+    profiles.receive(profile)
+    return profile
+  })
+  props.services.standInApi!.subscribeProfileReads = profiles.subscribe
+  props.services.standInApi!.personalGet = personalGet
+  const directory = createStandInChatDirectory(
+    7,
+    props.services.standInApi,
+    undefined,
+    store.messageReceipts
+  )
+  const panel = renderHook(
+    () =>
+      useStandInMessageReminders(
+        items,
+        store,
+        defaultNotificationPreferences,
+        devices,
+        7,
+        props.services
+      ),
+    {
+      wrapper: ({ children }) => (
+        <StandInDirectoryContext.Provider value={directory}>
+          {children}
+        </StandInDirectoryContext.Provider>
+      ),
+    }
+  )
+  expect(panel.result.current.standInUnreadCount).toBe(items.length)
+  panel.unmount()
+  await act(async () => {
+    await Promise.all(personalGet.mock.results.map(result => result.value))
+  })
+  expect(personalGet).toHaveBeenCalledTimes(4)
+  const stop = directory.subscribe(() => {})
+  await waitFor(() => expect(directory.getSnapshot()).toBe(0))
+  stop()
+})
+
+it.each(['missing', 'removed', 'unreachable', 'confirmed', 'missing with sibling'])(
+  'preserves unread receipts during direct chat discovery (%s)',
+  async outcome => {
+    const {
+      props: { services },
+    } = standInOverviewFixture()
+    const store = new RuntimeTaskLifecycleStore('assistant-discovery-switch-' + outcome)
+    const task = {
+      ...runtimeItem.task,
+      taskId: 'stand-in-chat-7-primary',
+      runtimeHandle: { origin: { type: 'stand_in_identity', userId: 7 } },
+    }
+    const inventory = {
+      projects: [],
+      chats: [{ ...runtimeItem.workspace, tasks: [task] }],
+      totalTasks: 1,
+    }
+    store.syncRuntimeWork(inventory)
+    const [item] = collectRuntimeTaskReminderItems(inventory)
+    store.messageReceipts.observe(
+      item.key,
+      [{ id: 'reply', createdAt: Date.now() + 1, text: 'answer' }],
+      false
+    )
+    type LookupResult = { success: boolean; task?: typeof task }
+    let complete!: (result: LookupResult) => void
+    const pending = new Promise<LookupResult>(resolve => {
+      complete = resolve
+    })
+    const read = vi.fn(async () => {
+      if (outcome === 'unreachable') throw new Error('Offline')
+      return pending
+    })
+    services.standInApi!.readTask = read
+    const owner = renderHook(() => useWindowStandInDirectory(store.messageReceipts, 7, services))
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <StandInDirectoryContext.Provider value={owner.result.current}>
+        {children}
+      </StandInDirectoryContext.Provider>
+    )
+    const inputs = {
+      devices: [makeDevice('device', 'local')],
+      userId: 7,
+      lifecycleStore: store,
+      lifecycleSnapshot: store.getSnapshot(),
+      services,
+    }
+    const original = renderHook(
+      () => useRuntimeTaskReminders({ ...inputs, runtimeWork: inventory }),
+      { wrapper }
+    )
+    expect(original.result.current.standInUnreadCount).toBe(1)
+    original.unmount()
+    const frames: number[] = []
+    const nextInventory =
+      outcome === 'missing with sibling'
+        ? { ...inventory, chats: [{ ...runtimeItem.workspace, deviceId: 'other', tasks: [task] }] }
+        : { projects: [], chats: [], totalTasks: 0 }
+    const next = renderHook(
+      () => {
+        const { standInUnreadCount } = useRuntimeTaskReminders({
+          ...inputs,
+          runtimeWork: nextInventory,
+        })
+        frames.push(standInUnreadCount)
+        return standInUnreadCount
+      },
+      { wrapper }
+    )
+    expect(new Set(frames)).toEqual(new Set([1]))
+    if (outcome === 'unreachable') {
+      vi.useFakeTimers()
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      try {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(500)
+        })
+        expect(read).toHaveBeenCalledTimes(2)
+        expect(next.result.current).toBe(1)
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1000)
+        })
+        expect(read).toHaveBeenCalledTimes(3)
+      } finally {
+        warn.mockRestore()
+        vi.useRealTimers()
+      }
+    } else if (outcome === 'removed') {
+      act(() => store.remove(item.address))
+      expect(next.result.current).toBe(0)
+      await act(async () => complete({ success: true, task }))
+    } else if (outcome === 'confirmed') {
+      await act(async () => complete({ success: true, task }))
+      expect(new Set(frames)).toEqual(new Set([1]))
+    } else {
+      const reads = vi.spyOn(store.messageReceipts, 'unreadCount')
+      await act(async () => complete({ success: false }))
+      expect(reads).not.toHaveBeenCalled()
+      reads.mockRestore()
+    }
+    expect(next.result.current).toBe(outcome === 'confirmed' ? 1 : 0)
+    expect(store.messageReceipts.unreadCount(item.key)).toBe(1)
+    next.unmount()
+    owner.unmount()
+  }
+)
+
 it('shows and announces only the current chat count across sessions and device aliases', async () => {
   const { props } = standInOverviewFixture([
     { ...newStandInRole('cloud', 'reviewer'), name: 'Reviewer' },
@@ -891,16 +1074,30 @@ it('shows and announces only the current chat count across sessions and device a
     makeDevice('local', 'local'),
     makeDevice('cloud', 'cloud', { runtimeInstanceId: 'cloud-runtime' }),
   ]
+  const services = { personalAssistantAccountApi: accountApi }
+  const windowOwner = renderHook(() =>
+    useWindowStandInDirectory(store.messageReceipts, 7, services)
+  )
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <StandInDirectoryContext.Provider value={windowOwner.result.current}>
+      {children}
+    </StandInDirectoryContext.Provider>
+  )
   const {
     result,
     rerender: changeOwner,
     unmount,
   } = renderHook(
     (userId: number) =>
-      useStandInMessageReminders(items, store, defaultNotificationPreferences, devices, userId, {
-        personalAssistantAccountApi: accountApi,
-      }),
-    { initialProps: 7 }
+      useStandInMessageReminders(
+        items,
+        store,
+        defaultNotificationPreferences,
+        devices,
+        userId,
+        services
+      ),
+    { initialProps: 7, wrapper }
   )
   act(() => {
     for (const item of items.slice(1)) {
@@ -912,8 +1109,57 @@ it('shows and announces only the current chat count across sessions and device a
     }
   })
   expect(result.current.standInUnreadCount).toBe(1)
+  // A newly mounted workspace must paint the same badge before its inventory arrives.
+  const frames: number[] = []
+  const tabs = createWorkspaceTabsSession({
+    storageScope: 'assistant-unread',
+    pathname: '/task',
+    search: '',
+    restoreSessionTabs: false,
+    labels: {
+      task: 'Task',
+      board: 'Board',
+      agent: 'Agent',
+      auxiliary: 'More',
+      auxiliaryRoutes: {},
+    },
+  })
+  const boardId = tabs.getSnapshot().tabs.find(tab => tab.kind === 'board')!.id
+  const coldPanel = renderHook(
+    (phase: 'loading' | 'local' | 'complete') => {
+      const { standInUnreadCount } = useStandInMessageReminders(
+        [],
+        store,
+        defaultNotificationPreferences,
+        [],
+        7,
+        services,
+        phase !== 'loading',
+        undefined,
+        phase === 'complete'
+      )
+      frames.push(standInUnreadCount)
+      return standInUnreadCount
+    },
+    {
+      initialProps: 'loading' as 'loading' | 'local' | 'complete',
+      wrapper: ({ children }) =>
+        wrapper({
+          children: (
+            <WorkspaceTabsSessionContext.Provider value={tabs}>
+              <WorkspaceTabPortalOwnerContext.Provider value={boardId}>
+                {children}
+              </WorkspaceTabPortalOwnerContext.Provider>
+            </WorkspaceTabsSessionContext.Provider>
+          ),
+        }),
+    }
+  )
+  expect(frames[0]).toBe(1)
+  expect(coldPanel.result.current).toBe(1)
   changeOwner(8)
   expect(result.current.standInUnreadCount).toBe(0)
+  expect(coldPanel.result.current).toBe(1)
   changeOwner(7)
   expect(result.current.standInUnreadCount).toBe(1)
   // The same role can leave an unread conversation on its previous device.
@@ -930,6 +1176,7 @@ it('shows and announces only the current chat count across sessions and device a
   expect(result.current.standInUnreadCount).toBe(1)
   act(() => store.messageReceipts.markRead(items[2].key))
   expect(result.current.standInUnreadCount).toBe(0)
+  expect(coldPanel.result.current).toBe(0)
   expect(result.current.unreadMessageCounts.get(items[1].key)).toBe(1)
   expect(result.current.unreadMessageCounts.get(items[0].key)).toBe(1)
   // When the configured device is removed, the overview opens the role on the primary device.
@@ -938,9 +1185,33 @@ it('shows and announces only the current chat count across sessions and device a
     await accountApi.get()
   })
   expect(result.current.standInUnreadCount).toBe(1)
+  expect(coldPanel.result.current).toBe(1)
   act(() => store.markRead(items[0].address))
   expect(result.current.standInUnreadCount).toBe(0)
+  expect(coldPanel.result.current).toBe(0)
   unmount()
+  act(() => {
+    store.messageReceipts.observe(
+      items[0].key,
+      [{ id: 'new', createdAt: Date.now() + 1000, text: 'after switch' }],
+      false
+    )
+  })
+  expect(coldPanel.result.current).toBe(1)
+  // The local list alone cannot invalidate the account inventory.
+  const taskId = tabs.getSnapshot().activeTabId
+  coldPanel.rerender('local')
+  act(() => tabs.dispatch({ type: 'select', tabId: boardId }))
+  expect(coldPanel.result.current).toBe(1)
+  act(() => tabs.dispatch({ type: 'select', tabId: taskId }))
+  // A complete empty inventory received in the background takes effect on activation.
+  coldPanel.rerender('complete')
+  expect(coldPanel.result.current).toBe(1)
+  act(() => tabs.dispatch({ type: 'select', tabId: boardId }))
+  expect(coldPanel.result.current).toBe(0)
+  expect(store.messageReceipts.unreadCount(items[0].key)).toBe(1)
+  coldPanel.unmount()
+  windowOwner.unmount()
   const page = (
     <StandInOverviewPage
       {...props}
@@ -980,6 +1251,63 @@ it('shows and announces only the current chat count across sessions and device a
   rerender(view(0))
   expect(screen.getByText('Reviewer 0 条未读')).toBe(announcement)
   expect(screen.queryByTestId('stand-in-role-unread-count')).not.toBeInTheDocument()
+})
+
+it('keeps the selected device draft when another device publishes the same role ID first', async () => {
+  const user = userEvent.setup()
+  const local = { ...newStandInRole('device', 'reviewer'), name: 'Local reviewer' }
+  const remote = { ...newStandInRole('remote', 'reviewer'), name: 'Remote reviewer' }
+  const { props } = standInOverviewFixture([local])
+  render(<div id="stand-in-sidebar-list" />)
+  render(
+    <RuntimeTaskLifecycleProvider store={new RuntimeTaskLifecycleStore()}>
+      <StandInOverviewPage
+        {...props}
+        initialDeviceId="device"
+        initialSelectedRoleId="reviewer"
+        roleLocations={[{ deviceId: 'remote', role: remote }]}
+      />
+    </RuntimeTaskLifecycleProvider>
+  )
+  await user.click(await screen.findByTestId('stand-in-details-open'))
+  expect(await screen.findByTestId('stand-in-details-popover')).toHaveTextContent('Local reviewer')
+  expect(screen.getByTestId('stand-in-overview-role-reviewer-device')).toHaveAttribute(
+    'aria-current',
+    'page'
+  )
+  expect(screen.getByTestId('stand-in-overview-role-reviewer-remote')).toHaveTextContent(
+    'Remote reviewer'
+  )
+})
+
+it('opens sidebar details on the primary device when only a removed-device definition remains', async () => {
+  const user = userEvent.setup()
+  const { props } = standInOverviewFixture([])
+  const account = makeAccount([
+    { roleId: '@primary', name: 'Primary', deviceId: 'device' },
+    { roleId: 'reviewer', name: 'Reviewer', deviceId: 'removed' },
+  ])
+  render(<div id="stand-in-sidebar-list" />)
+  render(
+    <RuntimeTaskLifecycleProvider store={new RuntimeTaskLifecycleStore()}>
+      <StandInOverviewPage
+        {...props}
+        account={account}
+        initialDeviceId="device"
+        primaryDeviceId="device"
+        isKnownAssistantDevice={id => id === 'device'}
+        onSelectLocation={vi.fn()}
+      />
+    </RuntimeTaskLifecycleProvider>
+  )
+  const id = 'stand-in-overview-role-reviewer'
+  const row = await screen.findByTestId(id)
+  await user.pointer({ target: row, keys: '[MouseRight]' })
+  await user.click(await screen.findByTestId(id + '-details-menu'))
+  expect(await screen.findByTestId('stand-in-details-popover')).toHaveTextContent('Reviewer')
+  expect(screen.queryByTestId('stand-in-profile-panel')).toBeNull()
+  expect(screen.getByTestId('stand-in-details-open')).toHaveAttribute('aria-expanded', 'true')
+  expect(row).toHaveAttribute('aria-current', 'page')
 })
 
 it('opens a settings link once across an Executor remount and accepts a new link', async () => {

@@ -4,6 +4,7 @@ import {
   Cpu,
   ExternalLink,
   Infinity as InfinityIcon,
+  Network,
   Package,
   Plug,
   Store,
@@ -22,10 +23,19 @@ interface CatalogCandidate {
   searchAliases: string[]
   enabled: boolean
 }
+export function applySwarmCommandPrefix(value: string): string {
+  const trimmed = value.trim()
+  if (!trimmed) return '/swarm '
+  if (/^\/swarm(?:\s|$)/i.test(trimmed)) return trimmed
+  return `/swarm ${trimmed}`
+}
+
 export function createComposerActionCommands({
   translate: t,
   planModeActive,
   onSetPlanMode,
+  swarmModeActive = false,
+  onSetSwarmMode,
   onSetGoal,
   onEnablePersistent,
   onOpenModels,
@@ -33,6 +43,8 @@ export function createComposerActionCommands({
   translate: CollaborationTranslate
   planModeActive: boolean
   onSetPlanMode?: () => void
+  swarmModeActive?: boolean
+  onSetSwarmMode?: () => void
   onSetGoal?: () => void
   onEnablePersistent?: () => void
   onOpenModels?: () => void
@@ -47,6 +59,16 @@ export function createComposerActionCommands({
       Icon: ClipboardList,
       testId: 'plan',
       onSelect: onSetPlanMode,
+    })
+  if (onSetSwarmMode && !swarmModeActive)
+    commands.push({
+      id: 'swarm',
+      title: t('workbench.slash_command_swarm'),
+      description: t('workbench.slash_command_swarm_description'),
+      searchAliases: ['swarm', 'swarm mode', '蜂群', '蜂群模式'],
+      Icon: Network,
+      testId: 'swarm',
+      onSelect: onSetSwarmMode,
     })
   if (onSetGoal)
     commands.push({

@@ -1151,6 +1151,12 @@ class RealCloudEnvironment {
     this.remoteDockerCodexHome = join(remoteDockerHome, 'codex')
     await writeCodexConfig(this.remoteCodexHome, this.modelServerUrl, this.scenarioConfigToml)
     await writeCodexConfig(this.remoteDockerCodexHome, this.modelServerUrl)
+    // Reproduce the device entrypoint's directory and volume identity on disk.
+    if (!this.cloudLifecycle) {
+      const data = join(remoteDockerHome, '.wegent')
+      await mkdir(join(data, 'workspace', 'projects'), { recursive: true })
+      await writeFile(join(data, '.executor-home-id'), REMOTE_DOCKER_DEVICE_ID)
+    }
     if (this.modelCatalogOverrides.length) {
       await Promise.all(
         [remoteHome, remoteDockerHome].map(async home => {
@@ -1193,6 +1199,7 @@ class RealCloudEnvironment {
       codexHome: this.remoteDockerCodexHome,
       logFile: 'remote-docker-executor-runtime.log',
     })
+    if (!this.cloudLifecycle) this.remoteDockerExecutorEnv.WEGENT_WORKSPACE_ROOTS = remoteDockerHome
     if (this.cloudLifecycle) {
       this.remoteExecutorEnv.WEGENT_EXECUTOR_VERSION = CLOUD_DEVICE_LIFECYCLE_THRESHOLD
       this.remoteDockerExecutorEnv.WEGENT_EXECUTOR_VERSION = CLOUD_DEVICE_LIFECYCLE_SIBLING_VERSION

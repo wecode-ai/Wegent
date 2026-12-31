@@ -8,6 +8,7 @@ import { createDesktopLayoutSession } from '@/components/layout/desktopLayoutSes
 import { useCallback, useContext, useMemo, useState, useSyncExternalStore } from 'react'
 import type { ProjectCreateMode } from '@/components/chat/ChatInput'
 import { useWorkbench } from '@/features/workbench/useWorkbench'
+import { useStableEvent } from '@/features/workbench/useStableEvent'
 import { useAuth } from '@/features/auth/useAuth'
 import type { RuntimeTaskAddress } from '@/types/api'
 import { stripAppBasePath } from '@/config/runtime'
@@ -37,6 +38,7 @@ import {
   projectSpaceRouteTargetsDefaultWorkItems,
 } from '@/features/todo/projectSpaceRoute'
 import { useResizableSidebar } from '@/components/layout/useResizableSidebar'
+import { workspaceTabForId } from '@/features/workspace-tabs/workspaceDisplayTabs'
 import { useOptionalWorkspaceTabs } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { getRuntimeTaskChatScopeKey } from '@/features/workbench/workbenchProviderHelpers'
 import {
@@ -130,7 +132,7 @@ export function useDesktopWorkbenchLayoutModel({
   const workspaceTabs = useOptionalWorkspaceTabs()
   const ownedWorkspaceTab = workspaceTabs
     ? workspaceTabId
-      ? (workspaceTabs.tabs.find(tab => tab.id === workspaceTabId) ?? null)
+      ? (workspaceTabForId(workspaceTabs.tabs, workspaceTabId) ?? null)
       : workspaceTabs.activeTab
     : null
   const activePane = useMemo<WorkbenchPaneIdentity>(
@@ -168,6 +170,7 @@ export function useDesktopWorkbenchLayoutModel({
     [layoutState, ownershipKey, tabsSession, workspaceTabId]
   )
   const layoutObservation = layoutSession.observe({
+    archiveFailureNotice: () => t('workbench.archived_cleanup_notice'),
     routeActive,
     surfaceKind,
     ownedRoute:
@@ -177,6 +180,7 @@ export function useDesktopWorkbenchLayoutModel({
     loadTranscript: onLoadRuntimeTranscriptForPane,
     services,
     blankPaneKey,
+    draftStore: projectChat.draftStore,
     get showHarnessSessions() {
       return showHarnessSessions
     },
@@ -191,7 +195,6 @@ export function useDesktopWorkbenchLayoutModel({
     layoutState.getSnapshot
   )
   const {
-    archivedCleanupError,
     currentPath,
     taskView,
     localHarnessSessions,
@@ -211,7 +214,6 @@ export function useDesktopWorkbenchLayoutModel({
     projectCreateRequest,
   } = layoutSnapshot
   const {
-    setArchivedCleanupError,
     setCurrentPath,
     setTaskView,
     setLocalHarnessSessions,
@@ -242,21 +244,20 @@ export function useDesktopWorkbenchLayoutModel({
   const standInOpen = !routeWorkItemsOpen && standInContentRoute.split('?')[0] === '/stand-in'
   const standInActive = standInOpen && routeActive && !settingsOpen
   const [standInRetention, setStandInRetention] = useState({
-    open: standInOpen,
     visited: standInActive,
     contentRoute: standInContentRoute,
     entryKey: 0,
   })
   if (
-    standInRetention.open !== standInOpen ||
     (standInOpen && standInRetention.contentRoute !== standInContentRoute) ||
     (standInActive && !standInRetention.visited)
   ) {
     setStandInRetention({
-      open: standInOpen,
       visited: standInRetention.visited || standInActive,
       contentRoute: standInOpen ? standInContentRoute : standInRetention.contentRoute,
-      entryKey: standInRetention.entryKey + (standInOpen ? 1 : 0),
+      // Revealing an already mounted assistant must not replay its entry intent.
+      entryKey:
+        standInRetention.entryKey + Number(standInRetention.contentRoute !== standInContentRoute),
     })
   }
   const taskBoardOpen = !standInOpen && taskView === 'default-work-items'
@@ -329,30 +330,21 @@ export function useDesktopWorkbenchLayoutModel({
     },
     [activateBlankComposer, onStartNewProjectChat]
   )
-  const openRuntimeTaskOutsideHarness = useCallback(
-    async (address: RuntimeTaskAddress) => {
-      setTaskView('workbench')
-      setActiveLocalHarnessSessionId(null)
-      activateSplitPane(
-        getWorkbenchPaneKey({
-          currentRuntimeTask: address,
-          currentProject: null,
-        })
-      )
-      if (!(currentPath === '/' && isSameRuntimeTask(state.currentRuntimeTask, address))) {
-        await onOpenRuntimeTask(address)
-      }
-      requestWorkbenchComposerFocus(getRuntimeTaskChatScopeKey(address))
-    },
-    [
-      activateSplitPane,
-      currentPath,
-      onOpenRuntimeTask,
-      setActiveLocalHarnessSessionId,
-      setTaskView,
-      state.currentRuntimeTask,
-    ]
-  )
+  // A task address can gain a thread or worktree without changing other sidebar rows.
+  const openRuntimeTaskOutsideHarness = useStableEvent(async (address: RuntimeTaskAddress) => {
+    setTaskView('workbench')
+    setActiveLocalHarnessSessionId(null)
+    activateSplitPane(
+      getWorkbenchPaneKey({
+        currentRuntimeTask: address,
+        currentProject: null,
+      })
+    )
+    if (!(currentPath === '/' && isSameRuntimeTask(state.currentRuntimeTask, address))) {
+      await onOpenRuntimeTask(address)
+    }
+    requestWorkbenchComposerFocus(getRuntimeTaskChatScopeKey(address))
+  }, layoutSession)
   const registerLocalHarnessSession = useCallback(
     (session: LocalHarnessWorkbenchSession, options?: LocalHarnessSessionRegistrationOptions) => {
       setLocalHarnessSessions(current => [
@@ -588,8 +580,6 @@ export function useDesktopWorkbenchLayoutModel({
   return {
     routeActive,
     t,
-    archivedCleanupError,
-    setArchivedCleanupError,
     onLogout,
     runtimeTaskLifecycle,
     state,

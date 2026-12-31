@@ -18,7 +18,7 @@ async function callTool(record, name, args) {
 }
 
 /** Exercise host-window AX focus and verify that a refused menu leaves it usable. */
-export async function verifyComputerUseHostMenu(control, record, timeoutMs) {
+export async function verifyComputerUseHostMenu(control, record, timeoutMs, captureScreenshot) {
   await control.command('focusMainWindow', 'body')
   const state = JSON.parse(await control.command('getNativeWindowState', 'body'))
   assert.equal(state.focused, true, 'The native host menu requires a focused Wework window')
@@ -39,19 +39,38 @@ export async function verifyComputerUseHostMenu(control, record, timeoutMs) {
 
   // Focus runs before menu resolution. A nonexistent path exercises the crash
   // boundary without executing a product command or changing user data.
-  const menu = await callTool(record, 'invoke_menu', {
-    pid: record.pid,
-    window_id: window.window_id,
-    path: ['__wework_e2e_missing_menu__'],
-  })
-  if (!/invoke_menu: path segment 0.*not found/.test(menu.text)) {
+  const invoke = () =>
+    callTool(record, 'invoke_menu', {
+      pid: record.pid,
+      window_id: window.window_id,
+      path: ['__wework_e2e_missing_menu__'],
+    })
+  // Stored application access must not approve a menu with an unknown effect.
+  const confirm = async choice => {
+    const prompt = '[data-testid="computer-use-app-prompt"]'
+    await control.command('waitFor', prompt, { visible: true, text: 'invoke_menu', timeoutMs })
+    assert.equal(
+      Number(await control.command('getElementCount', '[data-testid="computer-use-app-always"]')),
+      0
+    )
+    if (choice === 'deny') await captureScreenshot(control, 'computer-use-confirm.png', prompt)
+    await control.command('nativePress', `[data-testid="computer-use-app-${choice}"]`, {
+      key: 'Enter',
+    })
+    await control.command('waitFor', prompt, { visible: false, timeoutMs })
+  }
+  await Promise.all([assert.rejects(invoke(), /App access declined by user/), confirm('deny')])
+  const [menu] = await Promise.all([invoke(), confirm('once')])
+  const missingMenu =
+    /^menu_path_unavailable: "__wework_e2e_missing_menu__" was not found in the menu bar\..*Nothing was done\.$/
+  if (!missingMenu.test(menu.text)) {
     console.error('[computer-use] Native menu focus diagnostics', {
       result: menu.text,
       hostState: JSON.parse(await control.command('getNativeWindowState', 'body')),
     })
   }
   assert.equal(menu.isError, true, 'The nonexistent menu unexpectedly succeeded')
-  assert.match(menu.text, /invoke_menu: path segment 0.*not found/)
+  assert.match(menu.text, missingMenu)
   await control.command('waitFor', '[data-testid="app-shell"]', { timeoutMs })
   const after = await callTool(record, 'list_windows', { pid: record.pid })
   assert.equal(after.isError, false, 'Computer use did not survive the host menu request')

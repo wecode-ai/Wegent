@@ -76,6 +76,10 @@ test("hides secondary status actions before hiding the model selector", () => {
       ?.getAttribute("data-low-priority-status-actions"),
   ).toBe("visible");
 
+  const status = container.querySelector('[data-testid="status-action"]');
+  setWidth(0);
+  expect(container.querySelector('[data-testid="status-action"]')).toBe(status);
+
   setWidth(639);
   expect(container.querySelector('[data-testid="status-action"]')).toBeNull();
   expect(
@@ -97,4 +101,38 @@ test("hides secondary status actions before hiding the model selector", () => {
       .querySelector('[data-testid="composer-toolbar"]')
       ?.getAttribute("data-low-priority-status-actions"),
   ).toBe("visible");
+});
+
+test("renders and cancels the Swarm mode pill when swarmModeActive is true", () => {
+  const onClearSwarmMode = vi.fn();
+  act(() =>
+    root.render(
+      <ComposerToolbar
+        translate={createCollaborationTranslator("zh-CN")}
+        canSend
+        models={[]}
+        selectedModel={null}
+        selectedModelOptions={{}}
+        isModelSelectionReady
+        onSelectModel={vi.fn()}
+        onSelectModelOption={vi.fn()}
+        onFileSelect={vi.fn()}
+        onSubmit={vi.fn()}
+        swarmModeActive
+        onClearSwarmMode={onClearSwarmMode}
+        renderModelSelector={() => null}
+      />,
+    ),
+  );
+
+  const pill = container.querySelector('[data-testid="swarm-mode-pill"]');
+  expect(pill).not.toBeNull();
+  expect(pill?.textContent).toContain("蜂群模式");
+
+  const cancel = container.querySelector<HTMLButtonElement>(
+    '[data-testid="cancel-swarm-mode-button"]',
+  );
+  expect(cancel).not.toBeNull();
+  act(() => cancel!.click());
+  expect(onClearSwarmMode).toHaveBeenCalledTimes(1);
 });

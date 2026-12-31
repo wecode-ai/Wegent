@@ -10,6 +10,7 @@
 //! (`capability_reference_service.py:99-156`), and the `Kind.id IN (...)` name
 //! matcher. Visibility and selection policy remain with the consuming domain.
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult, MysqlRow};
+use std::{collections::HashMap, sync::Arc};
 
 use wegent_backend_persistence::sql_support::{StatementArg, quote_sql_literal};
 
@@ -341,4 +342,66 @@ pub fn kind_by_id_statement() -> String {
 /// One kind row by id, using the refresh projection.
 pub async fn kind_by_id<M: Mysql>(mysql: &M, id: i64) -> MysqlResult<Option<KindRow>> {
     mysql.fetch_optional(kind_by_id_statement(), (id,)).await
+}
+
+pub type ScopedKindKey = (i64, String, String);
+pub type ScopedKinds = HashMap<ScopedKindKey, Arc<KindRow>>;
+
+/// Include the entire requested identity in the relation and projection:
+/// database collation matches must retain the caller's name/namespace bytes.
+fn scoped_kinds_statement(refs: &[ScopedKindKey], kind: &str, owner_only: bool) -> String {
+    // Source renders the lookup relation as text. Keep the literal types so
+    // MySQL can infer the derived table's column types and collations.
+    let relation = refs
+        .iter()
+        .map(|(owner, name, namespace)| {
+            format!(
+                "SELECT {owner} AS owner_id, {} AS name, {} AS namespace",
+                quote_sql_literal(name),
+                quote_sql_literal(namespace)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" UNION ALL ");
+    let kind = quote_sql_literal(kind);
+    let owner_filter = if owner_only {
+        " AND kinds.user_id = anon_1.owner_id"
+    } else {
+        ""
+    };
+    format!(
+        "SELECT anon_1.owner_id AS anon_1_owner_id, anon_1.name AS anon_1_name, \
+         anon_1.namespace AS anon_1_namespace, {KIND_COLUMNS} \n\
+         FROM ({relation}) AS anon_1 \n\
+         INNER JOIN kinds ON kinds.name = anon_1.name AND kinds.namespace = anon_1.namespace{owner_filter} \n\
+         WHERE kinds.kind = {kind} AND kinds.is_active IS true \n\
+         ORDER BY kinds.id"
+    )
+}
+
+/// Resolve direct Kinds with SQL collation matching and first-row precedence.
+pub async fn scoped_kinds(
+    kind: &str,
+    mysql: &impl Mysql,
+    refs: &[ScopedKindKey],
+    owner_only: bool,
+) -> MysqlResult<ScopedKinds> {
+    let mut resolved = HashMap::new();
+    // app.services.resource_lookup_queries.lookup_batches
+    for batch in refs.chunks(128) {
+        let rows = mysql
+            .fetch_all::<_, _, MysqlRow>(scoped_kinds_statement(batch, kind, owner_only), ())
+            .await?;
+        for row in rows {
+            let key = (
+                row.get_at::<i64>(0)?,
+                row.get_at::<String>(1)?,
+                row.get_at::<String>(2)?,
+            );
+            if let std::collections::hash_map::Entry::Vacant(entry) = resolved.entry(key) {
+                entry.insert(Arc::new(KindRow::from_mysql_row(row)?));
+            }
+        }
+    }
+    Ok(resolved)
 }

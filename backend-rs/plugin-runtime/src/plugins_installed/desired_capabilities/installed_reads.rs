@@ -17,8 +17,8 @@ pub(super) async fn installed_kind_rows<Q: MysqlExecutor>(
     query.fetch_all(&sql, ()).await
 }
 
-/// One `db.query(Kind).filter(user_id, kind, namespace='default', id IN ids)`
-/// read, with SQLAlchemy's empty-list guard.
+/// Only active installs need device release overrides. The tombstone pass
+/// reads owned inactive installs separately with installed_kind_rows_for_ids.
 pub(super) async fn dispatched_kind_rows<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
@@ -36,7 +36,7 @@ pub(super) async fn dispatched_kind_rows<Q: MysqlExecutor>(
         format!("kinds.id IN ({list})")
     };
     let sql = format!(
-        "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.user_id = {user_id} AND kinds.kind = '{kind}' AND kinds.namespace = 'default' AND {filter}"
+        "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.user_id = {user_id} AND kinds.kind = '{kind}' AND kinds.namespace = 'default' AND kinds.is_active=true AND {filter}"
     );
     query.fetch_all(sql, ()).await
 }

@@ -11,10 +11,7 @@ impl RuntimeWorkStore {
         self.change_index(
             |_| vec![key],
             |index| {
-                if index
-                    .deleted_archived_task_ids
-                    .contains_key(&link.local_task_id)
-                {
+                if index.has_current_tombstone(&link.local_task_id, current_time_ms()) {
                     return Ok(false);
                 }
                 if let Some(existing) = index.tasks.get(&link.local_task_id) {

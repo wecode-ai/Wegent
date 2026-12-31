@@ -23,6 +23,7 @@ pub(super) struct Command {
     turn: Option<String>,
     round: Option<String>,
     runner: Value,
+    pub(super) comment_event: bool,
     execution: Option<crate::issue_assignment::Manager>,
 }
 
@@ -100,6 +101,7 @@ async fn submit(
         )?,
         round: optional(&body, "round_id", 128)?,
         runner: body["runner_selection"].clone(),
+        comment_event: identity.as_ref().is_some_and(|v| v.manager_comment_event),
         execution: identity.as_ref().and_then(|v| {
             v.device_manager_execution_id
                 .map(|execution| crate::issue_assignment::Manager {
@@ -279,9 +281,10 @@ pub(super) async fn authorize_http(
                 &row,
                 issue,
                 (&conversation_device, runtime),
-                cmd.turn.as_deref().ok_or_else(denied)?,
+                (cmd.turn.as_deref().ok_or_else(denied)?, cmd.comment_event),
             ))
-            .await?,
+            .await?
+            .0,
         }),
         None => {
             crate::issue_assignment::require_dispatch_devices(

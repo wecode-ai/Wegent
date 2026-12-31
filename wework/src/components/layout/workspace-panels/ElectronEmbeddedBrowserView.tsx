@@ -4,6 +4,7 @@ import { useWindowEvent } from '@wegent/collaboration/dom-events'
 import { type EmbeddedBrowserAgentCursorEvent } from '@/lib/embedded-browser'
 import { BrowserAgentCursorIcon } from './BrowserAgentCursorIcon'
 import { createElectronEmbeddedBrowserViewPort } from './electronEmbeddedBrowserViewPort'
+import type { WebviewInputMode } from './electronEmbeddedBrowserHost'
 import { createBrowserAgentCursorPort, CURSOR_FADE_MS } from './browserAgentCursorPort'
 import { RightWorkspacePanelOpenContext } from './rightWorkspacePanelContext'
 
@@ -17,7 +18,7 @@ interface BrowserVisualRect {
 interface ElectronEmbeddedBrowserViewProps {
   active: boolean
   contentHidden?: boolean
-  interactionBlocked: boolean
+  inputMode: WebviewInputMode
   label: string
   transferFromLabel?: string
   visualRect: BrowserVisualRect | null
@@ -28,7 +29,7 @@ interface ElectronEmbeddedBrowserViewProps {
 export function ElectronEmbeddedBrowserView({
   active,
   contentHidden,
-  interactionBlocked,
+  inputMode,
   label,
   transferFromLabel,
   visualRect,
@@ -43,15 +44,15 @@ export function ElectronEmbeddedBrowserView({
     return port.bind(element, {
       active,
       contentHidden,
-      interactionBlocked,
+      inputMode,
       label,
       transferFromLabel,
       panelOpen,
       panelSlideOpen,
     })
   }
-  useWindowEvent('resize', port.measure)
-  useWindowEvent('scroll', port.measure, { capture: true })
+  useWindowEvent('resize', port.measure, { enabled: active })
+  useWindowEvent('scroll', port.measureOnScroll, { capture: true, enabled: active })
   return (
     <>
       <div

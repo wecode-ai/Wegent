@@ -1,3 +1,5 @@
+import { createQuestionReceipts } from './questionReceipts'
+import { dequal } from 'dequal'
 import {
   createQuestionIssueIndex,
   EMPTY_ISSUE_KEYS,
@@ -8,14 +10,8 @@ import { createRuntimeInteractionSettlements } from './runtimeInteractionSettlem
 import { createNativeInteractionReplies } from './nativeInteractionReplies'
 import { selectPendingRuntimeInteractions } from './runtimeInteractionsProjection'
 import { createRuntimeInteractionInboxState } from './runtimeInteractionInboxState'
-import type { SetStateAction } from 'react'
 import type { TFunction } from 'i18next'
-import {
-  isAsyncRequestUserInputPayload,
-  requestUserInputResponseText,
-  requestUserInputResponseAttachments,
-} from '@wegent/chat-core/runtime-user-input'
-import type { RequestUserInputResponse } from '@wegent/chat-core/runtime'
+import { requestUserInputResponseAttachments } from '@wegent/chat-core/runtime-user-input'
 import { isMainWindowFocused, subscribeMainWindowFocus } from '@/desktop/windowFocus'
 import { getDesktopWindowLabel, isElectronRuntime } from '@/lib/runtime-environment'
 import type { WorkspaceTabsContextValue } from '@/features/workspace-tabs/workspaceTabsContextValue'
@@ -28,7 +24,8 @@ import {
 } from './issueHumanInteractions'
 import { createIssueQuestionEnricher } from './enrichIssueQuestions'
 import {
-  interactionResponse,
+  interactionReplyTarget,
+  commandApprovalKey,
   interactionId,
   interactionSource,
   canReplyToInteraction,
@@ -47,12 +44,14 @@ import { readActiveNotificationPreferences } from './notificationPreferences'
 import { sendSystemNotification } from '@/features/workbench/runtimeTaskSystemNotifications'
 import { isPersonalStandInTask } from '@/features/workbench/runtimeTaskNotificationContent'
 import { weworkInteractionScheme } from './scheme'
-import { replyToInteractionProject } from './interactionProjectReply'
-import { prepareRuntimeQuestionResponse } from '@/features/workbench/useWorkbenchRuntimeMessaging'
-import { prepareRuntimeContinuationModel } from '@/features/workbench/runtimeContinuationModel'
-import { readInteractionTaskInventory } from './interactionTaskInventory'
+import { createInteractionDelivery } from './interactionDelivery'
+import { readInteractionTaskInventory, sameDiscoveryItems } from './interactionTaskInventory'
 import { logInteractionLoadFailure } from './interactionDiagnostics'
-import { interactionHistoryEntry, persistInteractionArchive } from './interactionArchive'
+import {
+  archiveClosedQuestions,
+  interactionHistoryEntry,
+  persistInteractionArchive,
+} from './interactionArchive'
 import type { useInteractionDrafts } from './useInteractionDrafts'
 import type { RuntimeTaskReminderItem } from '@/features/workbench/runtimeTaskReminders'
 import { isRuntimeConversationArchived } from '@/features/workbench/runtimeConversationCacheStore'
@@ -76,34 +75,16 @@ interface InteractionSourceOptions {
   retainedReply: ReturnType<typeof useInteractionDrafts>['retainedReply']
 }
 
-function discoveryTimestamp(value: RuntimeTaskReminderItem['task']['updatedAt']) {
-  return typeof value === 'number' && !Number.isFinite(value) ? null : (value ?? null)
+// Keep reply authority and workspace metadata without retaining sibling tasks across refreshes.
+function requestData(item: RuntimeInteraction): RuntimeInteraction {
+  const { task } = item
+  if (!task.workspace.tasks.length) return item
+  return { ...item, task: { ...task, workspace: { ...task.workspace, tasks: [] } } }
 }
 
-function sameDiscoveryItems(
-  previous: TaskSource['items'] | undefined,
-  next: TaskSource['items'] | undefined
-): boolean {
-  if (previous === next) return true
-  if (!previous || !next || previous.length !== next.length) return false
-  return previous.every((item, index) => {
-    const candidate = next[index]
-    if (item === candidate) return true
-    const turn = item.lifecycle?.turn
-    const candidateTurn = candidate.lifecycle?.turn
-    return (
-      item.key === candidate.key &&
-      (item.task.status ?? null) === (candidate.task.status ?? null) &&
-      (item.lifecycle?.interactionStatus ?? null) ===
-        (candidate.lifecycle?.interactionStatus ?? null) &&
-      (item.task.interactionStatus ?? null) === (candidate.task.interactionStatus ?? null) &&
-      discoveryTimestamp(item.task.updatedAt) === discoveryTimestamp(candidate.task.updatedAt) &&
-      (turn?.id ?? null) === (candidateTurn?.id ?? null) &&
-      (turn?.latestId ?? null) === (candidateTurn?.latestId ?? null) &&
-      (turn?.phase ?? null) === (candidateTurn?.phase ?? null)
-    )
-  })
-}
+const sameRequests = (previous: RuntimeInteraction[] | undefined, next: RuntimeInteraction[]) =>
+  previous?.length === next.length &&
+  next.every((item, index) => dequal(requestData(item), requestData(previous[index])))
 
 /** One account owns discovery, acceptance locks, cached questions and notification delivery. */
 export function createRuntimeInteractionsSource(
@@ -118,6 +99,7 @@ export function createRuntimeInteractionsSource(
   let stopInbox: (() => void) | undefined
   const cacheKey = `wework.interactions:${accountKey}:pending`
   const acceptancePrefix = `wework.interactions:${accountKey}:accepted:`
+  const receipts = createQuestionReceipts(acceptancePrefix)
   const historyKey = `wework.interactions:${accountKey}:history`
   let loaded: Record<string, RuntimeInteraction[]> = {}
   for (const item of cached) (loaded[item.task.key] ??= []).push(item)
@@ -125,10 +107,12 @@ export function createRuntimeInteractionsSource(
   let errors: Record<string, string> = {}
   let busy = new Set<string>()
   const inFlight = new Set<string>()
-  const clientIds = new Map<string, { answer: string; id: string }>()
+  const deliver = createInteractionDelivery()
   const successfulReads = new Map<string, { signature: string; readAt: number }>()
   let successfulReadApi = context.source?.services?.runtimeWorkApi
-  let fetching = false
+  let fetching: Promise<void> | undefined
+  let readEpoch = 0
+  let refreshQueued = false
   let inventoryDiscovered = false
   let reportedOfflineDevices = new Set<string>()
   let loading = false
@@ -142,83 +126,50 @@ export function createRuntimeInteractionsSource(
   const views = new Map<string, string>()
   const listeners = new Set<() => void>()
   const active = () => listeners.size > 0
-  const update = <T>(value: SetStateAction<T>, previous: T): T =>
-    typeof value === 'function' ? (value as (previous: T) => T)(previous) : value
-  const sameFields = <T>(previous: Record<string, T>, next: Record<string, T>) => {
-    const keys = Object.keys(next)
-    return (
-      keys.length === Object.keys(previous).length &&
-      keys.every(key => Object.hasOwn(previous, key) && previous[key] === next[key])
-    )
-  }
-  const setLoaded = (value: SetStateAction<typeof loaded>) => {
-    const next = update(value, loaded)
-    if (next === loaded || sameFields(loaded, next)) return
-    loaded = next
+  const setLoaded = (key: string, requests: RuntimeInteraction[]) => {
+    const next = requests.map(requestData)
+    if (dequal(loaded[key], next)) return
+    loaded = { ...loaded, [key]: next }
     publish()
   }
-  const setInventory = (value: SetStateAction<typeof inventory>) => {
-    const next = update(value, inventory)
-    if (!changed(inventory, next)) return
-    inventory = next
-    publish()
-  }
-  const setErrors = (value: SetStateAction<typeof errors>) => {
-    const next = update(value, errors)
-    if (next === errors || sameFields(errors, next)) return
+  const setErrors = (update: (value: typeof errors) => typeof errors) => {
+    const next = update(errors)
+    if (dequal(errors, next)) return
     errors = next
     publish()
   }
-  const setBusy = (value: SetStateAction<typeof busy>) => {
-    const next = update(value, busy)
-    busy = next
+  const setBusy = (value: Set<string>) => {
+    busy = value
     publish()
   }
-  const setLoading = (value: SetStateAction<typeof loading>) => {
-    const next = update(value, loading)
-    loading = next
+  const setLoading = (value: boolean) => {
+    loading = value
     publish()
   }
-  const setReplyNotice = (value: SetStateAction<typeof replyNotice>) => {
-    const next = update(value, replyNotice)
-    replyNotice = next
+  const setReplyNotice = (value: string | null) => {
+    replyNotice = value
     publish()
   }
-  const setHistory = (value: SetStateAction<typeof history>) => {
-    const next = update(value, history)
-    history = next
-    publish()
-  }
-  const setSubmitted = (value: SetStateAction<typeof submitted>) => {
-    const next = update(value, submitted)
-    submitted = next
-    publish()
-  }
-  const setNoticeIds = (value: SetStateAction<typeof noticeIds>) => {
-    const next = update(value, noticeIds)
+  const setNoticeIds = (update: (value: string[]) => string[]) => {
+    const next = update(noticeIds)
     if (next === noticeIds) return
     noticeIds = next
     publish()
   }
-  const setFocused = (value: SetStateAction<typeof focused>) => {
-    const next = update(value, focused)
+  const setFocused = (next: boolean) => {
     if (next === focused) return
     focused = next
     publish()
   }
-  const setPreferences = (value: SetStateAction<typeof preferences>) => {
-    const next = update(value, preferences)
+  const setPreferences = (next: typeof preferences) => {
     if (next === preferences) return
     preferences = next
     publish()
   }
-
   const registerView = (owner: string, id: string | null) => {
-    if (id) {
-      views.set(owner, id)
-    } else views.delete(owner)
+    if (id) views.set(owner, id)
+    else views.delete(owner)
   }
-
   const archive = async (
     item: RuntimeInteraction | InteractionHistory,
     answeredAt = 'task' in item ? item.createdAt : item.answeredAt,
@@ -231,14 +182,13 @@ export function createRuntimeInteractionsSource(
         ...(resolvedIssueQuestion ? { resolvedIssueQuestion } : {}),
       },
       next => {
-        if (active()) {
-          setHistory(next)
-          if (resolvedIssueQuestion && submitted.has(item.id)) {
-            submitted = new Set(submitted)
-            submitted.delete(item.id)
-            setSubmitted(submitted)
-          }
-        }
+        if (!active()) return
+        if (resolvedIssueQuestion && submitted.has(item.id)) {
+          submitted = new Set(submitted)
+          submitted.delete(item.id)
+        } else if (dequal(history, next)) return
+        history = next
+        publish()
       }
     )
   }
@@ -252,15 +202,34 @@ export function createRuntimeInteractionsSource(
       : Promise.resolve()
   }
 
-  const refresh = async (force = true) => {
+  const refresh = (force = true) => {
+    if (fetching && (!force || refreshQueued)) return fetching
+    const epoch = readEpoch
+    const start = () => {
+      if (epoch !== readEpoch) return Promise.resolve()
+      refreshQueued = false
+      return read(force, epoch).finally(() => {
+        if (epoch !== readEpoch || refreshQueued) return
+        fetching = undefined
+        if (loading) setLoading(false)
+      })
+    }
+    // Queue one explicit refresh behind a read or the parent subscription in this React commit.
+    refreshQueued = Boolean(fetching) || (force && !active())
+    fetching = refreshQueued ? Promise.resolve(fetching).then(start, start) : start()
+    if (force && !loading) setLoading(true)
+    return fetching
+  }
+  const read = async (force: boolean, epoch: number) => {
     if (!active()) return
     const current = context.source
     const api = current?.services?.runtimeWorkApi
-    if (fetching) return
+    const attached = () =>
+      active() && epoch === readEpoch && context.source?.services?.runtimeWorkApi === api
     if (!api) {
       if (force) {
         await issueDiscovery.refresh()
-        await Promise.all(issueDiscovery.resolved.map(archiveResolved))
+        if (attached()) await Promise.all(issueDiscovery.resolved.map(archiveResolved))
       } else await issueDiscovery.discover()
       return
     }
@@ -269,10 +238,7 @@ export function createRuntimeInteractionsSource(
       successfulReadApi = api
       inventoryDiscovered = false
     }
-    fetching = true
-    // Keep the visible loading state for initial discovery and explicit refresh.
-    const showLoading = force || !inventoryDiscovered
-    if (showLoading) setLoading(true)
+    if (!inventoryDiscovered && !loading) setLoading(true)
     let stage = 'inventory'
     const diagnosticTimer =
       import.meta.env.VITE_WEWORK_E2E === 'true'
@@ -289,11 +255,13 @@ export function createRuntimeInteractionsSource(
         : undefined
     try {
       if (force) await Promise.all(issueDiscovery.resolved.map(archiveResolved))
+      if (!attached()) return
       const discovered = await readInteractionTaskInventory(current)
-      if (!active() || context.source?.services?.runtimeWorkApi !== api) return
+      if (!attached()) return
       inventoryDiscovered = true
       if (force) await issueDiscovery.refresh()
       else await issueDiscovery.discover(discovered.localIssueQuestionsPending)
+      if (!attached()) return
       const retained = inventory.filter(
         item => !discovered.refreshedDevices.has(item.address.deviceId)
       )
@@ -305,7 +273,8 @@ export function createRuntimeInteractionsSource(
           .map(item => item.key)
       )
       const currentItems = current.items.filter(item => !archivedKeys.has(item.key))
-      const nextInventory = [
+      // Recheck expiration and cross-window markers once even when every transcript is identical.
+      inventory = [
         ...new Map([...retained, ...discovered.items].map(item => [item.key, item])).values(),
       ].filter(
         item =>
@@ -313,11 +282,11 @@ export function createRuntimeInteractionsSource(
           !archivedKeys.has(item.key) &&
           !isRuntimeConversationArchived(item.address)
       )
-      setInventory(nextInventory)
+      publish()
       const failedInventoryDevices = [...discovered.failedDevices].filter(
         deviceId =>
           discovered.failedRequests.has(deviceId) ||
-          nextInventory.some(item => item.address.deviceId === deviceId) ||
+          inventory.some(item => item.address.deviceId === deviceId) ||
           currentItems.some(
             item => item.address.deviceId === deviceId && item.task.interactionStatus
           ) ||
@@ -336,7 +305,7 @@ export function createRuntimeInteractionsSource(
       }
       reportedOfflineDevices = offlineDevices
       // Current sources own membership; cached questions must not resurrect archived tasks.
-      const candidates = new Map([...currentItems, ...nextInventory].map(item => [item.key, item]))
+      const candidates = new Map([...currentItems, ...inventory].map(item => [item.key, item]))
       const removedErrorKeys = new Set<string>()
       for (const [key, requests] of Object.entries(loaded)) {
         if (candidates.has(key)) continue
@@ -344,9 +313,10 @@ export function createRuntimeInteractionsSource(
         for (const request of requests) removedErrorKeys.add(request.id)
         successfulReads.delete(key)
       }
-      setLoaded(value =>
-        Object.fromEntries(Object.entries(value).filter(([key]) => candidates.has(key)))
-      )
+      if (removedErrorKeys.size) {
+        loaded = Object.fromEntries(Object.entries(loaded).filter(([key]) => candidates.has(key)))
+        publish()
+      }
       setErrors(value => {
         const next = Object.fromEntries(
           Object.entries(value).filter(
@@ -370,7 +340,7 @@ export function createRuntimeInteractionsSource(
           loaded[item.key]?.some(request => !request.answered)
       )
       // Limit concurrent history reads without blocking unrelated tasks on one failure.
-      const enrichQuestions = createIssueQuestionEnricher(
+      const issueQuestions = createIssueQuestionEnricher(
         current.services,
         current.userId,
         () => issueDiscovery.items
@@ -378,7 +348,7 @@ export function createRuntimeInteractionsSource(
       let index = 0
       await Promise.all(
         Array.from({ length: Math.min(4, items.length) }, async () => {
-          while (index < items.length) {
+          while (index < items.length && attached()) {
             const item = items[index++]
             if (
               discovered.failedDevices.has(item.address.deviceId) ||
@@ -409,53 +379,63 @@ export function createRuntimeInteractionsSource(
             let operation: 'transcript' | 'archive' = 'transcript'
             try {
               stage = `transcript:${item.address.taskId}`
-              const requests = await enrichQuestions(await readRuntimeInteractions(item, api))
-              if (!active() || context.source?.services?.runtimeWorkApi !== api) return
-              successfulReads.set(item.key, {
-                signature: readSignature,
-                readAt: Date.now(),
-              })
-              setLoaded(value => ({ ...value, [item.key]: requests }))
-              setErrors(value => {
-                const next = { ...value }
-                delete next[item.key]
-                return next
-              })
-              for (const answered of requests.filter(request => request.answered)) {
-                operation = 'archive'
+              const requests = await issueQuestions.enrichAll(
+                await readRuntimeInteractions(item, api, current)
+              )
+              if (!attached()) return
+              successfulReads.set(item.key, { signature: readSignature, readAt: Date.now() })
+              setLoaded(item.key, requests)
+              if (Object.hasOwn(errors, item.key)) {
+                errors = { ...errors }
+                delete errors[item.key]
+                publish()
+              }
+              operation = 'archive'
+              if (requests.some(request => request.issueClosure))
+                await archiveClosedQuestions(requests, {
+                  historyKey,
+                  acceptancePrefix,
+                  isHandled,
+                  retainDraft: context.retainDraft,
+                  commit: (next, ids) => {
+                    if (!attached()) return
+                    history = next
+                    markHandled(ids)
+                  },
+                })
+              for (const answered of requests.filter(
+                request => request.answered && !request.issueClosure
+              )) {
                 stage = `archive:${answered.requestKey}`
                 await context.retainDraft(interactionHistoryEntry(answered, answered.createdAt))
                 await archive(answered)
+                receipts.receive(answered.id)
                 if (!readInteractionDismissal(acceptancePrefix + answered.id))
                   localStorage.removeItem(acceptancePrefix + answered.id)
               }
             } catch (error) {
+              if (!attached()) return
               successfulReads.delete(item.key)
-              if (!active()) return
               logInteractionLoadFailure(operation, error, {
                 deviceId: item.address.deviceId,
                 taskId: item.address.taskId,
               })
               setErrors(value => ({ ...value, [item.key]: context.t('interactions.load_failed') }))
-              if (item.lifecycle?.interactionStatus ?? item.task.interactionStatus) {
-                setLoaded(value =>
-                  value[item.key]?.length
-                    ? value
-                    : {
-                        ...value,
-                        [item.key]: [
-                          {
-                            id: interactionId(item, 'unavailable'),
-                            requestKey: 'unavailable',
-                            task: item,
-                            payload: { kind: 'request_user_input' },
-                            question: context.t('interactions.needs_reply'),
-                            createdAt: new Date(item.task.updatedAt ?? 0).getTime() || 0,
-                            answered: false,
-                          },
-                        ],
-                      }
-                )
+              if (
+                !loaded[item.key]?.length &&
+                (item.lifecycle?.interactionStatus ?? item.task.interactionStatus)
+              ) {
+                setLoaded(item.key, [
+                  {
+                    id: interactionId(item, 'unavailable'),
+                    requestKey: 'unavailable',
+                    task: item,
+                    payload: { kind: 'request_user_input' },
+                    question: context.t('interactions.needs_reply'),
+                    createdAt: new Date(item.task.updatedAt ?? 0).getTime() || 0,
+                    answered: false,
+                  },
+                ])
               }
             }
           }
@@ -463,8 +443,6 @@ export function createRuntimeInteractionsSource(
       )
     } finally {
       window.clearTimeout(diagnosticTimer)
-      fetching = false
-      if (loading && active()) setLoading(false)
     }
   }
 
@@ -484,29 +462,34 @@ export function createRuntimeInteractionsSource(
           : id)
     )
 
-  const clearReplyDraft = (id: string) => {
-    context.setDraft(id, '')
-    setErrors(current => {
-      const next = { ...current }
-      delete next[id]
-      return next
-    })
+  const markHandled = (handled: string | Set<string>) => {
+    const ids = typeof handled === 'string' ? new Set([handled]) : handled
+    submitted = new Set(submitted)
+    let nextErrors = errors
+    for (const id of ids) {
+      submitted.add(id)
+      if (errors[id]) {
+        if (nextErrors === errors) nextErrors = { ...errors }
+        delete nextErrors[id]
+      }
+    }
+    errors = nextErrors
+    noticeIds = noticeIds.filter(value => !ids.has(value))
+    publish()
   }
 
-  const markHandled = (id: string) => {
-    submitted = new Set(submitted).add(id)
-    setSubmitted(submitted)
-    setNoticeIds(current => current.filter(value => value !== id))
+  const settle = async (item: RuntimeInteraction) => {
+    if (item.issueClosure && isHandled(item.id)) return
+    const at = item.issueClosure?.at ?? Date.now()
+    await context.retainDraft(interactionHistoryEntry(item, at))
+    await archive(item, at)
+    receipts.accept(item.id)
+    // A task answer settles the question, not another sender's unsent text.
+    if (active()) markHandled(item.id)
   }
 
   const settleFromConversation = (item: RuntimeInteraction) =>
-    navigator.locks.request(historyKey + ':' + item.id, async () => {
-      await context.retainDraft(interactionHistoryEntry(item, Date.now()))
-      await archive(item, Date.now())
-      saveInteractionState(acceptancePrefix + item.id, true)
-      // A task answer settles the question, not another sender's unsent text.
-      if (active()) markHandled(item.id)
-    })
+    navigator.locks.request(historyKey + ':' + item.id, () => settle(item))
 
   const dismiss = async (item: RuntimeInteraction | InteractionHistory) => {
     if (!active()) return
@@ -516,6 +499,8 @@ export function createRuntimeInteractionsSource(
     try {
       await navigator.locks.request(historyKey + ':' + item.id, async () => {
         const handledAt = Date.now()
+        const keepDraft = 'task' in item && interactionSource(item) === 'stand_in'
+        if (keepDraft) await context.retainDraft(interactionHistoryEntry(item, handledAt))
         const questionIdentity =
           'task' in item ? issueQuestionIdentity(item) : item.dismissedQuestionIdentity
         const handoff =
@@ -547,7 +532,7 @@ export function createRuntimeInteractionsSource(
         }
         if (!active()) return
         markHandled(item.id)
-        clearReplyDraft(item.id)
+        if (!keepDraft) context.setDraft(item.id, '')
       })
     } finally {
       inFlight.delete(item.id)
@@ -555,17 +540,10 @@ export function createRuntimeInteractionsSource(
     }
   }
 
-  const respond = async (
-    item: RuntimeInteraction,
-    answer: string,
-    options?: {
-      clientMessageId?: string
-      send?: () => Promise<boolean>
-      response?: RequestUserInputResponse
-    }
-  ): Promise<boolean> => {
-    if (!active()) return false
-    const api = context.source?.services?.runtimeWorkApi
+  const respond: RuntimeInteractionsValue['respond'] = async (item, answer, options) => {
+    const source = context.source
+    if (!active() || !source?.services) return false
+    const api = source.services.runtimeWorkApi
     if (
       (!api && !item.sharedRequest) ||
       (!answer.trim() &&
@@ -585,21 +563,27 @@ export function createRuntimeInteractionsSource(
         await context.retainDraft(interactionHistoryEntry(item, Date.now())).catch(console.error)
         return false
       }
-      if (item.sharedRequest) {
-        const services = context.source?.services
-        if (!services) return false
-        if (options?.send) {
-          if (!(await options.send())) throw new Error(context.t('interactions.failed'))
-        } else {
-          await replyToInteractionProject(
-            item,
-            answer,
-            options?.clientMessageId ?? crypto.randomUUID(),
-            services,
-            context.t('interactions.failed'),
-            options?.response ? requestUserInputResponseAttachments(options.response) : []
+      const delivery = {
+        item,
+        answer,
+        options,
+        source,
+        t: context.t,
+        inbox: () => issueDiscovery.items,
+        active: () => {
+          if (!active() || context.source?.services?.runtimeWorkApi !== api) return false
+          if (interactionReplyTarget(item) !== 'owner') return true
+          const pending = pendingById.get(item.id)
+          return Boolean(
+            context.source?.services === source.services &&
+            context.source?.userId === source.userId &&
+            pending &&
+            interactionReplyTarget(pending) === 'owner'
           )
-        }
+        },
+      }
+      if (item.sharedRequest) {
+        if ((await deliver(delivery)) !== 'sent') return false
         await issueDiscovery.refresh()
         void refresh()
         context.setDraft(item.id, '')
@@ -607,7 +591,7 @@ export function createRuntimeInteractionsSource(
       }
       if (!api) return false
       return await navigator.locks.request(historyKey + ':' + item.id, async () => {
-        if (!active() || context.source?.services?.runtimeWorkApi !== api) return false
+        if (!delivery.active()) return false
         if (confirmedResolved()) {
           await context.retainDraft(interactionHistoryEntry(item, Date.now())).catch(console.error)
           return false
@@ -621,87 +605,23 @@ export function createRuntimeInteractionsSource(
           )
         ) {
           submitted = new Set(submitted).add(item.id)
-          setSubmitted(submitted)
+          publish()
           await context.retainDraft(interactionHistoryEntry(item, Date.now())).catch(console.error)
           return false
         }
-        // Revalidate the exact request before answering; old notifications are not authority.
-        const live = (await readRuntimeInteractions(item.task, api)).find(
-          row => row.id === item.id && !row.answered
-        )
-        if (
-          !live ||
-          !canReplyToInteraction(live) ||
-          (live.payload.expiresAtUnixMs && live.payload.expiresAtUnixMs <= Date.now())
-        )
-          throw new Error(context.t('interactions.expired'))
-        if (!active() || context.source?.services?.runtimeWorkApi !== api) return false
-        const asyncInput = isAsyncRequestUserInputPayload(live.payload)
-        const originalResponse = {
-          ...(options?.response ??
-            interactionResponse(live.payload, {
-              [live.payload.questions![0].id!]: { answers: [answer] },
-            })),
-          ...(asyncInput ? { delivery: 'async' as const } : {}),
+        const result = await deliver(delivery)
+        if (result !== 'sent') {
+          if (result !== 'inactive') await settle(result.settled)
+          return false
         }
-        const response = live.project
-          ? originalResponse
-          : await prepareRuntimeQuestionResponse(
-              originalResponse,
-              live.task.address.deviceId,
-              context.source?.devices ?? [],
-              context.source?.services?.attachmentApi?.uploadLocalAttachmentToCloud
-            )
-        if (!active() || context.source?.services?.runtimeWorkApi !== api) return false
-        const previousClient = clientIds.get(item.id)
-        const id =
-          options?.clientMessageId ??
-          (previousClient?.answer === answer ? previousClient.id : crypto.randomUUID())
-        clientIds.set(item.id, { answer, id })
-        const message = requestUserInputResponseText(response)
-        const attachments = requestUserInputResponseAttachments(response)
-        const runtimePayload =
-          !options?.send && !live.project
-            ? await prepareRuntimeContinuationModel(
-                {
-                  address: live.task.address,
-                  message,
-                  ...(attachments.length ? { attachments } : {}),
-                  ...(asyncInput ? { queueIfBusy: true } : {}),
-                  requestUserInputResponse: response,
-                  clientUserMessageId: id,
-                },
-                {
-                  projects: [],
-                  chats: [{ ...live.task.workspace, tasks: [live.task.task] }],
-                  totalTasks: 1,
-                },
-                () => api.listRuntimeWork()
-              )
-            : undefined
-        if (!active() || context.source?.services?.runtimeWorkApi !== api) return false
-        const result = options?.send
-          ? { accepted: await options.send(), error: undefined }
-          : live.project
-            ? await replyToInteractionProject(
-                live,
-                message,
-                id,
-                context.source!.services!,
-                context.t('interactions.failed'),
-                attachments
-              ).then(() => ({ accepted: true, error: undefined }))
-            : await api.sendRuntimeMessage(runtimePayload!)
-        const accepted = result.accepted ?? ('success' in result && result.success)
-        if (!accepted) throw new Error(result.error || context.t('notifications.failed'))
-        saveInteractionState(acceptancePrefix + item.id, true)
+        receipts.accept(item.id)
         // Delivery is already accepted. Archive failure must never reclassify it as unsent.
         await archive(item, Date.now()).catch(error =>
           logInteractionLoadFailure('archive', error, item.task.address)
         )
         if (!active()) return true
         markHandled(item.id)
-        clearReplyDraft(item.id)
+        context.setDraft(item.id, '')
         setReplyNotice(context.t('interactions.reply_success'))
         // Refresh failure must never turn an accepted answer into a failed send.
         void context.source?.refresh?.().catch(console.error)
@@ -738,9 +658,7 @@ export function createRuntimeInteractionsSource(
 
   const isHandled = (id: string) =>
     submitted.has(id) || localStorage.getItem(acceptancePrefix + id) !== null
-
   const isBusy = (id: string) => inFlight.has(id)
-
   const dismissNotice = () => setNoticeIds(current => current.filter(id => id !== notice?.id))
 
   const computePending = (onPending: (item: RuntimeInteraction) => void) =>
@@ -806,19 +724,22 @@ export function createRuntimeInteractionsSource(
   const handleStorage = (event: StorageEvent) => {
     if (!active()) return
     if (event.key?.startsWith(acceptancePrefix) && event.newValue !== null) {
-      submitted = new Set(submitted).add(event.key.slice(acceptancePrefix.length))
-      setSubmitted(submitted)
+      const id = event.key.slice(acceptancePrefix.length)
+      if (event.newValue === 'true') receipts.receive(id)
+      if (submitted.has(id)) return
+      submitted = new Set(submitted).add(id)
+      publish()
       return
     }
     if (event.key !== historyKey) return
     const next = readInteractionHistory(historyKey)
-    setHistory(next)
+    history = next
     const qualified = new Set(next.filter(item => item.resolvedIssueQuestion).map(item => item.id))
     submitted = new Set([
       ...[...submitted].filter(id => !qualified.has(id)),
       ...next.filter(item => !item.resolvedIssueQuestion).map(item => item.id),
     ])
-    setSubmitted(submitted)
+    publish()
   }
 
   const collectQuestionIssues = createQuestionIssueIndex()
@@ -826,17 +747,6 @@ export function createRuntimeInteractionsSource(
   let pending: RuntimeInteraction[] = []
   let pendingById = new Map<string, RuntimeInteraction>()
   let pendingCommandApprovals = new Map<string, RuntimeInteraction>()
-  const commandApprovalKey = (
-    address: RuntimeInteraction['task']['address'],
-    project?: RuntimeInteraction['project']
-  ) =>
-    JSON.stringify([
-      address.deviceId,
-      address.taskId,
-      project?.store,
-      project?.projectId,
-      project?.issueId,
-    ])
   const findCommandApproval: NonNullable<RuntimeInteractionsValue['pendingCommandApproval']> = (
     address,
     project
@@ -909,13 +819,13 @@ export function createRuntimeInteractionsSource(
         if (!first || item.createdAt > first.createdAt) approvals.set(key, item)
       })
       questionIssues = questionIndex.finish()
-      if (changed(pending, next)) {
+      if (!sameRequests(pending, next)) {
         pending = next
         pendingById = byId
-      }
-      if (approvals.size !== pendingCommandApprovals.size || commandApprovalsChanged(approvals)) {
-        pendingCommandApprovals = approvals
-        pendingCommandApproval = (address, project) => findCommandApproval(address, project)
+        if (approvals.size !== pendingCommandApprovals.size || commandApprovalsChanged(approvals)) {
+          pendingCommandApprovals = approvals
+          pendingCommandApproval = (address, project) => findCommandApproval(address, project)
+        }
       }
     }
     const nextNativeInputs = [loaded, issueDiscovery.items]
@@ -1001,6 +911,11 @@ export function createRuntimeInteractionsSource(
     }
   }
   const stop = () => {
+    readEpoch++
+    fetching = undefined
+    refreshQueued = false
+    if (loading) setLoading(false)
+    pendingInputs = []
     nativeReplies.disconnect()
     settlements.disconnect()
     stopInbox?.()
@@ -1065,6 +980,7 @@ export function createRuntimeInteractionsSource(
       observation = { options: next, binding }
       return binding
     },
+    observeQuestionReceipts: receipts.observe,
     handleStorage,
     refreshPreferences: () => setPreferences(readActiveNotificationPreferences()),
     clearReplyNotice: () => setReplyNotice(null),

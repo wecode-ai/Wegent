@@ -8,6 +8,7 @@ import type { RuntimeWorkListResponse } from '@/types/api'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 
 import { RuntimeInteractionsProvider } from './RuntimeInteractionsProvider'
+import { createRuntimeInteractionsSource } from './runtimeInteractionsSource'
 import { useRuntimeInteractions } from './RuntimeInteractionsContext'
 import { createIssueHumanInteractionSource } from './issueHumanInteractionSource'
 
@@ -15,14 +16,221 @@ import {
   ConversationTranslationProvider,
   RequestUserInputCard,
 } from '@wegent/collaboration/conversation'
-import { canReplyToInteraction } from './runtimeInteractions'
+import { canReplyToInteraction, interactionReplyTarget } from './runtimeInteractions'
 
 import {
   interactionQuestion,
   interactionTask,
   interactionTranscript,
 } from './runtimeInteractions.fixtures'
+
+function observeInbox(services: object) {
+  const options = {
+    source: { items: [], services },
+    tabs: harness.tabs,
+    t: harness.t,
+  } as unknown as Parameters<typeof createRuntimeInteractionsSource>[2]
+  return createRuntimeInteractionsSource('test:1', [], options).observe(options)
+}
+
+function workspaceWork(ids: string[]): RuntimeWorkListResponse {
+  const tasks = ids.map(taskId => ({ ...interactionTask.task, taskId }))
+  return { projects: [], chats: [{ ...interactionTask.workspace, tasks }], totalTasks: ids.length }
+}
+
 describe('unified human response', () => {
+  it('retains only the originating task for each native request', async () => {
+    const response = interactionTranscript()
+    response.messages[0].createdAt = '2026-10-29T00:00:00Z'
+    const ids = ['first']
+    const listRuntimeWork = async () => workspaceWork(ids)
+    const binding = observeInbox({
+      runtimeWorkApi: { listRuntimeWork, getRuntimeTranscript: async () => response },
+    })
+    const stop = binding.subscribe(vi.fn())
+    try {
+      await binding.getSnapshot().value.refresh()
+      ids.push('second')
+      await binding.getSnapshot().value.refresh()
+      const { nativeItems } = binding.getSnapshot()
+      expect(nativeItems.map(item => item.task.task.taskId)).toEqual(ids)
+      const summaries = nativeItems.flatMap(({ task }) => [task.task, ...task.workspace.tasks])
+      expect(new Set(summaries).size).toBe(ids.length)
+    } finally {
+      stop()
+    }
+  })
+
+  it('waits for a refresh queued behind a poll before leaving an empty inbox', async ({
+    onTestFinished,
+  }) => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    onTestFinished(() => vi.useRealTimers())
+    view(undefined, undefined, true, undefined, true, false, 'board')
+    await waitFor(() => expect(context!.pending).toHaveLength(1))
+    const poll = Promise.withResolvers<RuntimeWorkListResponse>()
+    const manual = Promise.withResolvers<RuntimeWorkListResponse>()
+    harness.list.mockReturnValueOnce(poll.promise).mockReturnValueOnce(manual.promise)
+    await act(() => vi.advanceTimersByTimeAsync(5_000))
+    expect(context!.loading).toBe(false)
+    let refresh!: Promise<void>
+    act(() => {
+      refresh = context!.refresh()
+    })
+    await act(() => context!.dismiss(context!.pending[0]))
+    expect(context!.pending).toHaveLength(0)
+    expect(context!.loading).toBe(true)
+    expect(harness.tabs.selectTab).not.toHaveBeenCalled()
+    const empty = { projects: [], chats: [], totalTasks: 0 }
+    await act(async () => {
+      poll.resolve(empty)
+      await poll.promise
+    })
+    expect(context!.loading).toBe(true)
+    expect(harness.tabs.selectTab).not.toHaveBeenCalled()
+    harness.transcript.mockResolvedValue(
+      interactionTranscript({ ...interactionQuestion, itemId: 'later' })
+    )
+    await act(async () => {
+      manual.resolve(empty)
+      await refresh
+    })
+    expect(context!.loading).toBe(false)
+    expect(context!.pending.map(item => item.payload.itemId)).toEqual(['later'])
+    expect(harness.tabs.selectTab).not.toHaveBeenCalled()
+  })
+
+  it('releases failed and detached refreshes without a runtime API', async () => {
+    const stale = Promise.withResolvers<{ items: [] }>()
+    const inbox = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockReturnValueOnce(stale.promise)
+      .mockResolvedValue({ items: [] })
+    const binding = observeInbox({ localIssueHumanRequestsApi: { inbox } })
+    const current = () => binding.getSnapshot().value
+    const stop = binding.subscribe(vi.fn())
+    const failed = current().refresh()
+    expect(current().loading).toBe(true)
+    await failed
+    expect(current().errors['issue:local']).toBe('offline')
+    expect(current().loading).toBe(false)
+    const old = current().refresh()
+    const queued = current().refresh()
+    await waitFor(() => expect(inbox).toHaveBeenCalledTimes(2))
+    stop()
+    await Promise.resolve()
+    expect(current().loading).toBe(false)
+    const next = binding.subscribe(vi.fn())
+    try {
+      await current().refresh()
+      expect(current().loading).toBe(false)
+      expect(current().errors).toEqual({})
+      stale.resolve({ items: [] })
+      await Promise.all([old, queued])
+      expect(current().loading).toBe(false)
+      expect(current().errors).toEqual({})
+    } finally {
+      next()
+    }
+  })
+
+  it('keeps unchanged requests stable while publishing changed replies independently', async () => {
+    const transcript = interactionTranscript()
+    transcript.messages[0].createdAt = '2026-10-29T00:00:00Z'
+    const updated = interactionTranscript({ ...interactionQuestion, itemId: 'new-request' })
+    harness.list.mockImplementation(async () => workspaceWork(['first', 'second']))
+    view(undefined, undefined, false, undefined, false)
+    harness.transcript.mockResolvedValue(transcript)
+    await waitFor(() => expect(context!.pending).toHaveLength(2))
+    const initial = context!.pending
+    await act(() => context!.refresh())
+    expect(context!.pending).toBe(initial)
+    const held = Promise.withResolvers<typeof transcript>()
+    harness.transcript.mockImplementation(({ taskId }) =>
+      taskId === 'first' ? held.promise : Promise.resolve(updated)
+    )
+    let refresh!: Promise<void>
+    act(() => {
+      refresh = context!.refresh()
+    })
+    await waitFor(() =>
+      expect(context!.pending.some(item => item.payload.itemId === 'new-request')).toBe(true)
+    )
+    expect(context!.loading).toBe(true)
+    await act(async () => {
+      held.resolve(transcript)
+      await refresh
+    })
+    const first = context!.pending.find(item => item.task.address.taskId === 'first')!
+    localStorage.setItem(`wework.interactions:test:1:accepted:${first.id}`, 'true')
+    await act(() => context!.refresh())
+    expect(context!.pending.map(item => item.task.address.taskId)).toEqual(['second'])
+  })
+
+  it('keeps a reopened inbox visible when its last request cleared while hidden', async () => {
+    const { taskSource, rerenderSource } = view(
+      undefined,
+      undefined,
+      true,
+      undefined,
+      true,
+      false,
+      'board'
+    )
+    await waitFor(() => expect(context!.pending).toHaveLength(1))
+    rerenderSource(taskSource, undefined, true)
+    await act(async () => {
+      expect(await context!.respond(context!.pending[0], 'keep')).toBe(true)
+    })
+    expect(context!.pending).toHaveLength(0)
+    rerenderSource(taskSource)
+    await screen.findByTestId('interactions-empty')
+    await act(async () => {
+      await context!.refresh()
+    })
+    expect(harness.tabs.selectTab).not.toHaveBeenCalled()
+  })
+
+  it('returns to the previous tab after the last answer without a returnTo parameter', async () => {
+    const { taskSource, rerenderSource } = view(
+      undefined,
+      undefined,
+      true,
+      undefined,
+      true,
+      false,
+      'board'
+    )
+    rerenderSource({
+      ...taskSource,
+      userId: 1,
+      services: {
+        ...taskSource.services,
+        projectSpaceApis: {
+          cloud: {
+            listMyWork: async () => {
+              throw new Error('offline')
+            },
+          },
+        },
+      } as unknown as WorkbenchServices,
+    })
+    await waitFor(() => expect(context!.projectIssues?.errors.backend).toBe('offline'))
+    await waitFor(() => expect(context!.pending).toHaveLength(1))
+    harness.send.mockResolvedValueOnce({ accepted: false, error: 'rejected' })
+    await act(async () => {
+      expect(await context!.respond(context!.pending[0], 'keep')).toBe(false)
+    })
+    expect(context!.pending).toHaveLength(1)
+    expect(harness.tabs.selectTab).not.toHaveBeenCalled()
+    await act(async () => {
+      expect(await context!.respond(context!.pending[0], 'keep')).toBe(true)
+    })
+    await waitFor(() => expect(harness.tabs.selectTab).toHaveBeenCalledWith('board'))
+    expect(harness.tabs.selectTab).toHaveBeenCalledTimes(1)
+  })
+
   it('only republishes filtered Issues when the visible work changes', async () => {
     const { taskSource, rerenderSource } = view(undefined, undefined, true, undefined, false)
     let questionIds: string[] = []
@@ -273,7 +481,7 @@ describe('unified human response', () => {
   )
 
   it('rejects a stale response without discarding its unsent text after its acceptance marker has been cleaned', async () => {
-    view()
+    const first = view()
     await waitFor(() => expect(context!.pending).toHaveLength(1))
     const item = context!.pending[0]
     await act(async () => {
@@ -290,7 +498,53 @@ describe('unified human response', () => {
     expect(context!.errors).toEqual({})
     expect(context!.drafts[item.id]).toBe('stale second answer')
     expect(context!.replyDrafts).toEqual([expect.objectContaining({ text: 'stale second answer' })])
+    expect(screen.queryByTestId('interaction-unsent-text')).toBeNull()
+    fireEvent.click(screen.getByTestId('interactions-history'))
+    expect(screen.getAllByTestId('interaction-list-item')).toHaveLength(1)
     expect(screen.getByTestId('interaction-unsent-text')).toHaveValue('stale second answer')
+
+    // The draft must still be reachable when its question falls outside the last 100 entries.
+    const entry = context!.replyDrafts[0].interaction
+    first.unmount()
+    const key = 'wework.interactions:test:1:drafts'
+    localStorage.setItem(
+      key,
+      JSON.stringify({
+        ...JSON.parse(localStorage.getItem(key)!),
+        middle: {
+          text: 'newer draft',
+          interaction: { ...entry, id: 'middle', answeredAt: entry.answeredAt + 1 },
+          nativeReplyIds: [],
+        },
+      })
+    )
+    localStorage.setItem(
+      'wework.interactions:test:1:history',
+      JSON.stringify(
+        Array.from({ length: 100 }, (_, i) => ({
+          ...entry,
+          id: `newer-${i}`,
+          answeredAt: entry.answeredAt + i + 2,
+        }))
+      )
+    )
+    view(undefined, undefined, true, undefined, false)
+    fireEvent.click(screen.getByTestId('interactions-history'))
+    expect(screen.getAllByTestId('interaction-list-item')).toHaveLength(100)
+    expect(screen.queryByTestId('interaction-unsent-text')).toBeNull()
+    fireEvent.click(screen.getByTestId('interaction-history-pages-next'))
+    expect(screen.getAllByTestId('interaction-list-item')).toHaveLength(2)
+    fireEvent.click(screen.getAllByTestId('interaction-draft-label')[0])
+    expect(screen.getByTestId('interaction-unsent-text')).toHaveValue('newer draft')
+    fireEvent.click(screen.getByTestId('interaction-discard-unsent'))
+    await waitFor(() => expect(screen.getAllByTestId('interaction-draft-label')).toHaveLength(1))
+    expect(screen.getAllByTestId('interaction-list-item')).toHaveLength(1)
+    fireEvent.click(screen.getByTestId('interaction-draft-label'))
+    expect(screen.getByTestId('interaction-unsent-text')).toHaveValue('stale second answer')
+    fireEvent.click(screen.getByTestId('interaction-discard-unsent'))
+    await waitFor(() => expect(screen.queryByTestId('interaction-draft-label')).toBeNull())
+    expect(context!.history).toHaveLength(100)
+    expect(screen.getAllByTestId('interaction-list-item')).toHaveLength(100)
   })
 
   it('does not replay a failed native answer or overwrite its draft after renderer reload', async () => {
@@ -534,15 +788,210 @@ describe('unified human response', () => {
     expect(canReplyToInteraction(context!.pending[0])).toBe(false)
   })
 
+  async function openStandInQuestion(createdAt?: string) {
+    const { taskSource, rerenderSource } = view(undefined, undefined, false, undefined, false)
+    await waitFor(() => expect(context!.loading).toBe(false))
+    const origin = {
+      type: 'issue_dispatch',
+      initiatedBy: 'stand_in',
+      publicConversation: true,
+      runtimeTaskId: interactionTask.address.taskId,
+      deviceId: interactionTask.address.deviceId,
+      userId: 7,
+      standInId: 'reviewer',
+      projectStore: 'cloud',
+      cloudProjectId: '22',
+      loopItemId: 'issue',
+      triggerCommentId: 'mention',
+    }
+    const transcript = { ...interactionTranscript(), origin }
+    transcript.messages[0].createdAt = '2026-10-29T00:00:00Z'
+    transcript.messages[0].blocks![0].createdAt = createdAt
+    const list = vi.fn().mockResolvedValue({ items: [] })
+    harness.transcript.mockResolvedValue(transcript)
+    rerenderSource({
+      ...taskSource,
+      userId: 7,
+      items: [interactionTask],
+      services: {
+        ...taskSource.services,
+        issueHumanRequestsApi: { inbox: async () => ({ items: [] }), list },
+      } as WorkbenchServices,
+    })
+    await waitFor(() => expect(context!.pending).toHaveLength(1))
+    const item = context!.pending[0]
+    expect(interactionReplyTarget(item)).toBe('owner')
+    expect(canReplyToInteraction(item)).toBe(true)
+    return { item, list, transcript, origin }
+  }
+
+  it('rechecks the owner and shared handoff before answering a private Issue question', async () => {
+    const { item, list, transcript, origin } = await openStandInQuestion()
+    expect(item.createdAt).toBe(Date.parse('2026-10-29T00:00:00Z'))
+    expect(item.createdAtInferred).toBe(true)
+    const postComment = vi.fn(async () => true)
+    await act(async () => {
+      expect(await context!.respond(item, 'keep', { send: postComment })).toBe(false)
+      harness.transcript.mockResolvedValueOnce({ ...transcript, origin: { ...origin, userId: 8 } })
+      expect(await context!.respond(item, 'keep')).toBe(false)
+      list.mockRejectedValueOnce(new Error('Access revoked'))
+      expect(await context!.respond(item, 'keep')).toBe(false)
+      list.mockResolvedValueOnce({
+        items: [
+          {
+            item_id: interactionQuestion.itemId,
+            runtime_task_id: interactionTask.address.taskId,
+            recipient_user_id: 8,
+            status: 'pending',
+          },
+        ],
+      })
+      expect(await context!.respond(item, 'keep')).toBe(false)
+    })
+    expect(postComment).not.toHaveBeenCalled()
+    expect(harness.send).not.toHaveBeenCalled()
+    expect(context!.history).toHaveLength(0)
+    await act(async () => {
+      expect(await context!.respond(item, 'keep')).toBe(true)
+    })
+    expect(harness.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        address: interactionTask.address,
+        conversationContext: 'private_discussion',
+        queueIfBusy: true,
+        requestUserInputResponse: expect.objectContaining({
+          itemId: interactionQuestion.itemId,
+          delivery: 'async',
+          answers: { compatibility: { answers: ['keep'] } },
+        }),
+      })
+    )
+    expect(context!.history[0]).toMatchObject({ id: item.id, source: 'stand_in' })
+  })
+
+  it('retires only earlier async questions when an Issue closes during a poll', async ({
+    onTestFinished,
+  }) => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    onTestFinished(() => vi.useRealTimers())
+    const before = '2026-10-30T11:00:00Z'
+    const at = '2026-10-30T12:00:00Z'
+    const { item, list, transcript } = await openStandInQuestion(before)
+    const poll = Promise.withResolvers<RuntimeWorkListResponse>()
+    harness.list.mockClear().mockReturnValueOnce(poll.promise)
+    await act(() => vi.advanceTimersByTimeAsync(5_000))
+    expect(harness.list).toHaveBeenCalledOnce()
+    const blocks = transcript.messages[0].blocks!
+    const initial = blocks[0]
+    for (const [id, createdAt, changes] of [
+      ['older', before, {}],
+      ['new', '2026-10-30T12:01:00Z', {}],
+      ['same', at, {}],
+      ['unknown', undefined, {}],
+      [
+        'multi',
+        undefined,
+        {
+          questions: [...interactionQuestion.questions!, { id: 'second', question: 'When?' }],
+        },
+      ],
+      ['sync', before, { delivery: undefined }],
+      ['approval', before, { interactionKind: 'approval', approvalKind: 'command' }],
+    ] as const) {
+      blocks.push({
+        ...initial,
+        id,
+        createdAt,
+        render_payload: { ...interactionQuestion, itemId: id, ...changes },
+      })
+    }
+    const issue = { project_id: '22', issue_id: 'issue', status: 'archived', status_changed_at: at }
+    const shared = ['multi', 'same'].map(item_id => ({
+      id: item_id,
+      item_id,
+      runtime_task_id: item.task.address.taskId,
+      recipient_user_id: 7,
+      status: 'pending',
+    }))
+    list.mockClear().mockResolvedValue({ items: shared, issue })
+    act(() => context!.setDraft(item.id, 'keep'))
+    harness.commitStorage.mockClear()
+    const done = vi.fn()
+    const refreshes = [context!.refresh().then(done), context!.refresh().then(done)]
+    await act(() => vi.advanceTimersByTimeAsync(0))
+    expect(done).not.toHaveBeenCalled()
+    await act(async () => {
+      poll.resolve({ projects: [], chats: [], totalTasks: 0 })
+      await Promise.all(refreshes)
+    })
+    expect(harness.list).toHaveBeenCalledTimes(2)
+    expect(list).toHaveBeenCalledTimes(1)
+    expect(
+      harness.commitStorage.mock.calls.filter(([key]) => key.endsWith(':history'))
+    ).toHaveLength(1)
+    expect(context!.history).toHaveLength(2)
+    expect(context!.history).toContainEqual(
+      expect.objectContaining({
+        id: item.id,
+        issueClosure: { status: 'archived', at: Date.parse(at) },
+      })
+    )
+    expect(context!.replyDrafts[0]).toMatchObject({ text: 'keep', interaction: { id: item.id } })
+    const remaining = ['approval', 'multi', 'new', 'same', 'sync', 'unknown']
+    expect(context!.pending.map(row => row.payload.itemId).sort()).toEqual(remaining)
+    for (const row of context!.pending) {
+      expect(interactionReplyTarget(row)).toBe(
+        ['new', 'unknown'].includes(row.payload.itemId!) ? 'owner' : null
+      )
+    }
+    list.mockResolvedValue({ items: [], issue: { ...issue, status: 'in_progress' } })
+    await act(() => context!.refresh())
+    expect(context!.pending.map(row => row.payload.itemId).sort()).toEqual(remaining)
+    expect(harness.send).not.toHaveBeenCalled()
+  })
+
+  it('archives a just-closed Issue without sending the assistant reply or losing its draft', async () => {
+    const questionTime = '2026-10-30T11:00:00Z'
+    const { item, list } = await openStandInQuestion(questionTime)
+    expect(item.createdAt).toBe(Date.parse(questionTime))
+    act(() => context!.setDraft(item.id, 'keep'))
+    const closedAt = '2026-10-30T12:00:00Z'
+    list.mockResolvedValue({
+      items: [],
+      issue: {
+        project_id: '22',
+        issue_id: 'issue',
+        status: 'completed',
+        status_changed_at: closedAt,
+      },
+    })
+    await act(async () => {
+      expect(await context!.respond(item, 'keep')).toBe(false)
+    })
+    expect(harness.send).not.toHaveBeenCalled()
+    expect(context!.pending).toHaveLength(0)
+    expect(context!.history[0]).toMatchObject({
+      id: item.id,
+      issueClosure: { status: 'completed', at: Date.parse(closedAt) },
+      answeredAt: Date.parse(closedAt),
+    })
+    expect(context!.replyDrafts[0]).toMatchObject({ text: 'keep', interaction: { id: item.id } })
+  })
+
   it('revalidates a request already answered in its original conversation', async () => {
     view()
     await waitFor(() => expect(context!.pending).toHaveLength(1))
+    const item = context!.pending[0]
+    act(() => context!.setDraft(item.id, 'keep'))
     harness.transcript.mockResolvedValue(
       interactionTranscript({ ...interactionQuestion, interactionStatus: 'answered' })
     )
     await act(async () => {
-      expect(await context!.respond(context!.pending[0], 'keep')).toBe(false)
+      expect(await context!.respond(item, 'keep')).toBe(false)
     })
     expect(harness.send).not.toHaveBeenCalled()
+    expect(context!.pending).toHaveLength(0)
+    expect(context!.history[0]).toMatchObject({ id: item.id })
+    expect(context!.replyDrafts[0]).toMatchObject({ text: 'keep', interaction: { id: item.id } })
   })
 })

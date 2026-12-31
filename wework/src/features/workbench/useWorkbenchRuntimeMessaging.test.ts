@@ -9,7 +9,7 @@ import { RuntimeConversationQueue } from '@wegent/collaboration/execution/runtim
 import type { RuntimePaneQueuedMessage } from '@/types/workbench'
 import type { Attachment, DeviceInfo, RuntimeTaskAddress, UnifiedModel } from '@/types/api'
 import { act, renderHook, waitFor } from '@testing-library/react'
-import { describe, expect, test, vi } from 'vitest'
+import { afterAll, describe, expect, test, vi } from 'vitest'
 import type { RuntimeTaskModelSelectionControls } from './workbenchContextTypes'
 import {
   applyRuntimeConversationAction,
@@ -39,6 +39,14 @@ import {
 import { initialWorkbenchState } from './workbenchReducer'
 import { subscribeBusinessEvents } from '@/telemetry/businessEvents'
 import { sanitizeAnalyticsProperties } from '@/telemetry/client'
+
+// Launch diagnostics span two animation frames. Let both callbacks run before
+// Vitest closes the worker's console channel, including for the last side chat.
+afterAll(async () => {
+  await new Promise<void>(resolve =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+  )
+})
 
 test('queues saved image comments in a temporary chat and restores them as attachment data', async () => {
   const image: Attachment = {
@@ -813,14 +821,14 @@ test('strips revoked blob preview URLs when restoring attachments after a failed
     local_path: '/tmp/draft.png',
     local_preview_url: 'blob:http://localhost/revoked-preview',
   }
-  const addExistingAttachmentForScope = vi.fn()
+  const mergeAttachmentsForScope = vi.fn()
   const resetAttachments = vi.fn()
   const context = {
     frame: {
       attachmentState: {
         captureAttachments: () => [imageAttachment],
       },
-      addExistingAttachmentForScope,
+      projectChat: { mergeAttachmentsForScope },
       codeCommentContexts: [],
       currentRuntimeTask: null,
       goalDraftActive: false,
@@ -851,10 +859,9 @@ test('strips revoked blob preview URLs when restoring attachments after a failed
 
   await expect(createPaneSubmissionCommands(context).send()).resolves.toBe(false)
   expect(resetAttachments).toHaveBeenCalledOnce()
-  expect(addExistingAttachmentForScope).toHaveBeenCalledWith('draft-scope', {
-    ...imageAttachment,
-    local_preview_url: '/tmp/draft.png',
-  })
+  expect(mergeAttachmentsForScope).toHaveBeenCalledWith('draft-scope', [
+    { ...imageAttachment, local_preview_url: '/tmp/draft.png' },
+  ])
 })
 
 test('strips revoked blob preview URLs when restoring side-chat attachments after a failed send', async () => {
@@ -1185,6 +1192,29 @@ test('checks new conversation targets according to their submission entry point'
   } finally {
     unsubscribe()
   }
+})
+
+test('keeps a remote runner when the local catalog has only a same-name model on another tool', async () => {
+  const { messaging, prepare } = messagingFixture({
+    models: [{ name: 'shared', type: 'runtime', runtime: { family: 'claude_code' } }],
+  })
+  await messaging.createProjectRuntimeTask('Review', {
+    project: null,
+    taskRequest: {
+      schemaVersion: 2,
+      message: 'Review',
+      deviceId: 'remote-device',
+      workspacePath: '/work/project',
+    },
+    executionModel: {
+      modelId: 'shared',
+      modelType: 'runtime',
+      modelOptions: { runnerModelRuntime: 'codex' },
+    },
+  })
+  expect(prepare).toHaveBeenCalledWith(
+    expect.objectContaining({ deviceId: 'remote-device', runtime: 'codex', modelId: 'shared' })
+  )
 })
 
 test('infers acp runtime for project task creation when an Antigravity model is absent from the local catalog', async () => {
@@ -1807,6 +1837,57 @@ test('promotes an explicit request collaboration_mode alias over the task defaul
   }
 })
 
+test('checks the handoff target when the original Antigravity billing model is unavailable', async () => {
+  const model = { name: 'target', type: 'runtime' as const, provider: 'local' as const }
+  const { address, store, messaging, send } = messagingFixture(
+    {
+      models: [
+        model,
+        { ...model, name: 'disabled', compatibilityDisabled: true },
+        { ...model, runtime: { family: 'claude_code' }, compatibilityDisabled: true },
+      ],
+    },
+    { selectionResolved: true, billingModelUnavailable: true }
+  )
+  const input = {
+    address: {
+      ...address,
+      runtime: 'acp' as const,
+      runtimeHandle: { providerInstanceId: 'antigravity' },
+    },
+    message: 'Continue',
+  }
+  const handoff = (modelName: string) => ({
+    ...input,
+    handoffTarget: {
+      runtime: 'codex' as const,
+      modelSelection: { modelName, modelType: model.type, options: {} },
+    },
+  })
+  try {
+    expect(await messaging.sendRuntimePaneMessage(input)).toBe(false)
+    expect(await messaging.sendRuntimePaneMessage(handoff('disabled'))).toBe(false)
+    expect(
+      await messaging.sendRuntimePaneMessage({
+        ...input,
+        handoffTarget: {
+          runtime: 'claude_code',
+          modelSelection: {
+            modelName: model.name,
+            modelType: model.type,
+            options: { runnerModelRuntime: 'claude_code' },
+          },
+        },
+      })
+    ).toBe(false)
+    expect(send).not.toHaveBeenCalled()
+    expect(await messaging.sendRuntimePaneMessage(handoff('target'))).toBe(true)
+    expect(send.mock.calls[0][0].handoffTarget).toEqual(handoff('target').handoffTarget)
+  } finally {
+    store.remove(address)
+  }
+})
+
 test('blocks a current-task send whose resolved model is compatibility-disabled', async () => {
   const disabled = {
     name: 'disabled-model',
@@ -2217,12 +2298,13 @@ describe('runtimeSendError', () => {
     )
   })
 
-  test('preserves model recovery guidance from a structured executor rejection', () => {
-    const error = Object.assign(new Error('model could not start'), {
-      code: 'RUNNER_MODEL_UNAVAILABLE',
-    })
+  test.each([
+    ['RUNNER_MODEL_UNAVAILABLE', 'operation_errors.model'],
+    ['background_terminals_clean_failed', 'operation_errors.stop_cleanup_pending'],
+  ] as const)('preserves recovery guidance for %s', (code, guidance) => {
+    const error = Object.assign(new Error('executor rejected the message'), { code })
     expect(runtimeSendError(error, i18n.t('workbench.project_chat_send_failed'))).toBe(
-      i18n.t('operation_errors.model')
+      i18n.t(guidance)
     )
   })
 

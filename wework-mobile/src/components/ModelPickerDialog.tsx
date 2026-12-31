@@ -46,6 +46,7 @@ interface ModelPickerScreenProps {
   selectedOptions: ModelOptions
   loading: boolean
   error: string | null
+  connectionIssue?: { error: string; retry?: () => Promise<void> }
   onLoadModels: (force?: boolean) => Promise<void>
   onDismiss: () => void
   onSelect: (model: UnifiedModel, options?: ModelOptions) => void
@@ -63,8 +64,10 @@ export function ModelPickerScreen(props: ModelPickerScreenProps) {
   const overlayRef = useRef<View>(null)
   const anchorRef = useRef<View | null>(null)
   const [menu, setMenu] = useState<{ kind: AdvancedMenu; anchor: ModelMenuAnchor } | null>(null)
+  const retryOnOpen = useRef(Boolean(props.error))
   useEffect(() => {
-    void props.onLoadModels()
+    void props.onLoadModels(retryOnOpen.current)
+    retryOnOpen.current = false
   }, [props.onLoadModels])
   const sections = useMemo(() => {
     const models = selectableModels(props.models)
@@ -183,15 +186,23 @@ export function ModelPickerScreen(props: ModelPickerScreenProps) {
                 testID="device-models-loading"
               />
             ) : null}
-            {props.error ? (
-              <ErrorNotice
-                error={props.error}
-                title="无法加载模型"
-                testID="device-models-error"
-                onRetry={() => props.onLoadModels(true)}
-              />
-            ) : null}
             <ScrollView showsVerticalScrollIndicator={false} style={styles.sheetContent}>
+              {props.error ? (
+                <ErrorNotice
+                  error={props.error}
+                  title={props.models.length ? '部分模型未就绪' : '无法加载模型'}
+                  testID="device-models-error"
+                  onRetry={() => props.onLoadModels(true)}
+                />
+              ) : null}
+              {props.connectionIssue && (
+                <ErrorNotice
+                  title="云端连接不可用"
+                  error={props.connectionIssue.error}
+                  testID="cloud-models-connection-error"
+                  onRetry={props.connectionIssue.retry}
+                />
+              )}
               <View style={styles.group}>
                 <AdvancedRow
                   label="模型"

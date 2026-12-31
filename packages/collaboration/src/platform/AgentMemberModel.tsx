@@ -1,3 +1,4 @@
+import { RunOptions } from './RunOptions'
 import { useState, useMemo, useSyncExternalStore } from 'react'
 import {
   runnerModelIdentity,
@@ -64,6 +65,7 @@ export function BindingModel({
   onChange,
   runtime,
   environmentId,
+  inline = false,
 }: {
   context: Pick<MemberModelContext, 'host' | 'projectId' | 'location'>
   label: string
@@ -72,6 +74,7 @@ export function BindingModel({
   value?: RunnerModelIdentity
   onChange(value?: RunnerModelIdentity): void
   runtime?: RunnerModelIdentity['runtime'] | null
+  inline?: boolean
   environmentId?: string
 }) {
   const { host, projectId, location } = context
@@ -104,17 +107,18 @@ export function BindingModel({
             ]}
             onChange={v => {
               setTool(v)
-              onChange()
+              if (!inline) onChange()
             }}
           />
         </div>
       )}
-      <ModelOptions {...{ sources, label, copy, disabled, value, onChange }} />
+      <ModelOptions {...{ inline, sources, label, copy, disabled, value, onChange }} />
     </>
   )
 }
 
 function ModelOptions({
+  inline,
   sources,
   label,
   copy,
@@ -122,6 +126,7 @@ function ModelOptions({
   value,
   onChange,
 }: {
+  inline: boolean
   sources: ReturnType<typeof createTemplateModelSources>
   label: string
   copy: AgentTeamCopy
@@ -147,21 +152,47 @@ function ModelOptions({
   return (
     <div className="grid gap-1.5">
       <span>{copy.model}</span>
-      <ModelReferenceField
-        locale={copy === agentTeamMessages['zh-CN'] ? 'zh-CN' : 'en'}
-        defaultOption={{ value: 'inherit', label }}
-        placeholder={value?.model_id}
-        testId="agent-team-model"
-        accessibleLabel={copy.model}
-        disabled={disabled}
-        options={options}
-        value={key ?? 'inherit'}
-        onChange={id => {
-          const model = models.get(id)
-          if (model) onChange(runnerModelIdentity(model))
-          else if (id === 'inherit') onChange()
-        }}
-      />
+      {inline ? (
+        <div className="grid gap-1">
+          <Button
+            type="button"
+            variant="ghost"
+            className="justify-start"
+            disabled={disabled}
+            data-testid="project-model-inherit"
+            onClick={() => onChange()}
+          >
+            {label}
+          </Button>
+          <RunOptions
+            options={options}
+            prefix="project-model"
+            selected={key}
+            copy={copy}
+            disabled={disabled}
+            onSelect={id => {
+              const model = models.get(id)
+              if (model) onChange(runnerModelIdentity(model))
+            }}
+          />
+        </div>
+      ) : (
+        <ModelReferenceField
+          locale={copy === agentTeamMessages['zh-CN'] ? 'zh-CN' : 'en'}
+          defaultOption={{ value: 'inherit', label }}
+          placeholder={value?.model_id}
+          testId="agent-team-model"
+          accessibleLabel={copy.model}
+          disabled={disabled}
+          options={options}
+          value={key ?? 'inherit'}
+          onChange={id => {
+            const model = models.get(id)
+            if (model) onChange(runnerModelIdentity(model))
+            else if (id === 'inherit') onChange()
+          }}
+        />
+      )}
       {(loading || cloudLoading) && <span role="status">{copy.loadingModels}</span>}
       {(error || cloudUnavailable) && (
         <div role="alert">

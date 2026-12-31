@@ -75,6 +75,16 @@ async fn verify(mysql: MysqlService) {
         (SELECT COUNT(*) FROM resource_members WHERE resource_type='Workspace' AND `role`='Maintainer')",()).await.unwrap();
     assert_eq!(counts, (40, 80, 2));
 
+    // A collision must not require decoding the existing project's VARCHAR id.
+    mysql
+        .with_transaction(async |tx| {
+            assert!(project_key_exists(tx, "P171X0").await?);
+            assert!(!project_key_exists(tx, "P171X20").await?);
+            Ok(())
+        })
+        .await
+        .unwrap();
+
     // An owner can repair a missing or inactive membership. Other users cannot.
     mysql
         .execute(

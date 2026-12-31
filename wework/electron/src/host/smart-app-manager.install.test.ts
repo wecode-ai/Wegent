@@ -40,7 +40,8 @@ describe('SmartAppManager installation runtime ownership', () => {
         {
           open: input => runtimes.open(input),
           close,
-          runningTabIds: () => new Set(runtimes.list().map(item => item.tabId)),
+          runtime: id => runtimes.get(id),
+          unregister: vi.fn().mockResolvedValue(undefined),
         }
       )
       const launch = vi.spyOn(workbenchDshRuntime, 'prepareWorkbenchDshLaunch').mockResolvedValue({

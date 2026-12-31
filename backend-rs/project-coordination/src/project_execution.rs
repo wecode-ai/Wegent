@@ -149,7 +149,7 @@ impl Execution {
         self.conversation_id_for(&self.intent())
     }
 
-    fn conversation_id_for(&self, intent: &Value) -> String {
+    pub fn conversation_id_for(&self, intent: &Value) -> String {
         let selection = intent
             .get("runtime_selection")
             .filter(|v| v.is_object())

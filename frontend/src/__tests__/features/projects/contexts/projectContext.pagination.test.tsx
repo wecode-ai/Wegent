@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import { deferred } from '@/test/deferred'
 import '@testing-library/jest-dom'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { projectApis } from '@/apis/projects'
@@ -33,9 +34,7 @@ jest.mock('@/apis/projects', () => ({
 }))
 jest.mock('@/apis/tasks', () => ({ taskApis: { getTaskDetail: jest.fn() } }))
 jest.mock('@/hooks/use-toast', () => ({ useToast: () => ({ toast: mockToast }) }))
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}))
+jest.mock('@/hooks/useTranslation')
 jest.mock('@/lib/runtime-config', () => ({
   getRuntimeConfigSync: () => ({ enableProjectWorkspace: true }),
 }))
@@ -82,16 +81,6 @@ function taskPage(
   nextCursor: string | null = null
 ): ProjectTaskListResponse {
   return { total, items, has_more: nextCursor !== null, next_cursor: nextCursor }
-}
-
-function deferred<T>() {
-  let resolve!: (value: T) => void
-  let reject!: (reason: Error) => void
-  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
-    resolve = resolvePromise
-    reject = rejectPromise
-  })
-  return { promise, resolve, reject }
 }
 
 function Probe() {
@@ -568,12 +557,20 @@ describe('ProjectContext task pagination', () => {
     await waitFor(() => expect(currentProjects()[0].tasks).toEqual([task(1)]))
     expect(screen.getByTestId('expanded-projects')).toHaveTextContent('[2]')
     expect(screen.getByTestId('section-collapsed')).toHaveTextContent('true')
-    expect(api.updateProject).toHaveBeenCalledWith(1, { is_expanded: false })
+    expect(api.updateProject).toHaveBeenCalledWith(
+      1,
+      { is_expanded: false },
+      { includeTaskCount: false }
+    )
     expect(currentProjects()[0].is_expanded).toBe(false)
 
     fireEvent.click(screen.getByText('toggle group'))
     expect(screen.getByTestId('expanded-projects')).toHaveTextContent('[2,1]')
-    expect(api.updateProject).toHaveBeenLastCalledWith(1, { is_expanded: true })
+    expect(api.updateProject).toHaveBeenLastCalledWith(
+      1,
+      { is_expanded: true },
+      { includeTaskCount: false }
+    )
   })
 
   test('preserves route expansion and manual collapse across metadata refreshes', async () => {

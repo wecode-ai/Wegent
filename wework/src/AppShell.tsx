@@ -11,7 +11,10 @@ import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import { useAuth } from '@/features/auth/useAuth'
 import { createModelLoadingTrace, logModelLoading } from '@/lib/model-loading-diagnostics'
 import { RunnerUiContext, RunnerSelectionHost } from '@wegent/collaboration'
-import { resolveWorkbenchOwnership } from '@/features/workbench/workbenchOwnership'
+import {
+  reconnectOwnershipKey,
+  resolveWorkbenchOwnership,
+} from '@/features/workbench/workbenchOwnership'
 import { RuntimeTaskCloseGuard } from '@/features/workbench/RuntimeTaskCloseGuard'
 import { getWorkbenchBackground, useOptionalAppearance } from '@/features/appearance'
 import { ChromeTitlebar } from '@/components/topnav/ChromeTitlebar'
@@ -183,12 +186,7 @@ function AppShellContent() {
               : preference.windowLabel === currentWindowLabel
             if (!belongsToCurrentWindow) return []
             if (preference.kind === 'smart_app') {
-              if (
-                !appPreferences.preferences.experimentalFeaturesEnabled ||
-                !preference.installationId
-              ) {
-                return []
-              }
+              if (!preference.installationId) return []
               return [
                 createWorkspaceTab('auxiliary', workspaceTabLabels, {
                   id: preference.id,
@@ -243,11 +241,13 @@ function AppShellContent() {
     !isIsolatedSurface &&
     path !== '/login' &&
     path !== '/login/oidc'
+  const reconnectKey = reconnectOwnershipKey(cloudConnection)
   const [appSession] = useState(createAppShellSession)
   const subscribeApp = useCallback(
     (listener: () => void) =>
       appSession.subscribe(listener, {
         ownershipKey,
+        reconnectKey,
         telemetry: {
           user: cloudConnection.user ?? user,
           isLoading,
@@ -281,6 +281,7 @@ function AppShellContent() {
     [
       appSession,
       ownershipKey,
+      reconnectKey,
       cloudConnection.user,
       user,
       telemetryEnabled,
@@ -333,7 +334,11 @@ function AppShellContent() {
     return <AppRoutes />
   }
 
-  if (isLoading || (isMainWindow && !appPreferences?.loaded)) {
+  if (
+    isLoading ||
+    appSnapshot.ownershipKey !== ownershipKey ||
+    (isMainWindow && !appPreferences?.loaded)
+  ) {
     if (isPopoutWindow) {
       return <div className="h-dvh bg-transparent" />
     }
@@ -395,6 +400,7 @@ function AppShellContent() {
             <div
               data-testid="app-shell"
               className={cn(
+                'workspace-shell',
                 isDesktop ? 'fixed inset-0' : 'h-dvh',
                 isPopoutWindow
                   ? 'overflow-visible bg-transparent'
@@ -416,11 +422,12 @@ function AppShellContent() {
               <div
                 data-testid="app-route-host"
                 className={cn(
-                  'relative min-h-0',
+                  'workspace-route-host relative min-h-0',
                   isPopoutWindow ? 'overflow-visible' : 'overflow-hidden',
                   titlebarOverlaysContent ? 'h-full' : 'flex-1'
                 )}
               >
+                <span aria-hidden="true" className="workspace-view-indicator" />
                 <AppRoutes
                   onWorkbenchStartupReadyChange={setWorkbenchStartupReady}
                   onOpenWeworkForAppshot={isDesktop ? openWeworkForAppshot : undefined}

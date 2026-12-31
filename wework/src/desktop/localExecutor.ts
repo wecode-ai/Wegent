@@ -8,6 +8,7 @@ import { readRuntimeTranscript } from '@wegent/chat-core'
 import {
   DshExecutorTransportError,
   describeDshExecutor,
+  isExecutorTransportFailure,
   requestDshExecutor,
   subscribeDshExecutorEvents,
   type DshExecutorRequestOptions,
@@ -979,13 +980,6 @@ export function requestLocalExecutor<T = unknown>(
     hold.completedCount += 1
     return value
   })
-}
-
-function isExecutorTransportFailure(cause: unknown): boolean {
-  if (!(cause instanceof DshExecutorTransportError)) return true
-  if (['request_timeout', 'request_cancelled', 'runtime_read_busy'].includes(cause.code))
-    return false
-  return cause.retryable || cause.code === 'protocol_mismatch' || /^http_\d+$/.test(cause.code)
 }
 
 export function subscribeLocalExecutorEvents(
