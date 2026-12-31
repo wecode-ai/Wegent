@@ -88,6 +88,28 @@
     --dsw-focus-ring-color: transparent;
     --tw-ring-color: rgb(var(--color-focus));
   }
+
+  /* The property chip draws the keyboard outline around its trigger. */
+  :where(html:not([data-input-modality='pointer']))
+    .desktop-issue-property-chip
+    button.desktop-issue-property-trigger:focus-visible {
+    --dsw-focus-ring-color: transparent;
+  }
+
+  /* The wrapper owns keyboard focus for the whole field, including its icon. */
+  :where(html:not([data-input-modality='pointer']))
+    :is(.keyboard\:focus-within\:ring-2, .focus-within\:ring-2):has(
+      > input.outline-none:focus-visible
+    ) {
+    --tw-ring-color: rgb(var(--color-focus));
+  }
+
+  :where(html:not([data-input-modality='pointer']))
+    :is(.keyboard\:focus-within\:ring-2, .focus-within\:ring-2)
+    > input.outline-none:focus-visible {
+    --dsw-focus-ring-color: transparent;
+    --tw-ring-color: transparent;
+  }
 }
 
 .electron-titlebar-drag-region {
@@ -345,6 +367,10 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
 
 .workspace-tab-strip-scrollbar {
   scrollbar-width: none;
+}
+
+.workspace-tab-strip-scrollbar.horizontal-scroll-fade:has(:focus-visible) {
+  mask-image: none;
 }
 
 .workspace-tab-strip-scrollbar::-webkit-scrollbar {
@@ -2528,82 +2554,100 @@ button.plugin-market-card-menu:active {
   }
 }
 
-/* The title, tools and tab strip share the native row in the main window. */
-[data-unified-header] [data-testid='workbench-main-header-left-controls'],
-[data-unified-header='tabs'] [data-testid='workbench-pane-task-title'] {
-  display: none;
+/* Only subtract the fixed actions from pane headers when they share a row. */
+@media (width >= 768px) {
+  [data-unified-header] {
+    --titlebar-end-inset: var(--window-actions-width);
+  }
+
+  .workspace-split-header > [data-sidebar-collapsed] + *::before {
+    content: '';
+    position: absolute;
+    inset: 0 auto 0 0;
+    margin-block: auto;
+    height: 1.25rem;
+    border-left: 1px solid rgb(var(--color-border));
+    pointer-events: none;
+  }
 }
 
-/* Keep the tab controls clear of the native window buttons without remounting the tab list. */
-@media (width < 45rem) {
-  .workspace-split-header:has([data-unified-header='tabs']) {
-    height: 6rem;
-    padding-bottom: 3rem;
+/* Keep the native controls on the first row. Reflow the existing portal
+   targets so resizing never remounts a menu, tab or active conversation. */
+@media (width < 768px) {
+  .workspace-split-header {
+    display: grid;
+    height: auto;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-auto-rows: 3rem;
   }
 
-  .workspace-split-header:has([data-unified-header='tabs'])
-    > [data-testid='workspace-rail-header']:not([data-sidebar-collapsed]) {
-    flex-shrink: 1;
+  [data-unified-header] {
+    grid-area: 2 / 1 / 3 / -1;
+  }
+}
+
+@media (width < 560px) {
+  /* The tab strip and plain title fit beside the global actions. Only a
+     populated pane toolbar needs a full row of its own. */
+  [data-unified-header] {
+    grid-column: 1;
   }
 
-  .workspace-split-header > :has(> [data-unified-header='tabs']) {
+  .workspace-window-actions,
+  [data-unified-header]:has(> .workspace-pane-header:not(:empty)) {
     display: contents;
   }
 
-  [data-unified-header='tabs'] [data-testid='workspace-tab-strip-container'] {
-    position: absolute;
-    inset: auto 0 0;
-    height: 3rem;
-  }
-
-  /* Windows and Linux need the first row's right edge for the frame buttons.
-     Keep the other actions beside the tabs, within the same measured inset. */
-  .workspace-split-header:has([data-unified-header='tabs']):has(
-      [data-testid='window-frame-controls']
-    ) {
-    > [data-testid='workspace-rail-header'] {
-      min-width: 0;
-      flex-shrink: 1;
-    }
-
-    & :has(> [data-testid='window-frame-controls']) {
-      display: grid;
-      grid-template: repeat(2, 3rem) / 1fr auto auto;
-      align-self: flex-start;
-      height: 6rem;
-      padding-right: 0;
-    }
-
-    & [data-testid='window-frame-controls'] {
-      grid-area: 1 / 1 / 2 / -1;
-    }
-
-    & [data-testid='workspace-tab-strip-container'] {
-      right: var(--titlebar-end-inset);
-    }
-
-    @media (width < 26rem) {
-      > [data-testid='workspace-rail-header'] {
-        gap: 0;
-        padding-right: 0;
-      }
-
-      & [data-testid='application-menu-button'] {
-        margin-inline: 0;
-      }
-    }
+  .workspace-split-header .workspace-global-actions {
+    grid-area: 2 / 2;
+    justify-self: end;
+    padding-right: 0.5rem;
   }
 }
 
-/* The boundary belongs to the two titlebar sections, independent of their contents. */
-.workspace-split-header > [data-sidebar-collapsed] + *::before {
-  content: '';
-  position: absolute;
-  inset: 0 auto 0 0;
-  margin-block: auto;
-  height: 1.25rem;
-  border-left: 1px solid rgb(var(--color-border));
-  pointer-events: none;
+/* Wrap whole action groups when the native frame leaves too little room for touch targets. */
+@media (width < 420px) {
+  .workspace-split-header {
+    grid-template-rows: minmax(3rem, auto);
+  }
+
+  .workspace-split-header [data-testid='window-frame-controls'] {
+    height: 3rem;
+    align-self: start;
+  }
+
+  .workspace-rail-header {
+    height: auto;
+    align-self: stretch;
+    flex-wrap: wrap;
+    gap: 0;
+    padding-right: 0;
+  }
+
+  /* Let the preview use spare drag space before scrolling its text. */
+  .workspace-rail-preview {
+    flex: 1 1 4rem;
+  }
+
+  .workspace-rail-header:has(> .workspace-rail-preview)
+    > :is(.electron-titlebar-drag-region, [data-testid='compact-titlebar-drag-region']) {
+    flex-grow: 0;
+  }
+
+  .workspace-rail-header > .electron-titlebar-drag-region {
+    min-width: 0;
+    height: auto;
+    align-self: stretch;
+  }
+
+  .workspace-rail-header [data-testid='application-menu-button'] {
+    margin-inline: 0;
+  }
+}
+
+[data-unified-header] [data-testid='workbench-main-header-left-controls'],
+[data-unified-header='tabs'] [data-testid='workbench-pane-task-title'] {
+  display: none;
 }
 
 @layer components {

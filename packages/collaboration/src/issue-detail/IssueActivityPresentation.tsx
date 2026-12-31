@@ -142,6 +142,7 @@ export function IssueCommentComposer({
   input,
   before,
   after,
+  suggestion,
   actions,
   canSend,
   onSubmit,
@@ -157,6 +158,7 @@ export function IssueCommentComposer({
   input: ReactNode
   before?: ReactNode
   after?: ReactNode
+  suggestion?: ReactNode
   actions?: ReactNode
   canSend: boolean
   onSubmit: () => void
@@ -181,29 +183,32 @@ export function IssueCommentComposer({
       <div className="task-detail-comment-body">
         {before}
         {input}
-        <div className="task-detail-new-comment-actions">
-          {actions}
-          {pendingActions}
-          <div className="ml-auto flex shrink-0 items-center gap-1">
-            {sendActions ? (
-              <ComposerSendGroup disabled={!canSend} selected={sendModeSelected}>
+        <div className="flex flex-wrap items-end gap-1">
+          {suggestion}
+          <div className="task-detail-new-comment-actions min-w-0 flex-auto">
+            {actions}
+            {pendingActions}
+            <div className="ml-auto flex shrink-0 items-center gap-1">
+              {sendActions ? (
+                <ComposerSendGroup disabled={!canSend} selected={sendModeSelected}>
+                  <ComposerSendButton
+                    label={sendLabel}
+                    testId={sendTestId}
+                    disabled={!canSend}
+                    icon={sendIcon}
+                    split
+                  />
+                  {sendActions}
+                </ComposerSendGroup>
+              ) : (
                 <ComposerSendButton
                   label={sendLabel}
                   testId={sendTestId}
                   disabled={!canSend}
                   icon={sendIcon}
-                  split
                 />
-                {sendActions}
-              </ComposerSendGroup>
-            ) : (
-              <ComposerSendButton
-                label={sendLabel}
-                testId={sendTestId}
-                disabled={!canSend}
-                icon={sendIcon}
-              />
-            )}
+              )}
+            </div>
           </div>
         </div>
       </div>

@@ -809,6 +809,20 @@ impl RuntimeWorkRpcHandler {
         if *cancel_rx.borrow() {
             return Ok(());
         }
+        // A scan can see the new configuration before the setter registers
+        // its first check. Wait for publication without occupying a global
+        // slot. Manual checks already carry their expected session and may
+        // wait for capacity, so never hold a settings lock on that path.
+        let gate = (!force).then(|| self.task_send_gate_for_canonical_id(local_task_id));
+        let publication = if let Some(gate) = &gate {
+            Some(tokio::select! {
+                biased;
+                _ = cancel_rx.changed() => return Ok(()),
+                guard = gate.supervisor_settings.lock() => guard,
+            })
+        } else {
+            None
+        };
         // Bound model resolution, history reads and blocking Git work together.
         let admission = match Self::acquire_supervisor_slot(
             &self.supervisor_preparation,
@@ -838,6 +852,8 @@ impl RuntimeWorkRpcHandler {
                 (task.indexed_overview(index), tail)
             })
             .ok_or_else(|| "runtime task was not found".to_owned())?;
+        drop(publication);
+        drop(gate);
         if link.status == "archived"
             || run_override
                 .expected_session
@@ -891,6 +907,9 @@ impl RuntimeWorkRpcHandler {
             Err(error) => return Err(error.message),
         };
 
+        if *cancel_rx.borrow() {
+            return Ok(());
+        }
         // Fast-skip scheduled CLI-backed evaluations before fetching transcript or diff when
         // the global CLI concurrency pool is already saturated, avoiding 5s RPC/SQLite fan-out.
         let needs_cli_permit = supervisor
@@ -1112,6 +1131,13 @@ impl RuntimeWorkRpcHandler {
             || !self
                 .supervisor_snapshot_matches_live(&link, snapshotted_runtime_model_config.as_ref())
         {
+            log_executor_event(
+                "runtime supervisor discarded model result",
+                &[
+                    ("cancelled", cancel_rx.borrow().to_string()),
+                    ("revision", link.supervisor_config_revision.to_string()),
+                ],
+            );
             return Ok(());
         }
         let evaluation = parse_supervisor_evaluation(&content?, completion_id.is_some())?;
@@ -1132,6 +1158,11 @@ impl RuntimeWorkRpcHandler {
                 Some(correction.is_none()),
             ) {
                 self.emit_supervisor_updated(local_task_id);
+            } else {
+                log_executor_event(
+                    "runtime supervisor could not record evaluation",
+                    &[("revision", link.supervisor_config_revision.to_string())],
+                );
             }
             return Ok(());
         };

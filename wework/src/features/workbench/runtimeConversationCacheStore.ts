@@ -11,7 +11,10 @@ import {
 } from '@wegent/collaboration/conversation/conversationViewportCache'
 import { getDesktopE2ERuntimeConfig } from '@/e2e/runtime-config'
 import { logSlowRuntimeSubscriber } from '@/lib/runtime-create-diagnostics'
-import { getUnambiguousWorkbenchDeviceAliases } from '@/lib/workbench-device'
+import {
+  getUnambiguousWorkbenchDeviceAliases,
+  resolveWorkbenchDeviceAlias,
+} from '@/lib/workbench-device'
 import type {
   DeviceInfo,
   RuntimeGoal,
@@ -210,28 +213,44 @@ export const hydrationByConversation = new Map<
 export const queuedMessagesByConversation = new ConversationCache<RuntimePaneQueuedMessage[]>()
 export const queuesWithSequenceFollowers = new WeakSet<RuntimePaneQueuedMessage[]>()
 
-function recordSequenceFollowers(messages: RuntimePaneQueuedMessage[]) {
-  if (
-    messages.some(
-      message =>
-        message.sequenceFollower &&
-        !message.runtimeQueued &&
-        (message.status === 'queued' || message.status === 'sending')
-    )
-  ) {
-    queuesWithSequenceFollowers.add(messages)
+export const queuedMessagesPausedByConversation = new ConversationCache<boolean>()
+
+// A message id identifies a delivery within its own queue, including across reloads.
+const pendingReceipts = new WeakMap<
+  RuntimePaneQueuedMessage[],
+  { restored: Set<string>; sending: string[] }
+>()
+
+function indexQueue(
+  messages: RuntimePaneQueuedMessage[],
+  restoredIds?: ReadonlySet<string> | 'all'
+) {
+  const restored = new Set<string>()
+  const sending: string[] = []
+  for (const message of messages) {
+    if (
+      message.sequenceFollower &&
+      !message.runtimeQueued &&
+      (message.status === 'queued' || message.status === 'sending')
+    ) {
+      queuesWithSequenceFollowers.add(messages)
+    }
+    // Once this window sends a restored message, its own request decides the outcome.
+    if (message.status === 'sending') {
+      if (message.deliveryMode === 'message') sending.push(message.id)
+    } else if (restoredIds === 'all' || restoredIds?.has(message.id)) {
+      restored.add(message.id)
+    }
   }
+  if (restored.size || sending.length) pendingReceipts.set(messages, { restored, sending })
   return messages
 }
-export const queuedMessagesPausedByConversation = new ConversationCache<boolean>()
-const restoredQueuedMessageIds = new Set<string>()
 
 /** Bring back follow-ups that a reload or quit left unsent. The user resumes them explicitly. */
 export function restoreRuntimeConversationQueues(): void {
   for (const [key, messages] of readPersistedRuntimeConversationQueues()) {
     if (queuedMessagesByConversation.has(key)) continue
-    messages.forEach(message => restoredQueuedMessageIds.add(message.id))
-    queuedMessagesByConversation.put(key, recordSequenceFollowers(messages))
+    queuedMessagesByConversation.put(key, indexQueue(messages, 'all'))
     if (messages.some(message => message.status === 'queued')) {
       queuedMessagesPausedByConversation.put(key, true)
     }
@@ -243,23 +262,30 @@ function persistQueue(key: string): void {
   persistRuntimeConversationQueue(key, queuedMessagesByConversation.get(key) ?? [])
 }
 
-const watchedPreparations = new WeakSet<object>()
+const uploadOwners = new WeakMap<object, Set<string>>()
 
 /** An upload finishes without a queue update, so save its result as soon as it is known. */
-function persistFinishedUploads(messages: RuntimePaneQueuedMessage[]): void {
+function persistFinishedUploads(key: string, messages: RuntimePaneQueuedMessage[]): void {
   for (const message of messages) {
     for (const attachment of message.attachments ?? []) {
-      if (attachment.status === 'ready' || watchedPreparations.has(attachment)) continue
+      if (attachment.status === 'ready') continue
+      const watching = uploadOwners.get(attachment)
+      if (watching) {
+        watching.add(key)
+        continue
+      }
       const preparation = runningAttachmentPreparation(attachment)
       if (!preparation) continue
-      watchedPreparations.add(attachment)
+      const owners = new Set([key])
+      uploadOwners.set(attachment, owners)
       void preparation.then(prepared => {
-        watchedPreparations.delete(attachment)
+        uploadOwners.delete(attachment)
         if (!prepared) return
         // The queue may hold a copy that the preparation itself does not update.
         if (prepared !== attachment) Object.assign(attachment, prepared)
-        for (const [key, queued] of queuedMessagesByConversation) {
-          if (queued.some(item => item.attachments?.includes(attachment))) persistQueue(key)
+        for (const owner of owners) {
+          const queue = queuedMessagesByConversation.get(owner)
+          if (queue?.some(item => item.attachments?.includes(attachment))) persistQueue(owner)
         }
       })
     }
@@ -277,7 +303,7 @@ let revisionByValue = new WeakMap<object, number>()
 let nextRevision = 1
 
 export function runtimeConversationKey(address: RuntimeTaskAddress): string {
-  return `${canonicalRuntimeConversationDeviceId(address.deviceId)}:${address.taskId}`
+  return `${resolveWorkbenchDeviceAlias(canonicalDeviceIdByAlias, address.deviceId.trim())}:${address.taskId}`
 }
 
 export function syncRuntimeConversationDeviceAliases(devices: DeviceInfo[]): void {
@@ -305,19 +331,6 @@ export function syncRuntimeConversationDeviceAliases(devices: DeviceInfo[]): voi
     notifyRuntimeConversation(key)
     notifyRuntimeConversationMetadata(key)
   }
-}
-
-function canonicalRuntimeConversationDeviceId(deviceId: string): string {
-  let current = deviceId.trim()
-  let canonical = canonicalDeviceIdByAlias.get(current)
-  if (!canonical || canonical === current) return current
-  const visited = new Set<string>()
-  do {
-    visited.add(current)
-    current = canonical
-    canonical = canonicalDeviceIdByAlias.get(current)
-  } while (canonical && canonical !== current && !visited.has(current))
-  return current
 }
 
 function conversationMaps(): Map<string, unknown>[] {
@@ -424,13 +437,18 @@ function migrateRuntimeConversation(previousKey: string, nextKey: string): void 
     const messages = isMoreRecent(previous, current)
       ? [...current, ...previous]
       : [...previous, ...current]
-    return recordSequenceFollowers(
+    return indexQueue(
       [...new Map(messages.map(message => [message.id, message])).values()].sort((left, right) =>
         left.createdAt.localeCompare(right.createdAt)
-      )
+      ),
+      new Set([
+        ...(pendingReceipts.get(previous)?.restored ?? []),
+        ...(pendingReceipts.get(current)?.restored ?? []),
+      ])
     )
   })
   if (movesQueue) {
+    persistFinishedUploads(nextKey, queuedMessagesByConversation.get(nextKey) ?? [])
     persistQueue(previousKey)
     persistQueue(nextKey)
   }
@@ -655,7 +673,7 @@ export function cacheRuntimeConversationTurns(
     cancelPendingStreamingNotification(evictedKey)
     cancelTerminalConversationEviction(evictedKey)
   })
-  reconcileAcceptedQueuedMessages(key, turns)
+  reconcileAcceptedQueuedMessages(key, turns, structuralChange)
   scheduleTerminalConversationEviction(key)
 }
 
@@ -664,44 +682,50 @@ export function cacheRuntimeConversationQueuedMessagesByKey(
   messages: RuntimePaneQueuedMessage[]
 ): void {
   if (archivedConversationKeys.has(key)) return
-  // Once this window sends a restored message, its own request decides the outcome.
-  for (const message of messages) {
-    if (message.status === 'sending') restoredQueuedMessageIds.delete(message.id)
-  }
   if (messages.length === 0) {
     queuedMessagesByConversation.delete(key)
     scheduleTerminalConversationEviction(key)
   } else {
     cancelTerminalConversationEviction(key)
-    queuedMessagesByConversation.put(key, recordSequenceFollowers(messages), evicted =>
-      persistRuntimeConversationQueue(evicted, [])
+    const previous = queuedMessagesByConversation.get(key)
+    queuedMessagesByConversation.put(
+      key,
+      indexQueue(messages, previous && pendingReceipts.get(previous)?.restored),
+      evicted => persistRuntimeConversationQueue(evicted, [])
     )
-    persistFinishedUploads(messages)
+    persistFinishedUploads(key, messages)
   }
   persistQueue(key)
   notifyRuntimeConversation(key)
 }
 
-function reconcileAcceptedQueuedMessages(key: string, turns: RuntimeConversationTurn[]): void {
-  const queuedMessages = queuedMessagesByConversation.get(key)
-  if (!queuedMessages) return
+function reconcileAcceptedQueuedMessages(
+  key: string,
+  turns: RuntimeConversationTurn[],
+  structuralChange = true
+): void {
+  const queued = queuedMessagesByConversation.get(key)
+  if (!queued) return
+  const receipts = pendingReceipts.get(queued)
+  if (!receipts) return
+  let accepted: Set<string> | undefined
+  // Content deltas can start a reply, but cannot add a client user identity.
+  for (const id of receipts.sending) {
+    if (!hasStartedTurnForMessage(turns, id)) continue
+    accepted ??= new Set()
+    accepted.add(id)
+  }
   let droppedRestored = false
-  const remaining = queuedMessages.filter(message => {
-    if (restoredQueuedMessageIds.has(message.id)) {
-      // The transcript proves that the message was sent before the reload.
-      if (findClientUserTurn(turns, message.id) < 0) return true
-      restoredQueuedMessageIds.delete(message.id)
+  if (structuralChange) {
+    for (const id of receipts.restored) {
+      if (findClientUserTurn(turns, id) < 0) continue
+      accepted ??= new Set()
+      accepted.add(id)
       droppedRestored = true
-      return false
     }
-    return (
-      message.status !== 'sending' ||
-      message.deliveryMode !== 'message' ||
-      !hasStartedTurnForMessage(turns, message.id)
-    )
-  })
-  if (remaining.length === queuedMessages.length) return
-  // Nothing is left to resume, so a later follow-up must not start out paused.
+  }
+  if (!accepted) return
+  const remaining = queued.filter(message => !accepted.has(message.id))
   if (droppedRestored && remaining.length === 0) queuedMessagesPausedByConversation.delete(key)
   cacheRuntimeConversationQueuedMessagesByKey(key, remaining)
 }
@@ -782,7 +806,6 @@ export function clearRuntimeConversationCacheStore(): void {
   }
   canonicalDeviceIdByAlias.clear()
   archivedConversationKeys.clear()
-  restoredQueuedMessageIds.clear()
   revisionByValue = new WeakMap()
   nextRevision = 1
   clearConversationViewportCache()

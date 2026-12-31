@@ -363,8 +363,12 @@ function workspaceTargetFromRuntimeTask(
 ): WorkspaceTarget | null {
   const taskWorkspacePath = task.workspacePath.trim()
   const groupWorkspacePath = workspace.workspacePath.trim()
+  // Only a first admission may still refer to a planned worktree. A queued
+  // follow-up keeps the same materialized workspace as its previous turn.
   const queuedIndependentWorkspace =
     task.status === 'queued' &&
+    !task.threadId?.trim() &&
+    !task.executionState?.latestTurnId?.trim() &&
     (task.workspaceKind === 'worktree' ||
       workspace.workspaceKind === 'worktree' ||
       Boolean(task.worktreeId) ||

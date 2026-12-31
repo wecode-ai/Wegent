@@ -270,8 +270,7 @@ export function getRuntimeConversationSnapshot(address: RuntimeTaskAddress) {
   const key = runtimeConversationKey(address)
   const turns = turnsByConversation.get(key)
   if (!turns) return EMPTY_RUNTIME_CONVERSATION_SNAPSHOT
-  projectRuntimeConversationMessages(key, turns)
-  return projectedMessagesByConversation.get(key)!
+  return projectRuntimeConversationSnapshot(key, turns)
 }
 
 export function adoptRuntimeConversationThread(
@@ -1238,10 +1237,14 @@ function projectRuntimeConversationMessages(
   key: string,
   turns: RuntimeConversationTurn[]
 ): WorkbenchMessage[] {
-  const cached = projectedMessagesByConversation.get(key)
-  if (cached?.turns === turns) return cached.messages
+  return projectRuntimeConversationSnapshot(key, turns).messages
+}
 
-  const messages = projectRuntimeConversationTurns(turns)
-  projectedMessagesByConversation.put(key, { turns, messages })
-  return messages
+function projectRuntimeConversationSnapshot(key: string, turns: RuntimeConversationTurn[]) {
+  const cached = projectedMessagesByConversation.get(key)
+  if (cached?.turns === turns) return cached
+
+  const snapshot = { turns, messages: projectRuntimeConversationTurns(turns) }
+  projectedMessagesByConversation.put(key, snapshot)
+  return snapshot
 }

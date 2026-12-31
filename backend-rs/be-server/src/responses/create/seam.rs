@@ -752,16 +752,9 @@ pub(crate) async fn dispatch_chat_turn(
     device_id: Option<&str>,
     owner_user_id: i64,
 ) -> Result<(), FastApiError> {
-    // Subscription dispatch verified its assistant before entering this seam.
+    // DeviceTurn::bind validates the committed assistant under the writer lock.
+    // A separate replica read can miss a just-created chat turn.
     let device_id = device_id.filter(|id| !id.is_empty());
-    if device_id.is_some() && !request.is_subscription {
-        super::recover_executor::verify_device_chat_binding(&state.requests.mysql, &state.requests.task_store, &request)
-            .await
-            .map_err(|error| {
-                tracing::error!(%error, task_id = request.task_id, "device assistant validation failed");
-                FastApiError::internal()
-            })?;
-    }
     let resolved_device =
         resolve_device_route_id(&state.requests.mysql, &request, device_id, owner_user_id).await?;
     let shell = routing::shell_type(&request);

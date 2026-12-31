@@ -832,6 +832,7 @@ export async function createDesktopScenario({
         // The terminal mounts before OpenCode finishes its real CLI cold startup.
         workbenchReadyTimeoutMs
       )
+      await captureWorkbench(control, 'local-harness-08a-opencode-request-received.png')
 
       await control.command('click', '[data-testid="new-chat-button"]')
       await control.command('waitFor', '[data-testid="desktop-empty-composer-frame"]', {

@@ -7,6 +7,7 @@ import {
   type ExtraProps,
   type StreamdownProps,
 } from 'streamdown'
+import { recordComponentRenderDiagnostic } from '../conversation/conversationDiagnostics'
 import { isOversizedAtomicMarkdownChunk } from './assistantMarkdownWindowing'
 import {
   isPlainLine,
@@ -23,6 +24,7 @@ type ListItemComponent = ReturnType<typeof createProseComponents>['li']
 type ListExtension = {
   first: string
   rows: ReactNode[]
+  length: number
   appended: 'tight' | 'loose'
   nextIndex: number
   finalText?: string
@@ -54,7 +56,9 @@ function extendList(
   if (appended === 'tight' && lines.includes('')) return
   // Keep the parsed tail in place and reuse every finished JSX row. Only the
   // last appended row reads StreamingListText, so replace it when its text settles.
-  const rows = previous?.rows.slice() ?? []
+  // The parser extends only its latest projection. Keep its length with each
+  // snapshot so an older render cannot observe rows appended after it.
+  const rows = previous?.rows ?? []
   let first = previous?.first
   let nextIndex = previous?.nextIndex ?? block.split('- ').length - 1
   for (let index = 0; index < lines.length - 1; index++) {
@@ -73,7 +77,7 @@ function extendList(
     }
   }
   if (first === undefined) return
-  return { first, rows, appended, nextIndex }
+  return { first, rows, length: rows.length, appended, nextIndex }
 }
 
 // Keep Streamdown's block boundaries while a plain paragraph or list grows.
@@ -165,7 +169,10 @@ export function createStreamingBlockParser(
     // Keep the old rows mounted while Streamdown transitions to a rewritten block.
     const visible =
       tail ??
-      (projected?.layout.extension && base && source !== base.source && source.startsWith(base.source)
+      (projected?.layout.extension &&
+      base &&
+      source !== base.source &&
+      source.startsWith(base.source)
         ? projected
         : undefined)
     previous = visible?.layout.target
@@ -211,6 +218,7 @@ const plainRemarkPlugins = [remarkPlainProse]
 const plainRehypePlugins: NonNullable<StreamdownProps['rehypePlugins']> = []
 
 export const AssistantMarkdownBlock = memo(function AssistantMarkdownBlock(props: BlockProps) {
+  recordComponentRenderDiagnostic('markdown-block')
   // Plain prose cannot contain URLs. Omit the transform so Streamdown skips
   // walking the entire list for links on every append.
   // Use the same Block and element components so streaming preserves row identity.
@@ -230,7 +238,10 @@ export const AssistantMarkdownBlock = memo(function AssistantMarkdownBlock(props
     <Block {...props} />
   )
 })
-type ListItemProps = { children?: ReactNode; appended?: 'tight' | 'loose' } & ExtraProps
+type ListItemProps = {
+  children?: ReactNode
+  appended?: 'tight' | 'loose'
+} & ExtraProps
 
 // A loose Markdown list wraps text in a paragraph between two line breaks.
 // Only reuse that exact shape or a tight list's literal text. Inline markup,
@@ -308,7 +319,9 @@ export function createProseComponents(
     // Match Streamdown's flat keys and whitespace through settlement.
     const items = extension
       ? (Array.isArray(children) ? children : [children]).concat(
-          extension.rows,
+          extension.rows.length === extension.length
+            ? extension.rows
+            : extension.rows.slice(0, extension.length),
           <ListItem key={`li-${extension.nextIndex}`} appended={extension.appended}>
             {extension.finalText}
           </ListItem>,

@@ -130,9 +130,7 @@ pub async fn get_execution_config<M: Mysql>(
     execution_config_from_documents(&normalized, config.as_ref(), preferences, proxy.as_ref())
 }
 
-/// `get_execution_config` from already-read kind documents: the pool request
-/// path and the heartbeat's transaction-scoped read share this projection so
-/// the status fields and the decrypted proxy URL are derived once.
+/// Derive status and the decrypted proxy URL once from the loaded documents.
 pub fn execution_config_from_documents(
     runtime: &str,
     config: Option<&KindDocumentRow>,
@@ -225,16 +223,47 @@ async fn fetch_kind<M: Mysql>(
         })
 }
 
-/// `_get_kind` / `_get_proxy_kind` on a caller-owned transaction, so a
-/// background read keeps the source session's transaction membership.
-pub async fn fetch_kind_in_transaction<T: brz_mysql::MysqlTransaction>(
+/// A missing user yields no row. A missing or disabled config yields SQL NULL.
+#[derive(FromMysqlRow)]
+pub struct HeartbeatAuth {
+    preferences: String,
+    runtime_config: Option<Json<OpaqueJson>>,
+}
+
+impl HeartbeatAuth {
+    fn enabled_config(self) -> Option<KindDocumentRow> {
+        if !is_runtime_user_config_enabled(&self.preferences, "codex") {
+            return None;
+        }
+        self.runtime_config
+            .map(|kinds_json| KindDocumentRow { kinds_json })
+    }
+
+    /// Heartbeats send only the auth file. Proxy settings affect execution only.
+    pub fn auth_file(self) -> Result<Option<String>, FastApiError> {
+        self.enabled_config()
+            .as_ref()
+            .map(auth_file_for_sync)
+            .transpose()
+            .map(Option::flatten)
+    }
+}
+
+/// Read the opt-in and credential from the same snapshot, preserving the
+/// original per-user lookup limit even when multiple rows match.
+pub async fn heartbeat_auth<T: brz_mysql::MysqlTransaction>(
     transaction: &mut T,
-    kind: &str,
-    name: &str,
     user_id: i64,
-) -> brz_mysql::MysqlResult<Option<KindDocumentRow>> {
+) -> brz_mysql::MysqlResult<Option<HeartbeatAuth>> {
     transaction
-        .fetch_optional(kind_lookup_sql(kind, name, user_id), ())
+        .fetch_optional(
+            "SELECT u.preferences, \
+             (SELECT k.json FROM kinds k WHERE k.user_id = u.id \
+              AND k.kind = ? AND k.namespace = ? AND k.name = ? \
+              AND k.is_active IS true LIMIT 1) AS runtime_config \
+             FROM users u WHERE u.id = ?",
+            (RUNTIME_CONFIG_KIND, CONFIG_NAMESPACE, "codex", user_id),
+        )
         .await
 }
 
@@ -507,6 +536,19 @@ mod tests {
         KindDocumentRow {
             kinds_json: Json(OpaqueJson::from_json_text(json).expect("valid JSON")),
         }
+    }
+
+    #[test]
+    fn heartbeat_requires_both_opt_in_and_an_active_runtime_document() {
+        let enabled = r#"{"runtime_configs":{"codex":{"use_user_config":true}}}"#;
+        let snapshot = |preferences: &str, present: bool| HeartbeatAuth {
+            preferences: preferences.to_owned(),
+            runtime_config: present.then(|| document(r#"{"spec":{}}"#).kinds_json),
+        };
+        assert!(snapshot(enabled, false).enabled_config().is_none());
+        assert!(snapshot("{}", true).enabled_config().is_none());
+        assert!(snapshot("invalid", true).enabled_config().is_none());
+        assert!(snapshot(enabled, true).enabled_config().is_some());
     }
 
     #[test]

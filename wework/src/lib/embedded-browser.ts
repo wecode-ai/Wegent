@@ -865,45 +865,19 @@ export async function relabelEmbeddedBrowser(
 export async function migrateEmbeddedBrowserLabel(
   fromLabel: string,
   toLabel: string,
-  options: { waitForSource: boolean; signal?: AbortSignal; ownerLabel?: string }
+  options: { waitForSource: boolean; isCurrent: () => boolean; ownerLabel?: string }
 ): Promise<void> {
   const deadline = Date.now() + EMBEDDED_BROWSER_RELABEL_WAIT_TIMEOUT_MS
-  while (!options.signal?.aborted) {
+  while (options.isCurrent()) {
     try {
       await relabelEmbeddedBrowser(fromLabel, toLabel, options.ownerLabel)
       return
     } catch (error) {
       if (!isEmbeddedBrowserUnavailableError(error, fromLabel)) throw error
-      if (!options.waitForSource) return
+      if (!options.waitForSource || !options.isCurrent()) return
       if (Date.now() >= deadline) throw error
       await new Promise(resolve => setTimeout(resolve, EMBEDDED_BROWSER_RELABEL_WAIT_INTERVAL_MS))
     }
-  }
-}
-
-export async function migrateEmbeddedBrowserLabelSequence<
-  T extends {
-    fromLabel: string
-    toLabel: string
-    ownerLabel?: string
-    waitForSource: boolean
-  },
->(
-  mappings: readonly T[],
-  options: {
-    onMigrated: (mapping: T) => void
-    signal?: AbortSignal
-  }
-): Promise<void> {
-  for (const mapping of mappings) {
-    if (mapping.fromLabel === mapping.toLabel) continue
-    await migrateEmbeddedBrowserLabel(mapping.fromLabel, mapping.toLabel, {
-      waitForSource: mapping.waitForSource,
-      ownerLabel: mapping.ownerLabel,
-      signal: options.signal,
-    })
-    if (options.signal?.aborted) return
-    options.onMigrated(mapping)
   }
 }
 

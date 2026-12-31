@@ -9541,9 +9541,14 @@ describe('WorkbenchProvider runtime tasks', () => {
     clearRuntimeConversationCacheForTests()
   })
 
-  test.each([true, false])(
-    'opens the runtime route and shows thinking while runtime task creation is pending (sync=%s)',
-    async syncRuntimeTaskLifecycle => {
+  test.each([
+    { sync: true, reassigned: false },
+    { sync: false, reassigned: false },
+    { sync: true, reassigned: true },
+    { sync: false, reassigned: true, queued: true },
+  ])(
+    'keeps the pending send when creation settles in the background (sync=$sync, reassigned=$reassigned)',
+    async ({ sync, reassigned, queued }) => {
       const createRuntimeTask =
         deferred<
           Awaited<ReturnType<NonNullable<WorkbenchServices['runtimeWorkApi']>['createRuntimeTask']>>
@@ -9568,7 +9573,7 @@ describe('WorkbenchProvider runtime tasks', () => {
           </WorkbenchProbeSessionProvider>
         </WorkbenchProvider>
       )
-      const { rerender } = render(view(syncRuntimeTaskLifecycle))
+      const { rerender } = render(view(sync))
 
       await waitFor(() => expect(screen.getByText('select project')).toBeInTheDocument())
       await userEvent.click(screen.getByText('select project'))
@@ -9591,20 +9596,32 @@ describe('WorkbenchProvider runtime tasks', () => {
       expect(
         lifecycleStore.getTask({ deviceId: 'device-1', taskId: request.taskId })?.turn.phase
       ).toBe('submitting')
+      const taskId = reassigned ? 'runtime-assigned' : request.taskId
+      const address = { deviceId: 'device-1', taskId }
+      const phases: string[] = []
+      const unsubscribe = lifecycleStore.subscribeTask(address, () => {
+        const task = lifecycleStore.getTask(address)
+        if (task) phases.push(task.execution.phase === 'queued' ? 'queued' : task.turn.phase)
+      })
       await act(async () => {
         createRuntimeTask.resolve({
           accepted: true,
           deviceId: 'device-1',
-          taskId: request.taskId,
+          taskId,
           workspacePath: '/workspace/project-alpha',
           runtime: 'claude_code',
+          ...(queued ? { status: 'queued' as const, queuePosition: 2 } : {}),
         })
       })
-      expect(
-        lifecycleStore.getTask({ deviceId: 'device-1', taskId: request.taskId })?.turn.phase
-      ).toBe('awaiting')
+      unsubscribe()
+      expect(phases).toEqual([queued ? 'queued' : 'awaiting'])
       await waitFor(() => expect(screen.getByTestId('sending-state')).toHaveTextContent('idle'))
-      expect(screen.getByTestId('thinking-indicator')).toHaveTextContent('正在思考')
+      if (queued) {
+        expect(lifecycleStore.getTask(address)?.task?.queuePosition).toBe(2)
+      } else {
+        expect(lifecycleStore.getTask(address)?.turn.phase).toBe('awaiting')
+        expect(screen.getByTestId('thinking-indicator')).toHaveTextContent('正在思考')
+      }
     }
   )
 
@@ -9955,6 +9972,46 @@ describe('WorkbenchProvider runtime tasks', () => {
     await expect(prepare()).rejects.toThrow('Second file failed')
     const retry = await prepare()
     expect(retry.steps.map(step => step.attachments?.[0]?.id)).toEqual([2, 3])
+  })
+
+  test('shares cloud uploads across sequence steps only for the same local file and attempt', async () => {
+    const image = createLocalImageAttachment({ id: 0 })
+    const other = { ...image, local_path: '/other/photo.png' }
+    let failOther = true
+    let uploadId = 0
+    const uploadLocalAttachmentToCloud = vi.fn(async (attachment: Attachment) => {
+      if (failOther && attachment.local_path === other.local_path) throw new Error('Upload failed')
+      return createImageAttachment({ id: ++uploadId })
+    })
+    const services = createWorkbenchServices({
+      attachmentApi: { uploadAttachment: vi.fn(), uploadLocalAttachmentToCloud },
+    })
+    const draftOwner = createScopedDraftStore()
+    const { result } = renderHook(() =>
+      useDesktopPaneMessageSequence({
+        scope: 'blank',
+        draftOwner,
+        normalOnly: false,
+        devices: [createDevice()],
+        services,
+        create: vi.fn(),
+      })
+    )
+    const steps = [image, { ...image }, other].map((attachment, index) => ({
+      id: String(index),
+      mode: 'normal' as const,
+      content: String(index),
+      attachments: [attachment],
+    }))
+    const prepare = () => result.current!.prepare!({ id: 'batch', steps }, steps, 'device-1')
+    await act(async () => {
+      await expect(prepare()).rejects.toThrow('Upload failed')
+    })
+    failOther = false
+    const retry = await act(prepare)
+
+    expect(uploadLocalAttachmentToCloud).toHaveBeenCalledTimes(4)
+    expect(retry.steps.map(step => step.attachmentIds)).toEqual([[2], [2], [3]])
   })
 
   test.each(['task', 'new conversation'])(
@@ -14149,7 +14206,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(messages).toHaveTextContent('finished in another tab')
   })
 
-  test('publishes pending foreground text once before the queued cache notification', async () => {
+  test('displays pending foreground text before notifying subscribers once at cache publication', async () => {
     const address = runtimeTaskAddress()
     const runtimeWorkApi = createRuntimeWorkApiMock()
     let transcript!: ReturnType<typeof useWorkbenchPaneSession>['transcript']
@@ -14173,7 +14230,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         itemId: 'reply',
         content,
       })
-    const text = () => transcript.getSnapshot().messages.at(-1)?.content
+    const text = () => transcript.readDisplaySnapshot().messages.at(-1)?.content
     vi.useFakeTimers()
     try {
       act(() => {
@@ -14191,8 +14248,9 @@ describe('WorkbenchProvider runtime tasks', () => {
         append(' second')
       })
       expect(text()).toBe('First')
-      act(() => transcript.flushPending?.())
-      expect(published).toEqual(['First second'])
+      expect(transcript.readDisplaySnapshot(true).messages.at(-1)?.content).toBe('First second')
+      expect(text()).toBe('First second')
+      expect(published).toEqual([])
       act(() => {
         vi.advanceTimersByTime(100)
       })

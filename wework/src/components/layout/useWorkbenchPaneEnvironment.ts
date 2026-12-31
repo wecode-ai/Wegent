@@ -204,7 +204,8 @@ export function useWorkbenchPaneEnvironment({
     connection?.isConnected,
     connection?.apiBaseUrl ?? getRuntimeConfig().apiBaseUrl,
     workspaceProject?.id,
-    pane.standaloneChatKey,
+    // Committing a task rotates the next blank draft, not the running task's environment.
+    currentRuntimeTask ? null : pane.standaloneChatKey,
     currentRuntimeTask?.deviceId,
     currentRuntimeTask?.taskId,
     ownerTarget?.deviceId,

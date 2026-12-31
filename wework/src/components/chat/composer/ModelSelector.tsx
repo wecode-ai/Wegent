@@ -1,3 +1,4 @@
+import { recordComponentRenderDiagnostic } from '@wegent/collaboration/conversation/conversationDiagnostics'
 import {
   HandoffModelOptions,
   WorkbenchHarnessSelector,
@@ -5,7 +6,7 @@ import {
 } from '@/components/layout/WorkbenchHarnessSelector'
 import { getModelUiMetadata } from '@/lib/model-ui'
 import { Button } from '@wegent/collaboration/markdown/Button'
-import { useCallback, type ReactNode } from 'react'
+import { memo, useCallback, type ReactNode } from 'react'
 import { ModelSelector as SharedModelSelector } from '@wegent/collaboration/controls/ModelSelector'
 import type { ModelSelectorProps } from '@wegent/collaboration/controls/model-selector-types'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -63,7 +64,7 @@ function subscribeDesktopViewportRightBoundary(
   }
 }
 
-export function ModelSelector({
+export const ModelSelector = memo(function ModelSelector({
   workbenchPicker,
   showModelNameOnly = Boolean(workbenchPicker),
   emptyState,
@@ -77,6 +78,7 @@ export function ModelSelector({
   catalogNotice?: ReactNode
   hasConversationContext?: boolean
 }) {
+  recordComponentRenderDiagnostic('model-selector')
   const model = props.selectedModel
   const provider = model?.config?.providerInstanceId ?? model?.runtime?.provider
   const compactAntigravity =
@@ -150,4 +152,4 @@ export function ModelSelector({
       subscribeViewportRightBoundary={subscribeDesktopViewportRightBoundary}
     />
   )
-}
+})

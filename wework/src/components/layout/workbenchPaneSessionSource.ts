@@ -1,3 +1,4 @@
+import { RuntimeTaskKeySet } from '@/features/workbench/runtimeTaskLifecycle/RuntimeTaskKeySet'
 import { isRuntimeChatStreamDebugEnabled } from '@/stream/runtimeStreamDiagnostics'
 import { isCreatingRuntimeTask } from '@/features/workbench/runtimePaneStatus'
 import { createWorkbenchDeviceReconnect } from '@/features/workbench/workbenchDeviceReconnect'
@@ -26,7 +27,7 @@ import {
 } from '@/features/workbench/runtimeConversationReadCancellation'
 import {
   createPaneSessionState,
-  emptyTranscriptPage,
+  EMPTY_TRANSCRIPT_PAGE,
   type PaneSessionState,
   type PaneSessionStateActions,
 } from './workbenchPaneSessionState'
@@ -508,14 +509,44 @@ export function createWorkbenchPaneSessionSource(
   let lastState = state
   let snapshot = createPaneSessionView(lastFrame, commands, search, attachmentCommands)
   let transcriptSnapshot = { messages: snapshot.messages, turns: snapshot.turns }
+  let displaySnapshot = transcriptSnapshot
   let terminalMessages = snapshot.messages
+  function canReuseDisplayCheck(next: typeof transcriptSnapshot) {
+    // Only the exact text append validated at the display deadline can be reused.
+    // Tool output and authorization objects can change without a new snapshot.
+    if (next !== displaySnapshot) return false
+    const before = transcriptSnapshot.messages.at(-1)
+    const after = next.messages.at(-1)
+    return (
+      !before?.blocks?.length &&
+      !after?.blocks?.length &&
+      !before?.error &&
+      !after?.error &&
+      !before?.connectorAuth &&
+      !after?.connectorAuth
+    )
+  }
   const transcript: PaneTranscript = {
     getSnapshot: () => transcriptSnapshot,
-    getTerminalMessages: () => terminalMessages,
-    flushPending() {
-      if (separateTranscript && isActive() && presentationActivity() === 'foreground')
-        publishLiveText(liveTranscriptCandidate())
+    readDisplaySnapshot(atDeadline) {
+      // Read a queued append for this paint without waking other transcript subscribers.
+      if (
+        atDeadline &&
+        separateTranscript &&
+        isActive() &&
+        presentationActivity() === 'foreground'
+      ) {
+        const next = liveTranscriptCandidate()
+        if (
+          next &&
+          !canReuseDisplayCheck(next) &&
+          isTranscriptOnlyStreamingUpdate(transcriptSnapshot, next, true)
+        )
+          displaySnapshot = next
+      }
+      return displaySnapshot
     },
+    getTerminalMessages: () => terminalMessages,
     subscribe(listener) {
       transcriptListeners.add(listener)
       return () => {
@@ -548,8 +579,6 @@ export function createWorkbenchPaneSessionSource(
       return null
     }
     const next = readPresentedConversation(current.address)
-    // The row deadline may already have consumed the cache's queued revision.
-    if (next === transcriptSnapshot) return next
     const before = transcriptSnapshot.messages.at(-1)
     const after = next.messages.at(-1)
     return (next.messages !== transcriptSnapshot.messages ||
@@ -563,15 +592,6 @@ export function createWorkbenchPaneSessionSource(
       next.messages.length === transcriptSnapshot.messages.length
       ? next
       : null
-  }
-  function publishLiveText(next: Conversation | null) {
-    if (!next) return false
-    if (next === transcriptSnapshot) return true
-    if (!isTranscriptOnlyStreamingUpdate(transcriptSnapshot, next)) return false
-    transcriptSnapshot = next
-    if (isActive()) diagnostics.updateMessages(next.messages)
-    for (const listener of transcriptListeners) listener(true)
-    return true
   }
   function publish(streaming = false) {
     // Search and history can both reset synchronously on a target change.
@@ -590,7 +610,15 @@ export function createWorkbenchPaneSessionSource(
         publishAgain = false
         const streamingTranscript =
           separateTranscript && streaming ? liveTranscriptCandidate() : null
-        if (publishLiveText(streamingTranscript)) {
+        if (
+          streamingTranscript &&
+          (canReuseDisplayCheck(streamingTranscript) ||
+            isTranscriptOnlyStreamingUpdate(transcriptSnapshot, streamingTranscript))
+        ) {
+          transcriptSnapshot = streamingTranscript
+          displaySnapshot = streamingTranscript
+          if (isActive()) diagnostics.updateMessages(streamingTranscript.messages)
+          for (const listener of transcriptListeners) listener(true)
           streaming = false
           continue
         }
@@ -657,6 +685,7 @@ export function createWorkbenchPaneSessionSource(
             })
           }
         }
+        if (transcriptChanged) displaySnapshot = nextTranscript
         transcriptSnapshot = nextTranscript
         const next = createPaneSessionView(
           current,
@@ -788,8 +817,11 @@ export function createWorkbenchPaneSessionSource(
         readerController.abort()
         readerController = new AbortController()
         queryRevision++
-        if (previousTarget !== current.runtimeTaskLoadTarget?.key)
-          state = { ...state, answeredRequestUserInputIds: new Set() }
+        if (
+          state.answeredRequestUserInputIds.size &&
+          previousTarget !== current.runtimeTaskLoadTarget?.key
+        )
+          state = { ...state, answeredRequestUserInputIds: new RuntimeTaskKeySet() }
       }
       const { draftStore } = external.workbench.projectChat
       const nextCodeCommentScope = [draftStore, currentInputScope()]
@@ -821,7 +853,7 @@ export function createWorkbenchPaneSessionSource(
           live.displayedTranscriptIdentity = null
           state = {
             ...state,
-            ...emptyTranscriptPage(),
+            ...EMPTY_TRANSCRIPT_PAGE,
             transcriptLoadingKey: null,
             transcriptError: null,
             transcriptLoadingMoreBeforeKey: null,

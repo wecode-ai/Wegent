@@ -29,6 +29,7 @@ import type {
   RuntimeWorkspaceSearchItem,
 } from './workspaceMentionTypes'
 import { Tooltip } from '../controls/Tooltip'
+import { mentionRowKey, type indexMentionRows } from './composerMentionRows'
 
 export type MentionMenuRow<
   C extends ComposerMentionPresentation = ComposerMentionPresentation,
@@ -52,7 +53,7 @@ export interface ComposerMentionMenuProps<
 > {
   translate: CollaborationTranslate
   menuRef: RefObject<HTMLDivElement | null>
-  rows: MentionMenuRow<C, E>[]
+  rows: ReturnType<typeof indexMentionRows<MentionMenuRow<C, E>>>
   selectedIndex: number
   className: string
   mentionMode: boolean
@@ -102,11 +103,12 @@ export function ComposerMentionMenu<
               ? t('workbench.mention_add', '添加')
               : t('workbench.local_skills', '技能'))}
       </div>
-      {rows.length === 0 && loading ? (
-        <div className="px-2.5 py-2 text-sm leading-[18px] text-text-muted">
+      {loading && (
+        <div role="status" className="px-2.5 py-2 text-sm leading-[18px] text-text-muted">
           {t('workbench.mention_loading', '正在搜索...')}
         </div>
-      ) : rows.length === 0 && error ? (
+      )}
+      {error && (
         <ControlButton
           variant="unstyled"
           type="button"
@@ -115,8 +117,10 @@ export function ComposerMentionMenu<
           onClick={onRetry}
         >
           <Package className="h-3.5 w-3.5 shrink-0 text-text-secondary" />
-          <span className="min-w-0 flex-1 truncate">
-            {t('workbench.mention_search_error', '搜索失败')}
+          <span role="status" className="min-w-0 flex-1 truncate">
+            {rows.length
+              ? t('workbench.mention_partial_error', '部分搜索结果未能加载')
+              : t('workbench.mention_search_error', '搜索失败')}
           </span>
           <span
             data-testid="local-skill-retry-label"
@@ -125,11 +129,13 @@ export function ComposerMentionMenu<
             {t('workbench.retry_local_skills')}
           </span>
         </ControlButton>
-      ) : rows.length === 0 ? (
+      )}
+      {rows.length === 0 && !loading && !error && (
         <div className="px-2.5 py-2 text-sm leading-[18px] text-text-muted">
           {t('workbench.mention_no_results', '没有匹配结果')}
         </div>
-      ) : (
+      )}
+      {rows.length > 0 && (
         <Listbox
           aria-label={
             executionScopeLabel ??
@@ -149,7 +155,7 @@ export function ComposerMentionMenu<
               const Icon = executionMentionIcons[option.icon]
               return (
                 <ListboxItem
-                  key={`execution:${option.icon}:${option.id}`}
+                  key={mentionRowKey(row)}
                   render={<button type="button" />}
                   value={String(index)}
                   data-testid={`mention-execution-${option.id}`}
@@ -256,11 +262,7 @@ export function ComposerMentionMenu<
                       : undefined)
             return (
               <ListboxItem
-                key={
-                  externalCandidate
-                    ? `external:${externalCandidate.type}:${externalCandidate.id}`
-                    : (candidate?.key ?? `${row.kind}:${pathItem?.path ?? ''}`)
-                }
+                key={mentionRowKey(row)}
                 render={<button type="button" disabled={!enabled} />}
                 value={String(index)}
                 data-testid={

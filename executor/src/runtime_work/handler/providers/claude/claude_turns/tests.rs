@@ -743,6 +743,124 @@ async fn claude_goal_uses_native_print_mode_command_and_persists_state() {
     }
 }
 
+#[test]
+fn failed_claude_goal_handoff_waits_for_explicit_retry_after_restart() {
+    crate::test_env::run_with_executor_home(async {
+        let (dir, handler) = goal_fixture(true);
+        handler.store.update_task(CLAUDE_TASK, |link| {
+            link.runtime = "acp".into();
+            link.runtime_handle = json!({
+                "providerInstanceId":"draft", "providerRevision":"v1",
+                "executorSession":{"sessionId":"draft"},
+                "messages":[{"id":"start","role":"user","turnId":"first","content":"Write a draft"}]
+            });
+        });
+        let goal = json!({"objective":OBJECTIVE, "status":"active","tokenBudget":500});
+        let send = json!({
+            "address":{"deviceId":"device-1","runtime":"acp"},
+            "handoffTaskId":CLAUDE_TASK,"handoffTarget":{"runtime":"claude_code"},
+            "initialGoal":goal,"clientUserMessageId":"review","message":OBJECTIVE,
+            "executionRequest":{"task_id":CLAUDE_TASK,"subtask_id":"review","prompt":OBJECTIVE,"new_session":true}
+        });
+        let receipt = handler
+            .handle_app_runtime_rpc(
+                json!({"method":"runtime.tasks.send","payload":send}),
+                LocalEndpointRole::Owner,
+            )
+            .await
+            .unwrap();
+        assert_eq!(receipt["status"], "queued");
+        let (before, remaining, turn) = {
+            let mut scheduler = handler.turn_scheduler.lock().unwrap();
+            let before = scheduler.clone();
+            let turn = scheduler.force_start(CLAUDE_TASK).unwrap();
+            (before, scheduler.queued_turns.snapshot(), turn)
+        };
+        handler
+            .commit_reserved_turns(before, remaining, std::slice::from_ref(&turn))
+            .await
+            .unwrap();
+        let mut request = turn.request;
+        crate::runtime_work::api_context::inject_current_session(
+            &mut request,
+            &handler.device_id,
+            CLAUDE_TASK,
+        );
+        let request = &request;
+        let (segment, _) = providers::handoff_launch(request).unwrap();
+        assert!(handler.claude_goal_for_turn(CLAUDE_TASK, request).is_some());
+        let failure = || ExecutionOutcome::Failed {
+            message: "Rejected".into(),
+        };
+        let mut stale = request.clone();
+        stale
+            .extra
+            .insert("handoffLaunchToken".into(), json!("expired"));
+        settle_claude_turn(&handler, CLAUDE_TASK, &stale, failure()).await;
+        assert_eq!(
+            handler.get_task(&json!({"taskId":CLAUDE_TASK})).unwrap()["task"]
+                ["goalExecutionStatus"],
+            "running"
+        );
+        assert!(handler.claude_goal_for_turn(CLAUDE_TASK, request).is_some());
+        settle_claude_turn(&handler, CLAUDE_TASK, request, failure()).await;
+        assert!(handler.claude_goal_for_turn(CLAUDE_TASK, request).is_none());
+        let check = |handler: &RuntimeWorkRpcHandler| {
+            let result = handler.get_task(&json!({"taskId":CLAUDE_TASK})).unwrap();
+            let task = &result["task"];
+            assert_eq!(task["status"], "failed");
+            assert_eq!(task["running"], false);
+            assert_eq!(task["goalStatus"], "active");
+            assert_eq!(task["goalExecutionStatus"], "needsAttention");
+            assert_eq!(
+                handler
+                    .store
+                    .handoff_retry_input(CLAUDE_TASK, segment)
+                    .unwrap()["initialGoal"],
+                goal
+            );
+        };
+        check(&handler);
+        let resources = RuntimeWorkResources {
+            store: RuntimeWorkStore::open_device(
+                dir.path().join("index.json"),
+                &dir.path().join("tasks.sqlite"),
+                false,
+            ),
+            turn_queue_path: handler.turn_queue_path.as_ref().clone(),
+            runtime_settings: RuntimeSettings::uniform(0),
+            ..RuntimeWorkResources::from_env("device-1", "/bin/false")
+        };
+        drop(handler);
+        let restarted = RuntimeWorkRpcHandler::from_resources(
+            resources,
+            None,
+            Arc::new(Mutex::new(None)),
+            None,
+        );
+        check(&restarted);
+        assert!(!restarted.is_queued_local_task(CLAUDE_TASK));
+        let retry = restarted.handle_app_runtime_rpc(json!({
+            "method":"runtime.tasks.handoff.retry","payload":{
+                "taskId":CLAUDE_TASK,"segmentId":segment,"expectedFirstTurnId":request.subtask_id
+            }
+        }), LocalEndpointRole::Owner).await.unwrap();
+        assert_eq!(retry["status"], "queued");
+        let replacement = {
+            let scheduler = restarted.turn_scheduler.lock().unwrap();
+            assert_eq!(scheduler.queued_turns.len(), 1);
+            scheduler.queued_turns[0].request.clone()
+        };
+        assert_ne!(replacement.subtask_id, request.subtask_id);
+        assert_eq!(replacement.prompt, format!("/goal {OBJECTIVE}"));
+        let claim = restarted
+            .claude_goal_for_turn(CLAUDE_TASK, &replacement)
+            .unwrap();
+        assert_eq!(claim.identity["objective"], goal["objective"]);
+        assert_eq!(claim.identity["tokenBudget"], goal["tokenBudget"]);
+    });
+}
+
 async fn finish_replacement(handler: &RuntimeWorkRpcHandler, original: &str) -> Value {
     let replacement = handler.active_goal_turns.lock().unwrap()[CLAUDE_TASK]
         .request
@@ -765,6 +883,34 @@ async fn finish_replacement(handler: &RuntimeWorkRpcHandler, original: &str) -> 
         }
     }
     done
+}
+
+#[tokio::test]
+async fn failed_claude_goal_keeps_a_replacement_admitted_during_the_turn() {
+    let (_dir, handler) = goal_fixture(true);
+    queue_input(&handler, "old", Some("older"), Some(500)).await;
+    let turn = handler
+        .turn_scheduler
+        .lock()
+        .unwrap()
+        .queued_turns
+        .pop_front()
+        .unwrap();
+    let sink = start_claude_turn(&handler, CLAUDE_TASK, &turn.request);
+    assert!(sink.transcript.lock().unwrap().launched_goal.is_some());
+    queue_input(&handler, "new", Some("newer"), Some(500)).await;
+    settle_claude_sink(
+        &sink,
+        ExecutionOutcome::Failed {
+            message: "Rejected".into(),
+        },
+    )
+    .await;
+    let task = handler.get_task(&json!({"taskId":CLAUDE_TASK})).unwrap();
+    assert_eq!(task["task"]["goalExecutionStatus"], "running");
+    let done = finish_replacement(&handler, "old").await;
+    assert_eq!(done["goalStatus"], "complete");
+    assert_eq!(done["goalExecutionStatus"], Value::Null);
 }
 
 #[tokio::test]
@@ -1583,21 +1729,34 @@ async fn settle_claude_turn(
     request: &ExecutionRequest,
     outcome: ExecutionOutcome,
 ) {
+    settle_claude_sink(&start_claude_turn(handler, task, request), outcome).await;
+}
+
+fn start_claude_turn(
+    handler: &RuntimeWorkRpcHandler,
+    task: &str,
+    request: &ExecutionRequest,
+) -> ShellRuntimeEventSink {
     let (cancel, _cancel_rx) = oneshot::channel();
     let (_stopped, stop) = oneshot::channel();
-    let sink = ShellRuntimeEventSink::new(
+    ShellRuntimeEventSink::new(
         handler.clone(),
         "claude_code",
         task.into(),
         handler.start_local_task_execution(task.into(), cancel, stop),
         request.clone(),
-    );
+    )
+}
+
+async fn settle_claude_sink(sink: &ShellRuntimeEventSink, outcome: ExecutionOutcome) {
+    let handler = &sink.handler;
+    let task = &sink.local_task_id;
     let completion =
-        ScheduledTurnGuard::new(handler.clone(), task.into(), sink.execution_id, None, None);
+        ScheduledTurnGuard::new(handler.clone(), task.clone(), sink.execution_id, None, None);
     handler
         .finish_shell_outcome(
-            &sink,
-            &ResponsesEventBuilder::new(task, &request.subtask_id, ""),
+            sink,
+            &ResponsesEventBuilder::new(task, &sink.request.subtask_id, ""),
             outcome,
             vec![],
             &completion,

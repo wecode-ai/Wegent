@@ -2807,6 +2807,24 @@ describe('RuntimeTaskLifecycleStore', () => {
     expect(store.getTask(resolved)?.execution.running).toBe(true)
     expect(store.getTask(resolved)?.turn.phase).toBe('awaiting')
     expect(store.getTask(resolved)?.workspaceCreationKind).toBe('worktree')
+
+    // A managed workspace can resolve its first task summary after the address changes.
+    const queued = { ...address, taskId: 'queued-task' }
+    store.sendRequested(address, { workspaceCreationKind: 'worktree' })
+    store.rename(address, queued)
+    const summary = task({
+      taskId: queued.taskId,
+      title: 'Queued task',
+      status: 'queued',
+      optimistic: true,
+      queuePosition: 2,
+    })
+    store.syncRuntimeTask(queued, summary)
+    expect(store.getTask(queued)).toMatchObject({
+      task: summary,
+      execution: { phase: 'queued' },
+      turn: { phase: 'idle' },
+    })
   })
 
   test('migrates Goal status when the executor resolves a new task identity', () => {
@@ -2817,6 +2835,7 @@ describe('RuntimeTaskLifecycleStore', () => {
     store.rename(address, resolved)
 
     expect(store.getTask(address)).toBeNull()
+    expect(store.getTask(resolved)?.task?.taskId).toBe(resolved.taskId)
     expect(store.getTask(resolved)?.goalStatus).toBe('active')
     expect(store.getTask(resolved)?.execution.running).toBe(true)
   })

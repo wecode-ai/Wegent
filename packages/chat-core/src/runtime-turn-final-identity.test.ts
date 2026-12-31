@@ -1,8 +1,13 @@
 import { expect, test } from 'vitest'
+import {
+  appendHistory,
+  createLastHistoryIndex,
+  replaceProcessingItem,
+} from './runtime-history-pages'
 import type { RuntimeConversationTurn } from './runtime-conversation'
 import {
   hasVisibleAssistantText,
-  isAssistantTextAppend,
+  isKnownTextAppend,
   mergeRuntimeConversationTurns,
   projectRuntimeConversationTurns,
   reduceRuntimeConversationTurns,
@@ -26,9 +31,9 @@ test('recognizes batched text growth without confusing branches or corrections',
   const left = append(base, 'c')
   const end = append(left, 'd')
   const right = append(base, 'xyz')
-  expect(isAssistantTextAppend(text(base), text(end))).toBe(true)
-  expect(isAssistantTextAppend(text(left), text(right))).toBe(false)
-  expect(isAssistantTextAppend(text(end), text(append(end, 'XYZ', 2)))).toBe(false)
+  expect(isKnownTextAppend(text(base), text(end))).toBe(true)
+  expect(isKnownTextAppend(text(left), text(right))).toBe(false)
+  expect(isKnownTextAppend(text(end), text(append(end, 'XYZ', 2)))).toBe(false)
 })
 
 test('tracks visible text across batched appends, offset corrections and replacement snapshots', () => {
@@ -45,16 +50,27 @@ test('tracks visible text across batched appends, offset corrections and replace
     return turns[0].items[0]
   }
   const blank = emit(' '.repeat(4096))
+  const original = turns
   expect(hasVisibleAssistantText(blank)).toBe(false)
-  emit('\n\u3000')
+  const appended = emit('\n\u3000')
+  expect(isKnownTextAppend(blank, appended)).toBe(true)
   emit('文', 8)
   const visible = emit(' ')
   expect(hasVisibleAssistantText(visible)).toBe(true)
+  expect(isKnownTextAppend(blank, visible)).toBe(false)
   expect(hasVisibleAssistantText(emit('\t', 8))).toBe(false)
   expect(hasVisibleAssistantText(emit('答', undefined, 'snapshot'))).toBe(true)
   expect(hasVisibleAssistantText(emit(' ', undefined, 'snapshot'))).toBe(false)
   expect(hasVisibleAssistantText(blank)).toBe(false)
   expect(hasVisibleAssistantText(visible)).toBe(true)
+  turns = original
+  const fork = emit('another answer')
+  expect(isKnownTextAppend(appended, fork)).toBe(false)
+  const tail = emit(' next')
+  expect(isKnownTextAppend(fork, emit(' last', 4096 + 'another answer next'.length))).toBe(true)
+  expect(isKnownTextAppend(tail, emit('replacement'.repeat(400), undefined, 'snapshot'))).toBe(
+    false
+  )
 })
 
 test('streaming text keeps the canonical prompt and preceding text turn projected once', () => {
@@ -327,10 +343,7 @@ test('completion without an item ID follows the tool that separated it from stre
   const completed = reduceRuntimeConversationTurns([turn], completion)
   const repeated = reduceRuntimeConversationTurns(completed, completion)
 
-  expect(repeated[0].items).toMatchObject([
-    ...turn.items,
-    { type: 'assistant_text', content },
-  ])
+  expect(repeated[0].items).toMatchObject([...turn.items, { type: 'assistant_text', content }])
 })
 
 test.each(['assistant_chunk', 'assistant_done'] as const)(
@@ -396,3 +409,23 @@ test.each(['snapshot', 'delta'] as const)(
     expect(projectRuntimeConversationTurns(observed)[0].content).toBe(content)
   }
 )
+
+test('streaming after an earlier tool update reuses the corrected history index', () => {
+  let reads = 0
+  const lastWait = createLastHistoryIndex<number>(id => {
+    reads++
+    return id === 1
+  })
+  const original = appendHistory(
+    Array.from({ length: 64 }, (_, id) => id),
+    [64]
+  )
+  expect(lastWait(original)).toBe(1)
+  const completed = replaceProcessingItem(original, 1, 0)
+  const first = replaceProcessingItem(completed, 64, 65)
+  expect(lastWait(first)).toBe(-1)
+  reads = 0
+  expect(lastWait(replaceProcessingItem(first, 64, 66))).toBe(-1)
+  expect(reads).toBe(1)
+  expect(lastWait(original)).toBe(1)
+})

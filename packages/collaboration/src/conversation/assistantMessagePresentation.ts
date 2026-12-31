@@ -288,6 +288,7 @@ export function getAssistantRenderProjection(
       : display.segments,
     auth,
     stableSource,
+    hasNarrative: stableSource === null,
     processingInput,
     cancelled,
   };

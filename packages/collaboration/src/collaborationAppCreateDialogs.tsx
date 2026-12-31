@@ -102,7 +102,6 @@ export function renderCollaborationAppCreateDialogs({
               view: createIssueDefaults?.milestoneId ? 'milestones' : 'board',
             })
           }}
-          onError={() => commands.reportError(messages.saveFailed)}
           normalizePastedFiles={normalizePastedFiles}
         />
       )}

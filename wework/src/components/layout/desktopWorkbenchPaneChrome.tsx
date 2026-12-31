@@ -100,7 +100,6 @@ export function createDesktopWorkbenchPaneChrome(
       paneTitleWidth,
       rightPanelShellWidth,
       rightPanelInnerWidth,
-      rightTitlebarActionsWidth,
       rightPanelPresent,
       rightPanelSlideOpen,
       rightPanelMotionActive,
@@ -124,10 +123,11 @@ export function createDesktopWorkbenchPaneChrome(
       toggleBottomPanel,
     },
   } = model
+  const rightPanelVisible = rightPanelOpen && rightPanelSlideOpen
   const panelChromeActions = (
     <WorkspacePanelToggles
       rightPanelOpen={rightPanelOpen}
-      showRightPanelExpand={rightPanelOpen && rightPanelSlideOpen}
+      showRightPanelExpand={rightPanelVisible}
       rightPanelExpanded={rightPanelExpanded}
       bottomPanelOpen={bottomPanelOpen}
       onToggleRightPanel={toggleRightPanel}
@@ -388,8 +388,11 @@ export function createDesktopWorkbenchPaneChrome(
   const panelHeaderWidth = rightPanelTargetPx
     ? rightPanelTitlebarWidth('var(--right-panel-w)')
     : rightPanelShellWidth
+  // Desktop adds one gap between controls and two at the edges (2px before, 6px after).
+  const toggleCount = rightPanelVisible ? 3 : 2
+  const rightTitlebarActionsWidth = `calc(${toggleCount} * var(--panel-button-size) + ${toggleCount + 1} * var(--panel-button-gap))`
   const desktopMainHeaderContent = isDesktop ? (
-    <div className="relative flex h-full min-w-0 flex-1 items-center overflow-hidden">
+    <div className="relative flex h-full min-w-0 flex-1 items-center overflow-hidden [--panel-button-size:theme(spacing.11)] [--panel-button-gap:0px] md:[--panel-button-size:theme(spacing.7)] md:[--panel-button-gap:theme(spacing.1)]">
       <MacOSTitleBarDragRegion className="absolute inset-0 z-0 h-full w-full" />
       {sidebarCollapsed && (
         // The 36px control strip and 8px title inset place the first two icons on a 32px pitch.
@@ -409,6 +412,7 @@ export function createDesktopWorkbenchPaneChrome(
           data-testid="workbench-pane-task-title"
           className={cn(
             'pointer-events-none relative z-0 flex h-full min-w-0 flex-1 items-center truncate text-base font-medium leading-none text-text-primary transition-none',
+            !rightPanelPresent && 'max-md:min-w-[3.25rem]',
             sidebarCollapsed ? 'pl-2' : 'pl-3'
           )}
         >
@@ -420,7 +424,7 @@ export function createDesktopWorkbenchPaneChrome(
       <div
         data-testid="titlebar-main-actions"
         className={cn(
-          'electron-titlebar-interactive-region relative z-0 flex h-full min-w-0 items-center gap-1 overflow-x-auto scrollbar-none pr-1.5',
+          'electron-titlebar-interactive-region relative z-0 flex h-full min-w-0 items-center overflow-x-auto scrollbar-none md:gap-1 md:pr-1.5',
           rightPanelExpanded && 'invisible'
         )}
       >
@@ -466,8 +470,8 @@ export function createDesktopWorkbenchPaneChrome(
           style={{
             width: rightPanelPresent ? panelHeaderWidth : '0px',
           }}
-          aria-hidden={!(rightPanelOpen && rightPanelSlideOpen)}
-          inert={!(rightPanelOpen && rightPanelSlideOpen)}
+          aria-hidden={!rightPanelVisible}
+          inert={!rightPanelVisible}
         >
           <div
             ref={portalTargets.rightPanelPortalRef}
@@ -492,7 +496,7 @@ export function createDesktopWorkbenchPaneChrome(
         id={portalTargets.titlebarActionsPortalId}
         data-testid="titlebar-actions"
         className={cn(
-          'electron-titlebar-interactive-region pointer-events-auto absolute top-0 z-chrome flex h-full items-center justify-end gap-1 pr-1.5',
+          'electron-titlebar-interactive-region pointer-events-auto absolute top-0 z-chrome flex h-full items-center justify-end gap-[var(--panel-button-gap)] md:pr-1.5 [&>button]:w-[var(--panel-button-size)]',
           !(background.imagePath && background.inTopBar) && 'bg-background',
           'transition-none'
         )}

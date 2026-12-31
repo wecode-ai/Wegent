@@ -75,6 +75,69 @@ pub(super) async fn blocked_reviews() -> (
 }
 
 #[test]
+fn a_due_cloud_review_cannot_start_during_publication_of_its_first_check() {
+    crate::test_env::run_with_executor_home(async {
+        let root = tempfile::tempdir().unwrap();
+        let handler = crate::runtime_work::handler::tests::isolated_runtime_work_handler_for_device(
+            root.path(),
+            "device",
+        );
+        handler
+            .store
+            .try_upsert_task(RuntimeTaskLink {
+                local_task_id: "task".into(),
+                status: "done".into(),
+                runtime: "claude_code".into(),
+                workspace_path: root.path().display().to_string(),
+                runtime_handle: json!({"executorSession":{"sessionId":"session"},
+                "messages":[{"role":"assistant","content":"Ready","status":"done"}]}),
+                ..Default::default()
+            })
+            .unwrap();
+        let gate = handler.task_send_gate("task");
+        let settings = gate.supervisor_settings.lock().await;
+        let link = handler.store.task_overview("task").unwrap();
+        let supervisor = configured_supervisor(&json!({
+            "mode":"suggest", "instructions":"Check the reply", "intervalSeconds":300,
+            "modelSelection":{"modelType":"public","modelName":"review",
+                "options":{"weworkCloudModelNamespace":"default","weworkCloudModelResourceUserId":"1"}}
+        }), None).unwrap();
+        handler
+            .publish_supervisor(&link, Some(supervisor), None, None)
+            .unwrap();
+        // A scheduler tick observes the published configuration before set() registers its check.
+        assert_eq!(handler.scan_due_supervised_task_ids(now_ms()), ["task"]);
+        let permits = || handler.supervisor_preparation.available_permits();
+        let available = permits();
+        let (cancel, rx) = watch::channel(false);
+        let mut snapshot = None;
+        let check = handler.evaluate_task_supervisor(
+            "task",
+            None,
+            false,
+            SupervisorRunOverride::default(),
+            rx,
+            &mut snapshot,
+        );
+        tokio::pin!(check);
+        tokio::select! {
+            biased;
+            result = &mut check => panic!("review escaped the publication gate: {result:?}"),
+            _ = std::future::ready(()) => {}
+        }
+        assert_eq!(permits(), available);
+        let current = handler.store.task_overview("task").unwrap();
+        assert_eq!(current.supervisor.unwrap().status, "active");
+        cancel.send_replace(true);
+        tokio::time::timeout(Duration::from_secs(1), check)
+            .await
+            .expect("cancelled scan must finish before publication releases the lock")
+            .unwrap();
+        drop(settings);
+    });
+}
+
+#[test]
 fn settled_shell_turns_reach_the_supervisor_before_the_periodic_scan() {
     crate::test_env::run_with_executor_home(async {
         let root = tempfile::tempdir().unwrap();

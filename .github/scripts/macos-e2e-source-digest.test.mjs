@@ -86,6 +86,7 @@ for (const component of Object.keys(incompleteDigests)) {
               "packages/smart-app-sdk/wegent.js": "Embedded project SDK",
               "shared/data/builtin-connector-apps.json": "Embedded connectors",
               "shared/data/collaboration-team.sql": "SELECT 1",
+              "shared/protocol/wework_space_tools_v2.json": '{"tools":[]}',
               "wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json":
                 '{"plugins":[]}\n',
             }),

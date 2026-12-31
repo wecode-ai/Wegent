@@ -54,5 +54,6 @@ export function useComposerCatalog<Skill, App>({
     ...snapshot,
     loadLocalApps: resource.loadLocalApps,
     loadLocalMentions: resource.loadLocalMentions,
+    retryLocalMentions: resource.retryLocalMentions,
   }
 }

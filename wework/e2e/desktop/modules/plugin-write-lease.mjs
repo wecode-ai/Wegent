@@ -118,8 +118,10 @@ export async function observePausedPluginWrites(cloud, installedId, userId = 1) 
   }
 }
 
-export async function holdInstalledPluginRow(cloud, installedId, userId = 1) {
-  const fixture = await holdPluginCoordinationFault(cloud, 'plugin-row', userId, installedId)
+export async function holdInstalledPluginRow(cloud, installedId, userId = 1, sharedPluginId) {
+  const fixture = await holdPluginCoordinationFault(cloud, 'plugin-row', userId, installedId, {
+    sharedPluginId,
+  })
   try {
     const { connectionId } = await fixture.waitFor('ready')
     assert.ok(Number.isSafeInteger(connectionId) && connectionId > 0)
@@ -162,7 +164,7 @@ export async function holdPluginScanLock(cloud, path, executorHome) {
   return holdPluginCoordinationFault(cloud, 'scan-lock', 1, undefined, { path, executorHome })
 }
 
-export async function holdPluginCoordinationFault(cloud, mode, userId = 1, recordId, scan) {
+export async function holdPluginCoordinationFault(cloud, mode, userId = 1, recordId, options = {}) {
   assert.ok(
     [
       'lease',
@@ -198,10 +200,11 @@ export async function holdPluginCoordinationFault(cloud, mode, userId = 1, recor
           ? { WEWORK_E2E_PLUGIN_NAME: String(recordId) }
           : {}),
         WEWORK_E2E_PLUGIN_FAULT: mode,
-        ...(scan
+        WEWORK_E2E_SHARED_PLUGIN_ID: String(options.sharedPluginId ?? ''),
+        ...(mode === 'scan-lock'
           ? {
-              WEWORK_E2E_PLUGIN_SCAN_LOCK: scan.path,
-              WEWORK_E2E_EXECUTOR_HOME: scan.executorHome,
+              WEWORK_E2E_PLUGIN_SCAN_LOCK: options.path,
+              WEWORK_E2E_EXECUTOR_HOME: options.executorHome,
             }
           : {}),
         WEWORK_E2E_PLUGIN_MYSQL: JSON.stringify({

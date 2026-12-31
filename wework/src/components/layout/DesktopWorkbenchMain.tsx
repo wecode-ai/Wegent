@@ -142,7 +142,6 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
     () => indexRuntimeWorkbenchPanes(state.runtimeWork),
     [state.runtimeWork]
   )
-  const runtimePaneKeys = useMemo(() => [...runtimePanes.keys()], [runtimePanes])
   const taskPaneKey = getWorkbenchPaneKey(props.activePane)
   const activePaneKey = assistantVisible ? assistantPaneKey : taskPaneKey
   const resolvePane = useCallback(
@@ -209,11 +208,10 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
     [refreshWorkLists]
   )
   const [workspaceSource] = useState(createDesktopWorkbenchWorkspaceSource)
-  const runtimePaneKeysKey = useMemo(() => JSON.stringify(runtimePaneKeys), [runtimePaneKeys])
   const { setResourceOwnersByPane, markBrowserOpenRequestHandled } = workspaceSource
   const workspaceObservation = workspaceSource.observe({
     activePaneKey,
-    runtimePaneKeysKey,
+    runtimePanes,
     resolveBrowserOpenRequestPaneKey,
     refreshRuntimeWork: refreshRuntimeWorkForBrowserOpen,
   })
@@ -363,7 +361,7 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
       layout={splitGroups.activeLayout}
       models={projectChat.models}
       showWorkbenchBackground={hasMainBackground}
-      validRuntimeKeys={runtimePaneKeys}
+      runtimePanes={runtimePanes}
       retainedResourceKeys={retainedResourceKeys}
       activeTestId={taskVisible ? 'desktop-workbench-main' : null}
       workbenchVisible={taskVisible}

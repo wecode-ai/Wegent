@@ -39,14 +39,14 @@
   }
 
   .project-workbench-tabs {
-    gap: var(--space-lg);
+    gap: var(--space-md);
     border: 0;
     overflow-x: auto;
   }
 
   .project-workbench-tabs [role='tab'] {
     min-height: 44px;
-    padding: 0 var(--space-2xs);
+    padding: 0 var(--space-xs);
     font-size: var(--text-base);
   }
 

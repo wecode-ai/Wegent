@@ -12,6 +12,9 @@ import type {
   WorkbenchMessage,
 } from '@/types/workbench'
 import { useConversationFind } from '@/components/chat/useConversationFind'
+import { getConversationSearchProjection } from '@/components/chat/conversationSearch'
+import { RUNTIME_RETRY_CONTINUATION_PROMPT } from '@wegent/collaboration/execution/retryRuntimeConversation'
+import i18n from '@/i18n'
 import {
   approvalQueueView,
   attachExternalApproval,
@@ -84,6 +87,40 @@ function openSearch(
 
 afterEach(() => {
   vi.restoreAllMocks()
+})
+
+it('keeps retry search projections reusable until the conversation language changes', async () => {
+  const retry: WorkbenchMessage = {
+    id: 'runtime-retry-continuation-test',
+    role: 'user',
+    status: 'done',
+    content: RUNTIME_RETRY_CONTINUATION_PROMPT,
+    createdAt: '',
+  }
+  const messages = [retry]
+  const projection = getConversationSearchProjection(retry)
+  const { result } = renderHook(() =>
+    useConversationFind({ conversationKey: 'retry', messages, loading: false }, true)
+  )
+  act(() => {
+    fireEvent.keyDown(window, { key: 'f', metaKey: true })
+  })
+  act(() => result.current.changeQuery('继续'))
+  act(() => result.current.submit(1))
+  expect(result.current.result.matches).toBe(1)
+  expect(getConversationSearchProjection(retry)).toBe(projection)
+  try {
+    await act(async () => {
+      await i18n.changeLanguage('en')
+    })
+    expect(result.current.result.matches).toBe(0)
+    expect(getConversationSearchProjection(retry)[0].text).toBe('Continue')
+  } finally {
+    await act(async () => {
+      await i18n.changeLanguage('zh-CN')
+    })
+  }
+  expect(result.current.result.matches).toBe(1)
 })
 
 it('keeps an approved recipient visible but excludes the grant from guidance, draft edits and copied text', () => {

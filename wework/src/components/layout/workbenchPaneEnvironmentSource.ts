@@ -11,6 +11,7 @@ import { configuredWorkspacePath, executionDeviceId } from '@/lib/project-worksp
 import { isCloudDevice } from '@/lib/device-selection'
 import { isRemoteTaskDevice } from '@/lib/device-capabilities'
 import { resolveEnvironmentExecutionDeviceId } from './workbenchPaneEnvironmentHelpers'
+import { equalExcept } from './workbenchPaneConversationPresentation'
 import type { WorkbenchPaneIdentity } from './workbenchPaneIdentity'
 
 interface EnvironmentSourceInput {
@@ -69,6 +70,13 @@ export function createWorkbenchPaneEnvironmentSource(initial: EnvironmentSourceI
       deletions: '',
       executionTarget: 'local',
       ...(input.autoLoad ? { loading: true, branchLoading: true } : {}),
+      ...(input.autoLoad && directTarget
+        ? {
+            deviceId: directTarget.deviceId,
+            workspacePath: directTarget.path,
+            workspaceRoots: input.workspaceRoots,
+          }
+        : {}),
     },
   }
   const listeners = new Set<() => void>()
@@ -86,7 +94,8 @@ export function createWorkbenchPaneEnvironmentSource(initial: EnvironmentSourceI
     listeners.forEach(listener => listener())
   }
   function updateEnvironmentInfo(change: (info: EnvironmentInfo) => EnvironmentInfo) {
-    publish({ environmentInfo: change(snapshot.environmentInfo) })
+    const environmentInfo = change(snapshot.environmentInfo)
+    if (!equalExcept(snapshot.environmentInfo, environmentInfo)) publish({ environmentInfo })
   }
   async function load({
     force,

@@ -18,11 +18,6 @@ import {
   usePendingWorkRows,
   type PendingWorkRow,
 } from './pendingWorkRows'
-import {
-  CollapsiblePanel,
-  CollapsibleRoot,
-  CollapsibleTrigger,
-} from '@wegent/collaboration/controls/Collapsible'
 import { TabsList, TabsRoot, TabsTab } from '@wegent/collaboration/controls/Tabs'
 import { ListPagination } from '@wegent/collaboration/controls/ListPagination'
 import { useFocusRequest, useScrollRequest } from '@wegent/collaboration/dom-events'
@@ -54,7 +49,7 @@ import { InteractionActions, InteractionPrompt, InteractionQuestion } from './In
 import { InteractionTime } from './InteractionTime'
 import { RuntimeInteractionReply } from './RuntimeInteractionReply'
 import { InteractionActionSummary, InteractionContextButton } from './InteractionActionSummary'
-import { HistoryStatus, PendingWorkListRow } from './PendingWorkListRow'
+import { HistoryStatus, PendingWorkErrors, PendingWorkListRow } from './PendingWorkListRow'
 import { InteractionPopover } from './InteractionPopover'
 import { useDesktopSidebarCollapsed } from '@/components/layout/useDesktopSidebarCollapsed'
 import { ReplyDestinationContext } from './NotificationEntityContext'
@@ -516,7 +511,7 @@ export function RuntimeInteractionsPage({
                 value={value}
                 data-testid={current ? 'interactions-current' : 'interactions-history'}
                 className={cn(
-                  '-mb-px flex min-w-0 shrink items-center gap-2 px-0 text-base',
+                  '-mb-px flex min-w-0 shrink items-center gap-1 px-1 text-base',
                   unified && 'md:min-h-8'
                 )}
               >
@@ -676,35 +671,11 @@ export function RuntimeInteractionsPage({
                 {emptyLabel}
               </p>
             )}
-            {Object.entries(errors)
-              .filter(
-                ([key]) => !pendingQueue.byId.has(key) && !archived.has(key) && !unsent.has(key)
-              )
-              .map(([key, error]) => (
-                <p key={key} role="alert" className="px-3 py-2 text-sm text-status-error">
-                  {error}
-                </p>
-              ))}
-            {!history &&
-              Object.entries(projectIssues?.errors ?? {})
-                .filter(([, error]) => error)
-                .map(([store, error]) => (
-                  <CollapsibleRoot key={store} className="px-3 py-2 text-sm text-status-error">
-                    <CollapsibleTrigger
-                      data-testid={`project-work-error-${store}`}
-                      className="min-h-11 cursor-pointer md:min-h-8"
-                    >
-                      {t(
-                        store.endsWith('local')
-                          ? 'issueParticipation.local_load_failed'
-                          : 'issueParticipation.cloud_load_failed'
-                      )}
-                    </CollapsibleTrigger>
-                    <CollapsiblePanel>
-                      <p className="mt-2 break-words whitespace-pre-wrap">{error}</p>
-                    </CollapsiblePanel>
-                  </CollapsibleRoot>
-                ))}
+            <PendingWorkErrors
+              errors={errors}
+              projectErrors={history ? undefined : projectIssues?.errors}
+              hasRow={key => pendingQueue.byId.has(key) || archived.has(key) || unsent.has(key)}
+            />
           </div>
           {history && pages > 1 && (
             <div className="shrink-0 px-3 pb-3">

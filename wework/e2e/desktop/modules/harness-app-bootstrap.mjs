@@ -265,9 +265,9 @@ async function chooseAnotherSmartAppTab(control, appPages, count, timeoutMs) {
 }
 
 async function openSmartAppInOverflowingStrip(control, appPages, timeoutMs) {
-  // On macOS the new header fits all three tabs at 720px. Use the wrapped row
-  // with less than three tab widths left after the New tab button and padding.
-  const width = process.platform === 'darwin' ? 344 : 760
+  // All platforms wrap below 768px. At 760px even three maximum-width
+  // tabs fit, so use the narrower row to exercise actual scrolling.
+  const width = 344
   const strip = '[data-testid="workspace-tab-strip"]'
   const add = '[data-testid="workspace-tab-add"]'
   const metrics = async selector => JSON.parse(await control.command('getElementMetrics', selector))

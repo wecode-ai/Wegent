@@ -21,6 +21,7 @@ import {
   getRuntimeConversationMetadata,
   getRuntimeConversationMessages,
   getRuntimeConversationMessagesForLogicalAddress,
+  getRuntimeConversationSnapshot,
   getRuntimeConversationQueuedMessages,
   getRuntimeConversationQueuePaused,
   getRuntimeConversationTurns,
@@ -149,7 +150,9 @@ describe('runtimeConversationCache', () => {
   test('reuses the projection while the canonical turns are unchanged', () => {
     startAssistant('turn-1')
 
+    const snapshot = getRuntimeConversationSnapshot(address)
     const projected = getRuntimeConversationMessages(address)
+    expect(snapshot.messages).toBe(projected)
     expect(getRuntimeConversationMessages(address)).toBe(projected)
 
     applyRuntimeConversationAction(address, {
@@ -159,10 +162,12 @@ describe('runtimeConversationCache', () => {
       updates: { status: 'done' },
     })
     expect(getRuntimeConversationMessages(address)).toBe(projected)
+    expect(getRuntimeConversationSnapshot(address)).toBe(snapshot)
 
     appendChunk('turn-1', 'assistant-1', 'next')
 
     const updated = getRuntimeConversationMessages(address)
+    expect(getRuntimeConversationSnapshot(address).messages).toBe(updated)
     expect(updated).not.toBe(projected)
     expect(getRuntimeConversationMessages(address)).toBe(updated)
   })

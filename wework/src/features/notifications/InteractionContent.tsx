@@ -10,9 +10,11 @@ function actionPrompt(item: RuntimeInteraction, target: ReplyTarget, approval: b
   if (item.cached) return 'cached'
   if (approval) return 'review_approval'
   if (item.sharedRequest?.status === 'answering') return 'answer_pending'
+  // The issue card owns live assignment and reply controls. The inbox can lag a handoff.
+  if (item.sharedRequest?.status === 'pending') return 'shared_reply_in_issue'
   if (!target) return 'needs_action'
   if (target === 'owner') return 'reply_privately'
-  if (target === 'thread' || target === 'shared') return 'reply_in_issue'
+  if (target === 'thread') return 'reply_in_issue'
   return 'reply_to_assistant'
 }
 

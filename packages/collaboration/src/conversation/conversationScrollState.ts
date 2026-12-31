@@ -490,7 +490,13 @@ export function createConversationScrollState(
       const resized = nextViewportWidth !== viewportWidth || nextContentWidth !== contentWidth
       viewportWidth = nextViewportWidth
       contentWidth = nextContentWidth
-      handleVirtualLayoutChange(resized ? 'resize' : undefined)
+      // Native layout is current in ResizeObserver. Start the smooth follow here,
+      // but keep coalescing retargets and virtual measurements in their own frame.
+      if (!resized && !inputActive && !layoutFrame && !followMotion && observesStreamingBottom()) {
+        handleContentLayoutChange()
+      } else {
+        handleVirtualLayoutChange(resized ? 'resize' : undefined)
+      }
     })
     layoutObserver = observer
     observer.observe(viewport)

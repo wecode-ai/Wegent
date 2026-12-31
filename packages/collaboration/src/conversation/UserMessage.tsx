@@ -42,6 +42,10 @@ import {
 import { parseComposerReferences } from '../composer/composerReference'
 import { FileReferenceIcon } from '../composer/FileReferenceIcon'
 import {
+  RUNTIME_RETRY_CONTINUATION_PREFIX,
+  RUNTIME_RETRY_CONTINUATION_PROMPT,
+} from '../execution/retryRuntimeConversation'
+import {
   AttachmentImageView,
   type AttachmentImageServices,
 } from '../issue-detail/AttachmentImageView'
@@ -133,14 +137,14 @@ export function UserMessage({
   onCancelEdit?: () => void
   onSubmitEdit?: (content: string) => Promise<boolean | void> | boolean | void
 }) {
-  const { t } = useConversationTranslation()
+  const { t, translate } = useConversationTranslation()
   const [isExpanded, setIsExpanded] = useState(false)
   const [areHoverActionsVisible, setAreHoverActionsVisible] = useState(false)
   const codexLocalFileMentions = useMemo(
     () => parseCodexLocalFileMentions(message.content),
     [message.content]
   )
-  const displayContent = getUserMessageTextContent(message.content)
+  const displayContent = getUserMessageTextProjection(message, translate, editing).content
   const imageAttachments = useMemo(
     () => (message.attachments ?? []).filter(isImageAttachment),
     [message.attachments]
@@ -317,15 +321,7 @@ export function UserMessage({
             editorServices={services.editor}
             transferServices={services.transfers}
             onOpenMentionPlugin={services.onOpenPlugin}
-            initialContent={
-              displayContent
-                ? normalizeCodexUserMessageContent(
-                    projectRuntimeUserText(message.content, {
-                      preserveWhitespace: true,
-                    }).content
-                  )
-                : ''
-            }
+            initialContent={displayContent}
             correction={message.runtimeGuidance === true}
             allowEmpty={canEditEmptyGuidance}
             submitting={editSubmitting}
@@ -452,13 +448,27 @@ export function UserMessage({
   )
 }
 
-export function getUserMessageTextContent(content: string): string {
-  return getUserMessageTextProjection(content).content
-}
-
-export function getUserMessageTextProjection(content: string) {
-  const request = projectRuntimeUserText(content)
-  const mentions = parseCodexLocalFileMentions(content)
+export function getUserMessageTextProjection(
+  message: WorkbenchMessage,
+  translate: (key: string) => string,
+  preserveWhitespace = false
+) {
+  const request = projectRuntimeUserText(
+    message.content,
+    preserveWhitespace ? { preserveWhitespace } : undefined
+  )
+  const text = preserveWhitespace ? request.content.trim() : request.content
+  if (!text) return { ...request, content: '' }
+  // Native history retains the execution prompt. Guidance corrections share the retry prefix.
+  if (
+    message.id.startsWith(RUNTIME_RETRY_CONTINUATION_PREFIX) &&
+    !isConnectorAuthContinuation(message) &&
+    !message.runtimeGuidance &&
+    text === RUNTIME_RETRY_CONTINUATION_PROMPT
+  ) {
+    return { ...request, content: translate('workbench.retry_continue_message') }
+  }
+  const mentions = parseCodexLocalFileMentions(message.content)
   if (mentions && !mentions.requestText) return { content: '', sourceStart: 0, sourceEnd: 0 }
   return {
     ...request,

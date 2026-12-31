@@ -10,6 +10,7 @@ import {
   revokeComputerUseApp,
   verifyComputerUseAppAccess,
   verifyComputerUsePreview,
+  workbenchWindow,
 } from '../modules/computer-use-preview.mjs'
 
 const PAGE_SELECTOR = '[data-testid="computer-use-settings-page"]'
@@ -269,11 +270,12 @@ export function createDesktopScenario(options) {
       const appAccess = ['darwin', 'win32'].includes(nativeState.platform)
       if (runtime) {
         await verifyBridge(runtime)
-        if (appAccess) await verifyComputerUseAppAccess(control, runtime, uiTimeoutMs)
+        const target = await workbenchWindow(control, runtime)
+        if (appAccess) await verifyComputerUseAppAccess(control, runtime, uiTimeoutMs, target)
         await verifyComputerUseScriptState({
           executorBinary,
           recordPath: join(executorHome, 'runtime', RUNTIME_FILE),
-          pid: runtime.pid,
+          target,
           timeoutMs: uiTimeoutMs,
         })
         await lateEnable.verify(control, runtime)
