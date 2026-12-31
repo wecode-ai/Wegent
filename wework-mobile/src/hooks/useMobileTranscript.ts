@@ -571,7 +571,7 @@ export function useMobileTranscript(
   const reloadTranscript = useCallback(
     function readLatest(
       address: RuntimeTaskAddress,
-      reason: 'manual' | 'refresh' | 'subscribe' | 'reconnect' = 'refresh'
+      reason: 'terminal' | 'manual' | 'refresh' | 'subscribe' | 'reconnect' = 'refresh'
     ): Promise<RuntimeTranscriptResponse | null> {
       const entry = entryFor(address)
       const key = runtimeTaskKey(address)
@@ -582,7 +582,10 @@ export function useMobileTranscript(
       if (entry.pending) {
         const pending = entry.pending
         if (reason === 'manual') pending.refreshOwner = entry.receiptOwner
-        else if (!previousSegment && (!entry.recovering || reason === 'refresh'))
+        else if (
+          !previousSegment &&
+          (!entry.recovering || reason === 'refresh' || reason === 'terminal')
+        )
           return pending.request
         // A pull and a reconnect behind the same read share one fresh page.
         return pending.request
@@ -647,7 +650,9 @@ export function useMobileTranscript(
               transcript.beforeCursor === retired)
           )
             return null
-          receive?.(transcript)
+          // The terminal read hydrates final messages. Its cached running flag can lag the event.
+          if (reason !== 'terminal' || !transcript.running) receive?.(transcript)
+          else receive?.({ ...transcript, running: undefined })
           entry.clearRefreshFailure = undefined
           const previousThread = entry.threadId ?? runtimeAddressThreadId(address)
           const changedThread = Boolean(

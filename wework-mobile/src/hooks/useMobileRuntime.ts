@@ -1,3 +1,4 @@
+import { useTaskStatusRecovery } from './useTaskStatusRecovery'
 import { isCloudModelType } from '../../../packages/chat-core/src/local-runtime-model'
 import { createPendingSignals } from '@/domain/pendingSignals'
 import { useMobileFollowUp } from './mobileFollowUp'
@@ -146,7 +147,13 @@ export function useMobileRuntime(
   )
   const permissionPreference = useRuntimePermissionPreference(permissionScope)
   const pendingSignals = useMemo(() => createPendingSignals(lifecycle), [cache, lifecycle])
-  const { tasks, items, issueTasks } = useMemo(() => indexConversations(work), [work])
+  const { tasks, items, issueTasks, activeKeys } = useMemo(() => {
+    const activeKeys = new Set<string>()
+    const index = indexConversations(work, (key, task) => {
+      if (lifecycle.isRunning(key, task)) activeKeys.add(key)
+    })
+    return { ...index, activeKeys }
+  }, [work, lifecycle])
   const conversations = useMemo(
     () => projectConversationStatus(items, taskRunningByKey),
     [items, taskRunningByKey]
@@ -361,6 +368,21 @@ export function useMobileRuntime(
     [stream, revokeDevices]
   )
 
+  const confirmIdle = useCallback(
+    async (address: RuntimeTaskAddress) => {
+      const current = currentAddressRef.current
+      if (
+        !current ||
+        runtimeTranscriptKey(current) !== runtimeTranscriptKey(address) ||
+        activeSubscription.current?.revoked
+      )
+        return false
+      const result = await reloadTranscript(address, 'manual')
+      const key = runtimeTaskKey(address)
+      return result?.running === false && !lifecycle.isRunning(key, tasksRef.current.get(key)?.task)
+    },
+    [lifecycle, reloadTranscript]
+  )
   const userInput = useMobileUserInput({
     pendingSignals,
     api,
@@ -368,10 +390,12 @@ export function useMobileRuntime(
     currentAddress: currentAddressRef,
     readMessages,
     captureReceipt,
+    confirmIdle,
     readTurn: address => {
       const key = runtimeTaskKey(address)
       return {
-        running: lifecycle.isRunning(key, tasks.get(key)?.task),
+        running: lifecycle.isRunning(key, tasksRef.current.get(key)?.task),
+        canGuide: lifecycle.canGuideTurn(key, true, tasksRef.current.get(key)?.task),
         subtaskId: lifecycle.activeSubtaskId(address),
       }
     },
@@ -461,6 +485,7 @@ export function useMobileRuntime(
     emptyWork: EMPTY_WORK,
   })
 
+  const lastActivity = useRef(0)
   const subscribe = useCallback(
     (address: RuntimeTaskAddress, waitForConnection = true, owner: SubscriptionOwner = {}) => {
       activeSubscription.current = owner
@@ -478,6 +503,7 @@ export function useMobileRuntime(
         address,
         event => {
           if (!current()) return
+          lastActivity.current = Date.now()
           dispatchMessages({
             type: 'stream',
             event,
@@ -644,6 +670,7 @@ export function useMobileRuntime(
   }, [lifecycle])
 
   const { followUp, onIdle, revoke } = useMobileFollowUp({
+    confirmIdle,
     api,
     lifecycle,
     publish: publishTaskLifecycle,
@@ -666,11 +693,33 @@ export function useMobileRuntime(
 
   const refreshAfterTurn = useCallback(
     (address: RuntimeTaskAddress) =>
-      activeSubscription.current?.revoked ? Promise.resolve(null) : reloadTranscript(address),
+      activeSubscription.current?.revoked
+        ? Promise.resolve(null)
+        : reloadTranscript(address, 'terminal'),
     [reloadTranscript]
   )
 
+  const recovery = useTaskStatusRecovery({
+    active: activeKeys,
+    lastActivity,
+    watching:
+      currentAddress && currentTaskRunning && !transcriptFailure?.accessRevoked
+        ? runtimeTaskKey(currentAddress)
+        : null,
+    tasks,
+    lifecycle,
+    api,
+    identity: backendIdentity,
+    currentAddress: currentAddressRef,
+    connected: () => stream.getCloudConnection().connected,
+    publish: publishTaskLifecycle,
+    idle: onIdle,
+    refresh: refreshAfterTurn,
+    refreshGranted: reloadTranscript,
+  })
   useRuntimeLifecycleEvents({
+    reconcile: recovery.reconcile,
+    recoverTask: recovery.schedule,
     pendingSignals,
     onCommandExit: useCallback(
       (address: RuntimeTaskAddress) => retryCatalog(address, true),
@@ -1059,6 +1108,7 @@ export function useMobileRuntime(
         setError(messageText)
         return false
       } finally {
+        if (sendTransition) lifecycle.finishSend(sendTransition)
         if (pendingCreation) discardDraft(userMessageId, provisionalAddress)
         setSending(false)
       }

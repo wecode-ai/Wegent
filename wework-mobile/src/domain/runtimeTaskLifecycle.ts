@@ -62,6 +62,35 @@ export class RuntimeTaskLifecycleProjection {
   private readonly revisionByTask = new Map<string, number>()
   private readonly transcriptRequestByTask = new Map<string, number>()
 
+  private clock = 0
+
+  workVersion() {
+    return this.clock
+  }
+
+  private readonly pendingSends = new Map<string, number>()
+
+  finishSend(transition: RuntimeSendTransition) {
+    if (this.pendingSends.get(transition.key) === transition.revision)
+      this.pendingSends.delete(transition.key)
+  }
+
+  statusVersion(key: string) {
+    return this.revisionByTask.get(key)
+  }
+
+  observeStatus(key: string) {
+    const revision = this.revisionByTask.get(key)
+    const pending = this.pendingSends.has(key)
+    return (running: boolean) => {
+      if (pending || this.revisionByTask.get(key) !== revision) return false
+      if (!running) this.activeTurns.delete(key)
+      if (this.runningByTask.get(key) === running) return false
+      this.advanceRevision(key)
+      return this.setRunning(key, running)
+    }
+  }
+
   snapshot(): ReadonlyMap<string, boolean> {
     return new Map(this.runningByTask)
   }
@@ -149,6 +178,7 @@ export class RuntimeTaskLifecycleProjection {
       hadPreviousRunning: this.runningByTask.has(key),
       previousRunning: this.runningByTask.get(key),
     }
+    this.pendingSends.set(key, transition.revision)
     this.setRunning(key, true)
     return transition
   }
@@ -176,6 +206,7 @@ export class RuntimeTaskLifecycleProjection {
       this.activeTurns.delete(transition.key)
       this.activeTurns.set(nextKey, turn)
     }
+    this.finishSend(transition)
     this.revisionByTask.delete(transition.key)
     this.transcriptRequestByTask.delete(transition.key)
 
@@ -211,22 +242,37 @@ export class RuntimeTaskLifecycleProjection {
     return this.setRunning(observation.key, running)
   }
 
-  syncWork(work: RuntimeWorkListResponse): boolean {
+  syncWork(work: RuntimeWorkListResponse, version?: number): boolean {
     let changed = false
     for (const project of work.projects) {
       for (const workspace of project.deviceWorkspaces) {
-        changed = this.syncWorkspace(workspace) || changed
+        changed = this.syncWorkspace(workspace, version) || changed
       }
     }
-    for (const workspace of work.chats) changed = this.syncWorkspace(workspace) || changed
+    for (const workspace of work.chats) changed = this.syncWorkspace(workspace, version) || changed
     return changed
   }
 
-  private syncWorkspace(workspace: RuntimeDeviceWorkspace): boolean {
+  private syncWorkspace(workspace: RuntimeDeviceWorkspace, version?: number): boolean {
     let changed = false
     for (const task of workspace.tasks) {
       if (typeof task.running !== 'boolean') continue
       const key = runtimeTaskKey({ deviceId: workspace.deviceId, taskId: task.taskId })
+      if (
+        version !== undefined &&
+        ((this.revisionByTask.get(key) ?? 0) > version || this.pendingSends.has(key))
+      )
+        continue
+      if (
+        version !== undefined &&
+        this.runningByTask.has(key) &&
+        this.runningByTask.get(key) !== task.running
+      ) {
+        if (!task.running) this.activeTurns.delete(key)
+        this.advanceRevision(key)
+        changed = this.setRunning(key, undefined) || changed
+        continue
+      }
       if (task.running === false && this.runningByTask.get(key) !== true)
         this.activeTurns.delete(key)
       if (this.runningByTask.get(key) !== task.running) continue
@@ -236,7 +282,7 @@ export class RuntimeTaskLifecycleProjection {
   }
 
   private advanceRevision(key: string): number {
-    const revision = (this.revisionByTask.get(key) ?? 0) + 1
+    const revision = ++this.clock
     this.revisionByTask.set(key, revision)
     return revision
   }

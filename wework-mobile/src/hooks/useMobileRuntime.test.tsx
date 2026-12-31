@@ -541,7 +541,7 @@ describe('creating a conversation on the only computer', () => {
       interactionScope: 'turn',
       answers: { choice: { answers: ['One'] } },
     }
-    const reply = deferred<{ accepted: true }>()
+    const reply = deferred<{ accepted: true } | { accepted: false; code: string }>()
     const transport = running ? mocks.guideTask : mocks.sendMessage
     transport.mockReturnValueOnce(reply.promise)
     let pending!: Promise<boolean>
@@ -551,6 +551,21 @@ describe('creating a conversation on the only computer', () => {
     expect(transport.mock.lastCall?.[1]).toBe('One')
     return { item, initial, response, reply, pending, transport }
   }
+
+  it.each([false, true])(
+    'rechecks the question before sending after no_active_turn (busy=%s)',
+    async busy => {
+      const { initial, reply, pending } = await startAsyncAnswer(true)
+      mocks.transcript.mockResolvedValue({ ...initial, running: busy })
+      await act(async () => {
+        reply.resolve({ accepted: false, code: 'no_active_turn' })
+        if (busy) await expect(pending).rejects.toThrow()
+        else expect(await pending).toBe(true)
+      })
+      expect(mocks.sendMessage).toHaveBeenCalledTimes(busy ? 0 : 1)
+      expect(state.running).toBe(true)
+    }
+  )
 
   it.each([
     { running: false, match: true },
@@ -1782,6 +1797,128 @@ describe('creating a conversation on the only computer', () => {
     expect(mocks.reconnectCloud).not.toHaveBeenCalled()
     expect(mocks.devices).toHaveBeenCalledTimes(2)
     expect(mocks.streamCreated).toHaveBeenCalledOnce()
+  })
+
+  it('recovers a silently completed turn without navigation and cancels checks on departure', async () => {
+    vi.useFakeTimers()
+    try {
+      mocks.listWork.mockResolvedValue(workFor('app-record-11'))
+      mocks.transcript.mockResolvedValue({ taskId: 'task', running: true, messages: [] })
+      mocks.collaborationTask.mockResolvedValue({ taskId: 'task', running: false })
+      await mount()
+      const item = state.conversations[0]!
+      await act(() => state.openConversation(item))
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30000)
+      })
+      expect(state.running).toBe(false)
+      expect(state.conversations[0]?.running).toBe(false)
+      await act(() => state.startNewConversation())
+      await act(() => state.openConversation(item))
+      expect(state.running).toBe(true)
+      await act(() => state.startNewConversation())
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(180000)
+      })
+      expect(mocks.collaborationTask).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('checks only silent foreground turns and stops after an idle read despite stale history', async () => {
+    vi.useFakeTimers()
+    try {
+      mocks.listWork.mockResolvedValue(workFor('app-record-11'))
+      mocks.transcript.mockResolvedValue({ taskId: 'task', running: true, messages: [] })
+      await mount()
+      await act(() => state.openConversation(state.conversations[0]!))
+      const advance = (ms: number) =>
+        act(async () => {
+          await vi.advanceTimersByTimeAsync(ms)
+        })
+      await advance(25000)
+      await act(() =>
+        mocks.conversationSubscribe.mock.lastCall![1]({ name: 'response.in_progress', payload: {} })
+      )
+      await advance(29000)
+      expect(mocks.collaborationTask).not.toHaveBeenCalled()
+      mocks.collaborationTask.mockResolvedValue({ taskId: 'task', running: true })
+      await advance(1000)
+      await advance(59000)
+      expect(mocks.collaborationTask).toHaveBeenCalledTimes(1)
+      await act(() => {
+        for (const listener of mocks.appListeners) listener('background')
+      })
+      await advance(180000)
+      expect(mocks.collaborationTask).toHaveBeenCalledTimes(1)
+      mocks.collaborationTask.mockResolvedValue({ taskId: 'task', running: false })
+      await act(async () => {
+        for (const listener of mocks.appListeners) listener('active')
+      })
+      expect(state.running).toBe(false)
+      await advance(180000)
+      expect(mocks.collaborationTask).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('coalesces work changes during a running snapshot into one trailing read', async () => {
+    mocks.listWork.mockResolvedValue(workFor('app-record-11'))
+    mocks.transcript.mockResolvedValue({ taskId: 'task', running: true, messages: [] })
+    await mount()
+    const item = state.conversations[0]!
+    await act(() => state.openConversation(item))
+    const status = deferred<{ taskId: string; running: boolean }>()
+    mocks.collaborationTask
+      .mockReturnValueOnce(status.promise)
+      .mockResolvedValue({ taskId: 'task', running: false })
+    const [event] = mocks.lifecycleSubscribe.mock.lastCall!
+    await act(async () => {
+      for (let i = 0; i < 5; i++) event(item.address, { name: 'runtime.work.changed', payload: {} })
+      status.resolve({ taskId: 'task', running: true })
+    })
+    expect(mocks.collaborationTask).toHaveBeenCalledTimes(2)
+    expect(state.running).toBe(false)
+  })
+
+  it('coalesces recovery reads and ignores a completion snapshot overtaken by a new turn', async () => {
+    const work = workFor('app-record-11')
+    work.chats[0]!.tasks[0]!.running = true
+    mocks.listWork.mockResolvedValue(work)
+    await mount()
+    const { address } = state.conversations[0]!
+    const status = deferred<{ taskId: string; running: boolean }>()
+    mocks.collaborationTask.mockReturnValueOnce(status.promise)
+    const [event, reconnect] = mocks.lifecycleSubscribe.mock.lastCall!
+    await act(async () => {
+      reconnect(false)
+      event(address, { name: 'runtime.work.changed', payload: {} })
+      event(address, { name: 'response.created', payload: { ...address, subtaskId: 'new' } })
+      status.resolve({ taskId: address.taskId, running: false })
+    })
+    expect(mocks.collaborationTask).toHaveBeenCalledTimes(1)
+    expect(state.conversations[0]?.running).toBe(true)
+  })
+
+  it('recovers a missed completion on foreground without opening history or refreshing lists', async () => {
+    const work = workFor('app-record-11')
+    work.chats[0]!.tasks[0]!.running = true
+    mocks.listWork.mockResolvedValue(work)
+    await mount()
+    expect(state.conversations[0]?.running).toBe(true)
+    const before = mocks.listWork.mock.calls.length
+    mocks.collaborationTask.mockResolvedValue({ taskId: 'task', running: false })
+    await act(async () => {
+      for (const listener of mocks.appListeners) {
+        listener('background')
+        listener('active')
+      }
+    })
+    expect(state.conversations[0]?.running).toBe(false)
+    expect(mocks.listWork).toHaveBeenCalledTimes(before)
+    expect(mocks.transcript).not.toHaveBeenCalled()
   })
 
   it('does not reload list snapshots for foreground transitions, realtime events or reconnects', async () => {

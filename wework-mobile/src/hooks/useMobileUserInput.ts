@@ -31,7 +31,12 @@ interface MobileUserInputOptions {
   messages: ChatMessage[]
   readMessages: (address: RuntimeTaskAddress) => ChatMessage[]
   captureReceipt: CaptureReceipt
-  readTurn: (address: RuntimeTaskAddress) => { running: boolean; subtaskId?: string }
+  confirmIdle?: (address: RuntimeTaskAddress) => Promise<boolean>
+  readTurn: (address: RuntimeTaskAddress) => {
+    running: boolean
+    canGuide?: boolean
+    subtaskId?: string
+  }
   modelSelection: ModelSelectionConfig | null
   captureTurnStart: (address: RuntimeTaskAddress) => () => void
 }
@@ -81,15 +86,26 @@ export function useMobileUserInput(options: MobileUserInputOptions) {
           return true
         }
         const message = requestUserInputResponseText(response)
-        const { running, subtaskId } = readTurn(address)
+        const { running, subtaskId, canGuide } = readTurn(address)
         const id = Crypto.randomUUID()
-        const confirmTurn = running ? undefined : captureTurnStart(address)
+        let guidance = running
+        let confirmTurn: (() => void) | undefined
         try {
           if (running) {
-            const result = await api.guideTask(address, message, id)
-            if (!result || result.accepted === false || result.success === false)
-              throw new Error(result?.error || '回答未被执行器接受')
-          } else {
+            const result =
+              canGuide === false ? undefined : await api.guideTask(address, message, id)
+            if (!result || result.accepted === false || result.success === false) {
+              if (canGuide !== false && result?.code !== 'no_active_turn')
+                throw new Error(result?.error || '回答未被执行器接受')
+              if (!(await optionsRef.current.confirmIdle?.(address)))
+                throw new Error(result?.error || '任务状态尚未确认，请重试')
+              const latest = pendingFor(requestUserInputResponseKey(response))
+              if (latest.operationKey !== operationKey || readTurn(address).running) return false
+              guidance = false
+            }
+          }
+          if (!guidance) {
+            confirmTurn = captureTurnStart(address)
             if (!modelSelection) throw new Error('请选择可用模型后重试')
             const result = await api.sendMessage(address, message, id, modelSelection)
             if (!result?.accepted) throw new Error(result?.error || '回答未被执行器接受')
@@ -97,7 +113,12 @@ export function useMobileUserInput(options: MobileUserInputOptions) {
         } catch (cause) {
           if (
             !isReceiptDisconnect(cause) ||
-            !applyReceipt({ type: 'confirm-delivery', id, guidance: running, subtaskId })
+            !applyReceipt({
+              type: 'confirm-delivery',
+              id,
+              guidance,
+              subtaskId: guidance ? subtaskId : undefined,
+            })
           )
             throw cause
         }
