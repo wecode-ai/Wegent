@@ -403,10 +403,13 @@ async function selectClaudeRuntime(control, modelLabel, timeoutMs) {
 }
 
 async function selectClaudeHandoff(control, timeoutMs, cancelWith) {
+  // Activating a background window during nativePress can dismiss the open popover.
+  if (cancelWith === 'keyboard') await control.command('focusMainWindow', 'body')
   await openTaskModelMenu(control, 'Codex', timeoutMs)
   await switchToClaude(control, timeoutMs)
   // Cancel by keyboard and pointer, checking the picker geometry at both widths.
   if (cancelWith === 'keyboard') {
+    await control.command('waitFor', CODEX_TOOL, { visible: true, enabled: true, timeoutMs })
     await control.command('nativePress', CODEX_TOOL, { key: 'Enter', timeoutMs })
   } else {
     await control.command('clickWhenEnabled', CODEX_TOOL, { timeoutMs })
