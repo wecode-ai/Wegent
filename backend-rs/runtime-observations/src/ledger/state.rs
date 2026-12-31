@@ -52,8 +52,11 @@ pub(super) fn valid_activation(source: &Value) -> bool {
 
 pub(super) fn apply(state: &mut Value, input: &Value, now: i64) -> Result<Value> {
     let action = text(input, "action")?;
-    let review_demand =
-        super::validation::validate_with_review_demand(state, action == "read_lease")?;
+    let review_demand = super::validation::validate_with_review_demand(
+        state,
+        action == "read_lease",
+        |_, _, _| {},
+    )?;
     super::collector::upgrade_validated(state);
     match action {
         "attach" => attach(state, input, now),
@@ -513,8 +516,9 @@ fn commit(state: &mut Value, input: &Value, now: i64) -> Result<Value> {
     if !page["nextCheckpoint"].is_object() {
         return Err("invalid_observation_page");
     }
-    let mut retained = row["events"].as_array().unwrap().clone();
-    let mut seen: std::collections::HashSet<_> = retained
+    let mut seen: std::collections::HashSet<_> = row["events"]
+        .as_array()
+        .unwrap()
         .iter()
         .filter_map(|entry| entry["key"].as_str().map(str::to_owned))
         .collect();
@@ -532,13 +536,13 @@ fn commit(state: &mut Value, input: &Value, now: i64) -> Result<Value> {
         }
         sequence += 1;
         let entry = json!({"key":key,"sequence":sequence,"event":event});
-        incoming.push(entry.clone());
-        retained.push(entry);
+        incoming.push(entry);
     }
+    let retained = row["events"].as_array_mut().unwrap();
+    retained.extend_from_slice(&incoming);
     if retained.len() > 1000 {
         retained.drain(..retained.len() - 1000);
     }
-    row["events"] = json!(retained);
     row["sequence"] = json!(sequence);
     row["checkpoint"] = page["nextCheckpoint"].clone();
     if page["resourceStates"].is_array() {
@@ -608,12 +612,28 @@ fn pending_delivery(subscription: &mut Value, matching: &[&Value]) -> (String, V
 
 // Older executors cannot consume timeout deliveries. Enable the deadline when
 // the owning executor opts in at registration or during recovery.
-fn enable_wait_deadline(subscription: &mut Value) -> Result<i64> {
-    let deadline = event_time(&subscription["activation"]["enabledAfter"])
+fn wait_deadline(subscription: &Value) -> Result<i64> {
+    event_time(&subscription["activation"]["enabledAfter"])
         .and_then(|at| {
             wegent_protocol::connection_events::wait_deadline(&subscription["intent"], at)
         })
-        .ok_or("invalid_observation_activation")?;
+        .ok_or("invalid_observation_activation")
+}
+
+pub(super) fn needs_deadline_write(state: &Value, input: &Value, now: i64) -> bool {
+    if input["action"] != "get_subscription" || input["checkWaitDeadline"] != true {
+        return false;
+    }
+    let Some(id) = input["subscriptionId"].as_str() else {
+        return false;
+    };
+    let row = &state["subscriptions"][id];
+    row["status"] == "armed"
+        && wait_deadline(row).is_ok_and(|at| at <= now || row["deadlineMs"].as_i64() != Some(at))
+}
+
+fn enable_wait_deadline(subscription: &mut Value) -> Result<i64> {
+    let deadline = wait_deadline(subscription)?;
     subscription["deadlineMs"] = json!(deadline);
     Ok(deadline)
 }

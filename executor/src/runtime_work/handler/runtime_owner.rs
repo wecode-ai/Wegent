@@ -417,6 +417,11 @@ impl RuntimeWorkRpcHandler {
                 (_, Some("Stand-in conversations require an active owned device")) => {
                     "active_owned_device_required"
                 }
+                (_, Some("Invalid A2A request")) => "invalid_a2a_request",
+                (_, Some("Invalid assistant evidence request")) => {
+                    "invalid_assistant_evidence_request"
+                }
+                (_, Some("Invalid group directory ID")) => "invalid_group_directory_id",
                 (_, Some("Insufficient permission")) => "insufficient_permission",
                 _ => "unknown",
             };

@@ -160,6 +160,8 @@ export function OwnedWorkbenchProvider({
   syncRemoteProjects = true,
   temporaryProjectSession = false,
   syncRuntimeTaskLifecycle = true,
+  syncStreams = true,
+  devicesOnly = false,
   workbenchIdentity,
   ownershipKey,
 }: WorkbenchProviderProps & { workbenchIdentity: User; ownershipKey: string }) {
@@ -248,6 +250,7 @@ export function OwnedWorkbenchProvider({
     isWorkspaceTabActive,
     temporaryProjectSession,
     syncRuntimeTaskLifecycle,
+    syncStreams,
     syncRemoteProjects,
     consumePluginTrials,
     composerAppsSourceActive,
@@ -400,7 +403,9 @@ export function OwnedWorkbenchProvider({
     setTrialPluginAppByScope,
   })
   const applyQueuedPluginTrialToFreshChat = useApplyQueuedPluginTrialToFreshChat({
-    state,
+    getSnapshot: stateSource.getSnapshot,
+    draftStore,
+    resumeTrials: session.consumeQueuedPluginTrial,
     ownershipKey,
     dispatch,
     user,
@@ -408,7 +413,9 @@ export function OwnedWorkbenchProvider({
   })
   const consumeQueuedPluginTrial = useConsumeQueuedPluginTrial({
     applyQueuedPluginTrialToFreshChat,
-    state,
+    getSnapshot: stateSource.getSnapshot,
+    draftStore,
+    resumeTrials: session.consumeQueuedPluginTrial,
     applyQueuedPluginTrial,
     dispatch,
     user,
@@ -645,6 +652,7 @@ export function OwnedWorkbenchProvider({
     canNavigate: canNavigateWorkspaceTab,
     executorClient,
     services: resolvedServices,
+    devicesOnly,
   })
 
   const markRuntimeTasksArchived = useMarkRuntimeTasksArchived({

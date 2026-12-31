@@ -34,6 +34,7 @@ import {
   appendRuntimeConversationGuidance,
   excludeSupersededTurns,
   findHistoryTurn,
+  findTurnItem,
   removeHistoryTurn,
   hasStartedTurnForMessage,
   mergeRuntimeConversationTurns,
@@ -53,7 +54,6 @@ import {
 } from './runtimeGuidanceMessages'
 import { reconcileRuntimeGoal } from '@/lib/runtime-goal'
 import {
-  cacheBoundedEntry,
   cacheRuntimeConversationQueuedMessagesByKey,
   cacheRuntimeConversationTurns,
   cancelPendingStreamingNotification,
@@ -187,7 +187,7 @@ export function getRuntimeConversationMetadata(
   address: RuntimeTaskAddress
 ): RuntimeConversationMetadata {
   return (
-    touchEntry(metadataByConversation, runtimeConversationKey(address)) ??
+    metadataByConversation.touch(runtimeConversationKey(address)) ??
     EMPTY_RUNTIME_CONVERSATION_METADATA
   )
 }
@@ -262,7 +262,7 @@ export function getRuntimeConversationMessages(address: RuntimeTaskAddress): Wor
   const key = runtimeConversationKey(address)
   return projectRuntimeConversationMessages(
     key,
-    touchEntry(turnsByConversation, key) ?? EMPTY_RUNTIME_CONVERSATION_TURNS
+    turnsByConversation.touch(key) ?? EMPTY_RUNTIME_CONVERSATION_TURNS
   )
 }
 
@@ -270,8 +270,7 @@ export function getRuntimeConversationSnapshot(address: RuntimeTaskAddress) {
   const key = runtimeConversationKey(address)
   const turns = turnsByConversation.get(key)
   if (!turns) return EMPTY_RUNTIME_CONVERSATION_SNAPSHOT
-  projectRuntimeConversationMessages(key, turns)
-  return projectedMessagesByConversation.get(key)!
+  return projectRuntimeConversationSnapshot(key, turns)
 }
 
 export function adoptRuntimeConversationThread(
@@ -316,7 +315,7 @@ export function getRuntimeConversationMessagesForLogicalAddress(
   if (turnsByConversation.has(exactKey) || address.deviceId !== 'local-device') {
     return projectRuntimeConversationMessages(
       exactKey,
-      touchEntry(turnsByConversation, exactKey) ?? EMPTY_RUNTIME_CONVERSATION_TURNS
+      turnsByConversation.touch(exactKey) ?? EMPTY_RUNTIME_CONVERSATION_TURNS
     )
   }
 
@@ -326,15 +325,13 @@ export function getRuntimeConversationMessagesForLogicalAddress(
   const matchingKey = matchingKeys[0]
   return projectRuntimeConversationMessages(
     matchingKey,
-    touchEntry(turnsByConversation, matchingKey) ?? []
+    turnsByConversation.touch(matchingKey) ?? []
   )
 }
 
 export function getRuntimeConversationTurnIds(address: RuntimeTaskAddress): ReadonlySet<string> {
   const key = runtimeConversationKey(address)
-  return new Set(
-    (touchEntry(turnsByConversation, key) ?? []).flatMap(turn => (turn.id ? [turn.id] : []))
-  )
+  return new Set((turnsByConversation.touch(key) ?? []).flatMap(turn => (turn.id ? [turn.id] : [])))
 }
 
 export function runtimeConversationMessageHasStartedTurn(
@@ -342,7 +339,7 @@ export function runtimeConversationMessageHasStartedTurn(
   messageId: string
 ): boolean {
   const key = runtimeConversationKey(address)
-  return hasStartedTurnForMessage(touchEntry(turnsByConversation, key) ?? [], messageId)
+  return hasStartedTurnForMessage(turnsByConversation.touch(key) ?? [], messageId)
 }
 
 export function beginRuntimeConversationHydration(address: RuntimeTaskAddress): symbol {
@@ -403,7 +400,7 @@ export function completeRuntimeConversationHydration(
     )
   const handoffMetadataChanged = normalized !== current.handoffSegments
   if (handoffMetadataChanged) {
-    cacheBoundedEntry(metadataByConversation, key, { ...current, handoffSegments: normalized })
+    metadataByConversation.put(key, { ...current, handoffSegments: normalized })
   }
   cancelPendingStreamingNotification(key)
   notifyRuntimeConversation(key)
@@ -703,7 +700,7 @@ export function hasWaitingSequenceFollowers(address: RuntimeTaskAddress): boolea
 }
 
 export function getRuntimeConversationQueuedMessagesByKey(key: string): RuntimePaneQueuedMessage[] {
-  return touchEntry(queuedMessagesByConversation, key) ?? EMPTY_RUNTIME_QUEUED_MESSAGES
+  return queuedMessagesByConversation.touch(key) ?? EMPTY_RUNTIME_QUEUED_MESSAGES
 }
 
 export function getRuntimeConversationQueueDiagnosticSnapshotByKey(
@@ -1047,7 +1044,7 @@ export function getRuntimeConversationQueuePaused(address: RuntimeTaskAddress): 
 }
 
 export function getRuntimeConversationQueuePausedByKey(key: string): boolean {
-  return touchEntry(queuedMessagesPausedByConversation, key) ?? false
+  return queuedMessagesPausedByConversation.touch(key) ?? false
 }
 
 export function cacheRuntimeConversationQueuePaused(address: RuntimeTaskAddress, paused: boolean) {
@@ -1060,7 +1057,7 @@ export function cacheRuntimeConversationQueuePausedByKey(key: string, paused: bo
   if (!paused) {
     queuedMessagesPausedByConversation.delete(key)
   } else {
-    cacheBoundedEntry(queuedMessagesPausedByConversation, key, true)
+    queuedMessagesPausedByConversation.put(key, true)
   }
   notifyRuntimeConversation(key)
 }
@@ -1073,7 +1070,7 @@ function updateRuntimeConversationMetadata(
   const current = metadataByConversation.get(key) ?? EMPTY_RUNTIME_CONVERSATION_METADATA
   const next = update(current)
   if (next === current) return
-  cacheBoundedEntry(metadataByConversation, key, next)
+  metadataByConversation.put(key, next)
   notifyRuntimeConversation(key)
   notifyRuntimeConversationMetadata(key)
 }
@@ -1232,26 +1229,22 @@ function isStreamingConversationAction(
     return true
 
   const turn = turns[findHistoryTurn(turns, action.subtaskId, 'last')]
-  const item = turn?.items.find(item => item.id === action.blockId)
+  const item = turn?.items[findTurnItem(turn.items, action.blockId)]
   return item?.type === 'block' && isStreamingTextBlock(item.block)
-}
-
-function touchEntry<T>(entries: Map<string, T>, key: string): T | undefined {
-  const value = entries.get(key)
-  if (value === undefined) return undefined
-  entries.delete(key)
-  entries.set(key, value)
-  return value
 }
 
 function projectRuntimeConversationMessages(
   key: string,
   turns: RuntimeConversationTurn[]
 ): WorkbenchMessage[] {
-  const cached = projectedMessagesByConversation.get(key)
-  if (cached?.turns === turns) return cached.messages
+  return projectRuntimeConversationSnapshot(key, turns).messages
+}
 
-  const messages = projectRuntimeConversationTurns(turns)
-  cacheBoundedEntry(projectedMessagesByConversation, key, { turns, messages })
-  return messages
+function projectRuntimeConversationSnapshot(key: string, turns: RuntimeConversationTurn[]) {
+  const cached = projectedMessagesByConversation.get(key)
+  if (cached?.turns === turns) return cached
+
+  const snapshot = { turns, messages: projectRuntimeConversationTurns(turns) }
+  projectedMessagesByConversation.put(key, snapshot)
+  return snapshot
 }

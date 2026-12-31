@@ -1226,7 +1226,7 @@
 .collaboration-project-create-responsibility:hover
   .collaboration-project-create-hover-editable
   > button,
-.collaboration-project-create-hover-editable:focus-within > button,
+.collaboration-project-create-hover-editable:focus-within > .collaboration-project-edit-button,
 .collaboration-project-create-squad-formation
   > div.is-squad
   .collaboration-group-roster-item:hover
@@ -1540,7 +1540,8 @@
   color: rgb(var(--color-text-secondary));
 }
 
-.collaboration-dialog :where(input:not([type='checkbox']):not([type='radio'])),
+/* A combobox paints the field on its wrapper, including the search icon. */
+.collaboration-dialog :where(input:not([type='checkbox'], [type='radio'], [role='combobox'])),
 .collaboration-dialog :where(textarea),
 .collaboration-dialog :where(select),
 .collaboration-issue-detail input:not([type='checkbox']):not([type='radio']),

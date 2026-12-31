@@ -43,12 +43,17 @@ describe('RendererHealthService', () => {
     service.loading()
     now += 100
     expect(service.crashed('third')).toBe(false)
+    service.failed('renderer_load_failed')
+    service.failed('core_dsh_restart_failed')
     expect(service.snapshot()).toMatchObject({
       state: 'failed',
       generation: 2,
       crashCount: 3,
       reason: 'renderer_crash_limit',
     })
+    service.loading()
+    service.ready()
+    expect(service.snapshot()).toMatchObject({ state: 'ready', reason: null, generation: 3 })
   })
 
   test('forgets crashes outside the configured window', () => {

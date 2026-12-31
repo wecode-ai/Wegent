@@ -188,10 +188,10 @@ export async function createCloudProjectFixture(
   modelId = DEFAULT_MODEL_ID,
   modelLabel = DEFAULT_MODEL_LABEL
 ) {
-  await control.command('waitFor', '[data-testid="projects-create-button"]', {
+  await control.command('clickWhenEnabled', '[data-testid="projects-create-button"]', {
+    visible: true,
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
-  await control.command('click', '[data-testid="projects-create-button"]')
   await control.command('click', '[data-testid="project-create-remote-option"]')
   await control.command('waitFor', '[data-testid="standalone-folder-project-dialog"]', {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
@@ -248,6 +248,7 @@ export async function createCloudProjectFixture(
     `${projectRowSelector} [data-testid="project-title-${projectUiId}"]`,
     {
       text: basename(workspacePath),
+      visible: true,
       stableMs: COMPOSER_READY_STABILITY_MS * 2,
       timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
     }
@@ -283,7 +284,7 @@ export async function openCloudProjectConversation(
   await control.command(
     'clickWhenEnabled',
     `${projectRowSelector} [data-testid="project-new-conversation-button"]`,
-    { timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+    { visible: true, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
   )
   await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, {
     stableMs: COMPOSER_READY_STABILITY_MS,

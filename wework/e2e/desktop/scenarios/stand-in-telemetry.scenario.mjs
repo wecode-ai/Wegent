@@ -1,3 +1,4 @@
+import { configureAssistantModel } from '../modules/stand-in-profile-navigation.mjs'
 import { standInRoleFixture } from '../modules/stand-in-role-fixture.mjs'
 import assert from 'node:assert/strict'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
@@ -148,6 +149,11 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
       await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
       await openStoryPrimary(control)
       await control.awaitTelemetryEvent('stand_in_opened')
+      await configureAssistantModel(control, {
+        chat: CHAT,
+        key: [model.runtime, model.provider, model.model_id],
+        timeoutMs: uiTimeoutMs,
+      })
       await control.command('fill', `${CHAT} [data-testid="chat-message-input"]`, { value: MARKER })
       await control.command('waitFor', `${CHAT} [data-testid="send-message-button"]:enabled`)
       await control.command('press', `${CHAT} [data-testid="chat-message-input"]`, {

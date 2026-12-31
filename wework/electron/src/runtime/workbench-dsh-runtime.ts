@@ -130,7 +130,7 @@ export async function prepareWorkbenchDshLaunch(
     safeName(options.installationId)
   )
   const packages = await prepareInstanceBundle(options, runtime, dshHome)
-  await prepareProfile(dshHome, options.manifest.entry.profile)
+  await prepareProfile(dshHome, options.manifest.entry.profile, runtime.version)
   const environment = runtimeEnvironment(
     options.environment,
     runtime.root,
@@ -364,7 +364,7 @@ async function npmArchiveName(path: string): Promise<string> {
   return packageName
 }
 
-async function prepareProfile(dshHome: string, profile: string): Promise<void> {
+async function prepareProfile(dshHome: string, profile: string, version: string): Promise<void> {
   const profileRoot = profileDirectory(dshHome, profile)
   await rm(profileRoot, { recursive: true, force: true })
   await mkdir(profileRoot, { recursive: true, mode: 0o700 })
@@ -387,9 +387,10 @@ async function prepareProfile(dshHome: string, profile: string): Promise<void> {
     { mode: 0o600 }
   )
   await writeFile(join(profileRoot, 'cordis.yml'), '[]\n', { mode: 0o600 })
-  await writeFile(join(profileRoot, 'cordis.patch.yml'), '[]\n', {
-    mode: 0o600,
-  })
+  // Installed apps update on restart. A client HMR event stream per tab would
+  // exhaust Chromium's HTTP/1.1 connections to the shared local server.
+  const patch = version === WORKBENCH_DSH_VERSION ? '- id: client-hmr\n  disabled: true\n' : '[]\n'
+  await writeFile(join(profileRoot, 'cordis.patch.yml'), patch, { mode: 0o600 })
   await writeFile(
     join(profileRoot, 'pnpm-workspace.yaml'),
     'packages:\n  - .\n\nnodeLinker: hoisted\nautoInstallPeers: false\n',

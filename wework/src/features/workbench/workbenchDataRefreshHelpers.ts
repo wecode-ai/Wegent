@@ -49,6 +49,8 @@ export interface CloudBackgroundRefreshOptions {
   recoveredInventory?: AbortController
   localWorkReady?: Promise<void>
   isCancelled?: () => boolean
+  /** Read only cloud device inventory; skip teams and runtime work. */
+  devicesOnly?: boolean
 }
 
 export interface RuntimeProjectRemovalContext {

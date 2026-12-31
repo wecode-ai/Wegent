@@ -4,13 +4,13 @@ import { runtimeTurnTailRevisionKey } from '@wegent/chat-core/runtime-conversati
 import { hasStableAssistantPreview } from '@wegent/collaboration/conversation'
 import type { PaneTranscript } from '@/components/layout/workbenchPaneConversationPresentation'
 
-export type LiveTranscript = Pick<PaneTranscript, 'subscribe' | 'getSnapshot'>
-type Snapshot = ReturnType<LiveTranscript['getSnapshot']>
+export type LiveTranscript = Pick<PaneTranscript, 'subscribe' | 'readDisplaySnapshot'>
+type Snapshot = ReturnType<LiveTranscript['readDisplaySnapshot']>
 
 const noTranscript = () => null
 
 export function useConversationSnapshot(transcript?: LiveTranscript) {
-  const read = transcript?.getSnapshot ?? noTranscript
+  const read = transcript?.readDisplaySnapshot ?? noTranscript
   return useSyncExternalStore(transcript?.subscribe ?? subscribeIdleResource, read, read)
 }
 
@@ -31,7 +31,7 @@ function sameListPresentation(previous: Snapshot, current: Snapshot) {
     turn &&
     turn.id === after.turnId &&
     runtimeTurnTailRevisionKey(previousTurn) === runtimeTurnTailRevisionKey(turn) &&
-    hasStableAssistantPreview(before.content, after.content)
+    hasStableAssistantPreview(before, after.content)
   )
 }
 
@@ -39,7 +39,7 @@ function sameListPresentation(previous: Snapshot, current: Snapshot) {
 // Keep the list snapshot stable while only the row's visible content changes.
 function bufferTranscript(source: LiveTranscript, interval: number) {
   let batched = false
-  let list = source.getSnapshot()
+  let list = source.readDisplaySnapshot()
   let current = list
   let pending: Snapshot | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -53,18 +53,21 @@ function bufferTranscript(source: LiveTranscript, interval: number) {
       }
     },
   }
+  // The pane can publish a new wrapper around the revision consumed at the deadline.
+  const isCurrent = (value: Snapshot) =>
+    value.messages === current.messages && value.turns === current.turns
   const read = () => {
-    const latest = source.getSnapshot()
-    return timer !== undefined || latest === current ? list : latest
+    const latest = source.readDisplaySnapshot()
+    return timer !== undefined || isCurrent(latest) ? list : latest
   }
   return {
     row,
-    getSnapshot: read,
+    readDisplaySnapshot: read,
     isBatched: (value: Snapshot) => value === pending || (value === list && batched),
     isPublished: (value: Snapshot) => value === list,
     subscribe(listener: () => void) {
       const flush = (atDeadline = false) => {
-        const latest = source.getSnapshot()
+        const latest = source.readDisplaySnapshot(atDeadline)
         const tail = latest.messages.at(-1)
         const wasBatched = batched
         batched =
@@ -82,12 +85,12 @@ function bufferTranscript(source: LiveTranscript, interval: number) {
           listener()
         }
       }
-      if (source.getSnapshot() !== current) flush()
+      if (!isCurrent(source.readDisplaySnapshot())) flush()
       const unsubscribe = source.subscribe(textOnly => {
         const before = current.messages.at(-1)
-        const next = source.getSnapshot()
+        const next = source.readDisplaySnapshot()
         // The deadline can consume an append before its queued notification arrives.
-        if (next === current) return
+        if (isCurrent(next)) return
         const after = next.messages.at(-1)
         if (
           textOnly &&

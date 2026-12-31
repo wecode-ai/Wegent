@@ -1,10 +1,10 @@
 // User-authorized external GitHub protocol simulation; gh and Wework stay real.
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { link, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { delimiter, join } from 'node:path'
+import { join } from 'node:path'
 import { createSecureContext, TLSSocket } from 'node:tls'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
@@ -314,12 +314,12 @@ export async function createGithubAuthProtocol({ resultDir }, repositoryApi) {
         )
       Object.assign(appEnvironment, transportEnvironment)
       appEnvironment.WEWORK_E2E_GITHUB_GATE = this.gatePath
-      appEnvironment.WEWORK_RUNTIME_BIN = [directory, appEnvironment.WEWORK_RUNTIME_BIN]
-        .filter(Boolean)
-        .join(delimiter)
-      const node = join(directory, 'node')
-      await writeFile(node, `#!/bin/sh\nexec ${quote(process.execPath)} "$@"\n`, { mode: 0o755 })
-      appEnvironment.WEWORK_NODE_PATH = node
+      // Install only gh alongside the isolated profile's Node launcher. Switching
+      // the whole app to the test runner's Node also changes the DSH runtime.
+      const runtimeBin = join(appEnvironment.WEWORK_USER_DATA_DIR, 'runtime', 'bin')
+      await mkdir(runtimeBin, { recursive: true, mode: 0o700 })
+      const appGh = join(runtimeBin, 'gh')
+      await link(join(directory, 'gh'), appGh)
       if (!repositoryApi) {
         const codex = await wrap('codex-observed', 'codex', appEnvironment.CODEX_BINARY_PATH)
         appEnvironment.CODEX_BINARY_PATH = codex
@@ -328,7 +328,7 @@ export async function createGithubAuthProtocol({ resultDir }, repositoryApi) {
       // Fail before launching desktop if the installed gh bypasses the fixture.
       // The probe never needs a stored credential.
       const probe = await run(
-        join(directory, 'gh'),
+        appGh,
         ['api', 'user', '--hostname', 'github.com', '--jq', '.login'],
         { env: { ...appEnvironment, GH_TOKEN: NATIVE_TOKEN }, timeout: 10_000 }
       )

@@ -88,10 +88,42 @@
     --dsw-focus-ring-color: transparent;
     --tw-ring-color: rgb(var(--color-focus));
   }
+
+  /* The property chip draws the keyboard outline around its trigger. */
+  :where(html:not([data-input-modality='pointer']))
+    .desktop-issue-property-chip
+    button.desktop-issue-property-trigger:focus-visible {
+    --dsw-focus-ring-color: transparent;
+  }
+
+  /* The wrapper owns keyboard focus for the whole field, including its icon. */
+  :where(html:not([data-input-modality='pointer']))
+    :is(.keyboard\:focus-within\:ring-2, .focus-within\:ring-2):has(
+      > input.outline-none:focus-visible
+    ) {
+    --tw-ring-color: rgb(var(--color-focus));
+  }
+
+  :where(html:not([data-input-modality='pointer']))
+    :is(.keyboard\:focus-within\:ring-2, .focus-within\:ring-2)
+    > input.outline-none:focus-visible {
+    --dsw-focus-ring-color: transparent;
+    --tw-ring-color: transparent;
+  }
 }
 
-.electron-titlebar-drag-region {
-  -webkit-app-region: drag;
+/* Docked toolbars share the free space with their title. Stretch only the
+   title and its flex row so sibling controls stay outside native drag bounds. */
+.workspace-pane-header > header > div:has(> :is(h1, h2)),
+.workspace-pane-header > header :is(h1, h2) {
+  flex-grow: 1;
+  align-self: stretch;
+  align-content: center;
+}
+
+.electron-titlebar-drag-region,
+.workspace-pane-header > header :is(h1, h2) {
+  -webkit-app-region: var(--titlebar-drag, drag);
 }
 
 .electron-titlebar-interactive-region {
@@ -107,11 +139,11 @@ input.content-find-input:focus-visible {
 }
 
 /* Native drag regions intercept clicks even beneath renderer overlays. */
-body[data-wework-anchor-popover-open] .electron-titlebar-drag-region,
-body[data-wework-file-preview-open] .electron-titlebar-drag-region,
-body[data-wework-debug-panel-expanded] .electron-titlebar-drag-region,
-body[data-collaboration-modal-open] .electron-titlebar-drag-region {
-  -webkit-app-region: no-drag;
+body[data-wework-anchor-popover-open],
+body[data-wework-file-preview-open],
+body[data-wework-debug-panel-expanded],
+body[data-collaboration-modal-open] {
+  --titlebar-drag: no-drag;
 }
 
 /* Match task and collaboration navigation text in every appearance. */
@@ -282,86 +314,57 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   color: color-mix(in srgb, rgb(var(--color-focus)) 80%, rgb(var(--color-text-primary)) 20%);
 }
 
-.workspace-view-navigation [role='tab'][data-tab-kind] {
-  position: relative;
-  border-bottom-color: transparent;
+.workspace-view-strip {
+  box-shadow: inset 0 -1px rgb(var(--color-sidebar-text-primary) / 0.1);
 }
 
-.workspace-view-underline {
-  position: absolute;
-  inset: auto 0 -2px;
-  width: 2em;
-  height: 2px;
-  margin-inline: auto;
+.workspace-view-strip > .workspace-view-tab {
+  flex: 1 1 auto;
 }
 
-.workspace-view-navigation [aria-selected='true'] > .workspace-view-underline {
-  background: currentColor;
+.workspace-view-tab > .sidebar-count-badge {
+  @apply min-w-0 px-0.5 leading-[18px];
 }
 
-/* Crossfade only the route. The live destination stays opaque under the outgoing
-   snapshot, and a single underline travels between the two measured tab bounds. */
-@media (prefers-reduced-motion: no-preference) {
-  :root:active-view-transition-type(workspace-view) {
-    view-transition-name: none;
-  }
-
-  .workspace-route-host[data-workspace-outgoing] {
-    view-transition-name: workspace-body;
-  }
-
-  .workspace-view-navigation [aria-selected='true'] > .workspace-view-underline {
-    view-transition-name: workspace-underline;
-  }
-
-  /* A retained backdrop also has a selected tab. Only the active rail owns the snapshot. */
-  [inert] .workspace-view-navigation .workspace-view-underline {
-    view-transition-name: none;
-  }
-
-  :root:active-view-transition-type(workspace-view)::view-transition {
-    pointer-events: none;
-  }
-
-  /* The outgoing route only fades. Its bounds stay fixed. */
-  ::view-transition-group(workspace-body) {
-    animation: none;
-  }
-
-  /* Move one underline instead of blending two identical snapshots. */
-  ::view-transition-old(workspace-underline) {
-    display: none;
-  }
-
-  ::view-transition-new(workspace-underline) {
-    animation: none;
-    mix-blend-mode: normal;
-  }
-
-  ::view-transition-image-pair(workspace-underline) {
-    animation: none;
-    isolation: auto;
-  }
-
-  ::view-transition-group(workspace-underline) {
-    animation-duration: 150ms;
-    animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
-  }
-
-  ::view-transition-old(workspace-body) {
-    mix-blend-mode: normal;
-    animation: workspace-view-leave 150ms ease-out both;
-  }
+/* The route host owns the moving line across panel changes. */
+.workspace-view-indicator {
+  @apply pointer-events-none absolute z-popover hidden h-0.5;
 }
 
-@keyframes workspace-view-leave {
-  to {
-    opacity: 0;
-  }
+.workspace-route-host[data-view-sliding] > .workspace-view-indicator {
+  @apply flex justify-center;
+}
+
+.workspace-view-indicator::after,
+.workspace-view-tab[aria-selected='true']::after {
+  @apply h-0.5 w-8 shrink-0 bg-sidebar-text-primary;
+  content: '';
+}
+
+.workspace-view-tab[aria-selected='true']::after {
+  @apply pointer-events-none absolute bottom-0;
+}
+
+.workspace-route-host[data-view-sliding] .workspace-view-tab[aria-selected='true']::after {
+  display: none;
+}
+
+.workspace-view-tab[aria-selected='false']:hover::before {
+  @apply pointer-events-none absolute inset-1 -z-10 rounded-lg bg-sidebar-text-primary/[0.03];
+  content: '';
+}
+
+.workspace-view-strip[data-compact-counts] .workspace-view-tab > .sidebar-count-badge {
+  @apply size-1.5 overflow-hidden bg-red-500 text-transparent;
+  transform: translateY(-0.4em);
 }
 
 .workspace-tab-strip-scrollbar {
   scrollbar-width: none;
+}
+
+.workspace-tab-strip-scrollbar.horizontal-scroll-fade:has(:focus-visible) {
+  mask-image: none;
 }
 
 .workspace-tab-strip-scrollbar::-webkit-scrollbar {
@@ -2545,21 +2548,100 @@ button.plugin-market-card-menu:active {
   }
 }
 
-/* The title, tools and tab strip share the native row in the main window. */
+/* Only subtract the fixed actions from pane headers when they share a row. */
+@media (width >= 768px) {
+  [data-unified-header] {
+    --titlebar-end-inset: var(--window-actions-width);
+  }
+
+  .workspace-split-header > [data-sidebar-collapsed] + *::before {
+    content: '';
+    position: absolute;
+    inset: 0 auto 0 0;
+    margin-block: auto;
+    height: 1.25rem;
+    border-left: 1px solid rgb(var(--color-border));
+    pointer-events: none;
+  }
+}
+
+/* Keep the native controls on the first row. Reflow the existing portal
+   targets so resizing never remounts a menu, tab or active conversation. */
+@media (width < 768px) {
+  .workspace-split-header {
+    display: grid;
+    height: auto;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-auto-rows: 3rem;
+  }
+
+  [data-unified-header] {
+    grid-area: 2 / 1 / 3 / -1;
+  }
+}
+
+@media (width < 560px) {
+  /* The tab strip and plain title fit beside the global actions. Only a
+     populated pane toolbar needs a full row of its own. */
+  [data-unified-header] {
+    grid-column: 1;
+  }
+
+  .workspace-window-actions,
+  [data-unified-header]:has(> .workspace-pane-header:not(:empty)) {
+    display: contents;
+  }
+
+  .workspace-split-header .workspace-global-actions {
+    grid-area: 2 / 2;
+    justify-self: end;
+    padding-right: 0.5rem;
+  }
+}
+
+/* Wrap whole action groups when the native frame leaves too little room for touch targets. */
+@media (width < 420px) {
+  .workspace-split-header {
+    grid-template-rows: minmax(3rem, auto);
+  }
+
+  .workspace-split-header [data-testid='window-frame-controls'] {
+    height: 3rem;
+    align-self: start;
+  }
+
+  .workspace-rail-header {
+    height: auto;
+    align-self: stretch;
+    flex-wrap: wrap;
+    gap: 0;
+    padding-right: 0;
+  }
+
+  /* Let the preview use spare drag space before scrolling its text. */
+  .workspace-rail-preview {
+    flex: 1 1 4rem;
+  }
+
+  .workspace-rail-header:has(> .workspace-rail-preview)
+    > :is(.electron-titlebar-drag-region, [data-testid='compact-titlebar-drag-region']) {
+    flex-grow: 0;
+  }
+
+  .workspace-rail-header > .electron-titlebar-drag-region {
+    min-width: 0;
+    height: auto;
+    align-self: stretch;
+  }
+
+  .workspace-rail-header [data-testid='application-menu-button'] {
+    margin-inline: 0;
+  }
+}
+
 [data-unified-header] [data-testid='workbench-main-header-left-controls'],
 [data-unified-header='tabs'] [data-testid='workbench-pane-task-title'] {
   display: none;
-}
-
-/* The boundary belongs to the two titlebar sections, independent of their contents. */
-.workspace-split-header > [data-sidebar-collapsed] + *::before {
-  content: '';
-  position: absolute;
-  inset: 0 auto 0 0;
-  margin-block: auto;
-  height: 1.25rem;
-  border-left: 1px solid rgb(var(--color-border));
-  pointer-events: none;
 }
 
 @layer components {
@@ -2605,14 +2687,15 @@ button.plugin-market-card-menu:active {
     mask-image: none;
   }
 
-  .pending-preview-scroll[data-horizontal-scroll-overflow]:not([data-manual-scroll]) > span {
+  .pending-preview-scroll[data-horizontal-scroll-overflow]:not([data-manual-scroll])
+    > .pending-preview-content {
     animation: pending-preview-pan calc(var(--pan-ms) * 1ms)
       linear(0, 0 var(--hold), 1 calc(100% - var(--hold)), 1) infinite alternate;
   }
 
   button:is(:hover, :focus-within, :active)
     .pending-preview-scroll[data-horizontal-scroll-overflow]:not([data-manual-scroll])
-    > span {
+    > .pending-preview-content {
     animation-play-state: paused;
   }
 }

@@ -1,3 +1,4 @@
+import { createPoller } from '@/lib/createPoller'
 import { getWorkbenchDeviceIds } from '@/lib/workbench-device'
 import { telemetryExecutionTarget } from './executionTarget'
 import type { ExecutionTarget } from './events'
@@ -8,6 +9,9 @@ import {
   createStandInDelivery,
   queuedStandInDevices,
 } from './standInDelivery'
+
+const TELEMETRY_POLL_INTERVAL_MS = 5_000
+const TELEMETRY_BACKGROUND_POLL_INTERVAL_MS = 60_000
 
 export interface StandInTelemetryInput {
   mainWindow: boolean
@@ -51,16 +55,14 @@ export function createStandInTelemetrySession() {
       if (!input.mainWindow || !api || !identity || userId == null || policy == null) return
       if (!policy) clearStandInDeliveries(accountKey)
       let active = true
-      let timer: ReturnType<typeof setTimeout>
-      const poll = async () => {
+      const documentHidden = () =>
+        typeof document !== 'undefined' && document.visibilityState === 'hidden'
+      const poller = createPoller(async () => {
         let retryConfiguration = false
         try {
           const local = await identity()
           if (!active) return
-          if (!local) {
-            retryConfiguration = true
-            return
-          }
+          if (!local) return TELEMETRY_POLL_INTERVAL_MS
           const targets = new Map<string, ExecutionTarget>([[local.deviceId, 'local']])
           for (const device of JSON.parse(devices) as {
             id: string
@@ -137,19 +139,28 @@ export function createStandInTelemetrySession() {
           } catch {
             console.warn('[Stand-in telemetry] Durable delivery pending')
           }
-          if (active && (policy || retryConfiguration)) timer = setTimeout(() => void poll(), 5000)
         }
+        if (retryConfiguration) return TELEMETRY_POLL_INTERVAL_MS
+        if (!policy) return
+        return documentHidden() ? TELEMETRY_BACKGROUND_POLL_INTERVAL_MS : TELEMETRY_POLL_INTERVAL_MS
+      })
+      const handleVisibilityChange = () => {
+        if (!documentHidden()) void poller.wake()
       }
+      if (policy && typeof document !== 'undefined')
+        document.addEventListener('visibilitychange', handleVisibilityChange)
       const stopRecovery = source?.services?.chatStream?.subscribe({
         onRuntimeTransportReplaced: () => {
           signature = undefined
           update(input)
         },
       })
-      void poll()
+      void poller.wake()
       return () => {
         active = false
-        clearTimeout(timer)
+        poller.stop()
+        if (policy && typeof document !== 'undefined')
+          document.removeEventListener('visibilitychange', handleVisibilityChange)
         stopRecovery?.()
       }
     })()

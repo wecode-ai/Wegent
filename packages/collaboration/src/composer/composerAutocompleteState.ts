@@ -15,6 +15,8 @@ interface AutocompleteSnapshot {
   editorValue: string
   activeMenu: ActiveComposerMenu | null
   selectedIndex: number
+  selectedKey?: string
+  selectedScope?: string
   modelMenu: 'all' | 'persistent' | null
   modelQuery: string
   modelSelectedIndex: number
@@ -52,6 +54,8 @@ export function createComposerAutocompleteState(initialValue: string) {
     update({
       activeMenu: null,
       selectedIndex: 0,
+      selectedKey: undefined,
+      selectedScope: undefined,
       executionMentionScope: null,
       executionCatalog: undefined,
     })
@@ -78,6 +82,8 @@ export function createComposerAutocompleteState(initialValue: string) {
         return
       update({
         activeMenu,
+        selectedKey: undefined,
+        selectedScope: undefined,
         ...(activeMenu?.kind !== 'mention' ||
         activeMenu.trigger.start !== current?.trigger.start ||
         current?.kind !== 'mention'
@@ -85,10 +91,8 @@ export function createComposerAutocompleteState(initialValue: string) {
           : {}),
       })
     },
-    setSelectedIndex: (index: number | ((current: number) => number)) =>
-      update({
-        selectedIndex: typeof index === 'function' ? index(snapshot.selectedIndex) : index,
-      }),
+    setSelectedIndex: (selectedIndex: number, selectedKey?: string, selectedScope?: string) =>
+      update({ selectedIndex, selectedKey, selectedScope }),
     setModelMenu: (modelMenu: AutocompleteSnapshot['modelMenu']) =>
       update({ modelMenu, modelQuery: '', modelSelectedIndex: 0 }),
     setModelQuery: (modelQuery: string) => update({ modelQuery }),

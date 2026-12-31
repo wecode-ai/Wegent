@@ -114,6 +114,7 @@ export function StandInConversation({
   scope,
   definition,
   shellType,
+  onConfigureModel,
   roleStopped,
   stoppedActions,
   readOnly: deviceReadOnly = false,
@@ -144,8 +145,8 @@ export function StandInConversation({
   services?: WorkbenchServices
   scope?: StandInConversationScope
   definition?: PersonalAssistantDefinition
-  /** Execution tool of the assistant that runs this conversation. */
   shellType?: string
+  onConfigureModel(trigger: HTMLElement): void
   readOnly?: boolean
   roleStopped?: boolean
   stoppedActions?: ReactNode
@@ -183,13 +184,8 @@ export function StandInConversation({
   const resource = owner.resource
   const remindOnUse = useCloudDeviceUpgradeReminder()
   const { items: taskReminderItems } = useWorkbenchTaskReminders()
-  const isSharedConversation = Boolean(scope?.startsWith('shared:'))
   const isPrimaryConversation = !scope && !roleId
-  // Without a saved profile model the conversation owns its model. Resolve it from the assistant's
-  // device: the workbench catalog follows whichever project the main workspace has selected.
-  const showModelSelector = scope === 'collaboration' || isSharedConversation || !settings?.model
-  const ownsConversationModel =
-    showModelSelector && scope !== 'collaboration' && !isPrimaryConversation
+  const needsModel = !settings?.model
   const devices = workbench?.state.devices
   const aliases = useMemo(() => getUnambiguousWorkbenchDeviceAliases(devices ?? []), [devices])
   const chatStream = (services ?? workbench?.services)?.chatStream
@@ -270,12 +266,12 @@ export function StandInConversation({
     selectActiveModel,
     sameConversationActiveModelState
   )
-  const persistedModelSelection = confirmedActiveModel?.selection ?? null
   // Only the primary assistant can switch tools; the Executor rejects other tools' models here.
-  const boundRuntime =
-    ownsConversationModel && !isSharedConversation
-      ? (findRuntimeProvider(address?.runtime) ?? getRuntimeProviderByShell(shellType))?.id
-      : undefined
+  const allowExecutionToolSwitch = !roleId && !scope?.startsWith('team:')
+  const boundRuntime = !allowExecutionToolSwitch
+    ? ((findRuntimeProvider(address?.runtime) ?? getRuntimeProviderByShell(shellType))?.id ??
+      settings?.model?.runtime)
+    : undefined
   const modelControls = useStandInConversationModel(
     services ?? workbench?.services,
     {
@@ -285,40 +281,31 @@ export function StandInConversation({
       prompt: '',
       version: 0,
     },
-    active && !readOnly,
-    ownsConversationModel
-      ? { conversationKey: identityTaskId, selection: persistedModelSelection }
-      : undefined,
-    address || !showModelSelector
-      ? (persistedModelSelection?.options?.providerInstanceId ?? settings?.model?.provider ?? null)
-      : null,
-    boundRuntime
+    {
+      active: active && !readOnly && !needsModel,
+      boundProvider: settings?.model?.provider,
+      boundRuntime,
+    }
   )
-  // The Executor resolves an untouched default itself, including an agent's fixed model.
-  const executorChoosesModel =
-    ownsConversationModel && !isSharedConversation && modelControls.usesDefaultModel
-  const baseConversationModelControls = executorChoosesModel
-    ? { ...modelControls, unavailable: false, loading: Boolean(address) && modelControls.loading }
-    : !showModelSelector && modelControls.unavailable
+  const conversationModelControls = {
+    ...modelControls,
+    confirmedActiveModel: confirmedActiveModel ?? undefined,
+    ...(needsModel
       ? {
-          ...modelControls,
-          unavailableReason: undefined,
-          error: t('standIn.errors.conversation_profile_model_unavailable'),
+          selectedModel: null,
+          loading: false,
+          unavailable: true,
+          error: t('standIn.errors.conversation_model_required'),
         }
-      : showModelSelector &&
-          modelControls.unavailable &&
-          !modelControls.loading &&
-          !modelControls.unavailableReason &&
-          !modelControls.error
+      : modelControls.unavailable
         ? {
-            ...modelControls,
-            error: t('standIn.errors.model_unavailable'),
+            unavailableReason: undefined,
+            error:
+              modelControls.error ?? t('standIn.errors.conversation_profile_model_unavailable'),
           }
-        : modelControls
-  const sendsModel = showModelSelector && !executorChoosesModel
-  const conversationModelControls = confirmedActiveModel
-    ? { ...baseConversationModelControls, confirmedActiveModel }
-    : baseConversationModelControls
+        : {}),
+  }
+  const canReloadModel = !needsModel && modelControls.unavailable && !modelControls.loading
   const roleBranches = useMemo(
     () =>
       createAsyncResource(
@@ -548,10 +535,21 @@ export function StandInConversation({
         onAddressChange={setAddress}
         sendEphemeral={false}
         showExecutionTools={false}
-        showModelSelector={showModelSelector}
+        showModelSelector={false}
         composerHeader={
           <>
-            {!showModelSelector && modelControls.unavailable && !modelControls.loading ? (
+            {needsModel || canReloadModel ? (
+              <Button
+                type="button"
+                variant="ghost"
+                className="min-h-11 self-start md:min-h-8"
+                data-testid="stand-in-conversation-configure-model"
+                onClick={event => onConfigureModel(event.currentTarget)}
+              >
+                {t('standIn.configure_chat_model')}
+              </Button>
+            ) : null}
+            {canReloadModel ? (
               <Button
                 type="button"
                 variant="ghost"
@@ -569,7 +567,7 @@ export function StandInConversation({
         externalProjects={isPrimaryConversation ? externalProjects : undefined}
         markReadWhenActive
         nativeConversation
-        allowExecutionToolSwitch={scope === 'collaboration' || isPrimaryConversation}
+        allowExecutionToolSwitch={allowExecutionToolSwitch}
         runtimeContext={
           definition ? { assistantPrompt: definition.ghost.spec.systemPrompt } : undefined
         }
@@ -612,11 +610,8 @@ export function StandInConversation({
             options.onRuntimeTaskOptimisticOpen(target)
           }
           try {
+            // The executor reads the saved profile for every scope, including shared chats.
             const result = await api.conversation(userId, deviceId, message, roleId, {
-              ...(sendsModel ? options.executionModel : {}),
-              ...(sendsModel && modelControls.selectedIdentity
-                ? { runnerModel: modelControls.selectedIdentity }
-                : {}),
               ...(scope ? { conversationScope: scope } : {}),
               ...(definition ? { assistantPrompt: definition.ghost.spec.systemPrompt } : {}),
               attachments: localRuntimeAttachments(options.attachments),

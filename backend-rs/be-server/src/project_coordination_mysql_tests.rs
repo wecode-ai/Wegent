@@ -484,6 +484,16 @@ where
 
 #[tokio::test]
 #[ignore = "requires disposable loopback MySQL; explicitly run by backend Rust CI"]
+async fn unchanged_catalog_does_not_wait_for_a_heartbeat_lock() {
+    with_schema(
+        2,
+        crate::socketio::device_pull::verify_catalog_during_heartbeat,
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable loopback MySQL; explicitly run by backend Rust CI"]
 async fn pull_candidate_selection_preserves_claim_time_revocation() {
     with_schema(1, |mysql| async move {
         seed(&mysql).await;

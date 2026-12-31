@@ -1,8 +1,9 @@
-import { joinDevicePath, normalizeDevicePath } from '@/lib/device-workspace-path'
+import { normalizeDevicePath } from '@/lib/device-workspace-path'
+import { joinPath } from './device-folder-path'
 
 // The device image provisions this directory in the data volume at startup.
 export function dockerProjectsDirectory(home: string): string {
-  return joinDevicePath(home, '.wegent', 'workspace', 'projects')
+  return ['.wegent', 'workspace', 'projects'].reduce(joinPath, home)
 }
 
 // Check the generated Docker command's named volumes. Custom mounts are unknown.

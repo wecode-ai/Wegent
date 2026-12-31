@@ -1,13 +1,51 @@
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rename, rm, utimes, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { gzipSync } from 'node:zlib'
 import { waitForValue } from './wait.mjs'
 
 const DAY = 86400
+
+async function seedTransferSnapshots(executorHome, threadId) {
+  const address = value => createHash('sha256').update(value).digest('hex')
+  const scope = address(JSON.stringify([threadId, threadId]))
+  const oldPage = gzipSync(JSON.stringify({ turns: [] }))
+  const freshTransfer = gzipSync(
+    JSON.stringify({ transcript: { messages: [] }, references: [], strings: [] })
+  )
+  const old = `${address(oldPage)}.native.gz`
+  const fresh = `${address(freshTransfer)}.gz`
+  const unrelated = 'unrelated.gz'
+  const at = Date.now() / 1000 - DAY * 2
+  const snapshots = []
+  for (const root of ['data', 'runtime-work']) {
+    const transfers = join(executorHome, root, 'transcript-transfers')
+    const directory = join(transfers, scope)
+    await mkdir(transfers, { recursive: true })
+    // Maintenance removes empty scopes. Publish the complete set under its address in one rename.
+    const staging = await mkdtemp(join(transfers, '.retention-'))
+    try {
+      await writeFile(join(staging, old), oldPage)
+      await writeFile(join(staging, fresh), freshTransfer)
+      await writeFile(join(staging, unrelated), oldPage)
+      await utimes(join(staging, old), at, at)
+      await utimes(join(staging, unrelated), at, at)
+      await rename(staging, directory)
+    } catch (error) {
+      await rm(staging, { recursive: true, force: true })
+      throw error
+    }
+    snapshots.push({
+      old: join(directory, old),
+      fresh: join(directory, fresh),
+      unrelated: join(directory, unrelated),
+    })
+  }
+  return snapshots
+}
 
 // Seed the historical on-disk format in the isolated running Codex home.
 export async function seedHistoryRetention(executorHome, sqliteHome, parent) {
@@ -132,27 +170,8 @@ export async function seedHistoryRetention(executorHome, sqliteHome, parent) {
       throw error
     }
     const indexed = id => Boolean(db.prepare('SELECT 1 FROM threads WHERE id=?').get(id))
-    const snapshots = []
-    const address = value => createHash('sha256').update(value).digest('hex')
-    const scope = address(JSON.stringify([parent, parent]))
-    const oldPage = gzipSync(JSON.stringify({ turns: [] }))
-    const freshTransfer = gzipSync(
-      JSON.stringify({ transcript: { messages: [] }, references: [], strings: [] })
-    )
-    for (const root of ['data', 'runtime-work']) {
-      const directory = join(executorHome, root, 'transcript-transfers', scope)
-      await mkdir(directory, { recursive: true })
-      const old = join(directory, `${address(oldPage)}.native.gz`)
-      const fresh = join(directory, `${address(freshTransfer)}.gz`)
-      const unrelated = join(directory, 'unrelated.gz')
-      await writeFile(old, oldPage)
-      await writeFile(fresh, freshTransfer)
-      await writeFile(unrelated, oldPage)
-      const at = Date.now() / 1000 - DAY * 2
-      await utimes(old, at, at)
-      await utimes(unrelated, at, at)
-      snapshots.push({ old, fresh, unrelated })
-    }
+    // Use the new Guardian's own scope so publishing cannot replace the live parent's snapshots.
+    const snapshots = await seedTransferSnapshots(executorHome, linked.id)
     const exists = item =>
       existsSync(item.path) || db.prepare('SELECT 1 FROM threads WHERE id=?').get(item.id)
     return {

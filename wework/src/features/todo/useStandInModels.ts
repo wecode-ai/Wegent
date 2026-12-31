@@ -85,6 +85,20 @@ function isAuthorizationFailure(error: unknown): boolean {
   )
 }
 
+function isCatalogTimeout(error: unknown): boolean {
+  return (error as { code?: unknown } | undefined)?.code === 'model_catalog_timeout'
+}
+
+async function readCatalog(read: () => Promise<CatalogResult>): Promise<CatalogResult> {
+  try {
+    return await raceWithTimeout(read(), 15_000, () =>
+      Object.assign(new Error('Model catalog timed out'), { code: 'model_catalog_timeout' })
+    )
+  } catch (error) {
+    return { error }
+  }
+}
+
 function publishedSource(previous: SourceState, result: CatalogResult): SourceState {
   const baseline = isAuthorizationFailure(result.error) ? emptySource() : previous
   const nativeModels = result.error && baseline.valid ? baseline.nativeModels : undefined
@@ -138,13 +152,17 @@ function createStandInModelCatalog(
       billingPending: invalidate === 'billing' || previous.billingPending || previous.billingFailed,
       error: null,
     })
-    let result: CatalogResult
-    try {
-      result = await raceWithTimeout(read(), 15_000, () =>
-        Object.assign(new Error('Model catalog timed out'), { code: 'model_catalog_timeout' })
-      )
-    } catch (error) {
-      result = { error }
+    let result = await readCatalog(read)
+    // A stalled device read usually succeeds once the device is free again. Billing reads share
+    // one request per provider event, so repeating them would only wait on the same request.
+    if (
+      source === 'native' &&
+      invalidate !== 'billing' &&
+      isCatalogTimeout(result.error) &&
+      listeners.size &&
+      revision === revisions[source]
+    ) {
+      result = await readCatalog(read)
     }
     if (listeners.size && revision === revisions[source]) {
       if (result.error) reportStandInError(`load_${source}_model_catalog`, result.error, deviceId)

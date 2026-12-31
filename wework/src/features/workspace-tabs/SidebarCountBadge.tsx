@@ -12,18 +12,20 @@ type SidebarCountBadgeProps = Pick<
 }
 
 export function SidebarCountBadge({ count, inverted, ...props }: SidebarCountBadgeProps) {
-  if (count == null || (typeof count === 'number' && count <= 0)) return null
+  if (count == null) return null
+  const value = typeof count === 'number' ? count : Number(count.slice(0, -1))
+  if (value <= 0) return null
   return (
     <WorkspaceTabText
       {...props}
       className={cn(
-        'inline-flex min-w-6 shrink-0 items-center justify-center whitespace-nowrap rounded-full px-1 text-xs font-normal tabular-nums [@container(width<260px)]:px-0.5',
+        'sidebar-count-badge inline-flex min-w-6 shrink-0 items-center justify-center whitespace-nowrap rounded-full px-1 text-xs font-normal tabular-nums [@container(width<260px)]:px-0.5',
         inverted
           ? 'bg-background text-text-primary'
           : 'bg-sidebar-text-primary/[0.07] text-sidebar-text-secondary'
       )}
     >
-      {count}
+      {value > 99 ? '99+' : count}
     </WorkspaceTabText>
   )
 }

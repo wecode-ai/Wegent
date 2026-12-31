@@ -27,6 +27,7 @@ import {
 import { AlertTriangle, Loader2 } from 'lucide-react'
 import { createAgentResourceName } from '@wegent/collaboration'
 
+import { useBotRoutingEdit } from './team-edit/useBotRoutingEdit'
 import { botApis } from '@/apis/bots'
 import { resourceLibraryApi } from '@/apis/resourceLibrary'
 import { useBotSkillOptions } from '@/hooks/useBotSkillOptions'
@@ -553,6 +554,11 @@ export default function TeamEditDialog(props: TeamEditDialogProps) {
       ),
     [shells, simpleCodingRuntime, simpleCustomShellName, simpleExecutorMode]
   )
+  const routing = useBotRoutingEdit(
+    open && isEditing && useSimpleEditor ? scopedLeaderBot : null,
+    selectedSimpleShell?.shellType || selectedSimpleShell?.name,
+    'simple-model-select'
+  )
   const effectiveSimpleBindMode = useMemo(
     () => resolveSimpleBindMode(bindMode, simpleExecutorMode, selectedSimpleShell),
     [bindMode, selectedSimpleShell, simpleExecutorMode]
@@ -578,7 +584,7 @@ export default function TeamEditDialog(props: TeamEditDialogProps) {
     hasLoaded: simpleModelsLoaded,
     shellChanged: simpleModelShellChanged,
   } = useShellModels({
-    enabled: open && useSimpleEditor,
+    enabled: open && useSimpleEditor && !routing.active,
     shellName: selectedSimpleShell?.name,
     scope,
     groupName,
@@ -984,7 +990,7 @@ export default function TeamEditDialog(props: TeamEditDialogProps) {
   }
 
   const handleSimpleSave = async (confirmation?: TeamIdentityConfirmation) => {
-    if (simpleModelName && (!simpleModelsLoaded || !simpleModelIsCompatible)) {
+    if (!routing.active && simpleModelName && (!simpleModelsLoaded || !simpleModelIsCompatible)) {
       toast({
         variant: 'destructive',
         title: t('common:bot.errors.model_not_available_for_shell'),
@@ -1067,7 +1073,7 @@ export default function TeamEditDialog(props: TeamEditDialogProps) {
     try {
       const savedBot =
         existingLeaderBotId && editingTeamId && editingTeamId > 0
-          ? await botApis.updateBot(existingLeaderBotId, botRequest)
+          ? await botApis.updateBot(existingLeaderBotId, routing.buildUpdate(botRequest))
           : await botApis.createBot(botRequest)
 
       setBots(prev => {
@@ -1509,6 +1515,7 @@ export default function TeamEditDialog(props: TeamEditDialogProps) {
                   modelType={simpleModelType}
                   modelNamespace={simpleModelNamespace}
                   models={simpleModels}
+                  routingFields={routing.fields}
                   loadingModels={simpleLoadingModels}
                   onModelChange={value => {
                     setSimpleField('simpleModelName', value.name)
@@ -1687,7 +1694,9 @@ export default function TeamEditDialog(props: TeamEditDialogProps) {
               disabled={
                 saving ||
                 (useSimpleEditor &&
-                  (leaderBotPending || loadingShells || (!!simpleModelName && simpleLoadingModels)))
+                  (leaderBotPending ||
+                    loadingShells ||
+                    (!routing.active && !!simpleModelName && simpleLoadingModels)))
               }
               variant="primary"
             >

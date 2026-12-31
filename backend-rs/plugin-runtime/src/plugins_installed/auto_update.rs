@@ -14,7 +14,6 @@ use std::collections::{HashMap, HashSet};
 use brz_mysql::{Mysql, MysqlResult, MysqlTransaction};
 use serde::Serialize;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use crate::PluginState;
 use crate::json_compat::{python_str, python_strip, python_truthy};
@@ -725,21 +724,7 @@ pub(super) fn source_label(plugin: &PluginRow) -> &'static str {
     }
 }
 
-/// `installed_plugin_kind_name`: `"{slug[:89]}-{sha256('{ns}:{slug}')[:10]}"`.
-pub(super) fn kind_name(catalog_namespace: &str, slug: &str) -> String {
-    hashed_kind_name(slug, &format!("{catalog_namespace}:{slug}"))
-}
-
-/// Before catalog namespaces, marketplace installations hashed only the slug.
-pub(super) fn legacy_kind_name(slug: &str) -> String {
-    hashed_kind_name(slug, slug)
-}
-
-fn hashed_kind_name(slug: &str, identity: &str) -> String {
-    let hex = format!("{:x}", Sha256::digest(identity.as_bytes()));
-    let prefix: String = slug.chars().take(89).collect();
-    format!("{prefix}-{}", &hex[..10])
-}
+pub(super) use crate::plugins_marketplace::{kind_name, legacy_kind_name};
 
 /// Match the first declaration accepted by the package parser, before deduping.
 fn manifest_connector_slug(item: &Value) -> Option<String> {

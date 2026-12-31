@@ -70,6 +70,14 @@ For long conversations, Wework can start a new Codex execution segment with the 
 
 Once the assistant replies, the send button returns and you can ask a follow-up.
 
+<a id="assistant-message-quote"></a>
+
+From **Left sidebar → Assistants**, open a chat where you can send messages. Hover over a text message from you or the assistant and choose **Quote message** to quote it in full. To quote just one sentence, select it and choose **Quote selection**.
+
+Both actions show the author and quoted text above the composer. Choose another quote to replace it or select **Remove quote** to clear it. Your draft stays intact.
+
+Your sent message shows the author and quote above your follow-up in the same bubble. Both the preview and the bubble show the first two lines of long quotes. Use the chevron to expand or collapse the quote. Quotes capture the text at that moment and leave out attachments. Choosing **Quote message** on this reply quotes only your follow-up.
+
 In **My assistants → Default assistant**, an icon and three animated dots appear when the assistant starts working. A magnifying glass means searching, a file means reading, a robot means delegating a task, and an hourglass means waiting for results. The thinking icon appears for other activity. The icon and dots disappear when the reply becomes visible. Short replies may appear all at once.
 
 After a brief acknowledgement, the dots return below the reply only when a new progress update arrives. They disappear after six seconds without updates, when the answer starts, when the assistant needs your input, or when the turn ends. Work can continue while the dots are hidden. To see recent tasks, open **Assistant details → Recent activity** in the upper right.
@@ -146,7 +154,7 @@ Disabled or hidden assistants, missing sources and GitHub indexing delays can le
 
 Select **Assistants** in the sidebar. In the upper-right chat toolbar, select **Sharing → Share an assistant or team**. Choose what to share, search for and select a recipient, then select **Send share**. If you select **Allow recipient to copy**, the recipient can open **Sharing → Shared with me** in the same toolbar and select **Copy to my assistants**. The recipient configures connections, execution devices, and workspaces for their own assistants.
 
-In **Shared with me**, select **Use directly** to start a separate conversation, then select **Open conversation** to return. Recipients can choose their own available model directly from the conversation composer without changing their primary assistant settings, and reopening the conversation keeps that model. The owner maintains the configuration, and the executor reads the current version before starting a new turn. Under **Shared by me**, select **Revoke share** to end the recipient’s access. Recipients retain any copies they created.
+In **Shared with me**, select **Use directly** to start a separate conversation, then select **Open conversation** to return. Shared conversations use the model saved in the recipient’s default assistant profile. If no model is set, select **Configure model**, choose a model in **Execution environment**, save, and return to the conversation to send a message. The owner maintains the configuration, and the executor reads the current version before starting a new turn. Under **Shared by me**, select **Revoke share** to end the recipient’s access. Recipients retain any copies they created.
 
 When two teams include the same source assistant, copying them on the same device reuses the existing assistant copy. When a newer version is available, select **Update team** or **Update to shared version** under **Shared with me** and confirm to apply the new team duties or assistant prompt.
 
@@ -331,19 +339,17 @@ Open **left sidebar → My assistants → Assistant details → Manage assistant
 
 ## Model selection
 
-Assistant profiles support cloud models and models from accounts on the execution device. Cloud models use that device's connected Wework account. Local models use its provider configuration and authentication. If no Codex model is selected, the assistant prefers an available cloud model. After switching devices, confirm that the new device can access the selected model.
+Assistant profiles support cloud models and models from accounts on the execution device. Cloud models use that device's connected Wework account. Local models use its provider configuration and authentication. After switching devices, confirm that the new device can access the selected model.
 
 Follow-ups to completed delegated work resume its execution session on the original device and in its original working directory. Independently deliverable requests use separate execution sessions. If the original device is unavailable, the assistant explains the problem and lets you decide whether to move the work.
 
 In **My assistants → select an assistant → Assistant details → Manage assistant → Execution environment**, open the execution settings, choose a model and reasoning effort, and save. My assistants chats use the updated profile settings from the next message. The current turn continues, and existing work tasks keep their working directories and sessions.
 
-In **Collaboration → My work → Stand-in**, select **Chat** and use the composer’s model selector to switch models temporarily. Before the first message, the selection applies directly. Execution devices that support thread-based routing switch providers in the original session, preserving its identity, history and draft. Older devices may show a compatibility prompt and start a new session on the next message. Finish the active turn before switching. Temporary selections apply only to that chat.
-
-Assistant conversations use a tool and model on the selected execution device. When the default assistant has no saved model, choose the tool and model in the composer before sending the first message. If the tool cannot satisfy the task’s operation approval policy, choose an available tool in the execution settings. Conversations with other assistants and assistant teams also show the model selector when the assistant has no saved model. It lists only models of the tool that the assistant uses, and a selection applies only to that conversation. If you do not choose a model, the execution device decides the default.
+Assistant chats use the saved model. If none is set, select **Configure model**, choose a chat model in **Execution environment**, save, and return to send your message. Team chats use the team lead’s settings. Collaboration and shared chats use your default assistant’s settings.
 
 Archiving an assistant conversation and then messaging the assistant creates a separate conversation. You can restore and continue the old conversation with its original history and delegated tasks. The assistant entry continues to open the new conversation.
 
-If the current model is unavailable, select **Reload models** in the chat. When an older session’s provider cannot be read or is incompatible with the profile model, select **Continue in a new session**. After confirmation, your next message starts a new session in the same stand-in chat and preserves its history and draft. If the chat shows a model selector, you can also choose another available model there.
+If the current model is unavailable, select **Reload models** in the chat. When an older session’s provider cannot be read or is incompatible with the profile model, select **Continue in a new session**. After confirmation, your next message starts a new session in the same stand-in chat and preserves its history and draft.
 
 <a id="stand-in-task-permissions"></a>
 

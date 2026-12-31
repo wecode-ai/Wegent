@@ -107,6 +107,7 @@ export interface ConversationSnapshot {
   pending?: {
     owner: number
     refreshOwner?: number
+    terminalOwner?: number
     request: Promise<RuntimeTranscriptResponse | null>
   }
   refresh?: Promise<void>

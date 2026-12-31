@@ -133,6 +133,7 @@ fn local_conflict(item: &SyncItem) -> Option<(&'static str, &'static str)> {
 #[derive(Debug, Clone)]
 pub(crate) struct PluginFailure {
     pub index: usize,
+    pub count: usize,
     pub conflict: Option<(&'static str, &'static str)>,
 }
 
@@ -145,13 +146,16 @@ impl PluginFailure {
             None => {
                 *first = Some(Self {
                     index,
+                    count: 1,
                     conflict: local_conflict(item),
                 })
             }
-            Some(failure) if failure.conflict.is_some() && local_conflict(item).is_none() => {
-                failure.conflict = None;
+            Some(failure) => {
+                failure.count += 1;
+                if failure.conflict.is_some() && local_conflict(item).is_none() {
+                    failure.conflict = None;
+                }
             }
-            _ => {}
         }
     }
 }

@@ -79,10 +79,10 @@ interface TaskState {
 }
 
 const HISTORY_LIMIT = 20;
-const MAX_RETAINED_TASKS = 64;
 const MAX_DECODE_TOKENS_PER_SECOND = 3_000;
 const MIN_REASONING_CHARACTERS_PER_TOKEN = 1;
 
+// The stream owner evicts settled tasks and releases the collection on disconnect.
 const tasksByTask = new Map<string, TaskState>();
 const listenersByTask = new Map<string, Set<() => void>>();
 let collectionEnabled = false;
@@ -103,7 +103,8 @@ export function runtimeTokenMetricsKey(address: RuntimeTaskAddress): string {
   return address.deviceId + ":" + address.taskId;
 }
 
-function clearAllRuntimeTokenMetrics(): void {
+export function clearAllRuntimeTokenMetrics(): void {
+  if (!tasksByTask.size) return
   tasksByTask.clear();
   listenersByTask.forEach((listeners) =>
     listeners.forEach((listener) => listener()),
@@ -112,17 +113,6 @@ function clearAllRuntimeTokenMetrics(): void {
 
 function notifyListeners(taskKey: string): void {
   listenersByTask.get(taskKey)?.forEach((listener) => listener());
-}
-
-function touchTask(taskKey: string, task: TaskState): void {
-  tasksByTask.delete(taskKey);
-  tasksByTask.set(taskKey, task);
-  while (tasksByTask.size > MAX_RETAINED_TASKS) {
-    const oldest = tasksByTask.keys().next().value;
-    if (oldest === undefined) break;
-    tasksByTask.delete(oldest);
-    notifyListeners(oldest);
-  }
 }
 
 function createTaskState(turnId: string, now: number): TaskState {
@@ -162,12 +152,10 @@ function getOrCreateTask(
       existing.currentCall = null;
       existing.pendingRequestStartedAt = now;
     }
-    touchTask(taskKey, existing);
     return existing;
   }
   const task = createTaskState(identity.turnId, now);
   tasksByTask.set(taskKey, task);
-  touchTask(taskKey, task);
   return task;
 }
 

@@ -1,5 +1,5 @@
-// Wait for the real Windows handle, preserving the desktop step's 10-second budget.
-export function waitForNativeFileHolder(child) {
+// Keep the real OS helper alive after it acknowledges its prerequisite.
+export function waitForNativeHelper(child, label, acknowledgement, timeoutMs) {
   return new Promise((resolve, reject) => {
     let output = ''
     let stderr = ''
@@ -15,26 +15,26 @@ export function waitForNativeFileHolder(child) {
       new Error(
         `${message}; pid=${child.pid ?? 'unavailable'}; stderr=${stderr.trim() || '(empty)'}`
       )
-    const onError = error =>
-      finish(diagnostic(`Native file holder failed to start: ${error.message}`))
+    const onError = error => finish(diagnostic(`${label} failed to start: ${error.code}`))
     const onClose = (code, signal) =>
-      finish(
-        diagnostic(`Native file holder exited before readiness: code=${code}, signal=${signal}`)
-      )
+      finish(diagnostic(`${label} exited before readiness: code=${code}, signal=${signal}`))
     const onStderr = data => {
       stderr = (stderr + data.toString()).slice(-4096)
     }
     const onOutput = data => {
       output += data.toString()
       const newline = output.indexOf('\n')
-      if (newline === -1) return
+      if (newline === -1 && output.length <= acknowledgement.length + 1) return
       finish(
-        output.slice(0, newline).trim() === 'held'
+        newline !== -1 && output.slice(0, newline).trim() === acknowledgement
           ? undefined
-          : diagnostic('Invalid native holder acknowledgement')
+          : diagnostic(`Invalid ${label} acknowledgement`)
       )
     }
-    const timer = setTimeout(() => finish(diagnostic('Native file holder did not start')), 10_000)
+    const timer = setTimeout(
+      () => finish(diagnostic(`${label} did not become ready within ${timeoutMs}ms`)),
+      timeoutMs
+    )
     child.once('error', onError)
     child.once('close', onClose)
     child.stdout.on('data', onOutput)

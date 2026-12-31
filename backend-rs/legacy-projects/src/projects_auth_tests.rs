@@ -116,6 +116,10 @@ fn state(db: &MysqlRows) -> Arc<ProjectsState> {
 /// statements with the owner's one active project. Every read keeps a
 /// non-empty schema so the SDK decodes a result set, never a bare OK packet.
 async fn projects_fixture() -> MysqlRows {
+    projects_fixture_with_color(Cell::Null).await
+}
+
+async fn projects_fixture_with_color(color: Cell) -> MysqlRows {
     let owner_hash = hex_digest(API_KEY);
     MysqlRows::start_results_with_text_updates(move |sql| {
         if sql.contains("FROM api_keys") {
@@ -133,7 +137,13 @@ async fn projects_fixture() -> MysqlRows {
             let row = owner_row(4);
             (row.clone(), vec![row])
         } else if sql.contains("FROM projects") {
-            let row = project_row();
+            let mut row = project_row(color.clone());
+            if sql.starts_with("SELECT projects.id,") {
+                // The update refresh reads the same row without labels.
+                for (column, _) in &mut row {
+                    *column = column.trim_start_matches("projects_");
+                }
+            }
             (row.clone(), vec![row])
         } else if sql.contains("task_active_state") {
             // `list_project_task_summaries`'s labeled summary projection.
@@ -180,13 +190,13 @@ async fn projects_fixture() -> MysqlRows {
     .await
 }
 
-fn project_row() -> Vec<(&'static str, Cell)> {
+fn project_row(color: Cell) -> Vec<(&'static str, Cell)> {
     vec![
         ("projects_id", Cell::I64(8)),
         ("projects_user_id", Cell::I64(4)),
         ("projects_name", Cell::Text("example".into())),
         ("projects_description", Cell::Null),
-        ("projects_color", Cell::Null),
+        ("projects_color", color),
         ("projects_client_origin", Cell::Text("frontend".into())),
         ("projects_config", Cell::Null),
         ("projects_sort_order", Cell::I64(0)),
@@ -200,6 +210,16 @@ fn project_row() -> Vec<(&'static str, Cell)> {
 /// One raw HTTP exchange against the assembled router with the application
 /// authenticator, mirroring `identity`'s `probe_runtime_account` harness.
 async fn request(db: &MysqlRows, extra_headers: &str, path: &str) -> (u16, serde_json::Value) {
+    exchange(db, extra_headers, "GET", path, "").await
+}
+
+async fn exchange(
+    db: &MysqlRows,
+    extra_headers: &str,
+    method: &str,
+    path: &str,
+    payload: &str,
+) -> (u16, serde_json::Value) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let router = crate::routes(state(db)).unwrap();
@@ -222,7 +242,8 @@ async fn request(db: &MysqlRows, extra_headers: &str, path: &str) -> (u16, serde
     });
     let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
     let raw_request = format!(
-        "GET {path} HTTP/1.1\r\nHost: localhost\r\n{extra_headers}Connection: close\r\n\r\n"
+        "{method} {path} HTTP/1.1\r\nHost: localhost\r\n{extra_headers}Connection: close\r\nContent-Length: {}\r\n\r\n{payload}",
+        payload.len()
     );
     stream.write_all(raw_request.as_bytes()).await.unwrap();
     let mut raw_response = Vec::new();
@@ -373,4 +394,63 @@ async fn a_task_token_is_rejected_on_project_management_routes() {
     }
     // No project statement ran for the rejected credential.
     assert!(!db.queries().iter().any(|sql| sql.contains("FROM projects")));
+}
+
+/// A metadata-only update must not depend on task storage. The fixture's
+/// task rows deliberately lack the count column, so requesting it must fail.
+#[tokio::test]
+async fn project_update_only_depends_on_task_storage_when_counting() {
+    let db = projects_fixture().await;
+    let put = |path| {
+        exchange(
+            &db,
+            "X-API-Key: wg-project-owner\r\nContent-Type: application/json\r\n",
+            "PUT",
+            path,
+            r#"{"is_expanded":true}"#,
+        )
+    };
+    let (status, body) = put("/api/projects/8?include_task_count=false").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["id"], 8);
+    assert_eq!(body["description"], "");
+    assert_eq!(body.get("color"), Some(&serde_json::Value::Null));
+    assert_eq!(body.get("task_count"), Some(&serde_json::Value::Null));
+    assert!(!db.queries().iter().any(|sql| sql.contains("FROM tasks")));
+
+    let (status, body) = put("/api/projects/8").await;
+    assert_eq!(status, 500, "{body}");
+    assert_eq!(
+        db.queries()
+            .iter()
+            .filter(|sql| sql.contains("FROM tasks"))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn project_color_round_trips_across_storage_formats() {
+    for (stored, expected) in [
+        (Cell::Null, serde_json::Value::Null),
+        (Cell::Text(String::new()), serde_json::Value::Null),
+        (Cell::Text("#FF5733".into()), serde_json::json!("#FF5733")),
+    ] {
+        let db = projects_fixture_with_color(stored).await;
+        let headers = "X-API-Key: wg-project-owner\r\nContent-Type: application/json\r\n";
+        let (status, body) = exchange(
+            &db,
+            headers,
+            "PUT",
+            "/api/projects/8?include_task_count=false",
+            r#"{"is_expanded":true}"#,
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body.get("color"), Some(&expected));
+
+        let (status, list) = request(&db, headers, "/api/projects").await;
+        assert_eq!(status, 200, "{list}");
+        assert_eq!(list["items"][0].get("color"), Some(&expected));
+    }
 }

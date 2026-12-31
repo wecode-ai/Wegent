@@ -54,6 +54,8 @@ const candidatePattern =
   /:+[a-zA-Z][\w-]*(?:\{|\[)|【[^\n†】]+†L|\uE200(?:cite|filecite|filenav)(?:\uE202|$)/g
 
 export function stripUnsupportedContentReferenceCitations(content: string): string {
+  // Display-only callers do not need a source map for unmarked text.
+  if (!content.includes('\uE200')) return content
   return projectUnsupportedContentReferenceCitations(content).content
 }
 

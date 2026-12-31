@@ -524,6 +524,8 @@ it('retargets native follow on layout changes and ignores earlier scrollend even
 })
 
 it('restores the bottom immediately after width changes even while streaming', () => {
+  const motion = { matches: false }
+  vi.stubGlobal('matchMedia', () => motion)
   let nextFrameId = 0
   const requestFrame = vi.fn((_callback: FrameRequestCallback) => ++nextFrameId)
   const cancelFrame = vi.fn()
@@ -580,13 +582,14 @@ it('restores the bottom immediately after width changes even while streaming', (
   state.handleVirtualLayoutChange()
   expect(requestFrame).not.toHaveBeenCalled()
   notifyResize()
-  requestFrame.mock.lastCall?.[0](16)
+  expect(requestFrame).not.toHaveBeenCalled()
   expect(scrollTo).toHaveBeenLastCalledWith({ top: 1360, behavior: 'smooth' })
 
   // A native width observation can arrive before the virtual list finishes its
   // new row measurements. Cancel the old smooth target and its queued retarget.
   scrollHeight += 100
   notifyResize()
+  expect(requestFrame).toHaveBeenCalledOnce()
   const pendingFrameId = nextFrameId
   width = 420
   scrollHeight = 3200
@@ -614,9 +617,25 @@ it('restores the bottom immediately after width changes even while streaming', (
   )
   expect(requestFrame).toHaveBeenCalledTimes(previousFrameCount)
   notifyResize()
-  expect(requestFrame).toHaveBeenCalledTimes(previousFrameCount + 1)
-  requestFrame.mock.calls[previousFrameCount][0](32)
+  expect(requestFrame).toHaveBeenCalledTimes(previousFrameCount)
   expect(scrollTo).toHaveBeenLastCalledWith({ top: 2960, behavior: 'smooth' })
+  // A preference change must apply to the next retarget without remounting.
+  motion.matches = true
+  scrollHeight += 100
+  notifyResize()
+  requestFrame.mock.lastCall?.[0](48)
+  expect(viewport.scrollTop).toBe(3060)
+
+  // The native scroll event establishes touch direction after the input event.
+  motion.matches = false
+  state.markInput(new Event('touchmove'))
+  scrollTo.mockClear()
+  scrollHeight += 60
+  notifyResize()
+  viewport.scrollTop -= 40
+  state.scroll()
+  expect(state.getSnapshot().mode).toBe('read')
+  expect(scrollTo).not.toHaveBeenCalled()
   releaseContent()
   dispose()
 })

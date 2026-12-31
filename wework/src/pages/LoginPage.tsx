@@ -4,19 +4,21 @@ import {
   PasswordLoginForm,
 } from '@/components/auth/LoginForms'
 import { getRuntimeConfig } from '@/config/runtime'
-import { createLoginPageSource, getLoginRedirectTarget } from '@/features/auth/loginPageSource'
+import { createLoginPageSource, resolveLoginRedirectTarget } from '@/features/auth/loginPageSource'
 import { useAuth } from '@/features/auth/useAuth'
 import { useTranslation } from '@/hooks/useTranslation'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 
-export function LoginPage() {
+export function LoginPage({ redirectTargetOverride }: { redirectTargetOverride?: string } = {}) {
   const { t } = useTranslation('common')
   const auth = useAuth()
   const { user, isLoading: authLoading, adminPasswordSetupRequired, adminUsername } = auth
   const config = useMemo(() => getRuntimeConfig(), [])
   const [source] = useState(createLoginPageSource)
-  const redirectTarget = getLoginRedirectTarget()
+  // An isolated guest keeps returning to its pinned surface target even after
+  // a drifted URL or an auth redirect rewrote the session redirect key.
+  const redirectTarget = resolveLoginRedirectTarget(redirectTargetOverride)
   const subscribe = useCallback(
     (listener: () => void) =>
       source.subscribe(listener, {

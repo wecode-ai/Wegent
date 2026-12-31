@@ -159,11 +159,11 @@ export const DesktopSidebarTaskViewControlWithAttention = memo(
     unreadTaskKeys,
     ...props
   }: Omit<DesktopSidebarTaskViewControlProps, 'priorityNeedsAttention'> & {
-    attentionIndex: DesktopSidebarPriorityAttentionIndex
+    attentionIndex: DesktopSidebarPriorityAttentionIndex | null
     unreadTaskKeys: ReadonlySet<string>
   }) {
     const lifecycleStore = useRuntimeTaskLifecycleReadStore()
-    const canShowAttention = props.action === 'priority' && !props.priorityActive
+    const canShowAttention = attentionIndex !== null
     const staticNeedsAttention = useMemo(
       () =>
         canShowAttention &&
@@ -176,7 +176,7 @@ export const DesktopSidebarTaskViewControlWithAttention = memo(
         trackLifecycle
           ? createPriorityLifecycleAttentionSource(attentionIndex.keys, lifecycleStore)
           : null,
-      [attentionIndex.keys, lifecycleStore, trackLifecycle]
+      [attentionIndex, lifecycleStore, trackLifecycle]
     )
     const lifecycleNeedsAttention = useSyncExternalStore(
       lifecycleAttentionSource ? lifecycleAttentionSource.subscribe : subscribeIdleResource,

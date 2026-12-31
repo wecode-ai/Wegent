@@ -239,6 +239,49 @@ export function getWorkbenchDeviceAliasIndex(devices: DeviceInfo[]) {
   return index
 }
 
+// Slot updates share a revision without retaining the previous inventory.
+// Compare environment fields lazily only across different revisions.
+type EnvironmentRevision = { key?: string }
+const environmentRevisions = new WeakMap<DeviceInfo[], EnvironmentRevision>()
+
+function environmentRevision(devices: DeviceInfo[]): EnvironmentRevision {
+  let revision = environmentRevisions.get(devices)
+  if (!revision) {
+    revision = {}
+    environmentRevisions.set(devices, revision)
+  }
+  return revision
+}
+
+function environmentDeviceKey(devices: DeviceInfo[], revision: EnvironmentRevision) {
+  if (revision.key !== undefined) return revision.key
+  const key = JSON.stringify(
+    devices.map(device => [
+      device.device_id,
+      device.device_type,
+      device.execution_target_id,
+      device.app_device_id,
+      device.runtime_instance_id,
+      device.socket_device_id,
+      device.is_default,
+      device.status,
+      device.runtime_routes,
+      device.runtime_features,
+    ])
+  )
+  revision.key = key
+  return key
+}
+
+export function sameEnvironmentDevices(previous: DeviceInfo[], next: DeviceInfo[]) {
+  if (previous === next) return true
+  const before = environmentRevision(previous)
+  const after = environmentRevision(next)
+  return (
+    before === after || environmentDeviceKey(previous, before) === environmentDeviceKey(next, after)
+  )
+}
+
 /** For metadata-only updates that preserve every device's identity and list position. */
 export function mapWorkbenchDeviceMetadata(
   devices: DeviceInfo[],
@@ -252,6 +295,7 @@ export function mapWorkbenchDeviceMetadata(
     indexUpdate?.add(updated, device)
     return updated
   })
+  if (change === 'slots') environmentRevisions.set(next, environmentRevision(devices))
   if (actions) actionsByList.set(next, indexUpdate?.finish() ?? actions)
   const index = deviceAliasIndexes.get(devices)
   if (index) deviceAliasIndexes.set(next, index)
@@ -414,6 +458,22 @@ export function getUnambiguousWorkbenchDeviceAliases(devices: DeviceInfo[]): Map
   return new Map(
     [...candidates].map(([alias, matches]) => [alias, matches.size === 1 ? [...matches][0] : alias])
   )
+}
+
+// Most events already carry a canonical id. Only alias chains need cycle detection.
+export function resolveWorkbenchDeviceAlias(
+  aliases: ReadonlyMap<string, string>,
+  deviceId: string
+) {
+  let current = deviceId
+  let visited: Set<string> | undefined
+  for (;;) {
+    const next = aliases.get(current)
+    if (!next || next === current || visited?.has(current)) return current
+    visited ??= new Set<string>()
+    visited.add(current)
+    current = next
+  }
 }
 
 export function getWorkbenchDeviceNamesById(

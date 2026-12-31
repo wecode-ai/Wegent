@@ -48,6 +48,7 @@ interface AppShellInput {
   isElectron: boolean
   isMainWindow: boolean
   isPopoutWindow: boolean
+  isIsolatedSurface?: boolean
   isLoading: boolean
   path: string
   assistantPreferenceFailed?: boolean
@@ -119,7 +120,7 @@ export function createAppShellSession() {
   const applyKeybindings = () => {
     const bindings = setActiveKeybindings(overrides, getDshKeybindingDefaults(getPlatform()))
     publish({ bindings })
-    if (!started || !input?.isElectron || input.isPopoutWindow) return
+    if (!started || !input?.isElectron || input.isPopoutWindow || input.isIsolatedSurface) return
     const configuredKey = bindings[TOGGLE_SIDE_PANEL_COMMAND]
     const key =
       configuredKey &&
@@ -130,7 +131,7 @@ export function createAppShellSession() {
     void nativePanelShortcut.update(key)
   }
   const loadKeybindings = async () => {
-    if (!input?.isDesktop || input.isPopoutWindow || !started) return
+    if (!input?.isDesktop || input.isPopoutWindow || input.isIsolatedSurface || !started) return
     const ownerGeneration = generation
     const request = ++keybindingRequest
     try {
@@ -233,6 +234,7 @@ export function createAppShellSession() {
         previous.isElectron !== next.isElectron ||
         previous.isMainWindow !== next.isMainWindow ||
         previous.isPopoutWindow !== next.isPopoutWindow ||
+        previous.isIsolatedSurface !== next.isIsolatedSurface ||
         !releaseCommands
       ) {
         releaseCommands?.()
@@ -240,10 +242,15 @@ export function createAppShellSession() {
           ? registerAppWorkbenchCommands(next.dshContext, next.t, next)
           : undefined
       }
-      if (next.isDesktop && !next.isPopoutWindow && !releaseExtensions) {
+      if (next.isDesktop && !next.isPopoutWindow && !next.isIsolatedSurface && !releaseExtensions) {
         releaseExtensions = subscribeDshExtensions(applyKeybindings)
         void loadKeybindings()
-      } else if (ownershipChanged && next.isDesktop && !next.isPopoutWindow) {
+      } else if (
+        ownershipChanged &&
+        next.isDesktop &&
+        !next.isPopoutWindow &&
+        !next.isIsolatedSurface
+      ) {
         void loadKeybindings()
       }
       const startupRouteReady =

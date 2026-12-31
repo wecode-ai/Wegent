@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef } from 'react'
 import { scrollContentRoot } from '../readableScrollRequest'
-import { findTaskCommentScrollContainer } from './useIssueActivityScroll'
+import { findTaskCommentScrollContainer } from './issueActivityScrollController'
 
 /** Reserve the sticky composer's inset for browser focus and scrollIntoView. */
 export function useIssueComposerViewport(enabled: boolean) {
@@ -15,22 +15,19 @@ export function useIssueComposerViewport(enabled: boolean) {
       value: viewport.style.getPropertyValue('--task-comment-bar-inset'),
       priority: viewport.style.getPropertyPriority('--task-comment-bar-inset'),
     }
-    const margins = new Map<HTMLElement, { value: string; priority: string }>()
+    let group: HTMLElement | null = null
     const update = () => {
       const bounds = viewport.getBoundingClientRect()
-      const questions = [...viewport.querySelectorAll<HTMLElement>(questionSelector)].map(
-        (element) => ({ element, bounds: element.getBoundingClientRect() }),
-      )
-      const questionVisible = questions.some(
-        (question) => question.bounds.bottom > bounds.top && question.bounds.top < bounds.bottom,
-      )
+      // All requests share one section. Scrolling only needs its outer bounds.
+      const requests = group?.getBoundingClientRect()
+      const visible = !!requests && requests.bottom > bounds.top && requests.top < bounds.bottom
       const before = window.getComputedStyle(composer)
       const wasSticky = before.position === 'sticky'
       const bottom = Number.parseFloat(before.bottom) || 0
       const footprint = Math.ceil(composer.getBoundingClientRect().height + bottom)
-      const wasOversized = composer.dataset.oversized === 'true'
       const oversized = footprint > bounds.height / 2
-      composer.dataset.humanRequestVisible = String(questionVisible)
+      // A visible question owns the submit action, even above the sticky area.
+      composer.dataset.humanRequestVisible = String(visible)
       composer.dataset.oversized = String(oversized)
       const style = window.getComputedStyle(composer)
       const inset = style.position === 'sticky' ? footprint : 0
@@ -38,27 +35,7 @@ export function useIssueComposerViewport(enabled: boolean) {
         ? `var(--task-comment-focused-scroll-inset, ${inset}px)`
         : previous
       viewport.style.setProperty('--task-comment-bar-inset', `${inset}px`)
-      for (const question of questions) {
-        if (!margins.has(question.element)) {
-          margins.set(question.element, {
-            value: question.element.style.getPropertyValue('scroll-margin-bottom'),
-            priority: question.element.style.getPropertyPriority('scroll-margin-bottom'),
-          })
-          observer.observe(question.element)
-        }
-        // A question releases the overlay on arrival. Cancel its old reservation
-        // before browser positioning, without inverting a short target's rectangle.
-        if (inset)
-          question.element.style.scrollMarginBottom = `var(--task-comment-focused-scroll-inset, ${-Math.min(inset, question.bounds.height)}px)`
-        else restoreMargin(question.element, margins.get(question.element)!)
-      }
-      for (const [element, original] of margins) {
-        if (viewport.contains(element)) continue
-        restoreMargin(element, original)
-        observer.unobserve(element)
-        margins.delete(element)
-      }
-      if (oversized && !wasOversized && wasSticky) {
+      if (oversized && wasSticky) {
         const focused = document.activeElement
         // A failed submission can drop focus before the composer leaves its sticky position.
         const target =
@@ -68,18 +45,46 @@ export function useIssueComposerViewport(enabled: boolean) {
         target?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
       }
     }
-    const observer = new ResizeObserver(update)
+    const targets = new Set<HTMLElement>()
+    const observer = new ResizeObserver(entries => {
+      for (const entry of entries) {
+        const element = entry.target as HTMLElement
+        if (targets.has(element)) {
+          const height = entry.borderBoxSize[0].blockSize
+          element.style.setProperty('--task-question-height', `${height}px`)
+        }
+      }
+      update()
+    })
+    const track = (node: Node, added: boolean) => {
+      if (!(node instanceof Element)) return
+      const register = (element: HTMLElement) => {
+        if (added) {
+          if (element.matches(groupSelector)) group = element
+          targets.add(element)
+          observer.observe(element)
+        } else {
+          if (group === element) group = null
+          targets.delete(element)
+          observer.unobserve(element)
+          element.style.removeProperty('--task-question-height')
+        }
+      }
+      if (node instanceof HTMLElement && node.matches(questionSelector)) register(node)
+      node.querySelectorAll<HTMLElement>(questionSelector).forEach(register)
+    }
+    track(viewport, true)
     observer.observe(composer)
     observer.observe(viewport)
     // Preceding content can move a question without resizing the question itself.
     observer.observe(scrollContentRoot(composer, viewport))
     const forms = new MutationObserver((records) => {
-      if (
-        records.some((record) =>
-          [...record.addedNodes, ...record.removedNodes].some(isHumanRequest),
-        )
-      )
-        update()
+      const previousGroup = group
+      for (const record of records) {
+        record.removedNodes.forEach(node => track(node, false))
+        record.addedNodes.forEach(node => track(node, true))
+      }
+      if (previousGroup !== group) update()
     })
     forms.observe(viewport, { childList: true, subtree: true })
     viewport.addEventListener('scroll', update, { passive: true })
@@ -96,23 +101,11 @@ export function useIssueComposerViewport(enabled: boolean) {
       if (previousInset.value)
         viewport.style.setProperty('--task-comment-bar-inset', previousInset.value, previousInset.priority)
       else viewport.style.removeProperty('--task-comment-bar-inset')
-      for (const [element, original] of margins) restoreMargin(element, original)
+      for (const element of targets) element.style.removeProperty('--task-question-height')
     }
   }, [enabled])
   return composerRef
 }
 
-const questionSelector = '.task-detail-human-requests, .task-detail-human-request'
-
-function restoreMargin(element: HTMLElement, original: { value: string; priority: string }) {
-  if (original.value)
-    element.style.setProperty('scroll-margin-bottom', original.value, original.priority)
-  else element.style.removeProperty('scroll-margin-bottom')
-}
-
-function isHumanRequest(node: Node) {
-  return (
-    node instanceof Element &&
-    (node.matches(questionSelector) || Boolean(node.querySelector(questionSelector)))
-  )
-}
+const groupSelector = '.task-detail-human-requests'
+const questionSelector = `${groupSelector}, .task-detail-human-request`

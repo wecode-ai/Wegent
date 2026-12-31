@@ -16,10 +16,13 @@ test('does not restore raw native visualization previews over loaded prose', () 
 
 test('only freezes a truncated response preview that cannot change on append', () => {
   const prose = 'Task progress '.repeat(20)
-  expect(hasStableAssistantPreview(prose, prose + 'next')).toBe(true)
-  expect(hasStableAssistantPreview(prose, 'Revised ' + prose)).toBe(false)
+  const row = { content: prose }
+  expect(hasStableAssistantPreview(row, prose + 'next')).toBe(true)
+  expect(hasStableAssistantPreview(row, 'Revised ' + prose)).toBe(false)
+  row.content = 'Revised ' + prose
+  expect(hasStableAssistantPreview(row, prose)).toBe(false)
   const short = 'First' + ' '.repeat(100)
-  expect(hasStableAssistantPreview(short, short + 'page')).toBe(false)
+  expect(hasStableAssistantPreview({ content: short }, short + 'page')).toBe(false)
   const partial = 'First\nvisualize{"path":"' + 'a'.repeat(100)
-  expect(hasStableAssistantPreview(partial, partial + '.html"}')).toBe(false)
+  expect(hasStableAssistantPreview({ content: partial }, partial + '.html"}')).toBe(false)
 })

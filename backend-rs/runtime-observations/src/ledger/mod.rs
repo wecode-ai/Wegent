@@ -8,6 +8,7 @@ use crate::{ObservationState, http_compat::FastApiError};
 mod auth;
 pub(crate) mod collector;
 mod observers;
+mod persistence;
 mod state;
 mod target;
 mod validation;
@@ -42,6 +43,18 @@ async fn command_on(
     owner: i64,
     input: &Value,
 ) -> MysqlResult<Value> {
+    // Read owner and ledger in one primary snapshot. Migrations and timeout
+    // transitions must instead use the current, locked document below.
+    if matches!(
+        input["action"].as_str(),
+        Some("list" | "read_lease" | "get_subscription" | "get_task_subscriptions")
+    ) {
+        let mut snapshot = persistence::snapshot(tx, owner).await?;
+        let now = chrono::Utc::now().timestamp_millis();
+        if snapshot["version"] == 2 && !state::needs_deadline_write(&snapshot, input, now) {
+            return state::apply(&mut snapshot, input, now).map_err(failure);
+        }
+    }
     let account = lock_account_on(tx, owner).await?;
     command_for_account_on(tx, account, input).await
 }
@@ -70,20 +83,18 @@ async fn command_for_account_on(
     if rows.len() > 1 {
         return Err(failure("observation_storage_conflict"));
     }
-    let mut document = rows
-        .first()
+    let row = rows.into_iter().next();
+    let mut document = row
+        .as_ref()
         .map(|row| row.json.clone())
         .unwrap_or_else(state::empty);
-    let previous = document.clone();
     let output = state::apply(&mut document, input, chrono::Utc::now().timestamp_millis())
         .map_err(failure)?;
-    validation::validate(&document).map_err(failure)?;
-    if document != previous {
-        if let Some(row) = rows.first() {
-            tx.execute("UPDATE kinds SET json=?,updated_at=NOW() WHERE id=? AND user_id=? AND kind='RuntimeObservations' AND namespace='wework' AND name='account'",(document,row.id,owner)).await?;
-        } else {
-            tx.execute("INSERT INTO kinds (user_id,kind,namespace,name,json,is_active,created_at,updated_at) VALUES (?,'RuntimeObservations','wework','account',?,1,NOW(),NOW())",(owner,document)).await?;
-        }
+    if let Some(row) = row {
+        persistence::update(tx, owner, row, document).await?;
+    } else if document != state::empty() {
+        validation::validate(&document).map_err(failure)?;
+        tx.execute("INSERT INTO kinds (user_id,kind,namespace,name,json,is_active,created_at,updated_at) VALUES (?,'RuntimeObservations','wework','account',?,1,NOW(),NOW())",(owner,document)).await?;
     }
     Ok(output)
 }

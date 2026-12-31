@@ -102,6 +102,8 @@ export function createDeviceApi(client: HttpClient) {
   async function fetchDevices(
     requestOptions?: Pick<HttpRequestOptions, 'signal'> & {
       deletedDeviceIds?: readonly string[]
+      /** Local discovery can omit the worktree probe for identity-only consumers. */
+      includeWorktreeCapabilities?: boolean
     }
   ): Promise<DeviceInfo[]> {
     const candidateDeletedIds = normalizeCandidateDeletedDeviceIds(requestOptions?.deletedDeviceIds)

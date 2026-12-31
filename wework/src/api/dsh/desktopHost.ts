@@ -1,5 +1,6 @@
 import { dshRpcTimeoutMs, scheduleDshRequest, executorRequestPriority } from './backgroundRequests'
 import { createRequestId } from '@/lib/request-id'
+import { getRuntimeConfig } from '@/config/runtime'
 import { deliverRuntimeTransport, gateRuntimeResponse } from '@/e2e/runtime-transport-gates'
 
 export interface DesktopHostErrorPayload {
@@ -59,8 +60,10 @@ const HOST_PREPARATION_CAPABILITIES = new Set([
   'runtime.setCoreDshPluginEnabled',
   'runtime.uninstallCoreDshPlugin',
 ])
-let desktopHostEventAfter = loadDesktopHostEventCursor()
+let desktopHostEventAfter: number | null = null
+let desktopHostBaselinePromise: Promise<number> | null = null
 let disconnectDesktopHostEvents: (() => void) | null = null
+const desktopHostBaselineReadyListeners = new Set<() => void>()
 
 const SHORT_BACKGROUND_HOST_CAPABILITIES = new Set([
   'discovery.updateHistory',
@@ -233,7 +236,73 @@ export function subscribeDesktopHostEvents(
 }
 
 export function readDesktopHostEventCursor(): number {
-  return desktopHostEventAfter
+  return desktopHostEventCursor()
+}
+
+function desktopHostEventCursor(): number {
+  if (desktopHostEventAfter !== null) return desktopHostEventAfter
+  return readStoredDesktopHostEventCursor() ?? 0
+}
+
+export function desktopHostEventBaselineRequired(): boolean {
+  if (desktopHostEventAfter !== null) return false
+  if (readStoredDesktopHostEventCursor() !== null) return false
+  const runtime = getRuntimeConfig()
+  return runtime.desktopHost === 'electron' && runtime.desktopWindowLabel === 'isolated-surface'
+}
+
+/**
+ * Return the shared, side-effect-free host sequence baseline. A fresh isolated
+ * guest starts from this sequence instead of replaying retained main-window
+ * history. Every caller awaits the same promise so snapshot reads cannot start
+ * before the baseline is fixed.
+ */
+export function waitForDesktopHostEventBaseline(): Promise<number | null> {
+  if (desktopHostEventAfter !== null) return Promise.resolve(desktopHostEventAfter)
+  if (!desktopHostEventBaselineRequired()) return Promise.resolve(null)
+  return desktopHostEventBaseline()
+}
+
+/**
+ * Notify subscribers whenever the isolated guest baseline becomes available,
+ * including after the event transport retries a failed baseline request.
+ */
+export function onDesktopHostEventBaselineReady(listener: () => void): () => void {
+  desktopHostBaselineReadyListeners.add(listener)
+  return () => {
+    desktopHostBaselineReadyListeners.delete(listener)
+  }
+}
+
+function notifyDesktopHostEventBaselineReady(): void {
+  desktopHostBaselineReadyListeners.forEach(listener => {
+    try {
+      listener()
+    } catch (error) {
+      console.error('[Wework] Desktop host baseline listener failed', error)
+    }
+  })
+}
+
+function desktopHostEventBaseline(): Promise<number> {
+  if (desktopHostEventAfter !== null) return Promise.resolve(desktopHostEventAfter)
+  desktopHostBaselinePromise ??= invokeDesktopHost<{ latestSequence: unknown }>('desktop.events', {
+    baseline: true,
+  })
+    .then(baseline => {
+      const sequence = baseline?.latestSequence
+      if (!Number.isSafeInteger(sequence) || (sequence as number) < 0) {
+        throw new Error('Invalid desktop host event baseline')
+      }
+      desktopHostEventAfter = sequence as number
+      notifyDesktopHostEventBaselineReady()
+      return desktopHostEventAfter
+    })
+    .catch(error => {
+      desktopHostBaselinePromise = null
+      throw error
+    })
+  return desktopHostBaselinePromise
 }
 
 function connectDesktopHostEvents(): () => void {
@@ -241,11 +310,15 @@ function connectDesktopHostEvents(): () => void {
   let socket: WebSocket | null = null
   let timer: ReturnType<typeof setTimeout> | undefined
   let retryMs = 500
-  const connect = () => {
+  const scheduleRetry = () => {
+    timer = setTimeout(connect, retryMs)
+    retryMs = Math.min(retryMs * 2, 10_000)
+  }
+  const openSocket = (after: number) => {
     if (closed) return
     const url = new URL('/wework/electron-host/v1/events', window.location.href)
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
-    url.searchParams.set('after', String(desktopHostEventAfter))
+    url.searchParams.set('after', String(after))
     const next = new WebSocket(url)
     socket = next
     next.onmessage = message => {
@@ -276,9 +349,33 @@ function connectDesktopHostEvents(): () => void {
     next.onclose = () => {
       if (closed || socket !== next) return
       socket = null
-      timer = setTimeout(connect, retryMs)
-      retryMs = Math.min(retryMs * 2, 10_000)
+      scheduleRetry()
     }
+  }
+  // A fresh isolated guest has an empty sessionStorage, so after=0 would replay
+  // retained main-window history (or trigger a reload once the host buffer wraps).
+  // Read the side-effect-free baseline first and cache it before connecting so a
+  // disconnect before the first batch reconnects from the same sequence.
+  const connectWithBaseline = () => {
+    void desktopHostEventBaseline()
+      .then(sequence => {
+        if (closed) return
+        retryMs = 500
+        openSocket(sequence)
+      })
+      .catch(error => {
+        if (closed) return
+        console.error('[Wework] Failed to read the desktop host event baseline', error)
+        scheduleRetry()
+      })
+  }
+  const connect = () => {
+    if (closed) return
+    if (desktopHostEventBaselineRequired()) {
+      connectWithBaseline()
+      return
+    }
+    openSocket(desktopHostEventCursor())
   }
   connect()
   return () => {
@@ -330,10 +427,12 @@ function desktopHostEventCoalescingKey(event: DesktopHostEvent): string | null {
   return typeof label === 'string' ? `browser.page-state:${label}` : null
 }
 
-function loadDesktopHostEventCursor(): number {
-  if (typeof window === 'undefined') return 0
-  const parsed = Number(window.sessionStorage.getItem(DESKTOP_HOST_EVENT_CURSOR_KEY))
-  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0
+function readStoredDesktopHostEventCursor(): number | null {
+  if (typeof window === 'undefined') return null
+  const stored = window.sessionStorage.getItem(DESKTOP_HOST_EVENT_CURSOR_KEY)
+  if (stored === null) return null
+  const parsed = Number(stored)
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null
 }
 
 function saveDesktopHostEventCursor(cursor: number): void {

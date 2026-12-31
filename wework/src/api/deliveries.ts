@@ -125,6 +125,7 @@ export interface DeliveryFinalizeInput {
 }
 
 export interface CloudLoopItem {
+  coordination?: CollaborationIssue['coordination']
   related_issues?: CollaborationIssue['related_issues']
   resource_participants?: CollaborationIssue['resource_participants']
   human_requests?: CollaborationIssue['human_requests']

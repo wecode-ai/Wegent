@@ -30,7 +30,6 @@ export interface LoadedMobileFile {
   size: number
   uri: string
   text?: string
-  truncated?: boolean
   kind: 'text' | 'binary' | 'diff'
   lineStart?: number
   lineEnd?: number

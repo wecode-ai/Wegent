@@ -61,7 +61,8 @@ export const WorkbenchScrollbar = forwardRef<HTMLDivElement, WorkbenchScrollbarP
             : undefined
         }
         className={cn(
-          'workbench-scrollbar z-10 flex touch-none select-none bg-transparent',
+          // The track is sized by its insets and thickness. Keep thumb resizes local.
+          'workbench-scrollbar z-10 flex touch-none select-none bg-transparent [contain:size_layout]',
           orientation === 'vertical' ? 'w-2' : 'h-2 flex-col',
           keyboard &&
             'outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus',
@@ -97,7 +98,7 @@ export function SidebarScrollArea({
         orientation="vertical"
         testId={`${testIdPrefix}-scrollbar`}
         thumbTestId={`${testIdPrefix}-scrollbar-thumb`}
-        className="sidebar-worklists-scrollbar w-[8px] -translate-x-[3px] px-px opacity-0 transition-opacity duration-150 group-hover/sidebar:opacity-100 group-has-[:focus-visible]/sidebar:opacity-100 data-[hovering]:opacity-100 data-[dragging]:opacity-100 active:opacity-100 motion-reduce:transition-none"
+        className="sidebar-worklists-scrollbar w-[8px] -translate-x-[3px] px-px opacity-0 transition-opacity duration-150 group-hover/sidebar:opacity-100 keyboard:group-focus-within/sidebar:opacity-100 data-[hovering]:opacity-100 data-[dragging]:opacity-100 active:opacity-100 motion-reduce:transition-none"
         thumbClassName="sidebar-worklists-scrollbar-thumb"
       />
     </ScrollArea>

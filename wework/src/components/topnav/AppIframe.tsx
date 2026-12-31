@@ -14,6 +14,7 @@ interface AppIframeProps {
   appKey: string
   edgeToEdge?: boolean
   embeddedBrowserLabel?: string
+  embeddedBrowserOwner?: string
   src: string
   title: string
   waitForContent?: boolean
@@ -55,6 +56,7 @@ export function AppIframe({
   appKey,
   edgeToEdge = false,
   embeddedBrowserLabel,
+  embeddedBrowserOwner,
   src,
   title,
   waitForContent = false,
@@ -65,7 +67,10 @@ export function AppIframe({
   const electron = isElectronRuntime()
   const hostRef = useRef<HTMLDivElement>(null)
   const label = embeddedBrowserLabel ?? nativeLabel(appKey, workspaceTabId)
-  const source = useMemo(() => createAppIframeResource(native, label), [label, native])
+  const source = useMemo(
+    () => createAppIframeResource(native, label, embeddedBrowserOwner),
+    [label, native, embeddedBrowserOwner]
+  )
   const bindViewport = useCallback(
     (element: HTMLDivElement | null) => {
       hostRef.current = element
@@ -73,7 +78,11 @@ export function AppIframe({
     },
     [source]
   )
-  const geometry = useElementGeometry([hostRef], native, readRightWorkspacePanelLayoutRect)
+  const geometry = useElementGeometry(
+    [hostRef],
+    native && (active || backdrop),
+    readRightWorkspacePanelLayoutRect
+  )
   const viewport = geometry?.elements[0]
   const bounds = useMemo(
     () =>
@@ -82,15 +91,16 @@ export function AppIframe({
         : null,
     [viewport]
   )
+  const viewportActive = active && (!native || bounds !== null)
   const subscribe = useCallback(
     (notify: () => void) =>
       source.subscribe(notify, {
         src,
-        active,
+        active: viewportActive,
         waitForContent,
         bounds,
       }),
-    [source, src, active, waitForContent, bounds]
+    [source, src, viewportActive, waitForContent, bounds]
   )
   const snapshot = useSyncExternalStore(subscribe, source.getSnapshot)
   const bindFrame = useCallback(
@@ -115,7 +125,7 @@ export function AppIframe({
     >
       {electron && (
         <ElectronEmbeddedBrowserView
-          active={active || (backdrop && Boolean(bounds) && !loading && !error)}
+          active={viewportActive || (backdrop && Boolean(bounds) && !loading && !error)}
           contentHidden={waitForContent && (loading || error)}
           inputMode={backdrop ? 'inert' : 'interactive'}
           label={label}

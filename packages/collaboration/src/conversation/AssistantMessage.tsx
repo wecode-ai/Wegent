@@ -12,9 +12,27 @@ import type {
   RuntimeConversationTurn,
   WorkbenchMessage,
 } from '@wegent/chat-core/runtime-conversation'
+import { subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { getRuntimeMessageActiveThinking } from '@wegent/chat-core/runtime-thinking'
+import {
+  appendHistory,
+  historyParts,
+  isKnownTextAppend,
+  runtimeTurnTailRevisionKey,
+} from '@wegent/chat-core/runtime-conversation-turns'
+import { getAssistantContentPresentation } from '@wegent/chat-core'
 import { ChevronDown } from 'lucide-react'
-import { createContext, Fragment, memo, use, useMemo, useState, type ReactNode } from 'react'
+import {
+  createContext,
+  Fragment,
+  memo,
+  use,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type ContextType,
+  type ReactNode,
+} from 'react'
 import type { AttachmentImageServices } from '../issue-detail/AttachmentImageView'
 import { AssistantMarkdown, type AssistantMarkdownProps } from '../markdown/AssistantMarkdown'
 import { Button as ControlButton } from '../markdown/Button'
@@ -57,6 +75,7 @@ import {
 } from './blocks/processingExpansionState'
 import { getWebSearchSourceItems } from './blocks/webSearchActivity'
 import { getAssistantReferences } from './codexReferences'
+import { connectorAuthText } from './connectorAuth'
 
 export type RenderMessageVisualization = (
   part: Parameters<NonNullable<AssistantMarkdownProps['renderVisualization']>>[0],
@@ -68,6 +87,7 @@ interface AssistantMessageProps {
   showProcessingStatus?: boolean
   renderVisualization?: RenderMessageVisualization
   message: WorkbenchMessage
+  // A defined value means the parent row already subscribed to the batch.
   textBatched?: boolean
   runtimeTurn?: RuntimeConversationTurn
   conversationKey?: string | number | null
@@ -101,7 +121,7 @@ interface AssistantMessageProps {
   onOpenSubagent?: OpenSubagent
   hideRequestUserInputBlocks?: boolean
   hiddenRequestUserInputIds?: ReadonlySet<string>
-  onFork?: () => Promise<void> | void
+  onFork?: (message: WorkbenchMessage) => Promise<void> | void
 }
 
 const splitDisplayBlocks = new WeakMap<
@@ -160,6 +180,7 @@ function projectProcessingSegments(
 }
 
 function createAssistantMessageProjector() {
+  let prefix: { source: RuntimeDisplaySegment[]; retained: RuntimeDisplaySegment[] } | undefined
   let previousMessage: WorkbenchMessage | undefined
   let previousProjection: ReturnType<typeof getAssistantRenderProjection> | undefined
   let processingSegments: ReturnType<typeof splitProcessingBlocks> = []
@@ -182,53 +203,242 @@ function createAssistantMessageProjector() {
         ? processingSegments
         : projectProcessingSegments(result.blocks, processingSegments)
     previousMessage = message
-    previousProjection =
-      result.interleaved && previous
-        ? { ...result, segments: retainProcessingSegments(result.segments, previous.segments) }
-        : result
+    previousProjection = result
+    if (result.interleaved && previous) {
+      const { history, tail } = historyParts(result.segments)
+      // Only the trailing prose changed. Reconcile the immutable tool history
+      // once and preserve its row identities until the prefix changes.
+      if (tail.length === 1 && tail[0].kind === 'content') {
+        if (prefix?.source !== history)
+          prefix = { source: history, retained: retainProcessingSegments(history, previous.segments) }
+        previousProjection = { ...result, segments: appendHistory(prefix.retained, tail) }
+      } else {
+        prefix = undefined
+        previousProjection = {
+          ...result,
+          segments: retainProcessingSegments(result.segments, previous.segments),
+        }
+      }
+    } else prefix = undefined
     return { result: previousProjection, processingSegments }
   }
 }
 
 export const BatchedAssistantMessageContext = createContext<{
-  getSnapshot: () => { messages: WorkbenchMessage[]; turns: RuntimeConversationTurn[] }
+  getSnapshot: () => {
+    messages: WorkbenchMessage[]
+    turns: RuntimeConversationTurn[]
+  }
   subscribe: (listener: () => void) => () => void
 } | null>(null)
 
-const StreamingProse = createContext<string | undefined>(undefined)
+const emptyBatch = () => null
+const emptyProse = () => undefined
+type Batch = NonNullable<ContextType<typeof BatchedAssistantMessageContext>>
+type Prose = AssistantMarkdownProps['prose']
+const RowReplyText = createContext<Prose>(undefined)
+const ProjectedReplyText = createContext<Prose>(undefined)
 const MemoAssistantMessage = memo(AssistantMessage)
 
-export function AssistantRow({ prose, ...props }: AssistantMessageProps & { prose?: string }) {
+// A row with no processing history can validate a text append before entering
+// the message projector. Tool rows need its narrative and timeline metadata.
+export function AssistantRow(props: AssistantMessageProps) {
+  recordComponentRenderDiagnostic('assistant-row')
+  const plain = !props.message.blocks?.length
+  const reply = useBatchedReply(props, plain)
   return (
-    <StreamingProse value={prose}>
-      <MemoAssistantMessage {...props} />
-    </StreamingProse>
+    <RowReplyText value={reply.prose}>
+      <MemoAssistantMessage
+        {...props}
+        message={reply.message}
+        runtimeTurn={reply.runtimeTurn}
+        textBatched={plain ? reply.textBatched : undefined}
+      />
+    </RowReplyText>
   )
 }
 
-function MessageMarkdown(props: AssistantMarkdownProps) {
-  const content = use(StreamingProse)
-  return <AssistantMarkdown {...props} content={content ?? props.content} />
+function isPlainReply(message: WorkbenchMessage) {
+  const items = message.runtimeDisplayItems
+  return !items?.length || (items.length === 1 && items[0].type === 'assistant_text')
+}
+
+function ReplyMarkdown(props: AssistantMarkdownProps) {
+  recordComponentRenderDiagnostic('reply-markdown')
+  const prose = props.textBatched ? (use(RowReplyText) ?? use(ProjectedReplyText)) : undefined
+  // Buffered Markdown already owns a subscription. Direct renderers read here.
+  const { streamingTextFlushIntervalMs = 0 } = useMarkdownServices()
+  const direct = streamingTextFlushIntervalMs > 0 ? undefined : prose
+  const read = direct?.getSnapshot ?? emptyProse
+  const text = useSyncExternalStore(direct?.subscribe ?? subscribeIdleResource, read, read)
+  return <AssistantMarkdown {...props} prose={prose} content={text ?? props.content} />
+}
+
+// Share the append check across row and Markdown subscriptions. Structural
+// changes return the full snapshot so the row resumes normal rendering.
+function selectReply(batch: Batch, row: WorkbenchMessage, rowTurn?: RuntimeConversationTurn) {
+  let previous: ReturnType<Batch['getSnapshot']> | undefined
+  let content: string | null = null
+  const read = () => {
+    const snapshot = batch.getSnapshot()
+    if (previous !== snapshot) {
+      const latest = snapshot.messages.at(-1)
+      const turn = snapshot.turns.at(-1)
+      const liveTurn = rowTurn && turn?.id === rowTurn.id ? turn : undefined
+      content =
+        latest === row && liveTurn === rowTurn
+          ? visibleReplyText(row)
+          : latest?.id === row.id
+            ? streamingReplyText(row, latest, rowTurn, liveTurn)
+            : null
+      previous = snapshot
+    }
+    return content === null ? snapshot : null
+  }
+  return {
+    read,
+    prose: {
+      subscribe: batch.subscribe,
+      getSnapshot: () => {
+        read()
+        return content ?? undefined
+      },
+    },
+  }
+}
+
+function useBatchedReply(
+  props: AssistantMessageProps,
+  subscribe: boolean,
+  projection?: ReturnType<typeof getAssistantRenderProjection>
+) {
+  const { message: row, runtimeTurn: rowTurn } = props
+  const batch = subscribe && props.isActiveTurn ? use(BatchedAssistantMessageContext) : null
+  const selection = useMemo(
+    () =>
+      batch && !props.isHistoricalTurn && canStreamReply(row, projection)
+        ? selectReply(batch, row, rowTurn)
+        : undefined,
+    [batch, props.isHistoricalTurn, row, rowTurn, projection]
+  )
+  const read = selection?.read ?? batch?.getSnapshot ?? emptyBatch
+  const snapshot = useSyncExternalStore(batch?.subscribe ?? subscribeIdleResource, read, read)
+  const tail = snapshot?.messages.at(-1)
+  const batched = tail?.id === row.id
+  // Preserve any answers projected onto the row's tools.
+  const latest = batched ? tail : row
+  const message = latest.blocks === row.blocks ? latest : { ...latest, blocks: row.blocks }
+  const turn = batched ? snapshot?.turns.at(-1) : undefined
+  const liveTurn = rowTurn && turn?.id === rowTurn.id ? turn : undefined
+  const prose = snapshot ? undefined : selection?.prose
+  return {
+    prose,
+    message,
+    runtimeTurn: liveTurn ?? rowTurn,
+    textBatched: batched || Boolean(prose || props.textBatched),
+  }
 }
 
 export function AssistantMessage(props: AssistantMessageProps) {
   recordComponentRenderDiagnostic('assistant-message')
-  const { message } = props
+  const { message: row } = props
   // The cache changes only object identities. Any render can recompute the projection.
   const projectMessage = useMemo(createAssistantMessageProjector, [])
-  const { result, processingSegments } = projectMessage(message)
-  const thinkingContent =
-    !props.isHistoricalTurn && !isCancelledAssistantMessage(message)
-      ? getRuntimeMessageActiveThinking(message)
-      : ''
-  return (
-    <AssistantMessageContent
-      {...props}
-      renderProjection={result}
-      processingSegments={processingSegments}
-      thinkingContent={thinkingContent}
-    />
+  const baseline = useMemo(() => projectMessage(row), [projectMessage, row])
+  const {
+    prose,
+    message: displayedMessage,
+    runtimeTurn: displayedTurn,
+    textBatched,
+  } = useBatchedReply(props, props.textBatched === undefined, baseline.result)
+  const display = displayedMessage === row ? baseline : projectMessage(displayedMessage)
+  const body = useMemo(
+    () => (
+      <AssistantMessageContent
+        {...props}
+        message={displayedMessage}
+        runtimeTurn={displayedTurn}
+        textBatched={textBatched}
+        renderProjection={display.result}
+        processingSegments={display.processingSegments}
+        thinkingContent={
+          !props.isHistoricalTurn && !display.result.cancelled
+            ? getRuntimeMessageActiveThinking(displayedMessage)
+            : ''
+        }
+      />
+    ),
+    [props, displayedMessage, displayedTurn, textBatched, display]
   )
+  return <ProjectedReplyText value={prose}>{body}</ProjectedReplyText>
+}
+
+function canStreamReply(
+  message: WorkbenchMessage,
+  result?: ReturnType<typeof getAssistantRenderProjection>
+) {
+  if (message.status !== 'streaming' || isCancelledAssistantMessage(message)) return false
+  if (!result) return isPlainReply(message) && Boolean(visibleReplyText(message))
+  // Narrative blocks depend on deduplication against the growing reply. Only
+  // share a tool history followed by one uninterrupted prose region.
+  const tail = message.runtimeDisplayItems?.at(-1)
+  return (
+    (!tail || (tail.type === 'assistant_text' && tail.id === result.finalRegion.id)) &&
+    !result.hasNarrative &&
+    !result.interleaved &&
+    !result.auth &&
+    Boolean(result.content.trim()) &&
+    !result.content.includes('![')
+  )
+}
+
+function streamingReplyText(
+  row: WorkbenchMessage,
+  message: WorkbenchMessage,
+  before?: RuntimeConversationTurn,
+  after?: RuntimeConversationTurn
+) {
+  if (
+    message.status !== 'streaming' ||
+    row.runtimeStatus !== message.runtimeStatus ||
+    row.turnId !== message.turnId ||
+    row.streamingThinkingContent !== message.streamingThinkingContent ||
+    row.source?.source !== message.source?.source ||
+    row.fileChanges !== message.fileChanges ||
+    before?.startedAt !== after?.startedAt ||
+    row.runtimeDisplayItems?.at(-1)?.id !== message.runtimeDisplayItems?.at(-1)?.id
+  )
+    return null
+  if (!row.blocks?.length) {
+    if (!isPlainReply(message)) return null
+    // Markdown windowing belongs to the leaf. The reducer can prove a long
+    // append without comparing the entire retained prefix on every batch.
+    const first = before?.items.at(-1)
+    const next = after?.items.at(-1)
+    const appended =
+      before &&
+      after &&
+      first &&
+      next &&
+      first.id === row.runtimeDisplayItems?.[0]?.id &&
+      runtimeTurnTailRevisionKey(before) === runtimeTurnTailRevisionKey(after) &&
+      isKnownTextAppend(first, next)
+    if (!appended && !message.content.startsWith(row.content)) return null
+  } else if (
+    // The reducer preserves this revision only when the tool prefix is unchanged.
+    row.runtimeDisplayItems !== message.runtimeDisplayItems &&
+    (!before || !after || runtimeTurnTailRevisionKey(before) !== runtimeTurnTailRevisionKey(after))
+  ) {
+    return null
+  }
+  return visibleReplyText(message)
+}
+
+function visibleReplyText(message: WorkbenchMessage) {
+  const { content } = getAssistantContentPresentation(message)
+  return content.trim() && !content.includes('![') && !connectorAuthText(message, content)
+    ? content
+    : null
 }
 
 function AssistantMessageContent({
@@ -266,6 +476,7 @@ function AssistantMessageContent({
   processingSegments: ReturnType<typeof splitProcessingBlocks>
   thinkingContent: string
 }) {
+  recordComponentRenderDiagnostic('assistant-message-content')
   const { t } = useConversationTranslation()
   const interactions = useToolInteractionServices()
   const markdownServices = useMarkdownServices()
@@ -475,7 +686,7 @@ function AssistantMessageContent({
     : null
   const renderMessageContent = (content: string, isTail: boolean) => (
     <MarkdownOutputActionContext.Provider value={interactions.onOutputAction}>
-      <MessageMarkdown
+      <ReplyMarkdown
         content={contentBySource.get(content) ?? content}
         isStreaming={isStreaming}
         textBatched={isTail && textBatched}
@@ -555,23 +766,20 @@ function AssistantMessageContent({
   const processingStartedAt = runtimeTurn
     ? runtimeTurn.startedAt
     : getProcessingSummaryStartMs(message, message.blocks ?? [], false)
-  const turnCompletedAt = runtimeTurn ? getMessageTimestampMs(runtimeTurn.completedAt) : undefined
-  const processingCompletedAt = runtimeTurn
-    ? isAssistantRunning
-      ? undefined
-      : turnCompletedAt
-    : isAssistantRunning
-      ? undefined
-      : (getMessageTimestampMs(message.completedAt) ??
-        lastProcessingBlock?.completedAt ??
-        lastProcessingBlock?.createdAt)
+  // A processing segment can precede guidance and have no end time of its own.
+  // Its last block's creation time is not a completion timestamp.
+  const processingCompletedAt = isAssistantRunning
+    ? undefined
+    : runtimeTurn
+      ? getMessageTimestampMs(runtimeTurn.completedAt)
+      : (getMessageTimestampMs(message.completedAt) ?? lastProcessingBlock?.completedAt)
   const hasTurnDuration =
     runtimeTurn?.durationMs !== undefined ||
     (processingStartedAt !== undefined &&
-      turnCompletedAt !== undefined &&
-      turnCompletedAt >= processingStartedAt)
+      processingCompletedAt !== undefined &&
+      processingCompletedAt >= processingStartedAt)
   const processingDurationLabel =
-    !isAssistantRunning && runtimeTurn && !hasTurnDuration ? (
+    !isAssistantRunning && !hasTurnDuration ? (
       <span>{t('processing_complete')}</span>
     ) : (
       <ProcessingDurationLabel
@@ -741,7 +949,7 @@ function AssistantMessageContent({
               forwardContent={visibleContent}
               align="left"
               visible={areHoverActionsVisible}
-              onFork={onFork}
+              onFork={onFork && (() => onFork(message))}
             />
           )}
       </div>

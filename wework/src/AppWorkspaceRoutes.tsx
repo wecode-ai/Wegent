@@ -40,6 +40,7 @@ import {
 } from 'react'
 import { IssueDetailDraftProvider } from '@wegent/collaboration'
 import { PlugZap } from 'lucide-react'
+import { Button } from '@/components/ui/button'
 import { useAuth } from '@/features/auth/useAuth'
 import type { WorkbenchProviderProps } from '@/features/workbench/workbenchContextTypes'
 import { WorkbenchProvider } from '@/features/workbench/WorkbenchProvider'
@@ -59,18 +60,29 @@ import { PopoutWorkbenchPage } from '@/pages/PopoutWorkbenchPage'
 import { stripAppBasePath } from '@/config/runtime'
 import { AppIframe } from '@/components/topnav/AppIframe'
 import { HarnessAppLaunchSurface } from '@/features/harness-apps/HarnessAppLaunchSurface'
+import { useHarnessAppView } from '@/features/harness-apps/harnessAppViews'
 import {
   harnessAppInstallationIdFromPath,
   useHarnessAppTabState,
 } from '@/features/harness-apps/harnessAppLaunchState'
-import { getDesktopWindowLabel, isElectronRuntime } from '@/lib/runtime-environment'
+import {
+  getDesktopWindowLabel,
+  isElectronRuntime,
+  isIsolatedSurfaceWindow,
+} from '@/lib/runtime-environment'
 import { useCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 import { cn } from '@/lib/utils'
 import { isSettingsRoute } from '@/lib/navigation'
 import { useResolvedAppPreferences } from '@/features/app-preferences/useAppPreferencesState'
+import { useIsolatedSurfaceRouteState } from '@/hooks/useIsolatedSurfaceRoute'
+import {
+  formatIsolatedSurfaceTarget,
+  type IsolatedSurfaceRouteState,
+} from '@/lib/isolatedSurfaceRouteState'
 import { useTranslation } from '@/hooks/useTranslation'
 import { useOptionalWorkspaceTabs } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { inferWorkspaceTabKind, type WorkspaceTab } from '@/features/workspace-tabs/workspaceTabs'
+import { useNamedWorkspaceTab } from '@/features/workspace-tabs/workspaceTabTitles'
 import type { HarnessAppInstallation } from '@/api/local/harnessApps'
 import type { User } from '@/types/api'
 import { WorkspaceTabPortalOwner } from '@/components/topnav/TitlebarActionsPortal'
@@ -111,10 +123,12 @@ function workspaceTabPath(tab: WorkspaceTab): string {
 function workspaceTabIframe(
   tab: WorkspaceTab,
   wegentUrl: string | null | undefined,
-  harnessApp: HarnessAppInstallation | null
+  harnessApp: HarnessAppInstallation | null,
+  browserLabel: string | undefined
 ): {
   appKey: string
   embeddedBrowserLabel?: string
+  embeddedBrowserOwner?: string
   embeddedWorkbench?: boolean
   src: string
   title: string
@@ -139,10 +153,11 @@ function workspaceTabIframe(
       ? { appKey: app.id, embeddedWorkbench: app.embeddedWorkbench, src, title: app.label }
       : null
   }
-  return harnessApp?.webUrl
+  return harnessApp?.webUrl && browserLabel
     ? {
         appKey: appId,
-        embeddedBrowserLabel: `smart-app:${harnessApp.id}`,
+        embeddedBrowserLabel: browserLabel,
+        embeddedBrowserOwner: `smart-app:${harnessApp.id}`,
         src: harnessApp.webUrl,
         title: harnessApp.manifest.displayName,
       }
@@ -187,7 +202,11 @@ function workspaceTabDshApp(
   )
 }
 
-function UnavailableWorkspaceRoute({ path }: { path: string }) {
+function reloadIsolatedSurface(): void {
+  window.location.reload()
+}
+
+function UnavailableWorkspaceRoute({ path, onRetry }: { path: string; onRetry?: () => void }) {
   const { t } = useTranslation('common')
   return (
     <div
@@ -210,6 +229,17 @@ function UnavailableWorkspaceRoute({ path }: { path: string }) {
         <code className="mt-3 rounded-md bg-muted px-2 py-1 text-code text-text-secondary">
           {path}
         </code>
+        {onRetry ? (
+          <Button
+            type="button"
+            size="sm"
+            className="mt-4"
+            onClick={onRetry}
+            data-testid="isolated-surface-retry-button"
+          >
+            {t('workbench.retry', '重试')}
+          </Button>
+        ) : null}
       </div>
     </div>
   )
@@ -318,9 +348,11 @@ interface WorkspaceTabSurfaceProps {
   cloudWebUrl: string | null | undefined
   lifecycleStore: RuntimeTaskLifecycleStore
   nativeWorkbenchKind?: 'task' | 'board'
+  harnessAppViews?: ReturnType<typeof createAppRouteSession>['harnessAppViews']
   onOpenWeworkForAppshot?: () => void
   onWorkbenchStartupReadyChange?: (ready: boolean) => void
   services: WorkbenchServices
+  settingsRoute?: string
   tab: WorkspaceTab
   user: User
 }
@@ -331,21 +363,31 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
   cloudWebUrl,
   lifecycleStore,
   nativeWorkbenchKind,
+  harnessAppViews,
   onOpenWeworkForAppshot,
   onWorkbenchStartupReadyChange,
   services,
-  tab,
+  settingsRoute,
+  tab: sourceTab,
   user,
 }: WorkspaceTabSurfaceProps) {
+  const ownerTab = useNamedWorkspaceTab(sourceTab)
   const apps = useDshSlotEntries<WeworkDshApp>(WEWORK_DSH_SLOTS.app)
   const routes = useAvailableDshRoutes()
+  // Settings temporarily covers this tab without taking ownership of its WebView.
+  const tab = settingsRoute ? { ...ownerTab, contentRoute: settingsRoute } : ownerTab
   const tabPath = workspaceTabPath(tab)
   const tabSearch = new URL(tab.contentRoute, window.location.origin).search
   const dshWorkspaceTabId = dshWorkspaceTabIdFromPath(tabPath)
   const dshWorkspaceTabActive = Boolean(dshWorkspaceTabId)
-  const harnessAppInstallationId = harnessAppInstallationIdFromPath(tabPath)
-  const { launch: harnessAppLaunch, installation } = useHarnessAppTabState(harnessAppInstallationId)
-  const iframe = workspaceTabIframe(tab, cloudWebUrl, installation)
+  const harnessAppInstallationId = harnessAppInstallationIdFromPath(
+    settingsRoute ? workspaceTabPath(ownerTab) : tabPath
+  )
+  const { launch, installation } = useHarnessAppTabState(harnessAppInstallationId)
+  const harnessAppLaunch = settingsRoute ? null : launch
+  const stopped = launch?.status === 'stopped'
+  const appView = useHarnessAppView(harnessAppViews, stopped ? null : harnessAppInstallationId)
+  const iframe = workspaceTabIframe(tab, cloudWebUrl, installation, appView?.browserLabel)
   const projectRequested = useProjectProviderRequested(active && Boolean(iframe))
   const auxiliaryRoute = routes.find(route => route.path === tabPath) ?? null
   const inferredNativeKind = inferWorkspaceTabKind(tabPath)
@@ -360,7 +402,8 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
   )
   const auxiliaryActive = Boolean(auxiliaryRoute || surfaceDshApp) || dshWorkspaceTabActive
   const harnessAppLaunchActive = Boolean(harnessAppLaunch)
-  const harnessAppRouteActive = Boolean(harnessAppInstallationId)
+  const ownsHarnessApp = Boolean(harnessAppViews && harnessAppInstallationId)
+  const harnessAppRouteActive = !settingsRoute && ownsHarnessApp
   const embeddedApp = Boolean(iframe || harnessAppRouteActive || harnessAppLaunchActive)
   // Pages with their own workbench already provide navigation.
   const appLayout =
@@ -384,20 +427,34 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
     !auxiliaryActive &&
     !harnessAppLaunchActive &&
     !harnessAppRouteActive
+  // A surviving page needs a fresh catalog only if launch still needs input.
+  // Running pages and accepted launches already have everything they need.
+  const needsProvider = ownsHarnessApp
+    ? Boolean(
+        appView?.launch &&
+        (!appView.promoted || (!installation?.webUrl && launch?.status !== 'starting'))
+      )
+    : !iframe
   const [surfaceHistory, setSurfaceHistory] = useState(() => ({
     iframe,
-    hasMountedProvider: !iframe,
+    hasMountedProvider: needsProvider,
     hasMountedWorkbench: nativeWorkbenchActive,
   }))
+  // A pinned app can outlive its launcher. Release the catalog on stop, but
+  // preserve any native workbench session that already owns this tab.
+  const appOnly = ownsHarnessApp && !surfaceHistory.hasMountedWorkbench
   const nextIframe =
     iframe &&
     surfaceHistory.iframe?.src === iframe.src &&
+    surfaceHistory.iframe.embeddedWorkbench === iframe.embeddedWorkbench &&
+    surfaceHistory.iframe.embeddedBrowserLabel === iframe.embeddedBrowserLabel &&
     surfaceHistory.iframe.title === iframe.title
       ? surfaceHistory.iframe
-      : (iframe ?? surfaceHistory.iframe)
+      : (iframe ?? (stopped ? null : surfaceHistory.iframe))
   const nextSurfaceHistory = {
     iframe: nextIframe,
-    hasMountedProvider: surfaceHistory.hasMountedProvider || !iframe || harnessAppRouteActive,
+    hasMountedProvider:
+      needsProvider || (surfaceHistory.hasMountedProvider && !(appOnly && stopped)),
     hasMountedWorkbench: surfaceHistory.hasMountedWorkbench || nativeWorkbenchActive,
   }
   if (
@@ -408,9 +465,11 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
     setSurfaceHistory(nextSurfaceHistory)
   }
 
-  const renderedIframe = iframe ?? surfaceHistory.iframe
+  const renderedIframe = nextSurfaceHistory.iframe
+  // Settings can borrow a provider without keeping its subscriptions on every background page.
+  const loadTaskComposerCatalogs = nextSurfaceHistory.hasMountedProvider || Boolean(settingsRoute)
   // A sidebar alone needs the task list, but does not own remote project synchronization.
-  const workbenchRequested = projectRequested || nextSurfaceHistory.hasMountedProvider
+  const workbenchRequested = projectRequested || loadTaskComposerCatalogs
   const providerActive = workbenchRequested || appSidebarVisible
   const renderProvider = providerActive || appSidebarMounted
   const renderWorkbench = surfaceHistory.hasMountedWorkbench || nativeWorkbenchActive
@@ -532,19 +591,17 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
               services={services}
               user={user}
               onStartupReadyChange={active && !iframe ? onWorkbenchStartupReadyChange : undefined}
-              harnessAppLaunch={
-                harnessAppInstallationId
-                  ? {
-                      installationId: harnessAppInstallationId,
-                    }
-                  : undefined
-              }
+              harnessAppLaunch={nextSurfaceHistory.hasMountedProvider ? appView?.launch : undefined}
               workspaceTabId={tab.id}
               composerAppsSourceActive={active && !iframe}
               debugSnapshotEnabled={active && nativeWorkbenchActive}
               consumePluginTrials={taskRouteActive}
-              temporaryProjectSession={!nextSurfaceHistory.hasMountedProvider && !appSidebarMounted}
-              loadTaskComposerCatalogs={nextSurfaceHistory.hasMountedProvider}
+              temporaryProjectSession={
+                appOnly
+                  ? appSidebarExpanded === undefined
+                  : !nextSurfaceHistory.hasMountedProvider && !appSidebarMounted
+              }
+              loadTaskComposerCatalogs={loadTaskComposerCatalogs}
               publishDebugSnapshots={active && !iframe}
               syncCoreDshModels={
                 tab.fixed &&
@@ -561,7 +618,7 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
         )}
         {renderedIframe || embeddedApp ? (
           <WorkspaceAppContent collapsed={appSidebarCollapsed} hidden={!embeddedApp}>
-            {harnessAppInstallationId && (harnessAppLaunch || !iframe) ? (
+            {harnessAppRouteActive && harnessAppInstallationId && (harnessAppLaunch || !iframe) ? (
               <HarnessAppLaunchSurface
                 installationId={harnessAppInstallationId}
                 title={tab.title}
@@ -579,6 +636,7 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
                   appKey={renderedIframe.appKey}
                   edgeToEdge={Boolean(harnessAppInstallationId || renderedIframe.embeddedWorkbench)}
                   embeddedBrowserLabel={renderedIframe.embeddedBrowserLabel}
+                  embeddedBrowserOwner={renderedIframe.embeddedBrowserOwner}
                   src={renderedIframe.src}
                   title={renderedIframe.title}
                   waitForContent={Boolean(harnessAppInstallationId)}
@@ -619,6 +677,73 @@ function WorkspaceDirectory({
   )
 }
 
+function IsolatedSurfaceRoute({
+  routeState,
+  registeredRoutes,
+  lifecycleStore,
+  services,
+  user,
+  pinNavigation,
+  retryOnUnavailable,
+}: {
+  routeState: IsolatedSurfaceRouteState
+  registeredRoutes: ReturnType<typeof useAvailableDshRoutes>
+  lifecycleStore: RuntimeTaskLifecycleStore
+  services: WorkbenchServices
+  user: User
+  pinNavigation: boolean
+  retryOnUnavailable?: () => void
+}) {
+  if (routeState.kind !== 'surface-ready') {
+    return (
+      <div
+        className="h-dvh min-h-0 overflow-hidden bg-background"
+        data-testid="isolated-surface-route"
+      >
+        <UnavailableWorkspaceRoute path="isolated-surface" onRetry={retryOnUnavailable} />
+      </div>
+    )
+  }
+  const route = registeredRoutes.find(entry => entry.path === routeState.target.pathname)
+  // The isolated surface owns its pinned route; child components cannot drive navigation.
+  const onNavigate = pinNavigation ? () => {} : undefined
+  return (
+    <WorkbenchProvider
+      lifecycleStore={lifecycleStore}
+      services={services}
+      user={user}
+      debugSnapshotEnabled={false}
+      consumePluginTrials={false}
+      loadTaskComposerCatalogs={false}
+      publishDebugSnapshots={false}
+      syncCoreDshModels={false}
+      syncRemoteProjects={false}
+      syncRuntimeTaskLifecycle={false}
+      syncStreams={false}
+      devicesOnly
+    >
+      <div
+        className="h-dvh min-h-0 overflow-hidden bg-background"
+        data-testid="isolated-surface-route"
+      >
+        {route ? (
+          <DshRouteSurface
+            route={route}
+            search={routeState.target.search}
+            workspaceTabId="isolated-surface"
+            onNavigate={onNavigate}
+          />
+        ) : (
+          <UnavailableWorkspaceRoute
+            path={routeState.target.pathname}
+            onRetry={retryOnUnavailable}
+          />
+        )}
+      </div>
+    </WorkbenchProvider>
+  )
+}
+
 export function AppRoutes({
   onWorkbenchStartupReadyChange,
   onOpenWeworkForAppshot,
@@ -627,6 +752,17 @@ export function AppRoutes({
   const { pathname: path, search } = useCurrentLocation()
   const registeredRoutes = useAvailableDshRoutes()
   const isPopoutWindow = isPopoutWindowRuntime()
+  const isolatedWindow = isIsolatedSurfaceWindow()
+  const isIsolatedSurface = isolatedWindow || deviceSurfaceExtension.isIsolatedSurface(path, search)
+  const isolatedRouteState = useIsolatedSurfaceRouteState(isolatedWindow)
+  // A main-window URL that matches the public predicate is resolved from the
+  // current location; only the isolated guest owns a pinned target.
+  const effectiveIsolatedRouteState: IsolatedSurfaceRouteState =
+    isolatedWindow || isolatedRouteState.kind !== 'surface-unavailable'
+      ? isolatedRouteState
+      : isIsolatedSurface
+        ? { kind: 'surface-ready', target: { pathname: path, search } }
+        : isolatedRouteState
   const { user, isLoading } = useAuth()
   const cloudConnection = useCloudConnection()
   const { loaded: preferencesLoaded } = useResolvedAppPreferences()
@@ -649,7 +785,7 @@ export function AppRoutes({
     path !== '/login' &&
     path !== '/login/oidc' &&
     path !== '/auth/wework/authorize' &&
-    !deviceSurfaceExtension.isIsolatedSurface(path, search) &&
+    !isIsolatedSurface &&
     (isPopoutWindow || Boolean(workspaceTabs))
   const pluginUpdatesEnabled =
     isElectronRuntime() &&
@@ -659,7 +795,7 @@ export function AppRoutes({
     preferencesLoaded &&
     path !== '/login' &&
     path !== '/login/oidc' &&
-    !deviceSurfaceExtension.isIsolatedSurface(path, search)
+    !isIsolatedSurface
   const pluginUpdateProfile = useMemo(
     () => ({
       apiBaseUrl: cloudConnection.apiBaseUrl,
@@ -703,7 +839,7 @@ export function AppRoutes({
           (getDesktopWindowLabel() !== 'main' || preferencesLoaded) &&
           path !== '/login' &&
           path !== '/login/oidc' &&
-          !deviceSurfaceExtension.isIsolatedSurface(path, search)
+          !isIsolatedSurface
           ? { tabs: workspaceTabs, pathname: path }
           : undefined,
         workspaceTabs &&
@@ -712,7 +848,7 @@ export function AppRoutes({
           (getDesktopWindowLabel() !== 'main' || preferencesLoaded) &&
           path !== '/login' &&
           path !== '/login/oidc' &&
-          !deviceSurfaceExtension.isIsolatedSurface(path, search)
+          !isIsolatedSurface
           ? {
               tabs: workspaceTabs,
               connection: cloudConnection,
@@ -720,7 +856,8 @@ export function AppRoutes({
               t,
             }
           : undefined,
-        services
+        services,
+        !isIsolatedSurface
       ),
     [
       routeSession,
@@ -738,6 +875,7 @@ export function AppRoutes({
       preferencesLoaded,
       cloudConnection,
       t,
+      isIsolatedSurface,
     ]
   )
   const mountedTabs = useSyncExternalStore(
@@ -757,12 +895,32 @@ export function AppRoutes({
   )
   const nextNativeWorkbenchKinds = mountedTabs.nativeWorkbenchKinds
 
+  // Isolated guests keep their pinned target across auth recovery instead of
+  // letting a drifted URL or an auth redirect rewrite the post-login destination.
+  const isolatedAuthRedirectTarget =
+    effectiveIsolatedRouteState.kind === 'auth-recovery'
+      ? formatIsolatedSurfaceTarget(effectiveIsolatedRouteState.target)
+      : undefined
+
+  // An isolated guest without a valid pinned target never falls back to the
+  // workbench or a login loop; it stays inside the unavailable surface state.
+  if (isolatedWindow && effectiveIsolatedRouteState.kind === 'surface-unavailable') {
+    return (
+      <div
+        className="h-dvh min-h-0 overflow-hidden bg-background"
+        data-testid="isolated-surface-route"
+      >
+        <UnavailableWorkspaceRoute path={path} onRetry={reloadIsolatedSurface} />
+      </div>
+    )
+  }
+
   if (path === '/login') {
-    return <LoginPage />
+    return <LoginPage redirectTargetOverride={isolatedAuthRedirectTarget} />
   }
 
   if (path === '/login/oidc') {
-    return <OidcCallbackPage />
+    return <OidcCallbackPage redirectTargetOverride={isolatedAuthRedirectTarget} />
   }
 
   if (path === '/auth/wework/authorize') {
@@ -770,42 +928,39 @@ export function AppRoutes({
   }
 
   if (isLoading || !user) {
-    return null
+    if (!isolatedWindow) return null
+    return (
+      <div
+        className="h-dvh min-h-0 overflow-hidden bg-background"
+        data-testid="isolated-surface-loading"
+      />
+    )
   }
 
   // Route surfaces and their sidebars must read one resolved preference snapshot.
   // Mounting them before it is available makes experimental navigation items briefly
   // disappear when a route change creates a new sidebar instance.
   if (!preferencesLoaded) {
-    return null
+    if (!isolatedWindow) return null
+    return (
+      <div
+        className="h-dvh min-h-0 overflow-hidden bg-background"
+        data-testid="isolated-surface-loading"
+      />
+    )
   }
 
-  if (deviceSurfaceExtension.isIsolatedSurface(path, search)) {
-    const route = registeredRoutes.find(entry => entry.path === path)
+  if (isIsolatedSurface) {
     return (
-      <WorkbenchProvider
+      <IsolatedSurfaceRoute
+        routeState={effectiveIsolatedRouteState}
+        registeredRoutes={registeredRoutes}
         lifecycleStore={lifecycleStore}
         services={services}
         user={user}
-        debugSnapshotEnabled={false}
-        consumePluginTrials={false}
-        loadTaskComposerCatalogs={false}
-        publishDebugSnapshots={false}
-        syncCoreDshModels={false}
-        syncRemoteProjects={false}
-        syncRuntimeTaskLifecycle={false}
-      >
-        <div
-          className="h-dvh min-h-0 overflow-hidden bg-background"
-          data-testid="isolated-surface-route"
-        >
-          {route ? (
-            <DshRouteSurface route={route} search={search} workspaceTabId="isolated-surface" />
-          ) : (
-            <UnavailableWorkspaceRoute path={path} />
-          )}
-        </div>
-      </WorkbenchProvider>
+        pinNavigation={isolatedWindow}
+        retryOnUnavailable={isolatedWindow ? reloadIsolatedSurface : undefined}
+      />
     )
   }
 
@@ -899,13 +1054,15 @@ export function AppRoutes({
                 active={tab.id === workspaceTabs.activeTabId}
                 lifecycleStore={lifecycleStore}
                 nativeWorkbenchKind={nextNativeWorkbenchKinds.get(tab.id)}
+                harnessAppViews={routeSession.harnessAppViews}
                 services={services}
                 cloudWebUrl={cloudWebUrl}
                 onWorkbenchStartupReadyChange={onWorkbenchStartupReadyChange}
-                tab={
+                tab={tab}
+                settingsRoute={
                   tab.id === workspaceTabs.activeTabId && isSettingsRoute(path)
-                    ? { ...tab, contentRoute: `${path}${search}` }
-                    : tab
+                    ? `${path}${search}`
+                    : undefined
                 }
                 user={user}
               />

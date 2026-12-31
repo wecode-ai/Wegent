@@ -102,6 +102,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
     executionBinding,
     executionDetail,
     flashedCommentId,
+    focusedQuestion,
     revealedCommentId,
     unreadReveal,
     humanDispatchForCard,
@@ -141,7 +142,9 @@ function TaskActivityContent(props: TaskActivityViewProps) {
     services,
     setExecutionDetail,
     setExpandedActivityScope,
-    setExpandedExecutionScope,
+    locateQuestion,
+    replyById,
+    threadMessageById,
     setNewCommentDraft,
     setReplyTarget,
     stopRuntimeTask,
@@ -152,7 +155,6 @@ function TaskActivityContent(props: TaskActivityViewProps) {
     taskSummaryForMessage,
     threadMessages,
     visibleActivity,
-    visibleExecutions,
   } = useTaskActivityController(props)
   const discussionAuthorLabel = activityTranslate('activity.issue_discussion_author')
   const discussionAuthorAllLabel = activityTranslate('activity.issue_discussion_author_all')
@@ -583,6 +585,16 @@ function TaskActivityContent(props: TaskActivityViewProps) {
       <IssueChangeRequestBadges api={services.deviceApi} badges={task.badges ?? []} />
       <IssueHumanRequests
         key={`${projectLocation}:${project.id}:${task.id}`}
+        focusedQuestion={focusedQuestion}
+        onLocate={locateQuestion}
+        coordination={task.coordination}
+        threadMessageById={threadMessageById}
+        replyToThread={async (threadId, text) => {
+          const card = replyById.get(threadId)
+          if (!client || !card) throw new Error(t('workbench.project_chat_send_failed'))
+          const result = await sendCardReply(card, text, [], [])
+          if (!result.ok) throw new Error(result.error || t('workbench.project_chat_send_failed'))
+        }}
         services={services}
         projectId={String(project.id)}
         issueId={task.id}
@@ -600,11 +612,6 @@ function TaskActivityContent(props: TaskActivityViewProps) {
         onOrderChange={checkVisibleRead}
         translate={activityTranslate}
         count={issueTimeline ? discussion.entries.length : threadMessages.length}
-        executionDetails={
-          visibleExecutions.length
-            ? renderTimeline(visibleExecutions, setExpandedExecutionScope)
-            : undefined
-        }
         discussionTotal={discussion.total}
         discussionUnread={discussion.unread}
         onMarkDiscussionRead={
@@ -615,7 +622,10 @@ function TaskActivityContent(props: TaskActivityViewProps) {
         markingDiscussionRead={!canMarkDiscussionRead}
         discussion={separateHistory}
         showWhenEmpty={Boolean(
-          task.execution_state || task.ai_state?.status || task.status === 'in_review'
+          discussion.entries.length ||
+          task.execution_state ||
+          task.ai_state?.status ||
+          task.status === 'in_review'
         )}
         history={
           separateHistory

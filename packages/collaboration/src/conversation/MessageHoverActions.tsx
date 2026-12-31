@@ -6,13 +6,13 @@ import {
   type MouseEvent as ReactMouseEvent,
   type TransitionEvent as ReactTransitionEvent,
 } from 'react'
-import { Check, CircleAlert, Copy, CornerDownLeft, Pencil, Split } from 'lucide-react'
+import { Check, CircleAlert, Copy, CornerDownLeft, Pencil, Quote, Split } from 'lucide-react'
 import type { WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
 import { Tooltip } from '../controls/Tooltip'
 import { useMarkdownServices } from '../markdown/MarkdownServices'
 import { useConversationTranslation } from './ConversationTranslation'
 import { useToolInteractionServices } from './ToolInteractionServices'
-import { MainComposerActionContext } from './mainComposerAction'
+import { composerActionFor, MainComposerActionContext } from './mainComposerAction'
 
 const RECENT_MESSAGE_TIME_RANGE_MS = 7 * 24 * 60 * 60 * 1000
 const ACTION_CLASS =
@@ -175,18 +175,24 @@ export function MessageHoverActions({
     </span>
   )
 
-  const forwardAction =
-    mainComposer && /\S/.test(forwardContent) ? (
-      <Tooltip label={mainComposer.label} testId="forward-to-main-composer-label">
+  const quoting = mainComposer?.kind === 'quote'
+  const insert = composerActionFor(mainComposer, message.role, 'markdown')
+  const ComposerIcon = quoting ? Quote : CornerDownLeft
+  const composerAction =
+    mainComposer && insert && /\S/.test(forwardContent) ? (
+      <Tooltip
+        label={mainComposer.label}
+        testId={quoting ? 'quote-message-label' : 'forward-to-main-composer-label'}
+      >
         <ControlButton
           variant="unstyled"
           type="button"
-          data-testid="forward-to-main-composer-button"
-          onClick={() => mainComposer.append(forwardContent)}
+          data-testid={quoting ? 'quote-message-button' : 'forward-to-main-composer-button'}
+          onClick={() => insert(forwardContent)}
           className={ACTION_CLASS}
           aria-label={mainComposer.label}
         >
-          <CornerDownLeft className="h-3.5 w-3.5" aria-hidden="true" />
+          <ComposerIcon className="h-3.5 w-3.5" aria-hidden="true" />
         </ControlButton>
       </Tooltip>
     ) : null
@@ -262,13 +268,14 @@ export function MessageHoverActions({
       className={[
         'flex min-h-5 select-none items-center gap-1 text-xs text-text-muted transition-opacity duration-150 focus-within:pointer-events-auto focus-within:opacity-100',
         visible ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0',
+        quoting ? '[@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100' : '',
         align === 'right' ? 'justify-end' : 'justify-start',
       ].join(' ')}
     >
       {align === 'right' ? (
         <>
           {timeLabel}
-          {forwardAction}
+          {composerAction}
           {copyAction}
           {editAction}
         </>
@@ -276,7 +283,7 @@ export function MessageHoverActions({
         <>
           {editAction}
           {copyAction}
-          {forwardAction}
+          {composerAction}
           {forkAction}
           {timeLabel}
         </>

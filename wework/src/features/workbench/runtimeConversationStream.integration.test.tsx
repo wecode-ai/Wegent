@@ -557,6 +557,39 @@ test.each([
   }
 )
 
+test('routes task events in registration order across scope and subscription changes', () => {
+  let receive!: (event: LocalExecutorEvent) => void
+  const stream = createRuntimeChatStream({
+    subscribe: async handler => {
+      receive = handler
+      return () => {}
+    },
+    request: vi.fn(),
+  })
+  const seen: string[] = []
+  let release = () => {}
+  const first = stream.subscribe({
+    onChatStart: () => {
+      seen.push('first')
+      release()
+    },
+  })
+  const scope = { taskId: 'task', deviceId: 'local' }
+  release = stream.subscribe({ scope, onChatStart: () => seen.push('task') })
+  const other = stream.subscribe({
+    scope: { ...scope, deviceId: 'remote' },
+    onChatStart: () => seen.push('remote'),
+  })
+  const last = stream.subscribe({ onChatStart: () => seen.push('last') })
+  const event = { event: 'response.created', payload: { ...scope, data: {} } }
+  receive(event)
+  receive(event)
+  expect(seen).toEqual(['first', 'task', 'last', 'first', 'last'])
+  first()
+  other()
+  last()
+})
+
 test.each(['', 'Review'])(
   'keeps attachments during a live handoff retry with text "%s"',
   message => {

@@ -279,24 +279,23 @@ export function createRuntimeConversationStreamHandlers(
   handlers: RuntimeConversationStreamHandlers,
   diagnostics?: RuntimeStreamDiagnostics,
 ): ChatStreamHandlers {
-  const taskHandlers = new Map<
-    string,
-    {
-      handlers: ChatStreamHandlers;
-      activeTurnIds: Set<string>;
-    }
-  >();
+  type TaskEntry = {
+    address: RuntimeTaskAddress;
+    handlers: ChatStreamHandlers;
+  };
+  const taskHandlers = new Map<string, TaskEntry>();
+  // Only inactive tasks participate in eviction. A stream can have more
+  // active tasks than the cache limit without scanning them on each delta.
+  const settled = new Set<string>();
+  let recent: TaskEntry | undefined;
 
   const evictSettledTaskHandlers = () => {
-    while (taskHandlers.size > MAX_RUNTIME_TASK_STREAM_HANDLERS) {
-      let settledKey: string | undefined;
-      for (const [key, entry] of taskHandlers) {
-        if (entry.activeTurnIds.size > 0) continue;
-        settledKey = key;
-        break;
-      }
-      if (settledKey === undefined) return;
-      taskHandlers.delete(settledKey);
+    while (settled.size && taskHandlers.size > MAX_RUNTIME_TASK_STREAM_HANDLERS) {
+      const key = settled.values().next().value;
+      if (key === undefined) return;
+      if (taskHandlers.get(key) === recent) recent = undefined;
+      settled.delete(key);
+      taskHandlers.delete(key);
     }
   };
 
@@ -308,25 +307,32 @@ export function createRuntimeConversationStreamHandlers(
       });
       return null;
     }
-    const address = {
-      deviceId: payload.deviceId,
-      taskId: payload.taskId,
-    };
-    const key = `${address.deviceId}:${address.taskId}`;
+    if (
+      recent?.address.deviceId === payload.deviceId &&
+      recent.address.taskId === payload.taskId
+    ) return recent;
+
+    const { deviceId, taskId } = payload;
+    const key = `${deviceId.length}:${deviceId}${taskId}`;
     const existing = taskHandlers.get(key);
     if (existing) {
-      taskHandlers.delete(key);
-      taskHandlers.set(key, existing);
+      if (settled.delete(key)) settled.add(key);
+      recent = existing;
       return existing;
     }
 
+    const address = { deviceId, taskId };
     const activeTurnIds = new Set<string>();
+    const finishTurn = (turnId: string) => {
+      if (activeTurnIds.delete(turnId) && !activeTurnIds.size) settled.add(key);
+    };
     const streamHandlers = createRuntimeTaskStreamHandlers(
       address,
       {
         getTurns: () => handlers.getTurns?.(address),
         onMessageAction: (action) => handlers.onMessageAction(address, action),
         onAssistantStart: (turnId) => {
+          settled.delete(key);
           activeTurnIds.add(turnId);
           handlers.onAssistantStart?.(address, turnId);
         },
@@ -343,11 +349,11 @@ export function createRuntimeConversationStreamHandlers(
             responseSizeBytes,
           ),
         onAssistantSettled: (turnId, ...settlement) => {
-          activeTurnIds.delete(turnId);
+          finishTurn(turnId);
           handlers.onAssistantSettled?.(address, turnId, ...settlement);
         },
         onAssistantRecovered: (turnId) => {
-          activeTurnIds.delete(turnId);
+          finishTurn(turnId);
           handlers.onAssistantRecovered?.(address, turnId);
         },
         onContextUsageUpdated: (usage) =>
@@ -379,19 +385,28 @@ export function createRuntimeConversationStreamHandlers(
       },
       diagnostics,
     );
-    const created = { handlers: streamHandlers, activeTurnIds };
+    const created = { address, handlers: streamHandlers };
     taskHandlers.set(key, created);
+    settled.add(key);
+    recent = created;
     return created;
   };
 
+  let dispatchDepth = 0;
   const forward = (
     payload: { deviceId?: string; taskId?: string },
     dispatch: (streamHandlers: ChatStreamHandlers) => void,
   ) => {
     const entry = resolve(payload);
     if (!entry) return;
-    dispatch(entry.handlers);
-    evictSettledTaskHandlers();
+    // A prompt callback can dispatch another task before this turn becomes active.
+    dispatchDepth++;
+    try {
+      dispatch(entry.handlers);
+    } finally {
+      dispatchDepth--;
+      if (!dispatchDepth) evictSettledTaskHandlers();
+    }
   };
 
   return {

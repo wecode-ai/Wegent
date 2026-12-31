@@ -355,11 +355,7 @@ export function PersonalHome({
       {workbench && (
         <HeaderSlot>
           <CollaborationSectionHeader
-            className={
-              workbenchHeaderSlot
-                ? `${toolbar.header} ${toolbar.docked} electron-titlebar-drag-region`
-                : toolbar.header
-            }
+            className={workbenchHeaderSlot ? `${toolbar.header} ${toolbar.docked}` : toolbar.header}
             icon={Inbox}
             title={labels.myWork}
             actions={

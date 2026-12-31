@@ -1,11 +1,64 @@
 import { afterEach, describe, expect, test, vi } from 'vitest'
+import { SmartAppWindows } from './smart-app-windows.js'
 import {
+  createPrimaryDshLifecycle,
   presentWindow,
   presentWorkbenchWindow,
   setWindowActivationDiagnostics,
   type PresentableWindow,
   type WindowActivationDiagnosticsObserver,
 } from './window-presentation.js'
+
+test.each([false, true])(
+  'a second Core restart loads its own page after pinned windows settle (interrupted: %s)',
+  async interrupted => {
+    const windows = new SmartAppWindows()
+    const restoring = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const pages: string[] = []
+    let generation = 0
+    const lifecycle = createPrimaryDshLifecycle(
+      async () => {
+        pages.push('core-' + generation)
+        await windows.finishRestore(async () => {
+          if (generation === 1) {
+            restoring.resolve()
+            await resume.promise
+            if (interrupted) throw new Error('Restore interrupted')
+          }
+          pages.push('restored-' + generation)
+        })
+      },
+      async load => {
+        generation++
+        windows.beginRestore()
+        pages.push('about:blank')
+        await load()
+      }
+    )
+    const burst = () => Array.from({ length: 64 }, () => lifecycle.restart())
+    const first = Promise.all(burst())
+    await Promise.race([restoring.promise, first])
+    const second = burst()
+    try {
+      expect(lifecycle.load()).toBe(second.at(-1))
+      expect(pages).toEqual(['about:blank', 'core-1'])
+    } finally {
+      resume.resolve()
+    }
+    if (interrupted) await expect(first).rejects.toThrow('Restore interrupted')
+    else await first
+    await Promise.all(second)
+    expect(pages).toEqual([
+      'about:blank',
+      'core-1',
+      ...(interrupted ? [] : ['restored-1']),
+      'about:blank',
+      'core-2',
+      'restored-2',
+    ])
+  }
+)
 
 function createWindow(input: { destroyed?: boolean; minimized?: boolean } = {}) {
   const webContents = {

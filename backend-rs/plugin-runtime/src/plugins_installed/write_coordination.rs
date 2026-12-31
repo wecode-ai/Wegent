@@ -84,8 +84,8 @@ pub struct PluginWriteLease<'a, R: Redis> {
     name: String,
     additional: Vec<(String, String)>,
     installations: Option<Vec<i64>>,
-    /// Revisions read during `_acquire_plugin_write_lock`.
-    revisions: Vec<scoped::PluginRevision>,
+    /// Exact names in installation ID order for in-transaction account writes.
+    scoped_names: Vec<String>,
     verify_timing: Option<VerifyTiming>,
     pub deadline: Instant,
 }
@@ -346,7 +346,7 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
                         name: name.to_owned(),
                         additional: Vec::new(),
                         installations: None,
-                        revisions: Vec::new(),
+                        scoped_names: Vec::new(),
                         verify_timing: None,
                         deadline,
                     });

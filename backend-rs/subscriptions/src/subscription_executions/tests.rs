@@ -158,7 +158,7 @@ fn rejects_limit_over_100() {
 }
 
 #[test]
-fn build_where_clause_excludes_silent_by_default() {
+fn execution_scopes_excludes_silent_by_default() {
     let params = ExecutionsParams {
         page: 1,
         limit: 50,
@@ -168,12 +168,12 @@ fn build_where_clause_excludes_silent_by_default() {
         end_date: None,
         include_silent: false,
     };
-    let clause = build_where_clause(1237, &[], &params, None);
+    let clause = execution_scopes(1237, &[], &params, None).primary;
     assert!(clause.contains("status != 'COMPLETED_SILENT'"));
 }
 
 #[test]
-fn build_where_clause_includes_followed_ids() {
+fn execution_scopes_includes_followed_ids() {
     let params = ExecutionsParams {
         page: 1,
         limit: 50,
@@ -183,10 +183,17 @@ fn build_where_clause_includes_followed_ids() {
         end_date: None,
         include_silent: false,
     };
-    let clause = build_where_clause(1237, &[237489, 259790], &params, None);
-    assert!(clause.contains(
-        "(background_executions.user_id = 1237 OR background_executions.subscription_id IN (237489, 259790))"
-    ));
+    let scopes = execution_scopes(1237, &[237489, 259790], &params, None);
+    assert_eq!(
+        scopes.primary,
+        "background_executions.user_id = 1237 AND background_executions.subscription_id NOT IN (237489, 259790) AND background_executions.status != 'COMPLETED_SILENT'"
+    );
+    assert_eq!(
+        scopes.followed.as_deref(),
+        Some(
+            "background_executions.subscription_id IN (237489, 259790) AND background_executions.status != 'COMPLETED_SILENT'"
+        )
+    );
 }
 
 #[test]
@@ -197,7 +204,7 @@ fn distinct_subscription_ids_dedupes() {
 }
 
 #[test]
-fn build_where_clause_public_subscription_filters_by_id_alone() {
+fn execution_scopes_public_subscription_filters_by_id_alone() {
     let params = ExecutionsParams {
         page: 1,
         limit: 50,
@@ -207,7 +214,7 @@ fn build_where_clause_public_subscription_filters_by_id_alone() {
         end_date: None,
         include_silent: false,
     };
-    let clause = build_where_clause(1237, &[], &params, Some(119702));
+    let clause = execution_scopes(1237, &[], &params, Some(119702)).primary;
     assert_eq!(
         clause,
         "background_executions.subscription_id = 119702 AND background_executions.status != 'COMPLETED_SILENT'"
@@ -215,7 +222,7 @@ fn build_where_clause_public_subscription_filters_by_id_alone() {
 }
 
 #[test]
-fn build_where_clause_non_public_subscription_keeps_user_filter() {
+fn execution_scopes_non_public_subscription_keeps_user_filter() {
     let params = ExecutionsParams {
         page: 1,
         limit: 50,
@@ -225,7 +232,7 @@ fn build_where_clause_non_public_subscription_keeps_user_filter() {
         end_date: None,
         include_silent: false,
     };
-    let clause = build_where_clause(1237, &[], &params, None);
+    let clause = execution_scopes(1237, &[], &params, None).primary;
     assert_eq!(
         clause,
         "background_executions.user_id = 1237 AND background_executions.subscription_id = 119702 AND background_executions.status != 'COMPLETED_SILENT'"

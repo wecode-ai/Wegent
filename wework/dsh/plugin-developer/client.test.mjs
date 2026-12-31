@@ -68,6 +68,7 @@ test('registers host-rendered plugin development surfaces with their original sc
   assert.equal(createAction.descriptor.module, 'plugins/wework-ui-plugin-developer-create.js')
   assert.equal(debugTab.slot, 'wework.workspace.sidebar.tab')
   assert.equal(debugTab.descriptor.id, 'wework-plugin-developer.debug')
+  assert.equal(debugTab.descriptor.labelKey, 'workbench.plugin_development_debug')
   assert.equal(debugTab.descriptor.module, 'plugins/wework-ui-plugin-developer-debug.js')
   assert.deepEqual([...debugTab.descriptor.when.projectKinds], ['wework-core-dsh-plugin'])
   assert.equal(debugTab.descriptor.when.codexPluginKeys, undefined)

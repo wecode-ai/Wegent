@@ -69,12 +69,12 @@
 .toolbar .tabs {
   min-width: 0;
   overflow-x: auto;
-  gap: 24px;
+  gap: 12px;
   border: none;
 }
 .toolbar .tabs button {
   min-height: 56px;
-  padding: 0;
+  padding: 0 6px;
   font-size: var(--text-base);
   white-space: nowrap;
 }
@@ -280,7 +280,7 @@
     padding-top: 16px;
   }
   .toolbar .tabs {
-    gap: 16px;
+    gap: 4px;
     flex: 1 1 auto;
   }
   .actions:not(:empty) {

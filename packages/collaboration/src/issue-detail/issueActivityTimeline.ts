@@ -228,3 +228,69 @@ export function collapsedIssueActivity(
     ...activities.slice(middleEnd).map(row),
   ]
 }
+
+/** Associate runs by message identity without adding them to unread or author counts. */
+export function indexDiscussionExecutions(
+  discussion: readonly IssueActivity[],
+  executions: readonly IssueActivity[]
+) {
+  if (!executions.length) return (visible: IssueActivity[], _filtered: boolean) => visible
+  const comments = new Set<string>()
+  const outputByRun = new Map<string, string>()
+  for (const entry of discussion) {
+    if (entry.kind !== 'comment') continue
+    const { root } = entry.card
+    comments.add(root.messageId)
+    const run = root.metadata.collaboration_execution_activity_id
+    if (root.metadata.collaboration_turn_output === true && typeof run === 'string') {
+      outputByRun.set(run, root.messageId)
+    }
+    const parent = root.replyToMessageId ?? root.rootMessageId
+    if (root.sender.type === 'agent' && parent && !outputByRun.has(parent)) {
+      outputByRun.set(parent, root.messageId)
+    }
+  }
+  const linked = new Map<string, IssueActivity[]>()
+  const standalone: IssueActivity[] = []
+  for (const entry of executions) {
+    if (entry.kind !== 'comment') continue
+    const { root } = entry.card
+    const owner = [
+      outputByRun.get(root.messageId),
+      root.triggerMessageId,
+      root.replyToMessageId,
+      root.rootMessageId,
+    ].find(id => id && comments.has(id))
+    if (!owner) {
+      standalone.push(entry)
+      continue
+    }
+    const rows = linked.get(owner) ?? []
+    rows.push({ ...entry, card: { ...entry.card, executionParentId: owner } })
+    linked.set(owner, rows)
+  }
+
+  return (visible: IssueActivity[], filtered: boolean) => {
+    const merged: IssueActivity[] = []
+    let cursor = 0
+    for (const entry of visible) {
+      while (
+        !filtered &&
+        cursor < standalone.length &&
+        compareIssueTimestamps(standalone[cursor].at, entry.at) < 0
+      ) {
+        merged.push(standalone[cursor++])
+      }
+      merged.push(entry)
+      if (entry.kind !== 'comment') continue
+      const runs = linked.get(entry.card.root.messageId)
+      if (runs) {
+        for (const run of runs) merged.push(run)
+      }
+    }
+    if (!filtered) {
+      while (cursor < standalone.length) merged.push(standalone[cursor++])
+    }
+    return merged
+  }
+}

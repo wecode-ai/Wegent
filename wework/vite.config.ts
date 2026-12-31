@@ -1,4 +1,5 @@
 import path from 'path'
+import { createRequire } from 'node:module'
 import fs from 'fs'
 import { execFileSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
@@ -6,6 +7,7 @@ import { createLogger, defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import { fileViewerRenderers } from '@file-viewer/vite-plugin'
 import { excalidrawAssets } from './vite/excalidrawAssets'
+import { translationNamespaces } from './vite/translationNamespaces'
 import { lucideIconChunks } from './vite/lucideIconChunks'
 import { workbenchIcons } from './vite/workbenchIcons'
 import { verificationSourceMaps } from './vite/verificationSourceMaps'
@@ -106,10 +108,28 @@ logger.warn = (message, options) => {
   if (!isKnownBrowserExternal) defaultWarn(message, options)
 }
 
+// Vite uses browser exports even in worker bundles. Micromark's browser decoder
+// needs document, while its default and worker exports use the same entity table.
+function workerMarkdown(): Plugin {
+  return {
+    name: 'wework-worker-markdown',
+    enforce: 'pre',
+    resolveId: {
+      filter: { id: /^decode-named-character-reference$/ },
+      handler(source, importer) {
+        if (importer) return createRequire(importer).resolve(source)
+      },
+    },
+  }
+}
+
 export default defineConfig({
   base: appBasePath,
   customLogger: logger,
+  worker: { plugins: () => [workerMarkdown()] },
   plugins: [
+    // The dev server serves worker modules from the client module graph.
+    { ...workerMarkdown(), apply: 'serve' },
     ...(process.env.VITE_WEWORK_E2E === 'true' ? [verificationSourceMaps()] : []),
     {
       name: 'telemetry-collection-policy',
@@ -122,6 +142,7 @@ export default defineConfig({
     excalidrawAssets(),
     workbenchIcons(),
     lucideIconChunks(),
+    translationNamespaces,
     ...internalVitePlugins,
     preserveDshUiEntryExports(),
     fileViewerRenderers({

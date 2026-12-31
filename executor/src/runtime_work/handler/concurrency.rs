@@ -895,6 +895,12 @@ impl RuntimeTurnScheduler {
             .collect()
     }
 
+    pub(super) fn queued_manager_reply(&self, task: &str, subtask: &str) -> bool {
+        self.queued_turns
+            .task_subtasks
+            .contains_key(&(task.to_owned(), subtask.to_owned()))
+    }
+
     pub(super) fn reservation_owner(&self, task: &str) -> Option<ReservationOwner> {
         self.active_task_ids
             .get(task)

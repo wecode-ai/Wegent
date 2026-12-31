@@ -202,6 +202,67 @@ pub fn execution_matches_runtime_task(row: &ExecutionRow, runtime_task_id: &str)
         || execution_conversation_task_id(row) == runtime_task_id
 }
 
+impl super::RuntimeIdentity<'_> {
+    // A manager's successful planning turn leaves its dispatch active for member work.
+    // Stopping that same conversation during planning ends the dispatch.
+    pub(super) fn cancels_initial_manager(&self) -> bool {
+        self.runtime_task_id.ends_with("-manager-initial")
+            && super::terminal_status(self.event_name, self.payload) == Some("cancelled")
+    }
+
+    pub(super) fn manager_stop_execution_id(&self) -> Option<i64> {
+        if !self.cancels_initial_manager() {
+            return None;
+        }
+        [
+            self.payload["data"]["requestTurnId"].as_str(),
+            self.payload["data"]["turnId"].as_str(),
+            super::activity::runtime_turn_id(self.payload),
+        ]
+        .into_iter()
+        .flatten()
+        .find_map(|turn| turn.rsplit_once("-execution-")?.1.parse().ok())
+    }
+}
+
+/// A dispatch and its comment continuations can be cancelling together on
+/// the same task. A stop receipt names one queue turn, never the newest row.
+async fn manager_stop_execution(
+    tx: &mut impl MysqlTransaction,
+    devices: &[String],
+    owner: i64,
+    identity: &super::RuntimeIdentity<'_>,
+    execution_id: i64,
+) -> MysqlResult<Option<ExecutionRow>> {
+    if devices.is_empty() || execution_id <= 0 {
+        return Ok(None);
+    }
+    let markers = vec!["?"; devices.len()].join(", ");
+    let mut args = execution_args(devices, &[], Some(owner));
+    args.push(StatementArg::Int(execution_id));
+    let row: Option<ExecutionRow> = tx
+        .fetch_optional(
+            format!(
+                "SELECT {RUNTIME_EXECUTION_COLUMNS} FROM loop_item_executions
+            WHERE runtime_device_id IN ({markers}) AND executor_owner_user_id=? AND id=?
+              AND status IN ({CAPACITY_STATUSES})"
+            ),
+            args,
+        )
+        .await?;
+    Ok(row.filter(|row| {
+        row.runtime_device_id
+            .as_ref()
+            .is_some_and(|id| devices.contains(id))
+            && row
+                .runtime_task_id
+                .as_ref()
+                .is_some_and(|id| !id.is_empty())
+            && execution_matches_runtime_task(row, &identity.runtime_task_id)
+            && matches_claim_turn(row, identity)
+    }))
+}
+
 /// A planning event does not update the parent aggregate. Only a direct
 /// binding or a stop on its parent needs full identity and intent validation.
 pub(super) async fn event_execution(
@@ -209,7 +270,11 @@ pub(super) async fn event_execution(
     devices: &[String],
     owner: i64,
     identity: &super::RuntimeIdentity<'_>,
+    manager_stop: Option<i64>,
 ) -> MysqlResult<Option<ExecutionRow>> {
+    if let Some(id) = manager_stop {
+        return manager_stop_execution(tx, devices, owner, identity, id).await;
+    }
     let task = identity.runtime_task_id.as_str();
     if let Some(base) = task.strip_suffix("-manager-initial")
         && !identity.cancels_initial_manager()

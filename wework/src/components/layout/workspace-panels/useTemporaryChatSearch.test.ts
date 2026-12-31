@@ -12,6 +12,10 @@ import type {
   WorkbenchMessage,
 } from '@/types/workbench'
 import { useConversationFind } from '@/components/chat/useConversationFind'
+import { getConversationSearchProjection } from '@/components/chat/conversationSearch'
+import { encodeMessageQuote } from '@wegent/collaboration/conversation'
+import { RUNTIME_RETRY_CONTINUATION_PROMPT } from '@wegent/collaboration/execution/retryRuntimeConversation'
+import i18n from '@/i18n'
 import {
   approvalQueueView,
   attachExternalApproval,
@@ -86,23 +90,60 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+it('keeps retry search projections reusable until the conversation language changes', async () => {
+  const retry: WorkbenchMessage = {
+    id: 'runtime-retry-continuation-test',
+    role: 'user',
+    status: 'done',
+    content: RUNTIME_RETRY_CONTINUATION_PROMPT,
+    createdAt: '',
+  }
+  const messages = [retry]
+  const projection = getConversationSearchProjection(retry)
+  const { result } = renderHook(() =>
+    useConversationFind({ conversationKey: 'retry', messages, loading: false }, true)
+  )
+  act(() => {
+    fireEvent.keyDown(window, { key: 'f', metaKey: true })
+  })
+  act(() => result.current.changeQuery('继续'))
+  act(() => result.current.submit(1))
+  expect(result.current.result.matches).toBe(1)
+  expect(getConversationSearchProjection(retry)).toBe(projection)
+  try {
+    await act(async () => {
+      await i18n.changeLanguage('en')
+    })
+    expect(result.current.result.matches).toBe(0)
+    expect(getConversationSearchProjection(retry)[0].text).toBe('Continue')
+  } finally {
+    await act(async () => {
+      await i18n.changeLanguage('zh-CN')
+    })
+  }
+  expect(result.current.result.matches).toBe(1)
+})
+
 it('keeps an approved recipient visible but excludes the grant from guidance, draft edits and copied text', () => {
   const project = { id: '9223372036854775807', name: 'Release' }
   const service = { id: 'window', name: 'Release Window' }
   const text = 'Review build A-17\n{"kind":"external"}'
   const draft = 'Check availability'
-  const content = attachExternalApproval(
-    draft,
-    { project, service, text },
-    'External authorization'
-  )
+  const approve = (body: string) =>
+    attachExternalApproval(body, { project, service, text }, 'External authorization')
   const plain = { id: 'plain', content: draft, status: 'queued' as const, createdAt: '' }
-  const approved = { ...plain, id: 'approved', content }
-  const queue = approvalQueueView([approved, plain])
+  const approved = { ...plain, id: 'approved', content: approve(draft) }
+  const quotedDraft = encodeMessageQuote('assistant', 'Old **approval**') + '\n\n' + draft
+  const quoted = { ...plain, id: 'quoted', content: approve(quotedDraft) }
+  const queue = approvalQueueView([approved, plain, quoted])
   expect(queue.canExpedite('approved')).toBe(false)
   expect(queue.guidance('approved')).toBeUndefined()
   expect(queue.guidance('plain')).toBe(plain)
   expect(queue.messages[0].content).toContain(text)
+  expect(queue.messages[2].content).toBe(queue.messages[0].content)
+  expect(queue.messages[2].content).toContain(service.name)
+  expect(queue.messages[2].content).toContain(draft)
+  expect(readApprovalAttachment(quoted.content)?.draft).toBe(quotedDraft)
   expect(readApprovalAttachment(approved.content)?.draft).toBe(draft)
   const raw = { ...approved, role: 'user' as const, status: 'done' as const }
   const turn = makeTurn('turn', [{ id: 'approved', type: 'user_message', message: raw }])

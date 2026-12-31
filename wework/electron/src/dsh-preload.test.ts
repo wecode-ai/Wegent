@@ -1,8 +1,9 @@
+import { EventEmitter } from 'node:events'
 import { readFile } from 'node:fs/promises'
 import { basename, resolve } from 'node:path'
-import { runInNewContext } from 'node:vm'
+import { Script } from 'node:vm'
 import { ModuleKind, transpileModule } from 'typescript'
-import { describe, expect, test, vi } from 'vitest'
+import { beforeAll, describe, expect, test, vi } from 'vitest'
 
 async function preloadSource() {
   return readFile(
@@ -16,19 +17,31 @@ async function preloadSource() {
   )
 }
 
+let preload: Script
+beforeAll(async () => {
+  const compiled = transpileModule(await preloadSource(), {
+    compilerOptions: { module: ModuleKind.CommonJS },
+  }).outputText
+  preload = new Script(compiled)
+})
+
+function loadPreload(env: Record<string, string | undefined> = {}) {
+  const exposeInMainWorld = vi.fn()
+  const invoke = vi.fn()
+  const ipcRenderer = Object.assign(new EventEmitter(), { invoke })
+  preload.runInNewContext({
+    exports: {},
+    process: { env },
+    location: { protocol: 'http:' },
+    crypto: globalThis.crypto,
+    require: () => ({ contextBridge: { exposeInMainWorld }, ipcRenderer }),
+  })
+  return { exposeInMainWorld, invoke, ipcRenderer }
+}
+
 describe('DSH preload', () => {
   test('routes candidate lifecycle and expected owner through the credential IPC boundary', async () => {
-    const exposeInMainWorld = vi.fn()
-    const invoke = vi.fn()
-    const compiled = transpileModule(await preloadSource(), {
-      compilerOptions: { module: ModuleKind.CommonJS },
-    }).outputText
-    runInNewContext(compiled, {
-      exports: {},
-      process: { env: {} },
-      location: { protocol: 'http:' },
-      require: () => ({ contextBridge: { exposeInMainWorld }, ipcRenderer: { invoke } }),
-    })
+    const { exposeInMainWorld, invoke } = loadPreload()
     const credentials = exposeInMainWorld.mock.calls.find(
       ([name]) => name === 'weworkElectronCloudCredentials'
     )![1]
@@ -66,17 +79,8 @@ describe('DSH preload', () => {
     ])
   })
   test('writes exact clipboard text through the dedicated IPC channel', async () => {
-    const exposeInMainWorld = vi.fn()
-    const invoke = vi.fn().mockResolvedValue(2)
-    const compiled = transpileModule(await preloadSource(), {
-      compilerOptions: { module: ModuleKind.CommonJS },
-    }).outputText
-    runInNewContext(compiled, {
-      exports: {},
-      process: { env: {} },
-      location: { protocol: 'http:' },
-      require: () => ({ contextBridge: { exposeInMainWorld }, ipcRenderer: { invoke } }),
-    })
+    const { exposeInMainWorld, invoke } = loadPreload()
+    invoke.mockResolvedValue(2)
     const bridge = exposeInMainWorld.mock.calls.find(
       ([name]) => name === 'weworkElectronClipboard'
     )![1]
@@ -86,6 +90,35 @@ describe('DSH preload', () => {
       expect(invoke).toHaveBeenLastCalledWith('clipboard:write-text', text)
     }
   })
+  test('routes cleanup progress only to its pending batch, including after a sibling fails', async () => {
+    const { exposeInMainWorld, invoke, ipcRenderer } = loadPreload()
+    const lifecycle = exposeInMainWorld.mock.calls.find(
+      ([name]) => name === 'weworkElectronLifecycle'
+    )![1]
+    const pending = Promise.withResolvers<void>()
+    invoke.mockReturnValueOnce(pending.promise).mockRejectedValueOnce(new Error('Interrupted'))
+    const first = vi.fn()
+    const second = vi.fn()
+    const closing = lifecycle.stopUnusedSmartApps(['alpha', 'beta'], true, first)
+    const failed = lifecycle.stopUnusedSmartApps(['gamma', 'delta'], false, second)
+    const [firstBatch, secondBatch] = invoke.mock.calls.map(([, , , batch]) => batch)
+    const report = (batch: string, id: string) =>
+      ipcRenderer.emit('window:smart-apps-cleaned', {}, batch, [id], [id])
+    try {
+      report(secondBatch, 'delta')
+      await expect(failed).rejects.toThrow('Interrupted')
+      report(secondBatch, 'gamma')
+      report(firstBatch, 'alpha')
+      expect(second).toHaveBeenCalledExactlyOnceWith(['delta'], ['delta'])
+      expect(first).toHaveBeenCalledExactlyOnceWith(['alpha'], ['alpha'])
+    } finally {
+      pending.resolve()
+      await closing
+    }
+    report(firstBatch, 'beta')
+    expect(first).toHaveBeenCalledTimes(1)
+  })
+
   test.each([
     [{}, false],
     [{ VITE_WEWORK_E2E: 'true' }, false],
@@ -94,17 +127,7 @@ describe('DSH preload', () => {
   ])(
     'exposes authenticated verification only in an isolated E2E session: %j',
     async (env, enabled) => {
-      const exposeInMainWorld = vi.fn()
-      const invoke = vi.fn()
-      const compiled = transpileModule(await preloadSource(), {
-        compilerOptions: { module: ModuleKind.CommonJS },
-      }).outputText
-      runInNewContext(compiled, {
-        exports: {},
-        process: { env },
-        location: { protocol: 'http:' },
-        require: () => ({ contextBridge: { exposeInMainWorld }, ipcRenderer: { invoke } }),
-      })
+      const { exposeInMainWorld, invoke } = loadPreload(env)
       const entry = exposeInMainWorld.mock.calls.find(
         ([name]) => name === 'weworkElectronVerification'
       )
@@ -125,13 +148,7 @@ describe('DSH preload', () => {
   )
 
   test('remains self-contained for sandboxed renderers', async () => {
-    const sourcePath = resolve(
-      process.cwd(),
-      basename(process.cwd()) === 'electron'
-        ? 'src/dsh-preload.cts'
-        : 'electron/src/dsh-preload.cts'
-    )
-    const source = await readFile(sourcePath, 'utf8')
+    const source = await preloadSource()
 
     expect(source).not.toMatch(/from\s+['"]\.\.?\//)
     expect(source).toContain("location.protocol === 'file:'")

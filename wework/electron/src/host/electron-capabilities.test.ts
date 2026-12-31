@@ -212,10 +212,24 @@ describe('Smart App verification capabilities', () => {
     await router.invoke(WEWORK_APP_PRINCIPAL, 'smartApps.start', {
       installationId: 'app-1',
       modelBaseUrl: 'http://127.0.0.1:9000/v1/harness-router/default-token',
+      proxyToken: 'default-token',
+      additionalProxyTokens: ['second-token'],
       additionalModels,
     })
 
-    expect(start).toHaveBeenCalledWith(expect.objectContaining({ additionalModels }))
+    expect(start).toHaveBeenCalledWith(
+      expect.objectContaining({
+        additionalModels,
+        proxyToken: 'default-token',
+        additionalProxyTokens: ['second-token'],
+      })
+    )
+    await expect(
+      router.invoke(WEWORK_APP_PRINCIPAL, 'smartApps.start', {
+        installationId: 'app-1',
+        additionalProxyTokens: ['second-token', false],
+      })
+    ).rejects.toThrow()
     await expect(
       router.invoke(WEWORK_APP_PRINCIPAL, 'smartApps.start', {
         installationId: 'app-1',
@@ -571,6 +585,50 @@ test('drag recovery publishes a missing title without overwriting a newer window
   expect(title).toBeNull()
 })
 
+test('desktop.events baseline reads the latest sequence without marking events read', async () => {
+  const events = {
+    publish: vi.fn(),
+    read: vi.fn(),
+    wait: vi.fn(),
+    latestSequence: vi.fn(() => 17),
+  }
+  const router = createElectronCapabilityRouter(
+    () => ({ isDestroyed: vi.fn(() => false), isFocused: vi.fn(() => true) }) as never,
+    () => ({
+      crashCount: 0,
+      generation: 1,
+      reason: null,
+      state: 'ready',
+      updatedAt: '2026-09-12T00:00:00.000Z',
+    }),
+    () => null,
+    { read: vi.fn().mockResolvedValue({}) } as never,
+    {} as never,
+    {} as never,
+    {} as never,
+    {
+      executorHome: '/tmp/wework-events-test/executor',
+      cleanupStaleTemporaryImages: vi.fn(),
+      coreDshPlugins: () => null,
+      events,
+      feedback: {} as never,
+      openRuntimeTask: vi.fn(),
+      openScheme: vi.fn(),
+      pendingSchemes: { read: vi.fn(() => []), acknowledge: vi.fn() },
+      quitApplication: vi.fn(),
+      relaunchApplication: vi.fn(),
+      secureStorage: { get: vi.fn(), set: vi.fn(), delete: vi.fn() },
+      updateApplicationMenuCapabilities: vi.fn(),
+    } as never
+  )
+  await expect(
+    router.invoke(WEWORK_APP_PRINCIPAL, 'desktop.events', { baseline: true })
+  ).resolves.toEqual({ events: [], latestSequence: 17, historyLost: false })
+  expect(events.latestSequence).toHaveBeenCalledOnce()
+  expect(events.read).not.toHaveBeenCalled()
+  expect(events.wait).not.toHaveBeenCalled()
+})
+
 function createIsolatedClipboardRouter(
   focused = true,
   popoutHost?: Partial<ElectronE2EHost>,
@@ -588,6 +646,7 @@ function createIsolatedClipboardRouter(
     events: {
       publish: vi.fn(),
       read: vi.fn(() => ({ events: [], latestSequence: 0, historyLost: false })),
+      latestSequence: vi.fn(() => 0),
     },
     openRuntimeTask: vi.fn(),
     openScheme: vi.fn(),
@@ -2093,6 +2152,39 @@ describe('createWorkbenchCapabilityRouter', () => {
         debuggerFromSurface: true,
       }
     )
+  })
+
+  test('discards an in-flight capture after the visible canvas or its document changes', async () => {
+    let owner: string | null = 'smart-app:example'
+    let documentId = 'first'
+    const browser = {
+      has: () => true,
+      state: () => ({ visible: true, documentId }),
+      capture: vi.fn(async () => 'image'),
+    }
+    const router = createWorkbenchCapabilityRouter(browser as never, () => owner)
+    const capture = () =>
+      router.invoke(WEWORK_WORKBENCH_PRINCIPAL, 'dshCapture.ownerRect', {
+        x: 0,
+        y: 0,
+        width: 1,
+        height: 1,
+        label: 'unrelated',
+      })
+    browser.capture.mockImplementationOnce(async () => {
+      owner = 'smart-app-view:second'
+      return 'old canvas'
+    })
+    await expect(capture()).rejects.toMatchObject({ code: 'capability_unavailable' })
+    browser.capture.mockImplementationOnce(async () => {
+      documentId = 'replacement'
+      return 'old document'
+    })
+    await expect(capture()).rejects.toMatchObject({ code: 'capability_unavailable' })
+    await expect(capture()).resolves.toEqual({ dataUrl: 'image' })
+    owner = null
+    await expect(capture()).rejects.toMatchObject({ code: 'owner_view_hidden' })
+    expect(browser.capture).toHaveBeenCalledTimes(3)
   })
 
   test('rejects invalid rectangles before reaching the scoped owner', async () => {

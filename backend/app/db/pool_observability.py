@@ -235,6 +235,7 @@ def register_pool(
     pool_recycle: int,
 ) -> None:
     """Register a pool for gauges, high-utilization alerts, and startup logs."""
+    pool.engine_role = engine_role
     registration = _PoolRegistration(
         pool=pool,
         engine_role=engine_role,

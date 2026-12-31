@@ -109,6 +109,37 @@ fn plugin_root_parts(paths: &[Vec<&str>]) -> Result<Vec<String>, FastApiError> {
 pub fn canonical_complete_plugin_files(
     package: &[u8],
 ) -> Result<BTreeMap<String, CanonicalPluginFile>, FastApiError> {
+    canonical_files(package, false, |archive, index| {
+        let member = archive
+            .by_index(index)
+            .map_err(|_| unprocessable("Invalid plugin ZIP"))?;
+        let mut content = Vec::new();
+        member
+            .take(200 * 1024 * 1024 + 1)
+            .read_to_end(&mut content)
+            .map_err(|_| unprocessable("Invalid plugin ZIP"))?;
+        Ok(content)
+    })
+}
+
+/// Reuse the parser's decompressed ZIP entries, excluding generated review metadata.
+pub(crate) fn canonical_plugin_files(
+    package: &[u8],
+    mut entries: Vec<Vec<u8>>,
+) -> Result<BTreeMap<String, CanonicalPluginFile>, FastApiError> {
+    canonical_files(package, true, |_, index| {
+        entries
+            .get_mut(index)
+            .map(std::mem::take)
+            .ok_or_else(|| unprocessable("Invalid plugin ZIP"))
+    })
+}
+
+fn canonical_files(
+    package: &[u8],
+    exclude_generated: bool,
+    mut read: impl FnMut(&mut ZipArchive<Cursor<&[u8]>>, usize) -> Result<Vec<u8>, FastApiError>,
+) -> Result<BTreeMap<String, CanonicalPluginFile>, FastApiError> {
     let mut archive =
         ZipArchive::new(Cursor::new(package)).map_err(|_| unprocessable("Invalid plugin ZIP"))?;
     let mut members = Vec::with_capacity(archive.len());
@@ -121,10 +152,7 @@ pub fn canonical_complete_plugin_files(
         }
         let name = member.name().to_owned();
         let mode = member.unix_mode().unwrap_or(0);
-        let size = member.size();
-        let data_start = member.data_start();
-        let index_id = index;
-        members.push((name, mode, size, data_start, index_id));
+        members.push((name, mode, index));
     }
     let raw_paths = members
         .iter()
@@ -132,8 +160,7 @@ pub fn canonical_complete_plugin_files(
         .collect::<Result<Vec<_>, _>>()?;
     let root_parts = plugin_root_parts(&raw_paths)?;
     let mut files = BTreeMap::new();
-    let mut normalized_paths: BTreeSet<Vec<u8>> = BTreeSet::new();
-    for ((name, mode, _size, _data_start, index), parts) in members.iter().zip(&raw_paths) {
+    for ((_, mode, index), parts) in members.iter().zip(&raw_paths) {
         if parts.len() < root_parts.len()
             || parts[..root_parts.len()]
                 .iter()
@@ -147,7 +174,9 @@ pub fn canonical_complete_plugin_files(
         let relative_parts = &parts[root_parts.len()..];
         let relative = relative_parts.join("/");
         let relative = relative.nfc().collect::<String>();
-        if relative.is_empty() {
+        if relative.is_empty()
+            || (exclude_generated && GENERATED_PUBLICATION_FILES.contains(&relative.as_str()))
+        {
             continue;
         }
         if relative_parts[..relative_parts.len() - 1]
@@ -159,13 +188,11 @@ pub fn canonical_complete_plugin_files(
                 "Release artifact contains a non-source path that must be excluded: {relative}"
             )));
         }
-        let path_bytes = relative.as_bytes().to_vec();
-        if normalized_paths.contains(&path_bytes) {
+        if files.contains_key(&relative) {
             return Err(unprocessable(
                 "Release artifact contains source paths that collide after NFC normalization",
             ));
         }
-        normalized_paths.insert(path_bytes);
         let file_type = mode & 0o170000;
         if !matches!(file_type, 0 | 0o100000) {
             return Err(unprocessable(
@@ -173,16 +200,7 @@ pub fn canonical_complete_plugin_files(
             ));
         }
         let normalized_mode = if mode & 0o111 != 0 { 0o755 } else { 0o644 };
-        let member = archive
-            .by_index(*index)
-            .map_err(|_| unprocessable("Invalid plugin ZIP"))?;
-        let member_name = member.name().to_owned();
-        let mut content = Vec::new();
-        member
-            .take(200 * 1024 * 1024 + 1)
-            .read_to_end(&mut content)
-            .map_err(|_| unprocessable("Invalid plugin ZIP"))?;
-        debug_assert_eq!(member_name, name.as_str());
+        let content = read(&mut archive, *index)?;
         files.insert(
             relative,
             CanonicalPluginFile {
@@ -267,9 +285,8 @@ pub fn canonical_source_tree_sha256_from_files(
 ) -> String {
     let mut digest = Sha256::new();
     digest.update(SOURCE_TREE_HASH_PREFIX);
-    let mut records: Vec<(&String, &CanonicalPluginFile)> = files.iter().collect();
-    records.sort_by(|left, right| left.0.as_bytes().cmp(right.0.as_bytes()));
-    for (path, file) in records {
+    // BTreeMap<String, _> already orders paths by their UTF-8 bytes.
+    for (path, file) in files {
         let path_bytes = path.as_bytes();
         digest.update((path_bytes.len() as u32).to_be_bytes());
         digest.update(path_bytes);
@@ -288,31 +305,40 @@ pub fn release_source_tree(
     package: &[u8],
     include_metadata: bool,
 ) -> Result<(String, bool), FastApiError> {
-    let files = canonical_complete_plugin_files(package)?;
-    let contents: BTreeMap<String, Vec<u8>> = files
-        .iter()
-        .map(|(path, file)| (path.clone(), file.content.clone()))
-        .collect();
-    let declaration = build_declaration(&contents)?;
-    let built = declaration.is_some();
-    let mut paths = source_paths(&contents, &declaration, built)?;
+    let mut files = canonical_complete_plugin_files(package)?;
+    let declaration = checked_build(&files)?;
+    if let Some(build) = &declaration {
+        files.retain(|path, _| {
+            !build.outputs.iter().any(|output| {
+                path == output
+                    || path
+                        .strip_prefix(output)
+                        .is_some_and(|suffix| suffix.starts_with('/'))
+            })
+        });
+    }
     if !include_metadata {
         for generated in GENERATED_PUBLICATION_FILES {
-            paths.remove(generated);
+            files.remove(generated);
         }
     }
-    let selected: BTreeMap<String, CanonicalPluginFile> = paths
-        .into_iter()
-        .filter_map(|path| files.get(&path).map(|file| (path, file.clone())))
-        .collect();
-    Ok((canonical_source_tree_sha256_from_files(&selected), built))
+    Ok((
+        canonical_source_tree_sha256_from_files(&files),
+        declaration.is_some(),
+    ))
+}
+
+pub(crate) fn validate_release_tree(
+    files: &BTreeMap<String, CanonicalPluginFile>,
+) -> Result<(), FastApiError> {
+    checked_build(files).map(|_| ())
 }
 
 /// `shared.plugin_build.declaration`: validate the optional build declaration.
 fn build_declaration(
-    files: &BTreeMap<String, Vec<u8>>,
+    files: &BTreeMap<String, CanonicalPluginFile>,
 ) -> Result<Option<BuildDeclaration>, FastApiError> {
-    let Some(raw) = files.get(BUILD_DECLARATION) else {
+    let Some(raw) = files.get(BUILD_DECLARATION).map(|file| &file.content) else {
         return Ok(None);
     };
     if raw.len() > 16384 {
@@ -401,35 +427,24 @@ fn relative_build_path(value: &str) -> Result<String, FastApiError> {
 }
 
 /// `shared.plugin_build.source_paths`.
-fn source_paths(
-    files: &BTreeMap<String, Vec<u8>>,
-    declaration: &Option<BuildDeclaration>,
-    require_outputs: bool,
-) -> Result<BTreeSet<String>, FastApiError> {
-    let Some(declaration) = declaration else {
-        return Ok(files.keys().cloned().collect());
+fn checked_build(
+    files: &BTreeMap<String, CanonicalPluginFile>,
+) -> Result<Option<BuildDeclaration>, FastApiError> {
+    let Some(declaration) = build_declaration(files)? else {
+        return Ok(None);
     };
-    if require_outputs
-        && declaration.outputs.iter().any(|output| {
-            !files
-                .keys()
-                .any(|path| path.starts_with(&format!("{output}/")))
-        })
-    {
+    if declaration.outputs.iter().any(|output| {
+        let prefix = format!("{output}/");
+        files
+            .range(prefix.clone()..)
+            .next()
+            .is_none_or(|(path, _)| !path.starts_with(&prefix))
+    }) {
         return Err(unprocessable(
             "Plugin build output is missing; publish the completed build",
         ));
     }
-    Ok(files
-        .keys()
-        .filter(|path| {
-            !declaration
-                .outputs
-                .iter()
-                .any(|output| *path == output || path.starts_with(&format!("{output}/")))
-        })
-        .cloned()
-        .collect())
+    Ok(Some(declaration))
 }
 
 struct BuildDeclaration {
@@ -488,7 +503,7 @@ pub fn release_envelope_sha256(envelope: &serde_json::Value) -> String {
     format!("{:x}", Sha256::digest(canonical.as_bytes()))
 }
 
-fn write_canonical(value: &serde_json::Value, output: &mut String) {
+pub(crate) fn write_canonical(value: &serde_json::Value, output: &mut String) {
     match value {
         serde_json::Value::Object(object) => {
             let mut keys: Vec<&String> = object.keys().collect();
