@@ -333,7 +333,7 @@ export function reduceWorkbenchMessages<
           subtaskId: action.subtaskId,
           content: contentMerge.content
         })
-        const blocks = getChunkBlocks(message, action)
+        const blocks = limitOrderedBlocks(getChunkBlocks(message, action))
         return [
           ...state,
           limitWorkbenchMessage({
@@ -355,7 +355,7 @@ export function reduceWorkbenchMessages<
           ? message.status === 'done'
             ? message
             : (() => {
-                const blocks = getChunkBlocks(message, action)
+                const blocks = limitOrderedBlocks(getChunkBlocks(message, action))
                 const merged = mergeWorkbenchChunkContent(
                   message.content,
                   message.streamTextOffset,
@@ -839,27 +839,20 @@ export function nestWorkbenchProcessingBlocks<TFileChanges>(
 
 // Only reducer-owned snapshots have a known sorted, limited prefix. A
 // reasoning delta keeps the tail timestamp and cannot reorder earlier tools.
-const limitedPrefix = new WeakMap<WorkbenchProcessingBlock[], number>()
+const orderedBlocks = new WeakSet<WorkbenchProcessingBlock[]>()
 
 function limitOrderedBlocks<TFileChanges>(
   blocks: WorkbenchProcessingBlock<TFileChanges>[] | undefined
 ): WorkbenchProcessingBlock<TFileChanges>[] | undefined {
   if (!blocks) return undefined
-  const prefix = limitedPrefix.get(blocks)
-  if (prefix === blocks.length) return blocks
-  if (prefix !== undefined) {
-    const tail = limitWorkbenchProcessingBlock(blocks[prefix])
-    const limited = tail === blocks[prefix] ? blocks : replaceHistoryRow(blocks, prefix, tail)
-    limitedPrefix.set(limited, limited.length)
-    return limited
-  }
+  if (orderedBlocks.has(blocks)) return blocks
   const limited = blocks.map(limitWorkbenchProcessingBlock)
   // Stable sort preserves native order for matching or missing timestamps.
   limited.sort((left, right) =>
     (Number.isFinite(left.createdAt) ? left.createdAt : Infinity) -
     (Number.isFinite(right.createdAt) ? right.createdAt : Infinity)
   )
-  limitedPrefix.set(limited, limited.length)
+  orderedBlocks.add(limited)
   return limited
 }
 
@@ -1385,8 +1378,10 @@ function appendThinkingChunk<TFileChanges>(
 
   const lastBlock = blocks?.at(-1)
   if (blocks && lastBlock?.type === 'thinking' && lastBlock.status === 'streaming') {
-    const next = replaceHistoryRow(blocks, blocks.length - 1, appendThinkingDelta(lastBlock, chunk))
-    if (limitedPrefix.get(blocks) === blocks.length) limitedPrefix.set(next, next.length - 1)
+    const tail = appendThinkingDelta(lastBlock, chunk)
+    if (!orderedBlocks.has(blocks)) return replaceHistoryRow(blocks, blocks.length - 1, tail)
+    const next = replaceHistoryRow(blocks, blocks.length - 1, limitWorkbenchProcessingBlock(tail))
+    orderedBlocks.add(next)
     return next
   }
 

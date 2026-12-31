@@ -582,6 +582,7 @@ describe('reduceWorkbenchMessages', () => {
     expect(fork[0].streamingThinkingContent).toBe('初始')
     const longer = reduceWorkbenchMessages(next, { ...action, reasoningChunk: '文'.repeat(120_000) })
     expect(longer[0].blocks?.at(-1)).toMatchObject({ contentOriginalChars: 120_002 })
+    expect(longer[0].streamingThinkingContent).toBe('文'.repeat(120_000))
     expect(next[0].blocks?.at(-1)).toMatchObject({ content: '初稿' })
   })
 

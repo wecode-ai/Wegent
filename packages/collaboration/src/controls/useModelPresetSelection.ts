@@ -53,15 +53,14 @@ export function useModelPresetSelection(
   const persistedPreset =
     presets.find(preset => preset.key === intent) ??
     (intent && /^runtime:[^:]+:recommended$/.test(intent) ? codexRecommendedPreset : undefined)
-  const initialPreset =
-    persistedPreset ??
-    presets.find(preset =>
-      preset.settings.some(setting => matchesPresetSetting(setting, selectedModel, options, false))
-    ) ??
-    defaultPreset
-  const [choice, setChoice] = useState({
-    presetKey: initialPreset?.key,
-    explicitModel: intent === 'model',
+  const [choice, setChoice] = useState(() => {
+    const initialPreset =
+      persistedPreset ??
+      presets.find(preset =>
+        preset.settings.some(setting => matchesPresetSetting(setting, selectedModel, options, false))
+      ) ??
+      defaultPreset
+    return { presetKey: initialPreset?.key, explicitModel: intent === 'model' }
   })
   const activePreset =
     persistedPreset ?? presets.find(preset => preset.key === choice.presetKey) ?? defaultPreset
