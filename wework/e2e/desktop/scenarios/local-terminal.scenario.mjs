@@ -9,7 +9,7 @@ import { localHarnessCliPath, localHarnessCliVersion } from '../modules/local-ha
 import { verifyRuntimeRequestSecurity } from '../modules/runtime-security.mjs'
 import { waitForLogPattern } from '../modules/shared.mjs'
 import { chooseTaskHarness } from '../modules/composer-picker.mjs'
-import { testId, until } from '../modules/plugin-regression-fixture.mjs'
+import { testId } from '../modules/plugin-regression-fixture.mjs'
 import { readHarnessToolResultOrder } from '../modules/harness-tool-result-order.mjs'
 import {
   responseCompleted,
@@ -476,27 +476,20 @@ async function startTerminalHarness({
 
 async function approveClaudeTools(control, calls, timeoutMs) {
   const allow = testId('request-user-input-option-__mcp_approval-0') + ':enabled'
-  const card = `${ACTIVE_WORKBENCH_SELECTOR} ${testId('request-user-input-card')}:has(${allow})`
-  const question = card + ' ' + testId('request-user-input-question-__mcp_approval')
-  // Concurrent requests can surface in any order. Bind each click to the
-  // exact fixture command, even if another approval becomes active meanwhile.
+  const card = `${ACTIVE_WORKBENCH_SELECTOR} ${testId('request-user-input-card')}`
+  const question = testId('request-user-input-question-__mcp_approval')
+  // The front card can change between control commands. Match and approve in one action.
   const pending = new Set(
     calls.map(({ command, description }) => `Bash\n${command}\ndescription: ${description}`)
   )
   while (pending.size) {
-    const text = await until(
-      () => control.command('getText', question, { visible: true }),
-      value => pending.has(value),
-      `Missing Claude tool approval for ${[...pending].join(', ')}`,
-      timeoutMs
-    )
-    await control.command('clickDescendantInElementWithText', card, {
-      text,
+    const text = await control.command('clickDescendantInElementWithText', card, {
+      exactText: { selector: question, oneOf: [...pending] },
       target: allow,
       visible: true,
       timeoutMs,
     })
-    pending.delete(text)
+    assert.ok(pending.delete(text), `Unexpected or duplicate Claude tool approval: ${text}`)
   }
 }
 

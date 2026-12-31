@@ -8,6 +8,7 @@ import {
 } from '@/features/model-settings/providerModelConfiguration'
 import { getMainWindowFocusDiagnostics } from '@/desktop/windowFocus'
 import { completeDesktopControlCommand, type DesktopControlResult } from './desktop-control-command'
+import { clickDescendantInElementWithText } from './desktop-control-click'
 import { captureHarnessAppLaunchDiagnostics } from './harness-app-launch-diagnostics'
 import { createDesktopControlFile } from './file-fixture'
 import { selectDesktopControlFile } from './select-file'
@@ -4133,41 +4134,17 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
         return element.textContent?.trim() ?? ''
       })
     }
-    case 'clickDescendantInElementWithText': {
-      const text = command.text ?? ''
-      const targetSelector = command.target?.trim()
-      if (!text) throw new Error('clickDescendantInElementWithText requires text')
-      if (!targetSelector) throw new Error('clickDescendantInElementWithText requires target')
-      const timeoutMs = command.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS
-      const startedAt = Date.now()
-      let lastFailure = `Unable to find selector "${command.selector}" containing "${text}"`
-      while (Date.now() - startedAt < timeoutMs) {
-        const container = findDesktopControlElements(command.selector).find(
-          element =>
-            (!command.visible || desktopControlElementVisible(element)) &&
-            (element.textContent ?? '').includes(text)
-        )
-        const target = container?.querySelector<HTMLElement>(targetSelector)
-        if (
-          target &&
-          (!command.visible || desktopControlElementVisible(target)) &&
-          desktopControlElementEnabled(target)
-        ) {
-          target.scrollIntoView({ block: 'center', inline: 'nearest' })
-          target.click()
-          return target.textContent?.trim() ?? ''
+    case 'clickDescendantInElementWithText':
+      return clickDescendantInElementWithText(
+        command,
+        command.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS,
+        {
+          find: findDesktopControlElements,
+          visible: desktopControlElementVisible,
+          enabled: desktopControlElementEnabled,
+          waitForTick: waitForDesktopControlTick,
         }
-        if (container && !target) {
-          lastFailure = `Unable to find descendant "${targetSelector}" inside "${command.selector}"`
-        } else if (target && command.visible && !desktopControlElementVisible(target)) {
-          lastFailure = `Descendant "${targetSelector}" inside "${command.selector}" is hidden`
-        } else if (target && !desktopControlElementEnabled(target)) {
-          lastFailure = `Descendant "${targetSelector}" inside "${command.selector}" is disabled`
-        }
-        await waitForDesktopControlTick()
-      }
-      throw new Error(lastFailure)
-    }
+      )
     case 'clickElementWithText': {
       const text = command.text ?? ''
       if (!text) throw new Error('clickElementWithText requires text')
