@@ -8,10 +8,9 @@ import { setTimeout as poll } from 'node:timers/promises'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { verifyStandInConversationAssignmentIndependence } from '../modules/stand-in-conversation-assignment-independence.mjs'
 import {
-  isCollaborationSubagentRequest,
-  nativeSubagentCompletionPayload,
-} from '../modules/subagent-request.mjs'
-import { selectedToolCall } from '../modules/model-tool-calls.mjs'
+  assertPrivateCommentary,
+  createIssueDelegationModel,
+} from '../modules/issue-delegation-model.mjs'
 import { createNativeSubagentResumeStory } from '../modules/stand-in-native-subagent-resume.mjs'
 import {
   openStandInSettings,
@@ -22,7 +21,10 @@ import {
   verifyStandInRoleDeviceChange,
 } from '../modules/stand-in-role-device-change.mjs'
 import { stopProcessGroup } from '../process-lifecycle.mjs'
-import { createIssueDelegationStory } from '../modules/stand-in-issue-delegation-story.mjs'
+import {
+  createIssueDelegationStory,
+  readIssueRoleReport,
+} from '../modules/stand-in-issue-delegation-story.mjs'
 import {
   assistantMessage,
   createSse,
@@ -33,12 +35,11 @@ import {
   readRequestBody,
   responseCompleted,
   responseCreated,
-  selectTool,
-  toolOutputText,
 } from '../modules/response-protocol.mjs'
 
 const MARKER = `ISSUE_ROOM_${process.pid}`
-const ACK = '收到，我会让子代理检查，完成后在这里回复。'
+const ACK = '可以检查。需要只读检查，还是同时修改文件？'
+const PROGRESS = '正在启动子代理进行只读检查。'
 const RESULT = '检查已完成，结果已核实。'
 const FOLLOWUP = '补充解释已完成，仍在同一个助理会话中。'
 const REOPENED = '已重新开始处理此 Issue。'
@@ -67,21 +68,15 @@ export function createDesktopScenario({
   executorHome,
   workspacePath,
 }) {
-  let cloud, user, project, settings, environment, heldChild
+  let cloud, user, project, settings, environment
   let duplicateExecutor, duplicateDeviceId
   let cloudRolesSaved = false
-  let spawned = false
-  let waited = false
-  let delivered = false
-  let childReleased = false
+  let scopeAsked = false
   let supplementHandled = false
   let ordinaryReceived = 0
   let ordinaryInput = ''
   let independentReceived = 0
   const readReports = new Map()
-  let waitCount = 0
-  let waitCallId
-  let childName
   let taskId
   const delegation = createIssueDelegationStory({
     localRoleId: DEV_ROLE,
@@ -89,7 +84,13 @@ export function createDesktopScenario({
     remoteRoleId: REMOTE_DEV_ROLE,
     resultDir,
   })
-  const waitOutputs = []
+  const review = createIssueDelegationModel({
+    marker: MARKER,
+    acknowledgment: PROGRESS,
+    privateEvidence: RAW_CHILD,
+    result: RESULT,
+    holdChild: true,
+  })
   const messageVisibility = []
   const nativeSubagentResume = createNativeSubagentResumeStory()
   const reply = (response, events) => {
@@ -169,10 +170,8 @@ export function createDesktopScenario({
       if (handleModelMaintenanceRequest(body, response)) return true
       if (isReplyPredictionRequest(body)) return false
       if (nativeSubagentResume.handle(body, req.headers, response, reply)) return true
-      if (isCollaborationSubagentRequest(req.headers)) {
-        heldChild = response
+      if (scopeAsked && !review.state.completed && (await review.handleHttp(req, response, url)))
         return true
-      }
       const input = JSON.stringify(body.input)
       const isRecallMessage = item => {
         const text = modelMessageText(item).trim()
@@ -217,58 +216,9 @@ export function createDesktopScenario({
         reply(response, [assistantMessage(REOPENED)])
       } else if (input.includes('automatic role flags')) {
         reply(response, [assistantMessage(ASSIGNMENT_RESULT)])
-      } else if (!spawned) {
-        spawned = true
-        const acknowledgment = assistantMessage(ACK)
-        acknowledgment.item.phase = 'commentary'
-        reply(response, [
-          acknowledgment,
-          ...selectedToolCall(
-            'issue-room-spawn',
-            selectTool(body, 'spawn_agent', {
-              task_name: 'issue_room_worker',
-              message: `Perform the bounded test check and return ${RAW_CHILD}. Do not publish comments.`,
-              fork_turns: 'none',
-            })
-          ),
-        ])
-      } else if (!waited) {
-        const spawnOutput = toolOutputText(body, 'issue-room-spawn')
-        childName = JSON.parse(spawnOutput).task_name
-        assert.ok(
-          childName,
-          `The parent must receive a real native child task name: ${spawnOutput}`
-        )
-        waited = true
-        waitCallId = `issue-room-wait-${++waitCount}`
-        reply(
-          response,
-          selectedToolCall(waitCallId, selectTool(body, 'wait_agent', { timeout_ms: 60000 }))
-        )
-      } else if (!delivered) {
-        const output = toolOutputText(body, waitCallId)
-        assert.ok(output, 'Each wait must return through a real native tool call')
-        waitOutputs.push(output)
-        const waitedResult = JSON.parse(output)
-        assert.equal(typeof waitedResult.message, 'string', `Invalid native wait: ${output}`)
-        assert.equal(typeof waitedResult.timed_out, 'boolean', `Invalid native wait: ${output}`)
-        const childReport = nativeSubagentCompletionPayload(body, childName)
-        if (childReport === undefined) {
-          waitCallId = `issue-room-wait-${++waitCount}`
-          reply(
-            response,
-            selectedToolCall(waitCallId, selectTool(body, 'wait_agent', { timeout_ms: 60000 }))
-          )
-          return true
-        }
-        assert.equal(
-          childReport,
-          RAW_CHILD,
-          'The native child must return its exact verified result'
-        )
-        assert.ok(childReleased, 'A result cannot be published before the child finishes')
-        delivered = true
-        reply(response, [assistantMessage(RESULT)])
+      } else if (!scopeAsked) {
+        scopeAsked = true
+        reply(response, [assistantMessage(ACK)])
       } else if (!supplementHandled) {
         supplementHandled = true
         reply(response, [assistantMessage(SUPPLEMENT)])
@@ -427,7 +377,7 @@ export function createDesktopScenario({
       const editor = `${form} [data-testid="cloud-task-activity-composer"]`
       await control.command('waitFor', editor)
       await control.command('fill', editor, {
-        value: `[$@${user.user_name}](wework-member://${user.id}) ${MARKER} 请启动子代理检查，完成后告诉我结果。`,
+        value: `[$@${user.user_name}](wework-member://${user.id}) ${MARKER} 请先确认检查范围，等我回复再启动子代理。`,
       })
       const dismiss = '[data-testid="task-comment-form-assignee-dismiss"]'
       if (Number(await control.command('getElementCount', dismiss)) > 0)
@@ -465,35 +415,40 @@ export function createDesktopScenario({
         ),
         'Self mentions must not create a human reminder'
       )
-      await until(async () => Boolean(heldChild), Boolean, 'The native child did not start')
+      const replyToQuestion = async text => {
+        await control.command(
+          'click',
+          `${activity} [data-testid="cloud-task-activity-reply-toggle-${acknowledgment.id}"]`
+        )
+        await control.command('waitFor', '[data-testid="issue-reply-composer"]')
+        await control.command('fill', editor, { value: text })
+        await control.command(
+          'waitFor',
+          `${form} [data-testid="send-message-button"]:not([disabled])`
+        )
+      }
+      await replyToQuestion('只读检查，请启动子代理，完成后告诉我结果。')
+      await control.command('clickWhenEnabled', `${form} [data-testid="send-message-button"]`)
+      await until(() => review.waitingForChild, Boolean, 'The parent must wait for its worker')
+      assert.ok(
+        !(await control.command('getText', activity)).includes(PROGRESS),
+        'The public discussion must not show the parent’s commentary'
+      )
       // The shared composer remains usable while the real native child is in flight.
-      await control.command(
-        'click',
-        `${activity} [data-testid="cloud-task-activity-reply-toggle-${acknowledgment.id}"]`
-      )
-      await control.command('waitFor', '[data-testid="issue-reply-composer"]')
-      await control.command('fill', editor, { value: '补充信息：只检查，不要执行外部操作。' })
-      await control.command(
-        'waitFor',
-        `${form} [data-testid="send-message-button"]:not([disabled])`
-      )
+      await replyToQuestion('补充信息：只检查，不要执行外部操作。')
       await captureScreenshot(control, 'issue-room-03-child-running-composer-ready.png')
       await control.command('clickWhenEnabled', `${form} [data-testid="send-message-button"]`)
-      await until(
+      const duringReview = await until(
         () => comments(issue),
         rows => rows.some(row => row.body.includes('补充信息：只检查')),
         'A follow-up must persist while the child is still running'
       )
-      assert.ok(
-        heldChild && !childReleased,
-        'The child must still be running when the follow-up is accepted'
-      )
+      assert.ok(!JSON.stringify(duringReview).includes(PROGRESS), 'Keep live commentary private')
+      assert.ok(review.waitingForChild, 'Accept the follow-up while the real child is running')
       await control.command('click', '[data-testid="cloud-todo-detail-close"]')
       const observedRead = await request(`/v1/loop-items/${issue.id}/read`, {})
       assert.equal((await request(`/v1/loop-items/${issue.id}`)).is_unread, false)
-      childReleased = true
-      reply(heldChild, [assistantMessage(RAW_CHILD)])
-      heldChild = null
+      review.releaseChild()
       const completed = await until(
         () => comments(issue),
         rows => rows.some(row => row.body === RESULT),
@@ -501,6 +456,7 @@ export function createDesktopScenario({
       )
       assert.equal(completed.filter(row => row.body === ACK).length, 1)
       assert.equal(completed.filter(row => row.body === RESULT).length, 1)
+      assert.ok(review.waitOutputs.length, 'The parent must wait for the native child')
       assert.ok(
         completed.find(row => row.body === RESULT).sequence_number > acknowledgment.sequence_number
       )
@@ -548,6 +504,8 @@ export function createDesktopScenario({
         'The follow-up did not settle'
       )
       assert.ok(first.task.threadId, 'The first conversation must have a real native thread')
+      const reviewTranscript = await rpc('runtime.tasks.transcript', { taskId, limit: 20 })
+      assertPrivateCommentary(reviewTranscript, PROGRESS, completed)
       const permissionLog = await readFile(join(resultDir, 'executor.log'), 'utf8')
       assert.ok(
         permissionLog
@@ -574,6 +532,7 @@ export function createDesktopScenario({
       )
       await control.command('waitFor', activity, { text: FOLLOWUP })
       const finalRows = await comments(issue)
+      assert.ok(!JSON.stringify(finalRows).includes(PROGRESS), 'Never replay private commentary')
       await revealMessage(control, activity, finalRows.find(row => row.body === FOLLOWUP).id)
       await captureScreenshot(control, 'issue-room-05-reply-without-mention.png')
       const after = await until(
@@ -820,18 +779,9 @@ export function createDesktopScenario({
 
       // Establish a read baseline for the role before its next report arrives.
       const roleButton = `[data-testid="stand-in-overview-role-${ROLE}"]`
-      const roleBadge = `${roleButton} [data-testid="stand-in-role-unread-count"]`
-      const assistantReply =
-        '[data-testid="stand-in-conversation"] [data-testid="message-assistant"]'
-      await control.command('focusMainWindow', 'body')
       await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
       await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
-      await control.command('clickWhenEnabled', roleButton)
-      await control.command('waitFor', `${roleButton}[aria-current="page"]`, {
-        timeoutMs: uiTimeoutMs,
-      })
-      await control.command('waitFor', assistantReply, { visible: true, timeoutMs: uiTimeoutMs })
-      await control.command('waitFor', roleBadge, { visible: false, timeoutMs: uiTimeoutMs })
+      await readIssueRoleReport(control, roleButton, ASSIGNMENT_RESULT, uiTimeoutMs)
       // Returning restores the last assistant. Keep the new report unread until its badge is checked.
       const primary = '[data-testid="stand-in-primary-open"]'
       await control.command('clickWhenEnabled', primary)
@@ -1003,8 +953,7 @@ export function createDesktopScenario({
       })
     },
     async cleanup() {
-      heldChild?.destroy()
-      heldChild = null
+      review.cleanup()
       await delegation.cleanup()
       try {
         if (duplicateExecutor) await stopProcessGroup(duplicateExecutor)
@@ -1029,12 +978,12 @@ export function createDesktopScenario({
       return {
         projectId: project?.id,
         delegation: delegation.diagnostics(),
-        spawned,
-        waited,
-        delivered,
-        childReleased,
+        spawned: review.state.spawned,
+        waited: review.waitOutputs.length > 0,
+        delivered: review.state.completed,
+        childReleased: review.state.completed,
         independentReceived,
-        waitOutputs,
+        waitOutputs: review.waitOutputs,
         messageVisibility,
       }
     },

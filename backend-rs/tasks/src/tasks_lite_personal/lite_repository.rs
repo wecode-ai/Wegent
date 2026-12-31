@@ -18,9 +18,8 @@ use wegent_backend_persistence::sql_support::quote_sql_literal;
 
 /// One `tasks`/`tasks_{:04}` row projection used by the personal list flow.
 ///
-/// `json` keeps the raw task-CRD JSON text and is parsed once per row;
-/// the column set mirrors the source `db.query(model)` full-entity select
-/// restricted to the fields this endpoint consumes.
+/// Personal history projects the CRD to metadata, spec and lite status fields.
+/// Other lite callers can supply the full document.
 #[derive(Debug, FromMysqlRow)]
 pub struct TaskCandidateRow {
     pub id: i64,

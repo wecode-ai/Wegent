@@ -38,6 +38,7 @@ import {
   returnFromProjectTeams,
   openProjectTeamRoles,
   selectCollaborationProjectView,
+  waitForNavigationFocus,
 } from '../modules/collaboration-project-navigation.mjs'
 
 const CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
@@ -871,6 +872,23 @@ export function createDesktopScenario({
         visible: false,
         timeoutMs: uiTimeoutMs,
       })
+
+      const assignmentQuote = scoped(
+        `[data-testid="cloud-task-activity-replies-${replyRootId}"] [data-testid^="issue-discussion-quote-"]`
+      )
+      const backToReply = scoped(
+        `[data-message-id="${replyRootId}"] [data-testid="issue-discussion-return-${replyRootId}"]`
+      )
+      await control.command('waitFor', assignmentQuote, { text: HUMAN_TASK })
+      const quoteId = await control.command('getAttribute', assignmentQuote, {
+        text: HUMAN_TASK,
+        value: 'data-testid',
+      })
+      const originalQuote = scoped(`[data-testid="${quoteId}"]`)
+      await control.command('clickWhenEnabled', originalQuote)
+      await waitForNavigationFocus(control, backToReply)
+      await control.command('clickWhenEnabled', backToReply)
+      await waitForNavigationFocus(control, originalQuote)
 
       // The assignment is answered from another tab, so the click itself has to
       // bring the project that owns the Issue back on screen.

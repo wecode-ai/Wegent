@@ -8,6 +8,7 @@ import { readRuntimeTranscript } from '@wegent/chat-core'
 import {
   DshExecutorTransportError,
   describeDshExecutor,
+  isCancellableRuntimeRead,
   isExecutorTransportFailure,
   requestDshExecutor,
   subscribeDshExecutorEvents,
@@ -920,15 +921,16 @@ export function requestLocalExecutor<T = unknown>(
       : request
     return delivery.catch((cause: unknown) => {
       const signal = requestOptions?.signal
-      const cancelledTranscriptRead =
-        method === 'runtime.tasks.transcript' &&
+      const cancelledRead =
+        isCancellableRuntimeRead(method) &&
         signal?.aborted &&
         (cause === signal.reason ||
           (typeof cause === 'object' &&
             cause !== null &&
             'name' in cause &&
             cause.name === 'AbortError'))
-      if (!cancelledTranscriptRead && isExecutorTransportFailure(cause)) {
+      if (cancelledRead) throw cause
+      if (isExecutorTransportFailure(cause)) {
         bundledPluginUpdateEpoch += 1
         bundledPluginUpdateTasks.clear()
         notifyBundledPluginUpdatesIdle()

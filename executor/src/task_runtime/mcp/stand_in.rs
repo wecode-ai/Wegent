@@ -1612,9 +1612,7 @@ mod tests {
     fn reuse_work_rejects_continuous_reply_to_unverified_or_missing_flag_message() {
         const CUSTOM_MAIL_PROVIDER: &str = "@example/custom-mail/inbox";
 
-        let _lock = crate::test_env::lock();
-        let rt = crate::test_env::runtime();
-        rt.block_on(async {
+        crate::test_env::run_with_executor_home(async {
             let manifest = json!({
                 "name": "@example/custom-mail",
                 "wework": {
@@ -1630,7 +1628,9 @@ mod tests {
                     }
                 }
             });
-            crate::runtime_work::connection_host::set_managed_manifests(vec![manifest]);
+            // Account changes in concurrent tests invalidate managed providers. This fixture
+            // needs a stable email capability while checking each message's reply address.
+            crate::runtime_work::connection_host::set_static_manifests(vec![manifest]);
 
             let directory = tempfile::tempdir().unwrap();
             let store = LocalTaskStore::open(directory.path().join("tasks.sqlite")).unwrap();
@@ -1730,7 +1730,7 @@ mod tests {
                 );
             }
 
-            crate::runtime_work::connection_host::clear_account_manifests();
+            crate::runtime_work::connection_host::set_static_manifests(Vec::new());
         });
     }
 }
