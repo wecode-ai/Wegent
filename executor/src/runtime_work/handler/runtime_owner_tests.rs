@@ -580,6 +580,12 @@ async fn cloud_denials_identify_the_request_without_leaking_response_content() {
             }),
         )
         .route(
+            "/api/v1/collaboration-agents/a2a",
+            post(|Json(body): Json<Value>| async move {
+                (StatusCode::UNPROCESSABLE_ENTITY, Json(body))
+            }),
+        )
+        .route(
             "/api/v1/assistant-shares/7/assistant/revoked/snapshot/direct",
             get(|| async {
                 (
@@ -622,6 +628,26 @@ async fn cloud_denials_identify_the_request_without_leaking_response_content() {
                 "Cloud request POST /v1/loop-items/issue/tasks returned 403 Forbidden ({reason})"
             )
         );
+        assert!(!error.message.contains("secret"));
+    }
+    for (detail, reason) in [
+        ("Invalid A2A request", "invalid_a2a_request"),
+        (
+            "Invalid assistant evidence request",
+            "invalid_assistant_evidence_request",
+        ),
+        ("Invalid group directory ID", "invalid_group_directory_id"),
+        ("Invalid A2A request: secret", "unknown"),
+    ] {
+        let error = handler
+            .runtime_http(
+                reqwest::Method::POST,
+                "/v1/collaboration-agents/a2a",
+                Some(&json!({"detail":detail})),
+            )
+            .await
+            .unwrap_err();
+        assert!(error.message.ends_with(&format!("({reason})")));
         assert!(!error.message.contains("secret"));
     }
     for (share, expected) in [
