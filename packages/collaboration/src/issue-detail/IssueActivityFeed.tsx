@@ -1,4 +1,4 @@
-import { ArrowDownUp, Hash, MessageSquareText } from "lucide-react";
+import { ArrowLeft, ArrowDownUp, Hash, MessageSquareText } from "lucide-react";
 import { createContext, useContext, useState, type ReactNode, type Ref } from 'react'
 import type { CollaborationTranslate } from "../i18n";
 import { activityClassNames as cn } from "./activityClassNames";
@@ -75,6 +75,7 @@ export function IssueActivityFeed({
   tools,
   history,
   discussion = false,
+  threadBack,
   discussionTotal = count,
   discussionUnread = 0,
   onMarkDiscussionRead,
@@ -97,6 +98,7 @@ export function IssueActivityFeed({
   tools?: ReactNode;
   history?(readRef?: Ref<HTMLDivElement>): ReactNode;
   discussion?: boolean;
+  threadBack?: { ref?: Ref<HTMLButtonElement>; onClick(): void }
   discussionTotal?: number;
   discussionUnread?: number;
   onMarkDiscussionRead?: () => void;
@@ -106,7 +108,8 @@ export function IssueActivityFeed({
   composer: ReactNode;
   children: ReactNode;
 }) {
-  const [newestFirst, setNewestFirst] = useState(true)
+  const [activityNewestFirst, setNewestFirst] = useState(true)
+  const newestFirst = discussion ? !threadBack : activityNewestFirst
   const rail = mode === "rail";
   const linear = mode === "linear";
   const compact = rail || linear;
@@ -130,6 +133,7 @@ export function IssueActivityFeed({
       <section
         hidden={hideDiscussion}
         data-testid={testId}
+        data-discussion={discussion || undefined}
         className={cn(
           rail && "flex h-full min-h-0 flex-col max-md:block",
           linear && "task-detail-comments",
@@ -151,21 +155,40 @@ export function IssueActivityFeed({
           >
             <Hash className="h-4 w-4" />
           </span>
-          <span className="min-w-0">
-            <span
-              className={cn(
-                "block font-semibold text-text-primary",
-                compact ? "text-base" : "text-sm",
-              )}
+          {threadBack ? (
+            <ControlButton
+              variant="unstyled"
+              type="button"
+              className="inline-flex min-h-7 items-center gap-1 rounded-md text-sm font-medium text-text-primary hover:bg-muted max-md:min-h-11"
+              data-testid="issue-discussion-back"
+              ref={threadBack.ref}
+              onClick={threadBack.onClick}
             >
-              {t(discussion ? "activity.issue_discussion" : "activity.task_activity_title")}
+              <ArrowLeft aria-hidden="true" className="size-4" />
+              {t('activity.issue_discussion_back')}
+            </ControlButton>
+          ) : (
+            <span className="min-w-0">
+              <span
+                className={cn(
+                  "block font-semibold text-text-primary",
+                  compact ? "text-base" : "text-sm",
+                )}
+              >
+                {t(discussion ? "activity.issue_discussion" : "activity.task_activity_title")}
+              </span>
             </span>
-          </span>
+          )}
           {compact && (discussion ? discussionTotal : count) > 0 ? (
             <span className="text-sm tabular-nums text-text-secondary">
               {t("activity.task_activity_count", undefined, {
                 count: discussion ? discussionTotal : count,
               })}
+            </span>
+          ) : null}
+          {discussion && discussionTotal > 0 ? (
+            <span className="shrink-0 border-s border-border ps-2 text-xs text-text-muted">
+              {t(newestFirst ? 'activity.task_activity_newest_first' : 'activity.task_activity_chronological')}
             </span>
           ) : null}
           {discussion && discussionUnread > 0 ? (
@@ -206,7 +229,7 @@ export function IssueActivityFeed({
         <div
           ref={hideDiscussion ? undefined : listRef}
           data-testid={listTestId}
-          data-newest-first={discussion ? undefined : newestFirst}
+          data-newest-first={newestFirst}
           className={cn(
             rail && "min-h-0 flex-1 overflow-y-auto px-[18px] pb-4 pt-0.5",
             linear && "task-detail-comments-list",
@@ -248,7 +271,7 @@ export function IssueActivityFeed({
               </p>
             </div>
           ) : (
-            <NewestFirst.Provider value={!discussion && newestFirst}>{children}</NewestFirst.Provider>
+            <NewestFirst.Provider value={newestFirst}>{children}</NewestFirst.Provider>
           )}
         </div>
         {!linear ? composerFooter : null}

@@ -46,6 +46,23 @@ function assertRemoteResult(text, taskId, conclusion) {
   assert.equal(outcome.conclusion, conclusion)
 }
 
+export async function readIssueRoleReport(control, roleButton, text, timeoutMs) {
+  const chat = '[data-testid="stand-in-conversation"]'
+  const reply = `${chat} [data-testid="message-assistant"]`
+  const badge = `${roleButton} [data-testid="stand-in-role-unread-count"]`
+  await control.command('clickWhenEnabled', roleButton)
+  await control.command('waitFor', `${roleButton}[aria-current="page"]`, { timeoutMs })
+  await control.command('waitFor', reply, { visible: true, timeoutMs })
+  // A long unread conversation can open above the latest report in the virtualized list.
+  await control.command('focusMainWindow', 'body')
+  await control.command(
+    'scrollToBottomAsUser',
+    `${chat} [data-testid="right-workspace-chat-scroll-area"]`
+  )
+  await control.command('waitFor', reply, { text, timeoutMs })
+  await control.command('waitFor', badge, { visible: false, timeoutMs })
+}
+
 /** Exercise both native Executors under the same Issue and owner conversation. */
 export function createIssueDelegationStory({ localRoleId, testRoleId, remoteRoleId, resultDir }) {
   const branches = [
@@ -910,38 +927,21 @@ export function createIssueDelegationStory({ localRoleId, testRoleId, remoteRole
       })
       const roleButton = `[data-testid="stand-in-overview-role-${roleId}"]`
       const roleBadge = `${roleButton} [data-testid="stand-in-role-unread-count"]`
-      const assistantReply =
-        '[data-testid="stand-in-conversation"] [data-testid="message-assistant"]'
-      await control.command('focusMainWindow', 'body')
+      const primary = '[data-testid="stand-in-primary-open"]'
+      const primaryBadge = `${primary} [data-testid="stand-in-role-unread-count"]`
       await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
       await control.command('waitFor', '[data-testid="personal-stand-in-unread-count"]', {
         visible: true,
         timeoutMs: uiTimeoutMs,
       })
       await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
-      await control.command(
-        'waitFor',
-        '[data-testid="stand-in-primary-open"][aria-current="page"]',
-        {
-          timeoutMs: uiTimeoutMs,
-        }
-      )
-      await control.command('waitFor', roleBadge, { visible: true, timeoutMs: uiTimeoutMs })
-      assert.match(await control.command('getText', roleBadge), /^(?:[1-9]\d?|99\+)$/)
-      await control.command(
-        'waitFor',
-        '[data-testid="stand-in-primary-open"] [data-testid="stand-in-role-unread-count"]',
-        {
-          visible: false,
-          timeoutMs: uiTimeoutMs,
-        }
-      )
-      await control.command('clickWhenEnabled', roleButton)
-      await control.command('waitFor', assistantReply, {
-        text: lastReport,
+      await control.command('waitFor', `${primary}[aria-current="page"]`, {
         timeoutMs: uiTimeoutMs,
       })
-      await control.command('waitFor', roleBadge, { visible: false, timeoutMs: uiTimeoutMs })
+      await control.command('waitFor', roleBadge, { visible: true, timeoutMs: uiTimeoutMs })
+      assert.match(await control.command('getText', roleBadge), /^(?:[1-9]\d?|99\+)$/)
+      await control.command('waitFor', primaryBadge, { visible: false, timeoutMs: uiTimeoutMs })
+      await readIssueRoleReport(control, roleButton, lastReport, uiTimeoutMs)
       await openStandInDetails(control)
       await control.command('clickWhenEnabled', `[data-testid="stand-in-details-task-${parent}"]`)
       assert.equal(

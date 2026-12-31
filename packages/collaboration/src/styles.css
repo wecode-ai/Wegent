@@ -24,6 +24,7 @@
 @import './issue-detail/desktop-issue-detail.css';
 @import './issue-detail/desktop-issue-controls.css';
 @import './issue-detail/desktop-issue-properties.css';
+@import './issue-detail/issue-discussion.css';
 @import './platform/base.css';
 @import './platform/platform.css';
 @import './project-board/board-cursor.css';

@@ -42,6 +42,14 @@ pub async fn verify_public_reply(mysql: &MysqlService) -> anyhow::Result<()> {
     for (scenario, user, bound_turn, turn_id, native_request, is_public) in [
         ("ordinary", 7, turn.as_str(), turn.as_str(), None, true),
         (
+            "process-after-snapshot",
+            7,
+            turn.as_str(),
+            turn.as_str(),
+            None,
+            false,
+        ),
+        (
             "snapshot-first",
             7,
             turn.as_str(),
@@ -103,6 +111,9 @@ pub async fn verify_public_reply(mysql: &MysqlService) -> anyhow::Result<()> {
         }
         let mut payload = json!({"eventSeq":3,"subtaskId":turn_id,"clientUserMessageId":TRIGGER,
             "data":{"value":"Certified reply"}});
+        if scenario == "process-after-snapshot" {
+            payload["data"] = json!({"value":"Private progress", "valueOrigin":"process_fallback"});
+        }
         if let Some(request_id) = native_request {
             payload["data"]["requestTurnId"] = json!(request_id);
             payload["data"]["turnId"] = json!(turn_id);
@@ -112,6 +123,7 @@ pub async fn verify_public_reply(mysql: &MysqlService) -> anyhow::Result<()> {
             runtime_task_id: TASK.into(),
             payload: &payload,
         };
+        let identity = identity.for_issue();
         let projected = mysql
             .with_transaction(async |tx| {
                 let execution = activity::reload_execution(tx, execution_id).await?.unwrap();
@@ -130,12 +142,17 @@ pub async fn verify_public_reply(mysql: &MysqlService) -> anyhow::Result<()> {
                     .await
             })
             .await?;
-        let (stored,): (Json<Value>,) = mysql
+        let (stored, content, status): (Json<Value>, String, String) = mysql
             .fetch_one(
-                "SELECT metadata FROM project_chat_messages WHERE id=?",
+                "SELECT metadata,content,status FROM project_chat_messages WHERE id=?",
                 (message_id,),
             )
             .await?;
+        if scenario == "process-after-snapshot" {
+            assert_eq!(status, "completed");
+            assert!(content.is_empty());
+            assert_eq!(projected.as_ref().unwrap().message["content"], "");
+        }
         let expected = is_public.then_some("Certified reply");
         assert_eq!(
             stored.0["public_execution_reply"].as_str(),
@@ -184,7 +201,7 @@ async fn verify_live_delta(
                     tx,
                     &crate::TestActivities,
                     super::ChatLookup::Deferred(7, DEVICE, None),
-                    &identity,
+                    &identity.for_issue(),
                     false,
                     &mut Vec::new(),
                 )

@@ -358,6 +358,65 @@ fn native_completion_publishes_full_result_once_without_an_rpc_callback() {
 }
 
 #[test]
+fn native_issue_completion_preserves_the_latest_explicit_message_phase() {
+    let (mut handler, root, mut request) = setup("native-issue-message-phase");
+    request
+        .extra
+        .insert("origin".into(), json!({"type":"board_task"}));
+    handler.register_thread_event_route("thread-1", "task-1".into(), request, false);
+    let (sender, mut events) = broadcast::channel(32);
+    handler.event_tx = Some(sender);
+    let progress = Some("commentary");
+    let answer = Some("final_answer");
+    for (turn, start, update, completion, expected) in [
+        ("turn-1", progress, None, None, "process_fallback"),
+        ("turn-2", None, None, None, "final"),
+        ("turn-3", answer, progress, None, "process_fallback"),
+        ("turn-4", progress, answer, None, "final"),
+        ("turn-5", None, answer, None, "final"),
+        ("turn-6", None, progress, None, "process_fallback"),
+        ("turn-7", None, answer, progress, "process_fallback"),
+    ] {
+        handler.route_codex_notification(notification("turn/started", turn));
+        handler.route_codex_notification(json!({"method":"item/started","params":{
+            "threadId":"thread-1","turnId":turn,
+            "item":{"type":"agentMessage","id":"item","phase":start,"text":""}
+        }}));
+        for (delta, phase) in [("Check", update), ("ing", None)] {
+            let mut params = json!({
+                "threadId":"thread-1","turnId":turn,"itemId":"item","delta":delta
+            });
+            if let Some(phase) = phase {
+                params["phase"] = json!(phase);
+            }
+            handler.route_codex_notification(
+                json!({"method":"item/agentMessage/delta","params":params}),
+            );
+        }
+        let item = json!({"type":"agentMessage","id":"item","text":"Checking"});
+        let mut snapshot = item.clone();
+        if let Some(phase) = completion {
+            snapshot["phase"] = json!(phase);
+        }
+        handler.route_codex_notification(json!({"method":"item/completed","params":{
+            "threadId":"thread-1","turnId":turn,"item":snapshot
+        }}));
+        let mut completed = notification("turn/completed", turn);
+        completed["params"]["turn"]["items"] = json!([item]);
+        handler.route_codex_notification(completed);
+        let terminal = std::iter::from_fn(|| events.try_recv().ok())
+            .find(|event| event["event"] == "response.completed")
+            .unwrap();
+        assert_eq!(terminal["payload"]["data"]["value"], "Checking");
+        assert_eq!(
+            terminal["payload"]["data"]["valueOrigin"], expected,
+            "{turn}"
+        );
+    }
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
 fn native_child_output_uses_its_parent_turn_before_rpc_binding() {
     let (mut handler, root, _) = setup("native-child-before-rpc-binding");
     let (sender, mut events) = broadcast::channel(32);
