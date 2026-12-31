@@ -4304,7 +4304,23 @@ impl RuntimeWorkRpcHandler {
         &self,
         task: &str,
         subtask: &str,
+        record_removal: impl FnOnce() -> Result<(), AppIpcError>,
     ) -> Result<bool, AppIpcError> {
+        let guard = self.turn_queue_operation.lock().await;
+        if !self
+            .turn_scheduler
+            .lock()
+            .expect("turn scheduler poisoned")
+            .queued_manager_reply(task, subtask)
+        {
+            return Ok(false);
+        }
+        // Persist intent before the separate queue transaction. A retry will
+        // remove a surviving entry again or reconcile the committed deletion.
+        // Release the global queue lock for task storage I/O. Admission may
+        // win meanwhile, so remove_queued_subtask must recheck the exact key.
+        drop(guard);
+        record_removal()?;
         let guard = self.turn_queue_operation.lock().await;
         let removed = self.remove_queued_subtask(task, subtask, |_| true).await?;
         drop(guard);

@@ -1553,6 +1553,7 @@ impl TaskDatabase {
         read_export_rows(&tx, &mut index, true, &mut BTreeSet::new())?;
         ci_removals::restore(&tx, &mut index, false)?;
         export_role_receipts(&tx, &mut index)?;
+        index.manager_replies = manager_replies::export(&tx)?;
         for (key, time) in read_workspace_unlinks(&tx)? {
             let known = index.workspace_last_unlinked.entry(key).or_default();
             *known = (*known).max(time);

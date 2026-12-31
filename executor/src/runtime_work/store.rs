@@ -7806,4 +7806,12 @@ pub(crate) use archive_references::exclude_archive_references;
 
 mod portable_sync_feed;
 mod sqlite;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[repr(i64)]
+pub(crate) enum ReplyState {
+    Accepted = 0,
+    Stopped = 1,
+    Removing = 2,
+}
 pub(super) use portable_sync_feed::Cursor as PortableFeedCursor;

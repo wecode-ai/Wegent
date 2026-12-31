@@ -10,7 +10,7 @@ pub(in crate::runtime_work::store) struct Reply {
     dispatch: String,
     parent: i64,
     subtask: String,
-    stopped: bool,
+    state: ReplyState,
 }
 
 pub(super) fn ensure(db: &Connection) -> io::Result<()> {
@@ -32,15 +32,64 @@ pub(super) fn ensure(db: &Connection) -> io::Result<()> {
     Ok(())
 }
 
+fn read_state(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<ReplyState> {
+    match row.get::<_, i64>(column)? {
+        0 => Ok(ReplyState::Accepted),
+        1 => Ok(ReplyState::Stopped),
+        2 => Ok(ReplyState::Removing),
+        value => Err(rusqlite::Error::IntegralValueOutOfRange(column, value)),
+    }
+}
+
 fn write(db: &Connection, task: &str, execution: i64, reply: &Reply) -> io::Result<()> {
     db.prepare_cached(
         "INSERT INTO runtime_work_manager_replies(task_id, dispatch, parent, execution, subtask, stopped)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT(task_id, dispatch, parent, execution) DO UPDATE
          SET subtask=excluded.subtask, stopped=excluded.stopped",
-    ).and_then(|mut statement| statement.execute(params![task, reply.dispatch, reply.parent, execution, reply.subtask, reply.stopped]))
+    ).and_then(|mut statement| statement.execute(params![task, reply.dispatch, reply.parent, execution, reply.subtask, reply.state as i64]))
         .map_err(io::Error::other)?;
     Ok(())
+}
+
+pub(super) fn export(db: &Connection) -> io::Result<ManagerReplies> {
+    let mut statement = db
+        .prepare(
+            "SELECT task_id, dispatch, parent, execution, subtask, stopped
+         FROM runtime_work_manager_replies",
+        )
+        .map_err(io::Error::other)?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(3)?,
+                Reply {
+                    dispatch: row.get(1)?,
+                    parent: row.get(2)?,
+                    subtask: row.get(4)?,
+                    state: read_state(row, 5)?,
+                },
+            ))
+        })
+        .map_err(io::Error::other)?;
+    let mut replies = ManagerReplies::new();
+    for row in rows {
+        let (task, execution, reply) = row.map_err(io::Error::other)?;
+        // The legacy index has only one slot per (task, execution).
+        if replies
+            .entry(task)
+            .or_default()
+            .insert(execution, reply)
+            .is_some()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Cannot export conflicting Manager reply bindings",
+            ));
+        }
+    }
+    Ok(replies)
 }
 
 pub(super) fn import(db: &Connection, task: &str, replies: BTreeMap<i64, Reply>) -> io::Result<()> {
@@ -57,7 +106,7 @@ impl RuntimeWorkStore {
         dispatch: &str,
         parent: i64,
         execution: i64,
-    ) -> io::Result<Option<(String, bool)>> {
+    ) -> io::Result<Option<(String, ReplyState)>> {
         if let Some(sqlite) = &self.sqlite {
             let store = sqlite
                 .lock()
@@ -69,7 +118,7 @@ impl RuntimeWorkStore {
                     "SELECT subtask, stopped FROM runtime_work_manager_replies
                  WHERE task_id=?1 AND dispatch=?2 AND parent=?3 AND execution=?4",
                     params![task, dispatch, parent, execution],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
+                    |row| Ok((row.get(0)?, read_state(row, 1)?)),
                 )
                 .optional()
                 .map_err(io::Error::other);
@@ -84,7 +133,7 @@ impl RuntimeWorkStore {
             .get(task)
             .and_then(|entries| entries.get(&execution))
             .filter(|reply| reply.dispatch == dispatch && reply.parent == parent)
-            .map(|reply| (reply.subtask.clone(), reply.stopped)))
+            .map(|reply| (reply.subtask.clone(), reply.state)))
     }
 
     pub(crate) fn set_manager_reply(
@@ -93,13 +142,13 @@ impl RuntimeWorkStore {
         dispatch: &str,
         parent: i64,
         execution: i64,
-        value: Option<(&str, bool)>,
+        value: Option<(&str, ReplyState)>,
     ) -> io::Result<()> {
-        let reply = value.map(|(subtask, stopped)| Reply {
+        let reply = value.map(|(subtask, state)| Reply {
             dispatch: dispatch.to_owned(),
             parent,
             subtask: subtask.to_owned(),
-            stopped,
+            state,
         });
         if let Some(sqlite) = &self.sqlite {
             let store = sqlite
@@ -163,7 +212,13 @@ mod tests {
             .unwrap();
         for (id, subtask) in [(43, "first"), (44, "second")] {
             store
-                .set_manager_reply("manager", "dispatch", 42, id, Some((subtask, false)))
+                .set_manager_reply(
+                    "manager",
+                    "dispatch",
+                    42,
+                    id,
+                    Some((subtask, ReplyState::Accepted)),
+                )
                 .unwrap();
         }
         drop(store);
@@ -172,20 +227,42 @@ mod tests {
         let store = open();
         assert_eq!(
             store.manager_reply("manager", "dispatch", 42, 43).unwrap(),
-            Some(("first".into(), false))
+            Some(("first".into(), ReplyState::Accepted))
         );
         store
-            .set_manager_reply("manager", "dispatch", 42, 43, Some(("first", true)))
+            .set_manager_reply(
+                "manager",
+                "dispatch",
+                42,
+                43,
+                Some(("first", ReplyState::Stopped)),
+            )
             .unwrap();
         drop(store);
         let store = open();
+        assert_eq!(
+            store.manager_reply("manager", "dispatch", 42, 43).unwrap(),
+            Some(("first".into(), ReplyState::Stopped))
+        );
+        drop(store);
+
+        let export = root.path().join("export.json");
+        let restored = root.path().join("restored.sqlite");
+        TaskDatabase::open_migrated(&database)
+            .unwrap()
+            .unwrap()
+            .export_legacy(&export)
+            .unwrap();
+        drop(TaskDatabase::migrate_stopped(&restored, &export).unwrap());
+        let store = RuntimeWorkStore::open_device(export, &restored, false);
+        assert!(!store.uses_legacy_storage());
         let lookup = |id| store.manager_reply("manager", "dispatch", 42, id).unwrap();
-        assert_eq!(lookup(43), Some(("first".into(), true)));
-        assert_eq!(lookup(44), Some(("second".into(), false)));
+        assert_eq!(lookup(43), Some(("first".into(), ReplyState::Stopped)));
+        assert_eq!(lookup(44), Some(("second".into(), ReplyState::Accepted)));
         store
             .set_manager_reply("manager", "dispatch", 42, 44, None)
             .unwrap();
         assert_eq!(lookup(44), None);
-        assert_eq!(lookup(43), Some(("first".into(), true)));
+        assert_eq!(lookup(43), Some(("first".into(), ReplyState::Stopped)));
     }
 }
