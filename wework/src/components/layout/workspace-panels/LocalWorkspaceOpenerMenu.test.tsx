@@ -25,7 +25,9 @@ test('a pending catalog refresh keeps the current app usable and cannot reopen a
   )
   const trigger = screen.getByRole('button')
   await user.click(trigger)
-  const open = await screen.findByTestId('open-local-workspace-picker-button')
+  const open = await screen.findByRole('menuitem', {
+    name: i18n.t('common:workbench.open_workspace_location'),
+  })
   await user.keyboard('{ArrowDown}')
   await waitFor(() => expect(open).toHaveFocus())
   await user.keyboard('{ArrowRight}')
@@ -57,8 +59,14 @@ test('the remote IDE stays accessible while the local app catalog is refreshing'
     </WorkbenchPaneMenu>
   )
   await user.click(screen.getByRole('button'))
-  await user.click(await screen.findByTestId('open-workspace-location-label'))
-  const ide = await screen.findByTestId('open-code-server-titlebar-button')
+  await user.click(
+    await screen.findByRole('menuitem', {
+      name: i18n.t('common:workbench.open_workspace_location'),
+    })
+  )
+  const ide = await screen.findByRole('menuitem', {
+    name: i18n.t('common:workbench.open_project_ide'),
+  })
   expect(screen.queryByText('VS Code')).not.toBeInTheDocument()
   expect(onOpen).not.toHaveBeenCalled()
   await user.click(ide)

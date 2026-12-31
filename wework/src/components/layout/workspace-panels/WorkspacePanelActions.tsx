@@ -11,6 +11,7 @@ import {
   supportsRemoteSessions,
 } from '@/lib/device-capabilities'
 import { openExternalUrl } from '@/lib/external-links'
+import { getLocalRuntimeWorkspaceIdentity } from '@/lib/local-runtime-sidebar-identity'
 import {
   getActiveKeybinding,
   OPEN_TERMINAL_COMMAND,
@@ -84,12 +85,14 @@ export const WorkspacePaneMenu = memo(function WorkspacePaneMenu({
   const normalizedWorkspacePath = localWorkspacePath?.trim()
   const preferredOpener = usePreferredWorkspaceOpener(normalizedWorkspacePath)
   const openerDisplayPreferences = useWorkspaceOpenerDisplayPreferences()
+  // The local IPC inventory can identify a workspace before its device is listed.
+  const localOwner = device
+    ? device.device_type === 'local'
+    : workspaceTarget
+      ? Boolean(getLocalRuntimeWorkspaceIdentity(workspaceTarget))
+      : usesLocalProjectConfig(currentProject)
   const localWorkspaceEnabled = Boolean(
-    !remoteWorkspaceSession &&
-    normalizedWorkspacePath &&
-    isLocalTerminalAvailable() &&
-    (device?.device_type === 'local' ||
-      (!workspaceTarget && !device && usesLocalProjectConfig(currentProject)))
+    localOwner && !remoteWorkspaceSession && normalizedWorkspacePath && isLocalTerminalAvailable()
   )
 
   const openers = useLocalWorkspaceOpeners(localWorkspaceEnabled, t)
