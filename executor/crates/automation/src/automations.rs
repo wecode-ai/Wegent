@@ -39,6 +39,7 @@ pub struct AutomationStore {
     path: PathBuf,
     state: Arc<Mutex<AutomationState>>,
     scope: ScheduleScope,
+    opened_at: DateTime<Utc>,
 }
 
 #[derive(Clone, Copy)]
@@ -285,6 +286,11 @@ impl AutomationStore {
             scope: ScheduleScope::Personal,
             ..self.clone()
         }
+    }
+
+    /// Every run this process records is later than this.
+    pub fn opened_at(&self) -> DateTime<Utc> {
+        self.opened_at
     }
 
     fn permits(&self, automation: &Automation) -> bool {

@@ -331,10 +331,14 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn list_missed_schedules(&self, payload: Value) -> Result<Value, AppIpcError> {
-        let since = string_field(&payload, "since")
-            .and_then(|value| value.parse::<chrono::DateTime<Utc>>().ok())
-            .ok_or_else(|| AppIpcError::new("bad_request", "since is required"))?;
-        Ok(json!({ "items": self.automation_store.missed_since(since) }))
+        // A client without a read position starts from this launch, however late it asks.
+        let since = match string_field(&payload, "since") {
+            Some(value) => value
+                .parse::<chrono::DateTime<Utc>>()
+                .map_err(|_| AppIpcError::new("bad_request", "since must be a timestamp"))?,
+            None => self.automation_store.opened_at(),
+        };
+        Ok(json!({ "since": since, "items": self.automation_store.missed_since(since) }))
     }
 
     pub(super) fn start_automation_scheduler(&self) {

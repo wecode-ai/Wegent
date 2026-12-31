@@ -16,17 +16,8 @@ export interface MissedSchedulesNotice {
   recordedAt: string
 }
 
-const READ_AT_KEY = 'wework.missed-schedules:read-at'
-
 /** Schedules belong to this device, so every account and window shares one read position. */
-function readPosition(): string {
-  const saved = localStorage.getItem(READ_AT_KEY)
-  if (saved) return saved
-  // Runs skipped before this notice existed stay in the run history only.
-  const now = new Date().toISOString()
-  localStorage.setItem(READ_AT_KEY, now)
-  return now
-}
+const READ_AT_KEY = 'wework.missed-schedules:read-at'
 
 export function missedSchedulesCopy(
   t: TFunction<'common'>,
@@ -71,11 +62,14 @@ export function createMissedSchedulesSource() {
   async function refresh() {
     const request = ++generation
     try {
-      const { items } = await requestLocalExecutor<{ items: MissedSchedule[] }>(
-        'runtime.automation_runs.missed',
-        { since: readPosition() }
-      )
+      const saved = localStorage.getItem(READ_AT_KEY)
+      const { since, items } = await requestLocalExecutor<{
+        since: string
+        items: MissedSchedule[]
+      }>('runtime.automation_runs.missed', saved ? { since: saved } : {})
       if (request !== generation) return
+      // The first position is this launch: older skipped runs stay in the run history only.
+      if (!saved) localStorage.setItem(READ_AT_KEY, since)
       publish(items.length ? { schedules: items, recordedAt: items[0].recordedAt } : null)
     } catch (error) {
       console.warn('[Wework] Failed to load missed schedules', error)
@@ -114,9 +108,10 @@ export function createMissedSchedulesSource() {
     },
     markRead() {
       if (!snapshot) return
-      generation += 1
       localStorage.setItem(READ_AT_KEY, snapshot.recordedAt)
       publish(null)
+      // Replaces a pending request that used the old position but may hold a newer miss.
+      void refresh()
     },
   }
 }

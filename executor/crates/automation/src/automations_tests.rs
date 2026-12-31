@@ -999,6 +999,8 @@ fn missed_recurring_runs_are_reported_once_per_schedule_after_the_read_position(
     let second_reopened = reopened + chrono::Duration::hours(3);
     store.due(second_reopened).unwrap();
 
+    assert!(store.opened_at() <= started);
+    assert_eq!(store.missed_since(store.opened_at()).len(), 1);
     let missed = store.missed_since(started);
     assert_eq!(missed.len(), 1);
     assert_eq!(missed[0].automation_id, "report");
