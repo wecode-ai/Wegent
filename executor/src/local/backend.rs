@@ -1007,17 +1007,11 @@ fn normalize_local_task_request(request: &mut ExecutionRequest, config: &LocalBa
     {
         request.auth_token = Some(config.auth_token.clone());
     }
-    if personal_credentials
-        && request
-            .runtime_auth_token
-            .as_deref()
-            .unwrap_or("")
-            .trim()
-            .is_empty()
-        && !config.runtime_auth_token.trim().is_empty()
-    {
-        request.runtime_auth_token = Some(config.runtime_auth_token.clone());
-    }
+    crate::runtime_work::bind_runtime_token(
+        request,
+        config.authenticated_user_id,
+        &config.runtime_auth_token,
+    );
     if request.device_id.as_deref().unwrap_or("").trim().is_empty() {
         request.device_id = Some(config.device_id.clone());
     }

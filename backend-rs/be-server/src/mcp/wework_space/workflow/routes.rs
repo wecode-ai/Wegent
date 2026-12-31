@@ -27,6 +27,27 @@ pub(super) struct Command {
     execution: Option<crate::issue_assignment::Manager>,
 }
 
+fn signed_manager_dispatch(signed: Option<&crate::issue_assignment::Manager>, id: i64) -> bool {
+    signed.is_some_and(|s| s.execution == id && s.task == Some(0) && s.batch == Some(0))
+}
+
+#[test]
+fn only_the_bound_device_manager_can_use_the_dispatch_actor() {
+    let mut signed = crate::issue_assignment::Manager {
+        execution: 17,
+        task: Some(0),
+        batch: Some(0),
+    };
+    assert!(signed_manager_dispatch(Some(&signed), 17));
+    assert!(!signed_manager_dispatch(None, 17));
+    assert!(!signed_manager_dispatch(Some(&signed), 18));
+    signed.task = Some(1);
+    assert!(!signed_manager_dispatch(Some(&signed), 17));
+    signed.task = Some(0);
+    signed.batch = Some(1);
+    assert!(!signed_manager_dispatch(Some(&signed), 17));
+}
+
 fn normalize(body: &mut Value) -> Result<(), Error> {
     let map = body
         .as_object_mut()
@@ -233,8 +254,21 @@ pub(super) async fn authorize_http(
         .execution
         .as_ref()
         .filter(|signed| signed.execution != row.id);
+    let signed_dispatch = signed_manager_dispatch(cmd.execution.as_ref(), row.id);
+    // Match the actor selected at claim time only for this signed manager turn.
+    let expected_actor = if signed_dispatch {
+        let selection = wegent_project_coordination::project_execution::runtime_selection(&intent);
+        crate::background_jobs::project::runtime_rpc::dispatch_actor_for_routing(
+            &row,
+            context,
+            row.executor_owner_user_id,
+            selection["runner_routing"].is_object(),
+        )
+    } else {
+        row.executor_owner_user_id
+    };
     if row.agent_id != *agent
-        || (reply.is_none() && row.executor_owner_user_id != i64::from(user.id))
+        || (reply.is_none() && expected_actor != i64::from(user.id))
         || row.execution_environment == "wegent"
         || context["manager_agent_id"] != *agent
         || !robot::authority::authorized_on(board.lookup, tx, &row, issue)
@@ -319,9 +353,7 @@ pub(super) async fn authorize_http(
         live: matches!(row.status.as_str(), "claimed" | "running" | "completed"),
         device: Some(Box::new(DeviceManager {
             conversation_device,
-            signed_dispatch: cmd.execution.as_ref().is_some_and(|signed| {
-                signed.execution == row.id && signed.task == Some(0) && signed.batch == Some(0)
-            }),
+            signed_dispatch,
             dispatch: row,
             reply,
         })),

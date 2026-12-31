@@ -27,7 +27,16 @@ pub(crate) fn dispatch_actor(
     context: &Value,
     owner: i64,
 ) -> i64 {
-    if execution.routed() || context.get("project_coordination").is_some() {
+    dispatch_actor_for_routing(execution, context, owner, execution.routed())
+}
+
+pub(crate) fn dispatch_actor_for_routing(
+    execution: &wegent_project_coordination::project_execution::Execution,
+    context: &Value,
+    owner: i64,
+    routed: bool,
+) -> i64 {
+    if routed || context.get("project_coordination").is_some() {
         execution.assigner_user_id
     } else {
         owner

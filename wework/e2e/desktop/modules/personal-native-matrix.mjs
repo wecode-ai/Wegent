@@ -232,6 +232,7 @@ export function personalNativeMatrix({
           probe,
           observed: {},
         }
+        const settings = await rpc('runtime.stand_in.personal.get', { userId })
         const bots = [
           {
             id: 1,
@@ -274,7 +275,6 @@ export function personalNativeMatrix({
             },
           },
         }
-        const settings = await rpc('runtime.stand_in.personal.get', { userId })
         const role = {
           ...standInRoleFixture(settings.executionDeviceId, id),
           name: id,

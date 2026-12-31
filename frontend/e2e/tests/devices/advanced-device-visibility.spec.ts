@@ -15,6 +15,7 @@ type RegisterAck = {
   success?: boolean
   device_id?: string
   device_route_id?: string
+  server_time_ms?: number
   device_record_id?: number
   device_type?: string
   error?: string
@@ -68,6 +69,7 @@ async function registerDevice(
     expect(records[0].device_type).toBe('local')
     expect(acknowledgement).toEqual({
       success: true,
+      server_time_ms: expect.any(Number),
       device_id: deviceId,
       device_route_id: deviceId,
       device_record_id: records[0].id,

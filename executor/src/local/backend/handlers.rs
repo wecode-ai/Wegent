@@ -405,7 +405,14 @@ where
                         ) || (method == "runtime.tasks.send"
                             && payload.get("personalRuntimeContinuationUserId").is_some()));
                     let compiled = payload.get("compiledContinuation").is_some();
-                    let result = if role_result
+                    let result = if method == "runtime.plugin.active" {
+                        let active = super::socket_transport::inbound_socket_binding().is_some()
+                            && crate::plugin_account_auth::broker::runtime::active(
+                                &payload["payload"],
+                            )
+                            .unwrap_or(false);
+                        Ok(serde_json::json!({"active":active}))
+                    } else if role_result
                         || method == "runtime.a2a.turn"
                         || method == "runtime.codex.auth.replace"
                         || control

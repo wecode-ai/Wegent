@@ -287,13 +287,35 @@ impl RuntimeWorkRpcHandler {
         let Ok(owner) = self.connected_runtime_user(&connection).await else {
             return Ok(());
         };
+        // Handler gates are process-local. Take the outbox lease before reading
+        // a page so a second executor cannot POST or rekey the same snapshot.
+        let path = self.task_store_path.with_added_extension("receipts.lock");
+        let _lease = match crate::workspace_paths::metadata::lock_file(&path) {
+            Ok(lease) => lease,
+            Err(error) if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() => {
+                return Ok(());
+            }
+            Err(error) => return Err(AppIpcError::new("receipt_persistence", error.to_string())),
+        };
         self.queue_assignment_runtime_states(&connection.backend_url, owner, &store)?;
-        for (id, receipt) in store
+        let mut unavailable = std::collections::HashSet::new();
+        let page = store
             .due_assignment_receipts(&connection.backend_url, owner, &now.to_rfc3339(), &cutoff)
-            .map_err(settings_error)?
-        {
+            .map_err(settings_error)?;
+        for (id, receipt) in &page {
             if self.backend_connection_snapshot()?.as_ref() != Some(&connection) {
                 break;
+            }
+            // Another state on this already-read page may just have failed.
+            // Leave it durable for the next indexed fold into the retry slot.
+            let target = (
+                receipt["issueId"].as_str(),
+                receipt["assignmentId"].as_str(),
+                receipt["taskId"].as_str(),
+                receipt["deviceId"].as_str(),
+            );
+            if unavailable.contains(&target) {
+                continue;
             }
             let path = format!(
                 "/v1/loop-items/{}/assignments/{}/receipt",
@@ -305,18 +327,21 @@ impl RuntimeWorkRpcHandler {
                 "device_id":receipt["deviceId"], "task_id":receipt["taskId"], "dispatch":receipt["dispatch"],
             }))).await {
                 Ok(response) if response.status().is_success() || response.status() == reqwest::StatusCode::CONFLICT => {
-                    self.log_stand_in_receipt(&receipt, "completed", json!({"status":response.status().as_u16()}));
-                    store.complete_assignment_receipt(&id, &receipt).map_err(settings_error)?;
+                    self.log_stand_in_receipt(receipt, "completed", json!({"status":response.status().as_u16()}));
+                    store.complete_assignment_receipt(id, receipt).map_err(settings_error)?;
                 }
                 Ok(response) => {
                     let status = response.status().as_u16();
                     let failure = receipt_failure_reason(response.json::<Value>().await.ok().as_ref());
-                    defer_receipt(&store, &id, &receipt, now)?;
-                    self.log_stand_in_receipt(&receipt, "http_failed", json!({"status":status,"failure":failure}));
+                    if status == 404 {
+                        unavailable.insert(target);
+                    }
+                    defer_receipt(&store, id, receipt, now, status == 404)?;
+                    self.log_stand_in_receipt(receipt, "http_failed", json!({"status":status,"failure":failure}));
                 }
                 Err(error) => {
-                    defer_receipt(&store, &id, &receipt, now)?;
-                    self.log_stand_in_receipt(&receipt, "request_failed", json!({"errorCode":error.code}));
+                    defer_receipt(&store, id, receipt, now, false)?;
+                    self.log_stand_in_receipt(receipt, "request_failed", json!({"errorCode":error.code}));
                 }
             }
         }
@@ -342,6 +367,7 @@ fn defer_receipt(
     id: &str,
     receipt: &Value,
     now: chrono::DateTime<chrono::Utc>,
+    missing: bool,
 ) -> Result<(), AppIpcError> {
     let attempts = receipt["retryCount"]
         .as_u64()
@@ -354,6 +380,7 @@ fn defer_receipt(
             attempts.saturating_add(1),
             // A slow page or a queued flush may have consumed the entire delay.
             &(now.max(chrono::Utc::now()) + chrono::Duration::seconds(delay)).to_rfc3339(),
+            missing,
         )
         .map_err(settings_error)
 }
@@ -659,11 +686,14 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let status = Arc::new(AtomicU16::new(failure_status));
         let writes = Arc::new(AtomicUsize::new(0));
+        let received = Arc::new(Mutex::new(Value::Null));
+        let output = received.clone();
         let response_status = status.clone();
         let count = writes.clone();
         let router = Router::new().route(
             "/api/v1/loop-items/issue/assignments/one/receipt",
-            post(move || {
+            post(move |Json(body): Json<Value>| {
+                *output.lock().unwrap() = body;
                 count.fetch_add(1, Ordering::SeqCst);
                 let code = response_status.load(Ordering::SeqCst);
                 async move { axum::http::StatusCode::from_u16(code).unwrap() }
@@ -698,12 +728,36 @@ mod tests {
             .as_mut()
             .unwrap()
             .authenticated_user_id = Some(7);
+        if failure_status == 404 {
+            let lease = crate::workspace_paths::metadata::lock_file(
+                &handler
+                    .task_store_path
+                    .with_added_extension("receipts.lock"),
+            )
+            .unwrap();
+            make_handler(7).flush_assignment_receipts().await.unwrap();
+            assert_eq!(
+                writes.load(Ordering::SeqCst),
+                0,
+                "another executor owns this outbox"
+            );
+            drop(lease);
+            let mut queued = receipt.clone();
+            queued["dispatch"] = json!({"state":"queued","observedAt":"2026-12-27T00:00:00Z"});
+            store.queue_assignment_receipt(&queued).unwrap();
+        }
         let before_post = chrono::Utc::now();
         // Simulate a flush that started before the HTTP failure was observed.
         handler
             .flush_assignment_receipts_at(chrono::Utc::now() - chrono::Duration::minutes(1))
             .await
             .unwrap();
+        assert_eq!(
+            writes.load(Ordering::SeqCst),
+            1,
+            "only one POST to a missing target per page"
+        );
+        handler.flush_assignment_receipts().await.unwrap();
         let pending = store.pending_assignment_receipts().unwrap();
         assert_eq!(pending.len(), 1);
         let retry_at = pending[0].1["nextAttemptAt"]
@@ -716,6 +770,11 @@ mod tests {
         let restarted = make_handler(7);
         receipt["dispatch"]["observedAt"] = json!("2026-12-27T00:00:02Z");
         store.queue_assignment_receipt(&receipt).unwrap();
+        if failure_status == 404 {
+            receipt["dispatch"] = json!({"state":"failed","reasonCode":"runtime_failed",
+                "observedAt":"2026-12-27T00:00:03Z"});
+            store.queue_assignment_receipt(&receipt).unwrap();
+        }
         status.store(200, Ordering::SeqCst);
         restarted.flush_assignment_receipts().await.unwrap();
         assert_eq!(
@@ -739,6 +798,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(writes.load(Ordering::SeqCst), 2);
+        assert_eq!(received.lock().unwrap()["dispatch"], receipt["dispatch"]);
         assert!(restarted.local_task_links(true).is_empty());
         store.queue_assignment_receipt(&receipt).unwrap();
         status.store(409, Ordering::SeqCst);

@@ -151,7 +151,12 @@ where
                             ),
                         ],
                     ));
-                    sleep(delay).await;
+                    if authentication {
+                        crate::plugin_account_auth::broker::runtime::authentication_cooldown(delay)
+                            .await;
+                    } else {
+                        sleep(delay).await;
+                    }
                 }
             }
         }
@@ -307,6 +312,7 @@ where
             *slot = Some(registration);
         }
         self.connection_status.store(true, Ordering::Release);
+        crate::plugin_account_auth::broker::runtime::reconnected();
         self.notify_backend_status_changed();
         crate::plugin_account_auth::broker::request_reconcile(None);
         self.connector_sync_trigger.notify_one();

@@ -42,6 +42,8 @@ if [[ "$RUNNER_OS" != macOS || "$MACOS_EXECUTOR" == true ]]; then
     run_platform_tests app::windows_plugin_recovery_tests::named_pipe_health_responds_while_plugin_recovery_is_pending --exact
   fi
   run_platform_tests \
+    plugin_account_auth::broker::runtime::tests \
+    plugin_python::tests::legacy_knowledge_checks_the_bytes_it_executes \
     runtime_work::local_connector_auth::tests \
     runtime_work::git_connections::tests::hosting_cli_uses_path_shims_without_shell_interpolation \
     runtime_work::store::tests::atomic_write \
