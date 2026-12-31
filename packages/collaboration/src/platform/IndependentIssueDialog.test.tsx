@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { queryByTestId as find } from '../test/setupTestRoot'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
@@ -158,7 +159,6 @@ it.each(['plain', 'share', 'remembered', 'attachment'] as const)(
     const savePreference = vi.fn()
     const host = document.body.appendChild(document.createElement('div'))
     const root = createRoot(host)
-    const find = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`)
     const editField = (id: string, value: string) => {
       const element = find(id)
       if (!(element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement))
@@ -385,7 +385,6 @@ it('ignores a late project grant after switching to a project without that agent
   )
   const host = document.body.appendChild(document.createElement('div'))
   const root = createRoot(host)
-  const find = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`)
   const project = (id: string) => ({
     id,
     name: `Project ${id}`,
@@ -600,7 +599,6 @@ it('waits for project scope and ignores a late team roster after unlinking the d
   )
   const host = document.body.appendChild(document.createElement('div'))
   const root = createRoot(host)
-  const find = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`)
   const click = (id: string) => act(async () => find(id)!.click())
   const projects = Promise.withResolvers<unknown>()
   const roster = Promise.withResolvers<unknown>()

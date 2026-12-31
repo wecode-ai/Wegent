@@ -3,15 +3,6 @@ import { createComposerCatalogResource } from './composerCatalogResource'
 import { createComposerCatalogStore } from './createComposerCatalogStore'
 
 type App = { id: string; name: string }
-function deferred<T>() {
-  let resolve!: (value: T) => void
-  let reject!: (error: unknown) => void
-  const promise = new Promise<T>((accept, refuse) => {
-    resolve = accept
-    reject = refuse
-  })
-  return { promise, resolve, reject }
-}
 function fixture() {
   const store = createComposerCatalogStore<App>()
   const skills = vi.fn<() => Promise<string[]>>().mockResolvedValue(['review'])
@@ -40,7 +31,7 @@ test('subscribes to cached metadata without reading unopened catalogs', () => {
 
 test('publishes skill failures independently of a pending app catalog', async () => {
   const f = fixture(),
-    pending = deferred<App[]>()
+    pending = Promise.withResolvers<App[]>()
   f.skills.mockRejectedValue(new Error('Skills offline'))
   f.apps.mockReturnValue(pending.promise)
   const stop = f.resource.subscribe(vi.fn())
@@ -82,8 +73,8 @@ test('reads newly installed skills when reopening the menu and reuses the app ca
 
 test('ignores both superseded app and skill responses after a forced refresh', async () => {
   const f = fixture(),
-    oldApps = deferred<App[]>(),
-    oldSkills = deferred<string[]>()
+    oldApps = Promise.withResolvers<App[]>(),
+    oldSkills = Promise.withResolvers<string[]>()
   f.apps.mockReturnValueOnce(oldApps.promise)
   f.skills.mockReturnValueOnce(oldSkills.promise)
   const stop = f.resource.subscribe(vi.fn())
@@ -126,7 +117,7 @@ test('preserves same-source app metadata on failure and makes empty success auth
 
 test('does not resurrect removed apps after an authoritative store update', async () => {
   const f = fixture(),
-    pending = deferred<App[]>()
+    pending = Promise.withResolvers<App[]>()
   f.apps.mockReturnValue(pending.promise)
   const stop = f.resource.subscribe(vi.fn())
   f.resource.loadLocalMentions()
@@ -161,8 +152,8 @@ test('invalidates skills without fetching them while their menu is closed', asyn
 
 test('does not publish late reads to the host store after the composer detaches', async () => {
   const f = fixture(),
-    pending = deferred<App[]>(),
-    pendingSkills = deferred<string[]>()
+    pending = Promise.withResolvers<App[]>(),
+    pendingSkills = Promise.withResolvers<string[]>()
   f.apps.mockReturnValue(pending.promise)
   f.skills.mockReturnValue(pendingSkills.promise)
   const stop = f.resource.subscribe(vi.fn())

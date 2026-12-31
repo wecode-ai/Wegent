@@ -42,24 +42,19 @@ jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: mockPush }),
 }))
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => {
-      const translations: Record<string, string> = {
-        'mobile_composer.workspace': '仓库 / 分支',
-        'mobile_composer.not_selected': '未选择',
-        'common:repos.repository': '选择仓库',
-        'common:repos.branch': '选择分支',
-        'common:repos.no_workspace_needed': '无需仓库',
-        'common:branches.search_repository': '搜索仓库...',
-        'common:branches.search_branch': '搜索分支...',
-        'common:branches.default': '(默认)',
-        'common:branches.loading': '加载分支中...',
-      }
-      return translations[key] ?? key
-    },
-  }),
-}))
+jest.mock('@/hooks/useTranslation', () =>
+  jest.requireActual('@/test/translations').translatedLabels({
+    'mobile_composer.workspace': '仓库 / 分支',
+    'mobile_composer.not_selected': '未选择',
+    'common:repos.repository': '选择仓库',
+    'common:repos.branch': '选择分支',
+    'common:repos.no_workspace_needed': '无需仓库',
+    'common:branches.search_repository': '搜索仓库...',
+    'common:branches.search_branch': '搜索分支...',
+    'common:branches.default': '(默认)',
+    'common:branches.loading': '加载分支中...',
+  })
+)
 
 jest.mock('@/apis/github', () => ({
   githubApis: {
@@ -68,9 +63,7 @@ jest.mock('@/apis/github', () => ({
   },
 }))
 
-jest.mock('@/hooks/use-toast', () => ({
-  useToast: () => ({ toast: jest.fn() }),
-}))
+jest.mock('@/hooks/use-toast')
 
 jest.mock('@/features/tasks/components/selector/RepositorySelectorFooter', () => ({
   RepositorySelectorFooter: () => <div data-testid="repository-selector-footer" />,

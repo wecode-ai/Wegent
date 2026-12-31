@@ -623,10 +623,7 @@ describe('scoped template store', () => {
 
   it('waits for synchronization before deleting the assigned server id', async () => {
     const backend = remote()
-    let release!: () => void
-    const held = new Promise<void>(resolve => {
-      release = resolve
-    })
+    const { promise: held, resolve: release } = Promise.withResolvers<void>()
     vi.mocked(backend.save).mockImplementationOnce(async document => {
       await held
       return {
@@ -772,10 +769,7 @@ describe('scoped template store', () => {
 
   it('drains drafts saved while another synchronization is in progress', async () => {
     const backend = remote()
-    let release!: () => void
-    const held = new Promise<void>(resolve => {
-      release = resolve
-    })
+    const { promise: held, resolve: release } = Promise.withResolvers<void>()
     vi.mocked(backend.save).mockImplementationOnce(async document => {
       await held
       return {
@@ -874,10 +868,7 @@ describe('scoped template store', () => {
       await initial.save(personal('dispatch'), 7)
       await initial.save(personal('removed'), 7)
       const backend = remote()
-      let release!: () => void
-      const held = new Promise<void>(resolve => {
-        release = resolve
-      })
+      const { promise: held, resolve: release } = Promise.withResolvers<void>()
       vi.mocked(backend.save).mockImplementationOnce(async document => {
         await held
         if (result === 'expired') throw new Error('HTTP 401')

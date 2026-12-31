@@ -1,3 +1,4 @@
+import { queryByTestId } from '../test/setupTestRoot'
 import { sdkSelectValue } from '../test/selectControl'
 import { BrowserIssueExecution } from './BrowserIssueExecution'
 // @vitest-environment jsdom
@@ -169,7 +170,7 @@ describe('browser main comment with the PC execution pipeline', () => {
     onMessages.mockClear()
     onTaskUpdated.mockClear()
   })
-  const element = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`)!
+  const element = (id: string) => queryByTestId(id)!
   const input = () => element('collaboration-issue-comment') as HTMLElement & { value: string }
   async function mount(
     members: {
@@ -435,8 +436,8 @@ describe('browser main comment with the PC execution pipeline', () => {
     await mount()
     await click('collaboration-comment-settings-toggle')
     await click('permission-mode-menu-button')
-    expect(document.querySelector('[data-testid="command-approval-manual"]')).not.toBeNull()
-    expect(document.querySelector('[data-testid="command-approval-automatic"]')).not.toBeNull()
-    expect(document.querySelector('[data-testid="command-approval-ai"]')).toBeNull()
+    expect(queryByTestId('command-approval-manual')).not.toBeNull()
+    expect(queryByTestId('command-approval-automatic')).not.toBeNull()
+    expect(queryByTestId('command-approval-ai')).toBeNull()
   })
 })

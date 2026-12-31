@@ -16,16 +16,11 @@ import { mergeTaskMentionTasks } from '@/features/tasks/components/chat/taskMent
 import { taskApis } from '@/apis/tasks'
 import type { ProjectTask, Task, Team } from '@/types/api'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-    i18n: { language: 'en' },
-  }),
-}))
+jest.mock('@/hooks/useTranslation', () =>
+  jest.requireActual('@/test/translations').languageKeys('en')
+)
 
-jest.mock('@/features/layout/hooks/useMediaQuery', () => ({
-  useIsMobile: () => false,
-}))
+jest.mock('@/features/layout/hooks/useMediaQuery')
 
 jest.mock('@/features/common/UserContext', () => ({
   useUser: () => ({

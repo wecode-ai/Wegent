@@ -34,15 +34,11 @@ jest.mock('@/features/resource-library/components/MarketplaceTagSelector', () =>
 }))
 
 const toastMock = jest.fn()
-const tMock = (key: string) => key
-
 jest.mock('@/hooks/use-toast', () => ({
   useToast: () => ({ toast: toastMock }),
 }))
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: tMock }),
-}))
+jest.mock('@/hooks/useTranslation', () => jest.requireActual('@/test/translations').stableKeys)
 
 const mockedAdminApis = adminApis as jest.Mocked<typeof adminApis>
 describe('MarketplaceManagement', () => {

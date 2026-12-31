@@ -67,12 +67,7 @@ jest.mock('@dnd-kit/core', () => ({
   }),
 }))
 
-jest.mock('@/components/ui/tooltip', () => ({
-  Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  TooltipContent: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  TooltipProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  TooltipTrigger: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}))
+jest.mock('@/components/ui/tooltip')
 
 jest.mock('@/features/tasks/components/sidebar/TaskMenu', () => ({
   __esModule: true,

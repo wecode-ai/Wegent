@@ -12,7 +12,7 @@ type FixtureProject = Omit<RuntimeProjectWork, 'project'> & {
 
 type FixtureWork = Omit<RuntimeWorkListResponse, 'projects'> & { projects: FixtureProject[] }
 
-type ProjectOptions = Partial<Pick<FixtureProject, 'project' | 'totalTasks'>> & {
+export type ProjectOptions = Partial<Pick<FixtureProject, 'project' | 'totalTasks'>> & {
   workspace?: Partial<RuntimeDeviceWorkspace>
 }
 
@@ -318,7 +318,10 @@ export function remoteTaskWork(): RuntimeWorkListResponse {
   }
 }
 
-export function createRemoteProjectRuntimeWork(name: string): RuntimeWorkListResponse {
+export function createRemoteProjectRuntimeWork(
+  name: string,
+  workspace: Partial<RuntimeDeviceWorkspace> = { mapped: true }
+): RuntimeWorkListResponse {
   return {
     projects: [
       {
@@ -339,9 +342,9 @@ export function createRemoteProjectRuntimeWork(name: string): RuntimeWorkListRes
             remoteHostId: 'remote-device',
             workspacePath: '/srv/project-alpha',
             workspaceSource: 'remote',
-            mapped: true,
             available: true,
             tasks: [],
+            ...workspace,
           },
         ],
         totalTasks: 0,

@@ -93,10 +93,8 @@ it('reports explicit execution artifact failures while retaining data and indepe
 
     // A newer background read supersedes the explicit read. Its actual failure
     // must be observed, even when the older request later succeeds.
-    let finishOlder!: (rows: SharedIssueDetailTaskBinding[]) => void
-    const older = new Promise<SharedIssueDetailTaskBinding[]>(resolve => {
-      finishOlder = resolve
-    })
+    const { promise: older, resolve: finishOlder } =
+      Promise.withResolvers<SharedIssueDetailTaskBinding[]>()
     listTasks
       .mockReturnValueOnce(older)
       .mockRejectedValueOnce(new Error('Latest binding unavailable'))
@@ -111,10 +109,8 @@ it('reports explicit execution artifact failures while retaining data and indepe
     expect(collections.tasks).toEqual([newerBinding])
 
     // Conversely, a failed obsolete read does not invalidate a successful replacement.
-    let failOlder!: (cause: Error) => void
-    const obsolete = new Promise<SharedIssueDetailTaskBinding[]>((_, reject) => {
-      failOlder = reject
-    })
+    const { promise: obsolete, reject: failOlder } =
+      Promise.withResolvers<SharedIssueDetailTaskBinding[]>()
     listTasks.mockReturnValueOnce(obsolete).mockResolvedValueOnce([binding])
     await act(async () => {
       const refresh = collections.refreshExecutionArtifacts(true)
@@ -126,10 +122,8 @@ it('reports explicit execution artifact failures while retaining data and indepe
 
     // Replacing a binding read after its first result settled must still be
     // observed while the paired delivery read is outstanding.
-    let finishDelivery!: (rows: SharedIssueDetailDelivery[]) => void
-    const oldDelivery = new Promise<SharedIssueDetailDelivery[]>(resolve => {
-      finishDelivery = resolve
-    })
+    const { promise: oldDelivery, resolve: finishDelivery } =
+      Promise.withResolvers<SharedIssueDetailDelivery[]>()
     listTasks
       .mockResolvedValueOnce([newerBinding])
       .mockRejectedValueOnce(new Error('Replacement failed'))
@@ -146,10 +140,8 @@ it('reports explicit execution artifact failures while retaining data and indepe
     expect(collections.tasks).toEqual([newerBinding])
     expect(collections.deliveries).toEqual([newerDelivery])
 
-    let finishFirst!: (rows: SharedIssueDetailTaskBinding[]) => void
-    const first = new Promise<SharedIssueDetailTaskBinding[]>(resolve => {
-      finishFirst = resolve
-    })
+    const { promise: first, resolve: finishFirst } =
+      Promise.withResolvers<SharedIssueDetailTaskBinding[]>()
     listTasks.mockReturnValueOnce(first).mockResolvedValueOnce([binding])
     await act(async () => {
       const earlier = collections.refreshExecutionArtifacts(true)

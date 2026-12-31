@@ -66,10 +66,7 @@ it('preserves a choice on refresh failure and revalidates it when usable devices
 })
 
 it('does not auto-select an environment after detaching its pending catalog', async () => {
-  let resolve!: (value: CollaborationExecutionEnvironment[]) => void
-  const pending = new Promise<CollaborationExecutionEnvironment[]>(done => {
-    resolve = done
-  })
+  const { promise: pending, resolve } = Promise.withResolvers<CollaborationExecutionEnvironment[]>()
   const resource = createTemplateProjectEnvironmentResource(
     { renderDialog: () => null, listTemplateAgentEnvironments: () => pending },
     project

@@ -47,9 +47,7 @@ jest.mock('@/features/settings/components/skills/SkillUploadModal', () => ({
     ) : null,
 }))
 
-jest.mock('@/hooks/use-toast', () => ({
-  useToast: () => ({ toast: jest.fn() }),
-}))
+jest.mock('@/hooks/use-toast')
 
 jest.mock('@/hooks/useTranslation', () => ({
   useTranslation: () => ({

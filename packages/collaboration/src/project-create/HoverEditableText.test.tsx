@@ -14,17 +14,15 @@ it.each([
   'restores an explicit $key exit from multiline=$multiline without leaving the dialog',
   async ({ multiline, key }) => {
     const parentKeyDown = vi.fn()
-    await act(async () =>
-      view.root.render(
-        <section onKeyDown={parentKeyDown}>
-          <HoverEditableText
-            value="Draft"
-            ariaLabel="Edit draft"
-            multiline={multiline}
-            onChange={vi.fn()}
-          />
-        </section>
-      )
+    await view.render(
+      <section onKeyDown={parentKeyDown}>
+        <HoverEditableText
+          value="Draft"
+          ariaLabel="Edit draft"
+          multiline={multiline}
+          onChange={vi.fn()}
+        />
+      </section>
     )
     await act(async () => view.container.querySelector('button')!.click())
     const editor = view.container.querySelector('input, textarea')!
@@ -45,13 +43,11 @@ it.each([
 )
 
 it('preserves multiline Enter and lets blur move focus to the next control', async () => {
-  await act(async () =>
-    view.root.render(
-      <>
-        <HoverEditableText value="Draft" ariaLabel="Edit draft" onChange={vi.fn()} />
-        <button data-testid="next">Next</button>
-      </>
-    )
+  await view.render(
+    <>
+      <HoverEditableText value="Draft" ariaLabel="Edit draft" onChange={vi.fn()} />
+      <button data-testid="next">Next</button>
+    </>
   )
   await act(async () => view.container.querySelector('button')!.click())
   const editor = view.container.querySelector('textarea')!
@@ -65,26 +61,24 @@ it('preserves multiline Enter and lets blur move focus to the next control', asy
   })
   expect(enter.defaultPrevented).toBe(false)
   expect(document.activeElement).toBe(editor)
-  const next = view.container.querySelector<HTMLButtonElement>('[data-testid="next"]')!
+  const next = view.queryByTestId<HTMLButtonElement>('next')!
   await act(async () => next.focus())
   expect(view.container.querySelector('textarea')).toBeNull()
   expect(document.activeElement).toBe(next)
 })
 
 it('uses a native button to activate the editable title and focuses its input', async () => {
-  await act(async () =>
-    view.root.render(
-      <HoverEditableText
-        value="Draft"
-        ariaLabel="Edit draft"
-        testId="group-name"
-        activateOnTextClick
-        multiline={false}
-        onChange={vi.fn()}
-      />
-    )
+  await view.render(
+    <HoverEditableText
+      value="Draft"
+      ariaLabel="Edit draft"
+      testId="group-name"
+      activateOnTextClick
+      multiline={false}
+      onChange={vi.fn()}
+    />
   )
-  const title = view.container.querySelector('[data-testid="group-name"]')
+  const title = view.queryByTestId('group-name')
   expect(title).toBeInstanceOf(HTMLButtonElement)
   expect(title).toHaveProperty('type', 'button')
   await act(async () => (title as HTMLButtonElement).click())
@@ -94,9 +88,7 @@ it('uses a native button to activate the editable title and focuses its input', 
 it.each([false, true])(
   'keeps editing through a focusout with no destination only when the document lost focus (%s)',
   async documentFocused => {
-    await act(async () =>
-      view.root.render(<HoverEditableText value="Draft" ariaLabel="Edit draft" onChange={vi.fn()} />)
-    )
+    await view.render(<HoverEditableText value="Draft" ariaLabel="Edit draft" onChange={vi.fn()} />)
     await act(async () => view.container.querySelector('button')!.click())
     const editor = view.container.querySelector('textarea')!
     const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(documentFocused)

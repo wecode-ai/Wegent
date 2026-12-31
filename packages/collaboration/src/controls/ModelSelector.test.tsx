@@ -6,7 +6,7 @@ import type { CodexOfficialModel } from '@wegent/chat-core/codex-official-models
 import type { ModelOptions, UnifiedModel } from '@wegent/chat-core/models'
 import { codexRuntimeModels } from '@wegent/chat-core/runtime-model-catalog'
 import { act, useState } from 'react'
-import { setupTestRoot } from '../test/setupTestRoot'
+import { setupTestRoot, queryByTestId, getByTestId as element } from '../test/setupTestRoot'
 import { describe, expect, it, vi } from 'vitest'
 import { createCollaborationTranslator } from '../i18n'
 import { CollaborationTheme } from '../theme'
@@ -25,11 +25,6 @@ const cloudDeepseekModel: UnifiedModel = {
 
 const view = setupTestRoot()
 
-function element(id: string) {
-  const target = document.querySelector<HTMLElement>(`[data-testid="${id}"]`)
-  if (!target) throw new Error(`Missing control ${id}`)
-  return target
-}
 
 function officialModel(modelId: string, isDefault = false): CodexOfficialModel {
   return {
@@ -54,27 +49,25 @@ describe('model controls without a desktop host', () => {
     const onSelectModel = vi.fn()
     const onOpenChange = vi.fn()
     const render = (disabled: boolean) =>
-      act(() =>
-        view.root.render(
-          <ModelSelector
-            translate={translate}
-            isMobile={isMobile}
-            models={[cloudDeepseekModel]}
-            selectedModel={null}
-            selectedModelOptions={{}}
-            field={{ value: '', getValue: model => model.name }}
-            disabled={disabled}
-            onOpenChange={onOpenChange}
-            onOpenModelSettings={vi.fn()}
-            onSelectModel={onSelectModel}
-          />
-        )
+      view.renderSync(
+        <ModelSelector
+          translate={translate}
+          isMobile={isMobile}
+          models={[cloudDeepseekModel]}
+          selectedModel={null}
+          selectedModelOptions={{}}
+          field={{ value: '', getValue: model => model.name }}
+          disabled={disabled}
+          onOpenChange={onOpenChange}
+          onOpenModelSettings={vi.fn()}
+          onSelectModel={onSelectModel}
+        />
       )
     render(false)
     act(() => element('model-selector-button').click())
     expect(element('model-selector-menu')).toBeTruthy()
     render(true)
-    expect(document.querySelector('[data-testid="model-selector-menu"]')).toBeNull()
+    expect(queryByTestId('model-selector-menu')).toBeNull()
     expect(onOpenChange).toHaveBeenLastCalledWith(false, 'dismiss')
     render(false)
     expect(element('model-selector-button').getAttribute('aria-expanded')).toBe('false')
@@ -84,20 +77,18 @@ describe('model controls without a desktop host', () => {
   it('keeps an open model list when reasoning arrives with the catalog', () => {
     const models = codexRuntimeModels([officialModel('gpt-6.1-sol', true)], null, true)
     const render = (ready: boolean) =>
-      act(() =>
-        view.root.render(
-          <ModelSelector
-            translate={translate}
-            isMobile={false}
-            models={ready ? models : []}
-            selectedModel={ready ? models[0] : null}
-            selectedModelOptions={{ reasoning: 'medium' }}
-            disabled={false}
-            onSelectModel={vi.fn()}
-            onSelectModelOption={vi.fn()}
-            onOpenModelSettings={vi.fn()}
-          />
-        )
+      view.renderSync(
+        <ModelSelector
+          translate={translate}
+          isMobile={false}
+          models={ready ? models : []}
+          selectedModel={ready ? models[0] : null}
+          selectedModelOptions={{ reasoning: 'medium' }}
+          disabled={false}
+          onSelectModel={vi.fn()}
+          onSelectModelOption={vi.fn()}
+          onOpenModelSettings={vi.fn()}
+        />
       )
     render(false)
     act(() => element('model-selector-button').click())
@@ -118,20 +109,18 @@ describe('model controls without a desktop host', () => {
       null,
       true
     )
-    act(() =>
-      view.root.render(
-        <ModelSelector
-          translate={translate}
-          isMobile={false}
-          models={models}
-          selectedModel={models[0]}
-          selectedModelOptions={{ reasoning: 'medium' }}
-          disabled={false}
-          onSelectModel={vi.fn()}
-          onSelectModelOption={vi.fn()}
-          onOpenModelSettings={vi.fn()}
-        />
-      )
+    view.renderSync(
+      <ModelSelector
+        translate={translate}
+        isMobile={false}
+        models={models}
+        selectedModel={models[0]}
+        selectedModelOptions={{ reasoning: 'medium' }}
+        disabled={false}
+        onSelectModel={vi.fn()}
+        onSelectModelOption={vi.fn()}
+        onOpenModelSettings={vi.fn()}
+      />
     )
     act(() => {
       element('model-selector-button').focus()
@@ -161,7 +150,7 @@ describe('model controls without a desktop host', () => {
     act(() => options.at(-1)!.focus())
     expect(options.filter(option => option.tabIndex === 0)).toEqual([selected])
     press('Escape')
-    expect(document.querySelector('[data-testid="model-selector-menu"]')).toBeNull()
+    expect(queryByTestId('model-selector-menu')).toBeNull()
     await vi.waitFor(() => expect(document.activeElement).toBe(element('model-selector-button')))
   })
 
@@ -173,21 +162,19 @@ describe('model controls without a desktop host', () => {
       const atomic = vi.fn(() => false)
       const selectModel = vi.fn()
       const selectOption = vi.fn()
-      act(() =>
-        view.root.render(
-          <ModelSelector
-            translate={translate}
-            isMobile={false}
-            models={models}
-            selectedModel={selected}
-            selectedModelOptions={{ reasoning: 'medium' }}
-            disabled={false}
-            onSelectModel={selectModel}
-            onSelectModelAndOptions={atomic}
-            onSelectModelOption={selectOption}
-            onOpenModelSettings={vi.fn()}
-          />
-        )
+      view.renderSync(
+        <ModelSelector
+          translate={translate}
+          isMobile={false}
+          models={models}
+          selectedModel={selected}
+          selectedModelOptions={{ reasoning: 'medium' }}
+          disabled={false}
+          onSelectModel={selectModel}
+          onSelectModelAndOptions={atomic}
+          onSelectModelOption={selectOption}
+          onOpenModelSettings={vi.fn()}
+        />
       )
       act(() => element('model-selector-button').click())
       act(() => element('model-advanced-toggle').click())
@@ -241,15 +228,15 @@ describe('model controls without a desktop host', () => {
         </>
       )
     }
-    act(() => view.root.render(<Harness />))
+    view.renderSync(<Harness />)
     expect(element('model-selector-button').textContent).toBe('选择模型')
     act(() => element('model-selector-button').click())
     expect(element('model-selector-menu').getAttribute('data-panel')).toBe('advanced')
     expect(element('model-selector-button').textContent).toBe('选择模型')
-    expect(document.querySelector('[data-testid="model-simple-header"]')).toBeNull()
-    expect(document.querySelector('[data-testid="model-selection-mode"]')).toBeNull()
-    expect(document.querySelector('[data-testid="model-slider-description"]')).toBeNull()
-    expect(document.querySelector('[data-testid="model-control-reasoning-track"]')).toBeNull()
+    expect(queryByTestId('model-simple-header')).toBeNull()
+    expect(queryByTestId('model-selection-mode')).toBeNull()
+    expect(queryByTestId('model-slider-description')).toBeNull()
+    expect(queryByTestId('model-control-reasoning-track')).toBeNull()
     expect(element('model-option-default').getAttribute('aria-checked')).toBe('false')
     expect(element('model-option-gpt-6.1-sol').getAttribute('aria-checked')).toBe('false')
 
@@ -315,7 +302,7 @@ describe('model controls without a desktop host', () => {
           </>
         )
       }
-      act(() => view.root.render(<Harness />))
+      view.renderSync(<Harness />)
       act(() => element('model-selector-button').click())
       expect(element('model-selection-mode').textContent).toBe(t('workbench.model_recommended_set'))
       expect(element('model-slider-description').textContent).toBe(
@@ -371,28 +358,24 @@ describe('model controls without a desktop host', () => {
       )
       const savedModel = models.find(model => model.modelId === modelId)!
       const onSelectModelAndOptions = vi.fn()
-      act(() =>
-        view.root.render(
-          <ModelSelector
-            translate={translate}
-            isMobile={false}
-            models={models}
-            selectedModel={savedModel}
-            selectedModelOptions={{ reasoning, ...(modelSelection && { modelSelection }) }}
-            disabled={false}
-            onSelectModel={vi.fn()}
-            onOpenModelSettings={vi.fn()}
-            onSelectModelAndOptions={onSelectModelAndOptions}
-            onSelectModelOption={vi.fn()}
-          />
-        )
+      view.renderSync(
+        <ModelSelector
+          translate={translate}
+          isMobile={false}
+          models={models}
+          selectedModel={savedModel}
+          selectedModelOptions={{ reasoning, ...(modelSelection && { modelSelection }) }}
+          disabled={false}
+          onSelectModel={vi.fn()}
+          onOpenModelSettings={vi.fn()}
+          onSelectModelAndOptions={onSelectModelAndOptions}
+          onSelectModelOption={vi.fn()}
+        />
       )
       act(() => element('model-selector-button').click())
 
       expect(element('model-simple-name').textContent).toBe(savedModel.displayName)
-      expect(
-        document.querySelector('[data-testid="model-selection-mode"]')?.textContent ?? null
-      ).toBe(expectedLabel)
+      expect(queryByTestId('model-selection-mode')?.textContent ?? null).toBe(expectedLabel)
       expect(onSelectModelAndOptions).not.toHaveBeenCalled()
 
       if (expectedLabel) {
@@ -426,21 +409,19 @@ describe('model controls without a desktop host', () => {
         config: { protocol: 'openai-responses' },
       }))
       const onSelectModel = vi.fn()
-      act(() =>
-        view.root.render(
-          <ModelSelector
-            translate={translate}
-            isMobile={isMobile}
-            models={models}
-            getModelOptionId={model => `owner-${model.resourceUserId}`}
-            selectedModel={models[1]}
-            selectedModelOptions={{}}
-            disabled={false}
-            onSelectModel={onSelectModel}
-            onSelectModelOption={() => {}}
-            onOpenModelSettings={() => {}}
-          />
-        )
+      view.renderSync(
+        <ModelSelector
+          translate={translate}
+          isMobile={isMobile}
+          models={models}
+          getModelOptionId={model => `owner-${model.resourceUserId}`}
+          selectedModel={models[1]}
+          selectedModelOptions={{}}
+          disabled={false}
+          onSelectModel={onSelectModel}
+          onSelectModelOption={() => {}}
+          onOpenModelSettings={() => {}}
+        />
       )
       act(() => element('model-selector-button').click())
       const first = element('model-option-owner-1')
@@ -489,21 +470,19 @@ describe('model controls without a desktop host', () => {
       const onSelectModel = vi.fn()
       const onSelectModelOption = vi.fn()
       const onSelectModelAndOptions = vi.fn()
-      act(() =>
-        view.root.render(
-          <ModelSelector
-            translate={translate}
-            isMobile={false}
-            models={[firstModel, defaultModel]}
-            selectedModel={firstModel}
-            selectedModelOptions={{ reasoning: 'high' }}
-            disabled={false}
-            onSelectModel={onSelectModel}
-            onSelectModelOption={onSelectModelOption}
-            onSelectModelAndOptions={atomic ? onSelectModelAndOptions : undefined}
-            onOpenModelSettings={vi.fn()}
-          />
-        )
+      view.renderSync(
+        <ModelSelector
+          translate={translate}
+          isMobile={false}
+          models={[firstModel, defaultModel]}
+          selectedModel={firstModel}
+          selectedModelOptions={{ reasoning: 'high' }}
+          disabled={false}
+          onSelectModel={onSelectModel}
+          onSelectModelOption={onSelectModelOption}
+          onSelectModelAndOptions={atomic ? onSelectModelAndOptions : undefined}
+          onOpenModelSettings={vi.fn()}
+        />
       )
       act(() => element('model-selector-button').click())
       act(() => element('model-advanced-toggle').click())
@@ -553,21 +532,19 @@ describe('model controls without a desktop host', () => {
       const onSelectModel = vi.fn()
       const onSelectModelOption = vi.fn()
       const onSelectModelAndOptions = vi.fn()
-      act(() =>
-        view.root.render(
-          <ModelSelector
-            translate={translate}
-            isMobile={false}
-            models={[glm, deepseek]}
-            selectedModel={glm}
-            selectedModelOptions={{}}
-            disabled={false}
-            onSelectModel={onSelectModel}
-            onSelectModelOption={onSelectModelOption}
-            onSelectModelAndOptions={atomic ? onSelectModelAndOptions : undefined}
-            onOpenModelSettings={vi.fn()}
-          />
-        )
+      view.renderSync(
+        <ModelSelector
+          translate={translate}
+          isMobile={false}
+          models={[glm, deepseek]}
+          selectedModel={glm}
+          selectedModelOptions={{}}
+          disabled={false}
+          onSelectModel={onSelectModel}
+          onSelectModelOption={onSelectModelOption}
+          onSelectModelAndOptions={atomic ? onSelectModelAndOptions : undefined}
+          onOpenModelSettings={vi.fn()}
+        />
       )
       act(() => element('model-selector-button').click())
       expect(element('model-power-setting-cloud-glm').getAttribute('aria-label')).not.toContain(
@@ -638,21 +615,19 @@ describe('model controls without a desktop host', () => {
     const localModels = codexRuntimeModels([officialModel('gpt-6.1-sol', true)], null, true)
     const onSelectModelAndOptions = vi.fn()
 
-    act(() =>
-      view.root.render(
-        <ModelSelector
-          translate={translate}
-          isMobile={false}
-          models={[cloudModel, gptModel, ...localModels]}
-          selectedModel={cloudModel}
-          selectedModelOptions={{ reasoning: 'medium' }}
-          disabled={false}
-          onSelectModel={vi.fn()}
-          onSelectModelOption={vi.fn()}
-          onSelectModelAndOptions={onSelectModelAndOptions}
-          onOpenModelSettings={vi.fn()}
-        />
-      )
+    view.renderSync(
+      <ModelSelector
+        translate={translate}
+        isMobile={false}
+        models={[cloudModel, gptModel, ...localModels]}
+        selectedModel={cloudModel}
+        selectedModelOptions={{ reasoning: 'medium' }}
+        disabled={false}
+        onSelectModel={vi.fn()}
+        onSelectModelOption={vi.fn()}
+        onSelectModelAndOptions={onSelectModelAndOptions}
+        onOpenModelSettings={vi.fn()}
+      />
     )
     act(() => element('model-selector-button').click())
 
@@ -684,23 +659,21 @@ describe('model controls without a desktop host', () => {
 
   it.each([false, true])('keeps the scoped theme in the model portal (mobile=%s)', mobile => {
     const openSettings = vi.fn()
-    act(() =>
-      view.root.render(
-        <CollaborationTheme mode="dark">
-          <ModelSelector
-            translate={translate}
-            isMobile={mobile}
-            models={[]}
-            selectedModel={null}
-            selectedModelOptions={{}}
-            disabled={false}
-            onSelectModel={vi.fn()}
-            onSelectModelOption={vi.fn()}
-            onOpenModelSettings={openSettings}
-            onOpenCloudConnections={vi.fn()}
-          />
-        </CollaborationTheme>
-      )
+    view.renderSync(
+      <CollaborationTheme mode="dark">
+        <ModelSelector
+          translate={translate}
+          isMobile={mobile}
+          models={[]}
+          selectedModel={null}
+          selectedModelOptions={{}}
+          disabled={false}
+          onSelectModel={vi.fn()}
+          onSelectModelOption={vi.fn()}
+          onOpenModelSettings={openSettings}
+          onOpenCloudConnections={vi.fn()}
+        />
+      </CollaborationTheme>
     )
     act(() => element('model-selector-button').click())
     const menu = element('model-selector-menu')
@@ -713,17 +686,15 @@ describe('model controls without a desktop host', () => {
     expect(menu.textContent).not.toContain('workbench.')
     act(() => element('model-selector-add-custom-model').click())
     expect(openSettings).toHaveBeenCalledOnce()
-    expect(document.querySelector('[data-testid="model-selector-menu"]')).toBeNull()
+    expect(queryByTestId('model-selector-menu')).toBeNull()
   })
 
   it('preserves the theme and deliberate permission confirmation across both portals', () => {
     const onChange = vi.fn()
-    act(() =>
-      view.root.render(
-        <CollaborationTheme mode="dark">
-          <PermissionModeSelector translate={translate} value="read-only" onChange={onChange} />
-        </CollaborationTheme>
-      )
+    view.renderSync(
+      <CollaborationTheme mode="dark">
+        <PermissionModeSelector translate={translate} value="read-only" onChange={onChange} />
+      </CollaborationTheme>
     )
     act(() => element('permission-mode-menu-button').click())
     expect(
@@ -750,22 +721,20 @@ describe('model controls without a desktop host', () => {
     const onSelectModel = vi.fn(() => false)
     const onSelectModelOption = vi.fn()
 
-    act(() =>
-      view.root.render(
-        <CollaborationTheme mode="dark">
-          <ModelSelector
-            translate={translate}
-            isMobile={false}
-            models={models}
-            selectedModel={selectedModel}
-            selectedModelOptions={{ reasoning: 'high', speed: 'fast' }}
-            disabled={false}
-            onSelectModel={onSelectModel}
-            onSelectModelOption={onSelectModelOption}
-            onOpenModelSettings={vi.fn()}
-          />
-        </CollaborationTheme>
-      )
+    view.renderSync(
+      <CollaborationTheme mode="dark">
+        <ModelSelector
+          translate={translate}
+          isMobile={false}
+          models={models}
+          selectedModel={selectedModel}
+          selectedModelOptions={{ reasoning: 'high', speed: 'fast' }}
+          disabled={false}
+          onSelectModel={onSelectModel}
+          onSelectModelOption={onSelectModelOption}
+          onOpenModelSettings={vi.fn()}
+        />
+      </CollaborationTheme>
     )
 
     act(() => element('model-selector-button').click())
@@ -776,7 +745,7 @@ describe('model controls without a desktop host', () => {
 
     expect(onSelectModel).toHaveBeenCalledOnce()
     expect(onSelectModelOption).not.toHaveBeenCalled()
-    expect(document.querySelector('[data-testid="model-selector-menu"]')).toBeNull()
+    expect(queryByTestId('model-selector-menu')).toBeNull()
   })
 
   it('keeps default mode when the host rejects a direct model selection', () => {
@@ -793,34 +762,32 @@ describe('model controls without a desktop host', () => {
     const alternateModel = models.find(model => model.modelId === 'gpt-6-astra')!
     const onSelectModel = vi.fn(() => false)
 
-    act(() =>
-      view.root.render(
-        <CollaborationTheme mode="dark">
-          <ModelSelector
-            translate={translate}
-            isMobile={false}
-            models={models}
-            selectedModel={selectedModel}
-            selectedModelOptions={{ reasoning: 'medium', speed: 'standard' }}
-            disabled={false}
-            onSelectModel={onSelectModel}
-            onSelectModelOption={vi.fn()}
-            onOpenModelSettings={vi.fn()}
-          />
-        </CollaborationTheme>
-      )
+    view.renderSync(
+      <CollaborationTheme mode="dark">
+        <ModelSelector
+          translate={translate}
+          isMobile={false}
+          models={models}
+          selectedModel={selectedModel}
+          selectedModelOptions={{ reasoning: 'medium', speed: 'standard' }}
+          disabled={false}
+          onSelectModel={onSelectModel}
+          onSelectModelOption={vi.fn()}
+          onOpenModelSettings={vi.fn()}
+        />
+      </CollaborationTheme>
     )
 
     act(() => element('model-selector-button').click())
-    expect(document.querySelector('[data-testid="model-reset-default-button"]')).toBeNull()
+    expect(queryByTestId('model-reset-default-button')).toBeNull()
     act(() => element('model-advanced-toggle').click())
     act(() => element(`model-option-${alternateModel.name}`).click())
 
     expect(onSelectModel).toHaveBeenCalledWith(alternateModel)
-    expect(document.querySelector('[data-testid="model-selector-menu"]')).toBeNull()
+    expect(queryByTestId('model-selector-menu')).toBeNull()
 
     act(() => element('model-selector-button').click())
-    expect(document.querySelector('[data-testid="model-reset-default-button"]')).toBeNull()
+    expect(queryByTestId('model-reset-default-button')).toBeNull()
   })
 
   it.each(['deepseek', 'gpt', 'model-interface'])(
@@ -831,23 +798,21 @@ describe('model controls without a desktop host', () => {
         config: { ...cloudDeepseekModel.config, ui: { family } },
       }
       const onSelectModelOption = vi.fn()
-      act(() =>
-        view.root.render(
-          <CollaborationTheme mode="dark">
-            <ModelSelector
-              translate={translate}
-              isMobile
-              models={[model]}
-              selectedModel={model}
-              selectedModelOptions={{ reasoning: 'high' }}
-              disabled={false}
-              onSelectModel={vi.fn()}
-              onSelectModelOption={onSelectModelOption}
-              onOpenModelSettings={vi.fn()}
-              onOpenCloudConnections={vi.fn()}
-            />
-          </CollaborationTheme>
-        )
+      view.renderSync(
+        <CollaborationTheme mode="dark">
+          <ModelSelector
+            translate={translate}
+            isMobile
+            models={[model]}
+            selectedModel={model}
+            selectedModelOptions={{ reasoning: 'high' }}
+            disabled={false}
+            onSelectModel={vi.fn()}
+            onSelectModelOption={onSelectModelOption}
+            onOpenModelSettings={vi.fn()}
+            onOpenCloudConnections={vi.fn()}
+          />
+        </CollaborationTheme>
       )
 
       act(() => element('model-selector-button').click())
@@ -856,8 +821,8 @@ describe('model controls without a desktop host', () => {
         element(`model-control-reasoning-${value}`).textContent?.trim()
       )
       expect(optionLabels.every(Boolean)).toBe(true)
-      expect(document.querySelector('[data-testid="model-control-reasoning-medium"]')).toBeNull()
-      expect(document.querySelector('[data-testid="model-control-reasoning-xhigh"]')).toBeNull()
+      expect(queryByTestId('model-control-reasoning-medium')).toBeNull()
+      expect(queryByTestId('model-control-reasoning-xhigh')).toBeNull()
       act(() => element('model-control-reasoning-max').click())
 
       expect(onSelectModelOption).toHaveBeenCalledWith('reasoning', 'max')
@@ -872,23 +837,21 @@ describe('model controls without a desktop host', () => {
         config: { ...cloudDeepseekModel.config, ui: { family } },
       }
       const onSelectModelOption = vi.fn()
-      act(() =>
-        view.root.render(
-          <CollaborationTheme mode="dark">
-            <ModelSelector
-              translate={translate}
-              isMobile={false}
-              models={[model]}
-              selectedModel={model}
-              selectedModelOptions={{ reasoning: 'high' }}
-              disabled={false}
-              onSelectModel={vi.fn()}
-              onSelectModelOption={onSelectModelOption}
-              onOpenModelSettings={vi.fn()}
-              onOpenCloudConnections={vi.fn()}
-            />
-          </CollaborationTheme>
-        )
+      view.renderSync(
+        <CollaborationTheme mode="dark">
+          <ModelSelector
+            translate={translate}
+            isMobile={false}
+            models={[model]}
+            selectedModel={model}
+            selectedModelOptions={{ reasoning: 'high' }}
+            disabled={false}
+            onSelectModel={vi.fn()}
+            onSelectModelOption={onSelectModelOption}
+            onOpenModelSettings={vi.fn()}
+            onOpenCloudConnections={vi.fn()}
+          />
+        </CollaborationTheme>
       )
 
       act(() => element('model-selector-button').click())
@@ -910,27 +873,25 @@ it.each([false, true])(
   'uses the provided recovery action for an empty catalog (mobile=%s)',
   isMobile => {
     const reload = vi.fn()
-    act(() =>
-      view.root.render(
-        <ModelSelector
-          translate={translate}
-          isMobile={isMobile}
-          models={[]}
-          selectedModel={null}
-          selectedModelOptions={{}}
-          disabled={false}
-          onSelectModel={vi.fn()}
-          onSelectModelOption={vi.fn()}
-          emptyState={
-            <button data-testid="reload-fixture-models" onClick={reload}>
-              Reload models
-            </button>
-          }
-        />
-      )
+    view.renderSync(
+      <ModelSelector
+        translate={translate}
+        isMobile={isMobile}
+        models={[]}
+        selectedModel={null}
+        selectedModelOptions={{}}
+        disabled={false}
+        onSelectModel={vi.fn()}
+        onSelectModelOption={vi.fn()}
+        emptyState={
+          <button data-testid="reload-fixture-models" onClick={reload}>
+            Reload models
+          </button>
+        }
+      />
     )
     act(() => element('model-selector-button').click())
-    expect(document.querySelector('[data-testid="model-selector-add-custom-model"]')).toBeNull()
+    expect(queryByTestId('model-selector-add-custom-model')).toBeNull()
     act(() => element('reload-fixture-models').click())
     expect(reload).toHaveBeenCalledOnce()
   }
@@ -969,7 +930,7 @@ it.each(['editor', 'trigger'] as const)(
         </DialogSurface>
       )
     }
-    await act(async () => view.root.render(<Host />))
+    await view.render(<Host />)
     await vi.waitFor(() => expect(document.activeElement).toBe(element('host-editor')))
     const previous = element(opener === 'editor' ? 'host-editor' : 'model-selector-button')
     act(() => previous.focus())
@@ -1031,7 +992,7 @@ it.each(['editor', 'trigger'] as const)(
     press(first, 'Tab', true)
     expect(document.activeElement).toBe(last)
     press(last, 'Escape')
-    expect(document.querySelector('[data-testid="model-selector-menu"]')).toBeNull()
+    expect(queryByTestId('model-selector-menu')).toBeNull()
     await vi.waitFor(() => expect(document.activeElement).toBe(previous))
     expect(onClose).not.toHaveBeenCalled()
     press(previous, 'Escape')

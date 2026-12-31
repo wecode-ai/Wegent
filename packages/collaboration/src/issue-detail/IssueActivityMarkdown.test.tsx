@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act } from "react";
-import { setupTestRoot } from "../test/setupTestRoot";
+import { setupTestRoot, queryByTestId } from '../test/setupTestRoot'
 import { stubResizeObserver } from "../test/setupEditorTestRoot";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { IssueActivityMarkdown } from "./IssueActivityMarkdown";
@@ -35,46 +35,28 @@ it("uses the desktop code, table, heading and numbered-list renderers in Web act
     true,
   );
   expect(view.container.querySelector("ol")?.getAttribute("start")).toBe("3");
-  expect(
-    view.container.querySelector('[data-testid="markdown-code-block"]')?.textContent,
-  ).toContain("const value = 1");
-  const expand = view.container.querySelector<HTMLButtonElement>(
-    '[data-testid="markdown-table-expand-button"]',
-  )!;
+  expect(view.queryByTestId('markdown-code-block')?.textContent).toContain('const value = 1');
+  const expand = view.queryByTestId<HTMLButtonElement>('markdown-table-expand-button')!;
   await act(async () => expand.click());
-  const dialog = document.querySelector(
-    '[data-testid="markdown-table-dialog"]',
-  )!;
+  const dialog = queryByTestId('markdown-table-dialog')!;
   expect(dialog.querySelector("strong")?.textContent).toBe("One");
   await act(async () =>
     document.dispatchEvent(
       new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
     ),
   );
-  expect(
-    document.querySelector('[data-testid="markdown-table-dialog"]'),
-  ).toBeNull();
+  expect(queryByTestId('markdown-table-dialog')).toBeNull();
   expect(document.activeElement).toBe(expand);
   await act(async () =>
-    view.container
-      .querySelector<HTMLButtonElement>(
-        '[data-testid="markdown-table-copy-button"]',
-      )!
-      .click(),
+    view.queryByTestId<HTMLButtonElement>('markdown-table-copy-button')!.click()
   );
   expect(copyText).toHaveBeenCalledExactlyOnceWith(table);
   copyText.mockRejectedValueOnce(new Error("Clipboard unavailable"));
-  const copyCode = view.container.querySelector<HTMLButtonElement>(
-    '[data-testid="markdown-code-copy-button"]',
-  )!;
+  const copyCode = view.queryByTestId<HTMLButtonElement>('markdown-code-copy-button')!;
   await act(async () => copyCode.click());
-  expect(
-    view.container.querySelector('[data-testid="markdown-code-copy-failure-icon"]'),
-  ).not.toBeNull();
+  expect(view.queryByTestId('markdown-code-copy-failure-icon')).not.toBeNull();
   await act(async () => copyCode.click());
-  expect(
-    view.container.querySelector('[data-testid="markdown-code-copy-success-icon"]'),
-  ).not.toBeNull();
+  expect(view.queryByTestId('markdown-code-copy-success-icon')).not.toBeNull();
   expect(copyText).toHaveBeenLastCalledWith("const value = 1");
 });
 
@@ -115,11 +97,7 @@ it("keeps cloud attachment actions and safe external navigation on the same rend
     />,
   );
   await act(async () =>
-    view.container
-      .querySelector<HTMLButtonElement>(
-        '[data-testid="issue-comment-attachment-file-1"]',
-      )!
-      .click(),
+    view.queryByTestId<HTMLButtonElement>('issue-comment-attachment-file-1')!.click()
   );
   expect(
     view.container.querySelector<HTMLButtonElement>(
@@ -142,9 +120,7 @@ it("allows long recognized-link labels to wrap inside Issue comments", async () 
   const label = `commit ${"a".repeat(120)}`;
   await view.render(<IssueActivityMarkdown content={`[${label}](${url})`} />);
 
-  const link = view.container.querySelector<HTMLAnchorElement>(
-    '[data-testid="composer-link-chip"]',
-  )!;
+  const link = view.queryByTestId<HTMLAnchorElement>('composer-link-chip')!;
   const linkLabel = link.querySelector<HTMLSpanElement>(
     ".composer-mention-label",
   )!;
@@ -171,9 +147,7 @@ it("opens the current Issue attachment by its exact link label instead of its ex
     </IssueMarkdownProvider>,
   );
   expect(list).not.toHaveBeenCalled();
-  const button = view.container.querySelector<HTMLButtonElement>(
-    '[data-testid="issue-comment-file-attachment"]',
-  )!;
+  const button = view.queryByTestId<HTMLButtonElement>('issue-comment-file-attachment')!;
   expect(button.disabled).toBe(false);
   await act(async () => button.click());
   expect(list).toHaveBeenCalledExactlyOnceWith("issue-6");
@@ -200,11 +174,7 @@ it("resolves against the new Issue after navigation and leaves external links al
       </IssueMarkdownProvider>,
     );
     await act(async () =>
-      view.container
-        .querySelector<HTMLButtonElement>(
-          '[data-testid="issue-comment-file-attachment"]',
-        )!
-        .click(),
+      view.queryByTestId<HTMLButtonElement>('issue-comment-file-attachment')!.click()
     );
     expect(list).toHaveBeenLastCalledWith(issueId);
     expect(onOpenAttachment).toHaveBeenLastCalledWith(issueId, "report.md");
@@ -247,9 +217,7 @@ it.each(["missing", "ambiguous", "offline", "open-failed"])(
         />
       </IssueMarkdownProvider>,
     );
-    const button = view.container.querySelector<HTMLButtonElement>(
-      '[data-testid="issue-comment-file-attachment"]',
-    )!;
+    const button = view.queryByTestId<HTMLButtonElement>('issue-comment-file-attachment')!;
     await act(async () => button.click());
     expect(view.container.querySelector('[role="alert"]')?.textContent).toBe(
       translate("todo.file_preview_failed"),

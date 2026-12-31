@@ -9,7 +9,7 @@ import type {
 } from '@wegent/chat-core/runtime-composer-snapshot'
 // @vitest-environment jsdom
 import { act, useState } from 'react'
-import { setupTestRoot } from '../test/setupTestRoot'
+import { setupTestRoot, queryByTestId } from '../test/setupTestRoot'
 import { setupRangeGeometry, stubResizeObserver } from '../test/setupEditorTestRoot'
 import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest'
 import { BrowserTaskComposer } from './BrowserTaskComposer'
@@ -171,7 +171,7 @@ describe('browser adapter for the PC task composer', () => {
       dispose: vi.fn(),
     }
   })
-  const element = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`)!
+  const element = (id: string) => queryByTestId(id)!
   async function click(id: string) {
     await act(async () => element(id).click())
   }
@@ -190,7 +190,7 @@ describe('browser adapter for the PC task composer', () => {
     expect(runtime.listModels).toHaveBeenCalledTimes(1)
     await click('task-conversation-models-retry')
     expect(runtime.listModels).toHaveBeenCalledTimes(2)
-    expect(view.container.querySelector('[data-testid="task-conversation-models-retry"]')).toBeNull()
+    expect(view.queryByTestId('task-conversation-models-retry')).toBeNull()
     expect(view.container.textContent).not.toContain('Model directory unavailable')
   })
 
@@ -467,10 +467,8 @@ describe('browser adapter for the PC task composer', () => {
   })
 
   it('ignores a catalog response after switching the bound task', async () => {
-    let finishOld!: (snapshot: RuntimeComposerCatalogSnapshot) => void
-    const oldCatalog = new Promise<RuntimeComposerCatalogSnapshot>(resolve => {
-      finishOld = resolve
-    })
+    const { promise: oldCatalog, resolve: finishOld } =
+      Promise.withResolvers<RuntimeComposerCatalogSnapshot>()
     const readCatalog = vi.fn(async ({ taskId }: RuntimeComposerCatalogTarget) => {
       if (taskId === 'task-1') return oldCatalog
       return {
@@ -563,7 +561,7 @@ describe('browser adapter for the PC task composer', () => {
     )
     await click('send-message-button')
     expect(element('chat-input').textContent).not.toContain('Follow up task-1')
-    expect(view.container.querySelector('[data-testid="attachment-badge"]')).toBeNull()
+    expect(view.queryByTestId('attachment-badge')).toBeNull()
   })
 
   it('keeps unsent text and files scoped to the task through closing and switching drawers', async () => {
@@ -576,7 +574,7 @@ describe('browser adapter for the PC task composer', () => {
     expect(element('attachment-badge')).toBeTruthy()
     await click('switch')
     expect(element('chat-input').textContent).not.toContain('Follow up task-1')
-    expect(view.container.querySelector('[data-testid="attachment-badge"]')).toBeNull()
+    expect(view.queryByTestId('attachment-badge')).toBeNull()
     await click('seed')
     await click('switch')
     expect(element('chat-input').textContent).toContain('Follow up task-1')
@@ -669,7 +667,7 @@ describe('browser adapter for the PC task composer', () => {
         modelOptions: expect.objectContaining({ reasoningEffort: 'high' }),
       })
     )
-    expect(view.container.querySelector('[data-testid="conversation-queue-panel"]')).toBeNull()
+    expect(view.queryByTestId('conversation-queue-panel')).toBeNull()
   })
   it('edits or deletes a queued reply using the PC queue controls', async () => {
     await mount(true)
@@ -682,11 +680,11 @@ describe('browser adapter for the PC task composer', () => {
     await click('queue-edit-button-' + id)
     expect(element('chat-input').textContent).toContain('Follow up task-1')
     expect(element('attachment-badge')).toBeTruthy()
-    expect(view.container.querySelector('[data-testid="conversation-queue-panel"]')).toBeNull()
+    expect(view.queryByTestId('conversation-queue-panel')).toBeNull()
     await click('send-message-button')
     const next = view.container.querySelector<HTMLElement>('[data-testid^="queue-cancel-button-"]')!
     await act(async () => next.click())
-    expect(view.container.querySelector('[data-testid="conversation-queue-panel"]')).toBeNull()
+    expect(view.queryByTestId('conversation-queue-panel')).toBeNull()
     expect(runtime.work.sendRuntimeMessage).not.toHaveBeenCalled()
   })
 
@@ -713,7 +711,7 @@ describe('browser adapter for the PC task composer', () => {
         appliedAtMs: 1,
       })
     )
-    expect(view.container.querySelector('[data-testid="conversation-queue-panel"]')).toBeNull()
+    expect(view.queryByTestId('conversation-queue-panel')).toBeNull()
   })
   it('queues an explicit busy transport rejection without resubmitting against unchanged state', async () => {
     vi.mocked(runtime.work.sendRuntimeMessage).mockRejectedValueOnce(

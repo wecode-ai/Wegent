@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { stubResizeObserver } from '../test/setupEditorTestRoot'
 import { act, useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, onTestFinished, test, vi } from 'vitest'
@@ -153,14 +154,7 @@ test.each([
     document.body.append(container)
     const root = createRoot(container)
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-    vi.stubGlobal(
-      'ResizeObserver',
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      }
-    )
+    stubResizeObserver()
     vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (
       this: HTMLElement
     ) {
@@ -260,14 +254,7 @@ async function mountScrollingList(restoreAnchor = false) {
   document.body.append(container)
   const root = createRoot(container)
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-  vi.stubGlobal(
-    'ResizeObserver',
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    }
-  )
+  stubResizeObserver()
   const rowHeights = new Map<number, number>(
     restoreAnchor
       ? [

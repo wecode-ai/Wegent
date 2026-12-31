@@ -10,12 +10,7 @@ import { toast } from '@/hooks/use-toast'
 import { useDocuments } from '@/features/knowledge/document/hooks/useDocuments'
 import type { KnowledgeContentOrigin } from '@/types/knowledge'
 
-jest.mock('@/hooks/useTranslation', () => {
-  const t = (key: string) => key
-  return {
-    useTranslation: () => ({ t }),
-  }
-})
+jest.mock('@/hooks/useTranslation', () => jest.requireActual('@/test/translations').stableKeys)
 
 jest.mock('@/apis/knowledge', () => ({
   listDocuments: jest.fn(),

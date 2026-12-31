@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act } from 'react'
-import { setupTestRoot } from '../test/setupTestRoot'
+import { setupTestRoot, queryByTestId } from '../test/setupTestRoot'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ComponentProps, ContextType } from 'react'
 import { BrowserTaskDraftContext, createDraftOperations } from './browserTaskDraftContext'
@@ -65,9 +65,7 @@ describe('Web adapter for the PC activity tools', () => {
     }
   })
   const button = (action: string) =>
-    view.container.querySelector<HTMLButtonElement>(
-      `[data-testid="cloud-task-activity-${action}-${props.issue.id}"]`
-    )
+    view.queryByTestId<HTMLButtonElement>(`cloud-task-activity-${action}-${props.issue.id}`)
   async function mount() {
     await view.render(<BrowserIssueActivityTools key={props.issue.id} {...props} />)
   }
@@ -82,9 +80,7 @@ describe('Web adapter for the PC activity tools', () => {
       }
       await mount()
       await act(async () => button('execution-status')!.click())
-      const details = document.querySelector(
-        `[data-testid="cloud-task-activity-execution-error-${issue.id}"]`
-      )
+      const details = queryByTestId(`cloud-task-activity-execution-error-${issue.id}`)
       expect(details?.textContent).toContain('在执行设备上')
       expect(details?.textContent).not.toContain('Unauthorized')
     }
@@ -175,29 +171,27 @@ describe('Web adapter for the PC activity tools', () => {
     await act(async () => button('reject')!.click())
     expect(props.api.issues.rejectRun).not.toHaveBeenCalled()
     await act(async () =>
-      document.querySelector<HTMLButtonElement>('[data-testid="text-input-request-cancel-button"]')!.click()
+      queryByTestId<HTMLButtonElement>('text-input-request-cancel-button')!.click()
     )
     expect(props.api.issues.rejectRun).not.toHaveBeenCalled()
-    expect(document.querySelector('[data-testid="text-input-request"]')).toBeNull()
+    expect(queryByTestId('text-input-request')).toBeNull()
     await act(async () => button('reject')!.click())
     await act(async () => {
-      const input = document.querySelector<HTMLInputElement>('[data-testid="text-input-request"]')!
+      const input = queryByTestId<HTMLInputElement>('text-input-request')!
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(
         input,
         '  missing evidence  '
       )
       input.dispatchEvent(new Event('input', { bubbles: true }))
     })
-    await act(async () =>
-      document.querySelector<HTMLButtonElement>('[data-testid="text-input-request-confirm"]')!.click()
-    )
+    await act(async () => queryByTestId<HTMLButtonElement>('text-input-request-confirm')!.click())
     expect(props.api.issues.rejectRun).toHaveBeenCalledExactlyOnceWith(
       'project-1',
       'issue-1',
       7,
       'missing evidence'
     )
-    expect(document.querySelector('[data-testid="text-input-request"]')).toBeNull()
+    expect(queryByTestId('text-input-request')).toBeNull()
   })
 
   it('does not offer acceptance again after the Issue is completed', async () => {

@@ -3,12 +3,9 @@ import { render, screen } from '@testing-library/react'
 
 import { SloganDisplay } from '@/features/tasks/components/chat/SloganDisplay'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-    i18n: { language: 'zh-CN' },
-  }),
-}))
+jest.mock('@/hooks/useTranslation', () =>
+  jest.requireActual('@/test/translations').languageKeys('zh-CN')
+)
 
 describe('SloganDisplay', () => {
   test('reserves enough mobile space for the input device tab', () => {

@@ -3,6 +3,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import { queryByTestId } from '../test/setupTestRoot'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { updateBoardViewTag } from '../project-board/projectTags'
 import { SelectRoot } from '../controls/SelectParts'
@@ -68,14 +69,6 @@ import { ProjectManageView } from './ProjectManageView'
 import { ProjectMembersSection } from './ProjectMembersSection'
 import { ProjectTagsSection } from './ProjectManageSections'
 import type { ProjectBoardViews } from '../project-board/projectBoardViews'
-
-function deferred<T>() {
-  let resolve!: (value: T) => void
-  const promise = new Promise<T>(resolvePromise => {
-    resolve = resolvePromise
-  })
-  return { promise, resolve }
-}
 
 function project(id: string, visibility: 'private' | 'public', version = 1): ProjectManageProject {
   return {
@@ -519,7 +512,7 @@ describe('ProjectManageView project scope', () => {
       role: 'Viewer',
       direct_role: 'Viewer',
     })
-    const refresh = deferred<ProjectManageProject>()
+    const refresh = Promise.withResolvers<ProjectManageProject>()
     vi.mocked(api.getProject).mockReturnValue(refresh.promise)
     const projectA = { ...project('project-a', 'private'), current_user_id: 2 }
     const projectB = project('project-b', 'private')
@@ -542,7 +535,7 @@ describe('ProjectManageView project scope', () => {
   it('does not write an old project mutation response into the new project', async () => {
     const api = createApi()
     const host = createHost()
-    const updateA = deferred<ProjectManageProject>()
+    const updateA = Promise.withResolvers<ProjectManageProject>()
     vi.mocked(api.updateProject).mockReturnValue(updateA.promise)
     const onProjectUpdated = vi.fn()
     const projectA = project('project-a', 'private')
@@ -681,7 +674,7 @@ it('keeps member responses scoped to the project where editing started', async (
   resetView()
   const api = createApi()
   const host = createHost()
-  const delayed = deferred<ProjectManageMember>()
+  const delayed = Promise.withResolvers<ProjectManageMember>()
   const member = {
     user_id: 2,
     user_name: 'Member',
@@ -889,7 +882,7 @@ it('isolates late member searches, clears an empty query and preserves IME Escap
   const api = createApi()
   const host = createHost()
   const current = project('project-a', 'private')
-  const old = deferred<{ users: ProjectManageUser[] }>()
+  const old = Promise.withResolvers<{ users: ProjectManageUser[] }>()
   const user = { id: 2, user_name: 'Current result', email: 'current@example.test' }
   vi.mocked(api.searchUsers).mockImplementation(query =>
     query === 'old' ? old.promise : Promise.resolve({ users: [user] })
@@ -910,29 +903,25 @@ it('isolates late member searches, clears an empty query and preserves IME Escap
     expect(findByTestId(tree, 'cloud-member-result-2')).toBeTruthy()
     expect(findByTestId(tree, 'cloud-member-result-3')).toBeNull()
     act(() =>
-      document
-        .querySelector('[data-testid="cloud-member-search"]')!
-        .dispatchEvent(
-          new KeyboardEvent('keydown', {
-            key: 'Escape',
-            isComposing: true,
-            bubbles: true,
-            cancelable: true,
-          })
-        )
+      queryByTestId('cloud-member-search')!.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          isComposing: true,
+          bubbles: true,
+          cancelable: true,
+        })
+      )
     )
-    expect(document.querySelector('[data-testid="cloud-project-member-picker"]')).not.toBeNull()
+    expect(queryByTestId('cloud-project-member-picker')).not.toBeNull()
     findByTestId(tree, 'cloud-member-search')!.props.onValueChange(' ')
     tree = renderView(api, host, current, vi.fn(), undefined, 'members')
     expect(findByTestId(tree, 'cloud-member-result-2')).toBeNull()
     act(() =>
-      document
-        .querySelector('[data-testid="cloud-member-search"]')!
-        .dispatchEvent(
-          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
-        )
+      queryByTestId('cloud-member-search')!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      )
     )
-    expect(document.querySelector('[data-testid="cloud-project-member-picker"]')).toBeNull()
+    expect(queryByTestId('cloud-project-member-picker')).toBeNull()
     expect(api.searchUsers).toHaveBeenCalledTimes(2)
   } finally {
     vi.useRealTimers()
@@ -980,7 +969,7 @@ it('does not publish an old self-role refresh when the API source changes for th
     role: 'Viewer',
     direct_role: 'Viewer',
   })
-  const refresh = deferred<ProjectManageProject>()
+  const refresh = Promise.withResolvers<ProjectManageProject>()
   vi.mocked(api.getProject).mockReturnValue(refresh.promise)
   const current = { ...project('project-a', 'private'), current_user_id: 2 }
   const onUpdated = vi.fn()

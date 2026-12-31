@@ -84,16 +84,6 @@ describe('resolveProjectExecutionEnvironmentReadiness', () => {
   })
 })
 
-function deferred<T>() {
-  let resolve!: (value: T) => void
-  let reject!: (reason?: unknown) => void
-  const promise = new Promise<T>((next, fail) => {
-    resolve = next
-    reject = fail
-  })
-  return { promise, reject, resolve }
-}
-
 function Probe({
   api,
   onRefresh,
@@ -184,8 +174,8 @@ describe('useProjectExecutionEnvironmentReadiness', () => {
   })
 
   it('ignores a stale response after switching projects', async () => {
-    const first = deferred<CollaborationExecutionEnvironment[]>()
-    const second = deferred<CollaborationExecutionEnvironment[]>()
+    const first = Promise.withResolvers<CollaborationExecutionEnvironment[]>()
+    const second = Promise.withResolvers<CollaborationExecutionEnvironment[]>()
     const api = {
       projects: {
         get: vi.fn(async (projectId: string) =>
@@ -213,7 +203,7 @@ describe('useProjectExecutionEnvironmentReadiness', () => {
   })
 
   it('keeps assigned devices usable while an initialized project version refreshes', async () => {
-    const refreshed = deferred<CollaborationExecutionEnvironment[]>()
+    const refreshed = Promise.withResolvers<CollaborationExecutionEnvironment[]>()
     const api = {
       projects: {
         get: vi
@@ -251,7 +241,7 @@ describe('useProjectExecutionEnvironmentReadiness', () => {
   })
 
   it('returns the authoritative readiness to an action while the hook is still loading', async () => {
-    const initialLoad = deferred<CollaborationExecutionEnvironment[]>()
+    const initialLoad = Promise.withResolvers<CollaborationExecutionEnvironment[]>()
     const api = {
       projects: {
         get: vi.fn(async () => projectWithDevice('ready', '/workspace')),
@@ -311,7 +301,7 @@ it('does not reload merely because the same project was copied into a new object
 })
 
 it('isolates a replacement API from a pending response for the same project', async () => {
-  const oldRead = deferred<CollaborationExecutionEnvironment[]>()
+  const oldRead = Promise.withResolvers<CollaborationExecutionEnvironment[]>()
   const firstApi = {
     projects: {
       listExecutionEnvironments: vi.fn().mockReturnValue(oldRead.promise),
@@ -330,7 +320,7 @@ it('isolates a replacement API from a pending response for the same project', as
 })
 
 it('keeps assigned devices visible while changing the polling interval', async () => {
-  const nextRead = deferred<CollaborationExecutionEnvironment[]>()
+  const nextRead = Promise.withResolvers<CollaborationExecutionEnvironment[]>()
   const listExecutionEnvironments = vi
     .fn()
     .mockResolvedValueOnce([environment()])

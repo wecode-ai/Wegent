@@ -1,3 +1,9 @@
+import {
+  assistantChunk,
+  assistantDone,
+  assistantText,
+  userMessage,
+} from './runtimeConversationFixtures'
 import { describe, expect, it, vi } from "vitest";
 import { createRuntimeConversationSession } from "./runtime-conversation-session";
 import type {
@@ -33,12 +39,7 @@ function turn(id: string, index: number): RuntimeTranscriptTurn {
           messageIndex: index,
         },
       },
-      {
-        id: `text-${id}`,
-        type: "assistant_text",
-        content: `Answer ${id}`,
-        createdAt: "2026-09-17T00:00:01Z",
-      },
+      assistantText(`text-${id}`, `Answer ${id}`, "2026-09-17T00:00:01Z"),
     ],
   };
 }
@@ -109,13 +110,9 @@ describe("shared runtime execution session", () => {
     await vi.waitFor(() =>
       expect(client.getTranscript).toHaveBeenCalledTimes(2),
     );
-    handlers().onMessageAction?.({
-      type: "assistant_chunk",
-      subtaskId: "50",
-      itemId: "text-50",
-      content: "Live text",
-      contentMode: "snapshot",
-    });
+    handlers().onMessageAction?.(
+      assistantChunk("50", "Live text", { itemId: "text-50", contentMode: "snapshot" }),
+    );
     expect(session.getSnapshot().messages.at(-1)?.content).toBe("Live text");
     pending.resolve(page());
     await reload;
@@ -298,19 +295,12 @@ describe("shared runtime execution session", () => {
     await vi.waitFor(() => expect(client.getTranscript).toHaveBeenCalledOnce());
     handlers().onMessageAction({ type: "assistant_started", subtaskId: "50" });
     handlers().onAssistantStart?.("50");
-    handlers().onMessageAction({
-      type: "assistant_chunk",
-      subtaskId: "50",
-      itemId: "text-50",
-      content: "Completed answer",
-      offset: 0,
-    });
-    handlers().onMessageAction({
-      type: "assistant_done",
-      subtaskId: "50",
-      itemId: "text-50",
-      content: "Completed answer",
-    });
+    handlers().onMessageAction(
+      assistantChunk("50", "Completed answer", { itemId: "text-50", offset: 0 }),
+    );
+    handlers().onMessageAction(
+      assistantDone("50", { itemId: "text-50", content: "Completed answer" }),
+    );
     handlers().onAssistantSettled?.("50", "succeeded");
     result.resolve({
       ...page(),
@@ -553,20 +543,8 @@ describe("shared runtime execution session", () => {
     session.start();
     await session.reload();
     const original = session.getSnapshot().messages;
-    session.addUserMessage({
-      id: "retry-1",
-      role: "user",
-      content: "Continue",
-      status: "done",
-      createdAt: "2026-09-17T00:01:00Z",
-    });
-    session.addUserMessage({
-      id: "reply-2",
-      role: "user",
-      content: "Other reply",
-      status: "done",
-      createdAt: "2026-09-17T00:02:00Z",
-    });
+    session.addUserMessage(userMessage("retry-1", "Continue", "2026-09-17T00:01:00Z"));
+    session.addUserMessage(userMessage("reply-2", "Other reply", "2026-09-17T00:02:00Z"));
     session.removeUserMessage("retry-1");
     expect(session.getSnapshot().messages.map((message) => message.id)).toEqual(
       [...original.map((message) => message.id), "reply-2"],
@@ -585,13 +563,7 @@ describe("shared runtime execution session", () => {
       subtaskId: "new-turn",
     });
     session.acceptUserMessage(
-      {
-        id: "queued-reply",
-        role: "user",
-        content: "Follow up",
-        status: "done",
-        createdAt: "2026-09-17T00:01:00Z",
-      },
+      userMessage("queued-reply", "Follow up", "2026-09-17T00:01:00Z"),
       before,
       "new-turn",
     );

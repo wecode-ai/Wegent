@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import { issueFixture } from '../test/issueFixture'
 import { describe, expect, it } from "vitest";
 
 import type { CollaborationIssue, CollaborationProject } from "../types";
@@ -20,26 +21,12 @@ const project = {
 function issue(
   overrides: Partial<CollaborationIssue> = {},
 ): CollaborationIssue {
-  return {
-    id: "issue-1",
+  return issueFixture({
     cloud_project_id: project.id,
-    sequence_number: 1,
-    parent_id: null,
-    created_by_user_id: 1,
-    assignee_user_id: null,
-    title: "Issue",
-    description: "",
-    status: "pending",
-    priority: "none",
-    due_at: null,
-    tags: [],
-    sort_order: 0,
-    version: 1,
-    created_at: "2026-09-14T01:00:00Z",
-    updated_at: "2026-09-14T01:00:00Z",
-    completed_at: null,
+    created_at: '2026-09-14T01:00:00Z',
+    updated_at: '2026-09-14T01:00:00Z',
     ...overrides,
-  };
+  });
 }
 
 describe("workspace operations", () => {

@@ -10,8 +10,6 @@ import { fetchUnifiedSkillsList } from '@/apis/skills'
 import SkillManagementModal from '@/features/settings/components/skills/SkillManagementModal'
 
 const mockToast = jest.fn()
-const mockT = (key: string) => key
-
 jest.mock('@/apis/skills', () => ({
   fetchUnifiedSkillsList: jest.fn(),
   fetchPublicSkillsList: jest.fn(),
@@ -28,11 +26,7 @@ jest.mock('@/apis/groups', () => ({
   listGroups: jest.fn(),
 }))
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: mockT,
-  }),
-}))
+jest.mock('@/hooks/useTranslation', () => jest.requireActual('@/test/translations').stableKeys)
 
 jest.mock('@/hooks/use-toast', () => ({
   useToast: () => ({ toast: mockToast }),

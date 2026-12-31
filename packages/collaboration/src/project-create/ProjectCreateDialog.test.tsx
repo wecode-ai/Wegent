@@ -2,7 +2,7 @@ import { DialogSurface } from '../controls/DialogSurface'
 // @vitest-environment jsdom
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
-import { setupTestRoot } from '../test/setupTestRoot'
+import { setupTestRoot, queryByTestId } from '../test/setupTestRoot'
 import { setupRangeGeometry, stubResizeObserver } from '../test/setupEditorTestRoot'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ProjectCreateDialog } from './ProjectCreateDialog'
@@ -19,8 +19,7 @@ afterEach(() => {
 })
 const view = setupTestRoot()
 
-const get = <T extends HTMLElement>(id: string) =>
-  document.querySelector<T>(`[data-testid="${id}"]`)!
+const get = <T extends HTMLElement>(id: string) => queryByTestId<T>(id)!
 const click = async (id: string) => {
   await act(async () => get(id).click())
 }
@@ -36,14 +35,8 @@ const changeName = (value: string) => changeInput('cloud-project-name', value)
 it.each(['result', 'failure', 'result-back', 'failure-back', 'result-unfocused-click'])(
   'preserves generation focus through the real deferred composer lifecycle (%s)',
   async outcome => {
-    let resolve!: (value: ProjectCreateCollaborationGroupDraft) => void
-    let reject!: (reason: Error) => void
-    const generated = new Promise<ProjectCreateCollaborationGroupDraft>(
-      (resolveValue, rejectValue) => {
-        resolve = resolveValue
-        reject = rejectValue
-      }
-    )
+    const { promise: generated, resolve, reject } =
+      Promise.withResolvers<ProjectCreateCollaborationGroupDraft>()
     const generate = vi.fn(() => generated)
     await view.render(
       <ProjectCreateDialog
@@ -231,9 +224,7 @@ it.each(['zh-CN', 'en'] as const)(
     expect(configuration.textContent).toContain(labels.partialGenerationPreview)
     expect(configuration.textContent).toContain('Partial responsibility')
     expect(configuration.querySelector('.collaboration-spin')).toBeNull()
-    expect(
-      document.querySelector('[data-testid="collaboration-project-create-apply-group"]')
-    ).toBeNull()
+    expect(queryByTestId('collaboration-project-create-apply-group')).toBeNull()
     expect(get('collaboration-project-create-generation-status').textContent).toBe('')
     expect(editor.textContent).toBe(instructions)
     expect(get<HTMLButtonElement>('collaboration-project-create-generate-group').disabled).toBe(
@@ -376,9 +367,7 @@ it.each(['Escape', 'Escape on close', 'close', 'cancel'])(
         })
       )
     )
-    expect(
-      document.querySelector('[data-testid="collaboration-project-create-discard"]')
-    ).toBeNull()
+    expect(queryByTestId('collaboration-project-create-discard')).toBeNull()
     expect(name.closest('form')?.hidden).toBe(false)
     expect(name.value).toBe('Keep my draft')
     expect(onClose).not.toHaveBeenCalled()
@@ -483,7 +472,7 @@ it.each([false, true])(
           })
         )
       })
-      expect(document.querySelector('[data-testid="model-selector-menu"]')).toBeNull()
+      expect(queryByTestId('model-selector-menu')).toBeNull()
       expect(status.getAttribute('role')).toBe('status')
       expect(status.getAttribute('aria-live')).toBe('polite')
       expect(get('collaboration-project-create-model-picker')).toBe(configuration)
@@ -501,9 +490,7 @@ it.each([false, true])(
       )
     )
     expect(onClose).not.toHaveBeenCalled()
-    expect(
-      document.querySelector('[data-testid="collaboration-project-create-model-picker"]')
-    ).toBeNull()
+    expect(queryByTestId('collaboration-project-create-model-picker')).toBeNull()
     expect(get('cloud-project-name').closest('form')?.hidden).toBe(false)
     expect(document.activeElement).toBe(opener)
     expect(document.querySelector('button[aria-label="取消 one"]')).toBeTruthy()

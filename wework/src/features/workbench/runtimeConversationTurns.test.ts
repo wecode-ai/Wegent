@@ -3,15 +3,18 @@
 import type { ProcessingBlock, RuntimeConversationTurn } from '@/types/workbench'
 import { describe, expect, test, vi } from 'vitest'
 import {
+  assistantChunk,
   assistantText,
   blockCreated,
   blockItem,
+  blockUpdated,
   conversationTurn,
   textBlock,
   toolBlock,
+  userAdded,
   userItem,
   userMessage,
-} from './runtimeConversation.fixtures'
+} from '../../../../packages/chat-core/src/runtimeConversationFixtures'
 import {
   hasRuntimeRateLimitWait,
   MAX_VISIBLE_RUNTIME_PROCESSING_BLOCKS,
@@ -101,19 +104,15 @@ describe('runtimeConversationTurns', () => {
       )!
       expect(running.completedAt).toBeUndefined()
 
-      turns = reduceRuntimeConversationTurns(turns, {
-        type: 'assistant_chunk',
-        subtaskId: 'turn-timer',
-        itemId: 'final-timer',
-        content: 'Done',
-      })
+      turns = reduceRuntimeConversationTurns(
+        turns,
+        assistantChunk('turn-timer', 'Done', { itemId: 'final-timer' })
+      )
       vi.setSystemTime(startedAt + 10000)
-      turns = reduceRuntimeConversationTurns(turns, {
-        type: 'assistant_chunk',
-        subtaskId: 'turn-timer',
-        itemId: 'final-timer',
-        content: '.',
-      })
+      turns = reduceRuntimeConversationTurns(
+        turns,
+        assistantChunk('turn-timer', '.', { itemId: 'final-timer' })
+      )
       turns = reduceRuntimeConversationTurns(turns, {
         type: 'assistant_done',
         subtaskId: 'turn-timer',
@@ -227,24 +226,17 @@ describe('runtimeConversationTurns', () => {
       )
     )
 
-    turns = reduceRuntimeConversationTurns(turns, {
-      type: 'assistant_chunk',
-      subtaskId: 'turn-1',
-      content: '',
-      blocks: [],
-    })
+    turns = reduceRuntimeConversationTurns(turns, assistantChunk('turn-1', '', { blocks: [] }))
 
     expect(turns[0].items[0]).toMatchObject({
       id: 'reconnecting-turn-1',
       block: { status: 'streaming' },
     })
     expect(hasRuntimeRateLimitWait(turns)).toBe(true)
-    const resumed = reduceRuntimeConversationTurns(turns, {
-      type: 'assistant_chunk',
-      subtaskId: 'turn-1',
-      content: 'Ready',
-      blocks: [],
-    })
+    const resumed = reduceRuntimeConversationTurns(
+      turns,
+      assistantChunk('turn-1', 'Ready', { blocks: [] })
+    )
     expect(hasRuntimeRateLimitWait(resumed)).toBe(false)
     expect(hasRuntimeRateLimitWait([...turns, { ...resumed[0], id: 'turn-2' }])).toBe(true)
     expect(hasRuntimeRateLimitWait(turns)).toBe(true)
@@ -282,14 +274,8 @@ describe('runtimeConversationTurns', () => {
   })
 
   test('binds only the exact optimistic user to the real Codex turn id', () => {
-    let turns = reduceRuntimeConversationTurns([], {
-      type: 'user_added',
-      message: userMessage('client-user-1', 'First'),
-    })
-    turns = reduceRuntimeConversationTurns(turns, {
-      type: 'user_added',
-      message: userMessage('client-user-2', 'Second'),
-    })
+    let turns = reduceRuntimeConversationTurns([], userAdded('client-user-1', 'First'))
+    turns = reduceRuntimeConversationTurns(turns, userAdded('client-user-2', 'Second'))
 
     turns = reduceRuntimeConversationTurns(turns, {
       type: 'assistant_started',
@@ -331,12 +317,10 @@ describe('runtimeConversationTurns', () => {
       type: 'assistant_started',
       subtaskId: 'turn-2',
     })
-    turns = reduceRuntimeConversationTurns(turns, {
-      type: 'assistant_chunk',
-      subtaskId: 'turn-2',
-      itemId: 'assistant-2',
-      content: 'Second answer',
-    })
+    turns = reduceRuntimeConversationTurns(
+      turns,
+      assistantChunk('turn-2', 'Second answer', { itemId: 'assistant-2' })
+    )
 
     turns = appendAcceptedRuntimeConversationUser(
       turns,
@@ -775,15 +759,10 @@ describe('runtimeConversationTurns', () => {
           { completedAt: '2026-09-02T15:11:46.000Z' }
         ),
       ],
-      {
-        type: 'block_updated',
-        subtaskId: 'turn-1',
-        blockId: 'tool-1',
-        updates: {
-          status: 'streaming',
-          toolOutputDelta: 'partial',
-        },
-      }
+      blockUpdated('turn-1', 'tool-1', {
+        status: 'streaming',
+        toolOutputDelta: 'partial',
+      })
     )
 
     expect(turns[0]).toMatchObject({
@@ -849,10 +828,7 @@ describe('runtimeConversationTurns', () => {
   })
 
   test('binds a missed optimistic start from the snapshot by exact client user message id', () => {
-    const local = reduceRuntimeConversationTurns([], {
-      type: 'user_added',
-      message: userMessage('client-user-1', 'Local prompt'),
-    })
+    const local = reduceRuntimeConversationTurns([], userAdded('client-user-1', 'Local prompt'))
     const snapshot: RuntimeConversationTurn[] = [
       conversationTurn(
         'turn-1',
@@ -1067,15 +1043,13 @@ describe('runtimeConversationTurns', () => {
       )
     )
 
-    turns = reduceRuntimeConversationTurns(turns, {
-      type: 'block_updated',
-      subtaskId: 'turn-1',
-      blockId: 'text-1',
-      updates: {
+    turns = reduceRuntimeConversationTurns(
+      turns,
+      blockUpdated('turn-1', 'text-1', {
         contentDelta: ' response',
         status: 'streaming',
-      },
-    })
+      })
+    )
 
     expect(turns[0].items[0]).toMatchObject({
       type: 'block',
@@ -1130,16 +1104,14 @@ describe('runtimeConversationTurns', () => {
       blockCreated(toolBlock('turn-1', 'tool-1', 'bash', { status: 'streaming', createdAt }))
     )
 
-    turns = reduceRuntimeConversationTurns(turns, {
-      type: 'block_updated',
-      subtaskId: 'turn-1',
-      blockId: 'tool-1',
-      updates: {
+    turns = reduceRuntimeConversationTurns(
+      turns,
+      blockUpdated('turn-1', 'tool-1', {
         status: 'done',
         completedAt: createdAt + 3_700,
         durationMs: 3_500,
-      },
-    })
+      })
+    )
 
     expect(turns[0].items[0]).toEqual(
       expect.objectContaining({
@@ -1175,10 +1147,10 @@ describe('runtimeConversationTurns', () => {
   })
 
   test('binds a pre-turn runtime failure to the pending optimistic user turn', () => {
-    let turns = reduceRuntimeConversationTurns([], {
-      type: 'user_added',
-      message: userMessage('client-message-1', 'Read the current Issue'),
-    })
+    let turns = reduceRuntimeConversationTurns(
+      [],
+      userAdded('client-message-1', 'Read the current Issue')
+    )
 
     turns = reduceRuntimeConversationTurns(turns, {
       type: 'assistant_error',
@@ -1214,11 +1186,10 @@ describe('runtimeConversationTurns', () => {
 
   test('rejects assistant text that has no Codex item identity', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    const turns = reduceRuntimeConversationTurns([conversationTurn('turn-1', 'streaming')], {
-      type: 'assistant_chunk',
-      subtaskId: 'turn-1',
-      content: 'unidentified',
-    })
+    const turns = reduceRuntimeConversationTurns(
+      [conversationTurn('turn-1', 'streaming')],
+      assistantChunk('turn-1', 'unidentified')
+    )
 
     expect(turns[0].items).toEqual([])
     expect(warn).toHaveBeenCalledWith(
@@ -1229,19 +1200,15 @@ describe('runtimeConversationTurns', () => {
   })
 
   test('preserves reasoning chunks as one streaming thinking block', () => {
-    let turns = reduceRuntimeConversationTurns([conversationTurn('turn-1', 'streaming')], {
-      type: 'assistant_chunk',
-      subtaskId: 'turn-1',
-      content: '',
-      reasoningChunk: 'Reading files',
-    })
+    let turns = reduceRuntimeConversationTurns(
+      [conversationTurn('turn-1', 'streaming')],
+      assistantChunk('turn-1', '', { reasoningChunk: 'Reading files' })
+    )
 
-    turns = reduceRuntimeConversationTurns(turns, {
-      type: 'assistant_chunk',
-      subtaskId: 'turn-1',
-      content: '',
-      reasoningChunk: ' and checking tests',
-    })
+    turns = reduceRuntimeConversationTurns(
+      turns,
+      assistantChunk('turn-1', '', { reasoningChunk: ' and checking tests' })
+    )
 
     expect(turns[0].items).toEqual([
       expect.objectContaining({
@@ -1288,12 +1255,10 @@ describe('runtimeConversationTurns', () => {
     if (streamedBlock.type !== 'block' || streamedBlock.block.type !== 'text') return
     expect(streamedBlock.block.content).toHaveLength(120_000)
 
-    turns = reduceRuntimeConversationTurns(turns, {
-      type: 'block_updated',
-      subtaskId: 'turn-1',
-      blockId: 'text-1',
-      updates: { contentDelta: 'delta-tail' },
-    })
+    turns = reduceRuntimeConversationTurns(
+      turns,
+      blockUpdated('turn-1', 'text-1', { contentDelta: 'delta-tail' })
+    )
     const updatedBlock = turns[0].items[0]
     if (updatedBlock.type !== 'block' || updatedBlock.block.type !== 'text') return
     expect(updatedBlock.block.content).toHaveLength(120_000)
@@ -1302,50 +1267,42 @@ describe('runtimeConversationTurns', () => {
   })
 
   test('clears the active reasoning summary when final text starts streaming', () => {
-    let turns = reduceRuntimeConversationTurns([conversationTurn('turn-1', 'streaming')], {
-      type: 'assistant_chunk',
-      subtaskId: 'turn-1',
-      content: '',
-      reasoningChunk: 'Checking the implementation',
-    })
+    let turns = reduceRuntimeConversationTurns(
+      [conversationTurn('turn-1', 'streaming')],
+      assistantChunk('turn-1', '', { reasoningChunk: 'Checking the implementation' })
+    )
 
-    turns = reduceRuntimeConversationTurns(turns, {
-      type: 'assistant_chunk',
-      subtaskId: 'turn-1',
-      itemId: 'message-1',
-      content: 'The fix is ready.',
-    })
+    turns = reduceRuntimeConversationTurns(
+      turns,
+      assistantChunk('turn-1', 'The fix is ready.', { itemId: 'message-1' })
+    )
 
     expect(turns[0].streamingThinkingContent).toBeUndefined()
     expect(projectRuntimeConversationTurns(turns)[0].streamingThinkingContent).toBeUndefined()
   })
 
   test('keeps the active reasoning summary across a tool continuation', () => {
-    let turns = reduceRuntimeConversationTurns([conversationTurn('turn-1', 'streaming')], {
-      type: 'assistant_chunk',
-      subtaskId: 'turn-1',
-      content: '',
-      reasoningChunk: 'Checking the implementation',
-    })
+    let turns = reduceRuntimeConversationTurns(
+      [conversationTurn('turn-1', 'streaming')],
+      assistantChunk('turn-1', '', { reasoningChunk: 'Checking the implementation' })
+    )
 
-    turns = reduceRuntimeConversationTurns(turns, {
-      type: 'assistant_chunk',
-      subtaskId: 'turn-1',
-      itemId: 'message-1',
-      content: 'I will inspect the files.',
-    })
-    turns = reduceRuntimeConversationTurns(turns, {
-      type: 'assistant_chunk',
-      subtaskId: 'turn-1',
-      content: '',
-      blocks: [
-        toolBlock('turn-1', 'tool-1', 'bash', {
-          toolInput: { command: 'pwd' },
-          status: 'pending',
-          createdAt: 1770000000000,
-        }),
-      ],
-    })
+    turns = reduceRuntimeConversationTurns(
+      turns,
+      assistantChunk('turn-1', 'I will inspect the files.', { itemId: 'message-1' })
+    )
+    turns = reduceRuntimeConversationTurns(
+      turns,
+      assistantChunk('turn-1', '', {
+        blocks: [
+          toolBlock('turn-1', 'tool-1', 'bash', {
+            toolInput: { command: 'pwd' },
+            status: 'pending',
+            createdAt: 1770000000000,
+          }),
+        ],
+      })
+    )
     turns = reduceRuntimeConversationTurns(turns, {
       type: 'assistant_started',
       subtaskId: 'turn-1',
@@ -1447,21 +1404,15 @@ describe('runtimeConversationTurns', () => {
   })
 
   test('uses UTF-16 code-unit offsets when replacing streamed text', () => {
-    let turns = reduceRuntimeConversationTurns([conversationTurn('turn-1', 'streaming')], {
-      type: 'assistant_chunk',
-      subtaskId: 'turn-1',
-      itemId: 'message-1',
-      content: 'A😀B',
-      offset: 0,
-    })
+    let turns = reduceRuntimeConversationTurns(
+      [conversationTurn('turn-1', 'streaming')],
+      assistantChunk('turn-1', 'A😀B', { itemId: 'message-1', offset: 0 })
+    )
 
-    turns = reduceRuntimeConversationTurns(turns, {
-      type: 'assistant_chunk',
-      subtaskId: 'turn-1',
-      itemId: 'message-1',
-      content: '😎',
-      offset: 1,
-    })
+    turns = reduceRuntimeConversationTurns(
+      turns,
+      assistantChunk('turn-1', '😎', { itemId: 'message-1', offset: 1 })
+    )
 
     expect(turns[0].items).toEqual([
       expect.objectContaining({
@@ -1473,21 +1424,15 @@ describe('runtimeConversationTurns', () => {
   })
 
   test('replaces a streamed item with the completed snapshot by exact item id', () => {
-    let turns = reduceRuntimeConversationTurns([conversationTurn('turn-1', 'streaming')], {
-      type: 'assistant_chunk',
-      subtaskId: 'turn-1',
-      itemId: 'message-1',
-      content: 'Partial',
-      offset: 0,
-    })
+    let turns = reduceRuntimeConversationTurns(
+      [conversationTurn('turn-1', 'streaming')],
+      assistantChunk('turn-1', 'Partial', { itemId: 'message-1', offset: 0 })
+    )
 
-    turns = reduceRuntimeConversationTurns(turns, {
-      type: 'assistant_chunk',
-      subtaskId: 'turn-1',
-      itemId: 'message-1',
-      content: 'Complete answer',
-      contentMode: 'snapshot',
-    })
+    turns = reduceRuntimeConversationTurns(
+      turns,
+      assistantChunk('turn-1', 'Complete answer', { itemId: 'message-1', contentMode: 'snapshot' })
+    )
 
     expect(turns[0].items).toEqual([
       expect.objectContaining({

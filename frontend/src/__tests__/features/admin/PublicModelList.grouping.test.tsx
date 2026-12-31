@@ -3,15 +3,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import type { ReactNode } from 'react'
 
 import { adminApis, type AdminPublicModel } from '@/apis/admin'
 import PublicModelList from '@/features/admin/components/PublicModelList'
 
-jest.mock('@/hooks/useTranslation', () => {
-  const t = (key: string) => key
-  return { useTranslation: () => ({ t }) }
-})
+jest.mock('@/hooks/useTranslation', () => jest.requireActual('@/test/translations').stableKeys)
 
 jest.mock('@/hooks/use-toast', () => {
   const toast = jest.fn()
@@ -33,15 +29,7 @@ jest.mock('@/apis/admin', () => ({
   },
 }))
 
-jest.mock('@/components/ui/dialog', () => ({
-  Dialog: ({ open, children }: { open: boolean; children: ReactNode }) =>
-    open ? <div>{children}</div> : null,
-  DialogContent: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-  DialogDescription: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-  DialogFooter: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-  DialogHeader: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-  DialogTitle: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-}))
+jest.mock('@/components/ui/dialog')
 
 const model: AdminPublicModel = {
   id: 1,

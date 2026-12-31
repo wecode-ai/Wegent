@@ -170,16 +170,14 @@ describe('browser card replies through the actual shared queue and HTTP bridge',
   }
   async function send(text: string) {
     await act(async () => {
-      const input = view.container.querySelector<HTMLElement & { value: string }>(
-        '[data-testid="collaboration-chat-reply-input-root"]'
+      const input = view.queryByTestId<HTMLElement & { value: string }>(
+        'collaboration-chat-reply-input-root'
       )!
       input.value = text
       input.dispatchEvent(new KeyboardEvent('keyup', { key: text.at(-1) ?? '', bubbles: true }))
     })
     await act(async () =>
-      (
-        view.container.querySelector('[data-testid="collaboration-chat-reply-send-root"]') as HTMLElement
-      ).click()
+      (view.queryByTestId('collaboration-chat-reply-send-root') as HTMLElement).click()
     )
   }
   it('dispatches through the project service without subscribing to another users personal device', async () => {
@@ -205,7 +203,7 @@ describe('browser card replies through the actual shared queue and HTTP bridge',
     await send('Continue this card')
     expect(client.send).not.toHaveBeenCalled()
     expect(
-      view.container.querySelector('[data-testid="conversation-queue-panel"]')?.textContent
+      view.queryByTestId('conversation-queue-panel')?.textContent
     ).toContain('Continue this card')
     await act(async () => handlers.onAssistantSettled?.('turn-1', 'succeeded'))
     expect(client.send).toHaveBeenCalledOnce()
@@ -222,7 +220,7 @@ describe('browser card replies through the actual shared queue and HTTP bridge',
       })
     )
     expect(runtime.work.createRuntimeTask).not.toHaveBeenCalled()
-    expect(view.container.querySelector('[data-testid="conversation-queue-panel"]')).toBeNull()
+    expect(view.queryByTestId('conversation-queue-panel')).toBeNull()
   })
   it('continues a bound card when the main composer model catalog fails', async () => {
     vi.mocked(runtime.listDevices).mockResolvedValue([
@@ -276,7 +274,7 @@ describe('browser card replies through the actual shared queue and HTTP bridge',
     expect(view.container.textContent).toContain('Still pending')
     const cancel = view.container.querySelector<HTMLElement>('[data-testid^="queue-cancel-button-"]')!
     await act(async () => cancel.click())
-    expect(view.container.querySelector('[data-testid="conversation-queue-panel"]')).toBeNull()
+    expect(view.queryByTestId('conversation-queue-panel')).toBeNull()
     expect(client.send).not.toHaveBeenCalled()
     expect(runtime.work.sendRuntimeMessage).not.toHaveBeenCalled()
   })
@@ -312,9 +310,7 @@ describe('browser card replies through the actual shared queue and HTTP bridge',
     const work = await runtime.work.listRuntimeWork()
     work.chats[0].tasks[0].running = false
     const before = vi.mocked(runtime.work.listRuntimeWork).mock.calls.length
-    await act(async () =>
-      view.container.querySelector<HTMLElement>('[data-testid="collaboration-chat-retry-root"]')!.click()
-    )
+    await act(async () => view.queryByTestId('collaboration-chat-retry-root')!.click())
     expect(runtime.work.listRuntimeWork).toHaveBeenCalledTimes(before + 1)
     expect(client.send).toHaveBeenCalledOnce()
     expect(runtime.work.sendRuntimeMessage).toHaveBeenCalledWith(
