@@ -357,20 +357,40 @@ export class RuntimeTaskLifecycleProjection {
     return this.setRunning(observation.deviceId, observation.key, running)
   }
 
-  syncWork(work: RuntimeWorkListResponse, read?: WorkRead): boolean {
+  private readonly hiddenReads = new WeakMap<RuntimeWorkListResponse, WorkRead>()
+
+  deferWork(work: RuntimeWorkListResponse, read?: WorkRead, previous?: RuntimeWorkListResponse) {
+    // Model-only updates copy the inventory but do not start a new status read.
+    const source = read ?? (previous && this.hiddenReads.get(previous))
+    if (source) this.hiddenReads.set(work, source)
+  }
+
+  revealWork(work: RuntimeWorkListResponse | undefined): boolean {
+    const read = work && this.hiddenReads.get(work)
+    if (!work || !read) return false
+    this.hiddenReads.delete(work)
+    return this.syncWork(work, read)
+  }
+
+  syncWork(work: RuntimeWorkListResponse, read?: WorkRead, openTaskKey?: string): boolean {
     if (read && this.workReads.get(read.deviceId) === read.confirmations)
       this.workReads.delete(read.deviceId)
     let changed = false
     for (const project of work.projects) {
       for (const workspace of project.deviceWorkspaces) {
-        changed = this.syncWorkspace(workspace, read) || changed
+        changed = this.syncWorkspace(workspace, read, openTaskKey) || changed
       }
     }
-    for (const workspace of work.chats) changed = this.syncWorkspace(workspace, read) || changed
+    for (const workspace of work.chats)
+      changed = this.syncWorkspace(workspace, read, openTaskKey) || changed
     return changed
   }
 
-  private syncWorkspace(workspace: RuntimeDeviceWorkspace, read?: WorkRead): boolean {
+  private syncWorkspace(
+    workspace: RuntimeDeviceWorkspace,
+    read?: WorkRead,
+    openTaskKey?: string
+  ): boolean {
     // Devices without reads or overrides have no lifecycle state to reconcile.
     if (!this.deviceVersions.has(workspace.deviceId)) return false
     const version = read?.version
@@ -383,6 +403,9 @@ export class RuntimeTaskLifecycleProjection {
         ((this.revisionByTask.get(key) ?? 0) > version || this.pendingSends.has(key))
       )
         continue
+      // Only a visible list can take over from a running override. The open
+      // conversation may still belong to a different device than the sidebar.
+      const retained = key === openTaskKey ? task.running : undefined
       if (version !== undefined) {
         this.invalidateOlderTranscript(key, version)
         const status = this.statusReads.get(key)
@@ -391,25 +414,19 @@ export class RuntimeTaskLifecycleProjection {
         if (confirmed && confirmed.version > version) {
           if (confirmed.running === undefined) continue
           // Confirmation alone must not cancel a queued recovery for a later event.
-          const override = confirmed.running === task.running ? undefined : confirmed.running
+          const override = confirmed.running === task.running ? retained : confirmed.running
           changed = this.setRunning(workspace.deviceId, key, override) || changed
           continue
         }
       }
-      if (
-        version !== undefined &&
-        this.runningByTask.has(key) &&
-        this.runningByTask.get(key) !== task.running
-      ) {
-        if (!task.running) this.activeTurns.delete(key)
+      const projected = this.runningByTask.get(key)
+      if (version === undefined && projected === true && !task.running) continue
+      if (!task.running) this.activeTurns.delete(key)
+      if (projected !== task.running) {
+        if (version === undefined || (projected === undefined && retained === undefined)) continue
         this.revisionByTask.set(key, version)
-        changed = this.setRunning(workspace.deviceId, key, undefined) || changed
-        continue
       }
-      if (task.running === false && this.runningByTask.get(key) !== true)
-        this.activeTurns.delete(key)
-      if (this.runningByTask.get(key) !== task.running) continue
-      changed = this.setRunning(workspace.deviceId, key, undefined) || changed
+      changed = this.setRunning(workspace.deviceId, key, retained) || changed
     }
     return changed
   }

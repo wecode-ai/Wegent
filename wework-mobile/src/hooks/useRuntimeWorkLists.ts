@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useRef, type RefObject } from 'react'
 import { runtimeDeviceIndex } from '@/domain/deviceOrdering'
 import { mergeRuntimeWorkForDevices } from '@/domain/work'
-import type { RuntimeTaskLifecycleProjection, WorkRead } from '@/domain/runtimeTaskLifecycle'
+import {
+  runtimeTaskKey,
+  type RuntimeTaskLifecycleProjection,
+  type WorkRead,
+} from '@/domain/runtimeTaskLifecycle'
 import type { LocalRuntime } from '@/services/localRuntime'
 import type { RuntimeStream } from '@/services/runtimeStream'
 import {
@@ -9,13 +13,19 @@ import {
   recordMobileDiagnostic,
   recordMobileDiagnosticFailure,
 } from '@/services/mobileDiagnostics'
-import type { ConversationItem, DeviceInfo, RuntimeWorkListResponse } from '@/types/runtime'
+import type {
+  ConversationItem,
+  DeviceInfo,
+  RuntimeTaskAddress,
+  RuntimeWorkListResponse,
+} from '@/types/runtime'
 import type { RuntimeFailureAction } from './useRuntimeFailures'
 import { messageFrom } from './mobileRuntimeHelpers'
 
 interface RuntimeWorkListOptions {
   local?: LocalRuntime
   stream: RuntimeStream
+  currentAddressRef: RefObject<RuntimeTaskAddress | null>
   workByDeviceRef: RefObject<Record<string, RuntimeWorkListResponse>>
   workRef: RefObject<RuntimeWorkListResponse>
   allDevicesSelectedRef: RefObject<boolean>
@@ -39,6 +49,7 @@ interface RuntimeWorkListOptions {
 export function useRuntimeWorkLists({
   local,
   stream,
+  currentAddressRef,
   workByDeviceRef,
   workRef,
   allDevicesSelectedRef,
@@ -69,6 +80,7 @@ export function useRuntimeWorkLists({
 
   const commitDeviceWork = useCallback(
     async (deviceId: string, nextWork: RuntimeWorkListResponse, read?: WorkRead) => {
+      const previous = workByDeviceRef.current[deviceId]
       workByDeviceRef.current = { ...workByDeviceRef.current, [deviceId]: nextWork }
       const selected = selectedDeviceIdRef.current === deviceId
       const all = allDevicesSelectedRef.current
@@ -84,14 +96,20 @@ export function useRuntimeWorkLists({
         workRef.current = nextWork
         setWork(nextWork)
       }
-      // A list can finish after a device switch. Its status still supersedes older
-      // reads, but a background model edit is not a fresh status observation.
-      if ((read || all || selected) && lifecycle.syncWork(nextWork, read)) publishTaskLifecycle()
+      const active = currentAddressRef.current
+      if (all || selected) {
+        if (lifecycle.syncWork(nextWork, read)) publishTaskLifecycle()
+      } else if (read && active?.deviceId === deviceId) {
+        // The open conversation cannot get its status from another device's sidebar.
+        if (lifecycle.syncWork(nextWork, read, runtimeTaskKey(active))) publishTaskLifecycle()
+      } else {
+        lifecycle.deferWork(nextWork, read, previous)
+      }
       void persistCache().catch(cause =>
         recordMobileDiagnosticFailure('Failed to cache device work', cause)
       )
     },
-    [lifecycle, persistCache, publishTaskLifecycle]
+    [currentAddressRef, lifecycle, persistCache, publishTaskLifecycle]
   )
 
   // Assistant discovery reads the same runtime.tasks.list payload. Only share a read
