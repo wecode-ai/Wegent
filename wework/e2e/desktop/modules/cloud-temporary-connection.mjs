@@ -23,6 +23,8 @@ import {
   assertStandInAccountDevice,
   chooseStandInExecutionDevice,
 } from './stand-in-instance-flows.mjs'
+import { configureAssistantModel } from './stand-in-profile-navigation.mjs'
+import { STORY_CHAT } from './stand-in-source-story-evidence.mjs'
 import { selectDesktopView } from './workbench-navigation.mjs'
 
 const example = new URL(
@@ -372,6 +374,11 @@ export function createCloudTemporaryConnectionStory({
           await control.command('clickWhenEnabled', testId('stand-in-primary-open'))
         }
         const surface = testId('stand-in-conversation')
+        await configureAssistantModel(control, {
+          chat: STORY_CHAT,
+          key: [cloudModel.runtime, cloudModel.provider, cloudModel.model_id],
+          timeoutMs: uiTimeoutMs,
+        })
         await send('assistant', surface)
         const { conversationTaskId } = await until(
           () => request('runtime.stand_in.conversation', { userId: 1, resolveOnly: true }),

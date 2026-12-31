@@ -53,6 +53,10 @@ import {
   prepareStandInOnboardingFixture,
 } from '../modules/stand-in-onboarding-fixture.mjs'
 import {
+  openStandInSettings,
+  verifyAssistantComposer,
+} from '../modules/stand-in-profile-navigation.mjs'
+import {
   openStoryPrimary,
   STORY_CHAT,
   verifyAssistantDelivery,
@@ -106,10 +110,18 @@ async function readAntigravityProfileLogs(profileDir) {
   return contents.join('\n')
 }
 
-async function selectModel(control, scope, model, capture, { assertOnlyProvider = !scope } = {}) {
+async function selectModel(
+  control,
+  scope,
+  model,
+  capture,
+  {
+    assertOnlyProvider = !scope,
+    optionId = 'acp:' + JSON.stringify([PROVIDER, model.model_id]),
+  } = {}
+) {
   const trigger = scope ? `${scope} ${MODEL_PICKER}` : MODEL_PICKER
   await control.command('clickWhenEnabled', trigger)
-  const optionId = 'acp:' + JSON.stringify([PROVIDER, model.model_id])
   const option = `${MODEL_OPTION}[data-testid=${JSON.stringify(`model-option-${optionId}`)}]`
   const toggle = testId('model-advanced-toggle')
   if (
@@ -667,8 +679,7 @@ export function createDesktopScenario({
           Array.isArray(commands) &&
           commands.some(
             command =>
-              typeof command?.name === 'string' &&
-              !['swarm', 'goal', 'plan'].includes(command.name)
+              typeof command?.name === 'string' && !['swarm', 'goal', 'plan'].includes(command.name)
           ),
         'Existing Antigravity session did not publish native slash commands before dedup checks',
         uiTimeoutMs
@@ -1104,7 +1115,18 @@ export function createDesktopScenario({
       await initializeFixtureAssistant(cloud.backendUrl, cloud.authToken, deviceId)
       await prepareStandInOnboardingFixture(control, cloud, uiTimeoutMs)
       await openStoryPrimary(control)
-      await selectModel(control, STORY_CHAT, model)
+      await verifyAssistantComposer(control, STORY_CHAT, uiTimeoutMs)
+      await openStandInSettings(control)
+      await control.command('clickWhenEnabled', testId('stand-in-primary-execution-toggle'))
+      await selectModel(control, testId('stand-in-primary-execution'), model, undefined, {
+        optionId: JSON.stringify(['acp', PROVIDER, model.model_id]),
+      })
+      await control.command('clickWhenEnabled', testId('stand-in-primary-save'))
+      await control.command('waitFor', testId('stand-in-primary-profile'), { visible: false })
+      const saved = await rpc('runtime.stand_in.personal.get', { userId })
+      assert.equal(saved.primary.model.runtime, 'acp')
+      assert.equal(saved.primary.model.provider, PROVIDER)
+      assert.equal(saved.primary.model.model_id, model.model_id)
       const assistantReply = `ANTIGRAVITY_ASSISTANT_${nonce}`
       await send(
         control,
