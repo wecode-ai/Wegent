@@ -11,8 +11,8 @@
 use brz_mysql::{MysqlResult, MysqlService, MysqlTransaction};
 
 use super::{
-    RuntimeIdentity, execution_for_runtime, handle_runtime_event, non_binding_runtime_event,
-    owned_identity_ids,
+    RuntimeIdentity, execution_event::accept_runtime_event, execution_for_runtime,
+    non_binding_runtime_event, owned_identity_ids,
 };
 use crate::ProjectionActivities;
 
@@ -76,8 +76,9 @@ async fn write_back_in_transaction<T: MysqlTransaction>(
     };
     let version = super::lifecycle::before_event(transaction, Some(&row), identity).await?;
     let mut messages = Vec::new();
+    let identity = &identity.for_issue();
     let matched =
-        handle_runtime_event(transaction, activities, &row, identity, &mut messages).await?;
+        accept_runtime_event(transaction, activities, &row, identity, &mut messages, None).await?;
     super::lifecycle_effects(transaction, matched, version, identity, messages)
         .await
         .map(Some)
