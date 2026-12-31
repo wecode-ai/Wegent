@@ -1,4 +1,4 @@
-import { getDefaultRuntimeProvider, taskAddressRuntimeField } from '@/providers'
+import { taskAddressRuntimeField } from '@/providers'
 import type {
   DeviceInfo,
   RuntimeDeviceWorkspace,
@@ -18,9 +18,11 @@ import { readStoredTaskKeys, StoredRuntimeTaskKeys } from './taskKeyStorage'
 import { createLifecycleProfiler } from './profileLifecycleSubscriber'
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import { suppressesRuntimeTaskCompletionReminder } from '@/lib/runtime-task-visibility'
-import { getUnambiguousWorkbenchDeviceAliases } from '@/lib/workbench-device'
 import {
-  emptyRuntimeTaskSummary,
+  getUnambiguousWorkbenchDeviceAliases,
+  resolveWorkbenchDeviceAlias,
+} from '@/lib/workbench-device'
+import {
   isStartupFailureFor,
   isRuntimeGoalExecutionActive,
   isRuntimeTaskAuthoritativeCompletion,
@@ -866,16 +868,7 @@ export class RuntimeTaskLifecycleStore {
   }
 
   private resolveDeviceId(deviceId: string): string {
-    if (!this.deviceAliases.has(deviceId)) return deviceId
-    let current = deviceId
-    const visited = new Set<string>()
-    while (!visited.has(current)) {
-      visited.add(current)
-      const next = this.deviceAliases.get(current)
-      if (!next || next === current) break
-      current = next
-    }
-    return current
+    return resolveWorkbenchDeviceAlias(this.deviceAliases, deviceId)
   }
 
   private registerRuntimeWorkAliases(workspaces: readonly RuntimeDeviceWorkspace[]): boolean {
@@ -934,22 +927,19 @@ export class RuntimeTaskLifecycleStore {
     nextMachine.mergeTurnHistory(previousMachine)
     const nextTask = nextMachine.getState().task
     const previousTask = previousState.task
-    const preferPreviousTask = Boolean(
-      !nextTask || (previousTask && shouldReplaceRuntimeTaskProjection(nextTask, previousTask))
-    )
-    if (preferPreviousTask) {
-      nextMachine.dispatch({
-        type: 'executor_snapshot_received',
-        address: nextAddress,
-        task:
-          previousTask ??
-          emptyRuntimeTaskSummary(
-            nextAddress,
-            nextAddress.runtime ?? getDefaultRuntimeProvider().id
-          ),
-      })
-    }
-    if (preferPreviousTask || !previousTask) {
+    // A pending send can own an address before it has a summary. Inventing a
+    // confirmed task here would suppress the first optimistic queue update.
+    if (!previousTask || !nextTask || shouldReplaceRuntimeTaskProjection(nextTask, previousTask)) {
+      if (previousTask) {
+        nextMachine.dispatch({
+          type: 'executor_snapshot_received',
+          address: nextAddress,
+          task:
+            previousTask.taskId === nextAddress.taskId
+              ? previousTask
+              : { ...previousTask, taskId: nextAddress.taskId },
+        })
+      }
       this.mergeMachineState(previousState, nextMachine)
     }
     this.restoreMachineUnread(nextKey, nextMachine)

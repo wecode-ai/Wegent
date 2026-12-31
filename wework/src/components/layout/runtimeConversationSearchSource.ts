@@ -92,6 +92,7 @@ export function createRuntimeConversationSearchSource(initial: RuntimeConversati
   }
   let snapshot = project()
   const publishPage = (next: SearchPage | null) => {
+    if (page === next) return
     page = next
     snapshot = project()
     listeners.forEach(listener => listener())

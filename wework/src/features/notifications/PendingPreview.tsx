@@ -34,7 +34,7 @@ export function PendingPreview({ children }: { children?: ReactNode }) {
   const Icon = sourceIcons[source]
   const label = t(`interactions.sources.${source}`)
   return (
-    <div className="electron-titlebar-interactive-region mr-1 w-full min-w-0 max-w-72">
+    <div className="workspace-rail-preview electron-titlebar-interactive-region mr-1 w-full min-w-0 max-w-72">
       <HoverCard
         key={id}
         testId="pending-preview-card"

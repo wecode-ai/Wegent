@@ -1,4 +1,5 @@
 {
+  "backendMode": "cloud-flag",
   "resourceBudget": {
     "mode": "observe",
     "mysqlStatements": { "expected": 2673, "max": 4010 },

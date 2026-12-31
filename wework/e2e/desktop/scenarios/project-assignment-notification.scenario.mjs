@@ -872,6 +872,13 @@ export function createDesktopScenario(options) {
         '个人任务应启动原 Issue，AI 交付应关联该 Issue 并保留进行中状态',
         modelResponseTimeoutMs
       )
+      // Compare persisted issue times at the precision of the database clock.
+      const updatedSecond = Math.floor(Date.parse(issueAfterAiDraft.updated_at) / 1000)
+      assert.ok(
+        updatedSecond >= Math.floor(Date.parse(pendingIssue.updated_at) / 1000) &&
+          updatedSecond >= Math.floor(Date.parse(pendingIssue.created_at) / 1000),
+        'Finalizing the delivery moved the issue update time backwards'
+      )
       // Task creation and delivery stay concurrent; only the task-start transition is allowed.
       assert.deepEqual(
         issueAfterAiDraft.status_history.slice(0, -1),

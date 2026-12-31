@@ -22,6 +22,7 @@ export const autocompleteMessages: Record<CollaborationLocale, Readonly<Record<s
     'workbench.mention_loading': '正在搜索...',
     'workbench.mention_no_results': '没有匹配结果',
     'workbench.mention_search_error': '搜索失败',
+    'workbench.mention_partial_error': '部分搜索结果未能加载',
     'workbench.model_disabled_missing_current_runtime_family': '当前模型缺少 runtime.family',
     'workbench.model_disabled_missing_target_runtime_family': '该模型缺少 runtime.family',
     'workbench.model_disabled_runtime_family_mismatch': '与当前模型协议不兼容',
@@ -67,6 +68,7 @@ export const autocompleteMessages: Record<CollaborationLocale, Readonly<Record<s
     'workbench.mention_loading': 'Searching...',
     'workbench.mention_no_results': 'No matches',
     'workbench.mention_search_error': 'Search failed',
+    'workbench.mention_partial_error': 'Some search results couldn’t load',
     'workbench.model_disabled_missing_current_runtime_family':
       'Current model is missing runtime.family',
     'workbench.model_disabled_missing_target_runtime_family':

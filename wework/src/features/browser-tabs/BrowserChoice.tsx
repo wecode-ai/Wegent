@@ -4,6 +4,7 @@ import {
   SelectRoot,
   SelectTrigger,
 } from '@wegent/collaboration/controls/SelectParts'
+import { tracePermissionDialog } from './browserPermissionDiagnostics'
 
 export function BrowserChoice<T extends string>({
   value,
@@ -24,6 +25,12 @@ export function BrowserChoice<T extends string>({
     <SelectRoot
       value={value}
       disabled={disabled}
+      onOpenChange={
+        import.meta.env.VITE_WEWORK_E2E === 'true' && testId.startsWith('browser-rule-')
+          ? (open, details) =>
+              tracePermissionDialog('choice-request', { open, reason: details.reason })
+          : undefined
+      }
       onValueChange={v => {
         const selected = options.find(option => option.value === v)
         if (selected) onChange(selected.value)

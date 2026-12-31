@@ -227,6 +227,8 @@ Select **Pending** from your workspace in the main desktop window to open the fi
 
 In **Pending → Projects**, each ordinary issue tells you whether to review a result, reply to a discussion or follow up. For **Review the result**, check the work and select **Confirm complete** at the bottom of the issue if satisfied. Request changes in the discussion if needed. **Completed** on an execution only means that run finished.
 
+When you open a question that requires an answer in the issue, the view scrolls to the original message. If there is enough room, the answer card appears alongside the message in the same view. In a short window, scroll up to review all the options before submitting.
+
 An issue you created may need your attention even if it is not assigned to you. If you see **AI has been idle for** followed by a duration, check the latest result and decide whether to add instructions in the discussion. The duration starts when the last AI run ended.
 
 To go to the source, select **View conversation** on a question card to return to a task or private chat with your assistant, or **View discussion** to open the issue thread. On other cards, select **Open in original view** (↗). If you only see **Context**, expand it first, then select ↗ beside the heading.

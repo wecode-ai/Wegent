@@ -76,6 +76,7 @@ export interface DesktopPaneWorkspaceInput
   rightPanelSessionKey: string
   startupSurfaceReady: boolean
   startupSurfaceSource: string
+  observeQuestion?: () => () => void
   paneMessages: WorkbenchMessage[]
   activeBottomPanelContext: BottomPanelRenderContext
   environmentInfoDocked: boolean
@@ -131,6 +132,17 @@ export function createDesktopPaneWorkspaceSession(
   let interactionView: InteractionView | undefined
   let viewed: InteractionView | undefined
   let canRegisterView = false
+  let observeQuestion: DesktopPaneWorkspaceInput['observeQuestion']
+  let stopQuestion: (() => void) | undefined
+  function reconcileQuestion(observe: DesktopPaneWorkspaceInput['observeQuestion']) {
+    if (observe !== observeQuestion) {
+      // Reuse live request watches while a streaming turn rebuilds a grouped form.
+      const stopPrevious = stopQuestion
+      observeQuestion = observe
+      stopQuestion = observe?.()
+      stopPrevious?.()
+    }
+  }
   function reconcileInteractionView() {
     const next = canRegisterView ? interactionView : undefined
     if (viewed === next) return
@@ -284,6 +296,7 @@ export function createDesktopPaneWorkspaceSession(
     stopLaunch?.()
     stopLaunch = null
     canRegisterView = false
+    reconcileQuestion(undefined)
     reconcileInteractionView()
     browserService.disposePreviews(replacement)
     stopState?.()
@@ -437,13 +450,11 @@ export function createDesktopPaneWorkspaceSession(
       !input.tabs ||
       !input.workspaceTabId ||
       input.tabs.getSessionSnapshot().state.activeTabId === input.workspaceTabId
-    const active =
-      input.paneActive && input.paneVisible && input.workbenchVisible && workspaceTabActive
-    syncBrowserTarget(
-      observers ? input : null,
-      active,
-      input.paneVisible && input.workbenchVisible && workspaceTabActive
-    )
+    const visible = input.paneVisible && input.workbenchVisible && workspaceTabActive
+    const active = input.paneActive && visible
+    syncBrowserTarget(observers ? input : null, active, visible)
+    // A visible split can receive an answer without marking its conversation as read.
+    reconcileQuestion(visible && observers > 0 ? input.observeQuestion : undefined)
     if (observers) sidebarService.reconcile({ ...input.sidebar, active })
     else sidebarService.suspend()
     canRegisterView = active && observers > 0
@@ -487,11 +498,10 @@ export function createDesktopPaneWorkspaceSession(
       }
     }
     if (observers) subagents.reconcile(input)
-    browserService.reconcile({
-      ...input.browser,
-      active: input.browser.active && workspaceTabActive,
-      visible: input.browser.visible && workspaceTabActive,
-    })
+    const browser = input.browser
+    browserService.reconcile(
+      workspaceTabActive ? browser : { ...browser, active: false, visible: false }
+    )
   }
   return {
     resources,
@@ -644,6 +654,7 @@ export function createDesktopPaneWorkspaceSession(
               syncBrowserTarget(null)
               subagents.suspend()
               canRegisterView = false
+              reconcileQuestion(undefined)
               reconcileInteractionView()
               sidebarService.suspend()
               if (!isHeld()) retire()

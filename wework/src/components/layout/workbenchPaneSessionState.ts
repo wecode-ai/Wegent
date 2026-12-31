@@ -1,3 +1,4 @@
+import { RuntimeTaskKeySet } from '@/features/workbench/runtimeTaskLifecycle/RuntimeTaskKeySet'
 import { type SetStateAction } from 'react'
 
 import type { RuntimeTaskAddress, RuntimeTurnNavigationItem } from '@/types/api'
@@ -30,20 +31,19 @@ export interface PaneSessionState extends PaneTranscriptState {
   codeCommentContexts: CodeCommentContext[]
   browserAnnotationCommand: BrowserAnnotationCommand | null
   localError: string | null
-  answeredRequestUserInputIds: ReadonlySet<string>
+  answeredRequestUserInputIds: RuntimeTaskKeySet
   transcriptReloadVersion: number
   pendingGoalState: PendingRuntimeGoalState | null
   retainedRuntimeTaskLoadTarget: RuntimeTaskLoadTarget | null
   draftMessages: WorkbenchMessage[]
 }
-export function emptyTranscriptPage() {
-  return {
-    transcriptHasMoreBefore: false,
-    transcriptBeforeCursor: null,
-    transcriptFullContent: false,
-    loadedTranscriptRanges: [],
-    turnNavigation: [],
-  }
+// A read-scope change must not notify the pane solely because both lists are empty.
+export const EMPTY_TRANSCRIPT_PAGE = {
+  transcriptHasMoreBefore: false,
+  transcriptBeforeCursor: null,
+  transcriptFullContent: false,
+  loadedTranscriptRanges: [],
+  turnNavigation: [],
 }
 export type PaneSessionStateActions = {
   [Key in keyof PaneSessionState as `set${Capitalize<Key>}`]: (
@@ -57,12 +57,12 @@ export function createPaneSessionState(
     codeCommentContexts: [],
     browserAnnotationCommand: null,
     localError: null,
-    answeredRequestUserInputIds: (() => new Set())(),
+    answeredRequestUserInputIds: new RuntimeTaskKeySet(),
     transcriptLoadingKey: (() =>
       currentRuntimeTask ? runtimeTaskLoadAddressKey(currentRuntimeTask) : null)(),
     transcriptError: null,
     transcriptReloadVersion: 0,
-    ...emptyTranscriptPage(),
+    ...EMPTY_TRANSCRIPT_PAGE,
     transcriptLoadingMoreBeforeKey: null,
     pendingGoalState: null,
     retainedRuntimeTaskLoadTarget: (() =>

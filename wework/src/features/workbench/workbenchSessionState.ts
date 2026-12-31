@@ -22,6 +22,7 @@ import {
 import {
   findProjectMetadataDeviceWorkspace,
   resolveComposerProjectPluginNames,
+  runtimeTaskAddressFromWorkspace,
 } from './workbenchRuntimeHelpers'
 import {
   getProjectWorkPreferenceKey,
@@ -175,12 +176,20 @@ export function createWorkbenchSessionState(
         projectWorktreeBranch: preference.worktreeBranch,
       }
     }
-    // A local edit owns just one task. Replaying the cached list here can
-    // overwrite live facts received for other tasks since the last refresh.
-    // Inactive sessions still reconcile their pending inventory on activation.
-    if (lifecycleEnabled && action.type === 'runtime_task_optimistic_upserted') {
-      lifecycleStore.syncRuntimeWorkspaces([{ ...action.workspace, tasks: [action.task] }])
-    } else if (!lifecycleEnabled || action.type !== 'runtime_task_optimistic_removed') {
+    // Explicit creation owns its task even after navigation, just like sendRequested.
+    // Only the active owner can register workspace aliases or publish an inventory.
+    if (action.type === 'runtime_task_optimistic_upserted') {
+      if (lifecycleEnabled) {
+        lifecycleStore.syncRuntimeWorkspaces([{ ...action.workspace, tasks: [action.task] }])
+      } else {
+        inactiveTasks = undefined
+        pendingInventory = true
+        sharedLifecycleStore.syncRuntimeTask(
+          runtimeTaskAddressFromWorkspace(action.workspace, action.task),
+          action.task
+        )
+      }
+    } else if (action.type !== 'runtime_task_optimistic_removed') {
       syncLifecycle(previous, receivedRuntimeWork, inventoryOnly || projectionOnly)
     }
     publish()

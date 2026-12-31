@@ -473,7 +473,7 @@ export function useDesktopPaneContext({
     projectSpaceContextRetryAction,
     taskBoardAssociation,
     todoBindingError,
-    visibleCloudMentionCandidates,
+    cloudMentionSource,
   } = useWorkbenchCloudProjectContext({
     active: ownsConversation && paneActive && workbenchVisible,
     currentRuntimeTask: currentProjectSpaceRuntimeTask,
@@ -720,7 +720,7 @@ export function useDesktopPaneContext({
     projectSpaceContextRetryAction,
     taskBoardAssociation,
     todoBindingError,
-    visibleCloudMentionCandidates,
+    cloudMentionSource,
     workItemContextAvailable,
     issueExecutionReadOnly,
     mcpAppConversationServices,

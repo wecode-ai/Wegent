@@ -70,6 +70,31 @@ const summary: TurnFileChangesSummary = {
 };
 
 describe("shared conversation cards without Electron", () => {
+  it('distinguishes unknown duration from a measured zero in restored processing segments', () => {
+    const createdAt = Date.UTC(2026, 0, 1)
+    const show = (completedAt?: number) => {
+      const block = {
+        type: 'subagent' as const, id: 'agent', title: 'Research', subtaskId: 1,
+        status: 'done' as const, createdAt, completedAt,
+      }
+      render(
+        <AssistantMessage
+          message={{
+            id: 'segment', role: 'assistant', status: 'done', content: '',
+            createdAt: new Date(createdAt).toISOString(), runtimeGuidanceSplitBefore: true,
+            blocks: [block], runtimeDisplayItems: [{ type: 'block', id: block.id }],
+          }}
+          devices={[]}
+          imageServices={{ identity: () => '', load: vi.fn(), download: vi.fn() }}
+        />
+      )
+      return element('final-processing-toggle').textContent
+    }
+    expect(show()).toBe('Processed')
+    expect(show(createdAt)).toBe('Worked for 0s')
+    expect(show(createdAt + 3300)).toBe('Worked for 3s')
+  })
+
   it('removes one authorization record split across a processing step', () => {
     const before = 'Saved.\n\nconnector_auth_required'
     const after = 'connectorSlug=docs\nSign in to continue.'

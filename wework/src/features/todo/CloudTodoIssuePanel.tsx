@@ -291,10 +291,10 @@ export function CloudTodoIssuePanel({ model }: { model: CloudTodoWorkspaceViewMo
                       closeIssuePanelStack()
                     }}
                     className="desktop-issue-open-workspace inline-flex shrink-0 items-center gap-1 rounded-lg px-2 text-sm text-text-secondary hover:bg-muted hover:text-text-primary"
-                    aria-label={t('workbench.open_workspace')}
+                    aria-label={t('todo.open_work_items')}
                   >
                     <span className="desktop-issue-open-workspace-label">
-                      {t('workbench.open_workspace')}
+                      {t('todo.open_work_items')}
                     </span>
                     <ArrowUpRight size={14} aria-hidden="true" />
                   </ControlButton>

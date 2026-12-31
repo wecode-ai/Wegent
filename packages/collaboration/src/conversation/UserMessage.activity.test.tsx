@@ -13,6 +13,7 @@ import {
   projectRuntimeConversationTurns,
 } from '@wegent/chat-core/runtime-conversation-turns'
 import { createCollaborationTranslator } from '../i18n'
+import { RUNTIME_RETRY_CONTINUATION_PROMPT } from '../execution/retryRuntimeConversation'
 import { ConversationTranslationProvider } from './ConversationTranslation'
 import { UserMessage } from './UserMessage'
 import { CONNECTOR_AUTH_CONTINUATION_PREFIX } from './connectorAuth'
@@ -84,9 +85,46 @@ it('presents only host-issued authorization continuations as status updates', ()
   expect(container.textContent).toContain(content)
 })
 
+it('keeps the localized retry label when native history returns the model instruction', async () => {
+  const native: NormalizedRuntimeMessage = {
+    role: 'user',
+    id: 'native-prompt',
+    content: RUNTIME_RETRY_CONTINUATION_PROMPT,
+    clientUserMessageId: 'runtime-retry-continuation-test',
+  }
+  const retry = runtimeMessageToWorkbenchMessage(native)
+  const bubble = () => container.querySelector('[data-testid="user-message-content"]')?.textContent
+  const copyText = vi.fn().mockResolvedValue(undefined)
+  render(
+    <MarkdownServicesProvider value={{ ...browserMarkdownServices, copyText }}>
+      <UserMessage message={retry} services={{ images }} />
+    </MarkdownServicesProvider>
+  )
+  expect(bubble()).toBe('继续')
+  await act(async () =>
+    container.querySelector<HTMLButtonElement>('[data-testid="copy-message-button"]')?.click()
+  )
+  expect(copyText).toHaveBeenCalledExactlyOnceWith('继续')
+  render(<UserMessage message={retry} services={{ images }} />, 'en')
+  expect(bubble()).toBe('Continue')
+  render(<UserMessage message={retry} services={{ images }} editing />)
+  expect(container.querySelector('[data-testid="edit-user-message-textarea"]')?.textContent).toBe(
+    '继续'
+  )
+  const human = runtimeMessageToWorkbenchMessage({ ...native, clientUserMessageId: 'typed' })
+  render(<UserMessage message={human} services={{ images }} />)
+  expect(bubble()).toBe(RUNTIME_RETRY_CONTINUATION_PROMPT)
+  render(<UserMessage message={{ ...retry, content: 'Updated guidance' }} services={{ images }} />)
+  expect(bubble()).toBe('Updated guidance')
+  render(<UserMessage message={{ ...retry, runtimeGuidance: true }} services={{ images }} />)
+  expect(bubble()).toBe(RUNTIME_RETRY_CONTINUATION_PROMPT)
+})
+
 it('keeps sent assistant execution references as labeled tokens', () => {
   const device = encodeURIComponent(JSON.stringify({ deviceId: 'cloud-runner' }))
-  const project = encodeURIComponent(JSON.stringify({ deviceId: 'cloud-runner', projectKey: 'docs' }))
+  const project = encodeURIComponent(
+    JSON.stringify({ deviceId: 'cloud-runner', projectKey: 'docs' })
+  )
   const content = `检查 [$Build Docs · Cloud Dev](wework-project://${project}) 和 [$Cloud Dev](wework-device://${device})`
   render(
     <MarkdownServicesProvider value={browserMarkdownServices}>
@@ -312,12 +350,12 @@ it('preserves indented code in a wrapped Codex request', () => {
   expect(onSubmitEdit).toHaveBeenCalledExactlyOnceWith(code)
 })
 
-it('opens the correction editor and enables submission for attachment-only guidance', () => {
+it.each(['', '  \t\n'])('submits attachment-only guidance with blank text (%j)', content => {
   const guidance = {
     id: 'guidance-attachment',
     role: 'user',
     status: 'done',
-    content: '',
+    content,
     createdAt: '2026-11-25T09:00:00Z',
     runtimeGuidance: true,
     attachments: [
@@ -334,7 +372,9 @@ it('opens the correction editor and enables submission for attachment-only guida
   } satisfies WorkbenchMessage
 
   const onSubmitEdit = vi.fn()
-  render(<UserMessage message={guidance} services={{ images }} editing onSubmitEdit={onSubmitEdit} />)
+  render(
+    <UserMessage message={guidance} services={{ images }} editing onSubmitEdit={onSubmitEdit} />
+  )
 
   expect(container.querySelector('[data-testid="edit-user-message-form"]')).not.toBeNull()
   const send = container.querySelector<HTMLButtonElement>(

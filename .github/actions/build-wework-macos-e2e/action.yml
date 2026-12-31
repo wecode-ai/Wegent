@@ -255,7 +255,8 @@ runs:
           echo "executor-opt-level=$EXECUTOR_OPT_LEVEL" >> "$GITHUB_OUTPUT"
         fi
         if [[ "$INCLUDE_BACKEND" == "true" ]]; then
-          WEWORK_DESKTOP_E2E=true .github/scripts/build-macos-e2e-runtimes.sh \
+          WEWORK_DESKTOP_E2E=true node .github/scripts/run-with-resource-logging.mjs \
+            .github/scripts/build-macos-e2e-runtimes.sh \
             "$runtime_root/wegent-executor" "$runtime_root/wegent-backend-rs" &
           children+=("$!")
         elif [[ ! -x "$runtime_root/wegent-executor" ]]; then

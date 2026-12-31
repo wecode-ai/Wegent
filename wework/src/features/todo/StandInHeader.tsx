@@ -17,7 +17,7 @@ export function StandInCalendarAction({ active, onToggle }: { active: boolean; o
     <StandInToolbarAction
       icon={active ? MessageSquare : CalendarDays}
       label={t(active ? 'workbench.chats' : 'standIn.workspace.time_connection')}
-      showLabel
+      showLabel="responsive"
       data-testid="stand-in-calendar-open"
       aria-pressed={active}
       onClick={onToggle}

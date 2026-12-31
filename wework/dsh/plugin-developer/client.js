@@ -16,6 +16,7 @@ window.__ModuleLoader__.load({
         ctx.wework.contributions.register(ctx, 'wework.workspace.sidebar.tab', {
           id: 'wework-plugin-developer.debug',
           label: 'Plugin debugging',
+          labelKey: 'workbench.plugin_development_debug',
           module: 'plugins/wework-ui-plugin-developer-debug.js',
           order: 15,
           when: {

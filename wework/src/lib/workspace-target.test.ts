@@ -227,7 +227,7 @@ describe('resolveWorkspaceTarget', () => {
     })
   })
 
-  test('does not expose a queued independent workspace path to file data planes', () => {
+  test.each([undefined, 'thread'])('guards queued worktrees (thread %s)', threadId => {
     const project: ProjectWithTasks = {
       id: 12,
       name: 'Wegent',
@@ -258,6 +258,7 @@ describe('resolveWorkspaceTarget', () => {
                       workspacePath: '/workspace/worktrees/runtime-1/project-alpha',
                       workspaceKind: 'workspace',
                       title: 'Queued Worktree task',
+                      threadId,
                       runtime: 'codex',
                       status: 'queued',
                     },
@@ -272,7 +273,14 @@ describe('resolveWorkspaceTarget', () => {
       })
     ).toEqual({
       project,
-      workspaceTarget: null,
+      workspaceTarget: threadId
+        ? {
+            deviceId: 'device-b',
+            path: '/workspace/worktrees/runtime-1/project-alpha',
+            source: 'runtime',
+            taskId: 'runtime-1',
+          }
+        : null,
     })
   })
 

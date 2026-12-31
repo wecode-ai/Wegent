@@ -14,14 +14,15 @@ function counters(file) {
   }
 }
 
-// Chromium's suffix can contain page text, URLs and credentials. Only accept
-// native fatal prefixes, never text from console messages or command lines.
-function fatalSignature(line) {
+// Chromium's suffix may include page text, URLs or credentials. Match only
+// native headers, then classify the rest without printing it.
+function nativeMarker(line, browserPid) {
   const match =
-    /^\[(?:(\d+):\d+:)?\d{4}\/\d{6}(?:\.\d+)?:FATAL:(?:[a-z0-9_.-]+\/)*([a-z0-9_]{1,80}\.(?:cc|cpp|c|h|mm))(?::(\d+)|\((\d+)\))\]/.exec(
+    /^\[(?:(\d{1,10}):\d{1,10}:)?\d{4}\/\d{6}(?:\.\d+)?:(FATAL|ERROR):(?:[a-z0-9_.-]+\/)*([a-z0-9_]{1,80}\.(?:cc|cpp|c|h|mm))(?::(\d{1,8})|\((\d{1,8})\))\]/.exec(
       line,
     );
   if (!match) return;
+  const [, pid, level, file, colon, parens] = match;
   const category =
     [
       ["out-of-space", "No space left on device"],
@@ -29,37 +30,79 @@ function fatalSignature(line) {
       ["file-limit", "Too many open files"],
       ["resource-limit", "Resource temporarily unavailable"],
       ["check-failed", "Check failed:"],
-    ].find(([, text]) => line.includes(text))?.[0] ?? "fatal";
-  return `pid=${match[1] ?? "unknown"} source=${match[2]}:${match[3] ?? match[4]} reason=${category}`;
+    ].find(([, text]) => line.includes(text))?.[0] ?? "unclassified";
+  const browser = pid === browserPid;
+  if (level === "ERROR") {
+    const origin = !pid ? "unknown" : browser ? "browser" : "other";
+    return {
+      level,
+      browser,
+      classified: category !== "unclassified",
+      label: "origin=" + origin + " reason=" + category,
+    };
+  }
+  return {
+    browser,
+    level,
+    label: `pid=${pid ?? "unknown"} source=${file}:${colon ?? parens} reason=${category}`,
+  };
 }
 
-function observeFatal(child) {
+function observeStderr(child) {
   if (!child.stderr) return;
+  const browserPid = String(child.pid);
+  const counts = { bytes: 0, lines: 0, truncated: 0, v8Fatal: 0, signals: 0 };
+  const markers = { FATAL: undefined, ERROR: undefined };
   let prefix = "";
-  let failure;
-  // Limit each line even when the browser streams a large, unterminated message.
+  let truncated = false;
+  function finishLine() {
+    counts.lines++;
+    if (truncated) counts.truncated++;
+    if (/^# Fatal error\b/.test(prefix)) counts.v8Fatal++;
+    if (/^Received signal \d+\b/.test(prefix)) counts.signals++;
+    const marker = nativeMarker(prefix, browserPid);
+    if (marker) {
+      // Subprocesses share stderr. Prefer the browser's own marker.
+      const previous = markers[marker.level];
+      if (
+        !previous ||
+        (!previous.browser && marker.browser) ||
+        (marker.browser === previous.browser && !previous.classified && marker.classified)
+      ) {
+        markers[marker.level] = marker;
+      }
+    }
+    prefix = "";
+    truncated = false;
+  }
   child.stderr.on("data", (chunk) => {
-    if (failure) return;
-    const data = chunk.toString();
+    counts.bytes += chunk.length;
+    // Native prefixes are ASCII. One character per byte keeps the cap and
+    // truncation counts independent of how UTF-8 sequences were split.
+    const data = chunk.toString("latin1");
     for (let start = 0; start < data.length; ) {
       const newline = data.indexOf("\n", start);
       const end = newline < 0 ? data.length : newline;
-      prefix += data.slice(start, Math.min(end, start + 512 - prefix.length));
+      const limit = start + 512 - prefix.length;
+      if (end > limit) truncated = true;
+      prefix += data.slice(start, Math.min(end, limit));
       if (newline < 0) break;
-      failure = fatalSignature(prefix);
-      prefix = "";
-      if (failure) return;
+      finishLine();
       start = newline + 1;
     }
   });
   // The last stderr bytes may arrive after the process exit event.
   child.once("close", (code, signal) => {
     if (code === 0 && !signal) return;
+    if (prefix) finishLine();
     console.error(
       "[executor-browser]",
       basename(child.spawnfile),
       child.pid,
-      failure ?? fatalSignature(prefix) ?? "no-fatal-marker",
+      markers.FATAL?.label ?? "no-fatal-marker",
+      "error-marker",
+      markers.ERROR?.label ?? "none",
+      JSON.stringify(counts),
     );
   });
 }
@@ -85,7 +128,7 @@ subscribe("child_process", ({ process: child }) => {
       );
     };
     report("started");
-    observeFatal(child);
+    observeStderr(child);
     child.once("exit", (code, signal) =>
       report(`exit=${code} signal=${signal}`),
     );

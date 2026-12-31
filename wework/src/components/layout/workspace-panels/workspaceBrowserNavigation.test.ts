@@ -157,6 +157,46 @@ function browserPanel(count: number, confirmDownload?: () => Promise<boolean>) {
   return { state, actions: result.current }
 }
 
+test.each(['task', 'other'])(
+  'an in-flight browser transfer only updates its original pane after a snapshot refresh to %s',
+  async paneKey => {
+    const { state } = browserPanel(3)
+    const { resources } = createDesktopPaneWorkspaceSession(state, 'task', 3)
+    const service = createDesktopPaneBrowserService(state, resources)
+    const original = state.getSnapshot()
+    const first = Promise.withResolvers<void>()
+    vi.mocked(invokeDesktopHost).mockReturnValueOnce(first.promise)
+    const input = {
+      paneKey: 'task',
+      sourceBrowserLabel: 'workspace-browser-task',
+      initialBlankWorkspaceState: { ...original, transferredFromBlank: true },
+    } as DesktopPaneBrowserInput
+    try {
+      service.reconcile(input)
+      state.removeRightPanelTab('browser:2', () => true)
+      const remaining = state.getSnapshot().browserStates
+      // A persisted panel snapshot no longer carries the one-time transfer marker.
+      service.reconcile({ ...input, paneKey, initialBlankWorkspaceState: null })
+      await act(async () => first.resolve())
+      expect(invokeDesktopHost).not.toHaveBeenCalledWith(
+        'browser.relabel',
+        expect.objectContaining({ fromLabel: 'browser:2' })
+      )
+      const { browserStates } = state.getSnapshot()
+      if (paneKey === 'task') {
+        expect(browserStates).toMatchObject({
+          'browser:1': { label: 'workspace-browser-task', nativeLabel: 'guest-browser:1' },
+          'browser:3': { label: 'workspace-browser-task-3', nativeLabel: 'guest-browser:3' },
+        })
+      } else {
+        expect(browserStates).toBe(remaining)
+      }
+    } finally {
+      service.suspend()
+    }
+  }
+)
+
 test('same-name previews in different task tabs own separate browsers', async () => {
   const released = Promise.withResolvers<void>()
   const loading = Promise.withResolvers<void>()
