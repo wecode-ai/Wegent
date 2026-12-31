@@ -557,12 +557,31 @@ it('coalesces streamed Markdown appends with a desktop flush interval', async ()
     live += ' updated'
     changes.dispatchEvent(new Event('change'))
   })
+  const publish = (text: string) =>
+    act(async () => {
+      live = text
+      changes.dispatchEvent(new Event('change'))
+    })
+  await publish(live + '  ')
+  await publish(live + 'again')
   expect(container.textContent).toBe(live)
+  expect(container.querySelector('p')).toBe(paragraph)
   await render(live + ' pending')
   expect(container.textContent).toBe(live)
   await advance(250)
   expect(container.textContent).toBe(live + ' pending')
   expect(container.querySelector('p')).toBe(paragraph)
+
+  await render(live, true, true, prose)
+  await publish('- First')
+  await publish('- First item')
+  await publish('- First item\n- Second')
+  const item = container.querySelector('li:last-child')
+  await publish(live + ' item')
+  expect(item?.textContent).toBe('Second item')
+  expect(container.querySelector('li:last-child')).toBe(item)
+  await publish(live + ' **done**')
+  expect(container.querySelector('strong')?.textContent).toBe('done')
 })
 
 it('renders tables and following paragraphs in completed desktop Markdown', async () => {

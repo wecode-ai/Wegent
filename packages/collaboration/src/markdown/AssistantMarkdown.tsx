@@ -60,10 +60,10 @@ import {
   sourceLineData,
   StreamingBlocks,
   StreamingListLayout,
-  StreamingListText,
+  StreamingTail,
   StreamingMarkdownBlock,
 } from './streamingMarkdownBlocks'
-import { useBufferedStreamingText, type StreamingProseSource } from './useBufferedStreamingText'
+import { splitStreamingProse, useBufferedStreamingText, type StreamingProseSource } from './useBufferedStreamingText'
 
 const ASSISTANT_MARKDOWN_LINK_CLASS = [
   'inline-flex min-w-0 max-w-full items-center gap-1 rounded-md px-0.5 align-baseline',
@@ -183,16 +183,20 @@ function BufferedAssistantMarkdown({
   ...props
 }: AssistantMarkdownProps & { flushIntervalMs: number }) {
   // Keep the renderer mounted through settlement and skip parsing superseded appends.
+  const stream = props.isStreaming && !props.headingIndex && !props.sourceLineAnchors ? prose : undefined
+  const structure = useMemo(() => stream && splitStreamingProse(stream), [stream])
   const content = useBufferedStreamingText(
     props.content,
     Boolean(props.isStreaming && !textBatched),
     flushIntervalMs,
-    prose
+    prose,
+    structure
   )
-  return <AssistantMarkdownContent {...props} content={content} />
+  return <AssistantMarkdownContent {...props} structure={structure} content={content} />
 }
 
 const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
+  structure,
   content,
   isStreaming = false,
   preserveLineBreaks = false,
@@ -203,7 +207,7 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
   renderVisualization: renderVisualizationOverride,
   renderLink,
   extraRemarkPlugins,
-}: AssistantMarkdownProps) {
+}: AssistantMarkdownProps & { structure?: ReturnType<typeof splitStreamingProse> }) {
   const services = useMarkdownServices()
   const renderVisualization = renderVisualizationOverride ?? services.renderVisualization
   const showVisualizations = variant !== 'user' && Boolean(renderVisualization)
@@ -460,7 +464,10 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
               <MarkdownStreamingContext.Provider key={key} value={partStreaming}>
                 <StreamingBlocks.Provider value={projection ? blocks : undefined}>
                   <StreamingListLayout value={projection?.tail?.layout}>
-                    <StreamingListText value={projection?.tail?.text}>
+                    <StreamingTail
+                      tail={projection?.tail}
+                      structure={!needsPreprocessing && projection?.tail?.source === content ? structure : undefined}
+                    >
                       <Streamdown
                         mode={streamdownMode}
                         BlockComponent={hasStreamed ? StreamingMarkdownBlock : AssistantMarkdownBlock}
@@ -490,7 +497,7 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
                       >
                         {projection?.content ?? source}
                       </Streamdown>
-                    </StreamingListText>
+                    </StreamingTail>
                   </StreamingListLayout>
                 </StreamingBlocks.Provider>
               </MarkdownStreamingContext.Provider>

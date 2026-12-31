@@ -1,5 +1,7 @@
+import { subscribeIdleResource } from '@wegent/chat-core/async-resource'
+import type { splitStreamingProse } from './useBufferedStreamingText'
 import type { Element } from 'hast'
-import { createContext, memo, use, useContext, useMemo, type ReactNode } from 'react'
+import { createContext, memo, use, useContext, useLayoutEffect, useSyncExternalStore, useMemo, type ReactNode } from 'react'
 import {
   Block,
   parseMarkdownIntoBlocks,
@@ -40,7 +42,26 @@ export const StreamingBlocks = createContext<
   ReturnType<typeof createStreamingBlockParser> | undefined
 >(undefined)
 export const StreamingListLayout = createContext<ListLayout | undefined>(undefined)
-export const StreamingListText = createContext<string | undefined>(undefined)
+const StreamingListText = createContext<string | undefined>(undefined)
+
+const emptySuffix = () => ''
+
+export function StreamingTail({ tail, structure, children }: {
+  tail?: ListTail
+  structure?: ReturnType<typeof splitStreamingProse>
+  children: ReactNode
+}) {
+  useLayoutEffect(() => {
+    if (structure && tail) return structure.attach(tail.source)
+  }, [structure, tail])
+  const read = structure?.readSuffix ?? emptySuffix
+  const suffix = useSyncExternalStore(structure?.subscribe ?? subscribeIdleResource, read, read)
+  // Trailing spaces in the source become visible when another word arrives.
+  const text = suffix && tail
+    ? (tail.text + tail.source.slice(tail.source.trimEnd().length) + suffix).trimEnd()
+    : tail?.text
+  return <StreamingListText value={text}>{children}</StreamingListText>
+}
 
 function extendList(
   ListItem: ListItemComponent,
