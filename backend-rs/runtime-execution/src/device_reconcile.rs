@@ -952,7 +952,7 @@ async fn project_terminal<T: MysqlTransaction>(
         activities,
         row,
         status,
-        detail,
+        (!detail.is_empty()).then_some(detail),
         row.last_event_seq,
         (status == "completed").then_some(now),
     )

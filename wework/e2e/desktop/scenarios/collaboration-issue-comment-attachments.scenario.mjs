@@ -3,6 +3,11 @@ import { createHash } from 'node:crypto'
 import { readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 
+import { waitForNavigationFocus } from '../modules/collaboration-project-navigation.mjs'
+import {
+  getSingleElementMetrics,
+  waitForElementInsideScroller,
+} from '../modules/conversation-layout.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { IMAGE_ARTIFACT_BASE64 } from '../modules/shared.mjs'
 import { reloadMainWindow } from '../modules/workspace-flows.mjs'
@@ -13,13 +18,125 @@ const COMPOSER = `${FORM} [data-testid="cloud-task-activity-composer"]`
 const SEND = `${FORM} [data-testid="send-message-button"]`
 const BADGE = `${FORM} [data-testid="attachment-badge"]`
 const PENDING = `${FORM} [data-testid="uploading-attachment-badge"], ${FORM} [data-testid="pending-image-attachment"]`
-const ROOT_TEXT =
-  'Image comment survives upload and reopening\nThe second line stays on its own line'
+const ROOT_TEXT = [
+  'Image comment survives upload and reopening',
+  'The second line stays on its own line',
+  'The image shows the original layout.',
+  'Check the spacing in the preview.',
+  'The full comment includes the attached reference.',
+].join('\n')
 const REPLY_TEXT = 'Reply keeps both image attachments\nThe reply also preserves its line break'
 const RECOVERY_TEXT = 'Keep this image draft when its staged file is unavailable'
+const FILTERED_TEXT = 'A new comment outside the current selection'
 const PNG = Buffer.from(IMAGE_ARTIFACT_BASE64, 'base64')
 const IMAGE_NAMES = ['comment-root.png', 'comment-reply-one.png', 'comment-reply-two.png']
 const RECOVERY_IMAGE = 'comment-recovery.png'
+
+async function verifyLongComment(control, id) {
+  const content = `${CONTENT} [data-testid="task-activity-content-${id}"]`
+  const toggle = `${content} [data-testid="task-activity-content-toggle-${id}"]`
+  await control.command('waitFor', `${toggle}[aria-expanded="false"]`)
+  const viewportId = await control.command('getAttribute', toggle, { value: 'aria-controls' })
+  const measure = () =>
+    getSingleElementMetrics(control, `${content} [id="${viewportId}"]`, 'Long comment preview')
+  const preview = await measure()
+  const lineHeight = await control.command(
+    'getComputedStyleValue',
+    `${content} .assistant-markdown p`,
+    {
+      value: 'line-height',
+    }
+  )
+  assert.ok(
+    Math.abs(preview.clientHeight - 4 * Number.parseFloat(lineHeight)) <= 1,
+    `Expected a four-line preview, got ${preview.clientHeight}px with line height ${lineHeight}`
+  )
+  assert.ok(preview.scrollHeight > preview.clientHeight, 'The fifth line should be folded')
+  await control.command('clickWhenEnabled', toggle)
+  await control.command('waitFor', `${toggle}[aria-expanded="true"]`)
+  const full = await measure()
+  assert.ok(
+    full.clientHeight > preview.clientHeight,
+    'Expanding should reveal the rest of the comment'
+  )
+  assert.equal(full.clientHeight, full.scrollHeight, 'The attachment must not be clipped')
+  await control.command('clickWhenEnabled', toggle)
+  await control.command('waitFor', `${toggle}[aria-expanded="false"]`)
+  assert.equal((await measure()).clientHeight, preview.clientHeight)
+}
+
+async function verifyDiscussionReading(
+  control,
+  root,
+  reply,
+  unrelated,
+  timeoutMs,
+  captureScreenshot
+) {
+  const list = `${CONTENT} [data-testid="cloud-task-activity-list"]`
+  const checkOrder = async (comments, description) => {
+    const order = JSON.parse(await control.command('getTestIdOrder', list))
+    const prefix = 'cloud-task-activity-card-'
+    assert.deepEqual(
+      order.filter(id => id.startsWith(prefix) && !id.startsWith(prefix + 'queue-')),
+      comments.map(comment => prefix + comment.id),
+      description
+    )
+  }
+  const expectReadable = (selector, description) =>
+    expectDiscussionTarget(control, selector, description, timeoutMs)
+  const feed = [unrelated, reply, root]
+  await checkOrder(feed, 'Reopened discussion should show the latest comment first')
+  const quote = `${list} [data-testid="issue-discussion-quote-${reply.id}"]`
+  await control.command('waitFor', quote, { text: ROOT_TEXT.split('\n')[0] })
+  await control.command('scrollIntoViewAsUser', quote)
+  await captureScreenshot(control, 'issue-discussion-newest-first.png')
+  const author = `${CONTENT} [data-testid="issue-discussion-author"]`
+  const authorOption = '[role="option"][data-value^="user:"]'
+  await control.command('clickWhenEnabled', author)
+  await control.command('waitFor', authorOption)
+  const authorName = await control.command('getText', authorOption)
+  await control.command('clickWhenEnabled', authorOption)
+  const expectAuthor = () => control.command('waitFor', author, { text: authorName })
+  await expectAuthor()
+  await control.command('clickWhenEnabled', quote)
+  const returnToReply = `${list} [data-testid="issue-discussion-return-${root.id}"]`
+  await expectReadable(returnToReply, 'The quote should locate the original comment')
+  await waitForNavigationFocus(control, returnToReply)
+  await verifyLongComment(control, root.id)
+  await control.command('clickWhenEnabled', returnToReply)
+  await control.command('waitFor', returnToReply, { visible: false })
+  await expectReadable(quote, 'Returning should bring the quoted reply back into view')
+  await waitForNavigationFocus(control, quote)
+  await expectAuthor()
+
+  const thread = `${list} [data-testid="issue-discussion-view-thread-${reply.id}"]`
+  const back = `${CONTENT} [data-testid="issue-discussion-back"]`
+  await control.command('clickWhenEnabled', thread)
+  await waitForNavigationFocus(control, back)
+  await checkOrder([root, reply], 'The thread should show only related comments, oldest first')
+  await captureScreenshot(control, 'issue-discussion-conversation.png')
+  await control.command('clickWhenEnabled', back)
+  await control.command('waitFor', thread)
+  await checkOrder(
+    feed,
+    'Leaving the thread should restore the complete feed in its original order'
+  )
+  await expectReadable(quote, 'Leaving the thread should return to the originating reply')
+  await waitForNavigationFocus(control, thread)
+  await expectAuthor()
+}
+
+function expectDiscussionTarget(control, selector, description, timeoutMs) {
+  return waitForElementInsideScroller(
+    control,
+    selector,
+    `${CONTENT} [data-testid="cloud-todo-detail-scroll"]`,
+    description,
+    timeoutMs,
+    { clipToViewport: true, occluderSelector: `${CONTENT} .task-detail-comment-bar` }
+  )
+}
 
 /**
  * Real cloud project + desktop staging + upload + Issue persistence regression.
@@ -29,7 +146,12 @@ const RECOVERY_IMAGE = 'comment-recovery.png'
  * no comment may be written, and restoring the file must allow exactly one
  * successful submission. A second Issue stays empty.
  */
-export function createDesktopScenario({ executorHome, uiTimeoutMs, workbenchReadyTimeoutMs }) {
+export function createDesktopScenario({
+  executorHome,
+  uiTimeoutMs,
+  workbenchReadyTimeoutMs,
+  captureScreenshot,
+}) {
   let backendUrl
   let authToken
   let project
@@ -130,6 +252,7 @@ export function createDesktopScenario({ executorHome, uiTimeoutMs, workbenchRead
       expectedBreaks,
       'Persisted comment line breaks must remain visible before and after reopening'
     )
+    if (!filenames.length) return comment
     const stored = await json(attachmentsPath())
     for (const filename of filenames) {
       const files = stored.filter(attachment => attachment.display_name === filename)
@@ -228,6 +351,14 @@ export function createDesktopScenario({ executorHome, uiTimeoutMs, workbenchRead
       )
       await assertComposerCleared(control)
 
+      // Reading a conversation does not turn a new comment into a reply.
+      const back = `${CONTENT} [data-testid="issue-discussion-back"]`
+      await control.command(
+        'clickWhenEnabled',
+        `${CONTENT} [data-testid="issue-discussion-view-thread-${reply.id}"]`
+      )
+      await waitForNavigationFocus(control, back)
+
       // A missing staged file fails before the comment is persisted.
       await control.command('fill', COMPOSER, { value: RECOVERY_TEXT })
       await attach(control, RECOVERY_IMAGE, 1)
@@ -242,6 +373,7 @@ export function createDesktopScenario({ executorHome, uiTimeoutMs, workbenchRead
       try {
         await control.command('clickWhenEnabled', SEND)
         await control.command('waitFor', `${FORM} [role="alert"]`, { visible: true })
+        await control.command('waitFor', back, { visible: true })
         assert.equal(await control.command('getValue', COMPOSER), RECOVERY_TEXT)
         assert.equal(Number(await control.command('getElementCount', BADGE)), 1)
         assert.equal(
@@ -259,6 +391,18 @@ export function createDesktopScenario({ executorHome, uiTimeoutMs, workbenchRead
       }
       await control.command('clickWhenEnabled', SEND)
       const recovered = await persistedComment(control, RECOVERY_TEXT, [RECOVERY_IMAGE])
+      assert.equal(
+        recovered.reply_to_comment_id,
+        null,
+        'Only Reply can attach a comment to a thread'
+      )
+      await control.command('waitFor', back, { visible: false })
+      await expectDiscussionTarget(
+        control,
+        `${CONTENT} [data-testid="cloud-task-activity-message-${recovered.id}"]`,
+        'Sending without Reply should reveal the new comment in the discussion',
+        uiTimeoutMs
+      )
       await assertComposerCleared(control)
 
       await reloadMainWindow(control, 'The desktop did not reconnect after image comment reload')
@@ -272,6 +416,28 @@ export function createDesktopScenario({ executorHome, uiTimeoutMs, workbenchRead
       )
       await persistedComment(control, RECOVERY_TEXT, [RECOVERY_IMAGE])
       assert.equal((await json(commentsPath())).length, 3)
+      await verifyDiscussionReading(control, root, reply, recovered, uiTimeoutMs, captureScreenshot)
+
+      // Posting outside the saved filters must leave a way back to that selection.
+      const mentions = `${CONTENT} [data-testid="issue-discussion-mentions"]`
+      const author = `${CONTENT} [data-testid="issue-discussion-author"]`
+      const savedAuthor = await control.command('getText', author)
+      await control.command('clickWhenEnabled', mentions)
+      await control.command('waitFor', `${mentions}[data-checked]`)
+      await control.command('fill', COMPOSER, { value: FILTERED_TEXT })
+      await control.command('clickWhenEnabled', SEND)
+      const sent = await persistedComment(control, FILTERED_TEXT, [])
+      await control.command(
+        'clickWhenEnabled',
+        `${CONTENT} [data-testid="issue-discussion-return-${sent.id}"]`
+      )
+      await control.command('waitFor', `${mentions}[data-checked]`)
+      await control.command('waitFor', author, { text: savedAuthor })
+      await control.command(
+        'waitFor',
+        `${CONTENT} [data-testid="cloud-task-activity-message-${sent.id}"]`,
+        { visible: false }
+      )
 
       await openIssue(control, otherIssue)
       const activity = `${CONTENT} [data-testid="cloud-task-activity-${otherIssue.id}"]`
@@ -280,12 +446,13 @@ export function createDesktopScenario({ executorHome, uiTimeoutMs, workbenchRead
         ROOT_TEXT,
         REPLY_TEXT,
         RECOVERY_TEXT,
+        FILTERED_TEXT,
         ...IMAGE_NAMES,
         RECOVERY_IMAGE,
       ].flatMap(text => text.split('\n'))) {
         assert.equal(activityText.includes(text), false, `Other Issue leaked ${text}`)
       }
-      for (const comment of [root, reply, recovered]) {
+      for (const comment of [root, reply, recovered, sent]) {
         assert.equal(
           Number(
             await control.command(

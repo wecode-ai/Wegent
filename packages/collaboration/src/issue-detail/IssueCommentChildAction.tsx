@@ -1,6 +1,8 @@
 import { Popover, PopoverContent, PopoverTrigger } from '../controls/Popover'
 import { ChevronDown, CornerDownRight, UserRound } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { useContext, useRef, useState } from 'react'
+import { Tooltip } from '../controls/Tooltip'
+import { IssueDiscussionRowContext } from './IssueDiscussionRow'
 import { SearchableSelect } from '../controls/SearchableSelect'
 import { TextField } from '../controls/TextField'
 import type { CollaborationTranslate } from '../i18n'
@@ -27,6 +29,7 @@ export function IssueCommentChildAction({
   onComment(text: string, requestId: string): Promise<void>
   translate: CollaborationTranslate
 }) {
+  const discussion = useContext(IssueDiscussionRowContext)
   const [open, setOpen] = useState(false)
   const [title, setTitle] = useState(() => commentChildDefaultTitle(body))
   const [target, setTarget] = useState('')
@@ -101,18 +104,21 @@ export function IssueCommentChildAction({
         setOpen(next)
       }}
     >
-      <PopoverTrigger
-        render={
-          <button
-            type="button"
-            data-testid={`issue-comment-create-child-${messageId}`}
-            className="inline-flex min-h-11 items-center gap-1 rounded-md px-2 text-xs text-text-muted hover:bg-muted hover:text-text-primary md:min-h-7"
-          />
-        }
-      >
-        <CornerDownRight className="h-3.5 w-3.5" />
-        {t('todo.create_child_issue')}
-      </PopoverTrigger>
+      <Tooltip label={t('todo.create_child_issue')} disabled={!discussion}>
+        <PopoverTrigger
+          render={
+            <button
+              type="button"
+              data-testid={`issue-comment-create-child-${messageId}`}
+              aria-label={t('todo.create_child_issue')}
+              className="inline-flex min-h-11 items-center gap-1 rounded-md px-2 text-xs text-text-muted hover:bg-muted hover:text-text-primary md:min-h-7"
+            />
+          }
+        >
+          <CornerDownRight aria-hidden="true" className="size-4" />
+          {!discussion && t('todo.create_child_issue')}
+        </PopoverTrigger>
+      </Tooltip>
       <>
         <PopoverContent
           ref={setForm}

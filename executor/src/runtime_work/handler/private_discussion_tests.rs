@@ -351,6 +351,8 @@ fn late_private_writeback_cannot_modify_a_subsequently_admitted_public_execution
     let mut link = handler.local_task_link(TASK).unwrap();
     link.local_task_id = task.into();
     store_runtime_execution_request(&mut link.runtime_handle, &public);
+    link.runtime_handle["origin"] = json!({"type":"board_task","projectStore":"local",
+        "cloudProjectId":project,"loopItemId":issue});
     handler.upsert_local_task(link);
     let snapshot = || {
         // The active-runtime lookup excludes completed rows; inspect this exact
@@ -383,6 +385,21 @@ fn late_private_writeback_cannot_modify_a_subsequently_admitted_public_execution
 
     // The same existing public execution still follows the ordinary writeback path.
     handler.start_queue_run(task, &public);
+    handler.begin_active_codex_transcript(task, THREAD, "public");
+    let complete = |item: Value| {
+        let message = CodexNotification::from(json!({"method":"item/completed","params":{
+            "threadId":THREAD,"turnId":"public","item":item
+        }}));
+        handler.record_active_codex_transcript_item(task, "public", &message);
+        handler.persist_public_issue_reply(task, &message);
+    };
+    let before_commentary = snapshot();
+    complete(json!({"type":"agentMessage","id":"ack","phase":"commentary","text":"Checking"}));
+    complete(json!({"type":"commandExecution","id":"tool","status":"completed"}));
+    assert_eq!(snapshot(), before_commentary);
+    let mut history = json!({"id":THREAD,"turns":[{"id":"public","items":[]}]});
+    handler.merge_active_codex_transcript(task, &mut history);
+    assert_eq!(history["turns"][0]["items"][0]["text"], "Checking");
     assert_eq!(
         store
             .execution_by_runtime_task_id(task)
@@ -400,7 +417,9 @@ fn late_private_writeback_cannot_modify_a_subsequently_admitted_public_execution
     assert_eq!(snapshot(), before_private_progress);
 
     // A captured public update remains public after the next private admission.
-    handler.project_queue_progress(task, "Public progress", false);
+    complete(
+        json!({"type":"agentMessage","id":"reply","phase":"final_answer","text":"Public progress"}),
+    );
     assert!(store
         .list_comments(&project, &issue, 0)
         .unwrap()

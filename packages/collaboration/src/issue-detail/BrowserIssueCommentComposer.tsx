@@ -232,7 +232,7 @@ export function BrowserIssueCommentComposer({
       return persisted
     } finally {
       if (persisted)
-        await refreshTaskAfterComment({
+        void refreshTaskAfterComment({
           projectId: project.id,
           taskId: issue.id,
           getTask: api.issues.get,
