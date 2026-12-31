@@ -88,3 +88,41 @@ export function replacePinRow<T extends object>(rows: T[], index: number, value:
   snapshots.set(result, source as Snapshot<unknown>)
   return result
 }
+
+// Only lists known to share one workspace can bypass per-row device grouping.
+export const singleWorkspaceRows = new WeakSet<readonly unknown[]>()
+
+// Each branch records pinned membership in a half-open range of sorted rows.
+// Empty ranges share the absence of a node. A toggle copies only its search path.
+export type PinRanks = { count: number; left?: PinRanks; right?: PinRanks } | undefined
+
+export function setPinRank(
+  root: PinRanks,
+  length: number,
+  index: number,
+  pinned: boolean
+): PinRanks {
+  if (length === 1) return pinned ? { count: 1 } : undefined
+  const mid = Math.floor(length / 2)
+  let left = root?.left,
+    right = root?.right
+  if (index < mid) left = setPinRank(left, mid, index, pinned)
+  else right = setPinRank(right, length - mid, index - mid, pinned)
+  const count = (left?.count ?? 0) + (right?.count ?? 0)
+  return count ? { left, right, count } : undefined
+}
+
+export function selectPinRank(
+  root: PinRanks,
+  length: number,
+  offset: number,
+  pinned: boolean
+): number {
+  if (!root || length === 1) return offset
+  const mid = Math.floor(length / 2)
+  const count = root.left?.count ?? 0
+  const before = pinned ? count : mid - count
+  return offset < before
+    ? selectPinRank(root.left, mid, offset, pinned)
+    : mid + selectPinRank(root.right, length - mid, offset - before, pinned)
+}

@@ -1,3 +1,4 @@
+import { singleWorkspaceRows } from '@/features/workbench/pinSnapshot'
 import { getLocalRuntimeSourceIdentity } from '@/lib/local-runtime-sidebar-identity'
 import type { RuntimeDeviceWorkspace } from '@/types/api'
 import type { RuntimeSidebarDelegationGroup } from './runtimeSidebarDelegationTree'
@@ -89,8 +90,9 @@ export function indexSidebarTasks(
   resolve: DeviceIndex,
   hasLocalSessions: boolean
 ) {
-  return groupByDevice(
-    items,
+  const single = items.length > 0 && singleWorkspaceRows.has(items)
+  const groups = groupByDevice(
+    single ? [items[0]] : items,
     resolve,
     ({ parent: { workspace } }) => ({
       owner: workspace.deviceId,
@@ -100,6 +102,10 @@ export function indexSidebarTasks(
       getLocalRuntimeSourceIdentity(workspace)?.deviceId === owner,
     hasLocalSessions
   )
+  if (single) {
+    for (const group of groups.values()) if (group.items.length) group.items = items
+  }
+  return groups
 }
 
 function groupByDevice<T>(

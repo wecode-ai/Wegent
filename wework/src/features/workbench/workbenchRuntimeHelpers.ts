@@ -1,3 +1,4 @@
+import { replacePinnedWorkspace } from '@/components/layout/runtimeTaskSidebarHelpers'
 import { replacePinRow } from './pinSnapshot'
 import { reuseChangeRequestObservations } from './changeRequestObservations'
 import { BTreeEx } from 'sorted-btree/extended/index.js'
@@ -519,12 +520,18 @@ function patchPinTargets(
     const updated = { ...workspace, tasks }
     reuseRuntimeSidebarWorkspaceInventory(workspace, updated, changed)
     onChanged?.(workspace, updated, changed)
-    if (projectIndex === null) chats = replacePinRow(chats, workspaceIndex, updated)
+    if (projectIndex === null)
+      chats = replacePinnedWorkspace(chats, workspaceIndex, updated, changed)
     else {
       const project = projects[projectIndex]
       projects = replacePinRow(projects, projectIndex, {
         ...project,
-        deviceWorkspaces: replacePinRow(project.deviceWorkspaces, workspaceIndex, updated),
+        deviceWorkspaces: replacePinnedWorkspace(
+          project.deviceWorkspaces,
+          workspaceIndex,
+          updated,
+          changed
+        ),
       })
     }
   }

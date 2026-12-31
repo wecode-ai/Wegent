@@ -1,9 +1,11 @@
+import { indexedRows, singleWorkspaceRows } from '@/features/workbench/pinSnapshot'
 import { getRuntimeTaskLifecycleKey } from '@/features/workbench/runtimeTaskLifecycle/RuntimeTaskMachine'
 import { getUnambiguousWorkbenchDeviceAliases } from '@/lib/workbench-device'
 import type { DeviceInfo, RuntimeDeviceWorkspace, RuntimeTaskSummary } from '@/types/api'
 import { getRuntimeTaskSortableId, isRuntimeTaskWaiting } from './desktopSidebarHelpers'
 import {
   regularSidebarTasks,
+  hasNoSidebarOrigins,
   getRuntimeSidebarTaskItems,
   getRuntimeTaskAddress,
   getVisibleRuntimeSidebarTaskItems,
@@ -265,6 +267,27 @@ export function buildRuntimeSidebarDelegationGroups(
   containerKey?: string
 ): RuntimeSidebarDelegationGroup[] {
   if (items.length === 0) return []
+  // No row can become a child without an origin. Keep the common case lazy
+  // and avoid allocating union-find state for every visible conversation.
+  if (hasNoSidebarOrigins(items)) {
+    const resolved = new Map<number, RuntimeSidebarDelegationGroup>()
+    const groups = indexedRows(items.length, index => {
+      const cached = resolved.get(index)
+      if (cached) return cached
+      const parent = items[index]
+      const group = {
+        key: getRuntimeTaskSortableId(parent.workspace, parent.task),
+        parent,
+        children: [],
+        ...(containerKey !== undefined ? { containerKey } : {}),
+      }
+      resolved.set(index, group)
+      return group
+    })
+    if (singleWorkspaceRows.has(items)) singleWorkspaceRows.add(groups)
+    nonEmptyDelegationGroupsCache.set(groups, EMPTY_DELEGATED_GROUPS)
+    return groups
+  }
   const aliases = Array.isArray(devicesOrAliases)
     ? getStableDeviceAliases(devicesOrAliases)
     : devicesOrAliases

@@ -14,7 +14,6 @@ import { getLocalRuntimeStateDeviceId } from '@/lib/runtime-project-state'
 
 import {
   getSidebarDeviceIndex,
-  isRuntimeWorkspaceOffline,
   groupSidebarProjects,
   type SidebarProject,
 } from './sidebarDeviceGroups'
@@ -38,6 +37,7 @@ import {
   getProjectDeviceId,
   getSidebarDeviceState,
   filterOfflineRuntimeProjectWorkspaces,
+  onlineSidebarWorkspaces,
   isRuntimeTaskWaiting,
 } from './desktopSidebarHelpers'
 
@@ -233,10 +233,7 @@ export function useDesktopSidebarCatalog({
   const pinnedChats = withPins?.chats ?? chatWorkspaces
   const chatTaskItemsWithPinState = useMemo(() => {
     if (showOfflineDeviceItems) return getRuntimeChatSidebarTaskItems(pinnedChats)
-    const online = pinnedChats.filter(workspace => !isRuntimeWorkspaceOffline(workspace, devices))
-    return getRuntimeChatSidebarTaskItems(
-      online.length === pinnedChats.length ? pinnedChats : online
-    )
+    return getRuntimeChatSidebarTaskItems(onlineSidebarWorkspaces(pinnedChats, devices))
   }, [pinnedChats, devices, showOfflineDeviceItems])
   const readCollapsibleKeys = useMemo(
     () => createCollapseReader(allSidebarRuntimeProjects, chatTaskItems),

@@ -1,3 +1,4 @@
+import { pinChanges, replacePinRow } from '@/features/workbench/pinSnapshot'
 import { type ActionMenuItem } from '@/components/common/ActionMenu'
 
 import { DshIcon } from '@/features/dsh-runtime/DshIcon'
@@ -241,14 +242,58 @@ export function getRuntimeProjectDeviceState(
   }
 }
 
+// Visibility depends on device status, which pin-only updates preserve.
+// Filter the base once and translate only changed workspace positions.
+const onlineIndexes = new WeakMap<
+  DeviceInfo[],
+  WeakMap<
+    RuntimeDeviceWorkspace[],
+    {
+      positions: number[]
+      visible: RuntimeDeviceWorkspace[]
+    }
+  >
+>()
+
+export function onlineSidebarWorkspaces(
+  workspaces: RuntimeDeviceWorkspace[],
+  devices: DeviceInfo[]
+) {
+  const change = pinChanges(workspaces)
+  const base = change?.base ?? workspaces
+  let index = onlineIndexes.get(devices)
+  if (!index) {
+    index = new WeakMap()
+    onlineIndexes.set(devices, index)
+  }
+  let result = index.get(base)
+  if (!result) {
+    const positions: number[] = []
+    const visible: RuntimeDeviceWorkspace[] = []
+    base.forEach((workspace, i) => {
+      if (isRuntimeWorkspaceOffline(workspace, devices)) return
+      positions[i] = visible.length
+      visible.push(workspace)
+    })
+    result = { positions, visible }
+    index.set(base, result)
+  }
+  if (result.visible.length === base.length) return workspaces
+  let visible = result.visible
+  if (change)
+    for (const [i, workspace] of change.edits.entries()) {
+      const position = result.positions[i]
+      if (position !== undefined) visible = replacePinRow(visible, position, workspace)
+    }
+  return visible
+}
+
 export function filterOfflineRuntimeProjectWorkspaces(
   projects: RuntimeProjectWork[],
   devices: DeviceInfo[]
 ): RuntimeProjectWork[] {
   return projects.flatMap(projectWork => {
-    const deviceWorkspaces = projectWork.deviceWorkspaces.filter(
-      workspace => !isRuntimeWorkspaceOffline(workspace, devices)
-    )
+    const deviceWorkspaces = onlineSidebarWorkspaces(projectWork.deviceWorkspaces, devices)
     if (!deviceWorkspaces.length) return []
     return deviceWorkspaces.length === projectWork.deviceWorkspaces.length
       ? [projectWork]

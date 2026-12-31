@@ -497,11 +497,9 @@ export function useDesktopSidebarModel({
     () => projectSectionArchiveItems.reduce((total, item) => total + item.count, 0),
     [projectSectionArchiveItems]
   )
-  const chatSectionArchiveAddresses = useMemo(
-    () => chatTaskItems.map(({ workspace, task }) => getRuntimeTaskAddress(workspace, task)),
-    [chatTaskItems]
-  )
-  const chatSectionArchiveCount = chatSectionArchiveAddresses.length
+  const readChatSectionArchiveAddresses = () =>
+    chatTaskItems.map(({ workspace, task }) => getRuntimeTaskAddress(workspace, task))
+  const chatSectionArchiveCount = chatTaskItems.length
   const selectedRuntimeProject = useMemo(() => {
     const activeHarnessProjectId = localHarnessSessions.find(
       session => session.sessionId === activeLocalHarnessSessionId
@@ -641,7 +639,7 @@ export function useDesktopSidebarModel({
     onArchiveProjectsConversations,
     onArchiveChatConversations,
     projectSectionArchiveKeys,
-    chatSectionArchiveAddresses,
+    readChatSectionArchiveAddresses,
     projectSectionArchiveCount,
     chatSectionArchiveCount,
   })

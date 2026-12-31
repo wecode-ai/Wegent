@@ -9,12 +9,12 @@ export function useDesktopSidebarSectionArchives({
   onArchiveProjectsConversations,
   onArchiveChatConversations,
   projectSectionArchiveKeys,
-  chatSectionArchiveAddresses,
+  readChatSectionArchiveAddresses,
   projectSectionArchiveCount,
   chatSectionArchiveCount,
 }: Pick<DesktopSidebarProps, 'onArchiveProjectsConversations' | 'onArchiveChatConversations'> & {
   projectSectionArchiveKeys: string[]
-  chatSectionArchiveAddresses: RuntimeTaskAddress[]
+  readChatSectionArchiveAddresses: () => RuntimeTaskAddress[]
   projectSectionArchiveCount: number
   chatSectionArchiveCount: number
 }) {
@@ -63,17 +63,13 @@ export function useDesktopSidebarSectionArchives({
     }
 
     if (mode === 'chats') {
-      if (
-        isArchivingChatSection ||
-        !onArchiveChatConversations ||
-        chatSectionArchiveAddresses.length === 0
-      )
+      if (isArchivingChatSection || !onArchiveChatConversations || chatSectionArchiveCount === 0)
         return
       setArchiveSectionMode(null)
       setForceArchiveSectionMode(null)
       setIsArchivingChatSection(true)
       try {
-        const result = await onArchiveChatConversations(chatSectionArchiveAddresses, options)
+        const result = await onArchiveChatConversations(readChatSectionArchiveAddresses(), options)
         if (result?.status === 'dirty_worktree') {
           setForceArchiveSectionMode('chats')
         }

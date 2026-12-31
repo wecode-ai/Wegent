@@ -1,3 +1,9 @@
+import { onlineSidebarWorkspaces } from '@/components/layout/desktopSidebarHelpers'
+import {
+  buildRuntimeSidebarDelegationGroups,
+  getNonEmptyDelegationGroups,
+} from '@/components/layout/runtimeSidebarDelegationTree'
+import { getSidebarDeviceIndex, indexSidebarTasks } from '@/components/layout/sidebarDeviceGroups'
 import {
   getRuntimeChatSidebarTaskItems,
   getRuntimeSidebarTaskItems,
@@ -419,6 +425,40 @@ describe('workbenchRuntimeHelpers', () => {
       't0',
       't4',
     ])
+  })
+
+  test('keeps hidden devices out of the chat and delegation lists through repeated pins', () => {
+    const task = (id: string) => ({ taskId: id, threadId: id, runtime: 'codex', title: id })
+    const ws = {
+      workspaceKind: 'chat' as const,
+      deviceId: 'example',
+      workspacePath: '/chat',
+      available: true,
+      tasks: [task('a'), task('b'), task('c')],
+    }
+    const offline = {
+      ...ws,
+      deviceId: 'offline',
+      deviceStatus: 'offline' as const,
+      tasks: [task('hidden')],
+    }
+    let work: RuntimeWorkListResponse = { projects: [], chats: [offline, ws], totalTasks: 4 }
+    const devices: never[] = []
+    for (const pinned of [true, false, true, false]) {
+      work = updateRuntimeWorkTaskPinned(work, { deviceId: 'example', threadId: 'b', pinned })!
+      const visible = onlineSidebarWorkspaces(work.chats, devices)
+      const { unpinnedItems } = groupSidebarTasksByPin(getRuntimeChatSidebarTaskItems(visible))
+      const groups = buildRuntimeSidebarDelegationGroups(unpinnedItems, devices, 'chats')
+      expect(getNonEmptyDelegationGroups(groups)).toEqual([])
+      const index = indexSidebarTasks(groups, getSidebarDeviceIndex(devices), false)
+      expect(Array.from(index.keys())).toEqual(['example'])
+      const group = index.get('example')!
+      expect(group.after).toBeNull()
+      expect(group.items.map(row => row.parent.task.taskId)).toEqual(
+        pinned ? ['a', 'c'] : ['a', 'b', 'c']
+      )
+      expect(group.items[0]).toBe(groups[0])
+    }
   })
 
   test('keeps sidebar pins scoped to the owner and retains earlier snapshots across a handoff', () => {

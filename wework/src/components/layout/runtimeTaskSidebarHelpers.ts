@@ -1,4 +1,12 @@
-import { indexedRows, pinChanges } from '@/features/workbench/pinSnapshot'
+import {
+  indexedRows,
+  pinChanges,
+  replacePinRow,
+  singleWorkspaceRows,
+  setPinRank,
+  selectPinRank,
+  type PinRanks,
+} from '@/features/workbench/pinSnapshot'
 import {
   isRuntimeTaskQueued,
   RUNTIME_PROJECT_TASK_PREVIEW_LIMIT,
@@ -139,11 +147,21 @@ export function getRuntimeTaskRuntimeLabel(runtime: string) {
 interface SidebarOrder {
   rows: { workspaceIndex: number; taskIndex: number }[]
   ranks: number[][]
-  pinned: number[]
+  pinned: PinRanks
+  hasOrigin: boolean
 }
 const sidebarItems = new WeakMap<RuntimeDeviceWorkspace[], RuntimeSidebarTaskItem[]>()
 const chatItems = new WeakMap<RuntimeDeviceWorkspace[], RuntimeSidebarTaskItem[]>()
 const orders = new WeakMap<RuntimeSidebarTaskItem[], SidebarOrder>()
+const projectedOrders = [
+  new WeakMap<RuntimeDeviceWorkspace[], SidebarOrder>(),
+  new WeakMap<RuntimeDeviceWorkspace[], SidebarOrder>(),
+]
+const withoutOrigins = new WeakSet<RuntimeSidebarTaskItem[]>()
+
+export function hasNoSidebarOrigins(items: RuntimeSidebarTaskItem[]) {
+  return withoutOrigins.has(items)
+}
 
 function orderSidebarRows(workspaces: RuntimeDeviceWorkspace[], chatsOnly: boolean) {
   const rows: { workspaceIndex: number; taskIndex: number; item: RuntimeSidebarTaskItem }[] = []
@@ -161,26 +179,48 @@ function orderSidebarRows(workspaces: RuntimeDeviceWorkspace[], chatsOnly: boole
     row => row.item.task,
     row => row.item.workspace.deviceId
   )
-  const pinned: number[] = []
+  let hasOrigin = false
+  let pinned: PinRanks
   const items = sorted.map(({ workspaceIndex, taskIndex, item }, rank) => {
     ranks[workspaceIndex][taskIndex] = rank
-    if (item.task.pinned) pinned.push(rank)
+    hasOrigin ||= Boolean(item.task.runtimeHandle?.origin)
+    if (item.task.pinned) pinned = setPinRank(pinned, sorted.length, rank, true)
     return item
   })
-  orders.set(items, { rows: sorted, ranks, pinned })
+  orders.set(items, { rows: sorted, ranks, pinned, hasOrigin })
   return items
 }
 
-// The regular row at offset i skips the pins whose preceding regular count is <= i.
-function regularRank(pinned: number[], i: number) {
-  let low = 0,
-    high = pinned.length
-  while (low < high) {
-    const mid = Math.floor((low + high) / 2)
-    if (pinned[mid] - mid <= i) low = mid + 1
-    else high = mid
+// Preserve sorted positions only across pin changes. A lifecycle update
+// (visibility, queue or recency) deliberately rebuilds from the new inventory.
+export function replacePinnedWorkspace(
+  before: RuntimeDeviceWorkspace[],
+  index: number,
+  workspace: RuntimeDeviceWorkspace,
+  changed: readonly number[]
+) {
+  const next = replacePinRow(before, index, workspace)
+  for (const chatsOnly of [false, true]) {
+    const cache = chatsOnly ? chatItems : sidebarItems
+    const prior = cache.get(before)
+    const pending = projectedOrders[Number(chatsOnly)]
+    const order = prior ? orders.get(prior) : pending.get(before)
+    if (!order) continue
+    let pinned = order.pinned
+    const ranks = order.ranks[index]
+    for (const taskIndex of changed) {
+      const rank = ranks?.[taskIndex]
+      if (rank !== undefined)
+        pinned = setPinRank(
+          pinned,
+          order.rows.length,
+          rank,
+          Boolean(workspace.tasks[taskIndex].pinned)
+        )
+    }
+    pending.set(next, { ...order, pinned })
   }
-  return low + i
+  return next
 }
 
 function projectSidebarRows(
@@ -197,19 +237,22 @@ function projectSidebarRows(
     return items
   }
   const base = projectSidebarRows(changes.base, chatsOnly)
-  const { rows, ranks, pinned } = orders.get(base)!
-  const pins = new Set(pinned)
-  for (const [workspaceIndex, workspace] of changes.edits.entries()) {
-    const positions = ranks[workspaceIndex]
-    if (!positions) continue
-    for (const [taskIndex, task] of pinChanges(workspace.tasks)!.edits.entries()) {
-      const rank = positions[taskIndex]
-      if (rank === undefined) continue
-      if (task.pinned) pins.add(rank)
-      else pins.delete(rank)
+  let order = projectedOrders[Number(chatsOnly)].get(workspaces)
+  if (!order) {
+    // The projection may have been created before this list was first read.
+    const initial = orders.get(base)!
+    let pinned = initial.pinned
+    for (const [wi, workspace] of changes.edits.entries()) {
+      const ranks = initial.ranks[wi]
+      if (!ranks) continue
+      for (const [ti, task] of pinChanges(workspace.tasks)!.edits.entries()) {
+        const rank = ranks[ti]
+        if (rank !== undefined) pinned = setPinRank(pinned, base.length, rank, Boolean(task.pinned))
+      }
     }
+    order = { ...initial, pinned }
   }
-  const positions = [...pins].sort((a, b) => a - b)
+  const { rows, pinned, hasOrigin } = order
   // Rows are identity keys for visibility and drag. Resolve a row only on
   // demand and share it between the sorted, pinned and regular views.
   const resolved = new Map<number, RuntimeSidebarTaskItem>()
@@ -224,12 +267,15 @@ function projectSidebarRows(
     return item
   }
   const items = indexedRows(base.length, itemAt)
-  byTaskPin.set(items, {
-    pinnedItems: positions.map(itemAt),
-    unpinnedItems: indexedRows(base.length - positions.length, i =>
-      itemAt(regularRank(positions, i))
-    ),
-  })
+  orders.set(items, order)
+  const count = pinned?.count ?? 0
+  const unpinnedItems = indexedRows(base.length - count, i =>
+    itemAt(selectPinRank(pinned, base.length, i, false))
+  )
+  const pinnedItems = indexedRows(count, i => itemAt(selectPinRank(pinned, base.length, i, true)))
+  if (!hasOrigin) withoutOrigins.add(unpinnedItems)
+  if (workspaces.length === 1) singleWorkspaceRows.add(unpinnedItems)
+  byTaskPin.set(items, { pinnedItems, unpinnedItems })
   cache.set(workspaces, items)
   return items
 }
@@ -264,6 +310,7 @@ export function groupSidebarTasksByPin(items: RuntimeSidebarTaskItem[]) {
   const cached = byTaskPin.get(items)
   if (cached) return cached
   const groups = partitionRuntimeSidebarTaskItems(items, item => item.task.pinned)
+  if (orders.get(items)?.hasOrigin === false) withoutOrigins.add(groups.unpinnedItems)
   byTaskPin.set(items, groups)
   return groups
 }
