@@ -587,6 +587,7 @@ export function useMobileRuntime(
 
   const { commitDeviceWork, captureDeviceWork, reloadWork, reloadAllWork, loadMissingWork } =
     useRuntimeWorkLists({
+      currentAddressRef,
       local,
       stream,
       workByDeviceRef,

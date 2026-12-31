@@ -43,8 +43,9 @@ export interface RuntimeSendTransition {
   previousRunning: boolean | undefined
 }
 
-export interface RuntimeTranscriptObservation {
-  deviceId: string
+type TaskIdentity = Pick<RuntimeTaskAddress, 'deviceId' | 'taskId'>
+
+export interface RuntimeTranscriptObservation extends TaskIdentity {
   key: string
   requestId: number
 }
@@ -54,7 +55,7 @@ interface ActiveTurn {
   persistent?: boolean
 }
 
-type Confirmations = Map<string, { version: number; running?: boolean }>
+type Confirmations = Map<string, { taskId: string; version: number; running?: boolean }>
 
 export interface WorkRead {
   deviceId: string
@@ -68,6 +69,8 @@ export class RuntimeTaskLifecycleProjection {
   private readonly activeTurns = new Map<string, ActiveTurn>()
   private readonly runningByTask = new Map<string, boolean>()
   private readonly runningOverrides = new Map<string, Set<string>>()
+  // Only tasks with a local override or active turn need reconciliation offscreen.
+  private readonly trackedTasks = new Map<string, Set<string>>()
   private readonly runningListeners = new Set<RunningListener>()
   private readonly revisionByTask = new Map<string, number>()
   private readonly transcriptRequestByTask = new Map<string, number>()
@@ -144,12 +147,12 @@ export class RuntimeTaskLifecycleProjection {
         return false
       const confirmed = read.confirmations.get(key)
       if (confirmed && confirmed.version > read.version && confirmed.running !== false) {
-        if (confirmed.running) this.setRunning(address.deviceId, key, true)
+        if (confirmed.running) this.setRunning(address, key, true)
         return false
       }
       this.activeTurns.delete(key)
       this.revisionByTask.set(key, read.version)
-      this.setRunning(address.deviceId, key, undefined)
+      this.setRunning(address, key, undefined)
       return task
     }
   }
@@ -165,7 +168,9 @@ export class RuntimeTaskLifecycleProjection {
     else {
       // History or an event already settled the projection. Fence only the older
       // directory reads, leaving that state and any scheduled status checks intact.
-      this.workReads.get(transition.address.deviceId)?.set(key, { version: ++this.clock })
+      this.workReads
+        .get(transition.address.deviceId)
+        ?.set(key, { taskId: transition.address.taskId, version: ++this.clock })
     }
   }
 
@@ -190,12 +195,12 @@ export class RuntimeTaskLifecycleProjection {
         return false
       this.invalidateOlderTranscript(key, version)
       if (previous === running) {
-        this.workReads.get(address.deviceId)?.set(key, { version, running })
+        this.workReads.get(address.deviceId)?.set(key, { taskId: address.taskId, version, running })
         return false
       }
       if (!running) this.activeTurns.delete(key)
       this.revisionByTask.set(key, version)
-      return this.setRunning(address.deviceId, key, running)
+      return this.setRunning(address, key, running)
     }
   }
 
@@ -217,7 +222,16 @@ export class RuntimeTaskLifecycleProjection {
     }
   }
 
-  private setRunning(deviceId: string, key: string, running: boolean | undefined) {
+  private setRunning(
+    { deviceId, taskId }: TaskIdentity,
+    key: string,
+    running: boolean | undefined
+  ) {
+    const tracked = this.trackedTasks.get(deviceId)
+    if (running !== undefined || this.activeTurns.has(key)) {
+      if (tracked) tracked.add(taskId)
+      else this.trackedTasks.set(deviceId, new Set([taskId]))
+    } else if (tracked?.delete(taskId) && !tracked.size) this.trackedTasks.delete(deviceId)
     if (this.runningByTask.get(key) === running) return false
     this.runningSnapshot = undefined
     if (running === undefined) this.runningByTask.delete(key)
@@ -343,14 +357,14 @@ export class RuntimeTaskLifecycleProjection {
         this.activeTurns.set(key, { id, persistent })
     }
     this.advanceRevision(key)
-    return this.setRunning(address.deviceId, key, true)
+    return this.setRunning(address, key, true)
   }
 
   executorStopped(address: RuntimeTaskAddress): boolean {
     const key = runtimeTaskKey(address)
     this.activeTurns.delete(key)
     this.advanceRevision(key)
-    return this.setRunning(address.deviceId, key, false)
+    return this.setRunning(address, key, false)
   }
 
   sendRequested(address: RuntimeTaskAddress): RuntimeSendTransition {
@@ -363,14 +377,14 @@ export class RuntimeTaskLifecycleProjection {
       previousRunning: this.runningByTask.get(key),
     }
     this.pendingSends.set(key, transition.revision)
-    this.setRunning(address.deviceId, key, true)
+    this.setRunning(address, key, true)
     return transition
   }
 
   sendRejected(transition: RuntimeSendTransition): boolean {
     if (this.revisionByTask.get(transition.key) !== transition.revision) return false
     this.advanceRevision(transition.key)
-    this.setRunning(transition.address.deviceId, transition.key, transition.previousRunning)
+    this.setRunning(transition.address, transition.key, transition.previousRunning)
     return true
   }
 
@@ -384,18 +398,18 @@ export class RuntimeTaskLifecycleProjection {
     const currentRevision = this.revisionByTask.get(transition.key) ?? 0
     const canRollback = currentRevision === transition.revision
     const currentRunning = this.runningByTask.get(transition.key)
-    this.setRunning(transition.address.deviceId, transition.key, undefined)
     const turn = this.activeTurns.get(transition.key)
     if (turn) {
       this.activeTurns.delete(transition.key)
       this.activeTurns.set(nextKey, turn)
     }
+    this.setRunning(transition.address, transition.key, undefined)
     this.finishSend(transition)
     this.revisionByTask.delete(transition.key)
     this.transcriptRequestByTask.delete(transition.key)
 
     const nextRevision = this.advanceRevision(nextKey)
-    if (currentRunning !== undefined) this.setRunning(address.deviceId, nextKey, currentRunning)
+    if (currentRunning !== undefined || turn) this.setRunning(address, nextKey, currentRunning)
     return {
       ...transition,
       key: nextKey,
@@ -417,6 +431,7 @@ export class RuntimeTaskLifecycleProjection {
     return {
       key,
       deviceId: address.deviceId,
+      taskId: address.taskId,
       requestId,
     }
   }
@@ -429,7 +444,7 @@ export class RuntimeTaskLifecycleProjection {
 
     if (!running) this.activeTurns.delete(observation.key)
     this.revisionByTask.set(observation.key, observation.requestId)
-    return this.setRunning(observation.deviceId, observation.key, running)
+    return this.setRunning(observation, observation.key, running)
   }
 
   syncWork(work: RuntimeWorkListResponse, read?: WorkRead): boolean {
@@ -445,46 +460,64 @@ export class RuntimeTaskLifecycleProjection {
     return changed
   }
 
+  syncHiddenWork(work: RuntimeWorkListResponse, read: WorkRead) {
+    const listed = listedTaskStatuses(work)
+    if (!listed?.size) return
+    const { deviceId, confirmations } = read
+    const sync = (taskId: string) => {
+      const running = listed.get(taskId)?.running
+      if (running !== undefined) this.syncTask({ deviceId, taskId }, running, read)
+    }
+    // Intersect the smaller index, never walk workspaces or other devices.
+    const tracked = this.trackedTasks.get(deviceId)
+    if (tracked && tracked.size <= listed.size) {
+      for (const taskId of tracked) sync(taskId)
+    } else if (tracked) {
+      for (const taskId of listed.keys()) if (tracked.has(taskId)) sync(taskId)
+    }
+    // An unchanged status observation may have had no override at read time.
+    for (const { taskId, running } of confirmations.values()) {
+      if (running !== undefined && !tracked?.has(taskId)) sync(taskId)
+    }
+  }
+
   private syncWorkspace(workspace: RuntimeDeviceWorkspace, read?: WorkRead): boolean {
-    const version = read?.version
     let changed = false
     for (const task of workspace.tasks) {
       if (typeof task.running !== 'boolean') continue
-      const key = runtimeTaskKey({ deviceId: workspace.deviceId, taskId: task.taskId })
-      if (
-        version !== undefined &&
-        ((this.revisionByTask.get(key) ?? 0) > version || this.pendingSends.has(key))
-      )
-        continue
-      if (version !== undefined) {
-        this.invalidateOlderTranscript(key, version)
-        const status = this.statusReads.get(key)
-        if (status && status.version < version) this.statusReads.delete(key)
-        const confirmed = read?.confirmations.get(key)
-        if (confirmed && confirmed.version > version) {
-          if (confirmed.running === undefined) continue
-          // Confirmation alone must not cancel a queued recovery for a later event.
-          const override = confirmed.running === task.running ? undefined : confirmed.running
-          changed = this.setRunning(workspace.deviceId, key, override) || changed
-          continue
-        }
-      }
-      if (
-        version !== undefined &&
-        this.runningByTask.has(key) &&
-        this.runningByTask.get(key) !== task.running
-      ) {
-        if (!task.running) this.activeTurns.delete(key)
-        this.revisionByTask.set(key, version)
-        changed = this.setRunning(workspace.deviceId, key, undefined) || changed
-        continue
-      }
-      if (task.running === false && this.runningByTask.get(key) !== true)
-        this.activeTurns.delete(key)
-      if (this.runningByTask.get(key) !== task.running) continue
-      changed = this.setRunning(workspace.deviceId, key, undefined) || changed
+      const address = { deviceId: workspace.deviceId, taskId: task.taskId }
+      changed = this.syncTask(address, task.running, read) || changed
     }
     return changed
+  }
+
+  private syncTask(address: TaskIdentity, running: boolean, read?: WorkRead): boolean {
+    const key = runtimeTaskKey(address)
+    if (read) {
+      const { version, confirmations } = read
+      if ((this.revisionByTask.get(key) ?? 0) > version || this.pendingSends.has(key)) return false
+      this.invalidateOlderTranscript(key, version)
+      const status = this.statusReads.get(key)
+      if (status && status.version < version) this.statusReads.delete(key)
+      const confirmed = confirmations.get(key)
+      if (confirmed && confirmed.version > version) {
+        if (confirmed.running === undefined) return false
+        // Confirmation alone must not cancel a queued recovery for a later event.
+        return this.setRunning(
+          address,
+          key,
+          confirmed.running === running ? undefined : confirmed.running
+        )
+      }
+    }
+    const override = this.runningByTask.get(key)
+    if (override !== undefined && override !== running) {
+      if (!read) return false
+      this.revisionByTask.set(key, read.version)
+    }
+    if (override === undefined && (running || !this.activeTurns.has(key))) return false
+    if (!running) this.activeTurns.delete(key)
+    return this.setRunning(address, key, undefined)
   }
 
   private advanceRevision(key: string): number {
@@ -494,7 +527,7 @@ export class RuntimeTaskLifecycleProjection {
   }
 }
 
-export function runtimeTaskKey(address: Pick<RuntimeTaskAddress, 'deviceId' | 'taskId'>): string {
+export function runtimeTaskKey(address: TaskIdentity): string {
   return JSON.stringify([address.deviceId, address.taskId])
 }
 

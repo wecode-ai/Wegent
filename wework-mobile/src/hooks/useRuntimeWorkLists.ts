@@ -1,7 +1,11 @@
-import { useCallback, useEffect, useRef, type RefObject } from 'react'
+import { useCallback, useEffect, useReducer, useRef, type RefObject } from 'react'
 import { runtimeDeviceIndex } from '@/domain/deviceOrdering'
 import { mergeRuntimeWorkForDevices } from '@/domain/work'
-import type { RuntimeTaskLifecycleProjection, WorkRead } from '@/domain/runtimeTaskLifecycle'
+import {
+  runtimeTaskKey,
+  type RuntimeTaskLifecycleProjection,
+  type WorkRead,
+} from '@/domain/runtimeTaskLifecycle'
 import type { LocalRuntime } from '@/services/localRuntime'
 import type { RuntimeStream } from '@/services/runtimeStream'
 import {
@@ -24,6 +28,7 @@ interface RuntimeWorkListOptions {
   workByDeviceRef: RefObject<Record<string, RuntimeWorkListResponse>>
   workRef: RefObject<RuntimeWorkListResponse>
   allDevicesSelectedRef: RefObject<boolean>
+  currentAddressRef: RefObject<RuntimeTaskAddress | null>
   selectedDeviceIdRef: RefObject<string | null>
   devicesRef: RefObject<DeviceInfo[]>
   cloudConnectedRef: RefObject<boolean>
@@ -48,6 +53,7 @@ export function useRuntimeWorkLists({
   workByDeviceRef,
   workRef,
   allDevicesSelectedRef,
+  currentAddressRef,
   selectedDeviceIdRef,
   devicesRef,
   cloudConnectedRef,
@@ -64,6 +70,7 @@ export function useRuntimeWorkLists({
   clearFailure,
   emptyWork: EMPTY_WORK,
 }: RuntimeWorkListOptions) {
+  const [, refreshOpenTask] = useReducer((version: number) => version + 1, 0)
   const publishedReads = useRef(new WeakMap<RuntimeWorkListResponse, number>())
   const pendingReads = useRef(
     new Map<string, { observation?: string | number; revision: number }>()
@@ -81,6 +88,10 @@ export function useRuntimeWorkLists({
       read?: WorkRead,
       stopped?: RuntimeTaskAddress
     ) => {
+      const current = currentAddressRef.current
+      const hidden = !allDevicesSelectedRef.current && selectedDeviceIdRef.current !== deviceId
+      const open = hidden && current?.deviceId === deviceId ? current : null
+      const running = open && lifecycle.isRunning(runtimeTaskKey(open), undefined, open)
       const previous = workByDeviceRef.current[deviceId]
       if (read) lifecycle.recordWork(nextWork, read)
       else if (previous) lifecycle.copyWorkVersion(previous, nextWork)
@@ -98,13 +109,18 @@ export function useRuntimeWorkLists({
         workRef.current = nextWork
         setWork(nextWork)
         if (read && lifecycle.syncWork(nextWork, read)) publishTaskLifecycle()
+      } else if (read) {
+        lifecycle.syncHiddenWork(nextWork, read)
+        // An open conversation can outlive its sidebar. Leave the visible inventory intact.
+        if (open && running !== lifecycle.isRunning(runtimeTaskKey(open), undefined, open))
+          refreshOpenTask()
       }
       if (read) confirmListedStop(read, stopped)
       void persistCache().catch(cause =>
         recordMobileDiagnosticFailure('Failed to cache device work', cause)
       )
     },
-    [confirmListedStop, lifecycle, persistCache, publishTaskLifecycle]
+    [confirmListedStop, currentAddressRef, lifecycle, persistCache, publishTaskLifecycle]
   )
 
   // Assistant discovery reads the same runtime.tasks.list payload. Only share a read

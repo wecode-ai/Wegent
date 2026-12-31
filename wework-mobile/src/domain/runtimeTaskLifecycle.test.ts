@@ -131,6 +131,40 @@ describe('RuntimeTaskLifecycleProjection', () => {
     expect(lifecycle.isRunning(key)).toBe(true)
   })
 
+  it('keeps newer status, turn and send evidence across hidden list updates', () => {
+    let work: RuntimeWorkListResponse
+    const lifecycle = new RuntimeTaskLifecycleProjection(() => work)
+    const key = runtimeTaskKey(address)
+    const read = (running: boolean) => {
+      const version = lifecycle.workVersion(address.deviceId)
+      return () => {
+        work = adaptRuntimeWorkListResponse(workWithRunning(running), address.deviceId)
+        lifecycle.recordWork(work, version)
+        lifecycle.syncHiddenWork(work, version)
+      }
+    }
+    const idle = read(false)
+    lifecycle.observeStatus(address)(true, true)
+    idle()
+    expect(lifecycle.isRunning(key, undefined, address)).toBe(true)
+    const older = read(false)
+    lifecycle.executorStarted(address, { id: 'next' })
+    older()
+    expect(lifecycle.activeSubtaskId(address)).toBe('next')
+    read(true)()
+    expect(lifecycle.activeSubtaskId(address)).toBe('next')
+    expect(lifecycle.runningOverride(key)).toBeUndefined()
+    read(false)()
+    expect(lifecycle.activeSubtaskId(address)).toBeUndefined()
+    expect(lifecycle.isRunning(key, undefined, address)).toBe(false)
+    const send = lifecycle.sendRequested(address)
+    read(false)()
+    expect(lifecycle.isRunning(key, undefined, address)).toBe(true)
+    lifecycle.finishSend(send)
+    read(false)()
+    expect(lifecycle.isRunning(key, undefined, address)).toBe(false)
+  })
+
   it('orders a stop against an older list, a new turn and a later transcript', () => {
     let work: RuntimeWorkListResponse
     const lifecycle = new RuntimeTaskLifecycleProjection(() => work)
