@@ -125,7 +125,8 @@ async function configureOpenCode(control, executablePath, resultDir, timeoutMs, 
   const detected = initial.find(instance => instance.id === OPENCODE_PRESET)
   assert.equal(detected?.available, false, 'Discovery must not connect OpenCode without consent')
   assert.equal(detected.error, 'not_configured')
-  assert.equal(await realpath(detected.executable), await realpath(executablePath))
+  assert.equal(detected.executable, 'opencode')
+  assert.equal(await realpath(detected.resolved_executable), await realpath(executablePath))
   const claude = initial.find(instance => instance.id === 'claude_code')
   assert.equal(claude?.available, true, 'Missing Codex must not prevent Claude Code discovery')
   assert.equal(
@@ -167,7 +168,12 @@ async function configureOpenCode(control, executablePath, resultDir, timeoutMs, 
   const { provider_instances: instances } = await list()
   const connected = instances.find(instance => instance.id === OPENCODE_PRESET)
   assert.equal(connected?.available, true)
-  assert.equal(connected.executable, detected.executable, 'OpenCode must use the detected CLI')
+  assert.equal(connected.executable, 'opencode', 'Connecting must preserve automatic lookup')
+  assert.equal(
+    connected.resolved_executable,
+    detected.resolved_executable,
+    'OpenCode must use the detected CLI'
+  )
   const antigravity = instances.findIndex(instance => instance.id === 'antigravity')
   assert.deepEqual(
     instances.slice(antigravity, antigravity + 2).map(instance => instance.id),

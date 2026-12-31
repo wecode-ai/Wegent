@@ -150,13 +150,20 @@ impl Harness {
     }
 
     pub fn resolve(self, value: &str) -> String {
-        if Path::new(value.trim()).is_absolute() {
-            return value.trim().to_owned();
+        let value = value.trim();
+        if is_resolved_path(value) {
+            return value.to_owned();
         }
         self.find(value)
             .map(|path| path.display().to_string())
-            .unwrap_or_else(|| value.trim().to_owned())
+            .unwrap_or_else(|| value.to_owned())
     }
+}
+
+/// A complete path needs no search or platform-specific suffix expansion.
+pub fn is_resolved_path(value: &str) -> bool {
+    let path = Path::new(value);
+    path.is_absolute() && (!cfg!(windows) || path.extension().is_some())
 }
 
 pub fn resolve_codex_binary() -> String {
@@ -257,6 +264,11 @@ mod tests {
             fs::set_permissions(&user, fs::Permissions::from_mode(0o700)).unwrap();
         }
         assert_eq!(discover().as_ref(), Some(&user));
+        #[cfg(windows)]
+        assert_eq!(
+            CLAUDE.resolve(user.with_extension("").to_str().unwrap()),
+            user.to_string_lossy()
+        );
         assert_eq!(CLAUDE.find(explicit.to_str().unwrap()), None);
         fs::copy(&user, &explicit).unwrap();
         assert_eq!(discover().as_ref(), Some(&explicit));

@@ -526,7 +526,12 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const localHarnessPreferences =
     paneContext.appPreferences?.preferences.localHarnesses ?? defaultLocalHarnessPreferences
   const hasArmedHandoffChoice = Boolean(scopedToolChoiceId && paneContext.currentRuntimeTask)
-  const { enabledLocalHarnesses, localHarnesses } = useLocalHarnessCatalog(
+  const {
+    enabledLocalHarnesses,
+    localHarnesses,
+    localHarnessDetectionFailed,
+    refreshLocalHarnesses,
+  } = useLocalHarnessCatalog(
     paneContext.ownsConversation,
     localHarnessPreferences,
     ((toolMenuOpen || hasArmedHandoffChoice) && Boolean(usesLocalDevice)) ||
@@ -1060,7 +1065,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     [paneModelCatalogError, paneModelCatalogLoading, paneModelDeviceId, refreshPaneModels]
   )
   const retryBillingCatalog =
-    boundToolId && conversationToolCatalog.failed
+    boundToolId && conversationToolCatalog.failed && !conversationToolCatalog.billingReady
       ? conversationToolCatalog.refreshInventory
       : undefined
   const boundHarnessModels =
@@ -1671,6 +1676,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   }, [boundAntigravity, boundToolId, menuToolId, canSwitchTools, toolIndex, toolMenuOpen])
   const setToolMenuOpen = useStableEvent((open: boolean) => {
     setMenuOpen(open)
+    if (open && hasLocalDeviceForTools) void refreshLocalHarnesses?.()
     if (open && paneContext.currentRuntimeTask && !keepInventory) {
       const { deviceId, taskId } = paneContext.currentRuntimeTask
       setInspectedTask({ deviceId, taskId })
@@ -1682,6 +1688,11 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     ) {
       conversationToolCatalog.refreshInventory?.()
     }
+  })
+  const localPathsFailed = hasLocalDeviceForTools && localHarnessDetectionFailed
+  const retryConversationToolCatalog = useStableEvent(() => {
+    if (localPathsFailed) void refreshLocalHarnesses?.()
+    if (conversationToolCatalog.failed) conversationToolCatalog.reload()
   })
 
   const { submitPaneInput: baseSubmitPaneInput } = conversationActions
@@ -1762,8 +1773,8 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     selectedToolId,
     chooseConversationTool,
     nativeFallbackRuntimes,
-    conversationToolCatalogError: conversationToolCatalog.failed,
-    retryConversationToolCatalog: conversationToolCatalog.reload,
+    conversationToolCatalogError: conversationToolCatalog.failed || localPathsFailed,
+    retryConversationToolCatalog,
     setToolMenuOpen,
     requiresConversationToolSelection,
     showToolRequiredModelOverride,

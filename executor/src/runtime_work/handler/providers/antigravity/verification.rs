@@ -31,7 +31,7 @@ impl RuntimeWorkRpcHandler {
             tokio::task::spawn_blocking(move || -> Result<_, AppIpcError> {
                 let generation = provider_generation(ANTIGRAVITY_ID)?;
                 let provider = handler.resolve_acp_provider(ANTIGRAVITY_ID)?;
-                let launch = provider.launch(cwd);
+                let launch = provider.launch(cwd)?;
                 Ok((generation, provider, launch))
             })
             .await
@@ -226,7 +226,7 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Authent
             let (before, models) = read_catalog(false, true).unwrap();
             assert_eq!(before[0]["available"], true);
             assert_eq!(models.len(), 2);
-            let discovery = discover(&provider.launch(directory.path().into())).await;
+            let discovery = discover(&provider.launch(directory.path().into()).unwrap()).await;
             assert_eq!(discovery.error.as_deref(), Some("authentication_required"));
             let generic = Launch::stdio(
                 provider.executable.clone(),

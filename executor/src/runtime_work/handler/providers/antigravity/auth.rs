@@ -238,6 +238,7 @@ async fn authenticate(
     let cwd = workspace.path().to_owned();
     let launch = tokio::task::spawn_blocking(move || candidate.launch(cwd))
         .await
+        .map_err(|_| "connection_failed")?
         .map_err(|_| "connection_failed")?;
     let program = launch.program.clone();
     let mut login = AntigravityLogin::spawn(launch).map_err(|_| "connection_failed")?;

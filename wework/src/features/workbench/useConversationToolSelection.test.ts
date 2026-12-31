@@ -2,7 +2,10 @@ import { conversationRunnerModels } from '@wegent/collaboration'
 import { useAntigravityBillingPicker } from './antigravityBillingPicker'
 import { conversationExecutionTools } from './runtimeModelSelection'
 import { act, renderHook, waitFor } from '@testing-library/react'
-import { describe, expect, test, vi } from 'vitest'
+import { describe, expect, onTestFinished, test, vi } from 'vitest'
+import { useLocalHarnessCatalog } from '@/components/layout/useLocalHarnessCatalog'
+import { defaultLocalHarnessPreferences } from '@/lib/local-harness'
+import * as terminal from '@/lib/local-terminal'
 import {
   conversationProviderEvents,
   type ConversationProviderChange,
@@ -47,6 +50,36 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 
+test('keeps the selected terminal path through a failed recheck until recovery', async () => {
+  onTestFinished(() => vi.restoreAllMocks())
+  vi.spyOn(terminal, 'isLocalHarnessAvailable').mockReturnValue(true)
+  const cli = {
+    id: 'opencode' as const,
+    installed: true,
+    executable_path: '/bin/opencode',
+    version: null,
+  }
+  const list = vi
+    .spyOn(terminal, 'listLocalHarnesses')
+    .mockResolvedValueOnce([cli])
+    .mockRejectedValueOnce(new Error('Executor unavailable'))
+    .mockResolvedValueOnce([{ ...cli, installed: false, executable_path: null }])
+  const { result, rerender } = renderHook(
+    (detect: boolean) => useLocalHarnessCatalog(true, defaultLocalHarnessPreferences, detect),
+    { initialProps: false }
+  )
+  expect(result.current.refreshLocalHarnesses).toBeUndefined()
+  rerender(true)
+  await waitFor(() => expect(result.current.localHarnesses).toEqual([cli]))
+  expect(list).toHaveBeenCalledTimes(1)
+  await act(async () => result.current.refreshLocalHarnesses?.())
+  expect(result.current.localHarnessDetectionFailed).toBe(true)
+  expect(result.current.localHarnesses).toEqual([cli])
+  await act(async () => result.current.refreshLocalHarnesses?.())
+  expect(result.current.localHarnessDetectionFailed).toBe(false)
+  expect(result.current.localHarnesses[0].installed).toBe(false)
+})
+
 describe('useConversationToolCatalog', () => {
   test('shares installation checks without invalidating billing or publishing a stale result', async () => {
     const first = deferred<{ installations: Record<string, boolean> }>()
@@ -80,6 +113,47 @@ describe('useConversationToolCatalog', () => {
     expect(peer.result.current.useAppKey).toBe(true)
     expect(peer.result.current.instances?.[0].managed_model_available).toBe(false)
   })
+
+  test.each(['rejected', 'partial'])(
+    'retries only the %s installation check without losing billing or tools',
+    async failure => {
+      const retry = deferred<{ installations: Record<string, boolean> }>()
+      const codex = { id: 'codex', label: 'Codex', runtime: 'codex', available: true }
+      const read = vi
+        .fn()
+        .mockResolvedValueOnce({
+          models: [],
+          provider_instances: [...providerInstances(false), codex],
+        })
+        .mockImplementationOnce(async () => {
+          if (failure === 'rejected') throw new Error('Installation probe failed')
+          return { installations: { codex: false }, errors: ['acp_provider_store_unavailable'] }
+        })
+        .mockReturnValueOnce(retry.promise)
+      const { result } = renderHook(() => useConversationToolCatalog('device-a', read, true))
+      const peer = renderHook(() => useConversationToolCatalog('device-a', read, true, false))
+      await waitFor(() => expect(result.current.billingReady).toBe(true))
+      dispatchProviderChange({ deviceId: 'device-a', useAppKey: true })
+      const original = result.current.instances
+      await act(async () => result.current.refreshInventory?.())
+      const tools = result.current.instances
+      expect(result.current.failed).toBe(true)
+      expect(tools?.[0]).toBe(original?.[0])
+      expect(tools?.[2].available).toBe(failure === 'rejected')
+      expect(peer.result.current.billingReady).toBe(true)
+
+      await act(async () => result.current.reload())
+      expect(read).toHaveBeenLastCalledWith('device-a', {
+        inventoryOnly: true,
+        installationsOnly: true,
+      })
+      expect(currentAntigravityBilling(read, 'device-a')).toEqual({ known: true, useAppKey: true })
+      await act(async () => retry.resolve({ installations: { antigravity: true } }))
+      expect(result.current.failed).toBe(false)
+      expect(result.current.instances).toBe(tools)
+      expect(read).toHaveBeenCalledTimes(3)
+    }
+  )
 
   test('updates send readiness when a subscription-only catalog arrives after the task', async () => {
     const [sub] = providerInstances(false)

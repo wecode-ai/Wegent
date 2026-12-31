@@ -15,6 +15,7 @@ import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import { useDOMEvent } from '@wegent/collaboration/dom-events'
 import { TextField } from '@wegent/collaboration/controls/TextField'
 import { Textarea } from '@wegent/collaboration/controls/Textarea'
+import { Tooltip } from '@wegent/collaboration/controls/Tooltip'
 import { Button } from '@wegent/collaboration/markdown/Button'
 import { useId, useState, useSyncExternalStore } from 'react'
 import {
@@ -340,18 +341,22 @@ export function ConversationProvidersSettings() {
           const instance = billing && useAppKey ? app : row
           const capabilities = providerCapabilities(instance.kind)
           const account = capabilities.account
+          const detectedPath =
+            instance.installed && (instance.resolved_executable ?? instance.executable)
           return (
             <SettingsRow
               key={row.id}
               label={row.label}
               description={
                 <>
-                  <span
-                    data-testid={`conversation-provider-status-${instance.id}`}
-                    data-installed={instance.installed}
-                  >
-                    {providerStatus(instance, capabilities)}
-                  </span>
+                  <Tooltip label={detectedPath || ''}>
+                    <span
+                      data-testid={`conversation-provider-status-${instance.id}`}
+                      data-installed={instance.installed}
+                    >
+                      {providerStatus(instance, capabilities)}
+                    </span>
+                  </Tooltip>
                   {account && !draftCapabilities.account ? (
                     <ProviderAccountStatus
                       kind={instance.kind}

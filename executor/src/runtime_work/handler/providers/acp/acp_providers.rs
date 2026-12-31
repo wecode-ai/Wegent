@@ -112,18 +112,37 @@ struct SaveProvider {
 }
 
 impl AcpProvider {
-    pub(crate) fn launch(&self, cwd: PathBuf) -> Launch {
+    pub(crate) fn launch(&self, cwd: PathBuf) -> Result<Launch, AppIpcError> {
+        self.prepare_launch(cwd, &mut Installations::default())
+            .ok_or_else(|| {
+                AppIpcError::new("executable_not_found", "Execution tool is not installed")
+            })
+    }
+
+    fn prepare_launch(&self, cwd: PathBuf, paths: &mut Installations) -> Option<Launch> {
         if self.id == app_key::ID && self.kind == app_key::ID {
-            return super::providers::antigravity::launch(&self.executable, Some(app_key::ID), cwd);
+            return Some(super::providers::antigravity::launch(
+                &self.executable,
+                Some(app_key::ID),
+                cwd,
+            ));
         }
-        if self.kind != ANTIGRAVITY_ID {
-            return Launch::stdio(self.executable.clone(), self.args.clone(), cwd);
+        if self.kind == ANTIGRAVITY_ID {
+            return Some(super::providers::antigravity::launch(
+                &self.executable,
+                self.profile_directory.as_deref(),
+                cwd,
+            ));
         }
-        super::providers::antigravity::launch(
-            &self.executable,
-            self.profile_directory.as_deref(),
-            cwd,
-        )
+        let program = if self.kind == OPENCODE_KIND {
+            paths
+                .find(OPENCODE, &self.executable)?
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            self.executable.clone()
+        };
+        Some(Launch::stdio(program, self.args.clone(), cwd))
     }
 
     pub(crate) fn revision(&self) -> String {
@@ -196,13 +215,10 @@ impl AcpProvider {
         if include_config {
             if harness.is_some() {
                 descriptor["installed"] = json!(installed.is_some());
+                descriptor["resolved_executable"] = json!(installed);
             }
-            descriptor["executable"] =
-                if discovery.error.as_deref() == Some("not_configured") && installed.is_some() {
-                    json!(installed)
-                } else {
-                    json!(self.executable)
-                };
+            // Editing or signing in must not turn a discovered path into an override.
+            descriptor["executable"] = json!(self.executable);
             descriptor["args"] = json!(self.args);
         }
         descriptor
@@ -334,18 +350,6 @@ impl RuntimeWorkRpcHandler {
         let prepared = tokio::task::spawn_blocking(move || -> Result<_, AppIpcError> {
             let mut provider = provider_to_save(&input)?;
             let generation = app_key::prepare_save(&mut provider, &input)?;
-            if provider.kind == OPENCODE_KIND {
-                let mut paths = Installations::default();
-                let Some(executable) = paths.find(OPENCODE, &provider.executable) else {
-                    return Ok(Err(unconfigured_provider(
-                        &provider,
-                        "executable_not_found",
-                        true,
-                        &mut paths,
-                    )));
-                };
-                provider.executable = executable.to_string_lossy().into_owned();
-            }
             let saved_antigravity = if provider.kind == ANTIGRAVITY_ID {
                 let saved = handler.resolve_acp_provider(ANTIGRAVITY_ID).ok();
                 provider.profile_directory = saved
@@ -367,12 +371,20 @@ impl RuntimeWorkRpcHandler {
                 None => crate::config::paths::executor_home().join("runtime-work/acp-discovery"),
             };
             std::fs::create_dir_all(&cwd).map_err(store_error)?;
-            let launch = provider.launch(cwd);
-            Ok(Ok((provider, generation, saved_antigravity, launch)))
+            let mut paths = Installations::default();
+            let Some(launch) = provider.prepare_launch(cwd, &mut paths) else {
+                return Ok(Err(unconfigured_provider(
+                    &provider,
+                    "executable_not_found",
+                    true,
+                    &mut paths,
+                )));
+            };
+            Ok(Ok((provider, generation, saved_antigravity, launch, paths)))
         })
         .await
         .map_err(store_error)??;
-        let (provider, generation, saved_antigravity, mut launch) = match prepared {
+        let (provider, generation, saved_antigravity, mut launch, mut paths) = match prepared {
             Ok(prepared) => prepared,
             Err(missing) => return Ok(missing),
         };
@@ -383,8 +395,7 @@ impl RuntimeWorkRpcHandler {
         };
         let handler = self.clone();
         tokio::task::spawn_blocking(move || -> Result<Value, AppIpcError> {
-            let mut descriptor =
-                provider.descriptor(&discovery, true, &mut Installations::default());
+            let mut descriptor = provider.descriptor(&discovery, true, &mut paths);
             if provider.id == app_key::ID {
                 descriptor["use_for_new_chats"] = json!(discovery.error.is_none());
             }
@@ -976,6 +987,7 @@ mod tests {
         assert_eq!(local["args"], json!(["acp"]));
         let public = provider.descriptor(&discovery, false, &mut Installations::default());
         assert!(public.get("executable").is_none());
+        assert!(public.get("resolved_executable").is_none());
         assert!(public.get("args").is_none());
     }
 }

@@ -62,6 +62,7 @@ import {
   initializeFixtureAssistant,
   prepareStandInOnboardingFixture,
 } from '../modules/stand-in-onboarding-fixture.mjs'
+import { configureAssistantModel } from '../modules/stand-in-profile-navigation.mjs'
 import {
   openStoryPrimary,
   STORY_CHAT,
@@ -441,7 +442,8 @@ export function createDesktopScenario({
       const { provider_instances: initial } = await rpc('runtime.runner.acp_provider.list')
       const detected = initial.find(instance => instance.id === PROVIDER)
       assert.equal(detected?.installed, true, 'Antigravity must be detected before account setup')
-      assert.equal(await realpath(detected.executable), await realpath(executable))
+      assert.equal(detected.executable, 'agy', 'Signing in must not pin the discovered path')
+      assert.equal(await realpath(detected.resolved_executable), await realpath(executable))
       assert.equal(detected.available, false, 'Discovery must not imply a signed-in account')
       assert.equal(detected.error, 'not_configured')
       assert.equal(detected.managed_model_available, true)
@@ -1150,7 +1152,11 @@ export function createDesktopScenario({
       await initializeFixtureAssistant(cloud.backendUrl, cloud.authToken, deviceId)
       await prepareStandInOnboardingFixture(control, cloud, uiTimeoutMs)
       await openStoryPrimary(control)
-      await selectModel(control, STORY_CHAT, model)
+      await configureAssistantModel(control, {
+        chat: STORY_CHAT,
+        key: [model.runtime, model.provider, model.model_id],
+        timeoutMs: uiTimeoutMs,
+      })
       const assistantReply = `ANTIGRAVITY_ASSISTANT_${nonce}`
       await send(
         control,

@@ -73,8 +73,10 @@ export function useLocalHarnessCatalog(
   )
   return {
     enabledLocalHarnesses,
-    localHarnesses: snapshot.status === 'error' ? [] : (snapshot.data ?? []),
+    localHarnesses: snapshot.data ?? [],
     localHarnessesLoading: available && !snapshot.settled,
     localHarnessDetectionFailed: snapshot.status === 'error',
+    // The first open subscribes and loads automatically. A selected CLI keeps this subscription.
+    refreshLocalHarnesses: available ? resource.reload : undefined,
   }
 }
