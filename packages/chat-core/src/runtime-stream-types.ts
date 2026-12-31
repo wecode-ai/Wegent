@@ -281,12 +281,20 @@ export interface RuntimeEventLaggedPayload {
   skipped: number;
 }
 
+export interface RuntimeWorkChangedBinding {
+  type: "bound" | "unbound";
+  projectStore: "local" | "backend";
+  projectId: string;
+  itemId?: string | null;
+}
+
 export interface RuntimeWorkChangedPayload {
   transcriptChanged?: boolean;
   deviceId?: string;
   taskId: string;
   archived?: boolean;
   archiveCleanup?: { workspacePath: string; errors: string[] };
+  bindingChanged?: RuntimeWorkChangedBinding;
 }
 
 export interface ProjectTaskAssignedPayload {

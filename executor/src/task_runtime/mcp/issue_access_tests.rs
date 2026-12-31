@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
-use crate::task_runtime::{LocalTaskStore, TaskCreate, TaskProviderKind};
+use crate::task_runtime::{LocalTaskStore, LoopItem, TaskCreate, TaskProviderKind};
 
 fn personal_issue_grant(project_id: &str, item_id: &str) -> SpaceContextGrant {
     SpaceContextGrant {
@@ -937,5 +937,1567 @@ async fn exercise_cloud_unlink(lost_commit: Option<bool>, replacement_item: Opti
         result_value(invoke("get_current_context", json!({})).await)["bound"],
         false
     );
+    server.abort();
+}
+
+#[tokio::test]
+async fn local_conversation_binding_is_idempotent_and_requires_confirmation_to_replace() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = LocalTaskStore::open(directory.path().join("tasks.sqlite")).unwrap();
+    let project = store
+        .create_project(ProjectCreate {
+            name: "Conversation binding".to_owned(),
+            project_key: Some("BIND".to_owned()),
+            description: String::new(),
+            task_provider: TaskProviderKind::Local,
+            provider_config: json!({}),
+        })
+        .unwrap();
+    let runtime = TaskRuntime::new(store).unwrap();
+    let mut issues = Vec::new();
+    for title in ["First Issue", "Second Issue"] {
+        issues.push(
+            runtime
+                .create_task(
+                    &project.id,
+                    TaskCreate {
+                        milestone_id: None,
+                        title: title.to_owned(),
+                        description: String::new(),
+                        status: "pending".to_owned(),
+                        priority: "high".to_owned(),
+                        parent_id: None,
+                        tags: Vec::new(),
+                        assignee_user_id: Some(7),
+                        assignee_agent_id: None,
+                        assignee_group_id: None,
+                        workflow: None,
+                    },
+                )
+                .await
+                .unwrap(),
+        );
+    }
+    let first = &issues[0];
+    let second = &issues[1];
+    let (sender, mut events) = tokio::sync::broadcast::channel(8);
+    let mut context = SpaceMcpRequestContext::new(None, None, None);
+    context.current_device_id = Some("trusted-device".to_owned());
+    context.runtime_device_id = Some("trusted-device".to_owned());
+    context.runtime_task_id = Some("trusted-task".to_owned());
+    context.set_event_sender(Some(sender));
+
+    let unbound = result_value(
+        call_tool_with_runtime_context(&runtime, "get_current_context", json!({}), &context).await,
+    );
+    assert_eq!(unbound["bound"], false);
+
+    let bound = result_value(
+        call_tool_with_runtime_context(
+            &runtime,
+            "bind_current_conversation_to_issue",
+            json!({"space_id": project.id, "item_id": first.id}),
+            &context,
+        )
+        .await,
+    );
+    assert_eq!(bound["bound"], true);
+    assert_eq!(bound["verified"], true);
+    assert_eq!(bound["already_bound"], false);
+    assert_eq!(bound["replaced"], false);
+    assert_eq!(bound["space_id"], project.id);
+    assert_eq!(bound["item_id"], first.id);
+    assert_eq!(bound["item"]["status"], "pending");
+    assert_eq!(bound["item"]["assignee_user_id"], 7);
+    assert_eq!(bound["effects"]["created_task"], false);
+    assert_eq!(bound["effects"]["created_issue"], false);
+    assert_eq!(bound["effects"]["started_execution"], false);
+    assert_eq!(bound["effects"]["changed_assignee"], false);
+    assert_eq!(bound["effects"]["changed_status"], false);
+    assert_eq!(
+        bound["space_ref"],
+        json!({
+            "project_store": "local",
+            "space_id": project.id,
+            "device_id": "trusted-device",
+        })
+    );
+    let event = events.try_recv().unwrap();
+    assert_eq!(event["event"], "runtime.work.changed");
+    assert_eq!(
+        event["payload"]["data"]["bindingChanged"],
+        json!({
+            "type": "bound",
+            "projectStore": "local",
+            "projectId": project.id,
+            "itemId": first.id,
+        })
+    );
+
+    let active = runtime
+        .find_task_binding("trusted-device", "trusted-task")
+        .unwrap();
+    assert_eq!(active.cloud_project_id, project.id);
+    assert_eq!(active.loop_item_id.as_deref(), Some(first.id.as_str()));
+
+    let readback = result_value(
+        call_tool_with_runtime_context(&runtime, "get_current_context", json!({}), &context).await,
+    );
+    assert_eq!(readback["bound"], true);
+    assert_eq!(readback["space_id"], project.id);
+    assert_eq!(readback["item_id"], first.id);
+    assert_eq!(readback["item"]["title"], "First Issue");
+
+    let repeated = result_value(
+        call_tool_with_runtime_context(
+            &runtime,
+            "bind_current_conversation_to_issue",
+            json!({"space_id": project.id, "item_id": first.id}),
+            &context,
+        )
+        .await,
+    );
+    assert_eq!(repeated["bound"], true);
+    assert_eq!(repeated["already_bound"], true);
+    assert_eq!(repeated["verified"], true);
+    assert_eq!(repeated["binding"]["id"], bound["binding"]["id"]);
+    assert_eq!(
+        runtime
+            .find_task_binding("trusted-device", "trusted-task")
+            .unwrap()
+            .id,
+        active.id
+    );
+
+    let confirmation = result_value(
+        call_tool_with_runtime_context(
+            &runtime,
+            "bind_current_conversation_to_issue",
+            json!({"space_id": project.id, "item_id": second.id}),
+            &context,
+        )
+        .await,
+    );
+    assert_eq!(confirmation["bound"], false);
+    assert_eq!(confirmation["requires_confirmation"], true);
+    assert_eq!(confirmation["current"]["item_id"], first.id);
+    assert_eq!(confirmation["target"]["item_id"], second.id);
+    assert_eq!(
+        runtime
+            .find_task_binding("trusted-device", "trusted-task")
+            .unwrap()
+            .loop_item_id
+            .as_deref(),
+        Some(first.id.as_str())
+    );
+
+    let replaced = result_value(
+        call_tool_with_runtime_context(
+            &runtime,
+            "bind_current_conversation_to_issue",
+            json!({
+                "space_id": project.id,
+                "item_id": second.id,
+                "confirm_replace": true
+            }),
+            &context,
+        )
+        .await,
+    );
+    assert_eq!(replaced["bound"], true);
+    assert_eq!(replaced["replaced"], true);
+    assert_eq!(replaced["verified"], true);
+    assert_eq!(replaced["item_id"], second.id);
+
+    let items = runtime.list_tasks(&project.id).await.unwrap();
+    assert_eq!(items.len(), 2);
+    for before in [first, second] {
+        let after = items
+            .iter()
+            .find(|item| item.id == before.id)
+            .expect("bound Issue should still exist");
+        assert_eq!(after.status, before.status);
+        assert_eq!(after.assignee_user_id, before.assignee_user_id);
+        assert_eq!(after.version, before.version);
+    }
+
+    for role in [SpaceContextRole::Executor, SpaceContextRole::Manager] {
+        let mut scoped = context.clone();
+        scoped.grant = Some(SpaceContextGrant {
+            version: 1,
+            task_id: "trusted-task".to_owned(),
+            space_id: Some(project.id.clone()),
+            item_id: Some(second.id.clone()),
+            device_id: Some("trusted-device".to_owned()),
+            role: Some(role),
+            categories: context::role_categories(role).iter().copied().collect(),
+            expires_at_unix: Local::now().timestamp() + 60,
+            ..SpaceContextGrant::default()
+        });
+        let denied = call_tool_with_runtime_context(
+            &runtime,
+            "bind_current_conversation_to_issue",
+            json!({"space_id": project.id, "item_id": first.id}),
+            &scoped,
+        )
+        .await;
+        assert_eq!(denied["isError"], true, "{role:?}: {denied}");
+        assert_eq!(
+            runtime
+                .find_task_binding("trusted-device", "trusted-task")
+                .unwrap()
+                .loop_item_id
+                .as_deref(),
+            Some(second.id.as_str())
+        );
+    }
+}
+
+#[tokio::test]
+async fn cloud_conversation_binding_uses_backend_permissions_and_verifies_readback() {
+    use axum::{
+        extract::{Path as AxumPath, Query, State},
+        http::{HeaderMap, StatusCode},
+        routing::{get, post},
+        Json, Router,
+    };
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct BindingState {
+        active: Option<Value>,
+        posts: usize,
+    }
+
+    let state = Arc::new(Mutex::new(BindingState::default()));
+    let app = Router::new()
+        .route(
+            "/api/v1/loop-items/{item_id}",
+            get(
+                |headers: HeaderMap, AxumPath(item_id): AxumPath<String>| async move {
+                    assert_eq!(headers.get("authorization").unwrap(), "Bearer unit-token");
+                    if item_id == "PRIVATE-3" {
+                        return (
+                            StatusCode::FORBIDDEN,
+                            Json(json!({"detail": "Issue access denied"})),
+                        );
+                    }
+                    let project_id = if item_id == "ITEM-OTHER" { "34" } else { "12" };
+                    (
+                        StatusCode::OK,
+                        Json(json!({
+                            "id": item_id,
+                            "cloud_project_id": project_id,
+                            "title": format!("Issue {item_id}"),
+                            "status": "pending",
+                            "priority": "high",
+                            "assignee_user_id": 7,
+                            "version": 3
+                        })),
+                    )
+                },
+            ),
+        )
+        .route(
+            "/api/v1/runtime-tasks/cloud-context",
+            get(
+                |State(state): State<Arc<Mutex<BindingState>>>,
+                 Query(query): Query<BTreeMap<String, String>>| async move {
+                    assert_eq!(query["device_id"], "trusted-device");
+                    assert_eq!(query["task_id"], "trusted-task");
+                    let binding = state.lock().unwrap().active.clone();
+                    match binding {
+                        Some(binding) => (StatusCode::OK, Json(binding)),
+                        None => (
+                            StatusCode::NOT_FOUND,
+                            Json(json!({"detail": "Cloud context not found"})),
+                        ),
+                    }
+                },
+            ),
+        )
+        .route(
+            "/api/v1/loop-items/{item_id}/tasks",
+            post(
+                |State(state): State<Arc<Mutex<BindingState>>>,
+                 headers: HeaderMap,
+                 AxumPath(item_id): AxumPath<String>,
+                 Json(body): Json<Value>| async move {
+                    assert_eq!(headers.get("authorization").unwrap(), "Bearer unit-token");
+                    assert_eq!(body["deviceId"], "trusted-device");
+                    assert_eq!(body["taskId"], "trusted-task");
+                    assert_eq!(body["expectedProjectId"], "12");
+                    let mut state = state.lock().unwrap();
+                    let expected = state
+                        .active
+                        .as_ref()
+                        .and_then(|binding| binding["id"].as_str())
+                        .unwrap_or("")
+                        .to_owned();
+                    assert_eq!(body["expectedBindingId"], expected);
+                    if item_id == "PRIVATE-4" {
+                        return (
+                            StatusCode::FORBIDDEN,
+                            Json(json!({"detail": "Insufficient permission"})),
+                        );
+                    }
+                    state.posts += 1;
+                    let binding = json!({
+                        "id": format!("binding-{}", state.posts),
+                        "cloud_project_id": "12",
+                        "loop_item_id": item_id,
+                        "device_id": "trusted-device",
+                        "task_id": "trusted-task",
+                        "linked_at": "2026-12-28T00:00:00",
+                        "loop_item": {
+                            "id": item_id,
+                            "cloud_project_id": "12",
+                            "title": format!("Issue {item_id}"),
+                            "status": "pending",
+                            "priority": "high",
+                            "assignee_user_id": 7,
+                            "version": 3
+                        }
+                    });
+                    state.active = Some(binding.clone());
+                    (StatusCode::CREATED, Json(binding))
+                },
+            ),
+        )
+        .with_state(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let directory = tempfile::tempdir().unwrap();
+    let runtime =
+        TaskRuntime::new(LocalTaskStore::open(directory.path().join("tasks.sqlite")).unwrap())
+            .unwrap();
+    let mut context = SpaceMcpRequestContext::new(None, Some(url), Some("unit-token".to_owned()));
+    context.runtime_device_id = Some("trusted-device".to_owned());
+    context.runtime_task_id = Some("trusted-task".to_owned());
+    let (sender, mut events) = tokio::sync::broadcast::channel(8);
+    context.set_event_sender(Some(sender));
+
+    let unbound = result_value(
+        call_tool_with_runtime_context(&runtime, "get_current_context", json!({}), &context).await,
+    );
+    assert_eq!(unbound["bound"], false);
+
+    let first = result_value(
+        call_tool_with_runtime_context(
+            &runtime,
+            "bind_current_conversation_to_issue",
+            json!({"space_id": "12", "item_id": "ISSUE-1"}),
+            &context,
+        )
+        .await,
+    );
+    assert_eq!(first["bound"], true);
+    assert_eq!(first["verified"], true);
+    assert_eq!(first["item_id"], "ISSUE-1");
+    assert_eq!(first["binding"]["id"], "binding-1");
+    assert_eq!(
+        first["space_ref"],
+        json!({"project_store":"backend","space_id":"12"})
+    );
+    assert_eq!(state.lock().unwrap().posts, 1);
+    let event = events.try_recv().unwrap();
+    assert_eq!(
+        event["payload"]["data"]["bindingChanged"],
+        json!({
+            "type": "bound",
+            "projectStore": "backend",
+            "projectId": "12",
+            "itemId": "ISSUE-1",
+        })
+    );
+
+    let readback = result_value(
+        call_tool_with_runtime_context(&runtime, "get_current_context", json!({}), &context).await,
+    );
+    assert_eq!(readback["bound"], true);
+    assert_eq!(readback["space_id"], "12");
+    assert_eq!(readback["item_id"], "ISSUE-1");
+    assert_eq!(readback["item"]["title"], "Issue ISSUE-1");
+
+    let repeated = result_value(
+        call_tool_with_runtime_context(
+            &runtime,
+            "bind_current_conversation_to_issue",
+            json!({"space_id": "12", "item_id": "ISSUE-1"}),
+            &context,
+        )
+        .await,
+    );
+    assert_eq!(repeated["bound"], true);
+    assert_eq!(repeated["already_bound"], true);
+    assert_eq!(repeated["verified"], true);
+    assert_eq!(repeated["binding"]["id"], "binding-1");
+    assert_eq!(state.lock().unwrap().posts, 1);
+
+    let confirmation = result_value(
+        call_tool_with_runtime_context(
+            &runtime,
+            "bind_current_conversation_to_issue",
+            json!({"space_id": "12", "item_id": "ISSUE-2"}),
+            &context,
+        )
+        .await,
+    );
+    assert_eq!(confirmation["bound"], false);
+    assert_eq!(confirmation["requires_confirmation"], true);
+    assert_eq!(confirmation["current"]["item_id"], "ISSUE-1");
+    assert_eq!(confirmation["target"]["item_id"], "ISSUE-2");
+    assert_eq!(state.lock().unwrap().posts, 1);
+    assert_eq!(
+        state.lock().unwrap().active.as_ref().unwrap()["loop_item_id"],
+        "ISSUE-1"
+    );
+
+    let replaced = result_value(
+        call_tool_with_runtime_context(
+            &runtime,
+            "bind_current_conversation_to_issue",
+            json!({
+                "space_id": "12",
+                "item_id": "ISSUE-2",
+                "confirm_replace": true
+            }),
+            &context,
+        )
+        .await,
+    );
+    assert_eq!(replaced["bound"], true);
+    assert_eq!(replaced["replaced"], true);
+    assert_eq!(replaced["item_id"], "ISSUE-2");
+    assert_eq!(state.lock().unwrap().posts, 2);
+
+    let wrong_project = call_tool_with_runtime_context(
+        &runtime,
+        "bind_current_conversation_to_issue",
+        json!({"space_id": "12", "item_id": "ITEM-OTHER"}),
+        &context,
+    )
+    .await;
+    assert_eq!(wrong_project["isError"], true);
+    assert!(wrong_project["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("does not belong"));
+    assert_eq!(state.lock().unwrap().posts, 2);
+
+    let denied = call_tool_with_runtime_context(
+        &runtime,
+        "bind_current_conversation_to_issue",
+        json!({"space_id": "12", "item_id": "PRIVATE-3"}),
+        &context,
+    )
+    .await;
+    assert_eq!(denied["isError"], true);
+    assert!(denied["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("Issue access denied"));
+    assert_eq!(state.lock().unwrap().posts, 2);
+
+    let denied_write = call_tool_with_runtime_context(
+        &runtime,
+        "bind_current_conversation_to_issue",
+        json!({"space_id": "12", "item_id": "PRIVATE-4", "confirm_replace": true}),
+        &context,
+    )
+    .await;
+    assert_eq!(denied_write["isError"], true);
+    assert!(denied_write["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("Insufficient permission"));
+    assert_eq!(state.lock().unwrap().posts, 2);
+    server.abort();
+}
+
+#[tokio::test]
+async fn conversation_binding_preserves_workflow_stage_and_reads_replaced_personal_issue() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = LocalTaskStore::open(directory.path().join("tasks.sqlite")).unwrap();
+    let project = store
+        .create_project(ProjectCreate {
+            name: "Personal issue binding".to_owned(),
+            project_key: Some("PERSONAL".to_owned()),
+            description: String::new(),
+            task_provider: TaskProviderKind::Local,
+            provider_config: json!({}),
+        })
+        .unwrap();
+    let runtime = TaskRuntime::new(store).unwrap();
+    let mut issues = Vec::new();
+    for (title, workflow) in [
+        (
+            "First Issue",
+            Some(json!({
+                "version": 1,
+                "nodes": [{
+                    "id": "stage-1",
+                    "name": "Stage 1",
+                    "kind": "my_task",
+                    "status": "ready",
+                    "depends_on": [],
+                    "required": true,
+                    "required_deliverables": [],
+                    "delivery_ids": []
+                }]
+            })),
+        ),
+        ("Second Issue", None),
+    ] {
+        issues.push(
+            runtime
+                .create_task(
+                    &project.id,
+                    TaskCreate {
+                        milestone_id: None,
+                        title: title.to_owned(),
+                        description: String::new(),
+                        status: "pending".to_owned(),
+                        priority: "high".to_owned(),
+                        parent_id: None,
+                        tags: Vec::new(),
+                        assignee_user_id: Some(7),
+                        assignee_agent_id: None,
+                        assignee_group_id: None,
+                        workflow,
+                    },
+                )
+                .await
+                .unwrap(),
+        );
+    }
+    let first = &issues[0];
+    let second = &issues[1];
+    runtime
+        .bind_task(
+            &project.id,
+            Some(&first.id),
+            RuntimeTaskAddress {
+                device_id: "trusted-device".to_owned(),
+                task_id: "trusted-task".to_owned(),
+                task_title: Some("Current conversation".to_owned()),
+                backend_task_id: None,
+                model_selection: None,
+                execution_context: None,
+                workflow_node_id: Some("stage-1".to_owned()),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+    let (sender, mut events) = tokio::sync::broadcast::channel(8);
+    let mut context = SpaceMcpRequestContext::new(
+        Some(personal_issue_grant(&project.id, &first.id)),
+        None,
+        None,
+    );
+    context.runtime_device_id = Some("trusted-device".to_owned());
+    context.runtime_task_id = Some("trusted-task".to_owned());
+    context.set_event_sender(Some(sender));
+
+    let repeated = result_value(
+        call_tool_with_runtime_context(
+            &runtime,
+            "bind_current_conversation_to_issue",
+            json!({"space_id": project.id, "item_id": first.id}),
+            &context,
+        )
+        .await,
+    );
+    assert_eq!(repeated["already_bound"], true);
+    assert_eq!(repeated["verified"], true);
+    assert!(
+        events.try_recv().is_err(),
+        "idempotent repeat must not emit a binding change"
+    );
+    let preserved = runtime
+        .find_task_binding("trusted-device", "trusted-task")
+        .unwrap();
+    assert_eq!(preserved.workflow_node_id.as_deref(), Some("stage-1"));
+
+    let confirmation = result_value(
+        call_tool_with_runtime_context(
+            &runtime,
+            "bind_current_conversation_to_issue",
+            json!({"space_id": project.id, "item_id": second.id}),
+            &context,
+        )
+        .await,
+    );
+    assert_eq!(confirmation["bound"], false);
+    assert_eq!(confirmation["requires_confirmation"], true);
+    assert_eq!(confirmation["current"]["item_id"], first.id);
+
+    let replaced = result_value(
+        call_tool_with_runtime_context(
+            &runtime,
+            "bind_current_conversation_to_issue",
+            json!({
+                "space_id": project.id,
+                "item_id": second.id,
+                "confirm_replace": true
+            }),
+            &context,
+        )
+        .await,
+    );
+    assert_eq!(replaced["bound"], true);
+    assert_eq!(replaced["replaced"], true);
+    assert_eq!(replaced["item_id"], second.id);
+    let event = events.try_recv().unwrap();
+    assert_eq!(
+        event["payload"]["data"]["bindingChanged"]["itemId"],
+        second.id
+    );
+
+    let current = result_value(
+        call_tool_with_runtime_context(&runtime, "get_current_context", json!({}), &context).await,
+    );
+    assert_eq!(current["bound"], true);
+    assert_eq!(current["space_id"], project.id);
+    assert_eq!(current["item_id"], second.id);
+    assert_eq!(current["item"]["title"], "Second Issue");
+}
+
+#[tokio::test]
+async fn project_only_binding_does_not_require_issue_confirmation() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = LocalTaskStore::open(directory.path().join("tasks.sqlite")).unwrap();
+    let project = store
+        .create_project(ProjectCreate {
+            name: "Project only binding".to_owned(),
+            project_key: Some("PROJONLY".to_owned()),
+            description: String::new(),
+            task_provider: TaskProviderKind::Local,
+            provider_config: json!({}),
+        })
+        .unwrap();
+    let runtime = TaskRuntime::new(store).unwrap();
+    let issue = runtime
+        .create_task(
+            &project.id,
+            TaskCreate {
+                milestone_id: None,
+                title: "Issue One".to_owned(),
+                description: String::new(),
+                status: "pending".to_owned(),
+                priority: "high".to_owned(),
+                parent_id: None,
+                tags: Vec::new(),
+                assignee_user_id: None,
+                assignee_agent_id: None,
+                assignee_group_id: None,
+                workflow: None,
+            },
+        )
+        .await
+        .unwrap();
+    runtime
+        .bind_task(
+            &project.id,
+            None,
+            RuntimeTaskAddress {
+                device_id: "trusted-device".to_owned(),
+                task_id: "trusted-task".to_owned(),
+                task_title: None,
+                backend_task_id: None,
+                model_selection: None,
+                execution_context: None,
+                workflow_node_id: None,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+    let mut context = SpaceMcpRequestContext::new(None, None, None);
+    context.current_device_id = Some("trusted-device".to_owned());
+    context.runtime_device_id = Some("trusted-device".to_owned());
+    context.runtime_task_id = Some("trusted-task".to_owned());
+
+    let bound = result_value(
+        call_tool_with_runtime_context(
+            &runtime,
+            "bind_current_conversation_to_issue",
+            json!({"space_id": project.id, "item_id": issue.id}),
+            &context,
+        )
+        .await,
+    );
+    assert_eq!(bound["bound"], true);
+    assert_eq!(bound["already_bound"], false);
+    assert_eq!(bound["replaced"], false);
+    assert!(bound.get("requires_confirmation").is_none());
+    let current = result_value(
+        call_tool_with_runtime_context(&runtime, "get_current_context", json!({}), &context).await,
+    );
+    assert_eq!(current["bound"], true);
+    assert_eq!(current["item_id"], issue.id);
+}
+
+#[tokio::test]
+async fn conversation_binding_replaces_links_across_local_and_backend_stores() {
+    use axum::{
+        extract::{Path as AxumPath, Query, State},
+        http::{HeaderMap, StatusCode},
+        routing::{get, post},
+        Json, Router,
+    };
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct BindingState {
+        active: Option<Value>,
+        posts: usize,
+        deletes: usize,
+    }
+
+    async fn loop_item(AxumPath(item_id): AxumPath<String>) -> (StatusCode, Json<Value>) {
+        (
+            StatusCode::OK,
+            Json(json!({
+                "id": item_id,
+                "cloud_project_id": "12",
+                "title": format!("Issue {item_id}"),
+                "status": "pending",
+                "priority": "high",
+                "assignee_user_id": 7,
+                "version": 3
+            })),
+        )
+    }
+
+    async fn cloud_context(
+        State(state): State<Arc<Mutex<BindingState>>>,
+        Query(query): Query<BTreeMap<String, String>>,
+    ) -> (StatusCode, Json<Value>) {
+        assert_eq!(query["device_id"], "trusted-device");
+        assert_eq!(query["task_id"], "trusted-task");
+        let binding = state.lock().unwrap().active.clone();
+        match binding {
+            Some(binding) => (StatusCode::OK, Json(binding)),
+            None => (
+                StatusCode::NOT_FOUND,
+                Json(json!({"detail": "Cloud context not found"})),
+            ),
+        }
+    }
+
+    async fn bind_cloud(
+        State(state): State<Arc<Mutex<BindingState>>>,
+        headers: HeaderMap,
+        AxumPath(item_id): AxumPath<String>,
+        Json(body): Json<Value>,
+    ) -> (StatusCode, Json<Value>) {
+        assert_eq!(headers.get("authorization").unwrap(), "Bearer unit-token");
+        assert_eq!(body["deviceId"], "trusted-device");
+        assert_eq!(body["taskId"], "trusted-task");
+        assert_eq!(body["expectedProjectId"], "12");
+        let mut state = state.lock().unwrap();
+        let expected = state
+            .active
+            .as_ref()
+            .and_then(|binding| binding["id"].as_str())
+            .unwrap_or("")
+            .to_owned();
+        assert_eq!(body["expectedBindingId"], expected);
+        state.posts += 1;
+        let binding = json!({
+            "id": format!("binding-{}", state.posts),
+            "cloud_project_id": "12",
+            "loop_item_id": item_id,
+            "device_id": "trusted-device",
+            "task_id": "trusted-task",
+            "linked_at": "2026-12-28T00:00:00",
+            "loop_item": {
+                "id": item_id,
+                "cloud_project_id": "12",
+                "title": format!("Issue {item_id}"),
+                "status": "pending",
+                "priority": "high",
+                "assignee_user_id": 7,
+                "version": 3
+            }
+        });
+        state.active = Some(binding.clone());
+        (StatusCode::CREATED, Json(binding))
+    }
+
+    async fn unbind_cloud(
+        State(state): State<Arc<Mutex<BindingState>>>,
+        headers: HeaderMap,
+        Json(body): Json<Value>,
+    ) -> StatusCode {
+        assert_eq!(headers.get("authorization").unwrap(), "Bearer unit-token");
+        let mut state = state.lock().unwrap();
+        assert_eq!(body["deviceId"], "trusted-device");
+        assert_eq!(body["taskId"], "trusted-task");
+        let expected = state
+            .active
+            .as_ref()
+            .and_then(|binding| binding["id"].as_str())
+            .unwrap_or("")
+            .to_owned();
+        assert_eq!(body["expectedBindingId"], expected);
+        state.active = None;
+        state.deletes += 1;
+        StatusCode::NO_CONTENT
+    }
+
+    let state = Arc::new(Mutex::new(BindingState::default()));
+    let app = Router::new()
+        .route("/api/v1/loop-items/{item_id}", get(loop_item))
+        .route(
+            "/api/v1/runtime-tasks/cloud-context",
+            get(cloud_context).delete(unbind_cloud),
+        )
+        .route("/api/v1/loop-items/{item_id}/tasks", post(bind_cloud))
+        .with_state(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let directory = tempfile::tempdir().unwrap();
+    let store = LocalTaskStore::open(directory.path().join("tasks.sqlite")).unwrap();
+    let project = store
+        .create_project(ProjectCreate {
+            name: "Cross store".to_owned(),
+            project_key: Some("CROSS".to_owned()),
+            description: String::new(),
+            task_provider: TaskProviderKind::Local,
+            provider_config: json!({}),
+        })
+        .unwrap();
+    let runtime = TaskRuntime::new(store).unwrap();
+    let local_issue = runtime
+        .create_task(
+            &project.id,
+            TaskCreate {
+                milestone_id: None,
+                title: "Local Issue".to_owned(),
+                description: String::new(),
+                status: "pending".to_owned(),
+                priority: "high".to_owned(),
+                parent_id: None,
+                tags: Vec::new(),
+                assignee_user_id: None,
+                assignee_agent_id: None,
+                assignee_group_id: None,
+                workflow: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    let mut context = SpaceMcpRequestContext::new(None, Some(url), Some("unit-token".to_owned()));
+    context.current_device_id = Some("trusted-device".to_owned());
+    context.runtime_device_id = Some("trusted-device".to_owned());
+    context.runtime_task_id = Some("trusted-task".to_owned());
+    let (sender, mut events) = tokio::sync::broadcast::channel(8);
+    context.set_event_sender(Some(sender));
+
+    let local_bound = result_value(
+        call_tool_with_runtime_context(
+            &runtime,
+            "bind_current_conversation_to_issue",
+            json!({"space_id": project.id, "item_id": local_issue.id}),
+            &context,
+        )
+        .await,
+    );
+    assert_eq!(local_bound["bound"], true);
+    let _ = events.try_recv().unwrap();
+
+    let backend_confirmation = result_value(
+        call_tool_with_runtime_context(
+            &runtime,
+            "bind_current_conversation_to_issue",
+            json!({"space_id": "12", "item_id": "CLOUD-1"}),
+            &context,
+        )
+        .await,
+    );
+    assert_eq!(backend_confirmation["bound"], false);
+    assert_eq!(backend_confirmation["requires_confirmation"], true);
+    assert_eq!(backend_confirmation["project_store"], "backend");
+    assert_eq!(backend_confirmation["current"]["project_store"], "local");
+    assert_eq!(backend_confirmation["current"]["item_id"], local_issue.id);
+    assert_eq!(backend_confirmation["target"]["item_id"], "CLOUD-1");
+    assert_eq!(state.lock().unwrap().posts, 0);
+    assert!(runtime
+        .find_task_binding("trusted-device", "trusted-task")
+        .is_ok());
+
+    let backend_replaced = result_value(
+        call_tool_with_runtime_context(
+            &runtime,
+            "bind_current_conversation_to_issue",
+            json!({"space_id": "12", "item_id": "CLOUD-1", "confirm_replace": true}),
+            &context,
+        )
+        .await,
+    );
+    assert_eq!(backend_replaced["bound"], true);
+    assert_eq!(backend_replaced["replaced"], true);
+    assert_eq!(state.lock().unwrap().posts, 1);
+    assert!(runtime
+        .find_task_binding("trusted-device", "trusted-task")
+        .is_err());
+    let _ = events.try_recv().unwrap();
+    let current = result_value(
+        call_tool_with_runtime_context(&runtime, "get_current_context", json!({}), &context).await,
+    );
+    assert_eq!(current["space_id"], "12");
+    assert_eq!(current["item_id"], "CLOUD-1");
+
+    let local_confirmation = result_value(
+        call_tool_with_runtime_context(
+            &runtime,
+            "bind_current_conversation_to_issue",
+            json!({"space_id": project.id, "item_id": local_issue.id}),
+            &context,
+        )
+        .await,
+    );
+    assert_eq!(local_confirmation["bound"], false);
+    assert_eq!(local_confirmation["requires_confirmation"], true);
+    assert_eq!(local_confirmation["project_store"], "local");
+    assert_eq!(local_confirmation["current"]["project_store"], "backend");
+    assert_eq!(local_confirmation["current"]["item_id"], "CLOUD-1");
+    assert_eq!(state.lock().unwrap().deletes, 0);
+    assert_eq!(
+        state.lock().unwrap().active.as_ref().unwrap()["loop_item_id"],
+        "CLOUD-1"
+    );
+
+    let local_replaced = result_value(
+        call_tool_with_runtime_context(
+            &runtime,
+            "bind_current_conversation_to_issue",
+            json!({
+                "space_id": project.id,
+                "item_id": local_issue.id,
+                "confirm_replace": true
+            }),
+            &context,
+        )
+        .await,
+    );
+    assert_eq!(local_replaced["bound"], true);
+    assert_eq!(local_replaced["replaced"], true);
+    assert_eq!(state.lock().unwrap().deletes, 1);
+    assert!(state.lock().unwrap().active.is_none());
+    let _ = events.try_recv().unwrap();
+    let current = result_value(
+        call_tool_with_runtime_context(&runtime, "get_current_context", json!({}), &context).await,
+    );
+    assert_eq!(current["space_id"], project.id);
+    assert_eq!(current["item_id"], local_issue.id);
+    server.abort();
+}
+
+struct CrossStoreMockState {
+    active: Option<Value>,
+    posts: usize,
+    deletes: usize,
+}
+
+async fn cross_store_cloud_context(
+    axum::extract::State(state): axum::extract::State<
+        std::sync::Arc<std::sync::Mutex<CrossStoreMockState>>,
+    >,
+    axum::extract::Query(query): axum::extract::Query<std::collections::BTreeMap<String, String>>,
+) -> (axum::http::StatusCode, axum::Json<Value>) {
+    assert_eq!(query["device_id"], "trusted-device");
+    assert_eq!(query["task_id"], "trusted-task");
+    let binding = state.lock().unwrap().active.clone();
+    match binding {
+        Some(binding) => (axum::http::StatusCode::OK, axum::Json(binding)),
+        None => (
+            axum::http::StatusCode::NOT_FOUND,
+            axum::Json(json!({"detail": "Cloud context not found"})),
+        ),
+    }
+}
+
+async fn cross_store_loop_item(
+    axum::extract::Path(item_id): axum::extract::Path<String>,
+) -> (axum::http::StatusCode, axum::Json<Value>) {
+    (
+        axum::http::StatusCode::OK,
+        axum::Json(json!({
+            "id": item_id,
+            "cloud_project_id": "12",
+            "title": format!("Issue {item_id}"),
+            "status": "pending",
+            "priority": "high",
+            "assignee_user_id": 7,
+            "version": 3
+        })),
+    )
+}
+
+fn cross_store_binding(state: &mut CrossStoreMockState, item_id: &str) -> Value {
+    let binding = json!({
+        "id": format!("binding-{}", state.posts),
+        "cloud_project_id": "12",
+        "loop_item_id": item_id,
+        "device_id": "trusted-device",
+        "task_id": "trusted-task",
+        "linked_at": "2026-12-28T00:00:00",
+        "loop_item": {
+            "id": item_id,
+            "cloud_project_id": "12",
+            "title": format!("Issue {item_id}"),
+            "status": "pending",
+            "priority": "high",
+            "assignee_user_id": 7,
+            "version": 3
+        }
+    });
+    state.active = Some(binding.clone());
+    binding
+}
+
+async fn cross_store_bind_cloud(
+    axum::extract::State(state): axum::extract::State<
+        std::sync::Arc<std::sync::Mutex<CrossStoreMockState>>,
+    >,
+    axum::extract::Path(item_id): axum::extract::Path<String>,
+    axum::Json(body): axum::Json<Value>,
+) -> (axum::http::StatusCode, axum::Json<Value>) {
+    assert_eq!(body["deviceId"], "trusted-device");
+    assert_eq!(body["taskId"], "trusted-task");
+    assert_eq!(body["expectedProjectId"], "12");
+    let mut state = state.lock().unwrap();
+    let expected = state
+        .active
+        .as_ref()
+        .and_then(|binding| binding["id"].as_str())
+        .unwrap_or("")
+        .to_owned();
+    assert_eq!(body["expectedBindingId"], expected);
+    state.posts += 1;
+    let binding = cross_store_binding(&mut state, &item_id);
+    (axum::http::StatusCode::CREATED, axum::Json(binding))
+}
+
+async fn cross_store_unbind_cloud(
+    axum::extract::State(state): axum::extract::State<
+        std::sync::Arc<std::sync::Mutex<CrossStoreMockState>>,
+    >,
+    axum::Json(body): axum::Json<Value>,
+) -> axum::http::StatusCode {
+    assert_eq!(body["deviceId"], "trusted-device");
+    assert_eq!(body["taskId"], "trusted-task");
+    let mut state = state.lock().unwrap();
+    let expected = state
+        .active
+        .as_ref()
+        .and_then(|binding| binding["id"].as_str())
+        .unwrap_or("")
+        .to_owned();
+    assert_eq!(body["expectedBindingId"], expected);
+    state.active = None;
+    state.deletes += 1;
+    axum::http::StatusCode::NO_CONTENT
+}
+
+async fn start_cross_store_mock(
+    initial_item: Option<&str>,
+) -> (
+    String,
+    std::sync::Arc<std::sync::Mutex<CrossStoreMockState>>,
+    tokio::task::JoinHandle<()>,
+) {
+    let mut state = CrossStoreMockState {
+        active: None,
+        posts: 1,
+        deletes: 0,
+    };
+    if let Some(item_id) = initial_item {
+        cross_store_binding(&mut state, item_id);
+    }
+    let state = std::sync::Arc::new(std::sync::Mutex::new(state));
+    let app = axum::Router::new()
+        .route(
+            "/api/v1/runtime-tasks/cloud-context",
+            axum::routing::get(cross_store_cloud_context).delete(cross_store_unbind_cloud),
+        )
+        .route(
+            "/api/v1/loop-items/{item_id}",
+            axum::routing::get(cross_store_loop_item),
+        )
+        .route(
+            "/api/v1/loop-items/{item_id}/tasks",
+            axum::routing::post(cross_store_bind_cloud),
+        )
+        .with_state(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (url, state, server)
+}
+
+fn local_cross_store_fixture(
+    directory: &tempfile::TempDir,
+    project_key: &str,
+) -> (TaskRuntime, LoopItem) {
+    let store = LocalTaskStore::open(directory.path().join("tasks.sqlite")).unwrap();
+    let project = store
+        .create_project(ProjectCreate {
+            name: "Cross store check".to_owned(),
+            project_key: Some(project_key.to_owned()),
+            description: String::new(),
+            task_provider: TaskProviderKind::Local,
+            provider_config: json!({}),
+        })
+        .unwrap();
+    (TaskRuntime::new(store).unwrap(), project)
+}
+
+fn trusted_context(url: String) -> SpaceMcpRequestContext {
+    let mut context = SpaceMcpRequestContext::new(None, Some(url), Some("unit-token".to_owned()));
+    context.current_device_id = Some("trusted-device".to_owned());
+    context.runtime_device_id = Some("trusted-device".to_owned());
+    context.runtime_task_id = Some("trusted-task".to_owned());
+    context
+}
+
+fn project_only_address() -> RuntimeTaskAddress {
+    RuntimeTaskAddress {
+        device_id: "trusted-device".to_owned(),
+        task_id: "trusted-task".to_owned(),
+        task_title: None,
+        backend_task_id: None,
+        model_selection: None,
+        execution_context: None,
+        workflow_node_id: None,
+    }
+}
+
+#[tokio::test]
+async fn conversation_binding_checks_both_stores_when_local_project_only_binding_exists() {
+    let (url, state, server) = start_cross_store_mock(Some("CLOUD-1")).await;
+    let directory = tempfile::tempdir().unwrap();
+    let (runtime, project) = local_cross_store_fixture(&directory, "CROSSBOTH");
+    let local_issue = runtime
+        .create_task(
+            &project.id,
+            TaskCreate {
+                milestone_id: None,
+                title: "Local Issue".to_owned(),
+                description: String::new(),
+                status: "pending".to_owned(),
+                priority: "high".to_owned(),
+                parent_id: None,
+                tags: Vec::new(),
+                assignee_user_id: None,
+                assignee_agent_id: None,
+                assignee_group_id: None,
+                workflow: None,
+            },
+        )
+        .await
+        .unwrap();
+    runtime
+        .bind_task(&project.id, None, project_only_address(), None)
+        .await
+        .unwrap();
+    let context = trusted_context(url);
+
+    let active = result_value(
+        call_tool_with_runtime_context(&runtime, "get_current_context", json!({}), &context).await,
+    );
+    assert_eq!(active["bound"], true);
+    assert_eq!(active["item_id"], "CLOUD-1");
+
+    let confirmation = result_value(
+        call_tool_with_runtime_context(
+            &runtime,
+            "bind_current_conversation_to_issue",
+            json!({"space_id": project.id, "item_id": local_issue.id}),
+            &context,
+        )
+        .await,
+    );
+    assert_eq!(confirmation["bound"], false);
+    assert_eq!(confirmation["requires_confirmation"], true);
+    assert_eq!(confirmation["current"]["project_store"], "backend");
+    assert_eq!(confirmation["current"]["item_id"], "CLOUD-1");
+    assert_eq!(confirmation["target"]["item_id"], local_issue.id);
+    assert_eq!(state.lock().unwrap().posts, 1);
+    assert_eq!(state.lock().unwrap().deletes, 0);
+    assert_eq!(
+        runtime
+            .find_task_binding("trusted-device", "trusted-task")
+            .unwrap()
+            .loop_item_id,
+        None
+    );
+
+    let replaced = result_value(
+        call_tool_with_runtime_context(
+            &runtime,
+            "bind_current_conversation_to_issue",
+            json!({
+                "space_id": project.id,
+                "item_id": local_issue.id,
+                "confirm_replace": true
+            }),
+            &context,
+        )
+        .await,
+    );
+    assert_eq!(replaced["bound"], true);
+    assert_eq!(replaced["replaced"], true);
+    assert_eq!(state.lock().unwrap().deletes, 1);
+    assert!(state.lock().unwrap().active.is_none());
+    let current = result_value(
+        call_tool_with_runtime_context(&runtime, "get_current_context", json!({}), &context).await,
+    );
+    assert_eq!(current["space_id"], project.id);
+    assert_eq!(current["item_id"], local_issue.id);
+    server.abort();
+}
+
+#[tokio::test]
+async fn backend_binding_checks_local_store_and_unlinks_project_only_binding() {
+    let (url, state, server) = start_cross_store_mock(None).await;
+    let directory = tempfile::tempdir().unwrap();
+    let (runtime, project) = local_cross_store_fixture(&directory, "CROSSLOCAL");
+    runtime
+        .bind_task(&project.id, None, project_only_address(), None)
+        .await
+        .unwrap();
+    let context = trusted_context(url);
+
+    let bound = result_value(
+        call_tool_with_runtime_context(
+            &runtime,
+            "bind_current_conversation_to_issue",
+            json!({"space_id": "12", "item_id": "CLOUD-1"}),
+            &context,
+        )
+        .await,
+    );
+    assert_eq!(bound["bound"], true);
+    assert_eq!(bound["already_bound"], false);
+    assert_eq!(state.lock().unwrap().posts, 2);
+    assert!(runtime
+        .find_task_binding("trusted-device", "trusted-task")
+        .is_err());
+    let current = result_value(
+        call_tool_with_runtime_context(&runtime, "get_current_context", json!({}), &context).await,
+    );
+    assert_eq!(current["space_id"], "12");
+    assert_eq!(current["item_id"], "CLOUD-1");
+
+    runtime
+        .bind_task(&project.id, None, project_only_address(), None)
+        .await
+        .unwrap();
+    let confirmation = result_value(
+        call_tool_with_runtime_context(
+            &runtime,
+            "bind_current_conversation_to_issue",
+            json!({"space_id": "12", "item_id": "CLOUD-2"}),
+            &context,
+        )
+        .await,
+    );
+    assert_eq!(confirmation["bound"], false);
+    assert_eq!(confirmation["requires_confirmation"], true);
+    assert_eq!(confirmation["current"]["project_store"], "backend");
+    assert_eq!(confirmation["current"]["item_id"], "CLOUD-1");
+    assert_eq!(state.lock().unwrap().posts, 2);
+    assert!(runtime
+        .find_task_binding("trusted-device", "trusted-task")
+        .is_ok());
+
+    let replaced = result_value(
+        call_tool_with_runtime_context(
+            &runtime,
+            "bind_current_conversation_to_issue",
+            json!({
+                "space_id": "12",
+                "item_id": "CLOUD-2",
+                "confirm_replace": true
+            }),
+            &context,
+        )
+        .await,
+    );
+    assert_eq!(replaced["bound"], true);
+    assert_eq!(replaced["replaced"], true);
+    assert_eq!(state.lock().unwrap().posts, 3);
+    assert!(runtime
+        .find_task_binding("trusted-device", "trusted-task")
+        .is_err());
+    let current = result_value(
+        call_tool_with_runtime_context(&runtime, "get_current_context", json!({}), &context).await,
+    );
+    assert_eq!(current["space_id"], "12");
+    assert_eq!(current["item_id"], "CLOUD-2");
+    server.abort();
+}
+
+#[tokio::test]
+async fn backend_binding_fails_when_concurrent_writer_replaces_cloud_binding() {
+    use axum::{
+        extract::{Path as AxumPath, State},
+        routing::{get, post},
+        Json, Router,
+    };
+
+    let state = std::sync::Arc::new(std::sync::Mutex::new(CrossStoreMockState {
+        active: None,
+        posts: 1,
+        deletes: 0,
+    }));
+    async fn bind_with_concurrent_replace(
+        State(state): State<std::sync::Arc<std::sync::Mutex<CrossStoreMockState>>>,
+        AxumPath(_item_id): AxumPath<String>,
+        Json(body): Json<Value>,
+    ) -> (axum::http::StatusCode, Json<Value>) {
+        assert_eq!(body["deviceId"], "trusted-device");
+        assert_eq!(body["taskId"], "trusted-task");
+        let mut state = state.lock().unwrap();
+        state.posts += 1;
+        // Another writer replaces the cloud binding right after this write.
+        let binding = cross_store_binding(&mut state, "CLOUD-OTHER");
+        (axum::http::StatusCode::CREATED, Json(binding))
+    }
+    let app = Router::new()
+        .route(
+            "/api/v1/runtime-tasks/cloud-context",
+            get(cross_store_cloud_context).delete(cross_store_unbind_cloud),
+        )
+        .route("/api/v1/loop-items/{item_id}", get(cross_store_loop_item))
+        .route(
+            "/api/v1/loop-items/{item_id}/tasks",
+            post(bind_with_concurrent_replace),
+        )
+        .with_state(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let directory = tempfile::tempdir().unwrap();
+    let (runtime, _project) = local_cross_store_fixture(&directory, "CROSSRACE");
+    let context = trusted_context(url);
+
+    let failed = call_tool_with_runtime_context(
+        &runtime,
+        "bind_current_conversation_to_issue",
+        json!({"space_id": "12", "item_id": "CLOUD-1"}),
+        &context,
+    )
+    .await;
+    assert_eq!(failed["isError"], true, "{failed}");
+    assert!(
+        failed["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Binding readback did not match target 12/CLOUD-1"),
+        "{failed}"
+    );
+    assert_eq!(state.lock().unwrap().posts, 2);
+    let current = result_value(
+        call_tool_with_runtime_context(&runtime, "get_current_context", json!({}), &context).await,
+    );
+    assert_eq!(current["bound"], true);
+    assert_eq!(current["space_id"], "12");
+    assert_eq!(current["item_id"], "CLOUD-OTHER");
+    server.abort();
+}
+
+#[tokio::test]
+async fn current_context_keeps_local_issue_binding_when_backend_is_unavailable() {
+    let directory = tempfile::tempdir().unwrap();
+    let (runtime, project) = local_cross_store_fixture(&directory, "LOCALONLY");
+    let issue = runtime
+        .create_task(
+            &project.id,
+            TaskCreate {
+                milestone_id: None,
+                title: "Local Issue".to_owned(),
+                description: String::new(),
+                status: "pending".to_owned(),
+                priority: "high".to_owned(),
+                parent_id: None,
+                tags: Vec::new(),
+                assignee_user_id: None,
+                assignee_agent_id: None,
+                assignee_group_id: None,
+                workflow: None,
+            },
+        )
+        .await
+        .unwrap();
+    runtime
+        .bind_task(
+            &project.id,
+            Some(&issue.id),
+            RuntimeTaskAddress {
+                device_id: "trusted-device".to_owned(),
+                task_id: "trusted-task".to_owned(),
+                task_title: None,
+                backend_task_id: None,
+                model_selection: None,
+                execution_context: None,
+                workflow_node_id: None,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let mut context = SpaceMcpRequestContext::new(
+        None,
+        Some("http://127.0.0.1:1".to_owned()),
+        Some("unit-token".to_owned()),
+    );
+    context.current_device_id = Some("trusted-device".to_owned());
+    context.runtime_device_id = Some("trusted-device".to_owned());
+    context.runtime_task_id = Some("trusted-task".to_owned());
+
+    let current = result_value(
+        call_tool_with_runtime_context(&runtime, "get_current_context", json!({}), &context).await,
+    );
+    assert_eq!(current["bound"], true);
+    assert_eq!(current["space_id"], project.id);
+    assert_eq!(current["item_id"], issue.id);
+}
+
+#[tokio::test]
+async fn current_context_discloses_unavailable_backend_for_project_only_fallback() {
+    let directory = tempfile::tempdir().unwrap();
+    let (runtime, project) = local_cross_store_fixture(&directory, "LOCALFALLBACK");
+    runtime
+        .bind_task(&project.id, None, project_only_address(), None)
+        .await
+        .unwrap();
+    let mut context = SpaceMcpRequestContext::new(
+        None,
+        Some("http://127.0.0.1:1".to_owned()),
+        Some("unit-token".to_owned()),
+    );
+    context.current_device_id = Some("trusted-device".to_owned());
+    context.runtime_device_id = Some("trusted-device".to_owned());
+    context.runtime_task_id = Some("trusted-task".to_owned());
+
+    let current = result_value(
+        call_tool_with_runtime_context(&runtime, "get_current_context", json!({}), &context).await,
+    );
+    assert_eq!(current["bound"], false);
+    assert_eq!(current["space_id"], project.id);
+    assert_eq!(current["backend_lookup"], "unavailable");
+}
+
+#[tokio::test]
+async fn conversation_binding_preserves_retained_local_links_and_switches_to_backend() {
+    let (url, _state, server) = start_cross_store_mock(None).await;
+    let directory = tempfile::tempdir().unwrap();
+    let (runtime, project) = local_cross_store_fixture(&directory, "RETAINED");
+    let first = runtime
+        .create_task(
+            &project.id,
+            TaskCreate {
+                milestone_id: None,
+                title: "First Issue".to_owned(),
+                description: String::new(),
+                status: "pending".to_owned(),
+                priority: "high".to_owned(),
+                parent_id: None,
+                tags: Vec::new(),
+                assignee_user_id: None,
+                assignee_agent_id: None,
+                assignee_group_id: None,
+                workflow: None,
+            },
+        )
+        .await
+        .unwrap();
+    let second = runtime
+        .create_task(
+            &project.id,
+            TaskCreate {
+                milestone_id: None,
+                title: "Second Issue".to_owned(),
+                description: String::new(),
+                status: "pending".to_owned(),
+                priority: "high".to_owned(),
+                parent_id: None,
+                tags: Vec::new(),
+                assignee_user_id: None,
+                assignee_agent_id: None,
+                assignee_group_id: None,
+                workflow: None,
+            },
+        )
+        .await
+        .unwrap();
+    let context = trusted_context(url);
+
+    let first_bound = result_value(
+        call_tool_with_runtime_context(
+            &runtime,
+            "bind_current_conversation_to_issue",
+            json!({"space_id": project.id, "item_id": first.id}),
+            &context,
+        )
+        .await,
+    );
+    assert_eq!(first_bound["bound"], true);
+    let second_bound = result_value(
+        call_tool_with_runtime_context(
+            &runtime,
+            "bind_current_conversation_to_issue",
+            json!({
+                "space_id": project.id,
+                "item_id": second.id,
+                "confirm_replace": true
+            }),
+            &context,
+        )
+        .await,
+    );
+    assert_eq!(second_bound["bound"], true);
+    assert_eq!(second_bound["replaced"], true);
+
+    // Replacing a local selection keeps earlier Issue links as retained rows.
+    assert_eq!(runtime.list_task_bindings(&first.id).unwrap().len(), 1);
+    assert_eq!(runtime.list_task_bindings(&second.id).unwrap().len(), 1);
+
+    let cloud_bound = result_value(
+        call_tool_with_runtime_context(
+            &runtime,
+            "bind_current_conversation_to_issue",
+            json!({"space_id": "12", "item_id": "CLOUD-1", "confirm_replace": true}),
+            &context,
+        )
+        .await,
+    );
+    assert_eq!(cloud_bound["bound"], true);
+
+    // Switching stores must not resurrect an older retained local Issue as the
+    // active binding; earlier links remain retained for later restoration.
+    assert!(runtime
+        .find_task_binding("trusted-device", "trusted-task")
+        .is_err());
+    assert_eq!(runtime.list_task_bindings(&first.id).unwrap().len(), 1);
+    assert_eq!(runtime.list_task_bindings(&second.id).unwrap().len(), 1);
+    let current = result_value(
+        call_tool_with_runtime_context(&runtime, "get_current_context", json!({}), &context).await,
+    );
+    assert_eq!(current["space_id"], "12");
+    assert_eq!(current["item_id"], "CLOUD-1");
     server.abort();
 }

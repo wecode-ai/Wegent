@@ -38,6 +38,7 @@ use super::{
 mod comments;
 pub(crate) mod connection_context;
 mod context;
+mod conversation_binding;
 mod feedback;
 pub(crate) mod git_connections;
 mod human_requests;
@@ -183,6 +184,8 @@ pub(crate) struct SpaceMcpRequestContext {
     personal_project_catalog: Option<crate::workbench_control::ControlContext>,
     current_device_id: Option<String>,
     current_task: Option<task_link::CurrentTask>,
+    runtime_device_id: Option<String>,
+    runtime_task_id: Option<String>,
     principal_id: Option<String>,
     local_comment_origin: Option<Value>,
     bound_project_store: Option<String>,
@@ -228,6 +231,8 @@ pub(super) enum ContextAuthority {
         principal: Option<String>,
         origin: Option<Value>,
         device: Option<String>,
+        runtime_device: Option<String>,
+        runtime_task: Option<String>,
         store: Option<String>,
         catalog_task: Option<String>,
         link_task: Option<(String, String)>,
@@ -284,6 +289,8 @@ impl SpaceMcpRequestContext {
             principal: self.principal_id.clone(),
             origin: self.local_comment_origin.clone(),
             device: self.current_device_id.clone(),
+            runtime_device: self.runtime_device_id.clone(),
+            runtime_task: self.runtime_task_id.clone(),
             store: self.bound_project_store.clone(),
             direct_configuration: self.direct_configuration,
             link_task: self
@@ -323,6 +330,8 @@ impl SpaceMcpRequestContext {
             personal_project_catalog: None,
             current_device_id: None,
             current_task: None,
+            runtime_device_id: None,
+            runtime_task_id: None,
             principal_id: None,
             local_comment_origin: None,
             bound_project_store: None,
@@ -354,6 +363,8 @@ impl SpaceMcpRequestContext {
             personal_project_catalog: None,
             current_device_id: None,
             current_task: None,
+            runtime_device_id: None,
+            runtime_task_id: None,
             principal_id: None,
             local_comment_origin: None,
             bound_project_store: None,
@@ -531,6 +542,22 @@ pub(crate) fn project_space_request_context(
     );
     context.current_device_id = request.device_id.clone();
     context.current_task = task_link::CurrentTask::from_request(request);
+    context.runtime_device_id = request
+        .extra
+        .get("runtimeDeviceId")
+        .or_else(|| request.extra.get("runtime_device_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned);
+    context.runtime_task_id = request
+        .extra
+        .get("runtimeLocalTaskId")
+        .or_else(|| request.extra.get("runtime_local_task_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned);
     context.direct_configuration = crate::workbench_control::direct_configuration_request(request);
     if context.grant.is_none() {
         context.personal_project_catalog =
@@ -1316,17 +1343,31 @@ async fn call_individual_tool(
             return text_result(error, true);
         }
     }
-    if name == "get_current_context" && (default_project_id.is_none() || default_item_id.is_none())
-    {
-        return text_result(
-            json!({
-                "bound": false,
-                "space_id": default_project_id,
-                "item_id": default_item_id,
-            })
-            .to_string(),
-            false,
-        );
+    if name == "get_current_context" {
+        if !is_role_bound(grant) && conversation_binding::has_runtime_address(context) {
+            return match conversation_binding::current_context(
+                runtime,
+                context,
+                default_project_id.as_deref(),
+                default_item_id.as_deref(),
+            )
+            .await
+            {
+                Ok(value) => text_result(value.to_string(), false),
+                Err(error) => text_result(error, true),
+            };
+        }
+        if default_project_id.is_none() || default_item_id.is_none() {
+            return text_result(
+                json!({
+                    "bound": false,
+                    "space_id": default_project_id,
+                    "item_id": default_item_id,
+                })
+                .to_string(),
+                false,
+            );
+        }
     }
     let requested_project_id = arguments
         .get("space_id")
@@ -1362,6 +1403,21 @@ async fn call_individual_tool(
         && auth_token.is_some()
         && (matches!(name, "create_space" | "send_notification")
             || (requested_project_id.is_some() && !is_locally_routed));
+    if name == conversation_binding::TOOL_NAME {
+        return match conversation_binding::bind(
+            runtime,
+            context,
+            &arguments,
+            backend_url,
+            auth_token,
+            is_locally_routed,
+        )
+        .await
+        {
+            Ok(value) => text_result(value.to_string(), false),
+            Err(error) => text_result(error, true),
+        };
+    }
     let auto_link = if name == "create_board_item" && task_link::allowed(context) {
         match arguments
             .as_object_mut()
@@ -3465,6 +3521,24 @@ fn build_tools() -> Vec<Value> {
             json!({"type": "object", "properties": {}}),
         ),
         tool(
+            "bind_current_conversation_to_issue",
+            "Bind this existing conversation to an existing project Issue (事项). This uses the same user permission and project ownership checks as the desktop binding action. It never creates a task or Issue, starts an execution, or changes the Issue assignee or board status. Repeating the same target is idempotent. If this conversation is already linked to a different Issue, the first call makes no changes and returns requires_confirmation with the current and target summaries; call again with confirm_replace=true only after the user explicitly confirms. The tool verifies the active binding by reading it back. Dispatched agents may only repeat their granted Issue binding.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "space_id": {"type": "string", "minLength": 1},
+                    "item_id": {"type": "string", "minLength": 1},
+                    "confirm_replace": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Only true after the user explicitly confirms replacing a different active Issue binding."
+                    }
+                },
+                "required": ["space_id", "item_id"],
+                "additionalProperties": false
+            }),
+        ),
+        tool(
             "create_space",
             "Create a WeWork project space",
             json!({
@@ -4040,6 +4114,7 @@ fn board_tool_category(name: &str) -> Option<BoardToolCategory> {
         | "batch_add_board_item_comments"
         | "get_board_operation"
         | "get_current_context"
+        | conversation_binding::TOOL_NAME
         | "list_space_files"
         | "read_space_file"
         | "get_board_item"
@@ -4701,6 +4776,16 @@ mod tests {
                 ],
             ),
             (
+                "bind_current_conversation_to_issue",
+                vec![
+                    "permission and project ownership checks",
+                    "never creates a task or Issue",
+                    "requires_confirmation",
+                    "confirm_replace=true",
+                    "reading it back",
+                ],
+            ),
+            (
                 "submit_workflow_plan",
                 vec![
                     "get_board_item",
@@ -5306,6 +5391,7 @@ mod tests {
         };
         for name in [
             "get_current_context",
+            "bind_current_conversation_to_issue",
             "get_board_item",
             "list_item_attachments",
             "upload_item_attachment",

@@ -47,6 +47,7 @@ import {
 } from '@/components/layout/useWorkbenchPaneSession'
 import { useConversationToolCatalog } from './useConversationToolSelection'
 import { useDesktopPaneContext } from '@/components/layout/useDesktopPaneContext'
+import { subscribeProjectSpaceTaskBindingChanged } from '@/features/todo/projectSpaceSelection'
 import {
   getWorkbenchPaneKey,
   type WorkbenchPaneIdentity,
@@ -3314,6 +3315,46 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(isRuntimeConversationArchived(address)).toBe(false)
     expect(isRuntimeConversationArchived(other)).toBe(true)
     clearRuntimeConversationCacheForTests()
+  })
+
+  test('publishes project-space binding changes from runtime work events', async () => {
+    const address = { deviceId: 'device-1', taskId: 'bound-task' }
+    let onChanged: ChatStreamHandlers['onRuntimeWorkChanged']
+    const services = createWorkbenchServices({
+      chatStream: {
+        subscribe: (handlers: ChatStreamHandlers) => {
+          if (handlers.onRuntimeWorkChanged) onChanged = handlers.onRuntimeWorkChanged
+          return vi.fn()
+        },
+      } as WorkbenchServices['chatStream'],
+    })
+    const changes: unknown[] = []
+    const unsubscribe = subscribeProjectSpaceTaskBindingChanged(change => changes.push(change))
+    try {
+      renderWorkbench(<ProjectSendProbe />, services)
+      await waitFor(() => expect(onChanged).toBeDefined())
+      act(() =>
+        onChanged?.({
+          ...address,
+          bindingChanged: {
+            type: 'bound',
+            projectStore: 'local',
+            projectId: 'project-1',
+            itemId: 'item-1',
+          },
+        })
+      )
+      expect(changes).toEqual([
+        {
+          task: address,
+          project: { projectStore: 'local', projectId: 'project-1' },
+          type: 'bound',
+          itemId: 'item-1',
+        },
+      ])
+    } finally {
+      unsubscribe()
+    }
   })
 
   test('updates background archive cleanup errors outside the settings page', async () => {

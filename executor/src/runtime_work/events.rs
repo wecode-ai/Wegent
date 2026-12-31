@@ -295,6 +295,40 @@ pub(crate) fn emit_runtime_transcript_changed(
     emit_runtime_work_changed_inner(event_tx, device_id, local_task_id, true);
 }
 
+pub(crate) fn emit_runtime_binding_changed(
+    event_tx: &Option<broadcast::Sender<Value>>,
+    device_id: &str,
+    local_task_id: &str,
+    project_store: &str,
+    project_id: &str,
+    item_id: &str,
+) {
+    let Some(event_tx) = event_tx else {
+        return;
+    };
+    let _ = event_tx.send(json!({
+        "type": "event",
+        "event": "runtime.work.changed",
+        "payload": {
+            "event_type": "runtime.work.changed",
+            "taskId": local_task_id,
+            "data": {
+                "taskId": local_task_id,
+                "transcriptChanged": false,
+                "bindingChanged": {
+                    "type": "bound",
+                    "projectStore": project_store,
+                    "projectId": project_id,
+                    "itemId": item_id,
+                },
+            },
+            "deviceId": device_id,
+            "runtime": "codex",
+            "eventSeq": next_runtime_event_sequence(),
+        },
+    }));
+}
+
 fn emit_runtime_work_changed_inner(
     event_tx: &Option<broadcast::Sender<Value>>,
     device_id: &str,

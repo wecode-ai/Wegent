@@ -263,6 +263,11 @@ export function emitDecodedResponseApiEvent(
     if (!taskId) return;
     const cleanup = asRecord(data.archiveCleanup);
     const workspacePath = stringField(cleanup, "workspacePath");
+    const binding = asRecord(data.bindingChanged);
+    const bindingType = stringField(binding, "type");
+    const bindingProjectStore = stringField(binding, "projectStore");
+    const bindingProjectId = stringField(binding, "projectId");
+    const bindingItemId = stringField(binding, "itemId");
     handlers.onRuntimeWorkChanged?.({
       taskId,
       ...(base.deviceId ? { deviceId: base.deviceId } : {}),
@@ -277,6 +282,18 @@ export function emitDecodedResponseApiEvent(
               errors: cleanup.errors.filter(
                 (error): error is string => typeof error === "string",
               ),
+            },
+          }
+        : {}),
+      ...((bindingType === "bound" || bindingType === "unbound") &&
+      (bindingProjectStore === "local" || bindingProjectStore === "backend") &&
+      bindingProjectId
+        ? {
+            bindingChanged: {
+              type: bindingType,
+              projectStore: bindingProjectStore,
+              projectId: bindingProjectId,
+              ...(bindingItemId ? { itemId: bindingItemId } : {}),
             },
           }
         : {}),

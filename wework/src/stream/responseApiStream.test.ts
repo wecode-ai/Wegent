@@ -204,6 +204,61 @@ describe('emitResponseApiEvent', () => {
     })
   })
 
+  test('maps runtime work binding changes onto the task payload', () => {
+    const onRuntimeWorkChanged = vi.fn()
+
+    emitResponseApiEvent(
+      { onRuntimeWorkChanged },
+      'runtime.work.changed',
+      {
+        taskId: 'task-1',
+        deviceId: 'device-1',
+        data: {
+          taskId: 'task-1',
+          transcriptChanged: false,
+          bindingChanged: {
+            type: 'bound',
+            projectStore: 'local',
+            projectId: 'project-1',
+            itemId: 'item-1',
+          },
+        },
+      },
+      createResponseApiStreamState()
+    )
+
+    expect(onRuntimeWorkChanged).toHaveBeenCalledWith({
+      taskId: 'task-1',
+      deviceId: 'device-1',
+      bindingChanged: {
+        type: 'bound',
+        projectStore: 'local',
+        projectId: 'project-1',
+        itemId: 'item-1',
+      },
+    })
+  })
+
+  test('drops malformed runtime work binding changes', () => {
+    const onRuntimeWorkChanged = vi.fn()
+
+    emitResponseApiEvent(
+      { onRuntimeWorkChanged },
+      'runtime.work.changed',
+      {
+        taskId: 'task-1',
+        deviceId: 'device-1',
+        data: { bindingChanged: { type: 'bound', projectStore: 'remote', projectId: 'p' } },
+      },
+      createResponseApiStreamState()
+    )
+
+    expect(onRuntimeWorkChanged).toHaveBeenCalledWith({
+      taskId: 'task-1',
+      deviceId: 'device-1',
+    })
+  })
+
   test('maps task supervisor state updates', () => {
     const onRuntimeSupervisorUpdated = vi.fn()
     const supervisor = {
