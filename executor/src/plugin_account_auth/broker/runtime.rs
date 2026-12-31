@@ -4,6 +4,7 @@ use super::*;
 use crate::config::device::ConnectionConfig;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use std::{sync::Weak, time::Duration};
+use tokio::sync::Notify;
 
 pub(crate) type Connection = Weak<Mutex<Option<ConnectionConfig>>>;
 pub(super) enum Failure {
@@ -49,7 +50,7 @@ fn parse_reply(reply: &Value, id: &Value) -> Result<String, Failure> {
         .ok_or(Failure::Transient)
 }
 
-static LOCAL_UPDATED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+static LOCAL_UPDATED: Notify = Notify::const_new();
 pub(crate) fn local_updated() {
     LOCAL_UPDATED.notify_waiters();
 }
@@ -101,7 +102,7 @@ async fn renewal_timeout(mut cooldown: tokio::sync::watch::Receiver<Option<tokio
     }
 }
 
-static RECONNECTED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+static RECONNECTED: Notify = Notify::const_new();
 pub(crate) fn reconnected() {
     RECONNECTED.notify_waiters();
 }
@@ -120,8 +121,8 @@ enum RenewalState {
 type Digest = [u8; 32];
 pub(super) type Pool = Arc<Mutex<HashMap<Digest, Weak<Shared>>>>;
 pub(super) struct Shared {
-    demand: Arc<tokio::sync::Notify>,
-    changed: tokio::sync::Notify,
+    demand: Arc<Notify>,
+    changed: Notify,
     initial: Digest,
     pool: Weak<Mutex<HashMap<Digest, Weak<Shared>>>>,
     timer: std::sync::OnceLock<tokio::task::AbortHandle>,
@@ -317,6 +318,7 @@ fn acquire(
         expires,
         user,
         binding,
+        &RECONNECTED,
     ));
     let _ = shared.timer.set(job.abort_handle());
     Some(shared)
@@ -349,9 +351,14 @@ pub(crate) fn active(params: &Value) -> Option<bool> {
     Some(params["digest"] == format!("{:x}", Sha256::digest(current.as_bytes())))
 }
 
-async fn wait_for_window(demand: &tokio::sync::Notify, deadline: i64, clock: impl Fn() -> i64) {
+async fn wait_for_window(
+    demand: &Notify,
+    reconnect: &Notify,
+    deadline: i64,
+    clock: impl Fn() -> i64,
+) {
     loop {
-        let reconnected = RECONNECTED.notified();
+        let reconnected = reconnect.notified();
         let remaining = deadline - clock();
         if remaining <= 0 {
             return;
@@ -402,6 +409,7 @@ async fn schedule(
     mut expires: i64,
     user: i64,
     binding: Value,
+    reconnect: &Notify,
 ) {
     // Every exit ends renewal for this credential, including cancellation.
     struct EndRenewal(Weak<Shared>);
@@ -429,7 +437,7 @@ async fn schedule(
             let Some(demand) = weak.upgrade().map(|shared| shared.demand.clone()) else {
                 return;
             };
-            wait_for_window(&demand, expires - 1800 - i64::from(random), now).await;
+            wait_for_window(&demand, reconnect, expires - 1800 - i64::from(random), now).await;
         } else if alternate.is_none() && expires > now() {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
@@ -445,7 +453,7 @@ async fn schedule(
             return;
         };
         let requested = demand.notified();
-        let reconnected = RECONNECTED.notified();
+        let reconnected = reconnect.notified();
         let (token, next) = match renew(request)
             .await
             .and_then(|token| validate_rotation(token, user, &binding, expires))
@@ -473,7 +481,7 @@ async fn schedule(
                         // Bound demand retries even when the endpoint fails immediately.
                         tokio::select! {
                             _ = tokio::time::sleep_until(next_demand) => {},
-                            _ = RECONNECTED.notified() => backoff = 1,
+                            _ = reconnect.notified() => backoff = 1,
                         }
                         backoff = (backoff * 2).min(60);
                         next_demand = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -660,6 +668,7 @@ mod tests {
                 now() - 1,
                 7,
                 json!({}),
+                &Notify::new(),
             )
             .await;
             tokio::time::timeout(Duration::from_secs(1), changed)
@@ -724,11 +733,12 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn wall_clock_resume_interrupts_a_long_timer() {
-        let demand = tokio::sync::Notify::new();
+        let demand = Notify::new();
+        let reconnect = Notify::new();
         let clock = std::cell::Cell::new(0);
-        for reconnect in [false, true] {
+        for via_reconnect in [false, true] {
             clock.set(0);
-            let wait = wait_for_window(&demand, 80000, || clock.get());
+            let wait = wait_for_window(&demand, &reconnect, 80000, || clock.get());
             tokio::pin!(wait);
             assert!(
                 std::future::poll_fn(|cx| std::task::Poll::Ready(
@@ -737,8 +747,8 @@ mod tests {
                 .await
             );
             clock.set(86400);
-            if reconnect {
-                reconnected();
+            if via_reconnect {
+                reconnect.notify_waiters();
             } else {
                 demand.notify_one();
             }
@@ -774,6 +784,8 @@ mod tests {
             assert!(tx.send((request, reply)).is_ok());
             Box::pin(async move { wait.await.unwrap() })
         });
+        // Reconnects bypass the demand throttle, including those from parallel tests.
+        static RECONNECT: Notify = Notify::const_new();
         let job = tokio::spawn(schedule(
             Arc::downgrade(&shared),
             renew,
@@ -781,6 +793,7 @@ mod tests {
             expires,
             7,
             binding,
+            &RECONNECT,
         ));
         for response in [
             Ok("invalid".into()),
