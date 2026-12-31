@@ -50,4 +50,6 @@ pub(crate) use wegent_runtime_config::workspace_paths;
 pub use workspace_paths::metadata::migrate as migrate_workspace_metadata;
 
 #[cfg(test)]
+mod native_history_fixture;
+#[cfg(test)]
 pub(crate) mod test_env;
