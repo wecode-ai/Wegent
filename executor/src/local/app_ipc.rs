@@ -374,6 +374,32 @@ impl AppIpcServer {
         Self::default()
     }
 
+    pub(crate) fn new_with_event_channels(
+        event_tx: broadcast::Sender<Value>,
+        event_hub: ExecutorEventHub,
+    ) -> Self {
+        Self {
+            device_id: DEFAULT_DEVICE_ID.to_owned(),
+            device_name: None,
+            runtime_instance_id: None,
+            device_route_id: None,
+            runtime_work_handler: None,
+            backend_connection_handler: None,
+            command_handler: Arc::new(CommandHandler),
+            event_tx,
+            event_hub,
+            bundled_plugin_marketplace: Arc::new(BlockingSingleFlight::default()),
+            project_listing: Arc::new(Mutex::new(())),
+            project_import: Arc::new(Mutex::new(())),
+            task_store_pool: Arc::default(),
+            history_read_admission: new_history_read_admission(),
+            connection_read_admission: new_connection_read_admission(),
+            connection_read_only: false,
+            personal_coordination_owner: None,
+            connection_provider_declarations: Arc::default(),
+        }
+    }
+
     pub(crate) fn with_connection_read_only(mut self) -> Self {
         self.connection_read_only = true;
         self

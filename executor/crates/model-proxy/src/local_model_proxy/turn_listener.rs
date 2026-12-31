@@ -165,14 +165,8 @@ impl HarnessTurnRoute {
     }
 
     fn client(proxy_url: Option<&str>) -> io::Result<reqwest::Client> {
-        super::upstream_transport::proxy_client_builder(proxy_url)
-            .map_err(|_| io::Error::other("Invalid outbound model proxy"))?
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(
-                LOCAL_MODEL_PROXY_REQUEST_TIMEOUT_SECONDS,
-            ))
-            .build()
-            .map_err(io::Error::other)
+        super::upstream_transport::proxy_client_without_redirects_with_timeout(proxy_url)
+            .map_err(|error| io::Error::other(error.detail))
     }
 
     fn register(target: Target) -> io::Result<Self> {

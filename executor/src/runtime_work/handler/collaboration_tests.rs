@@ -1003,3 +1003,120 @@ fn fresh_cloud_manager_is_started_only_after_runtime_acceptance() {
     started.thread_id = Some("thread-1".to_owned());
     assert!(fresh_cloud_manager_task_started(&started));
 }
+
+#[test]
+fn pending_collaboration_round_pins_member_result_until_round_clears() {
+    let root = tempfile::tempdir().unwrap();
+    let handler = isolated_runtime_work_handler_for_device(root.path(), "device-1");
+    let command = command();
+    handler.store.upsert_task(source_link());
+    handler.persist_cloud_collaboration_round(&command).unwrap();
+
+    let member_id =
+        collaboration_member_task_id("dispatch-task-1", &command, &command.assignments[0]).unwrap();
+    let mut member = RuntimeTaskLink::new_pending(
+        member_id.clone(),
+        "/tmp/project".to_owned(),
+        "Member".to_owned(),
+    );
+    member.thread_id = Some("member-thread-1".to_owned());
+    member.status = "completed".to_owned();
+    member.turn_status = Some("completed".to_owned());
+    member.runtime_handle = json!({
+        "origin": {
+            "dispatchRole": "member",
+            "managerRuntimeTaskId": command.manager_runtime_task_id,
+            "coordinationRoundId": command.round_id,
+            "assignmentId": command.assignments[0]["assignment_id"],
+        }
+    });
+    handler.store.upsert_task(member);
+    let full_result = format!("START-{}END", "r".repeat(5000));
+    handler.store.record_completed_codex_output(
+        &member_id,
+        10,
+        "member-thread-1",
+        vec![json!({
+            "id": "member-reply",
+            "role": "assistant",
+            "content": full_result,
+            "blocks": [],
+            "runtimeItems": []
+        })],
+        |_, _| {},
+    );
+
+    // LRU pressure from other completed tasks plus idle TTL must not evict the
+    // member's result while the collaboration round is still pending.
+    for i in 0..12 {
+        let other_id = format!("other-task-{i}");
+        let mut other =
+            RuntimeTaskLink::new_pending(other_id.clone(), "/tmp/project".into(), other_id.clone());
+        other.thread_id = Some(format!("other-thread-{i}"));
+        handler.store.upsert_task(other);
+        handler.store.record_completed_codex_output(
+            &other_id,
+            20 + i as i64,
+            &format!("other-thread-{i}"),
+            vec![json!({
+                "id": format!("other-msg-{i}"),
+                "role": "assistant",
+                "content": "x".repeat(200 * 1024),
+                "blocks": [],
+                "runtimeItems": []
+            })],
+            |_, _| {},
+        );
+    }
+    handler
+        .store
+        .evict_transcript_caches_at(std::time::Instant::now() + Duration::from_secs(300));
+    let member_while_pending = handler.local_task_link(&member_id).unwrap();
+    assert_eq!(
+        collaboration_member_result(&member_while_pending),
+        full_result
+    );
+
+    // Once the collaboration round clears, the member cache is released and
+    // becomes eligible for normal idle eviction.
+    handler.clear_cloud_collaboration_round(&command);
+    handler
+        .store
+        .evict_transcript_caches_at(std::time::Instant::now() + Duration::from_secs(300));
+    let member_after_clear = handler.local_task_link(&member_id).unwrap();
+    assert!(member_after_clear
+        .runtime_handle
+        .get("completedTranscriptMessages")
+        .is_none());
+
+    // Even if a round terminates via `report_error` without `clear_cloud_collaboration_round`,
+    // member caches are automatically unpinned so they cannot leak indefinitely.
+    handler.persist_cloud_collaboration_round(&command).unwrap();
+    handler.store.record_completed_codex_output(
+        &member_id,
+        40,
+        "member-thread-1",
+        vec![json!({
+            "id": "member-reply-2",
+            "role": "assistant",
+            "content": "second round result",
+            "blocks": [],
+            "runtimeItems": []
+        })],
+        |_, _| {},
+    );
+    handler
+        .store
+        .update_task(&command.manager_runtime_task_id, |link| {
+            link.runtime_handle[CLOUD_COLLABORATION_ROUND_KEY]["report_error"] =
+                json!("terminal report failed");
+        });
+    handler
+        .store
+        .evict_transcript_caches_at(std::time::Instant::now() + Duration::from_secs(300));
+    let member_after_error = handler.local_task_link(&member_id).unwrap();
+    assert!(member_after_error
+        .runtime_handle
+        .get("completedTranscriptMessages")
+        .is_none());
+}

@@ -1,0 +1,16 @@
+Source: https://crates.io/crates/tf-rust-engineio/0.9.2
+Repository: https://github.com/A2C-SMCP/tf-rust-socketio
+License: MIT
+
+Vendored from crates.io solely to remove unconditional `native-tls` dependencies
+from `reqwest` and `tokio-tungstenite`, preventing Cargo feature unification
+from forcing `reqwest` and WebSocket TLS onto macOS SecureTransport (which leaks
+`CryptKit::FEEKeyInfoProvider` on ECDSA handshakes).
+
+Local patches:
+- Cargo.toml omits the `native-tls` dependency and unused `benches/` target.
+- `reqwest` uses `default-features = false, features = ["blocking", "rustls-tls-native-roots", "rustls-tls-webpki-roots", "stream"]`
+  and polling transports explicitly call `.use_rustls_tls()`.
+- `tokio-tungstenite` uses `default-features = false, features = ["connect", "handshake", "rustls-tls-native-roots", "rustls-tls-webpki-roots"]`.
+- `tls_config(native_tls::TlsConnector)` is removed from `ClientBuilder`,
+  `PollingTransport`, and `WebsocketSecureTransport` (unused by `wegent-executor`).

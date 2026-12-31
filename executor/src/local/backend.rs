@@ -924,7 +924,7 @@ async fn local_app_ipc_server(config: DeviceConfig) -> Result<AppIpcServer, Stri
             ("elapsed_ms", started.elapsed().as_millis().to_string()),
         ],
     );
-    let server = AppIpcServer::new()
+    let server = AppIpcServer::new_with_event_channels(runtime_event_tx.clone(), event_hub.clone())
         .with_device_id(app_ipc_device_id)
         .with_device_name(backend_config.device_name)
         .with_runtime_instance_id(runtime_instance_id)
