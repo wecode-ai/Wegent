@@ -20,15 +20,12 @@ import type {
   FollowingSubscriptionsListResponse,
   FollowSubscriptionRequest,
   InviteUserRequest,
-  InviteNamespaceRequest,
   SubscriptionFollowersListResponse,
   SubscriptionInvitationsListResponse,
   MarketSubscriptionsListResponse,
-  MarketSubscriptionDetail,
   RentSubscriptionRequest,
   RentalSubscriptionResponse,
   RentalSubscriptionsListResponse,
-  RentalCountResponse,
   FollowSettingsResponse,
   UpdateFollowSettingsRequest,
   DeveloperNotificationSettingsResponse,
@@ -262,13 +259,6 @@ export const subscriptionApis = {
   },
 
   /**
-   * Get followers count for a subscription
-   */
-  async getFollowersCount(subscriptionId: number): Promise<{ count: number }> {
-    return apiClient.get(`/subscriptions/${subscriptionId}/followers/count`)
-  },
-
-  /**
    * Invite a user to follow a subscription
    */
   async inviteUser(subscriptionId: number, data: InviteUserRequest): Promise<{ message: string }> {
@@ -276,30 +266,10 @@ export const subscriptionApis = {
   },
 
   /**
-   * Invite a namespace (group) to follow a subscription
-   */
-  async inviteNamespace(
-    subscriptionId: number,
-    data: InviteNamespaceRequest
-  ): Promise<{ message: string }> {
-    return apiClient.post(`/subscriptions/${subscriptionId}/invite-namespace`, data)
-  },
-
-  /**
    * Revoke a user's invitation
    */
   async revokeUserInvitation(subscriptionId: number, userId: number): Promise<{ message: string }> {
     return apiClient.delete(`/subscriptions/${subscriptionId}/invite/${userId}`)
-  },
-
-  /**
-   * Revoke a namespace's invitation
-   */
-  async revokeNamespaceInvitation(
-    subscriptionId: number,
-    namespaceId: number
-  ): Promise<{ message: string }> {
-    return apiClient.delete(`/subscriptions/${subscriptionId}/invite-namespace/${namespaceId}`)
   },
 
   /**
@@ -400,13 +370,6 @@ export const subscriptionApis = {
   },
 
   /**
-   * Get market subscription detail
-   */
-  async getMarketSubscriptionDetail(id: number): Promise<MarketSubscriptionDetail> {
-    return apiClient.get(`/market/subscriptions/${id}`)
-  },
-
-  /**
    * Rent a market subscription
    */
   async rentSubscription(
@@ -424,13 +387,6 @@ export const subscriptionApis = {
     queryParams.append('skip', String(((params?.page || 1) - 1) * (params?.limit || 20)))
     queryParams.append('limit', String(params?.limit || 20))
     return apiClient.get(`/market/users/me/rentals?${queryParams.toString()}`)
-  },
-
-  /**
-   * Get rental count for a subscription
-   */
-  async getRentalCount(subscriptionId: number): Promise<RentalCountResponse> {
-    return apiClient.get(`/subscriptions/${subscriptionId}/rental-count`)
   },
 
   /**

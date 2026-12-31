@@ -11,7 +11,6 @@ import { apiClient } from './client'
 import type {
   ChunkListResponse,
   KnowledgeBaseRetrievalProfile,
-  DocumentDetailResponse,
   DocumentProtection,
   DocumentContentReadResponse,
   KnowledgeBase,
@@ -547,16 +546,6 @@ export async function listDocumentChunks(
     endpoint += `&search=${encodeURIComponent(search)}`
   }
   return apiClient.get<ChunkListResponse>(endpoint)
-}
-
-/**
- * Get document detail (content and summary)
- * Note: This endpoint requires knowing the knowledge_base_id.
- * Use getDocumentContent for document-only access without kb_id.
- * @param documentId The document ID
- */
-export async function getDocumentDetail(documentId: number): Promise<DocumentDetailResponse> {
-  return apiClient.get<DocumentDetailResponse>(`/knowledge-documents/${documentId}/detail`)
 }
 
 /**

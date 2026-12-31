@@ -358,6 +358,7 @@ export interface CollaborationExecutionEnvironment {
 }
 
 export interface CollaborationOwnedAgent extends CollaborationAgent {
+  localTemplate?: import('./agent-form/agentTemplate').AgentTemplate
   technicalName?: string
   example?: string;
   capabilityDescription?: string;

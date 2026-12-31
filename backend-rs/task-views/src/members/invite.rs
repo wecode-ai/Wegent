@@ -52,14 +52,10 @@ impl Invitation {
         // Old writers stored the locator either raw or URL-quoted. Probe
         // the unique share_token index first, then verify the digest because
         // the column collation is case insensitive.
-        let raw = wegent_identity::share_token::decode_share_token(token).into_owned();
-        let plus = raw.replace('+', "%2B");
-        let equals = raw.replace('=', "%3D");
-        let quoted = plus.replace('=', "%3D");
         state.mysql.fetch_optional(
             format!("{SELECT}share_token IN (?,?,?,?,?) AND token_hash IS NULL AND token_version=1 AND \
                      SHA2(REPLACE(REPLACE(share_token,'%2B','+'),'%3D','='),256)=? LIMIT 1"),
-            (token, raw, plus, equals, quoted, digest),
+            crate::share_access::legacy_token_params(token, digest),
         )
             .await
             .map_err(internal)?

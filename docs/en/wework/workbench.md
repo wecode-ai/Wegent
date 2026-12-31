@@ -49,6 +49,8 @@ The tabs below the title are **Task**, **Assistants**, **Collaboration** and **P
 
 **Task** counts each unread task once. A collapsed project shows its own unread count. Click the arrow next to **New task** and choose **Filter by priority** to find unread tasks, including those in collapsed projects or behind **Show more**. Opening an unread task reduces the count. Hidden projects and filtered-out offline tasks are excluded.
 
+Right-click **Task** or **Assistants** in the sidebar and choose **Mark all read** without switching pages. For the current tab, you can also choose **More tools → Mark all read**. This clears only the unread tasks or direct assistant messages counted in that tab’s badge. The other tab’s unread items and all pending work stay intact. The command is disabled when the tab has no unread items.
+
 In **Task** or **Collaboration**, click **New task** or **New issue** below the tabs. In **Assistants**, select **More tools → Delegate work**. Enter the details on the right. Select a list item to return to existing work.
 
 In **Task**, the button next to **New task** has two parts. Click the icon on the left to run the current action or the arrow on the right to open **Task views**. The three-line filter icon indicates **Filter by priority**. In any main view, use **More tools** to open **Plugins**, **Applications** or **Cloud work**.
@@ -59,9 +61,7 @@ Select a personal assistant and click **Schedule** in the right pane header to m
 
 If the **WeWork** title is hidden in a narrow window, expand the sidebar. In **Collaboration**, open **Collaboration navigation** to reach the menu. In pending item details, click **Back to list** to see the title and menu.
 
-The cloud at the bottom left shows how many devices are online. Click it to check device status or add a device. The puzzle icon opens **Plugins** directly.
-
-In **Collaboration**, **My work**, **Projects**, **Agents** and the groups scroll together. The views and actions at the top and the account at the bottom remain visible. Expand the right pane to switch between the assistant and open issues in its header.
+In **Collaboration**, **My work**, **Projects**, **Agents** and the groups scroll together. The views and actions at the top and the [status bar](#workspace-status-bar) at the bottom of the window remain visible. Expand the right pane to switch between the assistant and open issues in its header.
 
 <a id="panel-tabs"></a>
 
@@ -79,7 +79,7 @@ The Tasks sidebar no longer includes Cross-device history. Updating Wework also 
 
 In narrow windows, the strip reveals the current tab and fits each tab within the available width. Mobile tabs, new-tab, notification and feedback controls provide targets of at least 44px; empty workspace action slots leave their width available to tabs. Arrow keys, Home and End move focus; Enter or Space activates the focused tab. Moving focus does not automatically open a sign-in flow.
 
-On Windows and Linux, the mobile layout places workspace tabs below the window action bar, keeping the application menu, notifications, feedback and window controls available.
+On Windows and Linux, the mobile layout places workspace tabs below the window action bar. The application menu and window controls stay at the top. Notifications and feedback are in the status bar at the bottom.
 
 Hold `⌘` on macOS or `Ctrl` on Windows or Linux and click a view, task or assistant in the left sidebar to open it in a separate top tab. The original page stays open. You can also use this shortcut on an issue in **My work**, a project list or a board. In **Pending**, it opens the source task or issue. If the destination is already open in another separate tab, WeWork switches to it. You can also right-click these entries and choose **Open in new tab** or **Open in new window**.
 
@@ -99,7 +99,7 @@ Drag top tabs to reorder them. Right-click for **Pin/Unpin tab**, **Close other 
 
 Task and Workspace tabs retain their mounted interface while they are in the background instead of recreating it whenever the user returns. Unsent drafts, the selected project, board routes, and panel state therefore restore immediately, and background tabs do not restart the workbench runtime. The first Task workbench centrally prewarms the Codex app catalog needed by composers; mounting a composer or switching tabs does not request the catalog again. A Workspace board loads task-composer model and skill catalogs on demand only when the user creates a runtime task from an issue, avoiding the complete Task-workbench startup cost during ordinary board browsing.
 
-When many tabs are open, the tab list scrolls horizontally while **+** and the feedback button remain visible.
+When many tabs are open, the tab list scrolls horizontally while **+** remains visible.
 
 To move an existing independent tab, right-click that tab in the top tab bar and choose **Open in new window**. The tab leaves the original window and keeps its state as the only tab in the new window. If the new window fails to open, the original tab stays in place.
 
@@ -113,9 +113,24 @@ With multiple tabs open and the sidebar collapsed, the [pending preview](#ai-que
 
 The Task page and auxiliary product pages such as Plugins and Cloud Work share the same full-bleed desktop content container below the title bar. Switching pages within a tab therefore keeps the left sidebar's position and chrome stable instead of shifting with the page type. Pages may still render their own internal chrome inside this container.
 
-If a cloud address is configured, select **Sign in to Wegent** at the bottom of the left sidebar to open the authorization dialog. The adjacent gear opens the account menu for settings, updates, and usage. After signing in, select your account name to open the menu.
-
 The Task, Assistants, Collaboration and Pending views share the left-sidebar width preference. Drag the right edge of the sidebar or tab to the divider and use the Left and Right Arrow keys to resize; Home and End reach the current minimum and maximum. Narrow windows reserve space for content and restore the preferred width when wider. Use the upper-left toggle or the configured shortcut (Command+B by default on macOS) to collapse or expand the sidebar. In narrow windows, manually opening the task sidebar floats it over the content. At desktop widths (1024px and above), the cloud Wegent tab uses the same split-pane appearance and width range. Resize its sidebar by dragging or using the keyboard. The embedded webpage stores its own width preference.
+
+<a id="workspace-status-bar"></a>
+
+## Status bar
+
+The full desktop workspace shows global status and actions on one row at the bottom of the window. The bar stays visible in the main window and detached workspaces when you switch pages or collapse the sidebar.
+
+- Click the **gear on the left** to open [Settings](./settings.md) directly. An update button appears on the left when an update is available.
+- To open **Account and settings**, click your username at the left end of the bar, or your email if no username is available. If a cloud address is configured and you’re signed out, click **Sign in to Wegent** to sign in or the adjacent arrow to open the menu. With a local-only account, click the profile icon. The menu offers **About**, **Check for updates** and quota details, plus **Log out** when signed in.
+- Click **Plugins** on the left or choose **More tools → Plugins** to [install and manage plugins](./plugins-and-skills.md). Use **Plugins** in the task composer to choose plugins for the current task.
+- The cloud beside **Plugins** counts other online devices, including busy ones. It excludes this computer and offline devices. If all other devices are offline, it shows **0**. Click the cloud for [My devices](./devices.md). If this computer is your only device, choose **Account and settings → My devices**.
+- The middle stays clear. On the **right**, [Model quota](./settings.md#account-menu-quota-details) sits directly to the left of the bell. Once the workspace is ready, it shows each period’s remaining percentage by model or model group, with short progress bars when space allows. Your cloud balance appears when you sign in to the cloud. If no data is available, hover over the icon for a hint. Click the summary or icon to see details, check reset times or refresh manually.
+- Click the bell for [Notifications](#notification-controls) or **Report a problem** at the far right to [troubleshoot or export logs](./troubleshooting.md#getting-help).
+
+Cloud and local service alerts appear only when something needs attention. Staying signed out does not trigger an alert or block local tasks.
+
+Focused conversation windows hide the status bar. Click **Full workspace** in the title bar to show it.
 
 <a id="board-automations"></a>
 
@@ -221,7 +236,7 @@ New tasks appear immediately at the top of their project's task list. Tasks with
 
 <!-- ui-source: src/features/notifications/RuntimeInteractionsPage.tsx -->
 
-Open **Left sidebar → Pending**, or choose **Needs your input** from the title-bar notification bell. This view collects structured questions from task conversations, projects and your stand-in, plus ordinary Issues currently awaiting you in native local and cloud projects. Its left list groups entries under **Tasks, Projects, and Stand-in**, newest recorded time first within each group. Empty groups are hidden. Each question appears once; project questions initiated by your stand-in belong to Stand-in, and an Issue with a question entry is not repeated as ordinary work.
+Open **Left sidebar → Pending**, or choose **Status bar → Bell → Needs your input**. This view collects structured questions from task conversations, projects and your stand-in, plus ordinary Issues currently awaiting you in native local and cloud projects. Its left list groups entries under **Tasks, Projects, and Stand-in**, newest recorded time first within each group. Empty groups are hidden. Each question appears once; project questions initiated by your stand-in belong to Stand-in, and an Issue with a question entry is not repeated as ordinary work.
 
 The count next to **Pending** shows how many items still need your attention. When work is waiting and you're outside **Pending**, the strip in the upper left shows a source icon and one item's summary. If the text is too long to fit, it pauses briefly at the start, scrolls horizontally to the end, pauses again and returns to the start. The icon stays in place and short summaries stay still.
 
@@ -299,18 +314,16 @@ For one project, open **Collaboration → select project → board**, then selec
 
 <a id="notification-controls"></a>
 
-Open **Title bar bell → Stand-in alerts** to see assistant messages and Issue results. An unread assignment counts only under Collaboration. Once the assignment is read, new assistant results count under Stand-in alerts. Turning off Task updates leaves Stand-in alerts unchanged.
+Click the bell on the right of the status bar. The **Notifications** panel opens above it. Select **Stand-in alerts** to see assistant messages and Issue results. An unread assignment counts only under Collaboration. Once the assignment is read, new assistant results count under Stand-in alerts. Turning off Task updates leaves Stand-in alerts unchanged.
 
 Under **Notification settings → Stand-in alerts**, you can control in-app and system notifications separately. Turning off in-app notifications marks existing assistant results as read. Turning them back on keeps results received while muted out of the unread count.
-
-Open **titlebar bell → Notification center**, not the obsolete account-area away-reminder bubble.
 
 | Action         | Steps and limits                                                                                                                                                                        |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Browse         | Select task, stand-in, collaboration or general sources and open the original task/project; reading is not handling or approval                                                         |
 | Mark all read  | Mark the aggregated notification set read; does not complete tasks or submit outstanding answers                                                                                        |
 | Refresh/more   | Refresh and load further records when available; inspect errors and retry without repeating business actions                                                                            |
-| Channels       | Center → Settings → configure in-app, system and IM per source. Task/stand-in IM requires the runtime API, not all their channels. Collaboration/general preferences require cloud APIs |
+| Channels       | Bell → Notification settings → configure in-app, system and IM per source. Task/stand-in IM requires the runtime API, not all their channels. Collaboration/general preferences require cloud APIs |
 | IM connections | Stand-ins and tasks share existing account IM conversations by default without a target picker; platform authorization is still required                                                |
 
 System notification permission also applies. The center differs from **Needs your input**, which retains business questions and their handling state.

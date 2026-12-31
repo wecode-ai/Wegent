@@ -1,10 +1,3 @@
-export interface LinkPreview {
-  url: string;
-  domain: string;
-  displayUrl: string;
-  iconUrl: string;
-}
-
 export interface RecognizedLink {
   url: string;
   label: string;
@@ -29,10 +22,6 @@ function normalizeDomain(value: string): string | undefined {
     .toLowerCase();
   if (!domain) return undefined;
   return domain.startsWith("www.") ? domain.slice(4) : domain;
-}
-
-function getFaviconUrl(domain: string): string {
-  return `https://${domain}/favicon.ico`;
 }
 
 class GitHubRecognizer implements LinkRecognizer {
@@ -149,7 +138,6 @@ export function getRecognizedLink(url: string): RecognizedLink | undefined {
   return undefined;
 }
 
-const TRAILING_PUNCTUATION_REGEX = /[),.;:]+$/;
 const PROSE_DELIMITERS = '（）【】《》「」『』，。；：！？、'
 export const HTTP_PROSE_DELIMITER = new RegExp(`[${PROSE_DELIMITERS}]`)
 const HTTP_URL_PATTERN = new RegExp(String.raw`https?://[^\s)\]}${PROSE_DELIMITERS}]+`, 'gi')
@@ -179,26 +167,4 @@ export function splitHttpAutolink(text: string, preceding: string) {
     scheme.lastIndex = end + 1
   }
   return parts
-}
-
-export function extractFirstLink(text: string): LinkPreview | undefined {
-  const match = matchHttpUrls(text).next().value;
-  if (!match) return undefined;
-
-  const raw = match[0].replace(TRAILING_PUNCTUATION_REGEX, "");
-  try {
-    const parsed = new URL(raw);
-    const domain = normalizeDomain(parsed.hostname);
-    if (!domain) return undefined;
-    const path = `${parsed.pathname}${parsed.search}${parsed.hash}`;
-    const displayUrl = `${domain}${path === "/" ? "" : path.replace(TRAILING_PUNCTUATION_REGEX, "")}`;
-    return {
-      url: parsed.toString(),
-      domain,
-      displayUrl,
-      iconUrl: getFaviconUrl(domain),
-    };
-  } catch {
-    return undefined;
-  }
 }

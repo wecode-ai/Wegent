@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
+import { setupTestRoot } from '../test/setupTestRoot'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ComponentProps, ContextType } from 'react'
 import { BrowserTaskDraftContext, createDraftOperations } from './browserTaskDraftContext'
@@ -17,8 +17,6 @@ vi.mock('../execution/taskAiExecution', async importOriginal => ({
 }))
 
 describe('Web adapter for the PC activity tools', () => {
-  let root: Root
-  let container: HTMLDivElement
   let props: ComponentProps<typeof BrowserIssueActivityTools>
   const issue = {
     id: 'issue-1',
@@ -30,10 +28,12 @@ describe('Web adapter for the PC activity tools', () => {
   } as CollaborationIssue
   beforeEach(() => {
     vi.mocked(startTaskAiRun).mockClear()
-    globalThis.IS_REACT_ACT_ENVIRONMENT = true
-    container = document.createElement('div')
-    document.body.append(container)
-    root = createRoot(container)
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+  const view = setupTestRoot()
+  beforeEach(() => {
     props = {
       api: {
         issues: {
@@ -64,19 +64,12 @@ describe('Web adapter for the PC activity tools', () => {
       translate: createCollaborationTranslator('zh-CN'),
     }
   })
-  afterEach(async () => {
-    await act(async () => root.unmount())
-    container.remove()
-    vi.restoreAllMocks()
-  })
   const button = (action: string) =>
-    container.querySelector<HTMLButtonElement>(
+    view.container.querySelector<HTMLButtonElement>(
       `[data-testid="cloud-task-activity-${action}-${props.issue.id}"]`
     )
   async function mount() {
-    await act(async () =>
-      root.render(<BrowserIssueActivityTools key={props.issue.id} {...props} />)
-    )
+    await view.render(<BrowserIssueActivityTools key={props.issue.id} {...props} />)
   }
 
   it.each(['Missing authentication credentials', 'Could not validate credentials'])(
@@ -152,11 +145,11 @@ describe('Web adapter for the PC activity tools', () => {
     expect(props.api.issues.approveRun).toHaveBeenCalledWith('project-1', 'issue-1', 7)
     expect(button('approve')!.disabled).toBe(true)
     await act(async () => reject(new Error('version conflict')))
-    expect(container.querySelector('[role="alert"]')?.textContent).toBe('version conflict')
+    expect(view.container.querySelector('[role="alert"]')?.textContent).toBe('version conflict')
     expect(button('approve')!.disabled).toBe(false)
     await act(async () => button('approve')!.click())
     expect(props.onTaskUpdated).toHaveBeenCalledWith(expect.objectContaining({ version: 8 }))
-    expect(container.querySelector('[role="alert"]')).toBeNull()
+    expect(view.container.querySelector('[role="alert"]')).toBeNull()
   })
 
   it('requires an identified creator or explicit backend approval capability', async () => {
@@ -255,12 +248,10 @@ describe('Web adapter for the PC activity tools', () => {
       { messageId: 'request-1', sender: { type: 'user' }, metadata: { model: model.name } },
     ] as typeof props.messages
     props.api = { ...props.api, runtime, activity: {} as never, taskBindings: {} as never }
-    await act(async () =>
-      root.render(
-        <BrowserIssueExecution runtime={runtime}>
-          <BrowserIssueActivityTools {...props} />
-        </BrowserIssueExecution>
-      )
+    await view.render(
+      <BrowserIssueExecution runtime={runtime}>
+        <BrowserIssueActivityTools {...props} />
+      </BrowserIssueExecution>
     )
     await act(async () => button('rerun')!.click())
     expect(startTaskAiRun).toHaveBeenCalledWith(
@@ -276,7 +267,7 @@ describe('Web adapter for the PC activity tools', () => {
     expect(runtime.listModels).toHaveBeenCalledWith('device-1')
     const input = vi.mocked(startTaskAiRun).mock.calls[0][0]
     await act(async () => input.onError('execution failed after dispatch'))
-    expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+    expect(view.container.querySelector('[role="alert"]')?.textContent).toBe(
       'execution failed after dispatch'
     )
   })
@@ -290,24 +281,20 @@ describe('Web adapter for the PC activity tools', () => {
       drafts: { [scope]: { busy: true, text: 'Keep my comment' } },
       update: vi.fn(),
     } as unknown as NonNullable<ContextType<typeof BrowserTaskDraftContext>>
-    await act(async () =>
-      root.render(
-        <BrowserTaskDraftContext.Provider value={context}>
-          <BrowserIssueActivityTools {...props} />
-        </BrowserTaskDraftContext.Provider>
-      )
+    await view.render(
+      <BrowserTaskDraftContext.Provider value={context}>
+        <BrowserIssueActivityTools {...props} />
+      </BrowserTaskDraftContext.Provider>
     )
     expect(button('approve')?.disabled).toBe(true)
     await act(async () => button('approve')!.click())
     expect(props.api.issues.approveRun).not.toHaveBeenCalled()
     operations.end(scope)
     context.drafts[scope].busy = false
-    await act(async () =>
-      root.render(
-        <BrowserTaskDraftContext.Provider value={{ ...context }}>
-          <BrowserIssueActivityTools {...props} />
-        </BrowserTaskDraftContext.Provider>
-      )
+    await view.render(
+      <BrowserTaskDraftContext.Provider value={{ ...context }}>
+        <BrowserIssueActivityTools {...props} />
+      </BrowserTaskDraftContext.Provider>
     )
     await act(async () => button('approve')!.click())
     expect(props.api.issues.approveRun).toHaveBeenCalledTimes(1)

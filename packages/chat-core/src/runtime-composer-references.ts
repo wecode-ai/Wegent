@@ -24,11 +24,16 @@ function skillSourceRank(skill: LocalDeviceSkill): number {
   return 2
 }
 
+function capabilityReference(name: string, href: string) {
+  const label = name.replace(/[\\\[\]]/g, '\\$&')
+  const destination = href.replace(/[\\()]/g, '\\$&')
+  return '[$' + label + '](' + destination + ')'
+}
+
 export function skillReference(skill: LocalDeviceSkill): string {
-  return `[$${skill.name}](${skill.path})`
+  return capabilityReference(skill.name, skill.path)
 }
 
 export function appReference(app: LocalDeviceApp): string {
-  if (app.skillPath) return `[$${app.name || app.id}](${app.skillPath})`
-  return `[$${app.name || app.id}](app://${app.id})`
+  return capabilityReference(app.name || app.id, app.skillPath || 'app://' + app.id)
 }

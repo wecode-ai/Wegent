@@ -27,6 +27,19 @@ export interface WorkspaceMenu extends MenuPosition {
 
 export const WorkspaceMenuContext = createContext<((menu: WorkspaceMenu) => void) | null>(null)
 
+export function isWorkspaceMenuKey(event: Pick<KeyboardEvent, 'key' | 'shiftKey'>) {
+  return event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')
+}
+
+export function workspaceMenuPosition(
+  event: globalThis.MouseEvent | globalThis.KeyboardEvent,
+  trigger: Element
+): MenuPosition {
+  if ('clientX' in event) return { left: event.clientX, top: event.clientY }
+  const { left, bottom } = trigger.getBoundingClientRect()
+  return { left: left + 12, top: bottom + 4 }
+}
+
 export function openIndependentPage(
   tabs: WorkspaceTabsContextValue | undefined,
   page: SidebarPage,
@@ -89,7 +102,7 @@ export function useOpenSidebarPage() {
         if (page) openIndependentPage(readTabs?.(), page, event)
         return !!page
       }
-      const menu = event.type === 'contextmenu' && 'clientX' in event
+      const menu = event.type === 'contextmenu' || ('key' in event && isWorkspaceMenuKey(event))
       if (!readTabs || event.defaultPrevented || !(menu ? showMenu : navigationModifierHeld(event)))
         return false
       const page = destination()
@@ -102,8 +115,7 @@ export function useOpenSidebarPage() {
           extraItems,
           menuTestId,
           tabId: event.currentTarget.getAttribute('data-workspace-tab-menu') ?? undefined,
-          left: event.clientX,
-          top: event.clientY,
+          ...workspaceMenuPosition(event.nativeEvent, event.currentTarget),
         })
       } else openIndependentPage(readTabs(), page, 'tab')
       return true

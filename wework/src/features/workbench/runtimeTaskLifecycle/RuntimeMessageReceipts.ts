@@ -11,12 +11,22 @@ interface Receipt {
   messages: Record<string, { at: number; unread: boolean; notificationTurnId?: string }>
 }
 
+const READ_HISTORY_LIMIT = 2000
+
+// Every writer already knows the new count. Only enumerate IDs when pruning is necessary.
+function trimReadHistory(messages: Receipt['messages'], readCount: number) {
+  if (readCount <= READ_HISTORY_LIMIT) return
+  const read = Object.entries(messages).filter(([, value]) => !value.unread)
+  read.sort((a, b) => b[1].at - a[1].at)
+  for (const [id] of read.slice(READ_HISTORY_LIMIT)) delete messages[id]
+}
+
 /** Persist identities and read markers only, never private message text. */
 export class RuntimeMessageReceipts {
   private records: Record<string, Receipt> = Object.create(null)
   private readonly unread = new Map<string, number>()
   private readonly storageKey: string
-  private listeners = new Set<(key: string, previousKey?: string) => void>()
+  private listeners = new Set<(keys: readonly string[]) => void>()
   private revision = 0
   private readonly startedAt = Date.now()
   private readonly viewed = new Map<string, Set<string>>()
@@ -71,7 +81,7 @@ export class RuntimeMessageReceipts {
     }
   }
 
-  subscribe = (listener: (key: string, previousKey?: string) => void) => {
+  subscribe = (listener: (keys: readonly string[]) => void) => {
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)
   }
@@ -96,9 +106,9 @@ export class RuntimeMessageReceipts {
       message.createdAt >= latest.createdAt ? message : latest
     )
     const incoming: ReceivedAssistantMessage[] = []
-    const notifiedTurns = new Set(
-      Object.values(record.messages).map(receipt => receipt.notificationTurnId)
-    )
+    const existing = Object.values(record.messages)
+    const notifiedTurns = new Set(existing.map(receipt => receipt.notificationTurnId))
+    let messageCount = existing.length
     let changed = initial
     for (const message of messages) {
       const live = message.createdAt > this.startedAt
@@ -112,6 +122,7 @@ export class RuntimeMessageReceipts {
         if (unread) this.unread.set(key, this.unreadCount(key) + 1)
         receipt = { at: message.createdAt, unread }
         record.messages[message.id] = receipt
+        messageCount++
         changed = true
       }
       if (message.notificationTurnId === null) continue
@@ -123,21 +134,36 @@ export class RuntimeMessageReceipts {
       changed = true
     }
     if (this.viewed.has(key)) record.readAt = Math.max(record.readAt, Date.now(), newest.createdAt)
-    if (changed) this.publish(key)
+    if (changed) {
+      trimReadHistory(record.messages, messageCount - this.unreadCount(key))
+      this.publish([key])
+    }
     return incoming
   }
 
   markRead(key: string): void {
-    const record = this.records[key]
-    if (!record) return
-    const changed = this.unread.delete(key)
-    record.readAt = Object.values(record.messages).reduce(
-      (latest, message) => Math.max(latest, message.at),
-      Math.max(Date.now(), record.readAt)
-    )
-    for (const message of Object.values(record.messages)) message.unread = false
-    if (changed) this.publish(key)
-    else this.persist()
+    this.markManyRead([key])
+  }
+
+  markManyRead(keys: Iterable<string>): void {
+    const changed: string[] = []
+    const now = Date.now()
+    let touched = false
+    for (const key of keys) {
+      const record = this.records[key]
+      if (!record) continue
+      touched = true
+      record.readAt = Math.max(record.readAt, now)
+      const messages = Object.values(record.messages)
+      for (const message of messages) {
+        record.readAt = Math.max(record.readAt, message.at)
+        message.unread = false
+      }
+      trimReadHistory(record.messages, messages.length)
+      if (this.unread.delete(key)) changed.push(key)
+    }
+    if (changed.length) this.publish(changed)
+    else if (touched) this.persist()
   }
 
   setViewed(key: string, viewed: boolean, viewId = 'default'): void {
@@ -163,10 +189,12 @@ export class RuntimeMessageReceipts {
       messages[id].notificationTurnId ??= receipt.notificationTurnId
     }
     let count = 0
-    for (const message of Object.values(messages)) {
+    const merged = Object.values(messages)
+    for (const message of merged) {
       if (message.at <= readAt) message.unread = false
       if (message.unread) count++
     }
+    trimReadHistory(messages, merged.length - count)
     this.unread.delete(previousKey)
     if (count) this.unread.set(key, count)
     else this.unread.delete(key)
@@ -181,20 +209,13 @@ export class RuntimeMessageReceipts {
       this.viewed.set(key, new Set([...(this.viewed.get(key) ?? []), ...views]))
       this.viewed.delete(previousKey)
     }
-    this.publish(key, previousKey)
+    this.publish([previousKey, key])
   }
 
-  private publish(key: string, previousKey?: string) {
-    // Retain all unread messages; bound acknowledged history per conversation.
-    const messages = this.records[key].messages
-    const read = Object.entries(messages).filter(([, value]) => !value.unread)
-    if (read.length > 2000) {
-      read.sort((a, b) => b[1].at - a[1].at)
-      for (const [id] of read.slice(2000)) delete messages[id]
-    }
+  private publish(keys: readonly string[]) {
     this.persist()
     this.revision += 1
-    this.listeners.forEach(listener => listener(key, previousKey))
+    this.listeners.forEach(listener => listener(keys))
   }
 
   private persist() {

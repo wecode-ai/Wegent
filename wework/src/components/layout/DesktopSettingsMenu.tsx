@@ -1,7 +1,6 @@
-import { DshExecutorTransportError } from '@/api/dsh/executorTransport'
-import { emptyWegentUsageDisplay, getWegentUsageDisplay } from '@/api/wegentUsage'
+import { QuotaDetails } from './QuotaDetails'
+import { useWorkbenchQuotas, type QuotaSource } from './workbenchQuotas'
 import { KeyboardShortcut } from '@/components/common/KeyboardShortcut'
-import { useLocalCodexSubscriptionEnabled } from '@/features/app-preferences/useLocalCodexSubscriptionEnabled'
 import { useOptionalAppUpdate } from '@/features/app-update/app-update-context'
 import type { AppUpdateError } from '@/features/app-update/app-update-error'
 import { formatAppUpdateErrorSummary } from '@/features/app-update/app-update-error-copy'
@@ -10,22 +9,9 @@ import {
   formatAppUpdateVersion,
 } from '@/features/app-update/app-update-format'
 import { formatAppUpdateProgress } from '@/features/app-update/app-update-progress-copy'
-import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
-import { LOCAL_MODEL_SETTINGS_CHANGED_EVENT } from '@/features/model-settings/localModelSettings'
 import { useTranslation } from '@/hooks/useTranslation'
 import { isLocalFirstAppRuntime } from '@/lib/runtime-mode'
-import {
-  getRuntimeProviderExtension,
-  resolveRuntimeProviderExtension,
-  type RuntimeProviderUsageService,
-  type RuntimeUsageAvailability,
-  type RuntimeUsageDisplay,
-  type RuntimeUsageWindowDisplay,
-} from '@/providers'
-import type { User as UserProfile } from '@/types/api'
-import { createAsyncResource, subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { ProgressRing } from '@wegent/collaboration/controls/ProgressBar'
-import { useDOMEvent } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import {
   ChevronDown,
@@ -39,26 +25,10 @@ import {
   TriangleAlert,
 } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { useMemo, useState, useSyncExternalStore } from 'react'
-
-const getCodexUsageService = () => resolveRuntimeProviderExtension('usage', 'codex')
-const getAntigravityUsageService = () => getRuntimeProviderExtension('acp', 'usage')
-const emptyCodexUsageDisplay = () => getCodexUsageService().getEmptyUsageDisplay()
-const formatCodexUsageResetTime = (resetsAt: number | null, now?: Date, locale?: string) =>
-  getCodexUsageService().formatUsageResetTime(resetsAt, now, locale)
-const getLocalCodexUsageDisplay = () => getCodexUsageService().getUsageDisplay()
-
-const EMPTY_USAGE_AVAILABILITY: RuntimeUsageAvailability = { available: false, scope: null }
-
-const antigravityAvailabilityResource = createAsyncResource<RuntimeUsageAvailability>(
-  'settings-antigravity-quota-availability',
-  async () =>
-    (await getAntigravityUsageService()?.getUsageAvailability?.()) ?? EMPTY_USAGE_AVAILABILITY,
-  { refreshOnSubscribe: true }
-)
+import { useState } from 'react'
 
 interface DesktopSettingsMenuProps {
-  user: UserProfile | null
+  accountTools?: ReactNode
   onOpenSettings: () => void
   onOpenAbout: () => void
   onOpenImpersonation?: () => void
@@ -68,6 +38,7 @@ interface DesktopSettingsMenuProps {
 }
 
 export function DesktopSettingsMenu({
+  accountTools,
   onOpenSettings,
   onOpenAbout,
   onOpenImpersonation,
@@ -77,98 +48,7 @@ export function DesktopSettingsMenu({
 }: DesktopSettingsMenuProps) {
   const { t } = useTranslation('common')
   const shouldShowLogout = showLogout ?? !isLocalFirstAppRuntime()
-  const cloudConnection = useOptionalCloudConnection()
-  const { enabled: codexSubscriptionEnabled } = useLocalCodexSubscriptionEnabled()
-  const antigravityUsageService = getAntigravityUsageService()
-  const [isCodexUsageExpanded, setIsCodexUsageExpanded] = useState(false)
-  const [isAntigravityUsageExpanded, setIsAntigravityUsageExpanded] = useState(false)
-  const [isWegentUsageExpanded, setIsWegentUsageExpanded] = useState(false)
-  const [codexUsage, setCodexUsage] = useState<RuntimeUsageDisplay>(() => emptyCodexUsageDisplay())
-  const antigravityAvailabilitySnapshot = useSyncExternalStore(
-    antigravityUsageService?.getUsageAvailability
-      ? antigravityAvailabilityResource.subscribe
-      : subscribeIdleResource,
-    antigravityAvailabilityResource.getSnapshot,
-    antigravityAvailabilityResource.getSnapshot
-  )
-  useDOMEvent(
-    'window',
-    LOCAL_MODEL_SETTINGS_CHANGED_EVENT,
-    () => {
-      void antigravityAvailabilityResource.reload()
-    },
-    { enabled: Boolean(antigravityUsageService?.getUsageAvailability) }
-  )
-  const antigravityAvailability = antigravityAvailabilitySnapshot.data ?? EMPTY_USAGE_AVAILABILITY
-  const antigravityQuotaAvailable = antigravityAvailability.available
-  const antigravityQuotaScope = antigravityQuotaAvailable ? antigravityAvailability.scope : null
-  const antigravityUsageResource = useMemo(
-    () =>
-      createAsyncResource(
-        `settings-antigravity-quota:${antigravityQuotaScope ?? 'none'}`,
-        async signal => {
-          if (!antigravityUsageService) {
-            return emptyCodexUsageDisplay()
-          }
-          try {
-            return await antigravityUsageService.getUsageDisplay()
-          } catch (error) {
-            if (
-              !signal.aborted &&
-              error instanceof DshExecutorTransportError &&
-              (error.code === 'authentication_required' ||
-                error.code === 'provider_unavailable' ||
-                error.code === 'quota_unavailable' ||
-                error.code === 'configuration_changed')
-            ) {
-              void antigravityAvailabilityResource.reload()
-            }
-            throw error
-          }
-        },
-        { refreshOnSubscribe: true }
-      ),
-    [antigravityUsageService, antigravityQuotaScope]
-  )
-  const antigravityUsageSnapshot = useSyncExternalStore(
-    antigravityQuotaAvailable && isAntigravityUsageExpanded
-      ? antigravityUsageResource.subscribe
-      : subscribeIdleResource,
-    antigravityUsageResource.getSnapshot,
-    antigravityUsageResource.getSnapshot
-  )
-  const antigravityUsage =
-    antigravityUsageSnapshot.data ??
-    antigravityUsageService?.getEmptyUsageDisplay() ??
-    emptyCodexUsageDisplay()
-  const antigravityQuotaLoading =
-    antigravityUsageSnapshot.status === 'loading' ||
-    (!antigravityUsageSnapshot.settled && antigravityUsageSnapshot.status === 'idle')
-  const antigravityQuotaError =
-    antigravityUsageSnapshot.status === 'error'
-      ? t('workbench.quota_load_failed', '额度信息获取失败')
-      : null
-  const { isConnected, apiBaseUrl, token, serviceKey } = cloudConnection
-  const wegentQuotaResource = useMemo(
-    () =>
-      createAsyncResource(serviceKey ?? 'settings-wegent-quota', () =>
-        getWegentUsageDisplay({ isConnected, apiBaseUrl, token })
-      ),
-    [isConnected, apiBaseUrl, token, serviceKey]
-  )
-  const wegentQuotaSnapshot = useSyncExternalStore(
-    isConnected ? wegentQuotaResource.subscribe : subscribeIdleResource,
-    wegentQuotaResource.getSnapshot,
-    wegentQuotaResource.getSnapshot
-  )
-  const wegentUsage = wegentQuotaSnapshot.data ?? emptyWegentUsageDisplay()
-  const wegentQuotaLoading = wegentQuotaSnapshot.status === 'loading'
-  const wegentQuotaError =
-    wegentQuotaSnapshot.status === 'error'
-      ? t('workbench.quota_load_failed', '额度信息获取失败')
-      : null
-  const [codexQuotaLoading, setCodexQuotaLoading] = useState(false)
-  const [codexQuotaError, setCodexQuotaError] = useState<string | null>(null)
+  const { availability, scope, sources } = useWorkbenchQuotas()
   const appUpdate = useOptionalAppUpdate()
   const availableUpdate = appUpdate?.availableUpdate ?? null
   const updateStatus = appUpdate?.status ?? 'idle'
@@ -177,52 +57,6 @@ export function DesktopSettingsMenu({
   const updateErrorSummary = updateError ? formatAppUpdateErrorSummary(updateError, t) : null
   const checkNow = appUpdate?.checkNow
   const installUpdate = appUpdate?.installUpdate
-
-  const loadCodexUsage = () => {
-    if (codexQuotaLoading) {
-      return
-    }
-
-    setCodexQuotaLoading(true)
-    setCodexQuotaError(null)
-    getLocalCodexUsageDisplay()
-      .then(data => {
-        setCodexUsage(data)
-      })
-      .catch(() => {
-        setCodexQuotaError(t('workbench.quota_load_failed', '额度信息获取失败'))
-      })
-      .finally(() => {
-        setCodexQuotaLoading(false)
-      })
-  }
-
-  const loadWegentUsage = () => {
-    if (!isConnected || wegentQuotaResource.getSnapshot().status === 'loading') return
-    void wegentQuotaResource.reload()
-  }
-
-  const handleCodexUsageClick = () => {
-    const shouldExpand = !isCodexUsageExpanded
-    setIsCodexUsageExpanded(shouldExpand)
-
-    if (shouldExpand) {
-      loadCodexUsage()
-    }
-  }
-
-  const handleAntigravityUsageClick = () => {
-    setIsAntigravityUsageExpanded(expanded => !expanded)
-  }
-
-  const handleWegentUsageClick = () => {
-    const shouldExpand = !isWegentUsageExpanded
-    setIsWegentUsageExpanded(shouldExpand)
-
-    if (shouldExpand) {
-      loadWegentUsage()
-    }
-  }
 
   const handleUpdateClick = async () => {
     if (availableUpdate && installUpdate) {
@@ -272,8 +106,8 @@ export function DesktopSettingsMenu({
   return (
     <div
       data-testid="settings-menu"
-      data-antigravity-quota-state={antigravityAvailabilitySnapshot.status}
-      data-antigravity-quota-scope={antigravityQuotaScope ?? ''}
+      data-antigravity-quota-state={availability.status}
+      data-antigravity-quota-scope={scope ?? ''}
       className="contents"
     >
       <SettingsMenuItem
@@ -283,6 +117,7 @@ export function DesktopSettingsMenu({
         shortcut="Command+,"
         onClick={onOpenSettings}
       />
+      {accountTools}
       <SettingsMenuItem
         testId="check-app-update-button"
         icon={
@@ -356,141 +191,9 @@ export function DesktopSettingsMenu({
         onClick={onOpenAbout}
       />
       <div className="mx-2 my-1 border-t border-border/70" />
-      {codexSubscriptionEnabled ? (
-        <SettingsMenuItem
-          testId="usage-menu-button"
-          icon={<Gauge className="h-4 w-4 shrink-0 text-text-secondary" />}
-          label={t('workbench.remaining_usage', 'Codex 剩余额度')}
-          onClick={handleCodexUsageClick}
-          ariaExpanded={isCodexUsageExpanded}
-          ariaControls="codex-remaining-usage-panel"
-          trailing={
-            <ChevronDown
-              className={`h-4 w-4 shrink-0 text-text-secondary transition-transform ${
-                isCodexUsageExpanded ? 'rotate-180' : ''
-              }`}
-            />
-          }
-        />
-      ) : null}
-      {codexSubscriptionEnabled && isCodexUsageExpanded ? (
-        <div
-          id="codex-remaining-usage-panel"
-          data-testid="usage-detail-panel"
-          className="mb-1 ml-7 mr-1 rounded-lg bg-text-primary/[0.04] px-2.5 py-1.5"
-        >
-          {codexQuotaLoading ? (
-            <div className="py-1 text-sm leading-[18px] text-text-secondary">
-              {t('common.loading', '加载中...')}
-            </div>
-          ) : null}
-          {codexQuotaError ? (
-            <div className="py-1 text-sm leading-[18px] text-text-secondary">{codexQuotaError}</div>
-          ) : null}
-          {!codexQuotaLoading && !codexQuotaError ? (
-            <UsageDisplayContent usage={codexUsage} formatResetTime={formatCodexUsageResetTime} />
-          ) : null}
-        </div>
-      ) : null}
-      {antigravityQuotaAvailable ? (
-        <SettingsMenuItem
-          testId="antigravity-usage-menu-button"
-          icon={<Gauge className="h-4 w-4 shrink-0 text-text-secondary" />}
-          label={t('workbench.antigravity_remaining_usage', 'Antigravity 剩余额度')}
-          onClick={handleAntigravityUsageClick}
-          ariaExpanded={isAntigravityUsageExpanded}
-          ariaControls="antigravity-remaining-usage-panel"
-          trailing={
-            <ChevronDown
-              className={`h-4 w-4 shrink-0 text-text-secondary transition-transform ${
-                isAntigravityUsageExpanded ? 'rotate-180' : ''
-              }`}
-            />
-          }
-        />
-      ) : null}
-      {antigravityQuotaAvailable && isAntigravityUsageExpanded ? (
-        <div
-          id="antigravity-remaining-usage-panel"
-          data-testid="antigravity-usage-detail-panel"
-          className="mb-1 ml-7 mr-1 rounded-lg bg-text-primary/[0.04] px-2.5 py-1.5"
-        >
-          {antigravityQuotaLoading ? (
-            <div className="py-1 text-sm leading-[18px] text-text-secondary">
-              {t('common.loading', '加载中...')}
-            </div>
-          ) : null}
-          {antigravityQuotaError ? (
-            <div className="py-1 text-sm leading-[18px] text-text-secondary">
-              {antigravityQuotaError}
-            </div>
-          ) : null}
-          {!antigravityQuotaLoading && !antigravityQuotaError ? (
-            <UsageDisplayContent
-              usage={antigravityUsage}
-              formatResetTime={
-                antigravityUsageService?.formatUsageResetTime ?? formatCodexUsageResetTime
-              }
-            />
-          ) : null}
-        </div>
-      ) : null}
-      <SettingsMenuItem
-        testId="wegent-usage-menu-button"
-        icon={<Gauge className="h-4 w-4 shrink-0 text-text-secondary" />}
-        label={
-          wegentUsage.status === 'available'
-            ? wegentUsage.sourceText
-            : t('workbench.wegent_remaining_usage', '云端额度')
-        }
-        onClick={handleWegentUsageClick}
-        ariaExpanded={isWegentUsageExpanded}
-        ariaControls="wegent-remaining-usage-panel"
-        trailing={
-          <ChevronDown
-            className={`h-4 w-4 shrink-0 text-text-secondary transition-transform ${
-              isWegentUsageExpanded ? 'rotate-180' : ''
-            }`}
-          />
-        }
-      />
-      {isWegentUsageExpanded ? (
-        <div
-          id="wegent-remaining-usage-panel"
-          data-testid="wegent-usage-detail-panel"
-          className="mb-1 ml-7 mr-1 rounded-lg bg-text-primary/[0.04] px-2.5 py-1.5"
-        >
-          {wegentQuotaLoading ? (
-            <div className="py-1 text-sm leading-[18px] text-text-secondary">
-              {t('common.loading', '加载中...')}
-            </div>
-          ) : null}
-          {wegentQuotaError ? (
-            <div className="py-1 text-sm leading-[18px] text-text-secondary">
-              {wegentQuotaError}
-            </div>
-          ) : null}
-          {!wegentQuotaLoading && !wegentQuotaError ? (
-            wegentUsage.status === 'available' ? (
-              <div className="space-y-1 text-xs leading-5 text-text-secondary">
-                <div className="min-w-0">
-                  <div>{wegentUsage.sourceText}</div>
-                  <div className="break-words font-semibold text-text-primary">
-                    {wegentUsage.value}
-                  </div>
-                </div>
-                <div className="break-words text-text-muted">{wegentUsage.detail}</div>
-              </div>
-            ) : (
-              <div className="py-1 text-sm leading-[18px] text-text-secondary">
-                {cloudConnection.isConnected
-                  ? t('workbench.quota_load_failed', '额度信息获取失败')
-                  : t('workbench.cloud_quota_signed_out', '登录后可查看云端额度')}
-              </div>
-            )
-          ) : null}
-        </div>
-      ) : null}
+      {sources.map(source => (
+        <QuotaMenuItem key={source.id} source={source} />
+      ))}
       {onOpenImpersonation && (
         <SettingsMenuItem
           testId="impersonation-menu-button"
@@ -511,102 +214,44 @@ export function DesktopSettingsMenu({
   )
 }
 
-function UsageDisplayContent({
-  usage,
-  formatResetTime,
-}: {
-  usage: RuntimeUsageDisplay
-  formatResetTime: RuntimeProviderUsageService['formatUsageResetTime']
-}) {
+function QuotaMenuItem({ source }: { source: QuotaSource }) {
   const { t } = useTranslation('common')
-  if (usage.groups && usage.groups.length > 0) {
-    const visibleGroups = usage.groups
-      .map(group => ({
-        ...group,
-        windows: group.windows.filter(window => !window.hideWhenNull || window.percent !== null),
-      }))
-      .filter(group => group.windows.length > 0)
-
-    if (visibleGroups.length > 0) {
-      return (
-        <div className="space-y-2.5 text-xs leading-5 text-text-secondary">
-          {visibleGroups.map(group => (
-            <div key={group.id} className="space-y-1">
-              <div className="text-xs font-medium leading-4 text-text-muted">{group.title}</div>
-              <div className="space-y-1.5">
-                {group.windows.map(window => (
-                  <UsageWindowRow
-                    key={window.id}
-                    window={window}
-                    formatResetTime={formatResetTime}
-                  />
-                ))}
-              </div>
-            </div>
-          ))}
-        </div>
-      )
-    }
-  }
-
-  const visibleWindows = usage.windows.filter(
-    window => !window.hideWhenNull || window.percent !== null
-  )
-  if (visibleWindows.length === 0) {
-    return (
-      <div className="py-1 text-sm leading-[18px] text-text-secondary">
-        {t('workbench.quota_unavailable', '暂无数据')}
-      </div>
-    )
-  }
-
+  const [expanded, setExpanded] = useState(false)
+  if (!source.showInMenu) return null
+  const testPrefix = source.id === 'codex' ? '' : source.id + '-'
+  const panelId = source.id + '-remaining-usage-panel'
+  const label =
+    source.id === 'wegent' && source.snapshot.data?.status === 'available'
+      ? source.snapshot.data.sourceText
+      : t(source.titleKey)
   return (
-    <div className="space-y-1.5 text-xs leading-5 text-text-secondary">
-      {visibleWindows.map(window => (
-        <UsageWindowRow key={window.id} window={window} formatResetTime={formatResetTime} />
-      ))}
-    </div>
-  )
-}
-
-function UsageWindowRow({
-  window,
-  formatResetTime,
-}: {
-  window: RuntimeUsageWindowDisplay
-  formatResetTime: RuntimeProviderUsageService['formatUsageResetTime']
-}) {
-  const { t, i18n } = useTranslation('common')
-  const normalizedLabel = window.label.trim().toLowerCase()
-  const title =
-    normalizedLabel === '5h'
-      ? t('workbench.quota_five_hour', window.title)
-      : normalizedLabel === 'weekly' || normalizedLabel === '7d'
-        ? t('workbench.quota_seven_day', window.title)
-        : window.title
-  const resetTime = formatResetTime(window.resetsAt, undefined, i18n.language)
-  return (
-    <div className="space-y-1">
-      <div className="flex items-baseline justify-between gap-2">
-        <span>{title}</span>
-        <span className="shrink-0 font-medium tabular-nums text-text-primary">
-          {window.percent === null ? t('workbench.quota_unavailable') : window.value}
-        </span>
-      </div>
-      {window.percent !== null && (
-        <div aria-hidden="true" className="h-1 overflow-hidden rounded-full bg-text-primary/10">
-          <div
-            className="h-full rounded-full bg-text-primary/70"
-            style={{ width: `${window.percent}%` }}
+    <>
+      <SettingsMenuItem
+        testId={`${testPrefix}usage-menu-button`}
+        icon={<Gauge className="size-4 shrink-0 text-text-secondary" />}
+        label={label}
+        onClick={() => {
+          if (!expanded) source.reload()
+          setExpanded(!expanded)
+        }}
+        ariaExpanded={expanded}
+        ariaControls={panelId}
+        trailing={
+          <ChevronDown
+            className={`size-4 shrink-0 text-text-secondary transition-transform ${expanded ? 'rotate-180' : ''}`}
           />
+        }
+      />
+      {expanded && (
+        <div
+          id={panelId}
+          data-testid={`${testPrefix}usage-detail-panel`}
+          className="mb-1 ml-7 mr-1 rounded-lg bg-text-primary/[0.04] px-2.5 py-1.5 text-xs text-text-secondary"
+        >
+          <QuotaDetails source={source} />
         </div>
       )}
-      {resetTime && (
-        <div className="text-xs leading-4 text-text-secondary">
-          {t('workbench.quota_reset_time', { time: resetTime })}
-        </div>
-      )}
-    </div>
+    </>
   )
 }
 

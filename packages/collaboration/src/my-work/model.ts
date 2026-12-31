@@ -75,14 +75,6 @@ export const MY_WORK_PRIORITY_LABELS: Record<MyWorkPriority, [string, string]> =
     none: ["todo.priority_none_short", "无"],
   };
 
-export const MY_WORK_GROUP_EVENT_COLORS: Record<MyWorkGroupKey, string> = {
-  approval: "#f59e0b",
-  action: "#6366f1",
-  running: "#f59e0b",
-  review: "#8b5cf6",
-  done: "#10b981",
-};
-
 const PRIORITY_ORDER: Record<MyWorkPriority, number> = {
   urgent: 0,
   high: 1,

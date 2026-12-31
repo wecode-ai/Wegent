@@ -39,6 +39,7 @@ import {
 } from '@/features/collaboration/defaultLocalAgent'
 import { sha256Hex } from '@/api/fileHash'
 import { loadWorkspaceCatalog } from './localWorkspaceCatalog'
+import { localAgentTemplate } from './agentCopySource'
 import { createProjectChatComments } from '@/features/collaboration/projectChatComments'
 export const LOCAL_WORKSPACE_ID = 'wework-local-workspace'
 
@@ -337,7 +338,7 @@ export function createLocalWorkspaceApi(
   const projectChatClient = detailServices?.projectChatClient
   const localAgentResources = async (
     _workspaceId?: string,
-    options?: { forceRefresh?: boolean; market?: boolean }
+    options?: { forceRefresh?: boolean; market?: boolean; existingDefinitions?: boolean }
   ) => {
     const listedAgents = projectAgentApi
       ? await loadWorkspaceCatalog('agents', () =>
@@ -350,16 +351,17 @@ export function createLocalWorkspaceApi(
           return []
         })
       : []
-    const defaultAgent = projectAgentApi
-      ? await loadWorkspaceCatalog('default-agent', () =>
-          ensureDefaultLocalAgent(
-            projectAgentApi,
-            DEFAULT_WORK_ITEM_PROJECT_ID,
-            locale,
-            listedAgents
-          )
-        ).catch(() => null)
-      : null
+    const defaultAgent =
+      projectAgentApi && !options?.existingDefinitions
+        ? await loadWorkspaceCatalog('default-agent', () =>
+            ensureDefaultLocalAgent(
+              projectAgentApi,
+              DEFAULT_WORK_ITEM_PROJECT_ID,
+              locale,
+              listedAgents
+            )
+          ).catch(() => null)
+        : null
     const agents =
       defaultAgent && !listedAgents.some(agent => agent.id === defaultAgent.id)
         ? [...listedAgents, defaultAgent]
@@ -370,6 +372,7 @@ export function createLocalWorkspaceApi(
       agent_id: agent.name,
       name: agent.displayName || agent.name,
       location: 'local' as const,
+      localTemplate: options?.existingDefinitions ? localAgentTemplate(agent) : undefined,
       version: agent.version,
       capability_description: agent.capabilityDescription,
       hasFixedDevice: agent.executionPolicy
@@ -659,7 +662,7 @@ export function createLocalWorkspaceApi(
     resources: {
       devices: { local: executionEnvironments },
       list: async options => ({
-        agents: await localAgentResources(undefined, { market: options?.market }),
+        agents: await localAgentResources(undefined, options),
         execution_environments: options?.market ? [] : await executionEnvironments(),
       }),
       async removeAgent(agent) {

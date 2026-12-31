@@ -224,10 +224,6 @@ export async function listWorkQueues(): Promise<WorkQueueListResponse> {
   return apiClient.get<WorkQueueListResponse>('/work-queues')
 }
 
-export async function getWorkQueue(queueId: number): Promise<WorkQueue> {
-  return apiClient.get<WorkQueue>(`/work-queues/${queueId}`)
-}
-
 export async function createWorkQueue(data: WorkQueueCreateRequest): Promise<WorkQueue> {
   return apiClient.post<WorkQueue>('/work-queues', data)
 }
@@ -245,10 +241,6 @@ export async function deleteWorkQueue(queueId: number): Promise<void> {
 
 export async function setDefaultQueue(queueId: number): Promise<WorkQueue> {
   return apiClient.post<WorkQueue>(`/work-queues/${queueId}/set-default`)
-}
-
-export async function regenerateInviteCode(queueId: number): Promise<WorkQueue> {
-  return apiClient.post<WorkQueue>(`/work-queues/${queueId}/regenerate-invite`)
 }
 
 // Queue Messages
@@ -342,8 +334,4 @@ export async function getRecentContacts(limit?: number): Promise<RecentContactsL
 // Ingest Message Types
 export async function retryMessage(messageId: number): Promise<QueueMessage> {
   return apiClient.post<QueueMessage>(`/queue-messages/${messageId}/retry`)
-}
-
-export async function processMessage(messageId: number): Promise<QueueMessage> {
-  return apiClient.post<QueueMessage>(`/queue-messages/${messageId}/process`)
 }

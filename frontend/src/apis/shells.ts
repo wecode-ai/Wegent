@@ -123,23 +123,6 @@ export const shellApis = {
   },
 
   /**
-   * Get a specific shell by name and optional type
-   *
-   * @param shellName - Shell name
-   * @param shellType - Optional shell type ('public' or 'user')
-   */
-  async getUnifiedShell(shellName: string, shellType?: ShellTypeEnum): Promise<UnifiedShell> {
-    const params = new URLSearchParams()
-    if (shellType) {
-      params.append('shell_type', shellType)
-    }
-    const queryString = params.toString()
-    return apiClient.get(
-      `/shells/unified/${encodeURIComponent(shellName)}${queryString ? `?${queryString}` : ''}`
-    )
-  },
-
-  /**
    * Create a new user-defined shell
    * @param request - Shell creation data
    * @param groupName - Optional group name to create shell in group scope
@@ -181,14 +164,6 @@ export const shellApis = {
    */
   async getValidationStatus(validationId: string): Promise<ValidationStatusResponse> {
     return apiClient.get(`/shells/validation-status/${encodeURIComponent(validationId)}`)
-  },
-
-  /**
-   * Get public shells only (filter from unified list)
-   */
-  async getPublicShells(): Promise<UnifiedShell[]> {
-    const response = await this.getUnifiedShells()
-    return (response.data || []).filter(shell => shell.type === 'public')
   },
 
   /**

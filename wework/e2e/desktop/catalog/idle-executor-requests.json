@@ -13,6 +13,7 @@
     "executor/src/runtime_work/handler/inventory_read_tests.rs",
     "executor/src/runtime_work/handler/queries.rs",
     "wework/src/desktop/localExecutor*",
+    "wework/src/features/notifications/missedSchedules.ts",
     "wework/src/telemetry/StandInTelemetryAgent*",
     "wework/src/telemetry/standInTelemetrySession.ts",
     "wework/src/features/workbench/useWorkbenchDataRefresh*",

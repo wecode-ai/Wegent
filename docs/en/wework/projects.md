@@ -112,6 +112,19 @@ Select a card under **I maintain** to edit an agent. Creation and editing share 
 - If you can manage roles, select **Add collaborator** under **Collaborators**. Enter a **Role name** and **Deliverables**. Choose a colleague or another agent as the default assignee, or keep **Unassigned**. Select **Add collaborator** for a new role or **Save role** when editing one. Confirming removal also clears related stage assignments.
 - **Projects and versions** shows linked workspaces and the current version. If authorized, you can also invite the agent to a project here.
 
+#### Create an agent from an assistant
+
+<a id="agent-from-assistant"></a>
+
+Sign in to your cloud account in the desktop app to create an independent agent from your own assistant. The copy reuses its name, instructions and any skills and plugins available at the destination. Edits leave your assistant unchanged. Conversations, memory, personal connections and permissions stay private.
+
+- **Start with a new agent.** Open **Collaboration → Agents → New agent**, select **Import assistant** and choose a personal assistant you can access. If you have a draft, select **Replace** to overwrite the name and instructions. Review **Saved in** and the instructions, then select **Create Agent**. Find the new agent under **I maintain**. You can save it in your personal resources and share it later.
+- **Create and share directly.** Under **Assistants → Personal assistants** in the sidebar, right-click the assistant and select **Create a group or project agent**. Under **Save location and group access**, choose a group you can publish to. Alternatively, keep **Personal resources** and use **Add to cloud project** to choose a project you can manage and share with. You can select both. For a group alone, keep **No project**. Select **Create and share** to return to Assistants. Select **View agent** in the confirmation to open the new agent.
+
+Review the instructions for private information before saving. The form lists and skips missing or unauthorized skills and plugins. Install the plugins or obtain access, then select **Check again**. If a group becomes unavailable, choose another group or check again after access is restored. If the agent was created but sharing or adding it to the project failed, check your access and connection, then select **Resume sharing**. This retries only the unfinished steps and leaves you with one agent.
+
+For the reverse workflow, see [Add an assistant from an agent](./personal-stand-in.md#assistant-from-agent).
+
 ### Give someone access or add a maintainer
 
 <a id="agent-access"></a>
@@ -304,7 +317,7 @@ Discussions exceeding 20 activity entries preserve the first two and latest ten,
 
 The reply composer names its recipient. Ordinary discussions show **Continues this discussion**; **Continues the existing execution** appears only when an execution session is bound. Replies to human assignments explicitly indicate a new personal task and name the work to start. Cancel the reply to return to the new-discussion composer.
 
-Notifications remain in the title-bar bell. Reading them does not resolve pending work. Failed list requests show an error and retry action. Reopening the home or focusing the app refreshes the list.
+Click the bell on the right of the status bar to view notifications. Reading them does not resolve pending work. Failed list requests show an error and retry action. Reopening the home or focusing the app refreshes the list.
 
 Type **#** and select a matching Issue from this project. After switching projects, recheck/reselect references rather than retaining invalid old-project links. This creates an Issue, not a runtime task, so do not assume task plan-mode/plugin/Skill-slash controls are available. Review project, assignee and references before submitting, then continue in details.
 

@@ -5,7 +5,7 @@
 import '@testing-library/jest-dom'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { remoteWorkspaceApis } from '@/apis/remoteWorkspace'
+import { remoteWorkspaceApis, type RemoteWorkspaceTreeEntry } from '@/apis/remoteWorkspace'
 import { useIsMobile } from '@/features/layout/hooks/useMediaQuery'
 import { RemoteWorkspaceDialog } from '@/features/tasks/components/remote-workspace/RemoteWorkspaceDialog'
 
@@ -99,54 +99,97 @@ jest.mock('@/hooks/useTranslation', () => ({
   }),
 }))
 
+function entry(
+  path: string,
+  size: number | 'directory',
+  modified_at: string | null = null
+): RemoteWorkspaceTreeEntry {
+  return {
+    name: path.slice(path.lastIndexOf('/') + 1),
+    path,
+    is_directory: size === 'directory',
+    size: size === 'directory' ? 0 : size,
+    modified_at,
+  }
+}
+
+function mockObjectUrls(url: string) {
+  const originalCreate = Object.getOwnPropertyDescriptor(URL, 'createObjectURL')
+  const originalRevoke = Object.getOwnPropertyDescriptor(URL, 'revokeObjectURL')
+  Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: jest.fn(() => url) })
+  Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: jest.fn() })
+  return () => {
+    if (originalCreate) Object.defineProperty(URL, 'createObjectURL', originalCreate)
+    else Reflect.deleteProperty(URL, 'createObjectURL')
+    if (originalRevoke) Object.defineProperty(URL, 'revokeObjectURL', originalRevoke)
+    else Reflect.deleteProperty(URL, 'revokeObjectURL')
+  }
+}
+
 describe('RemoteWorkspaceDialog', () => {
+  const { getTree, getFileUrl } = jest.mocked(remoteWorkspaceApis)
+
+  function mockFileUrl() {
+    getFileUrl.mockReturnValue('/api/tasks/1/remote-workspace/file')
+  }
+
+  function renderWorkspace(onOpenChange = jest.fn()) {
+    return render(<RemoteWorkspaceDialog open taskId={1} onOpenChange={onOpenChange} />)
+  }
+
+  function waitForRootRequest() {
+    return waitFor(() => expect(remoteWorkspaceApis.getTree).toHaveBeenCalledWith(1, '/workspace'))
+  }
+
+  async function previewFile(
+    file: RemoteWorkspaceTreeEntry,
+    content: string,
+    filename: RegExp,
+    verify: (user: ReturnType<typeof userEvent.setup>) => Promise<void>
+  ) {
+    const originalFetch = global.fetch
+    global.fetch = jest
+      .fn()
+      .mockResolvedValue({ ok: true, blob: jest.fn().mockResolvedValue(new Blob([content])) })
+    try {
+      getTree.mockResolvedValue({ path: '/workspace', entries: [file] })
+      mockFileUrl()
+      renderWorkspace()
+      const user = userEvent.setup({ pointerEventsCheck: 0 })
+      await user.dblClick(await screen.findByText(filename))
+      await verify(user)
+    } finally {
+      global.fetch = originalFetch
+    }
+  }
+
   beforeEach(() => {
     jest.clearAllMocks()
-    ;(remoteWorkspaceApis.getTree as jest.Mock).mockReset()
-    ;(remoteWorkspaceApis.getFileUrl as jest.Mock).mockReset()
-    ;(useIsMobile as jest.Mock).mockReturnValue(false)
+    getTree.mockReset()
+    getFileUrl.mockReset()
+    jest.mocked(useIsMobile).mockReturnValue(false)
   })
 
   function mockRootEntries() {
-    ;(remoteWorkspaceApis.getTree as jest.Mock).mockResolvedValue({
+    getTree.mockResolvedValue({
       path: '/workspace',
       entries: [
-        {
-          name: 'src',
-          path: '/workspace/src',
-          is_directory: true,
-          size: 0,
-          modified_at: '2026-03-12T10:01:00Z',
-        },
-        {
-          name: 'diagram.png',
-          path: '/workspace/diagram.png',
-          is_directory: false,
-          size: 1024,
-          modified_at: '2026-03-12T10:02:00Z',
-        },
-        {
-          name: 'notes.txt',
-          path: '/workspace/notes.txt',
-          is_directory: false,
-          size: 32,
-          modified_at: '2026-03-12T10:03:00Z',
-        },
+        entry('/workspace/src', 'directory', '2026-03-12T10:01:00Z'),
+        entry('/workspace/diagram.png', 1024, '2026-03-12T10:02:00Z'),
+        entry('/workspace/notes.txt', 32, '2026-03-12T10:03:00Z'),
       ],
     })
   }
 
-  test('single click selects file and shows metadata', async () => {
+  async function openWorkspace() {
     mockRootEntries()
-    ;(remoteWorkspaceApis.getFileUrl as jest.Mock).mockReturnValue(
-      '/api/tasks/1/remote-workspace/file'
-    )
+    mockFileUrl()
+    renderWorkspace()
+    await waitForRootRequest()
+  }
 
-    render(<RemoteWorkspaceDialog open taskId={1} onOpenChange={jest.fn()} />)
-
-    await waitFor(() => {
-      expect(remoteWorkspaceApis.getTree).toHaveBeenCalledWith(1, '/workspace')
-    })
+  test('single click selects file and shows metadata', async () => {
+    await openWorkspace()
 
     expect(screen.getByPlaceholderText('Search files')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Refresh' })).toBeInTheDocument()
@@ -167,16 +210,7 @@ describe('RemoteWorkspaceDialog', () => {
   })
 
   test('desktop toolbar exposes preview action and detail panel shows hint', async () => {
-    mockRootEntries()
-    ;(remoteWorkspaceApis.getFileUrl as jest.Mock).mockReturnValue(
-      '/api/tasks/1/remote-workspace/file'
-    )
-
-    render(<RemoteWorkspaceDialog open taskId={1} onOpenChange={jest.fn()} />)
-
-    await waitFor(() => {
-      expect(remoteWorkspaceApis.getTree).toHaveBeenCalledWith(1, '/workspace')
-    })
+    await openWorkspace()
 
     const user = userEvent.setup({ pointerEventsCheck: 0 })
     const fileNode = await screen.findByText(/notes\.txt/i)
@@ -191,52 +225,25 @@ describe('RemoteWorkspaceDialog', () => {
   })
 
   test('renders directory tree panel on desktop', async () => {
-    mockRootEntries()
-    ;(remoteWorkspaceApis.getFileUrl as jest.Mock).mockReturnValue(
-      '/api/tasks/1/remote-workspace/file'
-    )
-
-    render(<RemoteWorkspaceDialog open taskId={1} onOpenChange={jest.fn()} />)
-
-    await waitFor(() => {
-      expect(remoteWorkspaceApis.getTree).toHaveBeenCalledWith(1, '/workspace')
-    })
+    await openWorkspace()
 
     expect(screen.getByText('Directory Tree')).toBeInTheDocument()
   })
 
   test('expands directory node lazily and loads child directories', async () => {
-    ;(remoteWorkspaceApis.getTree as jest.Mock)
+    getTree
       .mockResolvedValueOnce({
         path: '/workspace',
-        entries: [
-          {
-            name: 'src',
-            path: '/workspace/src',
-            is_directory: true,
-            size: 0,
-            modified_at: null,
-          },
-        ],
+        entries: [entry('/workspace/src', 'directory')],
       })
       .mockResolvedValueOnce({
         path: '/workspace/src',
-        entries: [
-          {
-            name: 'components',
-            path: '/workspace/src/components',
-            is_directory: true,
-            size: 0,
-            modified_at: null,
-          },
-        ],
+        entries: [entry('/workspace/src/components', 'directory')],
       })
-    ;(remoteWorkspaceApis.getFileUrl as jest.Mock).mockReturnValue(
-      '/api/tasks/1/remote-workspace/file'
-    )
+    mockFileUrl()
 
     const handleOpenChange = jest.fn()
-    render(<RemoteWorkspaceDialog open taskId={1} onOpenChange={handleOpenChange} />)
+    renderWorkspace(handleOpenChange)
 
     const expandButton = await screen.findByRole('button', { name: 'Expand src' })
     expect(remoteWorkspaceApis.getTree).toHaveBeenCalledWith(1, '/workspace')
@@ -253,11 +260,9 @@ describe('RemoteWorkspaceDialog', () => {
 
   test('filters current directory by search keyword', async () => {
     mockRootEntries()
-    ;(remoteWorkspaceApis.getFileUrl as jest.Mock).mockReturnValue(
-      '/api/tasks/1/remote-workspace/file'
-    )
+    mockFileUrl()
 
-    render(<RemoteWorkspaceDialog open taskId={1} onOpenChange={jest.fn()} />)
+    renderWorkspace()
 
     await waitFor(() => {
       expect(remoteWorkspaceApis.getTree).toHaveBeenCalled()
@@ -272,11 +277,9 @@ describe('RemoteWorkspaceDialog', () => {
 
   test('supports sorting by name descending', async () => {
     mockRootEntries()
-    ;(remoteWorkspaceApis.getFileUrl as jest.Mock).mockReturnValue(
-      '/api/tasks/1/remote-workspace/file'
-    )
+    mockFileUrl()
 
-    render(<RemoteWorkspaceDialog open taskId={1} onOpenChange={jest.fn()} />)
+    renderWorkspace()
 
     await waitFor(() => {
       expect(remoteWorkspaceApis.getTree).toHaveBeenCalled()
@@ -293,40 +296,20 @@ describe('RemoteWorkspaceDialog', () => {
   })
 
   test('single click navigates directory without a checkbox and readable parent row returns upward', async () => {
-    ;(remoteWorkspaceApis.getTree as jest.Mock)
+    getTree
       .mockResolvedValueOnce({
         path: '/workspace',
-        entries: [
-          {
-            name: 'src',
-            path: '/workspace/src',
-            is_directory: true,
-            size: 0,
-            modified_at: null,
-          },
-        ],
+        entries: [entry('/workspace/src', 'directory')],
       })
       .mockResolvedValueOnce({
         path: '/workspace/src',
-        entries: [
-          {
-            name: 'index.ts',
-            path: '/workspace/src/index.ts',
-            is_directory: false,
-            size: 200,
-            modified_at: null,
-          },
-        ],
+        entries: [entry('/workspace/src/index.ts', 200)],
       })
-    ;(remoteWorkspaceApis.getFileUrl as jest.Mock).mockReturnValue(
-      '/api/tasks/1/remote-workspace/file'
-    )
+    mockFileUrl()
 
-    render(<RemoteWorkspaceDialog open taskId={1} onOpenChange={jest.fn()} />)
+    renderWorkspace()
 
-    await waitFor(() => {
-      expect(remoteWorkspaceApis.getTree).toHaveBeenCalledWith(1, '/workspace')
-    })
+    await waitForRootRequest()
 
     expect(screen.queryByRole('button', { name: 'Parent' })).not.toBeInTheDocument()
 
@@ -351,16 +334,7 @@ describe('RemoteWorkspaceDialog', () => {
   })
 
   test('select all only selects files', async () => {
-    mockRootEntries()
-    ;(remoteWorkspaceApis.getFileUrl as jest.Mock).mockReturnValue(
-      '/api/tasks/1/remote-workspace/file'
-    )
-
-    render(<RemoteWorkspaceDialog open taskId={1} onOpenChange={jest.fn()} />)
-
-    await waitFor(() => {
-      expect(remoteWorkspaceApis.getTree).toHaveBeenCalledWith(1, '/workspace')
-    })
+    await openWorkspace()
 
     const user = userEvent.setup({ pointerEventsCheck: 0 })
     await user.click(screen.getByRole('checkbox', { name: 'Select all files' }))
@@ -371,16 +345,12 @@ describe('RemoteWorkspaceDialog', () => {
 
   test('double click file opens preview dialog', async () => {
     mockRootEntries()
-    ;(remoteWorkspaceApis.getFileUrl as jest.Mock).mockReturnValue(
-      '/api/tasks/1/remote-workspace/file'
-    )
+    mockFileUrl()
 
     const handleOpenChange = jest.fn()
-    render(<RemoteWorkspaceDialog open taskId={1} onOpenChange={handleOpenChange} />)
+    renderWorkspace(handleOpenChange)
 
-    await waitFor(() => {
-      expect(remoteWorkspaceApis.getTree).toHaveBeenCalledWith(1, '/workspace')
-    })
+    await waitForRootRequest()
 
     const user = userEvent.setup({ pointerEventsCheck: 0 })
     const fileNode = await screen.findByText(/diagram\.png/i)
@@ -409,16 +379,7 @@ describe('RemoteWorkspaceDialog', () => {
   })
 
   test('desktop preview dialog toggles application fullscreen', async () => {
-    mockRootEntries()
-    ;(remoteWorkspaceApis.getFileUrl as jest.Mock).mockReturnValue(
-      '/api/tasks/1/remote-workspace/file'
-    )
-
-    render(<RemoteWorkspaceDialog open taskId={1} onOpenChange={jest.fn()} />)
-
-    await waitFor(() => {
-      expect(remoteWorkspaceApis.getTree).toHaveBeenCalledWith(1, '/workspace')
-    })
+    await openWorkspace()
 
     const user = userEvent.setup({ pointerEventsCheck: 0 })
     const fileNode = await screen.findByText(/diagram\.png/i)
@@ -439,29 +400,19 @@ describe('RemoteWorkspaceDialog', () => {
   })
 
   test('supports editing address bar and navigating on Enter', async () => {
-    ;(remoteWorkspaceApis.getTree as jest.Mock)
+    getTree
       .mockResolvedValueOnce({
         path: '/workspace',
         entries: [],
       })
       .mockResolvedValueOnce({
         path: '/workspace/src',
-        entries: [
-          {
-            name: 'index.ts',
-            path: '/workspace/src/index.ts',
-            is_directory: false,
-            size: 200,
-            modified_at: null,
-          },
-        ],
+        entries: [entry('/workspace/src/index.ts', 200)],
       })
 
-    render(<RemoteWorkspaceDialog open taskId={1} onOpenChange={jest.fn()} />)
+    renderWorkspace()
 
-    await waitFor(() => {
-      expect(remoteWorkspaceApis.getTree).toHaveBeenCalledWith(1, '/workspace')
-    })
+    await waitForRootRequest()
 
     const user = userEvent.setup({ pointerEventsCheck: 0 })
     await user.click(screen.getByRole('button', { name: 'Edit path' }))
@@ -477,11 +428,9 @@ describe('RemoteWorkspaceDialog', () => {
 
   test('exits path edit mode and restores breadcrumb when pressing Escape', async () => {
     mockRootEntries()
-    render(<RemoteWorkspaceDialog open taskId={1} onOpenChange={jest.fn()} />)
+    renderWorkspace()
 
-    await waitFor(() => {
-      expect(remoteWorkspaceApis.getTree).toHaveBeenCalledWith(1, '/workspace')
-    })
+    await waitForRootRequest()
 
     const user = userEvent.setup({ pointerEventsCheck: 0 })
     await user.click(screen.getByRole('button', { name: 'Edit path' }))
@@ -495,11 +444,9 @@ describe('RemoteWorkspaceDialog', () => {
 
   test('shows error and stays in edit mode when path is outside workspace', async () => {
     mockRootEntries()
-    render(<RemoteWorkspaceDialog open taskId={1} onOpenChange={jest.fn()} />)
+    renderWorkspace()
 
-    await waitFor(() => {
-      expect(remoteWorkspaceApis.getTree).toHaveBeenCalledWith(1, '/workspace')
-    })
+    await waitForRootRequest()
 
     const user = userEvent.setup({ pointerEventsCheck: 0 })
     await user.click(screen.getByRole('button', { name: 'Edit path' }))
@@ -515,11 +462,9 @@ describe('RemoteWorkspaceDialog', () => {
 
   test('tracks multi-selection count from row checkboxes', async () => {
     mockRootEntries()
-    ;(remoteWorkspaceApis.getFileUrl as jest.Mock).mockReturnValue(
-      '/api/tasks/1/remote-workspace/file'
-    )
+    mockFileUrl()
 
-    render(<RemoteWorkspaceDialog open taskId={1} onOpenChange={jest.fn()} />)
+    renderWorkspace()
 
     await waitFor(() => {
       expect(remoteWorkspaceApis.getTree).toHaveBeenCalled()
@@ -537,8 +482,6 @@ describe('RemoteWorkspaceDialog', () => {
 
   test('desktop toolbar packages selected files into one zip download', async () => {
     const originalFetch = global.fetch
-    const originalCreateObjectURL = URL.createObjectURL
-    const originalRevokeObjectURL = URL.revokeObjectURL
     const fetchMock = jest
       .fn()
       .mockResolvedValueOnce({
@@ -552,29 +495,20 @@ describe('RemoteWorkspaceDialog', () => {
         arrayBuffer: jest.fn().mockResolvedValue(new Uint8Array([110, 111, 116, 101, 115]).buffer),
       })
     global.fetch = fetchMock as unknown as typeof fetch
-    Object.defineProperty(URL, 'createObjectURL', {
-      configurable: true,
-      value: jest.fn(() => 'blob:remote-workspace-file'),
-    })
-    Object.defineProperty(URL, 'revokeObjectURL', {
-      configurable: true,
-      value: jest.fn(),
-    })
+    const restoreObjectUrls = mockObjectUrls('blob:remote-workspace-file')
     const anchorClickMock = jest
       .spyOn(HTMLAnchorElement.prototype, 'click')
       .mockImplementation(() => {})
     mockRootEntries()
-    ;(remoteWorkspaceApis.getFileUrl as jest.Mock).mockImplementation(
+    getFileUrl.mockImplementation(
       (_taskId: number, path: string, disposition: string) =>
         `/api/tasks/1/remote-workspace/file?path=${encodeURIComponent(path)}&disposition=${disposition}`
     )
 
     try {
-      render(<RemoteWorkspaceDialog open taskId={1} onOpenChange={jest.fn()} />)
+      renderWorkspace()
 
-      await waitFor(() => {
-        expect(remoteWorkspaceApis.getTree).toHaveBeenCalledWith(1, '/workspace')
-      })
+      await waitForRootRequest()
 
       await screen.findByText(/diagram\.png/i)
 
@@ -610,74 +544,40 @@ describe('RemoteWorkspaceDialog', () => {
       )
     } finally {
       global.fetch = originalFetch
-      Object.defineProperty(URL, 'createObjectURL', {
-        configurable: true,
-        value: originalCreateObjectURL,
-      })
-      Object.defineProperty(URL, 'revokeObjectURL', {
-        configurable: true,
-        value: originalRevokeObjectURL,
-      })
+      restoreObjectUrls()
       anchorClickMock.mockRestore()
     }
   })
 
   test('desktop toolbar downloads the current directory when no file is selected', async () => {
     const originalFetch = global.fetch
-    const originalCreateObjectURL = URL.createObjectURL
-    const originalRevokeObjectURL = URL.revokeObjectURL
     const fetchMock = jest.fn().mockResolvedValue({
       ok: true,
       blob: jest.fn().mockResolvedValue(new Blob(['zip'])),
     })
     global.fetch = fetchMock as unknown as typeof fetch
-    Object.defineProperty(URL, 'createObjectURL', {
-      configurable: true,
-      value: jest.fn(() => 'blob:remote-workspace-folder'),
-    })
-    Object.defineProperty(URL, 'revokeObjectURL', {
-      configurable: true,
-      value: jest.fn(),
-    })
+    const restoreObjectUrls = mockObjectUrls('blob:remote-workspace-folder')
     const anchorClickMock = jest
       .spyOn(HTMLAnchorElement.prototype, 'click')
       .mockImplementation(() => {})
-    ;(remoteWorkspaceApis.getTree as jest.Mock)
+    getTree
       .mockResolvedValueOnce({
         path: '/workspace',
-        entries: [
-          {
-            name: 'demo',
-            path: '/workspace/demo',
-            is_directory: true,
-            size: 0,
-            modified_at: null,
-          },
-        ],
+        entries: [entry('/workspace/demo', 'directory')],
       })
       .mockResolvedValueOnce({
         path: '/workspace/demo',
-        entries: [
-          {
-            name: 'hello.json',
-            path: '/workspace/demo/hello.json',
-            is_directory: false,
-            size: 24,
-            modified_at: null,
-          },
-        ],
+        entries: [entry('/workspace/demo/hello.json', 24)],
       })
-    ;(remoteWorkspaceApis.getFileUrl as jest.Mock).mockImplementation(
+    getFileUrl.mockImplementation(
       (_taskId: number, path: string, disposition: string) =>
         `/api/tasks/1/remote-workspace/file?path=${encodeURIComponent(path)}&disposition=${disposition}`
     )
 
     try {
-      render(<RemoteWorkspaceDialog open taskId={1} onOpenChange={jest.fn()} />)
+      renderWorkspace()
 
-      await waitFor(() => {
-        expect(remoteWorkspaceApis.getTree).toHaveBeenCalledWith(1, '/workspace')
-      })
+      await waitForRootRequest()
 
       const user = userEvent.setup({ pointerEventsCheck: 0 })
       await user.click(await screen.findByRole('button', { name: 'Open directory demo' }))
@@ -702,145 +602,58 @@ describe('RemoteWorkspaceDialog', () => {
       expect(remoteWorkspaceApis.getTree).toHaveBeenCalledTimes(2)
     } finally {
       global.fetch = originalFetch
-      Object.defineProperty(URL, 'createObjectURL', {
-        configurable: true,
-        value: originalCreateObjectURL,
-      })
-      Object.defineProperty(URL, 'revokeObjectURL', {
-        configurable: true,
-        value: originalRevokeObjectURL,
-      })
+      restoreObjectUrls()
       anchorClickMock.mockRestore()
     }
   })
 
   test('desktop preview renders markdown as formatted content', async () => {
-    const originalFetch = global.fetch
-    global.fetch = jest.fn().mockResolvedValue({
-      ok: true,
-      blob: jest.fn().mockResolvedValue(new Blob(['# Release Notes\n\n- shipped'])),
-    }) as unknown as typeof fetch
-    ;(remoteWorkspaceApis.getTree as jest.Mock).mockResolvedValue({
-      path: '/workspace',
-      entries: [
-        {
-          name: 'README.md',
-          path: '/workspace/README.md',
-          is_directory: false,
-          size: 27,
-          modified_at: null,
-        },
-      ],
-    })
-    ;(remoteWorkspaceApis.getFileUrl as jest.Mock).mockReturnValue(
-      '/api/tasks/1/remote-workspace/file'
+    await previewFile(
+      entry('/workspace/README.md', 27),
+      '# Release Notes\n\n- shipped',
+      /README\.md/i,
+      async () => {
+        expect(await screen.findByTestId('react-markdown-mock')).toHaveTextContent('Release Notes')
+        expect(screen.getByTestId('react-markdown-mock')).toHaveTextContent('- shipped')
+      }
     )
-
-    try {
-      render(<RemoteWorkspaceDialog open taskId={1} onOpenChange={jest.fn()} />)
-
-      const user = userEvent.setup({ pointerEventsCheck: 0 })
-      await user.dblClick(await screen.findByText(/README\.md/i))
-
-      expect(await screen.findByTestId('react-markdown-mock')).toHaveTextContent('Release Notes')
-      expect(screen.getByTestId('react-markdown-mock')).toHaveTextContent('- shipped')
-    } finally {
-      global.fetch = originalFetch
-    }
   })
 
   test('desktop preview renders json key value content', async () => {
-    const originalFetch = global.fetch
-    global.fetch = jest.fn().mockResolvedValue({
-      ok: true,
-      blob: jest.fn().mockResolvedValue(new Blob(['{"name":"wegent","enabled":true}'])),
-    }) as unknown as typeof fetch
-    ;(remoteWorkspaceApis.getTree as jest.Mock).mockResolvedValue({
-      path: '/workspace',
-      entries: [
-        {
-          name: 'config.json',
-          path: '/workspace/config.json',
-          is_directory: false,
-          size: 33,
-          modified_at: null,
-        },
-      ],
-    })
-    ;(remoteWorkspaceApis.getFileUrl as jest.Mock).mockReturnValue(
-      '/api/tasks/1/remote-workspace/file'
+    await previewFile(
+      entry('/workspace/config.json', 33),
+      '{"name":"wegent","enabled":true}',
+      /config\.json/i,
+      async () => {
+        expect(await screen.findByTestId('remote-workspace-json-tree')).toBeInTheDocument()
+        expect(screen.getByText('name:')).toBeInTheDocument()
+        expect(screen.getByText('"wegent"')).toBeInTheDocument()
+        expect(screen.getByText('enabled:')).toBeInTheDocument()
+        expect(screen.getByText('true')).toBeInTheDocument()
+      }
     )
-
-    try {
-      render(<RemoteWorkspaceDialog open taskId={1} onOpenChange={jest.fn()} />)
-
-      const user = userEvent.setup({ pointerEventsCheck: 0 })
-      await user.dblClick(await screen.findByText(/config\.json/i))
-
-      expect(await screen.findByTestId('remote-workspace-json-tree')).toBeInTheDocument()
-      expect(screen.getByText('name:')).toBeInTheDocument()
-      expect(screen.getByText('"wegent"')).toBeInTheDocument()
-      expect(screen.getByText('enabled:')).toBeInTheDocument()
-      expect(screen.getByText('true')).toBeInTheDocument()
-    } finally {
-      global.fetch = originalFetch
-    }
   })
 
   test('desktop preview renders json as a collapsible tree', async () => {
-    const originalFetch = global.fetch
-    global.fetch = jest.fn().mockResolvedValue({
-      ok: true,
-      blob: jest
-        .fn()
-        .mockResolvedValue(new Blob(['{"message":"hello","items":[{"name":"first"}]}'])),
-    }) as unknown as typeof fetch
-    ;(remoteWorkspaceApis.getTree as jest.Mock).mockResolvedValue({
-      path: '/workspace',
-      entries: [
-        {
-          name: 'config.json',
-          path: '/workspace/config.json',
-          is_directory: false,
-          size: 49,
-          modified_at: null,
-        },
-      ],
-    })
-    ;(remoteWorkspaceApis.getFileUrl as jest.Mock).mockReturnValue(
-      '/api/tasks/1/remote-workspace/file'
+    await previewFile(
+      entry('/workspace/config.json', 49),
+      '{"message":"hello","items":[{"name":"first"}]}',
+      /config\.json/i,
+      async user => {
+        expect(await screen.findByTestId('remote-workspace-json-tree')).toBeInTheDocument()
+        expect(screen.getByText('"hello"')).toBeInTheDocument()
+
+        await user.click(screen.getByRole('button', { name: 'Collapse items' }))
+
+        expect(screen.queryByText('"first"')).not.toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Expand items' })).toBeInTheDocument()
+      }
     )
-
-    try {
-      render(<RemoteWorkspaceDialog open taskId={1} onOpenChange={jest.fn()} />)
-
-      const user = userEvent.setup({ pointerEventsCheck: 0 })
-      await user.dblClick(await screen.findByText(/config\.json/i))
-
-      expect(await screen.findByTestId('remote-workspace-json-tree')).toBeInTheDocument()
-      expect(screen.getByText('"hello"')).toBeInTheDocument()
-
-      await user.click(screen.getByRole('button', { name: 'Collapse items' }))
-
-      expect(screen.queryByText('"first"')).not.toBeInTheDocument()
-      expect(screen.getByRole('button', { name: 'Expand items' })).toBeInTheDocument()
-    } finally {
-      global.fetch = originalFetch
-    }
   })
 
   test('mobile opens file preview directly and keeps download inside preview tab', async () => {
-    ;(useIsMobile as jest.Mock).mockReturnValue(true)
-    mockRootEntries()
-    ;(remoteWorkspaceApis.getFileUrl as jest.Mock).mockReturnValue(
-      '/api/tasks/1/remote-workspace/file'
-    )
-
-    render(<RemoteWorkspaceDialog open taskId={1} onOpenChange={jest.fn()} />)
-
-    await waitFor(() => {
-      expect(remoteWorkspaceApis.getTree).toHaveBeenCalledWith(1, '/workspace')
-    })
+    jest.mocked(useIsMobile).mockReturnValue(true)
+    await openWorkspace()
 
     const user = userEvent.setup({ pointerEventsCheck: 0 })
     await user.click(await screen.findByText(/diagram\.png/i))
@@ -853,17 +666,8 @@ describe('RemoteWorkspaceDialog', () => {
   })
 
   test('mobile preview tab toggles application fullscreen', async () => {
-    ;(useIsMobile as jest.Mock).mockReturnValue(true)
-    mockRootEntries()
-    ;(remoteWorkspaceApis.getFileUrl as jest.Mock).mockReturnValue(
-      '/api/tasks/1/remote-workspace/file'
-    )
-
-    render(<RemoteWorkspaceDialog open taskId={1} onOpenChange={jest.fn()} />)
-
-    await waitFor(() => {
-      expect(remoteWorkspaceApis.getTree).toHaveBeenCalledWith(1, '/workspace')
-    })
+    jest.mocked(useIsMobile).mockReturnValue(true)
+    await openWorkspace()
 
     const user = userEvent.setup({ pointerEventsCheck: 0 })
     await user.click(await screen.findByText(/diagram\.png/i))
@@ -882,8 +686,6 @@ describe('RemoteWorkspaceDialog', () => {
 
   test('mobile renders text file preview content', async () => {
     const originalFetch = global.fetch
-    const originalCreateObjectURL = URL.createObjectURL
-    const originalRevokeObjectURL = URL.revokeObjectURL
     let unmount: (() => void) | undefined
     global.fetch = jest.fn().mockResolvedValue({
       ok: true,
@@ -891,26 +693,15 @@ describe('RemoteWorkspaceDialog', () => {
         text: jest.fn().mockResolvedValue('hello mobile preview'),
       }),
     }) as unknown as typeof fetch
-    Object.defineProperty(URL, 'createObjectURL', {
-      configurable: true,
-      value: jest.fn(() => 'blob:remote-workspace-preview'),
-    })
-    Object.defineProperty(URL, 'revokeObjectURL', {
-      configurable: true,
-      value: jest.fn(),
-    })
-    ;(useIsMobile as jest.Mock).mockReturnValue(true)
+    const restoreObjectUrls = mockObjectUrls('blob:remote-workspace-preview')
+    jest.mocked(useIsMobile).mockReturnValue(true)
     mockRootEntries()
-    ;(remoteWorkspaceApis.getFileUrl as jest.Mock).mockReturnValue(
-      '/api/tasks/1/remote-workspace/file'
-    )
+    mockFileUrl()
 
     try {
-      ;({ unmount } = render(<RemoteWorkspaceDialog open taskId={1} onOpenChange={jest.fn()} />))
+      ;({ unmount } = renderWorkspace())
 
-      await waitFor(() => {
-        expect(remoteWorkspaceApis.getTree).toHaveBeenCalledWith(1, '/workspace')
-      })
+      await waitForRootRequest()
 
       const user = userEvent.setup({ pointerEventsCheck: 0 })
       await user.click(await screen.findByText(/notes\.txt/i))
@@ -922,50 +713,25 @@ describe('RemoteWorkspaceDialog', () => {
     } finally {
       unmount?.()
       global.fetch = originalFetch
-      Object.defineProperty(URL, 'createObjectURL', {
-        configurable: true,
-        value: originalCreateObjectURL,
-      })
-      Object.defineProperty(URL, 'revokeObjectURL', {
-        configurable: true,
-        value: originalRevokeObjectURL,
-      })
+      restoreObjectUrls()
     }
   })
 
   test('mobile shows parent row in child directories', async () => {
-    ;(useIsMobile as jest.Mock).mockReturnValue(true)
-    ;(remoteWorkspaceApis.getTree as jest.Mock)
+    jest.mocked(useIsMobile).mockReturnValue(true)
+    getTree
       .mockResolvedValueOnce({
         path: '/workspace',
-        entries: [
-          {
-            name: 'src',
-            path: '/workspace/src',
-            is_directory: true,
-            size: 0,
-            modified_at: null,
-          },
-        ],
+        entries: [entry('/workspace/src', 'directory')],
       })
       .mockResolvedValueOnce({
         path: '/workspace/src',
-        entries: [
-          {
-            name: 'index.ts',
-            path: '/workspace/src/index.ts',
-            is_directory: false,
-            size: 200,
-            modified_at: null,
-          },
-        ],
+        entries: [entry('/workspace/src/index.ts', 200)],
       })
 
-    render(<RemoteWorkspaceDialog open taskId={1} onOpenChange={jest.fn()} />)
+    renderWorkspace()
 
-    await waitFor(() => {
-      expect(remoteWorkspaceApis.getTree).toHaveBeenCalledWith(1, '/workspace')
-    })
+    await waitForRootRequest()
 
     expect(screen.queryByRole('button', { name: 'Parent' })).not.toBeInTheDocument()
 
@@ -988,7 +754,7 @@ describe('RemoteWorkspaceDialog', () => {
   test('keeps file list scroll inside dialog content area', async () => {
     mockRootEntries()
 
-    render(<RemoteWorkspaceDialog open taskId={1} onOpenChange={jest.fn()} />)
+    renderWorkspace()
 
     await waitFor(() => {
       expect(remoteWorkspaceApis.getTree).toHaveBeenCalled()

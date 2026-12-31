@@ -1,9 +1,9 @@
-import { act } from 'react'
+import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach } from 'vitest'
 
 /** Keep one mounted React root per test, including tests that re-render in place. */
-export function setupTestRoot() {
+export function setupTestRoot(unmount: 'sync' | 'async' = 'async') {
   let container: HTMLDivElement
   let root: Root
 
@@ -16,7 +16,8 @@ export function setupTestRoot() {
 
   afterEach(async () => {
     try {
-      await act(async () => root.unmount())
+      if (unmount === 'sync') act(() => root.unmount())
+      else await act(async () => root.unmount())
     } finally {
       container.remove()
     }
@@ -28,6 +29,12 @@ export function setupTestRoot() {
     },
     get root() {
       return root
+    },
+    render(node: ReactNode) {
+      return act(async () => root.render(node))
+    },
+    renderSync(node: ReactNode) {
+      return act(() => root.render(node))
     },
   }
 }

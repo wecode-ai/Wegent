@@ -6,14 +6,6 @@ import apiClient from './client'
 import { getToken } from './user'
 
 // Types
-export interface CoreQuestion {
-  key: string
-  question: string
-  input_type: 'text' | 'single_choice' | 'multiple_choice'
-  options?: string[]
-  required: boolean
-  placeholder?: string
-}
 
 export interface WizardAnswers {
   purpose: string
@@ -56,13 +48,6 @@ export interface ModelRecommendation {
   confidence: number
 }
 
-export interface RecommendConfigResponse {
-  shell: ShellRecommendation
-  model?: ModelRecommendation
-  alternative_shells: ShellRecommendation[]
-  alternative_models: ModelRecommendation[]
-}
-
 export interface AvailableSkill {
   name: string
   display_name?: string
@@ -87,26 +72,6 @@ export interface GeneratePromptResponse {
   sample_test_message: string
   recommended_skills: SkillRecommendation[]
   available_skills: AvailableSkill[]
-}
-
-export interface TestPromptRequest {
-  system_prompt: string
-  test_message: string
-  model_name?: string
-}
-
-export interface TestPromptResponse {
-  response: string
-  success: boolean
-}
-
-export interface IteratePromptRequest {
-  current_prompt: string
-  test_message: string
-  model_response: string
-  user_feedback: string
-  selected_text?: string // Text selected by user from model_response
-  model_name?: string
 }
 
 export interface IteratePromptResponse {
@@ -141,10 +106,6 @@ export interface CreateAllResponse {
 
 // API functions
 export const wizardApis = {
-  getCoreQuestions: async (): Promise<{ questions: CoreQuestion[] }> => {
-    return apiClient.get('/wizard/core-questions')
-  },
-
   generateFollowUp: async (
     answers: WizardAnswers,
     previousFollowups?: Record<string, string>[],
@@ -154,16 +115,6 @@ export const wizardApis = {
       answers,
       previous_followups: previousFollowups,
       round_number: roundNumber,
-    })
-  },
-
-  recommendConfig: async (
-    answers: WizardAnswers,
-    followupAnswers?: Record<string, string>[]
-  ): Promise<RecommendConfigResponse> => {
-    return apiClient.post('/wizard/recommend-config', {
-      answers,
-      followup_answers: followupAnswers,
     })
   },
 
@@ -183,18 +134,6 @@ export const wizardApis = {
 
   createAll: async (request: CreateAllRequest): Promise<CreateAllResponse> => {
     return apiClient.post('/wizard/create-all', request)
-  },
-
-  testPrompt: async (
-    systemPrompt: string,
-    testMessage: string,
-    modelName?: string
-  ): Promise<TestPromptResponse> => {
-    return apiClient.post('/wizard/test-prompt', {
-      system_prompt: systemPrompt,
-      test_message: testMessage,
-      model_name: modelName,
-    })
   },
 
   /**

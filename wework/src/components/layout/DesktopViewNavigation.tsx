@@ -1,4 +1,6 @@
 import { memo, useCallback, useContext, useRef, type ReactNode } from 'react'
+import { SidebarUnreadReaderContext } from '@/features/workbench/workbenchContexts'
+import { MailOpen } from 'lucide-react'
 import { observeChildLayout, useMutationEvent } from '@wegent/collaboration/dom-events'
 import { SIDEBAR_VIEWS, type SidebarView } from '@/features/dsh-runtime/dshSidebarNavigation'
 import { TabsList, TabsRoot, TabsTab } from '@wegent/collaboration/controls/Tabs'
@@ -9,6 +11,7 @@ import {
 } from '@/features/notifications/RuntimeInteractionsContext'
 import { defaultContentRoute } from '@/features/workspace-tabs/workspaceTabs'
 import {
+  isWorkspaceMenuKey,
   useOpenSidebarPage,
   type SidebarDestination,
 } from '@/features/workspace-tabs/useOpenSidebarPage'
@@ -27,13 +30,17 @@ import {
 import { WorkspaceTabText } from '@/features/workspace-tabs/CollaborationTabExposure'
 import { SidebarCountBadge } from '@/features/workspace-tabs/SidebarCountBadge'
 import { SidebarUnreadBadge } from '@/features/workspace-tabs/SidebarUnreadBadge'
-import { useWorkbenchSidebarReminders } from '@/features/workbench/runtimeTaskReminders'
+import {
+  useWorkbenchSidebarReminders,
+  type SidebarUnread,
+} from '@/features/workbench/runtimeTaskReminders'
 import { useTranslation } from '@/hooks/useTranslation'
 import { WORKBENCH_LAUNCHER_PORTAL_ID } from '@/components/topnav/TitlebarActionsPortal'
 import {
   usePortalTargetRef,
   useWorkspaceTabPortalTargetId,
 } from '@/components/topnav/workspaceTabPortalOwnership'
+import { DesktopSidebarNavItem } from './DesktopSidebarPrimitives'
 import { SidebarTools } from './SidebarTools'
 
 interface Props {
@@ -43,8 +50,40 @@ interface Props {
   menuActions?: (close: () => void) => ReactNode
 }
 
+type UnreadView = keyof SidebarUnread
+
+function supportsRead(view: SidebarView | null): view is UnreadView {
+  return view === 'task' || view === 'assistant'
+}
+
+function readAction(view: UnreadView, unread: SidebarUnread, label: string) {
+  const { count, markAllRead } = unread[view]
+  return {
+    label,
+    testId: `sidebar-${view}-mark-all-read`,
+    icon: MailOpen,
+    disabled: count === 0,
+    onSelect: markAllRead,
+  }
+}
+
+function SidebarReadAction({ view, close }: { view: UnreadView; close: () => void }) {
+  const { t } = useTranslation('common')
+  const { unreadByView } = useWorkbenchSidebarReminders()
+  const { onSelect, ...item } = readAction(view, unreadByView, t('notifications.read_all'))
+  return (
+    <DesktopSidebarNavItem
+      {...item}
+      onClick={() => {
+        close()
+        onSelect()
+      }}
+    />
+  )
+}
+
 function TaskNavigationBadge() {
-  const { taskUnreadCount: count } = useWorkbenchSidebarReminders()
+  const { count } = useWorkbenchSidebarReminders().unreadByView.task
   if (count <= 0) return null
   return (
     <SidebarUnreadBadge
@@ -57,15 +96,9 @@ function TaskNavigationBadge() {
 }
 
 export function AssistantNavigationBadge() {
-  const { standInUnreadCount } = useWorkbenchSidebarReminders()
-  if (standInUnreadCount <= 0) return null
-  return (
-    <SidebarUnreadBadge
-      count={standInUnreadCount}
-      testId="personal-stand-in-unread-count"
-      showTitle
-    />
-  )
+  const { count } = useWorkbenchSidebarReminders().unreadByView.assistant
+  if (count <= 0) return null
+  return <SidebarUnreadBadge count={count} testId="personal-stand-in-unread-count" showTitle />
 }
 
 const CollaborationTabLabel = memo(function CollaborationTabLabel({ label }: { label: string }) {
@@ -96,9 +129,23 @@ const CollaborationTabLabel = memo(function CollaborationTabLabel({ label }: { l
 
 function useViewPage() {
   const openPage = useOpenSidebarPage()
-  return (destination: SidebarDestination) => {
-    const activate = (event: React.MouseEvent) => openPage(event, destination)
-    return { onClickCapture: activate, onContextMenu: activate }
+  const readUnread = useContext(SidebarUnreadReaderContext)
+  const { t } = useTranslation('common')
+  return (destination: SidebarDestination, view?: SidebarView) => {
+    const showMenu = (event: React.MouseEvent | React.KeyboardEvent) => {
+      const items =
+        readUnread && view && supportsRead(view)
+          ? [readAction(view, readUnread(), t('notifications.read_all'))]
+          : undefined
+      openPage(event, destination, items)
+    }
+    return {
+      onClickCapture: (event: React.MouseEvent) => openPage(event, destination),
+      onContextMenu: showMenu,
+      onKeyDown: (event: React.KeyboardEvent) => {
+        if (isWorkspaceMenuKey(event)) showMenu(event)
+      },
+    }
   }
 }
 
@@ -252,7 +299,20 @@ export function DesktopViewNavigation({ view, action, searchAction, menuActions 
           data-testid="desktop-sidebar-header-actions"
         >
           {searchAction}
-          <SidebarTools placement="menu" view={view ?? 'task'} menuActions={menuActions} />
+          <SidebarTools
+            placement="menu"
+            view={view ?? 'task'}
+            menuActions={
+              supportsRead(view)
+                ? close => (
+                    <>
+                      <SidebarReadAction view={view} close={close} />
+                      {menuActions?.(close)}
+                    </>
+                  )
+                : menuActions
+            }
+          />
         </div>
       </div>
       <TabsRoot
@@ -284,7 +344,7 @@ export function DesktopViewNavigation({ view, action, searchAction, menuActions 
                     title: label,
                   }
                 )
-              })}
+              }, value)}
               onPointerEnter={() => preloadWorkspaceView(value)}
               onFocus={() => preloadWorkspaceView(value)}
               type="button"

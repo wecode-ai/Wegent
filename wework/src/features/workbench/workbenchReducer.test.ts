@@ -1044,16 +1044,44 @@ describe('workbenchReducer', () => {
       device_type: 'cloud',
       executor_version: '1.8.5',
     }
+    const local: DeviceInfo = { ...host, id: 3, device_id: 'local', device_type: 'local' }
+    const remote: DeviceInfo = {
+      ...host,
+      id: 2,
+      device_id: 'remote',
+      name: 'A',
+      device_type: 'remote',
+      status: 'busy',
+    }
+    expect(workbenchDeviceSummary([local])).toMatchObject({
+      hasOtherDevices: false,
+      onlineCount: 1,
+      onlineOtherDeviceCount: 0,
+    })
+    expect(workbenchDeviceSummary([{ ...remote, status: 'offline' }]).hasOtherDevices).toBe(true)
+    const computer: DeviceInfo = { ...remote, device_type: 'app' }
+    expect(workbenchDeviceSummary([local, { ...computer, status: 'offline' }])).toMatchObject({
+      hasOtherDevices: true,
+      onlineCount: 1,
+      onlineOtherDeviceCount: 0,
+    })
+    expect(workbenchDeviceSummary([{ ...local, status: 'offline' }, computer])).toMatchObject({
+      onlineCount: 1,
+      onlineOtherDeviceCount: 1,
+      onlineCloudDeviceCount: 0,
+    })
     const devices: DeviceInfo[] = [
       host,
-      { ...host, id: 2, device_id: 'remote', name: 'A', device_type: 'remote', status: 'busy' },
-      { ...host, id: 3, device_id: 'local', device_type: 'local' },
+      remote,
+      local,
       { ...host, id: 4, device_id: 'legacy', name: 'B', executor_version: '1.0.0' },
     ]
     const targets = standaloneTaskTargets(devices)
     const initial = workbenchDeviceSummary(devices)
     expect(initial).toEqual({
+      hasOtherDevices: true,
       onlineCount: 4,
+      onlineOtherDeviceCount: 3,
       onlineCloudDeviceCount: 2,
       preferredCloudDeviceId: 'cloud',
     })
@@ -1072,7 +1100,9 @@ describe('workbenchReducer', () => {
       status: 'busy',
     })
     expect(workbenchDeviceSummary(busy.devices)).toEqual({
+      hasOtherDevices: true,
       onlineCount: 4,
+      onlineOtherDeviceCount: 3,
       onlineCloudDeviceCount: 1,
       preferredCloudDeviceId: 'remote',
     })
@@ -1083,7 +1113,9 @@ describe('workbenchReducer', () => {
       status: 'offline',
     })
     expect(workbenchDeviceSummary(offline.devices)).toEqual({
+      hasOtherDevices: true,
       onlineCount: 3,
+      onlineOtherDeviceCount: 2,
       onlineCloudDeviceCount: 1,
       preferredCloudDeviceId: 'cloud',
     })

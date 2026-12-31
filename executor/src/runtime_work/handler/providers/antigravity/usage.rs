@@ -66,21 +66,32 @@ const BASE_ENVIRONMENT: &[&str] = &[
 ];
 
 type SharedUsageResult = Result<Value, (String, String)>;
-type InFlightReceiver = watch::Receiver<Option<SharedUsageResult>>;
+struct InFlightUsage {
+    receiver: watch::Receiver<Option<SharedUsageResult>>,
+    refresh_auth: bool,
+}
 
-static IN_FLIGHT_USAGE: LazyLock<Mutex<HashMap<String, InFlightReceiver>>> =
+static IN_FLIGHT_USAGE: LazyLock<Mutex<HashMap<String, InFlightUsage>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 struct InFlightGuard {
-    key: String,
+    key: Option<String>,
     sender: watch::Sender<Option<SharedUsageResult>>,
     completed: bool,
 }
 
 impl InFlightGuard {
+    fn detach(&mut self) -> Option<InFlightUsage> {
+        let key = self.key.take()?;
+        IN_FLIGHT_USAGE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&key)
+    }
+
     fn finish(mut self, result: SharedUsageResult) {
         self.completed = true;
-        remove_in_flight(&self.key);
+        self.detach();
         let _ = self.sender.send(Some(result));
     }
 }
@@ -88,18 +99,12 @@ impl InFlightGuard {
 impl Drop for InFlightGuard {
     fn drop(&mut self) {
         if !self.completed {
-            remove_in_flight(&self.key);
+            self.detach();
             let _ = self.sender.send(Some(Err((
                 "antigravity_usage_unavailable".into(),
                 "Antigravity quota read was cancelled".into(),
             ))));
         }
-    }
-}
-
-fn remove_in_flight(key: &str) {
-    if let Ok(mut map) = IN_FLIGHT_USAGE.lock() {
-        map.remove(key);
     }
 }
 
@@ -374,12 +379,11 @@ impl RuntimeWorkRpcHandler {
                 "scope": availability.scope,
             }));
         }
-        self.read_antigravity_usage().await
+        self.read_antigravity_usage(payload["readOnly"] != true)
+            .await
     }
 
-    pub(in crate::runtime_work::handler) async fn read_antigravity_usage(
-        &self,
-    ) -> Result<Value, AppIpcError> {
+    async fn read_antigravity_usage(&self, refresh_auth: bool) -> Result<Value, AppIpcError> {
         let prepared = tokio::task::spawn_blocking(resolve_antigravity_for_usage_sync)
             .await
             .map_err(|_| usage_unavailable("Antigravity quota lookup failed"))??;
@@ -388,30 +392,27 @@ impl RuntimeWorkRpcHandler {
             let mut in_flight = IN_FLIGHT_USAGE
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(receiver) = in_flight.get(&prepared.flight_key) {
-                if receiver.borrow().is_none() {
-                    Err(receiver.clone())
-                } else {
-                    let (sender, receiver) = watch::channel(None);
-                    in_flight.insert(prepared.flight_key.clone(), receiver);
-                    Ok(InFlightGuard {
-                        key: prepared.flight_key.clone(),
-                        sender,
-                        completed: false,
-                    })
-                }
+            if let Some(active) = in_flight.get_mut(&prepared.flight_key) {
+                active.refresh_auth |= refresh_auth;
+                Err(active.receiver.clone())
             } else {
                 let (sender, receiver) = watch::channel(None);
-                in_flight.insert(prepared.flight_key.clone(), receiver);
+                in_flight.insert(
+                    prepared.flight_key.clone(),
+                    InFlightUsage {
+                        receiver,
+                        refresh_auth,
+                    },
+                );
                 Ok(InFlightGuard {
-                    key: prepared.flight_key.clone(),
+                    key: Some(prepared.flight_key.clone()),
                     sender,
                     completed: false,
                 })
             }
         };
 
-        let guard = match flight {
+        let mut guard = match flight {
             Ok(guard) => guard,
             Err(mut receiver) => loop {
                 if let Some(result) = receiver.borrow().clone() {
@@ -438,7 +439,10 @@ impl RuntimeWorkRpcHandler {
         let handler = self.clone();
         let expected_revision = prepared.revision.clone();
         let expected_generation = prepared.generation.clone();
-        let auth_expired = matches!(&result, Err(error) if error.code == "authentication_required");
+        // Close this batch before deciding whether an explicit refresh joined it.
+        // Passive quota reads alone must never remove models from the catalog.
+        let auth_expired = matches!(&result, Err(error) if error.code == "authentication_required")
+            && guard.detach().is_some_and(|batch| batch.refresh_auth);
         let succeeded = result.is_ok();
         let still_current = tokio::task::spawn_blocking(move || {
             drop((temp_home, temp_cwd));

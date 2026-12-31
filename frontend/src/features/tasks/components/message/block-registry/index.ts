@@ -65,14 +65,6 @@ class BlockRendererRegistry {
   }
 
   /**
-   * Unregister a block renderer by id
-   * @param id - The renderer id to unregister
-   */
-  unregister(id: string): void {
-    this.renderers = this.renderers.filter(r => r.id !== id)
-  }
-
-  /**
    * Find a renderer that can handle the given block
    * @param block - The message block to render
    * @returns The matching renderer or undefined
@@ -80,68 +72,9 @@ class BlockRendererRegistry {
   findRenderer(block: MessageBlock): BlockRenderer | undefined {
     return this.renderers.find(r => r.canRender(block))
   }
-
-  /**
-   * Get all registered renderers (for debugging)
-   */
-  getAllRenderers(): BlockRenderer[] {
-    return [...this.renderers]
-  }
-
-  /**
-   * Clear all renderers (mainly for testing)
-   */
-  clear(): void {
-    this.renderers = []
-  }
 }
 
 /**
  * Global singleton instance of the block renderer registry
  */
 export const blockRendererRegistry = new BlockRendererRegistry()
-
-/**
- * Default built-in renderers that are always available
- * These handle the standard block types
- */
-export const defaultRenderers: BlockRenderer[] = [
-  {
-    id: 'text',
-    priority: 0,
-    canRender: block => block.type === 'text',
-    render: () => {
-      // This is a placeholder - actual rendering is handled in MixedContentView
-      // because text blocks need access to annotations and theme
-      return null
-    },
-  },
-  {
-    id: 'video',
-    priority: 0,
-    canRender: block => block.type === 'video',
-    render: () => {
-      return null // Handled in MixedContentView
-    },
-  },
-  {
-    id: 'image',
-    priority: 0,
-    canRender: block => block.type === 'image',
-    render: () => {
-      return null // Handled in MixedContentView
-    },
-  },
-]
-
-/**
- * Initialize the registry with default renderers
- */
-export function initializeDefaultRenderers(): void {
-  defaultRenderers.forEach(renderer => {
-    // Only register if not already registered
-    if (!blockRendererRegistry.getAllRenderers().find(r => r.id === renderer.id)) {
-      blockRendererRegistry.register(renderer)
-    }
-  })
-}

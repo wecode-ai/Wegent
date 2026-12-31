@@ -1,15 +1,6 @@
 import type { DeviceInfo, ProjectWithTasks } from '@wegent/chat-core/execution-project'
 import type { RuntimeDeviceWorkspace } from '@wegent/chat-core/runtime-task-api-types'
 import { isLocalStandaloneDevice } from '@wegent/chat-core/device-selection'
-const PROJECT_MENU_VERTICAL_PADDING = 12
-const PROJECT_MENU_SEARCH_BLOCK_HEIGHT = 42
-const PROJECT_MENU_ROW_HEIGHT = 56
-const PROJECT_MENU_ROW_GAP = 2
-const PROJECT_MENU_VISIBLE_PROJECT_ROWS = 4
-const PROJECT_MENU_EMPTY_STATE_HEIGHT = 42
-const PROJECT_MENU_DIVIDER_BLOCK_HEIGHT = 13
-const PROJECT_MENU_ACTION_HEIGHT = 32
-const PROJECT_MENU_ACTION_GAP = 2
 
 export const PROJECT_MENU_ACTION_BUTTON_CLASS =
   'flex min-h-11 w-full items-center justify-start gap-3 rounded-lg px-3 text-left text-sm font-medium leading-[18px] text-text-secondary hover:bg-muted md:h-8 md:min-h-8'
@@ -22,11 +13,6 @@ export function workspacePathSummary(path: string): string {
     .filter(Boolean)
   if (parts.length <= 2) return path
   return `…/${parts.slice(-2).join('/')}`
-}
-
-function getStackHeight(itemCount: number, itemHeight: number, gap: number) {
-  if (itemCount <= 0) return 0
-  return itemCount * itemHeight + (itemCount - 1) * gap
 }
 
 function extractNetworkHost(value?: string | null): string | null {
@@ -94,26 +80,4 @@ export function getProjectMenuDeviceName(
 ): string | null {
   if (isLocalProjectWorkspaceDevice(device)) return localLabel || null
   return getDisplayableNetworkHost(device?.name) ?? getDisplayableNetworkHost(workspace?.deviceName)
-}
-
-export function getProjectMenuFitHeight(projectCount: number, hasCreateProjectOption: boolean) {
-  const visibleProjectCount = Math.min(projectCount, PROJECT_MENU_VISIBLE_PROJECT_ROWS)
-  const projectListHeight =
-    visibleProjectCount > 0
-      ? getStackHeight(visibleProjectCount, PROJECT_MENU_ROW_HEIGHT, PROJECT_MENU_ROW_GAP)
-      : PROJECT_MENU_EMPTY_STATE_HEIGHT
-  const actionCount = hasCreateProjectOption ? 3 : 1
-  const actionHeight = getStackHeight(
-    actionCount,
-    PROJECT_MENU_ACTION_HEIGHT,
-    PROJECT_MENU_ACTION_GAP
-  )
-
-  return (
-    PROJECT_MENU_VERTICAL_PADDING +
-    PROJECT_MENU_SEARCH_BLOCK_HEIGHT +
-    projectListHeight +
-    PROJECT_MENU_DIVIDER_BLOCK_HEIGHT +
-    actionHeight
-  )
 }

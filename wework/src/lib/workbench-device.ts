@@ -38,7 +38,9 @@ interface CachedDeviceLookup {
 const deviceAliasIndexes = new WeakMap<DeviceInfo[], DeviceIndex>()
 
 export interface WorkbenchDeviceSummary {
+  readonly hasOtherDevices: boolean
   readonly onlineCount: number
+  readonly onlineOtherDeviceCount: number
   readonly onlineCloudDeviceCount: number
   readonly preferredCloudDeviceId?: string
 }
@@ -60,7 +62,9 @@ function canStartStandaloneTask(device: DeviceInfo) {
 // Collect task eligibility and device navigation in the same inventory pass.
 function collectDeviceActions(previous?: DeviceActions) {
   let targets = previous?.targets ?? new Set<string>()
+  let hasOtherDevices = false
   let onlineCount = 0
+  let onlineOtherDeviceCount = 0
   let onlineCloudDeviceCount = 0
   let preferred: DeviceInfo | undefined
 
@@ -74,9 +78,13 @@ function collectDeviceActions(previous?: DeviceActions) {
       else targets.delete(device.device_id)
     }
 
-    // Busy devices are online in the footer. The connection dialog counts idle hosts.
+    // Keep device navigation available even when all other hosts are offline.
+    const otherDevice = device.device_type !== 'local'
+    hasOtherDevices ||= otherDevice
+    // Both device counts include busy hosts. The connection dialog counts idle cloud hosts.
     if (!isUsableDevice(device)) return
     onlineCount++
+    if (otherDevice) onlineOtherDeviceCount++
     if (!isCloudDevice(device) && !isRemoteDevice(device)) return
     if (device.status === 'online') onlineCloudDeviceCount++
     if (!eligible) return
@@ -94,7 +102,9 @@ function collectDeviceActions(previous?: DeviceActions) {
     return {
       targets,
       summary: {
+        hasOtherDevices,
         onlineCount,
+        onlineOtherDeviceCount,
         onlineCloudDeviceCount,
         preferredCloudDeviceId: preferred?.device_id,
       },

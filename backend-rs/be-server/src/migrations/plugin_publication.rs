@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Protocol integration with the assembled Rust router, MySQL and a loopback S3 double.
+//! Protocol integration with the assembled Rust router, MySQL and loopback S3 and GitLab doubles.
 
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
@@ -25,6 +25,10 @@ async fn submit_and_replay_plugin_publication() -> Result<()> {
     if let Ok(addr) = std::env::var("WEGENT_PUBLICATION_TEST_ADDR") {
         ensure!(addr.starts_with("127.0.0.1:"));
         ensure!(std::env::var("ATTACHMENT_S3_ENDPOINT")? == addr);
+        ensure!(
+            std::env::var("WEWORK_PLUGIN_PUBLICATION_GITLAB_API_URL")?
+                == format!("http://{addr}/api/v4")
+        );
         return super::isolated(verify).await;
     }
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -37,6 +41,13 @@ async fn submit_and_replay_plugin_publication() -> Result<()> {
             "submit_and_replay_plugin_publication",
         ])
         .env("WEGENT_PUBLICATION_TEST_ADDR", &address)
+        .env(
+            "WEWORK_PLUGIN_PUBLICATION_GITLAB_API_URL",
+            format!("http://{address}/api/v4"),
+        )
+        .env("WEWORK_PLUGIN_PUBLICATION_GITLAB_PROJECT_ID", "42")
+        .env("WEWORK_PLUGIN_PUBLICATION_GITLAB_TOKEN", "fixture")
+        .env("WEWORK_PLUGIN_PUBLICATION_GITLAB_MATERIALIZER_USER_ID", "1")
         .env("ATTACHMENT_S3_ENDPOINT", address)
         .env("ATTACHMENT_S3_USE_SSL", "false")
         .env("ATTACHMENT_S3_ACCESS_KEY", "fixture")
@@ -79,6 +90,11 @@ async fn objects(listener: TcpListener) -> Result<()> {
         let mut data = vec![0; size];
         stream.read_exact(&mut data).await?;
         let (status, body) = match verb {
+            "PUT" if path == "/api/v4/projects/42/merge_requests/17" => {
+                ensure!(serde_json::from_slice::<Value>(&data)? == json!({"state_event":"close"}));
+                (200, b"{}".to_vec())
+            }
+            "PUT" if path.starts_with("/api/v4/") => (503, vec![]),
             "PUT" => {
                 blobs.insert(path.to_owned(), data);
                 (200, vec![])
@@ -140,7 +156,7 @@ async fn verify(mysql: &brz_mysql::MysqlService) -> Result<()> {
     let serving = tokio::spawn(server.serve_until(async {
         let _ = stopped.await;
     }));
-    let result = api.publish().await;
+    let result = api.publish(mysql).await;
     let _ = stop.send(());
     serving.await??;
     result?;
@@ -221,7 +237,7 @@ impl Api {
         Ok(())
     }
 
-    async fn publish(&self) -> Result<()> {
+    async fn publish(&self, mysql: &brz_mysql::MysqlService) -> Result<()> {
         let bytes = package()?;
         let mut payload = json!({
             "slug":"publication-test", "requestedVersion":"1.0.0",
@@ -280,6 +296,60 @@ impl Api {
             .await?;
         ensure!(again["events"] == detail["events"]);
         self.upload(url, &bytes, 409).await?;
+        self.withdraw_and_revise(mysql, id, payload).await
+    }
+
+    async fn withdraw_and_revise(
+        &self,
+        mysql: &brz_mysql::MysqlService,
+        id: i64,
+        mut payload: Value,
+    ) -> Result<()> {
+        let withdraw = format!("{PATH}/{id}/withdraw");
+        let revisions = format!("{PATH}/{id}/revisions");
+        payload.as_object_mut().unwrap().remove("slug");
+        self.post(&revisions, "publisher", KEY, Some(&payload), 409)
+            .await?;
+        self.post(&withdraw, "stranger", KEY, None, 404).await?;
+        let set_mr = "UPDATE plugin_publication_revisions SET merge_request_iid=?,merge_request_status='opened' WHERE request_id=? AND revision=1";
+        mysql.execute(set_mr, (18, id)).await?;
+        self.post(&withdraw, "publisher", KEY, None, 502).await?;
+        mysql.execute(set_mr, (17, id)).await?;
+        let detail = self.post(&withdraw, "publisher", KEY, None, 200).await?;
+        ensure!(detail["gitlab"]["mergeRequestStatus"] == "closed");
+        ensure!(detail["status"] == "withdrawn" && detail["revision"]["status"] == "withdrawn");
+        ensure!(detail["actionEligibility"]["canCreateRevision"] == true);
+        ensure!(
+            self.post(&withdraw, "publisher", "withdraw-again", None, 200)
+                .await?["events"]
+                == detail["events"]
+        );
+
+        let invalid = self
+            .post(&revisions, "publisher", KEY, Some(&json!({})), 422)
+            .await?;
+        ensure!(invalid["errors"][0]["loc"] == json!(["body", "requestedVersion"]));
+        self.post(&revisions, "stranger", KEY, Some(&payload), 404)
+            .await?;
+        let ticket = self
+            .post(&revisions, "publisher", KEY, Some(&payload), 201)
+            .await?;
+        ensure!(ticket["revision"]["number"] == 2 && ticket["revision"]["status"] == "uploading");
+        ensure!(
+            ticket["uploadUrl"]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("{revisions}/2/artifact?token="))
+        );
+        payload["sourcePluginId"] = json!(-1);
+        ensure!(
+            self.post(&revisions, "publisher", KEY, Some(&payload), 201)
+                .await?
+                == ticket
+        );
+        ensure!(self.post(&withdraw, "publisher", KEY, None, 200).await? == detail);
+        self.post(&revisions, "publisher", "new-revision", Some(&payload), 409)
+            .await?;
         Ok(())
     }
 }

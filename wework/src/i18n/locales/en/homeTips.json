@@ -45,7 +45,7 @@
     {
       "id": "plugin",
       "module": "plugins",
-      "text": "Set Source to Built-in Plugins in the marketplace. The list and search results will show only plugins that come with Wework."
+      "text": "Click Plugins at the left end of the status bar and set Source to Built-in Plugins in the marketplace. The list and search results will show only plugins that come with Wework."
     },
     {
       "id": "skills",
@@ -320,7 +320,7 @@
     {
       "id": "notify",
       "module": "notifications",
-      "text": "Click the bell at the top right and choose Task updates to check progress or Collaboration to see project notifications."
+      "text": "Click the bell at the right end of the status bar and choose Task updates to check progress or Collaboration to see project notifications."
     },
     {
       "id": "rights",
@@ -385,7 +385,7 @@
     {
       "id": "channels",
       "module": "notifications",
-      "text": "Click the bell at the top right and open Notification settings to choose in-app, system or IM alerts for each category."
+      "text": "Click the bell at the right end of the status bar and open Notification settings to choose in-app, system or IM alerts for each category."
     },
     {
       "id": "timeZone",
@@ -411,6 +411,16 @@
       "id": "assistantDetailsSidebar",
       "module": "assistants",
       "text": "In the desktop Assistants sidebar, right-click an assistant and choose Assistant details to see its status and recent activity."
+    },
+    {
+      "id": "assistantTemplates",
+      "module": "assistants",
+      "text": "In Assistants, add an assistant manually and select Import from agent. Choose an agent you maintain or browse by project."
+    },
+    {
+      "id": "importAssistant",
+      "module": "assistants",
+      "text": "In Collaboration, create an agent and select Import assistant to reuse its instructions and available capabilities."
     },
     {
       "id": "assistantDevice",
@@ -825,7 +835,7 @@
     {
       "id": "connection",
       "module": "cloud",
-      "text": "Missing a device? Open Connection settings at the top right to check which cloud domain and account you’re using and how many devices are linked."
+      "text": "If a device is missing, check the username or email at the left end of the status bar. Then open Connection settings at the top right of Cloud work to check the cloud domain and device count."
     },
     {
       "id": "contrast",
@@ -1025,7 +1035,7 @@
     {
       "id": "online",
       "module": "cloud",
-      "text": "The Online list includes busy devices. Check a device’s status before assigning it a task to see whether it’s free."
+      "text": "Click the cloud beside Plugins on the left of the status bar to check other online devices, including busy ones. If this computer is your only device, choose Account and settings → My devices → Add device."
     },
     {
       "id": "delegate",
@@ -1278,6 +1288,11 @@
       "text": "In Needs my input on an issue, select an option, add details or type your own answer. Click View comment to see the original discussion."
     },
     {
+      "id": "modelQuota",
+      "module": "workbench",
+      "text": "Click the quota summary or icon just to the left of the bell in the lower-right corner to see remaining quota and reset times by period. Select Refresh for the latest figures."
+    },
+    {
       "id": "directWorkbenchSettings",
       "module": "settings",
       "text": "In a personal task, ask “Let three personal tasks run at once on this device.” The AI saves the setting and checks the result."
@@ -1393,14 +1408,19 @@
       "text": "In an assistant chat, select a sentence and choose Quote selection. The author and sentence appear above the composer so you can ask a follow-up."
     },
     {
+      "id": "sidebarMarkAllRead",
+      "module": "sidebar",
+      "text": "Right-click Task or Assistants in the sidebar and choose Mark all read. You stay on the same page and keep the other tab’s unread items."
+    },
+    {
       "id": "impersonateBotAccount",
       "module": "cloud",
-      "text": "Choose “Switch identity” in the bottom-left account menu, then click “Impersonate” next to a bot you own or maintain. Click “Return to my account” at the top when you’re done."
+      "text": "Click your username or email on the left of the status bar, choose “Switch identity”, then click “Impersonate” next to a bot you own or maintain. Click “Return to my account” at the top when you’re done."
     },
     {
       "id": "manageBotAccount",
       "module": "cloud",
-      "text": "Choose “Switch identity” in the bottom-left account menu and click “Manage” next to a bot. Owners and administrators can find a username to add a maintainer or transfer ownership."
+      "text": "Click your username or email on the left of the status bar, choose “Switch identity”, then click “Manage” next to a bot. Owners and administrators can find a username to add a maintainer or transfer ownership."
     },
     {
       "id": "inlineWebPreview",

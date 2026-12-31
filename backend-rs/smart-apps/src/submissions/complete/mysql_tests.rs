@@ -106,11 +106,21 @@ async fn verify_read_only_upgrade(db: &MysqlService) {
         .await
         .unwrap();
     assert_eq!(invalid, 1);
-    let head: String = db
-        .fetch_one("SELECT version_num FROM alembic_version", ())
-        .await
-        .unwrap();
-    assert_eq!(head, "f6b93ce284a1");
+    // Other branches may advance before the pending-version audit. Check
+    // every applied head at the exact point where the audit must stop.
+    let graph = wegent_database_migrations::graph::Graph::load().unwrap();
+    let start = std::collections::BTreeSet::from(["f6b93ce284a1".to_owned()]);
+    let mut applied = graph.ancestors(&start).unwrap();
+    for revision in graph.upgrade(&start, &graph.head).unwrap() {
+        if revision.revision == "ab581e36f7c2" {
+            break;
+        }
+        applied.insert(revision.revision.clone());
+    }
+    assert_eq!(
+        wegent_database_migrations::current(db).await.unwrap(),
+        graph.frontier(&applied).unwrap()
+    );
     assert_eq!(pending_index_columns(db).await, 0);
     db.execute(
         "DELETE FROM smart_app_releases WHERE smart_app_id=44 AND version='invalid'",
@@ -237,10 +247,49 @@ async fn verify(writer_url: String, reader_url: String) {
     verify_interleaved_sharing(&state, &writer).await;
     verify_version_checks(&state).await;
     verify_access(&state, &writer).await;
+    verify_cancellation(&state, &writer).await;
     state.mysql.close().await;
     verify_index_ownership(&writer).await;
     writer.close().await;
     reader.close().await;
+}
+
+async fn verify_cancellation(state: &SmartAppsState, writer: &MysqlService) {
+    use crate::submissions::cancel::cancel;
+    for status in ["uploading", "scanning"] {
+        let id = writer.execute(
+            "INSERT INTO smart_app_submissions (smart_app_id, owner_user_id, version, status, created_at)
+             VALUES (42, 7, '2.0.0', ?, '2026-12-30 12:34:56.123456')",
+            (status,),
+        ).await.unwrap().last_insert_id;
+        let path = id.to_string();
+        let mut other = owner();
+        other.0.id = 8;
+        let denied = cancel(state, other, &path).await.unwrap_err();
+        assert_eq!(denied.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            denied.body_json()["detail"],
+            "Smart app submission not found"
+        );
+
+        let response = cancel(state, owner(), &path)
+            .await
+            .map_err(|e| e.status())
+            .unwrap();
+        assert_eq!(
+            response,
+            json!({
+                "id": id, "smartAppId": 42, "version": "2.0.0", "status": "cancelled",
+                "error": "", "createdAt": "2026-12-30T12:34:56.123456"
+            })
+        );
+        let repeated = cancel(state, owner(), &path).await.unwrap_err();
+        assert_eq!(repeated.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            repeated.body_json()["detail"],
+            "Submission cannot be cancelled"
+        );
+    }
 }
 
 fn request(version: &str) -> Value {

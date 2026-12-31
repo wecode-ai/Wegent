@@ -14,7 +14,6 @@ import {
 import { WorkbenchLauncher } from '@/features/workspace-tabs/WorkbenchLauncher'
 import { PendingPreview } from '@/features/notifications/PendingPreview'
 import { INTERACTIONS_TAB_ID } from '@/features/notifications/RuntimeInteractionsContext'
-import { NotificationCenter } from '@/features/notifications/NotificationCenter'
 import { cn } from '@/lib/utils'
 import { isDesktopRuntime, isElectronRuntime } from '@/lib/runtime-environment'
 import { getPlatform } from '@/lib/platform'
@@ -247,25 +246,11 @@ function WorkspaceTitlebar({
               className="electron-titlebar-interactive-region pointer-events-auto flex h-full shrink-0 items-center justify-end gap-1 empty:hidden"
             />
           )}
-          <div
-            data-testid="titlebar-notifications"
-            className={cn(
-              'electron-titlebar-interactive-region flex h-full shrink-0 items-center justify-center',
-              unified && 'ml-1 h-5 border-l border-border pl-1 md:gap-1'
-            )}
-          >
-            <NotificationCenter />
-          </div>
           {isDesktop && (
-            <div
-              data-testid="titlebar-feedback"
-              className="electron-titlebar-interactive-region pointer-events-auto flex h-full shrink-0 items-center justify-center gap-1 empty:hidden"
-            >
-              <DshMenuActions
-                location="titlebar.actions"
-                buttonClassName={PANE_HEADER_BUTTON_CLASS}
-              />
-            </div>
+            <DshMenuActions
+              location="titlebar.actions"
+              buttonClassName={PANE_HEADER_BUTTON_CLASS}
+            />
           )}
         </div>
         {frameControls}

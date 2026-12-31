@@ -14,6 +14,7 @@ import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createCollaborationTranslator } from '../i18n'
+import { ToolInteractionServicesProvider } from './ToolInteractionServices'
 import { ConversationTranslationProvider } from './ConversationTranslation'
 import { AssistantMessage, BatchedAssistantMessageContext } from './AssistantMessage'
 import { browserMarkdownServices } from '../markdown/MarkdownServices'
@@ -386,10 +387,24 @@ describe('processing clock render isolation', () => {
     expect(writeOffset).toHaveBeenCalledTimes(1)
     expect(viewport.scrollTop).toBe(400)
 
+    const toggle = (id: string) =>
+      viewport.querySelector<HTMLButtonElement>(
+        `[data-processing-block-id="${id}"] [data-tool-detail-toggle]`
+      )!
+    act(() => toggle(first.id).click())
+    act(() => toggle(third.id).click())
+    act(() => toggle(first.id).click())
+    expect(viewport.style.maxHeight).toBe('none')
     render(<ToolBlocksDisplay blocks={[first]} isStreaming />)
+    expect(viewport.style.maxHeight).toBe('7rem')
+    act(() => vi.advanceTimersToNextFrame())
+    expect(writeOffset).toHaveBeenCalledTimes(2)
+
+    writeOffset.mockClear()
+    render(<ToolBlocksDisplay blocks={[first, second]} isStreaming />)
     render(null)
     act(() => vi.advanceTimersToNextFrame())
-    expect(writeOffset).toHaveBeenCalledTimes(1)
+    expect(writeOffset).not.toHaveBeenCalled()
   })
 
   it('keeps completed tool rows stable while reasoning streams into the live preview', () => {
@@ -403,14 +418,19 @@ describe('processing clock render isolation', () => {
       status: 'streaming' as const,
       createdAt: Date.now(),
     }
-    render(
-      <ToolBlocksDisplay
-        blocks={[command, reasoning]}
-        isStreaming
-        showInterToolThinking
-        thinkingContent={reasoning.content}
-      />
-    )
+    function update(thinking: typeof reasoning) {
+      render(
+        <ToolInteractionServicesProvider value={{ onOutputAction: vi.fn() }}>
+          <ToolBlocksDisplay
+            blocks={[command, thinking]}
+            isStreaming
+            showInterToolThinking
+            thinkingContent={thinking.content}
+          />
+        </ToolInteractionServicesProvider>
+      )
+    }
+    update(reasoning)
     const preview = container.querySelector('[data-testid="processing-live-preview"]')
     const toggle = preview?.querySelector<HTMLButtonElement>('[data-tool-detail-toggle]')
     expect(toggle).toBeTruthy()
@@ -419,14 +439,7 @@ describe('processing clock render isolation', () => {
     label.mockClear()
 
     const nextReasoning = { ...reasoning, content: 'Checking the workspace and tests' }
-    render(
-      <ToolBlocksDisplay
-        blocks={[command, nextReasoning]}
-        isStreaming
-        showInterToolThinking
-        thinkingContent={nextReasoning.content}
-      />
-    )
+    update(nextReasoning)
 
     expect(label.mock.calls.filter(([block]) => block === command)).toHaveLength(0)
     expect(preview?.querySelector('[data-tool-detail-toggle]')).toBe(toggle)

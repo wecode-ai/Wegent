@@ -177,7 +177,10 @@ export async function verifyProjectFieldFocus(
   fieldId,
   { includeParent = false, scope = '', previousButtonId, nextButtonPattern = [] } = {}
 ) {
-  const nextPatterns = [nextButtonPattern].flat()
+  const steps = [nextButtonPattern]
+    .flat()
+    .map(step => (step instanceof RegExp ? { pattern: step } : step))
+  const nextPatterns = steps.map(step => step.pattern)
   const field = `${scope} [data-testid="${fieldId}"]`.trim()
   await control.command('waitFor', field, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
   await control.command('scrollIntoView', field)
@@ -261,8 +264,8 @@ export async function verifyProjectFieldFocus(
       assert.ok(keyboard.activeFocusVisible, `Native Tab must visibly focus ${fieldId}`)
       assert.equal(keyboard.modality, 'keyboard')
       assert.equal(count(keyboard, away), 1, `Keyboard focus must be visible once on ${fieldId}`)
-      for (const pattern of nextPatterns) {
-        await control.command('nativePress', ':focus', { key: 'Tab' })
+      for (const { pattern, from = ':focus', key = 'Tab' } of steps) {
+        await control.command('nativePress', from, { key })
         const next = await readPaint()
         assert.match(next.id, pattern)
         assert.ok(next.activeFocusVisible, `Native Tab must visibly focus ${next.id}`)

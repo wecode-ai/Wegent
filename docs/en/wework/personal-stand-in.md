@@ -94,11 +94,11 @@ If the execution device is offline or denies access from this device, open **Man
 
 Open **Left sidebar → Assistants**, then select an assistant. Your messages appear in blue bubbles on the right. Assistant replies appear in gray bubbles on the left. Summaries of answered ordinary questions are hidden once the assistant replies. While native subagents work in the background, send another message in the same main conversation without cancelling the children or waiting in the ordinary task queue. Failed sends retain their content and attachments. Private Codex chats you initiate here default to **Full access**, the same as ordinary tasks. Codex reviews risky commands by default. Resolve pending questions and permission requests through their original cards. Chat messages never substitute for authorization. Independently tracked tasks are reserved for work that actually needs a separate conversation, workspace or lifecycle, not merely to keep chat available. On desktop, use the **Open right panel** button in the title bar to open the sidebar and select **Browser** or another available tool.
 
-The desktop prompt above the composer offers **Notification settings**, **Don't show again**, and **Dismiss for now**. Notification settings opens the OS notification settings on macOS and Windows and the bell's unified Wework settings. Allow OS notifications and check the system channel under **Stand-in alerts**. On Linux, enable notifications manually in your desktop environment. Opening settings does not establish that permission was granted. Temporary dismissal lasts for the app session; permanent dismissal is account-scoped on this device and hides only the prompt, without disabling notifications. You can always use **Top-right bell → Notification settings → Stand-in alerts**.
+The desktop prompt above the composer offers **Notification settings**, **Don't show again**, and **Dismiss for now**. Notification settings opens the OS notification settings on macOS and Windows and the bell's unified Wework settings. Allow OS notifications and check the system channel under **Stand-in alerts**. On Linux, enable notifications manually in your desktop environment. Opening settings does not establish that permission was granted. Temporary dismissal lasts for the app session; permanent dismissal is account-scoped on this device and hides only the prompt, without disabling notifications. You can always use **Status bar → Bell → Notification settings → Stand-in alerts**.
 
 The number beside **Assistants** in the sidebar counts unread messages in your current direct chats with assistants. It excludes previous sessions and separate collaboration chats. Open **Assistants** to see a gray count badge next to each assistant with unread messages. Both the tab and the list show **99+** for counts above 99. When a count changes, screen readers can announce the assistant’s name and the full count. Viewing a conversation in the foreground clears only that assistant’s count. Background and hidden windows leave messages unread.
 
-To find assistant notifications from collaboration chats, open **Title bar bell → Stand-in alerts**.
+To find assistant notifications from collaboration chats, open **Status bar → Bell → Stand-in alerts**.
 
 A completed stand-in turn generates at most one desktop notification showing its final reply. Primary notifications use the title **My assistants** and open the corresponding device, account and identity conversation. Accounts do not share counts. Messages remain in the conversation and notification center even when OS delivery is blocked.
 
@@ -199,6 +199,24 @@ Initial binding discovery shows a loading state, never a premature account-misma
 Open **Assistants** in the sidebar to delegate work, ask follow-up questions, or draft a new assistant with AI. The sidebar lists the default assistant and any assistants you added for switching. The default assistant’s conversation and individual work executions are stored separately. Switching back to the default assistant restores its conversation.
 
 The **default assistant** can coordinate and delegate work. Select **+** (Add assistant) next to **Personal assistants** to show creation templates for DingTalk support, development and personal knowledge, plus **Start from scratch**. Choose a template to fill the default assistant’s composer, edit and send the request, then confirm the configuration proposal in chat. Close the chooser to return to the conversation. To enter the name and **Responsibilities** yourself, select **Create manually** in the upper right of the template area to open the form in a drawer, then select **Add assistant** in the form to save. Each assistant has its own conversation. You can talk to it directly or ask the default assistant to delegate work to it. The details popover shows name, intake status, issues that need attention, device and recent activity, without an avatar or outputs section. **Recent activity** shows work threads and execution timestamps, newest first. The popover previews the three latest records with status icons. Choose **View all activity** to open the full list. Click **Schedule** in the right pane header to view or edit events. Work opens as a read-only preview with **Open conversation in workspace** at the bottom.
+
+<a id="assistant-from-agent"></a>
+
+## Add an assistant from an agent
+
+1. Open **Assistants** in the sidebar and select **+** beside **Personal assistants**. If you see templates, select **Create manually** in the upper right.
+2. Select **Import from agent → Choose an agent**. Under **I maintain**, search for a local or cloud agent and select it. You can do this even if you have no projects. To browse project members, select a project under **Browse by project**, then choose an agent or select **Back to all sources**.
+3. Review the name and **Responsibilities**. Expand **Skills and plugins** and clear any items you want to exclude. To pick a different agent, select **Change source**. If you have a draft, confirm **Replace name and instructions** to apply the new source.
+4. Select **Add assistant**. The sidebar selects the new assistant and its conversation opens. This private copy leaves the original agent unchanged and excludes conversations, memory, connections and permissions.
+
+Two shortcuts open the prefilled form so you can start at step 3.
+
+- Under **Collaboration → Agents → I maintain**, select **… → Copy to my assistants** on the card. If you can only delegate work or maintain a shared profile without reading its original definition, the card omits this action.
+- Open **Collaboration → Projects**, select a project, then open **Project settings → Project members**. Select **More → Copy to my assistants** on the agent row. This requires an active, non-external agent you can use and edit.
+
+An assistant can import a single-bot definition. If it fails to load, check your access and connection, then select **Check again** or **Change source**. The form lists and skips skills and plugins that are missing, unauthorized or unmatched in the target environment. Use **Manage plugins** to install plugins, obtain any necessary access and select **Check again**. If the available capabilities change when you switch devices, check again and reapply the template before saving.
+
+To reuse your assistant’s setup with colleagues, see [Create an agent from an assistant](./projects.md#agent-from-assistant).
 
 <a id="instance-binding-and-stopping"></a>
 
@@ -476,7 +494,7 @@ Operation approvals appear in **Needs your input** and link to the original conv
 
 ## Shared human decisions
 
-Structured questions from stand-ins and ordinary tasks share one pending request. While the app is in the foreground, expand the reminder in the upper right to answer simple questions. With the sidebar expanded, a source icon and a summary of one pending item appear beside the upper-left sidebar toggle. Hover to see its source. Click the preview or select **Needs your input** from the bell to see the original task or issue in **Pending**. The space beside the toggle stays clear when the queue is empty or **Pending** is open. Work lists and notification entries no longer contain independent reply forms.
+Structured questions from stand-ins and ordinary tasks share one pending request. While the app is in the foreground, expand the reminder in the upper right to answer simple questions. With the sidebar expanded, a source icon and a summary of one pending item appear beside the upper-left sidebar toggle. Hover to see its source. Click the preview or select **Status bar → Bell → Needs your input** to see the original task or issue in **Pending**. The space beside the toggle stays clear when the queue is empty or **Pending** is open. Work lists and notification entries no longer contain independent reply forms.
 
 The detail header shows the selected notification’s original question and entity name, keeping the question readable when narrow windows hide the list. Needs your input hosts the original entity: tasks navigate to the selected question's original conversation turn and show its native input card. Issues use the native execution and message IDs to focus the AI message that raised the question and its context, rather than the thread's initial comment. Opening a notification preserves the reading position; clicking Reply focuses the composer. Context, questions, forms, approvals, and authorization use the original interface and handlers. The inbox does not extract or summarize conversation content or create another reply form.
 
@@ -484,7 +502,7 @@ The container header's **Open in original view** action opens the owning task or
 
 Opening an original task restores its title, model, and workspace so you can continue the conversation, even when the task is absent from the sidebar. Opening it preserves the sidebar's existing visibility rules.
 
-Background delivery follows the notification channel settings. Eligible simple asynchronous questions support text replies through system notifications. Manage channels in the title-bar bell's settings; the account area no longer has a separate global IM notification menu. System delivery also depends on operating-system permissions and notification settings.
+Background delivery follows the notification channel settings. Eligible simple asynchronous questions support text replies through system notifications. Manage channels under **Status bar → Bell → Notification settings**. System delivery also depends on operating-system permissions and notification settings.
 
 Reading a notification, dismissing a reminder, or marking it read does not resolve a request. Accepted replies or an already resolved original question move it into history; failed sends retain the draft. Offline devices retain last-known questions and drafts, with replies enabled only after reconnecting and revalidating. Execution approvals, connector login, and complex forms remain in their original context; ordinary business answers never grant operation permissions. Issue answers persist in the owning comment thread before continuing its execution.
 

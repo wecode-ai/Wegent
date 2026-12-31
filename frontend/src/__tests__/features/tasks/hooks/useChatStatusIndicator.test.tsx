@@ -6,7 +6,7 @@ import '@testing-library/jest-dom'
 import { act, render, screen } from '@testing-library/react'
 
 import { useChatStatusIndicator } from '@/features/tasks/hooks/useChatStatusIndicator'
-import type { ChatStatusUpdatedPayload } from '@/types/socket'
+import type { ChatStatusUpdatedPayload, ContextMetricsSnapshot } from '@/types/socket'
 
 const registerChatHandlers = jest.fn()
 const useUser = jest.fn()
@@ -35,6 +35,41 @@ jest.mock('@/features/common/UserContext', () => ({
 jest.mock('@/features/tasks/session/TaskSession', () => ({
   useOptionalTaskSession: () => useOptionalTaskSession(),
 }))
+
+function metrics(overrides: Partial<ContextMetricsSnapshot> = {}): ContextMetricsSnapshot {
+  return {
+    context_window: 262144,
+    reserved_output_tokens: 96000,
+    available_input_tokens: 166144,
+    used_input_tokens: 113167,
+    remaining_input_tokens: 52977,
+    remaining_percent: 31,
+    display_remaining_tokens: 148977,
+    display_remaining_percent: 57,
+    trigger_limit: 149529,
+    target_limit: 116300,
+    is_over_trigger: false,
+    ...overrides,
+  }
+}
+
+function firstMessage() {
+  return {
+    id: 'm1',
+    type: 'ai',
+    subtaskId: 41,
+    timestamp: 100,
+    result: {
+      context_metrics: metrics({
+        used_input_tokens: 50000,
+        remaining_input_tokens: 116144,
+        remaining_percent: 70,
+        display_remaining_tokens: 212144,
+        display_remaining_percent: 81,
+      }),
+    },
+  }
+}
 
 function Harness() {
   const status = useChatStatusIndicator()
@@ -70,7 +105,7 @@ describe('useChatStatusIndicator', () => {
     })
   })
 
-  test('formats the latest snapshot for the current task', () => {
+  test('formats the latest snapshot for the caller to render for the current task', () => {
     render(<Harness />)
 
     act(() => {
@@ -78,49 +113,7 @@ describe('useChatStatusIndicator', () => {
         task_id: 12,
         subtask_id: 88,
         phase: 'tool_end',
-        context_metrics: {
-          context_window: 262144,
-          reserved_output_tokens: 96000,
-          available_input_tokens: 166144,
-          used_input_tokens: 113167,
-          remaining_input_tokens: 52977,
-          remaining_percent: 31,
-          display_remaining_tokens: 148977,
-          display_remaining_percent: 57,
-          trigger_limit: 149529,
-          target_limit: 116300,
-          is_over_trigger: false,
-        },
-      })
-    })
-
-    expect(screen.getByTestId('enabled')).toHaveTextContent('true')
-    expect(screen.getByTestId('task-id')).toHaveTextContent('12')
-    expect(screen.getByTestId('percent')).toHaveTextContent('57')
-    expect(screen.getByTestId('compacting')).toHaveTextContent('false')
-  })
-
-  test('keeps the formatted snapshot even when rendering is delegated to the caller', () => {
-    render(<Harness />)
-
-    act(() => {
-      registeredHandlers.onChatStatusUpdated?.({
-        task_id: 12,
-        subtask_id: 88,
-        phase: 'tool_end',
-        context_metrics: {
-          context_window: 262144,
-          reserved_output_tokens: 96000,
-          available_input_tokens: 166144,
-          used_input_tokens: 113167,
-          remaining_input_tokens: 52977,
-          remaining_percent: 31,
-          display_remaining_tokens: 148977,
-          display_remaining_percent: 57,
-          trigger_limit: 149529,
-          target_limit: 116300,
-          is_over_trigger: false,
-        },
+        context_metrics: metrics(),
       })
     })
 
@@ -132,30 +125,7 @@ describe('useChatStatusIndicator', () => {
 
   test('falls back to persisted snapshot from latest AI message before any live event arrives', () => {
     const messages = new Map<string, unknown>([
-      [
-        'm1',
-        {
-          id: 'm1',
-          type: 'ai',
-          subtaskId: 41,
-          timestamp: 100,
-          result: {
-            context_metrics: {
-              context_window: 262144,
-              reserved_output_tokens: 96000,
-              available_input_tokens: 166144,
-              used_input_tokens: 50000,
-              remaining_input_tokens: 116144,
-              remaining_percent: 70,
-              display_remaining_tokens: 212144,
-              display_remaining_percent: 81,
-              trigger_limit: 149529,
-              target_limit: 116300,
-              is_over_trigger: false,
-            },
-          },
-        },
-      ],
+      ['m1', firstMessage()],
       [
         'm2',
         {
@@ -164,19 +134,7 @@ describe('useChatStatusIndicator', () => {
           subtaskId: 42,
           timestamp: 200,
           result: {
-            context_metrics: {
-              context_window: 262144,
-              reserved_output_tokens: 96000,
-              available_input_tokens: 166144,
-              used_input_tokens: 113167,
-              remaining_input_tokens: 52977,
-              remaining_percent: 31,
-              display_remaining_tokens: 148977,
-              display_remaining_percent: 42,
-              trigger_limit: 149529,
-              target_limit: 116300,
-              is_over_trigger: false,
-            },
+            context_metrics: metrics({ display_remaining_percent: 42 }),
           },
         },
       ],
@@ -195,32 +153,7 @@ describe('useChatStatusIndicator', () => {
   })
 
   test('live event overrides the persisted fallback', () => {
-    const messages = new Map<string, unknown>([
-      [
-        'm1',
-        {
-          id: 'm1',
-          type: 'ai',
-          subtaskId: 41,
-          timestamp: 100,
-          result: {
-            context_metrics: {
-              context_window: 262144,
-              reserved_output_tokens: 96000,
-              available_input_tokens: 166144,
-              used_input_tokens: 50000,
-              remaining_input_tokens: 116144,
-              remaining_percent: 70,
-              display_remaining_tokens: 212144,
-              display_remaining_percent: 81,
-              trigger_limit: 149529,
-              target_limit: 116300,
-              is_over_trigger: false,
-            },
-          },
-        },
-      ],
-    ])
+    const messages = new Map<string, unknown>([['m1', firstMessage()]])
     useOptionalTaskSession.mockReturnValue({
       currentTaskId: 12,
       selectedTask: { id: 12 },
@@ -236,19 +169,7 @@ describe('useChatStatusIndicator', () => {
         task_id: 12,
         subtask_id: 88,
         phase: 'tool_end',
-        context_metrics: {
-          context_window: 262144,
-          reserved_output_tokens: 96000,
-          available_input_tokens: 166144,
-          used_input_tokens: 113167,
-          remaining_input_tokens: 52977,
-          remaining_percent: 31,
-          display_remaining_tokens: 148977,
-          display_remaining_percent: 25,
-          trigger_limit: 149529,
-          target_limit: 116300,
-          is_over_trigger: false,
-        },
+        context_metrics: metrics({ display_remaining_percent: 25 }),
       })
     })
 
@@ -264,19 +185,14 @@ describe('useChatStatusIndicator', () => {
         task_id: 12,
         subtask_id: 88,
         phase: 'summary_compact',
-        context_metrics: {
-          context_window: 262144,
-          reserved_output_tokens: 96000,
-          available_input_tokens: 166144,
+        context_metrics: metrics({
           used_input_tokens: 149700,
           remaining_input_tokens: 16444,
           remaining_percent: 9,
           display_remaining_tokens: 112444,
           display_remaining_percent: 43,
-          trigger_limit: 149529,
-          target_limit: 116300,
           is_over_trigger: true,
-        },
+        }),
         context_compaction: {
           type: 'summary_compact',
           status: 'started',

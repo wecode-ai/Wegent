@@ -7,7 +7,6 @@ import { Button } from '@wegent/collaboration/markdown/Button'
 import { useTranslation } from '@/hooks/useTranslation'
 import {
   matchesProviderDevice,
-  notifyProviderModelsChanged,
   providerArguments,
   publishProviderChange,
 } from '@/features/model-settings/localModelSettings'
@@ -30,11 +29,6 @@ interface SetupProps {
   menu: WorkbenchHarnessSelectorProps & { closeParent(): void }
   onBack(): void
   onChoose(tool: ConversationExecutionTool): void
-}
-
-function notifyConnected(deviceId: string) {
-  publishProviderChange({ deviceId })
-  notifyProviderModelsChanged(deviceId)
 }
 
 async function connectTool(deviceId: string | null | undefined, input: ManagedProviderSaveInput) {
@@ -64,7 +58,7 @@ async function connectTool(deviceId: string | null | undefined, input: ManagedPr
           : 'workbench.conversation_provider_probe_failed',
     } as const
   }
-  notifyConnected(local)
+  publishProviderChange({ deviceId: local, providerKind: tool.kind })
   return { id: getRuntimeProvider(tool.runtime).modelPolicy.resolveToolIdForInstance(tool) }
 }
 

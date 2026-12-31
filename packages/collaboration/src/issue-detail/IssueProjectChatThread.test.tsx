@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setupEditorTestRoot } from "../test/setupEditorTestRoot";
+import { describe, expect, it, vi } from "vitest";
 import type { ProjectChatClient, ProjectChatMessage } from "@wegent/chat-core";
 import { createCollaborationTranslator } from "../i18n";
 import {
@@ -40,40 +40,10 @@ const message: ProjectChatMessage = {
 };
 
 describe("shared Issue threads", () => {
-  let root: Root;
-  let container: HTMLDivElement;
-  beforeEach(() => {
-    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-    // jsdom has no text-range geometry; ProseMirror reads it when restoring selection.
-    Object.defineProperty(Range.prototype, "getClientRects", {
-      configurable: true,
-      value: () => [],
-    });
-    Object.defineProperty(Range.prototype, "getBoundingClientRect", {
-      configurable: true,
-      value: () => new DOMRect(),
-    });
-    vi.stubGlobal("requestAnimationFrame", () => 0);
-    vi.stubGlobal("cancelAnimationFrame", () => {});
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        disconnect() {}
-      },
-    );
-    container = document.createElement("div");
-    document.body.append(container);
-    root = createRoot(container);
-  });
-  afterEach(() => {
-    act(() => root.unmount());
-    container.remove();
-    vi.unstubAllGlobals();
-  });
+  const view = setupEditorTestRoot();
 
   it('preserves focus on the assignment control when a question changes groups', () => {
-    const render = (recipient: number | null) => act(() => root.render(
+    const render = (recipient: number | null) => view.renderSync(
       <IssueQuestions locale="en" viewerId={7} onAnswer={vi.fn()} onLocate={vi.fn()}
         renderAssignment={() => <button>Assign</button>}
         requests={[{
@@ -82,13 +52,13 @@ describe("shared Issue threads", () => {
           question: 'Choose a scope', recipient_user_id: recipient, recipient_name: null,
           blocks_progress: true, status: 'pending', version: 1,
           created_at: message.createdAt, updated_at: message.createdAt,
-        }]} />
-    ))
+        }]} />,
+    )
     render(null)
-    const control = Array.from(container.querySelectorAll('button')).find(el => el.textContent === 'Assign')!
+    const control = Array.from(view.container.querySelectorAll('button')).find(el => el.textContent === 'Assign')!
     control.focus()
     render(7)
-    expect(container.textContent).toContain('Needs my input')
+    expect(view.container.textContent).toContain('Needs my input')
     expect(document.activeElement).toBe(control)
     render(9)
     expect(document.activeElement).toBe(control)
@@ -103,26 +73,28 @@ describe("shared Issue threads", () => {
       created_at: message.createdAt, status: 'pending', version: 1,
     }
     const answer = vi.fn(async () => {})
-    act(() => root.render(<IssueQuestions requests={[question]} locale="en"
-      onAnswer={answer} onLocate={() => {}} />))
+    view.renderSync(
+      <IssueQuestions requests={[question]} locale="en"
+        onAnswer={answer} onLocate={() => {}} />,
+    )
     const click = (id: string) => act(() =>
-      container.querySelector<HTMLButtonElement>('[data-testid="' + id + '"]')!.click())
-    const context = container.querySelector('[data-testid="issue-question-context-q"]')!
+      view.container.querySelector<HTMLButtonElement>('[data-testid="' + id + '"]')!.click())
+    const context = view.container.querySelector('[data-testid="issue-question-context-q"]')!
     expect(context.getAttribute('aria-expanded')).toBe('false')
-    expect(container.querySelector('legend')!.textContent).toContain('What to test?')
+    expect(view.container.querySelector('legend')!.textContent).toContain('What to test?')
     click('issue-question-context-q')
     expect(context.getAttribute('aria-expanded')).toBe('true')
-    expect(container.textContent).toContain('Technical plan')
+    expect(view.container.textContent).toContain('Technical plan')
     click('request-user-input-option-q-0')
     click('request-user-input-option-q-1')
-    const input = container.querySelector('textarea')!
+    const input = view.container.querySelector('textarea')!
     act(() => {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, 'Staging only')
       input.dispatchEvent(new Event('input', { bubbles: true }))
     })
     click('issue-question-toggle-q')
     click('issue-question-toggle-q')
-    const submit = container.querySelector<HTMLButtonElement>('[data-testid="request-user-input-submit-button"]')!
+    const submit = view.container.querySelector<HTMLButtonElement>('[data-testid="request-user-input-submit-button"]')!
     await act(async () => {
       submit.click()
       submit.click()
@@ -140,27 +112,25 @@ describe("shared Issue threads", () => {
   ])(
     "shows the actual manager execution state %s without a planning spinner",
     (status, label) => {
-      act(() =>
-        root.render(
-          <IssueChatMessage
-            message={message}
-            compact
-            plain
-            agentRole="manager"
-            executionStatus={status}
-            translate={translate}
-            onStopExecution={() => {}}
-            onOpenAttachment={() => {}}
-            onOpenUrl={() => {}}
-          />,
-        ),
+      view.renderSync(
+        <IssueChatMessage
+          message={message}
+          compact
+          plain
+          agentRole="manager"
+          executionStatus={status}
+          translate={translate}
+          onStopExecution={() => {}}
+          onOpenAttachment={() => {}}
+          onOpenUrl={() => {}}
+        />,
       );
-      expect(container.textContent).toContain(label);
-      expect(container.textContent).not.toContain("正在规划任务");
-      expect(container.querySelector(".animate-spin")).toBeNull();
+      expect(view.container.textContent).toContain(label);
+      expect(view.container.textContent).not.toContain("正在规划任务");
+      expect(view.container.querySelector(".animate-spin")).toBeNull();
       expect(
         Boolean(
-          container.querySelector(
+          view.container.querySelector(
             '[data-testid="cloud-task-manager-cancel-root"]',
           ),
         ),
@@ -179,21 +149,19 @@ describe("shared Issue threads", () => {
         content: "",
         metadata: { public_execution_reply: "Published Issue result" },
       };
-      act(() =>
-        root.render(
-          <IssueProjectChatThread
-            thread={{ root: reply, replies: [] }}
-            canComment={false}
-            send={vi.fn()}
-            translate={translate}
-            executionsById={new Map()}
-            requireNativeHistoryGrant
-            onOpenExecution={open}
-          />,
-        ),
+      view.renderSync(
+        <IssueProjectChatThread
+          thread={{ root: reply, replies: [] }}
+          canComment={false}
+          send={vi.fn()}
+          translate={translate}
+          executionsById={new Map()}
+          requireNativeHistoryGrant
+          onOpenExecution={open}
+        />,
       );
-      expect(container.textContent).toContain("Published Issue result");
-      const badge = container.querySelector<HTMLButtonElement>(
+      expect(view.container.textContent).toContain("Published Issue result");
+      const badge = view.container.querySelector<HTMLButtonElement>(
         '[data-testid="cloud-task-activity-execution-badge-root"]',
       )!;
       expect(badge.disabled).toBe(traceState === "restricted");
@@ -213,7 +181,7 @@ describe("shared Issue threads", () => {
       content: 'Response',
     }
     const render = (items: ProjectChatMessage[]) =>
-      act(() => root.render(
+      view.renderSync(
         <>
           {issueDiscussionCards(items, '').cards.map(thread => (
             <IssueActivityThread
@@ -222,12 +190,12 @@ describe("shared Issue threads", () => {
               renderMessage={entry => <span>{entry.content}</span>}
             />
           ))}
-        </>
-      ))
+        </>,
+      )
     render([reply, parent])
-    const response = () => container.querySelector('[data-testid="cloud-task-activity-card-reply"]')
+    const response = () => view.container.querySelector('[data-testid="cloud-task-activity-card-reply"]')
     expect(response()?.querySelector('blockquote')?.textContent).toContain('Original comment')
-    expect(container.querySelector('[data-testid="cloud-task-activity-card-root"]')?.textContent).not.toContain('Response')
+    expect(view.container.querySelector('[data-testid="cloud-task-activity-card-root"]')?.textContent).not.toContain('Response')
     render([reply])
     expect(response()?.textContent).toBe('Response')
     expect(response()?.querySelector('blockquote')).toBeNull()
@@ -327,23 +295,21 @@ describe("shared Issue threads", () => {
     expect(groupIssueActivityThreads([discussion, execution])).toEqual([
       { root: discussion, replies: [execution] },
     ]);
-    act(() =>
-      root.render(
-        <>
-          {groupIssueTimelineThreads([discussion, execution]).map((thread) => (
-            <IssueProjectChatThread
-              key={thread.root.messageId}
-              thread={thread}
-              canComment={false}
-              send={vi.fn()}
-              translate={translate}
-              executionsById={new Map()}
-            />
-          ))}
-        </>,
-      ),
+    view.renderSync(
+      <>
+        {groupIssueTimelineThreads([discussion, execution]).map((thread) => (
+          <IssueProjectChatThread
+            key={thread.root.messageId}
+            thread={thread}
+            canComment={false}
+            send={vi.fn()}
+            translate={translate}
+            executionsById={new Map()}
+          />
+        ))}
+      </>,
     );
-    const discussionCard = container.querySelector(
+    const discussionCard = view.container.querySelector(
       '[data-testid="collaboration-chat-card-discussion"]',
     )!;
     expect(
@@ -353,7 +319,7 @@ describe("shared Issue threads", () => {
     ).toBeNull();
     expect(discussionCard.querySelector(".task-detail-run-events")).toBeNull();
     expect(
-      container.querySelectorAll(
+      view.container.querySelectorAll(
         '[data-testid="collaboration-chat-message-execution"]',
       ),
     ).toHaveLength(1);
@@ -396,7 +362,7 @@ describe("shared Issue threads", () => {
     };
     const open = vi.fn()
     const show = (messages: ProjectChatMessage[]) =>
-      act(() => root.render(
+      view.renderSync(
         <IssueProjectChatThread
           thread={groupIssueTimelineThreads(messages)[0]}
           canComment={false}
@@ -405,11 +371,11 @@ describe("shared Issue threads", () => {
           executionsById={new Map()}
           requireNativeHistoryGrant
           onOpenExecution={open}
-        />
-      ))
+        />,
+      )
     show([start])
-    expect(container.textContent).toContain('状态待核实')
-    expect(container.textContent).not.toContain('已完成')
+    expect(view.container.textContent).toContain('状态待核实')
+    expect(view.container.textContent).not.toContain('已完成')
     const threads = groupIssueTimelineThreads([result, start, execution]);
     expect(threads).toHaveLength(1);
     expect(threads[0].root).toMatchObject({
@@ -457,16 +423,16 @@ describe("shared Issue threads", () => {
     }
     expect(issueDiscussionCards([done], '').executions.map(card => card.root.status)).toEqual(['completed'])
     show([done])
-    expect(container.textContent).toContain('已完成')
+    expect(view.container.textContent).toContain('已完成')
     show([turn(start, 'running'), execution])
-    expect(container.textContent).toContain('执行中')
+    expect(view.container.textContent).toContain('执行中')
     show([result, start, execution])
-    expect(container.textContent).toContain('已完成')
-    expect(container.textContent).not.toContain('状态待核实')
-    const badge = container.querySelector<HTMLButtonElement>(
+    expect(view.container.textContent).toContain('已完成')
+    expect(view.container.textContent).not.toContain('状态待核实')
+    const badge = view.container.querySelector<HTMLButtonElement>(
       '[data-testid="cloud-task-activity-execution-badge-start"]',
     )!;
-    expect(container.textContent).not.toContain("开始处理");
+    expect(view.container.textContent).not.toContain("开始处理");
     expect(badge.disabled).toBe(false);
     act(() => badge.click());
     expect(open).toHaveBeenCalledWith(
@@ -569,45 +535,41 @@ describe("shared Issue threads", () => {
       publicComment,
       distinctComment,
     ]);
-    act(() =>
-      root.render(
-        <>
-          {threads.map((thread) => (
-            <IssueProjectChatThread
-              key={thread.root.messageId}
-              thread={thread}
-              canComment={false}
-              send={vi.fn()}
-              translate={translate}
-              executionsById={new Map()}
-            />
-          ))}
-        </>,
-      ),
+    view.renderSync(
+      <>
+        {threads.map((thread) => (
+          <IssueProjectChatThread
+            key={thread.root.messageId}
+            thread={thread}
+            canComment={false}
+            send={vi.fn()}
+            translate={translate}
+            executionsById={new Map()}
+          />
+        ))}
+      </>,
     );
 
-    expect(container.textContent?.split(summary)).toHaveLength(2);
+    expect(view.container.textContent?.split(summary)).toHaveLength(2);
     expect(
-      container.querySelector('[data-message-id="published-summary"]')
+      view.container.querySelector('[data-message-id="published-summary"]')
         ?.textContent,
     ).toContain(summary);
-    expect(container.textContent).toContain(distinctComment.content);
-    expect(container.textContent).not.toContain(execution.content);
+    expect(view.container.textContent).toContain(distinctComment.content);
+    expect(view.container.textContent).not.toContain(execution.content);
   });
 
   it("renders Markdown, bot avatar, reply row and distinct execution event status", () => {
-    act(() =>
-      root.render(
-        <IssueProjectChatThread
-          thread={{ root: message, replies: [] }}
-          canComment
-          send={vi.fn()}
-          translate={translate}
-          executionsById={new Map()}
-        />,
-      ),
+    view.renderSync(
+      <IssueProjectChatThread
+        thread={{ root: message, replies: [] }}
+        canComment
+        send={vi.fn()}
+        translate={translate}
+        executionsById={new Map()}
+      />,
     );
-    const card = container.querySelector(".task-detail-comment-card")!;
+    const card = view.container.querySelector(".task-detail-comment-card")!;
     expect(card.querySelector("code")?.textContent).toBe("pwd");
     expect(card.querySelector("ol")?.getAttribute("start")).toBe("3");
     expect(card.querySelector("strong")?.textContent).toBe("Check");
@@ -624,46 +586,44 @@ describe("shared Issue threads", () => {
     ).not.toBeNull();
     expect(card.querySelector(".task-detail-run-events")).toBeNull();
     expect(
-      container.querySelectorAll(
+      view.container.querySelectorAll(
         '[data-testid="cloud-task-activity-execution-badge-root"]',
       ),
     ).toHaveLength(1);
     expect(
-      container.querySelector(
+      view.container.querySelector(
         '[data-testid="cloud-task-activity-execution-badge-root"]',
       )?.textContent,
     ).toContain("已完成");
     expect(
-      container.querySelector(
+      view.container.querySelector(
         '[data-testid="task-activity-run-execution-badge-root"]',
       )?.textContent,
     ).toContain("已完成");
   });
 
   it("keeps execution status and timestamp in the trailing header area", () => {
-    act(() =>
-      root.render(
-        <IssueProjectChatThread
-          thread={{
-            root: {
-              ...message,
-              updatedAt: new Date(2026, 8, 17, 8).toISOString(),
-            },
-            replies: [],
-          }}
-          canComment
-          send={vi.fn()}
-          translate={translate}
-          executionsById={new Map()}
-          taskSummaryForMessage={() => ({
-            title: "检查协作任务的工作树配置",
-            stageName: "实现",
-          })}
-        />,
-      ),
+    view.renderSync(
+      <IssueProjectChatThread
+        thread={{
+          root: {
+            ...message,
+            updatedAt: new Date(2026, 8, 17, 8).toISOString(),
+          },
+          replies: [],
+        }}
+        canComment
+        send={vi.fn()}
+        translate={translate}
+        executionsById={new Map()}
+        taskSummaryForMessage={() => ({
+          title: "检查协作任务的工作树配置",
+          stageName: "实现",
+        })}
+      />,
     );
 
-    const header = container.querySelector(
+    const header = view.container.querySelector(
       ".task-detail-thread-message-header",
     );
     expect(
@@ -677,64 +637,60 @@ describe("shared Issue threads", () => {
   });
 
   it('uses only the matching Issue execution when the queue page is absent', () => {
-    const show = (executionId: number) => act(() =>
-      root.render(
-        <IssueProjectChatThread
-          thread={{
-            root: {
-              ...message, content: '', status: 'pending',
-              metadata: { dispatch_role: 'manager', execution_id: 697, run_status: 'starting' },
-            }, replies: [],
-          }}
-          canComment
-          send={vi.fn()}
-          translate={translate}
-          executionsById={new Map()}
-          currentExecution={{ execution_id: executionId, execution_state: 'unknown' }}
-        />
-      )
+    const show = (executionId: number) => view.renderSync(
+      <IssueProjectChatThread
+        thread={{
+          root: {
+            ...message, content: '', status: 'pending',
+            metadata: { dispatch_role: 'manager', execution_id: 697, run_status: 'starting' },
+          }, replies: [],
+        }}
+        canComment
+        send={vi.fn()}
+        translate={translate}
+        executionsById={new Map()}
+        currentExecution={{ execution_id: executionId, execution_state: 'unknown' }}
+      />,
     )
     show(697)
-    expect(container.textContent).toContain('状态待核实')
+    expect(view.container.textContent).toContain('状态待核实')
     show(698)
-    expect(container.textContent).not.toContain('状态待核实')
+    expect(view.container.textContent).not.toContain('状态待核实')
   })
 
   it("preserves the activity identity for a compact manager dispatch event", () => {
-    act(() =>
-      root.render(
-        <IssueProjectChatThread
-          thread={{
-            root: {
-              ...message,
-              content: "",
-              metadata: {
-                dispatch_role: "manager",
-                dispatch_assignments: [
-                  {
-                    task_title: "采集运行证据",
-                    agent_name: "诊断智能体",
-                  },
-                  {
-                    task_title: "独立复核结论",
-                    human_user_name: "复核成员",
-                  },
-                ],
-                run_status: "running",
-              },
-              status: "streaming",
+    view.renderSync(
+      <IssueProjectChatThread
+        thread={{
+          root: {
+            ...message,
+            content: "",
+            metadata: {
+              dispatch_role: "manager",
+              dispatch_assignments: [
+                {
+                  task_title: "采集运行证据",
+                  agent_name: "诊断智能体",
+                },
+                {
+                  task_title: "独立复核结论",
+                  human_user_name: "复核成员",
+                },
+              ],
+              run_status: "running",
             },
-            replies: [],
-          }}
-          canComment
-          send={vi.fn()}
-          translate={translate}
-          executionsById={new Map()}
-        />,
-      ),
+            status: "streaming",
+          },
+          replies: [],
+        }}
+        canComment
+        send={vi.fn()}
+        translate={translate}
+        executionsById={new Map()}
+      />,
     );
 
-    const event = container.querySelector(
+    const event = view.container.querySelector(
       '[data-testid="collaboration-chat-message-root"]',
     );
     expect(event?.textContent).toContain(
@@ -742,11 +698,11 @@ describe("shared Issue threads", () => {
     );
     expect(event?.textContent).not.toContain("Codex 负责人");
     expect(event?.textContent).toContain("将「独立复核结论」分配给复核成员");
-    expect(container.querySelector(".task-detail-ai-run-card")).toBeNull();
+    expect(view.container.querySelector(".task-detail-ai-run-card")).toBeNull();
     expect(
-      container.querySelector('[data-testid="collaboration-chat-card-root"]'),
+      view.container.querySelector('[data-testid="collaboration-chat-card-root"]'),
     ).not.toBeNull();
-    const activity = container.querySelector(
+    const activity = view.container.querySelector(
       '[data-testid="cloud-task-activity-card-root"]',
     );
     expect(activity).not.toBeNull();
@@ -775,62 +731,58 @@ describe("shared Issue threads", () => {
       metadata: { dispatch_role: "manager", run_status: "completed" },
       sequenceNumber: 3,
     };
-    act(() =>
-      root.render(
-        <IssueProjectChatThread
-          thread={{
-            root: {
-              ...message,
-              metadata: {
-                dispatch_role: "manager",
-                activity_type: "manager_status_comment",
-              },
+    view.renderSync(
+      <IssueProjectChatThread
+        thread={{
+          root: {
+            ...message,
+            metadata: {
+              dispatch_role: "manager",
+              activity_type: "manager_status_comment",
             },
-            replies: [reply, answer],
-          }}
-          canComment
-          send={vi.fn()}
-          translate={translate}
-          executionsById={new Map()}
-        />,
-      ),
+          },
+          replies: [reply, answer],
+        }}
+        canComment
+        send={vi.fn()}
+        translate={translate}
+        executionsById={new Map()}
+      />,
     );
     expect(
-      container.querySelector('[data-testid="collaboration-chat-replies-root"]')
+      view.container.querySelector('[data-testid="collaboration-chat-replies-root"]')
         ?.textContent,
     ).toContain(answer.content);
     expect(
-      container.querySelectorAll(
+      view.container.querySelectorAll(
         '[data-testid="collaboration-chat-card-root"]',
       ),
     ).toHaveLength(1);
   });
 
   it("renders completed manager output as an Issue comment", () => {
-    act(() =>
-      root.render(
-        <IssueProjectChatThread
-          thread={{
-            root: {
-              ...message,
-              status: "completed",
-              content: "The manager reviewed the implementation.",
-              metadata: {
-                dispatch_role: "manager",
-                activity_type: "manager_execution",
-              },
+    view.renderSync(
+      <IssueProjectChatThread
+        thread={{
+          root: {
+            ...message,
+            status: "completed",
+            content: "The manager reviewed the implementation.",
+            metadata: {
+              dispatch_role: "manager",
+              activity_type: "manager_execution",
             },
-            replies: [],
-          }}
-          canComment
-          send={vi.fn()}
-          translate={translate}
-          executionsById={new Map()}
-        />,
-      ),
+          },
+          replies: [],
+        }}
+        canComment
+        send={vi.fn()}
+        translate={translate}
+        executionsById={new Map()}
+      />,
     );
 
-    const comment = container.querySelector(
+    const comment = view.container.querySelector(
       '[data-testid="collaboration-chat-message-root"]',
     );
     expect(comment?.textContent).toContain(
@@ -840,31 +792,29 @@ describe("shared Issue threads", () => {
   });
 
   it("renders an optional manager status comment as comment content", () => {
-    act(() =>
-      root.render(
-        <IssueProjectChatThread
-          thread={{
-            root: {
-              ...message,
-              content: "负责人已综合证据，将 Issue 提交待确认。",
-              metadata: {
-                dispatch_role: "manager",
-                activity_type: "manager_status_comment",
-                target_status: "in_review",
-                run_status: "succeeded",
-              },
+    view.renderSync(
+      <IssueProjectChatThread
+        thread={{
+          root: {
+            ...message,
+            content: "负责人已综合证据，将 Issue 提交待确认。",
+            metadata: {
+              dispatch_role: "manager",
+              activity_type: "manager_status_comment",
+              target_status: "in_review",
+              run_status: "succeeded",
             },
-            replies: [],
-          }}
-          canComment
-          send={vi.fn()}
-          translate={translate}
-          executionsById={new Map()}
-        />,
-      ),
+          },
+          replies: [],
+        }}
+        canComment
+        send={vi.fn()}
+        translate={translate}
+        executionsById={new Map()}
+      />,
     );
 
-    const comment = container.querySelector(
+    const comment = view.container.querySelector(
       '[data-testid="collaboration-chat-message-root"]',
     );
     expect(comment?.textContent).toContain(
@@ -882,18 +832,16 @@ describe("shared Issue threads", () => {
       .fn()
       .mockRejectedValueOnce(new Error("offline"))
       .mockResolvedValueOnce(message);
-    await act(async () =>
-      root.render(
-        <IssueProjectChatThread
-          thread={{ root: message, replies: [] }}
-          canComment
-          send={send}
-          translate={translate}
-          executionsById={new Map()}
-        />,
-      ),
+    await view.render(
+      <IssueProjectChatThread
+        thread={{ root: message, replies: [] }}
+        canComment
+        send={send}
+        translate={translate}
+        executionsById={new Map()}
+      />,
     );
-    const input = container.querySelector<HTMLElement>(
+    const input = view.container.querySelector<HTMLElement>(
       '[data-testid="collaboration-chat-reply-input-root"]',
     )!;
     act(() => {
@@ -903,17 +851,17 @@ describe("shared Issue threads", () => {
       );
     });
     await act(async () => {
-      container
+      view.container
         .querySelector<HTMLButtonElement>(".task-detail-comment-send")!
         .click();
     });
     expect(send).toHaveBeenCalledWith("Please check", "root");
     expect(input.value).toBe("Please check");
-    expect(container.querySelector("[role=alert]")?.textContent).toBe(
+    expect(view.container.querySelector("[role=alert]")?.textContent).toBe(
       "offline",
     );
     await act(async () => {
-      container
+      view.container
         .querySelector<HTMLButtonElement>(".task-detail-comment-send")!
         .click();
     });
@@ -921,30 +869,28 @@ describe("shared Issue threads", () => {
   });
 
   it("does not offer reply actions to read-only viewers", () => {
-    act(() =>
-      root.render(
-        <IssueProjectChatThread
-          thread={{ root: message, replies: [] }}
-          canComment={false}
-          send={vi.fn()}
-          translate={translate}
-          executionsById={new Map()}
-        />,
-      ),
+    view.renderSync(
+      <IssueProjectChatThread
+        thread={{ root: message, replies: [] }}
+        canComment={false}
+        send={vi.fn()}
+        translate={translate}
+        executionsById={new Map()}
+      />,
     );
     expect(
-      container.querySelector(
+      view.container.querySelector(
         '[data-testid="collaboration-chat-reply-input-root"]',
       ),
     ).toBeNull();
     expect(
-      container.querySelector('[data-testid="cloud-task-activity-card-root"]'),
+      view.container.querySelector('[data-testid="cloud-task-activity-card-root"]'),
     ).not.toBeNull();
     expect(
-      container.querySelector('[data-testid="collaboration-chat-card-root"]'),
+      view.container.querySelector('[data-testid="collaboration-chat-card-root"]'),
     ).not.toBeNull();
     expect(
-      container.querySelector(
+      view.container.querySelector(
         '[data-testid="cloud-task-activity-execution-badge-root"]',
       ),
     ).not.toBeNull();
@@ -959,76 +905,70 @@ describe("shared Issue threads", () => {
     memberNames,
     viewerUserId,
   }) => {
-    act(() =>
-      root.render(
-        <IssueChatMessage
-          message={{
-            ...message,
-            sender: { type: "agent", id: "stand-in:7:review", name: "Reviewer" },
-            actorUserId: "7",
-            actorDisplayName,
-            metadata: { execution_dispatch: "comment_only" },
-          }}
-          memberNames={memberNames}
-          viewerUserId={viewerUserId}
-          mine={false}
-          compact
-          plain
-          translate={translate}
-          onOpenUrl={vi.fn()}
-        />,
-      ),
+    view.renderSync(
+      <IssueChatMessage
+        message={{
+          ...message,
+          sender: { type: "agent", id: "stand-in:7:review", name: "Reviewer" },
+          actorUserId: "7",
+          actorDisplayName,
+          metadata: { execution_dispatch: "comment_only" },
+        }}
+        memberNames={memberNames}
+        viewerUserId={viewerUserId}
+        mine={false}
+        compact
+        plain
+        translate={translate}
+        onOpenUrl={vi.fn()}
+      />,
     );
     expect(
-      container.querySelector(".task-detail-thread-message-author")?.textContent,
+      view.container.querySelector(".task-detail-thread-message-author")?.textContent,
     ).toBe(viewerUserId === 7 ? "Ada (Reviewer)" : "Ada (助理代办)");
-    if (viewerUserId !== 7) expect(container.innerHTML).not.toContain("Reviewer");
+    if (viewerUserId !== 7) expect(view.container.innerHTML).not.toContain("Reviewer");
   });
 
   it("does not infer agent receipt from a saved mention", () => {
-    act(() =>
-      root.render(
-        <IssueChatMessage
-          message={{
-            ...message,
-            sender: { type: "user", id: "member", name: "Member" },
-            content: "@Codex please review",
-            status: "completed",
-            metadata: {
-              mentions: [{ type: "agent", id: "bot", label: "Codex" }],
-            },
-          }}
-          mine
-          plain
-          translate={translate}
-          onOpenUrl={vi.fn()}
-        />,
-      ),
+    view.renderSync(
+      <IssueChatMessage
+        message={{
+          ...message,
+          sender: { type: "user", id: "member", name: "Member" },
+          content: "@Codex please review",
+          status: "completed",
+          metadata: {
+            mentions: [{ type: "agent", id: "bot", label: "Codex" }],
+          },
+        }}
+        mine
+        plain
+        translate={translate}
+        onOpenUrl={vi.fn()}
+      />,
     );
-    expect(container.textContent).toContain("@Codex please review");
-    expect(container.textContent).not.toContain("机器人已接收");
+    expect(view.container.textContent).toContain("@Codex please review");
+    expect(view.container.textContent).not.toContain("机器人已接收");
   });
 
   it("uses the desktop run disclosure and execution action for web messages", () => {
     const open = vi.fn();
-    act(() =>
-      root.render(
-        <IssueChatMessage
-          message={{
-            ...message,
-            metadata: { run_id: "run-123", model: "test-model" },
-          }}
-          mine={false}
-          compact
-          plain
-          eventOnly
-          translate={translate}
-          onOpenUrl={vi.fn()}
-          onOpenExecution={open}
-        />,
-      ),
+    view.renderSync(
+      <IssueChatMessage
+        message={{
+          ...message,
+          metadata: { run_id: "run-123", model: "test-model" },
+        }}
+        mine={false}
+        compact
+        plain
+        eventOnly
+        translate={translate}
+        onOpenUrl={vi.fn()}
+        onOpenExecution={open}
+      />,
     );
-    const badge = container.querySelector<HTMLButtonElement>(
+    const badge = view.container.querySelector<HTMLButtonElement>(
       '[data-testid="cloud-task-activity-execution-badge-root"]',
     )!;
     expect(badge.dataset.status).toBe("succeeded");
@@ -1036,13 +976,13 @@ describe("shared Issue threads", () => {
     expect(badge.textContent).toContain("查看执行");
     act(() => badge.click());
     expect(open).toHaveBeenCalledOnce();
-    const disclosure = container.querySelector<HTMLButtonElement>(
+    const disclosure = view.container.querySelector<HTMLButtonElement>(
       '[data-testid="task-activity-run-details-' + message.messageId + '"]',
     )!;
     expect(disclosure.getAttribute("aria-expanded")).toBe("false");
     act(() => disclosure.click());
     expect(disclosure.getAttribute("aria-expanded")).toBe("true");
-    const metadata = container.querySelector(
+    const metadata = view.container.querySelector(
       ".task-detail-thread-run-metadata",
     );
     expect(metadata?.textContent).toContain("Run run-123");
@@ -1088,22 +1028,20 @@ describe("shared Issue threads", () => {
   it("opens the web task without a desktop conversation link", () => {
     const open = vi.fn();
     const url = "https://web.example/chat?taskId=7";
-    act(() =>
-      root.render(
-        <IssueChatMessage
-          message={{
-            ...message,
-            metadata: { backend_task_id: 7, execution_url: url },
-          }}
-          mine={false}
-          translate={translate}
-          onOpenUrl={open}
-        />,
-      ),
+    view.renderSync(
+      <IssueChatMessage
+        message={{
+          ...message,
+          metadata: { backend_task_id: 7, execution_url: url },
+        }}
+        mine={false}
+        translate={translate}
+        onOpenUrl={open}
+      />,
     );
-    expect(container.querySelector('a[href^="wework://platform-tasks/"]')).toBeNull();
+    expect(view.container.querySelector('a[href^="wework://platform-tasks/"]')).toBeNull();
     act(() =>
-      container
+      view.container
         .querySelector<HTMLButtonElement>(
           '[data-testid="cloud-task-activity-open-backend-task-root"]',
         )!
@@ -1114,17 +1052,15 @@ describe("shared Issue threads", () => {
 
   it("opens stored attachments through the host instead of navigating to a custom URL", () => {
     const open = vi.fn();
-    act(() =>
-      root.render(
-        <IssueActivityMarkdown
-          content="[Report.pdf](wegent://attachments/file-1)"
-          onOpenAttachment={open}
-        />,
-      ),
+    view.renderSync(
+      <IssueActivityMarkdown
+        content="[Report.pdf](wegent://attachments/file-1)"
+        onOpenAttachment={open}
+      />,
     );
-    act(() => container.querySelector<HTMLButtonElement>("button")!.click());
+    act(() => view.container.querySelector<HTMLButtonElement>("button")!.click());
     expect(open).toHaveBeenCalledWith("file-1", "Report.pdf");
-    expect(container.querySelector("a")).toBeNull();
+    expect(view.container.querySelector("a")).toBeNull();
   });
 
   it("does not let an old snapshot replace a completed live update", () => {
@@ -1181,7 +1117,7 @@ describe("shared Issue threads", () => {
       const chat = useIssueProjectChat(client, "project", "issue");
       return <span>{chat.messages.map((item) => item.content).join("")}</span>;
     }
-    await act(async () => root.render(<Harness />));
+    await view.render(<Harness />);
     act(() =>
       receive({
         ...message,
@@ -1201,7 +1137,7 @@ describe("shared Issue threads", () => {
         },
       }),
     );
-    expect(container.textContent).toBe("Final answer");
+    expect(view.container.textContent).toBe("Final answer");
   });
 
   it("ignores a late subscription from an Issue that was closed", async () => {
@@ -1227,8 +1163,8 @@ describe("shared Issue threads", () => {
       const chat = useIssueProjectChat(client, "project", issueId);
       return <span>{chat.messages.map((item) => item.content).join("")}</span>;
     }
-    await act(async () => root.render(<Harness issueId="first" />));
-    await act(async () => root.render(<Harness issueId="second" />));
+    await view.render(<Harness issueId="first" />);
+    await view.render(<Harness issueId="second" />);
     await act(async () =>
       resolveFirst({
         snapshot: {
@@ -1240,6 +1176,6 @@ describe("shared Issue threads", () => {
       }),
     );
     expect(unsubscribe).toHaveBeenCalledOnce();
-    expect(container.textContent).toBe("");
+    expect(view.container.textContent).toBe("");
   });
 });
