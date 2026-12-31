@@ -178,13 +178,10 @@ export function IssueRunComposer({
   const { t } = useTranslation('common')
   const route = useIssueRun(run.session, run.resource, run.draft, undefined, projectDevice, issueId)
   const deviceId = route.pending ? '' : route.settings.executionDeviceId
-  const controls = useStandInConversationModel(
-    services,
-    route.settings,
-    Boolean(!route.offers && route.settings.executionDeviceId),
-    undefined,
-    route.boundProvider
-  )
+  const controls = useStandInConversationModel(services, route.settings, {
+    active: Boolean(!route.offers && route.settings.executionDeviceId),
+    boundProvider: route.boundProvider,
+  })
   const { error, action } = useRunFeedback(route, controls, run.reset)
   if (route.offers && run.resource.team_id)
     return (

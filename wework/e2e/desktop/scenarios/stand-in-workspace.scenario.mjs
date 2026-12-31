@@ -6,6 +6,7 @@ import {
 import { openSidebarTools } from '../modules/sidebar-tools.mjs'
 import { seedStandInRoleFixture } from '../modules/stand-in-role-fixture.mjs'
 import {
+  configureAssistantModel,
   openStandInSettings,
   openStandInActivity,
 } from '../modules/stand-in-profile-navigation.mjs'
@@ -392,6 +393,11 @@ export function createDesktopScenario({
       await control.command('waitFor', '[data-testid="stand-in-overview-status"]')
       // Project settings leave the project role selected. Test instant return from the primary chat.
       await control.command('clickWhenEnabled', selector('stand-in-primary-open'))
+      await configureAssistantModel(control, {
+        chat: selector('stand-in-conversation'),
+        key: [model.runtime, model.provider, model.model_id],
+        timeoutMs: uiTimeoutMs,
+      })
       await verifyStandInInstantReturn(control)
       // The selected project from the loaded inventory reaches native task creation.
       const previousDraft = await control.command('getValue', ASSISTANT_COMPOSER)

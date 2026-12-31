@@ -1,4 +1,7 @@
-import { openStandInSettings } from '../modules/stand-in-profile-navigation.mjs'
+import {
+  openExplicitModelMenu,
+  openStandInSettings,
+} from '../modules/stand-in-profile-navigation.mjs'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, realpath } from 'node:fs/promises'
@@ -174,7 +177,6 @@ export function createDesktopScenario(options) {
   const collaborationSwitch = createCollaborationUnavailableModelSwitchRegression({
     marker,
     subscription,
-    openExplicitModelMenu,
   })
   const appEnvironment = {}
   let cloud, catalogProxy
@@ -861,32 +863,6 @@ export function createDesktopScenario(options) {
   }
 }
 
-export async function openExplicitModelMenu(control, trigger, { requireSelection = false } = {}) {
-  const menu = '[data-testid="model-selector-menu"]'
-  await control.command('clickWhenEnabled', trigger)
-  await control.command('waitFor', menu)
-  await until(
-    async () => {
-      if ((await control.command('getAttribute', menu, { value: 'data-panel' })) === 'simple') {
-        await control.command('clickWhenEnabled', `${menu} [data-testid="model-advanced-toggle"]`)
-        return false
-      }
-      // Catalog initialization can briefly expose advanced view before resolving a selection.
-      return (
-        Number(
-          await control.command(
-            'getElementCount',
-            `${menu}[data-panel="advanced"]${requireSelection ? ' [role="radio"][aria-checked="true"]' : ''}`,
-            { visible: true }
-          )
-        ) > 0
-      )
-    },
-    ready => ready,
-    'The explicit model menu did not become ready'
-  )
-}
-
 async function cloudRequest(cloud, path, method = 'GET', body) {
   const response = await fetch(`${cloud.backendUrl}${path}`, {
     method,
@@ -956,9 +932,14 @@ async function verifyCloudModelRecovery({
     await control.command('waitFor', PANEL, { visible: false })
     await control.command('waitFor', `${submit}:disabled`)
     await control.command('waitFor', CHAT, {
-      text: '助理详情 → 管理助理 → 运行环境',
+      text: '已配置的模型不可用',
     })
-    await openPrimaryExecutionSettings(control)
+    await control.command(
+      'clickWhenEnabled',
+      CHAT + ' [data-testid="stand-in-conversation-configure-model"]'
+    )
+    await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-execution-toggle"]')
+    await control.command('waitFor', PROFILE_MODEL)
     await update(true)
     catalogProxy.rule = entry => {
       const previousFault = previousRule(entry)

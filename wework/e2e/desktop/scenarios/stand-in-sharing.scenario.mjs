@@ -4,7 +4,10 @@ import { join, relative, sep } from 'node:path'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { testId, until } from '../modules/plugin-regression-fixture.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
-import { selectE2EModel } from '../modules/shared.mjs'
+import {
+  configureAssistantModel,
+  verifyAssistantComposer,
+} from '../modules/stand-in-profile-navigation.mjs'
 import {
   assistantMessage,
   createSse,
@@ -197,9 +200,6 @@ export function createDesktopScenario({
       const model = catalog.models.find(model => model.runtime === 'codex' && model.is_default)
       assert.ok(model, 'Direct usage requires an available Codex model in the recipient catalog')
       selectedNativeModel = model.local_model_id || model.model_id
-      const nativeModelLabels = [
-        ...new Set([model.label, model.model_id, model.local_model_id].filter(Boolean)),
-      ]
       const primaryWithoutModel = {
         ...initial.primary,
         enabled: true,
@@ -217,48 +217,27 @@ export function createDesktopScenario({
       assert.ok((await inbox()).items.some(item => item.kind === 'assistant_share'))
       await wait(`stand-in-share-copy-${WEEKLY}`, { enabled: true })
       await captureScreenshot(control, '01-direct-or-copy.png', DIALOG)
-      const modelButton = `${CHAT} ${testId('model-selector-button')}`
-      const editor = `${CHAT} ${testId('chat-message-input')}[contenteditable="true"]`
-      const sendButton = `${CHAT} ${testId('send-message-button')}`
-      const verifyAutoSelectedCanSend = async () => {
-        await until(
-          () => control.command('getText', modelButton),
-          text => text.trim().length > 0 && !text.includes('选择模型'),
-          'The shared conversation did not resolve an auto-selected model',
-          uiTimeoutMs
-        )
-        const autoSelectedProvider = await control.command('getAttribute', modelButton, {
-          value: 'data-model-provider-id',
+      const openUnconfiguredShare = async () => {
+        await click(`stand-in-share-use-${WEEKLY}`)
+        await wait('stand-in-role-help', { text: weekly.definition.name })
+        await verifyAssistantComposer(control, CHAT, uiTimeoutMs)
+        await control.command('fill', CHAT + ' ' + testId('chat-message-input'), {
+          value: DIRECT_MESSAGE,
         })
-        assert.notEqual(
-          autoSelectedProvider,
-          model.provider,
-          'Expected auto-selection to resolve a model distinct from the native Codex model selected next'
-        )
-        await control.command('waitFor', editor, { visible: true, timeoutMs: uiTimeoutMs })
-        await control.command('fill', editor, { value: DIRECT_MESSAGE })
-        await control.command('waitFor', sendButton, { enabled: true, timeoutMs: uiTimeoutMs })
+        await control.command('waitFor', CHAT + ' ' + testId('send-message-button') + ':disabled', {
+          timeoutMs: uiTimeoutMs,
+        })
+        await wait('stand-in-conversation-configure-model', { enabled: true })
       }
-      // Unconfigured recipient: direct use and reopen before sending must both allow sending with the auto-selected model.
-      await click(`stand-in-share-use-${WEEKLY}`)
-      await wait('stand-in-role-help', { text: weekly.definition.name })
-      await control.command('waitFor', modelButton, {
-        enabled: true,
-        timeoutMs: uiTimeoutMs,
-      })
-      await verifyAutoSelectedCanSend()
+      await openUnconfiguredShare()
       await click('stand-in-back-to-assistants')
       await openShares()
-      await click(`stand-in-share-use-${WEEKLY}`)
-      await wait('stand-in-role-help', { text: weekly.definition.name })
-      await control.command('waitFor', modelButton, {
-        enabled: true,
+      await openUnconfiguredShare()
+      await configureAssistantModel(control, {
+        chat: CHAT,
+        key: [model.runtime, model.provider, model.model_id],
         timeoutMs: uiTimeoutMs,
       })
-      await verifyAutoSelectedCanSend()
-      // Switch to the distinct native Codex model so the weekly conversation runs on the original model path
-      // and proves persisted-model restoration across a real close/reopen without extra turns or a full reload.
-      await selectE2EModel(control, model.model_id, nativeModelLabels, CHAT, model.provider)
       await send(DIRECT_MESSAGE, DIRECT_REPLY)
       assert.ok(!(await read()).roles.some(role => role.name === data.definition.name))
       await captureScreenshot(control, '02-direct-conversation.png', testId('stand-in-overview'))
@@ -352,19 +331,10 @@ export function createDesktopScenario({
         text: DIRECT_REPLY,
         timeoutMs: uiTimeoutMs,
       })
-      await until(
-        async () => ({
-          text: await control.command('getText', modelButton),
-          provider: await control.command('getAttribute', modelButton, {
-            value: 'data-model-provider-id',
-          }),
-        }),
-        state =>
-          state.provider === model.provider &&
-          nativeModelLabels.some(label => state.text.includes(label)),
-        'Reopening the shared conversation must restore its persisted native Codex model',
-        uiTimeoutMs
-      )
+      await verifyAssistantComposer(control, CHAT, uiTimeoutMs)
+      const persisted = (await read()).primary.model
+      assert.equal(persisted.provider, model.provider)
+      assert.equal(persisted.model_id, model.model_id)
       await send(FOLLOWUP_MESSAGE, FOLLOWUP_REPLY)
       await captureScreenshot(
         control,
