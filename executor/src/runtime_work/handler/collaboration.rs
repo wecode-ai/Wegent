@@ -98,6 +98,15 @@ impl RuntimeWorkRpcHandler {
         let handler = self.clone();
         runtime.spawn(async move {
             let _guard = guard;
+            // Subscribe before checking the route so registration cannot be missed.
+            // Only the recovery worker waits. The registration callback never reads storage.
+            loop {
+                let registered = handler.collaboration_device_registered.notified();
+                if handler.cloud_device_id().is_ok() {
+                    break;
+                }
+                registered.await;
+            }
             loop {
                 let after = rounds.last().expect("nonempty recovery page").0.clone();
                 let exhausted = rounds.len() < CLOUD_COLLABORATION_RESUME_PAGE_SIZE;

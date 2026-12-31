@@ -23,19 +23,23 @@ export function linuxProcessClock() {
   throw new Error('Linux process clock is unavailable')
 }
 
+function confirmedLinuxExit(pid, error) {
+  if (error.code !== 'ENOENT' && error.code !== 'ESRCH') return false
+  try {
+    process.kill(pid, 0)
+  } catch (probeError) {
+    return probeError.code === 'ESRCH'
+  }
+  return false
+}
+
 function linuxIdentity(pid, readFile, { bootSeconds, ticksPerSecond }) {
   let stat
   try {
     stat = readFile(`/proc/${pid}/stat`, 'utf8')
   } catch (error) {
     // A process may exit between opening its procfs stat file and reading it.
-    if (error.code === 'ENOENT' || error.code === 'ESRCH') {
-      try {
-        process.kill(pid, 0)
-      } catch (probeError) {
-        if (probeError.code === 'ESRCH') return null
-      }
-    }
+    if (confirmedLinuxExit(pid, error)) return null
     throw error
   }
   const end = stat.lastIndexOf(')')
@@ -305,10 +309,22 @@ export function registeredWindowsProcessTree(registration, rows) {
 
 // Read every thread-group leader once. A group filter misses detached services,
 // and a leader's children file omits processes started by its other threads.
-function* linuxProcessRows(openDir, readLinux) {
-  const directory = openDir('/proc')
+function* linuxProcessRows(openDir, readLinux, checkDeadline) {
+  // Node may lstat an entry before returning it. Read one at a time so a
+  // disappearing PID cannot discard the rest of a buffered directory batch.
+  const directory = openDir('/proc', { bufferSize: 1 })
   try {
-    for (let entry = directory.readSync(); entry; entry = directory.readSync()) {
+    for (;;) {
+      let entry
+      try {
+        entry = directory.readSync()
+      } catch (error) {
+        checkDeadline()
+        const match = error.syscall === 'lstat' && /^\/proc\/([1-9]\d*)$/.exec(error.path)
+        if (match && confirmedLinuxExit(Number(match[1]), error)) continue
+        throw error
+      }
+      if (!entry) break
       if (!entry.isDirectory() || !/^\d+$/.test(entry.name)) continue
       const pid = Number(entry.name)
       if (!Number.isSafeInteger(pid) || pid <= 0 || String(pid) !== entry.name)
@@ -350,7 +366,7 @@ function captureLinuxProcessSnapshot(
     checkDeadline()
     return identity
   }
-  const rows = linuxProcessRows(openDir, readLinux)
+  const rows = linuxProcessRows(openDir, readLinux, checkDeadline)
   const tree = ownedProcessTree(applicationIdentity, rows, capturedAt, 'linux', readLinux)
   checkDeadline()
   return tree

@@ -436,6 +436,7 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
         if waiting {
             self.quota_wake.notify_one();
         }
+        self.collaboration_device_registered.notify_waiters();
     }
 
     fn handle_socket_role_result_ready(

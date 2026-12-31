@@ -127,7 +127,7 @@ function linuxStat(pid, parent = 11, group = 11, start = 1000 + pid, state = 'S'
   return `${pid} (worker )\nthread) ${state} ${parent} ${group} 3 4 5 6 7 8 9 10 25 5 999 999 0 0 1 0 ${start} 22 23`
 }
 
-function linuxSnapshot(samples, options = {}) {
+function linuxSnapshot(samples, options = {}, entryErrors = new Map()) {
   let open = false
   try {
     return captureOwnedProcessSnapshot(
@@ -143,6 +143,7 @@ function linuxSnapshot(samples, options = {}) {
           return {
             readSync() {
               const { value: name } = entries.next()
+              if (entryErrors.has(name)) throw entryErrors.get(name)
               return name && { name, isDirectory: () => true }
             },
             closeSync() {
@@ -214,6 +215,20 @@ test('Linux shutdown distinguishes confirmed exits from unreadable or interrupte
   })
   assert.equal(tree.processes[1].exited, true)
   assert.equal(tree.processes[2].pid, 33)
+  const duringListing = (pid, code) =>
+    linuxSnapshot(
+      { 11: [root, root], 22: [], 33: [linuxStat(33), linuxStat(33)] },
+      {},
+      new Map([
+        [String(pid), Object.assign(error(code), { syscall: 'lstat', path: `/proc/${pid}` })],
+      ])
+    )
+  assert.deepEqual(
+    duringListing(22, 'ENOENT').processes.map(row => row.pid),
+    [11, 33]
+  )
+  assert.throws(() => duringListing(22, 'EACCES'), { code: 'EACCES' })
+  assert.throws(() => duringListing(11, 'ENOENT'), { code: 'ENOENT' })
   for (const code of ['EACCES', 'EINTR', 'ENOENT', 'ESRCH']) {
     assert.throws(() => linuxSnapshot({ 11: [error(code)] }), { code })
   }
