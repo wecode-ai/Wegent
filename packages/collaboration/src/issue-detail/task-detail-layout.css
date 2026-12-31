@@ -349,6 +349,7 @@
 .task-detail-left.task-detail-workspace-panel {
   --color-text-muted: var(--color-text-secondary);
 
+  container-type: size;
   padding: 26px 30px 0;
   border-right: 0;
 }
@@ -2228,6 +2229,12 @@
   min-width: 0;
   width: 100%;
   margin: 0;
+}
+
+/* The Issue scrollport can be much shorter than the window in a split pane.
+   Keep assignment and submission in view while long questions scroll. */
+.task-detail-left.task-detail-workspace-panel .task-detail-human-request {
+  max-height: 100cqh;
 }
 
 /* Questions can displace the sticky bar. Cancel its reserved scroll space
