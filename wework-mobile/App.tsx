@@ -202,6 +202,7 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
     if (!runtime.cloudConnected) collaboration.invalidate('backend')
   }, [collaboration, runtime.cloudConnected])
   useMobileTaskTelemetry({
+    signals: runtime.pendingSignals,
     work: runtime.work,
     taskRunningByKey: runtime.taskRunningByKey,
     devices: runtime.devices,

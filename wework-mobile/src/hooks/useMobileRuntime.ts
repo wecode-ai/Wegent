@@ -344,12 +344,15 @@ export function useMobileRuntime(
       if (!stopRequestsRef.current.size) return
       const current = currentAddressRef.current
       const confirm = (address: RuntimeTaskAddress) => {
-        if (stopRequestsRef.current.get(runtimeTaskKey(address))?.(read)) clearStoppingTask(address)
+        const key = runtimeTaskKey(address)
+        if (!stopRequestsRef.current.get(key)?.(read)) return
+        clearStoppingTask(address)
+        if (!tasksRef.current.has(key)) pendingSignals.hiddenStop(address)
       }
       if (current?.deviceId === read.deviceId) confirm(current)
       if (stopped && !sameRuntimeAddress(current, stopped)) confirm(stopped)
     },
-    [clearStoppingTask]
+    [clearStoppingTask, pendingSignals]
   )
 
   const retryCatalog = useCallback(

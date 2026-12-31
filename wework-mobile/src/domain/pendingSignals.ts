@@ -9,8 +9,18 @@ type Listener = (address: RuntimeTaskAddress, event: PendingEvent, acceptedId?: 
 export function createPendingSignals(lifecycle: RuntimeTaskLifecycleProjection) {
   const active = new Set<string>()
   const listeners = new Set<Listener>()
+  const hiddenStops = new Set<(address: RuntimeTaskAddress) => void>()
   return {
     subscribeRunning: lifecycle.subscribeRunning,
+    subscribeHiddenStop(listener: (address: RuntimeTaskAddress) => void) {
+      hiddenStops.add(listener)
+      return () => {
+        hiddenStops.delete(listener)
+      }
+    },
+    hiddenStop(address: RuntimeTaskAddress) {
+      for (const listener of hiddenStops) listener(address)
+    },
     subscribe(listener: Listener) {
       listeners.add(listener)
       return () => {
