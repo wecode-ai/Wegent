@@ -205,6 +205,21 @@ impl LocalTaskStore {
                     payload: &payload,
                 };
                 let dispatched = dispatch_assignments(&tx, &turn, submitted, items)?;
+                if let Some(owner) = round_assignment::round_owner(&dispatched) {
+                    if let Some(tags) = wegent_protocol::collaboration::round_stage_tags(
+                        &project_row.metadata["board_views"],
+                        snapshot,
+                        owner,
+                        &item.metadata["tags"],
+                    ) {
+                        tx.execute(
+                            "UPDATE loop_items SET metadata=json_set(metadata,'$.tags',json(?1)),
+                             version=version+1,updated_at=?2,updated_by_user_id=?3
+                             WHERE id=?4 AND resource_type='task'",
+                            params![tags.to_string(), now(), actor, issue],
+                        )?;
+                    }
+                }
                 let content = round_assignment::assignment_summary(&dispatched);
                 state["last_batch"] = json!(dispatched);
                 state["last_round"] = json!(submitted);

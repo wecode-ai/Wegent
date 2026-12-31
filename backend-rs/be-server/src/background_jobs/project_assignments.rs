@@ -177,6 +177,10 @@ pub(crate) async fn admit_agent(
             assigner
         });
     let config = agents::compile(lookup, erp.as_ref(), agent, subject).await?;
+    // Only a member admitted by the plan transaction may start on its own
+    // fixed environment. This value comes from the compiled Agent, not the tool.
+    let fixed_assignment = matches!(selection, Selection::GroupMember { .. })
+        && config["execution_policy"]["mode"] == "fixed";
     let (session, automatic) = selection.apply(&mut context, &config, &agent.id);
     if let Some((environment, model)) = session {
         apply_session_selection(&mut context, &config, environment, model);
@@ -252,6 +256,16 @@ pub(crate) async fn admit_agent(
     let mut selection = json!({"runtime_source":source,"runtime_profile_id":profile.as_ref().map(|profile|&profile.id),"runtime_profile_version":profile.as_ref().map(|profile|profile.version),"model":model,"model_type":model_type,"model_options":if options.is_object(){options}else{json!({})},"capability_mode":config["capability_mode"],"workspace_policy":profile_metadata["workspace_policy"].as_str().unwrap_or("project")});
     let mut configured_model = model.as_str().unwrap_or("").to_owned();
     if runtime != "wegent" && config["execution_policy"].is_object() {
+        let assigned = if fixed_assignment {
+            Some(
+                authority::integer(&config["execution_policy"]["environment_id"])
+                    .filter(|id| *id > 0)
+                    .context("Invalid fixed member environment")?
+                    .to_string(),
+            )
+        } else {
+            None
+        };
         let (route, _) = routing::resolve(
             lookup,
             &config,
@@ -261,11 +275,23 @@ pub(crate) async fn admit_agent(
             assigner,
             &context["runner_selection"],
             automatic,
-            session.map(|(environment, _)| environment),
+            session
+                .map(|(environment, _)| environment)
+                .or(assigned.as_deref()),
             false,
         )
         .await?;
         configured_model = route["model"]["model_id"].as_str().unwrap_or("").into();
+        if fixed_assignment {
+            selection["assignment_runner"] = super::runner_recovery::Assignment {
+                project: &issue.cloud_project_id,
+                issue: &issue.id,
+                actor: assigner,
+                agent: &agent.id,
+                origin: &context,
+            }
+            .pin(issue, &route)?;
+        }
         selection["runner_routing"] = route;
         selection["model"] = json!(configured_model);
         selection["model_type"] = json!("runtime");

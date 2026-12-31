@@ -53,6 +53,69 @@ async fn cancel(handler: &RuntimeWorkRpcHandler) -> Value {
         .expect("cancel should return a successful IPC response")
 }
 
+#[tokio::test]
+async fn only_an_explicit_matching_stop_retires_a_waiting_manager_across_restart() {
+    let (handler, root) = isolated_runtime_work_handler("manager-stop");
+    let task = "codex-queue-15-manager-initial";
+    let mut request = json!({"taskId": task, "workspacePath": "/tmp/project"});
+    let mut link =
+        RuntimeTaskLink::new_pending(task.into(), "/tmp/project".into(), "Manager".into());
+    link.running = false;
+    link.status = "completed".into();
+    link.runtime_handle = json!({"collaborationDispatchTaskId":"codex-queue-15",
+        "cloudCollaborationRound":{"manager_runtime_task_id":task,"dispatch_id":"old","round_id":"r1"}});
+    handler.upsert_local_task(link.clone());
+    let result = handler.cancel_task(request.clone()).await.unwrap();
+    assert!(result["stoppedDispatchTaskId"].is_null());
+    assert!(handler
+        .store
+        .is_pending_collaboration_round(task, "r1")
+        .unwrap());
+
+    request["stopDispatchTaskId"] = json!("codex-queue-16");
+    assert!(handler.cancel_task(request.clone()).await.is_err());
+    request["stopDispatchTaskId"] = json!("codex-queue-15");
+    let stale =
+        super::super::collaboration::DispatchStop::requested(&handler, &request, task, None)
+            .unwrap()
+            .unwrap();
+    link.runtime_handle["cloudCollaborationRound"]["round_id"] = json!("r2");
+    handler.upsert_local_task(link);
+    let mut response = json!({"cleanupPending":false});
+    assert!(stale.confirm(&handler, task, &mut response).is_err());
+    assert!(handler
+        .store
+        .is_pending_collaboration_round(task, "r2")
+        .unwrap());
+
+    let result = handler.cancel_task(request.clone()).await.unwrap();
+    assert_eq!(result["cleanupPending"], false);
+    assert_eq!(result["stoppedDispatchTaskId"], "codex-queue-15");
+    assert!(!handler
+        .store
+        .is_pending_collaboration_round(task, "r2")
+        .unwrap());
+    let (cancel, mut cancelled) = oneshot::channel();
+    let (done, stopped) = oneshot::channel();
+    handler.start_local_task_execution(task.into(), cancel, stopped);
+    let replay = handler.cancel_task(request).await.unwrap();
+    assert_eq!(replay["stoppedDispatchTaskId"], "codex-queue-15");
+    assert!(matches!(
+        cancelled.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    ));
+    let _ = done.send(());
+    let reopened = RuntimeWorkStore::new(root.join("runtime-work/index.json"));
+    assert!(reopened
+        .pending_collaboration_rounds("", 1)
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        reopened.get_task(task).unwrap().runtime_handle["stoppedCollaborationDispatchTaskId"],
+        "codex-queue-15"
+    );
+}
+
 async fn clean_requests(handler: &RuntimeWorkRpcHandler, root: PathBuf) -> Vec<Value> {
     handler
         .codex_app_server

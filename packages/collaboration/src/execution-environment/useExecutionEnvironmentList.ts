@@ -3,6 +3,7 @@
 
 import { useCallback, useMemo, useSyncExternalStore } from 'react'
 
+import { useDocumentEvent, useWindowEvent } from '../dom-events'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
 import type { CollaborationExecutionEnvironment } from '../types'
 
@@ -26,6 +27,7 @@ function createList(load: () => Promise<Environment[]>) {
   }
   return {
     getSnapshot: () => snapshot,
+    observed: () => listeners.size > 0,
     subscribe(listener: () => void) {
       listeners.add(listener)
       return () => {
@@ -69,6 +71,21 @@ function createList(load: () => Promise<Environment[]>) {
 // Lists survive panel remounts, never account/API changes.
 const sessions = new WeakMap<object, Map<string, ReturnType<typeof createList>>>()
 
+function listKey(source: Source, id: string) {
+  return JSON.stringify([source, id])
+}
+
+// Readiness and a visible settings panel observe the same project. Share
+// their pending read without retaining lists for every visited board.
+export async function readProjectEnvironments(api: SharedWorkspaceApi, id: string) {
+  const list = sessions.get(api)?.get(listKey('project', id))
+  if (!list?.observed()) return api.projects.listExecutionEnvironments(id)
+  await list.refresh()
+  const { items, error } = list.getSnapshot()
+  if (error || !items) throw error ?? new Error('Project device list unavailable')
+  return items
+}
+
 function listFor(api: SharedWorkspaceApi, source: Source, id: string) {
   const session =
     (source === 'device-local'
@@ -81,7 +98,7 @@ function listFor(api: SharedWorkspaceApi, source: Source, id: string) {
     lists = new Map()
     sessions.set(session, lists)
   }
-  const key = JSON.stringify([source, id])
+  const key = listKey(source, id)
   let list = lists.get(key)
   if (!list) {
     list = createList(async () => {
@@ -119,4 +136,37 @@ export function useExecutionEnvironmentList(
     refresh,
     update: list.update,
   }
+}
+
+// Account grants can change in another window. Refresh only the lists on
+// the active cloud settings page. The list coalesces overlapping requests.
+export function useEnvironmentSettingsLists(
+  api: SharedWorkspaceApi,
+  scope: {
+    id: string
+    workspace: boolean
+    parentId?: string
+    local: boolean
+    showPersonal: boolean
+  }
+) {
+  const { id, workspace, parentId, local, showPersonal } = scope
+  const needsParent = !workspace && !local && Boolean(parentId)
+  const assigned = useExecutionEnvironmentList(api, workspace ? 'workspace' : 'project', id)
+  const shared = useExecutionEnvironmentList(api, 'workspace', parentId ?? '', needsParent)
+  const personal = useExecutionEnvironmentList(
+    api,
+    local ? 'device-local' : 'device-cloud',
+    '',
+    showPersonal
+  )
+  const refreshGrants = () => {
+    if (document.visibilityState !== 'visible') return
+    void assigned.refresh()
+    if (needsParent) void shared.refresh()
+    if (showPersonal) void personal.refresh()
+  }
+  useWindowEvent('focus', refreshGrants, { enabled: !local })
+  useDocumentEvent('visibilitychange', refreshGrants, { enabled: !local })
+  return { assigned, shared, personal, requireWorkspaceSharing: needsParent }
 }

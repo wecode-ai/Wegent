@@ -2,6 +2,7 @@
 
 //! Report stalled coordination through the existing durable, authorized Issue outbox.
 use super::*;
+use crate::runtime_work::store::collaboration_rounds::STOPPED_DISPATCH;
 use crate::runtime_work::store::issue_publications::{self, PUBLIC_REPLIES};
 use sha2::{Digest, Sha256};
 
@@ -27,6 +28,147 @@ impl Stage {
 // Limit concurrent backend requests, not the number of rounds that can
 // wait for a human. Never hold a permit while sleeping or sending a turn.
 pub(super) static ROUND_REQUESTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
+
+pub(super) fn dispatch_stopped(link: &RuntimeTaskLink) -> bool {
+    let stopped = &link.runtime_handle[STOPPED_DISPATCH];
+    stopped.is_string() && stopped == &link.runtime_handle["collaborationDispatchTaskId"]
+}
+
+// Only an explicit dispatch stop retires a manager's recoverable round.
+// Cancelling one message must leave the coordinator and its members alone.
+pub(in crate::runtime_work::handler) struct DispatchStop<'a> {
+    dispatch: &'a str,
+    pub(in crate::runtime_work::handler) recorded: bool,
+    round: Option<(String, String)>,
+}
+
+fn changed() -> AppIpcError {
+    AppIpcError::new("conflict", "The manager dispatch or round has changed")
+}
+
+impl<'a> DispatchStop<'a> {
+    pub(in crate::runtime_work::handler) fn requested(
+        handler: &RuntimeWorkRpcHandler,
+        payload: &'a Value,
+        task: &str,
+        message: Option<&str>,
+    ) -> Result<Option<Self>, AppIpcError> {
+        let Some(value) = payload.get("stopDispatchTaskId") else {
+            return Ok(None);
+        };
+        let dispatch = value
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(changed)?;
+        if message.is_some() || task.strip_suffix("-manager-initial") != Some(dispatch) {
+            return Err(changed());
+        }
+        handler
+            .store
+            .read_task(task, |link| {
+                if link.runtime_handle["collaborationDispatchTaskId"] != dispatch {
+                    return Err(changed());
+                }
+                let round = link
+                    .runtime_handle
+                    .get(CLOUD_COLLABORATION_ROUND_KEY)
+                    .map(|round| {
+                        if round["manager_runtime_task_id"] != task {
+                            return Err(changed());
+                        }
+                        Ok((
+                            round["dispatch_id"]
+                                .as_str()
+                                .ok_or_else(changed)?
+                                .to_owned(),
+                            round["round_id"].as_str().ok_or_else(changed)?.to_owned(),
+                        ))
+                    })
+                    .transpose()?;
+                Ok(Some(Self {
+                    dispatch,
+                    round,
+                    recorded: dispatch_stopped(link),
+                }))
+            })
+            .ok_or_else(changed)?
+    }
+
+    // A lost confirmation can be retried after the user has started unrelated
+    // work in this conversation. Never interrupt that work to repeat a stop.
+    pub(in crate::runtime_work::handler) fn receipt(
+        &self,
+        handler: &RuntimeWorkRpcHandler,
+        task: &str,
+    ) -> Result<Option<Value>, AppIpcError> {
+        handler
+            .store
+            .read_task(task, |link| {
+                if !self.matches(link) {
+                    return Err(changed());
+                }
+                if dispatch_stopped(link)
+                    && link
+                        .runtime_handle
+                        .get(CLOUD_COLLABORATION_ROUND_KEY)
+                        .is_none()
+                {
+                    let mut response = task_action_success(link);
+                    response["cleanupPending"] = json!(false);
+                    response["stoppedDispatchTaskId"] = json!(self.dispatch);
+                    return Ok(Some(response));
+                }
+                if self.recorded {
+                    return Err(changed());
+                }
+                Ok(None)
+            })
+            .ok_or_else(changed)?
+    }
+
+    fn matches(&self, link: &RuntimeTaskLink) -> bool {
+        link.runtime_handle["collaborationDispatchTaskId"] == self.dispatch
+            && link
+                .runtime_handle
+                .get(CLOUD_COLLABORATION_ROUND_KEY)
+                .is_none_or(|round| {
+                    self.round.as_ref().is_some_and(|(dispatch, id)| {
+                        round["manager_runtime_task_id"] == link.local_task_id
+                            && round["dispatch_id"] == *dispatch
+                            && round["round_id"] == *id
+                    })
+                })
+    }
+
+    // Called with the task send gate held. The conditional write removes the
+    // round from both recovery indexes and rejects late dispatch callbacks.
+    pub(in crate::runtime_work::handler) fn confirm(
+        self,
+        handler: &RuntimeWorkRpcHandler,
+        task: &str,
+        response: &mut Value,
+    ) -> Result<(), AppIpcError> {
+        if response["cleanupPending"] != false || handler.is_busy_for_message_sequence(task) {
+            return Ok(());
+        }
+        handler
+            .store
+            .try_update_task_metadata_when(
+                task,
+                |link| !link.running && link.status != "running" && self.matches(link),
+                |link| {
+                    if let Some(handle) = link.runtime_handle.as_object_mut() {
+                        handle.remove(CLOUD_COLLABORATION_ROUND_KEY);
+                        handle.insert(STOPPED_DISPATCH.to_owned(), json!(self.dispatch));
+                    }
+                },
+            )
+            .map_err(|_| AppIpcError::new("storage_error", "Unable to persist the manager stop"))?
+            .ok_or_else(changed)?;
+        response["stoppedDispatchTaskId"] = json!(self.dispatch);
+        Ok(())
+    }
+}
 
 impl RuntimeWorkRpcHandler {
     pub(super) fn ensure_current_round(

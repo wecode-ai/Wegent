@@ -208,6 +208,14 @@ When applying a template to an existing project or group, choose **Apply templat
 
 <a id="template-controls"></a>
 
+### Start from a template and track an issue
+
+1. Choose the group and template in **New project**. Check the template, groups and rules before creating the project. If you switch groups after configuring a template, choose **Keep editing** to stay in the current group. Confirming the switch clears the template configuration. Select a template in the destination group.
+2. For an existing project, open **Project settings → Configuration sharing → Choose template**. After import, check how many groups and agents were added. For templates with an assignment rule, choose **View automatic processing** to check activation. Only new matching issues are routed. If several rules match, choose one in the run history. For existing issues, select **Assignee** in issue details and choose the environment and model for this assignment when prompted.
+3. In **Project stages**, a successful assignment moves the card to the matching stage and keeps unrelated tags. Pick a stage under **All columns** to bring it into view. An active **Needs my input** filter shows the hidden count. Choose **Clear Needs my input** to remove it. The stage shows the assigned work. Check the issue status and delivery record for completion and acceptance.
+4. On one device, agents in a default cloud project can exchange files in the project directory without binding a directory or repository or adding setup steps. Use separate subdirectories for concurrent issues. On another device, download inputs from **Files → Shared files** or retrieve the published delivery assets.
+5. If the agent lead stops, wait for all assignments in the round to finish. Users with execution permission can choose **Resume collaboration** on an eligible issue in progress. Review the last round and check that external operations have stopped before choosing **Confirm and resume**. The previous lead run stops. The new run receives the previous progress and keeps the files and deliveries. An ordinary comment does not grant dispatch authority. Answer any pending directed question on its original thread.
+
 To put AI in charge of a recurring handoff, start with one example from your team. Once tests pass, who prepares the release checklist, and who signs off?
 
 1. Open **Collaboration → Projects → Browse workflows**. Find **Product lifecycle** and select **View template**. Check which new issues go to whom, then review the assigned role, deliverables and acceptance criteria at each stage. **Release and delivery** calls for human confirmation before release. The separate **Requires approval before running** label appears only for agents configured to require approval.
@@ -505,7 +513,9 @@ Open **Project settings → Project members → More → Edit** on the relevant 
 
 In **How it runs → Runtime**, choose Codex, Claude Code, or ACP. For ACP, choose a device with Antigravity or another ACP tool configured in **Execution environment**, then select the tool instance and model under **Model**. Select **Save** to apply the settings to new assignments.
 
-Assignment errors identify the agent, the issue’s current device, the device required by policy and the reason for rejection. For a conflict, open **How it runs** and choose the device already linked to the issue. If permission is missing, restore the grant under **Group settings → Execution environments** or **Project settings → Run settings** and assign again. If the assistants have no common device, the error lists the devices each member can use. Rejected assignments preserve the saved assignee and leave existing conversations on their original devices.
+In a cloud project, add devices under **Project settings → Run settings**. Edit each agent under **Project members** to choose its runtime. For staged collaboration you can assign the manager and members to different fixed devices. The owner of a personal device must first share it with the group for others to use. Each device has a separate directory. Put inputs in **Files** and use issue attachments or published deliveries for handoffs.
+
+Assignment errors identify the agent, the issue’s current device, the device required by policy and the reason for rejection. For a conflict, open **How it runs** and choose the device already linked to the issue. If permission is missing, restore the grant under **Group settings → Execution environments** or **Project settings → Run settings** and assign again. If agents that must share one device have no common candidate, the error lists the devices each member can use. Rejected assignments preserve the saved assignee and leave existing conversations on their original devices.
 
 In a global, space or project agent create/settings form, check resource ownership and choose the capability source:
 

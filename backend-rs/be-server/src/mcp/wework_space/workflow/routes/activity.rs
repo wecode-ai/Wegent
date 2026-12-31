@@ -180,7 +180,11 @@ async fn apply(
     if current_dispatch_id(&issue.metadata.0).as_deref() != Some(r.dispatch) {
         return Err(denied());
     }
-    let run = dispatch_execution(tx, &issue, r.dispatch).await?;
+    let (run, _) = dispatch_execution(tx, &issue, r.dispatch, None).await?;
+    // A terminal dispatch cannot resume, even if late member reports are still arriving.
+    if r.manager && !matches!(run.status.as_str(), "claimed" | "running") {
+        return Err(denied());
+    }
     let owner = run.executor_owner_user_id;
     if owner != i64::from(board.actor.id)
         || run.runtime_device_id.is_empty()
@@ -246,6 +250,9 @@ FOR UPDATE OF m",
             return Ok((previous.unwrap(), false, run));
         }
     }
+    if r.manager && run.assigner_user_id != owner && origin["dispatch_protocol_version"] == 2 {
+        begin_shared_manager_turn(tx, &run).await?;
+    }
     let mut meta = card.metadata;
     let binding = if let Some(id) = previous
         .as_ref()
@@ -291,6 +298,7 @@ FOR UPDATE OF m",
             Some(&card.agent),
             &card.name,
             &json!({"assignee_type":"agent","agent_id":card.agent,"agent_name":card.name}),
+            None,
         )
         .await?;
     }
@@ -308,6 +316,36 @@ FOR UPDATE OF m",
         .await
         .map_err(internal)?;
     Ok((row, true, run))
+}
+
+/// Waiting for a member can outlive the initial manager lease. Only the device
+/// owner's first publication of a verified, finished round starts a new lease.
+/// This invalidates the prior callback even on the same device and session.
+/// Duplicate reports return the existing activity without rotating the claim.
+async fn begin_shared_manager_turn(
+    tx: &mut Tx,
+    run: &robot::model::Execution,
+) -> Result<(), Error> {
+    use crate::socketio::execution_aggregate::DEFAULT_LEASE_SECONDS;
+    let changed = tx
+        .execute(
+            "UPDATE loop_item_executions SET
+         execution_payload=JSON_SET(execution_payload,'$.shared_task_claim',version+1),
+         heartbeat_at=UTC_TIMESTAMP(6),
+         lease_expires_at=TIMESTAMPADD(SECOND,?,UTC_TIMESTAMP(6)),
+         sync_state='in_sync',termination_reason='',error_message='',
+         version=version+1,updated_at=UTC_TIMESTAMP(6)
+         WHERE id=? AND version=? AND status IN ('claimed','running')
+         AND JSON_EXTRACT(execution_payload,'$.shared_task_claim')>0
+         AND COALESCE(termination_reason,'') IN ('','start_confirmation_timeout')",
+            (DEFAULT_LEASE_SECONDS, run.id, run.version),
+        )
+        .await
+        .map_err(internal)?;
+    if changed.rows_affected != 1 {
+        return Err(denied());
+    }
+    Ok(())
 }
 
 struct Card {

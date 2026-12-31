@@ -312,6 +312,9 @@ fn assert_collaboration_round_completion(has_human: bool, retry_member: bool, te
                         "assignee": null
                     }]
                 }])),
+                board_views: Some(json!({"schema_version":1,"views":[{
+                    "id":"stage","name":"Stage","columns":[{"id":"step","type":"tag","value":"Diagnosis"}]
+                }]})),
                 ..ProjectUpdate::default()
             },
         )
@@ -322,6 +325,7 @@ fn assert_collaboration_round_completion(has_human: bool, retry_member: bool, te
             TaskCreate {
                 title: "Investigate CPU".to_owned(),
                 description: "Determine whether load is sustained.".to_owned(),
+                tags: vec!["incident".to_owned()],
                 priority: "high".to_owned(),
                 ..task_input()
             },
@@ -561,6 +565,10 @@ fn assert_collaboration_round_completion(has_human: bool, retry_member: bool, te
         .submit_collaboration_round(runtime_task_id, &plan)
         .unwrap();
     assert_eq!(round["state"], "dispatched");
+    assert_eq!(
+        store.get_task(&project.id, &issue.id).unwrap().metadata["tags"],
+        json!(["incident", "Diagnosis"])
+    );
     assert_eq!(
         store
             .submit_collaboration_round(runtime_task_id, &plan)

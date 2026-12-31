@@ -319,7 +319,13 @@ impl Round<'_> {
         Ok((activity, Some(notice)))
     }
 
-    async fn owner(&self, tx: &mut Tx, owner: &Value) -> Result<(), Error> {
+    async fn owner(&self, tx: &mut Tx, project: &store::Node, owner: &Value) -> Result<(), Error> {
+        let tags = wegent_protocol::collaboration::round_stage_tags(
+            &project.metadata.0["board_views"],
+            &self.manager.group,
+            owner,
+            &self.issue.metadata.0["tags"],
+        );
         project_owner(
             tx,
             self.issue,
@@ -331,6 +337,7 @@ impl Round<'_> {
             },
             &self.manager.name,
             owner,
+            tags,
         )
         .await
     }
@@ -343,6 +350,7 @@ pub(super) async fn project_owner(
     agent_id: Option<&str>,
     agent_name: &str,
     owner: &Value,
+    stage_tags: Option<Value>,
 ) -> Result<(), Error> {
     let human = owner["assignee_type"] == "human";
     let (kind, key, name) = if human {
@@ -356,6 +364,9 @@ pub(super) async fn project_owner(
         .await
         .map_err(internal)?;
     let mut meta = issue.meta();
+    if let Some(tags) = stage_tags {
+        meta["tags"] = tags;
+    }
     let mut history = meta["assignment_history"]
         .take()
         .as_array()
@@ -442,7 +453,7 @@ pub(super) async fn submit(
         }
     }
     if let Some(owner) = humans.first().or_else(|| activity.first()) {
-        batch.owner(tx, owner).await?;
+        batch.owner(tx, &project, owner).await?;
     }
     let mut response =
         json!({"dispatch_id":manager.dispatch,"round_id":round,"human_assignments":humans});

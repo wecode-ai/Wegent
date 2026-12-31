@@ -198,6 +198,27 @@ async fn assert_local_issue_access(cross_project: bool) {
             "project_store": "local", "space_id": project.id, "device_id": "device-1",
         })
     );
+    if !cross_project {
+        let mut manager = context.clone();
+        manager.grant.as_mut().unwrap().role = Some(SpaceContextRole::Manager);
+        let list =
+            |ctx, args| call_tool_with_runtime_context(&runtime, "list_board_items", args, ctx);
+        let full = result_value(list(&context, json!({})).await);
+        let explicit = result_value(list(&manager, json!({"include_details":true})).await);
+        let summary = result_value(list(&manager, json!({})).await);
+        assert_eq!(explicit, full);
+        let rows = summary.as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.len(), full.as_array().unwrap().len());
+        for (idx, row) in rows.iter().enumerate() {
+            assert_eq!(row["id"], full[idx]["id"]);
+            assert_eq!(row["title"], full[idx]["title"]);
+            assert_eq!(row["detail_loaded"], false);
+            assert!(row.get("description").is_none());
+            assert!(full[idx].get("description").is_some());
+        }
+    }
+
     let mut executor_context = context.clone();
     let grant = executor_context.grant.as_mut().unwrap();
     grant.role = Some(SpaceContextRole::Executor);

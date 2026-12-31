@@ -211,8 +211,9 @@ export async function applyProjectTemplate(
     if (resolved.agentIds.size) throw new PartialTemplateApplyError(partialMessage, { cause })
     throw cause
   }
+  let routingEnabled: boolean | undefined
   try {
-    await configureTemplateProject(
+    routingEnabled = await configureTemplateProject(
       api,
       projectId,
       document,
@@ -229,5 +230,5 @@ export async function applyProjectTemplate(
       { cause: error }
     )
   }
-  return groups
+  return { groups, routingEnabled, roles: resolved.agentIds.size }
 }

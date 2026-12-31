@@ -17,7 +17,7 @@ use crate::{
     project_activity_comments::{CommentBody, manager_resume_id, manager_round_turn},
 };
 use brz_mysql::MysqlService;
-use brz_mysql::{Json, MysqlTransaction, MysqlTransactionService as Tx};
+use brz_mysql::{FromMysqlRow, Json, MysqlRow, MysqlTransaction, MysqlTransactionService as Tx};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use wegent_backend_persistence::transaction_outcome::{Completion, run, run_with_options};
@@ -675,7 +675,7 @@ async fn authorize(
     }
     let task = c.task_id.ok_or_else(denied)?;
     let assistant = c.subtask_id.ok_or_else(denied)?;
-    let row = dispatch_execution(tx, issue, &dispatch).await?;
+    let (row, _) = dispatch_execution(tx, issue, &dispatch, None).await?;
     let o = row.context();
     let group = o["collaboration_group"].clone();
     let execution_id = row.id.to_string();
@@ -878,12 +878,18 @@ async fn dispatch_execution(
     tx: &mut Tx,
     issue: &store::Node,
     dispatch: &str,
-) -> Result<robot::model::Execution, Error> {
+    signed_manager: Option<i64>,
+) -> Result<(robot::model::Execution, bool), Error> {
+    // A later execution for this dispatch supersedes a signed manager. Keep it
+    // visible even if its lease has expired, and lock the latest row only.
+    let scope = signed_manager
+        .map(|id| format!("id >= {id} AND "))
+        .unwrap_or_default();
     let sql = format!(
-        "SELECT {} FROM loop_item_executions WHERE loop_item_id=? AND cloud_project_id=? AND JSON_UNQUOTE(JSON_EXTRACT(IF(JSON_VALID(execution_payload),execution_payload,'{{}}'),'$.origin_context.dispatch_id'))=? AND JSON_UNQUOTE(JSON_EXTRACT(IF(JSON_VALID(execution_payload),execution_payload,'{{}}'),'$.runtime_selection.executor_kind'))='collaboration_group_dispatch' ORDER BY id DESC LIMIT 1 FOR UPDATE",
+        "SELECT {}, COALESCE(lease_expires_at>UTC_TIMESTAMP(6), FALSE) AS lease_current FROM loop_item_executions WHERE {scope}loop_item_id=? AND cloud_project_id=? AND JSON_UNQUOTE(JSON_EXTRACT(IF(JSON_VALID(execution_payload),execution_payload,'{{}}'),'$.origin_context.dispatch_id'))=? AND JSON_UNQUOTE(JSON_EXTRACT(IF(JSON_VALID(execution_payload),execution_payload,'{{}}'),'$.runtime_selection.executor_kind'))='collaboration_group_dispatch' ORDER BY id DESC LIMIT 1 FOR UPDATE",
         robot::model::COLUMNS
     );
-    let row: robot::model::Execution = tx
+    let row: MysqlRow = tx
         .fetch_optional(
             sql,
             (issue.id.as_str(), issue.cloud_project_id.as_str(), dispatch),
@@ -891,7 +897,11 @@ async fn dispatch_execution(
         .await
         .map_err(internal)?
         .ok_or_else(denied)?;
-    Ok(row)
+    let current = row.get_required("lease_current").map_err(internal)?;
+    Ok((
+        robot::model::Execution::from_mysql_row(row).map_err(internal)?,
+        current,
+    ))
 }
 
 #[cfg(test)]

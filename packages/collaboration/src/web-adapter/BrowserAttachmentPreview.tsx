@@ -19,6 +19,7 @@ interface BrowserAttachmentPreviewProps {
   attachmentId: string
   filename: string
   read(attachmentId: string): Promise<Blob>
+  loadFile?(): Promise<Blob>
   translate: CollaborationTranslate
   onClose(): void
   onOpenAttachment?(id: string, filename: string): void
@@ -28,6 +29,7 @@ export function BrowserAttachmentPreview({
   attachmentId,
   filename,
   read,
+  loadFile,
   translate,
   onClose,
   onOpenAttachment,
@@ -43,8 +45,10 @@ export function BrowserAttachmentPreview({
     [resources, read, attachmentId]
   )
   const { preview, failed, loading, markLoaded, markFailed, retry } = useAttachmentPreview(
-    load,
-    filename
+    loadFile ?? load,
+    filename,
+    undefined,
+    Boolean(loadFile)
   )
 
   return createPortal(
@@ -93,6 +97,11 @@ export function BrowserAttachmentPreview({
             <X aria-hidden="true" />
           </Button>
         </header>
+        {preview?.truncated && (
+          <p role="status" className="px-3 pt-2 text-sm text-text-secondary">
+            {translate('todo.delivery_file_preview_partial')}
+          </p>
+        )}
         <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-auto p-3">
           {failed ? (
             <div>

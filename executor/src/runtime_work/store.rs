@@ -65,7 +65,8 @@ const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
     "mcpAppContexts",
     "cloudProjectId",
     "cloud_project_id",
-    "cloudCollaborationRound",
+    collaboration_rounds::KEY,
+    collaboration_rounds::STOPPED_DISPATCH,
     "collaborationManagerContext",
     "collaborationDispatchTaskId",
     "cloudTranscript",
@@ -4065,6 +4066,7 @@ impl RuntimeWorkStore {
             ClosedHistoryChange::Detect,
             None,
             TranscriptAccess::Full,
+            Clone::clone,
         )
     }
 
@@ -4082,6 +4084,7 @@ impl RuntimeWorkStore {
             ClosedHistoryChange::Detect,
             None,
             TranscriptAccess::Detached,
+            Clone::clone,
         )
     }
 
@@ -4099,6 +4102,27 @@ impl RuntimeWorkStore {
             ClosedHistoryChange::Detect,
             None,
             TranscriptAccess::Detached,
+            Clone::clone,
+        )
+    }
+
+    /// Persist metadata with the same compare-and-write and rollback as a full
+    /// update, without copying the transcript back to a caller that only needs an ACK.
+    pub(super) fn try_update_task_metadata_when(
+        &self,
+        local_task_id: &str,
+        matches: impl FnOnce(&RuntimeTaskLink) -> bool,
+        updater: impl FnOnce(&mut RuntimeTaskLink),
+    ) -> io::Result<Option<()>> {
+        self.try_update_task_matching(
+            local_task_id,
+            None,
+            matches,
+            updater,
+            ClosedHistoryChange::Detect,
+            None,
+            TranscriptAccess::Detached,
+            |_| (),
         )
     }
 
@@ -4118,6 +4142,7 @@ impl RuntimeWorkStore {
             ClosedHistoryChange::Detect,
             Some(child),
             TranscriptAccess::Detached,
+            Clone::clone,
         )
     }
 
@@ -4133,11 +4158,20 @@ impl RuntimeWorkStore {
         } else {
             TranscriptAccess::ClearMessagesOnly
         };
-        self.try_update_task_matching(local_task_id, None, matches, updater, change, None, access)
+        self.try_update_task_matching(
+            local_task_id,
+            None,
+            matches,
+            updater,
+            change,
+            None,
+            access,
+            Clone::clone,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn try_update_task_matching(
+    fn try_update_task_matching<T>(
         &self,
         local_task_id: &str,
         issue_identity: Option<&str>,
@@ -4146,7 +4180,8 @@ impl RuntimeWorkStore {
         change: ClosedHistoryChange<'_>,
         native_child: Option<&str>,
         transcript_access: TranscriptAccess,
-    ) -> io::Result<Option<RuntimeTaskLink>> {
+        snapshot: fn(&RuntimeTaskLink) -> T,
+    ) -> io::Result<Option<T>> {
         let poisoned = || io::Error::other("Runtime index lock is poisoned");
         let _write_guard = self.write_lock.lock().map_err(|_| poisoned())?;
         self.refresh_index_with_write_lock(true);
@@ -4287,13 +4322,9 @@ impl RuntimeWorkStore {
                     detached_presentations,
                 );
                 let attachments = index.tasks.take_attachments(local_task_id);
-                index.replace_task_with_history(
-                    updated.clone(),
-                    change,
-                    native_child,
-                    Some(attachments),
-                );
-                return Ok(Some(updated));
+                let result = snapshot(&updated);
+                index.replace_task_with_history(updated, change, native_child, Some(attachments));
+                return Ok(Some(result));
             }
             if !messages_written {
                 if let Some(messages) = detached_messages.as_ref() {
@@ -4349,8 +4380,9 @@ impl RuntimeWorkStore {
                 }
                 Some(attachments)
             };
-            index.replace_task_with_history(updated.clone(), change, native_child, attachments);
-            return Ok(Some(updated));
+            let result = snapshot(&updated);
+            index.replace_task_with_history(updated, change, native_child, attachments);
+            return Ok(Some(result));
         }
 
         if !messages_written {
@@ -4408,7 +4440,7 @@ impl RuntimeWorkStore {
         // Swap only the link during atomic serialization so derived indexes are untouched.
         let previous = index
             .tasks
-            .swap_link(local_task_id.to_owned(), updated.clone())
+            .swap_link(local_task_id.to_owned(), updated)
             .expect("task still indexed");
         let written = serialize_index(&mut index)
             .map_err(io::Error::from)
@@ -4430,7 +4462,10 @@ impl RuntimeWorkStore {
                 return Err(error);
             }
         };
-        index.tasks.swap_link(local_task_id.to_owned(), previous);
+        let updated = index
+            .tasks
+            .swap_link(local_task_id.to_owned(), previous)
+            .expect("task still indexed");
         let attachments = if transcript_access == TranscriptAccess::Full {
             None
         } else {
@@ -4449,11 +4484,12 @@ impl RuntimeWorkStore {
             }
             Some(attachments)
         };
-        index.replace_task_with_history(updated.clone(), change, native_child, attachments);
+        let result = snapshot(&updated);
+        index.replace_task_with_history(updated, change, native_child, attachments);
         drop(index);
         *self.last_written_payload.lock().map_err(|_| poisoned())? = Some(payload);
         self.update_index_signature();
-        Ok(Some(updated))
+        Ok(Some(result))
     }
 
     pub fn rekey_task_when(

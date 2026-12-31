@@ -121,7 +121,14 @@ impl ExecutionCancellations for QueueScan {
     }
 
     async fn publish_runtime(&self, rows: &[Execution]) {
-        super::wake::cancels(&self.attachment_http, &self.internal_chat, rows, "project").await;
+        super::wake::cancels(
+            &self.queue.mysql,
+            &self.attachment_http,
+            &self.internal_chat,
+            rows,
+            "project",
+        )
+        .await;
     }
 }
 
@@ -181,7 +188,7 @@ async fn begin_recovery(
         let rows = mysql
             .with_transaction(async |tx| refresh_cancellations(tx, revoked).await)
             .await?;
-        super::wake::cancels(attachment_http, internal_chat, &rows, "queue_sweep").await;
+        super::wake::cancels(mysql, attachment_http, internal_chat, &rows, "queue_sweep").await;
     }
     if context.cancellation.is_cancelled() {
         anyhow::bail!("Robot queue scan cancelled");

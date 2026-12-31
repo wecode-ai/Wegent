@@ -6,6 +6,10 @@ use crate::AppState;
 use crate::device_identity::device_identity_ids;
 use brz_mysql::{MysqlRow, MysqlService};
 
+#[path = "device_pull_mysql_fixtures.rs"]
+mod fixtures;
+use fixtures::{seed_candidates, seed_pull_schema, verify_explicit_device_grants};
+
 pub(crate) async fn verify_candidate_selection(mysql: MysqlService) {
     seed_pull_schema(&mysql).await;
     verify_explicit_device_grants(&mysql).await;
@@ -283,12 +287,34 @@ pub(crate) async fn verify_candidate_selection(mysql: MysqlService) {
         candidate.version
     );
 
-    // The legacy Agent can still use its owner's workspace-granted runner.
-    // A disabled runner must nevertheless be rejected during reservation.
+    // A workspace grant alone must not override an explicit project refusal.
     mysql.execute(
         "UPDATE resource_members SET status='approved' WHERE resource_type='Device' AND entity_type='workspace'",
         (),
     ).await.unwrap();
+    assert!(
+        !claim::reserve(
+            app.resource_lookup(),
+            app.issue_im_recipient.as_deref(),
+            &command,
+            &candidate,
+            &prepared,
+            "runner"
+        )
+        .await
+        .unwrap()
+    );
+    // A legacy installation can predate any project grant. Exercise this
+    // distinct state and require the workspace-granted runner to be active.
+    let removed = mysql
+        .execute(
+            "DELETE FROM resource_members WHERE resource_type='Device' AND resource_id=2002
+         AND entity_type='project' AND entity_id='1001' AND status='revoked'",
+            (),
+        )
+        .await
+        .unwrap();
+    assert_eq!(removed.rows_affected, 1);
     mysql
         .execute("UPDATE kinds SET is_active=false WHERE id=2002", ())
         .await
@@ -445,11 +471,12 @@ async fn verify_device_model_execution(app: &AppState, row: &Execution) {
     // The dispatch task and the registered manager conversation are distinct.
     app.mysql.execute("CREATE TABLE project_chat_messages (id BIGINT PRIMARY KEY,
         message_id VARCHAR(128) UNIQUE, project_id VARCHAR(64), task_id VARCHAR(64), agent_id VARCHAR(64),
-        runtime_task_id VARCHAR(255), sender_type VARCHAR(32), status VARCHAR(32), deleted_at DATETIME)",()).await.unwrap();
+        runtime_task_id VARCHAR(255), sender_type VARCHAR(32), status VARCHAR(32), deleted_at DATETIME,
+        message_type VARCHAR(32), metadata JSON)",()).await.unwrap();
     app.mysql
         .execute(
             "INSERT INTO project_chat_messages VALUES
-        (1,'round','1001','issue-4','101','manager-task','agent','pending',NULL)",
+        (1,'round','1001','issue-4','101','manager-task','agent','pending',NULL,'text',NULL)",
             (),
         )
         .await
@@ -497,6 +524,68 @@ async fn verify_device_model_execution(app: &AppState, row: &Execution) {
         )
         .await
         .unwrap();
+    // An accepted handoff closes planning before the native turn consumes
+    // the tool result. A completed activity alone never authorizes inference.
+    let handoff = DeviceExecution {
+        turn: Some(DeviceTurn {
+            task: "manager-task".into(),
+            nonce: "handoff".into(),
+        }),
+        ..resumed.clone()
+    };
+    let registered = handoff.turn.as_ref().unwrap();
+    turn::open(redis, &handoff, registered).await.unwrap();
+    assert!(!permitted(&handoff).await);
+    let dispatch = "collaboration-group:8010:key";
+    let receipt = wegent_project_coordination::project_group_access::coordination_key(
+        "issue_coordination",
+        &["1001", "issue-4", dispatch],
+    );
+    app.mysql.execute(
+        "INSERT INTO project_chat_messages (id,message_id,project_id,task_id,message_type,status,metadata)
+         VALUES (2,?,'','','coordination','active',
+             JSON_OBJECT('project_id','1001','issue_id','issue-4',
+                'last_manager_run','manager-task','last_manager_turn','current','last_batch','batch'))",
+        (receipt,),
+    ).await.unwrap();
+    app.mysql.execute(
+        "UPDATE project_chat_messages SET metadata=JSON_OBJECT('activity_type','manager_execution',
+         'run_status','succeeded','dispatch_id',?,'runtime_turn_id','previous') WHERE id=1",
+        (dispatch,),
+    ).await.unwrap();
+    assert!(!permitted(&handoff).await);
+    app.mysql.execute("UPDATE project_chat_messages SET metadata=JSON_SET(metadata,'$.runtime_turn_id','current') WHERE id=1", ()).await.unwrap();
+    assert!(permitted(&handoff).await);
+    assert!(!permitted(&resumed).await);
+    assert!(!personal(&handoff).await);
+    for (key, valid) in [("$.project_id", "1001"), ("$.issue_id", "issue-4")] {
+        let edit = "UPDATE project_chat_messages SET metadata=JSON_SET(metadata,?,?) WHERE id=2";
+        app.mysql.execute(edit, (key, "unrelated")).await.unwrap();
+        assert!(!permitted(&handoff).await);
+        app.mysql.execute(edit, (key, valid)).await.unwrap();
+    }
+    app.mysql
+        .execute(
+            "UPDATE loop_item_executions SET status='cancelled' WHERE id=4",
+            (),
+        )
+        .await
+        .unwrap();
+    assert!(!permitted(&handoff).await);
+    app.mysql
+        .execute(
+            "UPDATE loop_item_executions SET status='claimed' WHERE id=4",
+            (),
+        )
+        .await
+        .unwrap();
+    assert!(permitted(&handoff).await);
+    assert!(
+        turn::update(redis, &handoff, registered, false)
+            .await
+            .unwrap()
+    );
+    assert!(!permitted(&handoff).await);
     let manager = |nonce: &str| DeviceExecution {
         turn: Some(DeviceTurn {
             task: format!("{}-manager-initial", binding.task),
@@ -852,40 +941,6 @@ async fn verify_offline_pool_failover(
     );
 }
 
-async fn verify_explicit_device_grants(mysql: &MysqlService) {
-    use crate::background_jobs::project::authority::execution_environment_ids_on;
-
-    for scope in ["workspace", "project"] {
-        mysql
-            .execute(
-                "UPDATE resource_members SET status='revoked'
-             WHERE resource_type='Device' AND resource_id=2002 AND entity_type=?",
-                (scope,),
-            )
-            .await
-            .unwrap();
-        let devices = execution_environment_ids_on(&mut &*mysql, "1001", "")
-            .await
-            .unwrap();
-        assert!(
-            devices.is_empty(),
-            "{scope} revocation must deny the device"
-        );
-        mysql
-            .execute(
-                "UPDATE resource_members SET status='approved'
-             WHERE resource_type='Device' AND resource_id=2002 AND entity_type=?",
-                (scope,),
-            )
-            .await
-            .unwrap();
-    }
-    let devices = execution_environment_ids_on(&mut &*mysql, "1001", "")
-        .await
-        .unwrap();
-    assert_eq!(devices.into_iter().collect::<Vec<_>>(), [2002]);
-}
-
 async fn verify_pull_leaves_pending_assignments_for_admission(
     app: &AppState,
     command: &PullCommand<'_>,
@@ -929,14 +984,7 @@ async fn verify_pull_leaves_pending_assignments_for_admission(
 }
 
 async fn verify_cleanup_intents(app: &AppState) {
-    app.mysql.execute(
-        "INSERT INTO loop_items (id, resource_type, loop_item_id, status, version, task_user_id, device_id, metadata, due_at, updated_at)
-         VALUES ('cleanup-1','workspace_cleanup','issue-4','pending',2,7,'runner',JSON_OBJECT('runtime_task_ids',JSON_ARRAY('task-4')),UTC_TIMESTAMP(6) - INTERVAL 1 HOUR,'2020-01-01'),
-                ('cleanup-2','workspace_cleanup','issue-4','cancelled',3,7,'runner',JSON_OBJECT(),NULL,'2020-01-02'),
-                ('cleanup-3','workspace_cleanup','issue-4','pending',4,7,'runner',JSON_OBJECT(),UTC_TIMESTAMP(6) + INTERVAL 1 HOUR,'2020-01-03'),
-                ('cleanup-4','workspace_cleanup','issue-4','cancelled',5,7,'other-runner',JSON_OBJECT(),NULL,'2020-01-04')",
-        (),
-    ).await.unwrap();
+    fixtures::seed_cleanup_intents(&app.mysql).await;
     assert_eq!(
         pull_due(&app.mysql, 7, "runner").await.unwrap(),
         vec![
@@ -944,86 +992,4 @@ async fn verify_cleanup_intents(app: &AppState) {
             json!({"intent_id":"cleanup-2", "issue_id":"issue-4", "issue_version":3, "action":"retain", "runtime_task_ids":[]}),
         ],
     );
-}
-
-async fn seed_pull_schema(mysql: &MysqlService) {
-    for sql in [
-        "ALTER TABLE users ADD user_name TEXT, ADD password_hash TEXT, ADD email TEXT, ADD git_info TEXT, ADD role TEXT, ADD auth_source TEXT, ADD preferences TEXT, ADD created_at DATETIME, ADD updated_at DATETIME",
-        "ALTER TABLE kinds ADD namespace VARCHAR(64) NOT NULL DEFAULT 'default', ADD created_at DATETIME, ADD updated_at DATETIME",
-        "ALTER TABLE resource_members ADD entity_display_name TEXT, ADD user_id BIGINT, ADD invited_by_user_id BIGINT, ADD share_link_id BIGINT, ADD reviewed_by_user_id BIGINT, ADD reviewed_at DATETIME, ADD copied_resource_id BIGINT, ADD requested_at DATETIME, ADD created_at DATETIME, ADD updated_at DATETIME",
-        "INSERT INTO kinds (id,user_id,name,kind,namespace,is_active,json) VALUES (2002,7,'runner','Device','default',true,JSON_OBJECT('spec',JSON_OBJECT('runtimeInstanceId','runtime')))",
-        "INSERT INTO resource_members (resource_type,resource_id,entity_type,entity_id,status,role) VALUES ('Device',2002,'workspace','2001','approved','Developer'),('Device',2002,'project','1001','approved','Developer')",
-        "INSERT INTO loop_items (id,resource_type,cloud_project_id,status,created_by_user_id,metadata) VALUES ('101','chat_agent','1001','active',7,JSON_OBJECT('device_id','runner'))",
-    ] {
-        mysql.execute(sql, ()).await.unwrap();
-    }
-
-    let columns: Vec<_> = crate::loop_tasks::loop_repository::EXECUTION_COLUMNS
-        .split(',')
-        .map(|column| {
-            let name = column.trim().split_once(" AS ").unwrap().0;
-            let name = name.strip_prefix("loop_item_executions.").unwrap();
-            let data_type = match name {
-                "id" => "BIGINT PRIMARY KEY",
-                "executor_owner_user_id" | "assigner_user_id" | "team_id" | "version" => "BIGINT",
-                "priority_weight" => "INTEGER NOT NULL DEFAULT 0",
-                "status" => "VARCHAR(24)",
-                "execution_environment" => "VARCHAR(16)",
-                "queued_at" | "start_requested_at" | "completed_at" | "claimed_at"
-                | "heartbeat_at" | "lease_expires_at" => "DATETIME",
-                _ => "TEXT",
-            };
-            format!("{name} {data_type}")
-        })
-        .collect();
-    mysql
-        .execute(
-            format!(
-                "CREATE TABLE loop_item_executions ({}) ENGINE=InnoDB",
-                columns.join(",")
-            ),
-            (),
-        )
-        .await
-        .unwrap();
-    mysql.execute(
-        "ALTER TABLE loop_item_executions ADD COLUMN dispatch_device_id BIGINT NOT NULL DEFAULT 0,      ADD COLUMN next_dispatch_at DATETIME(6) NOT NULL DEFAULT '1970-01-01 00:00:00',      ADD INDEX idx_exec_dispatch_due (status, execution_environment, next_dispatch_at, id)",
-        (),
-    ).await.unwrap();
-}
-
-async fn seed_candidates(mysql: &MysqlService) {
-    for (id, actor, project) in [
-        (1, 9, "1001"),
-        (2, 7, "1001"),
-        (3, 9, "1001"),
-        (4, 7, "1001"),
-        (5, 8, "1001"),
-        (6, 7, "1002"),
-    ] {
-        let issue = format!("issue-{id}");
-        mysql.execute(
-            "INSERT INTO loop_items (id,resource_type,cloud_project_id,metadata) VALUES (?,'task',?,JSON_OBJECT('runner_binding',JSON_OBJECT('environment_id',2002)))",
-            (issue.as_str(), project),
-        ).await.unwrap();
-        mysql.execute(
-            "INSERT INTO loop_item_executions (id,loop_item_id,cloud_project_id,executor_owner_user_id,assigner_user_id,agent_id,team_id,automation_run_id,execution_environment,execution_device_id,runtime_device_id,runtime_task_id,status,approval_status,execution_payload,error_message,execution_note,version,execution_scope,priority_weight) VALUES (?,?,?,7,?,'101',0,'','local','runner','','','queued','','{}','','',1,'',0)",
-            (id, issue, project, actor),
-        ).await.unwrap();
-    }
-    mysql
-        .execute(
-            "UPDATE loop_items SET metadata=JSON_OBJECT() WHERE id='issue-5'",
-            (),
-        )
-        .await
-        .unwrap();
-    mysql
-        .execute(
-            "UPDATE loop_item_executions SET execution_scope='occupied' WHERE id=2",
-            (),
-        )
-        .await
-        .unwrap();
-    mysql.execute("INSERT INTO loop_item_executions (id,execution_scope,status) VALUES (7,'occupied','running')", ()).await.unwrap();
 }

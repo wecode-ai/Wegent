@@ -27,6 +27,7 @@ struct MessageSendContext {
     owner_message: Option<OwnerMessage>,
     from_event: bool,
     manager_callback: Option<super::manager_event::Callback>,
+    collaboration_round: Option<String>,
     prepared: Option<PreparedQuestionReply>,
     portable_scope: Option<(String, String)>,
     stand_in_admission: Option<StandInSendAdmission>,
@@ -1502,6 +1503,23 @@ impl RuntimeWorkRpcHandler {
         self.send_message_from_owner(payload, false).await
     }
 
+    pub(super) async fn continue_collaboration_round(
+        &self,
+        payload: Value,
+        round_id: &str,
+    ) -> Result<Value, AppIpcError> {
+        self.send_message_with_task_gate(
+            payload,
+            MessageSendContext {
+                collaboration_round: Some(round_id.to_owned()),
+                ..Default::default()
+            },
+            None,
+            false,
+        )
+        .await
+    }
+
     pub(super) async fn send_message_from_event(
         &self,
         payload: Value,
@@ -1813,6 +1831,22 @@ impl RuntimeWorkRpcHandler {
         let local_task_id = self.canonical_local_task_id(&local_task_id);
         let gate = self.task_send_gate(&local_task_id);
         let _guard = gate.lock().await;
+        // A replacement may have retired the round while this continuation
+        // was waiting for the same task's send gate.
+        if let Some(round_id) = context.collaboration_round.take() {
+            if !self
+                .store
+                .is_pending_collaboration_round(&local_task_id, &round_id)
+                .map_err(|_| {
+                    AppIpcError::new("storage_error", "Unable to read the manager round")
+                })?
+            {
+                return Err(AppIpcError::new(
+                    "conflict",
+                    "Collaboration round is no longer active",
+                ));
+            }
+        }
         let _binding = self
             .stage_submitted_send(&mut payload, submitted, &local_task_id)
             .await?;
@@ -2063,6 +2097,7 @@ impl RuntimeWorkRpcHandler {
             owner_message,
             from_event,
             manager_callback,
+            collaboration_round: _,
             prepared,
             portable_scope,
             stand_in_admission,
@@ -4263,14 +4298,22 @@ impl RuntimeWorkRpcHandler {
         let local_task_id = self.canonical_local_task_id(&requested_task_id);
         let pending_client_user_message_id = string_field(&payload, "clientUserMessageId")
             .or_else(|| string_field(&payload, "client_user_message_id"));
+        let stop = super::collaboration::DispatchStop::requested(
+            self,
+            &payload,
+            &local_task_id,
+            pending_client_user_message_id.as_deref(),
+        )?;
+        let require_stopped = require_stopped || stop.is_some();
         // A preparation can own the send gate while awaiting cancellable provider I/O.
-        let stopped_preparation = self
-            .stop_preparing_turn_before_send_gate(
-                &local_task_id,
-                role_attempt,
-                pending_client_user_message_id.as_deref(),
-            )
-            .await?;
+        let stopped_preparation = !stop.as_ref().is_some_and(|stop| stop.recorded)
+            && self
+                .stop_preparing_turn_before_send_gate(
+                    &local_task_id,
+                    role_attempt,
+                    pending_client_user_message_id.as_deref(),
+                )
+                .await?;
         if stopped_preparation && !require_stopped {
             // The notified owner cleans up its own preparation and queue reservation.
             // Acknowledgement must not wait behind another send or touch its state.
@@ -4287,15 +4330,25 @@ impl RuntimeWorkRpcHandler {
         } else {
             send_gate.lock().await
         };
-        self.cancel_task_under_send_gate(
-            &local_task_id,
-            None,
-            pending_client_user_message_id.as_deref(),
-            stop_timeout,
-            require_stopped,
-            role_attempt,
-        )
-        .await
+        if let Some(stop) = &stop {
+            if let Some(response) = stop.receipt(self, &local_task_id)? {
+                return Ok(response);
+            }
+        }
+        let mut response = self
+            .cancel_task_under_send_gate(
+                &local_task_id,
+                None,
+                pending_client_user_message_id.as_deref(),
+                stop_timeout,
+                require_stopped,
+                role_attempt,
+            )
+            .await?;
+        if let Some(stop) = stop {
+            stop.confirm(self, &local_task_id, &mut response)?;
+        }
+        Ok(response)
     }
 
     pub(super) async fn cancel_task_under_send_gate(
@@ -4408,7 +4461,7 @@ impl RuntimeWorkRpcHandler {
                     return Ok(self.cancel_task_response(
                         local_task_id,
                         link,
-                        (!terminals_stopped).then_some(true),
+                        Some(!terminals_stopped),
                     ));
                 }
             }

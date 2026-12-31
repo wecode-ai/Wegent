@@ -31,6 +31,7 @@ import {
   type IssueActivityAiState,
 } from './activityMessageUtils'
 import { CompositedSpinner } from './CompositedSpinner'
+import { isIssueExecutionRecord } from './issueDiscussionCards'
 import { executionDisplayStatus, isExecutionTerminal } from './executionStatus'
 import { IssueActivityContent } from './IssueActivityContent'
 import { IssueActivityMarkdown } from './IssueActivityMarkdown'
@@ -338,10 +339,17 @@ export function IssueChatMessage({
     'data-flash': flash ? 'true' : undefined,
   }
   const isTurnStart = message.sender.type === 'agent' && message.metadata.collaboration_turn_start === true
-  const text = isTurnStart ? '' : (publicExecutionReplyText(message) ?? message.content)
+  const publicReply = isTurnStart ? undefined : publicExecutionReplyText(message)
+  const text = isTurnStart ? '' : (publicReply ?? message.content)
+  const isAgent = message.sender.type === 'agent'
+  const isDispatchPreview =
+    !discussion &&
+    publicReply === undefined &&
+    message.metadata.activity_type !== 'manager_assignment' &&
+    (message.metadata.dispatch_role === 'member' || message.metadata.dispatch_role === 'manager') &&
+    isIssueExecutionRecord(message)
   const externalProgress =
     typeof message.metadata.externalProgress === 'string' ? message.metadata.externalProgress : null
-  const isAgent = message.sender.type === 'agent'
   const isManager = agentRole === 'manager'
   const activityAuthor = issueActivitySender(
     message,
@@ -578,7 +586,11 @@ export function IssueChatMessage({
             <IssueActivityContent
               key={message.messageId}
               messageId={message.messageId}
-              expandLabel={t('activity.task_activity_expand_content')}
+              expandLabel={
+                isDispatchPreview
+                  ? t('activity.task_activity_expand_preview')
+                  : t('activity.task_activity_expand_content')
+              }
               collapseLabel={t('activity.task_activity_collapse_content')}
             >
               {messageContent}

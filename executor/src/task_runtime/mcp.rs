@@ -181,6 +181,7 @@ pub(crate) struct SpaceMcpRequestContext {
     control: Option<crate::workbench_control::ControlContext>,
     personal_project_catalog: Option<crate::workbench_control::ControlContext>,
     current_device_id: Option<String>,
+    working_directory: Option<PathBuf>,
     principal_id: Option<String>,
     local_comment_origin: Option<Value>,
     bound_project_store: Option<String>,
@@ -227,6 +228,7 @@ pub(super) enum ContextAuthority {
         origin: Option<Value>,
         device: Option<String>,
         store: Option<String>,
+        working_directory: Option<PathBuf>,
         catalog_task: Option<String>,
         direct_configuration: bool,
     },
@@ -282,6 +284,7 @@ impl SpaceMcpRequestContext {
             origin: self.local_comment_origin.clone(),
             device: self.current_device_id.clone(),
             store: self.bound_project_store.clone(),
+            working_directory: self.working_directory.clone(),
             direct_configuration: self.direct_configuration,
             catalog_task: self
                 .personal_project_catalog
@@ -315,6 +318,7 @@ impl SpaceMcpRequestContext {
             control: None,
             personal_project_catalog: None,
             current_device_id: None,
+            working_directory: None,
             principal_id: None,
             local_comment_origin: None,
             bound_project_store: None,
@@ -345,6 +349,7 @@ impl SpaceMcpRequestContext {
             control: None,
             personal_project_catalog: None,
             current_device_id: None,
+            working_directory: None,
             principal_id: None,
             local_comment_origin: None,
             bound_project_store: None,
@@ -521,6 +526,7 @@ pub(crate) fn project_space_request_context(
             .filter(|value| !value.trim().is_empty()),
     );
     context.current_device_id = request.device_id.clone();
+    context.working_directory = request.cwd().map(PathBuf::from);
     context.direct_configuration = crate::workbench_control::direct_configuration_request(request);
     if context.grant.is_none() {
         context.personal_project_catalog =
@@ -1194,7 +1200,7 @@ async fn call_tool_with_grant(
 async fn call_tool_with_runtime_context(
     runtime: &TaskRuntime,
     name: &str,
-    arguments: Value,
+    mut arguments: Value,
     context: &SpaceMcpRequestContext,
 ) -> Value {
     if project_config::handles(name) {
@@ -1202,6 +1208,15 @@ async fn call_tool_with_runtime_context(
     }
     if batch::contains(name) {
         return batch::call(runtime, name, arguments, context).await;
+    }
+    // Only direct manager lists default to summaries. Batch queries filter on
+    // fields from the full records before projecting their own results.
+    if name == "list_board_items" && is_manager_context(context.grant()) {
+        if let Some(fields) = arguments.as_object_mut() {
+            fields
+                .entry("include_details")
+                .or_insert(Value::Bool(false));
+        }
     }
     call_individual_tool(runtime, name, arguments, context).await
 }
@@ -1242,6 +1257,17 @@ async fn call_individual_tool(
             Err(error) => return text_result(error, true),
         }
     }
+    if name == "create_delivery"
+        && arguments
+            .get("title")
+            .is_some_and(|title| title.as_str().is_none_or(|s| s.chars().nth(255).is_some()))
+    {
+        return text_result(
+            "Delivery title must be a string up to 255 characters".to_owned(),
+            true,
+        );
+    }
+    context.resolve_file_path(name, &mut arguments);
     if name == feedback::CLASSIFY {
         return match feedback::classify(context, arguments).await {
             Ok(report) => text_result(report.to_string(), false),
@@ -1317,11 +1343,20 @@ async fn call_individual_tool(
     } else {
         None
     };
-    let is_locally_routed = match &delegation {
-        Some(route) => route.local,
+    let (is_locally_routed, local_summary) = match &delegation {
+        Some(route) => (route.local, false),
         None => requested_project_id
             .as_deref()
-            .is_some_and(|project_id| is_locally_routed_project(runtime, project_id, name)),
+            .and_then(|id| locally_routed_project(runtime, id, name))
+            .map(|project| {
+                let summary = name == "list_board_items"
+                    && arguments["include_details"] == false
+                    && project.id != wegent_local_task_store::store::DEFAULT_WORK_ITEM_PROJECT_ID
+                    && super::store::task_provider(&project)
+                        .is_ok_and(|provider| provider == super::TaskProviderKind::Local);
+                (true, summary)
+            })
+            .unwrap_or_default(),
     };
     let (backend_url, auth_token) =
         match delegation.as_ref().and_then(|route| route.account.as_ref()) {
@@ -1488,6 +1523,9 @@ async fn call_individual_tool(
             }
         }
         "list_board_items" => match string_argument(&arguments, "space_id") {
+            Ok(project_id) if local_summary => {
+                runtime.stand_in_store().hierarchy_candidates(project_id)
+            }
             Ok(project_id) => runtime
                 .list_tasks(project_id)
                 .await
@@ -1845,7 +1883,11 @@ async fn call_individual_tool(
                                 project_id,
                                 item_id,
                                 DeliveryCreate {
-                                    title: String::new(),
+                                    title: arguments
+                                        .get("title")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or_default()
+                                        .to_owned(),
                                     markdown: arguments
                                         .get("markdown")
                                         .and_then(Value::as_str)
@@ -2219,7 +2261,15 @@ async fn local_update_issue_status(
 }
 
 fn is_locally_routed_project(runtime: &TaskRuntime, project_id: &str, tool_name: &str) -> bool {
-    runtime.get_project(project_id).is_ok_and(|project| {
+    locally_routed_project(runtime, project_id, tool_name).is_some()
+}
+
+fn locally_routed_project(
+    runtime: &TaskRuntime,
+    project_id: &str,
+    tool_name: &str,
+) -> Option<super::LoopItem> {
+    runtime.get_project(project_id).ok().filter(|project| {
         project.metadata["project_store"].as_str() == Some("local")
             || (project.metadata["task_provider"].as_str() == Some("dingtalk_aitable")
                 && is_dingtalk_read_tool(tool_name))
@@ -2601,7 +2651,14 @@ async fn call_backend_tool(
             download_backend_object(&client, &access, &output_path).await?;
             return Ok(json!({"path": output_path}));
         }
-        "list_board_items" => client.get(format!("{base}/cloud-projects/{project_id}/loop-items")),
+        "list_board_items" => {
+            let request = client.get(format!("{base}/cloud-projects/{project_id}/loop-items"));
+            if arguments["include_details"] == false {
+                request.query(&[("native_summary", true)])
+            } else {
+                request
+            }
+        }
         "get_current_context" => {
             let item_id = task_id()?;
             let item = backend_json(
@@ -2726,77 +2783,40 @@ async fn call_backend_tool(
             "{base}/loop-items/{}/attachments",
             encode_segment(task_id()?)
         )),
-        "get_delivery_requirements" => {
+        "get_delivery_requirements" | "get_workflow_stage_context" => {
             let item_id = task_id()?;
             let address = delivery_address(grant).map_err(|error| error.to_string())?;
-            let item = backend_json(
+            let issue_url = format!("{base}/loop-items/{}", encode_segment(item_id));
+            let binding = backend_json(
                 client
-                    .get(format!("{base}/loop-items/{}", encode_segment(item_id)))
+                    .post(format!("{issue_url}/delivery-context"))
                     .bearer_auth(auth_token)
+                    .json(&json!({"device_id": address.device_id, "task_id": address.task_id}))
                     .send()
                     .await
                     .map_err(|error| error.to_string())?,
             )
             .await?;
-            let bindings = backend_json(
-                client
-                    .get(format!("{base}/loop-items/{}/tasks", encode_segment(item_id)))
-                    .bearer_auth(auth_token)
-                    .send()
-                    .await
-                    .map_err(|error| error.to_string())?,
-            )
-            .await?;
-            let binding = bindings
-                .as_array()
-                .and_then(|bindings| {
-                    bindings.iter().find(|binding| {
-                        binding.get("device_id").and_then(Value::as_str)
-                            == Some(address.device_id.as_str())
-                            && binding.get("task_id").and_then(Value::as_str)
-                                == Some(address.task_id.as_str())
-                    })
-                })
-                .ok_or_else(|| {
-                    "The current Runtime task is not bound to this Issue".to_owned()
-                })?;
-            let node_id = binding
-                .get("workflow_node_id")
-                .and_then(Value::as_str);
-            return Ok(delivery_requirements(&item, node_id));
-        }
-        "get_workflow_stage_context" => {
-            let item_id = task_id()?;
-            let address = delivery_address(grant).map_err(|error| error.to_string())?;
-            let bindings = backend_json(
-                client
-                    .get(format!("{base}/loop-items/{}/tasks", encode_segment(item_id)))
-                    .bearer_auth(auth_token)
-                    .send()
-                    .await
-                    .map_err(|error| error.to_string())?,
-            )
-            .await?;
-            let node_id = bindings
-                .as_array()
-                .and_then(|bindings| {
-                    bindings.iter().find(|binding| {
-                        binding.get("device_id").and_then(Value::as_str)
-                            == Some(address.device_id.as_str())
-                            && binding.get("task_id").and_then(Value::as_str)
-                                == Some(address.task_id.as_str())
-                    })
-                })
-                .and_then(|binding| binding.get("workflow_node_id"))
-                .and_then(Value::as_str)
-                .ok_or_else(|| {
-                    "The current Runtime task is not bound to a workflow stage".to_owned()
-                })?;
+            let node_id = binding.get("workflow_node_id").and_then(Value::as_str);
+            if name == "get_delivery_requirements" {
+                let item = backend_json(
+                    client
+                        .get(issue_url)
+                        .bearer_auth(auth_token)
+                        .send()
+                        .await
+                        .map_err(|error| error.to_string())?,
+                )
+                .await?;
+                return Ok(delivery_requirements(&item, node_id));
+            }
+            let node_id = node_id.ok_or_else(|| {
+                "The current Runtime task is not bound to a workflow stage".to_owned()
+            })?;
             return backend_json(
                 client
                     .get(format!(
-                        "{base}/loop-items/{}/workflow-nodes/{}/input-context",
-                        encode_segment(item_id),
+                        "{issue_url}/workflow-nodes/{}/input-context",
                         encode_segment(node_id)
                     ))
                     .bearer_auth(auth_token)
@@ -2814,6 +2834,7 @@ async fn call_backend_tool(
                     encode_segment(task_id()?)
                 ))
                 .json(&json!({
+                    "title": arguments.get("title").and_then(Value::as_str).unwrap_or_default(),
                     "markdown": arguments.get("markdown").and_then(Value::as_str).unwrap_or_default(),
                     "chat": arguments.get("chat").cloned().unwrap_or(Value::Null),
                     "chat_selection": arguments
@@ -3129,7 +3150,7 @@ async fn call_backend_tool(
         .send()
         .await
         .map_err(|error| error.to_string())?;
-    let value = backend_json(response).await?;
+    let mut value = backend_json(response).await?;
     if name == "list_spaces" {
         return Ok(Value::Array(
             value
@@ -3140,7 +3161,10 @@ async fn call_backend_tool(
         ));
     }
     if name == "list_board_items" || name == "list_deliveries" {
-        return Ok(value.get("items").cloned().unwrap_or_else(|| json!([])));
+        return Ok(value
+            .get_mut("items")
+            .map(Value::take)
+            .unwrap_or_else(|| json!([])));
     }
     Ok(value)
 }
@@ -3368,7 +3392,7 @@ fn build_tools() -> Vec<Value> {
                                         "assignee_type": {"enum": ["agent", "human"]},
                                         "assignee_id": {"type": "string", "minLength": 1},
                                         "model_id": {"type": "string", "minLength": 1},
-                                        "workflow_stage_id": {"type": "string", "minLength": 1}
+                                        "workflow_stage_id": {"type": "string", "minLength": 1, "description": "For staged work, use the group stage ID. An accepted assignment moves the Issue to its matching stage column. Do not edit stage tags separately."}
                                     },
                                     "required": ["assignment_id", "title", "instructions", "assignee_type", "assignee_id"],
                                     "additionalProperties": false
@@ -3446,10 +3470,13 @@ fn build_tools() -> Vec<Value> {
         ),
         tool(
             "list_board_items",
-            "List project Issues (事项, Issue, 看板事项) in the specified project space. In a project context, use its space_id for unqualified requests such as 查一下事项. These are board items, distinct from standalone personal tasks (个人任务) and conversations (会话) managed by wework_control. Identify the project and Issue IDs in results; if empty, state that this project has no matching Issues.",
+            "List project Issues (事项, Issue, 看板事项) in the specified project space. In a project context, use its space_id for unqualified requests such as 查一下事项. These are board items, distinct from standalone personal tasks (个人任务) and conversations (会话) managed by wework_control. Identify the project and Issue IDs in results; if empty, state that this project has no matching Issues. Managers receive summaries on native boards. Use get_board_item for one full Issue.",
             json!({
                 "type": "object",
-                "properties": {"space_id": {"type": "string"}},
+                "properties": {
+                    "space_id": {"type": "string"},
+                    "include_details": {"type": "boolean", "description": "Include full native Issue records. Defaults to false for managers and true for other callers."}
+                },
                 "required": ["space_id"]
             }),
         ),
@@ -3555,13 +3582,20 @@ fn build_tools() -> Vec<Value> {
         ),
         tool(
             "update_board_item",
-            &format!("Update Issue fields, not participants (参与者). {}", collaborators::INVITATION_GUIDE),
+            &format!("Update Issue fields, not participants (参与者). Pass item.version from get_board_item. On conflict, read again and reconcile your changes. {}", collaborators::INVITATION_GUIDE),
             json!({
                 "type": "object",
                 "properties": {
                     "space_id": {"type": "string"},
                     "item_id": {"type": "string"},
-                    "item": {"type": "object"}
+                    "item": {
+                        "type": "object",
+                        "properties": {
+                            "version": {"type": "integer", "minimum": 1, "description": "Current version returned by get_board_item"}
+                        },
+                        "required": ["version"],
+                        "additionalProperties": true
+                    }
                 },
                 "required": ["space_id", "item_id", "item"]
             }),
@@ -3671,6 +3705,7 @@ fn build_tools() -> Vec<Value> {
                 "properties": {
                     "space_id": {"type": "string"},
                     "item_id": {"type": "string"},
+                    "title": {"type": "string", "maxLength": 255},
                     "markdown": {"type": "string"},
                     "chat": {
                         "type": ["object", "null"],

@@ -536,6 +536,26 @@ async fn exact_project_agent_reads_retain_team_grants_and_legacy_identity_priori
         mysql.execute("UPDATE loop_items SET status='archived' WHERE id='2010'", ()).await.unwrap();
         assert_eq!(groups::resolve_agent(&mysql, "1001", "2010").await.unwrap().id, "agent-1");
 
+        // A surviving project grant must not resurrect a withdrawn legacy installation.
+        mysql.execute("INSERT INTO kinds (id,user_id,name,kind,namespace,is_active,json)
+            VALUES (3010,7,'legacy-runner','Device','default',true,JSON_OBJECT())", ()).await.unwrap();
+        mysql.execute("INSERT INTO loop_items (id,resource_type,cloud_project_id,status,metadata,created_by_user_id)
+            VALUES ('legacy','chat_agent','1001','active',JSON_OBJECT('device_id','legacy-runner'),7)", ()).await.unwrap();
+        mysql.execute("INSERT INTO resource_members (resource_type,resource_id,entity_type,entity_id,status,role)
+            VALUES ('Device',3010,'project','1001','approved','Developer')", ()).await.unwrap();
+        let access = authority::execution_access_on(&mut &mysql, "1001", 7).await.unwrap();
+        let agent = authority::agent_execution_on(&mut &mysql, "1001", 2001, "legacy", 7).await.unwrap();
+        let verify = async |allowed| {
+            assert_eq!(authority::execution_environment_ids_on(&mut &mysql, "1001", "legacy").await.unwrap().contains(&3010), allowed);
+            assert_eq!(authority::execution_device_on(&mut &mysql, &access, "legacy", agent.as_ref(), 3010).await.unwrap(), allowed);
+        };
+        verify(true).await;
+        mysql.execute("INSERT INTO resource_members (resource_type,resource_id,entity_type,entity_id,status,role)
+            VALUES ('Device',3010,'workspace','2001','rejected','Developer')", ()).await.unwrap();
+        verify(false).await;
+        mysql.execute("UPDATE resource_members SET status='approved' WHERE resource_type='Device' AND resource_id=3010 AND entity_type='workspace'", ()).await.unwrap();
+        verify(true).await;
+
         // Both projects share a workspace. Only one has an explicit v3 definition grant.
         mysql.execute("INSERT INTO loop_items (id,resource_type,cloud_project_id,status,metadata,created_by_user_id)
             VALUES ('v3-p','chat_agent','1001','active',JSON_OBJECT('wegent_team_id',2010,'authorization_version',3),7),

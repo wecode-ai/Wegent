@@ -131,7 +131,7 @@ pub(super) async fn resolve(
                     routing::AgentSelection {
                         agent: &agent,
                         selection,
-                        group: false,
+                        role: routing::Role::Individual,
                         member_model: None,
                         local_runtime: local.get(&agent.id).copied(),
                     },
@@ -178,9 +178,13 @@ async fn validate_group(
     }
     let mut roster = Vec::new();
     let mut seen = HashSet::new();
-    for member in
-        std::iter::once(&group["leader"]).chain(group["members"].as_array().into_iter().flatten())
-    {
+    for (role, member) in std::iter::once((routing::Role::Leader, &group["leader"])).chain(
+        group["members"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|member| (routing::Role::Member, member)),
+    ) {
         if member["kind"] != "agent" {
             continue;
         }
@@ -197,6 +201,7 @@ async fn validate_group(
         if seen.insert(&agent.id) {
             roster.push((
                 *agent,
+                role,
                 crate::cloud_projects::project_member_model(&group, member),
             ));
         }
@@ -204,12 +209,12 @@ async fn validate_group(
     let local = project_team::runtimes(
         &TransactionView::new(tx, &state.mysql),
         project,
-        roster.iter().map(|(agent, _)| *agent),
+        roster.iter().map(|(agent, ..)| *agent),
     )
     .await?;
     let mut available: Option<HashSet<i64>> = None;
     let mut members = Vec::new();
-    for (agent, member_model) in roster {
+    for (agent, role, member_model) in roster {
         if let Some(candidates) = routing::authorized_devices(
             tx,
             state,
@@ -218,7 +223,7 @@ async fn validate_group(
             routing::AgentSelection {
                 agent,
                 selection,
-                group: true,
+                role,
                 member_model,
                 local_runtime: local.get(&agent.id).copied(),
             },

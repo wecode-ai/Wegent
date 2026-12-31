@@ -12,7 +12,10 @@ use wegent_identity::auth::{self, AppAuthenticator};
 use wegent_identity::user_reader;
 
 mod runner_catalog;
-pub use runner_catalog::{personal_selection_environments, selection_environments};
+pub use runner_catalog::{
+    DeviceKindRow as RunnerDevice, personal_selection_environments,
+    picker_entries as runner_picker_entries, selection_environments,
+};
 mod workspace_agent_remove;
 mod workspace_agents;
 pub use workspace_agents::require_viewer as require_workspace_viewer;

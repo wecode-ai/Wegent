@@ -579,6 +579,7 @@ export function createWeworkDeliverySharedWorkspaceApi(
               assignee_team_id: input.assigneeTeamId,
               notify_assignee: input.notifyAssignee,
               redeliver: input.redeliver,
+              resume_dispatch_id: input.resumeDispatchId,
               start_at: input.startAt,
               due_at: input.dueAt,
               tags: input.tags,

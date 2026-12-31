@@ -34,6 +34,7 @@ pub use create::create_for_user;
 mod fields;
 pub(crate) use fields::workflow_definition_value;
 mod metadata;
+pub(crate) use metadata::empty_environment_fingerprint;
 pub use metadata::metadata_board_statuses;
 mod provider;
 mod request;

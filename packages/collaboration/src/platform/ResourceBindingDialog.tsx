@@ -3,24 +3,39 @@ import { Button as ControlButton } from '../markdown/Button'
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 import { ChevronRight, FolderOpen, X } from 'lucide-react'
-import { useState } from 'react'
-import type { CollaborationWorkspace } from '../types'
+import { createAsyncResource } from '@wegent/chat-core/async-resource'
+import { useMemo, useState, useSyncExternalStore } from 'react'
+import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
 import type { PlatformMessages } from './platformMessages'
 import type { ResourceCatalogKind } from './resourceCatalogModel'
 
 export function ResourceBindingDialog({
-  workspaces,
+  workspaceApi,
   kind,
   messages,
   onBind,
   onClose,
 }: {
-  workspaces: CollaborationWorkspace[]
+  workspaceApi: NonNullable<SharedWorkspaceApi['workspaces']>
   kind: ResourceCatalogKind
   messages: PlatformMessages
   onBind(workspaceId: string): Promise<void>
   onClose(): void
 }) {
+  // Membership may have changed in another account while this page stayed open.
+  const choices = useMemo(
+    () =>
+      createAsyncResource('resource-sharing-workspaces', async () =>
+        (await workspaceApi.list()).filter(workspace => workspace.location === 'cloud')
+      ),
+    [workspaceApi]
+  )
+  const { data: workspaces, status } = useSyncExternalStore(
+    choices.subscribe,
+    choices.getSnapshot,
+    choices.getSnapshot
+  )
+  const [failed, setFailed] = useState(false)
   const [pendingWorkspaceId, setPendingWorkspaceId] = useState<string | null>(null)
   return (
     <div
@@ -53,18 +68,24 @@ export function ResourceBindingDialog({
           </ControlButton>
         </header>
         <div className="collaboration-resource-space-options">
-          {workspaces.length ? (
+          {failed && <p role="alert">{messages.bindingsSaveFailed}</p>}
+          {status === 'error' ? (
+            <p role="alert">{messages.loadFailed}</p>
+          ) : !workspaces ? (
+            <p role="status">{messages.loading}</p>
+          ) : workspaces.length ? (
             workspaces.map(workspace => (
               <ControlButton
                 variant="unstyled"
                 type="button"
                 key={workspace.id}
                 data-testid={`collaboration-${kind}-space-${workspace.id}`}
-                disabled={pendingWorkspaceId === workspace.id}
+                disabled={pendingWorkspaceId !== null}
                 onClick={() => {
+                  setFailed(false)
                   setPendingWorkspaceId(workspace.id)
                   void onBind(workspace.id)
-                    .then(() => onClose())
+                    .then(onClose, () => setFailed(true))
                     .finally(() => setPendingWorkspaceId(null))
                 }}
               >

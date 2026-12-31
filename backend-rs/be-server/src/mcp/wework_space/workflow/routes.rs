@@ -25,6 +25,7 @@ pub(super) struct Command {
     runner: Value,
     pub(super) comment_event: bool,
     execution: Option<crate::issue_assignment::Manager>,
+    shared: Option<crate::background_jobs::project::runtime_rpc::SharedTask>,
 }
 
 fn normalize(body: &mut Value) -> Result<(), Error> {
@@ -101,6 +102,10 @@ async fn submit(
         )?,
         round: optional(&body, "round_id", 128)?,
         runner: body["runner_selection"].clone(),
+        shared: identity
+            .as_ref()
+            .filter(|id| id.project_group_execution && id.task_id == 0 && id.subtask_id == 0)
+            .and_then(|id| id.shared_task.clone()),
         comment_event: identity.as_ref().is_some_and(|v| v.manager_comment_event),
         execution: identity.as_ref().and_then(|v| {
             v.device_manager_execution_id
@@ -155,6 +160,10 @@ async fn submit(
             let actor = flexible_user_in_transaction(tx, principal)
                 .await
                 .map_err(session_auth_error)?;
+            if command.shared.is_some() && identity.as_ref().is_none_or(|id| id.user_id != actor.id)
+            {
+                return Err(denied());
+            }
             let board = Board {
                 lookup: queue.resource_lookup(),
                 actor: &actor,
@@ -226,15 +235,34 @@ pub(super) async fn authorize_http(
             live: true,
         });
     };
-    let row = dispatch_execution(tx, issue, &dispatch).await?;
+    // A comment continuation signs its child execution and carries a turn.
+    let signed_manager = cmd
+        .shared
+        .as_ref()
+        .filter(|_| cmd.turn.is_none() && !cmd.comment_event)
+        .map(|binding| binding.id);
+    let (row, lease_current) = dispatch_execution(tx, issue, &dispatch, signed_manager).await?;
     let intent = row.intent();
     let context = &intent["origin_context"];
     let reply = cmd
         .execution
         .as_ref()
         .filter(|signed| signed.execution != row.id);
+    let signed_dispatch = cmd.execution.as_ref().is_some_and(|signed| {
+        signed.execution == row.id && signed.task == Some(0) && signed.batch == Some(0)
+    });
+    let principal_matches = match &cmd.shared {
+        Some(binding) => {
+            signed_dispatch
+                && context["dispatch_protocol_version"] == 2
+                && context["dispatch_role"] == "manager"
+                && binding.current(&row, &intent, user.id)
+                && lease_current
+        }
+        None => row.executor_owner_user_id == i64::from(user.id),
+    };
     if row.agent_id != *agent
-        || (reply.is_none() && row.executor_owner_user_id != i64::from(user.id))
+        || (reply.is_none() && !principal_matches)
         || row.execution_environment == "wegent"
         || context["manager_agent_id"] != *agent
         || !robot::authority::authorized_on(board.lookup, tx, &row, issue)
@@ -244,21 +272,28 @@ pub(super) async fn authorize_http(
         return Err(denied());
     }
     let group = context["collaboration_group"].clone();
-    authorize_snapshot_on(
-        &mut &mut *tx,
-        &issue.cloud_project_id,
-        &group,
-        row.assigner_user_id,
-    )
-    .await
-    .map_err(|_| denied())?;
+    // authorized_on has just checked this exact group and assigner. A v2
+    // member checks the coordination root instead, so also check its snapshot.
+    if !group.is_object() {
+        return Err(denied());
+    }
+    if context["dispatch_protocol_version"] == 2 && context["dispatch_role"] == "member" {
+        authorize_snapshot_on(
+            &mut &mut *tx,
+            &issue.cloud_project_id,
+            &group,
+            row.assigner_user_id,
+        )
+        .await
+        .map_err(|_| denied())?;
+    }
     let runtime = cmd.runtime.as_ref().ok_or_else(denied)?;
     // The dispatch holds the parent task. The executor runs its first
     // manager turn in the child conversation bound at claim time.
     if row.runtime_task_id.is_empty() || row.runtime_device_id.is_empty() || runtime.is_empty() {
         return Err(denied());
     }
-    let conversation_device = if runtime == &row.conversation_id() {
+    let conversation_device = if runtime == &row.conversation_id_for(&intent) {
         row.runtime_device_id.clone()
     } else {
         // A resumed turn can use a different alias of the same device. Keep the
@@ -318,9 +353,7 @@ pub(super) async fn authorize_http(
         live: matches!(row.status.as_str(), "claimed" | "running" | "completed"),
         device: Some(Box::new(DeviceManager {
             conversation_device,
-            signed_dispatch: cmd.execution.as_ref().is_some_and(|signed| {
-                signed.execution == row.id && signed.task == Some(0) && signed.batch == Some(0)
-            }),
+            signed_dispatch,
             dispatch: row,
             reply,
         })),

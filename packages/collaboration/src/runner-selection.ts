@@ -7,6 +7,7 @@ import {
   type RunnerModelIdentity,
   type RunnerSelection,
 } from './agent-form/runnerRouting'
+import { isRunnerSelectionCancelled } from './execution-environment/runnerEnvironmentError'
 import type { WorkspaceAutomationRule } from './ports/SharedWorkspaceApi'
 import type { UnifiedModel } from '@wegent/chat-core/models'
 
@@ -183,6 +184,7 @@ export async function resolveRunnerSelectionBody(error: unknown, body: Record<st
   const request = runnerSelectionRequest(error)
   if (!request) throw error
   const selection = await requestRunnerSelection(request).catch(cause => {
+    if (isRunnerSelectionCancelled(cause)) throw cause
     throw request.recovery_from_environment_id ? error : cause
   })
   const next = { ...body }

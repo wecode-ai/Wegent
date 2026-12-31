@@ -458,6 +458,13 @@ pub(super) fn preparing_execution_environment(
     Value::Object(dump)
 }
 
+/// The first run of a blank project and an explicit save must use the same directory.
+pub(crate) fn empty_environment_fingerprint() -> &'static str {
+    static EMPTY: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| execution_environment_fingerprint(&Value::Null));
+    &EMPTY
+}
+
 /// `execution_environment_fingerprint(definition)`: the SHA-256 of the
 /// canonical repositories/setup-steps document, rendered with sorted keys and
 /// Python's `json.dumps(ensure_ascii=False)` separators.

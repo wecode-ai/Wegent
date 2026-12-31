@@ -140,6 +140,21 @@ async fn registration_reads_and_writes_on_the_same_transaction() {
         statements[3].starts_with("INSERT INTO kinds"),
         "{statements:?}"
     );
+
+    // A cloud registration needs the owner lock and exact lookup, never a default-device scan.
+    let mut cloud = RecordingTransaction::default();
+    let device = RegisterPayload {
+        device_type: DeviceType::Cloud,
+        runtime_instance_id: Some("cloud-runtime".into()),
+        ..payload()
+    };
+    upsert_registration(&mut cloud, 329, &device, None, Some("127.0.0.1"))
+        .await
+        .expect("cloud registration");
+    let queries = cloud.statements();
+    assert_eq!(queries.len(), 3, "{queries:?}");
+    assert_eq!(queries[..2], statements[..2]);
+    assert_eq!(queries[2], statements[3]);
 }
 
 fn device_row(id: i64, json: Value, is_active: i8) -> DeviceKindRow {
@@ -259,6 +274,34 @@ fn a_different_runtime_does_not_reuse_an_occupied_name() {
         )
         .is_none()
     );
+}
+
+#[test]
+fn cloud_reinstallation_uses_its_own_route_on_registration_and_reconnect() {
+    let payload = RegisterPayload {
+        device_type: DeviceType::Cloud,
+        device_id: "cloud-a".into(),
+        runtime_instance_id: Some("new-runtime".into()),
+        ..RegisterPayload::default()
+    };
+    let route = unique_device_name(&payload.device_id, "new-runtime", 0);
+    let mut row = device_row(
+        5,
+        serde_json::from_str(&create_device_json(&payload, None, None, false, &route)).unwrap(),
+        1,
+    );
+    row.name = route.clone();
+    let registered = crate::device::registered(&row, &payload, false);
+    assert_eq!(registered.route_id, route);
+    assert_eq!(registered.execution_target_id, route);
+    assert_eq!(row.json["spec"]["deviceId"], route);
+    assert!(registration::matches_report(&row, &payload));
+    assert!(validate_runtime_instance(&row.json, Some("old-runtime"), &route).is_err());
+    assert!(!registration::set_derived_route(
+        row.json["spec"].as_object_mut().unwrap(),
+        &payload,
+        &route,
+    ));
 }
 
 #[test]

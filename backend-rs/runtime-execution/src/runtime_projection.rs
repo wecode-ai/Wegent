@@ -677,6 +677,9 @@ async fn project_runtime_event<T: MysqlTransaction>(
         }));
     }
     let mut metadata = message.metadata.0.as_object().cloned().unwrap_or_default();
+    let started_by_block = identity.event_name == "response.block.created"
+        && terminal.is_none()
+        && execution_event::starts_dispatch(&message, data);
     let (content, status, message_type) = match identity.event_name {
         "response.output_text.done" => {
             let snapshot = data
@@ -695,7 +698,9 @@ async fn project_runtime_event<T: MysqlTransaction>(
                 None => return Ok(None),
             }
         }
-        "response.created" | "response.in_progress" => {
+        event
+            if matches!(event, "response.created" | "response.in_progress") || started_by_block =>
+        {
             metadata.insert("run_status".into(), json!("running"));
             (
                 message.content.clone(),
@@ -756,19 +761,18 @@ async fn project_runtime_event<T: MysqlTransaction>(
     message.message_type = message_type;
     message.metadata = brz_mysql::Json(Value::Object(metadata));
     message.updated_at = crate::project_chat_message::database_timestamp(now);
-    transaction
-        .execute(
-            "UPDATE project_chat_messages SET content=?, status=?, message_type=?, metadata=?, updated_at=? WHERE id=?",
-            (
-                message.content.as_str(),
-                message.status.as_str(),
-                message.message_type.as_str(),
-                brz_mysql::Json(message.metadata.0.clone()),
-                message.updated_at,
-                message.id,
-            ),
-        )
-        .await?;
+    activity::update_activity(transaction, &message).await?;
+    if started_by_block {
+        // Broadcast just the card. A projection must not enable relay of private tool input.
+        if messages
+            .last()
+            .is_some_and(|opened| opened.id == message.id)
+        {
+            messages.pop();
+        }
+        messages.push(message);
+        return Ok(None);
+    }
     Ok(Some(Projected {
         message: projected_view(&message),
         delta: false,

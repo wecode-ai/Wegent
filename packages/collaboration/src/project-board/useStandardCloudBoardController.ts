@@ -940,14 +940,24 @@ export function useStandardCloudBoardController<
   }, [items, view, tagFilter, currentUserId])
   const { groupBy, groupFilter, query } = boardState
   const selectedColumn = groupFilter ? columns.find(column => column.key === groupFilter) : null
-  const layer = useMemo(() => {
+  const { layer, hiddenByColumn } = useMemo(() => {
     const search = query.trim().toLocaleLowerCase()
-    if (!search && !groupFilter) return hierarchy.layer(currentParentId)
-    if (groupFilter && !selectedColumn) return []
-    return hierarchy.layer(currentParentId, item =>
-      (!selectedColumn || matchesStandardCloudBoardColumn(item, selectedColumn, groupBy, extensions)) &&
-      matchesBoardSearch(item, search, extensions)
-    )
+    if (!search && !groupFilter) return { layer: hierarchy.layer(currentParentId), hiddenByColumn: 0 }
+    if (groupFilter && !selectedColumn) {
+      return {
+        layer: [],
+        hiddenByColumn: currentParentId === null ? hierarchy.size : hierarchy.direct(currentParentId).length,
+      }
+    }
+    let hiddenByColumn = 0
+    const matching = hierarchy.layer(currentParentId, item => {
+      if (selectedColumn && !matchesStandardCloudBoardColumn(item, selectedColumn, groupBy, extensions)) {
+        hiddenByColumn++
+        return false
+      }
+      return matchesBoardSearch(item, search, extensions)
+    })
+    return { layer: matching, hiddenByColumn }
   }, [hierarchy, currentParentId, extensions, groupBy, groupFilter, query, selectedColumn])
   const getColumnItems = useCallback(
     (
@@ -979,6 +989,7 @@ export function useStandardCloudBoardController<
     currentParentId,
     isRootItem,
     layerCount: layer.length,
+    hiddenByColumn,
     getColumnItems,
     moveItem,
     moveDroppedItem,

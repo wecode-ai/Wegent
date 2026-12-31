@@ -6,7 +6,7 @@
 //! are deliberately returned to the caller and published only after commit.
 mod authority_batch;
 use super::runner_eligibility::{IssueSource, RevocationChecks, check_execution};
-use crate::project_execution::{Execution, unset};
+use crate::project_execution::{Execution, cancel_locked_executions, unset};
 pub(super) use authority_batch::{AuthorityBatch, DeviceChecks};
 use brz_mysql::{MysqlResult, MysqlService, MysqlTransaction, MysqlTransactionService};
 use chrono::Utc;
@@ -356,6 +356,25 @@ pub async fn recheck_workspace_device(
     revoke_candidates(tx, state, caller, None, sql).await
 }
 
+/// A departing user can be the actor or the owner of another actor’s runner.
+pub async fn recheck_removed_member(
+    tx: &mut MysqlTransactionService,
+    state: &ProjectState,
+    workspace: i64,
+    caller: i32,
+    user: i32,
+) -> MysqlResult<PendingCancellations> {
+    let sql = removed_member_candidates(workspace, user);
+    revoke_candidates(tx, state, caller, None, sql).await
+}
+
+fn removed_member_candidates(workspace: i64, user: i32) -> String {
+    let projects = workspace_project_ids(workspace);
+    execution_selection(&format!(
+        "{ACTIVE} AND (loop_item_executions.assigner_user_id={user} OR loop_item_executions.executor_owner_user_id={user}) AND loop_item_executions.cloud_project_id IN ({projects})"
+    ))
+}
+
 pub async fn recheck_workspace_scope(
     tx: &mut MysqlTransactionService,
     state: &ProjectState,
@@ -408,17 +427,13 @@ async fn revoke_candidates(
     retained_agent: Option<&ChatAgentRow>,
     sql: String,
 ) -> MysqlResult<PendingCancellations> {
-    // Already revoked executions are retried by the background sweep. Rechecking
-    // and republishing them would duplicate both authority reads and stop RPCs.
-    let sql = format!("{sql} AND (loop_item_executions.status <> 'cancel_requested'
-        OR CAST(COALESCE(loop_item_executions.execution_note, '') AS BINARY) NOT LIKE CAST('{REVOCATION_NOTE_PREFIX}%' AS BINARY))");
-    let rows: Vec<ExecutionRow> = tx.fetch_all(sql, ()).await?;
-    let denied = denied_executions(
-        TransactionView::new(tx, &state.mysql),
+    let denied = denied_pages(
+        tx,
+        &state.mysql,
         state.redis.as_ref(),
-        rows,
         caller_id,
         retained_agent,
+        sql,
     )
     .await?;
     let mut pending = PendingCancellations::default();
@@ -437,6 +452,52 @@ async fn revoke_candidates(
     Ok(pending)
 }
 
+async fn denied_pages(
+    tx: &mut MysqlTransactionService,
+    pool: &MysqlService,
+    redis: Option<&brz_redis::RedisService>,
+    caller_id: i32,
+    retained_agent: Option<&ChatAgentRow>,
+    sql: String,
+) -> MysqlResult<Vec<(Execution, String)>> {
+    // Already revoked executions are retried by the background sweep. Rechecking
+    // and republishing them would duplicate both authority reads and stop RPCs.
+    let sql = format!("{sql} AND (loop_item_executions.status <> 'cancel_requested'
+        OR CAST(COALESCE(loop_item_executions.execution_note, '') AS BINARY) NOT LIKE CAST('{REVOCATION_NOTE_PREFIX}%' AS BINARY))");
+    let mut denied = Vec::new();
+    let mut after = None;
+    loop {
+        let cursor = after
+            .map(|id: i64| format!(" AND loop_item_executions.id>{id}"))
+            .unwrap_or_default();
+        let rows: Vec<ExecutionRow> = tx
+            .fetch_all(
+                format!("{sql}{cursor} ORDER BY loop_item_executions.id LIMIT 128"),
+                (),
+            )
+            .await?;
+        if rows.is_empty() {
+            break;
+        }
+        after = rows.last().map(ExecutionRow::id);
+        let last_page = rows.len() < 128;
+        denied.extend(
+            denied_executions(
+                TransactionView::new(tx, pool),
+                redis,
+                rows,
+                caller_id,
+                retained_agent,
+            )
+            .await?,
+        );
+        if last_page {
+            break;
+        }
+    }
+    Ok(denied)
+}
+
 async fn denied_executions(
     mysql: TransactionView<'_>,
     redis: Option<&brz_redis::RedisService>,
@@ -449,32 +510,29 @@ async fn denied_executions(
         ..Default::default()
     };
     let mut denied = Vec::new();
-    let mut remaining = rows.into_iter();
-    while !remaining.as_slice().is_empty() {
-        let batch: Vec<_> = remaining
-            .by_ref()
-            .take(128)
-            .map(|row| (QueueExecution::from_row(&row), row))
-            .collect();
-        checks.devices = DeviceChecks::default();
-        let authority = AuthorityBatch::load(&mysql, &batch, retained_agent).await?;
-        for (execution, row) in batch {
-            let denial = check_execution(
-                &mysql,
-                redis,
-                &execution,
-                IssueSource::Revocation(&authority),
-                Some(caller_id),
-                Some(&mut checks),
-                false,
-            )
-            .await?;
-            if let Some(reason) = denial {
-                denied.push((
-                    Execution::from(row),
-                    format!("{REVOCATION_NOTE_PREFIX}{reason}"),
-                ));
-            }
+    let batch: Vec<_> = rows
+        .into_iter()
+        .map(|row| (QueueExecution::from_row(&row), row))
+        .collect();
+    let authority = AuthorityBatch::load(&mysql, &batch, retained_agent).await?;
+    for (execution, row) in batch {
+        let denial = check_execution(
+            &mysql,
+            redis,
+            &execution,
+            IssueSource::Revocation(&authority),
+            Some(caller_id),
+            Some(&mut checks),
+            false,
+        )
+        .await?;
+        if let Some(reason) = denial {
+            // The cancellation CAS needs only state and routing keys. Never retain
+            // task prompts or errors while scanning later candidate pages.
+            let mut current = Execution::from(row);
+            current.execution_payload = String::new();
+            current.error_message = String::new();
+            denied.push((current, format!("{REVOCATION_NOTE_PREFIX}{reason}")));
         }
     }
     Ok(denied)
@@ -487,8 +545,12 @@ async fn cancel_denied(
     lock_execution_issues(tx, denied.iter().map(|(row, _)| row.loop_item_id.as_str())).await?;
     let now = Utc::now().naive_utc();
     let mut changed = Vec::with_capacity(denied.len());
-    for (row, note) in denied {
-        if !row.request_cancellation(tx, &note, now).await? {
+    for batch in denied.chunks(256) {
+        let [(row, note)] = batch else {
+            cancel_batch(tx, batch, now, &mut changed).await?;
+            continue;
+        };
+        if !row.request_cancellation(tx, note, now).await? {
             // A heartbeat or Start acknowledgement may have won. Retry only
             // against the current locked version of this same execution.
             let Some(winner): Option<ExecutionRow> =
@@ -497,7 +559,7 @@ async fn cancel_denied(
                 continue;
             };
             if !Execution::from(winner)
-                .request_cancellation(tx, &note, now)
+                .request_cancellation(tx, note, now)
                 .await?
             {
                 continue;
@@ -514,6 +576,61 @@ async fn cancel_denied(
         refreshed.extend(rows);
     }
     Ok(refreshed)
+}
+
+// Lock winners in key order under the Issue locks. A claimed execution may
+// have started or finished since the authority check. Group only current,
+// cancellable rows by cause before applying the versioned transitions.
+async fn cancel_batch(
+    tx: &mut impl MysqlTransaction,
+    batch: &[(Execution, String)],
+    now: chrono::NaiveDateTime,
+    changed: &mut Vec<i64>,
+) -> MysqlResult<()> {
+    use std::collections::BTreeMap;
+    let targets: BTreeMap<_, _> = batch
+        .iter()
+        .map(|(row, note)| (row.id, (row, note)))
+        .collect();
+    let ids = targets.keys().copied().collect::<Vec<_>>();
+    let (predicate, args) = id_in_clause("id", &ids);
+    let locked: Vec<(i64, i64, String)> = tx.fetch_all(
+        format!("SELECT id, COALESCE(version,0), COALESCE(status,'') FROM loop_item_executions WHERE {predicate} ORDER BY id FOR UPDATE"), args,
+    ).await?;
+    // Compare the same key, version and state as the cancellation CAS.
+    // Only a competing observation requires a fresh execution before writing.
+    let mut changed_ids = Vec::new();
+    let mut winners = BTreeMap::new();
+    for (id, version, status) in locked {
+        let row = targets[&id].0;
+        if row.version == version && row.status == status {
+            winners.insert(id, row);
+        } else {
+            changed_ids.push(id);
+        }
+    }
+    let refreshed: Vec<Execution>;
+    if !changed_ids.is_empty() {
+        let (sql, args) = refresh_statement(&changed_ids);
+        refreshed = tx.fetch_all(format!("{sql} FOR UPDATE"), args).await?;
+        winners.extend(refreshed.iter().map(|row| (row.id, row)));
+    }
+    let mut groups = BTreeMap::<&str, Vec<_>>::new();
+    for winner in winners.into_values() {
+        let (original, note) = targets[&winner.id];
+        if winner.loop_item_id != original.loop_item_id
+            || winner.cloud_project_id != original.cloud_project_id
+            || !winner.can_revoke()
+        {
+            continue;
+        }
+        groups.entry(note).or_default().push(winner);
+        changed.push(winner.id);
+    }
+    for (note, group) in groups {
+        cancel_locked_executions(tx, group.into_iter(), note, now).await?;
+    }
+    Ok(())
 }
 
 async fn cancel_one(
@@ -617,8 +734,88 @@ pub async fn verify_revocation_scope(mysql: &brz_mysql::MysqlService) -> MysqlRe
             (row.assigner_user_id, row.loop_item_id.as_str())
         }).collect();
         assert_eq!(identities, [(8, "root"), (7, "missing-issue")]);
-        Ok(())
+        verify_removed_device_batches(tx, mysql).await
     }).await
+}
+
+#[cfg(feature = "test-support")]
+async fn verify_removed_device_batches(
+    tx: &mut MysqlTransactionService,
+    mysql: &MysqlService,
+) -> MysqlResult<()> {
+    tx.execute("INSERT INTO users (id,user_name,password_hash,role,auth_source,preferences,is_active) VALUES (18,'qa-runner','fixture','user','local','{}',true)", ()).await?;
+    tx.execute(
+        "INSERT INTO kinds (id,user_id,name,kind,namespace,json,is_active)
+        VALUES (2002,18,'departed-runner','Device','default',JSON_OBJECT(),true)",
+        (),
+    )
+    .await?;
+    tx.execute("INSERT INTO resource_members (resource_type,resource_id,entity_type,entity_id,role,status,requested_at,created_at,updated_at)
+        VALUES ('Device',2002,'workspace','2001','Developer','rejected',NOW(),NOW(),NOW()),
+               ('Device',2002,'project','1001','Developer','approved',NOW(),NOW(),NOW())", ()).await?;
+    let mut single = 0;
+    for count in [1, 12, 128, 129] {
+        let entries = vec![
+            "('root','1001',7,18,'running','local','departed-runner',JSON_OBJECT(),'')";
+            count
+        ]
+        .join(",");
+        tx.execute(format!(
+            "INSERT INTO loop_item_executions
+            (loop_item_id,cloud_project_id,assigner_user_id,executor_owner_user_id,status,execution_environment,runtime_device_id,execution_payload,error_message)
+            VALUES {entries}"
+        ), ()).await?;
+        let (reads, writes) = statement_counts(tx).await?;
+        let targets = denied_pages(
+            tx,
+            mysql,
+            None,
+            7,
+            None,
+            removed_member_candidates(2001, 18),
+        )
+        .await?;
+        let changed = cancel_denied(tx, targets).await?;
+        let (after_reads, after_writes) = statement_counts(tx).await?;
+        let reads = after_reads - reads;
+        assert_eq!(changed.len(), count);
+        assert!(changed.iter().all(|row| row.status == "cancel_requested"
+            && row.assigner_user_id == 7
+            && row.executor_owner_user_id == 18
+            && row.execution_note.ends_with("device_authorization_revoked")));
+        assert_eq!(
+            after_writes - writes,
+            1,
+            "same transition and reason, {count} revocations"
+        );
+        if count == 1 {
+            single = reads;
+        }
+        // One additional lock query per multi-row batch, plus a page boundary probe.
+        assert!(
+            reads <= single * count.div_ceil(128) as u64 + 2,
+            "{reads} reads for {count} revocations"
+        );
+        eprintln!("revoked device: {count} executions, {reads} selects, 1 update");
+    }
+    Ok(())
+}
+
+#[cfg(feature = "test-support")]
+async fn statement_counts(tx: &mut impl MysqlTransaction) -> MysqlResult<(u64, u64)> {
+    let rows: Vec<(String, String)> = tx.fetch_all(
+        "SHOW SESSION STATUS WHERE Variable_name IN ('Com_select','Com_update','Com_update_multi')", ()
+    ).await?;
+    let (mut reads, mut writes) = (0, 0);
+    for (name, value) in rows {
+        let count = value.parse::<u64>().expect("numeric session counter");
+        if name == "Com_select" {
+            reads = count;
+        } else {
+            writes += count;
+        }
+    }
+    Ok((reads, writes))
 }
 
 /// Exercise the real cancellation write after a competing observation wins.

@@ -324,7 +324,7 @@ async fn add_collaborator(
             Some(wegent_project_coordination::project_store::get_on(&mut &mut *tx,"project",&item.cloud_project_id).await.map_err(internal)?.ok_or_else(||missing("Cloud project not found"))?)
         }else{None};
         let external=project.as_ref().is_some_and(|p|matches!(p.metadata.0["task_provider"].as_str(),Some("github"|"gitlab")));
-        let promoted=existing.as_ref().is_some_and(|(_,source)|(personal.is_some()&&source==TEAM_INVITATION_SOURCE)||(external&&source!="manual"));
+        let promoted=existing.as_ref().is_some_and(|(_,source)|(personal.is_some()&&source==TEAM_INVITATION_SOURCE)||(external&&source!="manual")||(project.is_some() && matches!(source.as_str(), "task"|"delivery")));
         if let Some((id,_))=&existing{
             if promoted{tx.execute("UPDATE loop_items SET source='manual',updated_at=NOW() WHERE id=? AND resource_type='collaborator'",(id.as_str(),)).await.map_err(internal)?;}
         }else{insert(tx,item_id,recipient,actor,"manual").await.map_err(internal)?;}

@@ -11,7 +11,7 @@ use wegent_backend_persistence::transaction_view::TransactionView;
 use wegent_device_identity::DeviceKindRow;
 use wegent_project_coordination::{
     loop_item_executions, project_authority as authority, project_device_access as device_access,
-    project_execution::Execution,
+    project_execution::{Execution, runtime_selection},
     project_group_access as groups, project_issues as issues,
     project_store::{LIVE, Node},
 };
@@ -189,7 +189,7 @@ async fn require_on(
         project_reads,
     )
     .await?;
-    let project = access.project;
+    let project = &access.project;
     // The unlocked preflight refreshes external-provider Issues before the
     // writer locks their local carrier.
     let fetched;
@@ -201,7 +201,7 @@ async fn require_on(
                     mysql: resources.mysql,
                     credential_key,
                 },
-                &project,
+                project,
                 &row.loop_item_id,
                 row.assigner_user_id,
             )
@@ -211,13 +211,19 @@ async fn require_on(
     };
     authority::require_issue_with_priority_on(
         query,
-        &project,
+        project,
         issue,
         row.assigner_user_id,
         access.priority,
     )
     .await?;
-    let context = row.context();
+    let mut intent = row.intent();
+    let context = intent
+        .get_mut("origin_context")
+        .filter(|value| value.is_object())
+        .map(serde_json::Value::take)
+        .unwrap_or_else(|| serde_json::json!({}));
+    let selection = runtime_selection(&intent);
     if (context["comment_continue_task_id"].as_str().is_some()
         || context["dispatch_protocol_version"] == 2)
         && context["dispatch_kind"] == "collaboration_group"
@@ -232,18 +238,27 @@ async fn require_on(
         &context,
     )
     .await?;
-    group_on(resources, query, row, access.workspace_id, &context).await?;
+    group_on(
+        resources,
+        query,
+        row,
+        access.workspace_id,
+        &context,
+        selection,
+    )
+    .await?;
     let grant = ExecutionGrant {
         context,
         coordinator,
     };
-    agent_use_on(
+    let agent = agent_use_on(
         resources,
         query,
         row,
         access.workspace_id,
         &row.agent_id,
         row.team_id,
+        selection,
     )
     .await?;
     let bound = if row.runtime_device_id.is_empty() {
@@ -256,7 +271,6 @@ async fn require_on(
         return Ok(grant);
     }
 
-    let selection = row.selection();
     let route = &selection["runner_routing"];
     let offers = loop_item_executions::agent_offer::checked_on(
         query,
@@ -266,7 +280,7 @@ async fn require_on(
     )
     .await?
     .context("Project resource offer revoked")?;
-    let environments = if let Some(device) = offers.device {
+    if let Some(device) = offers.device {
         if check_bound
             && !device
                 .bound_on(query, row.executor_owner_user_id, bound)
@@ -281,46 +295,50 @@ async fn require_on(
             bail!("Device authorization revoked");
         }
         return Ok(grant);
-    } else {
-        authority::execution_environment_ids_with_reads_on(
-            query,
-            &row.cloud_project_id,
-            &row.agent_id,
-            project_reads,
-        )
-        .await?
-    };
-    if check_bound {
-        let device = wegent_device_identity::resolve_owned_device_alias_on(
-            query,
-            row.executor_owner_user_id,
-            bound,
-        )
-        .await?
-        .context("Device unavailable")?;
-        require_device(row, &environments, row.executor_owner_user_id, &device)?;
     }
-    if let Some(claimant) = claimant {
-        require_device(row, &environments, claimant.owner_id, claimant.record)?;
+    // Verify only the resources involved in this operation. Resolve logical aliases
+    // with the same owner, ambiguity and App preference rules as dispatch.
+    let bound_device = if check_bound {
+        Some(
+            wegent_device_identity::resolve_owned_device_alias_on(
+                query,
+                row.executor_owner_user_id,
+                bound,
+            )
+            .await?
+            .context("Device unavailable")?,
+        )
+    } else {
+        None
+    };
+    let consent = device_access::DeviceAccess {
+        actor: row.assigner_user_id,
+        automatic: !row.automation_run_id.is_empty() || authority::truthy(&grant.context["run_id"]),
+        selection,
+    };
+    let bound = bound_device.as_ref().map(|record| ClaimingDevice {
+        owner_id: row.executor_owner_user_id,
+        record,
+    });
+    let mut authorized = None;
+    for device in bound.into_iter().chain(claimant) {
+        let id = device.record.id;
+        if authorized == Some(id)
+            || consent.permits_owner(
+                device_access::personal_owner(device.owner_id, &device.record.json),
+                id,
+            )
+        {
+            continue;
+        }
+        if !authority::execution_device_on(query, &access, &row.agent_id, agent.as_ref(), id)
+            .await?
+        {
+            bail!("Device authorization revoked");
+        }
+        authorized = Some(id);
     }
     Ok(grant)
-}
-
-fn require_device(
-    row: &Execution,
-    environments: &std::collections::BTreeSet<i64>,
-    owner_id: i64,
-    device: &DeviceKindRow,
-) -> Result<()> {
-    if !environments.contains(&device.id)
-        && !row.permits_personal_device(
-            device_access::personal_owner(owner_id, &device.json),
-            device.id,
-        )
-    {
-        bail!("Device authorization revoked");
-    }
-    Ok(())
 }
 
 async fn agent_use_on(
@@ -330,10 +348,12 @@ async fn agent_use_on(
     workspace_id: i64,
     agent_id: &str,
     mut team_id: i64,
-) -> Result<()> {
-    let mut authorized_team = None;
+    selection: &serde_json::Value,
+) -> Result<Option<authority::AuthorizedAgent>> {
+    let mut agent = None;
+    let pending = selection["assignment_request"].is_object();
     if !agent_id.is_empty() {
-        let agent = authority::agent_execution_on(
+        agent = authority::agent_execution_on(
             query,
             &row.cloud_project_id,
             workspace_id,
@@ -341,15 +361,13 @@ async fn agent_use_on(
             row.assigner_user_id,
         )
         .await?;
-        if let Some(authority::AuthorizedAgent { metadata, team }) = agent {
+        if let Some(authority::AuthorizedAgent { metadata, .. }) = &agent {
             let bound = authority::integer(&metadata["wegent_team_id"]).unwrap_or(0);
             if team_id != 0 && bound != team_id {
                 bail!("Assigned Team binding changed");
             }
             team_id = bound;
-            authorized_team = team;
-            if !row.assignment_pending() {
-                let selection = row.selection();
+            if !pending {
                 let id = selection["runtime_profile_id"]
                     .as_str()
                     .filter(|id| !id.is_empty())
@@ -376,26 +394,33 @@ async fn agent_use_on(
         }
     }
     if team_id != 0 {
-        let team = match authorized_team {
+        let standalone;
+        let team = match agent.as_ref().and_then(|a| a.team.as_ref()) {
             Some(team) => team,
             None => {
-                authority::team_execution_on(query, &row.cloud_project_id, workspace_id, team_id)
-                    .await?
+                standalone = authority::team_execution_on(
+                    query,
+                    &row.cloud_project_id,
+                    workspace_id,
+                    team_id,
+                )
+                .await?;
+                &standalone
             }
         };
-        if !row.assignment_pending() {
+        if !pending {
             agents::execution_readiness(
                 *query,
                 resources.redis,
                 resources.entity_resolvers,
-                &team,
+                team,
                 row.assigner_user_id,
                 None,
             )
             .await?;
         }
     }
-    Ok(())
+    Ok(agent)
 }
 
 async fn group_on(
@@ -404,6 +429,7 @@ async fn group_on(
     row: &Execution,
     workspace: i64,
     context: &serde_json::Value,
+    selection: &serde_json::Value,
 ) -> Result<()> {
     let root;
     let snapshot = if context["dispatch_protocol_version"] == 2
@@ -452,7 +478,7 @@ async fn group_on(
             bail!("Invalid group Agent identity");
         }
         if checked.insert(id.clone()) {
-            agent_use_on(resources, query, row, workspace, &id, 0).await?;
+            agent_use_on(resources, query, row, workspace, &id, 0, selection).await?;
         }
     }
     Ok(())

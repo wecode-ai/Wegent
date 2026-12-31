@@ -601,6 +601,14 @@ async fn verify_replaced_assignment(mysql: &MysqlService) -> Result<()> {
     seed_collaboration(mysql).await?;
     let scope = groups::manual_scope("root", "old");
     let other = seed_legacy_managers(mysql, &scope).await?;
+    // The automation scope can also contain an unrelated dispatch for this Issue.
+    mysql.execute(
+        "INSERT INTO loop_item_executions(loop_item_id,cloud_project_id,execution_scope,status,
+             execution_payload,error_message,execution_note)
+         SELECT loop_item_id,cloud_project_id,'project_robot:root','queued',execution_payload,'','prior'
+         FROM loop_item_executions WHERE execution_scope=? AND status IN ('queued','running') ORDER BY id",
+        (scope.as_str(),),
+    ).await?;
     let peer = project_mysql(mysql).await?;
     let result = mysql
         .with_transaction_options(store::automation_write_options(), async |tx| {
@@ -654,6 +662,18 @@ async fn verify_replaced_assignment(mysql: &MysqlService) -> Result<()> {
     ];
     expected.extend(std::iter::repeat_n(cancelled, 32));
     assert_eq!(rows, expected);
+    let auto: Vec<(String, i64)> = mysql.fetch_all(
+        "SELECT status,version FROM loop_item_executions WHERE execution_scope='project_robot:root' ORDER BY id",
+        (),
+    ).await?;
+    assert_eq!(
+        auto,
+        vec![
+            ("cancelled".into(), 2),
+            ("cancelled".into(), 2),
+            ("queued".into(), 1)
+        ]
+    );
     Ok(())
 }
 

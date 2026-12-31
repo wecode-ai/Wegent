@@ -172,7 +172,7 @@ pub(super) async fn compile_request(
         }
     }
     // A rejected claim must not start a detached manager.
-    let actor = runtime_rpc::dispatch_actor(row, &context, command.owner_user_id);
+    let actor = runtime_rpc::dispatch_actor(row, &prepared.intent, command.owner_user_id);
     let manager_dispatch_id = if group_dispatch {
         Some(row.id)
     } else if continuing && context["dispatch_role"] == "manager" {
@@ -424,6 +424,20 @@ async fn compile_wire(
     } else {
         None
     };
+    let shared = match (claimed, prepared.intent["shared_task_claim"].as_i64()) {
+        (Some(row), Some(claim))
+            if actor == row.assigner_user_id && actor != command.owner_user_id =>
+        {
+            Some(runtime_rpc::SharedTask {
+                id: row.id,
+                claim,
+                owner: command.owner_user_id,
+                device: command.runtime_device_id.to_owned(),
+                task: prepared.runtime_task_id.clone(),
+            })
+        }
+        _ => None,
+    };
     let manager_turn = manager_execution_id.is_some() && binding.is_some();
     let mut execution_request = runtime_rpc::device_execution(
         lookup,
@@ -441,6 +455,7 @@ async fn compile_wire(
             feedback_execution_id,
         },
         binding,
+        shared,
     )
     .await?;
     if manager_turn && execution_request["model_config"]["wework_model_kind"] == "cloud" {

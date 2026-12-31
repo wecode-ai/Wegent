@@ -4,6 +4,7 @@
 
 import { useCallback, useMemo, useSyncExternalStore } from 'react'
 import { useDocumentEvent, useWindowEvent } from '../dom-events'
+import { readProjectEnvironments } from './useExecutionEnvironmentList'
 
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
 import type { CollaborationExecutionEnvironment, CollaborationProject } from '../types'
@@ -57,7 +58,7 @@ function createReadinessStore(api: SharedWorkspaceApi, projectId: string | null)
     let value: ProjectExecutionEnvironmentReadiness
     try {
       value = resolveProjectExecutionEnvironmentReadiness(
-        await api.projects.listExecutionEnvironments(projectId)
+        await readProjectEnvironments(api, projectId)
       )
     } catch {
       value = { kind: 'unknown', environments: EMPTY_ENVIRONMENTS }

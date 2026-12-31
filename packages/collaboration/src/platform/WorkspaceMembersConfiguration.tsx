@@ -33,6 +33,8 @@ const copy = {
     reporter: '参与者',
     noMembers: '分组中还没有成员',
     memberHint: '项目默认继承分组成员；受限项目仅继承分组管理员。',
+    removalHint:
+      '移除成员会撤销分组和下属项目权限、该成员的个人设备共享，以及因任务或交付自动获得的事项权限。单独邀请或当前负责的事项仍可访问。',
     operationFailed: '操作失败，请稍后重试',
   },
   en: {
@@ -51,6 +53,8 @@ const copy = {
     noMembers: 'No members in this workspace',
     memberHint:
       'Projects inherit group members. Restricted projects inherit only group administrators.',
+    removalHint:
+      'Removing a member revokes group and project access, sharing of their personal devices here, and access gained through tasks or deliveries. They can still open issues by direct invitation or as the current human assignee.',
     operationFailed: 'Operation failed. Please try again.',
   },
 } as const
@@ -225,6 +229,9 @@ export function WorkspaceMembersConfiguration({
               </span>
             </div>
             <p className="mt-1 text-sm text-text-muted">{messages.memberHint}</p>
+            {canManage ? (
+              <p className="mt-1 text-sm text-text-muted">{messages.removalHint}</p>
+            ) : null}
           </div>
           {canManage ? (
             <ControlButton

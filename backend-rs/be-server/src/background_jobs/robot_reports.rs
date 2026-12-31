@@ -154,7 +154,7 @@ async fn request_cancellation(
         .map_err(unavailable)?
         .unwrap_or(row);
     if current.status == "cancel_requested" {
-        notify_cancel(http, chat, current);
+        notify_cancel(mysql, http, chat, current);
     }
     Ok(())
 }
@@ -527,14 +527,20 @@ fn execution_report_routes_registered() {
 }
 
 // Durable cancellation is also picked up by the periodic worker when saturated.
-fn notify_cancel(http: &brz_http::Client, chat: &InternalChatConfig, row: Execution) {
+fn notify_cancel(
+    mysql: &MysqlService,
+    http: &brz_http::Client,
+    chat: &InternalChatConfig,
+    row: Execution,
+) {
     static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
     if let Ok(permit) = SLOTS.try_acquire() {
+        let mysql = mysql.clone();
         let http = http.clone();
         let chat = chat.clone();
         tokio::spawn(async move {
             let _permit = permit;
-            wake::cancels(&http, &chat, &[row], "execution_report").await;
+            wake::cancels(&mysql, &http, &chat, &[row], "execution_report").await;
         });
     }
 }

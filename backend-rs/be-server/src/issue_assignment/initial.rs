@@ -69,6 +69,7 @@ pub(crate) async fn initial_assignment(
         .await?
         .ok_or(MysqlError::RowNotFound)?;
     let assignment = AssignmentInput {
+        resume_dispatch_id: None,
         preserve_status: false,
         runner_selection: input.runner_selection.clone(),
         notify_assignee: input.notify_assignee,

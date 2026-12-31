@@ -210,3 +210,59 @@ async fn unshare_reuses_device_reads_but_never_another_executions_consent() {
         }
     }
 }
+
+#[test]
+fn member_runner_is_scoped_to_the_admitted_assignment_and_parent() {
+    use crate::project_runner_recovery::Assignment;
+    let mut origin = json!({
+        "dispatch_protocol_version":2,"dispatch_kind":"collaboration_group","dispatch_role":"member",
+        "dispatch_task_id":"P-1","dispatch_id":"d","coordination_round_id":"r","assignment_id":"a"
+    });
+    let choice = json!({
+        "runner_routing":{"source":"fixed","execution_policy":{"mode":"fixed","environment_id":"12"}},
+        "assignment_runner":{"project":"p","issue":"P-1","agent":"qa","actor":7,"dispatch":"d",
+          "round":"r","assignment":"a","issue_environment_id":"11","environment_id":"12"}
+    });
+    let binding = |context: &Value, selection: &Value, parent| {
+        Assignment {
+            project: "p",
+            issue: "P-1",
+            agent: "qa",
+            actor: 7,
+            origin: context,
+        }
+        .binding(selection, parent)
+        .map(|id| id.map(str::to_owned))
+    };
+    assert_eq!(
+        binding(&origin, &choice, Some("11")).unwrap().as_deref(),
+        Some("12")
+    );
+    assert_eq!(
+        binding(&origin, &json!({}), Some("11")).unwrap().as_deref(),
+        Some("11")
+    );
+    assert!(binding(&origin, &choice, Some("13")).is_err());
+    for (field, value) in [
+        ("actor", json!(8)),
+        ("agent", json!("dev")),
+        ("project", json!("q")),
+        ("issue", json!("P-2")),
+        ("environment_id", json!("14")),
+        ("assignment", json!("b")),
+    ] {
+        let mut changed = choice.clone();
+        changed["assignment_runner"][field] = value;
+        assert!(binding(&origin, &changed, Some("11")).is_err(), "{field}");
+    }
+    for key in [
+        "dispatch_id",
+        "coordination_round_id",
+        "dispatch_role",
+        "dispatch_task_id",
+    ] {
+        let saved = origin[key].take();
+        assert!(binding(&origin, &choice, Some("11")).is_err(), "{key}");
+        origin[key] = saved;
+    }
+}

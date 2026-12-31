@@ -19,6 +19,7 @@ use manager::{
     apply_fresh_cloud_manager_profiles, fresh_cloud_manager_payload, fresh_cloud_manager_task_id,
     fresh_cloud_manager_task_started,
 };
+pub(super) use recovery::DispatchStop;
 use recovery::Stage;
 
 use crate::runtime_work::store::collaboration_rounds::KEY as CLOUD_COLLABORATION_ROUND_KEY;
@@ -137,17 +138,21 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<(), String> {
         let encoded = serde_json::to_value(command).map_err(|error| error.to_string())?;
         self.store
-            .try_update_task(&command.manager_runtime_task_id, |link| {
-                if !link.runtime_handle.is_object() {
-                    link.runtime_handle = json!({});
-                }
-                link.runtime_handle
-                    .as_object_mut()
-                    .expect("Runtime handle was normalized")
-                    .insert(CLOUD_COLLABORATION_ROUND_KEY.to_owned(), encoded);
-            })
+            .try_update_task_metadata_when(
+                &command.manager_runtime_task_id,
+                |link| !recovery::dispatch_stopped(link),
+                |link| {
+                    if !link.runtime_handle.is_object() {
+                        link.runtime_handle = json!({});
+                    }
+                    link.runtime_handle
+                        .as_object_mut()
+                        .expect("Runtime handle was normalized")
+                        .insert(CLOUD_COLLABORATION_ROUND_KEY.to_owned(), encoded);
+                },
+            )
             .map_err(|error| error.to_string())?
-            .ok_or_else(|| "Collaboration manager Runtime task was not found".to_owned())?;
+            .ok_or_else(|| "Collaboration manager task is missing or stopped".to_owned())?;
         Ok(())
     }
 
@@ -562,12 +567,11 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<(), CollaborationReportError> {
         self.report_cloud_collaboration_activity(
             command,
-            &json!({
+            &mut json!({
                 "loop_item_id": command.item_id,
                 "dispatch_id": command.dispatch_id,
                 "round_id": command.round_id,
                 "assignment_id": required_assignment_string(assignment, "assignment_id")?,
-                "runtime_device_id": self.device_id,
                 "runtime_task_id": runtime_task_id,
                 "status": status,
                 "result": truncate_utf8(result, 100_000),
@@ -581,7 +585,7 @@ impl RuntimeWorkRpcHandler {
     async fn report_cloud_collaboration_activity(
         &self,
         command: &CloudCollaborationRoundCommand,
-        payload: &Value,
+        payload: &mut Value,
     ) -> Result<reqwest::Response, CollaborationReportError> {
         let connection = self
             .backend_connection_snapshot()
@@ -590,6 +594,10 @@ impl RuntimeWorkRpcHandler {
                 !value.backend_url.trim().is_empty() && !value.auth_token.trim().is_empty()
             })
             .ok_or_else(|| "Backend connection is unavailable".to_owned())?;
+        // Match the exact route used when the backend claimed this execution.
+        // The installation's reported ID can belong to a previous Runtime.
+        payload["runtime_device_id"] =
+            Value::String(self.cloud_device_id().map_err(|e| e.message)?);
         let response = crate::agents::backend_url::backend_http_client()?
             .post(crate::agents::runtime_capabilities::api_url(
                 &connection.backend_url,

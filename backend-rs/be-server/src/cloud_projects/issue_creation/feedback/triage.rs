@@ -243,8 +243,9 @@ async fn active_assignment(
     let Some(row) = row else {
         return Ok(None);
     };
-    let context = row.context();
-    let actor = dispatch_actor(&row, &context, row.executor_owner_user_id);
+    let intent = row.intent();
+    let context = &intent["origin_context"];
+    let actor = dispatch_actor(&row, &intent, row.executor_owner_user_id);
     if actor != principal.user_id
         || row.loop_item_id != source.issue
         || row.cloud_project_id != source.project

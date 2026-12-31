@@ -12,20 +12,47 @@ use crate::{
     workspace_paths::task_workspace_dir,
 };
 
-static PREPARATIONS: OnceLock<Mutex<HashMap<String, Weak<AsyncMutex<()>>>>> = OnceLock::new();
+struct PreparationGate {
+    path: Arc<str>,
+    lock: AsyncMutex<()>,
+}
 
-fn preparation_lock(key: &str) -> Arc<AsyncMutex<()>> {
-    let mut locks = PREPARATIONS
-        .get_or_init(Default::default)
+type PreparationGates = Mutex<HashMap<Arc<str>, Weak<PreparationGate>>>;
+
+fn preparation_gates() -> &'static PreparationGates {
+    static GATES: OnceLock<PreparationGates> = OnceLock::new();
+    GATES.get_or_init(Default::default)
+}
+
+impl Drop for PreparationGate {
+    fn drop(&mut self) {
+        let mut gates = preparation_gates()
+            .lock()
+            .expect("preparation locks poisoned");
+        // The last waiter can be cancelled while another caller acquires a
+        // replacement gate. Never remove a newer gate for the same path.
+        if gates
+            .get(&self.path)
+            .is_some_and(|gate| std::ptr::eq(gate.as_ptr(), self))
+        {
+            gates.remove(&self.path);
+        }
+    }
+}
+
+fn preparation_lock(key: &str) -> Arc<PreparationGate> {
+    let mut gates = preparation_gates()
         .lock()
         .expect("preparation locks poisoned");
-    locks.retain(|_, lock| lock.strong_count() > 0);
-    if let Some(lock) = locks.get(key).and_then(Weak::upgrade) {
-        return lock;
+    if let Some(gate) = gates.get(key).and_then(Weak::upgrade) {
+        return gate;
     }
-    let lock = Arc::new(AsyncMutex::new(()));
-    locks.insert(key.to_owned(), Arc::downgrade(&lock));
-    lock
+    let gate = Arc::new(PreparationGate {
+        path: Arc::from(key),
+        lock: AsyncMutex::new(()),
+    });
+    gates.insert(gate.path.clone(), Arc::downgrade(&gate));
+    gate
 }
 
 pub(crate) fn environment_workspace_path(definition: &Value) -> Result<String, String> {
@@ -70,7 +97,7 @@ pub(crate) fn environment_workspace_path(definition: &Value) -> Result<String, S
 pub(crate) async fn prepare_environment(definition: &Value) -> Result<ExecutionRequest, String> {
     let path = environment_workspace_path(definition)?;
     let gate = preparation_lock(&path);
-    let _guard = gate.lock().await;
+    let _guard = gate.lock.lock().await;
     let mut request =
         build_prepare_request(definition["environmentId"].as_str().unwrap(), definition);
     if definition["workspacePath"]
@@ -206,6 +233,22 @@ fn build_prepare_request(environment_id: &str, definition: &Value) -> ExecutionR
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preparation_gate_survives_other_waiters_and_releases_only_its_path() {
+        let path = "test-preparation-waiters";
+        let first = preparation_lock(path);
+        let other = preparation_lock("test-unrelated-workspace");
+        let guard = first.lock.try_lock().unwrap();
+        let waiter = preparation_lock(path);
+        assert!(waiter.lock.try_lock().is_err());
+        assert!(other.lock.try_lock().is_ok());
+        drop(guard);
+        drop(first);
+        assert!(Arc::ptr_eq(&waiter, &preparation_lock(path)));
+        drop(waiter);
+        assert!(!preparation_gates().lock().unwrap().contains_key(path));
+    }
 
     #[test]
     fn prepare_request_resolves_credentials_on_the_device() {

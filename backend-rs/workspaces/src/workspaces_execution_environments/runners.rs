@@ -16,7 +16,7 @@ use wegent_project_coordination::loop_item_executions::{
 };
 use wegent_python_compat::json_compat::python_truthy;
 
-async fn lock(
+pub(super) async fn lock(
     tx: &mut impl MysqlTransaction,
     workspace: i64,
     actor: i32,

@@ -146,6 +146,10 @@ fn executing_environment_fingerprint_matches_the_source_hash() {
         "setup_steps": [],
     });
     assert_eq!(
+        empty_environment_fingerprint(),
+        execution_environment_fingerprint(&empty)
+    );
+    assert_eq!(
         execution_environment_fingerprint(&empty),
         "14951fb84fd4a3d11ca34bbfe877916b07cdae16747f672f30632c9b6183a8ea"
     );

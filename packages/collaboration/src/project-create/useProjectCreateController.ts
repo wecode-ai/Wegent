@@ -491,6 +491,8 @@ export function useProjectCreateController({
       memberUserIds,
       agentResourceIds,
       executionEnvironmentDeviceIds,
+      environmentSelectionChanged,
+      templateDocument,
       templateModels,
       collaborationGroupDraft,
       collaborationGroupDrafts,

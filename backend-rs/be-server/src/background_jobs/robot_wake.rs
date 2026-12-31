@@ -478,7 +478,7 @@ impl CancellationTargets {
         owner: i64,
         device: &'a str,
         runtime_device: &'a str,
-        task: &'a str,
+        task: &str,
     ) -> Option<&'a str> {
         let target = if device.is_empty() {
             runtime_device
@@ -515,6 +515,8 @@ struct CancelRequest<'a> {
 struct CancelPayload<'a> {
     task_id: &'a str,
     device_id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stop_dispatch_task_id: Option<&'a str>,
 }
 
 #[derive(serde::Deserialize)]
@@ -524,17 +526,30 @@ struct CancelAcknowledgement {
     reason: Option<String>,
     #[serde(default)]
     outcome_unknown: bool,
+    #[serde(default)]
+    response: Value,
 }
 
 enum CancelOutcome {
-    Accepted,
+    Accepted { stopped_dispatch: Option<String> },
     Rejected { status: u16, reason: &'static str },
 }
 
 impl CancelAcknowledgement {
-    fn outcome(self) -> CancelOutcome {
-        if self.accepted {
-            return CancelOutcome::Accepted;
+    fn outcome(self, task_id: &str) -> CancelOutcome {
+        if self.accepted && !self.outcome_unknown {
+            // A transport ACK alone never releases execution capacity.
+            let stopped_dispatch = self.response["stoppedDispatchTaskId"]
+                .as_str()
+                .filter(|dispatch| {
+                    !dispatch.is_empty()
+                        && self.response["success"] == true
+                        && self.response["taskId"] == task_id
+                        && self.response["cleanupPending"] == false
+                        && task_id.strip_suffix("-manager-initial") == Some(*dispatch)
+                })
+                .map(str::to_owned);
+            return CancelOutcome::Accepted { stopped_dispatch };
         }
         // Runtime error bodies may contain user content. Only expose known categories.
         let reason = if self.reason.as_deref() == Some("device_offline") {
@@ -568,11 +583,14 @@ pub(crate) async fn cancel_binding(
         &cancellation_url(&base),
         user_id,
         device_id,
-        runtime_device_id,
-        task_id,
+        CancelPayload {
+            task_id,
+            device_id: runtime_device_id,
+            stop_dispatch_task_id: None,
+        },
     )
     .await
-    .map(|outcome| matches!(outcome, CancelOutcome::Accepted))
+    .map(|outcome| matches!(outcome, CancelOutcome::Accepted { .. }))
 }
 
 async fn cancel_rpc(
@@ -581,9 +599,9 @@ async fn cancel_rpc(
     url: &str,
     user_id: i64,
     device_id: &str,
-    runtime_device_id: &str,
-    task_id: &str,
+    payload: CancelPayload<'_>,
 ) -> Result<CancelOutcome> {
+    let task_id = payload.task_id;
     let token = internal_chat
         .internal_service_token
         .as_deref()
@@ -596,10 +614,7 @@ async fn cancel_rpc(
             user_id,
             device_id,
             method: "runtime.tasks.cancel",
-            payload: CancelPayload {
-                task_id,
-                device_id: runtime_device_id,
-            },
+            payload,
             wait_ack: true,
             ack_timeout_seconds: 15,
         })
@@ -613,10 +628,11 @@ async fn cancel_rpc(
         });
     }
     let ack: CancelAcknowledgement = response.json().await?;
-    Ok(ack.outcome())
+    Ok(ack.outcome(task_id))
 }
 
 pub(super) async fn cancels(
+    mysql: &MysqlService,
     attachment_http: &brz_http::Client,
     internal_chat: &crate::config::InternalChatConfig,
     rows: &[Execution],
@@ -630,30 +646,72 @@ pub(super) async fn cancels(
         .unwrap_or_else(|| "http://localhost:8000".into());
     let url = cancellation_url(&base);
     let mut seen = CancellationTargets::default();
-    use futures_util::stream::{FuturesUnordered, StreamExt};
-    let mut requests = FuturesUnordered::new();
-    for row in rows {
-        let Some(target) = seen.insert(
+    use futures_util::stream::{self, StreamExt};
+
+    // A workspace revocation can cover many projects. Flush acknowledgements
+    // in bounded groups without waiting for the slowest device in the workspace.
+    const CONCURRENCY: usize = 6;
+    let calls = (0..rows.len()).filter_map(|index| {
+        let row = &rows[index];
+        if row.runtime_task_id.is_empty() {
+            return None;
+        }
+        let task = row.conversation_id();
+        let target = seen.insert(
             row.executor_owner_user_id,
             &row.execution_device_id,
             &row.runtime_device_id,
-            &row.runtime_task_id,
-        ) else {
-            continue;
-        };
-        requests.push(send_cancel(
+            &task,
+        )?;
+        Some(send_cancel(
             attachment_http,
             internal_chat,
             &url,
             row,
             target,
+            task,
             source,
-        ));
-        if requests.len() == 6 {
-            requests.next().await;
+        ))
+    });
+    let mut batches = stream::iter(calls)
+        .buffer_unordered(CONCURRENCY)
+        .chunks(CONCURRENCY * 2);
+    while let Some(batch) = batches.next().await {
+        let stopped = batch.into_iter().flatten().collect::<BTreeSet<_>>();
+        if !stopped.is_empty() {
+            confirm_stops(mysql, stopped, source).await;
         }
     }
-    while requests.next().await.is_some() {}
+}
+
+async fn confirm_stops(mysql: &MysqlService, stopped: BTreeSet<(i64, i64)>, source: &'static str) {
+    // Compare the same execution versions that were sent. A racing report
+    // takes precedence. Automation runs use the normal terminal projection.
+    match mysql
+        .execute(
+            "UPDATE JSON_TABLE(?, '$[*]' COLUMNS(
+                target_id BIGINT PATH '$[0]', expected_version BIGINT PATH '$[1]'
+             )) targets STRAIGHT_JOIN loop_item_executions e ON e.id=target_id
+             SET e.status='cancelled', e.completed_at=UTC_TIMESTAMP(6),
+                 e.lease_expires_at='1970-01-01 00:00:01', e.observed_state='cancelled',
+                 e.observed_at=UTC_TIMESTAMP(6), e.sync_state='in_sync',
+                 e.termination_reason='manager_stopped', e.error_message='',
+                 e.version=e.version+1, e.updated_at=UTC_TIMESTAMP(6)
+             WHERE e.version=expected_version AND e.status='cancel_requested'",
+            (Json(&stopped),),
+        )
+        .await
+    {
+        Ok(result) => tracing::info!(
+            confirmed = stopped.len(),
+            applied = result.rows_affected,
+            "Manager stops confirmed"
+        ),
+        Err(_) => tracing::warn!(
+            source,
+            "Manager stop confirmation failed; durable intent retained"
+        ),
+    }
 }
 
 async fn send_cancel(
@@ -662,8 +720,9 @@ async fn send_cancel(
     url: &str,
     row: &Execution,
     target: &str,
+    task: String,
     source: &'static str,
-) {
+) -> Option<(i64, i64)> {
     // The caller's deadline is shorter than the RPC acknowledgement window.
     // A timeout leaves the durable cancellation request for the next sweep.
     match cancel_rpc(
@@ -672,13 +731,21 @@ async fn send_cancel(
         url,
         row.executor_owner_user_id,
         target,
-        &row.runtime_device_id,
-        &row.runtime_task_id,
+        CancelPayload {
+            task_id: &task,
+            device_id: &row.runtime_device_id,
+            stop_dispatch_task_id: (task != row.runtime_task_id)
+                .then_some(row.runtime_task_id.as_str()),
+        },
     )
     .await
     {
-        Ok(CancelOutcome::Accepted) => {
-            // An ACK accepts the request; it is not proof the process ended.
+        Ok(CancelOutcome::Accepted { stopped_dispatch }) => {
+            if task != row.runtime_task_id
+                && stopped_dispatch.as_deref() == Some(&row.runtime_task_id)
+            {
+                return Some((row.id, row.version));
+            }
             tracing::info!(
                 execution_id = row.id,
                 "Robot cancellation request accepted by Runtime"
@@ -697,6 +764,7 @@ async fn send_cancel(
             "Robot cancellation transport failed; durable intent retained"
         ),
     }
+    None
 }
 #[cfg(test)]
 mod cancellation_tests {
@@ -721,8 +789,36 @@ mod cancellation_tests {
         ] {
             let ack: CancelAcknowledgement = serde_json::from_str(body).unwrap();
             assert!(
-                matches!(ack.outcome(), CancelOutcome::Rejected {status: 200, reason} if reason == expected)
+                matches!(ack.outcome("task"), CancelOutcome::Rejected {status: 200, reason} if reason == expected)
             );
+        }
+    }
+
+    #[test]
+    fn only_a_confirmed_stop_for_the_addressed_manager_can_release_a_dispatch() {
+        use super::{CancelAcknowledgement, CancelOutcome};
+        let task = "run-manager-initial";
+        let confirmed = |response| {
+            let ack: CancelAcknowledgement =
+                serde_json::from_value(serde_json::json!({"accepted":true, "response":response}))
+                    .unwrap();
+            matches!(ack.outcome(task), CancelOutcome::Accepted { stopped_dispatch: Some(id) } if id == "run")
+        };
+        let mut response =
+            serde_json::json!({"taskId":task, "success":true, "cleanupPending":false});
+        assert!(!confirmed(response.clone()));
+        response["stoppedDispatchTaskId"] = serde_json::json!("run");
+        assert!(confirmed(response.clone()));
+        for (key, value) in [
+            ("cleanupPending", serde_json::json!(true)),
+            ("cleanupPending", serde_json::Value::Null),
+            ("success", serde_json::json!(false)),
+            ("taskId", serde_json::json!("other")),
+            ("stoppedDispatchTaskId", serde_json::json!("old")),
+        ] {
+            let mut invalid = response.clone();
+            invalid[key] = value;
+            assert!(!confirmed(invalid));
         }
     }
 
@@ -741,6 +837,7 @@ mod cancellation_tests {
         let payload = CancelPayload {
             task_id: "run",
             device_id: "runtime",
+            stop_dispatch_task_id: None,
         };
         assert_eq!(
             serde_json::to_value(payload).unwrap(),

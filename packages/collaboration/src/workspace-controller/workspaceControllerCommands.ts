@@ -23,10 +23,13 @@ import type {
   WorkspaceMyWorkItem,
 } from '../ports/SharedWorkspaceApi'
 import type { CollaborationIssue, CollaborationProject } from '../types'
+import { isCollaborationResourceUnavailable } from '../permissions'
+
 export interface CommandEnvironment {
   api: SharedWorkspaceApi
   isCurrent?(): boolean
   getNavigationRevision?(): number
+  onProjectUnavailable?(projectId: string, message: string): void
   messages: CollaborationWorkspaceControllerMessages
   myWorkEnabled: boolean
   preloadHomeSnapshots: boolean
@@ -77,6 +80,7 @@ export function createCollaborationWorkspaceControllerCommands(
   }
   let catalogProjects = getProjects()
   let projectLoadRevision = 0
+  let unavailableProjectId: string | undefined
   let selectedIssueLoadRevision = 0
   const selectedIssueCommentsRevisions = new Map<string, number>()
   const selectedIssueAssignmentsRevisions = new Map<string, number>()
@@ -132,6 +136,27 @@ export function createCollaborationWorkspaceControllerCommands(
     standardSnapshotLoads.delete(projectId)
     homeSnapshotLoads.delete(projectId)
     homeSnapshotResults.delete(projectId)
+  }
+  function projectAccessLost(projectId: string, cause: unknown, seed?: CollaborationProject) {
+    if (!isCollaborationResourceUnavailable(cause)) return false
+    const current = getExternalBoardState().project ?? seed
+    if (
+      current?.id !== projectId ||
+      current.project_store !== 'backend' ||
+      isExternalGitProject(current)
+    )
+      return false
+    // A later poll may finish before the directory refresh. Only the first
+    // denial in this period should dismiss the view and invalidate navigation.
+    if (unavailableProjectId === projectId) return true
+    unavailableProjectId = projectId
+    selectedIssueLoadRevision++
+    markProjectMutated(projectId)
+    dispatch({ type: 'clear-project' })
+    const message = messages.projectUnavailable ?? messages.loadFailed
+    reportError(message, 'load')
+    environment.onProjectUnavailable?.(projectId, message)
+    return true
   }
   const reportPositionConflict = async (
     issueId: string,
@@ -274,6 +299,7 @@ export function createCollaborationWorkspaceControllerCommands(
       const snapshot =
         externalBoard?.snapshot ?? homeSnapshot ?? (await loadStandardSnapshot(projectId))
       if (!isCurrent() || mutationGeneration !== projectMutationGeneration(projectId)) return
+      unavailableProjectId = undefined
       dispatch({
         type: 'project-loaded',
         project,
@@ -294,9 +320,10 @@ export function createCollaborationWorkspaceControllerCommands(
           () => isCurrent() && mutationGeneration === projectMutationGeneration(projectId)
         )
       }
-    } catch {
+    } catch (cause) {
       if (!isCurrent() || mutationGeneration !== projectMutationGeneration(projectId)) return
-      reportError(messages.loadFailed, 'load')
+      if (!projectAccessLost(projectId, cause, cachedProject))
+        reportError(messages.loadFailed, 'load')
     } finally {
       if (showLoading && isCurrent()) {
         dispatch({ type: 'loading', value: false })
@@ -460,6 +487,7 @@ export function createCollaborationWorkspaceControllerCommands(
             : await loadStandardSnapshot(projectId)
         if (!ownerIsCurrent() || mutationGeneration !== projectMutationGeneration(projectId))
           return null
+        if (unavailableProjectId === projectId) unavailableProjectId = undefined
         dispatch({ type: 'project-snapshot-loaded', projectId, snapshot })
         const selected = getSelectedIssue()
         if (project && isExternalGitProject(project) && selected?.cloud_project_id === projectId) {
@@ -473,10 +501,10 @@ export function createCollaborationWorkspaceControllerCommands(
           }
         }
         return snapshot
-      } catch {
+      } catch (cause) {
         if (!ownerIsCurrent() || mutationGeneration !== projectMutationGeneration(projectId))
           return null
-        reportError(messages.loadFailed, 'load')
+        if (!projectAccessLost(projectId, cause)) reportError(messages.loadFailed, 'load')
         if (options?.throwOnError) throw new Error(messages.loadFailed)
         return null
       }
@@ -580,11 +608,10 @@ export function createCollaborationWorkspaceControllerCommands(
         dispatch({ type: 'issue-detail-loaded', issue })
       } catch (error) {
         if (!isCurrent()) return null
-        const status = error && typeof error === 'object' && 'status' in error ? error.status : null
         dispatch({
           type: 'issue-load-failed',
           issueId,
-          unavailable: status === 403 || status === 404,
+          unavailable: isCollaborationResourceUnavailable(error),
         })
         return null
       }
@@ -620,6 +647,7 @@ export function createCollaborationWorkspaceControllerCommands(
     clearProject: () => {
       if (!ownerIsCurrent()) return
       projectLoadRevision += 1
+      unavailableProjectId = undefined
       selectedIssueLoadRevision += 1
       dispatch({ type: 'clear-project' })
     },

@@ -75,14 +75,81 @@ pub fn current_dispatch_id(metadata: &Value) -> Option<String> {
     Some(format!("collaboration-group:{group}:{key}"))
 }
 
+/// A replacement can only take over a finished batch. An outstanding
+/// question keeps its original recipient, thread and execution binding.
+pub(crate) fn resumable_batch<'a>(
+    root: &'a Value,
+    status: &str,
+    item_status: &str,
+) -> Option<&'a str> {
+    (status == "active"
+        && item_status == "in_progress"
+        && root["protocol"] == 2
+        && root["group"]["leader"]["kind"] == "agent"
+        && root["pending_reply"].is_null()
+        && root["manager_answer"].is_null()
+        && root["manager_reply_execution_id"].is_null()
+        && root["comment_wait"]["armed"] != true)
+        .then(|| root["last_batch"].as_str().filter(|s| !s.is_empty()))
+        .flatten()
+}
+
+/// Called under the Issue lock after ordinary assignment authorization.
+/// Only carry public assignment progress, never private member transcripts.
+pub async fn resume_checkpoint(
+    tx: &mut brz_mysql::MysqlTransactionService,
+    mysql: &MysqlService,
+    issue: &Node,
+    dispatch: &str,
+) -> brz_mysql::MysqlResult<Option<(Value, Value)>> {
+    if current_dispatch_id(&issue.metadata.0).as_deref() != Some(dispatch) {
+        return Ok(None);
+    }
+    let key = coordination_key(
+        "issue_coordination",
+        &[&issue.cloud_project_id, &issue.id, dispatch],
+    );
+    let row: Option<(String, Json<Value>)> = tx
+        .fetch_optional(
+            "SELECT status, metadata FROM project_chat_messages WHERE message_id=?
+         AND message_type='coordination' AND metadata->>'$.project_id'=?
+         AND metadata->>'$.issue_id'=? FOR UPDATE",
+            (key, issue.cloud_project_id.as_str(), issue.id.as_str()),
+        )
+        .await?;
+    let Some((status, Json(mut root))) = row else {
+        return Ok(None);
+    };
+    let Some(batch) = resumable_batch(&root, &status, &issue.status) else {
+        return Ok(None);
+    };
+    if root["assignment_key"] != issue.metadata.0["collaboration_group_assignment_key"] {
+        return Ok(None);
+    }
+    let (waiting, assignments, _) = crate::loop_item_executions::assignment_progress(
+        &crate::loop_item_executions::TransactionView::new(tx, mysql),
+        &issue.cloud_project_id,
+        &issue.id,
+        batch,
+    )
+    .await?;
+    Ok((!waiting && !assignments.is_empty()).then(|| {
+        (
+            root["group"].take(),
+            json!({
+                "previousAssignments": assignments, "issueTags": issue.metadata.0["tags"]
+            }),
+        )
+    }))
+}
+
 pub async fn authorized_definition_on(
     query: &mut impl MysqlExecutor,
     project_id: &str,
     id: &str,
     actor: i64,
 ) -> Result<Value> {
-    authority::require_on(query, project_id, actor).await?;
-    let workspace = authority::parent_on(query, project_id).await?;
+    let workspace = authority::require_on(query, project_id, actor).await?;
     let group = granted_group_on(query, project_id, workspace, id.parse::<i64>()?).await?;
     let spec = &group.json.0["spec"];
     let snapshot = json!({"id":group.id,"workspace_id":workspace,"owner_type":if group.namespace.starts_with("projects/"){"project"}else{"workspace"},"owner_id":if group.namespace.starts_with("projects/"){project_id.parse::<i64>()?}else{workspace},"name":group.name,"description":spec["description"].as_str().unwrap_or(""),"instructions":spec["instructions"].as_str().unwrap_or(""),"leader":spec.get("leader").filter(|value|value.is_object()).cloned().unwrap_or(json!({})),"members":spec["members"].as_array().cloned().unwrap_or_default(),"coordination_mode":spec["coordinationMode"].as_str().unwrap_or("manager"),"stages":spec["stages"].as_array().cloned().unwrap_or_default(),"execution_requirements":spec.get("executionRequirements").filter(|value|value.is_object()).cloned().unwrap_or(json!({"required_tags":[]})),"version":group.json.0["status"]["version"].as_i64().unwrap_or(1),"created_by_user_id":group.user_id});
@@ -191,9 +258,7 @@ pub async fn authorize_on(
     actor: i64,
 ) -> Result<Value> {
     let snapshot = authorized_definition_on(query, project_id, id, actor).await?;
-    for member in participants(&snapshot)? {
-        validate_member_on(query, project_id, member, actor).await?;
-    }
+    validate_members_on(query, project_id, &snapshot, &snapshot, actor).await?;
     Ok(snapshot)
 }
 
@@ -224,33 +289,6 @@ pub fn member_id(value: &Value) -> String {
         .unwrap_or_default()
 }
 
-async fn validate_member_on(
-    query: &mut impl MysqlExecutor,
-    project_id: &str,
-    member: &Value,
-    actor: i64,
-) -> Result<()> {
-    let id = member_id(member);
-    if member["kind"] == "human" {
-        let active: Option<Id> = query
-            .fetch_optional(
-                "SELECT id FROM users WHERE id=? AND is_active=true",
-                (id.parse::<i64>()?,),
-            )
-            .await?;
-        if active.is_none() {
-            bail!("Collaboration group participant is unavailable")
-        }
-        authority::require_on(query, project_id, id.parse()?)
-            .await
-            .context("Collaboration group participant cannot execute")?;
-    } else {
-        let agent = resolve_agent_on(query, project_id, &id).await?;
-        authority::agent_on(query, project_id, &agent.id, actor, true).await?;
-    }
-    Ok(())
-}
-
 pub async fn authorize_snapshot_on(
     query: &mut impl MysqlExecutor,
     project_id: &str,
@@ -258,7 +296,20 @@ pub async fn authorize_snapshot_on(
     actor: i64,
 ) -> Result<()> {
     let current = authorized_definition_on(query, project_id, &member_id(snapshot), actor).await?;
-    let identities: std::collections::BTreeSet<_> = participants(&current)?
+    validate_members_on(query, project_id, &current, snapshot, actor).await
+}
+
+async fn validate_members_on(
+    query: &mut impl MysqlExecutor,
+    project_id: &str,
+    current: &Value,
+    snapshot: &Value,
+    actor: i64,
+) -> Result<()> {
+    let workspace = current["workspace_id"]
+        .as_i64()
+        .context("Missing group workspace")?;
+    let identities: std::collections::BTreeSet<_> = participants(current)?
         .iter()
         .map(|member| {
             (
@@ -267,15 +318,40 @@ pub async fn authorize_snapshot_on(
             )
         })
         .collect();
+    let mut humans = std::collections::HashSet::new();
+    let mut agents = std::collections::BTreeSet::new();
     for member in participants(snapshot)? {
-        if !identities.contains(&(
-            member["kind"].as_str().unwrap_or("").to_owned(),
-            member_id(member),
-        )) {
+        let id = member_id(member);
+        let kind = member["kind"].as_str().unwrap_or_default();
+        if !identities.contains(&(kind.to_owned(), id.clone())) {
             bail!("Collaboration group membership was revoked")
         }
-        validate_member_on(query, project_id, member, actor).await?;
+        if kind == "human" {
+            humans.insert(id.parse::<i32>()?);
+        } else {
+            agents.insert(id);
+        }
     }
+    if !humans.is_empty() {
+        let (mode,): (String,) = query.fetch_optional(
+            "SELECT COALESCE(metadata->>'$.membership_mode', 'inherit') FROM loop_items WHERE id=? AND resource_type='project' AND status='active'",
+            (project_id,),
+        ).await?.context("Project unavailable")?;
+        let active = crate::cloud_projects::members::active_participants_on(
+            query,
+            project_id.parse()?,
+            Some(workspace),
+            &mode,
+            "Developer",
+            Some(&humans),
+        )
+        .await?;
+        if active != humans {
+            bail!("Collaboration group participant cannot execute")
+        }
+    }
+    crate::project_profile::authorized_members_on(query, project_id, workspace, agents, actor)
+        .await?;
     Ok(())
 }
 
@@ -429,6 +505,26 @@ pub async fn apply_locked_assignment_on(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resuming_a_finished_batch_must_not_consume_pending_replies() {
+        let root = json!({"protocol":2,"group":{"leader":{"kind":"agent"}},"last_batch":"last"});
+        assert_eq!(
+            resumable_batch(&root, "active", "in_progress"),
+            Some("last")
+        );
+        for key in [
+            "pending_reply",
+            "manager_answer",
+            "manager_reply_execution_id",
+        ] {
+            let mut blocked = root.clone();
+            blocked[key] = json!(1);
+            assert!(resumable_batch(&blocked, "active", "in_progress").is_none());
+        }
+        assert!(resumable_batch(&root, "completed", "in_progress").is_none());
+        assert!(resumable_batch(&root, "active", "completed").is_none());
+    }
 
     #[test]
     fn dispatch_identity_matches_python_unicode_json() {

@@ -122,6 +122,7 @@ impl LocalTaskStore {
             &manager.loop_item_id,
             &dispatched,
             manager.assigner_user_id,
+            &manager_payload["collaboration_group"],
         )?;
         update_manager_assignment_activity(
             &transaction,
@@ -288,6 +289,7 @@ impl LocalTaskStore {
                 "agent_name": leader.name,
             })],
             source_manager.assigner_user_id,
+            group,
         )?;
         transaction.commit()?;
         Ok(())

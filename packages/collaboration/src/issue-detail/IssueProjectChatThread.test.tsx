@@ -201,7 +201,12 @@ describe("shared Issue threads", () => {
 
   it('keeps a running native task reachable before its first response and after completion', () => {
     const running = { ...message, runtimeAddress: { deviceId: 'device', taskId: 'run' }, status: 'streaming' as const, content: '' }
-    for (const run of [running, { ...message, runtimeAddress: running.runtimeAddress }]) {
+    const sharedMember: ProjectChatMessage = {
+      ...message,
+      traceState: 'restricted',
+      metadata: { dispatch_role: 'member', run_status: 'completed' },
+    }
+    for (const run of [running, { ...message, runtimeAddress: running.runtimeAddress }, sharedMember]) {
       const { cards, executions } = issueDiscussionCards([run], '')
       expect(cards).toEqual([])
       expect(executions.map(card => card.root)).toEqual([run])

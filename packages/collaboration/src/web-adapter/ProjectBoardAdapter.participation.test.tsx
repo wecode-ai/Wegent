@@ -182,6 +182,8 @@ describe("active project needs-my-input quick filter", () => {
       expect(filter().getAttribute("aria-pressed")).toBe("true");
       expect(visible("creator")).toBeTruthy();
       expect(visible("question")).toBeTruthy();
+      expect(container.querySelector('[data-testid="project-personal-filter-notice"]')?.textContent)
+        .toContain('已隐藏 4 条事项')
       for (const id of ["other", "ai", "stand-in", "completed"])
         expect(visible(id)).toBeNull();
       expect(props.onSaveViews).not.toHaveBeenCalled();
@@ -194,6 +196,11 @@ describe("active project needs-my-input quick filter", () => {
       expect(filter().getAttribute("aria-pressed")).toBe("true");
       expect(filter().textContent).toBe("待我处理3");
       expect(visible("stand-in")).toBeTruthy();
+      act(() => container.querySelector<HTMLButtonElement>(
+        '[data-testid="project-clear-personal-filter"]',
+      )!.click())
+      expect(visible("other")).toBeTruthy()
+      expect(container.querySelector('[data-testid="project-personal-filter-notice"]')).toBeNull()
 
       act(() =>
         root.render(

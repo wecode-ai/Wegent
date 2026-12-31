@@ -857,8 +857,20 @@ pub(crate) async fn resume_profiles(
     .await?;
     let manager = &payload["managerRuntimeRequest"];
     let request = &manager["executionRequest"];
+    // The transport session belongs to the device. The scoped callback must
+    // keep the same principal and reservation used for the initial turn.
+    let actor =
+        crate::background_jobs::project::runtime_rpc::dispatch_actor(&row, &prepared.intent, owner);
     anyhow::ensure!(
-        request["auth_token"].is_string() && request["user_id"] == owner,
+        request["auth_token"].is_string()
+            && request["user_id"] == actor
+            && actor > 0
+            && (actor == owner
+                || (prepared.intent["origin_context"]["dispatch_protocol_version"] == 2
+                    && prepared.intent["origin_context"]["dispatch_role"] == "manager"
+                    && prepared.intent["shared_task_claim"]
+                        .as_i64()
+                        .is_some_and(|claim| claim > 0))),
         "Manager profile unavailable"
     );
     Ok(

@@ -292,6 +292,10 @@ impl From<ExecutionRow> for crate::project_execution::Execution {
 }
 
 impl ExecutionRow {
+    pub(super) fn id(&self) -> i64 {
+        self.id
+    }
+
     pub fn lease_expires_at(&self) -> Option<NaiveDateTime> {
         self.lease_expires_at
     }

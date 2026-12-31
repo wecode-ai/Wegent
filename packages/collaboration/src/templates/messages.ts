@@ -3,6 +3,12 @@
 
 export const templateMessages = {
   'zh-CN': {
+    appliedSummary: '已导入「{name}」 · {groups} 个分工小组 · 新增 {roles} 个智能体',
+    routingEnabled: '新事项自动分配已启用。',
+    routingNeedsSetup: '已保存规则，自动分配尚未启用。请检查项目的设备授权和智能体模型。',
+    newIssuesOnly:
+      '启用后只处理新建且符合条件的事项。已有事项请手动指派。多条规则同时命中时，请在处理历史中选择。',
+    openAutomation: '查看自动处理',
     optionalRuntimeConfiguration: '运行环境（可选）',
     chooseTemplate: '选择模板',
     backToTemplates: '返回模板列表',
@@ -186,6 +192,13 @@ export const templateMessages = {
     partial: '部分智能体或分工已添加。请检查当前配置后再继续，避免重复创建。',
   },
   en: {
+    appliedSummary: 'Imported “{name}” · Groups added {groups} · Agents added {roles}',
+    routingEnabled: 'Automatic assignment is on for new issues.',
+    routingNeedsSetup:
+      'The rule was saved but is off. Check project device access and agent models.',
+    newIssuesOnly:
+      'Only new matching issues are routed. Assign existing issues manually. If several rules match, choose one in the run history.',
+    openAutomation: 'View automatic processing',
     optionalRuntimeConfiguration: 'Runtime (optional)',
     chooseTemplate: 'Choose template',
     backToTemplates: 'Back to templates',

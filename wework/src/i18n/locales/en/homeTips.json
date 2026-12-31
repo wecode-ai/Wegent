@@ -1306,6 +1306,16 @@
       "id": "pluginChatAuthorization",
       "module": "plugins",
       "text": "When a plugin authorization card appears in chat, follow its instructions to sign in. The current task resumes automatically without resending your message."
+    },
+    {
+      "id": "templateRoutingReceipt",
+      "module": "collab",
+      "text": "After importing a template with a routing rule under Project settings → Configuration sharing, choose View automatic processing to check activation. Assign existing issues from Assignee in issue details."
+    },
+    {
+      "id": "resumeIssueGroup",
+      "module": "collab",
+      "text": "If an issue shows Resume collaboration after a group stops, review the previous round. Once external operations have stopped, choose Confirm and resume to hand work back to the lead."
     }
   ]
 }

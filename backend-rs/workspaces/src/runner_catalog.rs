@@ -89,15 +89,35 @@ enum DeviceKindType {
 
 /// One `kinds` Device row with the fields this endpoint consumes.
 #[derive(Debug, FromMysqlRow)]
-struct DeviceKindRow {
+pub struct DeviceKindRow {
     #[mysql(rename = "kinds_id")]
-    id: i64,
+    pub id: i64,
     #[mysql(rename = "kinds_user_id")]
-    user_id: i32,
+    pub user_id: i32,
     #[mysql(rename = "kinds_name")]
-    name: String,
+    pub name: String,
     #[mysql(rename = "kinds_json")]
-    json: Json<Value>,
+    pub json: Json<Value>,
+}
+
+impl DeviceKindRow {
+    pub fn connection_route(&self) -> String {
+        connection_route_id(self.id, &self.name, spec_of(document_of(&self.json.0)))
+    }
+
+    pub fn online_status(&self, info: Option<&Value>) -> &'static str {
+        let document = document_of(&self.json.0);
+        let spec = spec_of(document);
+        let info = match device_kind_type(spec) {
+            DeviceKindType::Local | DeviceKindType::App => matching_online_info(spec, info),
+            DeviceKindType::Cloud | DeviceKindType::Remote => info,
+        };
+        if matches!(raw_status(info), Some("online" | "busy")) {
+            "online"
+        } else {
+            "offline"
+        }
+    }
 }
 
 /// One owned-device `kinds` row (`db.query(Kind).filter_by(...)`).
@@ -297,14 +317,10 @@ async fn execution_environment_statuses(
     presence: &dyn DevicePresence,
     devices: &[DeviceKindRow],
 ) -> Vec<String> {
-    let past = |row: &DeviceKindRow| {
-        let document = document_of(&row.json.0);
-        connection_route_id(row.id, &row.name, spec_of(document))
-    };
     let mut unique: Vec<(i32, String)> = Vec::with_capacity(devices.len());
     let mut seen = HashSet::with_capacity(devices.len());
     for device in devices {
-        let route = past(device);
+        let route = device.connection_route();
         if seen.insert((device.user_id, route.clone())) {
             unique.push((device.user_id, route));
         }
@@ -317,19 +333,14 @@ async fn execution_environment_statuses(
     devices
         .iter()
         .map(|device| {
-            let document = document_of(&device.json.0);
-            let spec = spec_of(document);
-            let key = format!("device:online:{}:{}", device.user_id, past(device));
-            let info = by_key.get(&key).and_then(Option::as_ref);
-            let info = match device_kind_type(spec) {
-                DeviceKindType::Local | DeviceKindType::App => matching_online_info(spec, info),
-                DeviceKindType::Cloud | DeviceKindType::Remote => info,
-            };
-            if matches!(raw_status(info), Some("online" | "busy")) {
-                "online".to_string()
-            } else {
-                "offline".to_string()
-            }
+            let key = format!(
+                "device:online:{}:{}",
+                device.user_id,
+                device.connection_route()
+            );
+            device
+                .online_status(by_key.get(&key).and_then(Option::as_ref))
+                .to_owned()
         })
         .collect()
 }
@@ -445,7 +456,7 @@ pub async fn personal_selection_environments(
     picker_entries(&devices, &HashSet::new())
 }
 
-fn picker_entries(
+pub fn picker_entries(
     devices: &[DeviceKindRow],
     allowed: &HashSet<i64>,
 ) -> Result<Vec<Value>, FastApiError> {

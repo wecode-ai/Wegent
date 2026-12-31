@@ -2,6 +2,7 @@
 use super::*;
 
 pub(crate) const KEY: &str = "cloudCollaborationRound";
+pub(crate) const STOPPED_DISPATCH: &str = "stoppedCollaborationDispatchTaskId";
 pub(super) const INDEX: &str = "runtime_work_pending_collaboration_rounds";
 pub(super) const ROUND: &str =
     "json_extract(CAST(metadata AS TEXT), '$.runtime_handle.cloudCollaborationRound')";

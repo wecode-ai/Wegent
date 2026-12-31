@@ -4,6 +4,13 @@
 
 use super::*;
 
+pub(super) fn round_owner(dispatched: &[Value]) -> Option<&Value> {
+    dispatched
+        .iter()
+        .find(|assignment| assignment["assignee_type"] == "human")
+        .or_else(|| dispatched.first())
+}
+
 /// Point the Issue at the member this round waits for. A human assignment wins
 /// over a robot assignment because the round only continues after the human
 /// delivers; the group assignment is cleared so the board shows the real owner.
@@ -12,12 +19,9 @@ pub(super) fn apply_round_assignee(
     item_id: &str,
     dispatched: &[Value],
     actor: i64,
+    group: &Value,
 ) -> Result<(), TaskRuntimeError> {
-    let Some(target) = dispatched
-        .iter()
-        .find(|assignment| assignment.get("assignee_type").and_then(Value::as_str) == Some("human"))
-        .or_else(|| dispatched.first())
-    else {
+    let Some(target) = round_owner(dispatched) else {
         return Ok(());
     };
     let (to_type, to_id, to_name, assignee_agent_id, assignee_user_id) =
@@ -75,10 +79,41 @@ pub(super) fn apply_round_assignee(
         .metadata
         .get("collaboration_group")
         .is_none_or(Value::is_null);
-    if assignee_matches && group_cleared && to_type != "user" {
+    let project_id = current
+        .cloud_project_id
+        .as_deref()
+        .ok_or(TaskRuntimeError::TaskNotFound)?;
+    let stage_tags = if target["workflow_stage_id"].is_string() {
+        let views: Option<String> = connection.query_row(
+            "SELECT json_extract(metadata, '$.board_views') FROM loop_items
+             WHERE id = ?1 AND resource_type = 'project' AND deleted_at IS NULL",
+            [project_id],
+            |row| row.get(0),
+        )?;
+        let views = views
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(|_| TaskRuntimeError::Invalid("Invalid board views".into()))?;
+        views.and_then(|views| {
+            wegent_protocol::collaboration::round_stage_tags(
+                &views,
+                group,
+                target,
+                &current.metadata["tags"],
+            )
+        })
+    } else {
+        None
+    };
+    let unchanged = assignee_matches && group_cleared && to_type != "user";
+    if unchanged && stage_tags.is_none() {
         return Ok(());
     }
     let mut metadata = current.metadata;
+    if let Some(tags) = stage_tags {
+        metadata["tags"] = tags;
+    }
     metadata["collaboration_group"] = Value::Null;
     if let Some(name) = to_name
         .as_deref()
@@ -87,13 +122,15 @@ pub(super) fn apply_round_assignee(
     {
         metadata["assignee_label"] = json!(name);
     }
-    record_assignment_change(
-        &mut metadata,
-        actor,
-        Some(to_type),
-        Some(&to_id),
-        to_name.as_deref(),
-    );
+    if !unchanged {
+        record_assignment_change(
+            &mut metadata,
+            actor,
+            Some(to_type),
+            Some(&to_id),
+            to_name.as_deref(),
+        );
+    }
     connection.execute(
         "UPDATE loop_items
          SET assignee_agent_id = ?1, assignee_user_id = ?2, metadata = ?3,
@@ -107,15 +144,9 @@ pub(super) fn apply_round_assignee(
             item_id,
         ],
     )?;
-    assignment_receipts::sync_assignment_receipt(
-        connection,
-        current
-            .cloud_project_id
-            .as_deref()
-            .ok_or(TaskRuntimeError::TaskNotFound)?,
-        item_id,
-        &metadata,
-    )?;
+    if !unchanged {
+        assignment_receipts::sync_assignment_receipt(connection, project_id, item_id, &metadata)?;
+    }
     Ok(())
 }
 

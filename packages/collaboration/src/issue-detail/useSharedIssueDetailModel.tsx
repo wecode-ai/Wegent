@@ -12,7 +12,10 @@ import { useIssueFieldSaves } from './useIssueFieldSaves'
 import { useIssueTitleSize } from './useIssueTitleSize'
 import { persistIssueDetailFields } from './persistIssueDetailFields'
 import { createIssueCommentActions, defaultIssueCommentBoard } from './issueCommentActions'
-import { runnerEnvironmentError } from '../execution-environment/runnerEnvironmentError'
+import {
+  isRunnerSelectionCancelled,
+  runnerEnvironmentError,
+} from '../execution-environment/runnerEnvironmentError'
 import { collectProjectTags } from '../project-board/projectTags'
 import {
   useCallback,
@@ -655,7 +658,7 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
         try {
           created = await assigneeController.persistAssignee(created, target, notifyAssignee)
         } catch (cause) {
-          if (!(cause instanceof Error && cause.name === 'RunnerSelectionCancelled')) throw cause
+          if (!isRunnerSelectionCancelled(cause)) throw cause
           if (collections.isActive()) {
             setSaveError(
               t(

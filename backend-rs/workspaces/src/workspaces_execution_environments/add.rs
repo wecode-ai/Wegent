@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
-use crate::workspace_members::{insert_grant_sql, require_workspace_role};
+use crate::workspace_members::insert_grant_sql;
 use brz_http_server::Response;
 use brz_mysql::MysqlTransaction;
 
@@ -21,7 +21,6 @@ async fn add_workspace_environment(
         .parse()
         .map_err(|_| path_int_error(workspace_id))?;
     let device = crate::workspace_request_body::resource_id(&body, "device_id")?;
-    require_workspace_role(&state.mysql, workspace, user.id, "Developer").await?;
     let row = state
         .mysql
         .with_transaction(async |tx| share(tx, workspace, device, user.id).await)
@@ -42,8 +41,12 @@ async fn share(
     device: i64,
     user: i32,
 ) -> brz_mysql::MysqlResult<Result<EnvironmentGrantRow, FastApiError>> {
+    // Use the same workspace and membership locks as removal before sharing.
+    if let Err(denial) = super::runners::lock(tx, workspace, user, "Developer").await {
+        return Ok(Err(denial));
+    }
     // Serialize grants on the owned device, including simultaneous first shares.
-    let owned:Option<Device> = tx.fetch_optional("SELECT id FROM kinds WHERE id=? AND kind='Device' AND user_id=? AND is_active=1 FOR UPDATE",(device,user)).await?;
+    let owned:Option<Device> = tx.fetch_optional("SELECT id FROM kinds WHERE id=? AND kind='Device' AND namespace='default' AND user_id=? AND is_active=1 FOR UPDATE",(device,user)).await?;
     let Some(Device { id }) = owned else {
         return Ok(Err(FastApiError::detail(
             StatusCode::NOT_FOUND,

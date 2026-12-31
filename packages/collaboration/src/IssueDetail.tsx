@@ -236,6 +236,7 @@ function BrowserIssueDetail({
     issueId: string
     attachmentId: string
     filename: string
+    loadFile?: () => Promise<Blob>
   } | null>(null)
   const [conversationSelection, setConversationSelection] = useState<{
     issueId: string
@@ -351,8 +352,9 @@ function BrowserIssueDetail({
                 if (isIssueVersionConflict(error)) void onConflict()
                 else onError()
               },
-              openAttachment: ({ id: attachmentId, display_name: filename }) => {
+              openAttachment: ({ id: attachmentId, display_name: filename }, _, delivery) => {
                 setAttachmentPreview({
+                  loadFile: delivery?.loadFile,
                   issueId: issue.id,
                   attachmentId,
                   filename,
@@ -414,6 +416,7 @@ function BrowserIssueDetail({
             attachmentId={attachmentPreview.attachmentId}
             filename={attachmentPreview.filename}
             read={api.attachments.read}
+            loadFile={attachmentPreview.loadFile}
             translate={editorTranslate}
             onClose={() => setAttachmentPreview(null)}
             onOpenAttachment={(attachmentId, filename) =>
