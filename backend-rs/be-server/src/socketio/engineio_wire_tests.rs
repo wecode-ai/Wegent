@@ -182,6 +182,13 @@ impl WireServer {
             .ns(EXECUTOR_NAMESPACE, async |socket: SocketRef| {
                 // Match the private room installed by `brz-socket-io` admission.
                 socket.join(socket.id);
+                socket.on(
+                    "runtime:event",
+                    async |Data((frame,)): Data<(super::device_runtime_event::RuntimeFrame,)>,
+                           ack: AckSender| {
+                        ack.send(&frame.0).expect("runtime event ACK");
+                    },
+                );
             });
         server
             .io()
@@ -380,6 +387,74 @@ async fn runtime_rpc_keeps_the_local_clients_real_ack() {
 
     let _ = server.stop.send(());
     server.handle.await.expect("server stopped");
+}
+
+#[tokio::test]
+async fn remote_assistant_lifecycle_survives_escaped_task_keys() {
+    let server = WireServer::start().await;
+    let client = PollClient::connect(&server.addr, EXECUTOR_NAMESPACE, "{}")
+        .await
+        .unwrap();
+    // The executor retains async_question_key(session, scope, item) on later sends.
+    let question = json!(["thread", "previous-turn", "question"]).to_string();
+    let task = json!({
+        "runtimeHandle": {"answeredAsyncQuestions": {(question): true}},
+        "executionState": {"phase":"running", "turnId":"turn"}
+    });
+    let reply = |id: &str| {
+        json!({"block": {
+            "id":id, "type":"text", "process_kind":"assistant_message", "content":id
+        }})
+    };
+    for (index, (name, data)) in [
+        (
+            "runtime.turn.updated",
+            json!({"task":task,"status":"started","turnId":"turn"}),
+        ),
+        ("response.created", json!({"task":task})),
+        ("response.block.created", reply("first")),
+        (
+            "response.block.created",
+            json!({"block":{"id":"tool","type":"tool"}}),
+        ),
+        ("response.block.created", reply("second")),
+        (
+            "response.completed",
+            json!({"task":{"runtimeHandle":task["runtimeHandle"],"running":false}}),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let envelope = json!({
+            "event":name,
+            "payload":{
+                "taskId":"stand-in-chat-7-primary", "subtaskId":"turn",
+                "clientUserMessageId":"composer-message", "data":data
+            }
+        });
+        let event = json!(["runtime:event", envelope]);
+        client
+            .post(&format!("42{EXECUTOR_NAMESPACE},{index}{event}"))
+            .await
+            .unwrap();
+        let packets = tokio::time::timeout(Duration::from_secs(2), client.poll_packets())
+            .await
+            .expect("event ACK deadline")
+            .unwrap();
+        let prefix = format!("43{EXECUTOR_NAMESPACE},{index}");
+        let ack = packets
+            .iter()
+            .find_map(|packet| packet.strip_prefix(&prefix))
+            .expect("event ACK");
+        assert_eq!(
+            serde_json::from_str::<Value>(ack).unwrap(),
+            json!([envelope]),
+            "{name}"
+        );
+    }
+    let _ = server.stop.send(());
+    server.handle.await.unwrap();
 }
 
 #[tokio::test]
