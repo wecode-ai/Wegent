@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
-use crate::local::event_stream::{is_local_invalidation, BACKEND_STATUS_CHANGED};
+use crate::local::event_stream::BACKEND_STATUS_CHANGED;
 
 impl<T, R> LocalBackendRunner<T, R>
 where
@@ -12,9 +12,7 @@ where
 {
     pub(super) fn notify_backend_status_changed(&self) {
         if let Some(hub) = &self.runtime_event_hub {
-            let _ = hub
-                .raw_sender()
-                .send(json!({"event": BACKEND_STATUS_CHANGED}));
+            hub.notify_backend_status_changed();
         }
     }
 
@@ -101,7 +99,7 @@ async fn relay_event<T: LocalBackendTransport>(
     client: &LocalBackendClient<T>,
     event: Arc<Value>,
 ) -> Result<(), String> {
-    if is_local_invalidation(&event) {
+    if event["event"] == BACKEND_STATUS_CHANGED {
         return Ok(());
     }
     let diagnostic = crate::runtime_work::codex_stream_debug_enabled().then(|| Arc::clone(&event));

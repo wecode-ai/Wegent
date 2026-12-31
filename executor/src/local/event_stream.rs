@@ -14,7 +14,7 @@ use std::{
 use chrono::{SecondsFormat, Utc};
 use serde_json::{json, Value};
 use tokio::{
-    sync::broadcast,
+    sync::{broadcast, Notify},
     time::{self, Duration, MissedTickBehavior},
 };
 use wegent_execution_contracts::ipc::RuntimeWorkHandler;
@@ -33,16 +33,11 @@ const EVENT_METADATA_MAX_CHARS: usize = 256;
 
 pub(super) const BACKEND_STATUS_CHANGED: &str = "executor.backend.status_changed";
 
-// Local invalidations wake live readers without disturbing task batches,
-// occupying replay history, or traveling back to the backend.
-pub(super) fn is_local_invalidation(event: &Value) -> bool {
-    event["event"] == BACKEND_STATUS_CHANGED
-}
-
 #[derive(Clone)]
 pub(crate) struct ExecutorEventHub {
     raw_tx: broadcast::Sender<Value>,
     event_tx: broadcast::Sender<Arc<Value>>,
+    backend_status_changed: Arc<Notify>,
     state: Arc<Mutex<EventJournal>>,
     started: Arc<AtomicBool>,
     runtime_work_handler: Option<Arc<dyn RuntimeWorkHandler>>,
@@ -73,6 +68,7 @@ impl ExecutorEventHub {
         Self {
             raw_tx,
             event_tx,
+            backend_status_changed: Arc::new(Notify::new()),
             state: Arc::new(Mutex::new(EventJournal::new())),
             started: Arc::new(AtomicBool::new(false)),
             runtime_work_handler: None,
@@ -102,6 +98,12 @@ impl ExecutorEventHub {
         self.raw_tx.clone()
     }
 
+    // Only the latest state matters. Coalesce wakeups outside the bounded
+    // task queue so reconnects cannot evict or flush pending task updates.
+    pub(super) fn notify_backend_status_changed(&self) {
+        self.backend_status_changed.notify_one();
+    }
+
     fn start(&self, mut receiver: broadcast::Receiver<Value>) {
         if self
             .started
@@ -119,6 +121,13 @@ impl ExecutorEventHub {
             flush.tick().await;
             loop {
                 tokio::select! {
+                    _ = hub.backend_status_changed.notified() => {
+                        // Order live notifications with task events without retaining
+                        // stale invalidations in the task replay journal.
+                        let sequence = hub.state.lock().expect("executor event journal").take_sequence();
+                        let event = event_envelope(json!({"event": BACKEND_STATUS_CHANGED}), sequence);
+                        let _ = hub.event_tx.send(Arc::new(event));
+                    }
                     _ = flush.tick(), if !pending.is_empty() => {
                         pending.flush(&hub, None);
                     }
@@ -260,9 +269,6 @@ impl EventJournal {
         let sequence = self.take_sequence();
         let (event, bytes) = bounded_event_envelope(raw, sequence);
         let event = Arc::new(event);
-        if is_local_invalidation(&event) {
-            return event;
-        }
         self.events.push_back(JournalEvent {
             sequence,
             bytes,
@@ -397,6 +403,37 @@ mod tests {
     fn event_hub() -> ExecutorEventHub {
         let (raw_tx, _) = broadcast::channel(8);
         ExecutorEventHub::new(raw_tx)
+    }
+
+    #[tokio::test]
+    async fn connection_changes_coalesce_without_displacing_queued_task_events() {
+        let (raw_tx, _) = broadcast::channel(1);
+        let hub = ExecutorEventHub::new(raw_tx);
+        hub.ensure_started();
+        let mut live = hub.subscribe_from_now();
+
+        // Fill the ingress queue and signal twice before yielding to the event loop.
+        hub.raw_sender()
+            .send(json!({"event": "response.completed", "payload": {"taskId": "a"}}))
+            .unwrap();
+        hub.notify_backend_status_changed();
+        hub.notify_backend_status_changed();
+
+        let mut names = Vec::new();
+        for _ in 0..2 {
+            let event =
+                tokio::time::timeout(std::time::Duration::from_secs(1), live.receiver.recv())
+                    .await
+                    .expect("both task completion and status invalidation must arrive")
+                    .unwrap();
+            names.push(event["event"].as_str().unwrap().to_owned());
+        }
+        names.sort();
+        assert_eq!(names, [super::BACKEND_STATUS_CHANGED, "response.completed"]);
+        assert!(live.receiver.is_empty());
+        let replay = hub.subscribe_after(live.resume_after).replay;
+        assert_eq!(replay.len(), 1);
+        assert_eq!(replay[0]["event"], "response.completed");
     }
 
     struct PublicEventAddresses;
@@ -626,7 +663,6 @@ mod tests {
             update("a", "1", "old"),
             update("b", "1", "b1"),
             update("a", "2", "a2"),
-            json!({"event": super::BACKEND_STATUS_CHANGED}),
             update("c", "1", "c1"),
             update("a", "1", "a1"),
             update("b", "2", "b2"),
