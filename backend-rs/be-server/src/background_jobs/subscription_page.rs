@@ -207,6 +207,23 @@ pub(super) async fn resolve(
     })
 }
 
+/// A rental may have been edited while resolving its unavailable source.
+/// Recheck on the writer before replacing the document to skip this slot.
+pub(super) async fn lock_unchanged(
+    mysql: &mut impl MysqlTransaction,
+    snapshot: &Subscription,
+) -> MysqlResult<bool> {
+    let statement =
+        model::subscription_statement(true).replace('?', &snapshot.id.to_string()) + " FOR UPDATE";
+    let current: Option<Subscription> = mysql.fetch_optional(statement, ()).await?;
+    Ok(current.is_some_and(|row| {
+        row.user_id == snapshot.user_id
+            && row.namespace == snapshot.namespace
+            && row.name == snapshot.name
+            && row.json.0 == snapshot.json.0
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
