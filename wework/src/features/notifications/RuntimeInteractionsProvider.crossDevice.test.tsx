@@ -89,6 +89,14 @@ async function discoverQuestions(focused: boolean) {
 
 describe('cross-device human input', () => {
   it('keeps the newest read times per source when two windows clear badges before storage events arrive', async () => {
+    // The first host commit succeeds, but the browser cache is over quota until the next write.
+    const durable = new Map<string, string>()
+    harness.readStorage.mockImplementation(async (key: string) => durable.get(key) ?? null)
+    harness.commitStorage.mockImplementation(async (key: string, value: string) => {
+      await harness.flushStorage()
+      if (durable.has(key)) localStorage.setItem(key, value)
+      durable.set(key, value)
+    })
     const openWindow = () => renderHook(() => useSidebarReadTime('test:1', 'pending')).result
     const first = openWindow()
     const second = openWindow()
@@ -99,6 +107,7 @@ describe('cross-device human input', () => {
       ])
     })
     const expected = { questions: 20, issues: 30 }
+    expect([...durable.values()].map(value => JSON.parse(value))).toEqual([expected])
     expect(second.current.readAt).toEqual(expected)
     expect(openWindow().current.readAt).toEqual(expected)
   })

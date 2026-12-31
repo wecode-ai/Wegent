@@ -40,6 +40,7 @@ const harness = vi.hoisted(() => ({
   focusListeners: new Set<(focused: boolean) => void>(),
   host: vi.fn(),
   flushStorage: vi.fn(),
+  readStorage: vi.fn(),
   commitStorage: vi.fn(),
   hostListeners: new Set<(event: { type: string }) => void>(),
   transcript: vi.fn(),
@@ -52,7 +53,7 @@ const harness = vi.hoisted(() => ({
 export { harness }
 vi.mock('@/desktop/localStoragePersistence', () => ({
   flushDesktopLocalStoragePersistence: harness.flushStorage,
-  readCommittedLocalStorageValue: async (key: string) => localStorage.getItem(key),
+  readCommittedLocalStorageValue: harness.readStorage,
   commitLocalStorageValue: (...args: unknown[]) => harness.commitStorage(...args),
 }))
 // The desktop queue shares the workbench's device and account controls.
@@ -163,6 +164,9 @@ beforeEach(() => {
   harness.hostListeners.clear()
   harness.host.mockReset()
   harness.flushStorage.mockReset().mockResolvedValue(undefined)
+  harness.readStorage
+    .mockReset()
+    .mockImplementation(async (key: string) => localStorage.getItem(key))
   harness.commitStorage.mockReset().mockImplementation(async (key: string, value: string) => {
     await harness.flushStorage()
     localStorage.setItem(key, value)

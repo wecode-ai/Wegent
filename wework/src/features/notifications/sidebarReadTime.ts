@@ -1,6 +1,9 @@
 import { useCallback, useMemo, useState } from 'react'
 import { useDOMEvent } from '@wegent/collaboration/dom-events'
-import { commitLocalStorageValue } from '@/desktop/localStoragePersistence'
+import {
+  commitLocalStorageValue,
+  readCommittedLocalStorageValue,
+} from '@/desktop/localStoragePersistence'
 
 const sources = ['local', 'backend', 'independent', 'questions', 'issues'] as const
 type ReadTimes = Partial<Record<(typeof sources)[number], number>>
@@ -18,21 +21,29 @@ function advance(current: ReadTimes, seen: ReadTimes): ReadTimes {
   return next
 }
 
-function storedTimes(key: string, current: ReadTimes = {}): ReadTimes {
+function mergeStoredTimes(current: ReadTimes, raw: string | null): ReadTimes {
   try {
-    return advance(current, JSON.parse(localStorage.getItem(key) ?? '{}'))
+    return raw ? advance(current, JSON.parse(raw)) : current
   } catch {
     return current
+  }
+}
+
+function cachedTimes(key: string): ReadTimes {
+  try {
+    return mergeStoredTimes({}, localStorage.getItem(key))
+  } catch {
+    return {}
   }
 }
 
 // The account owns the provider. A read never changes the underlying queue or assignment.
 export function useSidebarReadTime(accountKey: string, view: 'board' | 'pending') {
   const key = `wework.sidebar.read:${view}:${accountKey}`
-  const [readAt, setReadAt] = useState(() => storedTimes(key))
+  const [readAt, setReadAt] = useState(() => cachedTimes(key))
   useDOMEvent<StorageEvent>('window', 'storage', event => {
     if (event.key !== key && event.key !== null) return
-    const latest = storedTimes(key)
+    const latest = cachedTimes(key)
     setReadAt(current => (event.newValue === null ? latest : advance(current, latest)))
   })
   const markAllRead = useCallback(
@@ -41,8 +52,8 @@ export function useSidebarReadTime(accountKey: string, view: 'board' | 'pending'
       setReadAt(next)
       // Clear immediately, then serialize the read-modify-write across windows for this view.
       try {
-        await navigator.locks.request(key, () => {
-          const merged = storedTimes(key, next)
+        await navigator.locks.request(key, async () => {
+          const merged = mergeStoredTimes(next, await readCommittedLocalStorageValue(key))
           if (merged !== next) setReadAt(current => advance(current, merged))
           return commitLocalStorageValue(key, JSON.stringify(merged))
         })

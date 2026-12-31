@@ -2164,6 +2164,9 @@ export function registerRendererStorageCapabilities(
   router.register('rendererStorage.initialize', params =>
     rendererStorage.initialize(stringRecordParam(params, 'entries'))
   )
+  router.register('rendererStorage.readValue', params =>
+    rendererStorage.readValue(rawStringParam(params, 'key'))
+  )
   router.register('rendererStorage.update', async params => {
     const clear = requiredBooleanParam(params, 'clear')
     const changes = nullableStringRecordParam(params, 'changes')
