@@ -2731,8 +2731,42 @@ describe('creating a conversation on the only computer', () => {
       await act(() => state.selectDevice(socketDevice.device_id))
       expect(mocks.sendMessage).not.toHaveBeenCalled()
       expect(state.running).toBe(true)
+      const current = state.currentAddress!
+      expect(runtimeTaskKey(current)).toBe(runtimeTaskKey(address))
+      await act(async () => {
+        expect(await state.stop()).toBe(true)
+      })
+      expect(mocks.cancelTask).toHaveBeenCalledWith(current)
     }
   )
+
+  it('keeps a cached reply stoppable while history is pending on another sidebar', async () => {
+    const id = computer.execution_target_id!
+    const work = workFor(id)
+    work.chats[0]!.tasks[0]!.running = true
+    mocks.cachedDevices = [computer, socketDevice]
+    mocks.cachedWork = { [id]: work }
+    mocks.devices.mockResolvedValue({ items: mocks.cachedDevices })
+    mocks.listWork.mockRejectedValue(new Error('unavailable'))
+    const history = deferred<{ taskId: string; running: boolean; messages: [] }>()
+    mocks.transcript.mockReturnValue(history.promise)
+    await mount()
+    const item = state.conversations[0]!
+    await act(() => {
+      void state.openConversation(item)
+    })
+    expect(state.running).toBe(true)
+    for (const device of [socketDevice.device_id, id, socketDevice.device_id]) {
+      await act(() => state.selectDevice(device))
+      expect(state.running).toBe(true)
+    }
+    await act(async () => {
+      history.resolve({ taskId: item.address.taskId, running: false, messages: [] })
+    })
+    expect(state.running).toBe(false)
+    expect(await state.stop()).toBe(false)
+    expect(mocks.cancelTask).not.toHaveBeenCalled()
+  })
 
   it('delivers the queued message once when a hidden idle list precedes completion', async () => {
     mocks.devices.mockResolvedValue({ items: [computer, socketDevice] })

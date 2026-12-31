@@ -103,6 +103,14 @@ export class RuntimeTaskLifecycleProjection {
       this.workReads.delete(read.deviceId)
   }
 
+  // A disk snapshot has no read version. Keep only its open running task
+  // across sidebar switches, without making it supersede a live observation.
+  rememberCachedReply(address: RuntimeTaskAddress) {
+    const work = this.currentWork?.(address.deviceId)
+    if (!work || this.workStatuses.get(work)?.version) return
+    this.workStatuses.set(work, { version: 0, running: new Map([[address.taskId, true]]) })
+  }
+
   copyWorkVersion(previous: RuntimeWorkListResponse, next: RuntimeWorkListResponse) {
     const read = this.workStatuses.get(previous)
     if (read) this.workStatuses.set(next, read)
@@ -250,7 +258,8 @@ export class RuntimeTaskLifecycleProjection {
     if (task || projected !== undefined || !open || runtimeTaskKey(open) !== key)
       return projectedRuntimeTaskRunning(task, projected)
     // The active conversation may outlive its sidebar selection.
-    return this.newerListedStatus(open, 0) === true
+    const work = this.currentWork?.(open.deviceId)
+    return !!work && this.workStatuses.get(work)?.running.get(open.taskId) === true
   }
 
   // An asynchronous answer can finish before its acceptance arrives.

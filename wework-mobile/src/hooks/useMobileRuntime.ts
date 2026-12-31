@@ -310,8 +310,11 @@ export function useMobileRuntime(
     },
     [reportTranscriptFailure]
   )
+  useLayoutEffect(() => {
+    if (currentAddress && currentTask?.running) lifecycle.rememberCachedReply(currentAddress)
+  }, [currentAddress, currentTask, lifecycle])
   const currentTaskRunning = currentAddress
-    ? lifecycle.isRunning(runtimeTaskKey(currentAddress), currentTask, currentAddress)
+    ? runtimeTaskRunning(currentAddress, tasks, lifecycle)
     : false
   const currentTaskStopping = currentAddress
     ? stoppingTaskKey === runtimeTaskKey(currentAddress)
@@ -1339,7 +1342,7 @@ export function useMobileRuntime(
 
   const stop = useCallback(async (): Promise<boolean> => {
     const address = currentAddressRef.current
-    if (!address || !runtimeTaskRunning(address, work, taskRunningByKey)) return false
+    if (!address || !runtimeTaskRunning(address, tasksRef.current, lifecycle)) return false
     const key = runtimeTaskKey(address)
     if (stopRequestsRef.current.has(key)) return false
 
@@ -1356,7 +1359,7 @@ export function useMobileRuntime(
       setError(messageFrom(cause))
       return false
     }
-  }, [api, clearStoppingTask, reloadWork, taskRunningByKey, work])
+  }, [api, clearStoppingTask, lifecycle, reloadWork])
 
   const resources = useComposerResources(
     api,
