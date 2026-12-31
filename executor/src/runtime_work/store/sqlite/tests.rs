@@ -145,6 +145,15 @@ fn runtime_event_ownership_reader_observes_staged_snapshot_replacement() {
         .unwrap();
     assert!(!store.public_runtime_addresses(&[Some("restored-thread")]));
     assert!(!store.public_runtime_issue_status_address("restored-task"));
+    assert!(store.public_runtime_addresses(&[Some("public"), None, None, None, None]));
+    assert!(!store.public_runtime_addresses(&[None, None, None, None, Some("restored-task")]));
+    assert!(!store.public_runtime_addresses(&[
+        Some("public"),
+        None,
+        None,
+        None,
+        Some("restored-thread")
+    ]));
 
     fs::write(&legacy, "{}").unwrap();
     TaskDatabase::open_migrated(&path)
