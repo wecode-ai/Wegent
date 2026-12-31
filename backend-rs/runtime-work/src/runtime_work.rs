@@ -29,9 +29,10 @@
 //! failing the request, exactly like the source's
 //! `asyncio.gather(return_exceptions=True)` fan-out.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::io::Read;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use brz_json::adapters::python_truthy;
@@ -421,6 +422,46 @@ impl std::fmt::Display for RuntimeCallError {
     }
 }
 
+// Keep HTTP correlation local to the measured call, outside the device protocol.
+tokio::task_local! {
+    pub(crate) static RPC_WAIT: Cell<Option<RpcWait>>;
+}
+
+pub(crate) struct RpcWait {
+    request_id: Option<String>,
+    pub(crate) publish: Duration,
+    pub(crate) callback: Duration,
+}
+
+pub async fn observe_create_rpc<T>(
+    started: Instant,
+    request_id: Option<&str>,
+    method: &str,
+    rpc: impl Future<Output = T>,
+) -> T {
+    let prepared = Instant::now();
+    RPC_WAIT
+        .scope(Cell::new(None), async {
+            let result = rpc.await;
+            let finished = Instant::now();
+            if finished - started >= Duration::from_secs(3) {
+                let wait = RPC_WAIT.with(Cell::take);
+                tracing::warn!(
+                    request_id,
+                    method,
+                    rpc_request_id = wait.as_ref().and_then(|w| w.request_id.as_deref()),
+                    prepare_ms = (prepared - started).as_millis() as u64,
+                    rpc_ms = (finished - prepared).as_millis() as u64,
+                    publish_ms = wait.as_ref().map(|w| w.publish.as_millis() as u64),
+                    callback_wait_ms = wait.as_ref().map(|w| w.callback.as_millis() as u64),
+                    "slow runtime task creation"
+                );
+            }
+            result
+        })
+        .await
+}
+
 /// `runtime_rpc_service.call`: register the callback waiter, publish the
 /// adapter emit for one `runtime:rpc` method, and await the acknowledgement.
 /// The Source's `SOCKET_ACK_GRACE_SECONDS` is added to the caller's timeout.
@@ -623,7 +664,19 @@ async fn call_socketio_event_with(
             tokio::time::Instant::now() + wait,
         );
     }
-    let data = python_dumps(&Value::Array(vec![request]));
+    let mut args = Value::Array(vec![request]);
+    let data = python_dumps(&args);
+    let create = matches!(
+        method.as_str(),
+        crate::runtime_rpc::RUNTIME_TASK_CREATE_METHOD | crate::runtime_rpc::CREATE_FROM_INTENT
+    );
+    // Reuse the generated correlation ID already sent to the executor.
+    let request_id = if create && let Some(Value::String(id)) = args[0].get_mut("request_id") {
+        Some(std::mem::take(id))
+    } else {
+        None
+    };
+    drop(args);
     let message = emit_message_with_callback(
         event,
         &data,
@@ -631,7 +684,7 @@ async fn call_socketio_event_with(
         socket_id,
         Some((socket_id, call.id())),
     );
-    let publishing = (method == crate::runtime_work_goal::GOAL_GET).then(std::time::Instant::now);
+    let publishing = (create || method == crate::runtime_work_goal::GOAL_GET).then(Instant::now);
     if let Err(error) = redis.publish(SOCKETIO_CHANNEL, message).await {
         tracing::warn!(%error, user_id, method, "runtime RPC publish failed");
         return Err(RuntimeCallError::Unavailable(
@@ -641,7 +694,13 @@ async fn call_socketio_event_with(
     let published = publishing.map(|_| std::time::Instant::now());
     let outcome = call.wait(wait).await;
     if let (Some(start), Some(sent)) = (publishing, published) {
-        crate::runtime_work_goal::record_goal_wait(sent - start, sent.elapsed());
+        let _ = RPC_WAIT.try_with(|wait| {
+            wait.set(Some(RpcWait {
+                request_id,
+                publish: sent - start,
+                callback: sent.elapsed(),
+            }))
+        });
     }
     match outcome {
         Ok(args) => Ok(ack_argument(args)),
