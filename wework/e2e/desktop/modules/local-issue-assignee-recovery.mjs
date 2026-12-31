@@ -51,11 +51,10 @@ export async function verifyLocalIssueAssigneeRecovery(
   const trigger = scoped(
     `[data-testid="${create ? 'cloud-todo-create-assignee' : 'cloud-todo-detail-assignee'}"]`
   )
+  const originalAssignee = await control.command('getAttribute', trigger, { value: 'data-value' })
   await selectWorkspaceIssueAgent(control, trigger, resource.id, timeoutMs, mode)
-  const save = scoped(
-    `[data-testid="${create ? 'cloud-todo-create-confirm' : 'cloud-todo-field-retry'}"]`
-  )
-  if (create) await control.command('clickWhenEnabled', save)
+  const confirm = scoped('[data-testid="cloud-todo-create-confirm"]')
+  if (create) await control.command('clickWhenEnabled', confirm)
   else
     assert.equal(
       Number(await control.command('getElementCount', scoped('[data-testid="cloud-todo-save"]'))),
@@ -74,10 +73,24 @@ export async function verifyLocalIssueAssigneeRecovery(
   assert.deepEqual(binding.execution_policy, { mode: 'project_pool' })
   assert.deepEqual(binding.model_policy, { mode: 'user_select' })
   await control.command('click', '[data-testid="runner-selection-cancel"]')
-  await control.command('waitFor', scoped('[data-testid="cloud-todo-save-error"]'), {
-    text: create ? '任务已创建，已取消指派。重新提交可继续指派同一任务。' : '已取消执行配置选择',
+  const error = scoped('[data-testid="cloud-todo-save-error"]')
+  const cancelled = scoped('[data-testid="issue-assignment-cancelled"]')
+  await control.command('waitFor', create ? error : cancelled, {
+    text: create
+      ? '任务已创建，已取消指派。重新提交可继续指派同一任务。'
+      : '已取消本次指派，未更改负责人。',
     timeoutMs,
   })
+  if (!create) {
+    assert.equal(Number(await control.command('getElementCount', error)), 0)
+    assert.equal(
+      Number(
+        await control.command('getElementCount', scoped('[data-testid="cloud-todo-field-retry"]'))
+      ),
+      0,
+      'Cancelled assignment must not be queued for retry'
+    )
+  }
   const issue = (await rpc('todos.list', { project_id: project.id })).find(
     candidate => candidate.title === title
   )
@@ -90,11 +103,9 @@ export async function verifyLocalIssueAssigneeRecovery(
   assert.equal((await readIssue()).assignee_agent_id ?? null, null)
   assert.equal((await runs()).length, 0, 'Cancelled selection started an execution')
   assert.equal(
-    await control.command('getAttribute', trigger, {
-      value: 'data-value',
-    }),
-    `resource:${resource.id}`,
-    'Failed assignment lost the resource selection needed for retry'
+    await control.command('getAttribute', trigger, { value: 'data-value' }),
+    create ? `resource:${resource.id}` : originalAssignee,
+    'Cancellation must preserve the create draft or restore the saved assignee on edit'
   )
 
   // Retry the existing binding with a native model choice on create and a fixed runner on edit.
@@ -111,9 +122,19 @@ export async function verifyLocalIssueAssigneeRecovery(
   })
   assert.deepEqual(configured.execution_policy, policy.execution_policy)
   assert.deepEqual(configured.model_policy, policy.model_policy)
-  await control.command('clickWhenEnabled', save)
-  if (create) await selectNativeRunner(control, timeoutMs)
-  await control.command('waitFor', save, { visible: false, timeoutMs })
+  if (create) {
+    await control.command('clickWhenEnabled', confirm)
+    await selectNativeRunner(control, timeoutMs)
+    await control.command('waitFor', confirm, { visible: false, timeoutMs })
+  } else {
+    await control.command('click', trigger)
+    await control.command(
+      'clickWhenEnabled',
+      `[data-testid="cloud-todo-detail-assignee-option-resource:${resource.id}"]`,
+      { timeoutMs }
+    )
+    await control.command('waitFor', cancelled, { visible: false, timeoutMs })
+  }
   await control.command('waitFor', scoped('[data-testid="cloud-task-activity-list"]'), {
     text: completion,
     timeoutMs: executionTimeoutMs,

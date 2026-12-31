@@ -347,10 +347,15 @@ async fn validate_members_on(
         }
     }
     if !humans.is_empty() {
-        let (mode,): (String,) = query.fetch_optional(
-            "SELECT COALESCE(metadata->>'$.membership_mode', 'inherit') FROM loop_items WHERE id=? AND resource_type='project' AND status='active'",
-            (project_id,),
-        ).await?.context("Project unavailable")?;
+        // JSON extraction retains MySQL's binary flag, which cannot decode as a Rust String.
+        let (mode,): (String,) = query
+            .fetch_optional(
+                "SELECT CAST(COALESCE(metadata->>'$.membership_mode', 'inherit') AS CHAR CHARACTER SET utf8mb4) \
+                 FROM loop_items WHERE id=? AND resource_type='project' AND status='active'",
+                (project_id,),
+            )
+            .await?
+            .context("Project unavailable")?;
         let active = crate::cloud_projects::members::active_participants_on(
             query,
             project_id.parse()?,

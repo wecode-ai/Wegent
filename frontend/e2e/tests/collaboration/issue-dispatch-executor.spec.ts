@@ -281,11 +281,19 @@ test.describe('Collaboration group Executor coordination', () => {
     try {
       await page.goto(`${fixture.projectPath}/issues/${encodeURIComponent(fixture.issueId)}`)
       await expect(page.getByTestId('collaboration-issue-detail')).toBeVisible()
-      await page.getByTestId('cloud-todo-detail-assignee').click()
+      const assignee = page.getByTestId('cloud-todo-detail-assignee')
+      const originalAssignee = await assignee.getAttribute('data-value')
+      await assignee.click()
       const assign = page.getByTestId(`cloud-todo-detail-assignee-option-agent:${agent.id}`)
       await assign.click()
       await page.getByTestId('runner-selection-cancel').click()
       await expect(page.getByTestId('runner-selection-dialog')).toBeHidden()
+      await expect(page.getByTestId('issue-assignment-cancelled')).toHaveText(
+        'Assignment cancelled. The assignee is unchanged.'
+      )
+      await expect(page.getByTestId('cloud-todo-save-error')).toHaveCount(0)
+      await expect(page.getByTestId('cloud-todo-field-retry')).toHaveCount(0)
+      await expect(assignee).toHaveAttribute('data-value', originalAssignee!)
       const before = await apiRequest<{ items: CollaborationExecution[] }>(
         request,
         model.token,
@@ -298,20 +306,12 @@ test.describe('Collaboration group Executor coordination', () => {
         `/api/v1/loop-items/${fixture.issueId}`
       )
       expect(cancelled.assignee_agent_id).toBeNull()
-      await expect(page.getByTestId('cloud-todo-save-error')).toContainText(
-        'Execution configuration cancelled'
-      )
-      await expect(page.getByTestId('cloud-todo-detail-assignee')).toHaveAttribute(
-        'data-value',
-        'agent:' + agent.id
-      )
-      await page.getByTestId('cloud-todo-field-retry').click()
+      await assignee.click()
+      await assign.click()
       await confirmDispatchRunner(page, String(appDevice.id), model.modelName)
+      await expect(page.getByTestId('issue-assignment-cancelled')).toHaveCount(0)
       await expect(page.getByTestId('cloud-todo-save')).toHaveCount(0)
-      await expect(page.getByTestId('cloud-todo-detail-assignee')).toHaveAttribute(
-        'data-value',
-        `agent:${agent.id}`
-      )
+      await expect(assignee).toHaveAttribute('data-value', `agent:${agent.id}`)
       await captureEvidence(page, testInfo, '01-direct-agent-assigned')
 
       const executions = await waitForCollaborationExecutions(
