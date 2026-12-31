@@ -484,6 +484,14 @@ export function useMobileRuntime(
 
   const publishSelectedDevice = useCallback(
     (deviceId: string | null, preferredDeviceId: string | null = deviceId) => {
+      const active = currentAddressRef.current
+      if (
+        active &&
+        active.deviceId !== deviceId &&
+        (allDevicesSelectedRef.current || active.deviceId === selectedDeviceIdRef.current) &&
+        lifecycle.retainRunning(active, tasksRef.current.get(runtimeTaskKey(active))?.task)
+      )
+        publishTaskLifecycle()
       allDevicesSelectedRef.current = false
       setAllDevicesSelected(false)
       preferredDeviceIdRef.current = preferredDeviceId
@@ -501,7 +509,7 @@ export function useMobileRuntime(
       )
       return nextWork
     },
-    [persistCache]
+    [lifecycle, persistCache, publishTaskLifecycle]
   )
 
   const publishAllDevices = useCallback(

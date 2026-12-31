@@ -241,6 +241,17 @@ export class RuntimeTaskLifecycleProjection {
     })
   }
 
+  // Switching sidebars removes the list backing the open conversation. Preserve
+  // its running flag without manufacturing a new turn or superseding pending reads.
+  retainRunning(address: RuntimeTaskAddress, listed: RuntimeTaskSummary | undefined) {
+    const key = runtimeTaskKey(address)
+    return (
+      listed?.running === true &&
+      !this.runningByTask.has(key) &&
+      this.setRunning(address.deviceId, key, true)
+    )
+  }
+
   runningOverride(key: string) {
     return this.runningByTask.get(key)
   }

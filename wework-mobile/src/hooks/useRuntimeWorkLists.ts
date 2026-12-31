@@ -79,12 +79,12 @@ export function useRuntimeWorkLists({
         )
         workRef.current = merged
         setWork(merged)
-        if (lifecycle.syncWork(nextWork, read)) publishTaskLifecycle()
+        if (read && lifecycle.syncWork(nextWork, read)) publishTaskLifecycle()
         setLoading(false)
       } else if (selectedDeviceIdRef.current === deviceId) {
         workRef.current = nextWork
         setWork(nextWork)
-        if (lifecycle.syncWork(nextWork, read)) publishTaskLifecycle()
+        if (read && lifecycle.syncWork(nextWork, read)) publishTaskLifecycle()
       } else if (read) {
         lifecycle.recordBackgroundWork(nextWork, read)
       }

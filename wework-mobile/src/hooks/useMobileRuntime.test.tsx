@@ -2692,31 +2692,47 @@ describe('creating a conversation on the only computer', () => {
     }
   )
 
-  it('rejects an idle query superseded by a background list before draining the queue', async () => {
-    mocks.devices.mockResolvedValue({ items: [computer, socketDevice] })
-    const { actions, address } = await openRunning()
-    await actions.submit('queue', 'next', [])
-    const query = deferred<{ taskId: string; running: boolean }>()
-    mocks.collaborationTask.mockReturnValueOnce(query.promise)
-    await act(async () => {
-      mocks.lifecycleSubscribe.mock.lastCall![0](address, {
-        name: 'runtime.work.changed',
-        payload: {},
+  it.each([true, false])(
+    'rejects an idle query superseded by a background list (refresh=%s)',
+    async refresh => {
+      mocks.devices.mockResolvedValue({ items: [computer, socketDevice] })
+      const { actions, address } = await openRunning()
+      await actions.submit('queue', 'next', [])
+      const query = deferred<{ taskId: string; running: boolean }>()
+      mocks.collaborationTask.mockReturnValueOnce(query.promise)
+      await act(async () => {
+        mocks.lifecycleSubscribe.mock.lastCall![0](address, {
+          name: 'runtime.work.changed',
+          payload: {},
+        })
       })
-    })
-    expect(mocks.collaborationTask).toHaveBeenCalledOnce()
-    mocks.listWork.mockImplementation(async (id: string) => workFor(id))
-    await act(() => state.selectDevice(socketDevice.device_id))
-    const next = workFor(address.deviceId)
-    next.chats[0]!.tasks[0]!.running = true
-    mocks.listWork.mockResolvedValueOnce(adaptRuntimeWorkListResponse(next, address.deviceId))
-    await act(async () => {
-      await state.refreshWork(address.deviceId)
-      query.resolve({ taskId: address.taskId, running: false })
-    })
-    expect(mocks.sendMessage).not.toHaveBeenCalled()
-    expect(state.running).toBe(true)
-  })
+      expect(mocks.collaborationTask).toHaveBeenCalledOnce()
+      mocks.listWork.mockImplementation(async (id: string) => workFor(id))
+      await act(() => state.selectDevice(socketDevice.device_id))
+      const next = workFor(address.deviceId)
+      next.chats[0]!.tasks[0]!.running = true
+      mocks.listWork.mockResolvedValueOnce(adaptRuntimeWorkListResponse(next, address.deviceId))
+      await act(async () => {
+        await state.refreshWork(address.deviceId)
+        query.resolve({ taskId: address.taskId, running: false })
+      })
+      expect(mocks.sendMessage).not.toHaveBeenCalled()
+      expect(state.running).toBe(true)
+      if (refresh)
+        mocks.listWork.mockResolvedValueOnce(adaptRuntimeWorkListResponse(next, address.deviceId))
+      else mocks.listWork.mockRejectedValue(new Error('unavailable'))
+      await act(() => state.selectDevice(address.deviceId))
+      await act(() =>
+        mocks.lifecycleSubscribe.mock.lastCall![0](address, {
+          name: 'runtime.task.updated',
+          payload: { modelSelection: { modelName: 'another-model' } },
+        })
+      )
+      await act(() => state.selectDevice(socketDevice.device_id))
+      expect(mocks.sendMessage).not.toHaveBeenCalled()
+      expect(state.running).toBe(true)
+    }
+  )
 
   it('delivers the queued message once when a hidden idle list precedes completion', async () => {
     mocks.devices.mockResolvedValue({ items: [computer, socketDevice] })
