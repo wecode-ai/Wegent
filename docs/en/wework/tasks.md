@@ -485,15 +485,17 @@ A plan generated in Plan mode remains part of the visible response instead of be
 
 ## Manage conversations
 
-Conversations can be continued, renamed, copied to another device, or archived. Project conversations stay under their project; standalone conversations appear in the conversation list.
+Conversations can be continued, renamed, [copied to another device](./devices.md#copy-task-to-device), or archived. Project conversations stay under their project. Standalone conversations appear in the conversation list.
 
 You can click Archive on several tasks in succession. The notice at the top names the task and gives you 8 seconds to click **Undo**. The × button dismisses the notice and leaves the archive scheduled. When that window expires, the request joins the same queue as batch archives. Tasks leave the list once they are successfully archived. If you already have Archived tasks open, the list updates automatically.
 
 Right-click a started task and select **Move to project** to place it under another available project on the same device. The task retains its session, history, and execution directory, and remains under the destination project after restarting Wework.
 
+<a id="export-conversation"></a>
+
 ### Export a conversation
 
-Select **Export conversation** at the top of a conversation, or open the conversation item's menu, to export the complete conversation as Markdown or HTML. Before exporting, choose whether to include the message body, tool calls and file changes, thinking, images, and other attachments. Included tool calls, file changes, and thinking are collapsed by default in HTML so the conversation remains easy to read.
+Click the **Export conversation** icon (an arrow pointing up out of a square) in the conversation title bar, or select **Export conversation** from the conversation item's menu in the sidebar. Choose Markdown or HTML to export the complete conversation. Before exporting, choose whether to include the message body, tool calls and file changes, thinking, images, and other attachments. Included tool calls, file changes, and thinking are collapsed by default in HTML so the conversation remains easy to read.
 
 - **Markdown** includes only the message body by default; images are not selected by default. A text-only export creates an `.md` file. Including images or other attachments creates a ZIP archive whose Markdown file references the packaged assets with relative paths.
 - **HTML** includes the message body and images by default. Images are embedded so the HTML file works offline. Including other attachments that must remain separate creates a ZIP archive.
