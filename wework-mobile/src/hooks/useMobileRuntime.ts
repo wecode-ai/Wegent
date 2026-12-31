@@ -111,7 +111,11 @@ export function useMobileRuntime(
   const cacheHydration = useMemo(() => ({ cache, ready: false }), [cache])
   const activeCache = useRef(cacheHydration)
   activeCache.current = cacheHydration
-  const lifecycle = useMemo(() => new RuntimeTaskLifecycleProjection(), [api])
+  const workByDeviceRef = useRef<Record<string, RuntimeWorkListResponse>>({})
+  const lifecycle = useMemo(
+    () => new RuntimeTaskLifecycleProjection(id => workByDeviceRef.current[id]),
+    [api]
+  )
   const [work, setWork] = useState(EMPTY_WORK)
   const workRef = useRef<RuntimeWorkListResponse>(EMPTY_WORK)
   const readRunning = useCallback(
@@ -253,7 +257,6 @@ export function useMobileRuntime(
   const preferredDeviceIdRef = useRef<string | null>(null)
   const selectionRevisionRef = useRef(0)
   const allDevicesSelectedRef = useRef(false)
-  const workByDeviceRef = useRef<Record<string, RuntimeWorkListResponse>>({})
   const stopRequestsRef = useRef(new Set<string>())
 
   const tasksRef = useRef(tasks)
@@ -345,20 +348,13 @@ export function useMobileRuntime(
         clearFailure(`transcript:${key}`)
         // Only a history response overtaken by a hidden device list needs to consult
         // that snapshot. Never publish a hidden list as a terminal event for a queue.
-        const work = workByDeviceRef.current[address.deviceId]
         const current = currentAddressRef.current
         let running = transcript.running
-        if (
-          typeof running === 'boolean' &&
-          work &&
-          lifecycle.supersedesHistory(work, observation)
-        ) {
-          const listed = indexConversations(work).tasks.get(observation.key)?.task.running
-          if (typeof listed === 'boolean') {
-            const open = current && runtimeTaskKey(current) === observation.key
-            running =
-              open && lifecycle.runningOverride(observation.key) === undefined ? listed : undefined
-          }
+        const listed = lifecycle.newerBackgroundStatus(address, observation.requestId)
+        if (typeof running === 'boolean' && listed !== undefined) {
+          const open = current && runtimeTaskKey(current) === observation.key
+          running =
+            open && lifecycle.runningOverride(observation.key) === undefined ? listed : undefined
         }
         const becameIdle =
           running === false &&

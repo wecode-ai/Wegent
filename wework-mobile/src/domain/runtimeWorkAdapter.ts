@@ -5,17 +5,38 @@ import type {
   RuntimeWorkListResponse,
 } from '@/types/runtime'
 
+// Capture only the requested device's explicit lifecycle flags while decoding.
+// A late response must not build and sort an offscreen conversation list.
+const runningIndexes = new WeakMap<RuntimeWorkListResponse, ReadonlyMap<string, boolean>>()
+
+export function listedTaskStatuses(work: RuntimeWorkListResponse) {
+  return runningIndexes.get(work)
+}
+
 export function adaptRuntimeWorkListResponse(
   response: unknown,
   deviceId: string,
   deviceName = 'Cloud Executor'
+): RuntimeWorkListResponse {
+  const running = new Map<string, boolean>()
+  const work = normalizeWork(response, deviceId, deviceName, running)
+  runningIndexes.set(work, running)
+  return work
+}
+
+function normalizeWork(
+  response: unknown,
+  deviceId: string,
+  deviceName: string,
+  running: Map<string, boolean>
 ): RuntimeWorkListResponse {
   const record = recordValue(response)
   if (Array.isArray(record.projects) && Array.isArray(record.chats)) {
     return normalizeProjectedWork(
       record as unknown as RuntimeWorkListResponse,
       deviceId,
-      deviceName
+      deviceName,
+      running
     )
   }
 
@@ -45,14 +66,19 @@ export function adaptRuntimeWorkListResponse(
     const workspace = recordValue(rawWorkspace)
     const workspacePath = workspacePathValue(workspace)
     if (!workspacePath) continue
-    const tasks = normalizeTasks(workspace.tasks, workspacePath)
-    const workspaceKind =
-      stringValue(workspace.workspaceKind ?? workspace.workspace_kind) ??
-      (tasks.some(task => task.workspaceKind === 'chat') ? 'chat' : 'workspace')
+
     const label = workspaceLabel(workspacePath, workspace.label)
     const workspaceSource = stringValue(workspace.workspaceSource ?? workspace.workspace_source)
     const remoteHostId = stringValue(workspace.remoteHostId ?? workspace.remote_host_id)
     const workspaceDeviceId = workspaceSource === 'remote' && remoteHostId ? remoteHostId : deviceId
+    const tasks = normalizeTasks(
+      workspace.tasks,
+      workspacePath,
+      workspaceDeviceId === deviceId ? running : undefined
+    )
+    const workspaceKind =
+      stringValue(workspace.workspaceKind ?? workspace.workspace_kind) ??
+      (tasks.some(task => task.workspaceKind === 'chat') ? 'chat' : 'workspace')
     if (tasks.length === 0 && workspaceSource === 'remote' && localWorkspaceLabels.has(label)) {
       continue
     }
@@ -116,7 +142,8 @@ export function adaptRuntimeWorkListResponse(
 function normalizeProjectedWork(
   work: RuntimeWorkListResponse,
   deviceId: string,
-  deviceName: string
+  deviceName: string,
+  running: Map<string, boolean>
 ): RuntimeWorkListResponse {
   const normalizeWorkspace = (workspace: RuntimeDeviceWorkspace): RuntimeDeviceWorkspace => ({
     ...workspace,
@@ -124,7 +151,7 @@ function normalizeProjectedWork(
     deviceName: workspace.deviceName || deviceName,
     deviceStatus: workspace.deviceStatus || 'online',
     available: workspace.available !== false,
-    tasks: normalizeTasks(workspace.tasks, workspace.workspacePath),
+    tasks: normalizeTasks(workspace.tasks, workspace.workspacePath, running),
   })
   return {
     ...work,
@@ -137,12 +164,17 @@ function normalizeProjectedWork(
   }
 }
 
-function normalizeTasks(value: unknown, fallbackWorkspacePath: string): RuntimeTaskSummary[] {
+function normalizeTasks(
+  value: unknown,
+  fallbackWorkspacePath: string,
+  running?: Map<string, boolean>
+): RuntimeTaskSummary[] {
   if (!Array.isArray(value)) return []
   return value.flatMap(item => {
     const task = recordValue(item)
     const taskId = idValue(task.taskId ?? task.task_id)
     if (!taskId) return []
+    if (typeof task.running === 'boolean') running?.set(taskId, task.running)
     const workspacePath = workspacePathValue(task) ?? fallbackWorkspacePath
     const workspaceKind = stringValue(task.workspaceKind ?? task.workspace_kind)
     const worktreeId = stringValue(task.worktreeId ?? task.worktree_id)

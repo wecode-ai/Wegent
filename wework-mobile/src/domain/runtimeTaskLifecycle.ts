@@ -3,6 +3,7 @@ import {
   isOtherRuntimeTurn,
   runtimeSnapshotTurnPhase,
 } from '../../../packages/chat-core/src/conversation-queue'
+import { listedTaskStatuses } from './runtimeWorkAdapter'
 import type {
   RuntimeDeviceWorkspace,
   RuntimeTaskAddress,
@@ -83,26 +84,34 @@ export class RuntimeTaskLifecycleProjection {
     return { deviceId, version: ++this.clock, confirmations }
   }
 
-  private readonly backgroundReads = new WeakMap<RuntimeWorkListResponse, number>()
+  constructor(
+    private readonly currentWork?: (deviceId: string) => RuntimeWorkListResponse | undefined
+  ) {}
 
-  recordBackgroundWork(
-    work: RuntimeWorkListResponse,
-    previous?: RuntimeWorkListResponse,
-    read?: WorkRead
-  ) {
-    // Model edits copy the list without observing a new task status.
-    const version = read?.version ?? (previous && this.backgroundReads.get(previous))
-    if (version !== undefined) this.backgroundReads.set(work, version)
-    if (read && this.workReads.get(read.deviceId) === read.confirmations)
+  private readonly backgroundReads = new WeakMap<
+    RuntimeWorkListResponse,
+    {
+      version: number
+      running: ReadonlyMap<string, boolean>
+    }
+  >()
+
+  recordBackgroundWork(work: RuntimeWorkListResponse, read: WorkRead) {
+    const running = listedTaskStatuses(work)
+    if (running) this.backgroundReads.set(work, { version: read.version, running })
+    if (this.workReads.get(read.deviceId) === read.confirmations)
       this.workReads.delete(read.deviceId)
   }
 
-  supersedesHistory(work: RuntimeWorkListResponse, observation: RuntimeTranscriptObservation) {
-    return (
-      this.transcriptRequestByTask.get(observation.key) === observation.requestId &&
-      (this.revisionByTask.get(observation.key) ?? 0) <= observation.requestId &&
-      (this.backgroundReads.get(work) ?? 0) > observation.requestId
-    )
+  copyWorkVersion(previous: RuntimeWorkListResponse, next: RuntimeWorkListResponse) {
+    const read = this.backgroundReads.get(previous)
+    if (read) this.backgroundReads.set(next, read)
+  }
+
+  newerBackgroundStatus(address: RuntimeTaskAddress, version: number) {
+    const work = this.currentWork?.(address.deviceId)
+    const read = work && this.backgroundReads.get(work)
+    return read && read.version > version ? read.running.get(address.taskId) : undefined
   }
 
   private readonly pendingSends = new Map<string, number>()
@@ -135,6 +144,7 @@ export class RuntimeTaskLifecycleProjection {
       if (
         this.statusReads.get(key)?.token !== token ||
         pending ||
+        this.newerBackgroundStatus(address, version) !== undefined ||
         (this.revisionByTask.get(key) ?? 0) > version
       )
         return false
