@@ -84,6 +84,8 @@
   "sharedBy": "Shared by {{name}}",
   "sharedWithMe": "Shared with me",
   "details": "View details",
+  "more": "More",
+  "copyAssistant": "Copy to my assistants",
   "manage": "Manage",
   "invite": "Invite to project",
   "delegate": "Delegate",

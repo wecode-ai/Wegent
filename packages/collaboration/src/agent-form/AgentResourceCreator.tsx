@@ -1,9 +1,15 @@
-import { useMemo, useState, useSyncExternalStore } from 'react'
+import { useAssistantImport, type AssistantLoader } from './AgentTemplatePicker'
+import { templateCapabilityNeeds, type AgentTemplate } from './agentTemplate'
 import {
-  createAsyncResource,
-  getIdleResourceSnapshot,
-  subscribeIdleResource,
-} from '@wegent/chat-core/async-resource'
+  createAgentSkillCatalog,
+  createAgentPluginCatalog,
+  type AgentPluginCatalogApi,
+  validateTemplateBindings,
+  type AgentSkillCatalogApi,
+} from './agentTemplateBindings'
+import type { ReactNode } from 'react'
+import { useMemo, useState, useSyncExternalStore } from 'react'
+import { getIdleResourceSnapshot, subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { createAgentResourceSaveOperation } from './agentResourceSaveOperation'
 import { AgentCapabilitiesSelector } from './AgentCapabilitiesSelector'
 import { AgentCapabilityModeSelector } from './AgentCapabilityModeSelector'
@@ -11,7 +17,7 @@ import { AgentFormDialog } from './AgentFormDialog'
 import { AgentPromptEditor } from './AgentPromptEditor'
 import { agentEditorMessages } from './agentEditorMessages'
 import { createAgentResourceName } from './resourceName'
-import { resolveAgentPromptCapabilityReferences } from './agentPromptReferences'
+import { createAgentPromptResolver } from './agentPromptReferences'
 import {
   agentPluginBinding,
   parseAgentMcpServers,
@@ -31,19 +37,27 @@ const EMPTY_PLUGIN_REFS: UnifiedAgentPluginRef[] = []
 const skillId = (skill: { id: number }) => String(skill.id)
 
 interface CreatorProps {
+  loadAssistants?: AssistantLoader
+  publish?: {
+    template: AgentTemplate
+    namespace: string
+    destination(busy: boolean): ReactNode
+    disabled: boolean
+    saveLabel: string
+    validate(): Promise<boolean>
+    setBusy(busy: boolean): void
+    managePlugins?(): void
+  }
   projectId?: string
   namespace: string
   workspaceName: string
   ownerOptions?: ProjectAgentOwnerOption[]
   onClose(): void
   onCreated(agent: { name: string; teamId: number }): Promise<void>
-  api: {
-    listSkills(): Promise<AgentResourceSkill[]>
+  api: AgentSkillCatalogApi & {
     createAgent(spec: UnifiedAgentDefinition): Promise<CreatedAgentResource>
   }
-  pluginApi?: {
-    listPlugins(projectId: string): Promise<UnifiedAgentPluginRef[]>
-  }
+  pluginApi?: AgentPluginCatalogApi
   language: string
   prefix: string
   formatError(error: unknown, fallback: string): string
@@ -68,6 +82,8 @@ export function AgentResourceCreator(props: CreatorProps) {
 }
 
 function CreatorContent({
+  loadAssistants,
+  publish,
   api,
   pluginApi,
   namespace,
@@ -83,44 +99,51 @@ function CreatorContent({
   const locale = language.startsWith('zh') ? 'zh-CN' : 'en'
   const copy = agentEditorMessages[locale]
   const labels = creatorMessages[locale]
-  const [selectedNamespace, setSelectedNamespace] = useState(namespace)
+  const [ownerNamespace, setSelectedNamespace] = useState(namespace)
+  const selectedNamespace = publish?.namespace ?? ownerNamespace
   const [name] = useState(createAgentResourceName)
-  const [displayName, setDisplayName] = useState('')
+  const [template, setTemplate] = useState(publish?.template)
   const [description, setDescription] = useState('')
   const [category, setCategory] = useState('other')
   const [runtime, setRuntime] = useState<UnifiedAgentRuntime>('Codex')
   const supportsPlugins = runtime === 'Codex'
-  const [selectedCapabilityMode, setCapabilityMode] =
-    useState<UnifiedAgentCapabilityMode>('follow_device')
-  const [systemPrompt, setSystemPrompt] = useState('')
+  const [selectedCapabilityMode, setCapabilityMode] = useState<UnifiedAgentCapabilityMode>(
+    publish ? 'manual' : 'follow_device'
+  )
   const [mcpConfig, setMcpConfig] = useState<AgentMcpDraft>('{}')
   const [selectedSkillIds, setSkillSelection] = useState<number[]>([])
   const [selectedPluginIds, setSelectedPluginIds] = useState<string[]>([])
   const [capabilitiesActive, setCapabilitiesActive] = useState(false)
+  const needs = useMemo(() => templateCapabilityNeeds(template), [template])
+  const readSkills = capabilitiesActive || needs.skills
+  const readPlugins = supportsPlugins && (capabilitiesActive || needs.plugins)
+  const importing = Boolean(template)
+  const bindingNamespace = importing ? selectedNamespace : undefined
   const skillsResource = useMemo(
-    () => createAsyncResource('agent-skills', () => api.listSkills()),
-    [api]
+    () => createAgentSkillCatalog(api, bindingNamespace),
+    [api, bindingNamespace]
   )
   const pluginsResource = useMemo(
-    () =>
-      pluginApi ? createAsyncResource('agent-plugins', () => pluginApi.listPlugins('')) : null,
-    [pluginApi]
+    () => createAgentPluginCatalog(pluginApi, importing ? 'cloud' : undefined),
+    [pluginApi, importing]
   )
   const skillSnapshot = useSyncExternalStore(
-    capabilitiesActive ? skillsResource.subscribe : subscribeIdleResource,
+    readSkills ? skillsResource.subscribe : subscribeIdleResource,
     skillsResource.getSnapshot,
     skillsResource.getSnapshot
   )
   const pluginSnapshot = useSyncExternalStore(
-    capabilitiesActive && pluginsResource ? pluginsResource.subscribe : subscribeIdleResource,
+    readPlugins && pluginsResource ? pluginsResource.subscribe : subscribeIdleResource,
     pluginsResource?.getSnapshot ?? getIdleResourceSnapshot,
     getIdleResourceSnapshot
   )
-  const skills = skillSnapshot.data ?? EMPTY_SKILLS
+  const availableSkills = skillSnapshot.data ?? EMPTY_SKILLS
   const availablePlugins = pluginSnapshot.data ?? EMPTY_PLUGIN_REFS
-  const loadingSkills = !skillSnapshot.settled || skillSnapshot.status === 'loading'
+  const loadingSkills = readSkills && (!skillSnapshot.settled || skillSnapshot.status === 'loading')
   const loadingPlugins = Boolean(
-    pluginsResource && (!pluginSnapshot.settled || pluginSnapshot.status === 'loading')
+    readPlugins &&
+    pluginsResource &&
+    (!pluginSnapshot.settled || pluginSnapshot.status === 'loading')
   )
   const skillLoadError =
     skillSnapshot.status === 'error'
@@ -138,11 +161,32 @@ function CreatorContent({
   )
   const setError = saveOperation.setError
 
-  const availableSkills = useMemo(() => skills.filter(skill => skill.visible !== false), [skills])
-
+  const refreshCapabilities = () => {
+    if (readSkills) void skillsResource.reload()
+    if (readPlugins) void pluginsResource?.reload()
+  }
+  const assistant = useAssistantImport({
+    language,
+    template,
+    load: loadAssistants,
+    disabled: saving,
+    skills: availableSkills,
+    plugins: supportsPlugins ? availablePlugins : EMPTY_PLUGIN_REFS,
+    pending: (needs.skills && loadingSkills) || (needs.plugins && loadingPlugins),
+    failed:
+      (needs.skills && !!skillLoadError) || (needs.plugins && supportsPlugins && !!pluginLoadError),
+    apply: setTemplate,
+    managePlugins: publish?.managePlugins,
+    reload: refreshCapabilities,
+  })
+  const { displayName, setDisplayName, systemPrompt, setSystemPrompt } = assistant
+  const resolvePrompt = useMemo(
+    () => createAgentPromptResolver(availablePlugins, availableSkills),
+    [availablePlugins, availableSkills]
+  )
   const promptCapabilities = useMemo(
-    () => resolveAgentPromptCapabilityReferences(systemPrompt, availablePlugins, availableSkills),
-    [availablePlugins, availableSkills, systemPrompt]
+    () => resolvePrompt(assistant.savedPrompt),
+    [resolvePrompt, assistant.savedPrompt]
   )
   const hasReferences = Boolean(
     promptCapabilities.pluginIds.size || promptCapabilities.skillIds.size
@@ -178,7 +222,7 @@ function CreatorContent({
       runtime,
       ...agentDefinitionRouting(),
       model: { name: '' },
-      systemPrompt,
+      systemPrompt: assistant.savedPrompt,
       skills:
         capabilityMode === 'manual'
           ? availableSkills
@@ -202,6 +246,18 @@ function CreatorContent({
     const token = saveOperation.begin()
     if (!token) return
     try {
+      publish?.setBusy(true)
+      if (template) {
+        const [valid, allowed] = await Promise.all([
+          validateTemplateBindings(spec, skillsResource, pluginsResource),
+          publish?.validate(),
+        ])
+        if (!saveOperation.owns(token) || allowed === false) return
+        if (!valid) {
+          setError(translate('workbench.agent_creator_capabilities_changed'))
+          return
+        }
+      }
       const saved = await api.createAgent(spec)
       if (!saveOperation.owns(token)) return
       await onCreated({
@@ -212,18 +268,22 @@ function CreatorContent({
       if (!saveOperation.owns(token)) return
       setError(formatError(cause, labels.create_failed))
     } finally {
+      publish?.setBusy(false)
       saveOperation.finish(token)
     }
   }
 
-  const busy = saving
+  const busy = saving || assistant.reading
+  const renderDestination = publish?.destination
+  const destination = useMemo(() => renderDestination?.(busy), [renderDestination, busy])
   const pluginConflict = !supportsPlugins && promptCapabilities.pluginIds.size > 0
   const pluginRemoval = !supportsPlugins && selectedPluginIds.length > 0
   const prompt = {
     label: copy.instructions,
     onChange: setSystemPrompt,
     placeholder: copy.instructionsPlaceholder,
-    testId: `${prefix}-system-prompt`,
+    testId: publish ? 'publish-prompt' : `${prefix}-system-prompt`,
+    disabled: (needs.skills && loadingSkills) || (needs.plugins && loadingPlugins),
     value: systemPrompt,
   }
   const followDevice = capabilityMode === 'follow_device'
@@ -232,6 +292,10 @@ function CreatorContent({
 
   return (
     <AgentFormDialog
+      headerAction={assistant.headerAction}
+      beforeFields={assistant.beforeFields}
+      capabilityFeedback={assistant.feedback}
+      destination={destination}
       onAdvancedOpen={() => {
         setCapabilitiesActive(true)
       }}
@@ -260,12 +324,14 @@ function CreatorContent({
             loadingPlugins={loadingPlugins}
             loadingSkills={loadingSkills}
             onPluginChange={(pluginId, selected) => {
+              if (!selected) assistant.removePlugin(pluginId)
               setCapabilityMode('manual')
               setSelectedPluginIds(current =>
                 selected ? [...current, pluginId] : current.filter(id => id !== pluginId)
               )
             }}
             onSkillChange={(skill, selected) => {
+              if (!selected) assistant.removeSkill(skill)
               setCapabilityMode('manual')
               setSkillSelection(ids =>
                 selected ? [...ids, skill.id] : ids.filter(id => id !== skill.id)
@@ -281,8 +347,10 @@ function CreatorContent({
             plugins={availablePlugins}
             selectedPluginIds={effectiveSelectedPluginSet}
             selectedSkillKeys={effectiveSelectedSkillIds}
-            requiredPluginIds={promptCapabilities.pluginIds}
-            requiredSkillKeys={new Set([...promptCapabilities.skillIds].map(String))}
+            requiredPluginIds={template ? undefined : promptCapabilities.pluginIds}
+            requiredSkillKeys={
+              template ? undefined : new Set([...promptCapabilities.skillIds].map(String))
+            }
             skillError={skillLoadError}
             skillKey={skillId}
             skills={availableSkills}
@@ -330,7 +398,7 @@ function CreatorContent({
         label: labels.display_name,
         onChange: setDisplayName,
         placeholder: labels.display_name_placeholder,
-        testId: `${prefix}-display-name`,
+        testId: publish ? 'publish-name' : `${prefix}-display-name`,
         value: displayName,
       }}
       error={error}
@@ -416,19 +484,21 @@ function CreatorContent({
         />
       }
       saveDisabled={
+        assistant.blocked ||
+        (!!publish && (publish.disabled || !displayName.trim())) ||
         pluginConflict ||
         (capabilityMode === 'manual' &&
           capabilitiesActive &&
           (loadingSkills || (supportsPlugins && loadingPlugins)))
       }
-      saveLabel={labels.create}
+      saveLabel={publish?.saveLabel ?? labels.create}
       savingLabel={labels.creating}
       testIds={{
         backdrop: `${prefix}-resource-creator-backdrop`,
-        close: `${prefix}-resource-creator-close`,
+        close: publish ? 'publish-back' : `${prefix}-resource-creator-close`,
         dialog: `${prefix}-resource-creator`,
         error: `${prefix}-resource-creator-error`,
-        save: `${prefix}-resource-create`,
+        save: publish ? 'publish-save' : `${prefix}-resource-create`,
       }}
       title={labels.title}
     />

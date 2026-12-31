@@ -413,6 +413,11 @@
       "text": "In the desktop Assistants sidebar, right-click an assistant and choose Assistant details to see its status and recent activity."
     },
     {
+      "id": "assistantTemplates",
+      "module": "assistants",
+      "text": "When adding an assistant manually, use Import from agent to choose an agent you maintain or browse by project. When creating an agent, use Import assistant to reuse an assistant’s instructions and available capabilities."
+    },
+    {
       "id": "assistantDevice",
       "module": "assistants",
       "text": "To keep Issue tasks on this assistant’s device, disable cross-device execution in Manage assistant → Execution environment and save."

@@ -76,18 +76,33 @@ export function createRuntimeComposerPluginSource(
     pending = request
     return request
   }
+  const availableApps = (snapshot: RuntimeComposerCatalogSnapshot) => {
+    const apps = composerAppsFromRuntimeSnapshot(snapshot, address.deviceId, translate)
+    const unavailable = snapshot.unavailableSources
+    if (unavailable?.length && !apps.some(isComposerAppSelectable)) {
+      if (unavailable.includes('codex-marketplaces'))
+        throw new Error('Could not read the installed Codex plugins')
+      if (unavailable.includes('claude-plugins') || unavailable.includes('cloud-installed-plugins'))
+        throw new Error('Could not read the installed plugins')
+    }
+    return apps
+  }
   return {
+    async listCapabilities(needs: { skills: boolean; plugins: boolean }) {
+      if (!needs.skills && !needs.plugins) return { skills: [], apps: [] }
+      const snapshot = await load()
+      if (needs.skills && snapshot.unavailableSources?.includes('codex-skills'))
+        throw new Error('Could not read the installed Codex skills')
+      return {
+        skills: needs.skills ? snapshot.skills : [],
+        apps: needs.plugins ? availableApps(snapshot) : [],
+      }
+    },
     listApps: () => {
       if (pendingApps) return pendingApps
       const request = load()
         .then(snapshot => {
-          const apps = composerAppsFromRuntimeSnapshot(snapshot, address.deviceId, translate)
-          if (
-            snapshot.unavailableSources?.includes('codex-marketplaces') &&
-            !apps.some(isComposerAppSelectable)
-          ) {
-            throw new Error('Could not read the installed Codex plugins')
-          }
+          const apps = availableApps(snapshot)
           return Promise.all(
             apps.map(async app => {
               const [logoUrl, logoUrlDark] = await Promise.all([

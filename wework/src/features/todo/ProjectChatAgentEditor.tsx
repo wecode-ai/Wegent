@@ -1,3 +1,7 @@
+import {
+  assistantTemplates,
+  type AssistantTemplateServices,
+} from '@/features/collaboration/assistantTemplates'
 import { formatOperationError } from '@/lib/operation-error'
 import { useAgentRuntimeSettings } from '@/features/collaboration/useAgentRuntimeSettings'
 import {
@@ -16,10 +20,18 @@ import {
   type AgentMcpDraft,
   agentMcpDraft,
   AgentPromptEditor,
+  useAssistantImport,
+  type AgentTemplate,
+  type AgentSkillCatalogApi,
+  type AgentResourceSkill,
+  createAgentSkillCatalog,
+  validateTemplateBindings,
+  createAgentPluginCatalog,
+  templateCapabilityNeeds,
   agentEditorMessages,
   agentPluginBinding,
   createAgentResourceName,
-  resolveAgentPromptCapabilityReferences,
+  createAgentPromptResolver,
   type UnifiedAgentCapabilityMode,
 } from '@wegent/collaboration'
 import { Checkbox } from '@wegent/collaboration/controls/Checkbox'
@@ -27,7 +39,6 @@ import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { useMemo, useState, useSyncExternalStore } from 'react'
 
 import type { UnifiedAgentDefinition, UnifiedAgentPluginRef } from '@/api/agentDefinition'
-import type { createAgentResourceApi } from '@/api/agentResources'
 import { DEFAULT_WORK_ITEM_PROJECT_ID } from '@/api/deliveries'
 import type {
   LocalProjectChatAgent,
@@ -50,13 +61,12 @@ import {
 } from '@/providers'
 import { useTranslation } from '@/hooks/useTranslation'
 import { getModelBaseLabel, isSupportedModelFamily } from '@/lib/model-ui'
-import type { ModelType, UnifiedSkill } from '@/types/api'
+import type { ModelType } from '@/types/api'
 
 export type ProjectChatAgentEditorApi = Pick<
   ReturnType<typeof createLocalProjectChatAgentApi>,
   'list' | 'create' | 'update' | 'listEnvironments' | 'listNativeModels' | 'listModels'
 >
-type SkillApi = Pick<ReturnType<typeof createAgentResourceApi>, 'listSkills'>
 
 interface EditorModelOption {
   name: string
@@ -65,7 +75,7 @@ interface EditorModelOption {
   type?: ModelType
 }
 const EMPTY_MODELS: EditorModelOption[] = []
-const EMPTY_SKILLS: UnifiedSkill[] = []
+const EMPTY_SKILLS: AgentResourceSkill[] = []
 const EMPTY_PLUGINS: UnifiedAgentPluginRef[] = []
 const EMPTY_SKILL_REFS: UnifiedAgentDefinition['skills'] = []
 
@@ -90,6 +100,7 @@ function modelKey(model: LocalProjectChatAgentModel): string {
 }
 
 type ProjectChatAgentEditorProps = {
+  personal?: AssistantTemplateServices
   api: ProjectChatAgentEditorApi
   deviceApi?: Pick<WorkbenchServices['deviceApi'], 'listDevices' | 'listSkills'>
   editingAgentId?: string
@@ -97,7 +108,7 @@ type ProjectChatAgentEditorProps = {
   modelApi: WorkbenchServices['modelApi']
   pluginApi?: ProjectPluginCatalogApi
   projectId?: string
-  skillApi?: SkillApi
+  skillApi?: AgentSkillCatalogApi
   onClose(): void
   onSaved(agentId: string): Promise<void>
   ownerLabel?: string
@@ -119,6 +130,7 @@ export function ProjectChatAgentEditor(props: ProjectChatAgentEditorProps) {
 }
 
 function ProjectChatAgentEditorContent({
+  personal,
   api,
   deviceApi,
   editingAgentId,
@@ -135,11 +147,10 @@ function ProjectChatAgentEditorContent({
   const copy = agentEditorMessages[i18n.language.startsWith('zh') ? 'zh-CN' : 'en']
   const editing = Boolean(editingAgentId)
   const [name, setName] = useState(createAgentResourceName)
-  const [displayName, setDisplayName] = useState('')
+  const [template, setTemplate] = useState<AgentTemplate>()
   const [capabilityDescription, setCapabilityDescription] = useState('')
   const [category, setCategory] = useState('other')
   const [namespace, setNamespace] = useState('default')
-  const [systemPrompt, setSystemPrompt] = useState('')
   const [model, setModel] = useState('')
   const [modelType, setModelType] = useState<ModelType | undefined>()
   const [modelNamespace, setModelNamespace] = useState('default')
@@ -161,8 +172,13 @@ function ProjectChatAgentEditorContent({
   const selectedSkillKeys = useMemo(() => storedSkillKeys(skillBindings), [skillBindings])
   const [selectedPluginIds, setSelectedPluginIds] = useState<string[]>([])
   const [capabilitiesActive, setCapabilitiesActive] = useState(false)
+  const needs = useMemo(() => templateCapabilityNeeds(template), [template])
+  const readSkills = capabilitiesActive || needs.skills
+  const readPlugins =
+    capabilitiesActive ||
+    (needs.plugins && supportsRuntimeCapability(runtime, 'supportsAgentPlugins'))
   const [saveOperation] = useState(createAgentResourceSaveOperation)
-  const { saving: busy, error: saveError } = useSyncExternalStore(
+  const { saving, error: saveError } = useSyncExternalStore(
     saveOperation.subscribe,
     saveOperation.getSnapshot,
     saveOperation.getSnapshot
@@ -205,21 +221,15 @@ function ProjectChatAgentEditorContent({
       }),
     [modelApi]
   )
+  const bindingNamespace = template ? namespace : undefined
   const skillsResource = useMemo(
-    () =>
-      skillApi
-        ? createAsyncResource('project-agent-skills', async () =>
-            (await skillApi.listSkills()).filter(skill => skill.visible !== false)
-          )
-        : null,
-    [skillApi]
+    () => (skillApi ? createAgentSkillCatalog(skillApi, bindingNamespace) : null),
+    [skillApi, bindingNamespace]
   )
+  const pluginSource = template ? (local ? 'local' : 'cloud') : undefined
   const pluginsResource = useMemo(
-    () =>
-      pluginApi
-        ? createAsyncResource('project-agent-plugins', () => pluginApi.listPlugins(''))
-        : null,
-    [pluginApi]
+    () => createAgentPluginCatalog(pluginApi, pluginSource),
+    [pluginApi, pluginSource]
   )
   const agentResource = useMemo(
     () =>
@@ -238,12 +248,12 @@ function ProjectChatAgentEditorContent({
     modelsResource.getSnapshot
   )
   const skillSnapshot = useSyncExternalStore(
-    capabilitiesActive && skillsResource ? skillsResource.subscribe : subscribeIdleResource,
+    readSkills && skillsResource ? skillsResource.subscribe : subscribeIdleResource,
     skillsResource?.getSnapshot ?? getIdleResourceSnapshot,
     getIdleResourceSnapshot
   )
   const pluginSnapshot = useSyncExternalStore(
-    capabilitiesActive && pluginsResource ? pluginsResource.subscribe : subscribeIdleResource,
+    readPlugins && pluginsResource ? pluginsResource.subscribe : subscribeIdleResource,
     pluginsResource?.getSnapshot ?? getIdleResourceSnapshot,
     getIdleResourceSnapshot
   )
@@ -262,8 +272,14 @@ function ProjectChatAgentEditorContent({
     detail?.plugins.forEach(plugin => merged.set(plugin.id, merged.get(plugin.id) ?? plugin))
     return [...merged.values()]
   }, [pluginSnapshot.data, detail])
-  const loadingSkills = Boolean(skillsResource && !skillSnapshot.settled)
-  const loadingPlugins = Boolean(pluginsResource && !pluginSnapshot.settled)
+  const loadingSkills = Boolean(
+    readSkills && skillsResource && (!skillSnapshot.settled || skillSnapshot.status === 'loading')
+  )
+  const loadingPlugins = Boolean(
+    readPlugins &&
+    pluginsResource &&
+    (!pluginSnapshot.settled || pluginSnapshot.status === 'loading')
+  )
   const loadingAgent = Boolean(agentResource && !agentSnapshot.settled)
   const skillLoadError =
     skillSnapshot.status === 'error'
@@ -273,6 +289,26 @@ function ProjectChatAgentEditorContent({
     pluginSnapshot.status === 'error'
       ? formatOperationError(pluginSnapshot.error, t('workbench.agent_creator_plugins_load_failed'))
       : null
+  const assistant = useAssistantImport({
+    language: i18n.language,
+    template,
+    disabled: saving,
+    load:
+      !editing && personal
+        ? () => assistantTemplates(personal, t('standIn.memory.review_primary'))
+        : undefined,
+    skills,
+    plugins: supportsRuntimeCapability(runtime, 'supportsAgentPlugins') ? plugins : EMPTY_PLUGINS,
+    pending: (needs.skills && loadingSkills) || (needs.plugins && loadingPlugins),
+    failed: (needs.skills && !!skillLoadError) || (needs.plugins && !!pluginLoadError),
+    apply: setTemplate,
+    reload: () => {
+      if (readSkills) void skillsResource?.reload()
+      if (readPlugins) void pluginsResource?.reload()
+    },
+  })
+  const { displayName, setDisplayName, systemPrompt, setSystemPrompt } = assistant
+  const busy = saving || assistant.reading
   const detailError =
     agentSnapshot.status === 'error'
       ? formatOperationError(agentSnapshot.error, t('workbench.agent_editor_load_failed'))
@@ -313,9 +349,10 @@ function ProjectChatAgentEditorContent({
 
   const selectedSkillSet = useMemo(() => new Set(selectedSkillKeys), [selectedSkillKeys])
   const selectedPluginSet = useMemo(() => new Set(selectedPluginIds), [selectedPluginIds])
+  const resolvePrompt = useMemo(() => createAgentPromptResolver(plugins, skills), [plugins, skills])
   const promptCapabilities = useMemo(
-    () => resolveAgentPromptCapabilityReferences(systemPrompt, plugins, skills),
-    [plugins, skills, systemPrompt]
+    () => resolvePrompt(assistant.savedPrompt),
+    [resolvePrompt, assistant.savedPrompt]
   )
   const capabilityMode =
     promptCapabilities.pluginIds.size || promptCapabilities.skillKeys.size
@@ -381,10 +418,10 @@ function ProjectChatAgentEditorContent({
           type: primaryModel?.type ?? modelType,
           namespace: primaryModel?.namespace ?? modelNamespace,
         },
-        systemPrompt,
+        systemPrompt: assistant.savedPrompt,
         skills:
           capabilityMode === 'manual'
-            ? !capabilitiesActive || !skillsResource
+            ? !readSkills || !skillsResource
               ? skillBindings
               : skills
                   .filter(skill => effectiveSelectedSkillSet.has(skillKey(skill)))
@@ -402,6 +439,14 @@ function ProjectChatAgentEditorContent({
                 .map(agentPluginBinding)
             : [],
         mcpServers,
+      }
+      if (template) {
+        const valid = await validateTemplateBindings(definition, skillsResource, pluginsResource)
+        if (!saveOperation.owns(token)) return
+        if (!valid) {
+          setError(t('workbench.agent_creator_capabilities_changed'))
+          return
+        }
       }
       const modelConfiguration = preserveRouting
         ? {}
@@ -459,7 +504,7 @@ function ProjectChatAgentEditorContent({
     label: local ? copy.instructions : t('workbench.agent_creator_prompt'),
     onChange: (value: string) => {
       setSystemPrompt(value)
-      const references = resolveAgentPromptCapabilityReferences(value, plugins, skills)
+      const references = resolvePrompt(value)
       if (references.pluginIds.size || references.skillKeys.size) setCapabilityMode('manual')
     },
     placeholder: local
@@ -471,6 +516,9 @@ function ProjectChatAgentEditorContent({
 
   return (
     <AgentFormDialog
+      headerAction={assistant.headerAction}
+      beforeFields={assistant.beforeFields}
+      capabilityFeedback={assistant.feedback}
       onAdvancedOpen={() => setCapabilitiesActive(true)}
       runtimeSettings={
         defaultDeviceAgent
@@ -518,12 +566,14 @@ function ProjectChatAgentEditorContent({
             collapsible={false}
             loadingPlugins={loadingPlugins}
             loadingSkills={loadingSkills}
-            onPluginChange={(pluginId, selected) =>
+            onPluginChange={(pluginId, selected) => {
+              if (!selected) assistant.removePlugin(pluginId)
               setSelectedPluginIds(current =>
                 selected ? [...current, pluginId] : current.filter(id => id !== pluginId)
               )
-            }
+            }}
             onSkillChange={(skill, selected) => {
+              if (!selected) assistant.removeSkill(skill)
               const key = skillKey(skill)
               const entry = skills.find(candidate => skillKey(candidate) === key)
               if (selected && !entry) return
@@ -547,8 +597,8 @@ function ProjectChatAgentEditorContent({
             plugins={plugins}
             selectedPluginIds={effectiveSelectedPluginSet}
             selectedSkillKeys={effectiveSelectedSkillSet}
-            requiredPluginIds={promptCapabilities.pluginIds}
-            requiredSkillKeys={promptCapabilities.skillKeys}
+            requiredPluginIds={template ? undefined : promptCapabilities.pluginIds}
+            requiredSkillKeys={template ? undefined : promptCapabilities.skillKeys}
             skillKey={skillKey}
             skills={skills}
             testIdPrefix="cloud-project-chat-agent"
@@ -833,7 +883,12 @@ function ProjectChatAgentEditorContent({
       promptEditor={
         <AgentPromptEditor
           onFocus={() => setCapabilitiesActive(true)}
-          busy={busy || loadingAgent}
+          busy={
+            busy ||
+            loadingAgent ||
+            (needs.skills && loadingSkills) ||
+            (needs.plugins && loadingPlugins)
+          }
           field={prompt}
           plugins={plugins}
           skills={skills}
@@ -843,6 +898,7 @@ function ProjectChatAgentEditorContent({
         />
       }
       saveDisabled={
+        assistant.blocked ||
         loadingAgent ||
         (editing && !detail) ||
         (defaultDeviceAgent ? allowedModels.length === 0 : !routingReady) ||

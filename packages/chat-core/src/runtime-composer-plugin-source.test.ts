@@ -281,10 +281,36 @@ describe('runtime composer plugin source', () => {
     const failedApps = expect(source.listApps()).rejects.toThrow(
       'Could not read the installed Codex plugins'
     )
-    await expect(source.listSkills()).resolves.toEqual(incomplete.skills)
-    await failedApps
+    await Promise.all([
+      failedApps,
+      expect(source.listSkills()).resolves.toEqual(incomplete.skills),
+      expect(source.listCapabilities({ skills: true, plugins: true })).rejects.toThrow(
+        'Could not read the installed Codex plugins'
+      ),
+      expect(source.listCapabilities({ skills: true, plugins: false })).resolves.toEqual({
+        skills: incomplete.skills,
+        apps: [],
+      }),
+    ])
     expect(read).toHaveBeenCalledTimes(1)
     expect(await source.listApps()).toHaveLength(1)
+  })
+
+  it('keeps confirmed app bindings usable when only skill discovery failed', async () => {
+    const value = snapshot()
+    value.apps = [{ id: 'pdf', name: 'PDF', isAccessible: true }]
+    value.unavailableSources = ['codex-skills']
+    const source = createRuntimeComposerPluginSource(
+      async () => value,
+      address,
+      translate,
+      async path => path
+    )
+    await expect(source.listCapabilities({ skills: true, plugins: false })).rejects.toThrow(
+      'Could not read the installed Codex skills'
+    )
+    const { apps } = await source.listCapabilities({ skills: false, plugins: true })
+    expect(apps).toMatchObject([{ id: 'pdf', pluginUri: 'plugin://pdf@local-tools' }])
   })
 
   it('exposes the installed package for chat authorization without enabling the inaccessible app', () => {

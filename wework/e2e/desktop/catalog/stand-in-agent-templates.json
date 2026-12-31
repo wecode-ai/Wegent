@@ -1,0 +1,22 @@
+{
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": { "expected": 1000, "max": 1500 },
+    "mysqlRowsExamined": { "expected": 360, "max": 540 },
+    "redisCommands": { "expected": 8500, "max": 12750 },
+    "reason": "Estimated for one assistant save, one project publication, two template reads and desktop synchronization. Calibrate with CI observations."
+  },
+  "order": 43731,
+  "scenario": "./scenarios/stand-in-agent-templates.scenario.mjs",
+  "scenarioOnly": true,
+  "ciHost": "stand-in-sharing",
+  "paths": [
+    "wework/src/features/todo/ProjectAssistantTemplate.tsx",
+    "wework/src/features/todo/PublishAssistant.tsx",
+    "wework/src/features/todo/agentCopySource.ts",
+    "wework/src/features/todo/useAssistantCopy.tsx",
+    "wework/src/features/collaboration/assistantTemplates.ts",
+    "packages/collaboration/src/agent-form/agentTemplate.ts",
+    "packages/collaboration/src/agent-form/AgentTemplatePicker.tsx"
+  ]
+}

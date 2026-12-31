@@ -86,9 +86,11 @@ export function DesktopSidebarNavItem({
 
 export function DesktopSidebarActionItem({
   action,
+  extraActions,
   ...item
 }: DesktopSidebarNavItemProps & {
   testId: string
+  extraActions?: import('@wegent/collaboration/controls/ActionMenu').ActionMenuItem[]
   action: {
     label: string
     icon: ComponentType<{ className?: string }>
@@ -126,7 +128,7 @@ export function DesktopSidebarActionItem({
           menuTestId={item.testId + '-menu'}
           contextMenuPosition={menu}
           onContextMenuClose={() => setMenu(null)}
-          items={[{ ...action, testId: action.testId + '-menu' }]}
+          items={[{ ...action, testId: action.testId + '-menu' }, ...(extraActions ?? [])]}
         />
       )}
     </div>

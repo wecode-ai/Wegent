@@ -15,6 +15,7 @@ import {
   responseCompleted,
   responseCreated,
 } from '../modules/response-protocol.mjs'
+import { verifyAgentTemplates } from './stand-in-agent-templates.scenario.mjs'
 
 const SHARE_PATH = '/api/v1/assistant-shares'
 const DATA = 'share-data'
@@ -57,6 +58,7 @@ function requestBackend(cloud, token, path, { method = 'GET', body, status = 200
 
 export function createDesktopScenario({
   captureScreenshot,
+  measureCheckpoint,
   uiTimeoutMs,
   modelResponseTimeoutMs,
   resultDir,
@@ -438,6 +440,10 @@ export function createDesktopScenario({
         share => share.definition.definition.prompt === '新的主助理工作方式',
         'Editing the source must publish its latest definition from the Executor',
         40_000
+      )
+      await closeShares()
+      await measureCheckpoint('stand-in-agent-templates', () =>
+        verifyAgentTemplates(control, { cloud, captureScreenshot, uiTimeoutMs })
       )
     },
   }
