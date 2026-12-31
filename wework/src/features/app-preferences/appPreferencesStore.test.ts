@@ -105,6 +105,65 @@ test('re-reads an isolated guest snapshot when a preference event arrives while 
   }
 })
 
+test('keeps revision checking for an isolated guest that resumes from a stored cursor', async () => {
+  const runtimeConfig = window.__WEWORK_RUNTIME_CONFIG__
+  window.__WEWORK_RUNTIME_CONFIG__ = {
+    ...runtimeConfig,
+    desktopHost: 'electron',
+    desktopWindowLabel: 'isolated-surface',
+  }
+  const first = Promise.withResolvers<typeof defaultAppPreferences>()
+  const newer = { ...defaultAppPreferences, language: 'en' as const }
+  read.mockReturnValueOnce(first.promise).mockResolvedValueOnce(defaultAppPreferences)
+  // A stored cursor skips the baseline RPC; the guest must still protect reads.
+  baseline.mockResolvedValue(null)
+  try {
+    const store = createAppPreferencesStore()
+    const unsubscribe = store.subscribe(() => {})
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1))
+    act(() =>
+      window.dispatchEvent(new CustomEvent(APP_PREFERENCES_CHANGED_EVENT, { detail: newer }))
+    )
+    first.resolve(defaultAppPreferences)
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+    expect(store.getSnapshot().loadStatus).toBe('ready')
+    unsubscribe()
+  } finally {
+    window.__WEWORK_RUNTIME_CONFIG__ = runtimeConfig
+  }
+})
+
+test('does not let a superseded read failure replace a newer ready state', async () => {
+  const runtimeConfig = window.__WEWORK_RUNTIME_CONFIG__
+  window.__WEWORK_RUNTIME_CONFIG__ = {
+    ...runtimeConfig,
+    desktopHost: 'electron',
+    desktopWindowLabel: 'isolated-surface',
+  }
+  const failed = Promise.withResolvers<typeof defaultAppPreferences>()
+  const newer = { ...defaultAppPreferences, language: 'en' as const }
+  read.mockReturnValueOnce(failed.promise).mockResolvedValueOnce(newer)
+  baseline.mockResolvedValue(41)
+  const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+  try {
+    const store = createAppPreferencesStore()
+    const unsubscribe = store.subscribe(() => {})
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1))
+    act(() =>
+      window.dispatchEvent(new CustomEvent(APP_PREFERENCES_CHANGED_EVENT, { detail: newer }))
+    )
+    failed.reject(new Error('stale read failed'))
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(store.getSnapshot().loadStatus).toBe('ready'))
+    expect(store.getSnapshot().preferences.language).toBe('en')
+    expect(consoleError).not.toHaveBeenCalled()
+    unsubscribe()
+  } finally {
+    consoleError.mockRestore()
+    window.__WEWORK_RUNTIME_CONFIG__ = runtimeConfig
+  }
+})
+
 test('an isolated guest never publishes a snapshot before its event baseline is fixed', async () => {
   const runtimeConfig = window.__WEWORK_RUNTIME_CONFIG__
   window.__WEWORK_RUNTIME_CONFIG__ = {

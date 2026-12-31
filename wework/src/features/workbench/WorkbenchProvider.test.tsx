@@ -20225,6 +20225,9 @@ describe('device-only workbench surfaces', () => {
           {workbench.state.devices.map(device => device.device_id).join('|')}
         </span>
         <span data-testid="runtime-phase">{workbench.state.runtimeWorkLoad.phase}</span>
+        <span data-testid="device-inventory-status">
+          {workbench.cloudWorkStatus.deviceInventory}
+        </span>
         <button type="button" onClick={() => void workbench.refreshWorkLists()}>
           Refresh work lists
         </button>
@@ -20325,6 +20328,15 @@ describe('device-only workbench surfaces', () => {
     await waitFor(() => expect(cloudListDevices).toHaveBeenCalledTimes(1))
     await userEvent.click(screen.getByRole('button', { name: 'Refresh cloud devices' }))
     await waitFor(() => expect(cloudListDevices).toHaveBeenCalledTimes(2))
+    // Wait for the recovered product state (cloud device visible and inventory
+    // available) so the post-recovery background refresh has actually settled.
+    await waitFor(() =>
+      expect(screen.getByTestId('device-ids')).toHaveTextContent('local-device|cloud-device')
+    )
+    await waitFor(() =>
+      expect(screen.getByTestId('device-inventory-status')).toHaveTextContent(/^available$/)
+    )
+    expect(screen.getByTestId('runtime-phase')).toHaveTextContent('ready')
     expect(listTeams).not.toHaveBeenCalled()
     expect(cloudListRuntimeWork).not.toHaveBeenCalled()
   })

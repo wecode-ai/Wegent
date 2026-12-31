@@ -63,6 +63,7 @@ const HOST_PREPARATION_CAPABILITIES = new Set([
 let desktopHostEventAfter: number | null = null
 let desktopHostBaselinePromise: Promise<number> | null = null
 let disconnectDesktopHostEvents: (() => void) | null = null
+const desktopHostBaselineReadyListeners = new Set<() => void>()
 
 const SHORT_BACKGROUND_HOST_CAPABILITIES = new Set([
   'discovery.updateHistory',
@@ -262,6 +263,27 @@ export function waitForDesktopHostEventBaseline(): Promise<number | null> {
   return desktopHostEventBaseline()
 }
 
+/**
+ * Notify subscribers whenever the isolated guest baseline becomes available,
+ * including after the event transport retries a failed baseline request.
+ */
+export function onDesktopHostEventBaselineReady(listener: () => void): () => void {
+  desktopHostBaselineReadyListeners.add(listener)
+  return () => {
+    desktopHostBaselineReadyListeners.delete(listener)
+  }
+}
+
+function notifyDesktopHostEventBaselineReady(): void {
+  desktopHostBaselineReadyListeners.forEach(listener => {
+    try {
+      listener()
+    } catch (error) {
+      console.error('[Wework] Desktop host baseline listener failed', error)
+    }
+  })
+}
+
 function desktopHostEventBaseline(): Promise<number> {
   if (desktopHostEventAfter !== null) return Promise.resolve(desktopHostEventAfter)
   desktopHostBaselinePromise ??= invokeDesktopHost<{ latestSequence: unknown }>('desktop.events', {
@@ -339,6 +361,7 @@ function connectDesktopHostEvents(): () => void {
         if (closed) return
         retryMs = 500
         openSocket(sequence)
+        notifyDesktopHostEventBaselineReady()
       })
       .catch(error => {
         if (closed) return

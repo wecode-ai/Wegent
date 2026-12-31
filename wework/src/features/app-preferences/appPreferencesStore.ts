@@ -55,12 +55,13 @@ export function createAppPreferencesStore({
     const requestGeneration = ++generation
     // Isolated guests fix the host event baseline before the first snapshot read
     // so no live preferences.changed event can precede the snapshot unnoticed.
-    let baseline: number | null = null
     const runtime = getRuntimeConfig()
-    if (runtime.desktopHost === 'electron' && runtime.desktopWindowLabel === 'isolated-surface') {
+    const isolatedGuest =
+      runtime.desktopHost === 'electron' && runtime.desktopWindowLabel === 'isolated-surface'
+    if (isolatedGuest) {
       isolatedBaselineReads = true
       try {
-        baseline = await waitForDesktopHostEventBaseline()
+        await waitForDesktopHostEventBaseline()
       } catch (error) {
         if (requestGeneration !== generation) return
         // Never publish an unprotected snapshot before the event baseline is
@@ -71,7 +72,9 @@ export function createAppPreferencesStore({
       }
     }
     if (requestGeneration !== generation) return
-    if (baseline === null) {
+    if (!isolatedGuest) {
+      // Non-isolated windows keep the original single-read semantics; a live
+      // event bumps generation and supersedes this request.
       try {
         const preferences = await getReadableAppPreferences()
         if (requestGeneration === generation) {
@@ -93,10 +96,13 @@ export function createAppPreferencesStore({
       try {
         preferences = await getReadableAppPreferences()
       } catch (error) {
-        if (requestGeneration === generation) {
-          console.error('[Wework] Failed to load app preferences:', error)
-          publish({ ...snapshot, loaded: true, loadStatus: 'error' })
-        }
+        if (requestGeneration !== generation) return
+        // A preferences.changed event observed during the failed read is newer
+        // than this request; re-read instead of replacing its ready state with
+        // an error from the superseded snapshot.
+        if (preferencesEventRevision !== eventRevision) continue
+        console.error('[Wework] Failed to load app preferences:', error)
+        publish({ ...snapshot, loaded: true, loadStatus: 'error' })
         return
       }
       if (requestGeneration !== generation) return

@@ -1,12 +1,16 @@
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, test } from 'vitest'
-import { ISOLATED_SURFACE_PINNED_TARGET_KEY } from '@/lib/isolatedSurfaceRouteState'
+import {
+  ISOLATED_SURFACE_PINNED_TARGET_KEY,
+  resetIsolatedSurfacePinnedTargetForTests,
+} from '@/lib/isolatedSurfaceRouteState'
 import { useIsolatedSurfaceRouteState } from './useIsolatedSurfaceRoute'
 
 const target = '/device-desktop?deviceId=device-1&vncSurface=isolated'
 
 describe('useIsolatedSurfaceRouteState', () => {
   beforeEach(() => {
+    resetIsolatedSurfacePinnedTargetForTests()
     sessionStorage.clear()
     window.history.replaceState({}, '', target)
   })

@@ -1149,6 +1149,17 @@ export function createWorkbenchDataRefreshSource(
     const results = await Promise.allSettled([devicesRequest, runtimeRequest])
     if (!isCurrent() || refreshRevision !== workListRefreshRevision) return
     const devicesResult = results[0]
+    if (onlyDevices) {
+      // A device-only refresh never loads runtime work, and it may supersede the
+      // bootstrap device read (which then bails on its revision guard). Settle
+      // the load phase here so consumers do not remain in the loading state.
+      dispatch({
+        type: 'runtime_work_refreshed',
+        projectionOnly: true,
+        runtimeWork: readState().runtimeWork ?? EMPTY_RUNTIME_WORK,
+        loadPhase: 'ready',
+      })
+    }
     if (
       options?.syncCloud !== false &&
       devicesResult.status === 'fulfilled' &&

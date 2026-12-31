@@ -1,7 +1,8 @@
-import { describe, expect, test } from 'vitest'
+import { beforeEach, describe, expect, test, vi } from 'vitest'
 import {
   ISOLATED_SURFACE_PINNED_TARGET_KEY,
   readPinnedIsolatedSurfaceTarget,
+  resetIsolatedSurfacePinnedTargetForTests,
   resolveIsolatedSurfaceRouteState,
   writePinnedIsolatedSurfaceTarget,
   type IsolatedSurfaceTargetPredicate,
@@ -32,6 +33,10 @@ function memoryStorage(): Storage {
 }
 
 describe('isolated surface route state', () => {
+  beforeEach(() => {
+    resetIsolatedSurfacePinnedTargetForTests()
+  })
+
   test('pins the first valid target to sessionStorage and ignores later drift', () => {
     const storage = memoryStorage()
     const first = resolveIsolatedSurfaceRouteState({
@@ -83,6 +88,57 @@ describe('isolated surface route state', () => {
     }
     // The login page must not overwrite the stored target with the drifted URL.
     expect(readPinnedIsolatedSurfaceTarget(isDeviceSurface, storage)).toEqual(pinned)
+  })
+
+  test('keeps the pin in memory when guest storage rejects writes', () => {
+    const broken = {
+      get length() {
+        return 0
+      },
+      clear: () => {},
+      getItem: () => null,
+      key: () => null,
+      removeItem: () => {},
+      setItem: () => {
+        throw new Error('quota')
+      },
+    } as unknown as Storage
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      writePinnedIsolatedSurfaceTarget(pinned, broken)
+      expect(readPinnedIsolatedSurfaceTarget(isDeviceSurface, broken)).toEqual(pinned)
+      const resolution = resolveIsolatedSurfaceRouteState({
+        location: { pathname: '/settings/about', search: '' },
+        pinnedTarget: readPinnedIsolatedSurfaceTarget(isDeviceSurface, broken),
+        isValidTarget: isDeviceSurface,
+      })
+      expect(resolution.state).toEqual({ kind: 'surface-ready', target: pinned })
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  test('keeps storage failures local instead of throwing at the route hook', () => {
+    const broken = {
+      get length() {
+        return 0
+      },
+      clear: () => {
+        throw new Error('denied')
+      },
+      getItem: () => {
+        throw new Error('denied')
+      },
+      key: () => null,
+      removeItem: () => {
+        throw new Error('denied')
+      },
+      setItem: () => {
+        throw new Error('quota')
+      },
+    } as unknown as Storage
+    expect(readPinnedIsolatedSurfaceTarget(isDeviceSurface, broken)).toBeNull()
+    expect(() => writePinnedIsolatedSurfaceTarget(pinned, broken)).not.toThrow()
   })
 
   test('shows the unavailable state instead of a workbench when no valid target exists', () => {
