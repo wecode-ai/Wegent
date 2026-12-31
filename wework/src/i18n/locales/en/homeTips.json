@@ -1401,6 +1401,11 @@
       "id": "manageBotAccount",
       "module": "cloud",
       "text": "Choose “Switch identity” in the bottom-left account menu and click “Manage” next to a bot. Owners and administrators can find a username to add a maintainer or transfer ownership."
+    },
+    {
+      "id": "inlineWebPreview",
+      "module": "chat",
+      "text": "At the top right of a web preview in an AI reply, choose Expand preview for a closer look or Open in the browser on the right to keep the page beside your conversation."
     }
   ]
 }

@@ -15,6 +15,7 @@ import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import { useDOMEvent } from '@wegent/collaboration/dom-events'
 import { TextField } from '@wegent/collaboration/controls/TextField'
 import { Textarea } from '@wegent/collaboration/controls/Textarea'
+import { Tooltip } from '@wegent/collaboration/controls/Tooltip'
 import { Button } from '@wegent/collaboration/markdown/Button'
 import { useId, useState, useSyncExternalStore } from 'react'
 import {
@@ -23,12 +24,15 @@ import {
   ProviderAccountStatus,
   type ProviderKind,
 } from './providers'
-import type { ManagedProviderInstance as ProviderInstance } from '@/providers'
+import type {
+  ManagedProviderCapabilities,
+  ManagedProviderInstance as ProviderInstance,
+} from '@/providers'
 
 const providerManager = getProviderInstanceManager()
 const CUSTOM_PROVIDER_KIND = providerManager.customKind
 const providerCapabilities = (kind: ProviderKind | undefined) => providerManager.capabilities(kind)
-const connectedProviderStatus = (kind: ProviderKind) => providerManager.connectedStatus(kind)
+
 interface ProviderDraft {
   id?: string
   expectedAppKey?: boolean
@@ -136,6 +140,21 @@ export function ConversationProvidersSettings() {
       )
     : null
   const executableError = failure === 'executable' ? failureMessage : null
+
+  function providerStatus(instance: ProviderInstance, capabilities: ManagedProviderCapabilities) {
+    if (instance.error === 'invalid_billing') return t('workbench.project_tool_unavailable')
+    if (instance.installed === false) return t('workbench.conversation_provider_not_detected')
+    if (instance.available) return t(providerManager.connectedStatus(instance.kind))
+    const status = t(
+      capabilities.account?.disconnectedStatus ??
+        capabilities.disconnectedStatus ??
+        (instance.error === 'connection_timed_out'
+          ? 'workbench.conversation_provider_timed_out'
+          : 'workbench.conversation_provider_unavailable')
+    )
+    return instance.installed ? t('workbench.conversation_provider_detected', { status }) : status
+  }
+
   const beginEdit = (next: ProviderDraft | null) => {
     setFailure(null)
     setConfirmRemove(false)
@@ -322,23 +341,22 @@ export function ConversationProvidersSettings() {
           const instance = billing && useAppKey ? app : row
           const capabilities = providerCapabilities(instance.kind)
           const account = capabilities.account
-          const disconnectedStatus =
-            instance.error === 'invalid_billing'
-              ? 'workbench.project_tool_unavailable'
-              : (account?.disconnectedStatus ??
-                capabilities.disconnectedStatus ??
-                (instance.error === 'connection_timed_out'
-                  ? 'workbench.conversation_provider_timed_out'
-                  : 'workbench.conversation_provider_unavailable'))
+          const detectedPath =
+            instance.installed && (instance.resolved_executable ?? instance.executable)
           return (
             <SettingsRow
               key={row.id}
               label={row.label}
               description={
                 <>
-                  {t(
-                    instance.available ? connectedProviderStatus(instance.kind) : disconnectedStatus
-                  )}
+                  <Tooltip label={detectedPath || ''}>
+                    <span
+                      data-testid={`conversation-provider-status-${instance.id}`}
+                      data-installed={instance.installed}
+                    >
+                      {providerStatus(instance, capabilities)}
+                    </span>
+                  </Tooltip>
                   {account && !draftCapabilities.account ? (
                     <ProviderAccountStatus
                       kind={instance.kind}

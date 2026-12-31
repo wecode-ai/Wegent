@@ -98,9 +98,14 @@ impl RuntimeWorkRpcHandler {
             OPENCODE,
             provider_revision,
         )?;
-        let executable = crate::local::harnesses::resolve_installed_harness("opencode")
-            .and_then(|path| path.canonicalize().ok())
-            .ok_or("The installed OpenCode executable is unavailable")?;
+        let executable = tokio::task::spawn_blocking(|| {
+            wegent_runtime_config::executables::OPENCODE
+                .installed()
+                .and_then(|path| path.canonicalize().ok())
+        })
+        .await
+        .map_err(|_| "Could not prepare the protected OpenCode process")?
+        .ok_or("The installed OpenCode executable is unavailable")?;
         let model_proxy = local_model_proxy::HarnessTurnRoute::messages(upstream)
             .map_err(|_| "Could not open the protected OpenCode model proxy")?;
         write_model_config(&private_root, model_proxy.base_url())?;
