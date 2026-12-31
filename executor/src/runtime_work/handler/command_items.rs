@@ -11,6 +11,7 @@ pub(super) fn command_has_exited(item: &Value) -> bool {
 }
 
 pub(super) fn merge_codex_command_item(mut existing: Value, mut incoming: Value) -> Value {
+    crate::codex_phase::inherit_agent_message_phase(&mut incoming, &existing);
     if item_type(&existing) == "commandexecution" && item_type(&incoming) == "commandexecution" {
         // turn/completed may repeat an earlier yield after the process has exited.
         if command_has_exited(&existing) && !command_has_exited(&incoming) {

@@ -5792,6 +5792,65 @@ fn codex_run_state_ignores_cross_thread_final_deltas() {
             content: "root".to_owned()
         }
     );
+    assert_eq!(
+        state.response_value_origin(),
+        CodexResponseValueOrigin::ProcessFallback
+    );
+}
+
+#[test]
+fn codex_run_state_only_publishes_completed_unphased_replies_to_public_issues() {
+    let mut issue = ExecutionRequest::default();
+    issue
+        .extra
+        .insert("origin".into(), json!({"type":"board_comment"}));
+    let mut private = issue.clone();
+    private
+        .extra
+        .insert("conversationContext".into(), json!("private_discussion"));
+    let mut state = CodexRunState::default();
+    // Reuse item IDs across turns to exercise both phase tracking and output reset.
+    for (turn, legacy_reply) in [("first", false), ("second", true), ("third", false)] {
+        state.handle_message(&json!({"method":"turn/started","params":{"turn":{"id":turn}}}));
+        state.handle_message(&json!({"method":"item/started","params":{"turnId":turn,
+            "item":{"id":"ack","type":"agentMessage","phase":"commentary"}}}));
+        for delta in ["Check", "ing"] {
+            state.handle_message(&json!({"method":"item/agentMessage/delta","params":{
+                "turnId":turn,"itemId":"ack","delta":delta}}));
+        }
+        state.handle_message(&json!({"method":"item/completed","params":{"turnId":turn,
+            "item":{"id":"ack","type":"agentMessage","text":"Checking"}}}));
+        if legacy_reply {
+            state.handle_message(&json!({"method":"item/agentMessage/delta","params":{
+                "turnId":turn,"itemId":"reply","delta":"Done"}}));
+            state.handle_message(&json!({"method":"item/completed","params":{"turnId":turn,
+                "item":{"id":"reply","type":"agentMessage","text":"Done"}}}));
+        }
+        let outcome = state
+            .handle_message(&json!({"method":"turn/completed","params":{
+            "turn":{"id":turn,"status":"completed"}}}))
+            .unwrap();
+        let origin = state.response_value_origin();
+        assert_eq!(
+            outcome,
+            ExecutionOutcome::Completed {
+                content: if legacy_reply { "Done" } else { "Checking" }.into()
+            }
+        );
+        assert_eq!(
+            origin.for_event(&issue),
+            if legacy_reply {
+                "final"
+            } else {
+                "process_fallback"
+            }
+        );
+        assert_eq!(origin.for_event(&private), "process_fallback");
+        assert_eq!(
+            origin.for_event(&ExecutionRequest::default()),
+            "process_fallback"
+        );
+    }
 }
 
 #[test]

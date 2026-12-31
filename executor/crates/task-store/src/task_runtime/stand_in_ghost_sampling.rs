@@ -13,9 +13,35 @@ pub struct GhostSampling {
     pool_digest: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pool_token: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    excluded: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    coverage_gap: Option<&'static str>,
+}
+
+// Decisions retain sampling metadata after private evidence is removed.
+// Scope an exclusion to the precise version without retaining a case ID.
+pub(super) fn version_digest(case: &Value) -> String {
+    let mut hash = Sha256::new();
+    hash.update(case["id"].as_str().unwrap_or_default());
+    hash.update(case["version"].as_i64().unwrap_or_default().to_be_bytes());
+    format!("{:x}", hash.finalize())
+}
+
+pub(super) fn excluded_cases(excluded: &Value) -> impl Iterator<Item = &str> {
+    excluded
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
 }
 
 impl GhostSampling {
+    pub fn exclude(&mut self, case: &Value, gap: Option<&'static str>) {
+        self.excluded.push(version_digest(case));
+        self.coverage_gap = gap;
+    }
+
     pub(super) fn from_cases(sampled_at: String, cases: &[Value]) -> Self {
         // The case query has a stable update-time and ID ordering.
         let mut hash = Sha256::new();
@@ -28,6 +54,8 @@ impl GhostSampling {
             sampled_at,
             pool_digest: format!("{:x}", hash.finalize()),
             pool_token: None,
+            excluded: Vec::new(),
+            coverage_gap: None,
         }
     }
 }

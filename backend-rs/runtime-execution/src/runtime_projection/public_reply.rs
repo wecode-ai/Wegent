@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use wegent_project_coordination::{project_authority, project_store};
 
 use super::{
-    ExecutionRow, Message, Projected, RuntimeIdentity, activity, final_text, projected_view,
+    ExecutionRow, IssueEvent, Message, Projected, RuntimeIdentity, activity, projected_view,
 };
 
 const PUBLIC_REPLY: &str = "public_execution_reply";
@@ -99,7 +99,7 @@ pub(super) async fn record(
     user_id: i64,
     device_id: &str,
     execution: &ExecutionRow,
-    identity: &RuntimeIdentity<'_>,
+    identity: &IssueEvent<'_>,
     projected: &mut Projected,
 ) -> MysqlResult<()> {
     let Some((message, _)) = projected.terminal_activity.as_mut() else {
@@ -108,7 +108,7 @@ pub(super) async fn record(
     if !is_public_completion(user_id, device_id, execution, identity, message) {
         return Ok(());
     }
-    let Some(text) = final_text(identity.payload).filter(|text| !text.trim().is_empty()) else {
+    let Some(text) = identity.final_text().filter(|text| !text.trim().is_empty()) else {
         return Ok(());
     };
     if !currently_authorized(tx, execution, message).await? {
@@ -118,7 +118,7 @@ pub(super) async fn record(
     // projection owns its own text so it never depends on that replay.
     tx.execute(
         "UPDATE project_chat_messages SET metadata=JSON_SET(metadata, '$.public_execution_reply', ?) WHERE id=?",
-        (text.as_str(), message.id),
+        (text, message.id),
     )
     .await?;
     message.metadata.0[PUBLIC_REPLY] = json!(text);

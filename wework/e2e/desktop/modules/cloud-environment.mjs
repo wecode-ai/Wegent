@@ -6,6 +6,7 @@ import { writeCodexConfig, setMatrixUpstreamProtocol } from './desktop-build-flo
 import { remoteDeviceE2EExtension } from '../remote-device-extension.mjs'
 import { createPreparationObserver } from './preparation-progress.mjs'
 import { waitForBoardValue } from './collaboration-board-flows.mjs'
+import desktopPackage from '../../../electron/package.json' with { type: 'json' }
 
 import { randomBytes } from 'node:crypto'
 import { LocalPluginObjectStorage } from './local-plugin-object-storage.mjs'
@@ -1139,6 +1140,12 @@ class RealCloudEnvironment {
       'WEGENT_RUNTIME_INSTANCE_ID',
     ]) {
       delete environment[key]
+    }
+    // Only app peers follow the desktop package's storage policy, regardless of the host.
+    if (deviceType === 'app') {
+      environment.WEWORK_DESKTOP_DATA_SCHEMA = String(desktopPackage.weworkDataSchema)
+    } else {
+      delete environment.WEWORK_DESKTOP_DATA_SCHEMA
     }
     return environment
   }

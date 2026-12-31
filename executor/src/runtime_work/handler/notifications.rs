@@ -633,6 +633,7 @@ impl RuntimeWorkRpcHandler {
                         &local_task_id,
                         &message,
                         Some(&route_request),
+                        &event_mapper,
                     );
                     if codex_notification_requires_user_input(&message)
                         || message["method"] == "mcpServer/elicitation/request"

@@ -397,35 +397,27 @@ pub(crate) async fn notify_on(
     Ok(notice)
 }
 
-pub(crate) fn projection_owner() -> String {
-    fn field(parent: &str, key: &str) -> String {
-        let path = format!(
-            r#"JSON_EXTRACT(JSON_EXTRACT(CASE WHEN (json_valid(loop_item_executions.execution_payload) = 1) THEN loop_item_executions.execution_payload ELSE '{{}}' END, '$.\"{parent}\"'), '$.\"{key}\"')"#
-        );
-        format!("coalesce(CASE {path} WHEN 'null' THEN NULL ELSE JSON_UNQUOTE({path}) END, '')")
-    }
-    let dispatch = field("origin_context", "dispatch_kind");
-    let executor = field("runtime_selection", "executor_kind");
-    format!("({dispatch} != 'collaboration_group' OR {executor} = 'collaboration_group_dispatch')")
+// Invalid payloads and missing dispatch metadata belong to the ordinary owner.
+pub(crate) fn projection_owner() -> &'static str {
+    "CASE WHEN JSON_VALID(loop_item_executions.execution_payload) THEN
+        COALESCE(JSON_UNQUOTE(JSON_EXTRACT(loop_item_executions.execution_payload, '$.origin_context.dispatch_kind')), '') != 'collaboration_group'
+        OR COALESCE(JSON_UNQUOTE(JSON_EXTRACT(loop_item_executions.execution_payload, '$.runtime_selection.executor_kind')), '') = 'collaboration_group_dispatch'
+     ELSE TRUE END"
 }
 
 pub(super) fn terminal_runs() -> String {
-    use wegent_python_compat::py_str_set_order::PyStrSetOrder;
-    let runs = PyStrSetOrder::from_values(["succeeded", "failed", "cancelled", "skipped"])
-        .order()
-        .join("', '");
-    let executions = PyStrSetOrder::from_values(["completed", "failed", "cancelled"])
-        .order()
-        .join("', '");
+    // InnoDB stores the primary key after automation_run_id in its secondary
+    // index. Include the fixed run key in ORDER BY so MySQL can scan the
+    // index backwards without sorting all executions for the run.
     let owner = projection_owner();
     format!(
-        "SELECT loop_items.id AS loop_items_id \n\
-         FROM loop_items INNER JOIN (SELECT loop_item_executions.automation_run_id AS automation_run_id, max(loop_item_executions.id) AS execution_id \n\
-         FROM loop_item_executions \n\
-         WHERE loop_item_executions.automation_run_id != '' AND {owner} GROUP BY loop_item_executions.automation_run_id) AS anon_1 \
-         ON anon_1.automation_run_id = loop_items.id INNER JOIN loop_item_executions ON loop_item_executions.id = anon_1.execution_id \n\
-         WHERE (loop_items.status NOT IN ('{runs}')) AND loop_item_executions.status IN ('{executions}') \
-         AND loop_items.resource_type IN ('automation_run') \n LIMIT 100"
+        "SELECT loop_items.id FROM loop_items
+         WHERE loop_items.resource_type = 'automation_run' AND loop_items.id != ''
+           AND loop_items.status NOT IN ('succeeded','failed','cancelled','skipped')
+           AND (SELECT loop_item_executions.status FROM loop_item_executions
+                WHERE loop_item_executions.automation_run_id = loop_items.id AND {owner}
+                ORDER BY loop_item_executions.automation_run_id DESC, loop_item_executions.id DESC LIMIT 1) IN ('completed','failed','cancelled')
+         LIMIT 100"
     )
 }
 
@@ -500,18 +492,16 @@ pub(super) mod tests {
     #[test]
     fn latest_owner_is_selected_before_filtering_terminal_states() {
         let sql = terminal_runs();
-        assert!(sql.contains("max(loop_item_executions.id) AS execution_id"));
-        assert_eq!(
-            sql.matches("json_valid(loop_item_executions.execution_payload)")
-                .count(),
-            4
-        );
-        assert!(sql.contains(r#"'$.\"dispatch_kind\"'"#));
-        assert!(sql.contains("!= 'collaboration_group' OR"));
-        assert!(sql.contains("= 'collaboration_group_dispatch') GROUP BY"));
-        assert!(
-            sql.find("GROUP BY").unwrap() < sql.find("loop_item_executions.status IN").unwrap()
-        );
+        assert!(sql.contains("loop_item_executions.automation_run_id = loop_items.id"));
+        assert_eq!(sql.matches("JSON_VALID(").count(), 1);
+        assert!(sql.contains("$.origin_context.dispatch_kind"));
+        assert!(sql.contains("!= 'collaboration_group'"));
+        assert!(sql.contains("$.runtime_selection.executor_kind"));
+        let owner = sql.find("= 'collaboration_group_dispatch'").unwrap();
+        let latest = sql
+            .find("ORDER BY loop_item_executions.automation_run_id DESC, loop_item_executions.id DESC LIMIT 1) IN")
+            .unwrap();
+        assert!(owner < latest && latest < sql.find("'completed'").unwrap());
         assert!(sql.ends_with("LIMIT 100"));
     }
 

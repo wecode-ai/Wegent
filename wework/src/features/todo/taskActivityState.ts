@@ -116,6 +116,9 @@ export function createTaskActivityState(
   let indexedBindings: TaskActivityInput['bindings'] | undefined
   let boundTasks = new Map<string, Set<string>>()
   const active = () => observers.size > 0
+  const taskUpdated = (updated: CloudLoopItem) => {
+    if (active() && input && updated.version >= input.task.version) input.onTaskUpdated?.(updated)
+  }
   const publish = (next: Partial<ActivityFields>) => {
     fields = { ...fields, ...next }
     snapshot = createSnapshot()
@@ -564,7 +567,7 @@ export function createTaskActivityState(
           .then(updated => {
             if (!current()) return
             if (snapshot.badgeRefreshError) publish({ badgeRefreshError: null })
-            if (updated.version >= (input?.task.version ?? 0)) input?.onTaskUpdated?.(updated)
+            taskUpdated(updated)
           })
           .catch(() => {
             if (current())
@@ -574,9 +577,7 @@ export function createTaskActivityState(
     },
     receiveMessages,
     reportError,
-    taskUpdated(updated: CloudLoopItem) {
-      if (active()) input?.onTaskUpdated?.(updated)
-    },
+    taskUpdated,
     async markRead(sequence: number, revision: number) {
       if (!api) return
       if (!active() || !input) throw new DOMException('Activity read scope changed', 'AbortError')

@@ -24,6 +24,11 @@ export * from './IssueDrawerHeader'
 
 export * from './IssueActivityContent'
 export * from './IssueActivityThread'
+export {
+  IssueDiscussionRowContext,
+  IssueDiscussionActions,
+  IssueDiscussionQuote,
+} from './IssueDiscussionRow'
 export * from './issueActivityTimeline'
 
 export * from './IssueInlineCommentComposer'
@@ -72,3 +77,4 @@ export { AvatarMark } from './IssueEditorControls'
 export { issueDiscussionCards, isIssueExecutionRecord } from './issueDiscussionCards'
 
 export { IssueQuestions, type IssueQuestion } from './IssueQuestions'
+export * from './useIssueDiscussionNavigation'

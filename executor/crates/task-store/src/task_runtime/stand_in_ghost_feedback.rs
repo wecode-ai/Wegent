@@ -33,6 +33,7 @@ impl Feedback {
 #[derive(Default)]
 pub(super) struct History {
     by_case: HashMap<String, HashMap<i64, Feedback>>,
+    excluded: HashSet<String>,
     regressions: usize,
     axes: HashSet<&'static str>,
 }
@@ -45,13 +46,16 @@ impl History {
         current_prompt: &str,
     ) -> Result<Self, TaskRuntimeError> {
         let mut history = Self::default();
+        history
+            .excluded
+            .extend(excluded_cases(&latest["sampling"]["excluded"]).map(str::to_owned));
         history.record(
             &latest["evidence"],
             &latest["judgments"],
             latest["feedbackPrompt"] == current_prompt,
         )?;
         let mut statement = db.prepare(
-            "SELECT json_extract(metadata,'$.feedbackPrompt','$.evidence','$.judgments')
+            "SELECT json_extract(metadata,'$.feedbackPrompt','$.evidence','$.judgments','$.sampling.excluded')
              FROM loop_items WHERE resource_type='ghost_evaluation' AND name=?1
              ORDER BY rowid DESC LIMIT 9 OFFSET 1",
         )?;
@@ -59,6 +63,9 @@ impl History {
         while let Some(row) = rows.next()? {
             let data: Value = serde_json::from_str(&row.get::<_, String>(0)?)
                 .map_err(|_| invalid("Invalid Ghost feedback"))?;
+            history
+                .excluded
+                .extend(excluded_cases(&data[3]).map(str::to_owned));
             history.record(&data[1], &data[2], data[0] == current_prompt)?;
         }
         Ok(history)
@@ -94,6 +101,10 @@ impl History {
     }
 
     pub(super) fn include(&mut self, case: &mut Value) {
+        if !self.excluded.is_empty() && self.excluded.contains(&version_digest(case)) {
+            case["quarantined"] = json!(true);
+            return;
+        }
         let Some(feedback) = case["id"]
             .as_str()
             .and_then(|id| self.by_case.get(id))

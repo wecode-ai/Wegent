@@ -294,8 +294,10 @@ impl RuntimeWorkRpcHandler {
         use super::super::store::PortableTurnStatus;
         use crate::agents::CodexResponseValueOrigin;
         let initial = initial_codex_turn(link);
-        let process_fallback =
-            result.response_value_origin == CodexResponseValueOrigin::ProcessFallback;
+        let process_fallback = matches!(
+            result.response_value_origin,
+            CodexResponseValueOrigin::Unphased | CodexResponseValueOrigin::ProcessFallback
+        );
         let matching_thread = link.thread_id.as_deref() == Some(result.thread_id.as_str());
         if initial.is_object() {
             log_executor_event(

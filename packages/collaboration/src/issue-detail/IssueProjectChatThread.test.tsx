@@ -395,6 +395,8 @@ describe("shared Issue threads", () => {
     const rows = merge(comments, false)
     expect(rows.map(row => row.kind === 'comment' && row.card.root.messageId)).toEqual(['result', 'start'])
     expect(merge([], true)).toEqual([])
+    expect(merge(comments, false)).toBe(rows)
+    expect(merge(comments, false, true).toReversed()).toEqual(rows)
     expect(discussion.map(card => card.root.messageId)).toEqual([result.messageId])
     expect(discussion[0].replyContext?.replies[0].runtimeAddress).toEqual(runtimeAddress)
     expect(discussion[0].quote).toBeUndefined()
