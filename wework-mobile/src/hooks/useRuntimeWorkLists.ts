@@ -30,8 +30,7 @@ interface RuntimeWorkListOptions {
   workRequestRevisionRef: RefObject<Map<string, number>>
   observeRead: (deviceId: string) => number | undefined
   confirmRead: (deviceId: string, snapshot: number) => void
-  currentAddressRef: RefObject<RuntimeTaskAddress | null>
-  confirmListedStop: (address: RuntimeTaskAddress) => void
+  confirmListedStop: (read: WorkRead, stopped?: RuntimeTaskAddress) => void
   lifecycle: RuntimeTaskLifecycleProjection
   setWork: (work: RuntimeWorkListResponse) => void
   setLoading: (loading: boolean) => void
@@ -55,7 +54,6 @@ export function useRuntimeWorkLists({
   workRequestRevisionRef,
   observeRead,
   confirmRead,
-  currentAddressRef,
   confirmListedStop,
   lifecycle,
   setWork,
@@ -77,7 +75,12 @@ export function useRuntimeWorkLists({
   }, [])
 
   const commitDeviceWork = useCallback(
-    async (deviceId: string, nextWork: RuntimeWorkListResponse, read?: WorkRead) => {
+    async (
+      deviceId: string,
+      nextWork: RuntimeWorkListResponse,
+      read?: WorkRead,
+      stopped?: RuntimeTaskAddress
+    ) => {
       const previous = workByDeviceRef.current[deviceId]
       if (read) lifecycle.recordWork(nextWork, read)
       else if (previous) lifecycle.copyWorkVersion(previous, nextWork)
@@ -96,13 +99,12 @@ export function useRuntimeWorkLists({
         setWork(nextWork)
         if (read && lifecycle.syncWork(nextWork, read)) publishTaskLifecycle()
       }
-      const current = currentAddressRef.current
-      if (read && current?.deviceId === deviceId) confirmListedStop(current)
+      if (read) confirmListedStop(read, stopped)
       void persistCache().catch(cause =>
         recordMobileDiagnosticFailure('Failed to cache device work', cause)
       )
     },
-    [currentAddressRef, confirmListedStop, lifecycle, persistCache, publishTaskLifecycle]
+    [confirmListedStop, lifecycle, persistCache, publishTaskLifecycle]
   )
 
   // Assistant discovery reads the same runtime.tasks.list payload. Only share a read
@@ -154,7 +156,8 @@ export function useRuntimeWorkLists({
   const reloadWork = useCallback(
     async function loadWork(
       requestedDeviceId?: string | null,
-      observation?: string | number
+      observation?: string | number,
+      stopped?: RuntimeTaskAddress
     ): Promise<RuntimeWorkListResponse> {
       const deviceId = requestedDeviceId ?? selectedDeviceIdRef.current
       if (!deviceId) return EMPTY_WORK
@@ -180,7 +183,7 @@ export function useRuntimeWorkLists({
         diagnostic.step('commit-work-snapshot')
         publishedReads.current.set(nextWork, revision)
         if (typeof observed === 'number') confirmRead(deviceId, observed)
-        await commitDeviceWork(deviceId, nextWork, read)
+        await commitDeviceWork(deviceId, nextWork, read, stopped)
         clearFailure(`work:${deviceId}`)
         diagnostic.complete({ totalTasks: nextWork.totalTasks })
         return nextWork

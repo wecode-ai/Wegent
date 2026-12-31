@@ -25,6 +25,7 @@ import {
   runtimeTaskKey,
   runtimeTranscriptKey,
   type RuntimeSendTransition,
+  type WorkRead,
 } from '@/domain/runtimeTaskLifecycle'
 import { createConversationWorkspace } from '@/domain/runtimeConversationWorkspace'
 import { conversationPinTarget } from '@/domain/conversationActions'
@@ -126,7 +127,15 @@ export function useMobileRuntime(
     [lifecycle]
   )
   const [published, setPublished] = useState(readRunning)
-  const running = published.lifecycle === lifecycle ? published : readRunning()
+  // Hidden devices settle by key. Pick up their changes when a new inventory
+  // becomes visible, without invalidating the unrelated sidebar's telemetry.
+  const running = useMemo(
+    () =>
+      published.lifecycle === lifecycle && published.version === lifecycle.runningVersionFor()
+        ? published
+        : readRunning(),
+    [work, published, lifecycle, readRunning]
+  )
   const taskRunningByKey = running.byKey
   const [devices, setDevices] = useState<DeviceInfo[]>([])
   const [currentAddress, setCurrentAddress] = useState<RuntimeTaskAddress | null>(null)
@@ -256,7 +265,7 @@ export function useMobileRuntime(
   const preferredDeviceIdRef = useRef<string | null>(null)
   const selectionRevisionRef = useRef(0)
   const allDevicesSelectedRef = useRef(false)
-  const stopRequestsRef = useRef(new Map<string, () => boolean>())
+  const stopRequestsRef = useRef(new Map<string, (read: WorkRead) => boolean>())
 
   const tasksRef = useRef(tasks)
   tasksRef.current = tasks
@@ -331,12 +340,16 @@ export function useMobileRuntime(
   }, [])
 
   const confirmListedStop = useCallback(
-    (address: RuntimeTaskAddress) => {
-      if (!stopRequestsRef.current.get(runtimeTaskKey(address))?.()) return
-      clearStoppingTask(address)
-      publishTaskLifecycle()
+    (read: WorkRead, stopped?: RuntimeTaskAddress) => {
+      if (!stopRequestsRef.current.size) return
+      const current = currentAddressRef.current
+      const confirm = (address: RuntimeTaskAddress) => {
+        if (stopRequestsRef.current.get(runtimeTaskKey(address))?.(read)) clearStoppingTask(address)
+      }
+      if (current?.deviceId === read.deviceId) confirm(current)
+      if (stopped && !sameRuntimeAddress(current, stopped)) confirm(stopped)
     },
-    [clearStoppingTask, publishTaskLifecycle]
+    [clearStoppingTask]
   )
 
   const retryCatalog = useCallback(
@@ -579,7 +592,6 @@ export function useMobileRuntime(
       workRequestRevisionRef,
       observeRead,
       confirmRead,
-      currentAddressRef,
       confirmListedStop,
       lifecycle,
       setWork,
@@ -1365,9 +1377,7 @@ export function useMobileRuntime(
       const response = await api.cancelTask(address)
       if (!response.accepted) throw new Error(response.error || '停止当前回复失败')
       if (stopRequestsRef.current.get(key) === request)
-        void reloadWork(address.deviceId).then(() => {
-          if (stopRequestsRef.current.get(key) === request) confirmListedStop(address)
-        }, readFailureRecorded)
+        void reloadWork(address.deviceId, undefined, address).catch(readFailureRecorded)
       return true
     } catch (cause) {
       if (stopRequestsRef.current.get(key) !== request) return false
@@ -1375,7 +1385,7 @@ export function useMobileRuntime(
       setError(messageFrom(cause))
       return false
     }
-  }, [api, clearStoppingTask, confirmListedStop, lifecycle, reloadWork])
+  }, [api, clearStoppingTask, lifecycle, reloadWork])
 
   const resources = useComposerResources(
     api,

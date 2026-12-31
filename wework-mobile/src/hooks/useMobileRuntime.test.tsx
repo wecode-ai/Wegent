@@ -2779,10 +2779,12 @@ describe('creating a conversation on the only computer', () => {
             })
           )
         expect(state.running).toBe(true)
+        const sidebar = state.taskRunningByKey
         mocks.listWork.mockResolvedValueOnce(adaptRuntimeWorkListResponse(idle, id))
         await act(async () => {
           expect(await state.stop()).toBe(true)
         })
+        expect(state.taskRunningByKey).toBe(sidebar)
         if (turn === 1)
           await act(async () => {
             history.resolve({ taskId: item.address.taskId, running: true, messages: [] })

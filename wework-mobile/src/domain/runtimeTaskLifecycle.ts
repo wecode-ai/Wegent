@@ -127,20 +127,25 @@ export class RuntimeTaskLifecycleProjection {
   observeStop(address: RuntimeTaskAddress) {
     const key = runtimeTaskKey(address)
     const version = ++this.clock
-    return () => {
+    return (read: WorkRead) => {
       const work = this.currentWork?.(address.deviceId)
-      const read = work && this.workStatuses.get(work)
+      const listed = work && this.workStatuses.get(work)
       if (
-        !read ||
+        listed?.version !== read.version ||
         read.version <= version ||
-        read.running.get(address.taskId) !== false ||
+        listed.running.get(address.taskId) !== false ||
         (this.revisionByTask.get(key) ?? 0) > read.version ||
         this.pendingSends.has(key)
       )
         return false
+      const confirmed = read.confirmations.get(key)
+      if (confirmed && confirmed.version > read.version && confirmed.running !== false) {
+        if (confirmed.running) this.setRunning(address.deviceId, key, true)
+        return false
+      }
       this.activeTurns.delete(key)
       this.revisionByTask.set(key, read.version)
-      this.setRunning(address.deviceId, key, false)
+      this.setRunning(address.deviceId, key, undefined)
       return true
     }
   }
