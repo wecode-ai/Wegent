@@ -37,6 +37,8 @@ export function useIssueDiscussionNavigation(
   useCommitFocusRequest(button, revision, { enabled: Boolean(focus), preventScroll: true })
 
   return {
+    // A temporary view of the full list must not consume a filtered selection.
+    canAutoRead: mode === 'all' && !author && !thread,
     mode: readingContext ? ('all' as const) : mode,
     author: readingContext ? '' : author,
     selectMode: (mode: DiscussionMode) => navigate({ mode, author }),

@@ -276,7 +276,7 @@ The **Assistant tasks** entry above the chat shows pending items from the visibl
 
 On desktop, open **Issue details → Discussion** to see the newest comments and replies first. Use **By author**, **@Me** or **Unread** to filter messages. For messages longer than four lines, choose **Show full text** to read the rest.
 
-- Select the one-line quote in a reply to jump to the original message. You can then return to the reply. Deleting the original removes the quote and keeps the reply.
+- Select the one-line quote in a reply to jump to the original comment or human assignment. If you start in **Unread**, the reply stays in the list when you return. Deleting the original removes the quote and keeps the reply.
 - Select **View conversation** to read the exchange from oldest to newest. Returning to the list restores your filters and moves keyboard focus back to the **View conversation** button on the original comment. In either view, **Reply** uses the same composer at the bottom.
 
 Automatic assignments and empty execution records stay out of the discussion. When runs are linked, **Execution details** above the discussion shows their status and lets you open or reply to a task when authorized. Open **My tasks** for linked work and **History** for Issue changes. You can still reply to human assignments.

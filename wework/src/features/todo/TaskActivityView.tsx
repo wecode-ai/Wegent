@@ -461,6 +461,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
                 },
               }
             : undefined
+        let managerMessage = null
         if (managerEvent) {
           const address = messageRuntimeAddress(card.root)
           const binding = address
@@ -468,42 +469,26 @@ function TaskActivityContent(props: TaskActivityViewProps) {
                 item => item.device_id === address.deviceId && item.task_id === address.taskId
               )
             : undefined
-          return (
-            <div
-              key={rootId}
-              data-testid={`cloud-task-activity-card-${rootId}`}
-              data-activity-at={at}
-            >
-              <div data-activity-sequence={card.root.sequenceNumber}>
-                <IssueManagerEvent
-                  message={card.root}
-                  timestamp={card.discussionAt}
-                  task={task}
-                  onOpenExecution={
-                    address && onOpenRuntimeTask
-                      ? () => onOpenRuntimeTask(address)
-                      : binding && onOpenTask
-                        ? () => onOpenTask(binding)
-                        : undefined
-                  }
-                />
-              </div>
-              {card.replies.length > 0 ? (
-                <div data-testid={`cloud-task-activity-replies-${rootId}`}>
-                  {card.replies.map(reply => renderActivityMessage(reply, { reply: replyAction }))}
-                </div>
-              ) : null}
-              <IssueTimelineActions rootId={rootId} reply={replyAction}>
-                {renderCommentChildAction(card.root)}
-                {renderDelete(card.root)}
-              </IssueTimelineActions>
-            </div>
+          managerMessage = (
+            <IssueManagerEvent
+              message={card.root}
+              flash={rootId === flashedCommentId}
+              timestamp={card.discussionAt}
+              task={task}
+              onOpenExecution={
+                address && onOpenRuntimeTask
+                  ? () => onOpenRuntimeTask(address)
+                  : binding && onOpenTask
+                    ? () => onOpenTask(binding)
+                    : undefined
+              }
+            />
           )
         }
         const executions = issueTimeline
           ? undefined
           : [card.root, ...card.replies].filter(message => message.sender.type === 'agent')
-        const rootCopyMarkdown = issueMessageMarkdownForCopy(card.root)
+        const rootCopyMarkdown = managerEvent ? null : issueMessageMarkdownForCopy(card.root)
         const rootActionsNode = issueTimeline ? (
           <IssueTimelineActions
             rootId={rootId}
@@ -531,42 +516,46 @@ function TaskActivityContent(props: TaskActivityViewProps) {
             cardAttributes={{ 'data-activity-at': at }}
             navigation={separateHistory ? navigation : undefined}
             renderMessage={(message, isRoot) =>
-              renderActivityMessage(message, {
-                isRoot,
-                reply: isRoot ? undefined : replyAction,
-              })
+              isRoot && managerMessage
+                ? managerMessage
+                : renderActivityMessage(message, {
+                    isRoot,
+                    reply: isRoot ? undefined : replyAction,
+                  })
             }
             rootActions={rootActionsNode}
             variant={issueTimeline ? 'timeline' : 'card'}
             composer={
-              <>
-                <div data-testid={`cloud-task-activity-card-queue-${rootId}`}>
-                  <ConversationQueuePanel
-                    queuedMessages={replyQueue.messages(rootId)}
-                    guidanceMessages={[]}
-                    onCancelQueuedMessage={id => replyQueue.cancel(rootId, id)}
-                  />
-                </div>
-                {issueTimeline ? null : (
-                  <CardCommentComposer
-                    predictionAddress={boundCardSessionAddress(card, taskBindings)}
-                    rootId={rootId}
-                    projectId={project.id}
-                    disabled={!client}
-                    placeholder={t(
-                      issueReplyCopy[
-                        boundCardSessionAddress(card, taskBindings) ? 'execution' : 'discussion'
-                      ].placeholder
-                    )}
-                    aiError={replyQueue.error(rootId)}
-                    mentionCandidates={mentionCandidates}
-                    translate={activityTranslate}
-                    onSend={(text, mentions, attachments) =>
-                      sendCardReply(card, text, mentions, attachments)
-                    }
-                  />
-                )}
-              </>
+              managerEvent ? null : (
+                <>
+                  <div data-testid={`cloud-task-activity-card-queue-${rootId}`}>
+                    <ConversationQueuePanel
+                      queuedMessages={replyQueue.messages(rootId)}
+                      guidanceMessages={[]}
+                      onCancelQueuedMessage={id => replyQueue.cancel(rootId, id)}
+                    />
+                  </div>
+                  {issueTimeline ? null : (
+                    <CardCommentComposer
+                      predictionAddress={boundCardSessionAddress(card, taskBindings)}
+                      rootId={rootId}
+                      projectId={project.id}
+                      disabled={!client}
+                      placeholder={t(
+                        issueReplyCopy[
+                          boundCardSessionAddress(card, taskBindings) ? 'execution' : 'discussion'
+                        ].placeholder
+                      )}
+                      aiError={replyQueue.error(rootId)}
+                      mentionCandidates={mentionCandidates}
+                      translate={activityTranslate}
+                      onSend={(text, mentions, attachments) =>
+                        sendCardReply(card, text, mentions, attachments)
+                      }
+                    />
+                  )}
+                </>
+              )
             }
             events={
               executions?.length

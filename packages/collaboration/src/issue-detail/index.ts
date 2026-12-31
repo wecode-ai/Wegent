@@ -24,6 +24,11 @@ export * from './IssueDrawerHeader'
 
 export * from './IssueActivityContent'
 export * from './IssueActivityThread'
+export {
+  IssueDiscussionRowContext,
+  IssueDiscussionActions,
+  IssueDiscussionQuote,
+} from './IssueDiscussionRow'
 export * from './issueActivityTimeline'
 
 export * from './IssueInlineCommentComposer'

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import { waitForNavigationFocus } from '../modules/collaboration-project-navigation.mjs'
 import { readProjectChatMessages } from '../modules/project-chat-snapshot.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { reloadMainWindow } from '../modules/workspace-flows.mjs'
@@ -474,34 +475,45 @@ export function createDesktopScenario({ uiTimeoutMs }) {
       )
       const mentions = `${longActivity} [data-testid="issue-discussion-mentions"]`
       await control.command('clickWhenEnabled', mentions)
-      await control.command('waitFor', `${mentions}[data-checked]`, { timeoutMs: 2000 })
+      await control.command('waitFor', `${mentions}[data-checked]`)
 
       // A Developer can remove their own post without removing another member's reply.
       const issue = issues[0]
       const path = `/api/v1/cloud-projects/${project.id}/loop-items/${issue.id}/activity-comments`
       const post = await request(path, { body: 'Withdraw my comment' })
       const interleaved = await request(path, { body: 'A separate discussion' })
+      await control.command('openWeworkScheme', 'body', {
+        value: `wework://boards/${project.id}/issues/${issue.id}`,
+      })
+      const activity = `${ACTIVE} [data-testid="cloud-task-activity-${issue.id}"]`
+      const all = `${activity} [data-testid="issue-discussion-all"]`
+      const unread = `${activity} [data-testid="issue-discussion-unread"]`
+      await control.command('waitFor', `${all}[data-checked]`)
+
+      // Receive the reply while filtered so opening the Issue can't mark it read first.
+      await control.command('clickWhenEnabled', unread)
+      await control.command('waitFor', `${unread}[data-checked]`)
       const reply = await api(path, {
         method: 'POST',
         token: memberToken,
         body: { body: 'Keep my response', reply_to_comment_id: post.id },
       })
       await api(`${path}/${reply.id}`, { method: 'DELETE', expectedStatus: 403 })
-      await control.command('openWeworkScheme', 'body', {
-        value: `wework://boards/${project.id}/issues/${issue.id}`,
-      })
       const quote = `${ACTIVE} [data-testid="issue-discussion-quote-${reply.id}"]`
+      const returnToReply = `${activity} [data-testid="issue-discussion-return-${post.id}"]`
+      await control.command('waitFor', quote, { text: 'Withdraw my comment' })
+      await control.command('clickWhenEnabled', quote)
+      await waitForNavigationFocus(control, returnToReply)
+      await control.command('clickWhenEnabled', returnToReply)
+      await control.command('waitFor', `${unread}[data-checked]`)
+      await waitForNavigationFocus(control, quote)
+      assert.equal((await request(`/api/v1/loop-items/${issue.id}`)).is_unread, true)
+      await control.command('clickWhenEnabled', all)
+      await control.command('waitFor', `${all}[data-checked]`)
       await control.command('waitFor', quote, {
         text: 'Withdraw my comment',
         timeoutMs: uiTimeoutMs,
       })
-      await control.command(
-        'waitFor',
-        `${ACTIVE} [data-testid="issue-discussion-all"][data-checked]`,
-        {
-          timeoutMs: 2000,
-        }
-      )
       const order = JSON.parse(await control.command('getTestIdOrder', ACTIVE))
       const ids = [reply, interleaved, post].map(item => `cloud-task-activity-card-${item.id}`)
       assert.deepEqual(

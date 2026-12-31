@@ -653,12 +653,7 @@ export function useTaskActivityController({
       readRequestKey: focusedCommentRequestKey,
       visibilityRevision: `${expanded}:${unreadReveal?.revision ?? ''}:${unreadJumpPending ? 'jumping' : 'idle'}`,
       onReadSequence:
-        issueTimeline &&
-        projectDeliveryApi &&
-        discussionFilter === 'all' &&
-        !discussionAuthor &&
-        !thread &&
-        !unreadJumpPending
+        issueTimeline && projectDeliveryApi && navigation.canAutoRead && !unreadJumpPending
           ? markActivityRead
           : undefined,
       cardTestIdPrefix: 'cloud-task-activity-card-',
