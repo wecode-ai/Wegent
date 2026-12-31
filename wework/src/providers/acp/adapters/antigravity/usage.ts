@@ -212,16 +212,15 @@ export async function getAntigravityUsageAvailability(
   }
 }
 
-export async function getAntigravityUsageDisplay(
-  request: LocalExecutorRequest = requestLocalExecutor
-): Promise<RuntimeUsageDisplay> {
-  const response = await request<AntigravityUsageResponse>('runtime.runner.acp_provider.usage')
-  return formatAntigravityUsageDisplay(response)
-}
-
 export const antigravityUsageService: RuntimeProviderUsageService = {
   getUsageAvailability: () => getAntigravityUsageAvailability(),
-  getUsageDisplay: () => getAntigravityUsageDisplay(),
+  async getUsageDisplay({ readOnly }) {
+    const response = await requestLocalExecutor<AntigravityUsageResponse>(
+      'runtime.runner.acp_provider.usage',
+      { readOnly }
+    )
+    return formatAntigravityUsageDisplay(response)
+  },
   getEmptyUsageDisplay: emptyAntigravityUsageDisplay,
   formatUsageResetTime: formatAntigravityUsageResetTime,
 }

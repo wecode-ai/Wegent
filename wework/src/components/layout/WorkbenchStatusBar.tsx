@@ -17,29 +17,38 @@ import { WorkspaceSidebarHost } from './WorkspaceSidebarHost'
 
 const STATUS_TOOLS = 'workbench-status-tools'
 
-export function WorkbenchStatusLayout({
-  enabled,
-  ready,
-  children,
-}: {
-  enabled: boolean
+interface LayoutProps {
+  className: string
   ready: boolean
   children: ReactNode
-}) {
+}
+
+export function WorkbenchStatusLayout({ enabled, ...props }: LayoutProps & { enabled: boolean }) {
   const { focusedWindow } = useWorkspaceTabs()
-  const visible = enabled && !focusedWindow
+  return <WorkbenchFrame {...props} visible={enabled && !focusedWindow} />
+}
+
+// Tab metadata changes independently of the window's quota subscriptions.
+const WorkbenchFrame = memo(function WorkbenchFrame({
+  visible,
+  ready,
+  className,
+  children,
+}: LayoutProps & { visible: boolean }) {
   const resources = useQuotaResources(ready && visible)
   return (
     <ActivateQuotaContext value={resources.activate}>
       <QuotaContext value={resources}>
         <StatusBarVisibleContext value={visible}>
-          {children}
-          {visible && <WorkbenchStatusBar />}
+          <div data-testid="app-shell" data-status-bar={visible || undefined} className={className}>
+            {children}
+            {visible && <WorkbenchStatusBar />}
+          </div>
         </StatusBarVisibleContext>
       </QuotaContext>
     </ActivateQuotaContext>
   )
-}
+})
 
 // Only the active workbench supplies tools. Its device list stays available with the sidebar closed.
 export function WorkbenchStatusTools() {

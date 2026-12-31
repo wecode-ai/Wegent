@@ -272,7 +272,7 @@ If no figures are available, the icon remains visible. Hover over it for a hint.
 
 | Source | How to read the figures |
 | --- | --- |
-| Codex | With the local subscription enabled, check the remaining percentages for the account’s shared 5-hour and 7-day limits. If Codex reports independent limits for specific models, each group appears separately. |
+| Codex | Enable the local subscription and sign in with a ChatGPT account to see the remaining percentages for the account’s shared 5-hour and 7-day limits. If Codex reports independent limits for specific models, each group appears separately. Wework skips subscription quota requests when you use an API key. |
 | Antigravity | Check each period’s remaining percentage by model group, such as **Gemini** or **Claude / GPT**. Sign in to an official account under **Settings → Coding → Coding tools** and keep the custom gateway disabled. |
 | Wegent | Sign in to the cloud to see the cloud balance. The service supplies the name and unit. |
 

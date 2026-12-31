@@ -204,6 +204,7 @@ vi.mock('@/providers', async importOriginal => {
     updatedAt: null,
     sha256: 'test-account',
     catalogScope: null,
+    quota: { available: false, scope: null },
     sizeBytes: null,
     error: null,
   })

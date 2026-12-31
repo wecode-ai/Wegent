@@ -119,7 +119,7 @@ printf '{{"status":"SUCCESS","command":{{"name":"usage","data":{{"groups":[{{"na
             json!({"available": false, "scope": null})
         );
         assert_eq!(
-            handler.read_antigravity_usage().await.unwrap_err().code,
+            handler.read_antigravity_usage(true).await.unwrap_err().code,
             "provider_unavailable"
         );
 
@@ -151,7 +151,7 @@ printf '{{"status":"SUCCESS","command":{{"name":"usage","data":{{"groups":[{{"na
             json!({"available": false, "scope": null})
         );
         assert_eq!(
-            handler.read_antigravity_usage().await.unwrap_err().code,
+            handler.read_antigravity_usage(true).await.unwrap_err().code,
             "authentication_required"
         );
 
@@ -194,9 +194,9 @@ printf '{{"status":"SUCCESS","command":{{"name":"usage","data":{{"groups":[{{"na
         );
 
         let (first, second, third) = tokio::join!(
-            handler.read_antigravity_usage(),
-            handler.read_antigravity_usage(),
-            handler.read_antigravity_usage(),
+            handler.antigravity_usage_rpc(json!({"readOnly": true})),
+            handler.read_antigravity_usage(true),
+            handler.read_antigravity_usage(true),
         );
         let usage = first.unwrap();
         assert_eq!(usage, second.unwrap());
@@ -221,7 +221,7 @@ printf '{{"status":"SUCCESS","command":{{"name":"usage","data":{{"groups":[{{"na
         // 1) Stale Account A Ok finishing after switching to Account B -> configuration_changed
         let slow_ok_handler = handler.clone();
         let slow_ok_task =
-            tokio::spawn(async move { slow_ok_handler.read_antigravity_usage().await });
+            tokio::spawn(async move { slow_ok_handler.read_antigravity_usage(true).await });
         tokio::time::sleep(Duration::from_millis(40)).await;
         handler
             .persist_acp_provider(
@@ -258,7 +258,7 @@ printf '{{"status":"SUCCESS","command":{{"name":"usage","data":{{"groups":[{{"na
         fs::remove_file(profile_b_app_dir.join("authstore.enc")).unwrap();
         let slow_auth_fail_handler = handler.clone();
         let slow_auth_fail_task =
-            tokio::spawn(async move { slow_auth_fail_handler.read_antigravity_usage().await });
+            tokio::spawn(async move { slow_auth_fail_handler.read_antigravity_usage(true).await });
         tokio::time::sleep(Duration::from_millis(40)).await;
         handler
             .persist_acp_provider(
@@ -289,7 +289,7 @@ printf '{{"status":"SUCCESS","command":{{"name":"usage","data":{{"groups":[{{"na
         let oversized_token = vec![b'a'; (STATE_FILE_LIMIT + 1) as usize];
         fs::write(profile_c_app_dir.join("authstore.enc"), oversized_token).unwrap();
         assert_eq!(
-            handler.read_antigravity_usage().await.unwrap_err().code,
+            handler.read_antigravity_usage(true).await.unwrap_err().code,
             "antigravity_usage_unavailable"
         );
         assert_eq!(
@@ -310,7 +310,7 @@ printf '{{"status":"SUCCESS","command":{{"name":"usage","data":{{"groups":[{{"na
         fs::remove_file(profile_c_app_dir.join("authstore.enc")).unwrap();
         std::os::unix::fs::symlink(&outside, profile_c_app_dir.join("authstore.enc")).unwrap();
         assert_eq!(
-            handler.read_antigravity_usage().await.unwrap_err().code,
+            handler.read_antigravity_usage(true).await.unwrap_err().code,
             "antigravity_usage_unavailable"
         );
         assert_eq!(
@@ -328,13 +328,31 @@ printf '{{"status":"SUCCESS","command":{{"name":"usage","data":{{"groups":[{{"na
             "Symlinked credential file must not clear the healthy account's model index"
         );
 
-        // Confirmed authentication_required on the active account marks SQLite sign-in required
-        // until re-authentication writes a new generation.
         fs::remove_file(profile_c_app_dir.join("authstore.enc")).unwrap();
+        // A passive read reports the failure without removing selectable models.
         assert_eq!(
-            handler.read_antigravity_usage().await.unwrap_err().code,
+            handler
+                .antigravity_usage_rpc(json!({"readOnly": true}))
+                .await
+                .unwrap_err()
+                .code,
             "authentication_required"
         );
+        assert_eq!(
+            handler
+                .antigravity_usage_rpc(json!({"checkOnly": true}))
+                .await
+                .unwrap(),
+            json!({"available": true, "scope": scope_c})
+        );
+
+        // A shared failure updates sign-in state if any reader requested an explicit refresh.
+        let (passive, active) = tokio::join!(
+            handler.antigravity_usage_rpc(json!({"readOnly": true})),
+            handler.antigravity_usage_rpc(json!({})),
+        );
+        assert_eq!(passive.unwrap_err().code, "authentication_required");
+        assert_eq!(active.unwrap_err().code, "authentication_required");
         assert_eq!(
             handler
                 .antigravity_usage_rpc(json!({"checkOnly": true}))
@@ -385,7 +403,7 @@ printf '{{"status":"SUCCESS","command":{{"name":"usage","data":{{"groups":[{{"na
             json!({"available": false, "scope": null})
         );
         assert_eq!(
-            handler.read_antigravity_usage().await.unwrap_err().code,
+            handler.read_antigravity_usage(true).await.unwrap_err().code,
             "quota_unavailable"
         );
     });
@@ -468,7 +486,7 @@ printf '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":
             .persist_acp_provider(&provider, &Discovery::available_for_test(), None)
             .unwrap();
 
-        let usage = handler.read_antigravity_usage().await.unwrap();
+        let usage = handler.read_antigravity_usage(true).await.unwrap();
         assert_eq!(usage["groups"][0]["name"], "Gemini Models");
         assert_eq!(usage["groups"][0]["buckets"][0]["remainingFraction"], 0.91);
         assert_eq!(
@@ -506,7 +524,7 @@ printf '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":
             )
             .unwrap();
 
-        let unified_usage = handler.read_antigravity_usage().await.unwrap();
+        let unified_usage = handler.read_antigravity_usage(true).await.unwrap();
         assert_eq!(unified_usage["groups"][0]["name"], "Unified Models");
         assert_eq!(
             unified_usage["groups"][0]["buckets"][0]["remainingFraction"],
@@ -529,7 +547,7 @@ printf '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":
         )
         .unwrap();
         assert_eq!(
-            handler.read_antigravity_usage().await.unwrap_err().code,
+            handler.read_antigravity_usage(true).await.unwrap_err().code,
             "antigravity_usage_unavailable"
         );
         assert_eq!(

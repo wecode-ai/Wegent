@@ -158,7 +158,6 @@ function AppShellContent() {
   ])
   const cloudApiBaseUrl = cloudConnection.apiBaseUrl
   const cloudToken = cloudConnection.token
-  const titlebarOverlaysContent = false
   const showChromeTitlebar = (isDesktop || isElectron) && !isPopoutWindow
   const isIsolatedSurface = isolatedWindow || deviceSurfaceExtension.isIsolatedSurface(path, search)
   const workspaceTabStorageScope = useMemo(
@@ -440,10 +439,11 @@ function AppShellContent() {
       >
         <RuntimeInteractionsProvider accountKey={ownershipKey}>
           <WorkspaceAssignmentProvider enabled={showChromeTitlebar}>
-            <div
-              data-testid="app-shell"
+            <WorkbenchStatusLayout
+              enabled={showChromeTitlebar}
+              ready={workbenchStartupReady}
               className={cn(
-                'workspace-shell',
+                'workspace-shell flex flex-col',
                 isDesktop ? 'fixed inset-0' : 'h-dvh',
                 isPopoutWindow
                   ? 'overflow-visible bg-transparent'
@@ -451,8 +451,7 @@ function AppShellContent() {
                     ? 'overflow-hidden bg-[rgb(var(--color-titlebar))]'
                     : hasWorkbenchBackground
                       ? 'overflow-hidden bg-transparent'
-                      : 'overflow-hidden bg-surface',
-                titlebarOverlaysContent ? 'relative' : 'flex flex-col'
+                      : 'overflow-hidden bg-surface'
               )}
             >
               {showChromeTitlebar ? (
@@ -469,29 +468,26 @@ function AppShellContent() {
                 <RuntimeTaskCloseGuard />
               ) : null}
               <CloudModelCatalogSyncDialogHost />
-              <WorkbenchStatusLayout enabled={showChromeTitlebar} ready={workbenchStartupReady}>
-                <div
-                  data-testid="app-route-host"
-                  className={cn(
-                    'workspace-route-host relative min-h-0',
-                    isPopoutWindow ? 'overflow-visible' : 'overflow-hidden',
-                    titlebarOverlaysContent ? 'h-full' : 'flex-1'
-                  )}
-                >
-                  <span aria-hidden="true" className="workspace-view-indicator" />
-                  <AppRoutes
-                    onWorkbenchStartupReadyChange={setWorkbenchStartupReady}
-                    onOpenWeworkForAppshot={isDesktop ? openWeworkForAppshot : undefined}
-                  />
-                </div>
-              </WorkbenchStatusLayout>
+              <div
+                data-testid="app-route-host"
+                className={cn(
+                  'workspace-route-host relative min-h-0 flex-1',
+                  isPopoutWindow ? 'overflow-visible' : 'overflow-hidden'
+                )}
+              >
+                <span aria-hidden="true" className="workspace-view-indicator" />
+                <AppRoutes
+                  onWorkbenchStartupReadyChange={setWorkbenchStartupReady}
+                  onOpenWeworkForAppshot={isDesktop ? openWeworkForAppshot : undefined}
+                />
+              </div>
               {!isPopoutWindow && <WeworkDevInstanceBadge />}
               {!isPopoutWindow && !isWorkspaceWindow && <RuntimeInteractionNotice />}
               {isElectron && !isPopoutWindow && !isWorkspaceWindow && (
                 <BrowserAgentApprovalNotice />
               )}
               {isElectron && !isPopoutWindow && !isWorkspaceWindow && <PluginPythonRuntimeNotice />}
-            </div>
+            </WorkbenchStatusLayout>
           </WorkspaceAssignmentProvider>
         </RuntimeInteractionsProvider>
       </WorkspaceTabsProvider>

@@ -225,8 +225,8 @@ export function emptyCodexUsageDisplay(): RuntimeUsageDisplay {
 
 async function discoverCodexAccount(): Promise<RuntimeUsageAvailability> {
   const publish = observeLocalQuotaCapability('codex')
-  const status = await getLocalCodexAuthStatus({ startCodex: false })
-  publish({ available: status.exists && !status.error, scope: status.catalogScope })
+  const status = await getLocalCodexAuthStatus({ startRuntime: false })
+  publish(status.quota)
   return localQuotaAvailability.getSnapshot().codex ?? { available: false, scope: null }
 }
 

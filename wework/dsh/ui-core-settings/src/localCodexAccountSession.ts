@@ -13,10 +13,7 @@ import type { useTranslation } from '@/hooks/useTranslation'
 type Translate = ReturnType<typeof useTranslation>['t']
 
 function notifyCodexAccountChanged(status: LocalRuntimeAuthStatus) {
-  observeLocalQuotaCapability('codex')({
-    available: status.exists && !status.error,
-    scope: status.catalogScope ?? null,
-  })
+  observeLocalQuotaCapability('codex')(status.quota)
   notifyLocalCatalogChanged()
 }
 

@@ -311,7 +311,7 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
 }
 
 /* Fixed panels bypass the route's flex layout. Keep them clear of the status bar. */
-.workspace-shell:has(> .workbench-status-bar) {
+.workspace-shell[data-status-bar] {
   --workbench-status-height: 2.75rem;
 
   @screen md {
@@ -2722,8 +2722,9 @@ button.plugin-market-card-menu:active {
   box-shadow: -0.5px 0 rgb(var(--color-text-primary) / 8%);
 }
 
-.workspace-split-header:has(> .workspace-rail-expanded)
-  ~ .workspace-route-host:has(+ .workbench-status-bar)
+.workspace-shell[data-status-bar]
+  > .workspace-split-header:has(> .workspace-rail-header:not([data-sidebar-collapsed]))
+  ~ .workspace-route-host
   :is(.desktop-workbench-frame, .web-workbench-main) {
   border-bottom-left-radius: var(--workspace-corner-radius);
 }

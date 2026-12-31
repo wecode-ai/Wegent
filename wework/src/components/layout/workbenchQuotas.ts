@@ -61,9 +61,9 @@ function useProviderQuota(
   const scope = available ? account?.scope : null
   const usage = useMemo(() => {
     if (!service || !available) return null
-    return createAsyncResource(`${provider}-quota:${scope}`, async signal => {
+    const load = async (signal: AbortSignal, readOnly: boolean) => {
       try {
-        return await service.getUsageDisplay()
+        return await service.getUsageDisplay({ readOnly })
       } catch (error) {
         if (
           !signal.aborted &&
@@ -79,6 +79,9 @@ function useProviderQuota(
           void check.reload()
         throw error
       }
+    }
+    return createAsyncResource(`${provider}-quota:${scope}`, signal => load(signal, true), {
+      loadOnExplicitReload: signal => load(signal, false),
     })
   }, [check, provider, service, scope, available])
   const reading = useSnapshot(usage, discover)
@@ -200,7 +203,12 @@ export function useQuotaResources(ready: boolean) {
     scope,
     activate,
     refresh() {
-      revisions.refreshLocal()
+      if (availability.data?.available) {
+        revisions.refreshCodex()
+        anti.reload()
+      } else {
+        revisions.refreshLocal()
+      }
       cloud.reloadCloud()
     },
   }

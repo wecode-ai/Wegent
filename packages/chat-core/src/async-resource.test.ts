@@ -27,12 +27,14 @@ test('shares an active request and caches a successful scoped snapshot', async (
   expect(load).toHaveBeenCalledTimes(1)
 })
 
-test('a superseded result cannot replace the current read or report success', async () => {
+test('a superseded automatic read cannot replace an explicit reload or report success', async () => {
   const old = held<string>(),
     fresh = held<string>()
   const success = vi.fn()
-  const load = vi.fn().mockReturnValueOnce(old.promise).mockReturnValueOnce(fresh.promise)
-  const store = createAsyncResource('A', load, { success })
+  const store = createAsyncResource('A', () => old.promise, {
+    loadOnExplicitReload: () => fresh.promise,
+    success,
+  })
   const stop = store.subscribe(vi.fn())
   const refreshed = store.reload()
   fresh.resolve('new')

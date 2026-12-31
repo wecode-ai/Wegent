@@ -237,7 +237,6 @@ import {
   resolveRuntimeProvider,
   supportsRuntimeCapability,
   type ManagedProviderInstance,
-  type RuntimeUsageAvailability,
   type ProjectDevicePluginApi,
   type RuntimeOfficialModel as CodexOfficialModel,
   type RuntimeOfficialModelList as CodexOfficialModelList,
@@ -1377,28 +1376,6 @@ async function executeLocalDeviceCommand(
   )
   assertCommandSuccess(response, fallback)
   return response
-}
-
-async function loadLocalCodexAuthAvailability(
-  request: LocalAppServicesDeps['request']
-): Promise<RuntimeUsageAvailability | null> {
-  if (!request) return null
-  try {
-    const response = await request<DeviceCommandResponse>('device.execute_command', {
-      command_key: 'runtime_auth_status',
-      timeout_seconds: 10,
-      max_output_bytes: 4096,
-    })
-    if (response.success !== true) return null
-    const status = recordValue(response.stdout)
-    if (status.error || typeof status.exists !== 'boolean') return null
-    return {
-      available: status.exists,
-      scope: typeof status.catalog_scope === 'string' ? status.catalog_scope : null,
-    }
-  } catch {
-    return null
-  }
 }
 
 function codexModelCatalogError(models: CodexOfficialModelList): string | null {
@@ -4704,10 +4681,12 @@ export function createLocalAppServices(
             })
           ),
           traceModelLoading(traceId, 'catalog.auth', () =>
-            loadLocalCodexAuthAvailability(request)
+            resolveRuntimeProviderExtension('auth')
+              .getAuthStatus({ startRuntime: false, request })
+              .catch(() => null)
           ).then(status => {
-            publishAuth(status)
-            return status?.available ?? null
+            publishAuth(status?.quota ?? null)
+            return status?.error ? null : (status?.exists ?? null)
           }),
         ])
         const listedModels = codexOfficialResult.value

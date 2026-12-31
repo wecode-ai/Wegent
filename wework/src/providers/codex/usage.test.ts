@@ -2,6 +2,7 @@ import { expect, it, vi } from 'vitest'
 import { observeLocalQuotaCapability } from '@/api/local/localQuotaAvailability'
 import { requestLocalExecutor } from '@/desktop/localExecutor'
 import {
+  codexUsageService,
   formatCodexUsageDisplay,
   getLocalCodexUsageDisplay,
   type CodexRateLimitSnapshot,
@@ -35,6 +36,24 @@ it('reuses confirmed catalog auth and discards a quota response when the account
   observeLocalQuotaCapability('codex')(null)
   expect((await getLocalCodexUsageDisplay()).status).toBe('none')
   expect(request.mock.calls.map(([method]) => method)).toEqual(['runtime.codex.rate_limits.read'])
+})
+
+it('only reads subscription limits when the current credentials support them', async () => {
+  const request = vi.mocked(requestLocalExecutor)
+  request.mockResolvedValueOnce({
+    success: true,
+    stdout: { exists: true, quota_available: false, catalog_scope: 'api-key' },
+  })
+  await codexUsageService.getUsageAvailability!()
+  expect((await getLocalCodexUsageDisplay()).status).toBe('none')
+
+  request.mockResolvedValueOnce({
+    success: true,
+    stdout: { exists: true, quota_available: true, catalog_scope: 'subscription' },
+  })
+  await codexUsageService.getUsageAvailability!()
+  request.mockResolvedValueOnce({ rateLimits: limit('codex', 10) })
+  expect((await getLocalCodexUsageDisplay()).windows[0].percent).toBe(90)
 })
 
 it('keeps the shared Codex summary first and shows independent limits including zero remaining', () => {
