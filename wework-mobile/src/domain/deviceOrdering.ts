@@ -1,5 +1,35 @@
 import type { DeviceInfo } from '@/types/runtime'
 
+interface RuntimeDeviceIndex {
+  byId: ReadonlyMap<string, DeviceInfo>
+  onlineById: ReadonlyMap<string, DeviceInfo>
+  onlineDevices: readonly DeviceInfo[]
+}
+
+// Discovery, hydration and visibility changes publish new arrays. Keep each
+// index scoped to its snapshot, including when cloud devices are hidden.
+const deviceIndexes = new WeakMap<readonly DeviceInfo[], RuntimeDeviceIndex>()
+
+export function runtimeDeviceIndex(devices: readonly DeviceInfo[]): RuntimeDeviceIndex {
+  const cached = deviceIndexes.get(devices)
+  if (cached) return cached
+
+  const byId = new Map<string, DeviceInfo>()
+  const onlineById = new Map<string, DeviceInfo>()
+  const onlineDevices: DeviceInfo[] = []
+  for (const device of devices) {
+    const id = device.device_id
+    // Preserve the first match independently for each lookup.
+    if (!byId.has(id)) byId.set(id, device)
+    if (device.status === 'offline') continue
+    onlineDevices.push(device)
+    if (!onlineById.has(id)) onlineById.set(id, device)
+  }
+  const index = { byId, onlineById, onlineDevices }
+  deviceIndexes.set(devices, index)
+  return index
+}
+
 export function onlineDevicesFirst(devices: readonly DeviceInfo[]): DeviceInfo[] {
   const online: DeviceInfo[] = []
   const offline: DeviceInfo[] = []

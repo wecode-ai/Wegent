@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, type RefObject } from 'react'
+import { runtimeDeviceIndex } from '@/domain/deviceOrdering'
 import { mergeRuntimeWorkForDevices } from '@/domain/work'
 import type { RuntimeTaskLifecycleProjection } from '@/domain/runtimeTaskLifecycle'
 import type { LocalRuntime } from '@/services/localRuntime'
@@ -148,13 +149,13 @@ export function useRuntimeWorkLists({
         'work-publish',
         local?.ownsDevice(deviceId) ? 'phone' : 'cloud'
       )
-      const deviceName = devicesRef.current.find(device => device.device_id === deviceId)?.name
+      const deviceName = runtimeDeviceIndex(devicesRef.current).byId.get(deviceId)?.name
       if (selectedDeviceIdRef.current === deviceId) setLoading(!workByDeviceRef.current[deviceId])
       try {
         const nextWork = await stream.listWork(deviceId, deviceName)
         if (
           workRequestRevisionRef.current.get(deviceId) !== revision ||
-          !devicesRef.current.some(device => device.device_id === deviceId)
+          !runtimeDeviceIndex(devicesRef.current).byId.has(deviceId)
         ) {
           diagnostic.cancel()
           return nextWork
@@ -170,7 +171,7 @@ export function useRuntimeWorkLists({
         diagnostic.fail(cause)
         if (
           workRequestRevisionRef.current.get(deviceId) === revision &&
-          devicesRef.current.some(device => device.device_id === deviceId)
+          runtimeDeviceIndex(devicesRef.current).byId.has(deviceId)
         ) {
           const phoneOwned = local?.ownsDevice(deviceId) ?? false
           reportFailure({

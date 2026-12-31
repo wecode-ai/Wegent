@@ -1,5 +1,9 @@
 import { useCallback } from 'react'
-import { mobileConfigurationDevice, mobileCreatableDevices } from '@/domain/deviceOrdering'
+import {
+  mobileConfigurationDevice,
+  mobileCreatableDevices,
+  runtimeDeviceIndex,
+} from '@/domain/deviceOrdering'
 import { isPhoneLocalDeviceId, type LocalRuntime } from '@/services/localRuntime'
 import type { RuntimeApi } from '@/services/runtimeApi'
 import type {
@@ -39,12 +43,13 @@ export function mobileModelTarget({
 }: Pick<MobileModelsOptions, 'address' | 'devices' | 'selectedDeviceId' | 'selectedWorkspace'>) {
   const workspaceId = worktreeWorkspaceDeviceId(selectedWorkspace)
   const target = address
-    ? devices.find(device => device.device_id === address.deviceId)
+    ? runtimeDeviceIndex(devices).byId.get(address.deviceId)
     : mobileConfigurationDevice(mobileCreatableDevices(devices), workspaceId, selectedDeviceId)
   // A model catalog can be retained without an available device. Never edit its permissions.
   const permissionDeviceId = target?.status === 'offline' ? undefined : target?.device_id
   const deviceId = address?.deviceId ?? workspaceId ?? target?.device_id ?? selectedDeviceId
-  const device = target ?? devices.find(device => device.device_id === deviceId)
+  const device =
+    target ?? (deviceId == null ? undefined : runtimeDeviceIndex(devices).byId.get(deviceId))
   const isPhoneLocal =
     device?.device_type === 'local' || isPhoneLocalDeviceId(deviceId ?? undefined)
   return { deviceId, device, isPhoneLocal, permissionDeviceId }

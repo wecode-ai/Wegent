@@ -13,6 +13,7 @@ import { withPhoneLocalDevice } from '@/domain/withPhoneLocalDevice'
 import {
   mobileCreatableDevices,
   mobileOperableDevices,
+  runtimeDeviceIndex,
   selectedOnlineDeviceId,
 } from '@/domain/deviceOrdering'
 import { attachmentFallbackMessage } from '@/domain/runtimeUserMessage'
@@ -157,6 +158,7 @@ export function useMobileRuntime(
         : devices.filter(device => local?.ownsDevice(device.device_id)),
     [devices, cloudConnection.connected, local, local?.status.deviceId, local?.status.accountScope]
   )
+  const { onlineById, onlineDevices } = runtimeDeviceIndex(visibleDevices)
   const target = mobileModelTarget({
     address: currentAddress,
     devices: visibleDevices,
@@ -931,15 +933,13 @@ export function useMobileRuntime(
     if (
       (!projectKey && !inventorySnapshot && !workspaceFromTask) ||
       !sameRuntimeAddress(currentAddressRef.current, address) ||
-      !visibleDevices.some(
-        device => device.device_id === address.deviceId && device.status !== 'offline'
-      )
+      !onlineById.has(address.deviceId)
     )
       return
     pending.checked = true
     if (!needsSnapshot && tasksRef.current.has(runtimeTaskKey(address))) return
     void loadMissingWork(opened)?.catch(readFailureRecorded)
-  }, [workspaceSource, opened, needsSnapshot, visibleDevices, loadMissingWork])
+  }, [workspaceSource, opened, needsSnapshot, onlineById, loadMissingWork])
 
   const startNewConversation = useCallback(
     (workspace?: RuntimeDeviceWorkspace, project?: RuntimeProjectRef) => {
@@ -1332,10 +1332,9 @@ export function useMobileRuntime(
     () => (turn && currentAddress ? predictions(currentAddress, turn) : null),
     [turn, currentAddress, predictions]
   )
-  const listDevices = visibleDevices.filter(device => device.status !== 'offline')
   const listSnapshotReady = allDevicesSelected
-    ? listDevices.length > 0 &&
-      listDevices.every(device => Boolean(workByDeviceRef.current[device.device_id]))
+    ? onlineDevices.length > 0 &&
+      onlineDevices.every(device => Boolean(workByDeviceRef.current[device.device_id]))
     : Boolean(selectedDeviceId && workByDeviceRef.current[selectedDeviceId])
   useListDiagnostics({
     cacheReady: hydratedCache === cache,
