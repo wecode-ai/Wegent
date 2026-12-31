@@ -200,7 +200,26 @@ impl SocketEmitters {
     }
 
     fn join_live(&self, socket: &SocketRef, room: &str) -> Option<()> {
-        self.while_live(socket, || socket.join(room.to_owned()))
+        self.subscribe_live(socket, [room.to_owned()])
+    }
+
+    fn subscribe_live(
+        &self,
+        socket: &SocketRef,
+        rooms: impl IntoIterator<Item = String>,
+    ) -> Option<()> {
+        self.while_live(socket, || {
+            for room in rooms {
+                socket.join(room);
+            }
+        })?;
+        // Native disconnects do not acquire the application revocation gate.
+        // A concurrent close may already have removed the old memberships.
+        if !socket.connected() {
+            socket.leave_all();
+            return None;
+        }
+        Some(())
     }
 
     /// Call only after authorizing the browser against the stored terminal.
@@ -292,12 +311,7 @@ impl SocketEmitters {
             .of(namespace)
             .and_then(|ns| ns.get_socket(socket_id.parse().ok()?))
             .ok_or_else(closed)?;
-        self.while_live(&socket, || {
-            for room in rooms {
-                socket.join(room);
-            }
-        })
-        .ok_or_else(closed)
+        self.subscribe_live(&socket, rooms).ok_or_else(closed)
     }
 
     /// `get_participants`: an adapter RPC is delivered only by the process
