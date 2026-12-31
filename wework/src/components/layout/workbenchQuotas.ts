@@ -13,7 +13,7 @@ import {
 } from '@wegent/chat-core/async-resource'
 import { useDOMEvent } from '@wegent/collaboration/dom-events'
 import { DshExecutorTransportError } from '@/api/dsh/executorTransport'
-import { localQuotaAvailability } from '@/api/local/localQuotaAvailability'
+import { localQuotaAvailability, shouldReadLocalQuota } from '@/api/local/localQuotaAvailability'
 import { getWegentUsageDisplay } from '@/api/wegentUsage'
 import { useLocalCodexSubscriptionEnabled } from '@/features/app-preferences/useLocalCodexSubscriptionEnabled'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
@@ -195,10 +195,7 @@ export function useQuotaResources(ready: boolean) {
     revision: number
   ) =>
     canReadLocal &&
-    (availability?.available === true ||
-      (availability === undefined && catalog.discoverMissing === true) ||
-      inspect ||
-      revision > 0)
+    (shouldReadLocalQuota(availability, catalog.discoverMissing) || inspect || revision > 0)
   const anti = useProviderQuota(
     'acp',
     revisions.antigravity,

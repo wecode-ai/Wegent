@@ -295,6 +295,10 @@ impl EventSink for ShellRuntimeEventSink {
         }
     }
 
+    fn claude_process_started(&self) {
+        self.handler.claude_usage.reset_launch(self.execution_id);
+    }
+
     fn claude_rate_limits_observed(&self, info: &Value) {
         self.handler.claude_usage.observe(self.execution_id, info);
     }

@@ -63,12 +63,12 @@ fn connection_candidates(preset: Option<&'static AcpPreset>) -> Result<Vec<Value
     }
     let mut db = provider_db()?;
     let tx = db.transaction().map_err(store_error)?;
-    let Some(provider) = stored_provider(&tx, preset.id)? else {
+    let Some(config) = stored_config(&tx, preset.id)? else {
         return Ok(Vec::new());
     };
-    if !provider.matches_identity(preset.id) {
+    let Some(provider) = AcpProvider::for_catalog(preset.id, config.as_bytes()) else {
         return Ok(vec![invalid_descriptor(preset.id)]);
-    }
+    };
     let Some(summary) = inventory::lookup(&tx, preset.id)? else {
         return Ok(Vec::new());
     };
@@ -249,30 +249,46 @@ mod tests {
     fn damaged_preset_can_be_reconnected_but_not_launched() {
         crate::test_env::run_with_executor_home(async {
             let provider = AcpProvider::opencode();
-            persist_provider(&provider, &Discovery::available_for_test(), None).unwrap();
+            let discovery = Discovery::available_for_test();
+            let handler = RuntimeWorkRpcHandler::new("device", "unused");
+            handler
+                .persist_acp_provider(&provider, &discovery, None)
+                .unwrap();
             let mut damaged = provider.clone();
             damaged.id = "acp-other".into();
             damaged.executable = "other-command".into();
-            provider_db()
-                .unwrap()
-                .execute(
-                    "UPDATE providers SET config=?1 WHERE id=?2",
-                    params![serde_json::to_string(&damaged).unwrap(), provider.id],
-                )
-                .unwrap();
-            let handler = RuntimeWorkRpcHandler::new("device", "unused");
-            assert!(handler
-                .resolve_acp_provider_with_generation(&provider.id, None)
-                .is_err());
-            let result = handler
-                .list_acp_providers(json!({"connectKind":provider.kind}))
-                .await
-                .unwrap();
-            let candidate = &result["provider_instances"][0];
-            assert_eq!(candidate["id"], provider.id);
-            assert_eq!(candidate["kind"], provider.kind);
-            assert_eq!(candidate["available"], false);
-            assert!(candidate.get("executable").is_none());
+            for config in [serde_json::to_string(&damaged).unwrap(), "{".into()] {
+                provider_db()
+                    .unwrap()
+                    .execute(
+                        "UPDATE providers SET config=?1 WHERE id=?2",
+                        params![config, provider.id],
+                    )
+                    .unwrap();
+                assert!(handler
+                    .resolve_acp_provider_with_generation(&provider.id, None)
+                    .is_err());
+                let result = handler
+                    .list_acp_providers(json!({"connectKind":provider.kind}))
+                    .await
+                    .unwrap();
+                let candidate = &result["provider_instances"][0];
+                assert_eq!(candidate["id"], provider.id);
+                assert_eq!(candidate["kind"], provider.kind);
+                assert_eq!(candidate["available"], false);
+                assert!(candidate.get("executable").is_none());
+
+                let generation = provider_generation(&provider.id).unwrap().unwrap();
+                let reconnect =
+                    || handler.persist_acp_provider(&provider, &discovery, Some(&generation));
+                reconnect().unwrap();
+                let restored = handler.resolve_acp_provider(&provider.id).unwrap();
+                assert_eq!(restored.revision(), provider.revision());
+                assert_eq!(
+                    reconnect().unwrap_err().code,
+                    "acp_provider_update_conflict"
+                );
+            }
         });
     }
 

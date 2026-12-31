@@ -1,6 +1,6 @@
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import { subscribeDshExecutorEvents } from '@/api/dsh/executorTransport'
-import { localQuotaAvailability } from '@/api/local/localQuotaAvailability'
+import { localQuotaAvailability, shouldReadLocalQuota } from '@/api/local/localQuotaAvailability'
 import type { RuntimeProviderId, RuntimeProviderUsageService } from '@/providers'
 
 // A turn-reported limit needs no discovery request. The only data source is the
@@ -64,7 +64,9 @@ export function createReportedQuota(
     // A retained report can predate this renderer. After the first read, only
     // turn events and explicit refreshes need to reload it.
     const restore = () => {
-      if (!release && localQuotaAvailability.getSnapshot()[runtime]?.available) refresh()
+      if (release) return
+      const catalog = localQuotaAvailability.getSnapshot()
+      if (shouldReadLocalQuota(catalog[runtime], catalog.discoverMissing)) refresh()
     }
     const stopCatalog = localQuotaAvailability.subscribe(restore)
     if (inspect || resource.getSnapshot().settled) refresh()

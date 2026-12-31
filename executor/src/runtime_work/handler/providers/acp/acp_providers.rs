@@ -112,6 +112,12 @@ struct SaveProvider {
 }
 
 impl AcpProvider {
+    fn for_catalog(id: &str, config: &[u8]) -> Option<Self> {
+        serde_json::from_slice::<Self>(config)
+            .ok()
+            .filter(|provider| provider.matches_identity(id))
+    }
+
     fn matches_identity(&self, id: &str) -> bool {
         if self.id != id || (id == app_key::ID) != (self.kind == app_key::ID) {
             return false;
@@ -604,14 +610,18 @@ fn provider_with_generation(
     Ok((provider, generation))
 }
 
-fn stored_provider(db: &Connection, id: &str) -> Result<Option<AcpProvider>, AppIpcError> {
+fn stored_config(db: &Connection, id: &str) -> Result<Option<String>, AppIpcError> {
     db.query_row("SELECT config FROM providers WHERE id = ?1", [id], |row| {
         row.get::<_, String>(0)
     })
     .optional()
-    .map_err(store_error)?
-    .map(|data| serde_json::from_str(&data).map_err(store_error))
-    .transpose()
+    .map_err(store_error)
+}
+
+fn stored_provider(db: &Connection, id: &str) -> Result<Option<AcpProvider>, AppIpcError> {
+    stored_config(db, id)?
+        .map(|data| serde_json::from_str(&data).map_err(store_error))
+        .transpose()
 }
 
 pub(super) fn has_configured_provider() -> Result<bool, AppIpcError> {
@@ -748,7 +758,9 @@ fn persist_provider(
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(store_error)?;
     let before = inventory::revision(&tx)?;
-    let previous = if previous_generation.is_some() {
+    // The previous command is only needed to invalidate sessions when it changes.
+    // Presets have a fixed command, so reconnect can replace even unreadable JSON.
+    let previous = if previous_generation.is_some() && AcpPreset::by_id(&provider.id).is_none() {
         stored_provider(&tx, &provider.id)?
     } else {
         None

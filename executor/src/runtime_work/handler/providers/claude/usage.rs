@@ -48,7 +48,6 @@ impl Window {
 }
 
 impl ReportedQuota {
-    // The CLI can change accounts outside Wework. Never combine windows from different launches.
     pub(super) fn begin(&self, execution_id: u64, owner: Owner) {
         let Ok(mut slot) = self.0.lock() else { return };
         if slot
@@ -64,12 +63,26 @@ impl ReportedQuota {
         }
     }
 
-    pub(super) fn observe(&self, execution_id: u64, info: &Value) {
+    fn with_current(&self, execution_id: u64, update: impl FnOnce(&mut Reading)) {
         let Ok(mut slot) = self.0.lock() else { return };
         if let Some(report) = slot.as_mut().filter(|r| r.execution_id == execution_id) {
+            update(report);
+        }
+    }
+
+    // The local CLI account can change between sequential launches within one execution.
+    pub(super) fn reset_launch(&self, execution_id: u64) {
+        self.with_current(execution_id, |report| {
+            report.five_hour = None;
+            report.seven_day = None;
+        });
+    }
+
+    pub(super) fn observe(&self, execution_id: u64, info: &Value) {
+        self.with_current(execution_id, |report| {
             Window::update(&mut report.five_hour, info, "five_hour");
             Window::update(&mut report.seven_day, info, "seven_day");
-        }
+        });
     }
 
     fn read(&self, owner: Owner, now: i64) -> Value {
@@ -164,6 +177,7 @@ mod tests {
             &json!({"rateLimitType":"seven_day","utilization":0.25,"resetsAt":2600}),
         );
         quota.observe(2, &json!({"rateLimitType":"five_hour","status":"allowed"}));
+        quota.reset_launch(1);
         assert_eq!(quota.read(owner, 1400)["5h"]["remainingFraction"], 0.5);
         assert_eq!(quota.read(owner, 1400)["7d"]["remainingFraction"], 0.75);
         quota.observe(
@@ -172,5 +186,13 @@ mod tests {
         );
         assert!(quota.read(owner, 1400)["5h"].is_null());
         assert_eq!(quota.read(owner, 1400)["7d"]["remainingFraction"], 0.75);
+        quota.reset_launch(2);
+        quota.observe(
+            2,
+            &json!({"rateLimitType":"five_hour","utilization":0.1,"resetsAt":1700}),
+        );
+        assert_eq!(quota.read(owner, 1400)["5h"]["remainingFraction"], 0.9);
+        assert!(quota.read(owner, 1400)["7d"].is_null());
+        assert!(quota.read(Some([2; 32]), 1400).is_null());
     }
 }

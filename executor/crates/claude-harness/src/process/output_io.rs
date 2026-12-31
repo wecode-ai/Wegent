@@ -268,6 +268,7 @@ where
         }
     };
 
+    sink.claude_process_started();
     let (session_tx, mut session_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
     let mut permission =
         approval.map(|owner| crate::permission::PermissionSession::new(owner, session_tx));

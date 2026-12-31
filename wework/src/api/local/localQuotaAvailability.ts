@@ -21,6 +21,13 @@ export function discoverMissingLocalQuotas() {
   if (!snapshot.discoverMissing) publish({ ...snapshot, discoverMissing: true })
 }
 
+export function shouldReadLocalQuota(
+  availability: RuntimeUsageAvailability | null | undefined,
+  discoverMissing?: boolean
+) {
+  return availability === undefined ? discoverMissing === true : availability?.available === true
+}
+
 // Only a published result supersedes earlier reads. An aborted picker must
 // not invalidate discovery owned by the status bar.
 export function observeLocalQuotaCapability(source: Source, signal?: AbortSignal) {

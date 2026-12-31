@@ -1,6 +1,10 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { subscribeDshExecutorEvents } from '@/api/dsh/executorTransport'
-import { observeLocalQuotaCapability } from '@/api/local/localQuotaAvailability'
+import {
+  discoverMissingLocalQuotas,
+  localQuotaAvailability,
+  observeLocalQuotaCapability,
+} from '@/api/local/localQuotaAvailability'
 import { requestLocalExecutor } from '@/desktop/localExecutor'
 import { claudeUsageService } from '@/providers/claudecode/usage'
 import { createReportedQuota } from './reportedQuota'
@@ -16,9 +20,30 @@ function emit(event: string, runtime = 'claude_code') {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks()
   observeLocalQuotaCapability('claude_code')(null)
   vi.clearAllMocks()
   vi.useRealTimers()
+})
+
+it('restores once in a ready window without a catalog, even if a catalog arrives later', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(1000)
+  const read = vi.mocked(requestLocalExecutor).mockResolvedValue({
+    '7d': { remainingFraction: 0.5, resetsAt: 10 },
+  })
+  const catalog = vi.spyOn(localQuotaAvailability, 'getSnapshot').mockReturnValueOnce({})
+  const quota = createReportedQuota('claude_code', 'account', claudeUsageService)
+  const release = quota.observe(vi.fn(), false)
+  expect(read).not.toHaveBeenCalled()
+  catalog.mockReturnValueOnce({ discoverMissing: true })
+  discoverMissingLocalQuotas()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(quota.getSnapshot().data?.windows[0]?.percent).toBe(50)
+  observeLocalQuotaCapability('claude_code')({ available: true, scope: null })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(read).toHaveBeenCalledTimes(1)
+  release()
 })
 
 it('restores a retained report once even if catalog availability changes after a turn', async () => {
