@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto'
 import { readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { resetCoreDshRuntime } from '../runtime/core-dsh-runtime.js'
+import { serializePathOperation } from '../runtime/path-operation-queue.js'
 import { protectedCredentialDirectory } from './credential-storage-paths.js'
 
 export async function clearStartupRuntimeFiles(dataDirectory: string): Promise<void> {
@@ -37,30 +39,36 @@ export async function clearStartupUserFiles(paths: StartupUserDataPaths): Promis
 }
 
 async function clearPluginManifest(path: string): Promise<void> {
-  let content: string
-  try {
-    content = await readFile(path, 'utf8')
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
-    throw error
-  }
-  let manifest: Record<string, unknown>
-  try {
-    const value: unknown = JSON.parse(content)
-    if (!value || typeof value !== 'object' || Array.isArray(value)) {
-      throw new Error('Invalid capability manifest')
+  return serializePathOperation(path, async () => {
+    let content: string
+    try {
+      content = await readFile(path, 'utf8')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+      throw error
     }
-    manifest = value as Record<string, unknown>
-  } catch {
-    // An explicit reset must also repair a damaged registry. Retain the original
-    // for diagnosis instead of treating unreadable skill entries as deletable.
-    await rename(path, `${path}.corrupt-${Date.now()}`)
-    manifest = { version: 2, skills: {}, mcps: {} }
-  }
-  manifest.plugins = {}
-  const temporary = `${path}.${process.pid}.tmp`
-  await writeFile(temporary, `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 })
-  await rename(temporary, path)
+    let manifest: Record<string, unknown>
+    try {
+      const value: unknown = JSON.parse(content)
+      if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        throw new Error('Invalid capability manifest')
+      }
+      manifest = value as Record<string, unknown>
+    } catch {
+      // An explicit reset must also repair a damaged registry. Retain the original
+      // for diagnosis instead of treating unreadable skill entries as deletable.
+      await rename(path, `${path}.corrupt-${Date.now()}`)
+      manifest = { version: 2, skills: {}, mcps: {} }
+    }
+    manifest.plugins = {}
+    const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`
+    try {
+      await writeFile(temporary, `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 })
+      await rename(temporary, path)
+    } finally {
+      await rm(temporary, { force: true })
+    }
+  })
 }
 
 async function assertAgentHomesAreIsolated(paths: StartupUserDataPaths): Promise<void> {

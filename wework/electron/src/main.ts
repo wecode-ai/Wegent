@@ -174,7 +174,11 @@ import {
   startupSplashBlocksMainWindowActivation,
   type StartupSplashTheme,
 } from './host/startup-splash.js'
-import { assertStartupRecoverySender, StartupRecoveryService } from './host/startup-recovery.js'
+import {
+  assertStartupRecoverySender,
+  runStartupRecoveryAction,
+  StartupRecoveryService,
+} from './host/startup-recovery.js'
 import {
   focusStartupRecoveryIfActive,
   showStartupRecovery,
@@ -194,7 +198,7 @@ import {
   type ApplicationMenuCapabilityState,
 } from './host/application-menu.js'
 import { AppUpdateService } from './host/app-update-service.js'
-import { atomicReleaseWrite, ReleaseStore } from './runtime/release-store.js'
+import { atomicReleaseWrite, publishOwnedMarker, ReleaseStore } from './runtime/release-store.js'
 import { LocalJsonReadError } from './runtime/local-json.js'
 import {
   acknowledgeWindowsInstallation,
@@ -217,6 +221,7 @@ import { installE2eDshReleaseRedirect } from './host/e2e-dsh-release-redirect.js
 import { cleanupStaleTemporaryImages, installContextMenu } from './host/image-context-actions.js'
 import { resolveSystemProxy } from './host/system-proxy.js'
 import { SystemResumeBridge } from './host/system-resume-bridge.js'
+import { waitForSignal } from './runtime/timeout.js'
 import {
   prepareDesktopComponents,
   bundledComponentDirectory,
@@ -867,9 +872,11 @@ const appUpdates = new AppUpdateService({
   readableDataSchemas: packageMetadata.weworkReadableDataSchemas ?? [1, 2],
   isPackaged: packagedApplication,
   log: event => appUpdateLogger.info(event),
-  shutdown: async () => {
+  shutdown: async signal => {
     await prepareApplicationShutdown()
+    signal?.throwIfAborted()
     await closeLocalStores()
+    signal?.throwIfAborted()
     await appUpdateLogger
       .flush()
       .catch(error =>
@@ -2808,22 +2815,24 @@ function installIpc(): void {
   ipcMain.handle('startup-recovery:retry', event => {
     assertStartupRecoverySender(event.sender.id, startupSplashWindow?.webContents.id ?? null)
     logStartupStep('startup-recovery-retry', 'started')
-    return requiredStartupRecovery().run('retry')
+    return runStartupRecoveryAction(() => requiredStartupRecovery().run('retry'))
   })
   ipcMain.handle('startup-recovery:recover-workbench', event => {
     assertStartupRecoverySender(event.sender.id, startupSplashWindow?.webContents.id ?? null)
     logStartupStep('startup-recovery-workbench', 'started')
-    return requiredStartupRecovery().repairStartup(startupDataFailure)
+    return runStartupRecoveryAction(() =>
+      requiredStartupRecovery().repairStartup(startupDataFailure)
+    )
   })
   ipcMain.handle('startup-recovery:reset-app-state', event => {
     assertStartupRecoverySender(event.sender.id, startupSplashWindow?.webContents.id ?? null)
     logStartupStep('startup-recovery-app-state', 'started')
-    return requiredStartupRecovery().run('app-state')
+    return runStartupRecoveryAction(() => requiredStartupRecovery().run('app-state'))
   })
   ipcMain.handle('startup-recovery:disable-plugin', (event, name: unknown) => {
     assertStartupRecoverySender(event.sender.id, startupSplashWindow?.webContents.id ?? null)
     if (typeof name !== 'string' || !name.trim()) throw new Error('Plugin name is required')
-    return requiredStartupRecovery().disablePlugin(name)
+    return runStartupRecoveryAction(() => requiredStartupRecovery().disablePlugin(name))
   })
   ipcMain.handle('startup-diagnostics:copy', async event => {
     assertStartupRecoverySender(event.sender.id, startupSplashWindow?.webContents.id ?? null)
@@ -4344,11 +4353,14 @@ if (hasSingleInstanceLock) {
         rendererStorage,
         preferences,
         cloudCredentials,
-        prepareCleanup: async () => {
-          await runtimeStartPromise
+        prepareCleanup: async signal => {
+          if (runtimeStartPromise) await waitForSignal(runtimeStartPromise, signal)
+          signal?.throwIfAborted()
           await prepareApplicationShutdown(true)
+          signal?.throwIfAborted()
           disposeCoreDshViews()
           if (mainWindow && !mainWindow.isDestroyed()) {
+            signal?.throwIfAborted()
             await mainWindow.webContents.loadURL('about:blank')
           }
         },
@@ -4383,10 +4395,16 @@ if (hasSingleInstanceLock) {
           await desktopRuntime.setCoreDshPluginEnabled(name, false)
         },
         log: logStartupStep,
-        relaunch: async () => {
-          if (recoveryTrial)
-            await atomicReleaseWrite(join(releaseStore.root, 'retry-after-repair'), recoveryTrial)
-          else app.relaunch()
+        isShuttingDown,
+        relaunch: async signal => {
+          signal?.throwIfAborted()
+          if (recoveryTrial) {
+            await publishOwnedMarker(
+              join(releaseStore.root, 'retry-after-repair'),
+              recoveryTrial,
+              signal
+            )
+          } else app.relaunch()
         },
         shutdown: () => requestApplicationShutdown(() => app.exit(0)),
       })

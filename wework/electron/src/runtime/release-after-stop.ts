@@ -8,8 +8,15 @@ import {
   type ReleaseStore,
 } from './release-store.js'
 import { terminateProcessTree } from './runtime-supervisor.js'
+import { runWithTimeout } from './timeout.js'
 
 const RECEIPT = 'after-stop-ready.json'
+
+export const RELEASE_AFTER_STOP_PREPARATION_TIMEOUT_MS = 300_000
+
+export interface ReleaseAfterStopOptions {
+  timeoutMs?: number
+}
 
 export interface AfterStopMetadata {
   weworkAfterStopPreparation?: unknown
@@ -62,7 +69,8 @@ export async function prepareReleaseAfterStop(
   store: ReleaseStore,
   release: DesktopRelease,
   dataDirectory: string,
-  homes: AfterStopHomes
+  homes: AfterStopHomes,
+  options: ReleaseAfterStopOptions = {}
 ): Promise<void> {
   const activation = await store.activation()
   if (
@@ -112,7 +120,11 @@ export async function prepareReleaseAfterStop(
     { env: environment, maxBuffer: 64 * 1024 }
   )
   try {
-    const { stdout } = await execution
+    const { stdout } = await runWithTimeout(
+      () => execution,
+      options.timeoutMs ?? RELEASE_AFTER_STOP_PREPARATION_TIMEOUT_MS,
+      'Stopped-release preparation timed out'
+    )
     const result = JSON.parse(stdout)
     if (
       result?.protocol !== 1 ||

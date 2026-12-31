@@ -1,17 +1,61 @@
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, win32 } from 'node:path'
-import { afterEach, expect, test } from 'vitest'
+import { afterEach, expect, test, vi } from 'vitest'
+import { OperationTimeoutError } from './timeout.js'
 import {
   atomicReleaseWrite,
   optionalText,
+  publishOwnedMarker,
   ReleaseStore,
   sameReleasePath,
   type DesktopRelease,
 } from './release-store.js'
 
+const fsHooks = vi.hoisted(() => ({
+  beforeWriteFile: null as null | (() => Promise<void>),
+  beforeRename: null as null | (() => Promise<void>),
+}))
+
+vi.mock('node:fs/promises', async importOriginal => {
+  const original = await importOriginal<typeof import('node:fs/promises')>()
+  return {
+    ...original,
+    writeFile: async (
+      path: Parameters<typeof original.writeFile>[0],
+      data: Parameters<typeof original.writeFile>[1],
+      options?: Parameters<typeof original.writeFile>[2]
+    ) => {
+      const hook = fsHooks.beforeWriteFile
+      fsHooks.beforeWriteFile = null
+      await hook?.()
+      return original.writeFile(path, data, options)
+    },
+    rename: async (
+      from: Parameters<typeof original.rename>[0],
+      to: Parameters<typeof original.rename>[1]
+    ) => {
+      const hook = fsHooks.beforeRename
+      fsHooks.beforeRename = null
+      await hook?.()
+      await original.rename(from, to)
+    },
+  }
+})
+
 const roots: string[] = []
 afterEach(async () => {
+  fsHooks.beforeWriteFile = null
+  fsHooks.beforeRename = null
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
 })
 async function fixture() {
@@ -40,6 +84,99 @@ async function fixture() {
   await atomicReleaseWrite(join(root, 'active'), before.id)
   return { store, before, after, root }
 }
+
+test('publishes an owned marker atomically without temporary files', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'wework-owned-marker-'))
+  roots.push(root)
+  const path = join(root, 'retry-after-repair')
+
+  await publishOwnedMarker(path, 'trial-token')
+
+  expect(await readFile(path, 'utf8')).toBe('trial-token')
+  expect(await readdir(root)).toEqual(['retry-after-repair'])
+})
+
+test('cancelling during the marker write preserves a marker from another attempt', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'wework-owned-marker-'))
+  roots.push(root)
+  const path = join(root, 'retry-after-repair')
+  await writeFile(path, 'trial-token')
+  let releaseWrite: (() => void) | null = null
+  fsHooks.beforeWriteFile = () =>
+    new Promise<void>(resolve => {
+      releaseWrite = resolve
+    })
+  const controller = new AbortController()
+
+  const publishing = publishOwnedMarker(path, 'trial-token', controller.signal)
+  await vi.waitFor(() => expect(releaseWrite).not.toBeNull())
+  controller.abort(new OperationTimeoutError('Startup recovery timed out'))
+  releaseWrite?.()
+
+  await expect(publishing).rejects.toMatchObject({ name: 'OperationTimeoutError' })
+  expect(await readFile(path, 'utf8')).toBe('trial-token')
+  expect(await readdir(root)).toEqual(['retry-after-repair'])
+})
+
+test('removes a marker committed by the cancelled attempt after its rename', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'wework-owned-marker-'))
+  roots.push(root)
+  const path = join(root, 'retry-after-repair')
+  let releaseRename: (() => void) | null = null
+  fsHooks.beforeRename = () =>
+    new Promise<void>(resolve => {
+      releaseRename = resolve
+    })
+  const controller = new AbortController()
+
+  const publishing = publishOwnedMarker(path, 'own-token', controller.signal)
+  await vi.waitFor(() => expect(releaseRename).not.toBeNull())
+  controller.abort(new OperationTimeoutError('Startup recovery timed out'))
+  releaseRename?.()
+
+  await expect(publishing).rejects.toMatchObject({ name: 'OperationTimeoutError' })
+  await expect(readFile(path, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+  expect(await readdir(root)).toEqual([])
+})
+
+test('rejects an already cancelled publication without creating a marker', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'wework-owned-marker-'))
+  roots.push(root)
+  const path = join(root, 'retry-after-repair')
+  const controller = new AbortController()
+  controller.abort(new OperationTimeoutError('Startup recovery timed out'))
+
+  await expect(publishOwnedMarker(path, 'trial-token', controller.signal)).rejects.toMatchObject({
+    name: 'OperationTimeoutError',
+  })
+  expect(await readdir(root)).toEqual([])
+})
+
+test('leaves no marker or temporary file when the marker write fails', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'wework-owned-marker-'))
+  roots.push(root)
+  const path = join(root, 'retry-after-repair')
+  fsHooks.beforeWriteFile = async () => {
+    throw new Error('disk full')
+  }
+
+  await expect(publishOwnedMarker(path, 'trial-token')).rejects.toThrow('disk full')
+  expect(await readdir(root)).toEqual([])
+})
+
+test('keeps an existing marker when a new write fails before rename', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'wework-owned-marker-'))
+  roots.push(root)
+  const path = join(root, 'retry-after-repair')
+  await writeFile(path, 'trial-token')
+  fsHooks.beforeRename = async () => {
+    throw new Error('rename denied')
+  }
+
+  await expect(publishOwnedMarker(path, 'trial-token')).rejects.toThrow('rename denied')
+  expect(await readFile(path, 'utf8')).toBe('trial-token')
+  expect(await readdir(root)).toEqual(['retry-after-repair'])
+})
 
 test('release identity accepts aliases and rejects unrelated, missing, or relative files', async () => {
   const { root, before } = await fixture()

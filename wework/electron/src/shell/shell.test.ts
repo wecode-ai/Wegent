@@ -50,6 +50,8 @@ describe('Electron startup shell', () => {
       },
       window: {
         location: { search: '' },
+        setTimeout,
+        clearTimeout,
         weworkElectron: {
           getRuntimeState: () => Promise.resolve({ ...state }),
           onRuntimeChanged: (listener: () => void) => listeners.push(listener),
@@ -84,5 +86,62 @@ describe('Electron startup shell', () => {
       .calls[0]?.[1] as (() => Promise<void>) | undefined
     await clickHandler?.()
     expect(reloadDsh).toHaveBeenCalledOnce()
+  })
+
+  test('times out stalled recovery-window IPC and re-enables retry', async () => {
+    const elements = new Map(
+      [
+        'h1',
+        '#runtime-status',
+        '#details',
+        '#reload-dsh',
+        '#runtime-overlay',
+        '.runtime-card',
+        '#copy-diagnostics',
+        '#open-logs',
+      ].map(selector => [
+        selector,
+        {
+          dataset: {} as Record<string, string>,
+          disabled: false,
+          hidden: false,
+          textContent: '',
+          addEventListener: vi.fn(),
+        },
+      ])
+    )
+    const reloadDsh = vi.fn(() => new Promise<void>(() => {}))
+    const source = await readFile(resolve(import.meta.dirname, 'shell.js'), 'utf8')
+    const context = vm.createContext({
+      URLSearchParams,
+      navigator: { language: 'zh-CN' },
+      document: {
+        querySelector: (selector: string) => elements.get(selector),
+      },
+      window: {
+        location: { search: '?recovery=1&ipcTimeoutMs=20' },
+        setTimeout,
+        clearTimeout,
+        weworkElectron: {
+          getRuntimeState: () =>
+            Promise.resolve({ phase: 'failed', ready: false, error: 'startup stalled' }),
+          onRuntimeChanged: vi.fn(),
+          reloadDsh,
+        },
+      },
+    })
+
+    vm.runInContext(source, context)
+    await vi.waitFor(() => {
+      expect(elements.get('#reload-dsh')?.hidden).toBe(false)
+      expect(elements.get('#reload-dsh')?.disabled).toBe(false)
+    })
+    const clickHandler = vi.mocked(elements.get('#reload-dsh')?.addEventListener).mock
+      .calls[0]?.[1] as (() => Promise<void>) | undefined
+    await Promise.all([clickHandler?.(), clickHandler?.()])
+
+    expect(reloadDsh).toHaveBeenCalledOnce()
+    expect(elements.get('#reload-dsh')?.disabled).toBe(false)
+    expect(elements.get('#runtime-status')?.textContent).toBe('重试启动超时，请稍后再试')
   })
 })

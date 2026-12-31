@@ -198,6 +198,7 @@ export class DesktopRuntime {
   private lifecycleGeneration = 0
   private startOperation: { generation: number; promise: Promise<void> } | null = null
   private restartOperation: { generation: number; promise: Promise<void> } | null = null
+  private stopOperation: Promise<void> | null = null
   private localModelSync: Promise<void> = Promise.resolve()
 
   constructor(private readonly options: DesktopRuntimeOptions) {}
@@ -474,7 +475,17 @@ export class DesktopRuntime {
     }
   }
 
-  async stop(): Promise<void> {
+  stop(): Promise<void> {
+    if (this.stopOperation) return this.stopOperation
+    const operation = this.performStop().finally(() => {
+      if (this.stopOperation === operation) this.stopOperation = null
+    })
+    void operation.catch(() => undefined)
+    this.stopOperation = operation
+    return operation
+  }
+
+  private async performStop(): Promise<void> {
     this.lifecycleGeneration += 1
     this.localModelSync = Promise.resolve()
     this.started = false
