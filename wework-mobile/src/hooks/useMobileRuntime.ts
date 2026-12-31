@@ -481,7 +481,6 @@ export function useMobileRuntime(
       const nextWork = deviceId ? workByDeviceRef.current[deviceId] : undefined
       workRef.current = nextWork ?? EMPTY_WORK
       setWork(workRef.current)
-      if (lifecycle.revealWork(nextWork)) publishTaskLifecycle()
       if (nextWork) setLoading(false)
       setWorkspaceSelection(current =>
         preferredDeviceId && selectionDeviceId(current) === preferredDeviceId ? current : null
@@ -491,7 +490,7 @@ export function useMobileRuntime(
       )
       return nextWork
     },
-    [lifecycle, persistCache, publishTaskLifecycle]
+    [persistCache]
   )
 
   const publishAllDevices = useCallback(
@@ -501,13 +500,10 @@ export function useMobileRuntime(
       setAllDevicesSelected(true)
       selectedDeviceIdRef.current = null
       setSelectedDeviceId(null)
-      let changed = false
-      const ids = devicesRef.current.map(device => {
-        if (lifecycle.revealWork(workByDeviceRef.current[device.device_id])) changed = true
-        return device.device_id
-      })
-      if (changed) publishTaskLifecycle()
-      const nextWork = mergeRuntimeWorkForDevices(workByDeviceRef.current, ids)
+      const nextWork = mergeRuntimeWorkForDevices(
+        workByDeviceRef.current,
+        devicesRef.current.map(device => device.device_id)
+      )
       workRef.current = nextWork
       setWork(nextWork)
       setWorkspaceSelection(current =>
@@ -518,7 +514,7 @@ export function useMobileRuntime(
       )
       return nextWork
     },
-    [lifecycle, persistCache, publishTaskLifecycle]
+    [persistCache]
   )
 
   // Discovery or manual refresh can already be reading the requested inventory before

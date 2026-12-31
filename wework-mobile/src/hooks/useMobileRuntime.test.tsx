@@ -2626,11 +2626,11 @@ describe('creating a conversation on the only computer', () => {
       mocks.listWork.mockImplementation(async (id: string) => workFor(id))
       await mount()
       const item = state.conversations[0]!
-      if (scenario === 'started') {
+      if (scenario !== 'open') {
         await act(() =>
           mocks.lifecycleSubscribe.mock.lastCall![0](item.address, {
-            name: 'runtime.task.started',
-            payload: {},
+            name: 'response.created',
+            payload: { ...item.address, subtaskId: 'current-turn' },
           })
         )
       }
@@ -2658,7 +2658,14 @@ describe('creating a conversation on the only computer', () => {
         await open
       })
       expect(state.selectedDeviceId).toBe(socketDevice.device_id)
-      if (!closed) {
+      if (closed) {
+        await act(() =>
+          mocks.lifecycleSubscribe.mock.lastCall![0](item.address, {
+            name: 'response.completed',
+            payload: { ...item.address, subtaskId: 'previous-turn' },
+          })
+        )
+      } else {
         expect(state.currentAddress?.deviceId).toBe(item.address.deviceId)
         expect(state.running).toBe(true)
       }

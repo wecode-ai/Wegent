@@ -357,39 +357,28 @@ export class RuntimeTaskLifecycleProjection {
     return this.setRunning(observation.deviceId, observation.key, running)
   }
 
-  private readonly hiddenReads = new WeakMap<RuntimeWorkListResponse, WorkRead>()
-
-  deferWork(work: RuntimeWorkListResponse, read?: WorkRead, previous?: RuntimeWorkListResponse) {
-    // Model-only updates copy the inventory but do not start a new status read.
-    const source = read ?? (previous && this.hiddenReads.get(previous))
-    if (source) this.hiddenReads.set(work, source)
-  }
-
-  revealWork(work: RuntimeWorkListResponse | undefined): boolean {
-    const read = work && this.hiddenReads.get(work)
-    if (!work || !read) return false
-    this.hiddenReads.delete(work)
-    return this.syncWork(work, read)
-  }
-
-  syncWork(work: RuntimeWorkListResponse, read?: WorkRead, openTaskKey?: string): boolean {
+  syncWork(
+    work: RuntimeWorkListResponse,
+    read?: WorkRead,
+    background?: { openTaskKey: string | null }
+  ): boolean {
     if (read && this.workReads.get(read.deviceId) === read.confirmations)
       this.workReads.delete(read.deviceId)
     let changed = false
     for (const project of work.projects) {
       for (const workspace of project.deviceWorkspaces) {
-        changed = this.syncWorkspace(workspace, read, openTaskKey) || changed
+        changed = this.syncWorkspace(workspace, read, background) || changed
       }
     }
     for (const workspace of work.chats)
-      changed = this.syncWorkspace(workspace, read, openTaskKey) || changed
+      changed = this.syncWorkspace(workspace, read, background) || changed
     return changed
   }
 
   private syncWorkspace(
     workspace: RuntimeDeviceWorkspace,
     read?: WorkRead,
-    openTaskKey?: string
+    background?: { openTaskKey: string | null }
   ): boolean {
     // Devices without reads or overrides have no lifecycle state to reconcile.
     if (!this.deviceVersions.has(workspace.deviceId)) return false
@@ -403,9 +392,13 @@ export class RuntimeTaskLifecycleProjection {
         ((this.revisionByTask.get(key) ?? 0) > version || this.pendingSends.has(key))
       )
         continue
-      // Only a visible list can take over from a running override. The open
-      // conversation may still belong to a different device than the sidebar.
-      const retained = key === openTaskKey ? task.running : undefined
+      // A hidden list cannot take over from a live override in the visible sidebar.
+      // Keep matching overrides stable and expose the open task even without an event.
+      const projected = this.runningByTask.get(key)
+      const retained =
+        background && (projected !== undefined || key === background.openTaskKey)
+          ? task.running
+          : undefined
       if (version !== undefined) {
         this.invalidateOlderTranscript(key, version)
         const status = this.statusReads.get(key)
@@ -419,7 +412,6 @@ export class RuntimeTaskLifecycleProjection {
           continue
         }
       }
-      const projected = this.runningByTask.get(key)
       if (version === undefined && projected === true && !task.running) continue
       if (!task.running) this.activeTurns.delete(key)
       if (projected !== task.running) {

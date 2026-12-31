@@ -80,7 +80,6 @@ export function useRuntimeWorkLists({
 
   const commitDeviceWork = useCallback(
     async (deviceId: string, nextWork: RuntimeWorkListResponse, read?: WorkRead) => {
-      const previous = workByDeviceRef.current[deviceId]
       workByDeviceRef.current = { ...workByDeviceRef.current, [deviceId]: nextWork }
       const selected = selectedDeviceIdRef.current === deviceId
       const all = allDevicesSelectedRef.current
@@ -99,11 +98,10 @@ export function useRuntimeWorkLists({
       const active = currentAddressRef.current
       if (all || selected) {
         if (lifecycle.syncWork(nextWork, read)) publishTaskLifecycle()
-      } else if (read && active?.deviceId === deviceId) {
-        // The open conversation cannot get its status from another device's sidebar.
-        if (lifecycle.syncWork(nextWork, read, runtimeTaskKey(active))) publishTaskLifecycle()
-      } else {
-        lifecycle.deferWork(nextWork, read, previous)
+      } else if (read) {
+        // An accepted background list supersedes old reads even after leaving the task.
+        const openKey = active?.deviceId === deviceId ? runtimeTaskKey(active) : null
+        if (lifecycle.syncWork(nextWork, read, { openTaskKey: openKey })) publishTaskLifecycle()
       }
       void persistCache().catch(cause =>
         recordMobileDiagnosticFailure('Failed to cache device work', cause)
