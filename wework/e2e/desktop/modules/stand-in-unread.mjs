@@ -165,6 +165,7 @@ export async function verifyAssistantUnread(control, rpc, options, timeoutMs, re
   await markTabRead(control, 'task', taskBadge, 'assistant')
   assert.equal(await control.command('getText', badge), String(replyCount))
   assert.equal(await control.command('getText', roleBadge), String(replyCount))
+
   await startTaskFromStandIn(control)
   await control.command(
     'waitFor',
@@ -179,6 +180,12 @@ export async function verifyAssistantUnread(control, rpc, options, timeoutMs, re
   await control.command('waitFor', roleBadge, { visible: false })
   assert.equal(await sendReply('after bulk read', 1), taskId)
   await control.command('waitFor', badge, { text: '1', visible: true })
+
+  // Direct executor saves don't publish renderer events. Leave Assistants before
+  // the external change so returning to it reads the updated device directory.
+  await selectDesktopView(control, 'task', navigationTimeoutMs)
+  await control.command('waitFor', badge, { text: '1', visible: true })
+  assert.equal(await control.command('getText', badge), '1')
 
   // Remove the device-owned role without reading its conversation.
   const saved = await rpc('runtime.stand_in.personal.save', {
