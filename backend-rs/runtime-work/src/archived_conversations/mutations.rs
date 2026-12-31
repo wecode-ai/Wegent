@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Mutation RPCs use the same owned route and consent checks as the Runtime relay.
-use super::{archive_selection, mutation_request, projects::integer};
+use super::{SLOW_REQUEST, archive_selection, mutation_request, projects::integer};
 use crate::{
     CallFailure, NormalizedAddress, RuntimeWorkState,
     auth::SessionUser,
@@ -17,6 +17,8 @@ use crate::{
 use brz_http_server::StatusCode;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
+
+use std::time::Instant;
 
 const TIMEOUT_SECONDS: i64 = 30;
 const ARCHIVE: &str = "runtime.tasks.archive";
@@ -100,6 +102,7 @@ impl<'a> Targets<'a> {
         address: &NormalizedAddress,
         method: &str,
         cleanup: bool,
+        timing: Option<(Instant, Instant)>,
     ) -> Result<Value, Error> {
         let identity = self
             .routes
@@ -113,10 +116,23 @@ impl<'a> Targets<'a> {
         {
             update_workspace_mapping(self.state, self.owner, address).await?;
         }
-        let reply = self
-            .rpc(identity, method, payload(address, cleanup))
-            .await?;
-        Ok(response(address, &reply))
+        let timing = timing.map(|(start, loaded)| (start, loaded, Instant::now()));
+        let reply = self.rpc(identity, method, payload(address, cleanup)).await;
+        if let Some((started, loaded, rpc_started)) = timing
+            && started.elapsed() >= SLOW_REQUEST
+        {
+            tracing::warn!(
+                request_id = ?super::log_request_id(),
+                total_ms = started.elapsed().as_millis() as u64,
+                routes_ms = (loaded - started).as_millis() as u64,
+                mapping_ms = (rpc_started - loaded).as_millis() as u64,
+                routed_rpc_ms = rpc_started.elapsed().as_millis() as u64,
+                cleanup,
+                rpc_failed = reply.is_err(),
+                "slow conversation archive"
+            );
+        }
+        Ok(response(address, &reply?))
     }
 }
 
@@ -170,10 +186,12 @@ async fn mutate(
     body: Value,
     method: &str,
 ) -> Result<Value, Error> {
+    let started = (method == ARCHIVE).then(Instant::now);
     let (address, cleanup) =
         mutation_request::address(&body, method == ARCHIVE).map_err(Error::request_validation)?;
     let mut targets = Targets::load(state, user, std::slice::from_ref(&address)).await?;
-    targets.single(&address, method, cleanup).await
+    let timing = started.map(|start| (start, Instant::now()));
+    targets.single(&address, method, cleanup, timing).await
 }
 
 #[brz_http_server::post("/api/runtime-work/archived-conversations/archive")]
@@ -213,7 +231,7 @@ async fn archive_project(
     let mut results = Vec::with_capacity(addresses.len());
     let mut accepted = 0;
     for address in &addresses {
-        let mut result = targets.single(address, ARCHIVE, false).await?;
+        let mut result = targets.single(address, ARCHIVE, false, None).await?;
         accepted += usize::from(result["accepted"] == true);
         if let Some(fields) = result.as_object_mut() {
             fields.retain(|_, value| !value.is_null());
