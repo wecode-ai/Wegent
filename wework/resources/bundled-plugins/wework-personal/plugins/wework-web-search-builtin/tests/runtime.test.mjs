@@ -226,8 +226,10 @@ test('MCP discovers tools without search traffic and SearXNG preserves source me
   const status = await f.client.call('get_search_configuration')
   assert.equal(status.default_provider, 'test')
   assert.equal(status.providers[0].configured, true)
+  assert.equal(status.providers[0].max_results, 3)
   assert.equal(f.requests.length, 0, 'Inspecting readiness must not send a search')
   const result = await f.client.call('web_search', { query: QUERY, max_results: 1 })
+  assert.equal(result.effective_max_results, 1)
   assert.equal(result.provider, 'test')
   assert.equal(result.query, QUERY)
   assert.ok(Number.isFinite(Date.parse(result.retrieved_at)))
@@ -282,6 +284,7 @@ test('Generic JSON maps nested fields, preserves fixed Authorization and enforce
       })
     )
   const result = await f.client.call('web_search', { query: QUERY, max_results: 10 })
+  assert.equal(result.effective_max_results, 1)
   assert.equal(result.error, undefined)
   assert.deepEqual(result.results, [
     {
@@ -302,10 +305,12 @@ test('Generic JSON maps nested fields, preserves fixed Authorization and enforce
     false
   )
   f.config.providers.test.response.items_path = ''
+  f.config.providers.test.max_results = 3
   await f.save()
   f.state.reply = (_request, response) =>
     response.end(JSON.stringify([{ page: { link: 'https://example.org/root' } }]))
   const updated = await f.client.call('web_search', { query: QUERY })
+  assert.equal(updated.effective_max_results, 3)
   assert.deepEqual(updated.results, [{ title: '', url: 'https://example.org/root', snippet: '' }])
 })
 
@@ -325,6 +330,7 @@ test('Invalid arguments and unavailable providers never make an HTTP request', a
   }
   const missing = await f.client.call('web_search', { query: QUERY, provider: 'missing' })
   assert.equal(missing.status, 'failed')
+  assert.match(missing.error.message, /get_search_configuration/)
   const invalidInspection = await f.client.call('get_search_configuration', { api_key: SECRET })
   assert.equal(invalidInspection.error.code, 'invalid_request')
   assert.equal(JSON.stringify(invalidInspection).includes(SECRET), false)

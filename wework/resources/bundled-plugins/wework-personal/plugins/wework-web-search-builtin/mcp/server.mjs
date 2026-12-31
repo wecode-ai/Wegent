@@ -1,10 +1,7 @@
-import { readFile } from 'node:fs/promises'
 import { configStatus, SearchError } from './config.mjs'
-import { runSearch, searchFailure } from '../search/engine.mjs'
+import { discovery, runSearch, searchFailure } from '../search/engine.mjs'
 
-const { serverInfo, protocolVersions, tools } = JSON.parse(
-  await readFile(new URL('./discovery.json', import.meta.url), 'utf8')
-)
+const { serverInfo, protocolVersions, tools } = discovery
 const MAX_FRAME_BYTES = 1024 * 1024
 
 const active = new Map()
