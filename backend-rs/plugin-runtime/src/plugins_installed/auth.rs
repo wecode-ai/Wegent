@@ -57,6 +57,16 @@ pub struct InstalledPluginsUser {
     user_name: String,
 }
 
+#[cfg(test)]
+impl InstalledPluginsUser {
+    pub(super) fn for_test(id: i64) -> Self {
+        Self {
+            id,
+            user_name: format!("fixture-{id}"),
+        }
+    }
+}
+
 /// `AuthFailure` carries only a challenge string, so the two distinct
 /// `InvalidCredentials` outcomes and the `MissingCredentials` outcome are
 /// tagged here and recovered by the authenticator's `reject` implementation.
