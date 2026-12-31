@@ -79,19 +79,26 @@ impl CodexAgentMessagePhaseTracker {
     }
 }
 
-fn raw_phase(value: &Value) -> Option<&str> {
+pub(crate) fn raw_phase(value: &Value) -> Option<&str> {
     ["phase", "channel"]
         .into_iter()
-        .find_map(|key| value.get(key).and_then(Value::as_str))
-        .filter(|phase| !phase.trim().is_empty())
+        .filter_map(|key| value.get(key).and_then(Value::as_str))
+        .find(|phase| !phase.trim().is_empty())
 }
 
-/// Native item and turn snapshots may both omit a phase sent earlier for this item.
-pub(crate) fn inherit_agent_message_phase(item: &mut Value, source: &Value) {
-    if item["type"] == "agentMessage" && raw_phase(item).is_none() {
-        if let Some(phase) = raw_phase(source) {
+/// A delta can revise the phase assigned to an item at stream start.
+pub(crate) fn update_agent_message_phase(item: &mut Value, phase: Option<&str>) {
+    if let Some(phase) = phase {
+        if item["type"] == "agentMessage" && raw_phase(item) != Some(phase) {
             item["phase"] = Value::String(phase.to_owned());
         }
+    }
+}
+
+/// A snapshot's own phase wins. Only fill it in when the snapshot omits it.
+pub(crate) fn inherit_agent_message_phase(item: &mut Value, source: &Value) {
+    if raw_phase(item).is_none() {
+        update_agent_message_phase(item, raw_phase(source));
     }
 }
 
