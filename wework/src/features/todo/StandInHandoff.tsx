@@ -29,7 +29,6 @@ type Props = {
   content: string
   truncated?: boolean
   receipt?: {
-    messageId: string
     original: ReactNode
     createdAt: string
     group: ActivityResultGroup
@@ -81,7 +80,7 @@ export function StandInActivityResult({
       expected={expected}
       content={message.content}
       truncated={message.contentTruncated}
-      receipt={{ messageId: message.id, original, createdAt: message.createdAt, group }}
+      receipt={{ original, createdAt: message.createdAt, group }}
       onOpenTask={onOpenTask}
       readOnly={readOnly}
     />

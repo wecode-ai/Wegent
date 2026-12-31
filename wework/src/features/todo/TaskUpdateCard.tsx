@@ -11,7 +11,6 @@ import { ActionMenu, type ActionMenuItem } from '@/components/common/ActionMenu'
 import { useTranslation } from '@/hooks/useTranslation'
 
 type Props = {
-  messageId: string
   title: string
   summary: string
   status: string
@@ -92,7 +91,6 @@ export function PreviousUpdates({ group }: Pick<Props, 'group'>) {
 const width = 'w-full max-w-[31rem] min-w-0'
 
 export function TaskUpdateCard({
-  messageId,
   title,
   summary,
   status,
@@ -104,15 +102,13 @@ export function TaskUpdateCard({
   children,
 }: Props) {
   const { t } = useTranslation('common')
-  const [expanded, setExpanded] = useState(false)
   const time = <Timestamp at={createdAt} />
   const history = <PreviousUpdates group={group} />
   if (!group.latest) {
     return (
-      <CollapsibleRoot open={expanded} onOpenChange={setExpanded} className={width}>
+      <CollapsibleRoot className={width}>
         <CollapsibleTrigger
           className="cursor-pointer text-text-secondary hover:text-text-primary"
-          data-message-id={expanded ? undefined : messageId}
           data-testid="stand-in-handoff-details"
         >
           <span className="max-w-[40%] truncate font-medium text-text-primary" title={title}>
@@ -161,9 +157,8 @@ export function TaskUpdateCard({
           />
         )}
       </div>
-      <CollapsibleRoot open={expanded} onOpenChange={setExpanded}>
+      <CollapsibleRoot>
         <CollapsibleTrigger
-          data-message-id={expanded ? undefined : messageId}
           data-testid="stand-in-handoff-details"
           className="cursor-pointer flex-row-reverse justify-end text-text-secondary [&>.collapsible-chevron]:h-3.5 [&>.collapsible-chevron]:w-3.5"
         >

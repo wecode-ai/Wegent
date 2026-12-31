@@ -687,13 +687,64 @@ export const MessageList = memo(function MessageList({
         const nextRow = visibleMessages[index + 1]
         const nextResult = nextRow && activities?.result(nextRow)
         const nextMessage = nextResult ? transcript[nextResult.start] : nextRow
-        const renderArticle = (message: WorkbenchMessage) => {
+        const rowResult = searchMessageId === message.id ? undefined : activities?.result(message)
+        // Presentation can replace the body, never the scroll and selection anchor.
+        const renderArticle = (message: WorkbenchMessage, result?: typeof rowResult): ReactNode => {
           const failedClaudeEdit = isFailedClaudeEdit(message)
           const isHistoricalTurn = Boolean(
             message.turnId && latestNativeTurnId && message.turnId !== latestNativeTurnId
           )
           const isActiveTurn =
             message.role === 'assistant' && message.status === 'streaming' && !isHistoricalTurn
+          const original = (
+            <MessageListMessage
+              message={message}
+              runtimeTurn={
+                message.turnId && lastAssistantMessageIdByTurn(message.turnId) === message.id
+                  ? runtimeTurnsById.get(message.turnId)
+                  : undefined
+              }
+              forceExpanded={searchMessageId === message.id}
+              // Waiting for the next assistant must not keep a completed turn's process open.
+              isActiveTurn={isActiveTurn}
+              isHistoricalTurn={isHistoricalTurn}
+              userMessageServices={userMessageServices}
+              renderVisualization={renderVisualization}
+              showProcessingStatus={showProcessingStatus}
+              conversationKey={conversationKey}
+              devices={devices}
+              replyQuestions={replyQuestionsByMessageId.get(message.id)}
+              editable={message.id === editableLastUserMessageId}
+              editing={message.id === activeEditingMessageId}
+              editSubmitting={message.id === activeSubmittingEditMessageId}
+              setEditingMessageId={setEditingMessageId}
+              setSubmittingEditMessageId={setSubmittingEditMessageId}
+              onBeforeUserMessageToggle={onBeforeUserMessageToggle}
+              onOpenWorkspaceFile={onOpenWorkspaceFile}
+              onOpenLocalSkillFile={onOpenLocalSkillFile}
+              onEditLastUserMessage={onEditLastUserMessage}
+              onContinueInNewConversation={onContinueInNewConversation}
+              onRetryFailedMessage={
+                failedClaudeEdit
+                  ? !nextMessage && editableLastUserMessageId
+                    ? () => setEditingMessageId(editableLastUserMessageId)
+                    : undefined
+                  : onRetryFailedMessage
+              }
+              onSwitchModelForFailedMessage={onSwitchModelForFailedMessage}
+              onLoadFileChangesDiff={onLoadFileChangesDiff}
+              onRevertFileChanges={onRevertFileChanges}
+              onOpenFileChangesReview={onOpenFileChangesReview}
+              fileChangesDiffPreviewDisabledSubtaskId={fileChangesDiffPreviewDisabledSubtaskId}
+              onRequestUserInputSubmit={onRequestUserInputSubmit}
+              onRequestUserInputIgnore={onRequestUserInputIgnore}
+              onOpenAssistantPlan={onOpenAssistantPlan}
+              onOpenSubagent={onOpenSubagent}
+              hideRequestUserInputBlocks={hideRequestUserInputBlocks}
+              hiddenRequestUserInputIds={hiddenRequestUserInputIds}
+              onForkMessage={onForkMessage}
+            />
+          )
           return (
             <article
               className={cn(
@@ -717,71 +768,23 @@ export const MessageList = memo(function MessageList({
               data-message-role={message.role}
               data-testid={`message-${message.role}`}
             >
-              <MessageListMessage
-                message={message}
-                runtimeTurn={
-                  message.turnId && lastAssistantMessageIdByTurn(message.turnId) === message.id
-                    ? runtimeTurnsById.get(message.turnId)
-                    : undefined
-                }
-                forceExpanded={searchMessageId === message.id}
-                // Waiting for the next assistant must not keep a completed turn's process open.
-                isActiveTurn={isActiveTurn}
-                isHistoricalTurn={isHistoricalTurn}
-                userMessageServices={userMessageServices}
-                renderVisualization={renderVisualization}
-                showProcessingStatus={showProcessingStatus}
-                conversationKey={conversationKey}
-                devices={devices}
-                replyQuestions={replyQuestionsByMessageId.get(message.id)}
-                editable={message.id === editableLastUserMessageId}
-                editing={message.id === activeEditingMessageId}
-                editSubmitting={message.id === activeSubmittingEditMessageId}
-                setEditingMessageId={setEditingMessageId}
-                setSubmittingEditMessageId={setSubmittingEditMessageId}
-                onBeforeUserMessageToggle={onBeforeUserMessageToggle}
-                onOpenWorkspaceFile={onOpenWorkspaceFile}
-                onOpenLocalSkillFile={onOpenLocalSkillFile}
-                onEditLastUserMessage={onEditLastUserMessage}
-                onContinueInNewConversation={onContinueInNewConversation}
-                onRetryFailedMessage={
-                  failedClaudeEdit
-                    ? !nextMessage && editableLastUserMessageId
-                      ? () => setEditingMessageId(editableLastUserMessageId)
-                      : undefined
-                    : onRetryFailedMessage
-                }
-                onSwitchModelForFailedMessage={onSwitchModelForFailedMessage}
-                onLoadFileChangesDiff={onLoadFileChangesDiff}
-                onRevertFileChanges={onRevertFileChanges}
-                onOpenFileChangesReview={onOpenFileChangesReview}
-                fileChangesDiffPreviewDisabledSubtaskId={fileChangesDiffPreviewDisabledSubtaskId}
-                onRequestUserInputSubmit={onRequestUserInputSubmit}
-                onRequestUserInputIgnore={onRequestUserInputIgnore}
-                onOpenAssistantPlan={onOpenAssistantPlan}
-                onOpenSubagent={onOpenSubagent}
-                hideRequestUserInputBlocks={hideRequestUserInputBlocks}
-                hiddenRequestUserInputIds={hiddenRequestUserInputIds}
-                onForkMessage={onForkMessage}
-              />
+              {result && renderActivityResult
+                ? renderActivityResult(message, result.trigger, original, {
+                    latest: result.latest,
+                    previousCount: result.end - result.start,
+                    previous: offset => {
+                      const prior = transcript[result.start + offset]
+                      return { message: prior, article: renderArticle(prior) }
+                    },
+                  })
+                : original}
             </article>
           )
         }
-        const article = renderArticle(message)
-        const result = searchMessageId !== message.id && activities?.result(message)
         const searchableArticle = (
           <MarkdownWindowingDisabledContext.Provider value={searchMessageId === message.id}>
             {index === 0 && itemAnchor === -1 && timelineItem?.content}
-            {result && renderActivityResult
-              ? renderActivityResult(message, result.trigger, article, {
-                  latest: result.latest,
-                  previousCount: result.end - result.start,
-                  previous: offset => {
-                    const prior = transcript[result.start + offset]
-                    return { message: prior, article: renderArticle(prior) }
-                  },
-                })
-              : article}
+            {renderArticle(message, rowResult)}
             {index === itemAnchor && timelineItem?.content}
           </MarkdownWindowingDisabledContext.Provider>
         )

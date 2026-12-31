@@ -299,7 +299,7 @@ it('preserves the native history origin through transcript projection while hidi
   expect(projected.content).toBe(nativeSnapshot.content)
 
   // Only the final response of a host-only turn can act on its recorded work.
-  const list = (messages: WorkbenchMessage[], searchMessageId?: string) => (
+  const list = (messages: WorkbenchMessage[], searchMessageId?: string, expanded = true) => (
     <MarkdownServicesProvider value={browserMarkdownServices}>
       <ToolInteractionServicesProvider value={{}}>
         <MessageList
@@ -313,11 +313,12 @@ it('preserves the native history origin through transcript projection while hidi
               data-previous={group.previousCount}
               data-latest={group.latest}
             >
-              {Array.from({ length: group.previousCount }, (_, index) => {
-                const prior = group.previous(index)
-                return <div key={prior.message.id}>{prior.article}</div>
-              })}
-              {original}
+              {expanded &&
+                Array.from({ length: group.previousCount }, (_, index) => {
+                  const prior = group.previous(index)
+                  return <div key={prior.message.id}>{prior.article}</div>
+                })}
+              {expanded ? original : result.content}
             </section>
           )}
         />
@@ -376,9 +377,18 @@ it('preserves the native history origin through transcript projection while hidi
   render(list(consecutive))
   expect(cards()).toEqual([['revised', 1, true]])
   const finished = appendHistory(consecutive, update('finished'))
+  // The visible result remains the same navigable message while its body changes.
+  render(list(finished, undefined, false))
+  const anchor = container.querySelector('article[data-message-id="finished"]')
+  expect(anchor?.getAttribute('data-message-role')).toBe('assistant')
+  expect(anchor?.getAttribute('data-testid')).toBe('message-assistant')
+  expect(anchor?.textContent).toContain('finished')
+  expect(articles()).toEqual(['finished'])
   render(list(finished))
   expect(cards()).toEqual([['finished', 2, true]])
-  expect(articles()).toEqual(['draft', 'revised', 'finished'])
+  expect(container.querySelector('article[data-message-id="finished"]')).toBe(anchor)
+  expect(articles()).toEqual(['finished', 'draft', 'revised'])
+  expect(anchor?.textContent).toMatch(/draft.*revised.*finished/s)
   render(list(finished, 'draft'))
   const match = container.querySelector('article[data-message-id="draft"]')
   expect(match?.textContent).toContain('draft')
