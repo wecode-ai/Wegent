@@ -93,6 +93,8 @@ executor injects the proxy URL into the Codex SDK environment as `HTTP_PROXY`, `
 
 After the user enables personal configuration, executor heartbeat reports whether `auth.json` exists in its Codex Home. When Backend sees an online device missing that file, and the user's preferences enable Codex personal configuration with saved auth content, Backend schedules the sync asynchronously.
 
+When a MySQL replica is configured, the worker first checks it for an active Codex configuration for the user. A miss ends the current attempt. Replication lag can delay a new configuration until a later heartbeat. On a hit, an error, or a 150 ms timeout, the worker reads the opt-in and credential from the same primary snapshot so replica lag cannot restore a revoked or rotated credential. Without a replica, the worker reads the primary directly.
+
 Heartbeat only reports status; it does not read or write the file. The sync path uses a separate Local Device Command RPC: Backend calls the whitelisted `sync_runtime_auth_file` command and passes auth content through environment variables so the command line logs do not contain auth data. Session startup only injects the personal-configuration state; it no longer decrypts or sends the auth file.
 
 Device write rules:
