@@ -59,7 +59,7 @@ export function useRuntimeWorkLists({
   }, [])
 
   const commitDeviceWork = useCallback(
-    async (deviceId: string, nextWork: RuntimeWorkListResponse) => {
+    async (deviceId: string, nextWork: RuntimeWorkListResponse, version?: number) => {
       workByDeviceRef.current = { ...workByDeviceRef.current, [deviceId]: nextWork }
       if (allDevicesSelectedRef.current) {
         const merged = mergeRuntimeWorkForDevices(
@@ -68,12 +68,12 @@ export function useRuntimeWorkLists({
         )
         workRef.current = merged
         setWork(merged)
-        if (lifecycle.syncWork(merged)) publishTaskLifecycle()
+        if (lifecycle.syncWork(nextWork, version)) publishTaskLifecycle()
         setLoading(false)
       } else if (selectedDeviceIdRef.current === deviceId) {
         workRef.current = nextWork
         setWork(nextWork)
-        if (lifecycle.syncWork(nextWork)) publishTaskLifecycle()
+        if (lifecycle.syncWork(nextWork, version)) publishTaskLifecycle()
       }
       void persistCache().catch(cause =>
         recordMobileDiagnosticFailure('Failed to cache device work', cause)
@@ -94,6 +94,7 @@ export function useRuntimeWorkLists({
       const deviceName = devicesRef.current.find(device => device.device_id === deviceId)?.name
       if (selectedDeviceIdRef.current === deviceId) setLoading(!workByDeviceRef.current[deviceId])
       try {
+        const version = lifecycle.workVersion()
         const nextWork = await stream.listWork(deviceId, deviceName)
         if (
           workRequestRevisionRef.current.get(deviceId) !== revision ||
@@ -103,7 +104,7 @@ export function useRuntimeWorkLists({
           return nextWork
         }
         diagnostic.step('commit-work-snapshot')
-        await commitDeviceWork(deviceId, nextWork)
+        await commitDeviceWork(deviceId, nextWork, version)
         clearFailure(`work:${deviceId}`)
         diagnostic.complete({ totalTasks: nextWork.totalTasks })
         return nextWork
@@ -131,7 +132,7 @@ export function useRuntimeWorkLists({
           setLoading(false)
       }
     },
-    [commitDeviceWork, nextWorkRevision, stream, local, reportFailure, clearFailure]
+    [lifecycle, commitDeviceWork, nextWorkRevision, stream, local, reportFailure, clearFailure]
   )
 
   const reloadAllWork = useCallback(

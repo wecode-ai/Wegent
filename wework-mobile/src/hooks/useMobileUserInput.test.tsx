@@ -38,6 +38,10 @@ describe('mobile user-input delivery matches PC cloud-device routing', () => {
         dispatch(address, action)
         return true
       },
+      confirmIdle: async () => {
+        running = false
+        return true
+      },
       readTurn: () => ({ running }),
       modelSelection: { modelName: 'gpt-6', modelType: 'public', options: {} },
       captureTurnStart: address => () => onTurnStarted(address),
@@ -113,6 +117,16 @@ describe('mobile user-input delivery matches PC cloud-device routing', () => {
         )
     }
   )
+
+  it('sends once after an explicit ended-turn rejection and idle confirmation', async () => {
+    payload.delivery = 'async'
+    api.guideTask.mockResolvedValueOnce({ accepted: false, code: 'no_active_turn' })
+    await expect(
+      hook.respondToUserInput(userInputResponse(payload, { choice: 'One' }))
+    ).resolves.toBe(true)
+    expect(api.sendMessage).toHaveBeenCalledTimes(1)
+    expect(pendingMobileUserInput(messages).size).toBe(0)
+  })
 
   it('retains failed answers for an explicit retry', async () => {
     const response = userInputResponse(payload, { choice: 'One' })
