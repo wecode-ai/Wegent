@@ -30,7 +30,12 @@ import {
   DEFAULT_STEP_TIMEOUT_MS,
   selectE2EModel,
 } from '../modules/shared.mjs'
-import { waitForTerminalOutput } from '../modules/terminal-compatibility-flows.mjs'
+import {
+  ACTIVE_LOCAL_TERMINAL as TERMINAL,
+  BOTTOM_PANEL,
+  closeActiveTerminalTab,
+  waitForTerminalOutput,
+} from '../modules/terminal-compatibility-flows.mjs'
 import { waitForValue } from '../modules/wait.mjs'
 import {
   assertProjectRunningStatus,
@@ -44,8 +49,6 @@ const ACTIVE_WORKBENCH_SELECTOR =
   '[data-testid="desktop-workbench-main"][data-active-workbench-pane="true"]'
 const ACTIVE_WORKSPACE_TAB_SELECTOR = '[data-workspace-tab-content][aria-hidden="false"]'
 const COMPOSER_SELECTOR = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="chat-message-input"][contenteditable="true"]`
-const BOTTOM_PANEL = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="bottom-workspace-panel"]`
-const TERMINAL = `${BOTTOM_PANEL} [data-testid="embedded-local-terminal"]:not([hidden])`
 const SHELL_PID = process.platform === 'win32' ? '$PID' : '$$'
 const PROMPTS = {
   first: 'QUEUE_1_RUNNING_WEWORK_DESKTOP_E2E',
@@ -130,11 +133,8 @@ async function verifyQueuedTerminal(control, { sessionId, pid }, worktreePath) {
     expected,
     'A new terminal did not start in the prepared Worktree'
   )
-  const close = `${BOTTOM_PANEL} [aria-selected="true"] [data-testid="close-bottom-workspace-tab-button"]`
-  await control.command('click', close)
-  await control.command('waitFor', original, { visible: true })
-  await control.command('click', close)
-  await control.command('waitFor', `${BOTTOM_PANEL}[aria-hidden="true"]`)
+  await closeActiveTerminalTab(control, original)
+  await closeActiveTerminalTab(control)
 }
 
 async function sendNewTask(
