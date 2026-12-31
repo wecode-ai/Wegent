@@ -77,7 +77,7 @@ impl<'a> Targets<'a> {
         // Refresh online status and consent immediately before each sequential RPC.
         let route = online_route(&app, self.owner, identity.clone())
             .await
-            .map_err(|failure| rpc_error(*failure))?;
+            .map_err(|failure| route_error(method, *failure))?;
         call_routed(
             &app,
             self.owner,
@@ -117,6 +117,21 @@ impl<'a> Targets<'a> {
             .rpc(identity, method, payload(address, cleanup))
             .await?;
         Ok(response(address, &reply))
+    }
+}
+
+fn route_error(method: &str, failure: CallFailure) -> Error {
+    match failure {
+        CallFailure::Rpc(error)
+            if method == DELETE
+                && matches!(
+                    error.code.as_str(),
+                    "device_offline" | "runtime_route_missing"
+                ) =>
+        {
+            Error::detail(StatusCode::SERVICE_UNAVAILABLE, error.message)
+        }
+        other => rpc_error(other),
     }
 }
 
@@ -283,6 +298,24 @@ async fn dispatch_deletes<'a, F: Future<Output = Result<Value, Error>>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn single_delete_distinguishes_unavailable_routes_from_rpc_failures() {
+        for code in ["device_offline", "runtime_route_missing"] {
+            let failure = || {
+                CallFailure::Rpc(crate::RuntimeRpcError {
+                    code: code.into(),
+                    message: "Device unavailable".into(),
+                    retryable: Some(true),
+                    details: None,
+                })
+            };
+            let error = route_error(DELETE, failure());
+            assert_eq!(error.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(error.body_json(), json!({"detail":"Device unavailable"}));
+            assert_eq!(rpc_error(failure()).status(), StatusCode::BAD_GATEWAY);
+        }
+    }
 
     #[test]
     fn task_aliases_keep_only_the_team_and_archive_cleanup() {
