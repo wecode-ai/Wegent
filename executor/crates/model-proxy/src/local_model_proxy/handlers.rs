@@ -56,7 +56,7 @@ pub(super) async fn handle_harness_messages(
     body: Bytes,
 ) -> Result<Response, HttpError> {
     let upstream = registered_harness_upstream(&token)?;
-    forward_harness_messages(&upstream, headers, body).await
+    forward_harness_messages(&upstream, None, headers, body).await
 }
 
 pub(super) fn registered_harness_upstream(
@@ -109,6 +109,7 @@ pub(super) async fn forward_harness_chat(
 
 pub(super) async fn forward_harness_messages(
     upstream: &LocalModelProxyUpstream,
+    turn_client: Option<&reqwest::Client>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, HttpError> {
@@ -127,7 +128,10 @@ pub(super) async fn forward_harness_messages(
             ("body_bytes", request_body.len().to_string()),
         ],
     );
-    let client = proxy_client(upstream.proxy_url.as_deref())?;
+    let client = match turn_client {
+        Some(client) => client.clone(),
+        None => proxy_client(upstream.proxy_url.as_deref())?,
+    };
     let upstream_response = send_upstream_request_with_rate_limit_retry(
         &client,
         upstream,
@@ -292,6 +296,7 @@ pub(super) fn bound_thread_token(
 #[cfg(any(test, feature = "test-support"))]
 pub fn thread_has_bound_route(thread_id: &str) -> bool {
     bound_thread_token(Some(&RequestThreadIdentity {
+        member_model: None,
         thread_id: thread_id.to_owned(),
         turn_id: None,
         parent_thread_id: None,
@@ -364,13 +369,14 @@ pub(super) fn token_route_token(
 
 pub(super) struct AuthorizedRequest {
     pub upstream: LocalModelProxyUpstream,
-    gateway_credentials: Option<GatewayCredentials>,
+    pub(super) member: bool,
+    pub(super) gateway_credentials: Option<GatewayCredentials>,
     pub history: std::sync::Arc<history::CodexToolHistory>,
     pub model_routing: ModelRequestRouting,
-    vision_sidecar: Option<VisionSidecarUpstream>,
-    foreign_history_keys: HashSet<String>,
-    text_only: bool,
-    require_text_only: bool,
+    pub(super) vision_sidecar: Option<VisionSidecarUpstream>,
+    pub(super) foreign_history_keys: HashSet<String>,
+    pub(super) text_only: bool,
+    pub(super) require_text_only: bool,
 }
 
 pub(super) fn authorize_request(
@@ -396,9 +402,14 @@ pub(super) fn authorize_request(
             detail: "inactive model gateway route".to_owned(),
         });
     }
+    let member = route.member_request(identity)?;
     authorize_task_thread(route, identity)?;
     route.last_used = Instant::now();
+    if let Some(request) = member {
+        return Ok(request);
+    }
     Ok(AuthorizedRequest {
+        member: false,
         upstream: route.upstream.clone(),
         gateway_credentials: route.gateway_credentials.clone(),
         vision_sidecar: route.vision_sidecar.clone(),
@@ -418,35 +429,22 @@ impl AuthorizedRequest {
         forked: bool,
     ) -> Result<request_policy::PreparedRequest, HttpError> {
         log_stale_requested_model(&self.upstream, body);
-        let text_only_body = || {
+        let sanitized;
+        let body = if self.require_text_only
+            || (self.text_only && self.upstream.codex_request_mode != CodexRequestMode::Passthrough)
+        {
             let responses_lite = self.upstream.api_format == "openai-responses"
                 && headers
                     .get(RESPONSES_LITE_HEADER)
                     .is_some_and(|value| value == "true");
-            text_only_request(body, responses_lite)
-        };
-        let body = if self.require_text_only {
-            std::borrow::Cow::Owned(text_only_body()?)
-        } else if self.upstream.codex_request_mode == CodexRequestMode::Passthrough {
-            std::borrow::Cow::Borrowed(body)
+            sanitized = text_only_request(body, responses_lite)?;
+            &sanitized[..]
         } else {
-            let text_only;
-            let body = if self.text_only {
-                text_only = text_only_body()?;
-                &text_only[..]
-            } else {
-                body
-            };
-            std::borrow::Cow::Owned(progressive_tools::prepare(body).map_err(|error| {
-                HttpError {
-                    status: StatusCode::BAD_REQUEST,
-                    detail: format!("Invalid native Code Mode request: {error}"),
-                }
-            })?)
+            body
         };
         request_policy::prepare(
             &self.upstream,
-            &body,
+            body,
             self.vision_sidecar
                 .as_ref()
                 .map(|sidecar| (sidecar, self.gateway_credentials.as_ref())),
@@ -479,6 +477,7 @@ pub(super) async fn handle_for_token(
         .prepare(&body, &headers, forked_from_thread_id.is_some())
         .await?;
     let AuthorizedRequest {
+        member,
         upstream,
         gateway_credentials,
         history,
@@ -592,7 +591,7 @@ pub(super) async fn handle_for_token(
     .await?;
     let status = upstream_response.status();
     let upstream_headers = upstream_response.headers().clone();
-    if status.is_success() {
+    if status.is_success() && !member {
         commit_model_request(&token, &model_routing, &foreign_history_keys);
     }
     log_executor_event(

@@ -565,6 +565,64 @@ fn plugin_payload(packages: &CountedPackages) -> Value {
 }
 
 #[tokio::test]
+async fn versioned_sync_identifies_invalid_metadata_without_exposing_local_data() {
+    for source in [
+        "Codex plugin manifest",
+        "MCP configuration",
+        "Codex marketplace",
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let store = store(root.path())
+            .with_codex_only_plugins()
+            .with_managed_mcp_python(Some(root.path().join("python")));
+        let mut packages = counted("v1");
+        let invalid = "!private-content";
+        let marketplace = store
+            .codex_marketplace_dir("wegent")
+            .join(".agents/plugins/marketplace.json");
+        match source {
+            "Codex plugin manifest" => {
+                packages.package.plugin = archive(&[(CODEX_PLUGIN_MANIFEST_PATH, invalid)])
+            }
+            "MCP configuration" => {
+                packages.package.plugin = archive(&[
+                    (
+                        CODEX_PLUGIN_MANIFEST_PATH,
+                        r#"{"name":"demo","version":"1.0","mcpServers":"private-file.json"}"#,
+                    ),
+                    ("private-file.json", invalid),
+                ])
+            }
+            _ => {
+                fs::create_dir_all(marketplace.parent().unwrap()).unwrap();
+                fs::write(&marketplace, invalid).unwrap();
+            }
+        }
+        let mut payload = plugin_payload(&packages);
+        payload["scope"] = json!("plugins");
+        payload["plugin_sync"] = json!({"version":2, "generation":1, "complete":true});
+        let handler = CapabilitySyncHandler::with_package_provider(
+            "",
+            store,
+            packages,
+            Arc::new(crate::NoRunningSessions),
+        );
+        let result = handler.apply_sync(payload).await.unwrap();
+        let failure = &result["plugins"][0];
+        assert_eq!(failure["stage"], "runtime_metadata");
+        assert_eq!(failure["error_code"], "PLUGIN_RUNTIME_METADATA_FAILED");
+        assert_eq!(failure["retryable"], false);
+        assert_eq!(
+            failure["error"],
+            format!("JSON error in {source}: expected value at line 1 column 1")
+        );
+        if source == "Codex marketplace" {
+            assert_eq!(fs::read_to_string(marketplace).unwrap(), invalid);
+        }
+    }
+}
+
+#[tokio::test]
 async fn verified_cached_plugin_skips_download_and_preserves_metadata() {
     let root = tempfile::tempdir().unwrap();
     let store = store(root.path());

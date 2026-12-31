@@ -6,7 +6,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import {
   CHECKPOINT_RESOURCES,
-  CHECKPOINT_RESOURCE_BUDGETS,
   SCENARIO_ONLY_CHECKPOINTS,
   DESKTOP_CHECKPOINTS,
   MACOS_ONLY_CHECKPOINTS,
@@ -15,6 +14,7 @@ import {
   DESKTOP_CHECKPOINT_GROUPS,
   desktopCheckpointArgs,
   expandDesktopCheckpoints,
+  needsDesktopBackend,
 } from './checkpoints.mjs'
 import {
   isResourceExclusiveCheckpoint,
@@ -517,12 +517,24 @@ async function runParallelCheckpoints(checkpoints) {
       checkpoints,
       copyCodexFreeCheckpoints
     )
-    const prepareBackend =
+    const workerCount = Math.min(parallelCheckpointLimit(), checkpoints.length)
+    const scope = baseEnvironment.WEWORK_E2E_PARALLEL_SCOPE
+    const linuxCI =
       process.platform === 'linux' &&
       baseEnvironment.CI === 'true' &&
-      ['core', 'cloud'].includes(baseEnvironment.WEWORK_E2E_PARALLEL_SCOPE) &&
-      checkpoints.filter(checkpoint => CHECKPOINT_RESOURCE_BUDGETS.get(checkpoint) !== 'local')
-        .length > 1
+      ['core', 'cloud'].includes(scope)
+    let backendCount = 0
+    if (linuxCI) {
+      for (const checkpoint of checkpoints) {
+        if (needsDesktopBackend(checkpoint, scope)) backendCount++
+        if (backendCount === 2) break
+      }
+    }
+    const prepareBackend = backendCount > 1
+    // Unpacking the cold image while other Electron workers use SQLite can
+    // stall the entire runner. Share the pull with the other setup steps.
+    const prepareImage =
+      backendCount > 0 && workerCount > 1 && !baseEnvironment.WEWORK_E2E_LEGACY_ROOT
     const prepared = await Promise.allSettled([
       checkpoints.every(checkpoint => UPGRADE_DIAGNOSTIC_CHECKPOINTS.includes(checkpoint))
         ? null
@@ -535,6 +547,15 @@ async function runParallelCheckpoints(checkpoints) {
             environment: baseEnvironment,
             label: 'Shared Backend Python environment',
             logPath: join(sharedRuntimeDirectory, 'backend-python.log'),
+          })
+        : null,
+      prepareImage
+        ? runDesktopBuild({
+            command: 'bash',
+            args: ['../.github/scripts/start-e2e-legacy.sh', '--prepare-image'],
+            environment: baseEnvironment,
+            label: 'Shared Legacy backend image',
+            logPath: join(sharedRuntimeDirectory, 'backend-image.log'),
           })
         : null,
     ])
@@ -550,7 +571,6 @@ async function runParallelCheckpoints(checkpoints) {
     }
     const failures = []
     const activeCheckpoints = new Set()
-    const workerCount = Math.min(parallelCheckpointLimit(), checkpoints.length)
     const logActivity = (event, checkpoint) => {
       console.log(
         `[desktop-e2e-schedule] ${JSON.stringify({

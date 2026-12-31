@@ -8,7 +8,7 @@ use crate::{
 };
 use brz_http_server::{Body, Response};
 use sha2::{Digest, Sha256};
-use wegent_storage::{minio_client, plugin_package::plugin_storage_config};
+use wegent_storage::plugin_package::Storage;
 
 pub(super) fn validate(bytes: &[u8], size: i64, digest: &str) -> Result<(), FastApiError> {
     if bytes.len() as i64 != size {
@@ -18,28 +18,6 @@ pub(super) fn validate(bytes: &[u8], size: i64, digest: &str) -> Result<(), Fast
         return Err(invalid("Uploaded package checksum mismatch"));
     }
     Ok(())
-}
-
-/// Staging objects are replaceable. Only the final release uses an immutable PUT.
-async fn stage(key: &str, bytes: &[u8]) -> Result<(), FastApiError> {
-    let mut config = plugin_storage_config();
-    if config.endpoint.is_empty() || config.access_key.is_empty() || config.secret_key.is_empty() {
-        return Err(storage_error(()));
-    }
-    let secure = crate::config::env_or_dotenv("ATTACHMENT_S3_USE_SSL")
-        .is_none_or(|v| v.eq_ignore_ascii_case("true"));
-    config.endpoint = format!(
-        "{}://{}",
-        if secure { "https" } else { "http" },
-        config.host()
-    );
-    let http = minio_client::build_client().map_err(storage_error)?;
-    minio_client::ensure_or_create_bucket(&http, &config)
-        .await
-        .map_err(storage_error)?;
-    minio_client::put_object_with_content_type(&http, &config, key, bytes, "application/zip")
-        .await
-        .map_err(storage_error)
 }
 
 #[brz_http_server::put("/api/plugins/submissions/:submission_id/artifact",access=public)]
@@ -75,7 +53,11 @@ async fn upload_plugin_artifact(
             }
             let release = release(tx, row.release_id).await?;
             validate(bytes, release.size_bytes, &release.sha256)?;
-            stage(&release.storage_key, bytes).await?;
+            Storage::new()
+                .map_err(storage_error)?
+                .put_staging(&release.storage_key, bytes)
+                .await
+                .map_err(storage_error)?;
             Ok(Completion::Commit(()))
         },
         FastApiError::unhandled,

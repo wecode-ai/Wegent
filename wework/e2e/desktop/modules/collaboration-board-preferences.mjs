@@ -123,6 +123,11 @@ export async function verifyBoardPreferenceIsolation(
   }
 ) {
   assert.equal(typeof restartDesktopApp, 'function', 'The process restart hook is missing')
+  const restartWithPreferences = async options => {
+    // Windows can terminate Electron while the latest localStorage write is still queued.
+    await control.command('flushRendererStorage', 'body')
+    await restartDesktopApp(options)
+  }
   const projectKey = `personal-board-isolation-${process.pid}`
   const path = join(executorHome, projectKey)
   const localProject = {
@@ -155,8 +160,7 @@ export async function verifyBoardPreferenceIsolation(
     await selectProjectForOwner(control, reader, localProject.name, uiTimeoutMs)
     await selectProjectForOwner(control, reader, null, uiTimeoutMs)
 
-    // This stops and starts Electron with the same user data directory, rather than reloading React.
-    await restartDesktopApp()
+    await restartWithPreferences()
     await assertProjectSelection(control, reader, null, uiTimeoutMs)
     await openProjectBoard(control, scoped, localProject)
     await assertProjectBoardGrouping(control, scoped, 'tag')
@@ -166,7 +170,7 @@ export async function verifyBoardPreferenceIsolation(
       '[desktop-e2e] PASS personal-board: preferences restored after Electron process restart'
     )
 
-    await switchAccount(control, restartDesktopApp, creatorToken, creator)
+    await switchAccount(control, restartWithPreferences, creatorToken, creator)
     const creatorProjectId = await selectProjectForOwner(
       control,
       creator,
@@ -183,7 +187,7 @@ export async function verifyBoardPreferenceIsolation(
     await selectProjectBoardGrouping(control, scoped, 'priority')
     await assertPreference(control, creator.id, 'local', localProject.id, 'priority')
 
-    await switchAccount(control, restartDesktopApp, readerToken, reader)
+    await switchAccount(control, restartWithPreferences, readerToken, reader)
     await assertProjectSelection(control, reader, null, uiTimeoutMs)
     assert.equal(
       await control.command('getLocalStorageItem', 'body', {

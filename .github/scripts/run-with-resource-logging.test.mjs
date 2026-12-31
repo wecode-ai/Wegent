@@ -428,18 +428,33 @@ test('executor browser failures retain only a bounded Chromium diagnostic', () =
       String.raw`
         const { channel } = require('node:diagnostics_channel')
         const { EventEmitter } = require('node:events')
-        const child = Object.assign(new EventEmitter(), {
-          spawnfile: '/private/bin/chrome-headless-shell', pid: 504, stderr: new EventEmitter()
-        })
-        channel('child_process').publish({ process: child })
-        child.emit('spawn')
+        function makeChild(pid) {
+          const child = Object.assign(new EventEmitter(), {
+            spawnfile: '/private/bin/chrome-headless-shell', pid, stderr: new EventEmitter()
+          })
+          channel('child_process').publish({ process: child })
+          child.emit('spawn')
+          return child
+        }
+        const child = makeChild(504)
         const write = text => child.stderr.emit('data', Buffer.from(text))
+        write('[516:516:1230/090048.1:FATAL:other.cc:1] secret\n')
         write('[504:510:1230/090048.1:INFO:CONSOLE:4] FATAL:secret.cc:9] secret\n')
         write('secret'.repeat(20000) + '\n[504:504:1230/090048.2:FAT')
         write('AL:base/threading/platform_thread_posix.cc:162] Check failed: secret')
         child.emit('exit', null, 'SIGTRAP')
         write(' https://private.invalid/?secret\n')
+        write('[504:504:1230/090048.3:FATAL:other.cc:2] secret\n')
+        write('[1230/090048.3:ERROR:secret.cc:2] secret\n')
+        write('[504:504:1230/090048.3:ERROR:secret.cc:2] secret\n')
+        const split = Buffer.from('x'.repeat(511) + '字\n')
+        child.stderr.emit('data', split.subarray(0, 512))
+        child.stderr.emit('data', split.subarray(512))
+        write('# Fatal error in secret\nReceived signal 5 secret\n')
+        write('[504:504:1230/090048.4:ERROR:../../base/file.cc(17)] Too many open files: secret')
         child.emit('close', null, 'SIGTRAP')
+        makeChild(505).emit('close', null, 'SIGTRAP')
+        makeChild(506).emit('close', 0, null)
       `,
     ],
     { encoding: 'utf8' }
@@ -447,5 +462,8 @@ test('executor browser failures retain only a bounded Chromium diagnostic', () =
   assert.equal(probe.status, 0, probe.stderr)
   assert.match(probe.stderr, /exit=null signal=SIGTRAP/)
   assert.match(probe.stderr, /chrome-headless-shell.*platform_thread_posix\.cc:162.*check-failed/)
-  assert.doesNotMatch(probe.stderr, /private|secret|https:/)
+  assert.match(probe.stderr, /error-marker origin=browser reason=file-limit/)
+  assert.match(probe.stderr, /"lines":11,"truncated":2,"v8Fatal":1,"signals":1/)
+  assert.match(probe.stderr, /505 no-fatal-marker error-marker none \{"bytes":0,"lines":0/)
+  assert.doesNotMatch(probe.stderr, /private|secret|https:|other\.cc|506 no-fatal-marker/)
 })

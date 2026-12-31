@@ -95,11 +95,12 @@ function createStandInDiscovery(
       const stopSource = source.subscribe(notify, [])
       if (!reader) return stopSource
       const revision = ++subscriptionRevision
-      const visit = (task: ReturnType<typeof store.getTask>) => {
+      const visit = (task: ReturnType<typeof store.getTask>, live = false) => {
         if (!task || visible.has(task.key) || !needsStandInLookup(task.task)) return
         source.discover([
           {
             key: task.key,
+            live,
             directIdentity: !!task.task && isStandInIdentityTask(task.task),
             address: task.address,
             signature: JSON.stringify([
@@ -117,7 +118,7 @@ function createStandInDiscovery(
         previousTasks = store.getSnapshot().tasks
         for (const key of keys) {
           const task = tasks.get(key)
-          if (task) visit(task)
+          if (task) visit(task, true)
           else source.remove(key)
         }
       })

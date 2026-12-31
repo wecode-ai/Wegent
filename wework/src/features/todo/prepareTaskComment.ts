@@ -1,7 +1,7 @@
 import { issueCommentBody } from '@wegent/collaboration'
 import type { Attachment } from '@/types/api'
 import type { CloudLoopItemAttachment } from '@/api/deliveries'
-import { prepareCloudAttachments } from '@/lib/cloud-attachments'
+import { createDeduplicatedCloudUploader, prepareCloudAttachments } from '@/lib/cloud-attachments'
 
 interface TaskCommentPreparation {
   local: boolean
@@ -16,25 +16,7 @@ export function createTaskCommentPreparer({
   uploadLocalAttachmentToCloud,
   persistFailedText,
 }: TaskCommentPreparation) {
-  const uploads = new Map<number, Promise<Attachment>>()
-  const upload = uploadLocalAttachmentToCloud
-    ? (attachment: Attachment): Promise<Attachment> => {
-        const cached = uploads.get(attachment.id)
-        if (cached) return cached
-        const pending = uploadLocalAttachmentToCloud(attachment).then(
-          uploaded => {
-            if (uploaded.id <= 0) uploads.delete(attachment.id)
-            return uploaded
-          },
-          cause => {
-            uploads.delete(attachment.id)
-            throw cause
-          }
-        )
-        uploads.set(attachment.id, pending)
-        return pending
-      }
-    : undefined
+  const upload = createDeduplicatedCloudUploader(uploadLocalAttachmentToCloud)
 
   return async (
     text: string,

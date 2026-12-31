@@ -1,3 +1,4 @@
+import { recordComponentRenderDiagnostic } from '@wegent/collaboration/conversation/conversationDiagnostics'
 import {
   memo,
   useCallback,
@@ -56,6 +57,7 @@ export const BufferedChatInput = memo(function BufferedChatInput({
   onCompositionEnd: onParentCompositionEnd,
   ...props
 }: BufferedChatInputProps) {
+  recordComponentRenderDiagnostic('buffered-chat-input')
   const scopeKey = draftScope ?? props.projectChat?.scopeKey
   const input = useMemo(
     () => ({

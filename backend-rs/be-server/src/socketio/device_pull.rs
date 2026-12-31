@@ -455,9 +455,8 @@ struct KindsJsonRow {
     kinds_json: Value,
 }
 
-/// `save_catalog`: refresh the device row under `FOR UPDATE`, then persist the
-/// normalized report only when it changed. The source session's read and
-/// locking refresh share one transaction.
+/// Resolve on the primary: replica lag could hide a changed report or revocation.
+/// An identical report needs no write. Claims independently recheck authority.
 async fn save_catalog(
     mysql: &MysqlService,
     command: &PullCommand<'_>,
@@ -466,19 +465,20 @@ async fn save_catalog(
     mysql
         .with_transaction(async |transaction| {
             let mut transaction = transaction;
-            let Some((device,_)) =
-                session_runner(&mut transaction, command)
-                    .await?
-            else {
+            let Some((device, _)) = session_runner(&mut transaction, command).await? else {
                 return Ok(CatalogOutcome::NotAuthorized);
             };
+            if device.json["spec"].get("runnerCatalog") == Some(normalized) {
+                return Ok(CatalogOutcome::Saved);
+            }
+            // Merge only into the locked current row to preserve concurrent heartbeats.
             let refreshed: Option<KindsJsonRow> = transaction
                 .fetch_optional(
                     "SELECT kinds.json \
                      FROM kinds \
                      WHERE kinds.id = ? AND kinds.user_id=? AND kinds.kind='Device' AND kinds.is_active=TRUE \
                      AND (kinds.namespace='default' OR BINARY JSON_UNQUOTE(JSON_EXTRACT(kinds.json,'$.spec.runtimeInstanceId'))=BINARY ?) FOR UPDATE",
-                    (device.id,command.owner_user_id,command.runtime_instance_id),
+                    (device.id, command.owner_user_id, command.runtime_instance_id),
                 )
                 .await?;
             let Some(refreshed) = refreshed else {
@@ -488,21 +488,21 @@ async fn save_catalog(
                 Value::Object(values) => values,
                 _ => Map::new(),
             };
-            let mut spec = match payload.get("spec") {
-                Some(Value::Object(values)) => values.clone(),
+            let mut spec = match payload.remove("spec") {
+                Some(Value::Object(values)) => values,
                 _ => Map::new(),
             };
-            let changed = spec.get("runnerCatalog") != Some(normalized);
+            if spec.get("runnerCatalog") == Some(normalized) {
+                return Ok(CatalogOutcome::Saved);
+            }
             spec.insert("runnerCatalog".to_owned(), normalized.clone());
             payload.insert("spec".to_owned(), Value::Object(spec));
-            if changed {
-                transaction
-                    .execute(
-                        "UPDATE kinds SET json=? WHERE kinds.id=?",
-                        (Value::Object(payload).to_string(), device.id),
-                    )
-                    .await?;
-            }
+            transaction
+                .execute(
+                    "UPDATE kinds SET json=? WHERE kinds.id=?",
+                    (Value::Object(payload).to_string(), device.id),
+                )
+                .await?;
             Ok(CatalogOutcome::Saved)
         })
         .await
@@ -620,6 +620,9 @@ async fn release_lock(optional_redis: Option<&RedisService>, key: &str, token: &
 }
 
 #[cfg(test)]
+pub(crate) use tests::verify_catalog_during_heartbeat;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::socketio::session::DeviceSessionState;
@@ -644,6 +647,52 @@ mod tests {
         state.execution_target_id = Some("app-record-271206".into());
         state.registered = true;
         state
+    }
+
+    pub(crate) async fn verify_catalog_during_heartbeat(mysql: MysqlService) {
+        mysql
+            .execute(
+                "CREATE TABLE kinds (id BIGINT PRIMARY KEY, user_id INT, name TEXT,
+                kind VARCHAR(50), namespace VARCHAR(64), is_active BOOL, json JSON) ENGINE=InnoDB",
+                (),
+            )
+            .await
+            .unwrap();
+        mysql
+            .execute(
+                "INSERT INTO kinds VALUES (271206,167,'local-device','Device','default',
+                TRUE,JSON_OBJECT('spec',JSON_OBJECT('deviceType','app')))",
+                (),
+            )
+            .await
+            .unwrap();
+        let session = snapshot(registered(DeviceType::App));
+        let data = json!({});
+        let command = pull_command(&session, &data).unwrap();
+        let catalog = runner_catalog::normalize(&json!({"runtimes":["codex"]})).unwrap();
+        assert!(matches!(
+            save_catalog(&mysql, &command, &catalog).await.unwrap(),
+            CatalogOutcome::Saved
+        ));
+        mysql
+            .with_transaction(async |tx| {
+                tx.execute(
+                    "UPDATE kinds SET json=JSON_SET(json,'$.status',JSON_OBJECT('lastSeenAt',1))
+                     WHERE id=271206",
+                    (),
+                )
+                .await?;
+                let result = tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    save_catalog(&mysql, &command, &catalog),
+                )
+                .await
+                .expect("unchanged report waited for the heartbeat lock")?;
+                assert!(matches!(result, CatalogOutcome::Saved));
+                Ok(())
+            })
+            .await
+            .unwrap();
     }
 
     #[test]

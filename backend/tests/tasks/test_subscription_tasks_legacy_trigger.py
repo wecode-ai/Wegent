@@ -4,11 +4,13 @@
 
 """Regression tests for subscription_tasks with legacy invalid trigger config."""
 
+import ssl
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session
 
 from app.models.kind import Kind
@@ -17,8 +19,10 @@ from app.models.user import User
 from app.models.wiki import WikiGeneration, WikiGenerationStatus, WikiGenerationType
 from app.tasks.subscription_tasks import (
     SUBSCRIPTION_BATCH_SIZE,
+    _action,
     _cleanup_stale_running_executions,
     _disable_expired_subscription_if_needed,
+    _iter_active_wiki_batches,
     _recover_stale_pending_executions,
     check_due_subscriptions,
     check_due_subscriptions_sync,
@@ -395,24 +399,148 @@ def test_check_due_subscriptions_queries_active_subscriptions_in_pages():
     assert query.offset_called is False
 
 
-def test_disable_expired_subscription_commit_error_rolls_back_and_skips_item():
-    db = MagicMock()
-    db.commit.side_effect = RuntimeError("deadlock")
-    subscription = MagicMock()
-    subscription.id = 123
-    subscription.json = {"_internal": {"enabled": True}}
-    internal = {
-        "enabled": True,
-        "expires_at": datetime(2020, 1, 1, tzinfo=timezone.utc).isoformat(),
-    }
-
-    should_skip = _disable_expired_subscription_if_needed(
-        db=db,
-        subscription=subscription,
-        internal=internal,
-        now_utc=datetime(2026, 1, 1),
-        sync_label="",
+def _wiki_plan(index: int, enabled: bool = True) -> Kind:
+    return Kind(
+        id=index,
+        user_id=1,
+        name=f"plan-{index}",
+        namespace="default",
+        kind="Subscription",
+        is_active=True,
+        json={
+            "spec": {"codeWikiRef": {"id": 9}, "trigger": {"type": "interval"}},
+            "_internal": {
+                "enabled": enabled,
+                "trigger_type": "interval",
+                "next_execution_time": "2026-01-01T00:00:00",
+            },
+        },
     )
 
-    assert should_skip is True
-    db.rollback.assert_called_once()
+
+@pytest.mark.parametrize("count, queries", [(1, 1), (101, 2)])
+def test_wiki_pages_stop_on_short_page(
+    test_db: Session, monkeypatch: pytest.MonkeyPatch, count: int, queries: int
+) -> None:
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "DATABASE_SLAVE_URL", None)
+    test_db.add_all(_wiki_plan(i) for i in range(1, count + 1))
+    test_db.flush()
+    statements = []
+    connection = test_db.connection()
+    event.listen(
+        connection, "before_cursor_execute", lambda *args: statements.append(args[2])
+    )
+    ids = [
+        row.id
+        for batch in _iter_active_wiki_batches(test_db, datetime(2026, 1, 2))
+        for row in batch
+    ]
+    assert ids == list(range(1, count + 1))
+    assert len(statements) == queries
+
+
+@pytest.mark.parametrize(
+    "mode, verify_mode, check_hostname",
+    [
+        ("disabled", None, False),
+        ("preferred", ssl.CERT_NONE, False),
+        ("required", ssl.CERT_NONE, False),
+        ("verify_ca", ssl.CERT_REQUIRED, False),
+        ("verify_identity", ssl.CERT_REQUIRED, True),
+    ],
+)
+def test_wiki_replica_ssl_mode(monkeypatch, mode, verify_mode, check_hostname):
+    from pymysql.connections import Connection
+
+    from app.db.session import _replica_engine
+
+    class BeforeNetwork(Exception):
+        pass
+
+    def inspect_connection(connection, *args, **kwargs):
+        assert connection.db == "wiki"
+        assert connection.port == 3307
+        assert connection.ssl is (verify_mode is not None)
+        if connection.ssl:
+            assert connection.ctx.verify_mode == verify_mode
+            assert connection.ctx.check_hostname is check_hostname
+        if mode in {"required", "verify_ca", "verify_identity"}:
+            from pymysql.err import OperationalError
+
+            connection.server_capabilities = 0
+            with pytest.raises(OperationalError) as failure:
+                connection._request_authentication()
+            assert failure.value.args[0] == 2026
+        raise BeforeNetwork
+
+    monkeypatch.setattr(Connection, "connect", inspect_connection)
+    engine = _replica_engine(
+        f"mysql://reader@localhost:3307/wiki?charset=utf8mb4&ssl-mode={mode}"
+    )
+    try:
+        with pytest.raises(BeforeNetwork):
+            engine.connect()
+    finally:
+        engine.dispose()
+        _replica_engine.cache_clear()
+
+
+def test_wiki_replica_candidates_are_rechecked_together(
+    test_db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.core.config import settings
+    from app.db import session
+
+    engine = create_engine("sqlite://")
+    Kind.__table__.create(engine)
+    with Session(engine) as replica:
+        replica.add_all(
+            [_wiki_plan(1), _wiki_plan(2), _wiki_plan(3), _wiki_plan(4, False)]
+        )
+        replica.commit()
+    test_db.add_all([_wiki_plan(1), _wiki_plan(2, False), _wiki_plan(4)])
+    test_db.flush()
+    monkeypatch.setattr(settings, "DATABASE_SLAVE_URL", "sqlite://")
+    monkeypatch.setattr(session, "_replica_engine", lambda url: engine)
+    statements = []
+    event.listen(
+        test_db.connection(),
+        "before_cursor_execute",
+        lambda *args: statements.append(args[2]),
+    )
+    now = datetime(2026, 1, 2)
+
+    due = [
+        row.id
+        for batch in _iter_active_wiki_batches(test_db, now)
+        for row in batch
+        if _action(row, now) == "due"
+    ]
+    assert due == [1]
+    assert len(statements) == 1
+
+
+def test_disable_expired_subscription_commit_error_rolls_back_and_skips_item(
+    test_db: Session,
+) -> None:
+    subscription = _wiki_plan(123)
+    subscription.json["_internal"]["expires_at"] = "2020-01-01T00:00:00+00:00"
+    test_db.add(subscription)
+    test_db.commit()
+
+    with (
+        patch.object(test_db, "commit", side_effect=RuntimeError("deadlock")) as commit,
+        patch.object(test_db, "rollback", wraps=test_db.rollback) as rollback,
+    ):
+        _disable_expired_subscription_if_needed(
+            db=test_db,
+            plan_id=subscription.id,
+            now_utc=datetime(2026, 1, 1),
+            sync_label="",
+        )
+
+    commit.assert_called_once()
+    rollback.assert_called_once()
+    assert subscription.json["_internal"]["enabled"] is True

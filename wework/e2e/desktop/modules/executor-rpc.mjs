@@ -59,6 +59,19 @@ export async function requestExecutor(
   return payload.result
 }
 
+// A successful native read confirms that the shared app-server has finished initialization.
+// Each configuration write still has its own short deadline.
+export async function readCodexModelConfig(control, timeoutMs) {
+  const { config } = await requestExecutor(
+    control,
+    'runtime.codex.app_server.request',
+    { method: 'config/read', params: { includeLayers: false, cwd: null } },
+    timeoutMs
+  )
+  assert.ok(config, 'The native Codex app-server did not return its configuration')
+  return config
+}
+
 export async function writeCodexModelConfig(control, { provider, model }, timeoutMs) {
   for (const [keyPath, value] of [
     ['model_provider', provider],

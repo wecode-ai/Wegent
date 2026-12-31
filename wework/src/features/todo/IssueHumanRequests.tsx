@@ -22,7 +22,7 @@ import {
 } from '@wegent/collaboration/controls/SelectParts'
 import { normalizeSelectValue } from '@wegent/collaboration/controls/selectValue'
 import { RequestUserInputCard } from '@wegent/collaboration/conversation'
-import { useMemo, useState, useSyncExternalStore } from 'react'
+import { type RefObject, useMemo, useState, useSyncExternalStore } from 'react'
 
 export function IssueHumanRequests({
   services,
@@ -31,6 +31,7 @@ export function IssueHumanRequests({
   store,
   userId,
   members,
+  focusedQuestion,
 }: {
   services: WorkbenchServices
   projectId: string
@@ -38,6 +39,7 @@ export function IssueHumanRequests({
   store: 'local' | 'backend'
   userId?: string | number
   members: CollaborationMember[]
+  focusedQuestion?: { id: string; ref: RefObject<HTMLDivElement | null> }
 }) {
   const { t } = useTranslation('common')
   const interactions = useRuntimeInteractions()
@@ -145,6 +147,7 @@ export function IssueHumanRequests({
           return (
             <div
               key={request.id}
+              ref={focusedQuestion?.id === interaction.id ? focusedQuestion.ref : undefined}
               className="task-detail-human-request space-y-2"
               data-testid={`issue-human-request-${request.id}`}
             >

@@ -1,4 +1,5 @@
 {
+  "backendMode": "cloud-scope",
   "resourceBudget": {
     "mode": "observe",
     "mysqlStatements": { "expected": 4434, "max": 6651 },

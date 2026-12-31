@@ -3740,6 +3740,11 @@ button.collaboration-sidebar-action:hover,
   cursor: pointer;
 }
 
+/* Keep focused fields above the sticky actions, including when the buttons wrap. */
+.collaboration-group-settings-section :is(input, textarea, select, button, [tabindex]) {
+  scroll-margin-block-end: calc(var(--group-actions-height, 0px) + 4px);
+}
+
 .collaboration-group-save-actions {
   position: sticky;
   bottom: 0;
@@ -3773,7 +3778,7 @@ button.collaboration-sidebar-action:hover,
 
 .collaboration-resource-authorization select,
 .collaboration-resource-list select,
-.collaboration-resource-dialog input,
+.collaboration-resource-dialog input:not(:where([role='combobox'])),
 .collaboration-resource-dialog select {
   min-height: 36px;
   padding: 7px 10px;

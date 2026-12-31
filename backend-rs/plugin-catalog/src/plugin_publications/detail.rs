@@ -9,13 +9,14 @@ use super::{
 };
 use crate::{CatalogState, http_compat::FastApiError};
 use brz_http_server::{Query, StatusCode};
-use brz_mysql::{FromMysqlRow, Json, Mysql};
+use brz_mysql::{FromMysqlRow, Json, MysqlExecutor, MysqlRow, MysqlTransaction};
 use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use wegent_identity::flexible_auth::FlexibleUser;
-mod review;
+pub(super) mod review;
 use review::{Revision, revision};
+pub(super) use review::{safe_manifest, trim};
 
 #[derive(Deserialize)]
 struct Selection {
@@ -140,10 +141,7 @@ impl From<CheckRow> for Check {
             severity: c.severity,
             status: c.status,
             summary: text(&c.summary),
-            evidence: serde_json::from_value(
-                serde_json::to_value(c.evidence_json.0).unwrap_or_default(),
-            )
-            .unwrap_or_default(),
+            evidence: c.evidence_json.0.project().unwrap_or_default(),
             job_url: text(&c.job_url),
             acknowledgement_required: c.acknowledgement_required,
             acknowledged: c.acknowledged,
@@ -152,19 +150,12 @@ impl From<CheckRow> for Check {
 }
 #[derive(FromMysqlRow)]
 struct EventRow {
-    #[mysql(rename = "plugin_publication_events_id")]
     id: i64,
-    #[mysql(rename = "plugin_publication_events_event_type")]
     event_type: String,
-    #[mysql(rename = "plugin_publication_events_actor_type")]
     actor_type: String,
-    #[mysql(rename = "plugin_publication_events_actor_name")]
     actor_name: String,
-    #[mysql(rename = "plugin_publication_events_message")]
     message: String,
-    #[mysql(rename = "plugin_publication_events_payload_json")]
-    payload: Json<Value>,
-    #[mysql(rename = "plugin_publication_events_created_at")]
+    payload_json: Json<Value>,
     created_at: NaiveDateTime,
 }
 #[derive(Serialize, Deserialize)]
@@ -190,7 +181,7 @@ struct Event {
 }
 impl From<EventRow> for Event {
     fn from(e: EventRow) -> Self {
-        let required_changes = e.payload.0["requiredChanges"]
+        let required_changes = e.payload_json.0["requiredChanges"]
             .as_array()
             .into_iter()
             .flatten()
@@ -200,7 +191,7 @@ impl From<EventRow> for Event {
             .filter(|s| !s.is_empty())
             .map(|s| s.chars().take(500).collect())
             .collect();
-        let failure_details = e.payload.0["failureDetails"]
+        let failure_details = e.payload_json.0["failureDetails"]
             .as_array()
             .into_iter()
             .flatten()
@@ -242,64 +233,22 @@ async fn get_publication_request(
     }
     load(&state.mysql, user.id.into(), request_id, query.revision).await
 }
-async fn load<M: Mysql>(
-    db: &M,
+pub(super) async fn completed(
+    tx: &mut impl MysqlTransaction,
+    user_id: i64,
+    id: i64,
+) -> Result<Value, FastApiError> {
+    let item = load(tx, user_id, id, None).await?;
+    serde_json::to_value(item).map_err(db_error)
+}
+
+async fn load(
+    mut db: impl MysqlExecutor,
     user_id: i64,
     id: i64,
     number: Option<i64>,
 ) -> Result<Detail, FastApiError> {
-    let request: Option<RequestRow> = db
-        .fetch_optional(
-            format!(
-                "SELECT {REQUEST_COLUMNS} FROM plugin_publication_requests WHERE \
-             plugin_publication_requests.id = ?"
-            ),
-            (id,),
-        )
-        .await
-        .map_err(db_error)?;
-    let r = request
-        .filter(|r| r.submitter_user_id == user_id)
-        .ok_or_else(|| {
-            FastApiError::detail(StatusCode::NOT_FOUND, "Publication request not found")
-        })?;
-    let summary = super::batch::summaries(db, std::slice::from_ref(&r))
-        .await
-        .map_err(db_error)?
-        .pop()
-        .ok_or_else(missing)?;
-    let current = current_revision(db, id, r.current_revision_id)
-        .await
-        .map_err(db_error)?
-        .ok_or_else(missing)?;
-    let selected = if let Some(n) = number {
-        db.fetch_optional(
-            format!(
-                "SELECT {REVISION_COLUMNS} FROM plugin_publication_revisions WHERE \
-             plugin_publication_revisions.request_id = ? AND \
-             plugin_publication_revisions.revision = ? LIMIT 1"
-            ),
-            (id, n),
-        )
-        .await
-        .map_err(db_error)?
-        .ok_or_else(missing)?
-    } else {
-        current
-    };
-    let checks = checks_for_revision(db, selected.id)
-        .await
-        .map_err(db_error)?;
-    let other;
-    let active = if selected.id == r.current_revision_id {
-        &checks
-    } else {
-        other = checks_for_revision(db, r.current_revision_id)
-            .await
-            .map_err(db_error)?;
-        &other
-    };
-    let action_eligibility = actions(&r.aggregate_status, r.target_plugin_id, active);
+    let (r, labels) = header(&mut db, user_id, id).await?;
     let all: Vec<RevisionRow> = db
         .fetch_all(
             format!(
@@ -311,32 +260,37 @@ async fn load<M: Mysql>(
         )
         .await
         .map_err(db_error)?;
-    let mut revisions = Vec::with_capacity(all.len());
-    for row in all {
-        let cs = checks_for_revision(db, row.id).await.map_err(db_error)?;
-        revisions.push(revision(&row, &cs));
-    }
-    let cols = [
-        "id",
-        "revision_id",
-        "event_type",
-        "actor_type",
-        "actor_id",
-        "actor_name",
-        "message",
-        "payload_json",
-        "external_event_id",
-        "created_at",
-    ]
-    .map(|k| format!("plugin_publication_events.{k} AS plugin_publication_events_{k}"))
-    .join(", ");
+    let current_index = all
+        .binary_search_by_key(&r.current_revision, |row| row.revision)
+        .ok()
+        .filter(|&index| all[index].id == r.current_revision_id)
+        .ok_or_else(missing)?;
+    let selected_index = match number {
+        Some(n) => all
+            .binary_search_by_key(&n, |row| row.revision)
+            .map_err(|_| missing())?,
+        None => current_index,
+    };
+    let current = &all[current_index];
+    let selected = &all[selected_index];
+    let mut groups = checks(&mut db, id).await?;
+    let active = groups.get(&current.id).map_or(&[][..], Vec::as_slice);
+    let end = if super::TERMINAL_PUBLICATION_STATUSES.contains(&r.aggregate_status.as_str()) {
+        r.updated_at
+    } else {
+        chrono::Utc::now().naive_utc()
+    };
+    let summary = super::summary::project(&r, labels, Some(current), active, end);
+    let action_eligibility = actions(&r.aggregate_status, r.target_plugin_id, active);
+    let revisions: Vec<_> = all
+        .iter()
+        .map(|row| revision(row, groups.get(&row.id).map_or(&[][..], Vec::as_slice)))
+        .collect();
+    let checks = groups.remove(&selected.id).unwrap_or_default();
     let events: Vec<EventRow> = db
         .fetch_all(
-            format!(
-                "SELECT {cols} FROM plugin_publication_events WHERE \
-             plugin_publication_events.revision_id = ? ORDER BY \
-             plugin_publication_events.created_at ASC, plugin_publication_events.id"
-            ),
+            "SELECT id,event_type,actor_type,actor_name,message,payload_json,created_at \
+            FROM plugin_publication_events WHERE revision_id=? ORDER BY created_at,id",
             (selected.id,),
         )
         .await
@@ -344,13 +298,68 @@ async fn load<M: Mysql>(
     Ok(Detail {
         summary,
         enterprise_plugin_id: nonzero(r.target_plugin_id),
-        revision: revision(&selected, &checks),
+        revision: revisions[selected_index].clone(),
         revisions,
         checks: checks.into_iter().map(Check::from).collect(),
         events: events.into_iter().map(Event::from).collect(),
-        gitlab: gitlab(&selected),
+        gitlab: gitlab(selected),
         action_eligibility,
     })
+}
+
+async fn header(
+    db: &mut impl MysqlExecutor,
+    user_id: i64,
+    id: i64,
+) -> Result<(RequestRow, super::summary::Labels), FastApiError> {
+    let request: MysqlRow = db.fetch_optional(
+        format!("SELECT {REQUEST_COLUMNS},plugins.display_name,plugins.name,plugins.slug,users.user_name,users.email \
+            FROM plugin_publication_requests \
+            LEFT JOIN plugins ON plugins.id=plugin_publication_requests.source_plugin_id \
+            LEFT JOIN users ON users.id=plugin_publication_requests.submitter_user_id \
+            WHERE plugin_publication_requests.id=? AND plugin_publication_requests.submitter_user_id=?"),
+        (id,user_id),
+    ).await.map_err(db_error)?.ok_or_else(||FastApiError::not_found("Publication request not found"))?;
+    let labels = super::summary::Labels {
+        plugin_name: request
+            .get::<String>("display_name")
+            .map_err(db_error)?
+            .filter(|value| !value.is_empty())
+            .or(request.get("name").map_err(db_error)?)
+            .unwrap_or_default(),
+        plugin_slug: request.get("slug").map_err(db_error)?.unwrap_or_default(),
+        user_name: request
+            .get("user_name")
+            .map_err(db_error)?
+            .unwrap_or_default(),
+        email: request.get("email").map_err(db_error)?,
+    };
+    let r = RequestRow::from_mysql_row(request).map_err(db_error)?;
+    Ok((r, labels))
+}
+
+async fn checks(
+    db: &mut impl MysqlExecutor,
+    id: i64,
+) -> Result<std::collections::HashMap<i64, Vec<CheckRow>>, FastApiError> {
+    // The detail includes every revision. Read all checks in one indexed join,
+    // preserving check order within each revision.
+    let rows: Vec<CheckRow> = db
+        .fetch_all(
+            format!(
+                "SELECT {CHECK_COLUMNS} FROM plugin_publication_checks \
+            JOIN plugin_publication_revisions r ON r.id=plugin_publication_checks.revision_id \
+            WHERE r.request_id=? ORDER BY plugin_publication_checks.id"
+            ),
+            (id,),
+        )
+        .await
+        .map_err(db_error)?;
+    let mut groups = std::collections::HashMap::<i64, Vec<CheckRow>>::new();
+    for check in rows {
+        groups.entry(check.revision_id).or_default().push(check);
+    }
+    Ok(groups)
 }
 
 #[test]

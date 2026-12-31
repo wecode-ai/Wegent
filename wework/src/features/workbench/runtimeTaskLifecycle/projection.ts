@@ -1,21 +1,6 @@
-import type { RuntimeTaskAddress } from '@wegent/chat-core/runtime'
 import type { RuntimeTaskSummary } from '@wegent/chat-core/runtime-task-api-types'
 import type { RuntimePaneTranscript } from '@wegent/chat-core/runtime-transcript-page'
 import type { RuntimeTaskLifecycleSnapshot } from './types'
-
-export function emptyRuntimeTaskSummary(
-  address: RuntimeTaskAddress,
-  runtime: RuntimeTaskSummary['runtime']
-): RuntimeTaskSummary {
-  return {
-    taskId: address.taskId,
-    threadId: address.threadId,
-    workspacePath: address.workspacePath ?? '',
-    title: address.taskId,
-    runtime,
-    runtimeHandle: address.runtimeHandle,
-  }
-}
 
 export function runtimeStartupFailure(task?: RuntimeTaskSummary | null) {
   const failure = task?.runtimeHandle?.startupFailure

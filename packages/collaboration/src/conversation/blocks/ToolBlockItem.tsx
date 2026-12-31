@@ -61,6 +61,11 @@ interface ToolBlockItemProps {
   onExpandedChange?: (expanded: boolean) => void
 }
 
+// Compact rows use min-h-8 on desktop. Mobile touch targets, focus rings and
+// expanded content must retain natural layout and painting.
+const collapsedPreviewClass =
+  'md:[content-visibility:auto] md:[contain-intrinsic-block-size:auto_2rem] md:focus-within:[content-visibility:visible]'
+
 export function ToolBlockItem({
   block,
   approvalState,
@@ -234,7 +239,7 @@ export function ToolBlockItem({
 
   return (
     <div
-      className="min-w-0 overflow-x-clip text-sm"
+      className={`min-w-0 overflow-x-clip text-sm ${compact && !expanded && !isRunning ? collapsedPreviewClass : ''}`}
       data-processing-block-id={block.id}
     >
       <div

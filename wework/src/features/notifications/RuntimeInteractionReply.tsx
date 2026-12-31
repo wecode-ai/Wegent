@@ -152,7 +152,13 @@ const ReplyOptions = memo(function ReplyOptions({
   const { t } = useTranslation('common')
   const hint = detail ? t('interactions.quick_reply_hint') : undefined
   return (
-    <div className={detail ? 'grid min-w-0 grid-cols-1 gap-2' : 'flex flex-wrap gap-2'}>
+    <div
+      className={
+        detail
+          ? 'grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,14rem),1fr))] gap-2'
+          : 'flex flex-wrap gap-2'
+      }
+    >
       {options.map((option, index) => (
         <Button
           key={`${index}:${option.value ?? option.label}`}

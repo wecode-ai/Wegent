@@ -47,6 +47,7 @@ export function createPendingProjectIssuesStore({
 }) {
   const listeners = new Set<() => void>()
   const sequences = new Map<Store, number>()
+  const failedSubscriptions = new Map<Store, () => Promise<void>>()
   let epoch = 0
   let disconnect: (() => void) | undefined
   let snapshot: PendingSnapshot = {
@@ -141,40 +142,54 @@ export function createPendingProjectIssuesStore({
       ['local', localClient],
       ['backend', cloudClient],
     ] as const) {
-      if (!client?.subscribeLoopItemChanges) continue
-      void client
-        .subscribeLoopItemChanges(() => {
+      const subscribe = client?.subscribeLoopItemChanges?.bind(client)
+      if (!subscribe) continue
+      const key = `live:${store}`
+      const onChange = () => {
+        if (generation !== epoch || !listeners.size) return
+        clearTimeout(pending.get(store))
+        pending.set(
+          store,
+          setTimeout(() => {
+            pending.delete(store)
+            void refresh(store)
+          }, 200)
+        )
+      }
+      const start = async () => {
+        failedSubscriptions.delete(store)
+        let release: () => void
+        try {
+          release = await subscribe(onChange)
+        } catch (error) {
           if (generation !== epoch || !listeners.size) return
-          clearTimeout(pending.get(store))
-          pending.set(
-            store,
-            setTimeout(() => {
-              pending.delete(store)
-              void refresh(store)
-            }, 200)
-          )
-        })
-        .then(release => {
-          if (generation !== epoch || !listeners.size) release()
-          else releases.push(release)
-        })
-        .catch(error => {
-          if (generation === epoch && listeners.size)
-            publish({
-              ...snapshot,
-              errors: { ...snapshot.errors, [`live:${store}`]: String(error) },
-            })
-        })
+          failedSubscriptions.set(store, start)
+          publish({ ...snapshot, errors: { ...snapshot.errors, [key]: String(error) } })
+          return
+        }
+        if (generation !== epoch || !listeners.size) return release()
+        releases.push(release)
+        if (snapshot.errors[key])
+          publish({ ...snapshot, errors: { ...snapshot.errors, [key]: '' } })
+      }
+      void start()
     }
     return () => {
       epoch++
+      failedSubscriptions.clear()
       for (const release of releases) release()
       for (const timeout of pending.values()) clearTimeout(timeout)
     }
   }
   return {
     getSnapshot: () => snapshot,
-    refresh,
+    refresh(onlyStore?: Store) {
+      // A list refresh cannot restore a listener removed by a failed connection.
+      for (const [store, start] of [...failedSubscriptions]) {
+        if (!onlyStore || store === onlyStore) void start()
+      }
+      return refresh(onlyStore)
+    },
     subscribe(listener: () => void) {
       listeners.add(listener)
       if (listeners.size === 1 && (local || cloud)) disconnect = connect()

@@ -90,6 +90,8 @@ mkdir -p \
 cp \
   "$script_dir/archive-wework-macos-e2e-build.sh" \
   "$script_dir/build-macos-e2e-runtimes.sh" \
+  "$script_dir/run-with-resource-logging.mjs" \
+  "$script_dir/runner-process-disk.mjs" \
   "$script_dir/resolve-wework-macos-e2e-build-ref.sh" \
   "$repo/.github/scripts/"
 printf 'source\n' >"$repo/wework/src/app.ts"

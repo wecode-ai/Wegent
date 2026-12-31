@@ -32,6 +32,7 @@ import { SearchableSelect } from '../controls/SearchableSelect'
 import { SelectContent, SelectItem, SelectRoot, SelectTrigger } from '../controls/SelectParts'
 import { normalizeSelectValue } from '../controls/selectValue'
 import { TextField as ControlInput } from '../controls/TextField'
+import { Tooltip } from '../controls/Tooltip'
 import type { CollaborationTranslate } from '../i18n'
 import { Button as ControlButton } from '../markdown/Button'
 import { IssueCommentComposer } from './IssueActivityPresentation'
@@ -496,46 +497,50 @@ export function IssueMainCommentComposer({
             </ControlButton>
           ) : null}
           {issueActions ? modeControl : null}
-          {transfer.suggestion ? (
-            <div
-              role="group"
-              data-testid={`${testIds.form}-assignee-suggestion`}
-              aria-label={translate('todo.assignment_suggestion', undefined, {
-                name: transfer.suggestion.label,
-              })}
-              className="inline-flex min-w-0 shrink items-center gap-1 rounded-lg bg-muted px-1 text-sm text-text-secondary"
-            >
-              <span className="shrink-0 pl-1 text-text-muted">
-                {translate('todo.comment_assign_to')}
-              </span>
-              <span className="min-w-0 truncate px-1">{transfer.suggestion.label}</span>
-              <ControlButton
-                variant="unstyled"
-                type="button"
-                data-testid={`${testIds.form}-assignee-confirm`}
-                aria-label={translate('todo.confirm_assignment')}
-                disabled={blocked || uploading}
-                onClick={transfer.acceptSuggestion}
-                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded text-text-primary hover:bg-background disabled:opacity-50"
-              >
-                <Check className="h-3.5 w-3.5" />
-              </ControlButton>
-              <ControlButton
-                variant="unstyled"
-                type="button"
-                data-testid={`${testIds.form}-assignee-dismiss`}
-                aria-label={translate('todo.dismiss_assignment_suggestion')}
-                disabled={blocked}
-                onClick={transfer.dismissSuggestion}
-                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded text-text-muted hover:bg-background disabled:opacity-50"
-              >
-                <X className="h-3.5 w-3.5" />
-              </ControlButton>
-            </div>
-          ) : null}
           {!issueActions ? <span className="flex-1" /> : null}
           {!issueActions ? pendingControls : null}
         </>
+      }
+      suggestion={
+        transfer.suggestion ? (
+          <div
+            role="group"
+            data-testid={`${testIds.form}-assignee-suggestion`}
+            aria-label={translate('todo.assignment_suggestion', undefined, {
+              name: transfer.suggestion.label,
+            })}
+            className="mt-1 inline-flex min-w-0 max-w-full items-center gap-1 rounded-lg bg-muted px-1 text-sm text-text-secondary"
+          >
+            <span className="shrink-0 pl-1 text-text-muted">
+              {translate('todo.comment_assign_to')}
+            </span>
+            <Tooltip label={transfer.suggestion.label} onlyWhenTruncated>
+              <span className="min-w-0 truncate px-1">{transfer.suggestion.label}</span>
+            </Tooltip>
+            <ControlButton
+              variant="unstyled"
+              type="button"
+              data-testid={`${testIds.form}-assignee-confirm`}
+              aria-label={translate('todo.confirm_assignment')}
+              disabled={blocked || uploading}
+              onClick={transfer.acceptSuggestion}
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded text-text-primary hover:bg-background disabled:opacity-50"
+            >
+              <Check className="h-3.5 w-3.5" />
+            </ControlButton>
+            <ControlButton
+              variant="unstyled"
+              type="button"
+              data-testid={`${testIds.form}-assignee-dismiss`}
+              aria-label={translate('todo.dismiss_assignment_suggestion')}
+              disabled={blocked}
+              onClick={transfer.dismissSuggestion}
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded text-text-muted hover:bg-background disabled:opacity-50"
+            >
+              <X className="h-3.5 w-3.5" />
+            </ControlButton>
+          </div>
+        ) : undefined
       }
       after={
         <>

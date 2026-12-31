@@ -4,7 +4,7 @@ import {
   listenEmbeddedBrowserPanelShortcuts,
   listenEmbeddedBrowserPopupRequests,
   listenEmbeddedBrowserShortcuts,
-  migrateEmbeddedBrowserLabelSequence,
+  migrateEmbeddedBrowserLabel,
   type EmbeddedBrowserOpenRequest,
   type EmbeddedBrowserShortcutAction,
 } from '@/lib/embedded-browser'
@@ -67,7 +67,6 @@ export interface DesktopPaneBrowserInput {
   workspaceTabId?: string
   sourceBrowserLabel: string
   initialBlankWorkspaceState: WorkbenchPaneWorkspaceState | null
-  currentTaskKey: string | null
   pendingBrowserOpenRequest: EmbeddedBrowserOpenRequest | null
   routeBrowserOpenRequest(request: EmbeddedBrowserOpenRequest, assignedToPane?: boolean): void
   openBrowserTab(
@@ -100,7 +99,6 @@ export function createDesktopPaneBrowserService(
   let browserShortcutGeneration = 0
   let releaseBrowserShortcutPromise: ReturnType<typeof listenEmbeddedBrowserShortcuts> = null
   let migration: AbortController | null = null
-  let migrationKey: string | null = null
   let previousActive = false
   let running = false
   function releasePopup() {
@@ -122,6 +120,43 @@ export function createDesktopPaneBrowserService(
       ?.then(unlisten => unlisten())
       .catch(error => console.error('[Wework] Failed to release browser shortcut listener', error))
     panelShortcutLabel = null
+  }
+
+  async function transferBrowserTabs(
+    states: WorkbenchPaneWorkspaceState['browserStates'],
+    ownerLabel: string,
+    signal: AbortSignal
+  ) {
+    for (const [key, source] of Object.entries(states ?? {})) {
+      if (signal.aborted) return
+      if (!source?.label) continue
+      const tab = key as RightWorkspaceBrowserTab
+      const label = browserLabelForRightWorkspaceTab(ownerLabel, tab)
+      if (label === source.label) continue
+
+      // Tabs can be closed or replaced while another native view is attaching.
+      const isCurrent = () =>
+        !signal.aborted && state.getSnapshot().browserStates[tab]?.label === source.label
+      await migrateEmbeddedBrowserLabel(source.label, label, {
+        ownerLabel,
+        isCurrent,
+        waitForSource: Boolean(source.nativeLabel || source.openRequest),
+      })
+      if (!isCurrent()) continue
+      const current = state.getSnapshot().browserStates
+      const browser = current[tab]
+      if (!browser) continue
+      state.setBrowserStates(
+        recordBrowserStatesDelta(
+          current,
+          {
+            ...current,
+            [tab]: { ...browser, label, ownerLabel },
+          },
+          [tab]
+        )
+      )
+    }
   }
 
   function reconcilePanelShortcut(visible: boolean) {
@@ -226,6 +261,11 @@ export function createDesktopPaneBrowserService(
       }
     },
     reconcile(next: DesktopPaneBrowserInput) {
+      // Saving a snapshot consumes the initial transfer marker, not the pane's ownership.
+      if (input?.paneKey !== next.paneKey) {
+        migration?.abort()
+        migration = null
+      }
       input = next
       running = true
       reconcilePanelShortcut(next.visible)
@@ -258,55 +298,13 @@ export function createDesktopPaneBrowserService(
           })
         })
       }
-      const transferKey =
-        next.initialBlankWorkspaceState && next.currentTaskKey
-          ? JSON.stringify([next.currentTaskKey, next.sourceBrowserLabel])
-          : null
-      if (transferKey !== migrationKey) {
-        migration?.abort()
-        migration = null
-        migrationKey = transferKey
-        if (transferKey) {
-          const controller = new AbortController()
-          migration = controller
-          const mappings = Object.entries(
-            next.initialBlankWorkspaceState?.browserStates ?? {}
-          ).flatMap(([tab, browser]) =>
-            browser?.label
-              ? [
-                  {
-                    tab: tab as RightWorkspaceBrowserTab,
-                    fromLabel: browser.label,
-                    ownerLabel: next.sourceBrowserLabel,
-                    toLabel: browserLabelForRightWorkspaceTab(
-                      next.sourceBrowserLabel,
-                      tab as RightWorkspaceBrowserTab
-                    ),
-                    waitForSource: Boolean(browser.nativeLabel || browser.openRequest),
-                  },
-                ]
-              : []
-          )
-          void migrateEmbeddedBrowserLabelSequence(mappings, {
-            signal: controller.signal,
-            onMigrated: ({ tab, toLabel }) => {
-              if (!running || controller.signal.aborted) return
-              state.setBrowserStates(current => {
-                const browser = current[tab]
-                return !browser || browser.label === toLabel
-                  ? current
-                  : recordBrowserStatesDelta(
-                      current,
-                      {
-                        ...current,
-                        [tab]: { ...browser, label: toLabel, ownerLabel: next.sourceBrowserLabel },
-                      },
-                      [tab]
-                    )
-              })
-            },
-          }).catch(error => console.error('Failed to migrate embedded browser label:', error))
-        }
+      if (!migration && next.initialBlankWorkspaceState) {
+        migration = new AbortController()
+        void transferBrowserTabs(
+          next.initialBlankWorkspaceState.browserStates,
+          next.sourceBrowserLabel,
+          migration.signal
+        ).catch(error => console.error('Failed to migrate embedded browser label:', error))
       }
       const pending = next.pendingBrowserOpenRequest
       if (pending && resources.routedBrowserOpenRequestIdRef.current !== pending.id) {
@@ -358,7 +356,6 @@ export function createDesktopPaneBrowserService(
       releasePanelShortcut()
       migration?.abort()
       migration = null
-      migrationKey = null
     },
     disposePreviews(replacement?: DesktopPaneWorkspaceState) {
       const previews: RightWorkspaceBrowserState[] = []

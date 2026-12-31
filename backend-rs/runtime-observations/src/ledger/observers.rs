@@ -110,12 +110,16 @@ pub(super) fn stop(state: &mut Value, input: &Value, now: i64) -> Result<Value> 
     Ok(json!({"stopped":true}))
 }
 
-pub(super) fn validate(state: &Value) -> Result<()> {
+pub(super) fn validate<'a>(
+    state: &'a Value,
+    visit: &mut impl FnMut(&'static str, &str, &'a Value),
+) -> Result<()> {
     let Some(rows) = state.get("observers") else {
         return Ok(());
     };
     let rows = rows.as_object().ok_or("observation_storage_conflict")?;
     for (id, row) in rows {
+        visit("observers", id, row);
         let observation = row["observationId"]
             .as_str()
             .and_then(|id| state["observations"].get(id))

@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::runtime_work::handler::transcript_read_link::handoff_page;
+use crate::runtime_work::store::HandoffWrite;
 use rusqlite::Connection;
 
 fn sqlite_test_handler() -> (tempfile::TempDir, RuntimeWorkRpcHandler) {
@@ -886,13 +887,13 @@ async fn complete_claude_review(handler: &RuntimeWorkRpcHandler, source: &Runtim
             reply,
             now_ms(),
             Some(PortableTurnStatus::Completed),
-            Some(HandoffSessionCommit {
+            Some(HandoffWrite::Bind(HandoffSessionCommit {
                 segment,
                 token,
                 runtime: "claude_code",
                 session: "revision",
                 portable_session: "revision",
-            }),
+            })),
             |_| true,
             |link| link.runtime_handle["executorSession"] = json!({"sessionId":"revision"}),
         )
@@ -2170,13 +2171,13 @@ async fn verify_continuation_snapshot_handoff() {
         handler.store.record_shell_outcome_if(
             task, &req2.subtask_id, json!({"id":"first-reply","role":"assistant","content":"ready","turnId":req2.subtask_id}),
             now_ms(), Some(crate::runtime_work::store::PortableTurnStatus::Completed),
-            Some(crate::runtime_work::store::HandoffSessionCommit {
+            Some(HandoffWrite::Bind(crate::runtime_work::store::HandoffSessionCommit {
                 segment,
                 token,
                 session: "new-session",
                 runtime: "claude_code",
                 portable_session: "new-session",
-            }),
+            })),
             |_|true, |link|link.runtime_handle["executorSession"]=session("new-session", &req2.subtask_id),
         )
     };
@@ -2729,10 +2730,10 @@ fn handoff_exports_every_rollout_page_and_keeps_long_answers() {
                 handler.store.record_shell_outcome_if(
                     "history","next-attempt",json!({"role":"assistant","id":id,"turnId":"next-attempt","content":"received"}),
                     100, Some(PortableTurnStatus::Completed),
-                    Some(crate::runtime_work::store::HandoffSessionCommit {
+                    Some(HandoffWrite::Bind(crate::runtime_work::store::HandoffSessionCommit {
                         segment:&segment.segment_id, token:"next-launch", session:"original",
                         runtime:"claude_code", portable_session:"original",
-                    }),
+                    })),
                     |_|true, |link|link.runtime_handle["executorSession"]=json!({"sessionId":"original"}),
                 ).unwrap().unwrap();
             } else {

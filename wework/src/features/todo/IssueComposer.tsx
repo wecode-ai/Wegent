@@ -1,3 +1,4 @@
+import { formatShortcut } from '@ui-sdk/core'
 import type { ProjectRuntimeTaskDraft } from '@/features/workbench/workbenchContextTypes'
 import {
   isDefaultWorkItemProject,
@@ -862,8 +863,12 @@ export function IssueComposer({
                   <span className="flex-1" />
                   <span className="hidden text-xs text-text-muted sm:inline">
                     {isPersonalTaskBoard
-                      ? t('todo.task_create_shortcut', '⌘ Enter 添加任务')
-                      : t('todo.issue_create_shortcut', '⌘ Enter 创建 Issue')}
+                      ? t('todo.task_create_shortcut', '{{shortcut}} 添加任务', {
+                          shortcut: formatShortcut('mod+Enter'),
+                        })
+                      : t('todo.issue_create_shortcut', '{{shortcut}} 创建 Issue', {
+                          shortcut: formatShortcut('mod+Enter'),
+                        })}
                   </span>
                   <ControlButton
                     variant="primary"

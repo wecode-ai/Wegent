@@ -1,3 +1,4 @@
+import { recordComponentRenderDiagnostic } from '@wegent/collaboration/conversation/conversationDiagnostics'
 import type { WorkbenchModelPicker } from '@/components/layout/WorkbenchHarnessSelector'
 import { appendConversationMentionContext } from '@/lib/conversation-mentions'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
@@ -93,7 +94,10 @@ import type { ComposerFollowUpBehavior } from './composer/composerTextareaTypes'
 import { ConversationEventContext } from './composer/ConversationEventContext'
 import { ProjectChatComposer } from './composer/ProjectChatComposer'
 import { TaskPlanProgress } from './composer/TaskPlanProgress'
-import type { ComposerCloudMentionCandidate } from './composer/composerMentionCandidates'
+import type {
+  ComposerCloudMentionCandidate,
+  ComposerCloudMentionSource,
+} from './composer/composerMentionCandidates'
 import type {
   ComposerExternalMentionCandidate,
   ComposerExternalMentionSource,
@@ -282,7 +286,7 @@ export interface ChatInputProps {
   onOpenSkillFile?: (path: string) => void
   workspaceTarget?: WorkspaceTarget | null
   workspaceFileApi?: WorkspaceFileApi
-  cloudMentionCandidates?: ComposerCloudMentionCandidate[]
+  cloudMentionSource?: ComposerCloudMentionSource
   externalMentionCandidates?: ComposerExternalMentionSource
   mentionScope?: 'all' | 'external'
   cloudProjectCandidates?: ComposerCloudMentionCandidate[]
@@ -439,7 +443,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     onOpenSkillFile,
     workspaceTarget,
     workspaceFileApi,
-    cloudMentionCandidates,
+    cloudMentionSource,
     externalMentionCandidates,
     mentionScope,
     conversationMentionSource,
@@ -491,6 +495,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   },
   ref
 ) {
+  recordComponentRenderDiagnostic('chat-input')
   const { t } = useTranslation('common')
   const isMobile = useIsMobile()
   const persistentModeEnabled = usePersistentModeEnabled()
@@ -728,7 +733,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
       onOpenSkillFile,
       workspaceTarget,
       workspaceFileApi,
-      cloudMentionCandidates,
+      cloudMentionSource,
       externalMentionCandidates,
       mentionScope,
       getConversationMentionCandidates,
@@ -744,7 +749,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
       onOpenSkillFile,
       workspaceTarget,
       workspaceFileApi,
-      cloudMentionCandidates,
+      cloudMentionSource,
       externalMentionCandidates,
       mentionScope,
       getConversationMentionCandidates,
@@ -901,6 +906,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     applyModelSelection(model, options)
     return true
   }
+  const selectModel = useStableEvent(requestModelSelection, controls.scopeKey)
 
   const selectPersistentModel = useStableEvent((model: UnifiedModel) => {
     const current = isSameModelSelection(model, controls.selectedModel)
@@ -1337,8 +1343,8 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             onDismissAttachmentError={controls.dismissAttachmentError}
             contextUsage={controls.contextUsage}
             runtimeTokenMetricsAddress={runtimeTokenMetricsAddress}
-            onSelectModel={model => requestModelSelection(model)}
-            onSelectModelAndOptions={requestModelSelection}
+            onSelectModel={selectModel}
+            onSelectModelAndOptions={selectModel}
             onSelectModelOption={controls.setSelectedModelOption}
             onBlockedModelSelect={controls.onBlockedModelSelect}
             onFileSelect={files => {
@@ -1540,10 +1546,8 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
           activeModel={controls.activeModel}
           selectedModelOptions={controls.selectedModelOptions}
           permissionControls={effectivePermissionControls}
-          onSelectModel={model => requestModelSelection(model)}
-          onSelectModelAndOptions={
-            controls.setSelectedModelAndOptions ? requestModelSelection : undefined
-          }
+          onSelectModel={selectModel}
+          onSelectModelAndOptions={controls.setSelectedModelAndOptions ? selectModel : undefined}
           onSelectModelOption={controls.setSelectedModelOption}
           onBlockedModelSelect={controls.onBlockedModelSelect}
           isModelSelectionReady={controls.isModelSelectionReady ?? true}

@@ -1494,7 +1494,6 @@ export function createDesktopScenario({
       singleModelRequest.resolve()
       if (markSingleTask) await markSingleTask('single-task-start')
       singleTaskStartMetrics = await readSingleTaskRendererMetrics?.()
-      inputThread?.stop?.()
       start = await sampleCpu()
       await emitStream(response, 'wework-benchmark-response', {
         beforeCompletion: singleStreamCompletion.promise,
@@ -2077,6 +2076,7 @@ export function createDesktopScenario({
               'The single-task renderer profile did not reach the isolated model service'
             )
             await observeText(client, target, prefix, uiTimeoutMs)
+            inputThread?.stop?.()
             assert.ok(!finished, 'The first response text must appear while streaming')
             await observeText(client, target, suffix, textTimeoutMs)
             // Keep terminal processing outside the streaming CPU window. The

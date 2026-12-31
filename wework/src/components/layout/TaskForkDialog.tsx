@@ -2,6 +2,10 @@ import { ProjectCreateDialog } from '@/components/projects/ProjectCreateDialog'
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/hooks/useTranslation'
 import { runtimeProjectToProject, runtimeProjectUiId } from '@/lib/runtime-project'
+import {
+  findRuntimeProjectWorkByUiId,
+  findRuntimeTaskWorkspaceProject,
+} from '@wegent/chat-core/runtime-task-lookup'
 import { cn } from '@/lib/utils'
 import type {
   DeleteDeviceWorkspaceRequest,
@@ -9,7 +13,6 @@ import type {
   DeviceWorkspacePrepareRequest,
   DeviceWorkspacePrepareResponse,
   ProjectWithTasks,
-  RuntimeDeviceWorkspace,
   RuntimeProjectWork,
   RuntimeTaskAddress,
   RuntimeTaskForkTarget,
@@ -53,36 +56,15 @@ function targetKey(target: RuntimeTaskForkTarget): string {
   return `${target.deviceId}:${target.workspacePath}`
 }
 
-function runtimeTaskMatches(address: RuntimeTaskAddress, workspace: RuntimeDeviceWorkspace) {
-  if (workspace.deviceId !== address.deviceId) return false
-  const matchedTask = workspace.tasks.some(task => task.taskId === address.taskId)
-  if (!matchedTask) return false
-
-  const addressPath = address.workspacePath?.trim()
-  if (!addressPath) return true
-  return workspace.workspacePath === addressPath
-}
-
 function findSourceProjectWork(
   runtimeWork: RuntimeWorkListResponse | null,
-  source: RuntimeTaskAddress | null,
+  source: RuntimeTaskAddress,
   currentProject?: ProjectWithTasks | null
 ): RuntimeProjectWork | null {
   if (!runtimeWork) return null
-  if (source) {
-    const matched = runtimeWork.projects.find(project =>
-      project.deviceWorkspaces.some(workspace => runtimeTaskMatches(source, workspace))
-    )
-    if (matched) return matched
-  }
-
-  if (currentProject) {
-    return (
-      runtimeWork.projects.find(
-        project => runtimeProjectUiId(project.project) === currentProject.id
-      ) ?? null
-    )
-  }
+  const matched = findRuntimeTaskWorkspaceProject(runtimeWork, source)
+  if (matched) return matched
+  if (currentProject) return findRuntimeProjectWorkByUiId(runtimeWork, currentProject.id)
 
   if (runtimeWork.projects.length === 1) {
     return runtimeWork.projects[0]

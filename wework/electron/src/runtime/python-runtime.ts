@@ -9,6 +9,7 @@ import { promisify } from 'node:util'
 import * as tar from 'tar'
 import { extractPythonBootstrapZip } from './python-runtime-zip.js'
 import {
+  PythonRuntimeDownloadTimeoutError,
   PythonRuntimeLoginRequiredError,
   type PythonRuntimeDownloads,
 } from './python-runtime-downloads.js'
@@ -91,6 +92,7 @@ export interface PythonRuntimeStatus {
   installedBytes: number
   path: string
   error: string | null
+  errorCode?: 'python_runtime_login_required' | 'python_runtime_download_timeout'
   source: 'managed'
   phase: 'download' | 'install' | 'verify' | null
   temporaryPythonVersion?: string
@@ -137,7 +139,7 @@ export class PythonRuntimeManager {
   private readonly runFile: RunFile
   private readonly fileSha256: (path: string) => Promise<string>
   private readonly log: (event: Record<string, unknown>) => void
-  private activeEnsure: Promise<PythonRuntimeStatus> | null = null
+  private activeEnsure: { promise: Promise<PythonRuntimeStatus>; manual: boolean } | null = null
   private activeStatus: Promise<PythonRuntimeStatus> | null = null
   private currentStatus: PythonRuntimeStatus
   private lastStatusPublishedAt = 0
@@ -190,7 +192,7 @@ export class PythonRuntimeManager {
     )
       return { path: status.path, version: status.version, source: 'managed' }
     if (!prepare && !this.activeEnsure) throw new Error('Plugin Python is not ready')
-    const preparation = prepare ? this.ensure() : this.activeEnsure
+    const preparation = prepare ? this.ensure() : this.activeEnsure?.promise
     if (!preparation) throw new Error('Plugin Python is not ready')
     const managed = preparation.then(
       (ready): PluginPythonInterpreter => ({
@@ -255,16 +257,21 @@ export class PythonRuntimeManager {
   ensure({ manual = false } = {}): Promise<PythonRuntimeStatus> {
     if (manual) this.manualPreparationRequested = true
     this.automaticPreparationAttempted = true
-    if (this.activeEnsure) return this.activeEnsure
-    this.activeEnsure = this.performEnsure().finally(() => {
+    if (this.activeEnsure) {
+      // A retry can join background work. Only this attempt owes the caller a result event.
+      this.activeEnsure.manual ||= manual
+      return this.activeEnsure.promise
+    }
+    const promise = this.performEnsure().finally(() => {
       this.activeEnsure = null
       if (!this.waitingForLogin) this.manualPreparationRequested = false
     })
-    return this.activeEnsure
+    this.activeEnsure = { promise, manual }
+    return promise
   }
 
   prewarm(): Promise<PythonRuntimeStatus> {
-    if (this.automaticPreparationAttempted) return this.activeEnsure ?? this.status()
+    if (this.automaticPreparationAttempted) return this.activeEnsure?.promise ?? this.status()
     return this.ensure().catch(error => {
       if (error instanceof PythonRuntimeLoginRequiredError) return this.status()
       throw error
@@ -273,16 +280,19 @@ export class PythonRuntimeManager {
 
   resumeAfterLogin(): Promise<PythonRuntimeStatus> {
     // A login event may precede the pending request's login-required result.
-    return (this.activeEnsure?.catch(() => undefined) ?? Promise.resolve()).then(async () => {
-      if (!this.waitingForLogin) return this.status()
-      const demanded = this.manualPreparationRequested || (await this.hasPluginDemand())
-      // Another login can have resumed preparation while the demand query was pending.
-      if (!this.waitingForLogin || this.activeEnsure) return this.activeEnsure ?? this.status()
-      if (!demanded && !this.manualPreparationRequested) {
-        return this.status()
+    return (this.activeEnsure?.promise.catch(() => undefined) ?? Promise.resolve()).then(
+      async () => {
+        if (!this.waitingForLogin) return this.status()
+        const demanded = this.manualPreparationRequested || (await this.hasPluginDemand())
+        // Another login can have resumed preparation while the demand query was pending.
+        if (!this.waitingForLogin || this.activeEnsure)
+          return this.activeEnsure?.promise ?? this.status()
+        if (!demanded && !this.manualPreparationRequested) {
+          return this.status()
+        }
+        return this.prewarm()
       }
-      return this.prewarm()
-    })
+    )
   }
 
   private async performEnsure(): Promise<PythonRuntimeStatus> {
@@ -358,7 +368,9 @@ export class PythonRuntimeManager {
         this.automaticPreparationAttempted = false
         this.log({ event: 'python-runtime-waiting-for-login', version: PYTHON_VERSION })
         const usable = installed ? await this.inspectInstalledPython() : null
-        this.setStatus(usable ?? this.statusValue('notInstalled'))
+        this.setStatus(usable ?? this.statusValue('notInstalled'), {
+          manualFailure: this.activeEnsure?.manual && !usable,
+        })
         if (usable) return { ...usable }
         throw error
       }
@@ -374,7 +386,15 @@ export class PythonRuntimeManager {
         })
         return { ...usable }
       }
-      this.setStatus(this.statusValue('error', { error: message }))
+      this.setStatus(
+        this.statusValue('error', {
+          error: message,
+          errorCode: error instanceof PythonRuntimeDownloadTimeoutError ? error.code : undefined,
+          // An attempt can fail before progress starts. Never reuse the previous failure's phase.
+          phase: this.currentStatus.state === 'downloading' ? this.currentStatus.phase : null,
+        }),
+        { manualFailure: this.activeEnsure?.manual }
+      )
       this.log({ event: 'python-runtime-install-failed', error: message })
       throw downloadFailure(error)
     } finally {
@@ -601,13 +621,14 @@ export class PythonRuntimeManager {
     return join(this.runtimeBin, this.platform === 'win32' ? 'python.exe' : 'python3')
   }
 
-  private setStatus(status: PythonRuntimeStatus): void {
+  private setStatus(status: PythonRuntimeStatus, { manualFailure = false } = {}): void {
     if (status.state !== 'downloading') this.temporaryPythonVersion = undefined
     else if (this.temporaryPythonVersion)
       status = { ...status, temporaryPythonVersion: this.temporaryPythonVersion }
     const previous = this.currentStatus
     this.currentStatus = status
-    if (JSON.stringify(previous) === JSON.stringify(status)) return
+    // Each manual retry needs its own result even when it fails before progress changes.
+    if (!manualFailure && JSON.stringify(previous) === JSON.stringify(status)) return
     const now = Date.now()
     if (
       status.state === 'downloading' &&
@@ -636,6 +657,9 @@ export class PythonRuntimeManager {
       installedBytes: 0,
       path: this.pythonPath(),
       error: null,
+      ...(state === 'notInstalled' && this.waitingForLogin && this.manualPreparationRequested
+        ? { errorCode: 'python_runtime_login_required' as const }
+        : {}),
       source: 'managed',
       phase: null,
       ...overrides,

@@ -10,8 +10,9 @@ use brz_http_server::StatusCode;
 use super::model_config::{ModelConfigError, extract_model_config};
 use super::request::{BuildExecutionRequestInput, model_resolution_error};
 use super::resolution;
-use super::wework::models as wework_models;
 use crate::http_compat::FastApiError;
+use wegent_execution_preparation::codex_catalog::catalog_for_upstream;
+use wegent_execution_preparation::codex_upstream::{text, upstream_options};
 
 pub(super) async fn resolve(
     lookup: ResourceLookup<'_>,
@@ -112,15 +113,6 @@ pub(super) async fn runtime_config(
     Ok(config)
 }
 
-fn text<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
-    keys.iter().find_map(|key| {
-        value[*key]
-            .as_str()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-    })
-}
-
 fn apply_crd(
     config: &mut Map<String, Value>,
     spec: &Value,
@@ -136,6 +128,7 @@ fn apply_crd(
             ));
         }
     };
+    let options = upstream_options(spec, &full)?;
     let full = Value::Object(full);
     config.insert(
         "model_id".into(),
@@ -162,51 +155,7 @@ fn apply_crd(
     if let Some(id) = explicit_catalog_id(env) {
         config.insert("codex_catalog_model_id".into(), json!(id));
     }
-    let upstream = match text(env, &["upstream_api_format", "upstreamApiFormat"]).or_else(|| {
-        text(
-            &full,
-            &[
-                "upstream_api_format",
-                "upstreamApiFormat",
-                "api_format",
-                "apiFormat",
-            ],
-        )
-    }) {
-        Some("anthropic" | "claude" | "messages" | "anthropic-messages") => "anthropic-messages",
-        Some("openai" | "chat/completions" | "chat_completions" | "openai-chat-completions") => {
-            "openai-chat-completions"
-        }
-        Some("responses" | "openai-responses") => "openai-responses",
-        Some(format) => format,
-        None if matches!(full["model"].as_str(), Some("claude" | "anthropic"))
-            || matches!(
-                full["protocol"].as_str(),
-                Some("claude" | "anthropic-messages")
-            ) =>
-        {
-            "anthropic-messages"
-        }
-        None if full["model"] == "openai"
-            || matches!(
-                full["protocol"].as_str(),
-                Some("openai" | "chat/completions")
-            ) =>
-        {
-            "openai-chat-completions"
-        }
-        None => "openai-responses",
-    };
-    config.insert("upstream_api_format".into(), json!(upstream));
-    if upstream == "anthropic-messages"
-        && let Some(url) = text(&full, &["base_url"])
-    {
-        config.insert(
-            "responses_url".into(),
-            json!(format!("{}/v1/messages", url.trim_end_matches('/'))),
-        );
-    }
-    config.extend(wework_models::wework_model_config_options(spec, upstream)?);
+    config.extend(options);
     Ok(())
 }
 
@@ -220,50 +169,6 @@ fn explicit_catalog_id(options: &Value) -> Option<&str> {
             "codexCatalogModelId",
         ],
     )
-}
-
-pub(super) fn catalog_for_upstream(model: &str) -> Option<&'static str> {
-    use std::sync::LazyLock;
-    static CATALOG: LazyLock<Vec<Value>> = LazyLock::new(|| {
-        [
-            include_str!("../../../../../shared/assets/codex-models/deepseek.json"),
-            include_str!("../../../../../shared/assets/codex-models/kimi.json"),
-            include_str!("../../../../../shared/assets/codex-models/openai.json"),
-            include_str!("../../../../../shared/assets/codex-models/wework.json"),
-        ].into_iter().flat_map(|raw| {
-            serde_json::from_str::<Value>(raw).expect("embedded Codex catalog is valid JSON")["models"]
-                .as_array().cloned().unwrap_or_default()
-        }).collect()
-    });
-    let model = model.trim().to_ascii_lowercase();
-    if model.is_empty() {
-        return None;
-    }
-    CATALOG.iter().find_map(|entry| {
-        let matches = |value: &Value, contains: bool| {
-            let compare = |value: &str| {
-                let value = value.trim().to_ascii_lowercase();
-                !value.is_empty()
-                    && if contains {
-                        model.contains(&value)
-                    } else {
-                        model == value
-                    }
-            };
-            if let Some(value) = value.as_str() {
-                compare(value)
-            } else {
-                value
-                    .as_array()
-                    .is_some_and(|items| items.iter().filter_map(Value::as_str).any(compare))
-            }
-        };
-        (matches(&entry["upstream_model_id"], false)
-            || matches(&entry["upstream_model_ids"], false)
-            || matches(&entry["upstream_model_id_contains"], true))
-        .then_some(entry["slug"].as_str())
-        .flatten()
-    })
 }
 
 #[cfg(test)]

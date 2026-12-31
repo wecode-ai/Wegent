@@ -15,6 +15,9 @@ struct Name {
 #[path = "historical_tests.rs"]
 mod historical;
 
+#[path = "plugin_publication.rs"]
+mod plugin_publication;
+
 #[path = "project_check_signals.rs"]
 mod project_check_signals;
 

@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! Shared implementation of the plugin-publication request listing.
+//! Plugin publication requests, artifact uploads and automated checks.
 //!
 //! Both the admin route (`GET /api/admin/plugins/publication-requests`,
 //! `app/api/endpoints/admin/plugin_publications.py`) and the submitter route
@@ -16,11 +16,17 @@
 
 mod admin;
 mod batch;
+mod complete;
+mod create;
 mod detail;
 pub(crate) mod gitlab_events;
+mod idempotency;
+mod inspect;
 mod sql;
 mod summary;
+mod upload;
 mod user;
+mod writes;
 
 /// Pydantic's naive-datetime rendering, shared with the marketplace release
 /// list (`PluginReleaseItem.publishedAt`).

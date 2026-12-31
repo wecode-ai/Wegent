@@ -14,6 +14,7 @@ export async function selectMainWorkspace(control, timeoutMs) {
   const main = '[data-testid="workspace-tab-select-main-workspace"]'
   const inactiveMain = `${main}[aria-selected="false"]`
   if (Number(await control.command('getElementCount', inactiveMain)) > 0) {
+    await control.command('scrollIntoView', inactiveMain, options)
     await control.command('clickWhenEnabled', inactiveMain, options)
     await control.command('waitFor', `${main}[aria-selected="true"]`, options)
   }

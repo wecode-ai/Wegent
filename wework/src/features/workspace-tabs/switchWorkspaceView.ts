@@ -14,7 +14,12 @@ export function switchWorkspaceView(
   const host = source?.closest<HTMLElement>('.workspace-route-host')
   const strip = source?.querySelector<HTMLElement>('.workspace-view-strip')
   const line = host?.querySelector<HTMLElement>(':scope > .workspace-view-indicator')
+  const tabs = strip?.querySelectorAll<HTMLElement>('.workspace-view-tab')
+  const start = current && tabs?.[SIDEBAR_VIEWS.indexOf(current)]
+  const end = tabs?.[SIDEBAR_VIEWS.indexOf(next)]
   if (
+    !start ||
+    !end ||
     !source ||
     !host ||
     !strip ||
@@ -31,15 +36,18 @@ export function switchWorkspaceView(
   // Measure once before writing styles. The source tab may disappear during select().
   const bounds = strip.getBoundingClientRect()
   const origin = host.getBoundingClientRect()
-  const width = bounds.width / SIDEBAR_VIEWS.length
-  const from = interrupt?.() ?? SIDEBAR_VIEWS.indexOf(current)
-  const to = SIDEBAR_VIEWS.indexOf(next)
-  line.style.left = `${bounds.left - origin.left}px`
+  const center = (tab: HTMLElement) => {
+    const rect = tab.getBoundingClientRect()
+    return rect.left + rect.width / 2 - origin.left
+  }
+  const to = center(end)
+  const from = interrupt?.() ?? center(start)
+  line.style.left = '0'
   line.style.top = `${bounds.bottom - origin.top - 2}px`
-  line.style.width = `${width}px`
+  line.style.width = '0'
   host.dataset.viewSliding = ''
   const slide = line.animate(
-    [{ transform: `translateX(${from * 100}%)` }, { transform: `translateX(${to * 100}%)` }],
+    [{ transform: `translateX(${from}px)` }, { transform: `translateX(${to}px)` }],
     { ...timing, fill: 'both' }
   )
 

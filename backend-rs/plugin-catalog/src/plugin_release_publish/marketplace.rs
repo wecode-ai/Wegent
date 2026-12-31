@@ -23,8 +23,9 @@ use crate::http_compat::FastApiError;
 use super::artifact;
 use super::package::{self, UploadInfo};
 use super::service::{now_local, sql_datetime};
-use super::statements::{document, literal, local_stamp};
+use super::statements::local_stamp;
 
+pub(crate) mod personal;
 mod scan;
 use scan::scan_package;
 
@@ -33,6 +34,8 @@ pub(crate) struct PublishedRelease {
     pub plugin_id: i64,
     pub release_id: i64,
     pub created: bool,
+    pub storage_key: Option<String>,
+    promoted: bool,
 }
 
 fn unprocessable(detail: impl Into<String>) -> FastApiError {
@@ -154,7 +157,7 @@ pub(super) async fn publish_prepared_catalog_release<T: MysqlTransaction>(
         &plugin,
         package,
         parsed,
-        security_report,
+        &security_report,
         publication_revision_id,
         source_commit_sha,
         provenance,
@@ -210,9 +213,16 @@ pub(crate) fn valid_version(value: &str) -> bool {
 }
 
 /// `_analyze_package`: the safety scan, then the package parse.
-pub(crate) fn analyze_package(package: &[u8]) -> Result<(UploadInfo, Value), FastApiError> {
+pub(crate) fn inspect_package(
+    package: &[u8],
+) -> Result<(UploadInfo, Value, Vec<Vec<u8>>), FastApiError> {
     let security_report = scan_package(package)?;
-    let parsed = package::parse(package)?;
+    let (parsed, entries) = package::parse_with_contents(package)?;
+    Ok((parsed, security_report, entries))
+}
+
+pub(crate) fn analyze_package(package: &[u8]) -> Result<(UploadInfo, Value), FastApiError> {
+    let (parsed, security_report, _) = inspect_package(package)?;
     if parsed.version.as_deref().unwrap_or("").is_empty() {
         return Err(unprocessable("Plugin version is required"));
     }
@@ -363,7 +373,7 @@ async fn publish_release<T: MysqlTransaction>(
     plugin: &PluginRow,
     package: &[u8],
     parsed: &UploadInfo,
-    security_report: Value,
+    security_report: &Value,
     publication_revision_id: i64,
     source_commit_sha: &str,
     provenance: Value,
@@ -378,66 +388,75 @@ async fn publish_release<T: MysqlTransaction>(
     if !valid_version(&version) {
         return Err(unprocessable("Plugin version must be SemVer"));
     }
-    let existing: Option<ReleaseRow> = transaction
+    let existing: Option<(i64, String, String, String)> = transaction
         .fetch_optional(
-            format!("{RELEASE_QUERY} WHERE plugin_releases.plugin_id = ? AND plugin_releases.version = ? LIMIT 1 FOR UPDATE"),
+            "SELECT id, sha256, status, scan_status FROM plugin_releases \
+             WHERE plugin_id=? AND version=? LIMIT 1 FOR UPDATE",
             (plugin.id, version.as_str()),
         )
         .await
         .map_err(database_error)?;
-    if let Some(existing) = existing {
-        if existing.sha256 != digest {
+    if let Some((release_id, sha256, status, scan_status)) = existing {
+        if sha256 != digest {
             return Err(conflict(
                 "Plugin version already exists with different content",
             ));
         }
-        if existing.status == "ready" && existing.scan_status == "passed" {
+        if status == "ready" && scan_status == "passed" {
             return Ok(PublishedRelease {
                 plugin_id: plugin.id,
-                release_id: existing.id,
+                release_id,
                 created: false,
+                storage_key: None,
+                promoted: false,
             });
         }
         return Err(conflict("Plugin version publication is incomplete"));
     }
     let interface = parsed.interface.clone().unwrap_or_else(|| json!({}));
-    let report = scan_report(parsed, &security_report, provenance);
+    let report = scan_report(parsed, security_report, provenance);
     let created = local_stamp("plugin.release.created").await?;
-    let insert = format!(
+    let inserted = transaction.execute(
         "INSERT INTO plugin_releases \
              (plugin_id, version, manifest_json, interface_json, release_notes, storage_key, sha256, \
              size_bytes, status, scan_status, scan_report_json, created_by_user_id, \
              publication_revision_id, source_commit_sha, created_at, published_at) \
-             VALUES ({}, {}, {}, {}, '', 'pending', {}, {}, 'processing', 'passed', {}, 0, {}, {}, '{}', '1970-01-01 00:00:00')",
-        plugin.id,
-        literal(&version),
-        document(&parsed.manifest),
-        document(&interface),
-        literal(digest),
-        package.len(),
-        document(&report),
-        publication_revision_id,
-        literal(source_commit_sha),
-        created
-    );
-    let inserted = transaction
-        .execute(insert, ())
-        .await
-        .map_err(database_error)?;
+             VALUES (?, ?, ?, ?, '', 'pending', ?, ?, 'processing', 'passed', ?, ?, ?, ?, ?, '1970-01-01 00:00:00')",
+        (
+            plugin.id,
+            version.as_str(),
+            Json(&parsed.manifest),
+            Json(&interface),
+            digest,
+            package.len() as i64,
+            Json(&report),
+            plugin.owner_user_id,
+            publication_revision_id,
+            source_commit_sha,
+            created,
+        ),
+    ).await.map_err(database_error)?;
     let release_id = inserted.last_insert_id as i64;
     let object_key = format!("plugins/{}/{release_id}/{digest}.zip", plugin.id);
-    let storage = wegent_storage::plugin_package::Storage::new().map_err(|error| {
-        tracing::error!(%error, "plugin package storage is not configured");
-        FastApiError::unhandled()
-    })?;
-    let object_created = storage.put(&object_key, package).await.map_err(|error| {
+    let storage_error = |error: anyhow::Error| {
         tracing::error!(%error, "plugin package store failed");
-        FastApiError::unhandled()
-    })?;
+        if visibility == "personal" {
+            FastApiError::detail(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Plugin package storage unavailable",
+            )
+        } else {
+            FastApiError::unhandled()
+        }
+    };
+    let storage = wegent_storage::plugin_package::Storage::new().map_err(storage_error)?;
+    let object_created = storage
+        .put(&object_key, package)
+        .await
+        .map_err(storage_error)?;
     let release = ReleaseRow {
         id: release_id,
-        version: version.clone(),
-        sha256: digest.to_owned(),
+        version,
         status: "processing".to_owned(),
         scan_status: "passed".to_owned(),
         scan_report_json: Json(report),
@@ -454,16 +473,21 @@ async fn publish_release<T: MysqlTransaction>(
         &object_key,
     )
     .await;
-    if let Err(error) = finalize {
-        if object_created {
-            let _ = storage.delete(&object_key).await;
+    let promoted = match finalize {
+        Ok(promoted) => promoted,
+        Err(error) => {
+            if object_created {
+                let _ = storage.delete(&object_key).await;
+            }
+            return Err(error);
         }
-        return Err(error);
-    }
+    };
     Ok(PublishedRelease {
         plugin_id: plugin.id,
         release_id,
         created: true,
+        storage_key: object_created.then_some(object_key),
+        promoted,
     })
 }
 
@@ -516,7 +540,7 @@ async fn finalize<T: MysqlTransaction>(
     current_release: Option<&ReleaseRow>,
     visibility: &str,
     object_key: &str,
-) -> Result<(), FastApiError> {
+) -> Result<bool, FastApiError> {
     if release.scan_status != "passed" || release.status == "rejected" {
         return Err(conflict("Release has not passed package scanning"));
     }
@@ -530,7 +554,8 @@ async fn finalize<T: MysqlTransaction>(
     if projected.status != "unpublished" {
         projected.status = "published".to_owned();
     }
-    if should_promote_latest(release, current_release) {
+    let promoted = should_promote_latest(release, current_release);
+    if promoted {
         apply_release_listing(&mut projected, release, current_release);
         projected.latest_release_id = release.id;
     }
@@ -538,56 +563,36 @@ async fn finalize<T: MysqlTransaction>(
         projected.published_at = now;
     }
     projected.visibility = visibility.to_owned();
-    let original = PluginProjection::from(plugin);
-    if projected != original {
-        let mut fields = Vec::new();
-        macro_rules! changed {
-            ($key:ident) => {
-                if projected.$key != original.$key {
-                    fields.push(format!("{}={}", stringify!($key), literal(&projected.$key)));
-                }
-            };
-        }
-        changed!(name);
-        changed!(display_name);
-        changed!(summary);
-        changed!(description_md);
-        changed!(category);
-        if projected.interface_json != original.interface_json {
-            fields.push(format!(
-                "interface_json={}",
-                document(&projected.interface_json)
-            ));
-        }
-        changed!(visibility);
-        changed!(status);
-        if projected.latest_release_id != original.latest_release_id {
-            fields.push(format!("latest_release_id={}", projected.latest_release_id));
-        }
-        fields.push(format!(
-            "updated_at='{}'",
-            local_stamp("plugin.release.listing_updated").await?
-        ));
-        if projected.published_at != original.published_at {
-            fields.push(format!(
-                "published_at='{}'",
-                sql_datetime(projected.published_at)
-            ));
-        }
-        transaction
-            .execute(
-                format!(
-                    "UPDATE plugins SET {} WHERE plugins.id = {}",
-                    fields.join(", "),
-                    plugin.id
-                ),
-                (),
-            )
-            .await
-            .map_err(database_error)?;
+    if projected != PluginProjection::from(plugin) {
+        let updated_at = local_stamp("plugin.release.listing_updated").await?;
+        transaction.execute(
+            "UPDATE plugins SET name=?,display_name=?,summary=?,description_md=?,category=?, \
+                interface_json=?,visibility=?,status=?,latest_release_id=?,updated_at=?,published_at=? \
+                WHERE id=?",
+            (
+                projected.name,
+                projected.display_name,
+                projected.summary,
+                projected.description_md,
+                projected.category,
+                Json(projected.interface_json),
+                projected.visibility,
+                projected.status,
+                projected.latest_release_id,
+                updated_at,
+                projected.published_at,
+                plugin.id,
+            ),
+        ).await.map_err(database_error)?;
     }
-    transaction.execute(format!("UPDATE plugin_releases SET storage_key={}, status='ready', published_at='{}' WHERE plugin_releases.id = {}",literal(object_key),sql_datetime(published_at),release.id),()).await.map_err(database_error)?;
-    Ok(())
+    transaction
+        .execute(
+            "UPDATE plugin_releases SET storage_key=?, status='ready', published_at=? WHERE id=?",
+            (object_key, published_at, release.id),
+        )
+        .await
+        .map_err(database_error)?;
+    Ok(promoted)
 }
 
 /// The mutable `plugins` columns `_finalize_release` and the listing copy touch.
@@ -744,8 +749,6 @@ struct ReleaseRow {
     id: i64,
     #[mysql(rename = "plugin_releases_version")]
     version: String,
-    #[mysql(rename = "plugin_releases_sha256")]
-    sha256: String,
     #[mysql(rename = "plugin_releases_status")]
     status: String,
     #[mysql(rename = "plugin_releases_scan_status")]
@@ -765,6 +768,10 @@ struct ReleaseRow {
 struct PluginRow {
     #[mysql(rename = "plugins_id")]
     id: i64,
+    #[mysql(rename = "plugins_slug")]
+    slug: String,
+    #[mysql(rename = "plugins_catalog_namespace")]
+    catalog_namespace: String,
     #[mysql(rename = "plugins_name")]
     name: String,
     #[mysql(rename = "plugins_display_name")]
@@ -812,21 +819,12 @@ const PLUGIN_QUERY: &str = "SELECT plugins.id AS plugins_id, plugins.catalog_nam
      FROM plugins WHERE plugins.catalog_namespace = ? AND plugins.slug = ? LIMIT 1";
 
 const RELEASE_QUERY: &str = "SELECT plugin_releases.id AS plugin_releases_id, \
-     plugin_releases.plugin_id AS plugin_releases_plugin_id, \
      plugin_releases.version AS plugin_releases_version, \
      plugin_releases.manifest_json AS plugin_releases_manifest_json, \
      plugin_releases.interface_json AS plugin_releases_interface_json, \
-     plugin_releases.release_notes AS plugin_releases_release_notes, \
-     plugin_releases.storage_key AS plugin_releases_storage_key, \
-     plugin_releases.sha256 AS plugin_releases_sha256, \
-     plugin_releases.size_bytes AS plugin_releases_size_bytes, \
      plugin_releases.status AS plugin_releases_status, \
      plugin_releases.scan_status AS plugin_releases_scan_status, \
      plugin_releases.scan_report_json AS plugin_releases_scan_report_json, \
-     plugin_releases.created_by_user_id AS plugin_releases_created_by_user_id, \
-     plugin_releases.publication_revision_id AS plugin_releases_publication_revision_id, \
-     plugin_releases.source_commit_sha AS plugin_releases_source_commit_sha, \
-     plugin_releases.created_at AS plugin_releases_created_at, \
      plugin_releases.published_at AS plugin_releases_published_at \
      FROM plugin_releases";
 
@@ -896,9 +894,9 @@ pub(crate) async fn emit_release(
     // The write-only publisher has its own identity, distinct from the listening server.
     static WRITER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let writer = WRITER.get_or_init(crate::socketio_emit::uuid4_hex).clone();
+    let data =
+        json!([{"pluginId": plugin_id, "releaseId": release_id, "version": version}]).to_string();
     for user in users {
-        let data = json!([{"pluginId": plugin_id, "releaseId": release_id, "version": version}])
-            .to_string();
         let message = crate::socketio_emit::emit_from_writer(
             &writer,
             "plugin:release_available",
