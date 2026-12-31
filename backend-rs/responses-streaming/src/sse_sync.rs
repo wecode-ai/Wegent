@@ -657,7 +657,6 @@ mod tests {
             request.subtask_id,
             &Value::Null,
         )
-        .ok()
         .expect("valid ImageAgent event");
         assert_eq!(terminal_status(&event.event_type), Some("COMPLETED"));
         assert_eq!(event.message_id, Some(2));
