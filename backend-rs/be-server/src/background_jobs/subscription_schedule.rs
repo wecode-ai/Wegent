@@ -2,6 +2,7 @@
 mod page;
 
 use super::{
+    context,
     model::{self, Execution, Subscription},
     state,
 };
@@ -197,19 +198,7 @@ impl Scan {
                         match super::workday::is_china_workday(filter.now) {
                             // Queued scheduled work that reached a China rest day
                             // advances the schedule without creating an execution.
-                            Ok(false) => {
-                                let now = Utc::now().naive_utc();
-                                if let Err(error) = advance(&mut row, now) {
-                                    tracing::error!(
-                                        subscription_id = row.id,
-                                        %error,
-                                        "subscription schedule advance failed"
-                                    );
-                                    return Ok(Completion::Rollback(Step::Continue));
-                                }
-                                save_schedule(tx, &row, cache).await?;
-                                return Ok(Completion::Commit(Step::Continue));
-                            }
+                            Ok(false) => return skip_slot(tx, &mut row, cache).await,
                             // An unsupported calendar leaves the schedule due so a
                             // calendar update can retry it.
                             Err(error) => {
@@ -226,6 +215,13 @@ impl Scan {
                     // Revalidation already loaded the active row in this transaction.
                     return Ok(match create_due(tx, &row).await {
                         Ok(execution) => Completion::Commit(Step::Dispatch(Box::new(execution))),
+                        Err(error) if error.is::<context::Permanent>() => {
+                            if !page::lock_unchanged(tx, &row).await? {
+                                return Ok(Completion::Rollback(Step::Continue));
+                            }
+                            tracing::warn!(subscription_id=row.id, %trigger_type, %error, "skipping unavailable rental");
+                            return skip_slot(tx, &mut row, cache).await;
+                        }
                         Err(error) => {
                             tracing::error!(subscription_id=row.id, %error, "subscription creation failed");
                             Completion::Rollback(Step::Continue)
@@ -236,6 +232,20 @@ impl Scan {
         }
         Ok(Completion::Commit(Step::Continue))
     }
+}
+
+// Keep future slots available if the source returns to the market.
+async fn skip_slot(
+    tx: &mut impl MysqlTransaction,
+    row: &mut Subscription,
+    cache: Option<&RedisService>,
+) -> Result<Completion<Step>> {
+    if let Err(error) = advance(row, Utc::now().naive_utc()) {
+        tracing::error!(subscription_id=row.id, %error, "subscription schedule advance failed");
+        return Ok(Completion::Rollback(Step::Continue));
+    }
+    save_schedule(tx, row, cache).await?;
+    Ok(Completion::Commit(Step::Continue))
 }
 
 // Python owns Code Wiki schedules, including recovery of stale executions.
@@ -401,19 +411,7 @@ pub(super) async fn create_execution(
     trigger: Trigger<'_>,
 ) -> Result<Execution> {
     let internal = &snapshot.json.0["_internal"];
-    let source: Option<Subscription> = if internal["is_rental"] == true
-        && let Some(id) = internal["source_subscription_id"]
-            .as_i64()
-            .filter(|id| *id > 0)
-    {
-        tx.fetch_optional(
-            model::subscription_statement(true).replacen('?', &id.to_string(), 1),
-            (),
-        )
-        .await?
-    } else {
-        None
-    };
+    let source = context::rental_source(tx, snapshot).await?;
     let prompt_source = source.as_ref().unwrap_or(snapshot);
     let prompt = model::prompt(
         prompt_source.json.0["spec"]["promptTemplate"]
@@ -526,15 +524,7 @@ async fn advance_due(
                 model::code_wiki_id(&row).is_none(),
                 "Code Wiki schedule excluded"
             );
-            if row.json.0["_internal"]["trigger_type"] == "one_time" {
-                row.json.0["_internal"]["enabled"] = json!(false);
-                row.json.0["_internal"]["next_execution_time"] = Value::Null;
-                row.json.0["spec"]["enabled"] = json!(false);
-                wegent_subscriptions::normalize_subscription_document(&mut row.json.0);
-            } else {
-                let now = Utc::now();
-                advance(&mut row, now.naive_utc())?;
-            }
+            advance(&mut row, Utc::now().naive_utc())?;
             save_schedule(tx, &row, kind_cache_redis).await?;
             Ok(Completion::Commit(row.id))
         },
@@ -547,6 +537,13 @@ async fn advance_due(
 }
 
 pub(super) fn advance(row: &mut Subscription, now: NaiveDateTime) -> Result<()> {
+    if row.json.0["_internal"]["trigger_type"] == "one_time" {
+        row.json.0["_internal"]["enabled"] = json!(false);
+        row.json.0["_internal"]["next_execution_time"] = Value::Null;
+        row.json.0["spec"]["enabled"] = json!(false);
+        wegent_subscriptions::normalize_subscription_document(&mut row.json.0);
+        return Ok(());
+    }
     let kind = row.json.0["_internal"]["trigger_type"]
         .as_str()
         .unwrap_or("")
@@ -763,6 +760,10 @@ async fn cleanup(
     }
     Ok(Step::Cleanup(cleaned, cancellations))
 }
+
+#[cfg(test)]
+#[path = "subscription_schedule/rental_tests.rs"]
+mod rental_tests;
 
 #[cfg(test)]
 mod tests {
