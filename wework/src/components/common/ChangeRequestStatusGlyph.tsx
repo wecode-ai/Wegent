@@ -67,6 +67,17 @@ const pendingGlyph = branchWithMark(
     <path d="M11.89 5.18l2.94 3.42" strokeWidth={markStroke(1.78)} />
   </>
 )
+const clockGlyph = branchWithMark(
+  <>
+    <circle cx="11.4" cy="4.1" r="3.05" />
+    <path d="M11.4 2.6v1.55h1.35" strokeWidth={markStroke(1.25)} />
+  </>
+)
+const checkingGlyph = branchWithMark(
+  <g style={{ transformOrigin: '11.4px 4.1px' }} className="motion-safe:animate-spin">
+    <path d="M11.4 1.45a2.65 2.65 0 1 1-2.65 2.65" strokeWidth={markStroke(1.65)} />
+  </g>
+)
 const failedGlyph = branchWithMark(
   <path d="M9.47 1.94l4.84 4.84m0-4.84L9.47 6.78" strokeWidth={markStroke(1.72)} />
 )
@@ -74,7 +85,7 @@ const conflictGlyph = branchWithMark(
   <path d="M11.64 1.64v3.15m0 3.18h.01" strokeWidth={markStroke(1.92)} />
 )
 
-// Only the glyphs are shared. Labels and repair actions retain the exact queue status.
+// Preserve distinct visual states for merge queue statuses (queued clock, checking spinner, timed-out clock).
 const statusGlyphs: Record<ChangeRequestVisualStatus, ReactNode> = {
   draft: draftBranch,
   open: openBranch,
@@ -82,10 +93,10 @@ const statusGlyphs: Record<ChangeRequestVisualStatus, ReactNode> = {
   checks_passed: passedBranch,
   checks_failed: failedGlyph,
   merge_conflict: conflictGlyph,
-  merge_queue_queued: pendingGlyph,
-  merge_queue_checking: pendingGlyph,
+  merge_queue_queued: clockGlyph,
+  merge_queue_checking: checkingGlyph,
   merge_queue_failed: failedGlyph,
-  merge_queue_timed_out: failedGlyph,
+  merge_queue_timed_out: clockGlyph,
   merge_queue_conflicting: conflictGlyph,
   merge_queue_removed: openBranch,
   closed: closedBranch,
