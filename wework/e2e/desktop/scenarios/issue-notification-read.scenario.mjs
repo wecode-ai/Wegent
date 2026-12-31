@@ -493,11 +493,11 @@ export function createDesktopScenario({ uiTimeoutMs }) {
         timeoutMs: uiTimeoutMs,
       })
       const order = JSON.parse(await control.command('getTestIdOrder', ACTIVE))
-      const ids = [post, interleaved, reply].map(item => `cloud-task-activity-card-${item.id}`)
+      const ids = [reply, interleaved, post].map(item => `cloud-task-activity-card-${item.id}`)
       assert.deepEqual(
         order.filter(id => ids.includes(id)),
         ids,
-        'Reply must follow the intervening comment'
+        'Latest reply must precede the intervening comment and its original post'
       )
       const remove = `${ACTIVE} [data-testid="issue-comment-delete-${post.id}"]`
       const click = selector =>

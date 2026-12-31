@@ -24,6 +24,7 @@ export function IssueDiscussionActions({
   const returning = navigation.returnAt === id
   return (
     <div className="issue-discussion-actions">
+      {actions}
       {returning || navigation.canOpen(id) ? (
         <Button
           type="button"
@@ -42,7 +43,6 @@ export function IssueDiscussionActions({
           {t(returning ? 'activity.issue_discussion_return' : 'activity.issue_discussion_open')}
         </Button>
       ) : null}
-      {actions}
     </div>
   )
 }

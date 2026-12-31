@@ -11,10 +11,12 @@ export function IssueActivityAvatar({
   author,
   agent = false,
   compact = true,
+  colorByAuthor = false,
 }: {
   author: string
   agent?: boolean
   compact?: boolean
+  colorByAuthor?: boolean
 }) {
   return (
     <Tooltip label={author ?? ''} onlyWhenTruncated="not-full">
@@ -23,7 +25,7 @@ export function IssueActivityAvatar({
         aria-label={agent ? author : undefined}
         className={cn(
           'flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-semibold leading-none',
-          agent
+          agent && !colorByAuthor
             ? compact
               ? 'bg-text-primary text-background'
               : 'bg-violet-500/10 text-violet-600'

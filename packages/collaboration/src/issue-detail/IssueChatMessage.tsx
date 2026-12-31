@@ -667,7 +667,14 @@ export function IssueChatMessage({
       ) : null}
     </>
   )
-  const avatar = <IssueActivityAvatar author={activityAuthor} agent={isAgent} compact={compact} />
+  const avatar = (
+    <IssueActivityAvatar
+      author={activityAuthor}
+      agent={isAgent}
+      compact={compact}
+      colorByAuthor={discussion}
+    />
+  )
 
   if (compact) {
     if (isAgent && !plain) {
