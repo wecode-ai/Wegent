@@ -332,12 +332,10 @@ export async function readRuntimeInteractions(
               detail: approval.detail || i18n.t('chat:request_user_input.approval_no_detail'),
             })
           : question || payload.message || payload.reason || task.task.title,
-        // A long-lived Issue conversation can contain questions from several assignments.
+        // A question may arrive well after the assistant began its reply.
         createdAt:
-          requestSource === 'stand_in'
-            ? Number.isFinite(block.createdAt)
-              ? block.createdAt
-              : 0
+          !block.createdAtInferred && Number.isFinite(block.createdAt)
+            ? block.createdAt
             : new Date(message.createdAt ?? task.task.createdAt ?? 0).getTime() || 0,
         createdAtInferred: block.createdAtInferred,
         answered,

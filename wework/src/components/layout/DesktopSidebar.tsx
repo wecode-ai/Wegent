@@ -1,6 +1,4 @@
 import { recordComponentRenderDiagnostic } from '@wegent/collaboration/conversation/conversationDiagnostics'
-import { OpenWorkspacePageAction } from '@/features/workspace-tabs/OpenWorkspacePageAction'
-import { buildRuntimeTaskRoute } from '@/lib/navigation'
 import { AssistantNavigationBadge, DesktopViewNavigation } from './DesktopViewNavigation'
 import { SidebarSearchButton } from './SidebarSearchButton'
 import { SidebarTools } from './SidebarTools'
@@ -367,20 +365,6 @@ const DesktopSidebarContent = memo(function DesktopSidebarContent({
                 !collapsed && (
                   <DesktopViewNavigation
                     view={activeItem === 'chat' ? 'task' : null}
-                    menuActions={
-                      activeItem === 'chat'
-                        ? close => (
-                            <OpenWorkspacePageAction
-                              close={close}
-                              contentRoute={() =>
-                                currentRuntimeTask
-                                  ? buildRuntimeTaskRoute(currentRuntimeTask)
-                                  : undefined
-                              }
-                            />
-                          )
-                        : undefined
-                    }
                     searchAction={search}
                     action={
                       <>

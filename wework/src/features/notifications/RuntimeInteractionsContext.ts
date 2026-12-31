@@ -63,10 +63,14 @@ export interface InteractionReplyDraft {
 }
 
 export const RuntimeInteractionsContext = createContext<RuntimeInteractionsValue | null>(null)
-export const ProjectAssignmentCountContext = createContext<
-  ReturnType<typeof usePendingProjectIssues>['assignmentCount'] | null
->(null)
+export const ProjectAssignmentCountContext = createContext<{
+  count: number
+  complete: boolean
+  independentReadAt?: number
+  markAllRead: (independent?: number) => void
+} | null>(null)
 export const PendingQueueContext = createContext<{
+  unread: { count: number; markAllRead: () => void }
   count: number
   questionCount: number
   projectCount: number | null

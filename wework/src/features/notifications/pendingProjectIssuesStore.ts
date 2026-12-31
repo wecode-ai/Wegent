@@ -1,4 +1,4 @@
-import { isOpenHomeAssignment } from '@wegent/collaboration/platform'
+import { currentAssignmentTime, isOpenHomeAssignment } from '@wegent/collaboration/platform'
 import type { CloudMyWorkItem } from '@/api/deliveries'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 
@@ -23,6 +23,7 @@ interface WorkReader {
 type LiveClient = WorkbenchServices['projectChatClient']
 interface PendingSnapshot {
   assigned: Record<Store, number>
+  latestAssignment: Partial<Record<Store, number>>
   items: PendingProjectIssue[]
   errors: Record<string, string>
   loading: Record<Store, boolean>
@@ -37,7 +38,9 @@ export function createPendingProjectIssuesStore({
   localViewer,
   localClient,
   cloudClient,
+  readAssignmentTime,
 }: {
+  readAssignmentTime?: (store: Store) => number | undefined
   local?: WorkReader
   cloud?: WorkReader
   userId?: number
@@ -52,6 +55,7 @@ export function createPendingProjectIssuesStore({
   let disconnect: (() => void) | undefined
   let snapshot: PendingSnapshot = {
     assigned: { local: 0, backend: 0 },
+    latestAssignment: {},
     items: [],
     errors: {},
     ready: { local: !local, backend: !cloud || userId == null },
@@ -80,30 +84,43 @@ export function createPendingProjectIssuesStore({
           generation === epoch && listeners.size > 0 && sequences.get(store) === sequence
         publish({ ...snapshot, loading: { ...snapshot.loading, [store]: true } })
         try {
+          const viewerIds = typeof viewer === 'number' ? [viewer] : viewer
           const identity = typeof viewer === 'number' ? viewer : new Set(viewer.map(String))
-          const collected = new Map<string, PendingProjectIssue>()
+          const collected = new Map<string, PendingProjectIssue & { assignedAt?: number }>()
           const seen = new Set<string>()
-          let assigned = 0
-          const pageSnapshot = () => ({
-            ...snapshot,
-            items: [...snapshot.items.filter(row => row.store !== store), ...collected.values()],
-            assigned: { ...snapshot.assigned, [store]: assigned },
-          })
+          const pageSnapshot = () => {
+            // Count as we publish the deduplicated rows, using one read time for the whole page set.
+            const items = snapshot.items.filter(row => row.store !== store)
+            const readAt = readAssignmentTime?.(store) ?? -1
+            let assigned = 0
+            let latest: number | undefined
+            for (const row of collected.values()) {
+              items.push(row)
+              if (row.assignedAt == null) continue
+              if (row.assignedAt > readAt) assigned++
+              latest = Math.max(latest ?? 0, row.assignedAt)
+            }
+            return {
+              ...snapshot,
+              items,
+              assigned: { ...snapshot.assigned, [store]: assigned },
+              latestAssignment: { ...snapshot.latestAssignment, [store]: latest },
+            }
+          }
           let cursor: string | undefined
           do {
             const response = await api.listMyWork({
               cursor,
               includeCompleted: false,
-              viewerIds:
-                store === 'local' ? (typeof viewer === 'number' ? [viewer] : viewer) : undefined,
+              viewerIds: store === 'local' ? viewerIds : undefined,
             })
             if (!current()) return
             for (const item of response.items) {
               const key = `${item.cloud_project_id}:${item.id}`
-              const previous = collected.get(key)
-              if (previous && isOpenHomeAssignment(previous.item, identity)) assigned--
-              if (isOpenHomeAssignment(item, identity)) assigned++
-              collected.set(key, { item, store, userId: viewer })
+              const assignedAt = isOpenHomeAssignment(item, identity)
+                ? (currentAssignmentTime(item)?.milliseconds ?? (Date.parse(item.created_at) || 0))
+                : undefined
+              collected.set(key, { item, store, userId: viewer, assignedAt })
             }
             if (response.errors?.length) throw new Error(response.errors.join('\n'))
             cursor = response.next_cursor || undefined

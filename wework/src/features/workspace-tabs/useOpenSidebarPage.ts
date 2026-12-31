@@ -114,7 +114,6 @@ export function useOpenSidebarPage() {
           page,
           extraItems,
           menuTestId,
-          tabId: event.currentTarget.getAttribute('data-workspace-tab-menu') ?? undefined,
           ...workspaceMenuPosition(event.nativeEvent, event.currentTarget),
         })
       } else openIndependentPage(readTabs(), page, 'tab')

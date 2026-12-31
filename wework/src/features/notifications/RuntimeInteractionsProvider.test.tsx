@@ -140,6 +140,9 @@ describe('unified human response', () => {
     const transcript = interactionTranscript()
     transcript.messages[0].createdAt = '2026-10-29T00:00:00Z'
     const updated = interactionTranscript({ ...interactionQuestion, itemId: 'new-request' })
+    updated.messages[0].createdAt = transcript.messages[0].createdAt
+    const askedAt = Date.parse('2026-10-29T00:01:00Z')
+    updated.messages[0].blocks![0].timestamp = askedAt
     harness.list.mockImplementation(async () => workspaceWork(['first', 'second']))
     view(undefined, undefined, false, undefined, false)
     harness.transcript.mockResolvedValue(transcript)
@@ -158,6 +161,7 @@ describe('unified human response', () => {
     await waitFor(() =>
       expect(context!.pending.some(item => item.payload.itemId === 'new-request')).toBe(true)
     )
+    expect(context!.pending[0].createdAt).toBe(askedAt)
     expect(context!.loading).toBe(true)
     await act(async () => {
       held.resolve(transcript)
@@ -263,7 +267,7 @@ describe('unified human response', () => {
               cloud_project_id: 'project',
               assignee_user_id: 0,
               status: 'inbox',
-              updated_at: '2026-10-30T00:00:00Z',
+              updated_at: id === 'one' ? '2026-10-31T00:00:00Z' : '2026-10-30T00:00:00Z',
             })),
           }),
         },
@@ -303,7 +307,9 @@ describe('unified human response', () => {
     update('one')
     await waitFor(() => expect(context?.pendingProjectCount).toBe(1))
     const visible = context?.projectIssues
-    expect(visible?.assignmentCount).toEqual({ count: 2, complete: true })
+    const readAt = Date.parse('2026-10-30T00:00:00Z')
+    expect(visible?.unreadCount(readAt)).toBe(0)
+    expect(visible?.assignmentCount()).toEqual({ count: 2, complete: true })
     expect(screen.getByTestId('interaction-list-item')).toHaveTextContent('two')
     update('one', 'other')
     expect(context?.projectIssues).toBe(visible)
@@ -312,8 +318,10 @@ describe('unified human response', () => {
     expect(context?.projectIssues).toBe(visible)
     update('two')
     expect(screen.getByTestId('interaction-list-item')).toHaveTextContent('one')
+    expect(context?.projectIssues?.unreadCount(readAt)).toBe(1)
     update()
     expect(context?.pendingProjectCount).toBe(2)
+    expect(context?.projectIssues?.unreadCount(readAt)).toBe(1)
     expect(screen.getAllByTestId('interaction-list-item')).toHaveLength(2)
 
     // A remote handoff can replace the selected Issue with a question in one update.
