@@ -15,6 +15,7 @@ import {
 } from "@wegent/chat-core/codex-catalog";
 import { getCloudModelReasoning } from "@wegent/chat-core/model-execution";
 import type { ModelOptions, UnifiedModel } from "@wegent/chat-core/models";
+import { comparePickerEntries, pickerEntry, sortPickerItems } from './model-picker-order'
 import { formatModelName, getConfigUi, getModelNameParts } from './model-name'
 export { getModelBaseLabel } from './model-name'
 import {
@@ -769,6 +770,7 @@ export function getSelectedModelDisplayLabel(
   options: ModelOptions = {},
   resolveLabel?: LabelResolver,
   includeProvider = true,
+  separator = ' ',
 ): string {
   if (!model) return "";
 
@@ -807,7 +809,7 @@ export function getSelectedModelDisplayLabel(
     ...controlLabels,
   ]
     .filter(Boolean)
-    .join(" ");
+    .join(separator)
 }
 
 export function getDefaultModelOptions(
@@ -875,102 +877,105 @@ export function normalizeModelOptions(
   return normalized;
 }
 
-function regionPriority(region?: string): number {
-  if (region === "intranet") return 0;
-  if (region === "public") return 1;
-  if (region === "overseas") return 2;
-  return 3;
-}
+type Catalog = UnifiedModel[] | ReadonlyMap<string, UnifiedModel>
+type FamilyGroup = { config: ModelFamilyConfig; models: UnifiedModel[] }
 
-function extractVersionParts(label: string): number[] {
-  return [...label.matchAll(/\d+/g)].map((match) =>
-    Number.parseInt(match[0], 10),
-  );
-}
+// The composer and its parallel preview receive the same immutable catalog
+// unless the preview must exclude inactive or incompatible entries.
+const visibleGroups = new WeakMap<Catalog, ReturnType<typeof modelGroupView>>()
 
-function compareVersionDesc(leftLabel: string, rightLabel: string): number {
-  const leftParts = extractVersionParts(leftLabel);
-  const rightParts = extractVersionParts(rightLabel);
-  const maxLength = Math.max(leftParts.length, rightParts.length);
-
-  for (let index = 0; index < maxLength; index += 1) {
-    const leftPart = leftParts[index] ?? 0;
-    const rightPart = rightParts[index] ?? 0;
-    if (leftPart !== rightPart) return rightPart - leftPart;
+function modelGroupView(families: FamilyGroup[], offsets: number[], count: number) {
+  return {
+    families,
+    count,
+    at(index: number) {
+      let low = 0
+      let high = offsets.length
+      while (low + 1 < high) {
+        const middle = (low + high) >>> 1
+        if (offsets[middle] <= index) low = middle
+        else high = middle
+      }
+      const group = families[low]
+      return { model: group.models[index - offsets[low]], label: group.config.label }
+    },
   }
-
-  return 0;
 }
 
-function codexVariantOrder(label: string): number {
-  const normalized = label.toLowerCase();
-  if (/\bastra\b/.test(normalized)) return 0;
-  if (/\bsol\b/.test(normalized)) return 1;
-  if (/\bterra\b/.test(normalized)) return 2;
-  if (/\bluna\b/.test(normalized)) return 3;
-  return 4;
-}
-
-function compareCodexPickerModels(
-  leftModel: UnifiedModel,
-  rightModel: UnifiedModel,
-): number {
-  const left = getModelUiMetadata(leftModel);
-  const right = getModelUiMetadata(rightModel);
-  return (
-    compareVersionDesc(left.modelLabel, right.modelLabel) ||
-    codexVariantOrder(left.modelLabel) - codexVariantOrder(right.modelLabel) ||
-    left.sortOrder - right.sortOrder ||
-    left.modelLabel.localeCompare(right.modelLabel)
-  );
-}
-
-export function groupModelsByFamily(models: UnifiedModel[], includeHidden = false) {
+function* buildModelGroups(catalog: Catalog, includeHidden: boolean, incremental: boolean) {
   const groups = new Map<
     string,
-    { models: UnifiedModel[]; familyLabel?: string }
-  >();
-  for (const model of models) {
-    const metadata = getModelUiMetadata(model);
-    const family = metadata.family;
-    if (!includeHidden && HIDDEN_MODEL_FAMILIES.has(family)) continue;
-    const group = groups.get(family);
-    if (group) {
-      group.models.push(model);
-      group.familyLabel ??= metadata.familyLabel;
-    } else {
-      groups.set(family, { models: [model], familyLabel: metadata.familyLabel });
+    { entries: ReturnType<typeof pickerEntry>[]; familyLabel?: string }
+  >()
+  for (const model of catalog.values()) {
+    if (incremental) yield
+    const metadata = getModelUiMetadata(model)
+    const { family } = metadata
+    if (!includeHidden && HIDDEN_MODEL_FAMILIES.has(family)) continue
+    let group = groups.get(family)
+    if (!group) {
+      group = { entries: [] }
+      groups.set(family, group)
     }
+    group.familyLabel ??= metadata.familyLabel
+    group.entries.push(pickerEntry(model, metadata))
   }
 
-  return [...groups.entries()]
-    .map(([familyId, group]) => ({
-      config: getFamilyConfig(familyId, group.familyLabel),
-      models:
-        familyId === "codex-official"
-          ? [...group.models].sort(compareCodexPickerModels)
-          : familyId === "codex-provider" ||
-              familyId.startsWith("codex-provider:")
-            ? group.models
-            : [...group.models].sort((a, b) => {
-                const left = getModelUiMetadata(a);
-                const right = getModelUiMetadata(b);
-                return (
-                  regionPriority(left.region) - regionPriority(right.region) ||
-                  compareVersionDesc(left.modelLabel, right.modelLabel) ||
-                  left.sortOrder - right.sortOrder ||
-                  left.modelLabel.localeCompare(right.modelLabel)
-                );
-              }),
-    }))
-    .sort((a, b) => {
-      const normalizedLeft = familyOrderValue(a.config.id, a.config.order);
-      const normalizedRight = familyOrderValue(b.config.id, b.config.order);
-      return (
-        normalizedLeft - normalizedRight ||
-        a.config.label.localeCompare(b.config.label)
-      );
-    });
+  const families: FamilyGroup[] = []
+  for (const [family, { entries, familyLabel }] of groups) {
+    const ordered =
+      family === 'codex-provider' || family.startsWith('codex-provider:')
+        ? entries
+        : yield* sortPickerItems(entries, comparePickerEntries, incremental)
+    const models: UnifiedModel[] = []
+    for (const entry of ordered) {
+      models.push(entry.model)
+      if (incremental) yield
+    }
+    families.push({ config: getFamilyConfig(family, familyLabel), models })
+  }
+  const result = yield* sortPickerItems(
+    families,
+    (a, b) =>
+      familyOrderValue(a.config.id, a.config.order) -
+        familyOrderValue(b.config.id, b.config.order) ||
+      a.config.label.localeCompare(b.config.label),
+    incremental
+  )
+  let count = 0
+  const offsets: number[] = []
+  for (const family of result) {
+    offsets.push(count)
+    count += family.models.length
+    if (incremental) yield
+  }
+  const view = modelGroupView(result, offsets, count)
+  if (!includeHidden) visibleGroups.set(catalog, view)
+  return view
+}
+
+export function groupModelsByFamily(models: Catalog, includeHidden = false) {
+  const cached = !includeHidden && visibleGroups.get(models)
+  if (cached) return cached.families
+  const builder = buildModelGroups(models, includeHidden, false)
+  let next = builder.next()
+  while (!next.done) next = builder.next()
+  return next.value.families
+}
+
+export async function previewModelGroups(models: Catalog, signal: AbortSignal) {
+  const cached = visibleGroups.get(models)
+  if (cached) return cached
+  const builder = buildModelGroups(models, false, true)
+  let start = performance.now()
+  for (;;) {
+    const next = builder.next()
+    if (next.done) return next.value
+    if (performance.now() - start < 4) continue
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+    signal.throwIfAborted()
+    start = performance.now()
+  }
 }
 
 export function isSupportedModelFamily(model: UnifiedModel): boolean {

@@ -14,6 +14,7 @@ import {
   CLOUD_PUBLIC_MODEL_NAME,
   CLOUD_PUBLIC_MODEL_OPTIONS,
 } from '../modules/shared.mjs'
+import { chooseTaskHarness } from '../modules/composer-picker.mjs'
 import { waitForValue, withTimeout } from '../modules/wait.mjs'
 import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
 import { CLAUDE_BINARY, writeText } from './claude-runtime.scenario.mjs'
@@ -83,13 +84,7 @@ export async function createDesktopScenario({ workspacePath }) {
       value: JSON.stringify({ claude_code: claudeBinary }),
     })
     await control.command('clickWhenEnabled', '[data-testid="new-chat-button"]')
-    const pane = selector => `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="${selector}"]`
-    await control.command('clickWhenEnabled', pane('workbench-harness-selector'))
-    await control.command(
-      'clickWhenEnabled',
-      '[data-testid="workbench-harness-option-claude_code"]'
-    )
-    await control.command('clickWhenEnabled', pane('workbench-harness-model-selector'))
+    await chooseTaskHarness(control, ACTIVE_WORKBENCH_SELECTOR, 'claude_code', TIMEOUT_MS)
     await control.command(
       'clickDescendantInElementWithText',
       '[data-testid^="workbench-harness-model-option-claude_code-"]',

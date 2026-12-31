@@ -6,7 +6,6 @@ import { findRuntimeProvider, resolveRuntimeProvider, supportsRuntimeCapability 
 import { PersonalPipelineConfirmation } from '@/components/chat/PersonalPipelineConfirmation'
 import { memo, useCallback, useLayoutEffect, useId, useMemo, useRef, useState } from 'react'
 import { ComposerCatalogContext } from '@/components/chat/composer/ComposerCatalogContext'
-import { ModelSelector } from '@/components/chat/composer/ModelSelector'
 import { useRuntimeComposerCatalog } from '@/components/chat/composer/useRuntimeComposerCatalog'
 import { requestUserInputPayloadKey } from '@/components/chat/requestUserInputMessages'
 import { PluginWorkspaceConversationResult } from '@/components/plugins/PluginWorkspaceConversationResult'
@@ -44,11 +43,7 @@ import {
 import { runtimeProjectWorkKey } from '@/lib/runtime-project'
 import { TaskIssueShare, type TaskIssueShareHandle } from '@/features/todo/TaskIssueShare'
 import type { LocalHarnessModelOption } from '@/features/local-harness/localHarnessModels'
-import { WorkbenchHarnessModelSelector } from './WorkbenchHarnessModelSelector'
-import {
-  WorkbenchHarnessSelector,
-  type WorkbenchHarnessSelectorProps,
-} from './WorkbenchHarnessSelector'
+import type { WorkbenchHarnessSelectorProps } from './WorkbenchHarnessSelector'
 import { useWorkbenchParallelModels } from './useWorkbenchParallelModels'
 import { useDesktopConversationMessageActions } from './useDesktopConversationMessageActions'
 import { requestOpenCloudDeviceSettings } from './workbenchShellEvents'
@@ -176,7 +171,6 @@ function DesktopWorkbenchConversationSurface({
     retryConversationToolCatalog,
     setToolMenuOpen,
     requiresConversationToolSelection,
-    showToolRequiredModelOverride,
     selectedConversationToolUnavailable,
     canLaunchParallelTasks,
     pendingRequestUserInput,
@@ -221,7 +215,6 @@ function DesktopWorkbenchConversationSurface({
       currentRuntimeTask,
       currentProject,
       currentRuntimeProjectWork,
-      paneModelChat,
       paneSession,
       connectionEventSubscriptions,
       deviceApi,
@@ -400,6 +393,13 @@ function DesktopWorkbenchConversationSurface({
         ? {
             conversationToolLabel,
             conversationTools,
+            ownershipKey: model.ownershipKey,
+            toolIndex: model.toolIndex,
+            refreshModels: model.refreshPaneModels,
+            loadingModels: model.paneModelCatalogLoading,
+            scopeKey: paneSession.scopeKey,
+            deviceId: model.toolDeviceId,
+            requiresSelection: requiresConversationToolSelection,
             setup: model.toolSetup,
             boundAgentTab: model.boundAgentTab,
             onError: paneSession.setError,
@@ -415,6 +415,13 @@ function DesktopWorkbenchConversationSurface({
       canSwitchTools,
       conversationToolLabel,
       conversationTools,
+      model.ownershipKey,
+      model.toolIndex,
+      model.refreshPaneModels,
+      model.paneModelCatalogLoading,
+      paneSession.scopeKey,
+      model.toolDeviceId,
+      requiresConversationToolSelection,
       model.toolSetup,
       model.boundAgentTab,
       paneSession.setError,
@@ -426,10 +433,6 @@ function DesktopWorkbenchConversationSurface({
       setToolMenuOpen,
     ]
   )
-  const newChatToolSelector = useMemo(
-    () => (!hasTask && toolMenu ? <WorkbenchHarnessSelector {...toolMenu} /> : null),
-    [hasTask, toolMenu]
-  )
   const selectionSharingMounted = hasTask && paneVisible && workbenchVisible
   const messageActions = useDesktopConversationMessageActions(
     model,
@@ -440,9 +443,17 @@ function DesktopWorkbenchConversationSurface({
     enabled:
       canLaunchParallelTasks &&
       !hasTask &&
+      !requiresConversationToolSelection &&
+      activeNewChatLauncher === 'conversation' &&
       !paneSession.goalDraftActive &&
       supportsRuntimeCapability(activeNewChatRuntime, 'supportsParallelLaunch'),
-    projectChat: paneModelChat,
+    projectChat: projectChatWithModelSelectorSignal,
+    tools: model.toolIndex,
+    selectedToolId,
+    ownershipKey: model.ownershipKey,
+    deviceId: model.toolDeviceId,
+    scopeKey: paneSession.scopeKey,
+    chooseTool: chooseConversationTool,
     submit: submitWorkbenchInput,
     setError: paneSession.setError,
   })
@@ -501,23 +512,27 @@ function DesktopWorkbenchConversationSurface({
   const harnessId = selectedHarnessPreference?.id
   const workbenchPicker = useMemo(
     () => ({
-      toolMenu: hasTask ? toolMenu : undefined,
+      toolMenu,
+      parallelTasks: parallelComposer.tasks,
       nativeCliSession,
       harness:
-        hasTask && activeNewChatLauncher !== 'conversation' && harnessId
+        activeNewChatLauncher !== 'conversation' && harnessId
           ? {
               harnessId,
               models: harnessModelOptions,
               selectedModel: selectedHarnessModel,
               selectionUnavailable: missingHarnessModel,
-              onModelChange: (option: LocalHarnessModelOption | null) =>
-                selectHandoffHarnessModel(option?.key ?? null),
+              onModelChange: hasTask
+                ? (option: LocalHarnessModelOption | null) =>
+                    selectHandoffHarnessModel(option?.key ?? null)
+                : saveNewChatModel,
             }
           : undefined,
     }),
     [
       hasTask,
       toolMenu,
+      parallelComposer.tasks,
       nativeCliSession,
       activeNewChatLauncher,
       harnessId,
@@ -525,33 +540,8 @@ function DesktopWorkbenchConversationSurface({
       selectedHarnessModel,
       missingHarnessModel,
       selectHandoffHarnessModel,
+      saveNewChatModel,
     ]
-  )
-  const harnessModelSelector = useMemo(() => {
-    if (hasTask || activeNewChatLauncher === 'conversation' || !harnessId) return undefined
-    return (
-      <WorkbenchHarnessModelSelector
-        compact
-        harnessId={harnessId}
-        models={harnessModelOptions}
-        selectedModel={selectedHarnessModel}
-        onModelChange={saveNewChatModel}
-      />
-    )
-  }, [
-    hasTask,
-    activeNewChatLauncher,
-    harnessId,
-    harnessModelOptions,
-    saveNewChatModel,
-    selectedHarnessModel,
-  ])
-  const newTaskChat = useMemo(
-    () =>
-      parallelComposer.selection
-        ? { ...projectChatWithModelSelectorSignal, parallelSelection: parallelComposer.selection }
-        : projectChatWithModelSelectorSignal,
-    [parallelComposer.selection, projectChatWithModelSelectorSignal]
   )
   const composerContextHeader = useMemo(
     () =>
@@ -695,26 +685,11 @@ function DesktopWorkbenchConversationSurface({
                   ? t(popoutComposerPlaceholder.key, popoutComposerPlaceholder.values)
                   : t(popoutComposerPlaceholder.key)
                 : t('workbench.input_placeholder', '随心输入'),
-              projectChat: newTaskChat,
+              projectChat: projectChatWithModelSelectorSignal,
               runtimeTokenMetricsAddress:
                 paneVisible && workbenchVisible ? currentRuntimeTask : null,
               projectWork: emptyProjectWork,
               projectWorkBarMiddleContext: projectSpaceContext,
-              projectWorkBarTrailingContext: newChatToolSelector,
-              toolbarLeadingContext: presentation === 'popout' ? newChatToolSelector : undefined,
-              modelSelectorOverride: showToolRequiredModelOverride ? (
-                <ModelSelector
-                  models={[]}
-                  selectedModel={null}
-                  selectedModelOptions={{}}
-                  disabled
-                  emptyTriggerLabel={t('workbench.conversation_tool_selection_required')}
-                  onSelectModel={ignoreUnavailableAction}
-                  onSelectModelOption={ignoreUnavailableAction}
-                />
-              ) : (
-                harnessModelSelector
-              ),
               showWorkspaceMenu: showComposerProjectMenuAction,
               onCompactContext:
                 activeNewChatProvider &&

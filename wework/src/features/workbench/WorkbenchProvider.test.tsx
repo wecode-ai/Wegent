@@ -1620,10 +1620,40 @@ function ProjectSendProbe({
           void paneSession.send(undefined, {
             onRuntimeTaskSubmissionRestored: onSubmissionRestored,
             onParallelTasksReady: () => {},
+            runtime: 'claude_code',
+            runtimeExecutablePath: '/tmp/claude',
+            runtimePermissionMode: 'default',
+            modelSelection: {
+              modelName: 'shared-model',
+              modelType: 'runtime',
+              options: { runnerModelRuntime: 'claude_code', runnerModelProvider: 'account' },
+            },
             parallelModels: [
               {
-                label: 'Second model',
-                selection: { modelName: 'override-model', modelType: 'user', options: {} },
+                label: 'Codex',
+                runtime: 'codex',
+                selection: {
+                  modelName: 'shared-model',
+                  modelType: 'user',
+                  options: {
+                    weworkCloudModelNamespace: 'team',
+                    weworkCloudModelResourceUserId: '42',
+                  },
+                },
+              },
+              {
+                label: 'Antigravity',
+                runtime: 'acp',
+                selection: {
+                  modelName: 'shared-model',
+                  modelType: 'runtime',
+                  options: {
+                    providerInstanceId: 'antigravity',
+                    nativeModelId: 'shared-model',
+                    permissionMode: 'full-access',
+                    commandApproval: 'manual',
+                  },
+                },
               },
             ],
           })
@@ -10210,9 +10240,17 @@ describe('WorkbenchProvider runtime tasks', () => {
   test('restores the project selection with a newer draft when only the primary parallel task fails', async () => {
     const onSubmissionRestored = vi.fn()
     const primary = Promise.withResolvers<never>()
-    const accept = acceptTaskCreation('claude_code')
+    const create = vi.fn(
+      async ({ deviceId, taskId, workspacePath, runtime }: RuntimeTaskCreateRequest) => ({
+        accepted: true,
+        deviceId,
+        taskId,
+        workspacePath,
+        runtime,
+      })
+    )
     const runtimeWorkApi = createRuntimeWorkApiMock({
-      createRuntimeTask: vi.fn(accept).mockImplementationOnce(() => primary.promise),
+      createRuntimeTask: create.mockImplementationOnce(() => primary.promise),
     })
 
     renderWorkbench(
@@ -10232,7 +10270,34 @@ describe('WorkbenchProvider runtime tasks', () => {
     )
     await userEvent.click(screen.getByText('set input'))
     await userEvent.click(screen.getByText('send to parallel models'))
-    await waitFor(() => expect(runtimeWorkApi.createRuntimeTask).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(3))
+    const requests = create.mock.calls.map(([request]) => request)
+    expect(requests).toMatchObject([
+      {
+        runtime: 'claude_code',
+        runtimeExecutablePath: '/tmp/claude',
+        runtimePermissionMode: 'default',
+        modelOptions: { runnerModelProvider: 'account' },
+      },
+      {
+        runtime: 'codex',
+        modelOptions: { weworkCloudModelNamespace: 'team', weworkCloudModelResourceUserId: '42' },
+      },
+      {
+        runtime: 'acp',
+        providerInstanceId: 'antigravity',
+        modelOptions: {
+          nativeModelId: 'shared-model',
+          permissionMode: 'full-access',
+          commandApproval: 'manual',
+        },
+      },
+    ])
+    for (const request of requests.slice(1)) {
+      expect(request.runtimeExecutablePath).toBeUndefined()
+      expect(request.runtimePermissionMode).toBeUndefined()
+      expect(request.modelOptions?.runnerModelProvider).toBeUndefined()
+    }
     await waitFor(() =>
       expect(screen.getByTestId('current-runtime-task-address')).not.toHaveTextContent('none')
     )

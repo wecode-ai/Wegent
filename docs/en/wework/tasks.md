@@ -329,26 +329,40 @@ bash executor/scripts/dev-cloud-device.sh stop     # stop
 
 The model provides the AI capability; the device determines where files and commands run. Local models run on the local device. Cloud models and devices require a Wegent connection.
 
-The task composer currently does not provide a direct cloud Wegent Agent selector. To have a cloud Agent process project tasks automatically, configure its robot and execution environment under project-space **Automation**.
+On desktop, choose **Tasks → New task** or open a conversation. Click the model picker at the bottom right of the composer. When tool switching is available, the picker shows the tool and model names, for example **Codex · GPT-6.3 Astra · Medium**.
 
-The execution tool selector is visible by default (with **Experimental features** off) in each new-task composer:
+1. Choose an execution tool on the left. Search by tool or model name. Click the pin next to a tool to keep it at the top, or click again to unpin it. When you switch back to a tool in a new task, Wework restores the last model you used with it if available.
+2. Choose a model on the right. In a narrow window, choose a tool first to see its models. Choosing a single model closes the picker. Reopen it to adjust reasoning effort if the model supports it.
+3. New regular tasks start in single-task mode. To send the same message to several tools or models, click the **Multi-select** icon to the right of **All tools** in the left pane. Click **Add task** in the **Parallel tasks** list and choose a tool and model. The next time you open the list on the same account and device, Wework restores your selections. See [Run multiple models in split view](./user-guide/model-settings.md#parallel-models).
 
-- **Tasks → New task** — Click **Choose execution tool** or the current tool at the top of the composer. Click the model name at the bottom to change models.
+<a id="add-local-tool"></a>
+
+### Connect a local execution tool
+
+Choose this computer as the execution device. Open the model picker at the bottom right of the composer and click **Add execution tool** at the bottom of the tool list. Available actions depend on which tools are installed and signed in.
+
+- If OpenCode is installed, click **Connect OpenCode**. To add another ACP tool, enter the instance name, executable, and required arguments. Once Wework connects and finds an available model, it selects the tool and keeps your draft.
+- For Antigravity, choose **Sign in to Antigravity** or **Antigravity · App Key** and finish setup in [Coding tools settings](./settings.md#local-coding-harnesses). If Wework cannot find Claude Code, click **View Claude Code installation guide** for the official instructions. Return to the composer to choose the tool after setup.
+
+### Choose a tool for a collaboration task
+
+Collaboration tasks have a separate tool selector, available with experimental features off.
+
 - **Collaboration → Project → Issue detail → Linked tasks → New task** (or **Let AI handle it**): click **Choose execution tool** or the current tool name in the task composer toolbar (visible for new task drafts without a fixed run configuration).
 - **Collaboration → My work** (task composer) or **Collaboration → New item** (when switched to task mode): click **Choose execution tool** or the current tool name in the composer toolbar.
 
-Choose an available tool such as Codex, Antigravity, or Claude Code, then select one of its models from the model menu. If loading the execution tool catalog fails, the menu offers **Could not load execution tools. Retry**. If a chosen tool has no available models, your draft stays in place while you check its settings or choose another tool; if no models are configured yet, the model selector remains openable so you can add a custom model or sign in to sync cloud models.
+To have a cloud Wegent Agent process project tasks automatically, configure its robot and execution environment under project-space **Automation**.
 
-For new local tasks, the tool menu offers setup actions based on device detection. Choose **Sign in to Antigravity** or **Connect OpenCode**, then use the matching sign-in or connection button in **Coding tools**. If Claude Code is not detected, choose **View Claude Code installation guide** to open the official instructions in your system browser. Reopen the menu after installation.
+### Choose a model and reasoning effort
 
-When you select a single model that supports reasoning effort, the composer shows the current effort next to the model name even when the menu is closed.
+If the tool list fails to load, click **Could not load execution tools. Retry**. If the current tool has no available model, Wework keeps your draft. Choose another tool or open [Model settings](./user-guide/model-settings.md#model-controls) to add a custom model or sign in to sync cloud models.
 
-Open the model selector in the composer to see the account source, selection mode, current model, and reasoning effort in separate rows:
+When a single model supports reasoning effort, the composer shows the current level next to the model name. Check the selection mode before moving the slider.
 
 - **Recommended model set**: each slider position selects a model and reasoning effort combination. Moving the slider can change models. Other model sets display their own names.
 - **Fixed model**: after you explicitly select a model, the slider changes only that model's reasoning effort. Use the reset button to restore the default recommended model set.
 
-Click the mode or model name to open the full list, organized by local ChatGPT account, cloud models, and custom models. Long model names scroll smoothly in a single line to show the full name, and the panel scrolls when space is limited.
+The model list groups models by local ChatGPT account, cloud models, and custom models. Scroll the list to see more options.
 
 Wework remembers the model, selection mode, and reasoning effort separately for new-task defaults and active tasks. Returning to the page keeps an explicitly fixed model fixed, even when it also belongs to the recommended set:
 
@@ -410,7 +424,7 @@ In an assistant conversation, you can send your next message right after skippin
 
 ## Switch execution tools in the same conversation (Portable Handoff)
 
-When an ordinary local conversation is idle (no response is running and no approval or blocking question is pending), click the **model name** at the bottom of the composer. Agent tabs appear only when more than one agent is available. Otherwise, choose a model directly. To switch agents, click a tab, drag the selection and release, or swipe horizontally with two fingers in the picker. The tab bar stays in place as you scroll the model list. With more than three agents, the bar scrolls horizontally. The picker stays open until you choose a model. Connect other tools in **Settings → Coding → Coding tools**.
+In an idle regular local task, open the [model picker](#task-execution-tool) at the bottom right of the composer. Choose the tool that will take over, then choose a model. Before switching, wait for the current reply to finish and queued messages to send, then resolve any pending approvals or questions.
 
 - **No side effects before sending**: Switching tools updates only the local draft state, refreshes the permission pill to match the target tool's real supported modes, and shows a compact banner above the composer with a **Restore original tool** action.
 - **Automatic bounded handoff on send**: Pressing Enter freezes the outgoing segment (preserving its original native `sessionId` permanently) and starts a clean native session on the target tool with bounded handoff context (default 16,000-token cap covering the original goal, workspace Git state, recent turns, and key outcomes; your new prompt is never truncated).

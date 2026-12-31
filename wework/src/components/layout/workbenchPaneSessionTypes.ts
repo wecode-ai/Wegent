@@ -50,7 +50,11 @@ export interface RuntimePaneSendOptions {
   runtimeExecutablePath?: string
   runtimePermissionMode?: 'default' | 'acceptEdits' | 'plan' | 'auto' | 'bypassPermissions'
   modelSelection?: ModelSelectionConfig | null
-  parallelModels?: readonly { label: string; selection: ModelSelectionConfig }[]
+  parallelModels?: readonly {
+    label: string
+    runtime: RuntimeName
+    selection: ModelSelectionConfig
+  }[]
   onParallelTaskReady?: (address: RuntimeTaskAddress, onError: (error: unknown) => void) => void
   onParallelTasksReady?: (addresses: readonly RuntimeTaskAddress[]) => void
   additionalContext?: RuntimeAdditionalContext

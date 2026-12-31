@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { localHarnessCliPath, localHarnessCliVersion } from '../modules/local-harness-cli.mjs'
 import { verifyRuntimeRequestSecurity } from '../modules/runtime-security.mjs'
 import { waitForLogPattern } from '../modules/shared.mjs'
+import { chooseTaskHarness } from '../modules/composer-picker.mjs'
 import { readHarnessToolResultOrder } from '../modules/harness-tool-result-order.mjs'
 import {
   responseCompleted,
@@ -468,23 +469,8 @@ async function startClaudeConversation({
   expectedAssistantText,
   responseTimeoutMs = timeoutMs,
 }) {
-  await control.command(
-    'click',
-    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="workbench-harness-selector"]`
-  )
-  await control.command('waitFor', `[data-testid="workbench-harness-option-${harnessId}"]`, {
-    visible: true,
-    timeoutMs,
-  })
-  await capturePage(control, runtimeMenuScreenshot)
-  await control.command(
-    'clickWhenEnabled',
-    `[data-testid="workbench-harness-option-${harnessId}"]`,
-    { timeoutMs }
-  )
-  await control.command(
-    'click',
-    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="workbench-harness-model-selector"]`
+  await chooseTaskHarness(control, ACTIVE_WORKBENCH_SELECTOR, harnessId, timeoutMs, () =>
+    capturePage(control, runtimeMenuScreenshot)
   )
   await control.command(
     'waitFor',

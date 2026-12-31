@@ -19,13 +19,13 @@ function filterGroups(groups: ModelGroups, matches: (model: UnifiedModel) => boo
 export function ModelSelectorDesktopSources({
   translate: t,
   familyGroups,
-  isVisible,
+  summarizedSource,
   renderOptions,
   renderPresets,
 }: {
   translate: CollaborationTranslate
   familyGroups: ModelGroups
-  isVisible?: (model: UnifiedModel) => boolean
+  summarizedSource?: string
   renderOptions: RenderOptions
   renderPresets?: RenderOptions
 }) {
@@ -36,7 +36,10 @@ export function ModelSelectorDesktopSources({
         familyGroups,
         model => isCloudModel(model) && !isCodexOfficialModel(model)
       ),
-      native: filterGroups(familyGroups, isStandaloneHarnessModel),
+      native: filterGroups(
+        familyGroups,
+        model => isStandaloneHarnessModel(model) && !isCloudModel(model) && !isCodexOfficialModel(model)
+      ),
       custom: filterGroups(
         familyGroups,
         model =>
@@ -67,14 +70,16 @@ export function ModelSelectorDesktopSources({
       groups: custom,
     },
   ]
+  const onlySource = sources.filter(source => source.groups.length > 0).length === 1
   return sources.map(({ id, label, groups }) => {
-    const visibleGroups = isVisible ? filterGroups(groups, isVisible) : groups
-    if (!visibleGroups.length) return null
+    if (!groups.length) return null
     return (
       <div key={id} data-testid={`model-source-${id}`}>
-        <div className={styles.groupLabel}>{label}</div>
-        {renderPresets?.(visibleGroups.flatMap(group => group.models))}
-        {visibleGroups.map(({ config, models }) => (
+        {(!onlySource || summarizedSource !== label) && (
+          <div className={styles.groupLabel}>{label}</div>
+        )}
+        {renderPresets?.(groups.flatMap(group => group.models))}
+        {groups.map(({ config, models }) => (
           <div key={config.id} data-testid={`model-group-${config.id}`}>
             {id !== 'local-chatgpt' && <div className={styles.subgroupLabel}>{config.label}</div>}
             {renderOptions(models)}

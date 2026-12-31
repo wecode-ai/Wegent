@@ -10,7 +10,17 @@ sidebar_position: 19
 
 ## Run multiple models in split view
 
-In a new regular Codex task in Wework desktop with another compatible model available, select the primary model in the composer’s model picker, then choose **Select multiple models** in the same menu and check additional available Codex models. Use **Primary model settings** in the menu to change the primary model or its reasoning effort while keeping the other selections. The picker shows how many models are selected. Sending gives each model the same first message and attachments, opens a separate task per model, and places them side by side. You can select up to four models, including the primary model. With four models, the panes open in a 2×2 grid with the primary model in the upper left. Each task pane shows its model in the title bar. Follow up in any pane, or use the sidebar to select or archive grouped tasks individually.
+New regular tasks on desktop send to one model by default. To compare responses, send the same message to several models from one execution tool or to different tools such as Codex and Claude Code. Existing conversations and goal tasks do not show this action. Tools that only offer a native CLI without selectable conversation models cannot participate.
+
+1. Choose **Tasks → New task**. Open the model picker at the bottom right of the composer and choose an execution tool and a primary model.
+2. Reopen the picker and hover over the icon to the right of **All tools** in the left pane. When you see **Multi-select**, click the icon to open the **Parallel tasks** list and see each task’s tool and model.
+3. Click **Add task**, choose a tool on the left, then click a model on the right to add the pair to the list. Repeat for up to four tasks in total, including the primary task.
+4. Review the list. You can replace or remove any task you added. Use **Primary model settings** to change the primary model or its reasoning effort. Replace or remove any unavailable entries before sending.
+5. Check that the selected tools support the current permissions, then send. Wework never raises permissions automatically. Each row creates a separate task with the same first message and attachments. Four tasks open in a 2×2 grid with the primary task in the upper left.
+
+To send only to the primary model, click **Switch to single task**. Wework keeps your list. In a new task on the same account and device, click the **Multi-select** icon to restore your last list.
+
+Each task pane shows its model in the title bar. Follow up in any pane, or use the sidebar to select or archive grouped tasks individually.
 
 Each task uses the selected execution target and workspace mode. Tasks in a shared directory use the same directory. In new-worktree mode, each task gets its own worktree.
 
@@ -18,7 +28,7 @@ Each task uses the selected execution target and workspace mode. Tasks in a shar
 
 ## Individual model controls
 
-Open **bottom-left account menu → Settings → Personal → Models**. The task composer model selector chooses a model; it is not the provider configuration form.
+Use **bottom-left account menu → Settings → Personal → Models** to manage providers and model interfaces. When sending a task, [choose the execution tool, model, and reasoning effort](../tasks.md#task-execution-tool) at the bottom right of the composer.
 
 On a new device, select **Codex subscription → Manage account → Sign in** and complete authorization in your browser.
 

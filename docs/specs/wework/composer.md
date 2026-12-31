@@ -28,8 +28,36 @@ Each edit, upload and submission belongs to a specific conversation editor. Desk
 - Desktop project, quick-phrase, model, execution-mode, and branch selectors
   use the same `text-sm` role at regular weight. Mobile variants may retain
   their larger touch-oriented typography.
-- Selecting a model is a terminal menu action and closes the model selector.
+- New workbench tasks and active conversations share one footer picker for
+  execution tool, model, and supported reasoning effort. Keep the project row
+  free of tool selectors. Preserve fixed tool bindings and existing handoff
+  eligibility. Issue and collaboration drafts keep their own tool controls.
+- On wide layouts, keep the searchable, pinnable tool list on the left and
+  the selected tool's models and controls on the right. Keep the setup action
+  below the scrolling tool list. In narrow layouts, show the tool list and
+  models in sequence and preserve the draft and selection on Back.
+- Keep local setup scoped to the selected device. After connecting OpenCode
+  or adding an ACP tool, select the new tool only when its models are ready.
+  Preserve the draft and leave the prior selection intact on failure.
+- Choosing a tool keeps the picker open. Choosing a single model closes it.
   Reasoning and speed adjustments keep it open for consecutive changes.
+- Start each regular new task in single-task mode. Place a small icon to the
+  right of **All tools** above the scrolling list in the left pane. Keep it
+  there when tools are pinned or filtered. Show **Multi-select** on hover
+  and use it as the accessible name.
+  Exclude goal drafts, existing conversations, and tools offering only a
+  native CLI without selectable conversation models.
+- Open **Parallel tasks** with a row showing the execution tool and model
+  for each task. **Add task** opens the tool and model picker. Choosing a
+  model adds one row and returns to the list. Allow up to four tasks across
+  tools, including the primary task. Allow users to replace or remove each
+  added task. Preserve these tasks while editing **Primary model settings**.
+- **Switch to single task** keeps the list for later use. Restore the last
+  list for the same account and device when the user explicitly selects
+  **Multi-select**. Flag unavailable entries and require the user
+  to replace or remove them before sending.
+- Use each selection's provider and model for its own task. Preserve the
+  user's permissions across tasks and never escalate access automatically.
 - Keep the last successfully loaded local model catalog visible when a
   background refresh fails. A transient catalog or authentication-status
   request must not remove the model currently attached to an active thread.
@@ -43,7 +71,7 @@ Each edit, upload and submission belongs to a specific conversation editor. Desk
 - The home placeholder is the short “随心输入”. The active-thread placeholder
   is contextual, such as “要求后续变更”. Do not add explanatory helper copy.
 - The left footer begins with Add and the quiet “自定义” control. The right
-  footer holds model/reasoning, microphone, and the circular submit control in
+  footer holds the model picker, microphone, and circular submit control in
   that order. The submit control is neutral gray when unavailable and must not
   be green.
 - Collapse low-priority footer labels when the composer container is narrower

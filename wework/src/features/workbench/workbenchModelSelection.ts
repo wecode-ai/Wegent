@@ -99,6 +99,16 @@ export function isDefinitiveModelLookupError(error: unknown): boolean {
   return error instanceof ApiError && (error.status === 404 || error.status === 403)
 }
 
+// A change of model may reset reasoning and speed, but never the draft's execution policy.
+export function withDraftPolicy(options: ModelOptions, current?: ModelOptions): ModelOptions {
+  const next = { ...options }
+  for (const key of ['permissionMode', 'commandApproval', 'collaborationMode'] as const) {
+    const value = current?.[key]
+    if (value?.trim()) next[key] ??= value
+  }
+  return next
+}
+
 export function toSelectionConfig(
   model: UnifiedModel,
   options: ModelOptions

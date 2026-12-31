@@ -60,7 +60,7 @@ async function switchToOpenCode(control, deviceId, taskId) {
   const tool = testId('workbench-conversation-tool-acp:' + id)
   await control.command('clickWhenEnabled', trigger)
   await control.command('clickWhenEnabled', tool)
-  await control.command('waitFor', tool + '[data-checked]', { visible: true })
+  await control.command('waitFor', tool + '[aria-pressed="true"]', { visible: true })
   await control.command('setExpanded', trigger, { value: 'false', visible: true })
   await control.command('waitFor', testId('model-selector-menu'), { visible: false })
   await control.command('waitFor', `${trigger}[data-model-provider-id="${id}"]`, {

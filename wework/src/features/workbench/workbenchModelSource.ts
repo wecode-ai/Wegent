@@ -33,6 +33,7 @@ import {
   matchesConfiguredCloudIdentity,
   matchesConfiguredSelection,
   toSelectionConfig,
+  withDraftPolicy,
 } from './workbenchModelSelection'
 
 export interface ModelSnapshot {
@@ -157,7 +158,8 @@ export function createWorkbenchModelSource(api: ModelApi, traceId: string) {
     const resolved = {
       ...previous,
       model,
-      options: normalizeModelOptions(model, options),
+      // The catalog may change while a draft still needs permission confirmation.
+      options: withDraftPolicy(normalizeModelOptions(model, options), options),
     }
     projections?.set(selection, resolved)
     latestSelection.set(selection, resolved)

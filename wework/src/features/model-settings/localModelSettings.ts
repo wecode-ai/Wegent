@@ -156,6 +156,17 @@ export const providerInvalidations =
   typeof window !== 'undefined' && window.BroadcastChannel
     ? new window.BroadcastChannel('wework:conversation-provider-invalidation')
     : null
+
+export function publishProviderChange(detail: ConversationProviderChange['detail']) {
+  conversationProviderEvents.dispatchEvent(new CustomEvent('change', { detail }))
+  const modelsChanged = !detail.billingOnly && detail.useAppKey === undefined
+  providerInvalidations?.postMessage({ deviceId: detail.deviceId, modelsChanged })
+}
+
+export function providerArguments(value: string): string[] {
+  return value.split(/\r?\n/).filter(argument => argument.length > 0)
+}
+
 if (providerInvalidations) {
   providerInvalidations.onmessage = ({ data }) => {
     if (typeof data?.deviceId !== 'string' || !data.deviceId) return

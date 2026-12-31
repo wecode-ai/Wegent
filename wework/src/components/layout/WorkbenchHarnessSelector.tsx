@@ -1,14 +1,22 @@
 import { memo, useCallback, useState, type ReactNode } from 'react'
-import { composerContextAction } from '@wegent/collaboration/controls/recipes'
+import { composerContextAction, controlOption } from '@wegent/collaboration/controls/recipes'
 import { Tooltip } from '@wegent/collaboration/controls/Tooltip'
-import { WorkbenchAgentTabs } from './WorkbenchAgentTabs'
+import { useElementWidth } from '@wegent/collaboration/dom-events'
+import { ParallelTaskOptions, WorkbenchParallelList } from './WorkbenchParallelTasks'
+import type { ParallelTasks } from './useWorkbenchParallelModels'
+import { ModelOptionWindow } from './ModelOptionWindow'
+import { WorkbenchToolList } from './WorkbenchToolList'
+import { WorkbenchToolSetup } from './WorkbenchToolSetup'
+import type { ConversationExecutionTool } from '@/features/workbench/runtimeModelSelection'
 import { Button } from '@wegent/collaboration/markdown/Button'
-import { Bot, Check, ChevronDown } from 'lucide-react'
+import { ArrowLeft, Bot, Check, ChevronDown, Plus, RefreshCw } from 'lucide-react'
 import type { HarnessModelSelection } from './WorkbenchHarnessModelSelector'
 import { ActionMenu } from '@/components/common/ActionMenu'
 import { useTranslation } from '@/hooks/useTranslation'
 import {
   useToolMenuItems,
+  useAvailableTools,
+  isDisconnectedTool,
   useToolTriggerRef,
   type WorkbenchHarnessSelectorProps,
 } from './useToolMenuItems'
@@ -20,11 +28,8 @@ export interface WorkbenchModelPicker {
   toolMenu?: WorkbenchHarnessSelectorProps
   harness?: HandoffSelection
   nativeCliSession?: boolean
+  parallelTasks?: ParallelTasks
 }
-
-const ROW_HEIGHT = 40
-const VISIBLE_ROWS = 8
-const OVERSCAN = 3
 
 export const HandoffModelOptions = memo(function HandoffModelOptions({
   harnessId,
@@ -35,131 +40,251 @@ export const HandoffModelOptions = memo(function HandoffModelOptions({
   close,
 }: HandoffSelection & { close: () => void }) {
   const { t } = useTranslation('common')
-  const [topRow, setTopRow] = useState(0)
-  const count = models.length + 1
-  const first = Math.max(0, Math.min(topRow, count - VISIBLE_ROWS) - OVERSCAN)
-  const length = Math.min(count - first, VISIBLE_ROWS + 2 * OVERSCAN)
   return (
-    <div
-      className="overflow-y-auto px-1"
-      style={{ maxHeight: ROW_HEIGHT * VISIBLE_ROWS }}
-      onScroll={event => setTopRow(Math.floor(event.currentTarget.scrollTop / ROW_HEIGHT))}
-    >
-      <div style={{ height: count * ROW_HEIGHT, paddingTop: first * ROW_HEIGHT }}>
-        {Array.from({ length }, (_, offset) => {
-          const row = first + offset
-          const model = row === 0 ? null : models[row - 1]
-          const checked = model
-            ? model.key === selectedModel?.key
-            : !selectedModel && !selectionUnavailable
-          const testId = `workbench-harness-model-option-${harnessId}-${model ? row - 1 : 'native'}`
-          return (
-            <Button
-              key={testId}
-              style={{ height: ROW_HEIGHT, minHeight: ROW_HEIGHT }}
-              data-testid={testId}
-              type="button"
-              variant="unstyled"
-              aria-pressed={checked}
-              className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm hover:bg-muted"
-              onClick={() => {
-                onModelChange(model)
-                close()
-              }}
-            >
-              <span className="flex-1 truncate">
-                {model
-                  ? `${model.label} · ${t(`workbench.harness_model_source_${model.source}`)}`
-                  : t('workbench.harness_model_unspecified', '不指定模型')}
-              </span>
-              {checked && <Check className="size-4 shrink-0" aria-hidden />}
-            </Button>
-          )
-        })}
-      </div>
-    </div>
+    <ModelOptionWindow
+      count={models.length + 1}
+      renderRow={(row, height) => {
+        const model = row === 0 ? null : models[row - 1]
+        const checked = model
+          ? model.key === selectedModel?.key
+          : !selectedModel && !selectionUnavailable
+        const testId = `workbench-harness-model-option-${harnessId}-${model ? row - 1 : 'native'}`
+        return (
+          <Button
+            key={testId}
+            style={{ height, minHeight: height }}
+            data-testid={testId}
+            type="button"
+            variant="unstyled"
+            aria-pressed={checked}
+            className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm hover:bg-muted"
+            onClick={() => {
+              onModelChange(model)
+              close()
+            }}
+          >
+            <span className="flex-1 truncate">
+              {model
+                ? `${model.label} · ${t(`workbench.harness_model_source_${model.source}`)}`
+                : t('workbench.harness_model_unspecified', '不指定模型')}
+            </span>
+            {checked && <Check className="size-4 shrink-0" aria-hidden />}
+          </Button>
+        )
+      }}
+    />
   )
 })
 
-export function WorkbenchHarnessSelector(
-  props: WorkbenchHarnessSelectorProps & {
-    closeParent?: () => void
-    children?: ReactNode
-    mobile?: boolean
-  }
-) {
+type PickerProps = WorkbenchHarnessSelectorProps & {
+  closeParent?: () => void
+  parallelTasks?: ParallelTasks
+  showPrimarySettings?: () => void
+  enterParallel?: () => void
+  children?: ReactNode
+  mobile?: boolean
+}
+
+export function WorkbenchHarnessSelector(props: PickerProps) {
+  return props.closeParent ? (
+    <WorkbenchToolPicker {...props} closeParent={props.closeParent} />
+  ) : (
+    <StandaloneToolSelector {...props} />
+  )
+}
+
+const noChoices: ConversationExecutionTool[] = []
+
+function WorkbenchToolPicker(props: PickerProps & { closeParent: () => void }) {
   const { t } = useTranslation('common')
-  const { conversationToolLabel, onOpenChange, closeParent } = props
+  const {
+    onOpenChange,
+    selectedToolId,
+    onConversationToolChange,
+    mobile,
+    catalogError,
+    onRetryCatalog,
+  } = props
+  const { parallelTasks, showPrimarySettings } = props
+  const [edit, setEdit] = useState<{ index: number; toolId?: string }>()
+  const tools = useAvailableTools(
+    parallelTasks
+      ? {
+          ...props,
+          nativeFallbackRuntimes: undefined,
+          conversationTools: edit ? props.conversationTools : noChoices,
+        }
+      : props
+  )
+  const preview = edit?.toolId ? parallelTasks?.tools.get(edit.toolId) : undefined
+  const [page, setPage] = useState<'tools' | 'models' | 'add'>('tools')
+  const [width, measure] = useElementWidth<HTMLDivElement>(!mobile)
+  const narrow = mobile || (width > 0 && width < 480)
+  const reportOpen = useCallback(
+    (node: HTMLDivElement | null) => {
+      if (!node) return
+      onOpenChange?.(true)
+      const stop = measure(node)
+      return () => {
+        stop?.()
+        onOpenChange?.(false)
+      }
+    },
+    [measure, onOpenChange]
+  )
+  const choose = (tool: ConversationExecutionTool) => {
+    if (edit) setEdit({ ...edit, toolId: tool.id })
+    else if (tool.id !== selectedToolId || props.requiresSelection) onConversationToolChange(tool)
+    setPage('models')
+  }
+  const current = selectedToolId ? props.toolIndex?.get(selectedToolId) : undefined
+  const disconnected =
+    isDisconnectedTool(props) &&
+    !current?.preferredModel &&
+    !(current && props.nativeFallbackRuntimes?.has(current.runtime)) &&
+    !props.boundAgentTab
+  const retry = catalogError && onRetryCatalog && (
+    <Button
+      variant="ghost"
+      type="button"
+      data-testid="workbench-conversation-tools-retry"
+      className="shrink-0 whitespace-normal text-left"
+      onClick={onRetryCatalog}
+    >
+      <RefreshCw className="size-4 shrink-0" aria-hidden />
+      {t('workbench.conversation_tools_load_failed_retry')}
+    </Button>
+  )
+  return (
+    <div
+      ref={reportOpen}
+      data-testid="workbench-harness-selector"
+      className={`flex min-h-0 min-w-0 overflow-hidden ${mobile ? 'flex-1' : 'h-[342px]'}`}
+    >
+      {parallelTasks && showPrimarySettings && !edit ? (
+        <WorkbenchParallelList
+          tasks={parallelTasks}
+          showPrimarySettings={() => {
+            setPage('models')
+            showPrimarySettings()
+          }}
+          close={props.closeParent}
+          edit={index => {
+            setPage('tools')
+            const saved = parallelTasks.items[index]?.toolId
+            setEdit({
+              index,
+              toolId:
+                saved && parallelTasks.tools.get(saved)?.preferredModel ? saved : selectedToolId,
+            })
+          }}
+        />
+      ) : page === 'add' ? (
+        <WorkbenchToolSetup menu={props} onChoose={choose} onBack={() => setPage('tools')} />
+      ) : (
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          {edit && parallelTasks && (
+            <Button
+              variant="unstyled"
+              type="button"
+              className={controlOption + ' shrink-0 border-b border-border/60'}
+              data-testid="workbench-parallel-back"
+              onClick={() => setEdit(undefined)}
+            >
+              <ArrowLeft className="size-4" aria-hidden />
+              {t(
+                edit.index === parallelTasks.items.length
+                  ? 'workbench.parallel_add_task'
+                  : 'workbench.parallel_replace'
+              )}
+            </Button>
+          )}
+          <div className="flex min-h-0 min-w-0 flex-1">
+            {(!narrow || page === 'tools') && (
+              <div
+                className={`flex min-h-0 flex-col ${narrow ? 'w-full' : 'w-[39%] shrink-0 border-r border-border/60 bg-muted/30'}`}
+              >
+                <WorkbenchToolList
+                  key={props.ownershipKey}
+                  ownershipKey={props.ownershipKey}
+                  tools={tools}
+                  selectedToolId={edit?.toolId ?? selectedToolId}
+                  mobile={Boolean(mobile)}
+                  onChoose={choose}
+                  enterParallel={props.enterParallel}
+                />
+                {retry}
+                <div className="shrink-0 border-t border-border/60 p-1.5">
+                  <Button
+                    type="button"
+                    variant="unstyled"
+                    className={controlOption}
+                    data-testid="workbench-tool-add"
+                    onClick={() => setPage('add')}
+                  >
+                    <Plus className="size-4 shrink-0" aria-hidden />
+                    {t(tools.length ? 'workbench.tool_add' : 'workbench.tool_add_first')}
+                  </Button>
+                </div>
+              </div>
+            )}
+            {(!narrow || page === 'models') && (
+              <div
+                data-testid="workbench-agent-models"
+                className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+              >
+                {narrow && (
+                  <Button
+                    variant="unstyled"
+                    type="button"
+                    className={`${controlOption} shrink-0`}
+                    data-testid="workbench-tool-back"
+                    onClick={() => setPage('tools')}
+                  >
+                    <ArrowLeft className="size-4 shrink-0" aria-hidden />
+                    <span className="truncate">
+                      {preview?.label ?? props.conversationToolLabel ?? t('workbench.tool_choose')}
+                    </span>
+                  </Button>
+                )}
+                {parallelTasks && edit && preview?.preferredModel ? (
+                  <ParallelTaskOptions
+                    key={preview.id}
+                    tool={preview}
+                    tasks={parallelTasks}
+                    onChoose={target => {
+                      parallelTasks.setItem(edit.index, target)
+                      setEdit(undefined)
+                    }}
+                  />
+                ) : edit || disconnected || (props.requiresSelection && tools.length > 0) ? (
+                  <p className="m-auto px-4 py-2 text-sm text-text-secondary">
+                    {t(
+                      disconnected
+                        ? 'workbench.conversation_tool_model_required'
+                        : 'workbench.tool_choose'
+                    )}
+                  </p>
+                ) : (
+                  props.children
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function StandaloneToolSelector(props: WorkbenchHarnessSelectorProps) {
+  const { t } = useTranslation('common')
+  const { conversationToolLabel, onOpenChange } = props
   const [open, setOpen] = useState(false)
   const selectionLabel = t('workbench.harness_selector')
   const triggerText = conversationToolLabel ?? selectionLabel
   const resetMenu = useToolTriggerRef(onOpenChange)
-  const { tools, choice, index, items, count, disconnected } = useToolMenuItems(props, closeParent)
-  const [panel, setPanel] = useState<HTMLDivElement | null>(null)
-  const reportTabsOpen = useCallback(
-    (node: HTMLDivElement | null) => {
-      setPanel(node)
-      onOpenChange?.(node !== null)
-    },
-    [onOpenChange]
-  )
-  if (closeParent) {
-    const showTabs = count > 1
-    const tabAt = (position: number) =>
-      choice(
-        props.boundAgentTab && position === tools.length ? props.boundAgentTab : tools[position]
-      )
-    return (
-      <div
-        ref={reportTabsOpen}
-        className={
-          props.mobile
-            ? 'flex min-h-0 flex-1 flex-col'
-            : showTabs
-              ? 'flex h-[280px] min-h-0 flex-col md:h-[232px]'
-              : 'flex max-h-[280px] min-h-0 flex-col md:max-h-[232px]'
-        }
-      >
-        {showTabs && (
-          <div data-testid="workbench-harness-selector" className="shrink-0 px-2 pt-2 pb-1">
-            <WorkbenchAgentTabs
-              panel={panel}
-              label={selectionLabel}
-              count={count}
-              index={index}
-              tabAt={tabAt}
-            />
-          </div>
-        )}
-        <div
-          data-testid="workbench-agent-models"
-          className="flex min-h-0 flex-1 scroll-py-2 flex-col overflow-y-auto overscroll-contain"
-        >
-          {items.map(item => (
-            <div key={item.testId} className="px-2">
-              <Button
-                type="button"
-                variant="ghost"
-                data-testid={item.testId}
-                disabled={item.disabled}
-                onClick={item.onSelect}
-              >
-                {item.icon && <item.icon className="size-4" />}
-                {item.label}
-              </Button>
-            </div>
-          ))}
-          {disconnected ? (
-            <p className="px-4 py-2 text-sm text-text-secondary">
-              {t('workbench.conversation_tool_model_required')}
-            </p>
-          ) : (
-            props.children
-          )}
-        </div>
-      </div>
-    )
-  }
+  const items = useToolMenuItems(props)
   return (
     <ActionMenu
       ariaLabel={selectionLabel}
@@ -182,7 +307,7 @@ export function WorkbenchHarnessSelector(
       density="dense"
       unstyledTrigger
       triggerClassName={`${composerContextAction} shrink-0`}
-      items={[...tools.map(choice), ...items]}
+      items={items}
     />
   )
 }

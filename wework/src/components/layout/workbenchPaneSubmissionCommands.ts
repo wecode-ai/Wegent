@@ -745,34 +745,30 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
         if (!address) throw new Error(i18n.t('workbench.message_sequence_submit_failed'))
         return address
       }
-      const launchOptions: SendCurrentInputOptions = {
+      // Secondary tasks resolve their runtime and credentials from their own model selection.
+      const sharedLaunchOptions: SendCurrentInputOptions = {
         launchBatch,
         forceNewTask: true,
         attachments: messageAttachments,
         preserveAttachments: true,
-        optimisticUserMessage: optimisticMessage,
         codeCommentContexts,
-        initialGoal: pendingInitialGoal,
         additionalContext: resolvedAdditionalContext,
         cloudProjectId: options.cloudProjectId,
         origin: options.origin,
         initialSupervisor: options.initialSupervisor,
-        ...(options.runtime ? { runtime: options.runtime } : {}),
-        ...(options.runtimeExecutablePath
-          ? { runtimeExecutablePath: options.runtimeExecutablePath }
-          : {}),
-        ...(options.runtimePermissionMode
-          ? { runtimePermissionMode: options.runtimePermissionMode }
-          : {}),
         ...(options.wegentTeamId ? { wegentTeamId: options.wegentTeamId } : {}),
-        ...submissionModel,
       }
-      const launchParallelModel = async ({ label, selection }: (typeof parallelModels)[number]) => {
+      const launchParallelModel = async ({
+        label,
+        runtime,
+        selection,
+      }: (typeof parallelModels)[number]) => {
         let error = ''
         try {
           const address = await sendCurrentInput(messageInput, {
-            ...launchOptions,
+            ...sharedLaunchOptions,
             openInMainPane: false,
+            runtime,
             modelSelection: selection,
             optimisticUserMessage: {
               ...optimisticMessage,
@@ -795,7 +791,13 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       try {
         options.onSequenceModelSelection?.(submissionModel.modelSelection)
         const primaryLaunch = sendCurrentInput(messageInput, {
-          ...launchOptions,
+          ...sharedLaunchOptions,
+          optimisticUserMessage: optimisticMessage,
+          initialGoal: pendingInitialGoal,
+          runtime: options.runtime,
+          runtimeExecutablePath: options.runtimeExecutablePath,
+          runtimePermissionMode: options.runtimePermissionMode,
+          ...submissionModel,
           initialMessageSequence: options.initialMessageSequence,
           prepareInitialMessageSequence: options.prepareInitialMessageSequence,
           onError: nextError => {

@@ -155,15 +155,15 @@ export function createDesktopScenario({
         'clickWhenEnabled',
         row + ' ' + testId('project-new-conversation-button')
       )
-      await control.command('clickWhenEnabled', testId('workbench-harness-selector'))
+      const picker = testId('model-selector-button')
+      await control.command('clickWhenEnabled', picker)
       await control.command(
         'clickWhenEnabled',
         testId('workbench-conversation-tool-acp:antigravity')
       )
-      await control.command(
-        'waitFor',
-        testId('model-selector-button') + '[data-model-provider-id="antigravity"]'
-      )
+      await control.command('waitFor', picker + '[data-model-provider-id="antigravity"]')
+      await control.command('setExpanded', picker, { value: 'false', visible: true })
+      await control.command('waitFor', testId('model-selector-menu'), { visible: false })
       const submit = async prompt => {
         await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: prompt })
         await control.command('clickWhenEnabled', testId('send-message-button'))

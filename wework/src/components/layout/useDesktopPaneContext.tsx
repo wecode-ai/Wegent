@@ -691,6 +691,7 @@ export function useDesktopPaneContext({
     currentProject,
     paneModelChat,
     paneProjectChat,
+    paneTargetDeviceId,
     paneModelDeviceId,
     currentRuntimeProjectWork,
     defaultProjectSpace,

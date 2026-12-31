@@ -106,9 +106,18 @@ async function readAntigravityProfileLogs(profileDir) {
   return contents.join('\n')
 }
 
+async function openAntigravityPicker(control) {
+  await control.command('clickWhenEnabled', MODEL_PICKER)
+  const option = testId(`workbench-conversation-tool-acp:${PROVIDER}`)
+  await control.command('clickWhenEnabled', option)
+  await control.command('waitFor', `${option}[aria-pressed="true"]`, { visible: true })
+  await control.command('waitFor', MODEL_PICKER, { text: 'Antigravity' })
+}
+
 async function selectModel(control, scope, model, capture, { assertOnlyProvider = !scope } = {}) {
   const trigger = scope ? `${scope} ${MODEL_PICKER}` : MODEL_PICKER
-  await control.command('clickWhenEnabled', trigger)
+  if (scope) await control.command('clickWhenEnabled', trigger)
+  else await openAntigravityPicker(control)
   const optionId = 'acp:' + JSON.stringify([PROVIDER, model.model_id])
   const option = `${MODEL_OPTION}[data-testid=${JSON.stringify(`model-option-${optionId}`)}]`
   const toggle = testId('model-advanced-toggle')
@@ -129,6 +138,10 @@ async function selectModel(control, scope, model, capture, { assertOnlyProvider 
   await control.command('clickWhenEnabled', option)
   const effort = model.model_family?.effort?.id
   if (effort) {
+    if (!scope) {
+      await control.command('waitFor', MODEL_MENU, { visible: false })
+      await control.command('clickWhenEnabled', trigger)
+    }
     const reasoning = testId('model-control-reasoning-' + effort)
     await control.command('waitFor', reasoning, { visible: true })
     await capture?.('antigravity-00-reasoning-options.png')
@@ -432,12 +445,7 @@ export function createDesktopScenario({
           'clickWhenEnabled',
           managedRow + ' ' + testId('project-new-conversation-button')
         )
-        await control.command('clickWhenEnabled', testId('workbench-harness-selector'))
-        await control.command(
-          'clickWhenEnabled',
-          testId('workbench-conversation-tool-acp:' + PROVIDER)
-        )
-        await control.command('clickWhenEnabled', MODEL_PICKER)
+        await openAntigravityPicker(control)
         const toggle = testId('model-advanced-toggle')
         if (Number(await control.command('getElementCount', toggle, { visible: true }))) {
           await control.command('clickWhenEnabled', toggle)
@@ -593,13 +601,6 @@ export function createDesktopScenario({
         `${project} ${testId('project-new-conversation-button')}`
       )
       await control.command('waitFor', testId('local-runtime-initializer'), { visible: false })
-      const tool = testId('workbench-harness-selector')
-      await control.command('clickWhenEnabled', tool)
-      await control.command(
-        'clickWhenEnabled',
-        testId(`workbench-conversation-tool-acp:${PROVIDER}`)
-      )
-      await control.command('waitFor', tool, { text: 'Antigravity' })
       await selectModel(control, '', model, capture)
       await capture('antigravity-01-tool-and-model.png')
       await selectRiskyCommandApproval(control, 'manual')
@@ -667,8 +668,7 @@ export function createDesktopScenario({
           Array.isArray(commands) &&
           commands.some(
             command =>
-              typeof command?.name === 'string' &&
-              !['swarm', 'goal', 'plan'].includes(command.name)
+              typeof command?.name === 'string' && !['swarm', 'goal', 'plan'].includes(command.name)
           ),
         'Existing Antigravity session did not publish native slash commands before dedup checks',
         uiTimeoutMs
@@ -893,12 +893,6 @@ export function createDesktopScenario({
         'clickWhenEnabled',
         `${project} ${testId('project-new-conversation-button')}`
       )
-      await control.command('clickWhenEnabled', tool)
-      await control.command(
-        'clickWhenEnabled',
-        testId(`workbench-conversation-tool-acp:${PROVIDER}`)
-      )
-      await control.command('waitFor', tool, { text: 'Antigravity' })
       await selectModel(control, '', model)
       deviceId = JSON.parse(await control.command('getLocalExecutorStatus', 'body')).deviceId
       assert.ok(deviceId, 'The signed desktop must expose its local execution device')
@@ -1147,6 +1141,7 @@ export function createDesktopScenario({
       await control.command('clickWhenEnabled', inBoard(testId('cloud-todo-create-task')))
       const issueTaskPanel = inBoard(testId('work-item-new-task-chat-panel'))
       await control.command('waitFor', issueTaskPanel, { visible: true, timeoutMs: uiTimeoutMs })
+      const tool = testId('workbench-harness-selector')
       const issueTool = `${issueTaskPanel} ${tool}`
       await control.command('clickWhenEnabled', issueTool)
       await control.command(
@@ -1327,12 +1322,6 @@ export function createDesktopScenario({
         'clickWhenEnabled',
         `${project} ${testId('project-new-conversation-button')}`
       )
-      await control.command('clickWhenEnabled', tool)
-      await control.command(
-        'clickWhenEnabled',
-        testId(`workbench-conversation-tool-acp:${PROVIDER}`)
-      )
-      await control.command('waitFor', tool, { text: 'Antigravity' })
       await selectModel(control, '', model)
       await sendTask(replyPrompt(`ANTIGRAVITY_EXPIRED_${nonce}`))
       const errorCard = testId('assistant-error-card')
@@ -1582,12 +1571,6 @@ export function createDesktopScenario({
         'clickWhenEnabled',
         `${project} ${testId('project-new-conversation-button')}`
       )
-      await control.command('clickWhenEnabled', tool)
-      await control.command(
-        'clickWhenEnabled',
-        testId(`workbench-conversation-tool-acp:${PROVIDER}`)
-      )
-      await control.command('waitFor', tool, { text: 'Antigravity' })
       await selectModel(control, '', model)
       const recoveryReply = `ANTIGRAVITY_RECOVERY_${nonce}`
       await sendTask(replyPrompt(recoveryReply))

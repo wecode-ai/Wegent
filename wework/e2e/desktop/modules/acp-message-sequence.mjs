@@ -62,7 +62,7 @@ export async function submitAcpMessageSequence(
     for (let cycle = 0; cycle < 2; cycle++) {
       await control.command('clickWhenEnabled', trigger)
       await control.command('clickWhenEnabled', candidate)
-      await control.command('waitFor', `${candidate}[data-checked]`)
+      await control.command('waitFor', `${candidate}[aria-pressed="true"]`)
       await control.command('setExpanded', trigger, { value: 'false', visible: true })
       await control.command('waitFor', testId('model-selector-menu'), { visible: false })
       await control.command('waitFor', banner, { visible: true })
@@ -113,7 +113,7 @@ export async function verifyPausedAcpSequence(
   )
   const trigger = testId('model-selector-button')
   const menu = testId('model-selector-menu')
-  const tabs = `${menu} ${testId('workbench-harness-selector')}`
+  const tools = `${menu} ${testId('workbench-harness-selector')}`
   await control.command('waitFor', testId('resume-queue-button'))
   await control.command('clickWhenEnabled', trigger)
   await control.command('waitFor', menu, { visible: true })
@@ -123,7 +123,11 @@ export async function verifyPausedAcpSequence(
   await waitForSettledRuntimeSequence(readQueue, taskId, uiTimeoutMs)
   await control.command('waitFor', testId('composer-message-sequence-queue'), { visible: false })
   await control.command('clickWhenEnabled', trigger)
-  await control.command('waitFor', `${tabs} [data-checked]`, { visible: true })
+  await control.command(
+    'waitFor',
+    `${tools} [data-testid^="workbench-conversation-tool-acp:"][aria-pressed="true"]`,
+    { visible: true }
+  )
   await control.command('setExpanded', trigger, { value: 'false', visible: true })
 }
 
