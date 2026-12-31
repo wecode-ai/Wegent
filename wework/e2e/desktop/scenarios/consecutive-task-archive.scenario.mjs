@@ -22,6 +22,7 @@ import { waitForCompletedRuntimeTaskThread } from '../modules/runtime-task-evide
 import { runtimeTransportGates } from '../modules/runtime-transport-gates.mjs'
 import {
   ACTIVE_COMPOSER_SELECTOR,
+  ACTIVE_WORKBENCH_SELECTOR,
   CHECKPOINT_TASK_COMPLETION_TEXT,
   CHECKPOINT_TASK_PROMPT,
   selectE2EModel,
@@ -454,6 +455,45 @@ async function verifyMountedArchiveRefresh(control, gates, existing, pending) {
   await control.command('waitFor', testId('new-chat-button'), { visible: true })
 }
 
+const HOME = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="desktop-empty-composer-frame"]`
+const GUIDE = `${HOME} [data-testid="home-guide-toggle"]`
+
+async function homeGuideCopy(control) {
+  const language = await control.command('getAttribute', 'html', { value: 'lang' })
+  const locale = language.startsWith('en') ? 'en' : 'zh-CN'
+  const messages = new URL(`../../../src/i18n/locales/${locale}/common.json`, import.meta.url)
+  return JSON.parse(await readFile(messages, 'utf8')).workbench.home_guide
+}
+
+async function verifyFirstTaskGuide(control) {
+  await control.command('waitFor', `${GUIDE}[aria-expanded="true"]`, { visible: true })
+  await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, { visible: true })
+  await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: 'My draft' })
+  await control.command('clickWhenEnabled', `${HOME} [data-testid="home-guide-edit"]`, {
+    visible: true,
+  })
+  assert.equal(await control.command('getValue', ACTIVE_COMPOSER_SELECTOR), 'My draft')
+  await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: '' })
+  await control.command('clickWhenEnabled', `${HOME} [data-testid="home-guide-example"]`, {
+    visible: true,
+  })
+  const { example } = await homeGuideCopy(control)
+  await control.command('waitFor', `${HOME} [data-testid="home-guide-edit"]`, { visible: true })
+  await control.command('clickWhenEnabled', `${HOME} [data-testid="home-guide-models"]`, {
+    visible: true,
+  })
+  await control.command('waitFor', testId('model-selector-menu'), { visible: true })
+  await selectE2EModel(control)
+  await control.command('clickWhenEnabled', GUIDE)
+  await control.command('waitFor', `${HOME} [data-testid="home-next-tip"]`, { visible: true })
+  assert.equal(
+    await control.command('getValueWhenReady', ACTIVE_COMPOSER_SELECTOR, { text: example }),
+    example,
+    'The example should remain an unsent draft after closing the guide'
+  )
+  await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: '' })
+}
+
 async function createArchiveTasks(control, workspacePath, uiTimeoutMs) {
   const name = 'Consecutive task archive'
   await control.command('seedLocalProject', 'body', {
@@ -469,12 +509,26 @@ async function createArchiveTasks(control, workspacePath, uiTimeoutMs) {
   const row = testId('project-row-' + projectId)
   await control.command('hover', row)
   await control.command('clickWhenEnabled', row + ' ' + testId('project-new-conversation-button'))
+  await control.command('waitFor', `${HOME} [data-testid="empty-project-title-button"]`, {
+    visible: true,
+  })
+  await control.command('clickWhenEnabled', `${GUIDE}[aria-expanded="false"]`)
+  await control.command('clickWhenEnabled', `${HOME} [data-testid="home-guide-example"]`, {
+    visible: true,
+  })
+  const { project_example: projectExample } = await homeGuideCopy(control)
+  assert.equal(
+    await control.command('getValueWhenReady', ACTIVE_COMPOSER_SELECTOR, { text: projectExample }),
+    projectExample,
+    'The project example should appear as an editable draft'
+  )
   control.setScenario('checkpoint_task')
   const tasks = []
   for (let index = 0; index < 3; index++) {
     if (index > 0) {
       await control.command('navigate', 'body', { value: '/' })
       await control.command('clickWhenEnabled', testId('new-chat-button'))
+      await control.command('waitFor', `${GUIDE}[aria-expanded="false"]`, { visible: true })
     }
     await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR)
     await selectE2EModel(control)
@@ -620,6 +674,7 @@ export function createDesktopScenario({
     },
 
     async verify(control) {
+      await verifyFirstTaskGuide(control)
       const tasks = await createArchiveTasks(control, workspacePath, uiTimeoutMs)
       const [first, second, third] = tasks.map(task => task.taskId)
       const logPath = join(electronUserDataDirectory, 'logs', 'executor-transport.log')

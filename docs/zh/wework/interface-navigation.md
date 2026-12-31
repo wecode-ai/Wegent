@@ -60,6 +60,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 配置热搜数据源与模型 | 协作 → 云端项目 → 工作台 → 热搜选题台 → 设备同步 | 开启实验性功能并安装相应版本的项目管理员可用，见[热搜选题与设备同步](./projects.md#project-trends-sync)。 |
 | 打开 Issue 关联对象 | 协作 → 云端项目 → Issue 详情 → 关联业务对象 | 选择可用的工作台入口，见[项目工作台](./projects.md#project-workbenches)。 |
 | 创建项目并选择协作者 | 协作 → 个人分组或业务分组 → … → 新建项目 → 项目协作者 → 添加协作者 | 可选人员或智能体。见[项目与工作区](./projects.md#workspace-resource-controls) |
+| 试用或重看入门引导 | 左侧栏 → 任务 → 新建任务 → 输入框上方的快速入门 | [试用第一个任务](./getting-started.md#task-quick-start) |
 | 查看使用技巧 | 左侧栏 → 任务 → 新建任务 → 下一条技巧（窄栏中为向右箭头） | [首页使用技巧](./getting-started.md#home-tips) |
 | 新建任务 / 新对话               | 左侧栏 → 任务 → 新建任务                                                                          | [快速开始](./getting-started.md)                                                                                                                                                                                                                                |
 | 收起侧栏后搜索或新建任务 | 主窗口左上角 → 工作台右侧的搜索对话或新建任务 | 打开多个标签页、没有待办且不在待办视图时可用。见[工作区标签页](./workbench.md#workspace-top-tabs)。 |

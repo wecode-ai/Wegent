@@ -42,6 +42,23 @@ function appendText(draft: DraftText, text: string): DraftText {
 
 type Listener = () => void
 
+function createDraftSubscriptions() {
+  const groups = new Map<string, Set<Listener>>()
+  return {
+    scopes: () => groups.keys(),
+    publish: (scope: string) => groups.get(scope)?.forEach(listener => listener()),
+    subscribe(scope: string, listener: Listener) {
+      const listeners = groups.get(scope) ?? new Set<Listener>()
+      groups.set(scope, listeners)
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+        if (!listeners.size) groups.delete(scope)
+      }
+    },
+  }
+}
+
 export interface ScopedDraftStoreOptions {
   storageScope?: string
 }
@@ -84,7 +101,8 @@ export function createScopedDraftStore(options: ScopedDraftStoreOptions = {}) {
   const drafts = new Map<string, DraftSnapshot>(
     Array.from(persistedDrafts, ([scope, value]) => [scope, { value, revision: 0, replacement: 0 }])
   )
-  const listenersByScope = new Map<string, Set<Listener>>()
+  const draftsChanged = createDraftSubscriptions()
+  const presenceChanged = createDraftSubscriptions()
   let persistTimeout: ReturnType<typeof setTimeout> | undefined
   const read = (scope: string) => drafts.get(scope) ?? emptyDraft
   const persistNow = () => {
@@ -107,7 +125,6 @@ export function createScopedDraftStore(options: ScopedDraftStoreOptions = {}) {
     if (value) persistedDrafts.set(scope, value)
     else persistedDrafts.delete(scope)
   }
-  const publish = (scope: string) => listenersByScope.get(scope)?.forEach(listener => listener())
   const recordDraft = (
     scope: string,
     value: string,
@@ -115,8 +132,7 @@ export function createScopedDraftStore(options: ScopedDraftStoreOptions = {}) {
     spacing?: DraftSnapshot['spacing']
   ) => {
     const previous = read(scope)
-    if (value === previous.value && !replace) return false
-    const alreadyScheduled = (persistedDrafts.get(scope) ?? '') === value
+    if (value === previous.value && !replace) return
     drafts.set(scope, {
       value,
       spacing,
@@ -124,61 +140,68 @@ export function createScopedDraftStore(options: ScopedDraftStoreOptions = {}) {
       replacement: previous.replacement + Number(replace),
     })
     setPersistedDraft(scope, value)
-    if (!alreadyScheduled) schedulePersist(value === '')
-    return true
+    return previous
   }
   const update = (
     scope: string,
     value: string,
-    replace: boolean,
+    mode: 'buffer' | 'write' | 'replace',
     spacing?: DraftSnapshot['spacing']
   ) => {
-    const changed = recordDraft(scope, value, replace, spacing)
-    if (changed) publish(scope)
-    return changed
+    const previous = recordDraft(scope, value, mode === 'replace', spacing)
+    if (!previous) return
+    if (previous.value !== value) schedulePersist(value === '')
+    if (Boolean(previous.value) !== Boolean(value)) presenceChanged.publish(scope)
+    if (mode !== 'buffer') draftsChanged.publish(scope)
   }
   return {
     read,
     discard(scope: string) {
+      const previous = read(scope)
       if (!drafts.delete(scope)) return
       if (persistedDrafts.delete(scope)) schedulePersist()
-      publish(scope)
+      if (previous.value) presenceChanged.publish(scope)
+      draftsChanged.publish(scope)
     },
     write(scope: string, value: string) {
-      update(scope, value, false)
+      update(scope, value, 'write')
     },
     append(scope: string, text: string) {
       if (!text) return
       // Read even unpublished edits and invalidate any older pending editor flush.
       const draft = read(scope)
       const next = appendText(draft, text)
-      update(scope, next.value, true, next.spacing)
+      update(scope, next.value, 'replace', next.spacing)
     },
     recover(scope: string, submitted: string, following: string[]) {
       const current = read(scope)
       const start = submitted ? appendText({ value: submitted }, current.value) : current
       const next = following.reduce(appendText, start)
-      if (next !== current) update(scope, next.value, true, next.spacing)
+      if (next !== current) update(scope, next.value, 'replace', next.spacing)
     },
     replace(scope: string, value: string) {
-      update(scope, value, true)
-      schedulePersist(true)
+      update(scope, value, 'replace')
+      if (persistTimeout !== undefined) persistNow()
     },
     persistDraft(scope: string, value: string) {
       // The composer already renders the local edit. Record it for authoritative clears
       // without rerendering every subscriber before the coalesced update.
-      recordDraft(scope, value, false)
+      update(scope, value, 'buffer')
     },
     flush() {
       persistNow()
     },
     restore(values: Record<string, string>) {
       const incoming = new Map(Object.entries(values))
-      const scopes = new Set([...drafts.keys(), ...incoming.keys(), ...listenersByScope.keys()])
-      // Make the entire handoff visible before notifying any composer.
+      const scopes = new Set([...drafts.keys(), ...incoming.keys(), ...draftsChanged.scopes()])
+      const changedPresence = Array.from(presenceChanged.scopes()).filter(
+        scope => Boolean(read(scope).value) !== Boolean(incoming.get(scope))
+      )
+      // Install and persist the whole handoff once before notifying any composer.
       for (const scope of scopes) recordDraft(scope, incoming.get(scope) ?? '', true)
       persistNow()
-      for (const scope of scopes) publish(scope)
+      for (const scope of scopes) draftsChanged.publish(scope)
+      for (const scope of changedPresence) presenceChanged.publish(scope)
     },
     exportInputs() {
       return Object.fromEntries(
@@ -187,15 +210,8 @@ export function createScopedDraftStore(options: ScopedDraftStoreOptions = {}) {
         )
       )
     },
-    subscribe(scope: string, listener: Listener) {
-      const listeners = listenersByScope.get(scope) ?? new Set<Listener>()
-      listenersByScope.set(scope, listeners)
-      listeners.add(listener)
-      return () => {
-        listeners.delete(listener)
-        if (!listeners.size) listenersByScope.delete(scope)
-      }
-    },
+    subscribe: draftsChanged.subscribe,
+    subscribePresence: presenceChanged.subscribe,
   }
 }
 
