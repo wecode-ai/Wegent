@@ -32,12 +32,14 @@ use storage::{migrate_automation_state, read_state};
 const AUTOMATION_STORE_VERSION: u64 = 2;
 const DEFAULT_TIMEZONE: &str = "UTC";
 const MAX_RUNS_PER_AUTOMATION: usize = 100;
+const MISSED_RUN_ERROR: &str = "scheduled time was missed while Wework was not running";
 
 #[derive(Clone)]
 pub struct AutomationStore {
     path: PathBuf,
     state: Arc<Mutex<AutomationState>>,
     scope: ScheduleScope,
+    opened_at: DateTime<Utc>,
 }
 
 #[derive(Clone, Copy)]
@@ -173,6 +175,18 @@ pub struct AutomationRun {
     pub coordination: Option<ArrangementBinding>,
 }
 
+/// A schedule whose recurring run was skipped because the executor was not running.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MissedSchedule {
+    pub automation_id: String,
+    pub name: String,
+    /// The earliest missed time among the reported runs.
+    pub scheduled_for: DateTime<Utc>,
+    /// When the latest reported run was recorded as skipped.
+    pub recorded_at: DateTime<Utc>,
+}
+
 impl AutomationRun {
     pub fn independent_task_id(&self, started_at: DateTime<Utc>) -> String {
         format!(
@@ -272,6 +286,11 @@ impl AutomationStore {
             scope: ScheduleScope::Personal,
             ..self.clone()
         }
+    }
+
+    /// Every run this process records is later than this.
+    pub fn opened_at(&self) -> DateTime<Utc> {
+        self.opened_at
     }
 
     fn permits(&self, automation: &Automation) -> bool {
@@ -468,7 +487,7 @@ impl AutomationStore {
                 } else if status == AutomationRunStatus::Skipped && active {
                     Some("previous automation run is still active".to_owned())
                 } else if status == AutomationRunStatus::Skipped {
-                    Some("scheduled time was missed while Wework was not running".to_owned())
+                    Some(MISSED_RUN_ERROR.to_owned())
                 } else {
                     None
                 },
@@ -497,6 +516,45 @@ impl AutomationStore {
         prune_runs(&mut state);
         self.write_state(&state)?;
         Ok(due)
+    }
+
+    /// Schedules with a missed run recorded after `since`, most recently recorded first.
+    pub fn missed_since(&self, since: DateTime<Utc>) -> Vec<MissedSchedule> {
+        let Ok(state) = self.lock_state() else {
+            return Vec::new();
+        };
+        let mut missed: Vec<MissedSchedule> = Vec::new();
+        let mut positions = HashMap::new();
+        // Runs are kept newest first, so only the new ones are visited.
+        for StoredRun { run, .. } in state
+            .runs
+            .iter()
+            .take_while(|stored| stored.run.created_at > since)
+        {
+            if run.status != AutomationRunStatus::Skipped
+                || run.error.as_deref() != Some(MISSED_RUN_ERROR)
+            {
+                continue;
+            }
+            if let Some(&position) = positions.get(&run.automation_id) {
+                let item: &mut MissedSchedule = &mut missed[position];
+                item.scheduled_for = item.scheduled_for.min(run.scheduled_for);
+                continue;
+            }
+            let Some(automation) = state.automations.get(&run.automation_id).filter(|item| {
+                self.permits(item) && !matches!(item.notification_policy, NotificationPolicy::Never)
+            }) else {
+                continue;
+            };
+            positions.insert(run.automation_id.clone(), missed.len());
+            missed.push(MissedSchedule {
+                automation_id: automation.id.clone(),
+                name: automation.name.clone(),
+                scheduled_for: run.scheduled_for,
+                recorded_at: run.created_at,
+            });
+        }
+        missed
     }
 
     pub fn start_manual_run(

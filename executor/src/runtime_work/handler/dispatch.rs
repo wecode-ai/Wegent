@@ -549,6 +549,9 @@ impl RuntimeWorkRpcHandler {
             "runtime.automation_runs.list" => {
                 boxed_rpc(move || async move { self.list_automation_runs(payload).await })
             }
+            "runtime.automation_runs.missed" => {
+                boxed_rpc(move || async move { self.list_missed_schedules(payload).await })
+            }
             "runtime.tasks.sequence.get"
             | "runtime.tasks.sequence.append"
             | "runtime.tasks.sequence.change" => {
