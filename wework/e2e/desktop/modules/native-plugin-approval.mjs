@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
+import { waitForNativeHelper } from './native-helper-ready.mjs'
 
 const execute = promisify(execFile)
 const TITLES = [
@@ -22,19 +23,72 @@ export async function withNativePluginDecision(
   assert.ok(Number.isSafeInteger(pid) && pid > 0, 'An isolated Electron PID is required')
   await control.command('focusMainWindow', 'body')
   const abort = new AbortController()
-  const decision = clickNativeDecision(
-    pid,
-    allow,
-    abort.signal,
-    control.matrixEvidenceDirectory,
-    options
-  )
+  // A cold UI Automation load must complete before opening the consent dialog.
+  const ready = process.platform === 'win32' ? Promise.withResolvers() : null
+  const decision = clickNativeDecision(pid, allow, abort.signal, control.matrixEvidenceDirectory, {
+    ...options,
+    onReady: ready?.resolve,
+  })
   try {
-    const [result] = await Promise.all([operation(), decision])
+    const [result] = await Promise.all([
+      ready ? ready.promise.then(operation) : operation(),
+      decision,
+    ])
     return result
   } finally {
     abort.abort()
     await decision.catch(() => {})
+  }
+}
+
+async function runWindowsDecision(script, options, onReady) {
+  const command = execute(
+    'powershell.exe',
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-EncodedCommand',
+      Buffer.from(script, 'utf16le').toString('base64'),
+    ],
+    // Recovery observes a dialog that is already open and retains its original deadline.
+    onReady ? { ...options, timeout: 0 } : options
+  )
+  if (!onReady) return command
+
+  const { child } = command
+  const started = Date.now()
+  // A compiler subprocess may still own inherited pipes after PowerShell exits.
+  const stop = () => {
+    child.stdout.destroy()
+    child.stderr.destroy()
+    if (child.exitCode === null && !child.signalCode && !child.killed) child.kill()
+  }
+  let deadline
+  try {
+    const preparation = waitForNativeHelper(child, 'Windows decision helper', 'ready', 20_000)
+    const [result] = await Promise.all([
+      command,
+      preparation.then(() => {
+        options.signal.throwIfAborted()
+        console.info('[native-plugin-decision] Windows helper ready', {
+          elapsedMs: Date.now() - started,
+        })
+        deadline = setTimeout(stop, options.timeout)
+        onReady()
+      }),
+    ])
+    return result
+  } catch (error) {
+    if (error.killed && !options.signal.aborted) {
+      throw new Error(`Windows native decision timed out after ${options.timeout}ms`, {
+        cause: error,
+      })
+    }
+    throw error
+  } finally {
+    clearTimeout(deadline)
+    stop()
+    await command.catch(() => {})
   }
 }
 
@@ -105,6 +159,7 @@ public static class NativePluginPointer {
 '@
 
 $condition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, ${pid})
+${decision.onReady ? "[Console]::Out.WriteLine('ready'); [Console]::Out.Flush()" : ''}
 $deadline = [DateTime]::UtcNow.AddSeconds(10)
 $iteration = 0
 while ([DateTime]::UtcNow -lt $deadline) {
@@ -158,16 +213,7 @@ throw 'The isolated app did not display its native Core plugin decision'
 `
     const startedAt = Date.now()
     try {
-      const result = await execute(
-        'powershell.exe',
-        [
-          '-NoProfile',
-          '-NonInteractive',
-          '-EncodedCommand',
-          Buffer.from(script, 'utf16le').toString('base64'),
-        ],
-        options
-      )
+      const result = await runWindowsDecision(script, options, decision.onReady)
       console.info('[native-plugin-decision] Windows helper completed', {
         applicationProcessId: pid,
         elapsedMs: Date.now() - startedAt,
@@ -182,7 +228,7 @@ throw 'The isolated app did not display its native Core plugin decision'
         signal: error.signal,
         code: error.code,
         stdout: error.stdout,
-        stderr: error.stderr,
+        stderr: error.stderr ?? error.cause?.stderr,
       })
       throw error
     }

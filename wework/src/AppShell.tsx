@@ -434,6 +434,7 @@ function AppShellContent() {
                   titlebarOverlaysContent ? 'h-full' : 'flex-1'
                 )}
               >
+                <span aria-hidden="true" className="workspace-view-indicator" />
                 <AppRoutes
                   onWorkbenchStartupReadyChange={setWorkbenchStartupReady}
                   onOpenWeworkForAppshot={isDesktop ? openWeworkForAppshot : undefined}

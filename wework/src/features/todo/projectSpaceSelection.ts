@@ -164,7 +164,7 @@ export function isIncompleteProjectSpaceTaskContextLookup(error: unknown): boole
   )
 }
 
-function isMissingProjectTaskContext(error: unknown): boolean {
+export function isMissingProjectTaskContext(error: unknown): boolean {
   if (error instanceof AggregateError)
     return error.errors.length > 0 && error.errors.every(isMissingProjectTaskContext)
   return (
@@ -223,7 +223,8 @@ export async function findProjectSpaceContextForTaskInStores<
 >(
   task: RuntimeTaskAddress,
   local: TApi | undefined,
-  backend: TApi | undefined
+  backend: TApi | undefined,
+  canInvalidate: () => boolean = () => true
 ): Promise<Awaited<ReturnType<ProjectSpaceTaskContextApi['findCloudContextForTask']>> | null> {
   const intent = selectionIntent(task)
   if (intent) {
@@ -241,35 +242,35 @@ export async function findProjectSpaceContextForTaskInStores<
   const store = task.projectSession ? 'backend' : expected?.projectStore
   const apis = projectSpaceTaskContextApisForTask(task, local, backend)
   if (store && apis.length === 0) throw new ProjectSpaceTaskContextUnavailableError(store)
-  let context: Awaited<ReturnType<ProjectSpaceTaskContextApi['findCloudContextForTask']>>
+  const lookup = (sources: TApi[]) =>
+    findProjectSpaceContextForTask(sources, task, 5_000, { waitForLateResult: false })
+  if (!expected) return lookup(apis)
+  let projection: Awaited<ReturnType<typeof lookup>> | undefined
+  let missing: unknown
   try {
-    context = await findProjectSpaceContextForTask(apis, task, 5_000, { waitForLateResult: false })
+    const context = await lookup(apis)
+    if (!isDefaultWorkItemProject(context.project) || !canInvalidate()) return context
+    projection = context
   } catch (error) {
-    if (
-      !expected ||
-      !isMissingProjectTaskContext(error) ||
-      !forgetProjectSpaceTaskBinding(task, expected)
-    )
-      throw error
-    return findProjectSpaceContextForTask(
-      projectSpaceTaskContextApisForTask(null, local, backend),
-      task,
-      5_000,
-      { waitForLateResult: false }
-    )
+    if (!isMissingProjectTaskContext(error) || !canInvalidate()) throw error
+    missing = error
   }
-  if (
-    !expected ||
-    sameProjectSpace(expected, projectSpaceRef(context.project)) ||
-    !forgetProjectSpaceTaskBinding(task, expected)
+  // Only the system projection or a definitive miss requires consulting
+  // the other store. Keep the selection until that read has settled.
+  const remaining = projectSpaceTaskContextApisForTask(null, local, backend).filter(
+    api => !apis.includes(api)
   )
-    return context
-  return findProjectSpaceContextForTask(
-    projectSpaceTaskContextApisForTask(null, local, backend),
-    task,
-    5_000,
-    { waitForLateResult: false }
-  )
+  if (remaining.length) {
+    try {
+      return await lookup(remaining)
+    } catch (other) {
+      if (isIncompleteProjectSpaceTaskContextLookup(other)) throw other
+      if (!projection && !isMissingProjectTaskContext(other)) throw other
+    }
+  }
+  if (projection) return projection
+  if (canInvalidate()) forgetProjectSpaceTaskBinding(task, expected)
+  throw missing
 }
 
 export function reconcileProjectSpaceTaskBindings(
@@ -487,6 +488,22 @@ function applyBindingChange(change: ProjectSpaceTaskBindingChange, explicit = fa
     setSelectionIntent(key, 'cleared')
   }
   for (const listener of projectSpaceTaskBindingListeners) listener(change)
+}
+
+export function matchesProjectTaskBinding(
+  context: Awaited<ReturnType<ProjectSpaceTaskContextApi['findCloudContextForTask']>>,
+  receipt: Pick<ProjectSpaceTaskBindingChange, 'project' | 'itemId'>
+): boolean {
+  // A system projection coexists with the user's selected project.
+  if (
+    receipt.project.projectId === DEFAULT_WORK_ITEM_PROJECT_ID &&
+    !isDefaultWorkItemProject(context.project)
+  )
+    return true
+  return (
+    sameProjectSpace(receipt.project, projectSpaceRef(context.project)) &&
+    (receipt.itemId === undefined || receipt.itemId === (context.loop_item?.id ?? null))
+  )
 }
 
 export function projectTaskBindingEffect(

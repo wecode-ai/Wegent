@@ -399,6 +399,17 @@ async fn prepare_create(
         }
         .into());
     }
+    // A role must never reuse the leader's authenticated WebSocket.
+    if request["model"]
+        .as_str()
+        .is_some_and(|model| model.starts_with(MEMBER_MODEL_PREFIX))
+    {
+        return Err(HttpError {
+            status: StatusCode::CONFLICT,
+            detail: "Codex team members require a separate HTTP route".to_owned(),
+        }
+        .into());
+    }
     let identity = request
         .get("client_metadata")
         .and_then(RequestThreadIdentity::from_metadata);

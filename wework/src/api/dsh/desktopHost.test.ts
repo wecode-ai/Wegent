@@ -220,10 +220,10 @@ describe('desktop host events', () => {
     gates.armRuntimeTransportGate({
       id: 'handoff',
       kind: 'response',
-      name: 'smartApps.storeAdditionalProxyTokens',
+      name: 'smartApps.start',
       where: [{ path: 'params.installationId', equals: 'app-1' }],
     })
-    const result = { stored: true }
+    const result = { state: 'running' }
     const response = {
       ok: true,
       status: 200,
@@ -233,9 +233,9 @@ describe('desktop host events', () => {
     vi.stubGlobal('fetch', fetchMock)
     const { invokeDesktopHost } = await import('./desktopHost')
     let delivered = false
-    const pending = invokeDesktopHost('smartApps.storeAdditionalProxyTokens', {
+    const pending = invokeDesktopHost('smartApps.start', {
       installationId: 'app-1',
-      tokens: ['test-token'],
+      additionalProxyTokens: ['test-token'],
     }).then(value => {
       delivered = true
       return value
@@ -251,6 +251,90 @@ describe('desktop host events', () => {
       gates.resetRuntimeTransportGates()
       await pending
     }
+  })
+
+  test('recovers a lost Smart app launch response only for the original attempt', async () => {
+    vi.stubEnv('VITE_WEWORK_E2E', 'true')
+    const gates = await import('@/e2e/runtime-transport-gates')
+    const { harnessAppsApi, UnconfirmedSmartAppStart } = await import('@/api/local/harnessApps')
+    const running = { id: 'canvas', state: 'running', webUrl: 'https://example.test/' }
+    let startId: string | undefined
+    let confirmed = true
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof globalThis.fetch>(async (_, init) => {
+        const { capability, params } = JSON.parse(String(init?.body))
+        if (capability === 'smartApps.start') {
+          startId = params.startupId
+          return Response.json({ ok: true, result: running })
+        }
+        if (
+          capability === 'smartApps.startResult' &&
+          startId &&
+          params.startupId === startId &&
+          params.installationId === running.id &&
+          confirmed
+        )
+          return Response.json({ ok: true, result: running })
+        throw new Error('Unknown launch')
+      })
+    )
+    try {
+      for (confirmed of [true, false]) {
+        gates.armRuntimeTransportGate({
+          id: 'lost-start',
+          kind: 'response',
+          name: 'smartApps.start',
+          drop: true,
+        })
+        const attempt = harnessAppsApi.start({ installationId: running.id })
+        if (confirmed) await expect(attempt).resolves.toEqual(running)
+        else await expect(attempt).rejects.toBeInstanceOf(UnconfirmedSmartAppStart)
+        expect(gates.readRuntimeTransportGate('lost-start')).toMatchObject({ dropped: true })
+        gates.resetRuntimeTransportGates()
+      }
+    } finally {
+      gates.resetRuntimeTransportGates()
+    }
+  })
+
+  test('reconciles a timed-out Smart app start before releasing its routes', async () => {
+    const { harnessAppsApi, hostOwnsStartRoutes } = await import('@/api/local/harnessApps')
+    const running = { id: 'canvas', state: 'running', webUrl: 'https://example.test/' }
+    const fail = (code: string, status: number) =>
+      Response.json({ ok: false, error: { code, message: code } }, { status })
+    const request = vi.fn<typeof globalThis.fetch>()
+    vi.stubGlobal('fetch', request)
+    const start = () => harnessAppsApi.start({ installationId: running.id })
+
+    request.mockResolvedValueOnce(fail('body_timeout', 408))
+    await expect(start().catch(hostOwnsStartRoutes)).resolves.toBe(false)
+    request.mockResolvedValueOnce(fail('smart_app_start_failed', 500))
+    await expect(start().catch(hostOwnsStartRoutes)).resolves.toBe(true)
+    expect(request).toHaveBeenCalledTimes(2)
+
+    request
+      .mockClear()
+      .mockResolvedValueOnce(fail('host_timeout', 504))
+      .mockResolvedValueOnce(Response.json({ ok: true, result: running }))
+    await expect(start()).resolves.toEqual(running)
+    const [sent, lookup] = request.mock.calls.map(([, init]) => JSON.parse(String(init?.body)))
+    expect(sent.capability).toBe('smartApps.start')
+    expect(sent.params.startupId).toBeTruthy()
+    expect(lookup).toEqual({
+      capability: 'smartApps.startResult',
+      params: { installationId: running.id, startupId: sent.params.startupId },
+    })
+
+    request
+      .mockResolvedValueOnce(fail('host_timeout', 504))
+      .mockResolvedValueOnce(Response.json({ ok: true, result: null }))
+    await expect(start().catch(hostOwnsStartRoutes)).resolves.toBe(false)
+    request
+      .mockResolvedValueOnce(fail('host_timeout', 504))
+      .mockResolvedValueOnce(fail('host_timeout', 504))
+    await expect(start().catch(hostOwnsStartRoutes)).resolves.toBe(true)
+    expect(request).toHaveBeenCalledTimes(6)
   })
 
   test('E2E can drop a completed real host response as a transport failure', async () => {

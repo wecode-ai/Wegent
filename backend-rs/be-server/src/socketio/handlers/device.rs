@@ -366,7 +366,7 @@ const _: () = {
                         device_runtime_event::RUNTIME_EVENT,
                         move |socket: SocketRef<LocalAdapter>,
                               ack: AckContext<LocalAdapter>,
-                              raw: TryData<Value>| {
+                              raw: TryData<(device_runtime_event::RuntimeFrame,)>| {
                             // Synchronous receive point: the FIFO position and
                             // the accepted session context are fixed here, before
                             // the socketioxide dispatcher can process a following
@@ -374,7 +374,8 @@ const _: () = {
                             // still run its business effects after that disconnect;
                             // framework ACK/room mutations stay guarded by
                             // `complete_event`/`apply_reply`.
-                            let role_result = raw.0.as_ref().is_ok_and(|data| {
+                            let decoded = raw.0.map(|(frame,)| frame.0);
+                            let role_result = decoded.as_ref().is_ok_and(|data| {
                                 data["event"] == device_runtime_event::ROLE_RESULT_READY_EVENT
                             });
                             let turn = (!role_result).then(|| stream.enter());
@@ -396,7 +397,7 @@ const _: () = {
                                 let observation = metrics.handler.start();
                                 let result: Result<Reply<Value>, ClientError> = async {
                                     let session = accepted_session?;
-                                    let data = brz_socket_io::__private::payload(raw.0)?;
+                                    let data = brz_socket_io::__private::payload(decoded)?;
                                     if let Some(role_result) = role_result {
                                         if let Some((snapshot, _scoped, _global)) = role_result
                                             && let Value::Object(data) = data

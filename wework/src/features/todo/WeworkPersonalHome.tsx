@@ -132,7 +132,7 @@ export function WeworkPersonalHome({
   const { t, i18n } = useTranslation('common')
   const isDesktop = useIsDesktop(1024)
   const headerVisible = useWorkbenchHeaderVisible('board', active)
-  const workbenchHeaderSlot = useMyWorkHeaderSlot(headerVisible && isDesktop)
+  const workbenchHeaderSlot = useMyWorkHeaderSlot(isDesktop, headerVisible)
   const panelId = useId()
   // Mount the project editor on demand, then keep local drafts and attachments across toggles.
   const [composerOpen, setComposerOpen] = useState<boolean>()
@@ -590,7 +590,7 @@ export function WeworkPersonalHome({
               <TabsList
                 aria-label={t('personalHome.workspaceTabs')}
                 data-testid="personal-home-tabs"
-                className="electron-titlebar-interactive-region flex h-12 min-h-12 min-w-0 items-center gap-1.5 overflow-x-auto overflow-y-hidden px-3 lg:h-10 lg:min-h-10 [.workspace-split-header_&]:border-b-0"
+                className="electron-titlebar-interactive-region flex h-12 min-h-12 min-w-0 items-center gap-1.5 overflow-x-auto overflow-y-hidden px-3 lg:h-10 lg:min-h-10 [.workspace-split-header_&]:border-b-0 scrollbar-none [&>[role=tab]+[role=tab]]:shrink [&>[role=tab]+[role=tab]]:min-w-24"
               >
                 <WorkspaceTitleTab
                   id={`${panelId}-stand-in-tab`}

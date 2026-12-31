@@ -37,6 +37,7 @@ const groups = [
         "shared/assets/codex-models",
         "shared/data/builtin-connector-apps.json",
         "shared/data/collaboration-team.sql",
+        "shared/protocol/wework_space_tools_v2.json",
         "packages/smart-app-sdk/wegent.js",
         "wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json",
       ]),

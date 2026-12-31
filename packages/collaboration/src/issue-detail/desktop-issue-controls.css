@@ -37,26 +37,6 @@
     gap: 2px;
   }
 
-  .desktop-issue-detail .task-detail-comment-pending-actions:not(:has(.is-selected)) {
-    flex-basis: calc(2 * var(--issue-control-height) + 2px);
-    flex-wrap: nowrap;
-    min-width: calc(2 * var(--issue-control-height) + 2px);
-  }
-
-  .desktop-issue-detail
-    .task-detail-comment-pending-actions:not(:has(.is-selected))
-    .task-detail-comment-action-chip {
-    min-width: var(--issue-control-height);
-    max-width: 84px;
-  }
-
-  .desktop-issue-detail
-    .task-detail-comment-pending-actions:not(:has(.is-selected))
-    .task-detail-comment-action-picker {
-    min-width: var(--issue-control-height);
-    padding-inline: 4px;
-  }
-
   .desktop-issue-detail
     .task-detail-new-comment
     :is([data-composer-primary-action], [data-composer-send-group] [aria-haspopup]) {

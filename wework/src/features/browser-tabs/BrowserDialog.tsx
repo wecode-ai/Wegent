@@ -4,6 +4,7 @@ import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import { Button } from '@wegent/collaboration/markdown/Button'
 import { X } from 'lucide-react'
 import { useTranslation } from '@/hooks/useTranslation'
+import { permissionDialogEvents } from './browserPermissionDiagnostics'
 
 export function BrowserDialog({
   id,
@@ -19,6 +20,9 @@ export function BrowserDialog({
   const { t } = useTranslation('common')
   return createPortal(
     <div
+      {...(import.meta.env.VITE_WEWORK_E2E === 'true' && id === 'browser-permissions-dialog'
+        ? permissionDialogEvents
+        : undefined)}
       data-embedded-browser-occlusion
       className="fixed inset-0 z-modal flex items-center justify-center bg-black/35 p-4"
       onClick={event => {

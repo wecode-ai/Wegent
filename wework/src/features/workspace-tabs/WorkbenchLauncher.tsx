@@ -1,4 +1,4 @@
-import { memo, useId } from 'react'
+import { memo, useCallback, useId, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Boxes, Check, ChevronDown, LayoutGrid, RotateCw, Settings } from 'lucide-react'
 import {
@@ -32,6 +32,22 @@ export const WorkbenchLauncher = memo(function WorkbenchLauncher({
   const label = t('workbench.workspace_tab_workbenches')
   // Keep one menu and trigger identity while the sidebar mounts or changes ownership.
   const triggerId = useId()
+  // React installs delegated events on each portal container. Move the container
+  // between slots so a sidebar replacement doesn't remount the trigger.
+  const [container] = useState(() => {
+    const element = document.createElement('span')
+    element.className = 'contents'
+    return element
+  })
+  const placeTrigger = useCallback(
+    (titlebar: HTMLSpanElement | null) => {
+      if (!titlebar) return
+      const slot = triggerTarget ?? titlebar
+      slot.appendChild(container)
+      return () => container.remove()
+    },
+    [container, triggerTarget]
+  )
   const trigger = (
     <MenuTrigger
       id={triggerId}
@@ -64,14 +80,16 @@ export const WorkbenchLauncher = memo(function WorkbenchLauncher({
   )
   return (
     <Menu itemShortcuts={false}>
-      {triggerTarget ? (
-        createPortal(trigger, triggerTarget)
-      ) : compact ? (
-        <Tooltip label={label} testId="workbench-launcher-tooltip">
-          {trigger}
-        </Tooltip>
-      ) : (
-        trigger
+      <span className="contents" ref={placeTrigger} />
+      {createPortal(
+        compact && !triggerTarget ? (
+          <Tooltip label={label} testId="workbench-launcher-tooltip">
+            {trigger}
+          </Tooltip>
+        ) : (
+          trigger
+        ),
+        container
       )}
       <MenuContent
         data-testid="workbench-launcher-menu"
@@ -87,11 +105,28 @@ export const WorkbenchLauncher = memo(function WorkbenchLauncher({
   )
 })
 
+type WorkbenchMenuVariant = 'launcher' | 'new-tab' | 'compact'
+
 // The menu mounts this content only while open. A new subscription reads installations
 // made since the last visit without watching the local registry in every retained tab.
-export const WorkbenchMenuItems = memo(function WorkbenchMenuItems() {
+export const WorkbenchMenuItems = memo(function WorkbenchMenuItems({
+  variant = 'launcher',
+}: {
+  variant?: WorkbenchMenuVariant
+}) {
   const { t } = useTranslation('common')
   const workspace = useWorkspaceTabs()
+  const installed = useInstalledWorkbenches()
+  const items = <InstalledWorkbenches installed={installed} newTab={variant !== 'launcher'} />
+  if (variant === 'new-tab') {
+    if (installed.status === 'ready' && !installed.data?.length) return null
+    return (
+      <>
+        <MenuSeparator />
+        {items}
+      </>
+    )
+  }
   return (
     <>
       <div
@@ -99,7 +134,7 @@ export const WorkbenchMenuItems = memo(function WorkbenchMenuItems() {
         data-testid="workbench-launcher-list"
         className="max-h-48 min-h-0 overflow-y-auto overscroll-contain [scrollbar-width:thin]"
       >
-        <InstalledWorkbenches />
+        {items}
       </div>
       <MenuSeparator className="shrink-0" />
       <MenuItem
@@ -121,10 +156,15 @@ export const WorkbenchMenuItems = memo(function WorkbenchMenuItems() {
   )
 })
 
-function InstalledWorkbenches() {
+function InstalledWorkbenches({
+  installed: { data, status, reload },
+  newTab,
+}: {
+  installed: ReturnType<typeof useInstalledWorkbenches>
+  newTab: boolean
+}) {
   const { t } = useTranslation('common')
   const workspace = useWorkspaceTabs()
-  const { data, status, reload } = useInstalledWorkbenches()
   if (status === 'error') {
     return (
       <MenuItem
@@ -148,7 +188,7 @@ function InstalledWorkbenches() {
   }
   return data.map(({ id, displayName: label }) => {
     const route = harnessAppRoute(id)
-    const selected = workspace.activeTab.contentRoute === route
+    const selected = !newTab && workspace.activeTab.contentRoute === route
     return (
       <MenuItem
         key={id}
@@ -156,7 +196,10 @@ function InstalledWorkbenches() {
         data-testid={'workspace-tab-add-smart-app-' + id}
         aria-current={selected || undefined}
         className={PANE_MENU_ITEM_CLASS}
-        onSelect={() => openWorkspaceTool(workspace, route, label)}
+        onSelect={() => {
+          if (newTab) workspace.openTab('auxiliary', { contentRoute: route, title: label })
+          else openWorkspaceTool(workspace, route, label)
+        }}
       >
         <Boxes aria-hidden="true" className="size-4 shrink-0" />
         <Tooltip label={label} onlyWhenTruncated="not-full">

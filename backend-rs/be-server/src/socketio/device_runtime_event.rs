@@ -107,6 +107,19 @@ mod platform_projection;
 use platform_projection::MirrorCache;
 pub(super) use platform_projection::platform_mirror;
 
+// Socket.IO's binary placeholder visitor borrows the first key of every map.
+// Lifecycle events include task snapshots whose escaped keys require owned strings.
+pub(super) struct RuntimeFrame(pub Value);
+
+impl<'de> serde::Deserialize<'de> for RuntimeFrame {
+    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        let raw = <&serde_json::value::RawValue>::deserialize(input)?;
+        serde_json::from_str(raw.get())
+            .map(Self)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
 /// One stream per socket. The same handler carries its frame through both
 /// stages, so slow projections need neither detached work nor a payload copy.
 #[derive(Default)]

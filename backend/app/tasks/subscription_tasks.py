@@ -8,10 +8,11 @@ import asyncio
 import logging
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Literal, Optional, Tuple
 
 from prometheus_client import Counter
-from sqlalchemy.orm import Session
+from sqlalchemy.engine import Row
+from sqlalchemy.orm import Query, Session
 
 from app.core.celery_app import celery_app
 from app.core.config import settings
@@ -71,13 +72,13 @@ def _send_wiki_execution(
     execute_code_wiki_scheduled_update.delay(subscription_id, execution_id)
 
 
-def _claim_and_dispatch_wiki(db: Session, subscription: Any, *, use_sync: bool) -> bool:
+def _claim_and_dispatch_wiki(db: Session, subscription: Row, *, use_sync: bool) -> bool:
     from app.ipc import subscriptions
     from app.schemas.subscription import BackgroundExecutionStatus
     from app.services.knowledge.code_wiki.scheduled_update import next_wiki_slot
 
     plan_id = subscription.id
-    internal = subscription.json["_internal"]
+    internal = subscription.internal
     execution_id = subscriptions.claim(
         db, plan_id, internal["next_execution_time"], next_wiki_slot(internal)
     )
@@ -100,7 +101,7 @@ def _wiki_subscription():
     """Only Code Wiki schedules remain on the Python scheduler."""
     from app.models.kind import Kind
 
-    return Kind.json["spec"]["codeWikiRef"]["id"].as_integer() > 0
+    return Kind.json[("spec", "codeWikiRef", "id")].as_integer() > 0
 
 
 def _wiki_execution(execution):
@@ -113,92 +114,132 @@ def _wiki_execution(execution):
     )
 
 
-def _iter_active_subscription_id_batches(
-    db: Session,
-    batch_size: int = SUBSCRIPTION_BATCH_SIZE,
-):
-    """Yield active subscription IDs with keyset pagination."""
+def _active_wiki_query(db: Session) -> Query:
     from app.models.kind import Kind
 
-    last_seen_id = 0
+    # Scalar projections survive the commits made by IPC claims without ORM reloads.
+    return db.query(
+        Kind.id,
+        Kind.name,
+        Kind.json["_internal"].label("internal"),
+        Kind.json[("spec", "trigger")].label("trigger"),
+    ).filter(Kind.kind == "Subscription", Kind.is_active == True, _wiki_subscription())
+
+
+def _expired(internal: dict, now_utc: datetime) -> bool:
+    from app.services.subscription.helpers import is_subscription_expired
+
+    try:
+        value = internal.get("expires_at")
+        return bool(value) and is_subscription_expired(
+            datetime.fromisoformat(value), now_utc
+        )
+    except (ValueError, TypeError):
+        return False
+
+
+def _action(row: Row, now_utc: datetime) -> Literal["skip", "expire", "invalid", "due"]:
+    from app.schemas.subscription import SubscriptionTriggerType
+
+    internal = row.internal or {}
+    if not internal.get("enabled", True):
+        return "skip"
+    if _expired(internal, now_utc):
+        return "expire"
+    if internal.get("trigger_type") not in (
+        SubscriptionTriggerType.CRON.value,
+        SubscriptionTriggerType.INTERVAL.value,
+        SubscriptionTriggerType.ONE_TIME.value,
+    ):
+        return "skip"
+    if not _is_trigger_config_valid(row.trigger or {}):
+        return "invalid"
+    try:
+        if datetime.fromisoformat(internal.get("next_execution_time")) <= now_utc:
+            return "due"
+    except (ValueError, TypeError):
+        pass
+    return "skip"
+
+
+def _iter_active_wiki_batches(
+    db: Session, now_utc: datetime, batch_size: int = SUBSCRIPTION_BATCH_SIZE
+) -> Iterator[List[Row]]:
+    """Page on the reader and recheck actionable hints together on the writer."""
+    from app.db.session import scan_session
+    from app.models.kind import Kind
+
+    cursor = 0
     while True:
-        rows = (
-            db.query(Kind.id)
-            .filter(
-                Kind.kind == "Subscription",
-                Kind.is_active == True,
-                Kind.id > last_seen_id,
-                _wiki_subscription(),
+        with scan_session(db) as reader:
+            page = (
+                _active_wiki_query(reader)
+                .filter(Kind.id > cursor)
+                .order_by(Kind.id)
+                .limit(batch_size)
+                .all()
             )
-            .order_by(Kind.id)
-            .limit(batch_size)
-            .all()
-        )
-        subscription_ids = [
-            getattr(row, "id", row[0] if isinstance(row, (tuple, list)) else row)
-            for row in rows
-        ]
-        if not subscription_ids:
+        if not page:
             break
-
-        yield subscription_ids
-        last_seen_id = subscription_ids[-1]
-
-
-def _load_active_subscription(db: Session, subscription_id: int):
-    """Load one active subscription by ID."""
-    from app.models.kind import Kind
-
-    return (
-        db.query(Kind)
-        .filter(
-            Kind.id == subscription_id,
-            Kind.kind == "Subscription",
-            Kind.is_active == True,
-        )
-        .first()
-    )
+        cursor = page[-1].id
+        if reader is db:
+            yield page
+        else:
+            ids = [row.id for row in page if _action(row, now_utc) != "skip"]
+            if ids:
+                yield _active_wiki_query(db).filter(Kind.id.in_(ids)).order_by(
+                    Kind.id
+                ).all()
+        if len(page) < batch_size:
+            break
 
 
 def _disable_expired_subscription_if_needed(
     *,
     db: Session,
-    subscription: Any,
-    internal: Dict[str, Any],
+    plan_id: int,
     now_utc: datetime,
     sync_label: str,
-) -> bool:
-    """Disable expired subscription and return whether caller should skip it."""
+) -> None:
+    """Disable a plan only if its current version is still expired."""
     from sqlalchemy.orm.attributes import flag_modified
 
-    from app.services.subscription.helpers import is_subscription_expired
-
-    expires_at_str = internal.get("expires_at")
-    if not expires_at_str:
-        return False
+    from app.models.kind import Kind
 
     try:
-        expires_at = datetime.fromisoformat(expires_at_str)
-        if not is_subscription_expired(expires_at, now_utc):
-            return False
-
+        # Never overwrite a plan from a page snapshot after an intervening edit.
+        subscription = (
+            db.query(Kind)
+            .filter(
+                Kind.id == plan_id,
+                Kind.kind == "Subscription",
+                Kind.is_active == True,
+                _wiki_subscription(),
+            )
+            .populate_existing()
+            .with_for_update()
+            .first()
+        )
+        if subscription is None:
+            db.commit()
+            return
+        internal = subscription.json.get("_internal", {})
+        if not internal.get("enabled", True) or not _expired(internal, now_utc):
+            db.commit()
+            return
         internal["enabled"] = False
         subscription.json["_internal"] = internal
         flag_modified(subscription, "json")
         db.commit()
         logger.info(
-            f"[subscription_tasks] Subscription {subscription.id} has expired and been disabled{sync_label}"
+            f"[subscription_tasks] Subscription {plan_id} has expired and been disabled{sync_label}"
         )
-        return True
-    except (ValueError, TypeError):
-        return False
     except Exception as exc:
         logger.error(
-            f"[subscription_tasks] Failed to disable expired subscription {subscription.id}{sync_label}: {exc}",
+            f"[subscription_tasks] Failed to disable expired subscription {plan_id}{sync_label}: {exc}",
             exc_info=True,
         )
         db.rollback()
-        return True
 
 
 # Lock timeout for check_due_subscriptions (should be longer than expected execution time)
@@ -229,7 +270,6 @@ def check_due_subscriptions(self):
 
     from app.core.distributed_lock import distributed_lock
     from app.db.session import get_db_session
-    from app.schemas.subscription import SubscriptionTriggerType
 
     # Acquire distributed lock to prevent multiple instances from processing
     with distributed_lock.acquire_context(
@@ -244,11 +284,7 @@ def check_due_subscriptions(self):
 
         with get_db_session() as db:
             try:
-                # First, recover any orphaned PENDING executions
-                recovered = _recover_stale_pending_executions(db)
-
-                # Then, cleanup any stale RUNNING executions
-                cleaned_running = _cleanup_stale_running_executions(db)
+                recovered, cleaned_running = _recover_and_cleanup(db)
 
                 # Use UTC for comparison since next_execution_time is stored in UTC
                 now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -260,47 +296,19 @@ def check_due_subscriptions(self):
                 last_lock_extend_time = time.time()
                 LOCK_EXTEND_INTERVAL = 30  # Extend lock every 30 seconds
 
-                for subscription_ids in _iter_active_subscription_id_batches(db):
-                    for subscription_id in subscription_ids:
-                        subscription = _load_active_subscription(db, subscription_id)
-                        if subscription is None:
-                            continue
-
-                        internal = subscription.json.get("_internal", {})
-                        if not internal.get("enabled", True):
-                            continue
-
-                        if _disable_expired_subscription_if_needed(
-                            db=db,
-                            subscription=subscription,
-                            internal=internal,
-                            now_utc=now_utc,
-                            sync_label="",
-                        ):
-                            continue
-
-                        trigger_type = internal.get("trigger_type")
-                        if trigger_type not in [
-                            SubscriptionTriggerType.CRON.value,
-                            SubscriptionTriggerType.INTERVAL.value,
-                            SubscriptionTriggerType.ONE_TIME.value,
-                        ]:
-                            continue
-
-                        # Skip subscriptions with invalid trigger configurations
-                        if not _is_trigger_config_valid(subscription.json):
+                for batch in _iter_active_wiki_batches(db, now_utc):
+                    for subscription in batch:
+                        action = _action(subscription, now_utc)
+                        if action == "expire":
+                            _disable_expired_subscription_if_needed(
+                                db=db,
+                                plan_id=subscription.id,
+                                now_utc=now_utc,
+                                sync_label="",
+                            )
+                        if action == "invalid":
                             skipped_invalid += 1
-                            continue
-
-                        next_exec_time_str = internal.get("next_execution_time")
-                        if not next_exec_time_str:
-                            continue
-
-                        try:
-                            next_exec_time = datetime.fromisoformat(next_exec_time_str)
-                            if next_exec_time > now_utc:
-                                continue
-                        except (ValueError, TypeError):
+                        if action != "due":
                             continue
 
                         total_due += 1
@@ -360,13 +368,13 @@ def check_due_subscriptions(self):
                 raise
 
 
-def _is_trigger_config_valid(json_data: Dict[str, Any]) -> bool:
+def _is_trigger_config_valid(trigger: Dict[str, Any]) -> bool:
     """Check if subscription trigger configuration is valid.
 
     Validates minimum interval requirements (default 15 minutes).
 
     Args:
-        json_data: The subscription JSON data
+        trigger: The subscription trigger configuration
 
     Returns:
         True if trigger config is valid, False otherwise
@@ -375,8 +383,6 @@ def _is_trigger_config_valid(json_data: Dict[str, Any]) -> bool:
 
     min_interval = settings.SUBSCRIPTION_MIN_INTERVAL_MINUTES
 
-    spec = json_data.get("spec", {})
-    trigger = spec.get("trigger", {})
     trigger_type = trigger.get("type")
 
     if trigger_type == "interval":
@@ -401,6 +407,18 @@ def _is_trigger_config_valid(json_data: Dict[str, Any]) -> bool:
                         pass
 
     return True
+
+
+def _recover_and_cleanup(db: Session) -> Tuple[int, int]:
+    """Finish writer work before scanning pages on a separate connection."""
+    try:
+        return _recover_stale_pending_executions(db), _cleanup_stale_running_executions(
+            db
+        )
+    finally:
+        # Both routines commit their own writes. Empty reads can still hold a
+        # transaction and a writer connection, including after a failed cleanup.
+        db.rollback()
 
 
 def _recover_stale_pending_executions(db: Session) -> int:
@@ -517,6 +535,7 @@ def _recover_stale_pending_executions(db: Session) -> int:
         return recovered
 
     except Exception as e:
+        db.rollback()
         logger.error(
             f"[subscription_tasks] Error recovering stale executions: {e}",
             exc_info=True,
@@ -666,15 +685,10 @@ def check_due_subscriptions_sync():
         return {"status": "skipped", "reason": "scheduler_disabled"}
 
     from app.db.session import get_db_session
-    from app.schemas.subscription import SubscriptionTriggerType
 
     with get_db_session() as db:
         try:
-            # First, recover any orphaned PENDING executions
-            recovered = _recover_stale_pending_executions(db)
-
-            # Then, cleanup any stale RUNNING executions
-            cleaned_running = _cleanup_stale_running_executions(db)
+            recovered, cleaned_running = _recover_and_cleanup(db)
 
             # Use UTC for comparison since next_execution_time is stored in UTC
             now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -682,46 +696,19 @@ def check_due_subscriptions_sync():
             dispatched = 0
             total_due = 0
             skipped_invalid = 0
-            for subscription_ids in _iter_active_subscription_id_batches(db):
-                for subscription_id in subscription_ids:
-                    subscription = _load_active_subscription(db, subscription_id)
-                    if subscription is None:
-                        continue
-
-                    internal = subscription.json.get("_internal", {})
-                    if not internal.get("enabled", True):
-                        continue
-
-                    if _disable_expired_subscription_if_needed(
-                        db=db,
-                        subscription=subscription,
-                        internal=internal,
-                        now_utc=now_utc,
-                        sync_label=" (sync)",
-                    ):
-                        continue
-
-                    trigger_type = internal.get("trigger_type")
-                    if trigger_type not in [
-                        SubscriptionTriggerType.CRON.value,
-                        SubscriptionTriggerType.INTERVAL.value,
-                        SubscriptionTriggerType.ONE_TIME.value,
-                    ]:
-                        continue
-
-                    if not _is_trigger_config_valid(subscription.json):
+            for batch in _iter_active_wiki_batches(db, now_utc):
+                for subscription in batch:
+                    action = _action(subscription, now_utc)
+                    if action == "expire":
+                        _disable_expired_subscription_if_needed(
+                            db=db,
+                            plan_id=subscription.id,
+                            now_utc=now_utc,
+                            sync_label=" (sync)",
+                        )
+                    if action == "invalid":
                         skipped_invalid += 1
-                        continue
-
-                    next_exec_time_str = internal.get("next_execution_time")
-                    if not next_exec_time_str:
-                        continue
-
-                    try:
-                        next_exec_time = datetime.fromisoformat(next_exec_time_str)
-                        if next_exec_time > now_utc:
-                            continue
-                    except (ValueError, TypeError):
+                    if action != "due":
                         continue
 
                     total_due += 1

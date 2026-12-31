@@ -77,7 +77,10 @@ export async function openWorkspaceTabWindow(
   const route = toBrowserPath(workspaceTabRoute(tab))
   const label = options.label ?? `workspace-${tab.id}-${Date.now()}`
   endActiveEditingSession()
-  if (!label.startsWith(SESSION_WINDOW_PREFIX)) persistWorkspaceTabs(label, [tab], tab.id)
+  if (!label.startsWith(SESSION_WINDOW_PREFIX))
+    persistWorkspaceTabs(label, [tab], tab.id, {
+      transferred: tab.fixed && options.transferState !== false,
+    })
   if (options.transferState !== false) stageWorkspaceTabTransfer(tab.id)
   try {
     await flushDesktopLocalStoragePersistence()

@@ -187,8 +187,13 @@ export const projectApis = {
    * @param projectId - Project ID
    * @param data - Update data
    */
-  updateProject: async (projectId: number, data: UpdateProjectRequest): Promise<Project> => {
-    return apiClient.put(`/projects/${projectId}`, data)
+  updateProject: async (
+    projectId: number,
+    data: UpdateProjectRequest,
+    options?: { includeTaskCount?: boolean }
+  ): Promise<Project> => {
+    const query = options?.includeTaskCount === false ? '?include_task_count=false' : ''
+    return apiClient.put(`/projects/${projectId}${query}`, data)
   },
 
   /**

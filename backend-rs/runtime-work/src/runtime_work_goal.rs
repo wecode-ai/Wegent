@@ -4,6 +4,9 @@
 
 //! HTTP Goal operations for one owned Runtime task.
 
+use std::cell::Cell;
+use std::time::{Duration, Instant};
+
 use brz_http_server::StatusCode;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
@@ -89,23 +92,40 @@ fn cancel_reports_failure_and_preserves_original_task() {
     assert!(cancellation(addr, &json!({"accepted":1})).accepted);
 }
 
+pub(crate) const GOAL_GET: &str = "runtime.tasks.goal.get";
+
+// Keep HTTP correlation local to this read, outside the device protocol.
+tokio::task_local! {
+    static GOAL_WAIT: Cell<Option<(Duration, Duration)>>;
+}
+
+pub(crate) fn record_goal_wait(publish: Duration, callback: Duration) {
+    let _ = GOAL_WAIT.try_with(|wait| wait.set(Some((publish, callback))));
+}
+
 #[brz_http_server::post("/api/runtime-work/goal/get")]
 async fn get_goal(
     #[inject(state)] state: &RuntimeWorkState,
     #[auth] user: SessionUser,
+    #[header("x-request-id")] request_id: Option<crate::http_compat::LogRequestId<'_>>,
     body: Value,
 ) -> Result<GoalResponse, FastApiError> {
     let request: GoalRequest = decode_request(body)?;
     let address = request.address.normalize()?;
-    let result = call_goal(
-        state,
-        user.id,
-        &address,
-        "runtime.tasks.goal.get",
-        address.payload(),
-    )
-    .await?;
-    result.response(address.task_id, "Runtime goal read failed")
+    let result = GOAL_WAIT
+        .scope(
+            Cell::new(None),
+            call_task_control(
+                state,
+                user.id,
+                &address,
+                GOAL_GET,
+                address.payload(),
+                request_id.and_then(|id| id.0),
+            ),
+        )
+        .await?;
+    decode_goal_result(result)?.response(address.task_id, "Runtime goal read failed")
 }
 
 #[brz_http_server::post("/api/runtime-work/goal/set")]
@@ -156,6 +176,10 @@ async fn call_goal(
     payload: Map<String, Value>,
 ) -> Result<GoalResult, FastApiError> {
     let result = call_task_control(state, user_id, address, method, payload, None).await?;
+    decode_goal_result(result)
+}
+
+fn decode_goal_result(result: Value) -> Result<GoalResult, FastApiError> {
     serde_json::from_value(result).map_err(|_| gateway_error("Invalid Runtime goal response"))
 }
 
@@ -229,8 +253,11 @@ async fn call_task_control(
     request_id: Option<&str>,
 ) -> Result<Value, FastApiError> {
     let owner = i64::from(user_id);
+    let started = (method == GOAL_GET).then(Instant::now);
     ensure_owned_device(state, owner, &address.device_id).await?;
+    let owned = started.map(|_| Instant::now());
     touch_workspace_mapping(state, owner, address).await?;
+    let mapped = started.map(|_| Instant::now());
     let services = RuntimeRequestServices {
         auth: &state.auth,
         mysql: &state.devices.mysql,
@@ -248,6 +275,27 @@ async fn call_task_control(
         None,
     )
     .await;
+    if let (Some(start), Some(owned), Some(mapped)) = (started, owned, mapped) {
+        let finished = Instant::now();
+        if finished - start >= Duration::from_secs(3) || result.is_err() {
+            let wait = GOAL_WAIT.try_with(Cell::get).ok().flatten();
+            let code = match &result {
+                Ok(_) => "ok",
+                Err(CallFailure::Rpc(error)) => error.code.as_str(),
+                Err(CallFailure::Internal) => "internal",
+            };
+            tracing::warn!(
+                request_id,
+                code,
+                ownership_ms = (owned - start).as_millis() as u64,
+                mapping_ms = (mapped - owned).as_millis() as u64,
+                rpc_ms = (finished - mapped).as_millis() as u64,
+                publish_ms = wait.map(|(p, _)| p.as_millis() as u64),
+                callback_wait_ms = wait.map(|(_, c)| c.as_millis() as u64),
+                "slow or failed runtime goal read"
+            );
+        }
+    }
     task_control_result(method, request_id, result)
 }
 

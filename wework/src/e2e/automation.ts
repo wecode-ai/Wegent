@@ -3937,6 +3937,16 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
       // Probe the next task after that update, without waiting for animation or data.
       const transition = document.activeViewTransition
       if (transition && transition !== previous) await transition.updateCallbackDone
+      // Sidebar slides defer selection without a View Transition. Synchronize only
+      // with the selected tab, never with the target or the end of the animation.
+      if (element.matches('.workspace-view-tab')) {
+        await waitForDesktopControlElement({
+          ...command,
+          selector: command.selector + '[aria-selected="true"]',
+          target: undefined,
+          visible: true,
+        })
+      }
       await new Promise(resolve => window.setTimeout(resolve, 0))
 
       const target = findDesktopControlElements(targetSelector)[0]
@@ -4312,8 +4322,8 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
     case 'getPluginSyncDiagnostics': {
       const deviceId = command.value?.trim()
       if (!deviceId) throw new Error('getPluginSyncDiagnostics requires a device id')
-      const { hasInFlightPluginDeviceSync } =
-        await import('@/features/plugins/pluginDeviceAutoSync')
+      // Checking the renderer lease does not need a backend RPC or the catalog history.
+      if (command.target === 'inFlight') return String(hasInFlightPluginDeviceSync(deviceId))
       const { getLocalExecutorCloudConnectionStatus } =
         await import('@/features/cloud-connection/localExecutorCloudConnectionStatus')
       const backend = await requestLocalExecutor<{ configured: boolean; connected: boolean }>(

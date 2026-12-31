@@ -11,9 +11,10 @@ import {
   createSingleRootLocalProject,
   selectE2EModel,
 } from './shared.mjs'
+import { selectDesktopView } from './workbench-navigation.mjs'
 
 export async function verifyPendingTaskAcrossTabs({ control, workspacePath }) {
-  await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
+  await selectDesktopView(control, 'task', DEFAULT_STEP_TIMEOUT_MS)
   await createSingleRootLocalProject(control, workspacePath, 'pending-task-tab')
   await selectE2EModel(control, DEFAULT_MODEL_ID, DEFAULT_MODEL_LABEL)
   await control.command('clickWhenEnabled', '[data-testid="execution-mode-button"]')
@@ -35,13 +36,13 @@ export async function verifyPendingTaskAcrossTabs({ control, workspacePath }) {
       `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="thinking-indicator"]`,
       { visible: true, stableMs: 3000, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
     )
-    await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+    await selectDesktopView(control, 'board', DEFAULT_STEP_TIMEOUT_MS)
     await control.awaitScenarioRequestCount(
       scenario,
       previousRequestCount + 1,
       WORKBENCH_READY_TIMEOUT_MS
     )
-    await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
+    await selectDesktopView(control, 'task', DEFAULT_STEP_TIMEOUT_MS)
     await control.command(
       'waitFor',
       `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="thinking-indicator"]`,

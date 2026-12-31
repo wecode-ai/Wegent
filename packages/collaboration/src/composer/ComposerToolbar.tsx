@@ -303,7 +303,7 @@ export function ComposerToolbar({
       </div>
       <div
         data-composer-toolbar-group="actions"
-        className="ml-auto flex min-w-40 flex-1 items-center justify-end gap-1.5"
+        className="ml-auto flex min-w-40 flex-1 items-center justify-end gap-1.5 max-md:flex-auto max-md:flex-wrap"
       >
         {showExecutionTools && !hideLowPriorityStatusActions ? statusActions : null}
         {showExecutionTools ? contextUsageIndicator : null}

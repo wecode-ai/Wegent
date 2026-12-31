@@ -9,6 +9,7 @@ import {
   PendingInteractionCountContext,
   PendingQueueContext,
   ProjectAssignmentCountContext,
+  QuestionReceiptContext,
   RuntimeInteractionsContext,
 } from './RuntimeInteractionsContext'
 import { NOTIFICATION_PREFERENCES_CHANGED_EVENT } from './notificationPreferences'
@@ -126,7 +127,11 @@ export function RuntimeInteractionsProvider({
         <PendingCommandApprovalContext.Provider value={snapshot.value.pendingCommandApproval}>
           <QuestionDiscussionProvider accountKey={accountKey}>
             <ProjectAssignmentCountContext.Provider value={projectIssues.assignmentCount}>
-              <PendingQueueContext.Provider value={queue}>{children}</PendingQueueContext.Provider>
+              <PendingQueueContext.Provider value={queue}>
+                <QuestionReceiptContext.Provider value={store.observeQuestionReceipts}>
+                  {children}
+                </QuestionReceiptContext.Provider>
+              </PendingQueueContext.Provider>
             </ProjectAssignmentCountContext.Provider>
           </QuestionDiscussionProvider>
         </PendingCommandApprovalContext.Provider>

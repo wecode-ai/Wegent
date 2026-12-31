@@ -92,6 +92,9 @@ export interface KnowledgeBaseDefaultRef {
 }
 
 export interface Bot {
+  has_legacy_model_ref?: boolean
+  execution_policy?: import('@wegent/collaboration').AgentExecutionPolicy | null
+  model_policy?: import('@wegent/collaboration').AgentModelPolicy | null
   id: number
   name: string
   namespace?: string // Namespace for group bots (default: 'default')
@@ -220,7 +223,10 @@ export interface Team {
 }
 
 /** Bot summary with only necessary fields for team list */
-export interface BotSummary {
+export interface BotSummary extends Pick<
+  Bot,
+  'execution_policy' | 'model_policy' | 'has_legacy_model_ref'
+> {
   agent_config?: Record<string, unknown>
   shell_type?: string
 }

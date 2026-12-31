@@ -8,6 +8,7 @@ import { runChecked } from '../modules/shared.mjs'
 import { selectCollaborationProjectView } from '../modules/collaboration-project-navigation.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import {
+  LOCAL_COLLABORATION_WORKSPACE_ID,
   importLegacyCollaborationProject,
   openPersonalProjectCreation,
   inCollaborationSidebar,
@@ -219,6 +220,12 @@ export function createDesktopScenario({
       await reloadMainWindow(control, 'The worktree policy renderer did not reconnect')
       await control.command('waitFor', '[data-testid="workspace-tab-select-fixed-board"]')
       await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+      // The default group exposes a menu before the local workspace catalog arrives.
+      const projectRow = inCollaborationSidebar(
+        `[data-testid="collaboration-workspace-tree-${LOCAL_COLLABORATION_WORKSPACE_ID}"] [data-testid="collaboration-workspace-project-${PROJECT_ID}"]`,
+        CONTENT
+      )
+      await control.command('waitFor', projectRow, { visible: true })
       await openPersonalProjectCreation(control, CONTENT)
       const dialog = '[data-testid="collaboration-project-create-dialog"]'
       await control.command(
@@ -231,14 +238,8 @@ export function createDesktopScenario({
         dialog + ' [data-testid="collaboration-project-create-cancel"]'
       )
       await control.command('waitFor', dialog, { visible: false, timeoutMs: 5000 })
-      await revealCollaborationSidebarElement(
-        control,
-        inCollaborationSidebar(`[data-testid="collaboration-workspace-project-${PROJECT_ID}"]`)
-      )
-      await control.command(
-        'click',
-        inCollaborationSidebar(`[data-testid="collaboration-workspace-project-${PROJECT_ID}"]`)
-      )
+      await revealCollaborationSidebarElement(control, projectRow)
+      await control.command('click', projectRow)
       await control.command('setMainWindowSize', 'body', {
         value: JSON.stringify({ width: 1280, height: 800 }),
       })

@@ -1,3 +1,4 @@
+import { selectDesktopView } from '../modules/workbench-navigation.mjs'
 import assert from 'node:assert/strict'
 import {
   ACTIVE_COMPOSER_SELECTOR,
@@ -34,8 +35,6 @@ const FOLLOWUP =
 const EDITED_DESCRIPTION = 'SPACE_DISCOVERY_DESCRIPTION_AFTER_EDIT'
 const FOLLOWUP_COMPLETE = 'SPACE_FOLLOWUP_COMPLETE'
 const CONTEXT_GATE = 'cloud-follow-up-background-context'
-const BOARD_TAB = '[data-testid="workspace-tab-select-fixed-board"]'
-const TASK_TAB = '[data-testid="workspace-tab-select-fixed-task"]'
 const ASSISTANTS = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`
 
 // A standalone personal session: only model responses are synthetic.
@@ -505,7 +504,7 @@ export function createDesktopScenario(options) {
             assert.equal(selected.cloud_project_id, projectId)
             assert.equal(selected.loop_item_id, issue.id)
             const gates = runtimeTransportGates(control)
-            await control.command('clickWhenEnabled', BOARD_TAB)
+            await selectDesktopView(control, 'board', uiTimeoutMs)
             await gates.arm({
               id: CONTEXT_GATE,
               kind: 'response',
@@ -516,7 +515,7 @@ export function createDesktopScenario(options) {
               ],
             })
             try {
-              await control.command('clickWhenEnabled', TASK_TAB)
+              await selectDesktopView(control, 'task', uiTimeoutMs)
               const held = await gates.wait(CONTEXT_GATE, undefined, uiTimeoutMs)
               assert.equal(String(held.value.result.loop_item?.id), issue.id)
               await followup()

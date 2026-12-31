@@ -61,10 +61,13 @@ function reconcileRuntimeTaskPinOverrides(
   return next
 }
 
+type ReadPinStates = (pending: ReadonlyMap<string, RuntimeTaskPinOverride>) => Map<string, boolean>
+
 /** Serialize explicit pin commands and retain each intent until runtime snapshots acknowledge it. */
 export function createRuntimeTaskPinSource() {
   let snapshot = new Map<string, RuntimeTaskPinOverride>()
-  let persistedStates = new Map<string, boolean>()
+  let readSnapshot: WeakRef<ReadPinStates> | undefined
+  let persistedStates: Map<string, boolean> | undefined
   let revision = 0
   let requestSequence = 0
   const requests = new Map<string, Promise<void>>()
@@ -79,14 +82,18 @@ export function createRuntimeTaskPinSource() {
   }
   return {
     getSnapshot: () => snapshot,
-    subscribe(listener: () => void, persisted: Map<string, boolean>) {
+    subscribe(listener: () => void, read: ReadPinStates) {
       listeners.add(listener)
-      if (persistedStates !== persisted) {
-        persistedStates = persisted
+      if (readSnapshot?.deref() !== read) {
+        // An unfinished write can outlive the sidebar and must not retain its catalog.
+        readSnapshot = new WeakRef(read)
         revision += 1
-        updateOverrides(current =>
-          reconcileRuntimeTaskPinOverrides(current, persistedStates, revision)
-        )
+        // Only an earlier intent can be acknowledged by this revision.
+        const states = snapshot.size ? read(snapshot) : undefined
+        persistedStates = states
+        if (states) {
+          updateOverrides(current => reconcileRuntimeTaskPinOverrides(current, states, revision))
+        }
       }
       return () => {
         listeners.delete(listener)
@@ -124,7 +131,7 @@ export function createRuntimeTaskPinSource() {
               ? { ...mutation, status: 'succeeded' as const }
               : mutation
           )
-          const persistedPinned = persistedStates.get(key)
+          const persistedPinned = persistedStates?.get(key)
           const reconciled =
             persistedPinned === undefined
               ? { mutations }

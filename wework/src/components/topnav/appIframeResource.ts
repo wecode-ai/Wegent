@@ -118,7 +118,7 @@ async function waitForContent(label: string, signal: AbortSignal): Promise<void>
 }
 
 /** A native label owns one open transaction, the latest navigation and its viewport presentation. */
-export function createAppIframeResource(native: boolean, label: string) {
+export function createAppIframeResource(native: boolean, label: string, ownerLabel?: string) {
   const owner = Symbol(label)
   const listeners = new Set<() => void>()
   const frames = new Set<number>()
@@ -222,7 +222,11 @@ export function createAppIframeResource(native: boolean, label: string) {
       request.waitForContent ? scaledBounds(bounds, 0.12) : bounds,
       label,
       request.waitForContent,
-      true
+      true,
+      true,
+      undefined,
+      false,
+      ownerLabel
     ).then(state => {
       const opened: NativePage = {
         nativeLabel: state.nativeLabel,

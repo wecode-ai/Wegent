@@ -36,6 +36,7 @@ import PromptFineTuneDialog from '@/features/prompt-tune/components/PromptFineTu
 import { KnowledgeBaseMultiSelector } from './knowledge/KnowledgeBaseMultiSelector'
 
 import { Bot } from '@/types/api'
+import { useBotRoutingEdit } from './team-edit/useBotRoutingEdit'
 import { botApis, CreateBotRequest, KnowledgeBaseDefaultRef, SkillRefMeta } from '@/apis/bots'
 import {
   isPredefinedModel,
@@ -308,6 +309,16 @@ const BotEditInner: React.ForwardRefRenderFunction<BotEditRef, BotEditProps> = (
     const selectedShell = shells.find(shell => shell.name === agentName)
     return selectedShell?.shellType || agentName
   }, [agentName, shells])
+  const {
+    active: routed,
+    fields: routingFields,
+    buildUpdate,
+  } = useBotRoutingEdit(
+    scope === 'public' ? null : editingBot,
+    selectedShellType,
+    'bot-default-model-select',
+    readOnly
+  )
   const selectableAllowedModels = useMemo(
     () =>
       primaryModels.filter(model => !allowedModels.some(allowed => allowed.name === model.name)),
@@ -479,7 +490,8 @@ const BotEditInner: React.ForwardRefRenderFunction<BotEditRef, BotEditProps> = (
 
   // Fetch corresponding model list when agentName changes
   useEffect(() => {
-    if (!agentName) {
+    if (!agentName || routed) {
+      setLoadingModels(false)
       setModels([])
       return
     }
@@ -596,6 +608,7 @@ const BotEditInner: React.ForwardRefRenderFunction<BotEditRef, BotEditProps> = (
 
     fetchModels()
   }, [
+    routed,
     agentName,
     shells,
     toast,
@@ -669,7 +682,7 @@ const BotEditInner: React.ForwardRefRenderFunction<BotEditRef, BotEditProps> = (
     // Check if agent_config is empty or doesn't exist
     const hasValidConfig = baseBot?.agent_config && Object.keys(baseBot.agent_config).length > 0
 
-    if (!hasValidConfig) {
+    if (routed || !hasValidConfig) {
       // Default to dropdown (predefined model) mode when no config exists
       setIsCustomModel(false)
       setSelectedModel('')
@@ -704,7 +717,7 @@ const BotEditInner: React.ForwardRefRenderFunction<BotEditRef, BotEditProps> = (
       setRestrictModels(false)
       setAllowedModels([])
     }
-  }, [baseBot])
+  }, [baseBot, routed])
 
   const handleBack = useCallback(() => {
     onClose()
@@ -984,11 +997,14 @@ const BotEditInner: React.ForwardRefRenderFunction<BotEditRef, BotEditProps> = (
         }
 
         if (editingBotId && editingBotId > 0) {
-          const updated = await botApis.updateBot(editingBotId, {
-            ...botReq,
-            team_id: teamId,
-            target_group_names: crossNamespaceClone ? [] : targetGroupNames,
-          })
+          const updated = await botApis.updateBot(
+            editingBotId,
+            buildUpdate({
+              ...botReq,
+              team_id: teamId,
+              target_group_names: crossNamespaceClone ? [] : targetGroupNames,
+            })
+          )
           setBots(prev => prev.map(b => (b.id === editingBotId ? updated : b)))
           return updated.id
         } else {
@@ -1008,6 +1024,7 @@ const BotEditInner: React.ForwardRefRenderFunction<BotEditRef, BotEditProps> = (
     }
   }, [
     validateBot,
+    buildUpdate,
     getBotData,
     editingBotId,
     setBots,
@@ -1186,11 +1203,14 @@ const BotEditInner: React.ForwardRefRenderFunction<BotEditRef, BotEditProps> = (
 
         if (editingBotId && editingBotId > 0) {
           // Edit existing bot
-          const updated = await botApis.updateBot(editingBotId, {
-            ...botReq,
-            team_id: teamId,
-            target_group_names: crossNamespaceClone ? [] : targetGroupNames,
-          })
+          const updated = await botApis.updateBot(
+            editingBotId,
+            buildUpdate({
+              ...botReq,
+              team_id: teamId,
+              target_group_names: crossNamespaceClone ? [] : targetGroupNames,
+            })
+          )
           setBots(prev => prev.map(b => (b.id === editingBotId ? updated : b)))
         } else {
           // Create new bot
@@ -1359,247 +1379,254 @@ const BotEditInner: React.ForwardRefRenderFunction<BotEditRef, BotEditProps> = (
           ) : (
             /* Normal Mode: Show standard configuration options */
             <>
-              {/* Agent Config - Default Model label row, then selector + switch row */}
-              <div className="flex flex-col">
-                <div className="mb-1">
-                  <div className="flex items-center">
-                    <label className="block text-lg font-semibold text-text-primary">
-                      {showVideoPrimaryControls
-                        ? t('settings:team.simple.core.video_model_label')
-                        : t('common:bot.agent_config')}
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => handleOpenModelDocs()}
-                      className="ml-2 text-text-muted hover:text-primary transition-colors"
-                      title={t('common:bot.view_model_config_guide')}
-                    >
-                      <svg
-                        xmlns="http://www.w3.org/2000/svg"
-                        className="h-5 w-5"
-                        fill="none"
-                        viewBox="0 0 24 24"
-                        stroke="currentColor"
-                      >
-                        <path
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          strokeWidth={2}
-                          d="M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093m0 3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
+              {routingFields ?? (
+                <>
+                  {/* Agent Config - Default Model label row, then selector + switch row */}
+                  <div className="flex flex-col">
+                    <div className="mb-1">
+                      <div className="flex items-center">
+                        <label className="block text-lg font-semibold text-text-primary">
+                          {showVideoPrimaryControls
+                            ? t('settings:team.simple.core.video_model_label')
+                            : t('common:bot.agent_config')}
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenModelDocs()}
+                          className="ml-2 text-text-muted hover:text-primary transition-colors"
+                          title={t('common:bot.view_model_config_guide')}
+                        >
+                          <svg
+                            xmlns="http://www.w3.org/2000/svg"
+                            className="h-5 w-5"
+                            fill="none"
+                            viewBox="0 0 24 24"
+                            stroke="currentColor"
+                          >
+                            <path
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              strokeWidth={2}
+                              d="M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093m0 3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
+                            />
+                          </svg>
+                        </button>
+                      </div>
+                      {showVideoPrimaryControls && (
+                        <p className="mt-0.5 text-xs text-text-muted">
+                          {t('settings:team.simple.core.video_model_description')}
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <div className="flex-1">
+                        <GroupedModelSelect
+                          models={primaryModels}
+                          selectedModel={selectedModelObject}
+                          selectedSpecialKey={
+                            selectedModelObject || videoPrimaryRequired ? null : '__none__'
+                          }
+                          specialOptions={videoPrimaryRequired ? [] : noModelOption}
+                          labels={modelCascadeLabels}
+                          onSelectModel={model => {
+                            modelSelectionChanged.current.primary = true
+                            setSelectedModel(model.name)
+                            setSelectedModelType(model.type)
+                            setSelectedModelNamespace(model.namespace || 'default')
+                            setSelectedModelId(model.id ?? null)
+                            if (model.modelCategoryType !== 'video') {
+                              modelSelectionChanged.current.secondary = true
+                              setSelectedSecondaryModel('')
+                              setSelectedSecondaryModelType(undefined)
+                              setSelectedSecondaryModelNamespace(undefined)
+                              setSelectedSecondaryModelId(null)
+                            }
+                          }}
+                          onSelectSpecialOption={() => {
+                            modelSelectionChanged.current = { primary: true, secondary: true }
+                            setSelectedModel('')
+                            setSelectedModelType(undefined)
+                            setSelectedModelNamespace(undefined)
+                            setSelectedModelId(null)
+                            setSelectedSecondaryModel('')
+                            setSelectedSecondaryModelType(undefined)
+                            setSelectedSecondaryModelNamespace(undefined)
+                            setSelectedSecondaryModelId(null)
+                          }}
+                          placeholder={
+                            !agentName
+                              ? t('common:bot.select_executor_first')
+                              : t('common:bot.model_select')
+                          }
+                          disabled={loadingModels || !agentName || readOnly}
+                          dataTestId="bot-default-model-select"
+                          getModelKey={model =>
+                            `${model.name}:${model.type}:${model.namespace || 'default'}`
+                          }
+                          renderModelBadges={model =>
+                            model.type === 'public' ? (
+                              <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-text-muted">
+                                {t('common:bot.public_model', '公共')}
+                              </span>
+                            ) : null
+                          }
                         />
-                      </svg>
-                    </button>
+                      </div>
+                      {/* Restrict Models Switch */}
+                      <div className="flex items-center gap-1.5 flex-shrink-0">
+                        <span className="text-sm text-text-secondary whitespace-nowrap">
+                          {t('settings:bot.allowed_models.label')}
+                        </span>
+                        <Switch
+                          checked={restrictModels}
+                          disabled={readOnly}
+                          onCheckedChange={(checked: boolean) => {
+                            if (readOnly) return
+                            setRestrictModels(checked)
+                            if (!checked) {
+                              setAllowedModels([])
+                            } else {
+                              // Rule A: When enabling restrict, clear selectedModel if not in allowedModels
+                              if (selectedModel && allowedModels.length > 0) {
+                                const isInAllowed = allowedModels.some(
+                                  m => m.name === selectedModel
+                                )
+                                if (!isInAllowed) {
+                                  setSelectedModel('')
+                                  setSelectedModelType(undefined)
+                                  setSelectedModelNamespace(undefined)
+                                }
+                              }
+                            }
+                          }}
+                        />
+                      </div>
+                    </div>
+
+                    {/* Allowed Models multi-select - shown when restrictModels is on */}
+                    {restrictModels && (
+                      <div className="mt-1">
+                        <p className="text-xs text-text-muted mb-2">
+                          {t('settings:bot.allowed_models.description')}
+                        </p>
+                        <GroupedModelSelect
+                          models={selectableAllowedModels}
+                          selectedModel={null}
+                          labels={modelCascadeLabels}
+                          onSelectModel={model => {
+                            setAllowedModels([
+                              ...allowedModels,
+                              {
+                                name: model.name,
+                                type: (model.type as AllowedModelRef['type']) || 'public',
+                                namespace: model.namespace || 'default',
+                              },
+                            ])
+                          }}
+                          disabled={readOnly || loadingModels || !agentName}
+                          placeholder={t('settings:bot.allowed_models.placeholder')}
+                          dataTestId="bot-allowed-model-select"
+                          getModelKey={model =>
+                            `${model.name}:${model.type}:${model.namespace || 'default'}`
+                          }
+                          renderModelBadges={model =>
+                            model.type === 'public' ? (
+                              <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-text-muted">
+                                {t('common:bot.public_model', '公共')}
+                              </span>
+                            ) : null
+                          }
+                        />
+                        {allowedModels.length > 0 ? (
+                          <div className="flex flex-wrap gap-1.5 mt-2">
+                            {allowedModels.map(m => {
+                              const modelInfo = models.find(model => model.name === m.name)
+                              return (
+                                <div
+                                  key={m.name}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-sm bg-muted"
+                                >
+                                  <span>{modelInfo?.displayName || m.name}</span>
+                                  {!readOnly && (
+                                    <button
+                                      onClick={() => {
+                                        setAllowedModels(
+                                          allowedModels.filter(x => x.name !== m.name)
+                                        )
+                                        // Rule B: If removed model is the current default, clear selectedModel
+                                        if (selectedModel === m.name) {
+                                          setSelectedModel('')
+                                          setSelectedModelType(undefined)
+                                          setSelectedModelNamespace(undefined)
+                                        }
+                                      }}
+                                      className="text-text-muted hover:text-text-primary"
+                                    >
+                                      <XIcon className="w-3 h-3" />
+                                    </button>
+                                  )}
+                                </div>
+                              )
+                            })}
+                          </div>
+                        ) : (
+                          <p className="text-xs text-text-muted mt-2">
+                            {t('settings:bot.allowed_models.empty')}
+                          </p>
+                        )}
+                      </div>
+                    )}
                   </div>
+
                   {showVideoPrimaryControls && (
-                    <p className="mt-0.5 text-xs text-text-muted">
-                      {t('settings:team.simple.core.video_model_description')}
-                    </p>
-                  )}
-                </div>
-                <div className="flex items-center gap-2">
-                  <div className="flex-1">
-                    <GroupedModelSelect
-                      models={primaryModels}
-                      selectedModel={selectedModelObject}
-                      selectedSpecialKey={
-                        selectedModelObject || videoPrimaryRequired ? null : '__none__'
-                      }
-                      specialOptions={videoPrimaryRequired ? [] : noModelOption}
-                      labels={modelCascadeLabels}
-                      onSelectModel={model => {
-                        modelSelectionChanged.current.primary = true
-                        setSelectedModel(model.name)
-                        setSelectedModelType(model.type)
-                        setSelectedModelNamespace(model.namespace || 'default')
-                        setSelectedModelId(model.id ?? null)
-                        if (model.modelCategoryType !== 'video') {
+                    <div className="flex flex-col">
+                      <div className="mb-1">
+                        <label className="block text-base font-medium text-text-primary">
+                          {t('settings:team.simple.core.secondary_llm_model_label')}
+                          <span className="ml-1 text-red-400">*</span>
+                        </label>
+                        <p className="mt-0.5 text-xs text-text-muted">
+                          {t('settings:team.simple.core.secondary_llm_model_description')}
+                        </p>
+                      </div>
+                      <GroupedModelSelect
+                        models={secondaryModels}
+                        selectedModel={selectedSecondaryModelObject}
+                        selectedSpecialKey={null}
+                        specialOptions={[]}
+                        labels={modelCascadeLabels}
+                        onSelectModel={model => {
+                          modelSelectionChanged.current.secondary = true
+                          setSelectedSecondaryModel(model.name)
+                          setSelectedSecondaryModelType(model.type)
+                          setSelectedSecondaryModelNamespace(model.namespace || 'default')
+                          setSelectedSecondaryModelId(model.id ?? null)
+                        }}
+                        onSelectSpecialOption={() => {
                           modelSelectionChanged.current.secondary = true
                           setSelectedSecondaryModel('')
                           setSelectedSecondaryModelType(undefined)
                           setSelectedSecondaryModelNamespace(undefined)
                           setSelectedSecondaryModelId(null)
+                        }}
+                        placeholder={t('settings:bot.secondary_llm_model_placeholder')}
+                        disabled={loadingModels || !agentName || readOnly}
+                        dataTestId="bot-secondary-model-select"
+                        getModelKey={model =>
+                          `${model.name}:${model.type}:${model.namespace || 'default'}`
                         }
-                      }}
-                      onSelectSpecialOption={() => {
-                        modelSelectionChanged.current = { primary: true, secondary: true }
-                        setSelectedModel('')
-                        setSelectedModelType(undefined)
-                        setSelectedModelNamespace(undefined)
-                        setSelectedModelId(null)
-                        setSelectedSecondaryModel('')
-                        setSelectedSecondaryModelType(undefined)
-                        setSelectedSecondaryModelNamespace(undefined)
-                        setSelectedSecondaryModelId(null)
-                      }}
-                      placeholder={
-                        !agentName
-                          ? t('common:bot.select_executor_first')
-                          : t('common:bot.model_select')
-                      }
-                      disabled={loadingModels || !agentName || readOnly}
-                      dataTestId="bot-default-model-select"
-                      getModelKey={model =>
-                        `${model.name}:${model.type}:${model.namespace || 'default'}`
-                      }
-                      renderModelBadges={model =>
-                        model.type === 'public' ? (
-                          <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-text-muted">
-                            {t('common:bot.public_model', '公共')}
-                          </span>
-                        ) : null
-                      }
-                    />
-                  </div>
-                  {/* Restrict Models Switch */}
-                  <div className="flex items-center gap-1.5 flex-shrink-0">
-                    <span className="text-sm text-text-secondary whitespace-nowrap">
-                      {t('settings:bot.allowed_models.label')}
-                    </span>
-                    <Switch
-                      checked={restrictModels}
-                      disabled={readOnly}
-                      onCheckedChange={(checked: boolean) => {
-                        if (readOnly) return
-                        setRestrictModels(checked)
-                        if (!checked) {
-                          setAllowedModels([])
-                        } else {
-                          // Rule A: When enabling restrict, clear selectedModel if not in allowedModels
-                          if (selectedModel && allowedModels.length > 0) {
-                            const isInAllowed = allowedModels.some(m => m.name === selectedModel)
-                            if (!isInAllowed) {
-                              setSelectedModel('')
-                              setSelectedModelType(undefined)
-                              setSelectedModelNamespace(undefined)
-                            }
-                          }
+                        renderModelBadges={model =>
+                          model.type === 'public' ? (
+                            <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-text-muted">
+                              {t('common:bot.public_model', '公共')}
+                            </span>
+                          ) : null
                         }
-                      }}
-                    />
-                  </div>
-                </div>
-
-                {/* Allowed Models multi-select - shown when restrictModels is on */}
-                {restrictModels && (
-                  <div className="mt-1">
-                    <p className="text-xs text-text-muted mb-2">
-                      {t('settings:bot.allowed_models.description')}
-                    </p>
-                    <GroupedModelSelect
-                      models={selectableAllowedModels}
-                      selectedModel={null}
-                      labels={modelCascadeLabels}
-                      onSelectModel={model => {
-                        setAllowedModels([
-                          ...allowedModels,
-                          {
-                            name: model.name,
-                            type: (model.type as AllowedModelRef['type']) || 'public',
-                            namespace: model.namespace || 'default',
-                          },
-                        ])
-                      }}
-                      disabled={readOnly || loadingModels || !agentName}
-                      placeholder={t('settings:bot.allowed_models.placeholder')}
-                      dataTestId="bot-allowed-model-select"
-                      getModelKey={model =>
-                        `${model.name}:${model.type}:${model.namespace || 'default'}`
-                      }
-                      renderModelBadges={model =>
-                        model.type === 'public' ? (
-                          <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-text-muted">
-                            {t('common:bot.public_model', '公共')}
-                          </span>
-                        ) : null
-                      }
-                    />
-                    {allowedModels.length > 0 ? (
-                      <div className="flex flex-wrap gap-1.5 mt-2">
-                        {allowedModels.map(m => {
-                          const modelInfo = models.find(model => model.name === m.name)
-                          return (
-                            <div
-                              key={m.name}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-sm bg-muted"
-                            >
-                              <span>{modelInfo?.displayName || m.name}</span>
-                              {!readOnly && (
-                                <button
-                                  onClick={() => {
-                                    setAllowedModels(allowedModels.filter(x => x.name !== m.name))
-                                    // Rule B: If removed model is the current default, clear selectedModel
-                                    if (selectedModel === m.name) {
-                                      setSelectedModel('')
-                                      setSelectedModelType(undefined)
-                                      setSelectedModelNamespace(undefined)
-                                    }
-                                  }}
-                                  className="text-text-muted hover:text-text-primary"
-                                >
-                                  <XIcon className="w-3 h-3" />
-                                </button>
-                              )}
-                            </div>
-                          )
-                        })}
-                      </div>
-                    ) : (
-                      <p className="text-xs text-text-muted mt-2">
-                        {t('settings:bot.allowed_models.empty')}
-                      </p>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {showVideoPrimaryControls && (
-                <div className="flex flex-col">
-                  <div className="mb-1">
-                    <label className="block text-base font-medium text-text-primary">
-                      {t('settings:team.simple.core.secondary_llm_model_label')}
-                      <span className="ml-1 text-red-400">*</span>
-                    </label>
-                    <p className="mt-0.5 text-xs text-text-muted">
-                      {t('settings:team.simple.core.secondary_llm_model_description')}
-                    </p>
-                  </div>
-                  <GroupedModelSelect
-                    models={secondaryModels}
-                    selectedModel={selectedSecondaryModelObject}
-                    selectedSpecialKey={null}
-                    specialOptions={[]}
-                    labels={modelCascadeLabels}
-                    onSelectModel={model => {
-                      modelSelectionChanged.current.secondary = true
-                      setSelectedSecondaryModel(model.name)
-                      setSelectedSecondaryModelType(model.type)
-                      setSelectedSecondaryModelNamespace(model.namespace || 'default')
-                      setSelectedSecondaryModelId(model.id ?? null)
-                    }}
-                    onSelectSpecialOption={() => {
-                      modelSelectionChanged.current.secondary = true
-                      setSelectedSecondaryModel('')
-                      setSelectedSecondaryModelType(undefined)
-                      setSelectedSecondaryModelNamespace(undefined)
-                      setSelectedSecondaryModelId(null)
-                    }}
-                    placeholder={t('settings:bot.secondary_llm_model_placeholder')}
-                    disabled={loadingModels || !agentName || readOnly}
-                    dataTestId="bot-secondary-model-select"
-                    getModelKey={model =>
-                      `${model.name}:${model.type}:${model.namespace || 'default'}`
-                    }
-                    renderModelBadges={model =>
-                      model.type === 'public' ? (
-                        <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-text-muted">
-                          {t('common:bot.public_model', '公共')}
-                        </span>
-                      ) : null
-                    }
-                  />
-                </div>
+                      />
+                    </div>
+                  )}
+                </>
               )}
-
               {/* Skills Selection */}
               {supportsSkills && (
                 <div className="flex flex-col">

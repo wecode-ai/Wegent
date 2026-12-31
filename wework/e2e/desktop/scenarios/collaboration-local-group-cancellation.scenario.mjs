@@ -230,6 +230,7 @@ export async function createDesktopScenario({
         afterStop: () =>
           captureScreenshot(control, 'local-group-cancellation-02-manager-cancelled.png', CONTENT),
       })
+      await captureScreenshot(control, 'local-group-cancellation-03-returned-activity.png', CONTENT)
     },
 
     async cleanup() {

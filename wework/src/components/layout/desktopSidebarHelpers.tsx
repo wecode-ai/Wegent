@@ -4,8 +4,6 @@ import { DshIcon } from '@/features/dsh-runtime/DshIcon'
 
 import { getRuntimeTaskReminderItemKey } from '@/features/workbench/runtimeTaskReminders'
 
-import { getRuntimeTaskLifecycleKey } from '@/features/workbench/runtimeTaskLifecycle'
-
 import { useTranslation } from '@/hooks/useTranslation'
 import {
   canUseForProjectCreation,
@@ -32,7 +30,13 @@ import { getWorkbenchPaneKey } from './workbenchPaneIdentity'
 
 import { type ProjectHoverSource } from './ProjectSidebarHoverCardContent'
 
-import { getRuntimeTaskAddress, shortenSidebarHomePath } from './runtimeTaskSidebarHelpers'
+import type { RuntimePriorityTaskItem } from './desktopSidebarTypes'
+import {
+  getRuntimeSidebarTaskItems,
+  type RuntimeSidebarTaskItem,
+  getRuntimeTaskAddress,
+  shortenSidebarHomePath,
+} from './runtimeTaskSidebarHelpers'
 
 import type { WorkbenchSplitGroupMembership } from './workbenchSplitGroups'
 import type {
@@ -322,16 +326,65 @@ export function isRuntimeTaskWaiting(task: RuntimeTaskSummary): boolean {
   )
 }
 
+// Project order determines the first visible location for tasks listed more than once.
+// Both lists are immutable snapshots. Live unread and lifecycle state stay outside the cache.
+const priorityInventories = new WeakMap<
+  RuntimeProjectWork[],
+  WeakMap<RuntimeSidebarTaskItem[], ReturnType<typeof buildPriorityInventory>>
+>()
+
+function buildPriorityInventory(projects: RuntimeProjectWork[], chats: RuntimeSidebarTaskItem[]) {
+  const keys = new Set<string>()
+  const items: (Omit<RuntimePriorityTaskItem, 'reason'> & { key: string })[] = []
+  let hasNativeWaiting = false
+  function add(
+    { workspace, task }: RuntimeSidebarTaskItem,
+    project?: RuntimeProjectWork['project']
+  ) {
+    const key = getRuntimeTaskReminderItemKey(workspace, task)
+    if (keys.has(key)) return
+    keys.add(key)
+    if (isRuntimeTaskWaiting(task)) hasNativeWaiting = true
+    items.push({
+      key,
+      workspace,
+      task,
+      projectName: project ? project.name : null,
+      projectStateDeviceId: project?.stateDeviceId ?? workspace.deviceId,
+      isStandaloneChat: !project,
+    })
+  }
+  for (const { project, deviceWorkspaces } of projects) {
+    for (const item of getRuntimeSidebarTaskItems(deviceWorkspaces)) add(item, project)
+  }
+  for (const item of chats) add(item)
+  return { items, attention: { keys, hasNativeWaiting } }
+}
+
+export function getPriorityInventory(
+  projects: RuntimeProjectWork[],
+  chats: RuntimeSidebarTaskItem[]
+) {
+  let byChat = priorityInventories.get(projects)
+  if (!byChat) {
+    byChat = new WeakMap()
+    priorityInventories.set(projects, byChat)
+  }
+  const cached = byChat.get(chats)
+  if (cached) return cached
+  const inventory = buildPriorityInventory(projects, chats)
+  byChat.set(chats, inventory)
+  return inventory
+}
+
 export function getRuntimeTaskPriorityReason(
-  workspace: RuntimeDeviceWorkspace,
+  lifecycleKey: string,
   task: RuntimeTaskSummary,
   unreadTaskKeys: ReadonlySet<string>,
   runningTaskKeys: ReadonlySet<string>,
   waitingTaskKeys: ReadonlySet<string>
 ): RuntimeTaskPriorityReason | null {
-  if (unreadTaskKeys.has(getRuntimeTaskReminderItemKey(workspace, task))) return 'unread'
-  const address = getRuntimeTaskAddress(workspace, task)
-  const lifecycleKey = getRuntimeTaskLifecycleKey(address)
+  if (unreadTaskKeys.has(lifecycleKey)) return 'unread'
   if (waitingTaskKeys.has(lifecycleKey) || isRuntimeTaskWaiting(task)) return 'waiting'
   if (runningTaskKeys.has(lifecycleKey)) return 'active'
   return null

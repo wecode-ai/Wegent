@@ -23,6 +23,7 @@ import {
 } from '../modules/response-protocol.mjs'
 import { installFixture, testId, until } from '../modules/plugin-regression-fixture.mjs'
 import { TransportFaultProxy } from '../modules/transport-fault-proxy.mjs'
+import { selectDesktopView } from '../modules/workbench-navigation.mjs'
 import {
   currentRuntimeTaskFromDebugSnapshot,
   waitForWorkbenchDebugState,
@@ -90,7 +91,7 @@ export async function createDesktopScenario({
   }
 
   async function createBoundTask(control, remote = false) {
-    await control.command('click', testId('workspace-tab-select-fixed-task'))
+    await selectDesktopView(control, 'task', DEFAULT_STEP_TIMEOUT_MS)
     if (remote) {
       const path = await openCloudPluginProject(
         control,

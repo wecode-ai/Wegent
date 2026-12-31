@@ -14,8 +14,7 @@ import {
 } from '@/features/notifications/routeNotificationEvents'
 import { retainRuntimeTaskSystemSleep } from '@/features/workbench/runtimeTaskSystemSleep'
 import type { createWorkspaceTabsSession } from '@/features/workspace-tabs/workspaceTabsSession'
-import { workspaceTabForId } from '@/features/workspace-tabs/workspaceDisplayTabs'
-import type { WorkspaceTab } from '@/features/workspace-tabs/workspaceTabs'
+import { createHarnessAppViews } from '@/features/harness-apps/harnessAppViews'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { retainWorkbenchServiceConnections } from '@/features/workbench/workbenchServiceConnections'
 import {
@@ -29,28 +28,6 @@ import { track } from '@/telemetry/client'
 
 type AppRouteConnections = Pick<WorkbenchServices, 'socketClient' | 'projectChatClient'>
 
-interface MountedTabsSnapshot {
-  ids: Set<string>
-  nativeWorkbenchKinds: Map<string, 'task' | 'board'>
-}
-function projectMountedTabs(previous: MountedTabsSnapshot, tabs: WorkspaceTab[], activeId: string) {
-  const open = (id: string) => Boolean(workspaceTabForId(tabs, id))
-  const ids = new Set([...previous.ids].filter(open))
-  if (activeId) ids.add(activeId)
-  const nativeWorkbenchKinds = new Map(
-    [...previous.nativeWorkbenchKinds].filter(([id]) => open(id))
-  )
-  for (const tab of tabs)
-    if (tab.kind === 'task' || tab.kind === 'board') nativeWorkbenchKinds.set(tab.id, tab.kind)
-  if (
-    ids.size === previous.ids.size &&
-    [...ids].every(id => previous.ids.has(id)) &&
-    nativeWorkbenchKinds.size === previous.nativeWorkbenchKinds.size &&
-    [...nativeWorkbenchKinds].every(([id, kind]) => previous.nativeWorkbenchKinds.get(id) === kind)
-  )
-    return previous
-  return { ids, nativeWorkbenchKinds }
-}
 /** The window/account route owner retains mounted surfaces and their runtime services. */
 export function createAppRouteSession({
   tabs,
@@ -64,10 +41,10 @@ export function createAppRouteSession({
   const schemes = createWeworkSchemeService()
   const lifecycleStream = createRuntimeTaskLifecycleStream(lifecycleStore)
   const pluginUpdates = createPluginAutoUpdateActor()
-  let snapshot: MountedTabsSnapshot = { ids: new Set(), nativeWorkbenchKinds: new Map() }
-  const initial = tabs?.getSnapshot()
-  let indexedTabs = initial?.tabs
-  if (initial) snapshot = projectMountedTabs(snapshot, initial.tabs, initial.activeTabId)
+  let snapshot = tabs?.getMountedTabs() ?? {
+    ids: new Set<string>(),
+    nativeWorkbenchKinds: new Map<string, 'task' | 'board'>(),
+  }
   const listeners = new Set<() => void>()
   let release: (() => void) | undefined
   let serviceOwner: AppRouteConnections | undefined
@@ -75,18 +52,17 @@ export function createAppRouteSession({
   let releaseTaskActivity: (() => void) | undefined
   let routeKey: string | undefined
   const synchronize = () => {
-    const state = tabs?.getSessionSnapshot()
-    if (!state?.active) return
-    const { tabs: openTabs, activeTabId } = state.state
-    setActiveWorkspaceTabPortalOwner(activeTabId)
-    if (openTabs === indexedTabs && snapshot.ids.has(activeTabId)) return
-    indexedTabs = openTabs
-    const next = projectMountedTabs(snapshot, openTabs, activeTabId)
+    if (!tabs) return
+    const state = tabs.getSessionSnapshot()
+    if (!state.active) return
+    setActiveWorkspaceTabPortalOwner(state.state.activeTabId)
+    const next = tabs.getMountedTabs()
     if (next === snapshot) return
     snapshot = next
     listeners.forEach(listener => listener())
   }
   return {
+    harnessAppViews: createHarnessAppViews(),
     getSnapshot: () => snapshot,
     subscribe(
       listener: () => void,

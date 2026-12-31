@@ -1,3 +1,4 @@
+import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import type { LocalDeviceApp, LocalDeviceSkill } from '@wegent/chat-core/runtime-composer-catalog'
 import type { CollaborationTranslate } from '../i18n'
 import { displaySkillNameFromName, localSkillTestId } from './composerMentions'
@@ -70,6 +71,68 @@ export type ComposerCloudMentionCandidate<Project = unknown> = Extract<
   ComposerMentionCandidate<Project>,
   { kind: 'cloud' }
 >
+export type ComposerCloudMentionSource<Project = unknown> = ReturnType<
+  typeof createComposerCloudMentionSource<Project>
+>
+
+/** One scope owns the independent lists for a project. Build them only on first search. */
+export function createComposerCloudMentionSource<Project = unknown>(
+  scope: string,
+  prepare: () => {
+    project?: ComposerCloudMentionCandidate<Project>
+    lists: (() => Promise<ComposerCloudMentionCandidate<Project>[]>)[]
+  }
+) {
+  type Candidate = ComposerCloudMentionCandidate<Project>
+  const createList = (read: () => Promise<Candidate[]>, index: number) => {
+    // The list APIs cannot cancel a read when the menu closes. Reuse it on reopen.
+    let pending: Promise<Candidate[]> | undefined
+    return createAsyncResource(`${scope}:${index}`, () => {
+      pending ??= read().finally(() => {
+        pending = undefined
+      })
+      return pending
+    })
+  }
+  let sources: ReturnType<typeof createList>[] | undefined
+  let project: Candidate[] = []
+  const empty: Candidate[] = []
+  let snapshot = { groups: [] as Candidate[][], loading: true, failed: false }
+  let previous: (Candidate[] | undefined)[] = []
+  const getSnapshot = () => {
+    if (!sources) return snapshot
+    const loading = sources.some(
+      source => !source.getSnapshot().settled || source.getSnapshot().status === 'loading'
+    )
+    const failed = sources.some(source => source.getSnapshot().status === 'error')
+    let groups = snapshot.groups
+    if (sources.some((source, i) => previous[i] !== source.getSnapshot().data)) {
+      previous = sources.map(source => source.getSnapshot().data)
+      groups = [project, ...previous.map(items => items ?? empty)]
+    }
+    if (snapshot.loading !== loading || snapshot.failed !== failed || snapshot.groups !== groups)
+      snapshot = { groups, loading, failed }
+    return snapshot
+  }
+  return {
+    scope,
+    getSnapshot,
+    subscribe(listener: () => void) {
+      if (!sources) {
+        const initial = prepare()
+        if (initial.project) project = [initial.project]
+        sources = initial.lists.map(createList)
+      }
+      const stop = sources.map(source => source.subscribe(listener))
+      return () => stop.forEach(unsubscribe => unsubscribe())
+    },
+    retryFailed() {
+      for (const source of sources ?? [])
+        if (source.getSnapshot().status === 'error') void source.reload()
+    },
+  }
+}
+
 export type ComposerConversationMentionCandidate<Conversation = unknown> = Extract<
   ComposerMentionCandidate<unknown, Conversation>,
   { kind: 'conversation' }

@@ -810,7 +810,10 @@ export async function verifyPluginNativeAuth({
       })
     )
   const grantMailLocally = async () => {
-    await localAuth('start')
+    // Match the plugin center's device login. A legacy start does not enqueue
+    // local synchronization when the native write lease is busy.
+    const login = await localAuth('start', { purpose: 'local_with_sync', actionScope: 'managed' })
+    assert.notEqual(login.status, 'error', 'Could not start local mail login')
     await signalAutomaticRetry()
     await until(
       async () => {

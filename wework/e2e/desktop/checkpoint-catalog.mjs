@@ -31,6 +31,7 @@ const FIELDS = new Set([
   'codexFreeOnly',
   'resources',
   'resourceBudget',
+  'backendMode',
   'ci',
   'paths',
 ])
@@ -103,6 +104,13 @@ function validateDefinitions(entries) {
     if (!entry.members?.length) {
       validateResourceBudget(entry.resourceBudget, entry.id)
     }
+    if (
+      entry.backendMode !== undefined &&
+      (entry.resourceBudget === 'local' ||
+        !['cloud-flag', 'cloud-scope'].includes(entry.backendMode))
+    ) {
+      throw new Error(`Invalid backend mode: ${entry.id}`)
+    }
     if (entry.groupOrder !== undefined && !entry.members?.length)
       throw new Error(`Checkpoint group has no members: ${entry.id}`)
     for (const [lane, assignment] of Object.entries(entry.ci ?? {})) {
@@ -153,6 +161,7 @@ export function buildDesktopCheckpointCatalog(entries) {
     DESKTOP_CHECKPOINT_CI_HOSTS: new Map(pairs('ciHost')),
     CHECKPOINT_RESOURCES: new Map(pairs('resources')),
     CHECKPOINT_RESOURCE_BUDGETS: new Map(pairs('resourceBudget')),
+    CHECKPOINT_BACKEND_MODES: new Map(pairs('backendMode')),
     CHECKPOINT_SCENARIO_MODULES: Object.fromEntries(pairs('scenario')),
     SCENARIO_ONLY_CHECKPOINTS: new Set(
       entries.filter(entry => entry.scenarioOnly).map(entry => entry.id)

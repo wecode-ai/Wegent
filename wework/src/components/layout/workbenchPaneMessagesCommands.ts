@@ -78,7 +78,10 @@ import {
   retainRuntimeQueuedMessage as retainQueuedMessage,
   sendRuntimeQueuedMessage,
 } from '@/features/workbench/runtimeQueuedMessageSender'
-import { RUNTIME_RETRY_CONTINUATION_PROMPT } from './runtimeRetry'
+import {
+  RUNTIME_RETRY_CONTINUATION_PREFIX,
+  RUNTIME_RETRY_CONTINUATION_PROMPT,
+} from '@wegent/collaboration/execution/retryRuntimeConversation'
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import { modelSelectionScopeFingerprint } from '@/features/workbench/modelSelectionDiagnostics'
 
@@ -174,13 +177,13 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
         block
       )
     )
-    debugRuntimePaneMessageFlow('request-user-input-response-applied', {
+    debugRuntimePaneMessageFlow('request-user-input-response-applied', () => ({
       address: runtimeAddressDebug(currentRuntimeTask),
       requestUserInputKeys: responses.map(requestUserInputResponseKey),
       previousCount,
       nextCount: nextMessages.length,
       nextMessages: summarizeWorkbenchMessages(nextMessages),
-    })
+    }))
   }
 
   const sendRuntimeMessage = async (
@@ -414,7 +417,7 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
     const { appendAcceptedMessage, connectorAuth, ...messageOptions } = options ?? {}
     const prefix = connectorAuth
       ? CONNECTOR_AUTH_CONTINUATION_PREFIX
-      : 'runtime-retry-continuation-'
+      : RUNTIME_RETRY_CONTINUATION_PREFIX
     const message: RuntimePaneQueuedMessage = {
       id: `${prefix}${crypto.randomUUID()}`,
       content: input,
@@ -485,11 +488,11 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
     }
     if (isFailedClaudeEdit(failedMessage)) return false
     track('failed_message_retry_requested', { surface: 'workbench' })
-    debugRuntimePaneMessageFlow('retry-failed-message', {
+    debugRuntimePaneMessageFlow('retry-failed-message', () => ({
       address: runtimeAddressDebug(currentRuntimeTask),
       failedMessageId: message.id,
       failedTurnId: failedMessage.turnId ?? failedMessage.subtaskId ?? null,
-    })
+    }))
     return sendContinuation(RUNTIME_RETRY_CONTINUATION_PROMPT, {
       displayContent: i18n.t('workbench.retry_continue_message', '继续'),
     })
@@ -633,17 +636,13 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
     const requestUserInputKeys = (Array.isArray(payload) ? payload : [payload])
       .map(requestUserInputPayloadKey)
       .filter((key): key is string => Boolean(key))
-    setAnsweredRequestUserInputIds(current => new Set([...current, ...requestUserInputKeys]))
+    setAnsweredRequestUserInputIds(current => current.withKeys(requestUserInputKeys))
 
     if (!currentRuntimeTask) return
 
     const cancelled = await cancelRuntimePaneTask(currentRuntimeTask)
     if (!cancelled) {
-      setAnsweredRequestUserInputIds(current => {
-        const next = new Set(current)
-        for (const key of requestUserInputKeys) next.delete(key)
-        return next
-      })
+      setAnsweredRequestUserInputIds(current => current.withKeys(requestUserInputKeys, false))
       return
     }
 
@@ -663,7 +662,7 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
       .filter(isAsyncRequestUserInputPayload)
       .map(requestUserInputPayloadKey)
       .filter((key): key is string => Boolean(key))
-    setAnsweredRequestUserInputIds(current => new Set([...current, ...keys]))
+    setAnsweredRequestUserInputIds(current => current.withKeys(keys))
   }
 
   const sendQueuedMessage = async (message: RuntimePaneQueuedMessage) => {
@@ -903,7 +902,7 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
         .map(requestUserInputResponseKey)
         .filter((key): key is string => Boolean(key))
       if (answeredKeys.length > 0) {
-        setAnsweredRequestUserInputIds(current => new Set([...current, ...answeredKeys]))
+        setAnsweredRequestUserInputIds(current => current.withKeys(answeredKeys))
       }
       applyLocalRequestUserInputResponses(responses)
       return true

@@ -431,6 +431,10 @@ export class DesktopRuntime {
     return this.requiredCoreDshPlugins().uninstall(name)
   }
 
+  workbenchRuntime(tabId: string): WorkbenchRuntimeSnapshot | null {
+    return this.workbench.get(tabId)
+  }
+
   closeWorkbenchRuntime(tabId: string): Promise<void> {
     return this.workbench.close(tabId)
   }

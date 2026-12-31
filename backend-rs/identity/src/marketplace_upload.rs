@@ -35,9 +35,21 @@ use jsonwebtoken::Algorithm;
 const PURPOSE: &str = "marketplace_submission_artifact_upload";
 
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
-struct Ticket {
+struct Submission {
     kind: String,
     submission_id: i64,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+struct Publication {
+    request_id: i64,
+    revision: i64,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+struct Ticket<T> {
+    #[serde(flatten)]
+    scope: T,
     user_id: i64,
     purpose: String,
     nonce: String,
@@ -54,6 +66,41 @@ pub async fn issue_upload(
     submission_id: i64,
     user_id: i64,
 ) -> Result<(String, String), FastApiError> {
+    issue(
+        Submission {
+            kind: market.kind().into(),
+            submission_id,
+        },
+        user_id,
+        PURPOSE,
+        format!("{}/submissions/{submission_id}", market.resource()),
+    )
+}
+
+const PUBLICATION_PURPOSE: &str = "plugin_publication_artifact_upload";
+
+pub fn issue_publication(
+    request_id: i64,
+    revision: i64,
+    user_id: i64,
+) -> Result<(String, String), FastApiError> {
+    issue(
+        Publication {
+            request_id,
+            revision,
+        },
+        user_id,
+        PUBLICATION_PURPOSE,
+        format!("plugins/publication-requests/{request_id}/revisions/{revision}"),
+    )
+}
+
+fn issue(
+    scope: impl serde::Serialize,
+    user_id: i64,
+    purpose: &str,
+    path: String,
+) -> Result<(String, String), FastApiError> {
     let auth = AuthConfig::from_env();
     let now = Utc::now();
     let expires = now
@@ -67,10 +114,9 @@ pub async fn issue_upload(
         return Err(FastApiError::internal());
     }
     let ticket = Ticket {
-        kind: market.kind().into(),
-        submission_id,
+        scope,
         user_id,
-        purpose: PURPOSE.into(),
+        purpose: purpose.into(),
         nonce,
         iat: now.timestamp(),
         exp: expires.timestamp(),
@@ -95,9 +141,8 @@ pub async fn issue_upload(
     let prefix = env_or_dotenv("API_PREFIX").unwrap_or_else(|| "/api".to_string());
     Ok((
         format!(
-            "{base}{}/{}/submissions/{submission_id}/artifact?token={token}",
+            "{base}{}/{path}/artifact?token={token}",
             prefix.trim_end_matches('/'),
-            market.resource()
         ),
         expires.to_rfc3339_opts(
             if expires.timestamp_subsec_micros() == 0 {
@@ -110,26 +155,48 @@ pub async fn issue_upload(
     ))
 }
 
-pub fn verify(market: Marketplace, token: &str, id: i64) -> Result<i64, FastApiError> {
+fn verify_ticket<T: serde::de::DeserializeOwned>(
+    token: &str,
+    purpose: &str,
+    matches_scope: impl FnOnce(T) -> bool,
+    error: &'static str,
+) -> Result<i64, FastApiError> {
     let auth = AuthConfig::from_env();
     // Verify the signature with the active key, then evaluate expiry on the request clock.
-    decode_jose::<Ticket>(token, [auth.jwt_key.as_bytes()], algorithm(&auth)?)
-        .filter(|v| {
-            v.kind == market.kind()
-                && v.submission_id == id
-                && v.purpose == PURPOSE
-                && !v.nonce.is_empty()
-        })
-        .map(|v| v.user_id)
-        .ok_or_else(|| {
-            FastApiError::detail(
-                StatusCode::FORBIDDEN,
-                match market {
-                    Marketplace::Plugin => "Invalid or expired plugin upload link",
-                    Marketplace::SmartApp => "Invalid or expired Smart app upload link",
-                },
-            )
-        })
+    let ticket = decode_jose::<Ticket<T>>(token, [auth.jwt_key.as_bytes()], algorithm(&auth)?);
+    if let Some(ticket) = ticket
+        && ticket.purpose == purpose
+        && !ticket.nonce.is_empty()
+        && matches_scope(ticket.scope)
+    {
+        return Ok(ticket.user_id);
+    }
+    Err(FastApiError::detail(StatusCode::FORBIDDEN, error))
+}
+
+pub fn verify(market: Marketplace, token: &str, id: i64) -> Result<i64, FastApiError> {
+    verify_ticket(
+        token,
+        PURPOSE,
+        |v: Submission| v.kind == market.kind() && v.submission_id == id,
+        match market {
+            Marketplace::Plugin => "Invalid or expired plugin upload link",
+            Marketplace::SmartApp => "Invalid or expired Smart app upload link",
+        },
+    )
+}
+
+pub fn verify_publication(
+    token: &str,
+    request_id: i64,
+    revision: i64,
+) -> Result<i64, FastApiError> {
+    verify_ticket(
+        token,
+        PUBLICATION_PURPOSE,
+        |v: Publication| v.request_id == request_id && v.revision == revision,
+        "Invalid or expired publication upload link",
+    )
 }
 
 #[cfg(test)]
@@ -148,11 +215,24 @@ mod tests {
     }
 
     #[test]
+    fn publication_ticket_binds_both_request_and_revision() {
+        let (url, _) = issue_publication(7, 2, 42).unwrap();
+        let (path, token) = url.split_once("?token=").unwrap();
+        assert!(path.ends_with("/plugins/publication-requests/7/revisions/2/artifact"));
+        assert_eq!(verify_publication(token, 7, 2).unwrap(), 42);
+        assert!(verify_publication(token, 7, 3).is_err());
+        assert!(verify_publication(token, 8, 2).is_err());
+        assert!(verify(Marketplace::Plugin, token, 7).is_err());
+    }
+
+    #[test]
     fn valid_signature_does_not_override_expiry() {
         let auth = AuthConfig::from_env();
         let payload = Ticket {
-            kind: "plugin".into(),
-            submission_id: 7,
+            scope: Submission {
+                kind: "plugin".into(),
+                submission_id: 7,
+            },
             user_id: 42,
             purpose: PURPOSE.into(),
             nonce: "fixture".into(),
@@ -166,5 +246,26 @@ mod tests {
         )
         .unwrap();
         assert!(verify(Marketplace::Plugin, &signed, 7).is_err());
+        let expired = Ticket {
+            scope: Publication {
+                request_id: 7,
+                revision: 2,
+            },
+            purpose: PUBLICATION_PURPOSE.into(),
+            user_id: payload.user_id,
+            nonce: payload.nonce,
+            iat: payload.iat,
+            exp: payload.exp,
+        };
+        let token = sign_ordered_jwt(
+            &auth.jwt_key,
+            &auth.algorithm,
+            &serde_json::to_string(&expired).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            verify_publication(&token, 7, 2).unwrap_err().status(),
+            StatusCode::FORBIDDEN
+        );
     }
 }

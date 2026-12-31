@@ -102,6 +102,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
     executionBinding,
     executionDetail,
     flashedCommentId,
+    focusedQuestion,
     revealedCommentId,
     unreadReveal,
     humanDispatchForCard,
@@ -583,6 +584,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
       <IssueChangeRequestBadges api={services.deviceApi} badges={task.badges ?? []} />
       <IssueHumanRequests
         key={`${projectLocation}:${project.id}:${task.id}`}
+        focusedQuestion={focusedQuestion}
         services={services}
         projectId={String(project.id)}
         issueId={task.id}

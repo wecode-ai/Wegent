@@ -9,6 +9,7 @@ import {
   getRuntimeConversationQueuedMessages,
   getRuntimeConversationQueuePaused,
   runtimeConversationKey,
+  syncRuntimeConversationDeviceAliases,
 } from './runtimeConversationCache'
 import {
   cacheRuntimeConversationTurns,
@@ -132,6 +133,19 @@ describe('queued follow-up persistence', () => {
     }
   )
 
+  test('only confirms restored messages in the conversation that received the turn', () => {
+    const other = { ...task, taskId: 'other' }
+    cacheRuntimeConversationQueuedMessages(task, [message('a')])
+    cacheRuntimeConversationQueuedMessages(other, [message('a')])
+    reload()
+    cacheRuntimeConversationTurns(runtimeConversationKey(task), [sentTurn('a')])
+    expect(queued()).toEqual([])
+    expect(getRuntimeConversationQueuedMessages(other)).toHaveLength(1)
+    cacheRuntimeConversationTurns(runtimeConversationKey(other), [sentTurn('a')])
+    expect(getRuntimeConversationQueuedMessages(other)).toEqual([])
+    expect(getRuntimeConversationQueuePaused(other)).toBe(false)
+  })
+
   test('keeps the other messages paused when one was already sent', () => {
     cacheRuntimeConversationQueuedMessages(task, [
       message('a', { status: 'sending' }),
@@ -159,8 +173,23 @@ describe('queued follow-up persistence', () => {
       new Promise(resolve => (finish = resolve))
     )
     // The composer queues a copy, which the upload does not update.
-    cacheRuntimeConversationQueuedMessages(task, [
+    const alias = { ...task, deviceId: 'socket-device' }
+    cacheRuntimeConversationQueuedMessages(alias, [
       message('a', { attachments: localRuntimeAttachments([upload]) }),
+    ])
+    // The device list can resolve the socket alias before the transfer finishes.
+    syncRuntimeConversationDeviceAliases([
+      {
+        id: 1,
+        device_id: task.deviceId,
+        name: 'Local',
+        device_type: 'local',
+        status: 'online',
+        is_default: true,
+        bind_shell: 'claudecode',
+        socket_device_id: alias.deviceId,
+        app_device_id: task.deviceId,
+      },
     ])
     expect(localStorage.getItem(storageKey)).toContain('uploading')
     finish(attachment({ local_preview_url: 'blob:preview' }))

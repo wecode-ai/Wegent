@@ -29,7 +29,7 @@ Mobile project and conversation management: **Wework ▾ → New project / Archi
 
 | Area                | Location                               | Purpose                                                                                                       |
 | ------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| Left sidebar | Left edge of the main window | Switch between Task, Assistants, Collaboration and Pending, search, or open existing work. The account menu opens settings. |
+| Left sidebar | Left edge of the main window | Switch between Task, Assistants, Collaboration and Pending using the four tabs. Narrow sidebars show icons and counts. Search or open existing work. The account menu opens settings. |
 | Custom workbenches | Workbenches beside WeWork at the upper left of the main window, or beside the sidebar toggle when collapsed | [Open or manage local workbenches](./plugins-and-skills.md#smart-apps) |
 | Top tabs | + (Open new tab) and page tabs above the content pane | [Open tools, switch pages and close extra tabs](./workbench.md#workspace-top-tabs) |
 | Conversation        | Center of a task page                  | Read replies, inspect tool activity and answer confirmation requests                                          |
@@ -52,6 +52,7 @@ For clone authentication failures, execution-environment device errors or Git au
 
 | Goal / common search terms                              | Click path                                                                                                                        | Conditions and details                                                                                                                                                                                                                                                                                                                                         |
 | ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Open the same Smart app in multiple tabs | Top bar → + (Open new tab) → select the installed workbench again | Selecting the name from Workbenches at the upper left returns to the existing tab. See [Smart app tabs](./plugins-and-skills.md#smart-app-tabs). |
 | Publish a project workbench | Applications → Smart apps → Project releases | Requires a cloud connection. See [Project releases](./plugins-and-skills.md#project-releases). |
 | View tasks alongside a Smart app | Main window → Smart app tab → Expand sidebar in the upper left | New Smart app tabs start with the sidebar collapsed. Expanding it keeps the app on the right. See [Workspace tabs](./workbench.md#workspace-top-tabs). |
 | Switch, manage or create project workbenches with AI | Collaboration → cloud project → Workbench | See [Project workbenches](./projects.md#project-workbenches). |
@@ -391,7 +392,7 @@ Link an existing task: **Collaboration → Issue details → My tasks → Link e
 
 Create a child from a comment: **Collaboration → Issue details → top-level comment action row → Create child Issue beside Reply**. Thread replies retain their own action. Under an assistant reply, choose **Copy** to copy the original Markdown for another task, conversation, or AI agent. See [Create child Issues from comments](./projects.md#comment-child-issues) for availability and steps.
 
-Choose **Share as issue** above the task composer, or select text in the conversation and choose **Share with others**. Use **Add attachment** or **+** at the left of the attachment row to upload files, use the arrows to browse attachments, or open **More settings** on the left side of the dialog footer. See [conversation sharing](./tasks.md#share-conversation-as-issue).
+Choose **Share as issue** above the task composer, or select text in the conversation and choose **Share with others**. Use **Add attachment** or **+** at the left of the attachment row to upload files, use the arrows to browse attachments, or open **More settings** on the left side of the dialog footer. When you can view issues shared from this task, select **Linked issues** to the left of **Share as issue** to open one. See [conversation sharing](./tasks.md#share-conversation-as-issue).
 
 Wework assistant link in a notification → corresponding assistant page; see [Open an assistant from a notification](./personal-stand-in.md#assistant-notification-links).
 

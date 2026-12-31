@@ -1,4 +1,5 @@
-import { useRef } from 'react'
+import { useRef, useState, type SyntheticEvent } from 'react'
+import { observeChildLayout } from '../dom-events'
 import { DialogSurface } from '../controls/DialogSurface'
 import { Textarea as ControlTextarea } from '../controls/Textarea'
 import { TextField as ControlInput } from '../controls/TextField'
@@ -6,7 +7,6 @@ import { Button as ControlButton } from '../markdown/Button'
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
-import { useState } from 'react'
 import { ConfirmationDialog } from '../controls/ConfirmationDialog'
 import { DialogForm } from '../controls/DialogForm'
 import { GroupTemplateActions } from '../templates/GroupTemplateActions'
@@ -20,6 +20,18 @@ import { GroupSettingsSection } from './GroupSettingsSection'
 import { participantKey, stageAssignee } from './agentTeamRoles'
 import { PanelFeedback } from './usePanelData'
 import type { GroupConfigurationModel } from './WorkspaceResourceConfiguration'
+
+function measureActions(actions: HTMLDivElement | null) {
+  if (!actions) return
+  const disconnect = observeChildLayout(actions, container => {
+    container.style.setProperty('--group-actions-height', `${actions.offsetHeight}px`)
+  })
+  const container = actions.parentElement
+  return () => {
+    disconnect?.()
+    container?.style.removeProperty('--group-actions-height')
+  }
+}
 
 export function GroupConfigurationView({ model }: { model: GroupConfigurationModel }) {
   const {
@@ -90,6 +102,19 @@ export function GroupConfigurationView({ model }: { model: GroupConfigurationMod
   const [pendingDraftExit, setPendingDraftExit] = useState(false)
   const closeGroup = () => (onDetailClose ? onDetailClose() : setSelectedGroupId(null))
   const copyDialogRef = useRef<HTMLElement>(null)
+  const revealedEditor = useRef<EventTarget | null>(null)
+
+  // Native focus may reveal only the caret. Input can also arrive without focus.
+  function revealEditor({ target, type }: SyntheticEvent) {
+    if (type === 'input' && target === revealedEditor.current) return
+    if (
+      target instanceof HTMLTextAreaElement ||
+      (target instanceof HTMLInputElement && target.type === 'text')
+    ) {
+      revealedEditor.current = target
+      target.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+    }
+  }
 
   const content = (
     <>
@@ -271,7 +296,11 @@ export function GroupConfigurationView({ model }: { model: GroupConfigurationMod
               </div>
             </aside>
 
-            <div className="collaboration-group-detail-main">
+            <div
+              className="collaboration-group-detail-main"
+              onFocusCapture={revealEditor}
+              onInputCapture={revealEditor}
+            >
               <GroupSettingsSection
                 name="members"
                 label={messages.membersLabel}
@@ -392,7 +421,10 @@ export function GroupConfigurationView({ model }: { model: GroupConfigurationMod
               ) : null}
               <ErrorMessage message={error} />
               {canManage && commands.updateCollaborationGroup ? (
-                <div className="collaboration-resource-form-actions collaboration-group-save-actions">
+                <div
+                  ref={measureActions}
+                  className="collaboration-resource-form-actions collaboration-group-save-actions"
+                >
                   <ControlButton
                     variant="unstyled"
                     type="button"

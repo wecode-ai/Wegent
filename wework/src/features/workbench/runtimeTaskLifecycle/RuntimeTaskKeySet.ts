@@ -21,6 +21,12 @@ export class RuntimeTaskKeySet implements ReadonlySet<string> {
     return next === this.#keys ? this : new RuntimeTaskKeySet(next)
   }
 
+  withKeys(keys: readonly string[], present = true): RuntimeTaskKeySet {
+    let next = this.#keys
+    for (const key of keys) next = present ? next.set(key, key) : next.remove(key)
+    return next === this.#keys ? this : new RuntimeTaskKeySet(next)
+  }
+
   *values(): SetIterator<string> {
     yield* this.#keys.values()
     return undefined

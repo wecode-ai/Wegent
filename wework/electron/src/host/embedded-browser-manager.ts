@@ -1145,6 +1145,7 @@ export class EmbeddedBrowserManager {
 
   private updateVisibility(entry: BrowserEntry, visible: boolean) {
     entry.visible = visible
+    this.tabs.setVisible(entry, visible)
     let limit = 0
     try {
       limit = this.profile.display().memoryLimit
@@ -2832,6 +2833,23 @@ export class EmbeddedBrowserManager {
 
   removeHistory(ids: string[]): Promise<number> {
     return this.history.remove(ids)
+  }
+
+  smartAppCaptureLabel(
+    owner: string,
+    runtimeUrl: string,
+    windows: ReadonlySet<number>
+  ): string | null {
+    const tab = this.tabs.visibleSmartApp(owner)
+    if (!tab?.visible || tab.contents.isDestroyed() || this.entries.get(tab.label) !== tab)
+      return null
+    if (tab.label !== owner && !tab.label.startsWith('smart-app-view:')) return null
+    const host = tab.contents.hostWebContents
+    if (!host || host.isDestroyed() || !windows.has(host.id)) return null
+    const page = URL.parse(tab.contents.getURL())
+    const runtime = URL.parse(runtimeUrl)
+    if (!runtime || runtime.origin === 'null' || page?.origin !== runtime.origin) return null
+    return tab.label
   }
 
   async capture(
