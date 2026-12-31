@@ -679,6 +679,7 @@ impl RuntimeWorkIndex {
         self.update_supervised_task(&id, super::handler::supervisor_deadline(&task));
         self.update_issue_publications(&id, issue_publications::ready(&task));
         self.update_collaboration_round(&id, collaboration_rounds::ready(&task));
+        let next_collaboration_round = collaboration_rounds::active_round_id(&task);
         let pending = assignment_tasks::pending_scope(&task);
         self.background_commands.sync(&task);
         let now = Instant::now();
@@ -724,7 +725,12 @@ impl RuntimeWorkIndex {
         } else {
             self.tasks.insert(id.clone(), task)
         };
-        if self.collaboration_round_members.contains_key(&id) {
+        if previous
+            .as_ref()
+            .and_then(collaboration_rounds::active_round_id)
+            != next_collaboration_round
+            && self.collaboration_round_members.contains_key(&id)
+        {
             let mut released_retired = RetiredTranscripts::default();
             self.release_stale_collaboration_round_members(&id, now, &mut released_retired);
         }
@@ -967,8 +973,6 @@ impl RuntimeWorkIndex {
         self.issue_publications.remove(id);
         self.update_stand_in_result(id, pending_stand_in_result_at(&task), None);
         self.collaboration_rounds.remove(id);
-        let mut released_retired = RetiredTranscripts::default();
-        self.release_stale_collaboration_round_members(id, Instant::now(), &mut released_retired);
         self.update_personal_pipeline_handoff(
             id,
             personal_pipeline_handoffs::updated_at(&task),
@@ -1041,6 +1045,10 @@ impl RuntimeWorkIndex {
                     );
                 }
                 sqlite::TaskRowChange::Full(persisted) => {
+                    let prev_round = self
+                        .tasks
+                        .get(&id)
+                        .and_then(collaboration_rounds::active_round_id);
                     let task = if let Some(mut task) = self.remove_task(&id) {
                         task.snapshot_revision = persisted.snapshot_revision.clone();
                         persisted.apply_to(&mut task);
@@ -1048,7 +1056,15 @@ impl RuntimeWorkIndex {
                     } else {
                         persisted.into_runtime()
                     };
+                    let next_round = collaboration_rounds::active_round_id(&task);
                     self.replace_task(task);
+                    if prev_round != next_round {
+                        self.release_stale_collaboration_round_members(
+                            &id,
+                            Instant::now(),
+                            retired,
+                        );
+                    }
                     if let Some(frozen) = frozen {
                         self.presentation_indexes
                             .get_mut(&id)
@@ -1072,6 +1088,7 @@ impl RuntimeWorkIndex {
                     let mut task = self
                         .detach_task(&id)
                         .expect("SQLite turn delta requires a loaded task");
+                    let prev_round = collaboration_rounds::active_round_id(&task);
                     let positions = self
                         .presentation_indexes
                         .get_mut(&id)
@@ -1121,6 +1138,7 @@ impl RuntimeWorkIndex {
                         presentations,
                         positions,
                     );
+                    let next_round = collaboration_rounds::active_round_id(&task);
                     self.replace_task_with_history(
                         task,
                         ClosedHistoryChange::Detect,
@@ -1128,9 +1146,17 @@ impl RuntimeWorkIndex {
                         true,
                         Some(attachments),
                     );
+                    if prev_round != next_round {
+                        self.release_stale_collaboration_round_members(
+                            &id,
+                            Instant::now(),
+                            retired,
+                        );
+                    }
                 }
                 sqlite::TaskRowChange::Deleted => {
                     self.remove_task(&id);
+                    self.release_stale_collaboration_round_members(&id, Instant::now(), retired);
                 }
             }
         }
@@ -1203,12 +1229,14 @@ impl RuntimeWorkIndex {
         }
         let now = Instant::now();
         let mut pinned_members = HashMap::<String, BTreeSet<String>>::new();
+        let mut pinned_member_ids = HashSet::<String>::new();
         for (id, task) in self.tasks.iter() {
             if let Some(manager_id) = self.pending_collaboration_round_manager(task) {
                 pinned_members
                     .entry(manager_id)
                     .or_default()
                     .insert(id.clone());
+                pinned_member_ids.insert(id.clone());
             }
         }
         self.collaboration_round_members = pinned_members;
@@ -1227,10 +1255,7 @@ impl RuntimeWorkIndex {
             self.history_tasks
                 .update(id, None, history_tasks::position(task));
             let (workspaces, blocker) = task_workspace(task);
-            let pinned_by_consumer = self
-                .collaboration_round_members
-                .values()
-                .any(|members| members.contains(id));
+            let pinned_by_consumer = pinned_member_ids.contains(id);
             self.background_commands.sync(task);
             self.transcript_cache.sync_completed(
                 task,
@@ -6520,8 +6545,14 @@ impl RuntimeWorkStore {
         task.local_task_id = new_local_task_id.to_owned();
         before.advance(&mut task);
         self.write_task_rows(Some(previous), Some(&task)).ok()?;
+        let mut retired = RetiredTranscripts::default();
         if local_task_id != new_local_task_id {
             index.remove_task(local_task_id)?;
+            index.release_stale_collaboration_round_members(
+                local_task_id,
+                Instant::now(),
+                &mut retired,
+            );
             if self.sqlite.is_none() {
                 index
                     .workspace_last_unlinked
@@ -6531,6 +6562,7 @@ impl RuntimeWorkStore {
         let updated = task.clone();
         index.insert_task(task);
         drop(index);
+        drop(retired);
         self.persist_current_index();
         Some(updated)
     }
@@ -6881,6 +6913,7 @@ impl RuntimeWorkStore {
             .then(|| task.runtime_handle.get(SESSIONS_KEY).cloned());
         let previous_handoff = personal_pipeline_handoffs::updated_at(task);
         let previous_result = pending_stand_in_result_at(task);
+        let previous_collaboration_round = collaboration_rounds::active_round_id(task);
         let before = MetadataSnapshot::capture(task);
         let revision_before = task
             .execution_state
@@ -7046,6 +7079,7 @@ impl RuntimeWorkStore {
         let pending_publication = issue_publications::ready(task);
         let pending_result = pending_stand_in_result_at(task);
         let pending_round = collaboration_rounds::ready(task);
+        let next_collaboration_round = collaboration_rounds::active_round_id(task);
         let handoff = personal_pipeline_handoffs::updated_at(task);
         let pending_assignment = assignment_tasks::pending_scope(task);
         background_commands.sync(task);
@@ -7134,7 +7168,9 @@ impl RuntimeWorkStore {
         index.update_stand_in_result(local_task_id, previous_result, pending_result);
         index.update_collaboration_round(local_task_id, pending_round);
         let now = Instant::now();
-        index.release_stale_collaboration_round_members(local_task_id, now, &mut retired);
+        if previous_collaboration_round != next_collaboration_round {
+            index.release_stale_collaboration_round_members(local_task_id, now, &mut retired);
+        }
         index.update_personal_pipeline_handoff(local_task_id, previous_handoff, handoff);
         index.update_pending_assignment_state(local_task_id, previous_pending, pending_assignment);
         index.update_native_tasks(local_task_id, previous_native_ids, native_ids);
@@ -7224,6 +7260,8 @@ impl RuntimeWorkStore {
                     return Ok(false);
                 }
                 index.remove_task(id);
+                let mut retired = RetiredTranscripts::default();
+                index.release_stale_collaboration_round_members(id, Instant::now(), &mut retired);
                 let now = current_time_ms();
                 if self.sqlite.is_none() {
                     index
@@ -7266,13 +7304,20 @@ impl RuntimeWorkStore {
         let mut index = self.index.lock().ok()?;
         let previous = index.tasks.get(local_task_id)?;
         self.write_task_rows(Some(previous), None).ok()?;
+        let mut retired = RetiredTranscripts::default();
         let removed = index.remove_task(local_task_id)?;
+        index.release_stale_collaboration_round_members(
+            local_task_id,
+            Instant::now(),
+            &mut retired,
+        );
         if self.sqlite.is_none() {
             index
                 .workspace_last_unlinked
                 .insert(task_unlink_key(local_task_id), current_time_ms());
         }
         drop(index);
+        drop(retired);
         self.persist_current_index();
         Some(removed)
     }

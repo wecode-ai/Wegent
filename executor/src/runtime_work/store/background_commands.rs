@@ -415,7 +415,10 @@ impl BackgroundCommands {
         {
             return false;
         }
-        self.forget(&task.local_task_id);
+        let previous = self.detach(&task.local_task_id);
+        let tail_already_newer = previous
+            .as_ref()
+            .is_some_and(CompletedMessages::assistant_tail_is_latest);
         let Some(handle) = task.runtime_handle.as_object_mut() else {
             return true;
         };
@@ -426,10 +429,17 @@ impl BackgroundCommands {
             .to_owned();
         if let Some(Value::Array(messages)) = handle.remove(MESSAGES) {
             if !thread_id.is_empty() && task.thread_id.as_deref() == Some(thread_id.as_str()) {
-                preserve_evicted_messages_metadata(handle, &thread_id, &messages);
+                if tail_already_newer {
+                    // A newer reply was already evicted/compacted; do not let an older
+                    // remaining message overwrite that fresher saved tail.
+                    preserve_evicted_messages_metadata_if_absent(handle, &thread_id, &messages);
+                } else {
+                    preserve_evicted_messages_metadata(handle, &thread_id, &messages);
+                }
             }
             retired.extend(messages);
         }
+        set_assistant_tail_is_latest(handle, false);
         handle.remove(THREAD);
         handle.remove(COMPLETED_BG_COUNT_KEY);
         true
@@ -504,14 +514,13 @@ impl BackgroundCommands {
         let emptied = live_count == 0;
         let max_evicted = evicted_logical.last().copied().unwrap_or(0);
         if !thread_id.is_empty() && task.thread_id.as_deref() == Some(thread_id.as_str()) {
-            let recorded_tail = if emptied
-                || state
-                    .tail_recorded_logical
-                    .is_none_or(|recorded| max_evicted >= recorded)
+            let recorded_tail = if state
+                .tail_recorded_logical
+                .is_none_or(|recorded| max_evicted >= recorded)
             {
                 preserve_evicted_messages_metadata(handle, &thread_id, &evicted)
             } else {
-                // Keep the fresher tail already recorded by a newer compacted pinned message.
+                // Keep the fresher tail already recorded by a newer evicted or compacted message.
                 preserve_evicted_messages_metadata_if_absent(handle, &thread_id, &evicted)
             };
             if recorded_tail {

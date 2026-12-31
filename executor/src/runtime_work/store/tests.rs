@@ -3727,11 +3727,82 @@ fn transcript_cache_protects_non_provider_tasks_preserves_merged_items_and_trims
             .as_str()
             .is_some_and(|tail| tail.ends_with("newer evicted reply"))
     );
-    // Appending a still-newer non-evicted reply clears the flag.
+    // Finishing the older pinned command and triggering either whole-task eviction
+    // (`evict_task`) or emptying trim (`trim_task_to_budget`) must preserve the
+    // fresher saved tail rather than overwriting it with `"older pinned reply"`.
     store.update_completed_codex_command("newer-evicted-task", "early-cmd", |block| {
-        block.insert("tool_output".into(), json!("ok"));
-        -(transcript_cache::MAX_COMPLETED_CACHE_BYTES_PER_TASK as isize - 4098)
+        block.insert("status".into(), json!("done"));
+        block["render_payload"]["status"] = json!("completed");
+        0
     });
+    store.evict_transcript_caches_at(Instant::now() + IDLE_CACHE_TTL + Duration::from_secs(1));
+    let after_old_evicted = store.get_task("newer-evicted-task").unwrap();
+    assert!(
+        after_old_evicted.runtime_handle["completedTranscriptAssistantTail"]
+            .as_str()
+            .is_some_and(|tail| tail.ends_with("newer evicted reply")),
+        "older command eviction overwrote fresher tail: {:?}",
+        after_old_evicted.runtime_handle["completedTranscriptAssistantTail"]
+    );
+
+    // Also verify the emptying trim path (older command itself exceeds byte budget
+    // when it finishes, so `trim_task_to_budget` empties the cache immediately).
+    let mut empty_trim_task = RuntimeTaskLink::new_pending(
+        "empty-trim-newer-tail".into(),
+        "/proj".into(),
+        "EmptyTrimNewerTail".into(),
+    );
+    empty_trim_task.thread_id = Some("empty-trim-thread".into());
+    store.upsert_task(empty_trim_task);
+    let oversized_early = json!({
+        "id": "oversized-early-cmd",
+        "type": "tool",
+        "tool_name": "bash",
+        "tool_output": "q".repeat(transcript_cache::MAX_COMPLETED_CACHE_BYTES_PER_TASK + 2048),
+        "status": "pending",
+        "render_payload": {"kind": "command_execution", "status": "inProgress"}
+    });
+    store.record_completed_codex_output(
+        "empty-trim-newer-tail",
+        1,
+        "empty-trim-thread",
+        vec![
+            json!({
+                "id": "p-early-huge",
+                "role": "assistant",
+                "content": "older huge pinned reply",
+                "blocks": [oversized_early.clone()],
+                "runtimeItems": [{"id": "oversized-early-cmd", "type": "block", "block": oversized_early}]
+            }),
+            json!({
+                "id": "u-newer-2",
+                "role": "assistant",
+                "content": "newer reply before empty trim",
+                "blocks": [],
+                "runtimeItems": []
+            }),
+        ],
+        |_, _| {},
+    );
+    // `u-newer-2` was evicted because `p-early-huge` already exceeded byte budget.
+    // Now finish `oversized-early-cmd`, which causes `trim_task_to_budget` to empty
+    // `p-early-huge` immediately; the fresher tail must still be preserved.
+    store.update_completed_codex_command("empty-trim-newer-tail", "oversized-early-cmd", |block| {
+        block.insert("status".into(), json!("done"));
+        block["render_payload"]["status"] = json!("completed");
+        0
+    });
+    let after_empty_trim = store.get_task("empty-trim-newer-tail").unwrap();
+    assert!(after_empty_trim
+        .runtime_handle
+        .get("completedTranscriptMessages")
+        .is_none());
+    assert_eq!(
+        after_empty_trim.runtime_handle["completedTranscriptAssistantTail"],
+        "newer reply before empty trim"
+    );
+
+    // Appending a still-newer non-evicted reply clears the flag.
     store.record_completed_codex_output(
         "newer-evicted-task",
         2,
