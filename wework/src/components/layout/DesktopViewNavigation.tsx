@@ -1,5 +1,5 @@
-import { memo, useContext, useRef, type ReactNode } from 'react'
-import { Bot, Inbox, SquareCheck, Users } from 'lucide-react'
+import { memo, useCallback, useContext, useRef, type ReactNode } from 'react'
+import { observeChildLayout, useMutationEvent } from '@wegent/collaboration/dom-events'
 import { SIDEBAR_VIEWS, type SidebarView } from '@/features/dsh-runtime/dshSidebarNavigation'
 import { TabsList, TabsRoot, TabsTab } from '@wegent/collaboration/controls/Tabs'
 import { useOpenPendingQueue, usePendingSummary } from '@/features/notifications/usePendingQueue'
@@ -37,13 +37,26 @@ interface Props {
 function TaskNavigationBadge() {
   const { taskUnreadCount: count } = useWorkbenchSidebarReminders()
   if (count <= 0) return null
-  return <SidebarUnreadBadge count={count} unit="tasks" testId="workspace-tab-task-unread-count" />
+  return (
+    <SidebarUnreadBadge
+      count={count}
+      unit="tasks"
+      testId="workspace-tab-task-unread-count"
+      showTitle
+    />
+  )
 }
 
 export function AssistantNavigationBadge() {
   const { standInUnreadCount } = useWorkbenchSidebarReminders()
   if (standInUnreadCount <= 0) return null
-  return <SidebarUnreadBadge count={standInUnreadCount} testId="personal-stand-in-unread-count" />
+  return (
+    <SidebarUnreadBadge
+      count={standInUnreadCount}
+      testId="personal-stand-in-unread-count"
+      showTitle
+    />
+  )
 }
 
 const CollaborationTabLabel = memo(function CollaborationTabLabel({ label }: { label: string }) {
@@ -106,7 +119,6 @@ const PendingViewTab = memo(function PendingViewTab({ tabId }: { tabId?: string 
       title={title}
       data-tooltip-label={title}
     >
-      <Inbox aria-hidden="true" />
       <span className="workspace-view-label truncate">{label}</span>
       <SidebarCountBadge
         count={count}
@@ -116,8 +128,33 @@ const PendingViewTab = memo(function PendingViewTab({ tabId }: { tabId?: string 
   )
 })
 
+// Measure the text even when the badge is clipped to a dot. Using its visible
+// width would make the strip alternate between dots and numbers.
+function fitNavigationCounts(strip: HTMLElement) {
+  const available = strip.clientWidth
+  if (!available) return
+  const range = document.createRange()
+  let required = 0
+  for (const tab of strip.querySelectorAll<HTMLElement>('.workspace-view-tab')) {
+    const style = getComputedStyle(tab)
+    required += parseFloat(style.paddingLeft) + parseFloat(style.paddingRight)
+    for (const item of tab.querySelectorAll('.workspace-view-label, .sidebar-count-badge')) {
+      range.selectNodeContents(item)
+      required += range.getBoundingClientRect().width
+      if (item.classList.contains('sidebar-count-badge')) {
+        const badge = getComputedStyle(item)
+        required +=
+          parseFloat(style.columnGap) +
+          parseFloat(badge.paddingLeft) +
+          parseFloat(badge.paddingRight)
+      }
+    }
+  }
+  strip.toggleAttribute('data-compact-counts', required > available)
+}
+
 const viewClass =
-  'workspace-view-tab relative flex min-h-11 min-w-0 items-center justify-center gap-1 px-0 text-base font-medium md:min-h-10'
+  'workspace-view-tab relative flex min-h-11 min-w-0 items-center justify-center gap-0.5 px-0.5 text-base font-medium md:min-h-10'
 
 export function DesktopViewNavigation({ view, action, searchAction, menuActions }: Props) {
   const { t } = useTranslation('common')
@@ -126,6 +163,23 @@ export function DesktopViewNavigation({ view, action, searchAction, menuActions 
     useWorkspaceTabPortalTargetId(WORKBENCH_LAUNCHER_PORTAL_ID)
   )
   const navigation = useRef<HTMLDivElement>(null)
+  const stripRef = useRef<HTMLDivElement>(null)
+  const observeNavigation = useCallback((strip: HTMLDivElement | null) => {
+    stripRef.current = strip
+    if (!strip) return
+    const stop = observeChildLayout(strip, () => fitNavigationCounts(strip))
+    return () => {
+      stripRef.current = null
+      stop?.()
+    }
+  }, [])
+  useMutationEvent(
+    stripRef,
+    () => {
+      if (stripRef.current) fitNavigationCounts(stripRef.current)
+    },
+    { childList: true, characterData: true, subtree: true }
+  )
   const openQueue = useOpenPendingQueue()
   const task = primaryWorkspaceTab(workspace.tabs, 'task')
   const board = primaryWorkspaceTab(workspace.tabs, 'board')
@@ -145,14 +199,12 @@ export function DesktopViewNavigation({ view, action, searchAction, menuActions 
   const destinations = [
     {
       value: 'task',
-      Icon: SquareCheck,
       label: t('workbench.workspace_tab_task'),
       id: task?.id ?? 'fixed-task',
     },
-    { value: 'assistant', Icon: Bot, label: t('workbench.assistant_view'), id: 'assistant' },
+    { value: 'assistant', label: t('workbench.assistant_view'), id: 'assistant' },
     {
       value: 'board',
-      Icon: Users,
       label: t('workbench.workspace_tab_board'),
       id: board?.id ?? 'fixed-board',
     },
@@ -189,12 +241,12 @@ export function DesktopViewNavigation({ view, action, searchAction, menuActions 
       >
         <TabsList
           appearance="surface"
-          render={<div />}
+          render={<div ref={observeNavigation} />}
           data-testid="desktop-views"
           aria-label={t('workbench.workspace_tabs')}
-          className="workspace-view-strip mx-1 isolate grid grid-cols-4 gap-0 text-base [container:sidebar-tabs/inline-size]"
+          className="workspace-view-strip -mx-1 isolate flex gap-0 text-base"
         >
-          {destinations.map(({ value, label, id, Icon }) => (
+          {destinations.map(({ value, label, id }) => (
             <TabsTab
               appearance="surface"
               key={value}
@@ -218,7 +270,6 @@ export function DesktopViewNavigation({ view, action, searchAction, menuActions 
               title={label}
               className={viewClass}
             >
-              <Icon aria-hidden="true" />
               {value === 'board' ? (
                 <CollaborationTabLabel label={label} />
               ) : (
