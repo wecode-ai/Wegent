@@ -6,119 +6,12 @@
 //! `app/api/endpoints/connector_app_projection.py::installed_apps`).
 use std::sync::Arc;
 
-use crate::auth::SessionClaims;
 use brz_http_server::StatusCode;
-use jsonwebtoken::Algorithm;
 
-use super::db::{self, UserRow};
+use super::db;
 use super::service::{self, ConnectorApp};
 use crate::ConnectorState;
-use crate::auth::{AppAuthenticator, RuntimeAccount};
-
-/// Source `get_current_user` failure response.
-const INVALID_CREDENTIALS: &str = "Could not validate credentials";
-const APPS_MISSING: &str = "Wegent-Apps-Not-Authenticated";
-const APPS_INACTIVE: &str = "Wegent-Apps-User-Inactive";
-
-pub(crate) struct InstalledAppsUser(UserRow);
-pub(crate) struct InstalledAppsCredentials(pub(crate) String);
-
-impl InstalledAppsUser {
-    pub(crate) fn into_row(self) -> UserRow {
-        self.0
-    }
-}
-
-impl brz_http_server::Authenticator<InstalledAppsUser> for AppAuthenticator {
-    async fn authenticate<'a>(
-        &'a self,
-        request: brz_http_server::AuthRequest<'a>,
-    ) -> Result<InstalledAppsUser, brz_http_server::AuthFailure> {
-        let authorization = request
-            .header("authorization")
-            .and_then(|value| std::str::from_utf8(value).ok());
-        resolve_installed_apps_user(self.state(), authorization)
-            .await
-            .map(InstalledAppsUser)
-            .map_err(authentication_failure)
-    }
-
-    fn api_log_id<'a>(
-        &'a self,
-        principal: &'a InstalledAppsUser,
-    ) -> Option<&'a dyn std::fmt::Display> {
-        Some(&principal.0.users_user_name)
-    }
-
-    fn reject(
-        &self,
-        _request: brz_http_server::AuthRequest<'_>,
-        failure: brz_http_server::AuthFailure,
-        arena: &brz_http_server::EphemeralBytesArena,
-    ) -> brz_http_server::Response {
-        use brz_http_server::IntoHttpError as _;
-
-        let error = match failure {
-            brz_http_server::AuthFailure::MissingCredentials {
-                challenge: APPS_MISSING,
-            } => crate::http_compat::FastApiError::unauthorized("Not authenticated"),
-            brz_http_server::AuthFailure::InvalidCredentials {
-                challenge: APPS_INACTIVE,
-            } => crate::http_compat::FastApiError::unauthorized("User not activated"),
-            brz_http_server::AuthFailure::Internal | brz_http_server::AuthFailure::Unavailable => {
-                unauthorized_error((StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error"))
-            }
-            _ => unauthorized_error((StatusCode::UNAUTHORIZED, INVALID_CREDENTIALS)),
-        };
-        error.into_http_error(arena)
-    }
-}
-
-impl brz_http_server::Authenticator<InstalledAppsCredentials> for AppAuthenticator {
-    async fn authenticate<'a>(
-        &'a self,
-        request: brz_http_server::AuthRequest<'a>,
-    ) -> Result<InstalledAppsCredentials, brz_http_server::AuthFailure> {
-        let authorization = request
-            .header("authorization")
-            .and_then(|value| std::str::from_utf8(value).ok());
-        installed_apps_username(self.state(), authorization)
-            .map(InstalledAppsCredentials)
-            .map_err(authentication_failure)
-    }
-
-    fn api_log_id<'a>(
-        &'a self,
-        principal: &'a InstalledAppsCredentials,
-    ) -> Option<&'a dyn std::fmt::Display> {
-        Some(&principal.0)
-    }
-
-    fn reject(
-        &self,
-        request: brz_http_server::AuthRequest<'_>,
-        failure: brz_http_server::AuthFailure,
-        arena: &brz_http_server::EphemeralBytesArena,
-    ) -> brz_http_server::Response {
-        <Self as brz_http_server::Authenticator<InstalledAppsUser>>::reject(
-            self, request, failure, arena,
-        )
-    }
-}
-
-fn authentication_failure(
-    (status, detail): (StatusCode, &'static str),
-) -> brz_http_server::AuthFailure {
-    if status == StatusCode::INTERNAL_SERVER_ERROR {
-        brz_http_server::AuthFailure::Internal
-    } else if detail == "Not authenticated" {
-        brz_http_server::AuthFailure::missing_credentials(APPS_MISSING)
-    } else if detail == "User not activated" {
-        brz_http_server::AuthFailure::invalid_credentials(APPS_INACTIVE)
-    } else {
-        brz_http_server::AuthFailure::invalid_credentials("Bearer")
-    }
-}
+use crate::auth::RuntimeAccount;
 
 /// GET /api/apps/installed: the apps-installed free function, injecting the
 /// process-lifetime application state.
@@ -172,77 +65,6 @@ where
         })
 }
 
-/// Maps the authenticate tuple error to the FastAPI-shaped 401/500 body.
-pub(crate) fn unauthorized_error(
-    (status, body): (StatusCode, &'static str),
-) -> crate::http_compat::FastApiError {
-    if status == StatusCode::UNAUTHORIZED {
-        crate::http_compat::FastApiError::unauthorized(body)
-    } else {
-        crate::http_compat::FastApiError::unhandled()
-    }
-}
-
-/// JWT session authentication mirroring `get_current_user`.
-async fn resolve_installed_apps_user(
-    state: &wegent_identity::AuthServices,
-    authorization: Option<&str>,
-) -> Result<UserRow, (StatusCode, &'static str)> {
-    let username = installed_apps_username(state, authorization)?;
-    require_active_user(
-        db::find_user_by_name(&state.mysql, &username).await,
-        &username,
-    )
-}
-
-fn installed_apps_username(
-    state: &wegent_identity::AuthServices,
-    authorization: Option<&str>,
-) -> Result<String, (StatusCode, &'static str)> {
-    let Some(token) = bearer_token(authorization) else {
-        return Err((StatusCode::UNAUTHORIZED, "Not authenticated"));
-    };
-    verify_token(token, &state.jwt_secret_keys, &state.jwt_algorithm)
-        .ok_or((StatusCode::UNAUTHORIZED, INVALID_CREDENTIALS))
-}
-
-pub(crate) fn require_active_user(
-    user: brz_mysql::MysqlResult<Option<UserRow>>,
-    username: &str,
-) -> Result<UserRow, (StatusCode, &'static str)> {
-    match user {
-        Ok(Some(user)) if user.users_is_active => Ok(user),
-        Ok(Some(_)) => Err((StatusCode::UNAUTHORIZED, "User not activated")),
-        Ok(None) => Err((StatusCode::UNAUTHORIZED, INVALID_CREDENTIALS)),
-        Err(error) => {
-            tracing::error!(%error, %username, "authentication user lookup failed");
-            Err((StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error"))
-        }
-    }
-}
-
-/// Extract the bearer credential like `extract_authorization_token`.
-fn bearer_token(authorization: Option<&str>) -> Option<&str> {
-    crate::auth::bearer_credential(authorization)
-}
-
-/// Verify a bearer token against the active key, then legacy decode keys,
-/// mirroring `decode_jose_jwt` and `verify_token`.
-fn verify_token(token: &str, keys: &[Arc<str>], algorithm: &str) -> Option<String> {
-    let algorithm = match algorithm {
-        "HS256" => Algorithm::HS256,
-        "HS384" => Algorithm::HS384,
-        "HS512" => Algorithm::HS512,
-        _ => return None,
-    };
-    crate::jwt_compat::decode_jose::<SessionClaims>(
-        token,
-        keys.iter().map(|key| key.as_bytes()),
-        algorithm,
-    )?
-    .username()
-}
-
 fn internal_error() -> crate::http_compat::FastApiError {
     crate::http_compat::FastApiError::detail(
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -252,7 +74,8 @@ fn internal_error() -> crate::http_compat::FastApiError {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::auth::{TransactionSessionUser, bearer_credential as bearer_token};
+    use crate::config::AuthConfig;
     use base64::Engine;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use hmac::{Hmac, Mac};
@@ -283,43 +106,69 @@ mod tests {
         assert_eq!(bearer_token(None), None);
     }
 
-    fn test_keys() -> Vec<Arc<str>> {
-        vec![Arc::from("secret"), Arc::from("legacy")]
+    fn config() -> AuthConfig {
+        AuthConfig {
+            jwt_key: "secret".into(),
+            legacy_jwt_keys: vec!["legacy".into()],
+            algorithm: "HS256".into(),
+        }
     }
 
     #[test]
     fn verifies_session_token_and_rejects_other_uses() {
-        let keys = test_keys();
+        let config = config();
         let ok = make_token("secret", r#"{"sub":"matao"}"#);
-        assert_eq!(verify_token(&ok, &keys, "HS256").as_deref(), Some("matao"));
+        assert_eq!(
+            TransactionSessionUser::from_token(&config, &ok),
+            Some("matao".into())
+        );
 
         let legacy = make_token("legacy", r#"{"sub":"matao"}"#);
         assert_eq!(
-            verify_token(&legacy, &keys, "HS256").as_deref(),
-            Some("matao")
+            TransactionSessionUser::from_token(&config, &legacy),
+            Some("matao".into())
         );
 
+        // A delegated session must bind the target ID even when the subject is valid.
+        let unbound = make_token(
+            "secret",
+            r#"{"sub":"matao","act":{"sub":"owner","user_id":8}}"#,
+        );
+        assert_eq!(TransactionSessionUser::from_token(&config, &unbound), None);
+
         let bad_signature = make_token("other", r#"{"sub":"matao"}"#);
-        assert_eq!(verify_token(&bad_signature, &keys, "HS256"), None);
+        assert_eq!(
+            TransactionSessionUser::from_token(&config, &bad_signature),
+            None
+        );
 
         let wework = make_token("secret", r#"{"sub":"matao","token_use":"wework_access"}"#);
         assert_eq!(
-            verify_token(&wework, &keys, "HS256").as_deref(),
-            Some("matao")
+            TransactionSessionUser::from_token(&config, &wework),
+            Some("matao".into())
         );
 
         let refresh = make_token("secret", r#"{"sub":"matao","token_use":"wework_refresh"}"#);
-        assert_eq!(verify_token(&refresh, &keys, "HS256"), None);
+        assert_eq!(TransactionSessionUser::from_token(&config, &refresh), None);
 
         let scoped = make_token("secret", r#"{"sub":"matao","scope":"read"}"#);
-        assert_eq!(verify_token(&scoped, &keys, "HS256"), None);
+        assert_eq!(TransactionSessionUser::from_token(&config, &scoped), None);
     }
 
     #[test]
     fn rejects_unsupported_algorithm() {
-        let keys = test_keys();
+        let config = config();
         let token = make_token("secret", r#"{"sub":"matao"}"#);
-        assert_eq!(verify_token(&token, &keys, "RS256"), None);
+        assert_eq!(
+            TransactionSessionUser::from_token(
+                &AuthConfig {
+                    algorithm: "RS256".into(),
+                    ..config
+                },
+                &token
+            ),
+            None
+        );
     }
 }
 
@@ -327,10 +176,15 @@ mod tests {
 mod python_compatibility {
     #[test]
     fn session_entry_point_matches_python() {
-        for (name, claims, expected) in crate::jwt_compat::tests::session_cases() {
-            let token = crate::jwt_compat::tests::sign(&claims, b"test-key");
+        let config = crate::config::AuthConfig {
+            jwt_key: "test-key".into(),
+            legacy_jwt_keys: vec![],
+            algorithm: "HS256".into(),
+        };
+        for (name, claims, expected) in wegent_identity::jwt_compat::tests::session_cases() {
+            let token = wegent_identity::jwt_compat::tests::sign(&claims, b"test-key");
             assert_eq!(
-                super::verify_token(&token, &[std::sync::Arc::from("test-key")], "HS256").is_some(),
+                crate::auth::TransactionSessionUser::from_token(&config, &token).is_some(),
                 expected,
                 "{name}"
             );
@@ -344,14 +198,16 @@ mod error_compatibility {
     fn authentication_errors_have_python_json_bodies() {
         use brz_http_server::IntoHttpError as _;
         let arena = brz_http_server::EphemeralBytesArena::new(256);
-        for detail in [
-            "Not authenticated",
-            "Could not validate credentials",
-            "User not activated",
+        use crate::auth::{AuthFailure, session_auth_error};
+        for (failure, detail) in [
+            (AuthFailure::NotAuthenticated, "Not authenticated"),
+            (
+                AuthFailure::InvalidCredentials,
+                "Could not validate credentials",
+            ),
+            (AuthFailure::UserNotActivated, "User not activated"),
         ] {
-            let response =
-                super::unauthorized_error((brz_http_server::StatusCode::UNAUTHORIZED, detail))
-                    .into_http_error(&arena);
+            let response = session_auth_error(failure).into_http_error(&arena);
             assert_eq!(response.status(), brz_http_server::StatusCode::UNAUTHORIZED);
             let brz_http_server::ResponseBody::Arena(body) = response.body() else {
                 panic!("expected JSON error");
@@ -515,7 +371,7 @@ mod runtime_account_auth_tests {
         let server = brz_http_server::Server::bind_with_authenticator(
             "127.0.0.1:0".parse().unwrap(),
             router,
-            AppAuthenticator::new(auth_services),
+            crate::auth::AppAuthenticator::new(auth_services),
         )
         .await
         .unwrap();

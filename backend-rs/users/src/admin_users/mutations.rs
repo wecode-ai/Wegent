@@ -134,7 +134,7 @@ fn fields(body: &Value, create: bool) -> Result<Fields<'_>, FastApiError> {
         active,
     })
 }
-async fn invalidate(
+pub(super) async fn invalidate(
     user_reader: &Arc<dyn UserByIdReader>,
     id: i64,
     name: &str,
@@ -144,7 +144,7 @@ async fn invalidate(
         .await
         .map_err(|_| FastApiError::internal())
 }
-async fn hash(password: &str) -> Result<String, FastApiError> {
+pub(super) async fn hash(password: &str) -> Result<String, FastApiError> {
     let owned = password.to_owned();
     tokio::task::spawn_blocking(move || bcrypt::hash(owned, bcrypt::DEFAULT_COST))
         .await
@@ -254,6 +254,10 @@ async fn update_user(
         mysql,
         async |tx| {
             let row = load(tx, user_id).await?;
+            if row.auth_source == crate::auth::BOT_AUTH_SOURCE
+                && (input.role == Some("admin") || input.name.is_some_and(|name| name != row.user_name)) {
+                return Err(bad("Bot accounts cannot be renamed or granted administrator access"));
+            }
             if row.id == admin.0.id {
                 if input.active == Some(false) {
                     return Err(bad("Cannot deactivate your own account"));
@@ -313,27 +317,32 @@ async fn delete_user(
     #[auth] admin: AdminUser,
     user_id: i64,
 ) -> Result<Response, FastApiError> {
-    transaction_outcome::run(
+    let cleanup = transaction_outcome::run(
         mysql,
         async |tx| {
             let row = load(tx, user_id).await?;
             if row.id == admin.0.id {
                 return Err(bad("Cannot delete your own account"));
             }
+            let cleanup = super::bot_accounts::prepare_delete(tx, &row).await?;
             tx.execute(format!("DELETE FROM users WHERE users.id = {user_id}"), ())
                 .await
                 .map_err(|_| FastApiError::internal())?;
             invalidate(user_reader, user_id, &row.user_name).await?;
-            Ok(Completion::Commit(()))
+            Ok(Completion::Commit(cleanup))
         },
         FastApiError::internal,
     )
     .await?;
+    if let Some(cleanup) = cleanup {
+        cleanup.finish(mysql.clone());
+    }
     Ok(Response::empty(StatusCode::NO_CONTENT).content_type("application/json"))
 }
 fn reset_source(source: &str) -> Result<&str, FastApiError> {
     match source {
         "unknown" | "password" => Ok("password"),
+        crate::auth::BOT_AUTH_SOURCE => Err(bad("Bot accounts have no password")),
         s if s.starts_with("api:") => Ok(s),
         _ => Err(bad("Cannot reset password for OIDC-authenticated users")),
     }

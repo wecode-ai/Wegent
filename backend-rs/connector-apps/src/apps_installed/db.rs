@@ -47,6 +47,24 @@ pub struct UserRow {
     pub users_updated_at: NaiveDateTime,
 }
 
+impl From<crate::auth::UserRow> for UserRow {
+    fn from(user: crate::auth::UserRow) -> Self {
+        Self {
+            users_id: user.id.into(),
+            users_user_name: user.user_name,
+            users_password_hash: user.users_password_hash,
+            users_email: user.email,
+            users_git_info: Some(user.git_info),
+            users_is_active: user.is_active != 0,
+            users_role: user.role,
+            users_auth_source: user.auth_source,
+            users_preferences: user.preferences,
+            users_created_at: user.created_at,
+            users_updated_at: user.updated_at,
+        }
+    }
+}
+
 /// One active `kinds` row (`shared/models/db/kind.py`).
 #[derive(Debug, FromMysqlRow)]
 pub struct KindRow {
@@ -111,36 +129,6 @@ pub(crate) const COMPACT_COLUMNS: &str = kind_columns!(
     "IF(CAST(JSON_UNQUOTE(JSON_EXTRACT(kinds.json, '$.spec.toolLoadingMode')) AS BINARY) \
      IN ('lazy','skill'), JSON_REMOVE(kinds.json, '$.spec.httpTools'), kinds.json)"
 );
-
-/// Load one user by username, mirroring `get_current_user`'s `first()` lookup.
-pub async fn find_user_by_name<M>(mysql: &M, user_name: &str) -> MysqlResult<Option<UserRow>>
-where
-    M: Mysql,
-{
-    let (statement, args) = user_by_name_query(user_name);
-    mysql.fetch_optional(statement, args).await
-}
-
-pub(crate) fn user_by_name_query(user_name: &str) -> (String, Vec<&str>) {
-    // Match Source's text query for ordinary names. Keep binding for names
-    // that need escaping so the connection's SQL mode cannot change it.
-    if user_name
-        .bytes()
-        .any(|byte| matches!(byte, b'\'' | b'\\') || byte.is_ascii_control())
-    {
-        return (
-            format!("SELECT {USER_COLUMNS} FROM users WHERE users.user_name = ? LIMIT 1"),
-            vec![user_name],
-        );
-    }
-    (
-        format!(
-            "SELECT {USER_COLUMNS} FROM users WHERE users.user_name = {} LIMIT 1",
-            quote_sql_literal(user_name)
-        ),
-        Vec::new(),
-    )
-}
 
 pub(super) mod current_grant;
 
@@ -687,8 +675,12 @@ mod tests {
         find_connector_app_by_slug(&mysql, "wegent-sites")
             .await
             .unwrap();
-        find_user_by_name(&mysql, "fixture-user").await.unwrap();
-        find_user_by_name(&mysql, "o'neil").await.unwrap();
+        for name in ["fixture-user", "o'neil"] {
+            crate::auth::TransactionSessionUser::from(name)
+                .lookup(&mysql)
+                .await
+                .unwrap();
+        }
 
         let queries = mysql.queries();
         assert_eq!(queries.len(), 4);

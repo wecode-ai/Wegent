@@ -278,6 +278,23 @@ impl SocketEmitters {
         socket.disconnect().is_ok()
     }
 
+    /// Only locate sockets admitted under this grant. Other actors can share the target.
+    pub fn disconnect_impersonation(&self, actor_id: i32, target_id: i32) {
+        let room = crate::impersonation_room(actor_id, i64::from(target_id));
+        for namespace in self.io.nsps() {
+            for socket in namespace.to(room.clone()).sockets() {
+                if let Err(error) = socket.clone().disconnect() {
+                    // A full outbound queue prevents Socket.IO from closing the namespace.
+                    // Revoke its business session and subscriptions even if the peer cannot
+                    // receive the disconnect packet. Further events require an active session.
+                    socket.extensions.clear();
+                    socket.leave_all();
+                    tracing::warn!(%error, actor_id, target_id, "revoked a stalled delegated socket");
+                }
+            }
+        }
+    }
+
     /// `manager.is_connected(sid, namespace)`: whether this worker owns the
     /// addressed socket (the `ignore_queue=True` local-call decision).
     pub fn has_local_socket(&self, namespace: &str, socket_id: &str) -> bool {

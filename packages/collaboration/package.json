@@ -10,6 +10,7 @@
     "./src/test/setup.ts"
   ],
   "exports": {
+    "./bot-accounts": "./src/bot-accounts/index.tsx",
     "./issue-detail/issueMessageIndex": "./src/issue-detail/issueMessageIndex.ts",
     "./issue-detail/localIssueMessage": {
       "types": "./src/issue-detail/localIssueMessage.ts",

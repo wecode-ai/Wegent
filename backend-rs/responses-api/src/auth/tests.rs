@@ -139,6 +139,8 @@ fn sha256_is_lowercase_hex() {
 #[test]
 fn session_payload_filter() {
     let claims = |scope: Option<serde_json::Value>, token_use: Option<&str>| SessionClaims {
+        act: None,
+        user_id: None,
         sub: Some("yingeng".to_string()),
         scope,
         token_use: token_use.map(str::to_string),

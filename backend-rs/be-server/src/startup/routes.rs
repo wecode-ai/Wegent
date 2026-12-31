@@ -413,10 +413,15 @@ pub async fn build(app: &AppState) -> Result<brz_http_server::Router<AppAuthenti
     let users = wegent_backend_users::routes(
         app.profile_updates(),
         app.user_profile.clone(),
-        Arc::new(crate::default_device_change::DeviceNotifications {
-            devices: app.devices().clone(),
-            channels: app.dingtalk_channels.clone(),
-        }),
+        wegent_backend_users::state::AccountNotifications {
+            default_device: Arc::new(crate::default_device_change::DeviceNotifications {
+                devices: app.devices().clone(),
+                channels: app.dingtalk_channels.clone(),
+            }),
+            bot_access: Arc::new(crate::socketio::runtime::BotAccessNotifications(
+                app.socketio_redis.clone(),
+            )),
+        },
         app.auth.clone(),
         runtime_task_scope,
         app.user_git_info.clone(),

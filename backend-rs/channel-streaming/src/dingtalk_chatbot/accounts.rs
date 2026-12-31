@@ -185,7 +185,7 @@ async fn resolve(
     {
         let account = mysql
             .fetch_optional(
-                "SELECT id,user_name FROM users WHERE email=? AND is_active=true LIMIT 1",
+                "SELECT id,user_name FROM users WHERE email=? AND is_active=true AND auth_source <> 'bot' LIMIT 1",
                 (email,),
             )
             .await?;
@@ -198,8 +198,7 @@ async fn resolve(
         .map(|mapped| mapped.user_name.as_str())
         .filter(|name| !name.is_empty())
         .unwrap_or(staff);
-    const BY_NAME: &str =
-        "SELECT id,user_name FROM users WHERE user_name=? AND is_active=true LIMIT 1";
+    const BY_NAME: &str = "SELECT id,user_name FROM users WHERE user_name=? AND is_active=true AND auth_source <> 'bot' LIMIT 1";
     let account = mysql.fetch_optional(BY_NAME, (user_name,)).await?;
     if !provision || account.is_some() {
         return Ok(account);

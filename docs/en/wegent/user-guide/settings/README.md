@@ -25,6 +25,24 @@ The Settings module provides configuration functionality for the Wegent system, 
 
 ## 🎯 Core Configuration
 
+### Switch identity
+
+A bot account has its own user identity and one owner. Manage it separately from the Bots that define agent behavior in Agent Settings.
+
+1. Sign in to Wegent on the web. Open the account menu in the sidebar and select **Switch identity**.
+2. Under **Create a bot account**, enter a username of 2 to 50 characters, such as `build-bot`. You are the default owner. Administrators can search by username prefix and select **Set as owner** next to another active user.
+3. Check the owner and select **Create**. Select **Switch** next to the new account. Owners and maintainers can switch to this bot account. Administrators can switch to any active user or bot account.
+4. The identity changes in every tab for this site in the same browser. Check the name at the top before acting. Select **Return to my account** when finished.
+
+Bot accounts do not require a password. A temporary session lasts up to one hour and expires when the original session expires, if sooner. Return to your account before switching again or creating another bot account.
+
+**Manage ownership and maintainers**
+
+Owners and administrators can select **Manage** next to a bot account. Enter the person's exact username, select **Find**, and check the account.
+
+- Select **Add maintainer** to let the person switch to and use this bot. Maintainers cannot transfer ownership or manage other maintainers. Select **Remove** next to a maintainer to revoke access.
+- Select **Transfer ownership**, check the bot and the new owner, then select **Confirm transfer**. The former owner loses access. Other maintainers keep their access. A recipient who was a maintainer becomes the sole owner. Administrator permissions are unchanged.
+
 ### Agent Settings
 
 Configure the core components of AI Agents:

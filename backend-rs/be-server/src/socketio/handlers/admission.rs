@@ -26,6 +26,7 @@ use wegent_runtime_work::Ownership;
 #[derive(Debug)]
 pub(super) struct AuthenticatedUser {
     identity: Identity,
+    delegated_by: Option<i32>,
     credential_expires_at: Option<i64>,
 }
 
@@ -38,6 +39,17 @@ impl AuthenticatedUser {
     pub(super) fn credential_expires_at(&self) -> Option<i64> {
         self.credential_expires_at
     }
+
+    fn accept<S>(&self, session: S) -> Accept<S> {
+        let connection = Accept::new(session);
+        match self.delegated_by {
+            Some(actor) => connection.join(wegent_socket_adapter::impersonation_room(
+                actor,
+                self.identity.user_id,
+            )),
+            None => connection,
+        }
+    }
 }
 
 #[brz_socket_io::middleware]
@@ -49,12 +61,13 @@ async fn authorize_jwt(
 ) -> Result<AuthenticatedUser, ClientError> {
     ensure_running(shutdown)?;
     let token = token(&credential)?;
-    let identity = auth::verify_jwt(mysql, auth_config, token)
+    let (identity, delegated_by) = auth::verify_jwt(mysql, auth_config, token)
         .await
         .map_err(|error| ClientError::new("UNAUTHENTICATED", error.message()))?;
     let _ = &credential;
     Ok(AuthenticatedUser {
         identity,
+        delegated_by,
         credential_expires_at: auth::token_expiry(token),
     })
 }
@@ -95,11 +108,12 @@ async fn authorize_device(
             "Too many device connection attempts",
         ));
     }
-    let identity = auth::verify(mysql, auth_config, token(&credential)?)
+    let (identity, delegated_by) = auth::verify(mysql, auth_config, token(&credential)?)
         .await
         .map_err(|error| ClientError::new("UNAUTHENTICATED", error.message()))?;
     Ok(AuthenticatedUser {
         identity,
+        delegated_by,
         credential_expires_at: None,
     })
 }
@@ -132,6 +146,7 @@ async fn authorize_runtime_read(
         .map_err(|error| ClientError::new("UNAUTHENTICATED", error.message()))?;
     Ok(AuthenticatedUser {
         identity,
+        delegated_by: None,
         credential_expires_at: None,
     })
 }
@@ -171,7 +186,7 @@ async fn chat(
     } else {
         format!("user:{}", session.user_id())
     };
-    Ok(Accept::new(session).join(room))
+    Ok(user.accept(session).join(room))
 }
 
 #[brz_socket_io::namespace("/local-executor", middleware = authorize_device)]
@@ -181,7 +196,8 @@ async fn device(
 ) -> Result<Accept<DeviceSession>, ClientError> {
     let client_ip =
         client_ip(context.peer_addr(), context.headers()).map(|address| address.to_string());
-    Ok(Accept::new(DeviceSession::new(user.identity(), client_ip))
+    Ok(user
+        .accept(DeviceSession::new(user.identity(), client_ip))
         .join(format!("user:{}", user.identity().user_id)))
 }
 
@@ -195,12 +211,15 @@ async fn terminal(
         user.identity().user_id,
         token.and_then(auth::token_expiry),
     );
-    Ok(Accept::new(session).join(format!("user:{}", user.identity.user_id)))
+    Ok(user
+        .accept(session)
+        .join(format!("user:{}", user.identity.user_id)))
 }
 
 #[brz_socket_io::namespace("/wework-runtime", middleware = authorize_jwt)]
 async fn runtime(#[auth] user: &AuthenticatedUser) -> Result<Accept<Ownership>, ClientError> {
-    Ok(Accept::new(Ownership::default())
+    Ok(user
+        .accept(Ownership::default())
         .join(format!("wework-runtime:user:{}", user.identity.user_id)))
 }
 

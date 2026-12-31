@@ -7,7 +7,7 @@ import { POST_LOGIN_REDIRECT_KEY, sanitizeRedirectPath } from '@/features/login/
 import { getApiBaseUrl, fetchRuntimeConfig } from '@/lib/runtime-config'
 
 // Token management
-import { getToken, removeToken } from './user'
+import { exitImpersonation, getToken, removeToken } from './user'
 
 // Custom error class for API errors with status code
 export class ApiError extends Error {
@@ -156,6 +156,7 @@ class APIClient {
           const errorText = await response.text()
           throw this.createApiError(errorText || 'Authentication failed', response.status)
         }
+        if (exitImpersonation(token)) throw new ApiError('Impersonation ended', 401)
         removeToken()
         if (typeof window !== 'undefined') {
           const loginPath = paths.auth.login.getHref()
