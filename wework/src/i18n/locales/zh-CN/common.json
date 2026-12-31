@@ -6796,6 +6796,12 @@
     },
     "retry": "重试",
     "handoff": {
+      "more": "{{title}} 的更多操作",
+      "less": "收起详情",
+      "previous": "查看前 {{count}} 次更新",
+      "collapse": "收起历史更新",
+      "deferred": "已暂缓",
+      "reviewChoice": "核对指示 · {{label}}",
       "details": "查看详情",
       "kept": "保留在工作报告中，不会自动催促。",
       "resume": "继续处理",
@@ -7396,12 +7402,16 @@
       "ghost_evaluation": "评测依据",
       "ghost_revision": "最近采纳的助理职责",
       "learning_report": {
-        "stopped": "本轮已比较 {{count}} 个案例。评测提前结束，未计算总分。",
+        "stopped": "本轮已比较 {{count}} 个案例，未计算总分。",
+        "excluded": "本轮已排除 {{count}} 个重复案例。同一件事的追问或复述只算一次。",
         "last_accepted_score": "上次采纳的版本为 {{score}} 分",
         "outcome": {
           "baseline_better": "原职责表现更好",
           "insufficient": "证据不足，无法比较",
-          "duplicate": "发现重复事件，已隔离",
+          "duplicate": "多个案例来自同一件事，评测已停止",
+          "too_few_cases": "可独立验证的案例不足 2 个",
+          "missing_historical": "缺少可独立验证的历史案例",
+          "missing_new": "缺少可独立验证的新案例",
           "tie": "两版表现相当"
         },
         "history": "最近 10 轮迭代",
@@ -7456,7 +7466,7 @@
         "unavailable": "暂无",
         "empty": "还没有完成评测。自主学习开启且积累了足够的独立案例后，助理会在后台评测。",
         "no_score": "最近一轮没有可用的优化前后评分。",
-        "score_help": "最近一轮使用了 {{count}} 个独立案例。每例胜出得 1 分，持平各得半分，折算为百分制的相对评分。优化后评分对应候选职责。",
+        "score_help": "本轮有 {{count}} 个独立案例计入评分。每例胜出得 1 分，持平各得半分，最终折算为百分制。",
         "dimensions": {
           "title": "能力复测",
           "intent": "理解意图",

@@ -1,4 +1,5 @@
 import { WorkbenchContext } from '@/features/workbench/useWorkbench'
+import { generalSettingText } from './generalSettingText'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { RuntimeSettings } from '@/types/api'
 import { createAsyncResource, getIdleResourceSnapshot } from '@wegent/chat-core/async-resource'
@@ -21,20 +22,17 @@ const DEFAULT_RUNTIME_SETTINGS: RuntimeSettings = {
 const CONCURRENCY_SETTINGS = [
   {
     key: 'maxConcurrentTasks',
-    label: 'workbench.general_settings_max_concurrent_tasks',
-    description: 'workbench.general_settings_max_concurrent_tasks_description',
+    textKey: 'general_settings_max_concurrent_tasks',
     testId: 'general-max-concurrent-tasks-select',
   },
   {
     key: 'maxConcurrentStandInTasks',
-    label: 'workbench.general_settings_max_concurrent_stand_in_tasks',
-    description: 'workbench.general_settings_max_concurrent_stand_in_tasks_description',
+    textKey: 'general_settings_max_concurrent_stand_in_tasks',
     testId: 'general-max-concurrent-stand-in-tasks-select',
   },
   {
     key: 'maxConcurrentAgentTasks',
-    label: 'workbench.general_settings_max_concurrent_agent_tasks',
-    description: 'workbench.general_settings_max_concurrent_agent_tasks_description',
+    textKey: 'general_settings_max_concurrent_agent_tasks',
     testId: 'general-max-concurrent-agent-tasks-select',
   },
 ] as const
@@ -111,40 +109,39 @@ export function RuntimeConcurrencySettings() {
 
   return (
     <>
-      {CONCURRENCY_SETTINGS.map(setting => (
-        <SettingsRow
-          key={setting.key}
-          label={t(setting.label)}
-          description={t(setting.description)}
-          className={'py-4'}
-          labelClassName={'font-normal'}
-          children={
-            <SelectRoot
-              value={normalizeSelectValue(runtimeSettings[setting.key])}
-              disabled={loading || saving || loadFailed || !runtimeWorkApi}
-              onValueChange={selectedValue => {
-                if (selectedValue === null) return
-                void saveConcurrency(setting.key, Number(selectedValue))
-              }}
-            >
-              <SelectTrigger
-                data-testid={setting.testId}
-                aria-label={t(setting.label)}
-                className="w-24"
-              />
-              <SelectContent>
-                {Array.from({ length: MAX_CONCURRENT_TASKS_LIMIT }, (_, index) => index + 1).map(
-                  value => (
-                    <SelectItem key={value} value={String(value)}>
-                      {value}
-                    </SelectItem>
-                  )
-                )}
-              </SelectContent>
-            </SelectRoot>
-          }
-        />
-      ))}
+      {CONCURRENCY_SETTINGS.map(setting => {
+        const { label, description } = generalSettingText(t, setting.textKey)
+        return (
+          <SettingsRow
+            key={setting.key}
+            label={label}
+            description={description}
+            className={'py-4'}
+            labelClassName={'font-normal'}
+            children={
+              <SelectRoot
+                value={normalizeSelectValue(runtimeSettings[setting.key])}
+                disabled={loading || saving || loadFailed || !runtimeWorkApi}
+                onValueChange={selectedValue => {
+                  if (selectedValue === null) return
+                  void saveConcurrency(setting.key, Number(selectedValue))
+                }}
+              >
+                <SelectTrigger data-testid={setting.testId} aria-label={label} className="w-24" />
+                <SelectContent>
+                  {Array.from({ length: MAX_CONCURRENT_TASKS_LIMIT }, (_, index) => index + 1).map(
+                    value => (
+                      <SelectItem key={value} value={String(value)}>
+                        {value}
+                      </SelectItem>
+                    )
+                  )}
+                </SelectContent>
+              </SelectRoot>
+            }
+          />
+        )
+      })}
       {error && !loading && (
         <div role="alert" className="px-4 py-2 text-sm text-destructive">
           {error}

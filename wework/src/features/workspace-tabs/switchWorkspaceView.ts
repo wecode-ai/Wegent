@@ -2,7 +2,7 @@ import type { RefObject } from 'react'
 import { SIDEBAR_VIEWS, type SidebarView } from '@/features/dsh-runtime/dshSidebarNavigation'
 
 const timing = { duration: 300, easing: 'cubic-bezier(0.32, 0, 0.2, 1)', id: 'workspace-indicator' }
-let interrupt: (() => number) | undefined
+let interrupt: (() => void) | undefined
 
 export function switchWorkspaceView(
   navigation: RefObject<HTMLElement | null>,
@@ -14,9 +14,9 @@ export function switchWorkspaceView(
   const host = source?.closest<HTMLElement>('.workspace-route-host')
   const strip = source?.querySelector<HTMLElement>('.workspace-view-strip')
   const line = host?.querySelector<HTMLElement>(':scope > .workspace-view-indicator')
-  const tabs = strip?.querySelectorAll<HTMLElement>('.workspace-view-tab')
-  const start = current && tabs?.[SIDEBAR_VIEWS.indexOf(current)]
-  const end = tabs?.[SIDEBAR_VIEWS.indexOf(next)]
+  const labels = strip?.querySelectorAll<HTMLElement>('.workspace-view-label')
+  const start = current && labels?.[SIDEBAR_VIEWS.indexOf(current)]
+  const end = labels?.[SIDEBAR_VIEWS.indexOf(next)]
   if (
     !start ||
     !end ||
@@ -34,22 +34,18 @@ export function switchWorkspaceView(
   }
 
   // Measure once before writing styles. The source tab may disappear during select().
-  const bounds = strip.getBoundingClientRect()
   const origin = host.getBoundingClientRect()
-  const center = (tab: HTMLElement) => {
-    const rect = tab.getBoundingClientRect()
-    return rect.left + rect.width / 2 - origin.left
+  const keyframe = (element: HTMLElement) => {
+    const { left, width } = element.getBoundingClientRect()
+    return { transform: `translate(${left - origin.left}px, -100%) scaleX(${width})` }
   }
-  const to = center(end)
-  const from = interrupt?.() ?? center(start)
-  line.style.left = '0'
-  line.style.top = `${bounds.bottom - origin.top - 2}px`
-  line.style.width = '0'
+  const from = keyframe(interrupt ? line : start)
+  const to = keyframe(end)
+  const bottom = strip.getBoundingClientRect().bottom
+  interrupt?.()
+  line.style.top = `${bottom - origin.top}px`
   host.dataset.viewSliding = ''
-  const slide = line.animate(
-    [{ transform: `translateX(${from}px)` }, { transform: `translateX(${to}px)` }],
-    { ...timing, fill: 'both' }
-  )
+  const slide = line.animate([from, to], { ...timing, fill: 'both' })
 
   // The loaded sidebar can replace the loading view before the deferred selection.
   const panel = source.closest('[data-workspace-tab-content]')
@@ -75,7 +71,6 @@ export function switchWorkspaceView(
   })
 
   const stop = () => {
-    const progress = slide.effect?.getComputedTiming().progress ?? 0
     cancelAnimationFrame(frame)
     clearTimeout(timer)
     slide.onfinish = null
@@ -84,7 +79,6 @@ export function switchWorkspaceView(
       delete host.dataset.viewSliding
       interrupt = undefined
     }
-    return from + (to - from) * progress
   }
   interrupt = stop
   // A busy renderer may finish the animation before the deferred click runs.

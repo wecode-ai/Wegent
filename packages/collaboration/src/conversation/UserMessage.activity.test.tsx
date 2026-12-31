@@ -299,15 +299,26 @@ it('preserves the native history origin through transcript projection while hidi
   expect(projected.content).toBe(nativeSnapshot.content)
 
   // Only the final response of a host-only turn can act on its recorded work.
-  const list = (messages: WorkbenchMessage[]) => (
+  const list = (messages: WorkbenchMessage[], searchMessageId?: string, expanded = true) => (
     <MarkdownServicesProvider value={browserMarkdownServices}>
       <ToolInteractionServicesProvider value={{}}>
         <MessageList
           userMessageServices={{ images }}
           messages={messages}
-          renderActivityResult={(result, activity, original) => (
-            <section data-run={activity.source?.handoffAt} data-result={result.id}>
-              {original}
+          searchMessageId={searchMessageId}
+          renderActivityResult={(result, activity, original, group) => (
+            <section
+              data-run={activity.source?.handoffAt}
+              data-result={result.id}
+              data-previous={group.previousCount}
+              data-latest={group.latest}
+            >
+              {expanded &&
+                Array.from({ length: group.previousCount }, (_, index) => {
+                  const prior = group.previous(index)
+                  return <div key={prior.message.id}>{prior.article}</div>
+                })}
+              {expanded ? original : result.content}
             </section>
           )}
         />
@@ -334,6 +345,70 @@ it('preserves the native history origin through transcript projection while hidi
   expect(container.querySelector('[data-run="123"]')?.getAttribute('data-result')).toBe(
     historyResult.id
   )
+
+  // A routine update has a task ID but no handoff stamp.
+  const update = (id: string, taskId = 'brief'): WorkbenchMessage[] => [
+    { ...message({ source: 'stand_in_activity', taskId }), id: `trigger-${id}`, turnId: id },
+    { ...message(), role: 'assistant', id, turnId: id, content: id },
+  ]
+  const cards = () =>
+    Array.from(container.querySelectorAll<HTMLElement>('[data-result]'), ({ dataset }) => [
+      dataset.result,
+      Number(dataset.previous),
+      dataset.latest === 'true',
+    ])
+  const articles = () =>
+    Array.from(container.querySelectorAll('article[data-message-id]'), node =>
+      node.getAttribute('data-message-id')
+    )
+  const first = update('draft')
+  const [prompt, response] = update('interruption')
+  const interruptions: Partial<WorkbenchMessage>[] = [
+    { content: '', runtimeStatus: 'cancelled' },
+    { content: 'connector_auth_required\nconnectorSlug=docs\nSign in to continue.' },
+  ]
+  for (const interruption of interruptions) {
+    render(list(appendHistory(first, [prompt, { ...response, ...interruption }])))
+    expect(cards()).toEqual([['draft', 0, true]])
+    expect(articles()).toEqual(['draft', 'interruption'])
+    expect(container.textContent).not.toContain('connector_auth_required')
+  }
+  const consecutive = appendHistory(first, update('revised'))
+  render(list(consecutive))
+  expect(cards()).toEqual([['revised', 1, true]])
+  const finished = appendHistory(consecutive, update('finished'))
+  // The visible result remains the same navigable message while its body changes.
+  render(list(finished, undefined, false))
+  const anchor = container.querySelector('article[data-message-id="finished"]')
+  expect(anchor?.getAttribute('data-message-role')).toBe('assistant')
+  expect(anchor?.getAttribute('data-testid')).toBe('message-assistant')
+  expect(anchor?.textContent).toContain('finished')
+  expect(articles()).toEqual(['finished'])
+  render(list(finished))
+  expect(cards()).toEqual([['finished', 2, true]])
+  expect(container.querySelector('article[data-message-id="finished"]')).toBe(anchor)
+  expect(articles()).toEqual(['finished', 'draft', 'revised'])
+  expect(anchor?.textContent).toMatch(/draft.*revised.*finished/s)
+  render(list(finished, 'draft'))
+  const match = container.querySelector('article[data-message-id="draft"]')
+  expect(match?.textContent).toContain('draft')
+  expect(match?.closest('[data-result]')).toBeNull()
+
+  const mixed = appendHistory(first, [
+    ...update('invitation', 'calendar'),
+    ...update('revised'),
+    { ...message(), id: 'prompt', turnId: 'prompt', content: '请再核对时间' },
+  ])
+  render(list(mixed))
+  expect(cards().at(-1)).toEqual(['revised', 0, true])
+  render(list(appendHistory(mixed, update('finished'))))
+  expect(cards()).toEqual([
+    ['draft', 0, false],
+    ['invitation', 0, true],
+    ['revised', 0, false],
+    ['finished', 0, true],
+  ])
+  expect(articles()).toEqual(['draft', 'invitation', 'revised', 'prompt', 'finished'])
 })
 
 it.each(['zh-CN', 'en'])(

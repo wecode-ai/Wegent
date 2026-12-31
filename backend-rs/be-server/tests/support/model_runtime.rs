@@ -8,7 +8,7 @@
 use super::{
     fixture::Fixture,
     http_e2e::require_loopback_services,
-    llm_proxy_timeouts::{HttpApp, proxy_builder, seed_models},
+    llm_proxy_timeouts::{HttpApp, advance_time, proxy_builder, seed_models},
 };
 use serde_json::json;
 use std::time::Duration;
@@ -18,7 +18,7 @@ use tokio::{
     time::timeout,
 };
 
-async fn respond(listener: &TcpListener, db: &Fixture, stream: bool) {
+async fn respond(listener: &TcpListener, db: &Fixture, stream: bool, delay: Duration) {
     let (mut socket, _) = listener.accept().await.unwrap();
     let mut input = BufReader::new(&mut socket);
     let mut headers = String::new();
@@ -44,6 +44,10 @@ async fn respond(listener: &TcpListener, db: &Fixture, stream: bool) {
         .await
         .expect("model runtime held the sole connection while waiting for headers")
         .unwrap();
+    if !delay.is_zero() {
+        // Advance only after the sole connection has been reused and before any headers.
+        advance_time(delay).await;
+    }
     let (mime, data) = if stream {
         (
             "text/event-stream",
@@ -62,6 +66,19 @@ async fn respond(listener: &TcpListener, db: &Fixture, stream: bool) {
 #[tokio::test]
 #[ignore = "requires disposable MySQL and Redis; CI runs the Responses HTTP suite"]
 async fn releases_connection_before_chat_shell_headers() {
+    verify_responses(Duration::ZERO).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable MySQL and Redis; CI runs the Responses HTTP suite"]
+async fn json_and_sse_survive_the_mysql_deadline() {
+    verify_responses(Duration::from_secs(31)).await;
+}
+
+async fn verify_responses(delay: Duration) {
+    // Both cases bind the same configured chat-shell port, even under parallel libtest.
+    static PORT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = PORT.lock().await;
     require_loopback_services();
     let upstream =
         std::env::var("CHAT_SHELL_URL").unwrap_or_else(|_| "http://localhost:8100".into());
@@ -71,14 +88,21 @@ async fn releases_connection_before_chat_shell_headers() {
     let listener = TcpListener::bind(("127.0.0.1", port.parse().unwrap()))
         .await
         .unwrap();
-    let db = Fixture::new().await;
+    let db = if delay.is_zero() {
+        Fixture::new().await
+    } else {
+        Fixture::with_query_timeout(Duration::from_secs(30)).await
+    };
     seed_models(&db.mysql, &upstream).await;
-    let app = HttpApp::start_with(db.mysql.clone(), None, Duration::from_secs(15)).await;
+    let app = HttpApp::start_with(db.mysql.clone(), None, delay + Duration::from_secs(15)).await;
     let url = url::Url::parse(&app.url)
         .unwrap()
         .join("/api/model-runtime/responses")
         .unwrap();
-    let client = brz_http::Client::builder().build().unwrap();
+    let client = brz_http::Client::builder()
+        .read_timeout(delay + Duration::from_secs(5))
+        .build()
+        .unwrap();
     let request = |name: &str, stream: bool| {
         proxy_builder(&client, url.as_str(), "headers")
             .unwrap()
@@ -87,7 +111,7 @@ async fn releases_connection_before_chat_shell_headers() {
                 "model_ref":{"type":"user","name":name,"resource_user_id":7,"namespace":"default"}})
                 .to_string(),
             )
-            .timeout(Duration::from_secs(5))
+            .timeout(delay + Duration::from_secs(5))
             .send()
     };
     tokio::select! {
@@ -95,14 +119,16 @@ async fn releases_connection_before_chat_shell_headers() {
         result = request("missing", false) => assert_eq!(result.unwrap().status().as_u16(), 404),
     }
     for stream in [false, true] {
-        let (response, ()) = timeout(Duration::from_secs(6), async {
+        let start = tokio::time::Instant::now();
+        let (response, ()) = timeout(delay + Duration::from_secs(6), async {
             tokio::join!(
                 request("slow-headers", stream),
-                respond(&listener, &db, stream)
+                respond(&listener, &db, stream, delay)
             )
         })
         .await
         .expect("expected a model request and a complete response");
+        assert!(start.elapsed() >= delay);
         let response = response.unwrap();
         assert_eq!(response.status().as_u16(), 200);
         let text = response.text().await.unwrap();

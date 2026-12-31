@@ -21,6 +21,7 @@ import {
 } from '@/features/workbench/runtimeModelSelection'
 import { WorkbenchContext } from '@/features/workbench/useWorkbench'
 import { fixedWorkspaceTabsPatch } from '@/features/workspace-tabs/fixedWorkspaceTabs'
+import { generalSettingText } from './generalSettingText'
 import { useTranslation } from '@/hooks/useTranslation'
 import { applyLanguagePreference, languagePreferenceOptions } from '@/i18n/languagePreference'
 import { keybindingFromKeyboardEvent, normalizeKeybinding } from '@/lib/keybindings'
@@ -263,15 +264,13 @@ export function GeneralSettingsPage() {
     {
       preferenceKey: 'trayUnreadEnabled',
       testId: 'general-tray-unread-toggle',
-      label: t('workbench.general_settings_tray_unread'),
-      description: t('workbench.general_settings_tray_unread_description'),
+      ...generalSettingText(t, 'general_settings_tray_unread'),
       icon: CircleDot,
     },
     {
       preferenceKey: 'trayRunningEnabled',
       testId: 'general-tray-running-toggle',
-      label: t('workbench.general_settings_tray_running'),
-      description: t('workbench.general_settings_tray_running_description'),
+      ...generalSettingText(t, 'general_settings_tray_running'),
       icon: Activity,
     },
     // The Codex quota is meaningless while the local Codex subscription is off:
@@ -281,8 +280,7 @@ export function GeneralSettingsPage() {
           {
             preferenceKey: 'trayUsageEnabled',
             testId: 'general-tray-usage-toggle',
-            label: t('workbench.general_settings_tray_usage'),
-            description: t('workbench.general_settings_tray_usage_description'),
+            ...generalSettingText(t, 'general_settings_tray_usage'),
             icon: Gauge,
           } satisfies TrayDisplayOption,
         ]
@@ -576,20 +574,17 @@ export function GeneralSettingsPage() {
           {renderSwitchRow({
             preferenceKey: 'showMainWindowOnLaunch',
             testId: 'general-show-main-window-on-launch-toggle',
-            label: t('workbench.general_settings_show_main_window_on_launch'),
-            description: t('workbench.general_settings_show_main_window_on_launch_description'),
+            ...generalSettingText(t, 'general_settings_show_main_window_on_launch'),
           })}
           {renderSwitchRow({
             preferenceKey: 'runtimeTokenMetricsEnabled',
             testId: 'general-runtime-token-metrics-toggle',
-            label: t('workbench.general_settings_runtime_token_metrics'),
-            description: t('workbench.general_settings_runtime_token_metrics_description'),
+            ...generalSettingText(t, 'general_settings_runtime_token_metrics'),
           })}
           {renderSwitchRow({
             preferenceKey: 'experimentalFeaturesEnabled',
             testId: 'general-experimental-features-toggle',
-            label: t('workbench.general_settings_experimental_features'),
-            description: t('workbench.general_settings_experimental_features_description'),
+            ...generalSettingText(t, 'general_settings_experimental_features'),
           })}
           <SettingsRow
             label={t('workbench.external_import_row_title')}
@@ -641,16 +636,12 @@ export function GeneralSettingsPage() {
           {renderSwitchRow({
             preferenceKey: 'preventSleepWhileTasksRunning',
             testId: 'general-prevent-sleep-while-tasks-running-toggle',
-            label: t('workbench.general_settings_prevent_sleep_while_tasks_running'),
-            description: t(
-              'workbench.general_settings_prevent_sleep_while_tasks_running_description'
-            ),
+            ...generalSettingText(t, 'general_settings_prevent_sleep_while_tasks_running'),
           })}
           {renderSwitchRow({
             preferenceKey: 'performanceRecordingEnabled',
             testId: 'general-performance-recording-toggle',
-            label: t('workbench.general_settings_performance_recording'),
-            description: t('workbench.general_settings_performance_recording_description'),
+            ...generalSettingText(t, 'general_settings_performance_recording'),
           })}
           <SettingsRow
             label={
@@ -717,8 +708,7 @@ export function GeneralSettingsPage() {
           {renderSwitchRow({
             preferenceKey: 'persistentModeEnabled',
             testId: 'general-persistent-mode-toggle',
-            label: t('workbench.general_settings_persistent_mode'),
-            description: t('workbench.general_settings_persistent_mode_description'),
+            ...generalSettingText(t, 'general_settings_persistent_mode'),
           })}
           <SettingsRow
             label={t('workbench.friendly_task_titles_title', '使用友好标题')}
@@ -799,8 +789,7 @@ export function GeneralSettingsPage() {
           {renderSwitchRow({
             preferenceKey: 'telemetryEnabled',
             testId: 'general-telemetry-toggle',
-            label: t('workbench.general_settings_telemetry'),
-            description: t('workbench.general_settings_telemetry_description'),
+            ...generalSettingText(t, 'general_settings_telemetry'),
           })}
           {preferences.telemetryEnabled &&
             sessionTelemetryConsent !== false &&
@@ -868,8 +857,7 @@ export function GeneralSettingsPage() {
           {renderSwitchRow({
             preferenceKey: 'systemDragEnabled',
             testId: 'general-system-drag-toggle',
-            label: t('workbench.general_settings_system_drag'),
-            description: t('workbench.general_settings_system_drag_description'),
+            ...generalSettingText(t, 'general_settings_system_drag'),
           })}
         </SettingsGroup>
       </section>
