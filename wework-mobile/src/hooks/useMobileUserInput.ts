@@ -34,7 +34,6 @@ interface MobileUserInputOptions {
   confirmIdle?: (address: RuntimeTaskAddress) => Promise<boolean>
   readTurn: (address: RuntimeTaskAddress) => {
     running: boolean
-    canGuide?: boolean
     subtaskId?: string
   }
   modelSelection: ModelSelectionConfig | null
@@ -86,16 +85,15 @@ export function useMobileUserInput(options: MobileUserInputOptions) {
           return true
         }
         const message = requestUserInputResponseText(response)
-        const { running, subtaskId, canGuide } = readTurn(address)
+        const { running, subtaskId } = readTurn(address)
         const id = Crypto.randomUUID()
         let guidance = running
         let confirmTurn: (() => void) | undefined
         try {
           if (running) {
-            const result =
-              canGuide === false ? undefined : await api.guideTask(address, message, id)
+            const result = await api.guideTask(address, message, id)
             if (!result || result.accepted === false || result.success === false) {
-              if (canGuide !== false && result?.code !== 'no_active_turn')
+              if (result?.code !== 'no_active_turn')
                 throw new Error(result?.error || '回答未被执行器接受')
               if (!(await optionsRef.current.confirmIdle?.(address)))
                 throw new Error(result?.error || '任务状态尚未确认，请重试')

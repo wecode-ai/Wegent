@@ -571,7 +571,8 @@ export function useMobileTranscript(
   const reloadTranscript = useCallback(
     function readLatest(
       address: RuntimeTaskAddress,
-      reason: 'terminal' | 'manual' | 'refresh' | 'subscribe' | 'reconnect' = 'refresh'
+      reason: 'terminal' | 'manual' | 'refresh' | 'subscribe' | 'reconnect' = 'refresh',
+      forceRefresh = false
     ): Promise<RuntimeTranscriptResponse | null> {
       const entry = entryFor(address)
       const key = runtimeTaskKey(address)
@@ -581,26 +582,33 @@ export function useMobileTranscript(
       const buffered = entry.buffered
       if (entry.pending) {
         const pending = entry.pending
-        if (reason === 'manual') pending.refreshOwner = entry.receiptOwner
-        else if (
-          !previousSegment &&
-          (!entry.recovering || reason === 'refresh' || reason === 'terminal')
-        )
+        if (reason === 'terminal') pending.terminalOwner = entry.receiptOwner
+        else if (reason === 'manual') pending.refreshOwner = entry.receiptOwner
+        else if (!previousSegment && (!entry.recovering || reason === 'refresh'))
           return pending.request
         // A pull and a reconnect behind the same read share one fresh page.
         return pending.request
           .catch(() => null)
-          .then(() => {
+          .then(page => {
+            if (reason === 'terminal' && !page) return null
             const active = currentAddress.current
+            const terminal = pending.terminalOwner === entry.receiptOwner
             const manual = pending.refreshOwner === entry.receiptOwner
             if (
               !active ||
               runtimeTaskKey(active) !== key ||
               entries.current.get(key) !== entry ||
-              (reason === 'manual' ? !manual : buffered !== entry.buffered)
+              (reason === 'terminal'
+                ? !terminal
+                : reason === 'manual'
+                  ? !manual
+                  : buffered !== entry.buffered)
             )
               return null
-            return entry.pending?.request ?? readLatest(active, manual ? 'manual' : 'refresh')
+            return (
+              entry.pending?.request ??
+              readLatest(active, terminal ? 'terminal' : manual ? 'manual' : 'refresh', manual)
+            )
           })
       }
       const recovering = entry.recovering
@@ -629,7 +637,7 @@ export function useMobileTranscript(
       const invalidCursor = entry.edges?.invalidCursor
       const target = parentReadAddress(address, entry)
       const latest =
-        reason === 'manual'
+        reason === 'manual' || forceRefresh
           ? reader.getTranscript(target, { refresh: true })
           : reader.getTranscript(target)
       const request = latest

@@ -75,20 +75,32 @@ export class RuntimeTaskLifecycleProjection {
       this.pendingSends.delete(transition.key)
   }
 
+  private readonly statusReads = new Map<string, symbol>()
+
   statusVersion(key: string) {
     return this.revisionByTask.get(key)
   }
 
-  observeStatus(key: string) {
+  observeStatus(key: string, token = Symbol()) {
     const revision = this.revisionByTask.get(key)
     const pending = this.pendingSends.has(key)
+    this.statusReads.set(key, token)
     return (running: boolean) => {
-      if (pending || this.revisionByTask.get(key) !== revision) return false
+      if (
+        this.statusReads.get(key) !== token ||
+        pending ||
+        this.revisionByTask.get(key) !== revision
+      )
+        return false
       if (!running) this.activeTurns.delete(key)
       if (this.runningByTask.get(key) === running) return false
       this.advanceRevision(key)
       return this.setRunning(key, running)
     }
+  }
+
+  finishStatus(key: string, token: symbol) {
+    if (this.statusReads.get(key) === token) this.statusReads.delete(key)
   }
 
   snapshot(): ReadonlyMap<string, boolean> {
@@ -263,6 +275,7 @@ export class RuntimeTaskLifecycleProjection {
         ((this.revisionByTask.get(key) ?? 0) > version || this.pendingSends.has(key))
       )
         continue
+      if (version !== undefined) this.statusReads.delete(key)
       if (
         version !== undefined &&
         this.runningByTask.has(key) &&

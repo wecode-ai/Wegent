@@ -81,6 +81,19 @@ describe('RuntimeTaskLifecycleProjection', () => {
     expect(lifecycle.snapshot().has(runtimeTaskKey(address))).toBe(false)
   })
 
+  it.each([true, false])(
+    'rejects reads older than accepted lists with projection=%s',
+    projected => {
+      const lifecycle = new RuntimeTaskLifecycleProjection()
+      const key = runtimeTaskKey(address)
+      if (projected) lifecycle.executorStarted(address)
+      const apply = lifecycle.observeStatus(key)
+      lifecycle.syncWork(workWithRunning(true), lifecycle.workVersion())
+      expect(apply(false)).toBe(false)
+      expect(lifecycle.snapshot().has(key)).toBe(false)
+    }
+  )
+
   it('corrects a missed completion but protects a newer turn and pending send', () => {
     const lifecycle = new RuntimeTaskLifecycleProjection()
     const key = runtimeTaskKey(address)

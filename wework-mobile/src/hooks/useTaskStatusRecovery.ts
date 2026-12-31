@@ -30,11 +30,17 @@ export function useTaskStatusRecovery(options: {
     const waiting = new Set<string>()
     const reading = new Set<string>()
     const changed = new Set<string>()
+    const trailing = new Set<string>()
+    const deferred = new Map<string, ReturnType<typeof setTimeout>>()
+    function cancelDeferred(key: string) {
+      clearTimeout(deferred.get(key))
+      deferred.delete(key)
+    }
     let priority: (() => void) | undefined
     let controller = new AbortController()
     let dirty = false
     let publication: ReturnType<typeof setTimeout> | undefined
-    async function check(key: string, silent: boolean) {
+    async function check(key: string, silent: boolean, token: symbol, applied: () => void) {
       const { signal } = controller
       const { currentAddress, connected, tasks } = latest.current
       const selected = currentAddress.current
@@ -46,7 +52,7 @@ export function useTaskStatusRecovery(options: {
         if (visible) await latest.current.refreshGranted(selected)
         return
       }
-      const apply = lifecycle.observeStatus(key)
+      const apply = lifecycle.observeStatus(key, token)
       // Bound sessions must use their authorized transcript path, never the owner lookup.
       const task = granted
         ? await api.getTranscript(address, { limit: 1 })
@@ -61,6 +67,7 @@ export function useTaskStatusRecovery(options: {
         return
       const wasRunning = lifecycle.isRunning(key, latest.current.tasks.get(key)?.task)
       if (task.running === wasRunning || !apply(task.running)) return
+      applied()
       recordMobileDiagnostic('[MobileRuntime] Task status corrected', () => ({
         running: task.running,
         visible: Boolean(visible),
@@ -82,21 +89,37 @@ export function useTaskStatusRecovery(options: {
       dirty = false
       latest.current.publish()
     }
-    function read(key: string, trailing = false, silent = false) {
+    function read(key: string, silent = false) {
+      cancelDeferred(key)
+      const repeated = trailing.delete(key)
       reading.add(key)
-      const version = lifecycle.statusVersion(key)
-      void check(key, silent)
+      let version = lifecycle.statusVersion(key)
+      const token = Symbol()
+      void check(key, silent, token, () => {
+        version = lifecycle.statusVersion(key)
+      })
         .catch(error => recordMobileDiagnosticFailure('Task status recovery failed', error))
         .finally(() => {
+          lifecycle.finishStatus(key, token)
           reading.delete(key)
           if (
             changed.delete(key) &&
-            !trailing &&
             !controller.signal.aborted &&
             version === lifecycle.statusVersion(key) &&
             lifecycle.isRunning(key, latest.current.tasks.get(key)?.task)
-          )
-            read(key, true)
+          ) {
+            trailing.add(key)
+            if (!repeated) waiting.add(key)
+            else
+              deferred.set(
+                key,
+                setTimeout(() => {
+                  deferred.delete(key)
+                  if (version === lifecycle.statusVersion(key)) schedule(key)
+                  if (!waiting.has(key)) trailing.delete(key)
+                }, 1000)
+              )
+          }
           drain()
           if (!reading.size) flush()
         })
@@ -128,7 +151,16 @@ export function useTaskStatusRecovery(options: {
     return {
       start() {
         if (controller.signal.aborted) controller = new AbortController()
+        const unsubscribe = lifecycle.subscribeRunning((key, running) => {
+          if (running === false && trailing.delete(key)) {
+            cancelDeferred(key)
+            waiting.delete(key)
+          }
+        })
         return () => {
+          unsubscribe()
+          for (const key of deferred.keys()) cancelDeferred(key)
+          trailing.clear()
           controller.abort()
           clearTimeout(publication)
           publication = undefined
@@ -141,7 +173,7 @@ export function useTaskStatusRecovery(options: {
 
       silent(key: string, resume: () => void) {
         if (reading.has(key) || waiting.has(key)) return
-        if (reading.size < 2) read(key, false, true)
+        if (reading.size < 2) read(key, true)
         else {
           priority = resume
           return true
@@ -151,6 +183,7 @@ export function useTaskStatusRecovery(options: {
         priority = undefined
       },
       notify(key: string) {
+        if (deferred.has(key)) return
         if (reading.has(key)) changed.add(key)
         else schedule(key)
       },

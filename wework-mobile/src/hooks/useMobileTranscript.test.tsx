@@ -2113,6 +2113,24 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     }
   )
 
+  it('reads the final page once behind an older in-flight page', async () => {
+    await load()
+    const pending = deferred<RuntimeTranscriptResponse>()
+    getTranscript
+      .mockClear()
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(page('final'))
+    await act(async () => {
+      const initial = state.reloadTranscript(first)
+      const one = state.reloadTranscript(first, 'terminal')
+      const two = state.reloadTranscript(first, 'terminal')
+      pending.resolve(page('partial'))
+      await Promise.all([initial, one, two])
+    })
+    expect(getTranscript).toHaveBeenCalledTimes(2)
+    expect(state.messages.at(-1)?.content).toBe('final')
+  })
+
   it('coalesces explicit refreshes per address and keeps history and the cursor on failure', async () => {
     await load()
     const pending = deferred<RuntimeTranscriptResponse>()

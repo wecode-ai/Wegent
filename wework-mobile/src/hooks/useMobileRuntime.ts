@@ -395,7 +395,6 @@ export function useMobileRuntime(
       const key = runtimeTaskKey(address)
       return {
         running: lifecycle.isRunning(key, tasksRef.current.get(key)?.task),
-        canGuide: lifecycle.canGuideTurn(key, true, tasksRef.current.get(key)?.task),
         subtaskId: lifecycle.activeSubtaskId(address),
       }
     },
@@ -691,6 +690,15 @@ export function useMobileRuntime(
   revokeFollowUp.current = revoke
   useLayoutEffect(() => cache.subscribeRevocations(revoke), [cache, revoke])
 
+  const confirmedIdle = useCallback(
+    (address: RuntimeTaskAddress) => {
+      clearStoppingTask(address)
+      onIdle(address)
+      retryCatalog(address)
+    },
+    [clearStoppingTask, onIdle, retryCatalog]
+  )
+
   const refreshAfterTurn = useCallback(
     (address: RuntimeTaskAddress) =>
       activeSubscription.current?.revoked
@@ -713,7 +721,7 @@ export function useMobileRuntime(
     currentAddress: currentAddressRef,
     connected: () => stream.getCloudConnection().connected,
     publish: publishTaskLifecycle,
-    idle: onIdle,
+    idle: confirmedIdle,
     refresh: refreshAfterTurn,
     refreshGranted: reloadTranscript,
   })
@@ -725,13 +733,7 @@ export function useMobileRuntime(
       (address: RuntimeTaskAddress) => retryCatalog(address, true),
       [retryCatalog]
     ),
-    onIdle: useCallback(
-      (address: RuntimeTaskAddress) => {
-        onIdle(address)
-        retryCatalog(address)
-      },
-      [onIdle, retryCatalog]
-    ),
+    onIdle: confirmedIdle,
     readEventScope,
     stream,
     lifecycle,
