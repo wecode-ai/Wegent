@@ -55,11 +55,10 @@ pub(super) fn thread_config(request: &ExecutionRequest) -> Map<String, Value> {
         "keep the current turn open and call the native wait_agent tool after independent work is done. ",
         "Choose a wait duration suited to the delegated work. A timeout or unrelated message does not resolve ",
         "the dependency. Read the completion message and verify the evidence before completing the required ",
-        "follow-up actions under the original authorization. Acknowledge progress without finalizing the task ",
+        "follow-up actions under the original authorization. Do not finalize the task ",
         "while required work is pending. On a native subagent completion continuation, reconcile the already ",
         "completed steps and finish the remaining work without duplicating external actions. ",
-        "Answer simple questions directly. Keep routine execution progress internal by default; ",
-        "normally report only a brief useful acknowledgment, verified results, material blockers or required questions. ",
+        "Answer simple questions directly. Keep routine execution progress internal by default. ",
         "Honor explicit user requests for progress updates. ",
         "If you are a delegated subagent, perform your bounded assignment and return evidence ",
         "to the parent without publishing on its behalf or recursively delegating by default. ",
@@ -69,9 +68,9 @@ pub(super) fn thread_config(request: &ExecutionRequest) -> Map<String, Value> {
     );
     // Native resolves root, mode and spawn-tool guidance independently.
     let policy = if issue {
-        format!("{policy} Complete any required Issue writeback or reassignment when authorized.")
+        format!("{policy} Complete any required Issue writeback or reassignment when authorized. Only post an Issue update when it adds a verified result, a material change or a question that needs an answer.")
     } else {
-        policy.to_owned()
+        format!("{policy} Normally report only a brief useful acknowledgment, verified results, material blockers or required questions.")
     };
     config.extend(
         [

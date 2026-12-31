@@ -1,6 +1,7 @@
-//! Only completed public messages from the owning Issue conversation become comments.
+//! Only final or unphased replies from the owning public Issue conversation become comments.
 use super::stand_in::settings_error;
 use super::*;
+use crate::codex_phase::{codex_phase_is_final, codex_phase_name};
 use sha2::{Digest, Sha256};
 
 use crate::runtime_work::store::issue_publications::{self, PUBLIC_REPLIES};
@@ -233,7 +234,7 @@ impl RuntimeWorkRpcHandler {
 
     #[cfg(test)]
     pub(super) fn persist_public_issue_reply(&self, task: &str, message: &CodexNotification) {
-        self.persist_public_issue_reply_for_request(task, message, None)
+        self.persist_public_issue_reply_for_request(task, message, None, &Mutex::default())
     }
 
     pub(super) fn persist_public_issue_reply_for_request(
@@ -241,18 +242,29 @@ impl RuntimeWorkRpcHandler {
         task: &str,
         message: &CodexNotification,
         request: Option<&ExecutionRequest>,
+        event_mapper: &Mutex<CodexNotificationEventMapper>,
     ) {
         let notification = codex_notification(message);
-        if notification.method != "turn/started" && notification.method != "item/completed" {
-            return;
-        }
-        let commentary = notification.method == "item/completed"
-            && notification.params["item"]["phase"] == "commentary";
+        let item = &notification.params["item"];
+        let phase = match notification.method.as_str() {
+            "turn/started" => None,
+            "item/completed" if item["type"] == "agentMessage" => {
+                // An item can carry its phase only at start. Read it before map forgets it.
+                let phase = codex_phase_name(item).or_else(|| {
+                    event_mapper
+                        .lock()
+                        .expect("thread event mapper lock should not be poisoned")
+                        .agent_message_phase(notification.params)
+                });
+                if phase.is_some() && !codex_phase_is_final(phase.as_deref()) {
+                    return;
+                }
+                phase
+            }
+            _ => return,
+        };
         let Some((true, stand_in, unprompted)) = self.store.read_task(task, |link| {
-            // Skip the outbox write and sync even on a user-triggered continuation.
-            let eligible = !(commentary
-                && is_cloud_collaboration_issue_origin(&link.runtime_handle["origin"]))
-                && is_public_issue_origin(&link.runtime_handle["origin"])
+            let eligible = is_public_issue_origin(&link.runtime_handle["origin"])
                 && !super::super::util::stored_private_discussion(&link.runtime_handle)
                 && crate::runtime_work::lifecycle::native_execution_state(link).is_none_or(
                     |state| {
@@ -320,16 +332,6 @@ impl RuntimeWorkRpcHandler {
             }
             return;
         }
-        let item = &notification.params["item"];
-        if notification.method != "item/completed"
-            || item["type"] != "agentMessage"
-            || !matches!(
-                item["phase"].as_str(),
-                None | Some("commentary" | "final_answer")
-            )
-        {
-            return;
-        }
         let Some((item_id, text)) = item["id"].as_str().zip(item["text"].as_str()) else {
             return;
         };
@@ -382,7 +384,7 @@ impl RuntimeWorkRpcHandler {
                 (text, None)
             };
             let mut public_turn = public_turn.clone();
-            if item["phase"] == "final_answer" {
+            if codex_phase_is_final(phase.as_deref()) {
                 if let Some(delivery) = request.and_then(|request| {
                     super::stand_in_issue_training::issue_delivery_at_completion(
                         link,

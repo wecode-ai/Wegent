@@ -401,6 +401,10 @@ struct ProcessTextStream {
 const PROCESS_TEXT_UPDATE_MIN_CHARS: usize = 16;
 
 impl CodexNotificationEventMapper {
+    pub(super) fn agent_message_phase(&self, params: &Value) -> Option<String> {
+        self.agent_message_phases.phase_for_item(params)
+    }
+
     pub(crate) fn observe_root_thread_id(&mut self, thread_id: &str) {
         if self.root_thread_id.is_none() && !thread_id.trim().is_empty() {
             self.root_thread_id = Some(thread_id.to_owned());
@@ -640,9 +644,7 @@ impl CodexNotificationEventMapper {
                     return;
                 }
                 let item_id = notification_item_id(notification.params);
-                let tracked_phase = self
-                    .agent_message_phases
-                    .phase_for_item(notification.params);
+                let tracked_phase = self.agent_message_phase(notification.params);
                 let item = notification
                     .params
                     .get("item")

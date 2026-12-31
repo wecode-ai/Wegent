@@ -36,15 +36,16 @@ acceptance criteria. Keep user communication, verification, and final reporting 
 primary agent. Handle simple steps directly.";
 
 pub const PUBLIC_ISSUE_MESSAGE_INSTRUCTIONS: &str = "\
-Treat your commentary and final response as public Issue comments. Write for the \
-Issue participants and use their language. Send a progress comment only when you have a \
-verified milestone, a material blocker, or a question someone needs to answer. State what \
-changed, the concrete evidence or impact, and the next action if one is needed. Keep internal \
-reasoning, routine tool activity, subagent coordination, raw logs, credentials, and private \
-discussion out of public comments. State the verified outcome and any unresolved work once. \
+Your final response is shared with Issue participants. Commentary is not automatically \
+posted to the Issue. Use the participants' language. Lead with the verified outcome, then \
+briefly state the evidence, remaining blockers and any required next action. Only post an \
+interim comment when new information matters to participants, such as a verified milestone, \
+a material blocker or a question they need to answer. Skip routine acknowledgments and \
+repeated updates. Keep reasoning, tool logs, subagent coordination, credentials and private \
+discussions out of public comments. \
 When you need to respond to a different existing comment, use list_board_item_comments to \
-find its ID and call add_board_item_comment with reply_to_comment_id. Do not repeat a \
-published reply in your commentary or final response.";
+find its ID and call add_board_item_comment with reply_to_comment_id. Do not repeat an \
+already published reply in your final response.";
 
 pub fn collaboration_member_system_prompt(current: &str) -> String {
     let current = current.trim();

@@ -524,7 +524,7 @@ fn a_failed_outbox_write_never_exposes_an_uncommitted_reply() {
         ..Default::default()
     });
     // The conflicting index directory forces a real atomic replacement failure.
-    handler.persist_public_issue_reply("issue-chat", &json!({"method":"item/completed","params":{"threadId":"parent","turnId":"turn","item":{"id":"reply","type":"agentMessage","phase":"commentary","text":"Received"}}}).into());
+    handler.persist_public_issue_reply("issue-chat", &json!({"method":"item/completed","params":{"threadId":"parent","turnId":"turn","item":{"id":"reply","type":"agentMessage","phase":"final_answer","text":"Received"}}}).into());
     assert!(handler
         .local_task_link("issue-chat")
         .unwrap()
@@ -626,15 +626,35 @@ fn public_issue_replies_are_distinct_durable_messages_not_turn_aggregates() {
             "method":"item/completed","params":{"threadId":thread,"turnId":"turn","item":{"id":id,"type":kind,"phase":phase,"text":id}}
         }))
     };
-    for id in ["Received", "Result", "Result"] {
+    let mapper = Mutex::new(CodexNotificationEventMapper::default());
+    mapper.lock().unwrap().map(
+        &None,
+        "mac",
+        "issue-chat",
+        &ExecutionRequest::default(),
+        json!({"method":"item/started","params":{"threadId":"parent","turnId":"turn",
+            "item":{"id":"Tracked","type":"agentMessage","phase":"commentary"}}}),
+    );
+    for id in ["Tracked", "Received"] {
+        handler.persist_public_issue_reply_for_request(
+            "issue-chat",
+            &json!({"method":"item/completed","params":{"threadId":"parent","turnId":"turn",
+                "item":{"id":id,"type":"agentMessage","text":id}}})
+            .into(),
+            None,
+            &mapper,
+        );
+    }
+    for _ in 0..2 {
         handler.persist_public_issue_reply(
             "issue-chat",
-            &notification(id, "parent", "agentMessage", "commentary"),
+            &notification("Result", "parent", "agentMessage", "final_answer"),
         );
     }
     for (id, thread, kind, phase) in [
         ("Child raw result", "child", "agentMessage", "final_answer"),
-        ("Tool log", "parent", "commandExecution", "commentary"),
+        ("Tool log", "parent", "commandExecution", "final_answer"),
+        ("Progress", "parent", "agentMessage", "commentary"),
         ("Reasoning", "parent", "agentMessage", "analysis"),
     ] {
         handler.persist_public_issue_reply("issue-chat", &notification(id, thread, kind, phase));

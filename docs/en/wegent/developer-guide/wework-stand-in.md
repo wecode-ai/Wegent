@@ -52,8 +52,10 @@ Durable wakeups are independent of human notifications and reuse inbox/event nod
 Transactions serialize recipient cursors using a locking current read. The Executor persists dispatch intent before advancing its cursor.
 Reconnect and restart may redeliver the same event. Execution and publication revalidate the account, device,
 project authority, role connection and original assignment or mention.
-Execution reuses stand-in chat dispatch and native subagents. Only completed public commentary/final messages from the root thread
-enter the durable outbox and become separate idempotent comments. Acknowledgment and result are not aggregated.
+Execution reuses stand-in chat dispatch and native subagents. Final replies from the public Issue's root thread enter the durable outbox
+and become separate idempotent comments. The Executor uses the phase observed at message start when completion omits it.
+Messages with no known phase retain their existing behavior. `commentary` stays in the task conversation and is never posted automatically.
+Explicit comments and assignment receipts keep their own publication flows.
 Reasoning, tools, raw child output and private conversations are never published. Comments expose no private Runtime address and
 use `comment_only` to prevent ordinary execution loops. Busy follow-up wakeups remain durably queued while the composer stays available.
 Native questions and approvals retain their existing flows.
@@ -72,7 +74,7 @@ Backend, MySQL, Executor and native subagents are real; only model responses are
 | ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
 | Mention myself for help                     | Eligible role acknowledges; no self-mention reminder or assignee change                                              | Issue conversation desktop scenario and Backend self-mention test |
 | Add information while a child works         | Comment persists immediately; the composer stays usable and history continues                                        | Real native-subagent desktop scenario                             |
-| Receive acknowledgment and conclusion       | Separate authored comments; acknowledgment is not execution completion; no child logs                                | Screenshot chain, filtering and idempotency tests                 |
+| Receive acknowledgment and conclusion       | Distinct acknowledgment and result, one published result, no automatic commentary or child logs                     | Screenshot chain, filtering and idempotency tests                 |
 | Receive a result after leaving a read Issue | Public replies advance the Issue content revision without marking the owner read; duplicates do not advance it again | Desktop closed-detail result and Backend revision tests           |
 | Reply directly to the result                | No additional mention; same role and native thread                                                                   | Desktop follow-up and Backend Reply tests                         |
 | Reassign away and back                      | Fresh assignment authority and turn, retained conversation/history                                                   | Existing assignment-recovery desktop scenario                     |
