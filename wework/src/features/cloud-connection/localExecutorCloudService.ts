@@ -68,7 +68,7 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
   let cancelled = false
   let refreshTimer: ReturnType<typeof setTimeout> | null = null
   let pluginAuthorizationTimer: ReturnType<typeof setTimeout> | null = null
-  type ConnectionUpdate = 'background' | 'recovery'
+  type ConnectionUpdate = 'setup' | 'refresh'
   let applyingConnection: ConnectionUpdate | undefined
   let recheckStatusRequested = connected
   let retryScheduled = false
@@ -157,7 +157,7 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
       // so a persistent configuration failure cannot trigger a tight loop.
       needsConnectorResync = true
       needsRuntimeConfigResync = true
-      if (!(await applyConnection('recovery'))) {
+      if (!(await applyConnection('setup'))) {
         return retryScheduled
           ? CONNECTION_STATUS_POLL_INTERVAL_MS
           : CONNECTION_STATUS_RETRY_INTERVAL_MS
@@ -173,7 +173,7 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
       : CONNECTION_STATUS_POLL_INTERVAL_MS
   })
 
-  const applyConnection = async (mode: ConnectionUpdate = 'background'): Promise<boolean> => {
+  const applyConnection = async (mode: ConnectionUpdate = 'refresh'): Promise<boolean> => {
     if (applyingConnection || retryScheduled) return false
     applyingConnection = mode
     try {
@@ -273,15 +273,15 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
     apiBaseUrl: apiBaseUrl || '',
     connected: false,
   })
-  // Startup and restart recovery already request a status read after applying
-  // the connection. Otherwise wake immediately, including during renewal.
+  // Initial setup and recovery both verify status immediately afterwards.
+  // Credential refresh may wait on the network, so keep notifications live.
   const unsubscribe = connected
     ? subscribeDshExecutorEvents(({ event }) => {
-        if (event !== 'executor.backend.status_changed') return
-        if (!recheckStatusRequested && applyingConnection !== 'recovery') void statusPoller.wake()
+        if (event === 'executor.backend.status_changed' && applyingConnection !== 'setup')
+          void statusPoller.wake()
       })
     : undefined
-  void applyConnection()
+  void applyConnection('setup')
   return {
     stop: () => {
       cancelled = true

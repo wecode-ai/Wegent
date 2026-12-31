@@ -355,6 +355,7 @@ describe('localExecutorCloudService restart recovery', () => {
       service.observe(CONNECTED_INPUT)
       await vi.advanceTimersByTimeAsync(4_000)
       expect(mocks.applyLocalExecutorCloudConnection).toHaveBeenCalledTimes(2)
+      expect(service.handleExecutorRestarted()).toBe(true)
       const notify = mocks.subscribeDshExecutorEvents.mock.calls[0][0]
       mocks.refreshLocalExecutorCloudConnectionStatus.mockResolvedValueOnce({
         configured: true,
