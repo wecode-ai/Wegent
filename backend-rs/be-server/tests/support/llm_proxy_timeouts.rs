@@ -177,6 +177,14 @@ impl HttpApp {
 
 /// Reads and validates the model request, including DB-resolved credentials/model ID.
 pub(super) async fn model_request(stream: &mut TcpStream) -> String {
+    let (head, body) = read_model_post(stream).await;
+    assert!(head.contains(&format!("authorization: bearer {PROVIDER_KEY}")));
+    assert_eq!(body["model"], "provider-model");
+    assert_eq!(body["input"], "llm-proxy-timeout-e2e");
+    head.lines().next().unwrap().to_owned()
+}
+
+pub(super) async fn read_model_post(stream: &mut TcpStream) -> (String, Value) {
     let mut bytes = Vec::new();
     loop {
         let mut buffer = [0; 4096];
@@ -197,11 +205,8 @@ pub(super) async fn model_request(stream: &mut TcpStream) -> String {
         if bytes.len() < end + 4 + length {
             continue;
         }
-        assert!(head.contains(&format!("authorization: bearer {PROVIDER_KEY}")));
-        let body: Value = serde_json::from_slice(&bytes[end + 4..end + 4 + length]).unwrap();
-        assert_eq!(body["model"], "provider-model");
-        assert_eq!(body["input"], "llm-proxy-timeout-e2e");
-        return head.lines().next().unwrap().to_owned();
+        let body = serde_json::from_slice(&bytes[end + 4..end + 4 + length]).unwrap();
+        return (head, body);
     }
 }
 
@@ -275,19 +280,27 @@ struct ProxyResult {
     completed_after: Duration,
 }
 
-/// Builds a real authenticated model request without setting a business deadline.
-pub(super) fn proxy_builder(
+pub(super) fn authenticated_post(
     http: &brz_http::Client,
     url: &str,
-    mode: &str,
 ) -> Result<brz_http::RequestBuilder> {
     let token = jsonwebtoken::encode(
         &jsonwebtoken::Header::default(),
         &json!({"sub": "llm-proxy-e2e", "exp": chrono::Utc::now().timestamp() + 300}),
         &jsonwebtoken::EncodingKey::from_secret(JWT_KEY.as_bytes()),
     )?;
-    Ok(http.post(url)?
-        .header("authorization", format!("Bearer {token}"))
+    Ok(http
+        .post(url)?
+        .header("authorization", format!("Bearer {token}")))
+}
+
+/// Builds a real authenticated model request without setting a business deadline.
+pub(super) fn proxy_builder(
+    http: &brz_http::Client,
+    url: &str,
+    mode: &str,
+) -> Result<brz_http::RequestBuilder> {
+    Ok(authenticated_post(http, url)?
         .header("x-wegent-model-type", "user")
         .header("x-wegent-model-namespace", "default")
         .header("x-wegent-model-user-id", "7")
