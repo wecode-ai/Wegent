@@ -511,10 +511,7 @@ export function createWorkbenchPaneSessionSource(
   let transcriptSnapshot = { messages: snapshot.messages, turns: snapshot.turns }
   let displaySnapshot = transcriptSnapshot
   let terminalMessages = snapshot.messages
-  function canReuseDisplayCheck(next: typeof transcriptSnapshot) {
-    // Only the exact text append validated at the display deadline can be reused.
-    // Tool output and authorization objects can change without a new snapshot.
-    if (next !== displaySnapshot) return false
+  function hasPlainTextTails(next: typeof transcriptSnapshot) {
     const before = transcriptSnapshot.messages.at(-1)
     const after = next.messages.at(-1)
     return (
@@ -525,6 +522,10 @@ export function createWorkbenchPaneSessionSource(
       !before?.connectorAuth &&
       !after?.connectorAuth
     )
+  }
+  function canReuseDisplayCheck(next: typeof transcriptSnapshot) {
+    // Tool output and authorization objects can change without a new snapshot.
+    return next === displaySnapshot && hasPlainTextTails(next)
   }
   const transcript: PaneTranscript = {
     getSnapshot: () => transcriptSnapshot,
@@ -540,7 +541,7 @@ export function createWorkbenchPaneSessionSource(
         if (
           next &&
           !canReuseDisplayCheck(next) &&
-          isTranscriptOnlyStreamingUpdate(transcriptSnapshot, next, true)
+          isTranscriptOnlyStreamingUpdate(transcriptSnapshot, next, 'deadline')
         )
           displaySnapshot = next
       }
@@ -650,13 +651,18 @@ export function createWorkbenchPaneSessionSource(
         const transcriptChanged =
           messages !== transcriptSnapshot.messages || turns !== transcriptSnapshot.turns
         const nextTranscript = transcriptChanged ? { messages, turns } : transcriptSnapshot
+        // A task notification may read a queued append before the stream timer.
+        // Preserve immediate delivery without invalidating the pane or the terminal view.
         const textOnly =
           separateTranscript &&
           transcriptChanged &&
-          streaming &&
+          (streaming || hasPlainTextTails(nextTranscript)) &&
           (streamingTranscript?.messages !== messages || streamingTranscript.turns !== turns) &&
-          isTranscriptOnlyStreamingUpdate(transcriptSnapshot, nextTranscript)
-        // A later notification must not replay a delta already published to the transcript.
+          isTranscriptOnlyStreamingUpdate(
+            transcriptSnapshot,
+            nextTranscript,
+            streaming ? 'stream' : 'notification'
+          )
         const transcriptOnly =
           separateTranscript &&
           (!transcriptChanged ||
@@ -699,7 +705,8 @@ export function createWorkbenchPaneSessionSource(
         if (isActive()) diagnostics.observe(current)
         if (paneChanged) for (const listener of listeners) listener()
         if (taskChanged) for (const listener of taskSummaryListeners) listener()
-        if (transcriptChanged) for (const listener of transcriptListeners) listener(textOnly)
+        if (transcriptChanged)
+          for (const listener of transcriptListeners) listener(streaming && textOnly)
         streaming = false
       } while (publishAgain)
     } finally {

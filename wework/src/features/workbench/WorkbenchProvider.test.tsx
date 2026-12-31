@@ -159,9 +159,13 @@ import {
   getRuntimeConversationQueuePaused,
   getRuntimeConversationTurns,
   isRuntimeConversationArchived,
+  runtimeConversationKey,
   setRuntimeConversationGoal,
 } from './runtimeConversationCache'
-import { cacheRuntimeConversationTurns } from './runtimeConversationCacheStore'
+import {
+  cacheRuntimeConversationTurns,
+  notifyRuntimeConversation,
+} from './runtimeConversationCacheStore'
 import { resetRuntimeConversationQueueControllersForTests } from './runtimeConversationQueueController'
 import {
   RuntimeTaskLifecycleStore,
@@ -14283,20 +14287,21 @@ describe('WorkbenchProvider runtime tasks', () => {
   test('displays pending foreground text before notifying subscribers once at cache publication', async () => {
     const address = runtimeTaskAddress()
     const runtimeWorkApi = createRuntimeWorkApiMock()
-    let transcript!: ReturnType<typeof useWorkbenchPaneSession>['transcript']
+    let pane!: ReturnType<typeof useWorkbenchPaneSession>
     function Probe() {
       const session = useWorkbenchPaneSession({
         currentRuntimeTask: address,
         separateTranscript: true,
       })
       useLayoutEffect(() => {
-        transcript = session.transcript
-      }, [session.transcript])
+        pane = session
+      }, [session])
       return null
     }
     renderWorkbench(<Probe />, createWorkbenchServices({ runtimeWorkApi }))
     await waitFor(() => expect(runtimeWorkApi.getRuntimeTranscript).toHaveBeenCalled())
     const subtaskId = 'foreground-turn'
+    const { transcript } = pane
     const append = (content: string) =>
       applyRuntimeConversationAction(address, {
         type: 'assistant_chunk',
@@ -14329,6 +14334,18 @@ describe('WorkbenchProvider runtime tasks', () => {
         vi.advanceTimersByTime(100)
       })
       expect(published).toEqual(['First second'])
+      // A task notification can arrive before the next text batch is due.
+      const before = pane
+      const terminal = transcript.getTerminalMessages()
+      act(() => {
+        append(' third')
+        notifyRuntimeConversation(runtimeConversationKey(address))
+        expect(published).toEqual(['First second', 'First second third'])
+        vi.advanceTimersByTime(100)
+      })
+      expect(published).toEqual(['First second', 'First second third'])
+      expect(pane === before).toBe(true)
+      expect(transcript.getTerminalMessages()).toBe(terminal)
       unsubscribe()
     } finally {
       vi.useRealTimers()
