@@ -32,6 +32,9 @@ outputs:
   executor-bin:
     description: Shared macOS build result.
     value: ${{ steps.configure.outputs.executor-bin }}
+  fork-executor-key:
+    description: Optimized Executor handoff within one fork PR.
+    value: ${{ steps.fork-executor.outputs.key }}
   executor-built:
     description: Whether this build compiled the Executor.
     value: ${{ steps.missing-runtimes.outputs.executor }}
@@ -184,6 +187,19 @@ runs:
             "$BACKEND_SOURCE_REF" \
             "$BACKEND_HEAD_REF"
         fi
+
+    - name: Reuse a verified Executor from this fork PR
+      id: fork-executor
+      if: >-
+        steps.macos-build.outputs.cache-hit != 'true' &&
+        steps.macos-source.outputs.executor-opt-level == '1' &&
+        github.repository == 'wecode-ai/Wegent' && github.event_name == 'pull_request' &&
+        github.event.pull_request.head.repo.fork && inputs.publish == 'false' && inputs.save-cache == 'false'
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+        EXECUTOR_SOURCE_DIGEST: ${{ steps.macos-source.outputs.executor }}
+      run: node .github/scripts/restore-macos-ci-build.mjs --fork-executor "$HOME/.cache/wegent/wework-macos-e2e-runtimes/wegent-executor"
 
     - name: Check which native runtimes need compilation
       if: steps.macos-build.outputs.cache-hit != 'true'

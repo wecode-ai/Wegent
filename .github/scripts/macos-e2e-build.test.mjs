@@ -1,5 +1,8 @@
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import assert from 'node:assert/strict'
 import {
+  statSync,
   copyFileSync,
   mkdirSync,
   mkdtempSync,
@@ -24,6 +27,8 @@ import {
   publishVerifiedBuild,
 } from './verified-build-oci.mjs'
 import {
+  forkExecutorKey,
+  restoreForkExecutor,
   restoreMacosBuildFromCi,
   restorePreviousForkBuild,
   validateMacosBuildProducer,
@@ -495,4 +500,92 @@ test('promotion requires the exact successful Inspector, archive and upload prod
     ),
   )
   assert.equal(downloads, 1)
+})
+
+test('a fork can reuse only its own verified ancestor Executor with matching inputs', async (t) => {
+  const { root } = fixture(t)
+  const { run, job } = producer()
+  const head = {
+    repo: { id: 42, fork: true },
+    ref: 'fix/example',
+    sha: 'c'.repeat(40),
+  }
+  const event = {
+    repository: { id: 11, full_name: identity.repository },
+    pull_request: { number: 7, head, base: { repo: { id: 11 } } },
+  }
+  Object.assign(run, {
+    head_repository: head.repo,
+    head_branch: head.ref,
+    run_attempt: 1,
+  })
+  job.steps = [
+    'Prepare shared macOS desktop E2E build',
+    'Enforce renderer performance budgets',
+    'Enforce Executor performance budgets',
+    'Upload verified fork macOS Executor',
+  ].map((name) => ({ name, conclusion: 'success' }))
+  const archive = join(root, 'build.zip')
+  writeFileSync(join(root, 'wegent-executor'), 'compiled binary')
+  execFileSync('zip', ['-q', archive, 'wegent-executor'], { cwd: root })
+  const artifact = {
+    name: forkExecutorKey(7, sourceKey),
+    id: 23,
+    expired: false,
+    digest:
+      'sha256:' +
+      createHash('sha256').update(readFileSync(archive)).digest('hex'),
+    workflow_run: {
+      id: run.id,
+      head_sha: run.head_sha,
+      head_branch: head.ref,
+      repository_id: 11,
+      head_repository_id: 42,
+    },
+  }
+  const destination = join(root, 'restored', 'wegent-executor')
+  const comparison = { status: 'ahead' }
+  const restore = (key = sourceKey) =>
+    restoreForkExecutor(event, key, destination, {
+      json: async (path) => {
+        if (path.startsWith('actions/artifacts?'))
+          return { artifacts: [artifact] }
+        if (path === 'actions/runs/123') return run
+        if (path === 'actions/runs/123/jobs?per_page=100')
+          return { jobs: [job] }
+        assert.equal(path, `compare/${run.head_sha}...${head.sha}?per_page=1`)
+        return comparison
+      },
+      download: async (id, file) => {
+        assert.equal(id, 23)
+        copyFileSync(archive, file)
+      },
+    })
+  assert.equal(await restore('d'.repeat(64)), false)
+  for (const [obj, field, value] of [
+    [event.pull_request, 'number', 8],
+    [artifact.workflow_run, 'head_repository_id', 43],
+    [artifact.workflow_run, 'head_branch', 'other'],
+    [artifact, 'expired', true],
+    [run, 'run_attempt', 2],
+    [job, 'conclusion', 'failure'],
+    [comparison, 'status', 'diverged'],
+  ]) {
+    const original = obj[field]
+    obj[field] = value
+    assert.equal(await restore(), false)
+    obj[field] = original
+  }
+  job.steps[1].conclusion = 'skipped'
+  await assert.rejects(restore(), /renderer performance/)
+  job.steps[1].conclusion = 'success'
+  const digest = artifact.digest
+  artifact.digest = 'sha256:' + '0'.repeat(64)
+  await assert.rejects(restore(), /digest mismatch/)
+  assert.deepEqual(readdirSync(join(root, 'restored')), [])
+  artifact.digest = digest
+  run.conclusion = 'failure'
+  assert.equal(await restore(), true)
+  assert.equal(readFileSync(destination, 'utf8'), 'compiled binary')
+  assert.ok(statSync(destination).mode & 0o100)
 })

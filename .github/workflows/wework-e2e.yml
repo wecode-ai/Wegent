@@ -1710,6 +1710,22 @@ jobs:
           WEWORK_E2E_BACKGROUND_WINDOW: "0"
         run: node wework/e2e/desktop/run-checkpoints.mjs --segment codex-native-catalog
 
+      # Ordinary forks cannot publish to GHCR or write shared Actions caches.
+      - name: Upload verified fork macOS Executor
+        if: >-
+          github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork &&
+          env.MACOS_COMPLETE_BUILD == 'false' && steps.renderer-profile.outcome == 'success' &&
+          steps.macos-build.outputs.fork-executor-key != '' &&
+          steps.macos-build.outputs.executor-built == 'true' && steps.macos-build.outputs.executor-opt-level == '1'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ steps.macos-build.outputs.fork-executor-key }}
+          path: ~/.cache/wegent/wework-macos-e2e-runtimes/wegent-executor
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 1
+
       - name: Publish verified PR macOS Executor runtime
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && steps.macos-build.outputs.cache-hit != 'true' && (env.MACOS_COMPLETE_BUILD == 'true' || steps.macos-build.outputs.executor-built == 'true')
         env:
