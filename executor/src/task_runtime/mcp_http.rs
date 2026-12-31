@@ -733,7 +733,7 @@ fn header_text(headers: &HeaderMap, name: &str) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
-fn json_rpc_response(value: super::mcp::McpResponse, session_id: &str) -> Response {
+fn json_rpc_response(value: crate::mcp_response::McpResponse, session_id: &str) -> Response {
     let mut response = Json(value).into_response();
     response
         .headers_mut()

@@ -99,6 +99,8 @@ class FakeExecutor implements ManagedExecutorHandle {
 
   async invalidatePortableAccount(): Promise<void> {}
 
+  async setAwayMode(): Promise<void> {}
+
   async readScopedPortableFeed(): Promise<never> {
     throw new Error('Owner history feed is not implemented by the fixture')
   }
@@ -533,6 +535,11 @@ describe('DesktopRuntime lifecycle generation', () => {
     const home = join(root, 'home')
     const events: string[] = []
     const lockRelease = vi.fn().mockResolvedValue(undefined)
+    // The synthetic Home has no writer. Keep lifecycle ordering independent
+    // of machine-wide process scans while checking the exact guarded path.
+    const assertRuntimeWorkHomeIdle = vi.fn(async (path: string) => {
+      expect(path).toBe(home)
+    })
     const acquireRuntimeWorkMigrationLock = vi.fn().mockResolvedValue({
       assertHeld: () => {},
       release: lockRelease,
@@ -555,7 +562,12 @@ describe('DesktopRuntime lifecycle generation', () => {
           WEGENT_EXECUTOR_HOME: home,
           WEWORK_EXECUTOR_PATH: join(root, 'wegent-executor'),
         },
-        { createExecutor, migrateRuntimeWorkStorage, acquireRuntimeWorkMigrationLock }
+        {
+          createExecutor,
+          migrateRuntimeWorkStorage,
+          acquireRuntimeWorkMigrationLock,
+          assertRuntimeWorkHomeIdle,
+        }
       )
       await runtime.start()
       expect(events).toEqual([
@@ -581,6 +593,7 @@ describe('DesktopRuntime lifecycle generation', () => {
             createExecutor,
             migrateRuntimeWorkStorage: failingMigrate,
             acquireRuntimeWorkMigrationLock,
+            assertRuntimeWorkHomeIdle,
           }
         )
         await fallbackRuntime.start()
@@ -605,6 +618,7 @@ describe('DesktopRuntime lifecycle generation', () => {
         {
           createExecutor,
           acquireRuntimeWorkMigrationLock,
+          assertRuntimeWorkHomeIdle,
           migrateRuntimeWorkStorage: async (_executor, _executorHome, signal) => {
             migrationEntered.resolve()
             signal?.addEventListener('abort', () => {
@@ -616,6 +630,7 @@ describe('DesktopRuntime lifecycle generation', () => {
       )
       const starting = abortableRuntime.start()
       await migrationEntered.promise
+      expect(assertRuntimeWorkHomeIdle).toHaveBeenCalledTimes(3)
       let stopResolved = false
       const stopping = abortableRuntime.stop().then(() => {
         stopResolved = true

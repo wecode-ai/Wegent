@@ -157,7 +157,7 @@ export function IssueQuestions(props: Props) {
                       {open ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
                     </Button>
                     {open && props.renderAssignment && !('coordination' in request) && (
-                      <div className="shrink-0 px-4 pt-3">{props.renderAssignment(request)}</div>
+                      <div className="shrink-0 px-4 pt-4">{props.renderAssignment(request)}</div>
                     )}
                     <QuestionBody
                       key={String(request.recipient_user_id)}
@@ -250,7 +250,7 @@ function QuestionBody({
   }
 
   const fields = (
-    <div className="min-h-16 space-y-3 overflow-y-auto px-4 py-1">
+    <div className="min-h-16 space-y-3 overflow-y-auto p-4">
       {questions.map(({ id, question, options }, i) => {
         const selected = new Set(choices[id])
         const raw = request.questions?.[i]
@@ -262,7 +262,7 @@ function QuestionBody({
             className="min-w-0 space-y-2"
             data-testid={`request-user-input-question-${id}`}
           >
-            <legend className="mb-2 max-h-48 w-full overflow-y-auto whitespace-pre-wrap font-medium">
+            <legend className="mb-2 w-full whitespace-pre-wrap font-medium">
               {question}{' '}
               {multiple && <span className="text-xs text-text-secondary">{t.multiple}</span>}
             </legend>
@@ -330,7 +330,7 @@ function QuestionBody({
                 >
                   {t.context}
                 </CollapsibleTrigger>
-                <CollapsiblePanel className="max-h-64 overflow-y-auto whitespace-pre-wrap py-2">
+                <CollapsiblePanel className="whitespace-pre-wrap py-2">
                   {raw.question_context}
                 </CollapsiblePanel>
               </CollapsibleRoot>
@@ -354,43 +354,39 @@ function QuestionBody({
       })}
     </div>
   )
-
   return (
     <div
       data-testid="request-user-input-card"
-      className="flex min-h-0 flex-col py-3 [overflow-wrap:anywhere]"
+      className="flex min-h-0 flex-col [overflow-wrap:anywhere]"
     >
       {fields}
-      <div className="shrink-0 space-y-2 px-4 pt-2">
-        {error && (
-          <p role="alert" className="text-error">
-            {error}
-          </p>
-        )}
-        <p role="status" className="text-xs text-text-secondary">
-          {request.delivery_error ? t[request.delivery_error] : waiting ? t.waiting : null}
+      {error && (
+        <p role="alert" className="shrink-0 px-4 pb-3 text-error">
+          {error}
         </p>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <Button
-            type="button"
-            size="sm"
-            variant="link"
-            onClick={() => onLocate(request)}
-            data-testid={`issue-question-locate-${request.id}`}
-          >
-            {t.locate}
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            className="disabled:pointer-events-auto disabled:cursor-not-allowed"
-            disabled={locked || answers.some(answer => !answer)}
-            data-testid="request-user-input-submit-button"
-            onClick={() => void submit()}
-          >
-            {sending ? t.sending : t.send}
-          </Button>
-        </div>
+      )}
+      <p role="status" className="shrink-0 px-4 pb-3 text-xs text-text-secondary empty:pb-0">
+        {request.delivery_error ? t[request.delivery_error] : waiting ? t.waiting : null}
+      </p>
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-4 pb-4">
+        <Button
+          type="button"
+          size="sm"
+          variant="link"
+          onClick={() => onLocate(request)}
+          data-testid={`issue-question-locate-${request.id}`}
+        >
+          {t.locate}
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          disabled={locked || answers.some(answer => !answer)}
+          data-testid="request-user-input-submit-button"
+          onClick={() => void submit()}
+        >
+          {sending ? t.sending : t.send}
+        </Button>
       </div>
     </div>
   )

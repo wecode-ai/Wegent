@@ -10,6 +10,7 @@ import { useWorkspaceTabs } from '@/features/workspace-tabs/workspaceTabsContext
 import { StatusBarVisibleContext } from './sidebarToolContext'
 import { STATUS_BAR_BUTTON_CLASS } from './paneHeaderStyles'
 import { WorkbenchConnectionStatus } from './WorkbenchConnectionStatus'
+import { WorkbenchAwayMode } from './WorkbenchAwayMode'
 import { WorkbenchQuotaStatus } from './WorkbenchQuotaStatus'
 import { ActivateQuotaContext, QuotaContext, useQuotaResources } from './workbenchQuotas'
 import { WorkspaceSidebarAccount } from './DesktopSidebarAccount'
@@ -77,6 +78,7 @@ const WorkbenchStatusBar = memo(function WorkbenchStatusBar() {
       />
       <WorkbenchConnectionStatus />
       <WorkbenchQuotaStatus />
+      <WorkbenchAwayMode />
       <div data-testid="titlebar-notifications" className="flex shrink-0 items-center">
         <NotificationCenter />
       </div>

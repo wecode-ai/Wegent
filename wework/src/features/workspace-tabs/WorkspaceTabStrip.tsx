@@ -288,7 +288,7 @@ export const WorkspaceTabStrip = memo(function WorkspaceTabStrip({
   const [cloudConnectionOpen, setCloudConnectionOpen] = useState(false)
   const openCloudConnection = useCallback(() => setCloudConnectionOpen(true), [])
   const agentAvailable = Boolean(cloud.isConnected && cloud.webUrl)
-  const assignmentCount = useContext(AssignmentCountContext)
+  const assignmentCount = useContext(AssignmentCountContext)?.count ?? null
   const issueAssignmentCount = unified ? null : assignmentCount
   const workspace = useWorkspaceTabs()
   const { display, selectTab, closeTab, restoreClosedTab, moveTab } = workspace

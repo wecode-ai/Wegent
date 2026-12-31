@@ -928,17 +928,14 @@ export async function createDesktopScenario({
         uiTimeoutMs
       )
       const assignmentEvent = `[data-testid="${assignmentEventId}"]`
-      const assignmentCard = `[data-testid^="cloud-task-activity-card-"]:has(> [data-activity-sequence] > ${assignmentEvent})`
-      await control.command('scrollIntoView', scoped(`${assignmentEvent} time`))
-      await control.command(
-        'waitFor',
-        scoped(
-          `${assignmentCard}:not(:has(> .task-detail-thread-actions > time)) > [data-activity-sequence] > ${assignmentEvent} time`
-        ),
-        {
-          visible: true,
-          timeoutMs: uiTimeoutMs,
-        }
+      const assignmentCard = scoped(`[data-testid^="cloud-task-activity-card-"]:has(${assignmentEvent})`)
+      const assignmentTime = scoped(`${assignmentEvent}[data-activity-sequence] time[datetime]`)
+      await control.command('scrollIntoView', assignmentTime)
+      await control.command('waitFor', assignmentTime, { visible: true })
+      assert.equal(
+        Number(await control.command('getElementCount', `${assignmentCard} time`)),
+        1,
+        'The assignment timestamp must appear once, on the event itself'
       )
       const assignedIssue = await request(`/api/v1/loop-items/${rootIssue.id}`)
       const assignment = assignedIssue.assignment_history.find(

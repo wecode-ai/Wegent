@@ -316,8 +316,8 @@ async function performDshExecutorRequest<T>(
   return body.result
 }
 
-function isCancellableRuntimeRead(method: string): boolean {
-  return method === 'runtime.tasks.transcript'
+export function isCancellableRuntimeRead(method: string): boolean {
+  return method === 'runtime.tasks.transcript' || method === 'todos.get'
 }
 
 function connectionError(error: unknown): unknown {

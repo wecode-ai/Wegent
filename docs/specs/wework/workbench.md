@@ -82,24 +82,22 @@ Both panes start at the top edge of the main window. Preserve the reader’s pos
 - Command-click on macOS or Ctrl-click on Windows and Linux opens a sidebar
   destination or Issue in a separate top tab. Preserve the source page and reuse
   another independent tab for the same route. Pending rows open their source.
-  The same destinations offer Open in new tab and Open in new window on
-  right-click. Keep existing row actions and distinguish moving a tab from
-  opening a separate copy in another window.
+  Right-clicking individual rows offers Open in new tab and Open in new window.
+  Keep existing row actions and distinguish moving a tab from opening a
+  separate copy in another window.
   Keep nested actions, disclosure controls and ordinary clicks independent.
 - Switching sidebar views restores each view’s last selected page without
-  adding a top tab. In Task, Assistants and Collaboration, More tools →
-  Open in new tab opens the current page separately. Select its top tab
-  to return to that page.
+  adding a top tab.
 - 打开右栏时，标题区与正文的分隔线随栏宽同步移动。协作单页模式将「我的工作」和右侧「助理」放进各自顶栏，避免重复显示页面名称。
 - 侧栏列表延伸到状态栏。状态栏左侧依次放置「登录 Wegent」、「插件」、设备数和设置齿轮。点击齿轮直接进入设置。登录后在原登录位置显示当前用户名。点击用户名、登录旁的下拉箭头或本地用户图标可打开「账户与设置」菜单。只有本机时，从该菜单打开「我的设备」。注册其他电脑、远程或云端设备后，点击云朵打开设备列表。数字统计除本机外在线的设备，含忙碌设备，全部离线时显示 0。
 - Keep each open side panel aligned with its header through resizes. The sidebar list extends to the status bar. On the left, show Sign in to Wegent, Plugins, the device count and the settings gear. After sign-in, replace the sign-in action with the current account name. The gear opens Settings directly. Open the account menu from the username, the arrow beside Sign in or the local user icon. Keep My devices in that menu when only this computer is registered. Otherwise the cloud icon opens the list and shows the online count for other devices, including busy ones. Show zero when all are offline. Pinned tools stay available in More tools.
-- 四个视图共用窗口栏下方的标题行。左侧依次显示 WeWork 和「工作台」，右侧依次是放大镜和「…」（更多工具）。任务、助理和待处理视图搜索会话，协作视图查找事项。菜单内容随视图切换。
+- 四个视图共用窗口栏下方的标题行。左侧依次显示 WeWork 和「工作台」，右侧依次是放大镜和「…」（更多工具）。任务、助理和待办视图搜索会话，协作视图查找事项。菜单内容随视图切换。
 - 主窗口的「工作台」在窄侧栏保留文字。收起或隐藏侧栏时，入口移至左上角侧栏开关旁。菜单只列本机已添加的自定义工作台。空列表显示提示。长列表单独滚动，分隔线下方固定显示「管理工作台」，点击进入「应用 → 智能工作台 → 市场」。
-- 标题下方依次为任务、助理、协作、待处理四个标签。底线贯穿整栏，选中标签加下划线。常规窗口中，标签栏下方留 8px，主操作行高 32px，与列表首行的中心相距 32px。「新建任务」右侧的任务视图分体按钮沿用侧栏样式，三条横线表示优先级筛选。左侧图标执行当前操作，右侧箭头打开菜单。协作主操作行显示「新建事项」。助理视图的「交办工作」在标题行的「更多工具」中。新建或交办时在右侧填写。待处理入口旁的数字只统计仍需处理的工作。直接切换标签即可离开待处理。
-- 左侧四个主视图各自恢复上次选中的页面，切换时不增加顶栏标签。任务、助理和协作的「更多工具 → 在新标签页中打开」将当前页面单独打开，之后从顶栏标签返回。
+- 标题下方依次为任务、助理、协作、待办四个标签。底线贯穿整栏。选中标签的下划线与可见文字左右对齐，计数徽标和红点不计入宽度。常规窗口中，标签栏下方留 8px，主操作行高 32px，与列表首行的中心相距 32px。「新建任务」右侧的任务视图分体按钮沿用侧栏样式，三条横线表示优先级筛选。左侧图标执行当前操作，右侧箭头打开菜单。协作主操作行显示「新建事项」。助理视图的「交办工作」在标题行的「更多工具」中。新建或交办时在右侧填写。直接切换标签即可离开待办。
+- 左侧四个主视图各自恢复上次选中的页面，切换时不增加顶栏标签。按住 ⌘（Windows、Linux 用 Ctrl）点击侧栏标签可在新标签页中打开该视图。
 - 侧栏标签和助理列表共用灰色数字角标，仅在数量大于 0 时显示。协作仅有部分数据且已知数量大于 0 时显示 `n+`。任务和助理未读数超过 99 时显示 `99+`，读屏保留完整未读数。
 - 「任务」和折叠项目按设备和任务 ID 统计侧栏未读任务，遵循项目及离线设备的显示设置。折叠和「显示更多」不影响计数。「按优先级筛选」可查看全部未读任务。
-- 右键点击「任务」或「助理」标签可选择「全部已读」，当前标签也可从「更多工具」操作。只标记该标签角标统计的内容，不切换页面，不处理待办。没有未读时禁用。
+- 四个侧栏标签的右键菜单只显示「全部已读」，没有未读时禁用。只清除该标签统计的未读，保持当前页面和其他标签的计数。「协作」和「待办」在本机按账号分别记录已读状态，清零后只统计新增指派或新增待办。事项分配、待处理列表及其总数、审批状态均保持不变。
 - 切换视图时下划线移到新标签，原页面在 150ms 内淡出。启用减少动态效果时直接切换。
 - 在「个人助理」标题行右侧、「+」前放小号文字按钮「已安排」。点击后在同一列表管理独立安排和可见的个人助理日程，不新增侧栏行或第二排标签。切回对话后保留草稿。
 - 助理更换设备后，已安排列表仍显示当前账号可访问、来源可核实的原设备日程，并在助理名旁标明设备。查看历史、暂停、修改和删除都使用日程所在设备。新建日程仍使用助理当前绑定的设备。
@@ -116,7 +114,8 @@ Both panes start at the top edge of the main window. Preserve the reader’s pos
   Show a hint when empty. Scroll only the list. Keep Manage workbenches below
   a divider at the bottom. It opens Applications → Smart apps → Marketplace.
 - Below the title, place Task, Assistants, Collaboration and Pending in a single
-  32px tab strip. Use a full-width bottom border and underline the selected tab.
+  32px tab strip. Use a full-width bottom border. Align the selection underline
+  with both edges of the visible label text, excluding count badges and dots.
   In wider windows, leave 8px between the tabs and the 32px action row.
   Keep the first two row centers 32px apart. Place Task views to the right
   of New task. Show New issue in Collaboration.
@@ -130,7 +129,7 @@ Both panes start at the top edge of the main window. Preserve the reader’s pos
   is available, show `n+` for a positive subtotal. For tasks and assistants, display
   `99+` above 99 and keep the full count accessible to screen readers.
 - Count unread sidebar tasks once per device and task ID in Task and on collapsed projects. Apply project and offline device visibility settings before counting. Folding and Show more leave counts unchanged. Filter by priority exposes every counted task.
-- Offer Mark all read in the Task and Assistants tab context menus and in More tools for the selected tab. Acknowledge only the items counted by that tab, keep the current page and pending work intact, and disable the command when the count is zero.
+- Each of the four sidebar tab context menus offers only Mark all read. Disable it at zero. Acknowledge only items counted by that tab and preserve the current page and other tab counts. Store read state for Collaboration and Pending separately per account on this device. After clearing, count only new assignments or new pending items. Preserve assignments, the pending list and its total, and approval status.
 - Move the underline to the selected tab and fade out the previous view over
   150ms. Switch immediately when reduced motion is enabled.
 - Place Scheduled as a small text button just before + in the Personal
@@ -420,16 +419,22 @@ flowchart TD
 
 ## Notification inbox and unread count
 
-完整桌面工作台的状态栏固定在窗口底部。云端或本机服务需要关注时才显示提示。中间留空，右侧依次显示模型额度、铃铛与反馈问题。工作台就绪后自动显示各模型或共享额度组的剩余百分比和云端余额。短条表示该组各周期中最低的剩余百分比。空间不足时先隐藏短条，仍放不下时保留额度图标。点击可查看所有额度和重置时间，也可手动刷新。
+完整桌面工作台的状态栏固定在窗口底部。云端或本机服务需要关注时才显示提示。中间留空，右侧依次显示模型额度、离开模式、铃铛与反馈问题。工作台就绪后自动显示各模型或共享额度组的剩余百分比和云端余额。短条表示该组各周期中最低的剩余百分比。空间不足时先隐藏短条，仍放不下时保留额度图标。点击可查看所有额度和重置时间，也可手动刷新。
+咖啡杯上的勾选标记表示离开模式已开启。本机所有窗口共享此状态，最小化到托盘时保持，退出应用时关闭。开启期间独立阻止空闲休眠，本机后续模型请求暂停向用户提问，保留已有问题和原有审批要求。
 切换页面时保留同一组入口，通知面板在铃铛上方打开。精简会话窗口进入完整版后才显示状态栏。
 
 The full desktop workspace shows cloud and local service warnings when action is
-needed. Keep the middle clear. Model quota, the bell and feedback stay on the
+needed. Keep the middle clear. Model quota, Away mode, the bell and feedback stay on the
 right across pages. Once ready, the workspace shows the cloud balance and
 remaining percentages by model or shared group. Each bar shows the lowest
 remaining percentage across the group's periods. Hide bars first as space
 narrows, then show only a quota icon. Open it for the full list, reset
 times and manual refresh.
+A checkmark on the coffee cup indicates Away mode. All windows on this computer
+share the mode. It stays on in the tray and turns off when the app quits.
+While active, it prevents idle system sleep independently of task activity and
+suppresses user questions on subsequent local model requests. Preserve pending
+questions and all approval requirements.
 The inbox opens above the bell. A focused conversation gains the status bar
 when expanded to the full workspace.
 
@@ -439,10 +444,10 @@ that sum. It does not count tray-menu rows. A tray preference may hide the
 unread-task section in the tray, but must never change the bell or Dock total.
 
 The bell links to the singleton **Needs your input** workspace tab. The bell's
-shortcut counts pending requests, including approvals. The tab's Pending count
-also includes project Issues awaiting action. Keep both counts independent of
-unread notifications. Reading or dismissing a notification never answers a
-question or grants approval.
+shortcut counts pending requests, including approvals. The total above the
+Pending list also includes project Issues awaiting action. Keep both counts
+independent of unread notifications. Reading or dismissing a notification never
+answers a question or grants approval.
 
 In-app reminders, the tab and the original conversation share request identity
 and response state. Reuse the inline reply control for eligible questions.

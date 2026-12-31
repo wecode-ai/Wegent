@@ -27,6 +27,17 @@ export class ImageError extends Error {
   }
 }
 
+export function imageErrorDetails(error, fallback) {
+  if (error instanceof ImageError) {
+    const { code, message, field, reason } = error
+    return { code, message, field, reason }
+  }
+  return fallback ?? {
+    code: 'configuration_error',
+    message: 'Check local image plugin settings. Never send credentials in chat.',
+  }
+}
+
 function record(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
@@ -345,20 +356,20 @@ export async function configStatus({ deferTaskIdentity = false, ...options } = {
   const providers = []
   for (const id of Object.keys(config.providers)) {
     const provider = config.providers[id]
-    let configured = false
+    const result = {
+      id,
+      adapter: imageAdapters.has(provider?.adapter) ? provider.adapter : null,
+      model: typeof provider?.model === 'string' ? provider.model : null,
+      configured: false,
+      requires_task_identity: requiresTaskIdentity(provider),
+    }
     try {
       await resolveProvider(config, id, { deferTaskIdentity })
-      configured = true
-    } catch {
-      /* Report readiness without exposing credentials. */
+      result.configured = true
+    } catch (error) {
+      result.error = imageErrorDetails(error)
     }
-    providers.push({
-      id,
-      adapter: provider?.adapter,
-      model: provider?.model,
-      configured,
-      requires_task_identity: requiresTaskIdentity(provider),
-    })
+    providers.push(result)
   }
   return { config_path: configPath(), default_provider: config.default_provider, providers }
 }

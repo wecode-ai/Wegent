@@ -155,7 +155,11 @@ pub(super) fn additional_context(
         !key.starts_with(PREFIX) && key != EXECUTION_KEY && !is_runtime_policy(entry)
     });
     if request.extra.get("enable_tools").and_then(Value::as_bool) != Some(false) {
-        if let Some(value) = execution_context(request) {
+        // Direct providers do not pass through the per-request model proxy. Keep
+        // transient presence out of the persisted thread policy and its revision.
+        let direct_away = launch_config.local_proxy_registration.is_none()
+            && wegent_model_proxy::away_mode::enabled();
+        if let Some(value) = execution_context(request, direct_away) {
             context.insert(
                 EXECUTION_KEY.into(),
                 json!({"kind":"application","value":value}),
@@ -200,8 +204,11 @@ fn insert_source_policy(context: &mut Map<String, Value>, policy: &str, revision
     )
 }
 
-fn execution_context(request: &ExecutionRequest) -> Option<String> {
+fn execution_context(request: &ExecutionRequest, away: bool) -> Option<String> {
     let mut facts = Vec::new();
+    if away {
+        facts.push(wegent_model_proxy::away_mode::INSTRUCTIONS.to_owned());
+    }
     let origin = request.extra.get("origin").unwrap_or(&Value::Null);
     if matches!(
         origin["type"].as_str(),

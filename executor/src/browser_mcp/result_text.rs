@@ -55,8 +55,7 @@ fn batch_text_result_with_options(data: &Value, include_json: bool) -> Option<St
             sections.push(summary_lines.join("\n"));
         }
     }
-    let control_guidance =
-        approval_error_guidance(data.pointer("/error/code").and_then(Value::as_str));
+    let control_guidance = control_guidance(data.pointer("/error/code").and_then(Value::as_str));
     if let Some(error) = data.get("error") {
         sections.push(format!(
             "Error: {}",
@@ -112,6 +111,24 @@ fn batch_text_result_with_options(data: &Value, include_json: bool) -> Option<St
     Some(sections.join("\n\n"))
 }
 
+pub(super) fn combined_result(mut data: Value, include_json: bool) -> Value {
+    // A normal inspect snapshot has no ok field. Preserve the action receipt
+    // even when a later observation fails or the tab changes.
+    let failed = ["action", "wait", "inspect"].into_iter().find(|stage| {
+        data[*stage]["ok"] == false || (*stage != "action" && data.get(*stage).is_none())
+    });
+    if let Some(stage) = failed {
+        data["failedStage"] = json!(stage);
+        data["error"] = data[stage]
+            .get("error")
+            .filter(|error| !error.is_null())
+            .cloned()
+            .unwrap_or_else(|| json!({"code":format!("{stage}_failed")}));
+    }
+    data["ok"] = json!(failed.is_none());
+    text_result_with_options(data, failed.is_some(), include_json)
+}
+
 fn combined_text_result_with_options(data: &Value, include_json: bool) -> Option<String> {
     if data.get("kind").and_then(Value::as_str) != Some("browser.combined") {
         return None;
@@ -127,8 +144,14 @@ fn combined_text_result_with_options(data: &Value, include_json: bool) -> Option
             .get("action")
             .and_then(Value::as_str)
             .unwrap_or("action");
-        let action_ok = action.get("ok").and_then(Value::as_bool).unwrap_or(false);
+        let action_ok = action["ok"] != false;
         sections.push(format!("Action: {action_name} ok={action_ok}"));
+        if action_ok && !ok {
+            sections.push(
+                "The action was dispatched. Do not repeat it because a later observation failed."
+                    .to_owned(),
+            );
+        }
         if let Some(outcome) = action.get("outcome").and_then(Value::as_str) {
             sections.push(format!("Action outcome: {outcome}"));
         }
@@ -147,10 +170,15 @@ fn combined_text_result_with_options(data: &Value, include_json: bool) -> Option
         let wait_ok = wait.get("ok").and_then(Value::as_bool).unwrap_or(false);
         sections.push(format!("Wait: {reason} ok={wait_ok}"));
     }
-    let control_guidance =
-        approval_error_guidance(data.pointer("/error/code").and_then(Value::as_str)).or_else(
-            || approval_error_guidance(data.pointer("/action/error/code").and_then(Value::as_str)),
-        );
+    if let Some(stage) = data["failedStage"].as_str() {
+        sections.push(format!("Failed stage: {stage}"));
+    }
+    let control_guidance = ["inspect", "wait", "action"]
+        .into_iter()
+        .find_map(|stage| {
+            control_guidance(data[stage].pointer("/error/code").and_then(Value::as_str))
+        })
+        .or_else(|| control_guidance(data.pointer("/error/code").and_then(Value::as_str)));
     if let Some(error) = data.get("error") {
         sections.push(format!(
             "Error: {}",
@@ -261,7 +289,7 @@ fn action_text_result_with_options(data: &Value, include_json: bool) -> Option<S
     } else if ok && action == "click" {
         "Next: The click succeeded. Continue any remaining user-requested actions. If none remain and the task needs final-page understanding, call browser_inspect once, summarize that page, and stop."
     } else if !ok {
-        approval_error_guidance(error_code).unwrap_or(
+        control_guidance(error_code).unwrap_or(
             "Recovery: Call browser_inspect and retry this same direct action once with a fresh index/ref/selector. Do not reopen an already available page.",
         )
     } else {
@@ -277,8 +305,14 @@ fn action_text_result_with_options(data: &Value, include_json: bool) -> Option<S
     Some(sections.join("\n\n"))
 }
 
-pub(crate) fn approval_error_guidance(error_code: Option<&str>) -> Option<&'static str> {
+pub(super) fn control_guidance(error_code: Option<&str>) -> Option<&'static str> {
     match error_code {
+        Some("stale_tab") => Some(
+            "Call browser_tabs to confirm the intended tab and its current documentId before inspecting again. Never substitute another tab.",
+        ),
+        Some("site_denied") => Some(
+            "The site is blocked. Stop browser actions and report the access restriction.",
+        ),
         Some("approval_expired") => Some(
             "Next: This sensitive browser action timed out waiting for per-action user confirmation. Report that the action was not executed. Do not retry automatically; wait for the user to request a new attempt and follow the native approval flow.",
         ),

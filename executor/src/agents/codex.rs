@@ -353,15 +353,18 @@ struct ActiveCodexTurn {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CodexResponseValueOrigin {
     Final,
+    Unphased,
     ProcessFallback,
     Empty,
 }
 
 impl CodexResponseValueOrigin {
-    pub(crate) fn as_str(self) -> &'static str {
+    pub(crate) fn for_event(self, request: &ExecutionRequest) -> &'static str {
         match self {
             Self::Final => "final",
-            Self::ProcessFallback => "process_fallback",
+            // Legacy Issue replies have no phase. Other consumers retain the original wire value.
+            Self::Unphased if collaboration::is_public_issue_request(request) => "final",
+            Self::Unphased | Self::ProcessFallback => "process_fallback",
             Self::Empty => "empty",
         }
     }
@@ -2842,7 +2845,18 @@ async fn read_persistent_codex_app_server_stdout(
 
         log_codex_mcp_startup_status(&message, notifications.process_generation);
 
-        let message = external_work::project_review_notification(message);
+        let mut message = external_work::project_review_notification(message);
+        if wegent_model_proxy::away_mode::enabled() {
+            if let Some(reply) = interaction::suppress_user_question(&mut message) {
+                let writer = transport.clone();
+                tokio::spawn(async move {
+                    if let Err(error) = writer.write_message(reply).await {
+                        log_executor_event("codex skip question failed", &[("error", error)]);
+                    }
+                });
+                continue;
+            }
+        }
         transport.track_server_interaction(&message);
         notifications.send(message).await;
     }

@@ -366,26 +366,30 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   @apply min-w-0 px-0.5 leading-[18px];
 }
 
+.workspace-view-label {
+  @apply relative self-stretch content-center;
+}
+
 /* The route host owns the moving line across panel changes. */
 .workspace-view-indicator {
-  @apply pointer-events-none absolute z-popover hidden h-0.5;
+  @apply left-0 z-popover hidden w-px origin-left;
 }
 
 .workspace-route-host[data-view-sliding] > .workspace-view-indicator {
-  @apply flex justify-center;
+  display: block;
 }
 
-.workspace-view-indicator::after,
-.workspace-view-tab[aria-selected='true']::after {
-  @apply h-0.5 w-8 shrink-0 bg-sidebar-text-primary;
+.workspace-view-indicator,
+.workspace-view-tab[aria-selected='true'] > .workspace-view-label::after {
+  @apply pointer-events-none absolute h-0.5 bg-sidebar-text-primary;
+}
+
+.workspace-view-tab[aria-selected='true'] > .workspace-view-label::after {
+  @apply inset-x-0 bottom-0;
   content: '';
 }
 
-.workspace-view-tab[aria-selected='true']::after {
-  @apply pointer-events-none absolute bottom-0;
-}
-
-.workspace-route-host[data-view-sliding] .workspace-view-tab[aria-selected='true']::after {
+.workspace-route-host[data-view-sliding] .workspace-view-label::after {
   display: none;
 }
 

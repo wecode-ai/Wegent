@@ -354,6 +354,11 @@
   border-right: 0;
 }
 
+/* Keep the question controls together within the reading pane, including in popovers. */
+.task-detail-workspace-panel .task-detail-human-request {
+  max-block-size: 100cqh;
+}
+
 .task-detail-workspace-panel .task-detail-left-inner {
   max-width: 620px;
   container-type: inline-size;
@@ -2229,12 +2234,6 @@
   min-width: 0;
   width: 100%;
   margin: 0;
-}
-
-/* The Issue scrollport can be much shorter than the window in a split pane.
-   Keep assignment and submission in view while long questions scroll. */
-.task-detail-left.task-detail-workspace-panel .task-detail-human-request {
-  max-height: 100cqh;
 }
 
 /* Questions can displace the sticky bar. Cancel its reserved scroll space

@@ -4,6 +4,7 @@ import {
   nativeSubagentCompletionPayload,
 } from './subagent-request.mjs'
 import { selectedToolCall } from './model-tool-calls.mjs'
+import { runtimeTranscriptBlocks } from './runtime-transcript-evidence.mjs'
 import {
   assistantMessage,
   createSse,
@@ -17,6 +18,16 @@ import {
   toolOutputText,
 } from './response-protocol.mjs'
 
+export function assertPrivateCommentary(transcript, text, publicComments) {
+  assert.ok(
+    runtimeTranscriptBlocks(transcript).some(
+      block => block.type === 'text' && block.content === text
+    ),
+    'The assistant commentary must remain in the original conversation'
+  )
+  assert.ok(!JSON.stringify(publicComments).includes(text), 'Commentary must stay private')
+}
+
 export function createIssueDelegationModel({
   marker,
   acknowledgment,
@@ -28,6 +39,7 @@ export function createIssueDelegationModel({
   runWorker,
 }) {
   const state = { spawned: false, childRan: false, completed: false }
+  const waitOutputs = []
   let waitId, childName
   let childResponse
   let sequence = 0
@@ -39,6 +51,10 @@ export function createIssueDelegationModel({
   }
   return {
     state,
+    waitOutputs,
+    get waitingForChild() {
+      return Boolean(childResponse && waitId)
+    },
     releaseChild() {
       assert.ok(childResponse, 'Release the actual native worker after observing acceptance')
       reply(childResponse, [assistantMessage(privateEvidence)])
@@ -101,8 +117,14 @@ export function createIssueDelegationModel({
           ),
         ])
       } else {
-        const output = waitId && toolOutputText(body, waitId)
-        const waited = output && JSON.parse(output)
+        if (waitId) {
+          const output = toolOutputText(body, waitId)
+          assert.ok(output, 'Each wait must return through a real native tool call')
+          waitOutputs.push(output)
+          const waited = JSON.parse(output)
+          assert.equal(typeof waited.message, 'string')
+          assert.equal(typeof waited.timed_out, 'boolean')
+        }
         childName ??= JSON.parse(toolOutputText(body, spawnId)).task_name
         assert.ok(childName, 'Use the real native child task name')
         const completion = nativeSubagentCompletionPayload(body, childName)
@@ -120,13 +142,10 @@ export function createIssueDelegationModel({
           )
           assert.equal(completion, privateEvidence, 'Verify the actual native completion envelope')
           assert.ok(state.childRan)
+          assert.ok(!childResponse, 'A result cannot be published before the child finishes')
           state.completed = true
           reply(response, [assistantMessage(result)])
         } else {
-          if (waited) {
-            assert.equal(typeof waited.message, 'string')
-            assert.equal(typeof waited.timed_out, 'boolean')
-          }
           waitId = `${marker}-wait-${++sequence}`
           reply(
             response,

@@ -358,6 +358,10 @@ fn execution_status(item: &Value) -> &str {
     }
 }
 
+fn is_archived(item: &Value) -> bool {
+    item["status"] == "archived"
+}
+
 fn conversation_summaries(mut page: Value) -> Value {
     if let Some(items) = page["items"].as_array_mut() {
         for item in items {
@@ -371,6 +375,7 @@ fn conversation_summaries(mut page: Value) -> Value {
                 "workspace_path":item["workspacePath"],
                 "project":project,
                 "belongs_to_project":project.is_some(),
+                "archived":is_archived(item),
                 "updated_at":key(item).0
             });
             if let Some(locator) = item.get("match") {
@@ -442,7 +447,7 @@ fn matches_filters(item: &Value, args: &Value) -> Result<bool, AppIpcError> {
     }
     if args["archived"]
         .as_bool()
-        .is_some_and(|archived| archived != (item["status"] == "archived"))
+        .is_some_and(|archived| archived != is_archived(item))
     {
         return Ok(false);
     }

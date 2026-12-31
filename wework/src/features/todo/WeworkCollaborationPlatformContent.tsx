@@ -672,8 +672,6 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
           renderShell={shell => (
             <DesktopCollaborationShell
               {...shell}
-              location={location}
-              personalIssueId={independentIssueSelection}
               unified={unified}
               wide={wide}
               active={props.workspaceActive !== false}

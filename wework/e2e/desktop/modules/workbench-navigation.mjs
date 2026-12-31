@@ -61,6 +61,45 @@ export async function closeWorkspaceOpenerMenu(control, target) {
   await control.command('waitFor', trigger, closed)
 }
 
+const views = `${ACTIVE_WORKSPACE} [data-testid="desktop-views"]`
+const viewMenu = '[data-testid="sidebar-view-context-menu"]'
+
+async function openReadMenu(control, view) {
+  const kind = view === 'pending' ? 'auxiliary' : view
+  const action = `${viewMenu} [data-testid="sidebar-${view}-mark-all-read"]`
+  await control.command('contextMenu', `${views} [data-tab-kind="${kind}"]`)
+  await control.command('waitFor', action, { visible: true })
+  assert.equal(
+    await control.command('getElementCount', `${viewMenu} [role="menuitem"]`),
+    '1',
+    `Only Mark all read belongs in the ${view} sidebar tab menu`
+  )
+  return action
+}
+
+export async function markSidebarTabRead(control, view, badge, activeView) {
+  const active = `${views} [data-tab-kind="${activeView}"][aria-selected="true"]`
+  await control.command('waitFor', active, { visible: true })
+  await control.command('waitFor', badge, { visible: true })
+  const action = await openReadMenu(control, view)
+  await control.command('clickWhenEnabled', action, { visible: true })
+  await control.command('waitFor', viewMenu, { visible: false })
+  await control.command('waitFor', badge, { visible: false })
+  assert.equal(await control.command('getElementCount', badge), '0')
+  assert.equal(
+    await control.command('getElementCount', active),
+    '1',
+    'Reading must not switch views'
+  )
+}
+
+export async function expectReadDisabled(control, view) {
+  const action = await openReadMenu(control, view)
+  await control.command('waitFor', `${action}[aria-disabled="true"]`, { visible: true })
+  await control.command('press', viewMenu, { key: 'Escape' })
+  await control.command('waitFor', viewMenu, { visible: false })
+}
+
 const centerY = item => item.top + item.height / 2
 
 export function assertWorkbenchLauncher(launcher, before, after) {
@@ -126,6 +165,7 @@ export async function verifyTaskNavigation(control, timeoutMs) {
     'titlebar-main-actions',
     'workbench-status-bar',
     'workbench-quota-button',
+    'workbench-away-mode',
     'settings-button',
     'plugins-button',
     'workbench-settings-button',
@@ -180,6 +220,7 @@ export async function verifyTaskNavigation(control, timeoutMs) {
     tools,
     statusBar,
     quota,
+    away,
     accountMenu,
     plugins,
     settings,
@@ -218,7 +259,7 @@ export async function verifyTaskNavigation(control, timeoutMs) {
     item => item.testId === 'workbench-cloud-status' || item.testId === 'workbench-local-status'
   )
   assert.ok(
-    sameRow([statusBar, ...leading, ...warnings, quota, settings, bell, feedback]),
+    sameRow([statusBar, ...leading, ...warnings, quota, settings, away, bell, feedback]),
     'Keep status and global actions on one row'
   )
   assert.match(plugins.text, /插件|Plugins/)
@@ -243,11 +284,13 @@ export async function verifyTaskNavigation(control, timeoutMs) {
       leading.at(-1).right <= settings.left &&
       settings.right <= quota.left &&
       quota.right <= bell.left &&
+      quota.right <= away.left &&
+      away.right <= bell.left &&
       bell.right <= feedback.left &&
       feedback.right <= statusBar.right,
-    'Keep settings with workspace shortcuts and model quota before notifications'
+    'Keep settings with workspace shortcuts and away mode between model quota and notifications'
   )
-  for (const button of [...leading, quota, settings, bell, feedback]) {
+  for (const button of [...leading, quota, settings, away, bell, feedback]) {
     assert.equal(button.top, statusBar.top, `Align ${button.testId} with the status bar`)
     assert.equal(button.height, statusBar.height, `Match ${button.testId} to the status bar height`)
     assert.ok(button.width >= 24, 'Preserve desktop pointer targets')
@@ -261,7 +304,7 @@ export async function verifyTaskNavigation(control, timeoutMs) {
   assert.ok(Math.abs(views.at(-1).right - strip.right) <= 0.5, 'Fill the entire view strip')
   assert.ok(views.every(view => launcher.bottom <= view.top && view.bottom <= create.top))
   assert.ok(
-    [...views, addTab, ...leading, quota, settings, bell, feedback].every(
+    [...views, addTab, ...leading, quota, settings, away, bell, feedback].every(
       item => item.hitTestVisible
     ),
     'Navigation must be unobstructed'

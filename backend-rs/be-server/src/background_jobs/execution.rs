@@ -64,10 +64,10 @@ pub(crate) async fn execute(
     let base = crate::config::env_or_dotenv("CHAT_SHELL_URL")
         .unwrap_or_else(|| "http://localhost:8001".into());
     let consumer = sse_sync::ConsumerContext::from_dispatch(state);
-    let content = sse_sync::collect(&consumer, &base, &request, &request_id, request.message_id)
-        .await
-        .map_err(anyhow::Error::msg)?
-        .content;
+    let content =
+        sse_sync::collect_classified(&consumer, &base, &request, &request_id, request.message_id)
+            .await?
+            .content;
     let parsed = parse_json(&content);
     let result = json!({"value":content,"parsed":parsed});
     // SSE has already persisted the terminal status. Attach the parsed result

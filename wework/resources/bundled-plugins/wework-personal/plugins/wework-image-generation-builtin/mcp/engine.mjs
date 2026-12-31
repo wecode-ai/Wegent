@@ -1,13 +1,17 @@
 import { constants } from 'node:fs'
-import { mkdir, open, unlink } from 'node:fs/promises'
+import { mkdir, open, readFile, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
-import { ImageError, loadConfig, resolveProvider, serviceUrl } from './config.mjs'
+import { ImageError, imageErrorDetails, loadConfig, resolveProvider, serviceUrl } from './config.mjs'
 import { buildRequest, normalizeResponse } from './providers.mjs'
 import { inspectTransparency } from './transparency.mjs'
 
+export const discovery = JSON.parse(
+  await readFile(new URL('./discovery.json', import.meta.url), 'utf8')
+)
+const schemas = new Map(discovery.tools.map(tool => [tool.name, tool.inputSchema]))
 const MAX_IMAGE_BYTES = 50 * 1024 * 1024
 const MAX_RESPONSE_BYTES = 256 * 1024 * 1024
 
@@ -228,8 +232,8 @@ export async function runImage(operation, args, cancellation) {
   let signal = cancellation
   let abort
   try {
-    if (!['generate', 'edit'].includes(operation))
-      throw new ImageError('invalid_request', 'Unknown image operation.')
+    const schema = typeof operation === 'string' && schemas.get(`${operation}_image`)
+    if (!schema) throw new ImageError('invalid_request', 'Unknown image operation.')
     if (
       !args ||
       typeof args !== 'object' ||
@@ -238,15 +242,11 @@ export async function runImage(operation, args, cancellation) {
       !args.prompt.trim()
     )
       throw new ImageError('invalid_request', 'A non-empty image prompt is required.')
-    const allowed = new Set([
-      'prompt',
-      'provider',
-      'output_directory',
-      'options',
-      ...(operation === 'edit' ? ['images', 'mask'] : []),
-    ])
-    if (Object.keys(args).some(key => !allowed.has(key)))
-      throw new ImageError('invalid_request', 'Unknown argument for this image operation.')
+    if (Object.keys(args).some(key => !Object.hasOwn(schema.properties, key)))
+      throw new ImageError(
+        'invalid_request',
+        `Allowed top-level fields are ${Object.keys(schema.properties).join(', ')}. Put image parameters under options, e.g. {"options":{"size":"1024x1024"}}. Keep connection settings in plugin configuration.`
+      )
     if (
       args.output_directory !== undefined &&
       (typeof args.output_directory !== 'string' || !path.isAbsolute(args.output_directory))
@@ -348,22 +348,21 @@ export async function runImage(operation, args, cancellation) {
       )
     return { status: 'completed', generation_state: generationState, provider: provider.id, images }
   } catch (error) {
-    const aborted = signal?.aborted
-    const code = aborted
-      ? cancellation?.aborted
-        ? 'cancelled'
-        : 'timeout'
-      : error.code || 'image_request_failed'
-    const message = aborted
-      ? 'Image operation stopped. The provider may have accepted it; do not automatically regenerate.'
-      : error instanceof ImageError
-        ? error.message
-        : 'Image operation failed. Inspect local configuration; do not automatically regenerate after an uncertain result.'
     return {
       status: images.length ? 'partial' : 'failed',
       generation_state: generationState,
       images,
-      error: { code, message },
+      error: signal?.aborted
+        ? {
+            code: cancellation?.aborted ? 'cancelled' : 'timeout',
+            message:
+              'Image operation stopped. The provider may have accepted it; do not automatically regenerate.',
+          }
+        : imageErrorDetails(error, {
+            code: 'image_request_failed',
+            message:
+              'Image operation failed. Inspect local configuration; do not automatically regenerate after an uncertain result.',
+          }),
     }
   } finally {
     clearTimeout(timer)

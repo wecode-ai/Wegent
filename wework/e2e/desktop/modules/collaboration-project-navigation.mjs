@@ -1,4 +1,18 @@
 import { DEFAULT_STEP_TIMEOUT_MS } from './shared.mjs'
+import { waitForValue } from './wait.mjs'
+
+export async function waitForNavigationFocus(control, selector) {
+  await control.command('waitFor', selector, { visible: true })
+  const target = await control.command('getAttribute', selector, { value: 'data-testid' })
+  if (!target) throw new Error(`Missing navigation target ID for ${selector}`)
+  // Background Electron windows retain document.activeElement but do not match :focus.
+  await waitForValue(
+    () => control.command('getActiveElementTestId', 'body'),
+    activeId => activeId === target,
+    `Expected keyboard focus on ${target}`,
+    DEFAULT_STEP_TIMEOUT_MS
+  )
+}
 
 function projectViewTabId(view) {
   return (

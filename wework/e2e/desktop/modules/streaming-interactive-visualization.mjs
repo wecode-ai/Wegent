@@ -1,4 +1,6 @@
 import { selectedToolCall } from './model-tool-calls.mjs'
+import { addTaskTopTab, detachTopTab } from './sidebar-page-tabs.mjs'
+import { ACTIVE_WORKSPACE } from './workbench-navigation.mjs'
 import assert from 'node:assert/strict'
 import { mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -10,7 +12,6 @@ import { createZipFixture } from './zip-fixtures.mjs'
 import { fetchLocalRuntimeJson } from './runtime-request.mjs'
 import { createVisualizationFixtureWriteCommand } from './visualization-fixture-command.mjs'
 import { selectWorkbenchTheme } from './appearance-theme.mjs'
-import { withTimeout, WORKBENCH_READY_TIMEOUT_MS } from './shared.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
 import { toolOutputText } from './response-protocol.mjs'
 import { waitForValue } from './workspace-agent-setup.mjs'
@@ -75,30 +76,14 @@ const HTML = `<section>
 
 async function detachVisualizationTab(control, uiTimeoutMs) {
   const main = { command: (...args) => control.commandForWindow('main', ...args) }
-  const selectedTab =
-    '[data-workspace-tab-content][aria-hidden="false"] [data-testid="desktop-views"] [role="tab"][aria-selected="true"]'
-  const tabId = await main.command('getAttribute', selectedTab, { value: 'data-testid' })
-  assert.ok(tabId?.startsWith('workspace-tab-select-'))
-  const tab = `[data-testid="${tabId}"]`
-  await main.command('contextMenu', selectedTab)
-  const readyCount = control.readyCount
-  await main.command('click', '[data-testid="workspace-tab-open-new-window"]')
-  const ready = await withTimeout(
-    control.awaitReadyAfter(readyCount),
-    WORKBENCH_READY_TIMEOUT_MS,
-    'The visualization workspace window did not connect'
-  )
-  assert.ok(ready.windowLabel.startsWith('workspace-'))
-  const detached = {
-    windowLabel: ready.windowLabel,
-    command: (...args) => control.commandForWindow(ready.windowLabel, ...args),
-  }
+  const tabId = await main.command('getAttribute', ACTIVE_WORKSPACE, {
+    value: 'data-workspace-tab-content',
+  })
+  // Leave a task in the main window to own Settings while the original task is detached.
+  await addTaskTopTab(main)
+  const tab = `[data-testid="workspace-tab-strip"] [data-tab-id="${tabId}"]`
+  const detached = await detachTopTab(control, tabId)
   await waitForVisualizationBlob(detached, FRAME, uiTimeoutMs)
-  control.activateWindow('main')
-  // Transferring the task can select the interactions tab in the source window.
-  // Settings is owned by a task workbench, so establish that owner through the UI.
-  await main.command('click', '[data-testid="workspace-tab-add"]')
-  await main.command('click', '[data-testid="workspace-tab-add-task"]')
   await main.command('waitFor', COMPOSER_SELECTOR, { visible: true, timeoutMs: uiTimeoutMs })
   return { main, detached, tab }
 }
@@ -505,7 +490,7 @@ export function createInteractiveVisualizationChecks({
       }
       await selectWorkbenchTheme(main, { timeoutMs: uiTimeoutMs })
       await detached.command('contextMenu', tab)
-      await detached.command('click', '[data-testid="workspace-tab-return-to-main"]')
+      await detached.command('clickWhenEnabled', '[data-testid="workspace-tab-return-to-main"]')
       control.activateWindow('main')
       await main.command('waitFor', FRAME, { timeoutMs: uiTimeoutMs })
 

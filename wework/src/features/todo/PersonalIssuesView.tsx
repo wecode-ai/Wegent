@@ -1,7 +1,6 @@
 import { useWorkbenchHeaderVisible } from '@/components/topnav/workspaceTabPortalOwnership'
 import { PersonalIssuesView as SharedPersonalIssuesView } from '@wegent/collaboration/platform'
 import type { ComponentProps } from 'react'
-import { ActiveIssuePage } from './DesktopCollaborationShell'
 import { useTranslation } from '@/hooks/useTranslation'
 import { useIsDesktop } from '@/hooks/useIsDesktop'
 import { useMyWorkHeaderSlot } from './useMyWorkHeaderSlot'
@@ -27,7 +26,6 @@ export function PersonalIssuesView(
   const isDesktop = useIsDesktop(1024)
   const headerVisible = useWorkbenchHeaderVisible('board', props.active)
   const workbenchHeaderSlot = useMyWorkHeaderSlot(isDesktop, headerVisible)
-  const { renderIssueDetail } = props
   return (
     <SharedPersonalIssuesView
       {...props}
@@ -37,29 +35,16 @@ export function PersonalIssuesView(
       translate={t}
       renderActivity={activity => <PersonalHomeIssueActivity {...activity} />}
       subscribeChanges={subscribePersonalIssueChanges}
-      renderIssueDetail={
-        renderIssueDetail &&
-        (context => (
-          <ActiveIssuePage
-            active={context.active}
-            issueId={context.issue.id}
-            project={context.project}
-          >
-            {renderIssueDetail(context)}
-          </ActiveIssuePage>
-        ))
-      }
       renderIndependentIssue={drawer =>
         independent?.api ? (
-          <ActiveIssuePage key={drawer.issueId} active={props.active} issueId={drawer.issueId}>
-            <IndependentIssueDialog
-              {...drawer}
-              api={independent.api}
-              collaborationApi={independent.collaborationApi}
-              userId={independent.userId}
-              presentation="embedded"
-            />
-          </ActiveIssuePage>
+          <IndependentIssueDialog
+            key={drawer.issueId}
+            {...drawer}
+            api={independent.api}
+            collaborationApi={independent.collaborationApi}
+            userId={independent.userId}
+            presentation="embedded"
+          />
         ) : null
       }
     />

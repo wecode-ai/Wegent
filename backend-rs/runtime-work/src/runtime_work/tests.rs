@@ -24,6 +24,42 @@ fn map(value: Value) -> Map<String, Value> {
     value.as_object().expect("object").clone()
 }
 
+#[tokio::test]
+async fn concurrent_create_timings_match_their_own_executor_requests() {
+    let transport = TestTransport::start(HashMap::new(), |_| Some(json!([{"success":true}]))).await;
+    let create = |method: &'static str| {
+        let services = transport.services();
+        observe_create_rpc(Instant::now(), None, method, async move {
+            let reply = call_runtime_method_envelope(
+                services,
+                1,
+                method,
+                json!({"method":method,"payload":{}}),
+                2,
+            )
+            .await
+            .unwrap();
+            assert_eq!(reply["success"], true);
+            RPC_WAIT.with(Cell::take).unwrap().request_id.unwrap()
+        })
+    };
+    let (first, second) = tokio::join!(
+        create("runtime.tasks.create"),
+        create("runtime.tasks.create_from_intent")
+    );
+    assert_ne!(first, second);
+    for _ in 0..2 {
+        let emit = transport.fake.next_published().await;
+        let request = &emit["data"][0];
+        let expected = if request["method"] == "runtime.tasks.create" {
+            &first
+        } else {
+            &second
+        };
+        assert_eq!(request["request_id"].as_str(), Some(expected.as_str()));
+    }
+}
+
 #[test]
 fn rpc_envelopes_carry_a_fresh_uuid4_request_id() {
     // `runtime_rpc_service.call` stamps `request_id` after the payload.
