@@ -107,6 +107,7 @@ export function createWorkbenchPaneSessionSource(
     const key = runtimeConversationKey(address)
     const current = getRuntimeConversationSnapshot(address)
     const previous = presentedConversation?.key === key ? presentedConversation : undefined
+    if (previous?.current === current && previous.visible === current) return current
     let visible = current
     if (presentationActivity() === 'hidden' && previous) {
       if (previous.current === current) return previous.visible
@@ -582,9 +583,15 @@ export function createWorkbenchPaneSessionSource(
     const next = readPresentedConversation(current.address)
     const before = transcriptSnapshot.messages.at(-1)
     const after = next.messages.at(-1)
-    return (next.messages !== transcriptSnapshot.messages ||
-      next.turns !== transcriptSnapshot.turns) &&
-      before &&
+    if (next.messages === transcriptSnapshot.messages && next.turns === transcriptSnapshot.turns) {
+      // An immediate task notification can publish the queued text before its timer fires.
+      return before?.role === 'assistant' &&
+        before.status === 'streaming' &&
+        canReuseDisplayCheck(transcriptSnapshot)
+        ? transcriptSnapshot
+        : null
+    }
+    return before &&
       after &&
       before.id === after.id &&
       before.status === after.status &&
@@ -611,6 +618,10 @@ export function createWorkbenchPaneSessionSource(
         publishAgain = false
         const streamingTranscript =
           separateTranscript && streaming ? liveTranscriptCandidate() : null
+        if (streamingTranscript === transcriptSnapshot) {
+          streaming = false
+          continue
+        }
         if (
           streamingTranscript &&
           (canReuseDisplayCheck(streamingTranscript) ||

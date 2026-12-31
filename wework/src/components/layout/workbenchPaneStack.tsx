@@ -52,9 +52,9 @@ import {
   type WorkbenchSidebarPaneDragData,
   type WorkbenchSidebarPaneDragEndData,
 } from './workbenchPaneDrag'
+import { findExactRuntimeTaskEntry } from '@wegent/chat-core/runtime-task-lookup'
 import {
   getWorkbenchPaneKey,
-  indexRuntimeWorkbenchPanes,
   workbenchPanesShareTask,
   type WorkbenchPaneIdentity,
 } from './workbenchPaneIdentity'
@@ -899,8 +899,7 @@ function WorkbenchPaneTitle({
   const { t } = useTranslation('common')
   const { runtimeWork, modelsByName } = usePaneTitleData()
   const address = identity?.currentRuntimeTask
-  const listedTask =
-    address && indexRuntimeWorkbenchPanes(runtimeWork).get(getWorkbenchPaneKey(identity))?.task
+  const listedTask = address && findExactRuntimeTaskEntry(runtimeWork, address)?.task
   const lifecycle = useRuntimeTaskLifecycle(listedTask ? null : address)
   const task = listedTask ?? lifecycle?.task
   const selection = task?.modelSelection ?? modelSelectionFromRuntimeHandle(task?.runtimeHandle)
