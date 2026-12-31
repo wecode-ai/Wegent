@@ -125,7 +125,7 @@ export function useMobileRuntime(
   const openRead = useRef<{
     source: { conversation: ConversationItem }
     checked: boolean
-    directoryReads?: WeakMap<ConversationItem, () => void>
+    directoryReads?: WeakMap<ConversationItem, () => 'superseded' | undefined>
   } | null>(null)
   const opened =
     workspaceSource && 'conversation' in workspaceSource ? workspaceSource.conversation : null
@@ -880,7 +880,12 @@ export function useMobileRuntime(
         (current.inventorySnapshot ?? 0) >= item.inventorySnapshot
       )
         return
-      openRead.current?.directoryReads?.get(item)?.()
+      const result = openRead.current?.directoryReads?.get(item)?.()
+      if (
+        result === 'superseded' &&
+        !resolveWorkspaceSelection({ conversation: item }, tasksRef.current)
+      )
+        return
       selectConversationWorkspace(item)
     },
     [selectConversationWorkspace]

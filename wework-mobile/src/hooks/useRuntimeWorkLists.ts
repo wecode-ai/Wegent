@@ -56,6 +56,7 @@ export function useRuntimeWorkLists({
   clearFailure,
   emptyWork: EMPTY_WORK,
 }: RuntimeWorkListOptions) {
+  const publishedReads = useRef(new WeakMap<RuntimeWorkListResponse, number>())
   const pendingReads = useRef(
     new Map<string, { observation?: string | number; revision: number }>()
   )
@@ -101,11 +102,21 @@ export function useRuntimeWorkLists({
       return (work: RuntimeWorkListResponse, snapshot: number) => {
         if (
           devices !== devicesRef.current ||
-          revision !== workRequestRevisionRef.current.get(deviceId) ||
-          previous !== workByDeviceRef.current[deviceId] ||
           (connection && (!connection.connected || connection !== stream.getCloudConnection()))
         )
           return
+        const current = workByDeviceRef.current[deviceId]
+        const latest = workRequestRevisionRef.current.get(deviceId)
+        if (revision !== latest) {
+          // A successful sidebar read started later. A failed or pending one cannot
+          // validate the directory, nor can an unrelated lifecycle update.
+          if (latest && current && publishedReads.current.get(current) === latest) {
+            confirmRead(deviceId, snapshot)
+            return 'superseded' as const
+          }
+          return
+        }
+        if (previous !== current) return
         confirmRead(deviceId, snapshot)
         void commitDeviceWork(deviceId, work)
         clearFailure(`work:${deviceId}`)
@@ -149,6 +160,7 @@ export function useRuntimeWorkLists({
           return nextWork
         }
         diagnostic.step('commit-work-snapshot')
+        publishedReads.current.set(nextWork, revision)
         if (typeof observed === 'number') confirmRead(deviceId, observed)
         await commitDeviceWork(deviceId, nextWork)
         clearFailure(`work:${deviceId}`)

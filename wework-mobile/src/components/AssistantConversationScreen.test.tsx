@@ -158,13 +158,19 @@ it('refreshes the selected assistant project from the directory without restarti
     expect(runtime.selectedProject?.roots?.[1]?.path).toBe('/updated')
     expect(mocks.listWork).not.toHaveBeenCalled()
     // A newer sidebar read must win even if the older directory publishes last.
-    const delayed = await inventory('next', { extraRoot: '/stale' })
-    await inventory('next', { extraRoot: '/fresh' })
-    await act(async () => {
-      await runtime.refreshWork(deviceId)
-    })
-    await publish(delayed)
-    expect(runtime.selectedProject?.roots?.[1]?.path).toBe('/fresh')
+    for (const key of ['next', 'stale']) {
+      const delayed = await inventory(key, { extraRoot: '/stale' })
+      await inventory('next', { extraRoot: '/fresh' })
+      await act(async () => {
+        await runtime.refreshWork(deviceId)
+      })
+      await publish(delayed)
+      expect(runtime.selectedProject?.roots?.[1]?.path).toBe('/fresh')
+      expect(runtime.selectedProject?.key).toBe('next')
+    }
+    expect(mocks.listWork).toHaveBeenCalledTimes(2)
+    await publish(await inventory('recovered'))
+    expect(runtime.selectedProject?.key).toBe('recovered')
     expect(mocks.listWork).toHaveBeenCalledTimes(2)
     expect(mocks.conversationSubscribe).toHaveBeenCalledOnce()
     expect(mocks.transcript).toHaveBeenCalledOnce()
