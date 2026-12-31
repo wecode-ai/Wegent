@@ -451,7 +451,7 @@ def generate_document_summary_task(
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
         try:
-            loop.run_until_complete(
+            result = loop.run_until_complete(
                 summary_service.trigger_document_summary(
                     document_id, user_id, user_name
                 )
@@ -460,20 +460,20 @@ def generate_document_summary_task(
             loop.run_until_complete(loop.shutdown_asyncgens())
             loop.close()
 
-        logger.info(f"[Celery Summary] Summary generated for document {document_id}")
-
-        return {
-            "status": "success",
-            "document_id": document_id,
-        }
-
     except Exception as e:
         logger.error(
             f"[Celery Summary] Error generating summary for document {document_id}: {e}",
             exc_info=True,
         )
         raise self.retry(exc=e)
-
+    else:
+        if result is None:
+            return {"status": "skipped", "document_id": document_id}
+        # A timed-out execution may already have created a task. Do not retry it.
+        if not result.success or not result.parsed_content:
+            raise RuntimeError(f"Summary generation failed for document {document_id}")
+        logger.info(f"[Celery Summary] Summary generated for document {document_id}")
+        return {"status": "success", "document_id": document_id}
     finally:
         db.close()
 
