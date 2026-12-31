@@ -7,11 +7,8 @@ jest.mock('@/apis/knowledge-base', () => ({ knowledgeBaseApi: { getAllGrouped: j
 jest.mock('@/apis/task-knowledge-base', () => ({
   taskKnowledgeBaseApi: { getBoundKnowledgeBases: jest.fn() },
 }))
-jest.mock('@/hooks/useTranslation', () => {
-  const t = (key: string) => key
-  return { useTranslation: () => ({ t }) }
-})
-jest.mock('@/features/layout/hooks/useMediaQuery', () => ({ useIsMobile: () => false }))
+jest.mock('@/hooks/useTranslation', () => jest.requireActual('@/test/translations').stableKeys)
+jest.mock('@/features/layout/hooks/useMediaQuery')
 jest.mock('@/features/knowledge/externalKnowledgeSourceRegistry', () => ({
   useExternalKnowledgeSources: () => [],
 }))

@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import type { WorkflowProjectPluginRef } from "./automation";
+import type { RuntimeProjectPluginRef } from "@wegent/chat-core/runtime-task-api-types";
 
 export interface InstalledPluginCatalogItem {
   metadata?: Record<string, unknown>;
@@ -31,7 +31,7 @@ function normalized(value: string): string {
 
 export function normalizeInstalledPluginProjectRef(
   plugin: InstalledPluginCatalogItem,
-): WorkflowProjectPluginRef | null {
+): RuntimeProjectPluginRef | null {
   const spec = plugin.spec;
   if (!spec || spec.enabled === false) return null;
   if (
@@ -65,9 +65,9 @@ export function normalizeInstalledPluginProjectRef(
 }
 
 export function mergeProjectPluginCatalogs(
-  ...catalogs: WorkflowProjectPluginRef[][]
-): WorkflowProjectPluginRef[] {
-  const merged = new Map<string, WorkflowProjectPluginRef>();
+  ...catalogs: RuntimeProjectPluginRef[][]
+): RuntimeProjectPluginRef[] {
+  const merged = new Map<string, RuntimeProjectPluginRef>();
   catalogs.flat().forEach((plugin) => {
     const key = `${normalized(plugin.pluginName)}@${normalized(plugin.marketplaceId)}`;
     if (key === "@") return;
@@ -97,9 +97,9 @@ export function mergeProjectPluginCatalogs(
 }
 
 function mergeCatalogSource(
-  left: WorkflowProjectPluginRef["catalogSource"],
-  right: WorkflowProjectPluginRef["catalogSource"],
-): WorkflowProjectPluginRef["catalogSource"] {
+  left: RuntimeProjectPluginRef["catalogSource"],
+  right: RuntimeProjectPluginRef["catalogSource"],
+): RuntimeProjectPluginRef["catalogSource"] {
   if (!left) return right;
   if (!right || left === right) return left;
   return "local_cloud";
@@ -107,7 +107,7 @@ function mergeCatalogSource(
 
 export function buildInstalledPluginProjectCatalog(
   installedPlugins: InstalledPluginCatalogItem[],
-): WorkflowProjectPluginRef[] {
+): RuntimeProjectPluginRef[] {
   return mergeProjectPluginCatalogs(
     installedPlugins.flatMap((plugin) => {
       const reference = normalizeInstalledPluginProjectRef(plugin);

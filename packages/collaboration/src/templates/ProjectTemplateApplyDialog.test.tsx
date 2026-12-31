@@ -94,7 +94,7 @@ function fixture(host?: ProjectAgentConfigurationHost) {
         onApplied={applied}
       />
     )
-    const runtime = view.container.querySelector<HTMLElement>('[data-testid="template-bindings-toggle"]')
+    const runtime = view.queryByTestId('template-bindings-toggle')
     if (configure && runtime?.getAttribute('aria-expanded') !== 'true')
       await act(async () => runtime?.click())
   }
@@ -109,7 +109,7 @@ it.each(['github', 'gitlab', 'dingtalk_aitable'])(
     await render(undefined, false, 'en')
     expect(view.container.textContent).toContain(templateMessages.en.externalBoardDraft)
     expect(api.projects.createCollaborationGroup).not.toHaveBeenCalled()
-    const apply = view.container.querySelector<HTMLElement>('[data-testid="template-bindings-apply"]')!
+    const apply = view.queryByTestId('template-bindings-apply')!
     await act(async () => apply.click())
     expect(api.automations.create).toHaveBeenCalledWith(
       project.id,
@@ -129,14 +129,10 @@ it('imports without loading runtime catalogs and leaves automatic execution disa
   })
   await render(undefined, false)
   expect(
-    view.container
-      .querySelector('[data-testid="template-bindings-toggle"]')
-      ?.getAttribute('aria-expanded') === 'true'
+    view.queryByTestId('template-bindings-toggle')?.getAttribute('aria-expanded') === 'true'
   ).toBe(false)
   expect(list).not.toHaveBeenCalled()
-  await act(async () =>
-    view.container.querySelector<HTMLButtonElement>('[data-testid="template-bindings-apply"]')!.click()
-  )
+  await act(async () => view.queryByTestId<HTMLButtonElement>('template-bindings-apply')!.click())
   expect(api.agents.create).toHaveBeenCalledTimes(6)
   for (const [, input] of vi.mocked(api.agents.create).mock.calls as [
     string,
@@ -189,19 +185,13 @@ it('hides the previous account model catalog while a new host is still loading',
     )
   await draw(first)
   expect(
-    (
-      await sdkSelectItems(
-        view.container.querySelector<HTMLButtonElement>('[data-testid="template-model-codex"]')!
-      )
-    )
+    (await sdkSelectItems(view.queryByTestId<HTMLButtonElement>('template-model-codex')!))
       .map(option => option.label)
       .join('\n')
   ).toContain('Company model')
   await draw(second)
   expect(view.container.textContent).not.toContain('Company model')
-  expect(
-    view.container.querySelector<HTMLButtonElement>('[data-testid="template-model-codex"]')!.disabled
-  ).toBe(true)
+  expect(view.queryByTestId<HTMLButtonElement>('template-model-codex')!.disabled).toBe(true)
 })
 
 it('does not reuse a selected model after switching the import host', async () => {
@@ -215,10 +205,9 @@ it('does not reuse a selected model after switching the import host', async () =
   }
   const { render } = fixture(first)
   await render()
-  const select = view.container.querySelector<HTMLButtonElement>('[data-testid="template-model-codex"]')!
+  const select = view.queryByTestId<HTMLButtonElement>('template-model-codex')!
   await sdkSelectValue(select, runnerModelKey(selectableModel))
-  const apply = () =>
-    view.container.querySelector<HTMLButtonElement>('[data-testid="template-bindings-apply"]')!
+  const apply = () => view.queryByTestId<HTMLButtonElement>('template-bindings-apply')!
   expect(apply().disabled).toBe(false)
   await render(second)
   expect(apply().disabled).toBe(false)
@@ -232,13 +221,11 @@ it('persists an optional visible model choice for every imported Agent without a
   }
   const { api, render } = fixture(host)
   await render()
-  const apply = view.container.querySelector<HTMLButtonElement>(
-    '[data-testid="template-bindings-apply"]'
-  )!
+  const apply = view.queryByTestId<HTMLButtonElement>('template-bindings-apply')!
   expect(apply.disabled).toBe(false)
   expect(view.container.textContent).toContain('智能体使用的模型')
   expect(view.container.textContent).not.toContain('请先为当前执行环境设置默认模型')
-  const select = view.container.querySelector<HTMLButtonElement>('[data-testid="template-model-codex"]')!
+  const select = view.queryByTestId<HTMLButtonElement>('template-model-codex')!
   await sdkSelectValue(select, runnerModelKey(selectableModel))
   expect(apply.disabled).toBe(false)
   await act(async () => apply.click())
@@ -279,9 +266,7 @@ it('lets each ACP Agent select its own instance using one device catalog', async
   await render()
 
   const selector = (key: string) =>
-    view.container.querySelector<HTMLButtonElement>(
-      `[data-testid="template-model-template-agent:${key}"]`
-    )!
+    view.queryByTestId<HTMLButtonElement>(`template-model-template-agent:${key}`)!
   await sdkSelectValue(selector(first.key), runnerModelKey(antigravity))
   await sdkSelectValue(selector(second.key), runnerModelKey(openCode))
   expect(await sdkSelectValue(selector(first.key))).toBe(runnerModelKey(antigravity))
@@ -289,9 +274,7 @@ it('lets each ACP Agent select its own instance using one device catalog', async
     ['acp', expect.objectContaining({ environmentId: 'fixture-device' })],
   ])
 
-  await act(async () =>
-    view.container.querySelector<HTMLButtonElement>('[data-testid="template-bindings-apply"]')!.click()
-  )
+  await act(async () => view.queryByTestId<HTMLButtonElement>('template-bindings-apply')!.click())
   for (const [agent, model] of [
     [first, antigravity],
     [second, openCode],
@@ -321,23 +304,16 @@ it('shows a recoverable catalog failure while allowing deferred configuration', 
   await render()
   expect(view.container.textContent).toContain('模型列表加载失败')
   expect(view.container.textContent).not.toContain('internal failure')
-  const refresh = () =>
-    view.container.querySelector<HTMLButtonElement>('[data-testid="template-model-refresh-codex"]')!
+  const refresh = () => view.queryByTestId<HTMLButtonElement>('template-model-refresh-codex')!
   await act(async () => refresh().click())
   expect(view.container.textContent).toContain('暂无可用模型')
   await act(async () => refresh().click())
   expect(
-    (
-      await sdkSelectItems(
-        view.container.querySelector<HTMLButtonElement>('[data-testid="template-model-codex"]')!
-      )
-    )
+    (await sdkSelectItems(view.queryByTestId<HTMLButtonElement>('template-model-codex')!))
       .map(option => option.label)
       .join('\n')
   ).toContain('Company model')
-  expect(
-    view.container.querySelector<HTMLButtonElement>('[data-testid="template-bindings-apply"]')!.disabled
-  ).toBe(false)
+  expect(view.queryByTestId<HTMLButtonElement>('template-bindings-apply')!.disabled).toBe(false)
   expect(api.agents.create).not.toHaveBeenCalled()
 })
 
@@ -355,11 +331,7 @@ it.each([{ models: [] }, { models: [selectableModel] }])(
     expect(view.container.textContent).toContain('云端模型暂时无法加载')
     expect(view.container.textContent).not.toContain('暂无可用模型')
     expect(
-      (
-        await sdkSelectItems(
-          view.container.querySelector<HTMLButtonElement>('[data-testid="template-model-codex"]')!
-        )
-      ).length
+      (await sdkSelectItems(view.queryByTestId<HTMLButtonElement>('template-model-codex')!)).length
     ).toBe(models.length + 1)
   }
 )
@@ -371,12 +343,10 @@ it('allows selecting native models and applying while the cloud catalog is still
     listTemplateCloudAgentModels: () => new Promise(() => {}),
   })
   await render()
-  const select = view.container.querySelector<HTMLButtonElement>('[data-testid="template-model-codex"]')!
+  const select = view.queryByTestId<HTMLButtonElement>('template-model-codex')!
   expect(select.disabled).toBe(false)
   await sdkSelectValue(select, runnerModelKey(selectableModel))
-  const apply = view.container.querySelector<HTMLButtonElement>(
-    '[data-testid="template-bindings-apply"]'
-  )!
+  const apply = view.queryByTestId<HTMLButtonElement>('template-bindings-apply')!
   expect(apply.disabled).toBe(false)
   await act(async () => apply.click())
   expect(api.agents.create).toHaveBeenCalled()
@@ -408,7 +378,7 @@ it('keeps an explicitly cleared native default empty when the cloud request comp
       onChange={onChange}
     />
   )
-  const select = view.container.querySelector<HTMLButtonElement>('[data-testid="template-model-codex"]')!
+  const select = view.queryByTestId<HTMLButtonElement>('template-model-codex')!
   expect(await sdkSelectValue(select)).toBe(runnerModelKey(selectableModel))
   await sdkSelectValue(select, '')
   await act(async () => resolveCloud([]))
@@ -427,15 +397,11 @@ it('retains the displayed choice on refresh failure and supports deferred config
     listTemplateAgentModels: list,
   })
   await render()
-  const select = view.container.querySelector<HTMLButtonElement>('[data-testid="template-model-codex"]')!
-  const apply = view.container.querySelector<HTMLButtonElement>(
-    '[data-testid="template-bindings-apply"]'
-  )!
+  const select = view.queryByTestId<HTMLButtonElement>('template-model-codex')!
+  const apply = view.queryByTestId<HTMLButtonElement>('template-bindings-apply')!
   await sdkSelectValue(select, runnerModelKey(selectableModel))
   expect(apply.disabled).toBe(false)
-  const refresh = view.container.querySelector<HTMLButtonElement>(
-    '[data-testid="template-model-refresh-codex"]'
-  )!
+  const refresh = view.queryByTestId<HTMLButtonElement>('template-model-refresh-codex')!
   await act(async () => refresh.click())
   expect(await sdkSelectValue(select)).toBe(runnerModelKey(selectableModel))
   expect(select.disabled).toBe(true)
@@ -451,9 +417,7 @@ it('loads only the chosen project and persists groups, routing and board after c
   await render()
   expect(api.members.list).toHaveBeenCalledWith('project')
   expect(api.projects.createCollaborationGroup).not.toHaveBeenCalled()
-  await act(async () =>
-    view.container.querySelector<HTMLButtonElement>('[data-testid="template-bindings-apply"]')!.click()
-  )
+  await act(async () => view.queryByTestId<HTMLButtonElement>('template-bindings-apply')!.click())
   expect(api.projects.createCollaborationGroup).toHaveBeenCalledOnce()
   expect(api.automations.create).toHaveBeenCalledWith(
     'project',
@@ -485,11 +449,9 @@ it('shows a failed prerequisite and retries without enabling a partial context',
   api.members.list.mockRejectedValueOnce(new Error('offline'))
   await render()
   expect(view.container.querySelector('[role="alert"]')).not.toBeNull()
-  expect(view.container.querySelector('[data-testid="template-bindings-apply"]')).toBeNull()
-  await act(async () =>
-    view.container.querySelector<HTMLButtonElement>('[data-testid="template-project-retry"]')!.click()
-  )
-  expect(view.container.querySelector('[data-testid="template-bindings-apply"]')).not.toBeNull()
+  expect(view.queryByTestId('template-bindings-apply')).toBeNull()
+  await act(async () => view.queryByTestId<HTMLButtonElement>('template-project-retry')!.click())
+  expect(view.queryByTestId('template-bindings-apply')).not.toBeNull()
   expect(api.projects.createCollaborationGroup).not.toHaveBeenCalled()
 })
 
@@ -529,18 +491,14 @@ function environmentHost() {
 }
 
 async function click(testId: string) {
-  await act(async () =>
-    view.container.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`)!.click()
-  )
+  await act(async () => view.queryByTestId<HTMLButtonElement>(testId)!.click())
 }
 
 it('lets the user choose between project devices and applies the selected routing', async () => {
   const host = environmentHost()
   const { render, api, applied } = fixture(host)
   await render()
-  const select = view.container.querySelector<HTMLElement>(
-    '[data-testid="template-project-environment-select"]'
-  )!
+  const select = view.queryByTestId('template-project-environment-select')!
   expect([...(await sdkSelectItems(select))].map(option => option.value)).toEqual(['', '73', '74'])
   expect(api.agents.create).not.toHaveBeenCalled()
   await sdkSelectValue(select, '74')
@@ -577,9 +535,7 @@ it('keeps template edits while recovering from device loading failure and missin
   })
   await click('template-project-environment-refresh')
   expect(view.container.textContent).toContain('配置设备后，点击刷新即可继续')
-  const settings = view.container.querySelector<HTMLAnchorElement>(
-    '[data-testid="template-project-environment-settings"]'
-  )!
+  const settings = view.queryByTestId<HTMLAnchorElement>('template-project-environment-settings')!
   expect(settings.getAttribute('href')).toBe('/project?view=manage&section=environments')
   expect(settings.target).toBe('_blank')
   host.listTemplateAgentEnvironments.mockResolvedValueOnce([
@@ -594,11 +550,9 @@ it('keeps template edits while recovering from device loading failure and missin
   expect(
     view.container.querySelector<HTMLInputElement>('[data-testid^="template-group-name-"]')!.value
   ).toBe('My custom group')
-  expect(
-    await sdkSelectValue(
-      view.container.querySelector<HTMLElement>('[data-testid="template-project-environment-select"]')!
-    )
-  ).toBe('73')
+  expect(await sdkSelectValue(view.queryByTestId('template-project-environment-select')!)).toBe(
+    '73'
+  )
   await click('template-bindings-apply')
   expect(api.projects.createCollaborationGroup).toHaveBeenCalledWith(
     'project',
@@ -619,21 +573,17 @@ it('keeps an explicit non-default model when runtime configuration is collapsed 
     listTemplateAgentModels: async () => ({ models: [other, selectableModel] }),
   })
   await render()
-  const select = view.container.querySelector<HTMLButtonElement>('[data-testid="template-model-codex"]')!
+  const select = view.queryByTestId<HTMLButtonElement>('template-model-codex')!
   await sdkSelectValue(select, runnerModelKey(selectableModel))
-  const disclosure = view.container.querySelector<HTMLElement>(
-    '[data-testid="template-runtime-configuration"]'
-  )!
+  const disclosure = view.queryByTestId('template-runtime-configuration')!
   for (const open of [false, true]) {
     const toggle = disclosure.querySelector<HTMLElement>('[data-slot="collapsible-trigger"]')!
     await act(async () => toggle.click())
     expect(toggle.getAttribute('aria-expanded')).toBe(String(open))
   }
-  expect(view.container.querySelector('[data-testid="template-model-codex"]')).toBe(select)
+  expect(view.queryByTestId('template-model-codex')).toBe(select)
   expect(await sdkSelectValue(select)).toBe(runnerModelKey(selectableModel))
-  await act(async () =>
-    view.container.querySelector<HTMLButtonElement>('[data-testid="template-bindings-apply"]')!.click()
-  )
+  await act(async () => view.queryByTestId<HTMLButtonElement>('template-bindings-apply')!.click())
   for (const [, input] of api.agents.create.mock.calls as unknown as [
     string,
     Record<string, unknown>,
@@ -666,10 +616,7 @@ it('keeps binding drafts while changing locale without reloading project prerequ
 
 it('does not load candidates for a project detached while its permission read was pending', async () => {
   const { api, render, project } = fixture()
-  let resolve!: (value: typeof project) => void
-  const pending = new Promise<typeof project>(done => {
-    resolve = done
-  })
+  const { promise: pending, resolve } = Promise.withResolvers<typeof project>()
   api.projects.get.mockReturnValueOnce(pending)
   await render(undefined, false)
   expect(api.members.list).not.toHaveBeenCalled()
@@ -697,26 +644,19 @@ it('does not apply the previous host environment while the new host catalog is p
   const first = environmentHost()
   const { render, api } = fixture(first)
   await render()
-  const select = view.container.querySelector<HTMLSelectElement>(
-    '[data-testid="template-project-environment-select"]'
-  )!
+  const select = view.queryByTestId<HTMLSelectElement>('template-project-environment-select')!
   await act(async () => {
     select.value = '74'
     select.dispatchEvent(new Event('change', { bubbles: true }))
   })
-  let resolve!: (value: CollaborationExecutionEnvironment[]) => void
-  const pending = new Promise<CollaborationExecutionEnvironment[]>(done => {
-    resolve = done
-  })
+  const { promise: pending, resolve } = Promise.withResolvers<CollaborationExecutionEnvironment[]>()
   const second = {
     ...environmentHost(),
     listTemplateAgentEnvironments: vi.fn(() => pending),
   }
   await render(second, false)
   expect(
-    view.container.querySelector<HTMLSelectElement>(
-      '[data-testid="template-project-environment-select"]'
-    )?.disabled
+    view.queryByTestId<HTMLSelectElement>('template-project-environment-select')?.disabled
   ).toBe(true)
   await click('template-bindings-apply')
   expect(api.agents.create).toHaveBeenCalledWith(

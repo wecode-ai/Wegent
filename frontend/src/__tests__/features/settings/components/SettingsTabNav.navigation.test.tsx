@@ -7,9 +7,7 @@ import { render, screen } from '@testing-library/react'
 
 import { SettingsTabNav } from '@/features/settings/components/SettingsTabNav'
 
-jest.mock('@/features/layout/hooks/useMediaQuery', () => ({
-  useIsMobile: () => false,
-}))
+jest.mock('@/features/layout/hooks/useMediaQuery')
 
 jest.mock('@/hooks/useTranslation', () => ({
   useTranslation: () => ({

@@ -802,7 +802,7 @@ describe('DiscoverResources', () => {
     expect(await screen.findByRole('button', { name: '去对话 Multi-mode Agent' })).toBeVisible()
   })
 
-  it('uses a marketplace agent without showing an installation success toast', async () => {
+  async function openPublishedAgent() {
     mockResourceLibraryApi.listListings.mockResolvedValue({
       items: [
         createListing({
@@ -837,6 +837,10 @@ describe('DiscoverResources', () => {
     render(<DiscoverResources resourceType="agent" />)
 
     fireEvent.click(await screen.findByRole('button', { name: '去对话 Published Agent' }))
+  }
+
+  it('uses a marketplace agent without showing an installation success toast', async () => {
+    await openPublishedAgent()
 
     await waitFor(() => {
       expect(mockPush).toHaveBeenCalledWith('/chat?teamId=128')
@@ -857,40 +861,7 @@ describe('DiscoverResources', () => {
     mockInvalidateTeams.mockImplementation(() => {
       throw refreshError
     })
-    mockResourceLibraryApi.listListings.mockResolvedValue({
-      items: [
-        createListing({
-          id: 82,
-          resource_type: 'agent',
-          name: 'published-agent',
-          display_name: 'Published Agent',
-          publisher_user_id: 3,
-        }),
-      ],
-      has_more: false,
-      next_cursor: null,
-      limit: 20,
-    })
-    mockResourceLibraryApi.installListing.mockResolvedValue({
-      id: 10,
-      listing_id: 82,
-      version_id: 10,
-      user_id: 2,
-      resource_type: 'agent',
-      installed_kind_id: 13,
-      installed_reference: {
-        namespace: 'default',
-        name: 'published-agent',
-        team_id: 128,
-      },
-      install_status: 'installed',
-      installed_at: '2026-05-27T00:00:00',
-      updated_at: '2026-05-27T00:00:00',
-    })
-
-    render(<DiscoverResources resourceType="agent" />)
-
-    fireEvent.click(await screen.findByRole('button', { name: '去对话 Published Agent' }))
+    await openPublishedAgent()
 
     await waitFor(() => {
       expect(mockPush).toHaveBeenCalledWith('/chat?teamId=128')

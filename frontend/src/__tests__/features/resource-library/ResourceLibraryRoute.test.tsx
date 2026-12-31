@@ -23,11 +23,7 @@ jest.mock('@/apis/resourceLibrary', () => ({
   },
 }))
 
-jest.mock('@/hooks/use-toast', () => ({
-  useToast: () => ({
-    toast: jest.fn(),
-  }),
-}))
+jest.mock('@/hooks/use-toast')
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({
@@ -37,9 +33,7 @@ jest.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(),
 }))
 
-jest.mock('@/features/layout/hooks/useMediaQuery', () => ({
-  useIsMobile: () => false,
-}))
+jest.mock('@/features/layout/hooks/useMediaQuery')
 
 jest.mock('@/features/layout/TopNavigation', () => ({
   __esModule: true,
@@ -83,38 +77,32 @@ jest.mock('@/features/resource-library/components/DiscoverResources', () => ({
   DiscoverResources: () => <div data-testid="discover-resources">发现能力</div>,
 }))
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => {
-      const translations: Record<string, string> = {
-        title: '资源库',
-        'tabs.discover': '发现',
-        'tabs.mine': '我的',
-        'tabs.team': '团队',
-        'tabs.system': '系统',
-        'tabs.installed': '已安装',
-        'tabs.published': '我发布的',
-        'filters.all': '全部',
-        'filters.agent': '智能体',
-        'filters.skill': '技能',
-        'fields.tags': '标签',
-        'search.placeholder': '搜索资源',
-        'search.agent_placeholder': '搜索智能体或描述',
-        'search.skill_placeholder': '搜索技能',
-        'actions.search': '搜索',
-        'actions.publish': '发布资源',
-        'fields.scope': '范围',
-        'actions.new_capability': '新建能力',
-        'actions.my_capabilities': '我的能力',
-        'actions.retry': '重试',
-        'states.loading': '正在加载资源',
-        'states.empty': '暂无资源',
-      }
-
-      return translations[key] ?? key
-    },
-  }),
-}))
+jest.mock('@/hooks/useTranslation', () =>
+  jest.requireActual('@/test/translations').translatedLabels({
+    title: '资源库',
+    'tabs.discover': '发现',
+    'tabs.mine': '我的',
+    'tabs.team': '团队',
+    'tabs.system': '系统',
+    'tabs.installed': '已安装',
+    'tabs.published': '我发布的',
+    'filters.all': '全部',
+    'filters.agent': '智能体',
+    'filters.skill': '技能',
+    'fields.tags': '标签',
+    'search.placeholder': '搜索资源',
+    'search.agent_placeholder': '搜索智能体或描述',
+    'search.skill_placeholder': '搜索技能',
+    'actions.search': '搜索',
+    'actions.publish': '发布资源',
+    'fields.scope': '范围',
+    'actions.new_capability': '新建能力',
+    'actions.my_capabilities': '我的能力',
+    'actions.retry': '重试',
+    'states.loading': '正在加载资源',
+    'states.empty': '暂无资源',
+  })
+)
 
 describe('ResourceLibrary route page', () => {
   it('renders with the task sidebar active on resource library', async () => {

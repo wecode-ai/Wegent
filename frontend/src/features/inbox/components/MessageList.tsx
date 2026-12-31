@@ -57,7 +57,6 @@ import {
 } from '@/components/ui/alert-dialog'
 import { cn } from '@/lib/utils'
 import { useInboxContext } from '../contexts/inboxContext'
-import { triggerInboxUnreadRefresh } from '../hooks'
 import { formatUTCDate } from '@/lib/utils'
 import { toast } from 'sonner'
 import {
@@ -175,8 +174,6 @@ export function MessageList({
     try {
       const result = await batchUpdateMessageStatus(Array.from(selectedIds), 'read')
       await Promise.all([refreshMessages(), refreshQueues(), refreshUnreadCount()])
-      // Trigger global refresh for TaskSidebar's unread count
-      triggerInboxUnreadRefresh()
       toast.success(t('batch.mark_read_success', { count: result.successCount }))
       setSelectedIds(new Set())
       setSelectionMode(false)
@@ -196,8 +193,6 @@ export function MessageList({
     try {
       const result = await batchUpdateMessageStatus(Array.from(selectedIds), 'unread')
       await Promise.all([refreshMessages(), refreshQueues(), refreshUnreadCount()])
-      // Trigger global refresh for TaskSidebar's unread count
-      triggerInboxUnreadRefresh()
       toast.success(t('batch.mark_unread_success', { count: result.successCount }))
       setSelectedIds(new Set())
       setSelectionMode(false)
@@ -217,8 +212,6 @@ export function MessageList({
     try {
       const result = await batchUpdateMessageStatus(Array.from(selectedIds), 'archived')
       await Promise.all([refreshMessages(), refreshQueues(), refreshUnreadCount()])
-      // Trigger global refresh for TaskSidebar's unread count
-      triggerInboxUnreadRefresh()
       toast.success(t('batch.archive_success', { count: result.successCount }))
       setSelectedIds(new Set())
       setSelectionMode(false)
@@ -238,8 +231,6 @@ export function MessageList({
     try {
       const result = await batchDeleteMessages(Array.from(selectedIds))
       await Promise.all([refreshMessages(), refreshQueues(), refreshUnreadCount()])
-      // Trigger global refresh for TaskSidebar's unread count
-      triggerInboxUnreadRefresh()
       toast.success(t('batch.delete_success', { count: result.successCount }))
       setSelectedIds(new Set())
       setSelectionMode(false)
@@ -257,8 +248,6 @@ export function MessageList({
     try {
       await updateMessageStatus(message.id, newStatus)
       await refreshMessages()
-      // Trigger global refresh for TaskSidebar's unread count when status changes
-      triggerInboxUnreadRefresh()
       toast.success(t(`messages.status.${newStatus}`))
     } catch (error) {
       console.error('Failed to update message status:', error)

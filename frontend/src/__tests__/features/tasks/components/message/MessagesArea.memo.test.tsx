@@ -135,9 +135,7 @@ jest.mock('@/hooks/use-toast', () => ({
   }),
 }))
 
-jest.mock('@/features/theme/ThemeProvider', () => ({
-  useTheme: () => ({ theme: 'light' }),
-}))
+jest.mock('@/features/theme/ThemeProvider')
 
 jest.mock('@/features/common/UserContext', () => ({
   useUser: () => ({ user: mockUser }),
@@ -149,9 +147,7 @@ jest.mock('@/hooks/useTraceAction', () => ({
   }),
 }))
 
-jest.mock('@/features/layout/hooks/useMediaQuery', () => ({
-  useIsMobile: () => false,
-}))
+jest.mock('@/features/layout/hooks/useMediaQuery')
 
 jest.mock('@/contexts/SocketContext', () => ({
   useSocket: () => ({

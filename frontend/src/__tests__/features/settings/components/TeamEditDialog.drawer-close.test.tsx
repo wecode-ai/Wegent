@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import './teamEditMocks'
 import '@testing-library/jest-dom'
 import { render, screen } from '@testing-library/react'
 import type { ReactNode } from 'react'
@@ -23,11 +24,6 @@ jest.mock('@/hooks/useTranslation', () => ({
   }),
 }))
 
-jest.mock('@/features/settings/services/teams', () => ({
-  createTeam: jest.fn(),
-  updateTeam: jest.fn(),
-}))
-
 jest.mock('@/features/settings/components/team-modes', () => ({
   getSelectableTeamModes: () => ['solo'],
   getAllowedAgentsForTeamMode: () => undefined,
@@ -35,39 +31,9 @@ jest.mock('@/features/settings/components/team-modes', () => ({
   getActualShellType: (shellType: string) => shellType,
 }))
 
-jest.mock('@/apis/bots', () => ({
-  botApis: {
-    createBot: jest.fn(),
-    updateBot: jest.fn(),
-  },
-}))
-
-jest.mock('@/apis/models', () => ({
-  modelApis: {
-    getUnifiedModels: jest.fn().mockResolvedValue({ data: [] }),
-  },
-}))
-
-jest.mock('@/apis/shells', () => {
-  const actual = jest.requireActual('@/apis/shells')
-  return {
-    ...actual,
-    shellApis: {
-      ...actual.shellApis,
-      getUnifiedShells: jest.fn().mockResolvedValue({ data: [] }),
-    },
-  }
-})
-
 jest.mock('@/apis/skills', () => ({
   fetchUnifiedSkillsList: jest.fn().mockResolvedValue({ data: [] }),
   fetchPublicSkillsList: jest.fn().mockResolvedValue({ data: [] }),
-}))
-
-jest.mock('@/contexts/TeamContext', () => ({
-  useTeamContext: () => ({
-    invalidateTeams: jest.fn(),
-  }),
 }))
 
 jest.mock('@/components/ui/dialog', () => ({
@@ -87,36 +53,6 @@ jest.mock('@/components/ui/dialog', () => ({
   DialogFooter: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   DialogHeader: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   DialogTitle: ({ children }: { children: ReactNode }) => <h2>{children}</h2>,
-}))
-
-jest.mock('@/components/ui/switch', () => ({
-  Switch: ({
-    checked,
-    disabled,
-    onCheckedChange,
-    ...props
-  }: {
-    checked?: boolean
-    disabled?: boolean
-    onCheckedChange?: (checked: boolean) => void
-  } & React.InputHTMLAttributes<HTMLInputElement>) => (
-    <input
-      type="checkbox"
-      checked={checked}
-      disabled={disabled}
-      onChange={event => onCheckedChange?.(event.target.checked)}
-      {...props}
-    />
-  ),
-}))
-
-jest.mock('@/features/settings/components/teams/TeamIconPicker', () => ({
-  TeamIconPicker: () => null,
-}))
-
-jest.mock('@/features/settings/components/team-edit/TeamBasicInfoForm', () => ({
-  __esModule: true,
-  default: () => null,
 }))
 
 jest.mock('@/features/settings/components/team-edit/TeamModeEditor', () => ({

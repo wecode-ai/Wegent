@@ -16,7 +16,6 @@ import type {
   KnowledgeBaseWithGroupInfo,
 } from '@/types/knowledge'
 
-const mockT = (key: string) => key
 const mockUser = { id: 7, user_name: 'tester' }
 
 jest.mock('next/dynamic', () => () => {
@@ -52,9 +51,7 @@ jest.mock('@/features/common/UserContext', () => ({
   useUser: () => ({ user: mockUser }),
 }))
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: mockT }),
-}))
+jest.mock('@/hooks/useTranslation', () => jest.requireActual('@/test/translations').stableKeys)
 
 jest.mock('@/components/ui/select', () => ({
   Select: ({

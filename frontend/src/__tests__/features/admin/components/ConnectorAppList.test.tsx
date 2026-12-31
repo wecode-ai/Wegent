@@ -11,25 +11,13 @@ import { removeToken } from '@/apis/user'
 import ConnectorAppList from '@/features/admin/components/ConnectorAppList'
 
 const mockToast = jest.fn()
-const mockT = (key: string) => key
-
 jest.mock('@/hooks/use-toast', () => ({
   useToast: () => ({ toast: mockToast }),
 }))
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: mockT }),
-}))
+jest.mock('@/hooks/useTranslation', () => jest.requireActual('@/test/translations').stableKeys)
 
-jest.mock('@/components/ui/dialog', () => ({
-  Dialog: ({ open, children }: { open: boolean; children: React.ReactNode }) =>
-    open ? <div>{children}</div> : null,
-  DialogContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-  DialogDescription: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-  DialogFooter: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-  DialogHeader: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-  DialogTitle: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-}))
+jest.mock('@/components/ui/dialog')
 
 jest.mock('@/components/ui/select', () => ({
   Select: ({
@@ -72,12 +60,7 @@ jest.mock('@/components/ui/switch', () => ({
   ),
 }))
 
-jest.mock('@/components/ui/tooltip', () => ({
-  TooltipProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  TooltipTrigger: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  TooltipContent: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}))
+jest.mock('@/components/ui/tooltip')
 
 jest.mock('@/components/ui/alert-dialog', () => {
   // Radix closes an AlertDialog when its action is activated. Reproduce that

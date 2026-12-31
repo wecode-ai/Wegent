@@ -5,6 +5,7 @@
 import '@testing-library/jest-dom'
 import { act, render, screen, waitFor } from '@testing-library/react'
 
+import { runtimeTask, taskListResponse } from './taskListFixtures'
 import { taskApis } from '@/apis/tasks'
 import { PROJECT_DELETED_EVENT } from '@/features/projects/events'
 import { TaskSessionProvider, useTaskSession } from '@/features/tasks/session/TaskSession'
@@ -40,43 +41,18 @@ jest.mock('@/hooks/usePageVisibility', () => ({
   usePageVisibility: jest.fn(),
 }))
 
-jest.mock('@/utils/notification', () => ({
-  notifyTaskCompletion: jest.fn(),
-}))
-
-jest.mock('@/utils/taskViewStatus', () => ({
-  markTaskAsViewed: jest.fn(),
-  getUnreadCount: jest.fn(() => 0),
-  markAllTasksAsViewed: jest.fn(),
-  initializeTaskViewStatus: jest.fn(),
-  getTaskViewStatus: jest.fn(),
-}))
-
 const mockedTaskApis = taskApis as jest.Mocked<typeof taskApis>
 
-const createGroupTask = (id: number): Task => ({
-  id,
-  title: `Group task ${id}`,
-  team_id: 1,
-  git_url: '',
-  git_repo: '',
-  git_repo_id: 0,
-  git_domain: '',
-  branch_name: '',
-  prompt: '',
-  status: 'COMPLETED',
-  task_type: 'chat',
-  progress: 100,
-  batch: 0,
-  result: {},
-  error_message: '',
-  user_id: 1,
-  user_name: 'user',
-  created_at: '2026-01-01T00:00:00.000Z',
-  updated_at: '2026-01-01T00:00:00.000Z',
-  completed_at: '2026-01-01T00:00:00.000Z',
-  is_group_chat: true,
-})
+const createGroupTask = (id: number): Task =>
+  runtimeTask(id, {
+    title: `Group task ${id}`,
+    status: 'COMPLETED',
+    progress: 100,
+    created_at: '2026-01-01T00:00:00.000Z',
+    updated_at: '2026-01-01T00:00:00.000Z',
+    completed_at: '2026-01-01T00:00:00.000Z',
+    is_group_chat: true,
+  })
 
 const createPersonalTask = (id: number, teamId = 1): Task => ({
   ...createGroupTask(id),
@@ -91,11 +67,6 @@ const createPersonalTask = (id: number, teamId = 1): Task => ({
 const createGroupPage = (startId: number, count: number) =>
   Array.from({ length: count }, (_, index) => createGroupTask(startId + index))
 
-const taskListResponse = (items: Task[]) => ({
-  total: items.length,
-  items,
-})
-
 const contextProbe: {
   current: ReturnType<typeof useTaskSession> | null
 } = {
@@ -107,6 +78,14 @@ function ContextProbe() {
   contextProbe.current = context
 
   return <div data-testid="group-count">{context.groupTasks.length}</div>
+}
+
+function renderGroupSession() {
+  render(
+    <TaskSessionProvider>
+      <ContextProbe />
+    </TaskSessionProvider>
+  )
 }
 
 describe('TaskSessionContext group task loading', () => {
@@ -132,11 +111,7 @@ describe('TaskSessionContext group task loading', () => {
   })
 
   it('defers group task loading until all group tasks are requested', async () => {
-    render(
-      <TaskSessionProvider>
-        <ContextProbe />
-      </TaskSessionProvider>
-    )
+    renderGroupSession()
 
     await waitFor(() => {
       expect(mockedTaskApis.getPersonalTasksLite).toHaveBeenCalledWith({ page: 1, limit: 50 })
@@ -163,11 +138,7 @@ describe('TaskSessionContext group task loading', () => {
     const personalTask = createPersonalTask(1, 1)
     mockedTaskApis.getPersonalTasksLite.mockResolvedValueOnce(taskListResponse([personalTask]))
 
-    render(
-      <TaskSessionProvider>
-        <ContextProbe />
-      </TaskSessionProvider>
-    )
+    renderGroupSession()
 
     await waitFor(() => {
       expect(mockedTaskApis.getPersonalTasksLite).toHaveBeenCalledWith({ page: 1, limit: 50 })
@@ -190,11 +161,7 @@ describe('TaskSessionContext group task loading', () => {
       .mockResolvedValueOnce(taskListResponse([beforeDeleteTask]))
       .mockResolvedValueOnce(taskListResponse([afterDeleteTask]))
 
-    render(
-      <TaskSessionProvider>
-        <ContextProbe />
-      </TaskSessionProvider>
-    )
+    renderGroupSession()
 
     await waitFor(() => {
       expect(contextProbe.current?.personalTasks.map(task => task.id)).toEqual([1])
@@ -227,11 +194,7 @@ describe('TaskSessionContext group task loading', () => {
       .mockResolvedValueOnce(taskListResponse(firstPageTasks))
       .mockResolvedValueOnce(taskListResponse([secondPageTask]))
 
-    render(
-      <TaskSessionProvider>
-        <ContextProbe />
-      </TaskSessionProvider>
-    )
+    renderGroupSession()
 
     await waitFor(() => {
       expect(contextProbe.current?.personalTasks).toHaveLength(50)
@@ -259,11 +222,7 @@ describe('TaskSessionContext group task loading', () => {
       .mockResolvedValueOnce(taskListResponse(firstPageTasks))
       .mockResolvedValueOnce(taskListResponse([thirdPageTask]))
 
-    render(
-      <TaskSessionProvider>
-        <ContextProbe />
-      </TaskSessionProvider>
-    )
+    renderGroupSession()
 
     await waitFor(() => {
       expect(contextProbe.current?.personalTasks).toHaveLength(50)

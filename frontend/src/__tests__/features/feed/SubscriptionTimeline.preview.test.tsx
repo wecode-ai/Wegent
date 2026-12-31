@@ -45,19 +45,13 @@ jest.mock('@/features/theme/ThemeProvider', () => ({
   useTheme: () => ({ theme: 'light', setTheme: jest.fn(), toggleTheme: jest.fn() }),
 }))
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => {
-      const translations: Record<string, string> = {
-        'feed.expand': 'Expand',
-        'feed.collapse': 'Collapse',
-        'feed.load_summary_failed': 'Failed to load the full summary',
-      }
-
-      return translations[key] ?? key
-    },
-  }),
-}))
+jest.mock('@/hooks/useTranslation', () =>
+  jest.requireActual('@/test/translations').translatedLabels({
+    'feed.expand': 'Expand',
+    'feed.collapse': 'Collapse',
+    'feed.load_summary_failed': 'Failed to load the full summary',
+  })
+)
 
 jest.mock('sonner', () => ({
   toast: {

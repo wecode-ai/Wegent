@@ -4,7 +4,7 @@ import { sdkSelectValue as selectValue } from '../test/selectControl'
 // SPDX-License-Identifier: Apache-2.0
 
 import { act } from 'react'
-import { setupTestRoot } from '../test/setupTestRoot'
+import { setupTestRoot, queryByTestId } from '../test/setupTestRoot'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { TemplateBindings } from './TemplateBindings'
 import { builtinCollaborationTemplates } from './builtins'
@@ -49,18 +49,16 @@ it('preconfigures a new Agent coordinator instead of requiring an existing Agent
       onChange={vi.fn()}
     />
   )
-  expect(
-    view.container.ownerDocument.querySelector('[data-testid="template-role-main-role-0"]')
-  ).toBeNull()
+  expect(queryByTestId('template-role-main-role-0', view.container.ownerDocument)).toBeNull()
   const customize = view.container.ownerDocument.querySelector<HTMLElement>(
     '[data-slot="collapsible-trigger"]'
   )!
   await act(async () => customize.click())
-  expect(view.container.ownerDocument.querySelector('[data-testid="template-roster-main"]')).toBeNull()
+  expect(queryByTestId('template-roster-main', view.container.ownerDocument)).toBeNull()
   expect(
-    view.container.ownerDocument
-      .querySelector('[data-testid="template-role-main-role-0"]')!
-      .getAttribute('data-value')
+    queryByTestId('template-role-main-role-0', view.container.ownerDocument)!.getAttribute(
+      'data-value'
+    )
   ).toBe('agent:template-agent:main-role-0')
 })
 
@@ -76,18 +74,14 @@ it.each([
     await view.render(
       <TemplateBindings document={template} locale={locale} candidates={[]} onChange={onChange} />
     )
-    const disclosure = view.container.querySelector<HTMLButtonElement>(
-      `[data-testid="template-customize-${group.key}"]`
-    )!
+    const disclosure = view.queryByTestId<HTMLButtonElement>(`template-customize-${group.key}`)!
     expect(disclosure.getAttribute('aria-expanded')).toBe('false')
     expect(view.container.querySelector('.collaboration-template-agent-roster')).not.toBeNull()
     expect(view.container.querySelectorAll('.collaboration-template-binding')).toHaveLength(0)
     await act(async () => {
       disclosure.click()
     })
-    const select = view.container.querySelector<HTMLElement>(
-      `[data-testid="template-role-${group.key}-${group.leaderRole}"]`
-    )!
+    const select = view.queryByTestId(`template-role-${group.key}-${group.leaderRole}`)!
     const original = await selectValue(select)
     expect(view.container.querySelectorAll('.collaboration-template-binding')).toHaveLength(
       group.roles.length
@@ -138,9 +132,7 @@ it('identifies a previously selected member that disappears from the available c
   expect(onChange.mock.lastCall![0]).not.toBeNull()
   await render([])
   expect(onChange.mock.lastCall![0]).toBeNull()
-  const select = view.container.querySelector<HTMLElement>(
-    `[data-testid="template-role-${group.key}-${group.leaderRole}"]`
-  )!
+  const select = view.queryByTestId(`template-role-${group.key}-${group.leaderRole}`)!
   expect(select.getAttribute('aria-invalid')).toBe('true')
   expect(document.getElementById(select.getAttribute('aria-describedby')!)?.textContent).toBe(
     'Choose a member for every role.'
@@ -163,8 +155,8 @@ it.each([true, false])(
     await view.render(
       <TemplateBindings document={template} locale="zh-CN" candidates={[]} onChange={onChange} />
     )
-    const button = view.container.querySelector<HTMLButtonElement>(
-      `[data-testid="template-remove-role-${group.key}-${removedRole.key}"]`
+    const button = view.queryByTestId<HTMLButtonElement>(
+      `template-remove-role-${group.key}-${removedRole.key}`
     )!
     expect(button.getAttribute('aria-label')).toContain(removedRole.name)
     await act(async () => button.click())
@@ -176,7 +168,7 @@ it.each([true, false])(
       group.roles.length - 1
     )
     expect(
-      view.container.querySelector(`[data-testid="template-role-${group.key}-${removedRole.key}"]`)
+      view.queryByTestId(`template-role-${group.key}-${removedRole.key}`)
     ).toBeNull()
     const references = templateAgentReferences(drafts)
     expect(references.has(`template-agent:${group.roles[1].key}`)).toBe(false)
@@ -213,16 +205,11 @@ it('keeps the coordinator and blocks removal while disabled', async () => {
   expect(onChange.mock.lastCall![1].spec.resources.collaboration.groups[0].roles).toHaveLength(6)
   await render(false)
   expect(
-    view.container.querySelector<HTMLButtonElement>(
-      `[data-testid="template-remove-role-${group.key}-${group.leaderRole}"]`
-    )!.disabled
+    view.queryByTestId<HTMLButtonElement>(`template-remove-role-${group.key}-${group.leaderRole}`)!.disabled
   ).toBe(true)
   for (const role of group.roles.filter(role => role.key !== group.leaderRole)) {
     await act(async () =>
-      view.container
-        .querySelector<HTMLButtonElement>(
-          `[data-testid="template-remove-role-${group.key}-${role.key}"]`
-        )!
+      view.queryByTestId<HTMLButtonElement>(`template-remove-role-${group.key}-${role.key}`)!
         .click()
     )
   }
@@ -262,9 +249,7 @@ it('passes the reduced template and drafts to project creation without changing 
     </CollaborationTemplateContext>
   )
   await act(async () =>
-    view.container
-      .querySelector<HTMLButtonElement>('[data-testid="template-remove-role-main-role-1"]')!
-      .click()
+    view.queryByTestId<HTMLButtonElement>('template-remove-role-main-role-1')!.click()
   )
   const [drafts, selected, configured] = onChange.mock.lastCall!
   expect(selected).toBe(true)
@@ -311,13 +296,11 @@ it('resets removed roles when selecting a template with the same name and versio
     'template-details-product-lifecycle',
     'template-use',
   ]) {
-    await act(async () =>
-      view.container.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`)!.click()
-    )
+    await act(async () => view.queryByTestId<HTMLButtonElement>(testId)!.click())
   }
   const [drafts, , configured] = onChange.mock.lastCall!
   expect(configured.metadata.namespace).toBe('system')
   expect(drafts[0].members).toHaveLength(6)
   expect(configured.spec.resources.collaboration.groups[0].roles).toHaveLength(6)
-  expect(view.container.querySelector('[data-testid="template-remove-role-main-role-1"]')).not.toBeNull()
+  expect(view.queryByTestId('template-remove-role-main-role-1')).not.toBeNull()
 })

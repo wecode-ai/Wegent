@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 
 import { act, type ComponentProps } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setupTestRoot } from '../test/setupTestRoot'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createCollaborationTranslator } from '../i18n'
 import { ProjectAgentPicker } from './ProjectAgentPicker'
 
@@ -28,14 +28,9 @@ const agents = [
 ]
 
 describe('ProjectAgentPicker', () => {
-  let root: Root
-  let container: HTMLDivElement
   let props: ComponentProps<typeof ProjectAgentPicker>
 
   beforeEach(() => {
-    container = document.createElement('div')
-    document.body.append(container)
-    root = createRoot(container)
     props = {
       agents,
       addedTeamIds: new Set(),
@@ -54,20 +49,17 @@ describe('ProjectAgentPicker', () => {
     }
   })
 
-  afterEach(() => {
-    act(() => root.unmount())
-    container.remove()
-  })
+  const view = setupTestRoot('sync')
 
   function get<T extends HTMLElement = HTMLElement>(id: string): T {
-    const element = container.querySelector(`[data-testid="${id}"]`)
+    const element = view.queryByTestId(id)
     if (!(element instanceof HTMLElement)) throw new Error(`Missing ${id}`)
     return element as T
   }
 
   function render(overrides: Partial<typeof props> = {}) {
     props = { ...props, ...overrides }
-    act(() => root.render(<ProjectAgentPicker {...props} />))
+    view.renderSync(<ProjectAgentPicker {...props} />)
   }
 
   function search(value: string) {
@@ -107,14 +99,10 @@ describe('ProjectAgentPicker', () => {
     render({ selectedId: '12' })
     search('  ALICE  ')
     expect(get('project-agent-option-12')).toBeTruthy()
-    expect(
-      container.querySelector('[data-testid="project-agent-option-13"]'),
-    ).toBeNull()
+    expect(view.queryByTestId('project-agent-option-13')).toBeNull()
     search('研发空间')
     expect(get('project-agent-option-13')).toBeTruthy()
-    expect(
-      container.querySelector('[data-testid="project-agent-option-12"]'),
-    ).toBeNull()
+    expect(view.queryByTestId('project-agent-option-12')).toBeNull()
     expect(get('project-agent-selection-summary').textContent).toContain(
       'Code reviewer',
     )
@@ -186,7 +174,7 @@ describe('ProjectAgentPicker', () => {
       scope: 'workspace',
       translate: createCollaborationTranslator('en'),
     })
-    expect(container.textContent).toContain(
+    expect(view.container.textContent).toContain(
       'Projects in this group can reuse this agent',
     )
     expect(get('project-agent-wegent-create').textContent).toBe('Add to group')

@@ -12,18 +12,13 @@ jest.mock('@/lib/runtime-config', () => ({
   getRuntimeConfigSync: () => ({ vscodeLinkTemplate: '' }),
 }))
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => {
-      const labels: Record<string, string> = {
-        'common:tasks.open_from': 'Code',
-        'common:tasks.open_from_vscode': 'VSCode',
-        'common:tasks.open_from_git': 'Git',
-      }
-      return labels[key] || key
-    },
-  }),
-}))
+jest.mock('@/hooks/useTranslation', () =>
+  jest.requireActual('@/test/translations').translatedLabels({
+    'common:tasks.open_from': 'Code',
+    'common:tasks.open_from_vscode': 'VSCode',
+    'common:tasks.open_from_git': 'Git',
+  })
+)
 
 function task(overrides: Partial<TaskDetail> = {}): TaskDetail {
   return {

@@ -11,8 +11,6 @@ import { mcpProviderApis, type MCPServer } from '@/apis/mcpProviders'
 import { McpMarketplace } from '@/features/resource-library/components/McpMarketplace'
 
 let mockTargetServer: MCPServer | null = null
-const mockT = (key: string) => key
-
 jest.mock('@/apis/mcpProviders', () => ({
   mcpProviderApis: {
     getProviders: jest.fn(),
@@ -21,11 +19,7 @@ jest.mock('@/apis/mcpProviders', () => ({
   },
 }))
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: mockT,
-  }),
-}))
+jest.mock('@/hooks/useTranslation', () => jest.requireActual('@/test/translations').stableKeys)
 
 jest.mock('@/features/resource-library/components/McpTargetSelectorDialog', () => ({
   McpTargetSelectorDialog: ({ server, open }: { server: MCPServer | null; open: boolean }) => {

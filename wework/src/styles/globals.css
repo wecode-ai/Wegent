@@ -866,15 +866,12 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   width: 100%;
 }
 
-.workbench-scrollbar-thumb,
-.project-board-scrollbar-thumb {
+.workbench-scrollbar-thumb {
   background-color: rgb(var(--color-scrollbar-thumb));
 }
 
 .workbench-scrollbar:hover .workbench-scrollbar-thumb,
-.workbench-scrollbar:active .workbench-scrollbar-thumb,
-.project-board-scrollbar:hover .project-board-scrollbar-thumb,
-.project-board-scrollbar:active .project-board-scrollbar-thumb {
+.workbench-scrollbar:active .workbench-scrollbar-thumb {
   background-color: rgb(var(--color-scrollbar-thumb-hover));
 }
 
@@ -1354,7 +1351,6 @@ button.plugin-operation-notice-dismiss svg {
 :where(html:not([data-input-modality='pointer'])) button.plugin-detail-action-primary:focus-visible,
 :where(html:not([data-input-modality='pointer']))
   button.plugin-detail-action-secondary:focus-visible,
-:where(html:not([data-input-modality='pointer'])) button.plugin-detail-action-menu:focus-visible,
 :where(html:not([data-input-modality='pointer'])) button.plugin-route-back-button:focus-visible {
   outline: 2px solid rgb(var(--color-focus) / 0.7);
   outline-offset: 2px;
@@ -1492,10 +1488,6 @@ button.plugin-installed-overflow-button:hover {
   font-size: var(--text-lg);
   font-weight: 500;
   line-height: 1;
-}
-
-[data-theme='dark'] .plugin-source-avatar-logo-invert-dark {
-  filter: invert(1);
 }
 
 .plugin-installed-overflow-preview-logo .plugin-source-avatar-initial {
@@ -1817,8 +1809,7 @@ button.plugin-installed-strip-item:focus-visible:not(:disabled) {
   pointer-events: none;
 }
 
-.plugin-detail-header-logo,
-.plugin-detail-prompt-logo {
+.plugin-detail-header-logo {
   display: grid;
   place-items: center;
   box-sizing: border-box;
@@ -1836,41 +1827,29 @@ button.plugin-installed-strip-item:focus-visible:not(:disabled) {
   padding: 7px;
 }
 
-.plugin-detail-prompt-logo {
-  width: 32px;
-  height: 32px;
-  border-radius: 8px;
-  padding: 4px;
-}
-
-.plugin-detail-header-logo.plugin-logo-provided,
-.plugin-detail-prompt-logo.plugin-logo-provided {
+.plugin-detail-header-logo.plugin-logo-provided {
   border-color: rgb(var(--color-border) / 0.38);
   padding: 0;
 }
 
-[data-theme='dark'] .plugin-detail-header-logo.plugin-logo-provided,
-[data-theme='dark'] .plugin-detail-prompt-logo.plugin-logo-provided {
+[data-theme='dark'] .plugin-detail-header-logo.plugin-logo-provided {
   background-color: rgb(var(--color-bg-surface));
   border-color: rgb(var(--color-border) / 0.35);
   padding: 2px;
 }
 
-.plugin-detail-header-logo img,
-.plugin-detail-prompt-logo img {
+.plugin-detail-header-logo img {
   display: block;
   width: 100%;
   height: 100%;
   object-fit: contain;
 }
 
-.plugin-detail-header-logo.plugin-logo-provided img,
-.plugin-detail-prompt-logo.plugin-logo-provided img {
+.plugin-detail-header-logo.plugin-logo-provided img {
   object-fit: cover;
 }
 
-[data-theme='dark'] .plugin-detail-header-logo.plugin-logo-provided img,
-[data-theme='dark'] .plugin-detail-prompt-logo.plugin-logo-provided img {
+[data-theme='dark'] .plugin-detail-header-logo.plugin-logo-provided img {
   object-fit: contain;
   border-radius: 10px;
 }
@@ -1965,30 +1944,6 @@ button.plugin-detail-action-secondary:hover:not(:disabled) {
 button.plugin-detail-action-secondary:disabled {
   cursor: not-allowed;
   opacity: 0.5;
-}
-
-button.plugin-detail-action-menu {
-  appearance: none;
-  -webkit-appearance: none;
-  display: grid;
-  width: 30px;
-  height: 30px;
-  flex-shrink: 0;
-  place-items: center;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  padding: 0;
-  font: inherit;
-  color: rgb(var(--color-text-secondary));
-  transition:
-    background-color 0.12s,
-    color 0.12s;
-}
-
-button.plugin-detail-action-menu:hover:not(:disabled) {
-  background-color: rgb(var(--color-bg-surface));
-  color: rgb(var(--color-text-primary));
 }
 
 button.plugin-route-back-button {
@@ -2445,21 +2400,6 @@ button.plugin-market-card-menu {
     background-color 0.12s,
     color 0.12s,
     transform 0.12s;
-}
-
-.workflow-react-flow {
-  --xy-controls-button-background-color-default: rgb(var(--color-bg-surface));
-  --xy-controls-button-background-color-hover-default: rgb(var(--color-muted));
-  --xy-controls-button-color-default: rgb(var(--color-text-secondary));
-  --xy-controls-button-color-hover-default: rgb(var(--color-text-primary));
-  --xy-controls-button-border-color-default: rgb(var(--color-border));
-  --xy-controls-box-shadow-default: none;
-}
-
-.workflow-react-flow .react-flow__controls {
-  overflow: hidden;
-  border: 1px solid rgb(var(--color-border));
-  border-radius: 8px;
 }
 
 button.plugin-market-card-menu:hover {

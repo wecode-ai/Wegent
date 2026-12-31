@@ -38,14 +38,6 @@ const prefix = 'collaboration-project-execution-environment'
 let container: HTMLDivElement
 let root: Root
 
-function deferred<T>() {
-  let resolve!: (value: T) => void
-  const promise = new Promise<T>(yes => {
-    resolve = yes
-  })
-  return { promise, resolve }
-}
-
 const element = (suffix: string) =>
   container.querySelector<HTMLElement>(`[data-testid="${prefix}${suffix}"]`)
 const candidate = () => element('-candidate-21') as HTMLButtonElement
@@ -107,7 +99,7 @@ afterEach(() => {
 describe('project environment sharing', () => {
   it('explains the shared scope and completes sharing before project authorization', async () => {
     const { workspaces, projects } = await setup()
-    const sharing = deferred<typeof sharedDevice>()
+    const sharing = Promise.withResolvers<typeof sharedDevice>()
     workspaces.addExecutionEnvironment.mockImplementation(() => sharing.promise)
     expect(candidate().textContent).toBe('共享并添加')
     const hint = element('-share-hint-21')!
@@ -140,7 +132,7 @@ describe('project environment sharing', () => {
   })
 
   it('does not infer sharing status while the workspace catalog is pending', async () => {
-    const catalog = deferred<CollaborationExecutionEnvironment[]>()
+    const catalog = Promise.withResolvers<CollaborationExecutionEnvironment[]>()
     const { workspaces, projects } = await setup({
       listShared: () => catalog.promise,
     })
@@ -237,7 +229,7 @@ describe('project environment sharing', () => {
 
   it('prevents two clicks in the same event turn from submitting twice', async () => {
     const { workspaces, projects } = await setup()
-    const sharing = deferred<typeof sharedDevice>()
+    const sharing = Promise.withResolvers<typeof sharedDevice>()
     workspaces.addExecutionEnvironment.mockImplementation(() => sharing.promise)
     await act(async () => {
       candidate().click()

@@ -1,3 +1,11 @@
+import {
+  assistantChunk,
+  assistantDone,
+  blockCreated,
+  blockUpdated,
+  toolBlock,
+  userMessage,
+} from './runtimeConversationFixtures'
 import { describe, expect, test } from 'vitest'
 import {
   limitWorkbenchProcessingBlock,
@@ -79,11 +87,7 @@ test('nests streamed child blocks under their subagent', () => {
 
 test('only completes the targeted child while parallel assignments are starting or waiting', () => {
   const projected = projectWorkbenchSubagentActivity([
-    {
-      id: 'spawn-1',
-      subtaskId: 'turn-1',
-      type: 'tool',
-      toolName: 'multi_agent_v1.spawn_agent',
+    toolBlock('turn-1', 'spawn-1', 'multi_agent_v1.spawn_agent', {
       toolInput: {
         message: 'Say hello',
         agent_type: 'explorer'
@@ -91,43 +95,24 @@ test('only completes the targeted child while parallel assignments are starting 
       toolOutput: JSON.stringify({ agent_id: 'agent-1' }),
       status: 'done',
       createdAt: 1
-    },
-    {
-      id: 'spawn-2',
-      subtaskId: 'turn-1',
-      type: 'tool',
-      toolName: 'spawnAgent',
+    }),
+    toolBlock('turn-1', 'spawn-2', 'spawnAgent', {
       toolOutput: { agentId: 'agent-2' },
       status: 'done',
       createdAt: 1
-    },
-    {
-      id: 'spawn-3',
-      subtaskId: 'turn-1',
-      type: 'tool',
-      toolName: 'spawnAgent',
-      status: 'streaming',
-      createdAt: 1
-    },
-    {
-      id: 'wait-timeout',
-      subtaskId: 'turn-1',
-      type: 'tool',
-      toolName: 'waitAgent',
+    }),
+    toolBlock('turn-1', 'spawn-3', 'spawnAgent', { status: 'streaming', createdAt: 1 }),
+    toolBlock('turn-1', 'wait-timeout', 'waitAgent', {
       toolOutput: JSON.stringify({ timed_out: true }),
       status: 'done',
       createdAt: 2
-    },
-    {
-      id: 'wait-1',
-      subtaskId: 'turn-1',
-      type: 'tool',
-      toolName: 'multi_agent_v1.wait_agent',
+    }),
+    toolBlock('turn-1', 'wait-1', 'multi_agent_v1.wait_agent', {
       toolInput: { targets: ['agent-1'] },
       toolOutput: JSON.stringify({ status: 'completed' }),
       status: 'done',
       createdAt: 2
-    }
+    })
   ])
 
   expect(nestWorkbenchProcessingBlocks(projected)).toMatchObject([
@@ -152,16 +137,12 @@ test('only completes the targeted child while parallel assignments are starting 
 
 test('merges streamed child content into the canonical persisted subagent projection', () => {
   const projected = projectWorkbenchSubagentActivity([
-    {
-      id: 'spawn-1',
-      subtaskId: 'turn-1',
-      type: 'tool',
-      toolName: 'spawnAgent',
+    toolBlock('turn-1', 'spawn-1', 'spawnAgent', {
       toolInput: { prompt: 'Inspect the stream' },
       toolOutput: { agentId: 'agent-1' },
       status: 'done',
       createdAt: 1
-    },
+    }),
     {
       id: 'subagent-agent-1',
       subtaskId: 'turn-1',
@@ -195,16 +176,12 @@ test('merges streamed child content into the canonical persisted subagent projec
 
 test('anchors merged subagent activity at the original spawn block', () => {
   const projected = projectWorkbenchSubagentActivity([
-    {
-      id: 'spawn-1',
-      subtaskId: 'turn-1',
-      type: 'tool',
-      toolName: 'spawnAgent',
+    toolBlock('turn-1', 'spawn-1', 'spawnAgent', {
       toolInput: { prompt: 'Inspect the stream' },
       toolOutput: { agentId: 'agent-1' },
       status: 'done',
       createdAt: 1
-    },
+    }),
     {
       id: 'assistant-progress',
       subtaskId: 'turn-1',
@@ -266,10 +243,9 @@ function addPendingShellCall(
     command?: string
   } = {}
 ) {
-  return reduceWorkbenchMessages(state, {
-    type: 'block_created',
-    subtaskId: '9',
-    block: {
+  return reduceWorkbenchMessages(
+    state,
+    blockCreated({
       id,
       subtaskId: '9',
       type: 'tool',
@@ -277,8 +253,8 @@ function addPendingShellCall(
       ...(command === undefined ? {} : { toolInput: { command } }),
       status: 'pending',
       createdAt
-    }
-  })
+    })
+  )
 }
 
 describe('reduceWorkbenchMessages', () => {
@@ -300,11 +276,10 @@ describe('reduceWorkbenchMessages', () => {
   })
 
   test('does not restore full long assistant content on done', () => {
-    const done = reduceWorkbenchMessages([], {
-      type: 'assistant_done',
-      subtaskId: 'done-long-text',
-      content: `${'b'.repeat(200_010)}final`
-    })
+    const done = reduceWorkbenchMessages(
+      [],
+      assistantDone('done-long-text', { content: `${'b'.repeat(200_010)}final` })
+    )
 
     expect(done[0].content.length).toBe(200_000)
     expect(done[0].content.endsWith('final')).toBe(true)
@@ -321,11 +296,10 @@ describe('reduceWorkbenchMessages', () => {
       contentLoadRef: undefined
     })
 
-    const done = reduceWorkbenchMessages(streamed, {
-      type: 'assistant_done',
-      subtaskId: 'short-final-content',
-      content: 'final response'
-    })
+    const done = reduceWorkbenchMessages(
+      streamed,
+      assistantDone('short-final-content', { content: 'final response' })
+    )
 
     expect(done[0]).toMatchObject({
       content: 'final response',
@@ -347,15 +321,10 @@ describe('reduceWorkbenchMessages', () => {
   test('keeps only a preview window for very long tool output', () => {
     const state = reduceWorkbenchMessages(
       addPendingShellCall([]),
-      {
-        type: 'block_updated',
-        subtaskId: '9',
-        blockId: 'call_1',
-        updates: {
-          status: 'streaming',
-          toolOutputDelta: `${'x'.repeat(120_010)}tail`
-        }
-      }
+      blockUpdated('9', 'call_1', {
+        status: 'streaming',
+        toolOutputDelta: `${'x'.repeat(120_010)}tail`
+      })
     )
 
     expect(state[0].blocks?.[0]).toMatchObject({
@@ -379,26 +348,19 @@ describe('reduceWorkbenchMessages', () => {
   test('keeps growing tool output original length after output is unloaded', () => {
     const truncated = reduceWorkbenchMessages(
       addPendingShellCall([]),
-      {
-        type: 'block_updated',
-        subtaskId: '9',
-        blockId: 'call_1',
-        updates: {
-          status: 'streaming',
-          toolOutputDelta: `${'x'.repeat(120_010)}tail`
-        }
-      }
+      blockUpdated('9', 'call_1', {
+        status: 'streaming',
+        toolOutputDelta: `${'x'.repeat(120_010)}tail`
+      })
     )
 
-    const next = reduceWorkbenchMessages(truncated, {
-      type: 'block_updated',
-      subtaskId: '9',
-      blockId: 'call_1',
-      updates: {
+    const next = reduceWorkbenchMessages(
+      truncated,
+      blockUpdated('9', 'call_1', {
         status: 'streaming',
         toolOutputDelta: 'next'
-      }
-    })
+      })
+    )
 
     const block = next[0].blocks?.[0]
     expect(block?.type).toBe('tool')
@@ -412,13 +374,7 @@ describe('reduceWorkbenchMessages', () => {
     const initial: WorkbenchMessage[] = []
     const withUser = reduceWorkbenchMessages(initial, {
       type: 'user_added',
-      message: {
-        id: 'local-1',
-        role: 'user',
-        content: 'hello',
-        status: 'done',
-        createdAt: '2026-05-25T00:00:00.000Z'
-      }
+      message: userMessage('local-1', 'hello', '2026-05-25T00:00:00.000Z')
     })
     const withStart = reduceWorkbenchMessages(withUser, {
       type: 'assistant_started',
@@ -439,13 +395,11 @@ describe('reduceWorkbenchMessages', () => {
   })
 
   test('keeps repeated optimistic user message delivery idempotent', () => {
-    const message: WorkbenchMessage = {
-      id: 'runtime-local-pane-1',
-      role: 'user',
-      content: 'inspect the latest screenshot',
-      status: 'done',
-      createdAt: '2026-05-25T00:00:00.000Z'
-    }
+    const message: WorkbenchMessage = userMessage(
+      'runtime-local-pane-1',
+      'inspect the latest screenshot',
+      '2026-05-25T00:00:00.000Z'
+    )
 
     const optimistic = reduceWorkbenchMessages([], {
       type: 'user_added',
@@ -511,24 +465,15 @@ describe('reduceWorkbenchMessages', () => {
 
   test('late assistant stream creates an assistant message when a user message has the same subtask id', () => {
     const state: WorkbenchMessage[] = [
-      {
-        id: 'user-9',
-        role: 'user',
-        subtaskId: '9',
-        content: 'hello',
-        status: 'done',
-        createdAt: '2026-05-25T00:00:00.000Z'
-      }
+      userMessage('user-9', 'hello', '2026-05-25T00:00:00.000Z', { subtaskId: '9' })
     ]
 
     const withTool = addPendingShellCall(state)
     const withChunk = appendAssistantChunk(withTool, '9', 'Hi')
-    const done = reduceWorkbenchMessages(withChunk, {
-      type: 'assistant_done',
-      subtaskId: '9',
-      turnId: 'turn-9',
-      content: 'Hi'
-    })
+    const done = reduceWorkbenchMessages(
+      withChunk,
+      assistantDone('9', { turnId: 'turn-9', content: 'Hi' })
+    )
 
     expect(done).toHaveLength(2)
     expect(done[0]).toMatchObject({
@@ -547,11 +492,7 @@ describe('reduceWorkbenchMessages', () => {
 
   test('ignores late chunks after an assistant message is done', () => {
     const streaming = appendAssistantChunk([], '9', 'Done.')
-    const done = reduceWorkbenchMessages(streaming, {
-      type: 'assistant_done',
-      subtaskId: '9',
-      content: 'Done.'
-    })
+    const done = reduceWorkbenchMessages(streaming, assistantDone('9', { content: 'Done.' }))
     const afterLateChunk = appendAssistantChunk(done, '9', 'Done.')
 
     expect(afterLateChunk).toHaveLength(1)
@@ -564,13 +505,16 @@ describe('reduceWorkbenchMessages', () => {
   })
 
   test('preserves tool order and isolates reasoning branches after an out-of-order chunk', () => {
-    const action = { type: 'assistant_chunk' as const, subtaskId: '9', content: '' }
+    const action = assistantChunk('9', '')
     const initial = reduceWorkbenchMessages(startAssistantTurn([]), {
       ...action,
-      blocks: [2, 1, 1, ...Array.from({ length: 40 }, (_, i) => i + 3)].map((createdAt, i) => ({
-        id: String(i), type: 'tool' as const, subtaskId: '9', toolName: 'shell',
-        toolOutput: 'done', status: 'done' as const, createdAt
-      }))
+      blocks: [2, 1, 1, ...Array.from({ length: 40 }, (_, i) => i + 3)].map((createdAt, i) =>
+        toolBlock('9', String(i), 'shell', {
+          toolOutput: 'done',
+          status: 'done' as const,
+          createdAt
+        })
+      )
     })
     const first = reduceWorkbenchMessages(initial, { ...action, reasoningChunk: '初' })
     const next = reduceWorkbenchMessages(first, { ...action, reasoningChunk: '稿' })
@@ -589,12 +533,7 @@ describe('reduceWorkbenchMessages', () => {
   test('finalizes thinking blocks when a tool block is created', () => {
     const state = reduceWorkbenchMessages(
       startAssistantTurn([]),
-      {
-        type: 'assistant_chunk',
-        subtaskId: '9',
-        content: '',
-        reasoningChunk: 'Running a command'
-      }
+      assistantChunk('9', '', { reasoningChunk: 'Running a command' })
     )
 
     const withTool = addPendingShellCall(state, { command: 'pwd' })
@@ -607,12 +546,10 @@ describe('reduceWorkbenchMessages', () => {
   })
 
   test('clears the active thinking summary when assistant text starts streaming', () => {
-    const withReasoning = reduceWorkbenchMessages([], {
-      type: 'assistant_chunk',
-      subtaskId: '9',
-      content: '',
-      reasoningChunk: 'Inspecting the current state'
-    })
+    const withReasoning = reduceWorkbenchMessages(
+      [],
+      assistantChunk('9', '', { reasoningChunk: 'Inspecting the current state' })
+    )
 
     expect(withReasoning[0].streamingThinkingContent).toBe(
       'Inspecting the current state'
@@ -624,12 +561,10 @@ describe('reduceWorkbenchMessages', () => {
   })
 
   test('restores the latest thinking summary when a tool starts after process text', () => {
-    const withReasoning = reduceWorkbenchMessages([], {
-      type: 'assistant_chunk',
-      subtaskId: '9',
-      content: '',
-      reasoningChunk: 'Preparing to inspect the files'
-    })
+    const withReasoning = reduceWorkbenchMessages(
+      [],
+      assistantChunk('9', '', { reasoningChunk: 'Preparing to inspect the files' })
+    )
     const withProcessText = appendAssistantChunk(withReasoning, '9', 'I will inspect the current implementation.')
     const withTool = addPendingShellCall(withProcessText, { command: 'pwd' })
 
@@ -640,29 +575,23 @@ describe('reduceWorkbenchMessages', () => {
   })
 
   test('restores the latest thinking summary when a tool arrives in a stream chunk', () => {
-    const withReasoning = reduceWorkbenchMessages([], {
-      type: 'assistant_chunk',
-      subtaskId: '9',
-      content: '',
-      reasoningChunk: 'Preparing to inspect the files'
-    })
+    const withReasoning = reduceWorkbenchMessages(
+      [],
+      assistantChunk('9', '', { reasoningChunk: 'Preparing to inspect the files' })
+    )
     const withProcessText = appendAssistantChunk(withReasoning, '9', 'I will inspect the current implementation.')
-    const withTool = reduceWorkbenchMessages(withProcessText, {
-      type: 'assistant_chunk',
-      subtaskId: '9',
-      content: '',
-      blocks: [
-        {
-          id: 'call_1',
-          subtaskId: '9',
-          type: 'tool',
-          toolName: 'bash',
-          toolInput: { command: 'pwd' },
-          status: 'pending',
-          createdAt: 1770000000000
-        }
-      ]
-    })
+    const withTool = reduceWorkbenchMessages(
+      withProcessText,
+      assistantChunk('9', '', {
+        blocks: [
+          toolBlock('9', 'call_1', 'bash', {
+            toolInput: { command: 'pwd' },
+            status: 'pending',
+            createdAt: 1770000000000
+          })
+        ]
+      })
+    )
 
     expect(withTool[0].streamingThinkingContent).toBe(
       'Preparing to inspect the files'
@@ -670,12 +599,10 @@ describe('reduceWorkbenchMessages', () => {
   })
 
   test('keeps the active thinking summary when a tool continuation starts', () => {
-    const withReasoning = reduceWorkbenchMessages([], {
-      type: 'assistant_chunk',
-      subtaskId: '9',
-      content: '',
-      reasoningChunk: 'Preparing the next step'
-    })
+    const withReasoning = reduceWorkbenchMessages(
+      [],
+      assistantChunk('9', '', { reasoningChunk: 'Preparing the next step' })
+    )
     const continued = startAssistantTurn(withReasoning)
 
     expect(continued[0].streamingThinkingContent).toBe(
@@ -704,28 +631,21 @@ describe('reduceWorkbenchMessages', () => {
   })
 
   test('orders completed response blocks by creation time', () => {
-    const done = reduceWorkbenchMessages([], {
-      type: 'assistant_done',
-      subtaskId: '9',
-      blocks: [
-        {
-          id: 'call-later',
-          subtaskId: '9',
-          type: 'tool',
-          toolName: 'bash',
-          status: 'done',
-          createdAt: 1770000002000
-        },
-        {
-          id: 'call-earlier',
-          subtaskId: '9',
-          type: 'tool',
-          toolName: 'bash',
-          status: 'done',
-          createdAt: 1770000001000
-        }
-      ]
-    })
+    const done = reduceWorkbenchMessages(
+      [],
+      assistantDone('9', {
+        blocks: [
+          toolBlock('9', 'call-later', 'bash', {
+            status: 'done',
+            createdAt: 1770000002000
+          }),
+          toolBlock('9', 'call-earlier', 'bash', {
+            status: 'done',
+            createdAt: 1770000001000
+          })
+        ]
+      })
+    )
 
     expect(done[0].blocks?.map((block) => block.id)).toEqual([
       'call-earlier',
@@ -736,11 +656,7 @@ describe('reduceWorkbenchMessages', () => {
   test('moves streamed content into a text block before a tool block', () => {
     const state = reduceWorkbenchMessages(
       startAssistantTurn([]),
-      {
-        type: 'assistant_chunk',
-        subtaskId: '9',
-        content: 'Let me inspect the repository first.'
-      }
+      assistantChunk('9', 'Let me inspect the repository first.')
     )
 
     const withTool = addPendingShellCall(state, { command: 'ls' })
@@ -762,12 +678,7 @@ describe('reduceWorkbenchMessages', () => {
       '本地分支落后于 main，CI 跑的提交是 `719f99694 fix(wework)`。'
     const withFirstPreamble = reduceWorkbenchMessages(
       startAssistantTurn([]),
-      {
-        type: 'assistant_chunk',
-        subtaskId: '9',
-        content: firstPreamble,
-        offset: 0
-      }
+      assistantChunk('9', firstPreamble, { offset: 0 })
     )
 
     const withTool = addPendingShellCall(withFirstPreamble, { command: 'grep error' })
@@ -791,37 +702,34 @@ describe('reduceWorkbenchMessages', () => {
   test('finalizes incoming processing blocks on done', () => {
     const state = startAssistantTurn([])
 
-    const done = reduceWorkbenchMessages(state, {
-      type: 'assistant_done',
-      subtaskId: '9',
-      content: 'Final',
-      blocks: [
-        {
-          id: 'thinking-real',
-          subtaskId: '9',
-          type: 'thinking',
-          content: 'Drafting',
-          status: 'streaming',
-          createdAt: 1770000000000
-        },
-        {
-          id: 'call_1',
-          subtaskId: '9',
-          type: 'tool',
-          toolName: 'bash',
-          status: 'pending',
-          createdAt: 1770000001000
-        },
-        {
-          id: 'text-real',
-          subtaskId: '9',
-          type: 'text',
-          content: 'Final text',
-          status: 'streaming',
-          createdAt: 1770000002000
-        }
-      ]
-    })
+    const done = reduceWorkbenchMessages(
+      state,
+      assistantDone('9', {
+        content: 'Final',
+        blocks: [
+          {
+            id: 'thinking-real',
+            subtaskId: '9',
+            type: 'thinking',
+            content: 'Drafting',
+            status: 'streaming',
+            createdAt: 1770000000000
+          },
+          toolBlock('9', 'call_1', 'bash', {
+            status: 'pending',
+            createdAt: 1770000001000
+          }),
+          {
+            id: 'text-real',
+            subtaskId: '9',
+            type: 'text',
+            content: 'Final text',
+            status: 'streaming',
+            createdAt: 1770000002000
+          }
+        ]
+      })
+    )
 
     expect(done[0].blocks).toMatchObject([
       { id: 'thinking-real', type: 'thinking', status: 'done' },
@@ -833,17 +741,10 @@ describe('reduceWorkbenchMessages', () => {
   test('settles a streamed assistant message without replacing its content', () => {
     const state = reduceWorkbenchMessages(
       startAssistantTurn([]),
-      {
-        type: 'assistant_chunk',
-        subtaskId: '9',
-        content: 'streamed answer'
-      }
+      assistantChunk('9', 'streamed answer')
     )
 
-    const done = reduceWorkbenchMessages(state, {
-      type: 'assistant_done',
-      subtaskId: '9'
-    })
+    const done = reduceWorkbenchMessages(state, assistantDone('9'))
 
     expect(done[0]).toMatchObject({
       content: 'streamed answer',
@@ -853,13 +754,7 @@ describe('reduceWorkbenchMessages', () => {
 
   test('marks all streaming assistant messages cancelled when no subtask is specified', () => {
     const state = [
-      {
-        id: 'user-1',
-        role: 'user' as const,
-        content: 'stop',
-        status: 'done' as const,
-        createdAt: '2026-05-25T00:00:00.000Z'
-      },
+      userMessage('user-1', 'stop', '2026-05-25T00:00:00.000Z'),
       {
         id: 'assistant-old',
         role: 'assistant' as const,
@@ -906,15 +801,13 @@ describe('reduceWorkbenchMessages', () => {
     )
 
     const withTool = addPendingShellCall(state)
-    const resumed = reduceWorkbenchMessages(withTool, {
-      type: 'block_updated',
-      subtaskId: '9',
-      blockId: 'call_1',
-      updates: {
+    const resumed = reduceWorkbenchMessages(
+      withTool,
+      blockUpdated('9', 'call_1', {
         status: 'streaming',
         toolOutput: 'still running'
-      }
-    })
+      })
+    )
 
     expect(resumed[0].status).toBe('streaming')
     expect(resumed[0].error).toBeUndefined()
@@ -932,26 +825,19 @@ describe('reduceWorkbenchMessages', () => {
   test('appends tool output deltas without replacing existing output', () => {
     const state = reduceWorkbenchMessages(
       addPendingShellCall([]),
-      {
-        type: 'block_updated',
-        subtaskId: '9',
-        blockId: 'call_1',
-        updates: {
-          status: 'streaming',
-          toolOutputDelta: 'hello'
-        }
-      }
+      blockUpdated('9', 'call_1', {
+        status: 'streaming',
+        toolOutputDelta: 'hello'
+      })
     )
 
-    const next = reduceWorkbenchMessages(state, {
-      type: 'block_updated',
-      subtaskId: '9',
-      blockId: 'call_1',
-      updates: {
+    const next = reduceWorkbenchMessages(
+      state,
+      blockUpdated('9', 'call_1', {
         status: 'streaming',
         toolOutputDelta: ' world'
-      }
-    })
+      })
+    )
 
     expect(next[0].blocks).toMatchObject([
       {
@@ -964,19 +850,16 @@ describe('reduceWorkbenchMessages', () => {
   })
 
   test('counts visible Unicode output independently across replacement and replay', () => {
-    const initial = reduceWorkbenchMessages([], {
-      type: 'block_created',
-      subtaskId: '9',
-      block: {
-        id: 'call_1',
-        subtaskId: '9',
-        type: 'tool',
-        toolName: 'bash',
-        status: 'streaming',
-        createdAt: 1,
-        toolOutput: '旧🙂'
-      }
-    })
+    const initial = reduceWorkbenchMessages(
+      [],
+      blockCreated(
+        toolBlock('9', 'call_1', 'bash', {
+          status: 'streaming',
+          createdAt: 1,
+          toolOutput: '旧🙂'
+        })
+      )
+    )
     const update = { type: 'block_updated' as const, subtaskId: '9', blockId: 'call_1' }
     const first = reduceWorkbenchMessages(initial, {
       ...update,
@@ -1004,19 +887,19 @@ describe('reduceWorkbenchMessages', () => {
   })
 
   test('counts the visible Unicode suffix independently across replays and branches', () => {
-    const initial = reduceWorkbenchMessages([], {
-      type: 'block_created',
-      subtaskId: '9',
-      block: {
-        id: 'plan', subtaskId: '9', type: 'plan', status: 'streaming', createdAt: 1,
+    const initial = reduceWorkbenchMessages(
+      [],
+      blockCreated({
+        id: 'plan',
+        subtaskId: '9',
+        type: 'plan',
+        status: 'streaming',
+        createdAt: 1,
         content: '文'.repeat(119_999)
-      }
-    })
-    const append = (state: typeof initial, contentDelta: string, contentOffset?: number) =>
-      reduceWorkbenchMessages(state, {
-        type: 'block_updated', subtaskId: '9', blockId: 'plan',
-        updates: { contentDelta, contentOffset }
       })
+    )
+    const append = (state: typeof initial, contentDelta: string, contentOffset?: number) =>
+      reduceWorkbenchMessages(state, blockUpdated('9', 'plan', { contentDelta, contentOffset }))
     const first = append(initial, '🙂')
     const replay = append(first, '🙂完', 119_999)
     expect(append(replay, '🙂完', 119_999)[0].blocks?.[0]).toMatchObject({
@@ -1033,18 +916,17 @@ describe('reduceWorkbenchMessages', () => {
   })
 
   test('positions a plan delta against the replacement after a truncated plan', () => {
-    const initial = reduceWorkbenchMessages([], {
-      type: 'block_created',
-      subtaskId: '9',
-      block: {
+    const initial = reduceWorkbenchMessages(
+      [],
+      blockCreated({
         id: 'plan',
         subtaskId: '9',
         type: 'plan',
         content: 'x'.repeat(120_001),
         status: 'streaming',
         createdAt: 1
-      }
-    })
+      })
+    )
     expect(initial[0].blocks?.[0].contentTruncated).toBe(true)
     const update = { type: 'block_updated' as const, subtaskId: '9', blockId: 'plan' }
     const replaced = reduceWorkbenchMessages(initial, {
@@ -1059,28 +941,25 @@ describe('reduceWorkbenchMessages', () => {
   })
 
   test('appends text block content deltas without replacing existing content', () => {
-    const state = reduceWorkbenchMessages([], {
-      type: 'block_created',
-      subtaskId: '9',
-      block: {
+    const state = reduceWorkbenchMessages(
+      [],
+      blockCreated({
         id: 'message-1',
         subtaskId: '9',
         type: 'text',
         content: 'hello',
         status: 'streaming',
         createdAt: 1770000000000
-      }
-    })
+      })
+    )
 
-    const next = reduceWorkbenchMessages(state, {
-      type: 'block_updated',
-      subtaskId: '9',
-      blockId: 'message-1',
-      updates: {
+    const next = reduceWorkbenchMessages(
+      state,
+      blockUpdated('9', 'message-1', {
         status: 'streaming',
         contentDelta: ' world'
-      }
-    })
+      })
+    )
 
     expect(next[0].blocks).toMatchObject([
       {
@@ -1116,12 +995,7 @@ describe('reduceWorkbenchMessages', () => {
           createdAt: 1,
         },
       })
-      const update = {
-        type: 'block_updated' as const,
-        subtaskId: '9',
-        blockId: 'message-1',
-        updates: { contentDelta: delta, contentOffset: offset },
-      }
+      const update = blockUpdated('9', 'message-1', { contentDelta: delta, contentOffset: offset })
       const next = reduceWorkbenchMessages(state, update)
       expect(next[0].blocks?.[0]).toMatchObject({ content: expected })
       expect(
@@ -1141,28 +1015,23 @@ describe('reduceWorkbenchMessages', () => {
       submitted: true
     }
 
-    const state = reduceWorkbenchMessages([], {
-      type: 'block_created',
-      subtaskId: '9',
-      block: {
-        id: 'request-1',
-        subtaskId: '9',
-        type: 'tool',
-        toolName: 'request_user_input',
-        renderPayload: requestPayload,
-        status: 'pending',
-        createdAt: 1770000000000
-      }
-    })
-    const updated = reduceWorkbenchMessages(state, {
-      type: 'block_updated',
-      subtaskId: '9',
-      blockId: 'request-1',
-      updates: {
+    const state = reduceWorkbenchMessages(
+      [],
+      blockCreated(
+        toolBlock('9', 'request-1', 'request_user_input', {
+          renderPayload: requestPayload,
+          status: 'pending',
+          createdAt: 1770000000000
+        })
+      )
+    )
+    const updated = reduceWorkbenchMessages(
+      state,
+      blockUpdated('9', 'request-1', {
         status: 'done',
         renderPayload: updatedPayload
-      }
-    })
+      })
+    )
 
     expect(state[0].blocks?.[0]).toMatchObject({
       type: 'tool',
@@ -1252,14 +1121,12 @@ test.each([
       content: '',
       status: 'streaming',
       createdAt: '2026-09-24T00:00:00Z',
-      blocks: ['pending', 'done', 'error'].map((status, index) => ({
-        id: `compact-${index}`,
-        subtaskId: 'turn',
-        type: 'tool',
-        toolName: 'context_compaction',
-        status: status as 'pending' | 'done' | 'error',
-        createdAt: 1
-      }))
+      blocks: ['pending', 'done', 'error'].map((status, index) =>
+        toolBlock('turn', `compact-${index}`, 'context_compaction', {
+          status: status as 'pending' | 'done' | 'error',
+          createdAt: 1
+        })
+      )
     }
   ]
   const action =

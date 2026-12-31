@@ -6,7 +6,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 import { modelApis } from '@/apis/models'
 import { taskApis } from '@/apis/tasks'
-import { PromptDraftDialog } from '@/features/pet/components/PromptDraftDialog'
+import { PromptDraftDialog } from '@/features/prompt-draft/components/PromptDraftDialog'
 import { getPromptDraftVersions } from '@/features/prompt-draft/utils/promptDraftStorage'
 
 jest.mock('@/hooks/useTranslation')

@@ -7,10 +7,7 @@ import { XMindPreview } from './XMindPreview'
 
 const view = setupTestRoot()
 function held<T>() {
-  let resolve!: (value: T) => void
-  const promise = new Promise<T>(done => {
-    resolve = done
-  })
+  const { promise, resolve } = Promise.withResolvers<T>()
   return { promise, resolve }
 }
 async function archive(title?: string) {
@@ -24,17 +21,15 @@ function file(buffer: Promise<ArrayBuffer> | ArrayBuffer) {
   return result
 }
 function render(source: File, ready: () => void, error: (message: string) => void) {
-  act(() =>
-    view.root.render(
-      <XMindPreview
-        file={source}
-        name="Diagram"
-        loadingLabel="Loading"
-        errorLabel="Invalid diagram"
-        onReady={ready}
-        onError={error}
-      />
-    )
+  view.renderSync(
+    <XMindPreview
+      file={source}
+      name="Diagram"
+      loadingLabel="Loading"
+      errorLabel="Invalid diagram"
+      onReady={ready}
+      onError={error}
+    />
   )
 }
 

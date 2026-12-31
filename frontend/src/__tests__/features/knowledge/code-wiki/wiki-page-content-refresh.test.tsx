@@ -9,9 +9,7 @@ import type { CodeWikiPageNode } from '@/types/code-wiki'
 
 jest.mock('@/apis/knowledge', () => ({ readDocumentText: jest.fn() }))
 jest.mock('@/hooks/useTranslation')
-jest.mock('@/features/theme/ThemeProvider', () => ({
-  useTheme: () => ({ theme: 'light' }),
-}))
+jest.mock('@/features/theme/ThemeProvider')
 jest.mock(
   'next/dynamic',
   () => () =>

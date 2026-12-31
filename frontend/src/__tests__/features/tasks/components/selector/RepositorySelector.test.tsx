@@ -42,39 +42,28 @@ jest.mock('next/navigation', () => ({
   }),
 }))
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => {
-      const translations: Record<string, string> = {
-        'branches.search_repository': 'Search repository...',
-        'branches.select_repository': 'Select repository',
-        'branches.no_match': 'No match found',
-        'branches.refresh_success': 'Refresh successful',
-        'branches.refresh_failed': 'Refresh failed',
-        'branches.refreshing': 'Refreshing...',
-        'branches.configure_integration': 'Configure Integration',
-        'branches.load_more': 'Load more',
-        'actions.refresh': 'Refresh',
-        'repos.repository_tooltip': 'Select repository',
-      }
-      return translations[key] || key
-    },
-  }),
-}))
+jest.mock('@/hooks/useTranslation', () =>
+  jest.requireActual('@/test/translations').translatedLabels({
+    'branches.search_repository': 'Search repository...',
+    'branches.select_repository': 'Select repository',
+    'branches.no_match': 'No match found',
+    'branches.refresh_success': 'Refresh successful',
+    'branches.refresh_failed': 'Refresh failed',
+    'branches.refreshing': 'Refreshing...',
+    'branches.configure_integration': 'Configure Integration',
+    'branches.load_more': 'Load more',
+    'actions.refresh': 'Refresh',
+    'repos.repository_tooltip': 'Select repository',
+  })
+)
 
-jest.mock('@/hooks/use-toast', () => ({
-  useToast: () => ({
-    toast: jest.fn(),
-  }),
-}))
+jest.mock('@/hooks/use-toast')
 
 jest.mock('@/utils/userPreferences', () => ({
   getLastRepo: jest.fn(() => null),
 }))
 
-jest.mock('@/features/layout/hooks/useMediaQuery', () => ({
-  useIsMobile: () => false,
-}))
+jest.mock('@/features/layout/hooks/useMediaQuery')
 
 // Mock data
 const mockRepos: GitRepoInfo[] = [

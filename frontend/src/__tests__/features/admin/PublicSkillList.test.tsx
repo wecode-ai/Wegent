@@ -19,16 +19,11 @@ jest.mock('@/apis/skills', () => ({
   getPublicSkillContent: jest.fn(),
 }))
 
-jest.mock('@/hooks/use-toast', () => ({
-  useToast: () => ({ toast: jest.fn() }),
-}))
+jest.mock('@/hooks/use-toast')
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-    i18n: { language: 'zh-CN' },
-  }),
-}))
+jest.mock('@/hooks/useTranslation', () =>
+  jest.requireActual('@/test/translations').languageKeys('zh-CN')
+)
 
 jest.mock('@/features/resource-library/useMarketplaceTags', () => ({
   useMarketplaceTags: () => ({

@@ -9,6 +9,7 @@ import {
   ChatInputControls,
   type ChatInputControlsProps,
 } from '@/features/tasks/components/input/ChatInputControls'
+import { chatInputProps } from './chatInputProps'
 import type { Team } from '@/types/api'
 
 const routerPush = jest.fn()
@@ -69,9 +70,7 @@ jest.mock('next/navigation', () => ({
   }),
 }))
 
-jest.mock('@/features/layout/hooks/useMediaQuery', () => ({
-  useIsMobile: () => false,
-}))
+jest.mock('@/features/layout/hooks/useMediaQuery')
 
 jest.mock('@/hooks/useTranslation', () => ({
   useTranslation: () => ({
@@ -87,12 +86,7 @@ jest.mock('@/hooks/useTranslation', () => ({
   }),
 }))
 
-jest.mock('@/components/ui/tooltip', () => ({
-  TooltipProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  TooltipTrigger: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  TooltipContent: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}))
+jest.mock('@/components/ui/tooltip')
 
 jest.mock('@/features/tasks/components/selector/ModelSelector', () => ({
   __esModule: true,
@@ -190,47 +184,14 @@ const selectedTeam: Team = {
 
 function createProps(): ChatInputControlsProps {
   return {
-    taskType: 'chat',
+    ...chatInputProps('chat'),
     selectedTeam,
     teams: [selectedTeam],
     onTeamChange: jest.fn(),
-    selectedModel: null,
-    setSelectedModel: jest.fn(),
-    forceOverride: false,
-    setForceOverride: jest.fn(),
-    showRepositorySelector: false,
-    selectedRepo: null,
-    setSelectedRepo: jest.fn(),
-    selectedBranch: null,
-    setSelectedBranch: jest.fn(),
-    selectedTaskDetail: null,
     enableDeepThinking: false,
-    setEnableDeepThinking: jest.fn(),
-    enableClarification: false,
-    setEnableClarification: jest.fn(),
     enableCorrectionMode: false,
     correctionModelName: null,
     onCorrectionModeToggle: jest.fn(),
-    selectedContexts: [],
-    setSelectedContexts: jest.fn(),
-    attachmentState: {
-      attachments: [],
-      uploadingFiles: new Map(),
-      errors: new Map(),
-    },
-    onFileSelect: jest.fn(),
-    onAttachmentRemove: jest.fn(),
-    isStreaming: false,
-    isStopping: false,
-    hasMessages: false,
-    shouldCollapseSelectors: false,
-    shouldHideToolbarStatus: true,
-    shouldHideChatInput: false,
-    isModelSelectionRequired: false,
-    isAttachmentReadyToSend: true,
-    taskInputMessage: 'hello',
-    onStopStream: jest.fn(),
-    onSendMessage: jest.fn(),
     availableSkills: [
       {
         id: 1,
@@ -248,6 +209,33 @@ function createProps(): ChatInputControlsProps {
     selectedSkillNames: [],
     onToggleSkill: jest.fn(),
   }
+}
+
+function renderVideoControls(workflowTeam: Team, props: Partial<ChatInputControlsProps> = {}) {
+  render(
+    <ChatInputControls
+      {...createProps()}
+      selectedTeam={workflowTeam}
+      teams={[workflowTeam]}
+      showVideoControlsInChat
+      selectedVideoModel={null}
+      onVideoModelChange={jest.fn()}
+      selectedResolution="1080p"
+      onResolutionChange={jest.fn()}
+      selectedRatio="9:16"
+      onRatioChange={jest.fn()}
+      selectedDuration={5}
+      onDurationChange={jest.fn()}
+      hideDurationSelector
+      videoGenerationModes={[
+        { id: 'text_to_video', label: '文生视频' },
+        { id: 'omni_reference', label: '全能参考' },
+      ]}
+      selectedVideoGenerationMode="text_to_video"
+      onVideoGenerationModeChange={jest.fn()}
+      {...props}
+    />
+  )
 }
 
 describe('ChatInputControls toolbar actions', () => {
@@ -340,29 +328,7 @@ describe('ChatInputControls toolbar actions', () => {
       },
     }
 
-    render(
-      <ChatInputControls
-        {...createProps()}
-        selectedTeam={workflowTeam}
-        teams={[workflowTeam]}
-        showVideoControlsInChat
-        selectedVideoModel={null}
-        onVideoModelChange={jest.fn()}
-        selectedResolution="1080p"
-        onResolutionChange={jest.fn()}
-        selectedRatio="9:16"
-        onRatioChange={jest.fn()}
-        selectedDuration={5}
-        onDurationChange={jest.fn()}
-        hideDurationSelector
-        videoGenerationModes={[
-          { id: 'text_to_video', label: '文生视频' },
-          { id: 'omni_reference', label: '全能参考' },
-        ]}
-        selectedVideoGenerationMode="text_to_video"
-        onVideoGenerationModeChange={jest.fn()}
-      />
-    )
+    renderVideoControls(workflowTeam)
 
     expect(
       screen
@@ -390,29 +356,7 @@ describe('ChatInputControls toolbar actions', () => {
       },
     }
 
-    render(
-      <ChatInputControls
-        {...createProps()}
-        selectedTeam={workflowTeam}
-        teams={[workflowTeam]}
-        showVideoControlsInChat
-        selectedVideoModel={null}
-        onVideoModelChange={jest.fn()}
-        selectedResolution="1080p"
-        onResolutionChange={jest.fn()}
-        selectedRatio="9:16"
-        onRatioChange={jest.fn()}
-        selectedDuration={5}
-        onDurationChange={jest.fn()}
-        hideDurationSelector
-        videoGenerationModes={[
-          { id: 'text_to_video', label: '文生视频' },
-          { id: 'omni_reference', label: '全能参考' },
-        ]}
-        selectedVideoGenerationMode="text_to_video"
-        onVideoGenerationModeChange={jest.fn()}
-      />
-    )
+    renderVideoControls(workflowTeam)
 
     expect(screen.queryByTestId('model-selector')).not.toBeInTheDocument()
     expect(screen.getByTestId('video-generation-mode-selector')).toBeInTheDocument()
@@ -428,30 +372,7 @@ describe('ChatInputControls toolbar actions', () => {
       },
     }
 
-    render(
-      <ChatInputControls
-        {...createProps()}
-        selectedTeam={workflowTeam}
-        teams={[workflowTeam]}
-        showVideoControlsInChat
-        shouldCollapseSelectors
-        selectedVideoModel={null}
-        onVideoModelChange={jest.fn()}
-        selectedResolution="1080p"
-        onResolutionChange={jest.fn()}
-        selectedRatio="9:16"
-        onRatioChange={jest.fn()}
-        selectedDuration={5}
-        onDurationChange={jest.fn()}
-        hideDurationSelector
-        videoGenerationModes={[
-          { id: 'text_to_video', label: '文生视频' },
-          { id: 'omni_reference', label: '全能参考' },
-        ]}
-        selectedVideoGenerationMode="text_to_video"
-        onVideoGenerationModeChange={jest.fn()}
-      />
-    )
+    renderVideoControls(workflowTeam, { shouldCollapseSelectors: true })
 
     expect(screen.queryByTestId('model-selector')).not.toBeInTheDocument()
     expect(screen.queryByTestId('video-generation-mode-selector')).not.toBeInTheDocument()

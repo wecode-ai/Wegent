@@ -1,8 +1,7 @@
 // @vitest-environment jsdom
 
-import { act } from "react";
 import { createPortal } from "react-dom";
-import { setupTestRoot } from "../test/setupTestRoot";
+import { setupTestRoot, queryByTestId } from '../test/setupTestRoot'
 import { describe, expect, it } from "vitest";
 import {
   CollaborationTheme,
@@ -19,22 +18,17 @@ function Portal() {
 }
 
 describe("CollaborationTheme portal variables", () => {
-
   const view = setupTestRoot();
 
   it.each(["light", "dark"] as const)(
     "preserves every default %s variable without overrides",
     async (mode) => {
-      await act(async () =>
-        view.root.render(
-          <CollaborationTheme mode={mode}>
-            <Portal />
-          </CollaborationTheme>,
-        ),
+      await view.render(
+        <CollaborationTheme mode={mode}>
+          <Portal />
+        </CollaborationTheme>
       );
-      const portal = document.querySelector<HTMLElement>(
-        '[data-testid="theme-portal"]',
-      )!;
+      const portal = queryByTestId('theme-portal')!;
       expect(view.container.contains(portal)).toBe(false);
       expect(portal.dataset.theme).toBe(mode);
       for (const [name, value] of Object.entries(resolveThemeVariables(mode))) {
@@ -44,24 +38,20 @@ describe("CollaborationTheme portal variables", () => {
   );
 
   it("carries explicit custom variables and restores the default palette when removed", async () => {
-    await act(async () =>
-      view.root.render(
-        <CollaborationTheme
-          mode="light"
-          variables={{
-            "--color-border-strong": "201 203 208",
-            "--color-error": "180 35 24",
-            "--experience-text-caption": "10px",
-            "--font-ui": "Scoped UI",
-          }}
-        >
-          <Portal />
-        </CollaborationTheme>,
-      ),
+    await view.render(
+      <CollaborationTheme
+        mode="light"
+        variables={{
+          '--color-border-strong': '201 203 208',
+          '--color-error': '180 35 24',
+          '--experience-text-caption': '10px',
+          '--font-ui': 'Scoped UI',
+        }}
+      >
+        <Portal />
+      </CollaborationTheme>
     );
-    const portal = document.querySelector<HTMLElement>(
-      '[data-testid="theme-portal"]',
-    )!;
+    const portal = queryByTestId('theme-portal')!;
     expect(portal.style.getPropertyValue("--color-border-strong")).toBe(
       "201 203 208",
     );
@@ -74,12 +64,10 @@ describe("CollaborationTheme portal variables", () => {
       resolveThemeVariables("light")["--text-sm"],
     );
 
-    await act(async () =>
-      view.root.render(
-        <CollaborationTheme mode="dark">
-          <Portal />
-        </CollaborationTheme>,
-      ),
+    await view.render(
+      <CollaborationTheme mode="dark">
+        <Portal />
+      </CollaborationTheme>
     );
     expect(portal.style.getPropertyValue("--experience-text-caption")).toBe("");
     for (const [name, value] of Object.entries(resolveThemeVariables("dark"))) {

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
+import { setupTestRoot } from '../test/setupTestRoot'
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import { ProjectBoardTransfer } from '../project-board/ProjectBoardTransfer'
 import { useProjectBoardCardTransfer } from '../project-board/projectBoardTransferContext'
@@ -10,21 +10,16 @@ import {
   type KanbanBoardProps,
 } from './KanbanBoard'
 
-let container: HTMLDivElement
-let root: Root
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
 })
 afterEach(() => {
-  act(() => root.unmount())
-  container.remove()
   vi.unstubAllGlobals()
 })
+
+const view = setupTestRoot('sync')
 function node(id: string) {
-  const result = container.querySelector<HTMLElement>(`[data-testid="${id}"]`)
+  const result = view.queryByTestId(id)
   if (!result) throw new Error(`Missing ${id}`)
   return result
 }
@@ -48,17 +43,15 @@ function Source() {
 
 describe('KanbanColumnDropzone', () => {
   it('constrains long cards so they cannot widen the column', () => {
-    act(() =>
-      root.render(
-        <ProjectBoardTransfer>
-          <KanbanColumnDropzone
-            dropId="todo-column:pending"
-            testId="cloud-todo-column-dropzone-pending"
-          >
-            <article>{'LongTaskTitleWithoutWordBreaks'.repeat(20)}</article>
-          </KanbanColumnDropzone>
-        </ProjectBoardTransfer>,
-      ),
+    view.renderSync(
+      <ProjectBoardTransfer>
+        <KanbanColumnDropzone
+          dropId="todo-column:pending"
+          testId="cloud-todo-column-dropzone-pending"
+        >
+          <article>{'LongTaskTitleWithoutWordBreaks'.repeat(20)}</article>
+        </KanbanColumnDropzone>
+      </ProjectBoardTransfer>
     )
     expect(
       node('cloud-todo-column-dropzone-pending-viewport').className,
@@ -71,18 +64,16 @@ describe('KanbanColumnDropzone', () => {
     ).toContain('w-full')
   })
   it('preserves classes, test id and active drag hint with a real SDK draft', async () => {
-    await act(async () =>
-      root.render(
-        <ProjectBoardTransfer>
-          <KanbanColumnDropzone
-            dragHint="移到这里：等待开始"
-            dropId="todo-column:pending"
-            testId="cloud-todo-column-dropzone-pending"
-          >
-            <Source />
-          </KanbanColumnDropzone>
-        </ProjectBoardTransfer>,
-      ),
+    await view.render(
+      <ProjectBoardTransfer>
+        <KanbanColumnDropzone
+          dragHint="移到这里：等待开始"
+          dropId="todo-column:pending"
+          testId="cloud-todo-column-dropzone-pending"
+        >
+          <Source />
+        </KanbanColumnDropzone>
+      </ProjectBoardTransfer>
     )
     await act(async () =>
       node('source').dispatchEvent(
@@ -135,12 +126,10 @@ describe('KanbanColumn', () => {
       renderItem: () => null,
       testIdPrefix: 'cloud-todo',
     }
-    act(() =>
-      root.render(
-        <ProjectBoardTransfer>
-          <KanbanColumn {...props} column={column} />
-        </ProjectBoardTransfer>,
-      ),
+    view.renderSync(
+      <ProjectBoardTransfer>
+        <KanbanColumn {...props} column={column} />
+      </ProjectBoardTransfer>
     )
     const shell = node('cloud-todo-column-inbox')
     expect(shell.className).toContain(

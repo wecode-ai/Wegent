@@ -2,12 +2,10 @@ import { useRef } from 'react'
 import { DialogSurface } from '../controls/DialogSurface'
 // @vitest-environment jsdom
 import { act, useState } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
+import { setupTestRoot, queryByTestId } from '../test/setupTestRoot'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TemplateDialog } from './TemplateDialog'
 
-let root: Root
-let container: HTMLDivElement
 const closeProject = vi.fn()
 
 function Harness({ busy = false }: { busy?: boolean }) {
@@ -34,26 +32,20 @@ function Harness({ busy = false }: { busy?: boolean }) {
 }
 
 beforeEach(() => {
-  globalThis.IS_REACT_ACT_ENVIRONMENT = true
   closeProject.mockClear()
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
 })
-afterEach(async () => {
-  await act(async () => root.unmount())
-  container.remove()
+afterEach(() => {
   vi.restoreAllMocks()
 })
 
+const view = setupTestRoot()
+
 it.each([false, true])('handles Escape only in the top template modal, busy=%s', async busy => {
-  await act(async () => root.render(<Harness busy={busy} />))
-  const trigger = container.querySelector<HTMLButtonElement>('[data-testid="preview-template"]')!
+  await view.render(<Harness busy={busy} />)
+  const trigger = view.queryByTestId<HTMLButtonElement>('preview-template')!
   trigger.focus()
   await act(async () => trigger.click())
-  const dialog = document.querySelector<HTMLElement>(
-    '[data-testid="collaboration-template-dialog"]'
-  )!
+  const dialog = queryByTestId('collaboration-template-dialog')!
   await act(async () =>
     dialog.dispatchEvent(
       new KeyboardEvent('keydown', {
@@ -64,12 +56,10 @@ it.each([false, true])('handles Escape only in the top template modal, busy=%s',
     )
   )
   expect(closeProject).not.toHaveBeenCalled()
-  expect((container.querySelector('[data-testid="project-draft"]') as HTMLInputElement).value).toBe(
+  expect((view.queryByTestId('project-draft') as HTMLInputElement).value).toBe(
     'Keep my project draft'
   )
-  expect(Boolean(document.querySelector('[data-testid="collaboration-template-dialog"]'))).toBe(
-    busy
-  )
+  expect(Boolean(queryByTestId('collaboration-template-dialog'))).toBe(busy)
   if (!busy) {
     expect(document.activeElement).toBe(trigger)
     await act(async () =>

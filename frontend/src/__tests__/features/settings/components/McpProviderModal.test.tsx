@@ -11,8 +11,6 @@ import { mcpProviderApis } from '@/apis/mcpProviders'
 import { McpProviderBrowser } from '@/features/settings/components/McpProviderModal'
 
 const mockToast = jest.fn()
-const mockT = (key: string) => key
-
 jest.mock('@/apis/mcpProviders', () => ({
   mcpProviderApis: {
     getProviders: jest.fn(),
@@ -25,9 +23,7 @@ jest.mock('@/hooks/use-toast', () => ({
   useToast: () => ({ toast: mockToast }),
 }))
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: mockT }),
-}))
+jest.mock('@/hooks/useTranslation', () => jest.requireActual('@/test/translations').stableKeys)
 
 const mockedApis = mcpProviderApis as jest.Mocked<typeof mcpProviderApis>
 

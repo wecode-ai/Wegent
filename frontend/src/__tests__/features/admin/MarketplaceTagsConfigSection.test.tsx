@@ -16,9 +16,7 @@ jest.mock('@/apis/admin', () => ({
   },
 }))
 
-jest.mock('@/hooks/use-toast', () => ({
-  useToast: () => ({ toast: jest.fn() }),
-}))
+jest.mock('@/hooks/use-toast')
 
 jest.mock('@/hooks/useTranslation')
 

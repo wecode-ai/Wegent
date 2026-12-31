@@ -11,8 +11,6 @@ import type { MarketSubscriptionsListResponse } from '@/types/subscription'
 
 const mockDiscoverMarketSubscriptions = jest.fn()
 const mockToast = jest.fn()
-const mockT = (key: string) => key
-
 jest.mock('@/apis/subscription', () => ({
   subscriptionApis: {
     discoverMarketSubscriptions: (...args: unknown[]) => mockDiscoverMarketSubscriptions(...args),
@@ -23,9 +21,7 @@ jest.mock('@/hooks/use-toast', () => ({
   useToast: () => ({ toast: mockToast }),
 }))
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: mockT }),
-}))
+jest.mock('@/hooks/useTranslation', () => jest.requireActual('@/test/translations').stableKeys)
 
 jest.mock('@/features/common/UserContext', () => ({
   useUser: () => ({ user: { id: 1 } }),
