@@ -196,6 +196,7 @@ function deduplicateNavigationItems(
 
 const userPromptPreviews = new WeakMap<NavigationMessage, string>()
 const assistantPreviews = new WeakMap<NavigationMessage, string>()
+const stablePreviewPrefixes = new WeakMap<Pick<NavigationMessage, 'content'>, string>()
 
 function getUserPromptPreview(message: NavigationMessage) {
   const existing = userPromptPreviews.get(message)
@@ -207,13 +208,19 @@ function getUserPromptPreview(message: NavigationMessage) {
 
 // A bounded unchanged prefix is enough once the preview is truncated. A partial
 // visualization directive can still replace a whole line, so leave those to the parser.
-export function hasStableAssistantPreview(before: string, after: string) {
-  const prefix = before.slice(0, RESPONSE_PREVIEW_LENGTH * 2)
-  return (
-    after.startsWith(prefix) &&
-    !/(?:^|\n)\s*[:]/.test(prefix) &&
-    normalizePreview(prefix).length > RESPONSE_PREVIEW_LENGTH
-  )
+export function hasStableAssistantPreview(before: Pick<NavigationMessage, 'content'>, after: string) {
+  const prefix = before.content.slice(0, RESPONSE_PREVIEW_LENGTH * 2)
+  if (!after.startsWith(prefix)) return false
+  // The list keeps its row while the active reply grows. Check the exact
+  // guarded prefix again in case a producer edited that row in place.
+  if (stablePreviewPrefixes.get(before) === prefix) return true
+  if (
+    /(?:^|\n)\s*[:]/.test(prefix) ||
+    normalizePreview(prefix).length <= RESPONSE_PREVIEW_LENGTH
+  ) return false
+
+  stablePreviewPrefixes.set(before, prefix)
+  return true
 }
 
 function getAssistantPreview(message: NavigationMessage) {
