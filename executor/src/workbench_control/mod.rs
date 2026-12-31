@@ -531,8 +531,8 @@ pub(crate) fn conversation_address(id: &str) -> Result<(String, String), AppIpcE
 
 pub(crate) async fn call(context: &ControlContext, name: &str, mut arguments: Value) -> Value {
     let mut operation = name.to_owned();
+    let mut read_only = true;
     let result = async {
-        catalog::validate_tool_arguments(name, &arguments)?;
         if context.allows_personal_control() {
             if !context.matches_request() {
                 return Err(AppIpcError::new(
@@ -548,27 +548,25 @@ pub(crate) async fn call(context: &ControlContext, name: &str, mut arguments: Va
                 "Personal Wework control is unavailable to delegated runs",
             ));
         }
+        if let Some(tool) = discovery_tools().iter().find(|tool| tool["name"] == name) {
+            catalog::validate(tool, &arguments)?;
+        }
         if name == "list_capabilities" {
             return Ok(json!({"capabilities": capabilities()}));
         }
         if name == "describe_capability" {
-            return capabilities()
-                .iter()
-                .find(|c| c["name"] == arguments["name"])
-                .cloned()
-                .ok_or_else(|| AppIpcError::new("not_found", "Unknown Wework capability"));
+            return catalog::capability(arguments["name"].as_str().unwrap_or_default()).cloned();
         }
         if name == "invoke_capability" {
             operation = arguments["name"].as_str().unwrap_or_default().to_owned();
-            arguments = arguments
-                .get("arguments")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
+            arguments = arguments["arguments"].take();
         }
-        validate_arguments(&operation, &arguments)?;
+        let definition = catalog::capability(&operation)?;
+        catalog::validate(definition, &arguments)?;
+        read_only = definition["annotations"]["readOnlyHint"] == true;
         let service = device_service(context)?;
         let value = service.call(context, &operation, arguments).await?;
-        if !catalog::matches_schema(&output_schema::capability(&operation), &value) {
+        if !catalog::matches_schema(&definition["outputSchema"], &value) {
             crate::logging::log_executor_event(
                 "Wework control output contract mismatch",
                 &[("operation", operation.clone())],
@@ -584,16 +582,17 @@ pub(crate) async fn call(context: &ControlContext, name: &str, mut arguments: Va
                 .and_then(|object| object.remove("_meta"));
             let failed = value.get("success") == Some(&Value::Bool(false))
                 || value.get("accepted") == Some(&Value::Bool(false))
-                || value
-                    .pointer("/operation/delivery_status")
-                    .and_then(Value::as_str)
-                    .is_some_and(|status| {
-                        matches!(status, "pending" | "needs_attention" | "rejected")
-                    });
-            let serialized = value.to_string();
+                || !read_only
+                    && value
+                        .pointer("/operation/delivery_status")
+                        .and_then(Value::as_str)
+                        .is_some_and(|status| {
+                            matches!(status, "pending" | "needs_attention" | "rejected")
+                        });
             let content = if operation == "list_connection_event_providers" && !failed {
                 json!([])
             } else {
+                let serialized = value.to_string();
                 let text = if serialized.len() > 8 * 1024 {
                     "Structured result is available in structuredContent.".to_owned()
                 } else {
@@ -601,8 +600,9 @@ pub(crate) async fn call(context: &ControlContext, name: &str, mut arguments: Va
                 };
                 json!([{"type": "text", "text": text}])
             };
-            let mut result =
-                json!({"content": content, "structuredContent": value, "isError": failed});
+            let mut result = json!({"isError": failed});
+            result["content"] = content;
+            result["structuredContent"] = value;
             if let Some(metadata) = metadata {
                 result["_meta"] = metadata;
             }
@@ -634,14 +634,21 @@ pub(crate) fn scoped_connection_event_tools() -> &'static [Value] {
     &TOOLS
 }
 
+fn discovery_tools() -> &'static [Value] {
+    static DEFINITIONS: std::sync::LazyLock<[Value; 3]> = std::sync::LazyLock::new(|| {
+        [
+            json!({"name":"list_capabilities", "description":"Discover all Wework operations and their input/output contracts for dynamically generated HTML or direct execution.", "inputSchema":{"type":"object","properties":{},"additionalProperties":false}}),
+            json!({"name":"describe_capability", "description":"Read the contract of one Wework operation.", "inputSchema":{"type":"object","properties":{"name":{"type":"string","minLength":1}},"required":["name"],"additionalProperties":false}}),
+            json!({"name":"invoke_capability", "description":"Invoke a discovered Wework operation using its exact input schema.", "inputSchema":{"type":"object","properties":{"name":{"type":"string","minLength":1},"arguments":{"type":"object"}},"required":["name","arguments"],"additionalProperties":false}}),
+        ]
+    });
+    &*DEFINITIONS
+}
+
 fn build_tools() -> Vec<Value> {
     let capabilities = capabilities();
     let mut tools = capabilities.to_vec();
-    tools.extend([
-        json!({"name":"list_capabilities", "description":"Discover all Wework operations and their input/output contracts for dynamically generated HTML or direct execution.", "inputSchema":{"type":"object","properties":{},"additionalProperties":false}}),
-        json!({"name":"describe_capability", "description":"Read the contract of one Wework operation.", "inputSchema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false}}),
-        json!({"name":"invoke_capability", "description":"Invoke a discovered Wework operation using its exact input schema.", "inputSchema":{"type":"object","properties":{"name":{"type":"string"},"arguments":{"type":"object"}},"required":["name","arguments"],"additionalProperties":false}}),
-    ]);
+    tools.extend_from_slice(discovery_tools());
     for tool in &mut tools {
         let name = tool["name"].as_str().unwrap_or_default().to_owned();
         if tool.get("outputSchema").is_none() {
@@ -850,6 +857,55 @@ mod tests {
             .await["isError"],
             true
         );
+        for (tool, args, field, hint) in [
+            (
+                "list_conversations",
+                json!({"count":101}),
+                "arguments.count",
+                "100",
+            ),
+            (
+                "list_conversations",
+                json!({"count":-1}),
+                "arguments.count",
+                ">= 1",
+            ),
+            (
+                "search_conversations",
+                json!({"query":"private-value"}),
+                "arguments.match_by",
+                "content",
+            ),
+            (
+                "invoke_capability",
+                json!({"name":"create_automation","arguments":{"name":"private-value","prompt":"private-value","timezone":"UTC","schedule":{"type":"cron"}}}),
+                "schedule.expression",
+                "string",
+            ),
+            (
+                "list_connection_event_resources",
+                json!({"provider_id":"git","kind":"repository","query":{"private-value":"secret"}}),
+                "arguments.query",
+                "JSON",
+            ),
+            (
+                "list_conversations",
+                json!({"private-value":"secret"}),
+                "<unknown>",
+                "remove",
+            ),
+        ] {
+            let response = call(&context, tool, args).await;
+            assert_eq!(response["isError"], true);
+            let error: Value =
+                serde_json::from_str(response["content"][0]["text"].as_str().unwrap()).unwrap();
+            let message = error["error"].as_str().unwrap();
+            assert!(
+                message.contains(field) && message.contains(hint),
+                "{message}"
+            );
+            assert!(!message.contains("private-value") && !message.contains("secret"));
+        }
         let result = call(&context, "list_capabilities", json!({})).await;
         assert_eq!(result["isError"], false);
         let listed = result["structuredContent"]["capabilities"]
@@ -929,6 +985,7 @@ mod tests {
 
             for (denied_tool, args) in [
                 ("get_control_context", json!({})),
+                ("search_conversations", json!({"count": 101})),
                 ("list_conversations", json!({})),
                 ("list_capabilities", json!({})),
                 (
