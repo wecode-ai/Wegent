@@ -388,6 +388,11 @@ export function observeRuntimePluginInvocation(event: RuntimeEvent): void {
     return
   }
 
+  const updates = record(data.updates)
+  const status = stringField(updates, 'status') ?? stringField(block, 'status')
+  // Only a tool snapshot can establish context. A partial update can finish
+  // a pending invocation, but streaming deltas leave its context unchanged.
+  if (block.type !== 'tool' && status !== 'done' && status !== 'error') return
   const blockId = stringField(data, 'blockId', 'block_id') ?? stringField(block, 'id')
   if (!blockId) return
   const key = invocationKey(payload, blockId)
@@ -397,8 +402,6 @@ export function observeRuntimePluginInvocation(event: RuntimeEvent): void {
     pendingInvocations.get(key) ??
     (block.type === 'tool' && toolName ? invocationContext(payload, block, toolName) : null)
   if (!context) return
-  const updates = record(data.updates)
-  const status = stringField(updates, 'status') ?? stringField(block, 'status')
   const durationMs =
     typeof updates.durationMs === 'number'
       ? updates.durationMs
