@@ -515,16 +515,16 @@ struct NativeDelivery<'a> {
 }
 
 impl LegacyDingTalkDelivery for NativeDelivery<'_> {
-    async fn validate_selection(&self, user_id: i64, bot_ids: &[i64]) -> Result<()> {
-        execution::require_executor_shell(
+    async fn validate_selection(&self, team_owner_id: i64, bot_ids: &[i64]) -> Result<bool> {
+        Ok(execution::executor_bot(
             self.runtime.state.runtime.requests.redis.as_ref(),
             &self.runtime.state.runtime.requests.entity_resolvers,
             &self.runtime.primary_mysql,
-            user_id,
+            team_owner_id,
             bot_ids.first().copied(),
         )
-        .await?;
-        Ok(())
+        .await?
+        .is_some())
     }
 
     async fn stage_on(
