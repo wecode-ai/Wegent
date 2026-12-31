@@ -116,6 +116,10 @@ fn state(db: &MysqlRows) -> Arc<ProjectsState> {
 /// statements with the owner's one active project. Every read keeps a
 /// non-empty schema so the SDK decodes a result set, never a bare OK packet.
 async fn projects_fixture() -> MysqlRows {
+    projects_fixture_with_color(Cell::Null).await
+}
+
+async fn projects_fixture_with_color(color: Cell) -> MysqlRows {
     let owner_hash = hex_digest(API_KEY);
     MysqlRows::start_results_with_text_updates(move |sql| {
         if sql.contains("FROM api_keys") {
@@ -133,7 +137,7 @@ async fn projects_fixture() -> MysqlRows {
             let row = owner_row(4);
             (row.clone(), vec![row])
         } else if sql.contains("FROM projects") {
-            let mut row = project_row();
+            let mut row = project_row(color.clone());
             if sql.starts_with("SELECT projects.id,") {
                 // The update refresh reads the same row without labels.
                 for (column, _) in &mut row {
@@ -186,13 +190,13 @@ async fn projects_fixture() -> MysqlRows {
     .await
 }
 
-fn project_row() -> Vec<(&'static str, Cell)> {
+fn project_row(color: Cell) -> Vec<(&'static str, Cell)> {
     vec![
         ("projects_id", Cell::I64(8)),
         ("projects_user_id", Cell::I64(4)),
         ("projects_name", Cell::Text("example".into())),
         ("projects_description", Cell::Null),
-        ("projects_color", Cell::Null),
+        ("projects_color", color),
         ("projects_client_origin", Cell::Text("frontend".into())),
         ("projects_config", Cell::Null),
         ("projects_sort_order", Cell::I64(0)),
@@ -423,4 +427,30 @@ async fn project_update_only_depends_on_task_storage_when_counting() {
             .count(),
         1
     );
+}
+
+#[tokio::test]
+async fn project_color_round_trips_across_storage_formats() {
+    for (stored, expected) in [
+        (Cell::Null, serde_json::Value::Null),
+        (Cell::Text(String::new()), serde_json::Value::Null),
+        (Cell::Text("#FF5733".into()), serde_json::json!("#FF5733")),
+    ] {
+        let db = projects_fixture_with_color(stored).await;
+        let headers = "X-API-Key: wg-project-owner\r\nContent-Type: application/json\r\n";
+        let (status, body) = exchange(
+            &db,
+            headers,
+            "PUT",
+            "/api/projects/8?include_task_count=false",
+            r#"{"is_expanded":true}"#,
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body.get("color"), Some(&expected));
+
+        let (status, list) = request(&db, headers, "/api/projects").await;
+        assert_eq!(status, 200, "{list}");
+        assert_eq!(list["items"][0].get("color"), Some(&expected));
+    }
 }
