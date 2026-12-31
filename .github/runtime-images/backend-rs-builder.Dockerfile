@@ -23,6 +23,7 @@ WORKDIR /workspace/backend-rs
 FROM toolchain AS dependency-sources
 COPY shared/rust /workspace/shared/rust
 COPY shared/assets/calendars /workspace/shared/assets/calendars
+COPY shared/assets/codex-models /workspace/shared/assets/codex-models
 COPY shared/data/builtin-connector-apps.json /workspace/shared/data/builtin-connector-apps.json
 COPY shared/protocol/wework_space_tools_v2.json /workspace/shared/protocol/wework_space_tools_v2.json
 COPY shared/data/collaboration-team.sql /workspace/shared/data/collaboration-team.sql
