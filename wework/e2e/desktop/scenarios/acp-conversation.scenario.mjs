@@ -122,7 +122,7 @@ export {
   MODEL_PATH as OPEN_CODE_MODEL_PATH,
 }
 
-async function configureOpenCode(control, executablePath, resultDir, timeoutMs, capture) {
+async function configureOpenCode(control, presetExecutable, resultDir, timeoutMs, capture) {
   await ensureExperimentalFeaturesEnabled(control)
   await control.command('clickWhenEnabled', testId('settings-button'))
   await control.command('clickWhenEnabled', testId('settings-menu-button'))
@@ -134,7 +134,7 @@ async function configureOpenCode(control, executablePath, resultDir, timeoutMs, 
   assert.equal(detected?.available, false, 'Discovery must not connect OpenCode without consent')
   assert.equal(detected.error, 'not_configured')
   assert.equal(detected.executable, 'opencode')
-  assert.equal(await realpath(detected.resolved_executable), await realpath(executablePath))
+  assert.equal(await realpath(detected.resolved_executable), await realpath(presetExecutable))
   const claude = initial.find(instance => instance.id === 'claude_code')
   assert.equal(claude?.available, true, 'Missing Codex must not prevent Claude Code discovery')
   assert.equal(
@@ -164,12 +164,13 @@ async function configureOpenCode(control, executablePath, resultDir, timeoutMs, 
     0,
     'The OpenCode preset must connect without requesting a command or arguments'
   )
+  const customExecutable = await isolatedOpenCode(presetExecutable, resultDir)
   await control.command('clickWhenEnabled', testId('conversation-provider-add-acp'))
   await control.command('fill', testId('conversation-provider-name'), { value: LABEL })
   const executable = testId('conversation-provider-executable')
   const form = testId('conversation-provider-form')
   const save = testId('conversation-provider-save')
-  await control.command('fill', executable, { value: executablePath })
+  await control.command('fill', executable, { value: customExecutable })
   await control.command('fill', testId('conversation-provider-arguments'), { value: 'acp' })
   await control.command('clickWhenEnabled', save)
   await control.command('waitFor', form, { visible: false, timeoutMs: ACP_PROBE_SETTLE_MS })
@@ -194,6 +195,7 @@ async function configureOpenCode(control, executablePath, resultDir, timeoutMs, 
     true,
     'Settings did not connect to the actual OpenCode process'
   )
+  assert.equal(configured.executable, customExecutable, 'Custom ACP must use its isolated launcher')
   assert.notEqual(instances.find(instance => instance.id === 'codex')?.available, true)
   const edit = testId('conversation-provider-edit-' + configured.id)
   await control.command('clickWhenEnabled', edit)
@@ -205,9 +207,13 @@ async function configureOpenCode(control, executablePath, resultDir, timeoutMs, 
   const { provider_instances: afterFailure } = await list()
   const retained = afterFailure.find(instance => instance.id === configured.id)
   assert.equal(retained?.available, true, 'A failed edit must keep the working provider available')
-  assert.equal(retained.executable, executablePath, 'A failed edit replaced the working executable')
+  assert.equal(
+    retained.executable,
+    customExecutable,
+    'A failed edit replaced the working executable'
+  )
   await capture('acp-conversation-02-provider-edit-error.png')
-  await control.command('fill', executable, { value: executablePath })
+  await control.command('fill', executable, { value: customExecutable })
   await control.command('clickWhenEnabled', save)
   await control.command('waitFor', form, { visible: false, timeoutMs: ACP_PROBE_SETTLE_MS })
   await control.command('waitFor', edit)
@@ -652,7 +658,7 @@ export async function createDesktopScenario({
       await control.command('waitFor', testId('local-runtime-initializer'), { visible: false })
       const customProviderId = await configureOpenCode(
         control,
-        await isolatedOpenCode(executablePath, resultDir),
+        executablePath,
         resultDir,
         uiTimeoutMs,
         capture
