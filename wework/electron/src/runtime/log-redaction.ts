@@ -158,7 +158,7 @@ function buildHomeDirMatcher(homePath: string): HomeDirMatcher | null {
 
 function replaceHomeDirLinear(text: string, matcher: HomeDirMatcher): string {
   const { isWindows, firstSegment, segmentUnits, anchorPattern } = matcher
-  if (segmentUnits.length === 0) return text
+  if (!text.includes('/') && !(isWindows && text.includes('\\'))) return text
   const parts: string[] = []
   let outCursor = 0
   let searchPos = 0
@@ -266,52 +266,40 @@ export function redactSecrets(value: string): string {
   if (!value) return value
   let redacted = value
   // Avoid running every credential pattern on ordinary JSON fields such as "key".
-  if (/authorization|token|api[_-]?key|cookie|password|secret|bearer/i.test(redacted)) {
+  if (
+    (redacted.includes(':') || redacted.includes('=')) &&
+    /authorization|token|api[_-]?key|cookie|password|secret/i.test(redacted)
+  ) {
+    const redactField = (_match: string, field: string, credential: string) => {
+      const quote = credential.startsWith('\\"')
+        ? '\\"'
+        : credential.startsWith('"')
+          ? '"'
+          : credential.startsWith("'")
+            ? "'"
+            : ''
+      return `${field}${quote}[REDACTED]${quote}`
+    }
     redacted = redacted
       .replace(
         /((?:\\?["'])?\bauthorization(?:\\?["'])?\s*[:=]\s*)(\\"(?:\\\\\\"|\\\\|\\[^"\r\n]|[^"\\\r\n])*(?:\\"|(?=\r|\n|$))|"(?:\\.|[^"\\\r\n])*(?:"|(?=\r|\n|$))|'(?:\\.|[^'\\\r\n])*(?:'|(?=\r|\n|$))|(?:basic|bearer)\s+[A-Za-z0-9._~+/-]+=*(?=$|[\s,;"'{}])|\[REDACTED\]|[^\r\n]+)/gi,
-        (_match, field: string, credential: string) => {
-          const quote = credential.startsWith('\\"')
-            ? '\\"'
-            : credential.startsWith('"')
-              ? '"'
-              : credential.startsWith("'")
-                ? "'"
-                : ''
-          return `${field}${quote}[REDACTED]${quote}`
-        }
+        redactField
       )
       .replace(
         /((?:\\?["'])?\b(?:x-acs-dingtalk-access-token|x-api-key|x-auth-token)(?:\\?["'])?\s*[:=]\s*)(\\"(?:\\\\\\"|\\\\|\\[^"\r\n]|[^"\\\r\n])*(?:\\"|(?=\r|\n|$))|"(?:\\.|[^"\\\r\n])*(?:"|(?=\r|\n|$))|'(?:\\.|[^'\\\r\n])*(?:'|(?=\r|\n|$))|[^\s,"';}\r\n]+)/gi,
-        (_match, field: string, credential: string) => {
-          const quote = credential.startsWith('\\"')
-            ? '\\"'
-            : credential.startsWith('"')
-              ? '"'
-              : credential.startsWith("'")
-                ? "'"
-                : ''
-          return `${field}${quote}[REDACTED]${quote}`
-        }
+        redactField
       )
       .replace(
         /((?:\\?["'])?(?:access[_-]?token|auth[_-]?token|api[_-]?key|set-cookie|cookie|password|refresh[_-]?token|secret|token)(?:\\?["'])?\s*[:=]\s*)(\\"(?:\\\\\\"|\\\\|\\[^"\r\n]|[^"\\\r\n])*(?:\\"|(?=\r|\n|$))|"(?:\\.|[^"\\\r\n])*(?:"|(?=\r|\n|$))|'(?:\\.|[^'\\\r\n])*(?:'|(?=\r|\n|$)))/gi,
-        (_match, field: string, credential: string) => {
-          const quote = credential.startsWith('\\"')
-            ? '\\"'
-            : credential.startsWith('"')
-              ? '"'
-              : "'"
-          return `${field}${quote}[REDACTED]${quote}`
-        }
+        redactField
       )
       .replace(/\b((?:set-)?cookie\s*:\s*)[^\r\n]+/gi, '$1[REDACTED]')
       .replace(
         /(["']?(?:access[_-]?token|auth[_-]?token|api[_-]?key|cookie|password|refresh[_-]?token|secret|token)["']?\s*[:=]\s*)[^"',\s&;}\r\n]+/gi,
         '$1[REDACTED]'
       )
-      .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1[REDACTED]')
   }
+  redacted = redacted.replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1[REDACTED]')
   if (redacted.includes('@') && redacted.includes('://')) {
     redacted = redacted
       .replace(/\b([a-z][a-z0-9+.-]{1,15}:\/\/[^\s/:?#"<>]*:)[^\s/?#"<>]+@/gi, '$1[REDACTED]@')
