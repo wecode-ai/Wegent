@@ -1475,13 +1475,14 @@ export function createWorkbenchDataRefreshSource(
     address: RuntimeTaskAddress,
     task: RuntimeTaskSummary,
     supervisorRequestRevision: number,
-    source: 'turn' | 'read'
+    source: 'completion' | 'point'
   ): RuntimeTaskSummary => {
     const identity = { deviceId: address.deviceId, taskId: task.taskId }
     const taskKey = getRuntimeTaskLifecycleKey(identity)
     const supervisor = supervisorSnapshots.getNewerUpdate(identity, supervisorRequestRevision)
     const title = runtimeTaskTitleOverrides.get(taskKey)
-    const threadId = source === 'read' ? getRuntimeTaskThreadId(task) : null
+    // Only a sidebar-enriched read can acknowledge a pending pin or unpin.
+    const threadId = source === 'point' ? getRuntimeTaskThreadId(task) : null
     const pinKey = threadId
       ? getRuntimeTaskLifecycleKey({ deviceId: address.deviceId, taskId: threadId })
       : null
@@ -1498,11 +1499,11 @@ export function createWorkbenchDataRefreshSource(
       ? normalizeRuntimeTaskSummary({ ...task, ...updates })
       : task
     const snapshot = { ...next, optimistic: false }
-    // Native turn events carry the link's default pin, not the sidebar projection.
-    // Let the inventory merge retain its current pin, including any pending edit.
-    if (source === 'turn') {
+    if (source === 'completion') {
+      // Native execution events carry defaults, not the sidebar index.
       delete snapshot.pinned
       delete snapshot.pinnedOrder
+      delete snapshot.sidebarOrder
     } else if (snapshot.pinned === false) {
       snapshot.pinnedOrder = undefined
     }
@@ -1537,7 +1538,7 @@ export function createWorkbenchDataRefreshSource(
             (!listed || acceptsRuntimeTaskSidebarState(listed, task)) &&
             (!threadId || threadId === getRuntimeTaskThreadId(task))
           ) {
-            return applyPointTaskOverrides(address, task, supervisorRequestRevision, 'turn')
+            return applyPointTaskOverrides(address, task, supervisorRequestRevision, 'completion')
           }
         }
       }
@@ -1552,7 +1553,7 @@ export function createWorkbenchDataRefreshSource(
         if (!isCurrent() || !task) return null
         return address.projectSession
           ? task
-          : applyPointTaskOverrides(address, task, supervisorRequestRevision, 'read')
+          : applyPointTaskOverrides(address, task, supervisorRequestRevision, 'point')
       }
       if (address.projectSession) return null
       const device = readState().devices.find(item => item.device_id === address.deviceId)

@@ -26,6 +26,8 @@ import {
   createQuestionAnswerEditorRegression,
 } from '../modules/question-answer-editor.mjs'
 import { waitForElementWidth } from '../modules/layout-metrics.mjs'
+import { openInteractionInbox } from '../modules/pending-interactions-tab.mjs'
+import { ACTIVE_WORKSPACE as ACTIVE, selectDesktopView } from '../modules/workbench-navigation.mjs'
 import { waitForValue } from '../modules/wait.mjs'
 import {
   OTHER_TASK_PROMPT,
@@ -54,7 +56,6 @@ const FILL_SELECTION = '[data-testid="fill-selection-to-answer-button"]'
 const ORDINARY_MESSAGE = '先只整理，不发送周报。'
 const DIALOG = '[aria-hidden="false"] > [data-testid="question-discussion-dialog"]'
 const SIDE = `${DIALOG} [data-testid="question-discussion-conversation"]`
-const ACTIVE = '[data-workspace-tab-content][aria-hidden="false"]'
 const PAGE = `${ACTIVE} [data-testid="runtime-interactions-page"]`
 const CARD = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="request-user-input-card"]`
 const callId = 'question-discussion-audience'
@@ -87,11 +88,8 @@ async function verifyPendingQuestionLayout(control) {
     'The question and replies must share a reading column below the source'
   )
   assert.ok(
-    first.bottom <= second.top &&
-      Math.abs(first.left - second.left) <= 1 &&
-      Math.abs(first.right - second.right) <= 1 &&
-      Math.abs(question.right - first.right) <= 1,
-    'Both reply options must fill the detail column in reading order without overlap'
+    first.right <= second.left && Math.abs(first.top - second.top) <= 1,
+    'The two short reply options must fit side by side on desktop'
   )
 }
 
@@ -294,8 +292,7 @@ export function createDesktopScenario({
       })
       assert.equal(discussionCalls, 0, 'Task and tab switching must not send the prepared prompt')
       await control.command('click', `${DIALOG} [data-testid="question-discussion-close"]`)
-      await control.command('click', '[data-testid="workspace-tab-add"]')
-      await control.command('click', '[data-testid="workspace-tab-add-pending-interactions"]')
+      await openInteractionInbox(control)
       await control.command('waitFor', `${PAGE} [data-testid="interaction-list-item"]`, {
         text: QUESTION,
         visible: true,
@@ -317,14 +314,11 @@ export function createDesktopScenario({
       assert.equal(discussionCalls, 0, 'Cross-entry draft editing must not send')
       await captureScreenshot(control, 'question-discussion-02b-shared-unsent-prompt.png', 'body')
       await control.command('click', `${DIALOG} [data-testid="question-discussion-close"]`)
-      await control.command(
-        'click',
-        `${ACTIVE} [data-testid="workspace-tab-select-pending-interactions"]`
-      )
+      await selectDesktopView(control, 'auxiliary', DEFAULT_STEP_TIMEOUT_MS)
       await control.command(
         'clickWhenEnabled',
-        `${PAGE} [data-testid="interaction-popover"] [data-testid="interaction-open-original"]`,
-        { visible: true }
+        `${PAGE} [data-testid="interaction-open-original"]`,
+        { visible: true, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
       )
       await control.command('waitFor', CARD, { text: QUESTION, visible: true })
       await control.command('click', `${CARD} [data-testid="request-user-input-discuss"]`)
@@ -354,8 +348,7 @@ export function createDesktopScenario({
       await captureScreenshot(control, 'question-discussion-03-follow-up.png', 'body')
       await control.command('click', `${DIALOG} [data-testid="question-discussion-close"]`)
       // Reach the actual pending-work page through its native tab entry.
-      await control.command('click', '[data-testid="workspace-tab-add"]')
-      await control.command('click', '[data-testid="workspace-tab-add-pending-interactions"]')
+      await openInteractionInbox(control)
       await control.command('waitFor', `${PAGE} [data-testid="interaction-list-item"]`, {
         text: QUESTION,
         visible: true,
@@ -447,15 +440,12 @@ export function createDesktopScenario({
         'clickWhenEnabled',
         `${CARD} [data-testid="request-user-input-submit-button"]`
       )
-      await control.command(
-        'click',
-        `${ACTIVE} [data-testid="workspace-tab-select-pending-interactions"]`
-      )
+      await selectDesktopView(control, 'auxiliary', DEFAULT_STEP_TIMEOUT_MS)
       await control.command('waitFor', `${PAGE} [data-testid="interactions-pending-count"]`, {
         text: '0',
         timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
       })
-      await control.command('click', `${ACTIVE} [data-testid="workspace-tab-select-fixed-task"]`)
+      await selectDesktopView(control, 'task', DEFAULT_STEP_TIMEOUT_MS)
       await control.command(
         'waitFor',
         `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
@@ -501,7 +491,17 @@ export function createDesktopScenario({
         'multi-question narrow sidebar'
       )
       const target = `${DIALOG} [data-testid="question-discussion-question"]`
-      await control.command('fill', target, { value: 'question_2' })
+      await control.command('select', target, { value: 'question_2' })
+      assert.equal(
+        await control.command('getValueWhenReady', target, { visible: true, text: LONG_QUESTION }),
+        'question_2',
+        'The narrow discussion selector must show the second question and retain its value'
+      )
+      assert.equal(
+        await control.command('getText', `${DIALOG} > header p`),
+        LONG_QUESTION,
+        'The discussion header must follow the selected long question'
+      )
       const [selectBounds] = JSON.parse(await control.command('getElementMetrics', target))
       assert.ok(
         selectBounds.left >= 0 && selectBounds.right <= selectBounds.viewportWidth,

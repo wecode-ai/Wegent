@@ -1,6 +1,38 @@
 import type { Attachment } from '@wegent/chat-core/runtime'
 import i18n from '@/i18n'
 
+type CloudAttachmentUploader = (attachment: Attachment) => Promise<Attachment>
+
+export function createDeduplicatedCloudUploader(
+  upload?: CloudAttachmentUploader
+): CloudAttachmentUploader | undefined {
+  if (!upload) return undefined
+  const uploads = new Map<string, Promise<Attachment>>()
+  return attachment => {
+    // Local IDs can be placeholders (0). Include the source and metadata used for the upload.
+    const key = [
+      attachment.id,
+      attachment.local_path,
+      attachment.filename,
+      attachment.mime_type,
+    ].join('\0')
+    const cached = uploads.get(key)
+    if (cached) return cached
+    const pending = upload(attachment).then(
+      uploaded => {
+        if (uploaded.id <= 0) uploads.delete(key)
+        return uploaded
+      },
+      cause => {
+        uploads.delete(key)
+        throw cause
+      }
+    )
+    uploads.set(key, pending)
+    return pending
+  }
+}
+
 function remoteRuntimeAttachment(attachment: Attachment): Attachment {
   const sanitized = { ...attachment }
   delete sanitized.local_path
@@ -10,7 +42,7 @@ function remoteRuntimeAttachment(attachment: Attachment): Attachment {
 
 export async function prepareCloudAttachments(
   attachments: Attachment[],
-  uploadLocalAttachmentToCloud?: (attachment: Attachment) => Promise<Attachment>,
+  uploadLocalAttachmentToCloud?: CloudAttachmentUploader,
   attachmentIds: number[] = []
 ): Promise<{ attachmentIds: number[]; attachments: Attachment[] }> {
   const existingRemoteIds = attachments

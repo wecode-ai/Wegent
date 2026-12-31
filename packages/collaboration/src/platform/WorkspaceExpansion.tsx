@@ -110,9 +110,9 @@ export function ProjectSection({
               data-testid={'collaboration-section-toggle-' + section}
               onClick={toggle}
             >
-              {pinned && <Pin className="collaboration-heading-pin" aria-hidden="true" />}
+              {pinned && <Pin className="collaboration-heading-pin collaboration-section-icon" aria-hidden="true" />}
               <span className="collaboration-workspace-section-title">{title}</span>
-              <ChevronRight aria-hidden="true" />
+              <ChevronRight className="collaboration-section-icon" aria-hidden="true" />
             </ControlButton>
             {actions && <div className="collaboration-workspace-section-actions">{actions}</div>}
           </div>

@@ -41,7 +41,7 @@ export interface ClosedBrowserTab {
 
 const MAX_CLOSED_BROWSER_TABS = 20
 
-function sameBrowserTab(
+export function sameBrowserTab(
   current: RightWorkspaceBrowserState | undefined,
   original: RightWorkspaceBrowserState | undefined
 ): current is RightWorkspaceBrowserState {
@@ -50,7 +50,7 @@ function sameBrowserTab(
     original !== undefined &&
     current.browserSessionId === original.browserSessionId &&
     current.label === original.label &&
-    current.nativeLabel === original.nativeLabel
+    (current.nativeLabel ?? null) === (original.nativeLabel ?? null)
   )
 }
 

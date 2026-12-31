@@ -58,7 +58,8 @@ import {
   createStreamingBlockParser,
   sourceLineData,
   StreamingBlocks,
-  StreamingListTail,
+  StreamingListLayout,
+  StreamingListText,
   StreamingMarkdownBlock,
 } from './streamingMarkdownBlocks'
 import { useBufferedStreamingText } from './useBufferedStreamingText'
@@ -397,8 +398,11 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
     [headings, variant, sourceLineAnchors]
   )
   const blocks = useMemo(
-    () => (hasStreamed && !sourceLineAnchors ? createStreamingBlockParser(components.li) : undefined),
-    [hasStreamed, sourceLineAnchors, components.li]
+    () =>
+      hasStreamed && !sourceLineAnchors
+        ? createStreamingBlockParser(components.li, !extraRemarkPlugins?.length)
+        : undefined,
+    [hasStreamed, sourceLineAnchors, components.li, extraRemarkPlugins?.length]
   )
   // Streamdown's memo comparator skips the plugin and component props. Refresh
   // its context when those inputs change, and retain it across text deltas.
@@ -430,35 +434,37 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
             const markdown = (
               <MarkdownStreamingContext.Provider key={key} value={partStreaming}>
                 <StreamingBlocks.Provider value={projection ? blocks : undefined}>
-                  <StreamingListTail.Provider value={projection?.tail}>
-                    <Streamdown
-                      mode={streamdownMode}
-                      BlockComponent={hasStreamed ? StreamingMarkdownBlock : AssistantMarkdownBlock}
-                      parseIncompleteMarkdown={partStreaming}
-                      plugins={mathSyntax.test(part.content) ? markdownPlugins : undefined}
-                      parseMarkdownIntoBlocksFn={
-                        complete
-                          ? completeMarkdownSource
-                          : isLastPart
-                            ? blocks?.parse
-                            : undefined
-                      }
-                      isAnimating={false}
-                      controls={false}
-                      linkSafety={linkSafety}
-                      lineNumbers={false}
-                      urlTransform={transformMarkdownUrl}
-                      components={components}
-                      rehypePlugins={
-                        part.content.includes('<')
-                          ? htmlMarkdownRehypePlugins
-                          : tableMarkdownRehypePlugins
-                      }
-                      remarkPlugins={remarkPlugins}
-                    >
-                      {projection?.content ?? source}
-                    </Streamdown>
-                  </StreamingListTail.Provider>
+                  <StreamingListLayout value={projection?.tail?.layout}>
+                    <StreamingListText value={projection?.tail?.text}>
+                      <Streamdown
+                        mode={streamdownMode}
+                        BlockComponent={hasStreamed ? StreamingMarkdownBlock : AssistantMarkdownBlock}
+                        parseIncompleteMarkdown={partStreaming}
+                        plugins={mathSyntax.test(part.content) ? markdownPlugins : undefined}
+                        parseMarkdownIntoBlocksFn={
+                          complete
+                            ? completeMarkdownSource
+                            : isLastPart
+                              ? blocks?.parse
+                              : undefined
+                        }
+                        isAnimating={false}
+                        controls={false}
+                        linkSafety={linkSafety}
+                        lineNumbers={false}
+                        urlTransform={transformMarkdownUrl}
+                        components={components}
+                        rehypePlugins={
+                          part.content.includes('<')
+                            ? htmlMarkdownRehypePlugins
+                            : tableMarkdownRehypePlugins
+                        }
+                        remarkPlugins={remarkPlugins}
+                      >
+                        {projection?.content ?? source}
+                      </Streamdown>
+                    </StreamingListText>
+                  </StreamingListLayout>
                 </StreamingBlocks.Provider>
               </MarkdownStreamingContext.Provider>
             )

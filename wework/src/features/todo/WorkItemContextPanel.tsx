@@ -128,7 +128,7 @@ export function WorkItemContextPanel({
                 onClick={onOpenBoard}
                 className="flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 text-xs text-text-secondary transition hover:bg-muted hover:text-text-primary"
               >
-                {t('workbench.open_workspace', '打开工作空间')}
+                {t('todo.open_work_items')}
                 <ArrowUpRight className="h-3.5 w-3.5" />
               </ControlButton>
             ))

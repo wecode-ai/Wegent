@@ -8,6 +8,7 @@ import type {
 import { commandExecutionPayload } from '@wegent/chat-core/command-execution'
 import {
   MAX_VISIBLE_RUNTIME_PROCESSING_BLOCKS,
+  isKnownTextAppend,
   projectRuntimeConversationTurns,
   runtimeTurnTailRevisionKey,
   sameTurnsBeforeLast,
@@ -17,6 +18,7 @@ type Conversation = ReturnType<typeof getRuntimeConversationSnapshot>
 
 export interface PaneTranscript {
   getSnapshot: () => Conversation
+  readDisplaySnapshot: (atDeadline?: boolean) => Conversation
   getTerminalMessages: () => Conversation['messages']
   subscribe: (listener: (textOnly?: boolean) => void) => () => void
 }
@@ -142,7 +144,11 @@ function isFirstReplyText(
 }
 
 /** Updates to an established reply's text or reasoning can leave the pane chrome untouched. */
-export function isTranscriptOnlyStreamingUpdate(previous: Conversation, current: Conversation) {
+export function isTranscriptOnlyStreamingUpdate(
+  previous: Conversation,
+  current: Conversation,
+  atDisplayDeadline = false
+) {
   const before = previous.turns.at(-1)
   const after = current.turns.at(-1)
   if (
@@ -163,6 +169,9 @@ export function isTranscriptOnlyStreamingUpdate(previous: Conversation, current:
   if (!equalExcept(before, after, 'items', 'streamingThinkingContent')) return false
   const first = before.items.at(-1)
   const next = after.items.at(-1)
+  const appended = first && next && isKnownTextAppend(first, next)
+  // An opportunistic paint must not rescan a whole answer to prove prefix identity.
+  if (atDisplayDeadline && !appended) return false
   // The turn reducer shares this key only when all items before the tail are unchanged.
   const sharedPrefix = runtimeTurnTailRevisionKey(before) === runtimeTurnTailRevisionKey(after)
   if (isReasoningUpdate(first, next)) {
@@ -183,7 +192,8 @@ export function isTranscriptOnlyStreamingUpdate(previous: Conversation, current:
   if (hasConnectorAuth(previous, current)) return false
   if (first?.type === 'assistant_text' && next?.type === 'assistant_text') {
     return (
-      equalExcept(first, next, 'content', 'streamTextOffset') && grows(first.content, next.content)
+      equalExcept(first, next, 'content', 'streamTextOffset') &&
+      (appended || grows(first.content, next.content))
     )
   }
   if (

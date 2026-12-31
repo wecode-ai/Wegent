@@ -17,6 +17,8 @@ interface TaskLocations {
   firstExact?: WorkspaceTasks
   workspaces: WorkspaceTasks[]
   projectIndex: number | null
+  firstDeviceWorkspace?: WorkspaceTasks
+  otherDeviceWorkspaces?: Map<string, WorkspaceTasks>
 }
 
 type DeviceTasks = Map<string, TaskLocations>
@@ -29,6 +31,16 @@ interface Inventory {
 }
 
 const inventories = new WeakMap<RuntimeWorkListResponse, Inventory>()
+
+function indexDeviceWorkspace(locations: TaskLocations, location: WorkspaceTasks, path: string) {
+  if (!locations.firstDeviceWorkspace) {
+    locations.firstDeviceWorkspace = location
+    return
+  }
+  // Most tasks have just one workspace. Allocate a path index only for duplicates.
+  const others = (locations.otherDeviceWorkspaces ??= new Map())
+  if (!others.has(path)) others.set(path, location)
+}
 
 function inventory(runtimeWork: RuntimeWorkListResponse): Inventory {
   const existing = inventories.get(runtimeWork)
@@ -70,6 +82,8 @@ function inventory(runtimeWork: RuntimeWorkListResponse): Inventory {
           if (deviceId === workspace.deviceId) {
             locations.firstExact ??= location
             uniqueWorkspace.set(id, uniqueWorkspace.has(id) ? null : location)
+            if (projectIndex !== null)
+              indexDeviceWorkspace(locations, location, workspace.workspacePath)
           }
         }
       })
@@ -129,11 +143,12 @@ export function findRuntimeTaskWorkspace(
   return location ? workspaceAt(runtimeWork, location) : null
 }
 
-/** Prefer an exact device match. An alias alone cannot disambiguate multiple workspaces. */
+/** Keep explicit paths, otherwise prefer an exact device match over a unique workspace. */
 export function resolveRuntimeTaskWorkspacePath(
   runtimeWork: RuntimeWorkListResponse | null | undefined,
   address: RuntimeTaskAddress | null | undefined
 ): string | null {
+  if (address?.workspacePath) return address.workspacePath
   if (!runtimeWork || !address) return null
   const { tasks, uniqueWorkspace } = inventory(runtimeWork)
   const location =
@@ -158,6 +173,22 @@ export function reuseRuntimeTaskLocations(
 ) {
   const index = inventories.get(before)
   if (index) inventories.set(after, index)
+}
+
+/** Resolve a concrete workspace without matching standalone chats or remote-host aliases. */
+export function findRuntimeTaskWorkspaceProject(
+  runtimeWork: RuntimeWorkListResponse,
+  address: RuntimeTaskAddress
+): RuntimeProjectWork | null {
+  const locations = findTaskLocations(runtimeWork, address)
+  const first = locations?.firstDeviceWorkspace
+  if (!first) return null
+  const path = address.workspacePath?.trim()
+  const location =
+    !path || workspaceAt(runtimeWork, first).workspacePath === path
+      ? first
+      : locations.otherDeviceWorkspaces?.get(path)
+  return location?.projectIndex == null ? null : runtimeWork.projects[location.projectIndex]
 }
 
 /** Replace summaries for an existing address without changing inventory membership or order. */

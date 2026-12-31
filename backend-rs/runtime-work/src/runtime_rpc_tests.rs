@@ -446,10 +446,14 @@ fn backend_model_gateway_configurations_keep_the_device_off_the_proxy() {
 #[test]
 fn url_path_trims_the_gateway_suffix() {
     assert_eq!(
-        url_path("https://wegent.example/api/runtime-work/llm-responses-proxy/").as_deref(),
-        Some("/api/runtime-work/llm-responses-proxy")
+        url_path("https://wegent.example/api/runtime-work/llm-responses-proxy/"),
+        "/api/runtime-work/llm-responses-proxy"
     );
-    assert_eq!(url_path("https://host").as_deref(), Some(""));
+    assert_eq!(url_path("https://host"), "");
+    assert_eq!(
+        url_path("https://provider.example?next=/api/runtime-work/llm-responses-proxy"),
+        ""
+    );
 }
 
 #[test]
@@ -546,4 +550,49 @@ fn intent_compiler_receives_account_policy_even_when_proxy_is_unset() {
             json!({"url":if url.is_empty(){Value::Null}else{json!(url)}})
         );
     }
+}
+
+#[test]
+fn remote_proxy_policy_follows_each_fixed_coordinate_member() {
+    let saved = json!({"proxy_url": "http://saved", "proxyUrl": "http://legacy"});
+    let mut payload = json!({"request": {
+        "collaboration_model": "coordinate",
+        "model_config": {
+            "base_url": "http://backend/api/runtime-work/llm-responses-proxy",
+            "default_headers": {"X-Wegent-Model-Type": "public"}
+        },
+        "bot": [
+            {"agent_config": {"env": saved}},
+            {"fixed_cloud_model": true, "agent_config": {"env": saved}},
+            {"agent_config": {"env": saved}}
+        ]
+    }});
+    apply_runtime_proxy(RUNTIME_TASK_CREATE_METHOD, &mut payload, "http://account");
+    let request = &mut payload["request"];
+    assert!(request["model_config"].get("proxy").is_none());
+    let members = &request["bot"];
+    let env = &members[1]["agent_config"]["env"];
+    assert_eq!(env["proxy"], json!({"url":"http://account"}));
+    assert!(env.get("proxy_url").is_none() && env.get("proxyUrl").is_none());
+    assert_eq!(members[0]["agent_config"]["env"], saved);
+    assert_eq!(members[2]["agent_config"]["env"], saved);
+
+    request.as_object_mut().unwrap().remove("model_config");
+    let method = "runtime.tasks.send";
+    assert!(needs_account_runtime_proxy(
+        DeviceType::Cloud,
+        method,
+        &payload
+    ));
+    assert!(!needs_account_runtime_proxy(
+        DeviceType::App,
+        method,
+        &payload
+    ));
+    apply_runtime_proxy(method, &mut payload, "");
+    assert!(
+        payload["request"]["bot"][1]["agent_config"]["env"]
+            .get("proxy")
+            .is_none()
+    );
 }

@@ -4,13 +4,14 @@ import {
   waitForProjectCreateViewport,
 } from './project-create-dialog-regression.mjs'
 import { ensureExperimentalFeaturesEnabled } from './preferences-automation-flows.mjs'
+import { DEFAULT_STEP_TIMEOUT_MS } from './shared.mjs'
+import { ACTIVE_WORKSPACE as ACTIVE, selectDesktopView } from './workbench-navigation.mjs'
 import {
   openDirectProjectCreation,
   revealCollaborationSidebarElement,
   selectCollaborationDomain,
 } from './workspace-flows.mjs'
 
-const ACTIVE = '[data-workspace-tab-content][aria-hidden="false"]'
 const DIALOG = '[data-testid="collaboration-project-create-dialog"]'
 const NOTICE = '[data-testid="plugin-python-runtime-notice"]'
 
@@ -57,13 +58,7 @@ export function createProjectPythonNoticeRegression({ captureScreenshot }) {
         await control.command('clickWhenEnabled', '[data-testid="settings-back-button"]', {
           visible: true,
         })
-        await control.command(
-          'clickWhenEnabled',
-          `${ACTIVE} [data-testid="workspace-tab-select-fixed-board"]`,
-          {
-            visible: true,
-          }
-        )
+        await selectDesktopView(control, 'board', DEFAULT_STEP_TIMEOUT_MS)
         await selectCollaborationDomain(control, ACTIVE, 'cloud')
         const home = `${ACTIVE} [data-testid="collaboration-workspace-home-${workspace.id}"]`
         await revealCollaborationSidebarElement(control, home)

@@ -357,22 +357,7 @@ export function createCloudTodoBoardSlots(
             : undefined
         }
         customView={Boolean(savedViews.view)}
-        dropFeedback={
-          standardBoardController.lastMove
-            ? {
-                ...standardBoardController.lastMove,
-                message: boardTranslate('todo.board_drop_success', undefined, {
-                  title:
-                    boardItems.find(item => item.id === standardBoardController.lastMove?.itemId)
-                      ?.title ?? '',
-                  action:
-                    boardColumns.find(
-                      column => column.key === standardBoardController.lastMove?.columnKey
-                    )?.label ?? '',
-                }),
-              }
-            : null
-        }
+        dropFeedback={standardBoardController.getDropFeedback(boardTranslate, item => item.title)}
         viewNavigation={
           !isMyTasksBoard && !isAITableProject && !isExternalGitBoard ? (
             <BoardViewNavigation

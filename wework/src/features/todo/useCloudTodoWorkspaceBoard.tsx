@@ -35,6 +35,13 @@ import { boardStatusColorClasses, columnDotClasses, columns } from './todoShared
 import { loadProjectSpaceCodeWorkspacePreference } from './projectSpaceCodeWorkspacePreference'
 import { isRuntimeMyWorkItem, mergeRuntimeMyWorkItems, runtimeMyWorkItems } from './runtimeMyWork'
 import type { CloudTodoWorkspaceBase } from './useCloudTodoWorkspaceBase'
+
+const defaultBoardStatuses = columns.map(column => ({
+  id: column.status,
+  name: column.label,
+  color: nativeBoardStatusColors[column.status],
+}))
+
 export function useCloudTodoWorkspaceBoard(base: CloudTodoWorkspaceBase) {
   const {
     user,
@@ -163,14 +170,7 @@ export function useCloudTodoWorkspaceBoard(base: CloudTodoWorkspaceBase) {
     showTags: selectedProject?.card_display?.show_tags ?? true,
     showDate: selectedProject?.card_display?.show_date ?? true,
   }
-  const nativeStatuses =
-    selectedProject?.board_config?.statuses ??
-    columns.map(column => ({
-      id: column.status,
-      name: column.label,
-      color: nativeBoardStatusColors[column.status],
-    }))
-  const visibleNativeStatuses = nativeStatuses
+  const nativeStatuses = selectedProject?.board_config?.statuses ?? defaultBoardStatuses
   const processingStartStatusId =
     selectedProject?.board_config?.processing_start_status_id ?? nativeStatuses[1]?.id ?? null
   const processingStartIndex = processingStartStatusId
@@ -180,23 +180,29 @@ export function useCloudTodoWorkspaceBoard(base: CloudTodoWorkspaceBase) {
     const statusIndex = nativeStatuses.findIndex(candidate => candidate.id === status)
     return processingStartIndex >= 0 && statusIndex >= processingStartIndex
   }
-  const selectedGroupField = aitableFields.find(field => field.id === aitableGroupFieldId)
-  const configuredGroupValues = Array.isArray(selectedGroupField?.config?.options)
-    ? selectedGroupField.config.options.flatMap(option => aitableCellLabels(option))
-    : []
-  const aitableGroupValues = Array.from(
-    new Set([
-      ...configuredGroupValues,
-      ...selectedProjectBoardItems.flatMap(item =>
-        aitableCellLabels(item.source_cells?.[aitableGroupFieldId])
-      ),
-      ...(selectedProjectBoardItems.some(
-        item => !aitableCellLabels(item.source_cells?.[aitableGroupFieldId]).length
-      )
-        ? ['未设置']
-        : []),
-    ])
+  const selectedGroupField = useMemo(
+    () =>
+      isAITableProject ? aitableFields.find(field => field.id === aitableGroupFieldId) : undefined,
+    [isAITableProject, aitableFields, aitableGroupFieldId]
   )
+  const aitableGroupValues = useMemo(() => {
+    if (!isAITableProject) return []
+    const options = selectedGroupField?.config?.options
+    const values = new Set<string>()
+    if (Array.isArray(options)) {
+      for (const option of options) {
+        for (const label of aitableCellLabels(option)) values.add(label)
+      }
+    }
+    let hasUnset = false
+    for (const item of selectedProjectBoardItems) {
+      const labels = aitableCellLabels(item.source_cells?.[aitableGroupFieldId])
+      if (!labels.length) hasUnset = true
+      for (const label of labels) values.add(label)
+    }
+    if (hasUnset) values.add('未设置')
+    return Array.from(values)
+  }, [isAITableProject, selectedGroupField, aitableGroupFieldId, selectedProjectBoardItems])
   const availableTags = useMemo(
     () =>
       collectProjectTags(selectedProject ?? {}, selectedProjectBoardItems).sort((a, b) =>
@@ -253,7 +259,7 @@ export function useCloudTodoWorkspaceBoard(base: CloudTodoWorkspaceBase) {
               },
               unassigned: '未指定',
             },
-            statuses: visibleNativeStatuses,
+            statuses: nativeStatuses,
             tags: availableTags,
           }),
     [
@@ -265,7 +271,7 @@ export function useCloudTodoWorkspaceBoard(base: CloudTodoWorkspaceBase) {
       selectedProjectAgents,
       selectedProjectBoardItems,
       selectedProjectKey,
-      visibleNativeStatuses,
+      nativeStatuses,
     ]
   )
   const aitableApi = isAITableProject ? services.aitableApi : undefined
@@ -670,12 +676,10 @@ export function useCloudTodoWorkspaceBoard(base: CloudTodoWorkspaceBase) {
     agentNameById,
     boardCardDisplay,
     nativeStatuses,
-    visibleNativeStatuses,
     processingStartStatusId,
     processingStartIndex,
     isProcessingStatus,
     selectedGroupField,
-    configuredGroupValues,
     aitableGroupValues,
     availableTags,
     createBoardColumns,

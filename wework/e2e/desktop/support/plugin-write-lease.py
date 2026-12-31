@@ -26,6 +26,34 @@ def emit(event: str, **details: str | int) -> None:
         print(json.dumps({"event": event, **details}), flush=True)
 
 
+def row_wait_query(connection_id: int) -> tuple[str, tuple[int | str, ...]]:
+    query = """
+        SELECT w.REQUESTING_ENGINE_TRANSACTION_ID, w.BLOCKING_ENGINE_TRANSACTION_ID
+        FROM performance_schema.data_lock_waits AS w
+        JOIN performance_schema.threads AS t ON t.THREAD_ID=w.BLOCKING_THREAD_ID
+        WHERE t.PROCESSLIST_ID=%s
+    """
+    plugin_id = os.environ.get("WEWORK_E2E_SHARED_PLUGIN_ID")
+    if not plugin_id:
+        return query, (connection_id,)
+    if int(plugin_id) <= 0:
+        raise ValueError("The shared plugin requires a positive ID")
+    # An unrelated receipt can wait on the very same InstalledPlugin row.
+    # Only a writer holding this listing's read lock can fence a sharing edit.
+    query += """
+        AND EXISTS (
+            SELECT 1 FROM performance_schema.data_locks AS l
+            WHERE l.ENGINE_TRANSACTION_ID=w.REQUESTING_ENGINE_TRANSACTION_ID
+            AND l.THREAD_ID=w.REQUESTING_THREAD_ID AND l.OBJECT_SCHEMA=DATABASE()
+            AND l.OBJECT_NAME='plugins' AND l.INDEX_NAME='PRIMARY'
+            AND l.LOCK_TYPE='RECORD' AND l.LOCK_STATUS='GRANTED'
+            AND LEFT(l.LOCK_MODE, 1)='S' AND l.LOCK_DATA=%s
+        )
+        LIMIT 1
+    """
+    return query, (connection_id, plugin_id)
+
+
 def main() -> None:
     mode = os.environ.get("WEWORK_E2E_PLUGIN_FAULT", "lease")
     if mode == "scan-lock":
@@ -90,21 +118,15 @@ def main() -> None:
                     if row is None:
                         raise ValueError("The fixture row does not exist")
                 if mode == "plugin-row":
+                    query, params = row_wait_query(db.thread_id())
 
-                    def observe_database_wait():
+                    def observe_database_wait() -> None:
                         with pymysql.connect(
                             **options, user="root", autocommit=True
                         ) as observer:
                             with observer.cursor() as cursor:
                                 while not released.is_set():
-                                    cursor.execute(
-                                        "SELECT waits.REQUESTING_ENGINE_TRANSACTION_ID, waits.BLOCKING_ENGINE_TRANSACTION_ID "
-                                        "FROM performance_schema.data_lock_waits AS waits "
-                                        "JOIN performance_schema.threads AS threads "
-                                        "ON waits.BLOCKING_THREAD_ID=threads.THREAD_ID "
-                                        "WHERE threads.PROCESSLIST_ID=%s",
-                                        (db.thread_id(),),
-                                    )
+                                    cursor.execute(query, params)
                                     wait = cursor.fetchone()
                                     if wait:
                                         emit(

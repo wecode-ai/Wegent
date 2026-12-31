@@ -1433,6 +1433,7 @@ class DesktopE2EServer {
 
   async commandForClient(clientId, action, selector, options = {}) {
     const {
+      deadlineAt,
       onStarted,
       expectClientReplacement = false,
       exitProcessId,
@@ -1450,6 +1451,10 @@ class DesktopE2EServer {
       assert.ok(Number.isSafeInteger(exitProcessId) && exitProcessId > 0)
       assert.ok(processIsAlive(exitProcessId), 'The host must be running before the quit command')
     }
+    // Callers coordinating multiple operations can cap the entire transport,
+    // including admission and delivery, against the same absolute deadline.
+    const limit = ms =>
+      deadlineAt === undefined ? ms : Math.min(ms, Math.max(0, deadlineAt - Date.now()))
     const cooldown = this.controlCooldowns.get(clientId)
     const observation =
       ELECTRON_OBSERVATION_ACTIONS.has(action) ||
@@ -1463,7 +1468,7 @@ class DesktopE2EServer {
         : cooldown?.availableAt
     const delayMs = availableAt && !continuesBurst && !observation ? availableAt - Date.now() : 0
     if (delayMs > 0) {
-      await new Promise(resolvePromise => setTimeout(resolvePromise, delayMs))
+      await new Promise(resolvePromise => setTimeout(resolvePromise, limit(delayMs)))
     }
     assert.ok(
       this.controlWindowsByClient.has(clientId),
@@ -1482,13 +1487,15 @@ class DesktopE2EServer {
         `Desktop control client ${clientId} was replaced during package identification`
       )
     }
+    if (deadlineAt !== undefined && Date.now() >= deadlineAt)
+      throw new Error(`Timed out admitting UI action ${action} for ${selector}`)
     const id = randomUUID()
     const command = {
       ...commandOptions,
       id,
       action,
       selector,
-      timeoutMs: commandOptions.timeoutMs ?? DEFAULT_STEP_TIMEOUT_MS,
+      timeoutMs: limit(commandOptions.timeoutMs ?? DEFAULT_STEP_TIMEOUT_MS),
     }
     let resolveDelivery
     let rejectDelivery
@@ -1519,7 +1526,7 @@ class DesktopE2EServer {
     try {
       await withTimeout(
         this.guard(Promise.race([delivery, result])),
-        DESKTOP_CONTROL_DELIVERY_TIMEOUT_MS,
+        limit(DESKTOP_CONTROL_DELIVERY_TIMEOUT_MS),
         `Timed out delivering UI action ${action} for ${selector}`
       )
       onStarted?.()
@@ -1529,7 +1536,7 @@ class DesktopE2EServer {
             ? result
             : completeCommandOnProcessExit(result, exitProcessId, command.timeoutMs)
         ),
-        command.timeoutMs + DESKTOP_CONTROL_RESULT_GRACE_MS,
+        limit(command.timeoutMs + DESKTOP_CONTROL_RESULT_GRACE_MS),
         `Timed out running UI action ${action} for ${selector}`
       )
       if (exitProcessId !== undefined) {

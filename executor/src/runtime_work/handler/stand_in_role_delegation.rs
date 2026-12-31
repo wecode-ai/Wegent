@@ -786,19 +786,16 @@ impl RuntimeWorkRpcHandler {
             .admitted_delegation_request(&store, actor, user)?
             .filter(|(key, _)| *key == ISSUE_GRANT)
             .ok_or_else(denied)?;
+        let verification = Box::pin(self.verify_role_issue_parent(
+            &store,
+            actor,
+            &row,
+            budget,
+            require_cross_device,
+            check,
+        ));
         budget
-            .read(
-                &actor.local_task_id,
-                "verify_delegated_issue",
-                Box::pin(self.verify_role_issue_parent(
-                    &store,
-                    actor,
-                    &row,
-                    budget,
-                    require_cross_device,
-                    check,
-                )),
-            )
+            .read(&actor.local_task_id, "verify_delegated_issue", verification)
             .await
     }
 
@@ -889,13 +886,13 @@ impl RuntimeWorkRpcHandler {
             Some(self.verify_role_grant_connection(&connection, user).await?)
         };
         let budget = role_issue_budget(None);
-        // Keep the relay future out of the launch and CI timeout/select stack frames.
+        // Keep the recursive parent lookup out of the launch and CI timeout
+        // futures. Inlining the relay state into each can exhaust a worker stack.
+        let verification = super::dispatch::boxed_rpc(|| {
+            self.verify_role_issue_parent(&store, &actor, &row, budget, false, check)
+        });
         budget
-            .read(
-                task_id,
-                "verify_saved_issue_role_launch",
-                Box::pin(self.verify_role_issue_parent(&store, &actor, &row, budget, false, check)),
-            )
+            .read(task_id, "verify_saved_issue_role_launch", verification)
             .await?;
         Ok(VerifiedIssueRoleLaunch {
             check,
@@ -1068,14 +1065,8 @@ impl RuntimeWorkRpcHandler {
         if parent_depth.checked_add(1) != Some(child_depth) {
             return Err(denied());
         }
-        Box::pin(self.revalidate_issue_grant_within(
-            &original,
-            parent,
-            budget,
-            require_cross_device,
-            check,
-        ))
-        .await
+        self.revalidate_issue_grant_within(&original, parent, budget, require_cross_device, check)
+            .await
     }
 
     pub(super) fn role_owner_request_is_current(

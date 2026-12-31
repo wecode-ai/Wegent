@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { selectedToolCall } from './model-tool-calls.mjs'
 import { runtimeTransportGates } from './runtime-transport-gates.mjs'
+import { MODEL_REQUEST_TIMEOUT_MS } from './shared.mjs'
 import {
   ACTIVE_WORKBENCH_SELECTOR,
   COMPOSER_SELECTOR,
@@ -15,7 +16,7 @@ import {
   selectShellTool,
   sse,
 } from './streaming-text-fixture.mjs'
-import { waitForValue } from './workspace-agent-setup.mjs'
+import { waitForValue, withTimeout } from './wait.mjs'
 
 const PROMPT = 'WEWORK_CANCEL_WITH_COMMAND_RESULT_IN_FLIGHT'
 const OUTPUT = 'WEWORK_LATE_COMMAND_RESULT'
@@ -37,7 +38,7 @@ export function createStreamingCommandCancellationChecks({
   uiTimeoutMs,
 }) {
   const held = new Set()
-  let runningCommandYielded = false
+  const runningCommandYielded = Promise.withResolvers()
   const hold = response => {
     held.add(response)
     response.once('close', () => held.delete(response))
@@ -49,7 +50,7 @@ export function createStreamingCommandCancellationChecks({
     handleModelRequest(body, response, id) {
       if (requestContainsToolOutputForCall(body, RUNNING_CALL)) {
         // The command yielded and runs on: keep the turn open until it is stopped.
-        runningCommandYielded = true
+        runningCommandYielded.resolve()
         response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
         hold(response)
         response.write(sse([responseCreated(id)]))
@@ -184,7 +185,6 @@ export function createStreamingCommandCancellationChecks({
     const heartbeat = join(workspacePath, HEARTBEAT)
     const size = async () => (await stat(heartbeat).catch(() => null))?.size ?? 0
     await rm(heartbeat, { force: true })
-    runningCommandYielded = false
     try {
       await openNewChatWithE2EModel(control, uiTimeoutMs)
       await control.command('fill', COMPOSER_SELECTOR, { value: RUNNING_PROMPT })
@@ -201,18 +201,13 @@ export function createStreamingCommandCancellationChecks({
         'The running-command stop task did not open',
         10_000
       )
-      // Task creation precedes the model call and native Shell startup.
-      await waitForValue(
-        size,
-        value => value > 0,
-        'The running command did not write its first heartbeat',
-        uiTimeoutMs
-      )
-      await waitForValue(
-        async () => ({ yielded: runningCommandYielded, size: await size() }),
-        value => value.yielded && value.size > 0,
-        'The command did not keep running past its yield window',
-        uiTimeoutMs
+      await waitForValue(size, value => value > 0, 'The command did not start writing', uiTimeoutMs)
+      // Windows enforces a 10s minimum yield, already the full UI step budget.
+      // The next model request carries the tool result after that window.
+      await withTimeout(
+        runningCommandYielded.promise,
+        MODEL_REQUEST_TIMEOUT_MS,
+        'The model did not receive the running command result after its yield window'
       )
       const before = await size()
       await waitForValue(

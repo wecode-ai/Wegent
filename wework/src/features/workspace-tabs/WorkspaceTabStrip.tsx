@@ -1,6 +1,11 @@
 import { WorkspaceTabCloseButton } from '@/components/common/WorkspaceTabCloseButton'
 import { WorkspaceTabContextMenu } from './WorkspaceTabContextMenu'
-import { DEFAULT_AVAILABLE_KINDS, workspaceContentTab } from './workspaceDisplayTabs'
+import { useNamedWorkspaceTab } from './workspaceTabTitles'
+import {
+  DEFAULT_AVAILABLE_KINDS,
+  showUnifiedTabStrip,
+  workspaceContentTab,
+} from './workspaceDisplayTabs'
 import { NewTabMenu, WorkspaceConnectionDialog } from './NewTabMenu'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 import { DshIcon } from '@/features/dsh-runtime/DshIcon'
@@ -15,12 +20,18 @@ import { navigationShortcutKey, requestWorkspaceClose } from '@/lib/keybindings'
 import { getPlatform } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 import { TabsList, TabsRoot, TabsTab } from '@wegent/collaboration/controls/Tabs'
-import { useWindowEvent } from '@wegent/collaboration/dom-events'
+import {
+  updateHorizontalScrollFade,
+  useMutationEvent,
+  useWindowEvent,
+} from '@wegent/collaboration/dom-events'
 import { Bot, Boxes, CheckSquare2, CloudOff, Columns3, Pin } from 'lucide-react'
 import {
+  memo,
   useContext,
   useCallback,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type DragEvent,
@@ -83,7 +94,7 @@ function PendingWorkspaceTabButton(props: WorkspaceTabButtonProps) {
 function WorkspaceTabButton({
   unified,
   main,
-  tab,
+  tab: sourceTab,
   active,
   draggedTabId,
   onDragStartTab,
@@ -94,6 +105,7 @@ function WorkspaceTabButton({
   issueAssignmentCount,
   interactions,
 }: WorkspaceTabButtonProps & { interactions?: ReturnType<typeof useRuntimeInteractions> }) {
+  const tab = useNamedWorkspaceTab(sourceTab)
   const { t } = useTranslation('common')
   const { selectTab, closeTab } = useWorkspaceTabs()
   const [path, search = ''] = tab.contentRoute.split('?', 2)
@@ -131,6 +143,7 @@ function WorkspaceTabButton({
           })
         : label
   const closeLabel = t('workbench.workspace_tab_close', '关闭 {{title}}', { title })
+  const canClose = !tab.fixed && !main
   const unavailable = tab.kind === 'agent' && !agentAvailable
   const tabTitle = unavailable ? t('workbench.app_wegent_requires_cloud', '连接云端后可用') : title
 
@@ -152,11 +165,13 @@ function WorkspaceTabButton({
       onDragEnd={onDragEndTab}
       onDragOver={handleDragOver}
       onAuxClick={event => {
-        if (event.button === 1 && !tab.fixed && !main) closeTab(tab.id)
+        if (event.button === 1 && canClose) closeTab(tab.id)
       }}
       className={cn(
         'group/tab relative flex h-12 min-w-0 max-w-[min(188px,var(--workspace-tab-viewport-width,188px))] flex-none items-center text-sm transition-[background-color,color,opacity] duration-150 md:h-7',
         unified ? 'w-max rounded-lg' : 'w-36 rounded-md border border-transparent',
+        // Content-sized tabs can extend a fraction past the last scrollable pixel.
+        unified && canClose && 'max-md:pr-px',
         !unified && pendingCount !== null && 'w-40',
         !unified &&
           tab.fixed &&
@@ -218,6 +233,7 @@ function WorkspaceTabButton({
           <span className="flex min-w-0 items-center">
             <WorkspaceTabText
               className="truncate"
+              data-workspace-tab-title=""
               exposure={collaboration ? 'entry_visible' : undefined}
             >
               {label}
@@ -251,7 +267,7 @@ function WorkspaceTabButton({
           ) : null}
         </TabsTab>
       </Tooltip>
-      {!tab.fixed && !main ? (
+      {canClose ? (
         <WorkspaceTabCloseButton
           active={active}
           testId={`workspace-tab-close-${tab.id}`}
@@ -263,7 +279,7 @@ function WorkspaceTabButton({
   )
 }
 
-export function WorkspaceTabStrip({
+export const WorkspaceTabStrip = memo(function WorkspaceTabStrip({
   availableKinds = DEFAULT_AVAILABLE_KINDS,
   className,
   unified = false,
@@ -302,28 +318,56 @@ export function WorkspaceTabStrip({
   const visibleActiveTabId = positions.has(content.id) ? content.id : availableActiveTabId
   const rovingTabId =
     focusedTabId && positions.has(focusedTabId) ? focusedTabId : visibleActiveTabId
+  const showTabs = !unified || showUnifiedTabStrip(visibleTabs)
   const revealTabIndex = positions.get(rovingTabId) ?? -1
+  const stripRef = useRef<HTMLDivElement | null>(null)
+  const revealTab = useCallback(
+    (strip: HTMLDivElement) => {
+      const width = strip.clientWidth
+      if (!width) return
+      strip.style.setProperty('--workspace-tab-viewport-width', `${width}px`)
+      const slot = strip.children[revealTabIndex]
+      const element = slot?.querySelector<HTMLElement>('[role="tab"]')
+      // Measure the full slot while the Smart app button scales into view.
+      const active = unified ? slot : element?.parentElement
+      if (!active || element?.dataset.tabId !== rovingTabId) return
+      const viewport = strip.getBoundingClientRect()
+      const tab = active.getBoundingClientRect()
+      if (tab.left < viewport.left) strip.scrollLeft += tab.left - viewport.left
+      else if (tab.right > viewport.right) strip.scrollLeft += tab.right - viewport.right
+      updateHorizontalScrollFade(strip)
+    },
+    [revealTabIndex, rovingTabId, unified]
+  )
+  useMutationEvent(
+    stripRef,
+    records => {
+      const strip = stripRef.current
+      if (!strip) return
+      // Renaming a content-sized tab can shift the selected slot without resizing the strip.
+      const renamed = records.some(
+        record =>
+          record.type === 'characterData' &&
+          record.target.parentElement?.hasAttribute('data-workspace-tab-title')
+      )
+      if (renamed) revealTab(strip)
+      else updateHorizontalScrollFade(strip)
+    },
+    { childList: true, subtree: unified, characterData: unified, enabled: showTabs }
+  )
   const bindTabStrip = useCallback(
     (strip: HTMLDivElement | null) => {
+      stripRef.current = strip
       if (!strip) return
-      const revealTab = () => {
-        const width = strip.clientWidth
-        if (!width) return
-        strip.style.setProperty('--workspace-tab-viewport-width', `${width}px`)
-        const element = strip.children[revealTabIndex]?.querySelector<HTMLElement>('[role="tab"]')
-        const active = element?.parentElement
-        if (!active || element.dataset.tabId !== rovingTabId) return
-        const viewport = strip.getBoundingClientRect()
-        const tab = active.getBoundingClientRect()
-        if (tab.left < viewport.left) strip.scrollLeft += tab.left - viewport.left
-        else if (tab.right > viewport.right) strip.scrollLeft += tab.right - viewport.right
-      }
-      revealTab()
-      const observer = new ResizeObserver(revealTab)
+      revealTab(strip)
+      const observer = new ResizeObserver(() => revealTab(strip))
       observer.observe(strip)
-      return () => observer.disconnect()
+      return () => {
+        observer.disconnect()
+        stripRef.current = null
+      }
     },
-    [revealTabIndex, rovingTabId]
+    [revealTab]
   )
 
   const platform = getPlatform()
@@ -381,7 +425,7 @@ export function WorkspaceTabStrip({
         className={cn('flex h-full min-w-0 flex-1 items-center px-2', className)}
       >
         <div id={WORKSPACE_TAB_LIST_ID} className="contents">
-          {(!unified || visibleTabs.length > 1) && (
+          {showTabs && (
             <TabsRoot
               value={visibleActiveTabId}
               activation="manual"
@@ -404,9 +448,11 @@ export function WorkspaceTabStrip({
                 data-testid="workspace-tab-strip"
                 aria-label={t('workbench.workspace_tabs', '工作区标签页')}
                 className={cn(
-                  'workspace-tab-strip-scrollbar flex h-full min-w-0 max-w-[calc(100%-3rem)] flex-none items-center gap-0.5 overflow-x-auto overflow-y-hidden md:max-w-[calc(100%-2rem)]',
+                  'workspace-tab-strip-scrollbar horizontal-scroll-fade flex h-full min-w-0 max-w-[calc(100%-3rem)] flex-none items-center gap-0.5 overflow-x-auto overflow-y-hidden md:max-w-[calc(100%-2rem)]',
+                  unified && 'flex-initial max-w-full md:max-w-full',
                   visibleTabs.length > 1 && 'max-md:w-full'
                 )}
+                onScroll={event => updateHorizontalScrollFade(event.currentTarget)}
                 onFocusCapture={event => {
                   if (
                     event.target instanceof HTMLElement &&
@@ -477,4 +523,4 @@ export function WorkspaceTabStrip({
       )}
     </>
   )
-}
+})

@@ -147,6 +147,9 @@ const SAFE_DETAIL_KEYS = new Set([
 const MAX_RENDER_OFFSETS = 64
 const COMPONENT_RENDER_LABELS = [
   'desktop-workbench-pane-model',
+  'buffered-chat-input',
+  'chat-input',
+  'model-selector',
   'desktop-sidebar-content',
   'sidebar-task-row',
   'sidebar-task-row-content',
@@ -154,7 +157,10 @@ const COMPONENT_RENDER_LABELS = [
   'workbench-context-providers',
   'workbench-reminder-provider',
   'message-list',
+  'assistant-row',
   'assistant-message',
+  'reply-markdown',
+  'markdown-block',
   'assistant-message-content',
   'tool-blocks-display',
   'live-processing-preview',

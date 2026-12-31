@@ -120,6 +120,10 @@ export function createComposerCatalogResource<Skill, App>(
     },
     loadLocalApps,
     loadLocalMentions,
+    retryLocalMentions() {
+      if (snapshot.loadError) loadLocalSkills()
+      if (snapshot.appsLoadError) loadLocalApps({ force: true })
+    },
     publishApps() {
       if (!appsStore.suppressSync() && snapshot.apps.length) appsStore.publish(snapshot.apps)
     },

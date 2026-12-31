@@ -3,6 +3,7 @@ import { DesktopSidebarNavItem } from '@/components/layout/DesktopSidebarPrimiti
 import { useTranslation } from '@/hooks/useTranslation'
 import { useWorkspaceTabs } from './workspaceTabsContextValue'
 import { openWorkspacePage } from './workspaceDisplayTabs'
+import { namedWorkspaceTab } from './workspaceTabTitles'
 
 interface PageActionProps {
   contentRoute?: string | (() => string | undefined)
@@ -19,7 +20,7 @@ export function OpenWorkspacePageAction({ contentRoute, title, close }: PageActi
     openWorkspacePage(
       workspace,
       route ?? workspace.activeTab.contentRoute,
-      title ?? workspace.activeTab.title
+      title ?? namedWorkspaceTab(workspace.activeTab).title
     )
   }
   return (

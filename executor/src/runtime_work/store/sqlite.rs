@@ -1234,8 +1234,15 @@ impl TaskDatabase {
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM runtime_work_handoff_segments
                  WHERE task_id=?1 AND segment_id=?2 AND launch_token=?3 AND runtime=?4
-                   AND ended_at IS NULL AND execution_state IN ('pending_launch','running'))",
-                    params![id, segment, token, metadata.runtime],
+                   AND ended_at IS NULL AND execution_state IN ('pending_launch','running')
+                   AND (?5 IS NULL OR (first_turn_id=?5 AND native_session_id IS NULL)))",
+                    params![
+                        id,
+                        segment,
+                        token,
+                        metadata.runtime,
+                        turn.map(|(_, id, _)| id)
+                    ],
                     |row| row.get(0),
                 )
                 .map_err(io::Error::other)?;

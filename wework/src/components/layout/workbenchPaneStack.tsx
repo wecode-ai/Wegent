@@ -86,7 +86,7 @@ interface SplitWorkbenchPaneStackProps {
   layout: WorkbenchLayoutState
   models?: UnifiedModel[]
   showWorkbenchBackground: boolean
-  validRuntimeKeys: string[]
+  runtimePanes: ReadonlyMap<string, unknown>
   retainedResourceKeys?: string[]
   activeTestId: string | null
   workbenchVisible: boolean
@@ -141,7 +141,7 @@ export function SplitWorkbenchPaneStack({
   layout,
   models,
   showWorkbenchBackground,
-  validRuntimeKeys,
+  runtimePanes,
   retainedResourceKeys = [],
   activeTestId,
   workbenchVisible,
@@ -246,9 +246,7 @@ export function SplitWorkbenchPaneStack({
   const splitMode = panes.length > 1
   const layoutPaneKeys = collectWorkbenchPaneKeys(layout.root)
   const retainedPaneKeys = retainedResourceKeys.filter(
-    key =>
-      !layoutPaneKeys.includes(key) &&
-      (!key.startsWith('runtime:') || validRuntimeKeys.includes(key))
+    key => !layoutPaneKeys.includes(key) && (!key.startsWith('runtime:') || runtimePanes.has(key))
   )
   const mountedPaneKeys = [...layoutPaneKeys, ...retainedPaneKeys]
   const mountedPaneKeySignature = mountedPaneKeys.join('\u0000')

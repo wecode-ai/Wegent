@@ -352,17 +352,33 @@ export async function verifyPluginInstallUpdateResilience({
     }
   }
 
-  async function visibleUpgradeFailure(item) {
+  async function visibleUpgradeFailure(item, expected) {
     await openDetail(item)
-    const header = 'header:has([data-testid="plugin-detail-logo"])'
-    await control.command('waitFor', testId('plugin-detail-action-error'))
-    const headerText = await control.command('getText', header)
-    assert.ok(headerText.includes(item.slug), 'Failure summary belongs to another plugin')
-    const errorText = await control.command('getText', testId('plugin-detail-action-error'))
+    // Refresh can start an automatic device sync after reconciliation. The
+    // previous error stays visible while the new receipt is still pending.
+    await until(
+      () =>
+        control.command('getPluginSyncDiagnostics', 'body', {
+          value: deviceId,
+          target: 'inFlight',
+        }),
+      inFlight => inFlight === 'false',
+      `${item.slug} device synchronization did not settle after opening the upgrade detail`
+    )
     const account = await membership(item)
     const failure = account.status.devices.find(row => row.deviceId === deviceId)
     assert.equal(failure.state, 'failed')
+    assert.equal(failure.desiredReleaseId, expected.desiredReleaseId)
+    assert.equal(failure.actualReleaseId, expected.actualReleaseId)
+    assert.equal(failure.errorCode, expected.errorCode)
     assert.ok(failure.errorMessage, 'The failed receipt must retain its cause')
+    const header = 'header:has([data-testid="plugin-detail-logo"])'
+    const errorText = await control.command('waitFor', testId('plugin-detail-action-error'), {
+      visible: true,
+      text: failure.errorMessage,
+    })
+    const headerText = await control.command('getText', header)
+    assert.ok(headerText.includes(item.slug), 'Failure summary belongs to another plugin')
     assert.ok(
       errorText.includes(failure.errorMessage),
       'The latest device failure is not visible in the detail'
@@ -655,7 +671,7 @@ export async function verifyPluginInstallUpdateResilience({
         await updateUi(old)
         entry.failed = await failedPackage(old, next, old)
         assert.equal(entry.failed.runtime.root, before.runtime.root)
-        entry.visibleFailure = await visibleUpgradeFailure(old)
+        entry.visibleFailure = await visibleUpgradeFailure(old, entry.failed.account.device)
         await captureFault(entry)
         await healthyContinues(entry)
         await fault.verify()
@@ -712,7 +728,7 @@ export async function verifyPluginInstallUpdateResilience({
           entry.syncOrder.healthyPlugin > entry.syncOrder.failedPlugin,
           'Healthy plugin must actually synchronize after the failed plugin'
         )
-        entry.visibleFailure = await visibleUpgradeFailure(bad.old)
+        entry.visibleFailure = await visibleUpgradeFailure(bad.old, entry.failed.account.device)
         await captureFault(entry)
         assert.ok(
           apiProxy.requests

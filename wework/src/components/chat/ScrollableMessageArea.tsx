@@ -66,7 +66,7 @@ function TranscriptMessages({
   ...props
 }: ScrollableMessageAreaProps & {
   transcript?: LiveTranscript
-  selected?: ReturnType<LiveTranscript['getSnapshot']> | null
+  selected?: ReturnType<LiveTranscript['readDisplaySnapshot']> | null
 }) {
   const markdown = useMarkdownServices()
   const { snapshot, batch } = usePresentedTranscript(

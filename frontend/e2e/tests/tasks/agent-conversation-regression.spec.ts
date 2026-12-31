@@ -36,6 +36,13 @@ import {
   verifyGroupBotProbe,
 } from '../../utils/group-bot-capabilities'
 import { modelToolDefinitions } from '../../utils/model-tool-discovery'
+import {
+  checkRoutingEdits,
+  checkDeniedRouting,
+  seedRouting,
+  cleanupRouting,
+  createRoutingTeam,
+} from '../../utils/bot-routing'
 import { ADMIN_USER, REGULAR_USER } from '../../config/test-users'
 import { createApiClient } from '../../utils/api-client'
 import { startLocalCodexDevice } from '../../utils/artifact-device-fixture'
@@ -1159,6 +1166,118 @@ with SessionLocal() as db:
       }
     )
   }
+
+  test('routed bots retain legacy bindings until explicit rebind and enforce fixed cloud identity', async ({
+    page,
+    request,
+  }) => {
+    const prefix = 'e2e-routing-' + Date.now()
+    const owner = Number((await getCurrentUser(request)).id)
+    const headers = authHeaders()
+    const resources: { path: string; headers: Record<string, string> }[] = []
+    const workerPrompt = prefix + '-worker-policy'
+    try {
+      const ids: number[] = []
+      for (const role of ['leader', 'worker', 'denied']) {
+        const botName = prefix + '-' + role
+        ids.push(
+          await createBot(request, {
+            botName,
+            shellName: CODEX_SHELL_NAME,
+            modelName: CODEX_MODEL_NAME,
+            systemPrompt: role === 'worker' ? workerPrompt : prefix + '-original',
+          })
+        )
+        resources.unshift({ path: 'bots/' + botName, headers })
+      }
+      const [leaderId, workerId, deniedId] = ids
+      const policies = await seedRouting(
+        request,
+        headers,
+        owner,
+        prefix,
+        CODEX_MODEL_SERVER_URL,
+        resources
+      )
+      const teamId = await createRoutingTeam(request, headers, prefix, [leaderId], resources)
+      await test.step('Edit a stale binding, reload and explicitly use the saved policy', async () => {
+        await checkRoutingEdits(page, prefix, owner, teamId, leaderId, policies.leader)
+      })
+      await test.step('Reject an inaccessible model even with a same-name personal model', async () => {
+        await createRoutingTeam(request, headers, prefix + '-denied', [deniedId], resources)
+        await checkDeniedRouting(request, headers, prefix, owner, createdTaskIds)
+        expect(
+          (await loadCapturedModelRequests(request)).some(c =>
+            extractText(c.body).includes(prefix + '-forbidden')
+          )
+        ).toBe(false)
+      })
+      await test.step('Send without selecting a model and verify both native model requests', async () => {
+        const team = await createRoutingTeam(
+          request,
+          headers,
+          prefix + '-team',
+          [leaderId, workerId],
+          resources
+        )
+        const prompt = prefix + '-delegate'
+        const assignment = prefix + '-assignment'
+        const result = prefix + '-done'
+        await configureToolScenario(request, prompt, [
+          {
+            toolCalls: [
+              {
+                toolName: 'spawn_agent',
+                arguments: {
+                  task_name: 'review',
+                  agent_type: prefix + '-worker-' + workerId,
+                  message: assignment,
+                  fork_turns: 'none',
+                },
+              },
+            ],
+          },
+          { toolCalls: [{ toolName: 'wait_agent', arguments: { timeout_ms: 10000 } }] },
+          { responseContent: result },
+        ])
+        await configureToolScenario(
+          request,
+          workerPrompt,
+          [{ responseContent: prefix + '-reviewed' }],
+          {
+            'x-openai-subagent': 'collab_spawn',
+          }
+        )
+        await openTaskPage(page, '/chat', team, 'chat')
+        await expect(page.getByTestId('message-input')).toHaveAttribute(
+          'data-team-id',
+          String(team)
+        )
+        await sendMessage(page, prompt)
+        const taskId = await waitForTaskId(page)
+        createdTaskIds.add(taskId)
+        await expect(page.getByTestId('messages-container')).toContainText(result, {
+          timeout: RESPONSE_TIMEOUT_MS,
+        })
+        await waitForBackendTerminal(request, taskId)
+        const captures = (await loadCapturedModelRequests(request)).filter(isOpenAIResponsesRequest)
+        const leader = captures.find(c => extractText(c.body).includes(prompt))
+        const worker = captures.find(
+          c =>
+            c.headers['x-openai-subagent'] === 'collab_spawn' &&
+            JSON.stringify(c.body).includes(assignment) &&
+            JSON.stringify(c.body).includes(workerPrompt)
+        )
+        expect(leader?.body).toMatchObject({ model: policies.leader.model.model_id })
+        expect(worker?.body).toMatchObject({ model: policies.worker.model.model_id })
+      })
+    } finally {
+      await cleanupFixtureStages([
+        () => cleanupCreatedTasks(request),
+        () => cleanupRouting(request, resources),
+      ])
+    }
+  })
 
   test('standalone Codex Coordinate delegates to its configured worker Bot', async ({
     page,

@@ -215,6 +215,10 @@ pub(in crate::plugins_installed) async fn reconcile_device_plugins(
             .map(|failure| &result.plugins[failure.index]);
         if !result.success || !result.errors.is_empty() || failed.is_some() {
             let (error, reason) = reconciliation_failure(&result, failed);
+            let failed_plugin_count = result
+                .plugin_failure
+                .as_ref()
+                .map_or(0, |failure| failure.count);
             tracing::warn!(
                 request_id_hash = %crate::plugins_installed::builtin_cloud::request_id_hash(correlation_id.unwrap_or_default()),
                 device_record_id = binding.record_id(),
@@ -222,7 +226,9 @@ pub(in crate::plugins_installed) async fn reconcile_device_plugins(
                 versioned,
                 acknowledged = result.acknowledged || result.versioned_rejection,
                 success = result.success,
-                error_count = result.errors.len(),
+                top_level_error_count = result.errors.len(),
+                failed_plugin_count,
+                package_failure = error.detail_reason(),
                 installed_plugin_id = failed.and_then(|item| sync_device_writes::parse_int(&item.id)),
                 retryable = failed.and_then(|item| item.retryable.as_bool()),
                 reason,
@@ -543,6 +549,16 @@ pub(super) fn reconciliation_failure<'a>(
     use brz_http_server::StatusCode;
 
     let detail = reconciliation_failure_detail(result, failed);
+    if let Some((category, explanation)) = failed.and_then(package_integrity_failure) {
+        return (
+            FastApiError::detail_with_reason(
+                StatusCode::BAD_GATEWAY,
+                format!("{detail} ({explanation})"),
+                Some(category),
+            ),
+            "PLUGIN_PACKAGE_INTEGRITY_FAILED",
+        );
+    }
     // A failed snapshot must never reach receipt persistence. Mixed failures
     // retain the gateway error even if the first plugin has a local conflict.
     if !result.success
@@ -567,6 +583,67 @@ pub(super) fn reconciliation_failure<'a>(
         FastApiError::detail(StatusCode::BAD_GATEWAY, detail),
         failure_reason(result, failed),
     )
+}
+
+// Shared-store executors report several failures under one code. Only translate
+// known, path-free messages. Never echo arbitrary device or filesystem details.
+fn package_integrity_failure(item: &SyncItem) -> Option<(&'static str, &'static str)> {
+    if item.operation != "upsert"
+        || item.stage != "package"
+        || item.error_code != "PLUGIN_PACKAGE_INTEGRITY_FAILED"
+        || item.retryable != false
+    {
+        return None;
+    }
+    let message = item.error.as_str()?;
+    match message {
+        "Invalid package SHA256 digest" => {
+            return Some(("invalid_digest", "The expected SHA256 digest is invalid"));
+        }
+        "Package archive SHA256 mismatch" => {
+            return Some((
+                "checksum_mismatch",
+                "The downloaded archive does not match its SHA256 digest",
+            ));
+        }
+        _ => {}
+    }
+    // A checksummed archive is extracted again during recovery. Only collapse
+    // the two errors if publication and recovery rejected it identically.
+    const RECOVERY: &str = "; package recovery failed: ";
+    const LONGEST: &str = "Published package integrity check failed; refusing to rewrite it";
+    if message.len() > 2 * LONGEST.len() + RECOVERY.len() {
+        return None;
+    }
+    let reason = match message.split_once(RECOVERY) {
+        Some((first, second)) if first == second => first,
+        Some(_) => return None,
+        None => message,
+    };
+    match reason {
+        "Unsafe archive entry path"
+        | "Archive links and special files are not permitted"
+        | "Duplicate archive entry path" => Some((
+            "unsafe_archive",
+            "The archive contains unsafe or duplicate entries",
+        )),
+        "Package contains too many entries" | "Expanded package is too large" => Some((
+            "archive_limit",
+            "The archive exceeds package extraction limits",
+        )),
+        "Package is missing its skill or plugin manifest"
+        | "Package has ambiguous manifest roots" => Some((
+            "invalid_manifest",
+            "The archive must contain one unambiguous plugin root",
+        )),
+        "Package records must be regular files"
+        | "Published package record identity mismatch"
+        | LONGEST => Some((
+            "invalid_cache",
+            "The local package or its publication record failed verification",
+        )),
+        _ => None,
+    }
 }
 
 /// Source `plugin_snapshot`: signed URLs and expirations are excluded, and

@@ -44,7 +44,7 @@ use super::model_config::{
 use super::preflight;
 use super::resolution::{
     INVALID_MODEL_BINDING, KindRow, ModelResolutionError, flat_model_config_error,
-    resolve_model_for_bot_with_override, resolve_model_name,
+    request_model_name, resolve_model_for_bot_with_override,
 };
 use super::shell::{resolve_shell, shell_info};
 use super::skill_generation;
@@ -412,6 +412,7 @@ pub async fn build_execution_request(
         generation,
         ExecutionOverrides {
             created_git_repository,
+            include_coordinate_members: true,
             ..Default::default()
         },
     )

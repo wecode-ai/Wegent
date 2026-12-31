@@ -399,6 +399,11 @@ When an ordinary fork PR changes only `wework/e2e/`, it can reuse the complete
 application from the previous head of the same fork branch. The workflow checks
 ancestry, build provenance, input digests and the archive, then runs the
 applicable performance gates and tests.
+Ordinary fork PRs also retain a newly compiled, optimized Executor for one day
+after both performance gates pass. A later commit on the same PR and fork
+branch can reuse an ancestor's binary when the inputs match. The workflow
+checks the producer job and archive digest, packages the current application
+and reruns the gates.
 
 Rust backend E2E first looks up the exact runtime. On a miss, the build can
 reuse a prebuilt dependency image and GHCR BuildKit layers written by main.

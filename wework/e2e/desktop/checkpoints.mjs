@@ -10,6 +10,7 @@ export const {
   DESKTOP_CHECKPOINT_CI_HOSTS,
   CHECKPOINT_RESOURCES,
   CHECKPOINT_RESOURCE_BUDGETS,
+  CHECKPOINT_BACKEND_MODES,
   CHECKPOINT_SCENARIO_MODULES,
   SCENARIO_ONLY_CHECKPOINTS,
   CLOUD_ONLY_CHECKPOINTS,
@@ -42,4 +43,18 @@ export function expandDesktopCheckpoints(checkpoints) {
     }
   }
   return expanded
+}
+
+// A shared budget can cover both local and cloud variants. Match the actual
+// launch mode before preparing an image or syncing a shared Python environment.
+export function needsDesktopBackend(checkpoint, scope) {
+  if (CHECKPOINT_RESOURCE_BUDGETS.get(checkpoint) === 'local') return false
+  switch (CHECKPOINT_BACKEND_MODES.get(checkpoint)) {
+    case 'cloud-flag':
+      return desktopCheckpointArgs(checkpoint, scope).includes('--cloud-only')
+    case 'cloud-scope':
+      return scope === 'cloud'
+    default:
+      return true
+  }
 }

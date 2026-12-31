@@ -416,6 +416,22 @@ export function getUnambiguousWorkbenchDeviceAliases(devices: DeviceInfo[]): Map
   )
 }
 
+// Most events already carry a canonical id. Only alias chains need cycle detection.
+export function resolveWorkbenchDeviceAlias(
+  aliases: ReadonlyMap<string, string>,
+  deviceId: string
+) {
+  let current = deviceId
+  let visited: Set<string> | undefined
+  for (;;) {
+    const next = aliases.get(current)
+    if (!next || next === current || visited?.has(current)) return current
+    visited ??= new Set<string>()
+    visited.add(current)
+    current = next
+  }
+}
+
 export function getWorkbenchDeviceNamesById(
   devices: DeviceInfo[]
 ): Readonly<Record<string, string>> {

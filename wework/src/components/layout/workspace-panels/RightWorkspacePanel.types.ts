@@ -87,6 +87,7 @@ export interface RightWorkspaceBrowserState {
   openRequest: EmbeddedBrowserOpenRequest | null
   developmentPreview?: {
     installationId: string
+    viewId: string
     displayName: string
     workspaceTabId?: string
     status: 'starting' | 'ready' | 'reloading' | 'error'
@@ -151,7 +152,8 @@ export interface RightWorkspacePanelProps {
   onAddSmartAppDevelopmentPlugin?: (
     tab: RightWorkspaceBrowserTab,
     installationId: string,
-    pluginSpec: string
+    pluginSpec: string,
+    viewId: string
   ) => Promise<void>
   onVerifySmartAppDevelopmentPreview?: (
     tab: RightWorkspaceBrowserTab,

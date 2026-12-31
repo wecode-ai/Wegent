@@ -12,7 +12,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { projectSpaceRef, sameProjectSpace } from './projectSpaceSelection'
 
 interface TaskBoardAssociationDialogProps {
-  project: CloudProject | null
+  project: CloudProject
   currentProject: CloudProject | null
   items: CloudLoopItem[]
   loading: boolean
@@ -40,8 +40,8 @@ export function TaskBoardAssociationDialog({
   const dialogRef = useRef<HTMLDivElement>(null)
 
   const moving =
-    Boolean(currentProject && project) &&
-    !sameProjectSpace(projectSpaceRef(currentProject!), projectSpaceRef(project!))
+    currentProject !== null &&
+    !sameProjectSpace(projectSpaceRef(currentProject), projectSpaceRef(project))
   const candidates = useMemo(() => {
     const normalized = query.trim().toLocaleLowerCase()
     return items
@@ -50,8 +50,6 @@ export function TaskBoardAssociationDialog({
         normalized ? `${item.id} ${item.title}`.toLocaleLowerCase().includes(normalized) : true
       )
   }, [items, query])
-
-  if (!project) return null
 
   const execute = (choice: AssociationChoice) => {
     if (choice.kind === 'create') {
@@ -126,7 +124,7 @@ export function TaskBoardAssociationDialog({
               </label>
               {!loading && <span className="tabular-nums">{candidates.length}</span>}
             </div>
-            <div className="flex h-11 items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 md:h-10">
+            <div className="flex h-11 items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 keyboard:focus-within:ring-2 keyboard:focus-within:ring-focus md:h-10">
               <Search className="h-4 w-4 shrink-0 text-text-muted" aria-hidden="true" />
               <ControlInput
                 appearance="plain"

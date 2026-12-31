@@ -631,13 +631,18 @@ async fn call_socketio_event_with(
         socket_id,
         Some((socket_id, call.id())),
     );
+    let publishing = (method == crate::runtime_work_goal::GOAL_GET).then(std::time::Instant::now);
     if let Err(error) = redis.publish(SOCKETIO_CHANNEL, message).await {
         tracing::warn!(%error, user_id, method, "runtime RPC publish failed");
         return Err(RuntimeCallError::Unavailable(
             "socketio_rpc_unavailable".to_string(),
         ));
     }
+    let published = publishing.map(|_| std::time::Instant::now());
     let outcome = call.wait(wait).await;
+    if let (Some(start), Some(sent)) = (publishing, published) {
+        crate::runtime_work_goal::record_goal_wait(sent - start, sent.elapsed());
+    }
     match outcome {
         Ok(args) => Ok(ack_argument(args)),
         Err(crate::socketio_rpc::RpcError::Timeout) => Err(RuntimeCallError::Timeout),

@@ -1411,17 +1411,17 @@ export function createDesktopScenario({
         await control.command('waitFor', scoped('[data-testid="work-item-new-task-chat-panel"]'), {
           timeoutMs: uiTimeoutMs,
         })
-        const issueReference = await control.command(
-          'waitFor',
-          scoped(
-            '[data-testid="work-item-new-task-chat-panel"] [data-composer-reference-kind="issue"]'
-          ),
-          {
-            text: ISSUE_TITLE,
-            visible: true,
-            timeoutMs: uiTimeoutMs,
-          }
+        const issueHref = `wework-issue://${encodeURIComponent(project.id)}/${encodeURIComponent(issue.id)}`
+        const issueChip = scoped(
+          `[data-testid="work-item-new-task-chat-panel"] [data-composer-reference-kind="issue"][data-composer-skill-reference$="](${issueHref})"]`
         )
+        // The chip renders its label in segments. A page's innerText can insert
+        // a line break inside the issue key, so check the visible chip itself.
+        await control.command('waitFor', issueChip, {
+          visible: true,
+          text: `${issue.id} · ${ISSUE_TITLE}`,
+          timeoutMs: uiTimeoutMs,
+        })
         await control.command(
           'waitFor',
           scoped(
@@ -1434,13 +1434,7 @@ export function createDesktopScenario({
         const bridgeSnapshot = await snapshot(control)
         assert.ok(
           bridgeSnapshot.text.includes(project.name),
-          'The Wework local Task bridge did not retain the Project context'
-        )
-        // The chip can split the Issue ID across flex children in the page's innerText.
-        assert.equal(
-          issueReference,
-          `${issue.id} · ${ISSUE_TITLE}`,
-          'The local Task composer must show the linked Issue ID and title'
+          'The Wework local Task bridge did not retain the Project name'
         )
         await capture(control, 'collaboration-shared-core-07-local-task-bridge.png')
 

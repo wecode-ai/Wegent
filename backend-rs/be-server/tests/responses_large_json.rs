@@ -173,6 +173,7 @@ async fn assistant_subtasks_preserve_large_results_and_nullable_message_order() 
 #[tokio::test]
 #[ignore = "requires disposable MySQL 8; run explicitly in the Backend Rust CI job"]
 async fn history_candidates_materialize_keys_before_sorting_large_json() {
+    use serde_json::json;
     use wegent_backend_rs::task_store::SubtaskHistoryWindow;
     use wegent_backend_rs::task_store_history::HistorySelection;
 
@@ -229,6 +230,44 @@ async fn history_candidates_materialize_keys_before_sorting_large_json() {
                 "candidate query transferred {bytes} bytes"
             );
         }
+
+        // A checkpoint may be older than the page and later in a chain. A
+        // nested array containing true is not a boolean checkpoint.
+        let marker = json!({"additional_kwargs": {"summary_compacted": true}});
+        let nested = json!({"additional_kwargs": {"summary_compacted": [true]}});
+        fixture
+            .mysql
+            .execute(
+                format!(
+                    "INSERT INTO {table} (id, user_id, task_id, message_id, result) VALUES \
+                     (50, 7, 42, 1, ?), (51, 7, 42, 1, ?), (52, 7, 42, 2, ?)"
+                ),
+                (
+                    Json(json!({"messages_chain": [marker]})),
+                    Json(json!({"messages_chain": [nested, marker]})),
+                    Json(json!({"messages_chain": [nested]})),
+                ),
+            )
+            .await
+            .unwrap();
+        let mut sql = &fixture.mysql;
+        let checkpoint = wegent_backend_rs::task_store_history::history_candidates_on(
+            &mut sql,
+            tables,
+            42,
+            Some(7),
+            SubtaskHistoryWindow {
+                limit: 1,
+                before_message_id: Some(3),
+                summary_checkpoint_only: true,
+                selection: HistorySelection::Ready,
+            },
+            wegent_backend_rs::request_sql::RouteKey::Task(42),
+        )
+        .await
+        .unwrap();
+        assert_eq!(checkpoint.len(), 1);
+        assert_eq!(checkpoint[0].id, 51);
     }
     // The production store must retain its task ownership guard.
     let mut sql = &fixture.mysql;

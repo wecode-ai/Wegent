@@ -78,9 +78,15 @@ Cargo target 按组件和 worktree 隔离，编译缓存通过 sccache 共享。
 
 `node wework/scripts/profile-renderer.mjs --check` 记录空闲、单任务和十任务并发场景的进程 CPU。Renderer CPU 占用率分别须低于 3%、10%、20%，同场景 Executor 上限分别为 1.5%、5%、10%。
 
-排查单任务流式输出时，先确认 `validPresentation` 为真，再对照 `measurements.singleTaskCpuPercent` 和 `singleTaskWindow.componentRenders`。当导航摘要和列表结构保持稳定时，只有活动回复行订阅后续正文批次，消息列表的渲染次数不会反映每一次文字更新。打开查找会立即显示待发布的文字，关闭查找后应保留该版本。
+排查单任务流式输出时，先确认 `validPresentation` 为真，再对照 `measurements.singleTaskCpuPercent` 和 `singleTaskWindow.componentRenders`。当导航摘要和列表结构保持稳定时，只有活动回复行订阅后续正文批次，消息列表的渲染次数不会反映每一次文字更新。打开查找会立即显示待发布的文字，关闭查找后应保留该版本。对照 `assistant-row`、`reply-markdown` 和 `markdown-block`，可分别看到回复行、正文入口和 Markdown 块的渲染次数。这些计数包含 React 重试。一次更新可能涉及多个块，也可能复用全部已解析的块。
 
 若空闲采样已完成、后续阶段失败，`renderer-threshold-measurements.json` 会用 `idleCpuWindow` 保留采样起止时的进程 CPU 计数和时间戳。`incomplete: true` 表示这次运行仅供诊断，不能作为门禁通过的依据。
+
+排查单任务 CPU 峰值时，查看同一文件的 `singleTaskWindow.componentRenders`。对照 `buffered-chat-input`、`chat-input` 和 `model-selector` 的渲染次数，可区分输入区外层、编辑器和模型选择器的更新。`renderOffsetsMs` 为每个组件保留前 64 次渲染相对阶段起点的毫秒数，计数仍覆盖整个阶段。要判断 CPU 开销，还需对照同一时间段的渲染线程记录。
+
+核对新任务的启动顺序时，以 `singleTaskWindow.start.atUnixMs` 为零点，将同一任务的创建回执、首次 `runtime.tasks.sequence.get` 和工作区快照时间与 `renderOffsetsMs` 对齐。负偏移表示记录早于采样窗口。序列读取应在创建确认后开始，不能只根据两次渲染推断请求重复。
+
+初次读取到版本为 0、尚未启动且没有步骤或停止原因的空序列时，底层保留回执，输入区无需刷新。队列清空后的新版本仍会通知输入区。对照渲染次数时还应检查采样窗口内的垃圾回收。按线程汇总 `singleTaskWindow.trace.threadCpu.threads` 中的 `gcCpuUnionUs` 可以估算已记录的回收开销下界。该值已包含在进程 CPU 计数中，不要重复相加。
 
 门禁用一条有界的渲染线程时间线覆盖十任务的前台会话和待处理事项阶段。CI 的 `renderer-threshold-measurements.json` 在 `pendingRendererTrace` 中记录待处理事项窗口的线程 CPU 下界及整条 trace 的捕获完整性，便于与同一次运行的进程峰值对照；事件仅保留在 `concurrentTrace.traceEvents` 中。可手动运行 `profile:renderer --capture --thread-timing` 单独采集完整原生堆栈。
 

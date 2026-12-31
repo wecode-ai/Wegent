@@ -743,15 +743,21 @@ test('keeps the notification anchor readable when content above it grows in a fi
   const content = view.container.firstElementChild as HTMLElement
   const list = content.lastElementChild as HTMLElement
   const target = list.firstElementChild as HTMLElement
+  const question = content.firstElementChild as HTMLElement
+  const leadingContext = { current: null as HTMLElement | null }
+  view.container.scrollTop = 200
+  vi.spyOn(question, 'getBoundingClientRect').mockImplementation(
+    () => new DOMRect(0, 345 - view.container.scrollTop, 600, 276)
+  )
   vi.spyOn(view.container, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 200, 800, 620))
-  let anchorTop = 581
+  let anchorTop = 781
   vi.spyOn(target, 'getBoundingClientRect').mockImplementation(
     () => new DOMRect(0, anchorTop - view.container.scrollTop, 600, 134)
   )
   const located = vi.fn()
   const stop = observeReadableScrollRequest(
     list,
-    { selector: '[data-message]', ready: true },
+    { selector: '[data-message]', ready: true, leadingContext },
     { located: false, cancelled: false },
     located
   )
@@ -760,6 +766,14 @@ test('keeps the notification anchor readable when content above it grows in a fi
     flushFrame()
     expect(located).toHaveBeenCalledTimes(1)
 
+    // A late question and its source can share the viewport without hiding the first choice.
+    leadingContext.current = question
+    resizeContent!(content)
+    flushFrame()
+    expect(question.getBoundingClientRect().top).toBeGreaterThanOrEqual(200)
+    expect(target.getBoundingClientRect().bottom).toBeLessThanOrEqual(820)
+
+    // If the pair no longer fits, the original notification target retains priority.
     anchorTop += 192
     resizeContent!(content)
     flushFrame()

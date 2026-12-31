@@ -134,6 +134,59 @@ describe("assistant view identity", () => {
     expect(result[0].subtaskId).toBe("native-turn");
   });
 
+  it.each(['assistant_error', 'assistant_cancelled', 'assistant_done'] as const)(
+    '%s settles unfinished compaction without changing prior success or background work',
+    type => {
+      const compact = (id: string, status: 'pending' | 'done') => ({
+        id,
+        type: 'block' as const,
+        block: {
+          id,
+          subtaskId: turn.id!,
+          type: 'tool' as const,
+          toolName: 'context_compaction',
+          status,
+          createdAt: 1,
+        },
+      })
+      const live: RuntimeConversationTurn = {
+        ...turn,
+        items: [
+          compact('completed', 'done'),
+          compact('open', 'pending'),
+          {
+            id: 'worker',
+            type: 'block',
+            block: {
+              id: 'worker',
+              subtaskId: turn.id!,
+              type: 'subagent',
+              agentThreadId: 'child',
+              status: 'streaming',
+              createdAt: 1,
+            },
+          },
+        ],
+      }
+      const original = projectRuntimeConversationTurn(live)[0]
+      const [settled] = reduceRuntimeConversationTurns(
+        [live],
+        type === 'assistant_error'
+          ? { type, subtaskId: turn.id!, error: 'Compaction rejected' }
+          : { type, subtaskId: turn.id! }
+      )
+      expect(settled.items[1]).toMatchObject({
+        block: { status: 'error', completedAt: expect.any(Number) },
+      })
+      expect(projectRuntimeConversationTurn(settled)[0].blocks?.map(block => block.status)).toEqual([
+        'done',
+        'error',
+        'streaming',
+      ])
+      expect(original.blocks?.[1].status).toBe('pending')
+    }
+  )
+
   it("keeps pre-prompt processing in the same reply when native positions put it before the initial user", () => {
     const compact: RuntimeConversationItem = {
       id: "compact",

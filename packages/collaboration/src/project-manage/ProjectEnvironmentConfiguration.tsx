@@ -536,7 +536,7 @@ export function ProjectEnvironmentConfiguration({
           }}
         >
           <SelectTrigger
-            className="mt-2 block w-full"
+            className="mt-2 w-full"
             data-testid={`${testIdPrefix}-workspace-policy`}
           />
           <SelectContent>

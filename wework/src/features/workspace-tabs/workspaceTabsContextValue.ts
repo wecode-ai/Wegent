@@ -19,6 +19,7 @@ export interface WorkspaceTabsContextValue {
     updates?: Partial<Pick<WorkspaceTab, 'title' | 'contentRoute'>>
   ) => void
   closeTab: (tabId: string) => void
+  closeTabs: (matches: (tab: WorkspaceTab) => boolean) => void
   detachTab?: (tabId: string) => void
   closeOtherTabs: (tabId: string) => void
   restoreClosedTab: () => void

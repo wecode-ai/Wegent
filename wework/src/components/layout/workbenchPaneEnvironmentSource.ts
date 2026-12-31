@@ -11,6 +11,7 @@ import { configuredWorkspacePath, executionDeviceId } from '@/lib/project-worksp
 import { isCloudDevice } from '@/lib/device-selection'
 import { isRemoteTaskDevice } from '@/lib/device-capabilities'
 import { resolveEnvironmentExecutionDeviceId } from './workbenchPaneEnvironmentHelpers'
+import { equalExcept } from './workbenchPaneConversationPresentation'
 import type { WorkbenchPaneIdentity } from './workbenchPaneIdentity'
 
 interface EnvironmentSourceInput {
@@ -32,40 +33,48 @@ interface EnvironmentSnapshot {
   environmentInfo: EnvironmentInfo
 }
 
-function environmentReadKey({
-  workspaceProject,
-  workspaceRoots,
-  devices,
-  autoLoad,
-}: EnvironmentSourceInput) {
-  // Project projections contain task lists that change during execution.
-  return JSON.stringify([
-    workspaceProject?.config?.execution?.targetType,
-    workspaceProject?.config?.workspace?.source,
-    workspaceProject ? configuredWorkspacePath(workspaceProject) : null,
-    workspaceProject ? executionDeviceId(workspaceProject) : null,
-    workspaceRoots,
+function environmentReadKey(
+  { workspaceProject, workspaceRoots, devices, autoLoad }: EnvironmentSourceInput,
+  previous: EnvironmentSourceInput,
+  key?: { roots: string; devices: string }
+) {
+  // Project projections can change on every turn. Only compare Git inputs,
+  // reusing each immutable collection independently across pane subscriptions.
+  return {
+    targetType: workspaceProject?.config?.execution?.targetType,
+    source: workspaceProject?.config?.workspace?.source,
+    path: workspaceProject && configuredWorkspacePath(workspaceProject),
+    deviceId: workspaceProject && executionDeviceId(workspaceProject),
     autoLoad,
-    devices.map(device => [
-      device.device_id,
-      device.device_type,
-      device.execution_target_id,
-      device.app_device_id,
-      device.runtime_instance_id,
-      device.socket_device_id,
-      device.is_default,
-      device.status,
-      device.runtime_routes,
-      device.runtime_features,
-    ]),
-  ])
+    roots:
+      key && previous.workspaceRoots === workspaceRoots
+        ? key.roots
+        : JSON.stringify(workspaceRoots),
+    devices:
+      key && previous.devices === devices
+        ? key.devices
+        : JSON.stringify(
+            devices.map(device => [
+              device.device_id,
+              device.device_type,
+              device.execution_target_id,
+              device.app_device_id,
+              device.runtime_instance_id,
+              device.socket_device_id,
+              device.is_default,
+              device.status,
+              device.runtime_routes,
+              device.runtime_features,
+            ])
+          ),
+  }
 }
 
 /** A pane workspace owns target resolution, partial environment reads and active-run polling. */
 export function createWorkbenchPaneEnvironmentSource(initial: EnvironmentSourceInput) {
   const reconnect = createWorkbenchDeviceReconnect()
   let input = initial
-  let readKey: string | undefined
+  let readKey: ReturnType<typeof environmentReadKey> | undefined
   const directTarget = input.currentRuntimeTask
     ? input.runtimeWorkspaceTarget
     : input.projectRuntimeWorkspaceTarget
@@ -79,6 +88,13 @@ export function createWorkbenchPaneEnvironmentSource(initial: EnvironmentSourceI
       deletions: '',
       executionTarget: 'local',
       ...(input.autoLoad ? { loading: true, branchLoading: true } : {}),
+      ...(input.autoLoad && directTarget
+        ? {
+            deviceId: directTarget.deviceId,
+            workspacePath: directTarget.path,
+            workspaceRoots: input.workspaceRoots,
+          }
+        : {}),
     },
   }
   const listeners = new Set<() => void>()
@@ -96,7 +112,8 @@ export function createWorkbenchPaneEnvironmentSource(initial: EnvironmentSourceI
     listeners.forEach(listener => listener())
   }
   function updateEnvironmentInfo(change: (info: EnvironmentInfo) => EnvironmentInfo) {
-    publish({ environmentInfo: change(snapshot.environmentInfo) })
+    const environmentInfo = change(snapshot.environmentInfo)
+    if (!equalExcept(snapshot.environmentInfo, environmentInfo)) publish({ environmentInfo })
   }
   async function load({
     force,
@@ -311,9 +328,10 @@ export function createWorkbenchPaneEnvironmentSource(initial: EnvironmentSourceI
     load,
     retry: () => load({ force: true, showLoading: true, shareInflight: true }),
     subscribe(listener: () => void, next: EnvironmentSourceInput, active: boolean) {
-      const nextReadKey = environmentReadKey(next)
+      const nextReadKey = environmentReadKey(next, input, readKey)
       const queryChanged =
-        readKey !== nextReadKey ||
+        !readKey ||
+        !equalExcept(readKey, nextReadKey) ||
         input.apiOwner !== next.apiOwner ||
         input.loadEnvironmentInfo !== next.loadEnvironmentInfo ||
         input.getProjectWorkspaceRoot !== next.getProjectWorkspaceRoot

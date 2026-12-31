@@ -850,13 +850,13 @@ fn acp_handoff_persists_the_reply_and_provider_scoped_session_together() {
             json!({"id":"reply","role":"assistant","turnId":"turn-1","content":"Ready"}),
             2001,
             Some(PortableTurnStatus::Completed),
-            Some(HandoffSessionCommit {
+            Some(HandoffWrite::Bind(HandoffSessionCommit {
                 segment: "seg-1",
                 token: &token,
                 session: "session",
                 runtime: "acp",
                 portable_session: lineage,
-            }),
+            })),
             |_| true,
             |task| task.runtime_handle["executorSession"] = json!({"sessionId":"session"}),
         )
@@ -943,13 +943,13 @@ fn legacy_claude_edits_follow_the_active_segment_across_reopens() {
             reply("turn-1"),
             2001,
             Some(PortableTurnStatus::Completed),
-            Some(HandoffSessionCommit {
+            Some(HandoffWrite::Bind(HandoffSessionCommit {
                 segment: "seg-1",
                 token: &token,
                 session: "a",
                 runtime: "claude_code",
                 portable_session: "a",
-            }),
+            })),
             |_| true,
             |task| task.runtime_handle["executorSession"] = session("a", "turn-1"),
         )
