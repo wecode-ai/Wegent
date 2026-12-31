@@ -513,6 +513,7 @@ export function createWorkbenchDataRefreshSource(
   }
   let runtimeLoadGeneration = 0
   let invalidatedThrough = 0
+  let foregroundGeneration = 0
   let lastProjectMutationRevision = 0
   const localRuntimeWork = createLocalRuntimeWorkProjection()
   const runtimeTaskTitleOverrides = new Map<
@@ -966,9 +967,14 @@ export function createWorkbenchDataRefreshSource(
     const executorClient = transport.executorClient
     const revision = ++workListRefreshRevision
     const generation = ++runtimeLoadGeneration
+    // Only the newest refresh can publish. If it supersedes an outstanding
+    // creation confirmation, it must share the same foreground read.
+    const foreground =
+      options?.priority === 'foreground' || foregroundGeneration > invalidatedThrough
+    if (foreground) foregroundGeneration = generation
     const supervisorRevision = supervisorSnapshots.capture()
     dispatch({ type: 'runtime_work_load_started' })
-    const result = await (options?.priority === 'foreground'
+    const result = await (foreground
       ? readForegroundWork(generation)
       : timedWorkbenchBootstrapRequest(
           'runtimeWork',
@@ -1002,6 +1008,7 @@ export function createWorkbenchDataRefreshSource(
         return loadLocalRuntimeWork(false, isCurrent, options)
       return
     }
+    if (generation === foregroundGeneration) foregroundGeneration = 0
     if (result.status === 'rejected') {
       dispatch({
         type: 'runtime_work_load_failed',
@@ -1668,6 +1675,7 @@ export function createWorkbenchDataRefreshSource(
   }
   const invalidateRequests = () => {
     ownerRevision++
+    invalidatedThrough = runtimeLoadGeneration
     readForegroundWork = createForegroundReader()
     workListRefreshRevision++
     deviceListRevision++
