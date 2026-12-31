@@ -107,6 +107,7 @@ import {
   runtimePermissionMode,
 } from '@wegent/chat-core/runtime-permission'
 import type { ComposerPermissionControls } from '@wegent/collaboration/controls'
+import { composerPermissionLimits } from '@wegent/collaboration/controls/runtimeModelSelection'
 import { Tooltip } from '@/components/ui/tooltip'
 
 export type ProjectCreateMode = 'scratch' | 'existing' | 'git'
@@ -757,9 +758,23 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
       controls.listLocalApps,
     ]
   )
+  const permissionModel = controls.selectedModel ?? controls.activeModel
+  const targetRuntime = controls.pendingHandoffRuntime ?? workbenchPicker?.harness?.harnessId
+  const newTaskPolicy =
+    !controls.hasConversationContext && controls.permissionControls === undefined
+  const limits = useMemo(
+    () =>
+      targetRuntime || newTaskPolicy
+        ? composerPermissionLimits(permissionModel, targetRuntime)
+        : { supportedModes: restrictedRuntimePermissionModes(permissionModel) },
+    [permissionModel, targetRuntime, newTaskPolicy]
+  )
+  const permissionMode =
+    controls.permissionControls?.value ?? runtimePermissionMode(controls.selectedModelOptions)
+  const unsupportedPermission = limits.supportedModes?.includes(permissionMode) === false
   const messageSequence = useComposerMessageSequence({
     target: variant === 'desktop' ? messageSequenceTarget : undefined,
-    disabled,
+    disabled: disabled || unsupportedPermission,
     readDraft: () => composerRef.current?.getValue() ?? value,
     clearDraft: clearSequenceDraft,
     mode: goalDraftActive ? 'goal' : planModeActive ? 'plan' : 'normal',
@@ -966,24 +981,17 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     controls.onModelSelectorOpenChange?.(false, 'dismiss')
   }
 
-  const pendingFullAccessOnlyHandoff =
-    controls.pendingHandoffRuntime === 'acp' || controls.pendingHandoffRuntime === 'claude_code'
-  const supportedPermissionModes = pendingFullAccessOnlyHandoff
-    ? (['full-access'] as const)
-    : restrictedRuntimePermissionModes(controls.selectedModel ?? controls.activeModel)
-  const permissionMode =
-    controls.permissionControls?.value ?? runtimePermissionMode(controls.selectedModelOptions)
-  const unsupportedPermission = supportedPermissionModes?.includes(permissionMode) === false
   const {
-    pendingHandoffRuntime: controlPendingHandoffRuntime,
     permissionControls: controlPermissionControls,
     selectedModelOptions: controlSelectedModelOptions,
     setSelectedModelOption: controlSetSelectedModelOption,
   } = controls
   const effectivePermissionControls = useMemo<ComposerPermissionControls | null | undefined>(() => {
-    const fullAccessOnlyTarget =
-      controlPendingHandoffRuntime === 'acp' || controlPendingHandoffRuntime === 'claude_code'
-    if (!fullAccessOnlyTarget || controlPermissionControls === null) {
+    if (
+      (!targetRuntime && !newTaskPolicy) ||
+      !limits.supportedModes ||
+      controlPermissionControls === null
+    ) {
       return controlPermissionControls
     }
     const base: ComposerPermissionControls = controlPermissionControls ?? {
@@ -998,10 +1006,12 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     }
     return {
       ...base,
-      supportedModes: ['full-access'],
+      ...limits,
     }
   }, [
-    controlPendingHandoffRuntime,
+    limits,
+    newTaskPolicy,
+    targetRuntime,
     controlPermissionControls,
     controlSelectedModelOptions,
     controlSetSelectedModelOption,

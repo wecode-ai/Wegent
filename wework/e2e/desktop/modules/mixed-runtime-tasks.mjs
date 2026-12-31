@@ -18,6 +18,44 @@ const CLAUDE_MODEL = 'claude-sonnet-4-6'
 const CODEX_REPLY = 'Codex processed the shared draft.'
 const CLAUDE_REPLY = 'Claude Code processed the shared draft.'
 
+async function chooseClaudeFromDirectory(control, captureScreenshot) {
+  const directory = testId('workbench-model-directory')
+  const option = testId('workbench-tool-model-claude_code-' + CLAUDE_MODEL)
+  await control.command('waitFor', directory, { visible: true, timeoutMs: 5000 })
+  await control.command('scrollToRatioAsUser', directory, { value: '1' })
+  await control.command('scrollIntoView', option, { visible: true, timeoutMs: 5000 })
+  await control.command(
+    'waitFor',
+    testId('workbench-harness-option-codex') + '[aria-pressed="true"]',
+    {
+      visible: true,
+      timeoutMs: 3000,
+    }
+  )
+  await captureScreenshot?.(control, 'mixed-runtime-directory.png', testId('model-selector-menu'))
+  await control.command('clickWhenEnabled', option, { timeoutMs: 5000 })
+}
+
+async function verifyRestrictedToolSwitch(control, captureScreenshot) {
+  const permission = testId('permission-mode-menu-button')
+  await control.command('clickWhenEnabled', permission)
+  await control.command('clickWhenEnabled', testId('permission-mode-read-only'))
+  await control.command('clickWhenEnabled', testId('model-selector-button'))
+  await chooseClaudeFromDirectory(control, captureScreenshot)
+  await control.command('waitFor', testId('model-selector-menu'), { visible: false })
+  await control.command('waitFor', testId('send-message-button') + ':disabled', { visible: true })
+  await control.command('clickWhenEnabled', permission)
+  await control.command('waitFor', testId('permission-mode-read-only') + '[aria-disabled="true"]', {
+    visible: true,
+  })
+  await captureScreenshot(control, 'mixed-runtime-restricted.png', 'body')
+  await control.command('clickWhenEnabled', testId('permission-mode-full-access'))
+  await control.command('clickWhenEnabled', testId('command-approval-confirm-option-manual'))
+  await control.command('clickWhenEnabled', testId('full-access-confirm-submit'))
+  await control.command('waitFor', testId('send-message-button'), { enabled: true, visible: true })
+  assert.equal(await control.command('getValueWhenReady', ACTIVE_COMPOSER_SELECTOR), PROMPT)
+}
+
 export function mixedRuntimeTasks({ executorHome, captureScreenshot, modelResponseTimeoutMs }) {
   const claudeHome = join(executorHome, 'mixed-runtime-claude')
   let server
@@ -51,11 +89,14 @@ export function mixedRuntimeTasks({ executorHome, captureScreenshot, modelRespon
       await chooseTaskHarness(control, ACTIVE_WORKBENCH_SELECTOR, 'codex')
       await selectE2EModel(control)
       await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: PROMPT })
+      await verifyRestrictedToolSwitch(control, captureScreenshot)
+      await chooseTaskHarness(control, ACTIVE_WORKBENCH_SELECTOR, 'codex')
+      await selectE2EModel(control)
       await control.command('clickWhenEnabled', testId('model-selector-button'))
       await control.command('clickWhenEnabled', testId('model-selector-parallel-toggle'))
       await control.command('clickWhenEnabled', testId('workbench-parallel-add'))
-      await control.command('clickWhenEnabled', testId('workbench-harness-option-claude_code'))
-      await control.command('clickWhenEnabled', testId('workbench-parallel-model-' + CLAUDE_MODEL))
+      await captureScreenshot(control, 'mixed-runtime-add.png', testId('model-selector-menu'))
+      await chooseClaudeFromDirectory(control)
       for (const [index, model] of [DEFAULT_MODEL_ID, CLAUDE_MODEL].entries()) {
         await control.command(
           'waitFor',
@@ -90,7 +131,9 @@ async function verifyReplies(control, executorHome, timeoutMs) {
     const key = await control.command('getAttribute', pane, { value: 'data-workbench-pane-host' })
     const id = key.split(':').at(-1)
     assert.ok(id)
-    assert.equal(readPersistedRuntimeWorkTask(executorHome, id)?.runtime, runtime)
+    const task = readPersistedRuntimeWorkTask(executorHome, id)
+    assert.equal(task?.runtime, runtime)
+    assert.equal(task.runtime_handle.executionRequest.runtime_command_approval, 'manual')
     ids.add(id)
   }
   assert.equal(ids.size, 2, 'Codex and Claude Code must own independent tasks')

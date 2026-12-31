@@ -2,6 +2,14 @@ import { modelRunnerRuntime, providerModelIdentityOptions, providerModelSelectio
 import type { ModelSelectionConfig } from "@wegent/chat-core/runtime-stream-types";
 import type { RuntimeSendRequest } from "@wegent/chat-core/runtime-task-api-types";
 import {
+  restrictedRuntimePermissionModes,
+  runtimeCommandApprovalMode,
+  runtimePermissionMode,
+  supportedRuntimeCommandApprovals,
+  type RuntimeCommandApprovalMode,
+  type RuntimePermissionMode,
+} from "@wegent/chat-core/runtime-permission";
+import {
   getCloudModelReasoning,
   getCloudModelUpstreamApiFormat,
   resolveModelExecutionSelection,
@@ -179,15 +187,24 @@ function isCodexCompatibleModel(model: UnifiedModel): boolean {
   return supportsCloudExecution(model);
 }
 
-export function resolveAutomaticModel(
-  models: UnifiedModel[],
-): UnifiedModel | null {
-  return models.find((model) => !model.compatibilityDisabled) ?? null;
+// Catalog snapshots are shared by every pane. Resolve each default lazily
+// once per snapshot, including the case where no model is available.
+function catalogDefault(resolve: (models: UnifiedModel[]) => UnifiedModel | null) {
+  const cache = new WeakMap<UnifiedModel[], UnifiedModel | null>();
+  return (models: UnifiedModel[]) => {
+    const cached = cache.get(models);
+    if (cached !== undefined) return cached;
+    const model = resolve(models);
+    cache.set(models, model);
+    return model;
+  };
 }
 
-export function defaultNewChatModel(
-  models: UnifiedModel[],
-): UnifiedModel | null {
+export const resolveAutomaticModel = catalogDefault(
+  (models) => models.find((model) => !model.compatibilityDisabled) ?? null,
+);
+
+export const defaultNewChatModel = catalogDefault((models) => {
   const candidates = models.filter((model) => !model.compatibilityDisabled);
   return (
     candidates.find(
@@ -220,7 +237,7 @@ export function defaultNewChatModel(
     ) ??
     null
   );
-}
+});
 
 export function defaultNewChatModelSelection(
   models: UnifiedModel[],
@@ -237,6 +254,45 @@ export function inferRuntimeName(
   if (model?.runtime?.family === "claude_code") return "claude_code";
   if (model && isCodexCompatibleModel(model)) return "codex";
   return "claude_code";
+}
+
+const claudePermissions = {
+  supportedModes: ["full-access"],
+  supportedCommandApprovals: ["manual", "automatic"],
+} as const;
+
+// Resolve the execution tool, not the model's API protocol. Keep unsupported
+// draft modes intact so switching tools cannot silently widen access.
+export function composerPermissionLimits(
+  model: UnifiedModel | null | undefined,
+  target?: string | null,
+): {
+  supportedModes?: readonly RuntimePermissionMode[];
+  supportedCommandApprovals?: readonly RuntimeCommandApprovalMode[];
+} {
+  const runtime = target ?? (model && inferRuntimeName(model));
+  if (runtime === "claude_code") return claudePermissions;
+  if (runtime !== "acp") return {};
+  return {
+    supportedModes: target
+      ? ["full-access"]
+      : restrictedRuntimePermissionModes(model),
+    supportedCommandApprovals: supportedRuntimeCommandApprovals(model),
+  };
+}
+
+export function composerLaunchOptions(
+  model: UnifiedModel | null,
+  options: ModelOptions,
+  target?: string,
+): ModelOptions | undefined {
+  const { supportedModes, supportedCommandApprovals: approvals } =
+    composerPermissionLimits(model, target);
+  if (supportedModes && !supportedModes.includes(runtimePermissionMode(options)))
+    return;
+  const requested = runtimeCommandApprovalMode(options);
+  if (!approvals?.length || approvals.includes(requested)) return options;
+  if (approvals.includes("manual")) return { ...options, commandApproval: "manual" };
 }
 
 /** Reset only the old model's routing identity, leaving mode and permissions intact. */

@@ -1,4 +1,5 @@
 import { recordComponentRenderDiagnostic } from '@wegent/collaboration/conversation/conversationDiagnostics'
+import { WorkbenchModelDirectory } from '@/components/layout/WorkbenchModelDirectory'
 import {
   HandoffModelOptions,
   WorkbenchHarnessSelector,
@@ -135,6 +136,11 @@ export const ModelSelector = memo(function ModelSelector({
           }
         : {})}
       preferredMenuWidth={toolMenu ? 554 : undefined}
+      renderDesktopChoices={
+        toolMenu?.onChooseToolModel
+          ? choices => <WorkbenchModelDirectory>{choices}</WorkbenchModelDirectory>
+          : undefined
+      }
       closeOnModelSelect={Boolean(toolMenu)}
       showModelNameOnly={showModelNameOnly}
       executionToolLabel={
@@ -148,6 +154,7 @@ export const ModelSelector = memo(function ModelSelector({
               <WorkbenchHarnessSelector
                 key={JSON.stringify([toolMenu.scopeKey, toolMenu.ownershipKey, toolMenu.deviceId])}
                 {...toolMenu}
+                requestBoundSelection={props.onSelectModelAndOptions}
                 closeParent={close}
                 mobile={isMobile}
                 parallelTasks={navigation?.showPrimarySettings ? parallelTasks : undefined}

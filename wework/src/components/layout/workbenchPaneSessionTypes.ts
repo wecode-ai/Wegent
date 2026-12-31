@@ -7,6 +7,7 @@ import type { WorkbenchPaneContextValue } from '@/features/workbench/workbenchCo
 import type { CodeCommentContext } from '@/types/workspace-files'
 import type {
   Attachment,
+  ModelOptions,
   ModelSelectionConfig,
   RequestUserInputResponse,
   RuntimeGoal,
@@ -50,6 +51,7 @@ export interface RuntimePaneSendOptions {
   runtimeExecutablePath?: string
   runtimePermissionMode?: 'default' | 'acceptEdits' | 'plan' | 'auto' | 'bypassPermissions'
   modelSelection?: ModelSelectionConfig | null
+  nativeModelOptions?: ModelOptions
   parallelModels?: readonly {
     label: string
     runtime: RuntimeName

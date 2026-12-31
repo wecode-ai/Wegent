@@ -1,4 +1,6 @@
-import type { ModelOptions, RuntimeTaskAddress } from '@/types/api'
+import type { ModelOptions, RuntimeTaskAddress, UnifiedModel } from '@/types/api'
+import { flushSync } from 'react-dom'
+import type { WorkbenchHarnessSelectorProps } from './useToolMenuItems'
 import {
   findRuntimeProvider,
   listRuntimeProviders,
@@ -17,8 +19,11 @@ import { withDraftPolicy } from '@/features/workbench/workbenchModelSelection'
 import { pickerToolForBinding, pickerTools } from './workbenchToolDirectory'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
 import {
+  getDefaultModelOptions,
   isAntigravityModel,
   isAntigravityProviderId,
+  isSameModelSelection,
+  MODEL_SELECTION_OPTION,
 } from '@wegent/collaboration/controls/model-ui'
 import {
   conversationExecutionTool,
@@ -34,6 +39,7 @@ import {
 import {
   antigravityMenuToolId,
   useAntigravityBillingPicker,
+  withAntigravityBilling,
 } from '@/features/workbench/antigravityBillingPicker'
 import { useConversationToolCatalog } from '@/features/workbench/useConversationToolSelection'
 import type { CloudIssueAddress } from '@wegent/collaboration/weworkLinks'
@@ -129,6 +135,19 @@ import { getSubagentConversationId } from '@/components/chat/blocks/subagentPres
 const lastFileChangeIndex = createLastHistoryIndex<WorkbenchMessage>(
   message => Boolean(message.fileChanges) && typeof message.subtaskId === 'string'
 )
+
+function supportsToolGoal(
+  runtime: string | undefined,
+  tool: ConversationExecutionTool | undefined,
+  model?: UnifiedModel | null
+) {
+  return (
+    supportsRuntimeCapability(runtime, 'supportsGoal') ||
+    (runtime === 'acp' &&
+      (Boolean(tool && isAntigravityProviderId(unqualifiedExecutionToolId(tool.id))) ||
+        isAntigravityModel(model)))
+  )
+}
 
 export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const paneContext = useDesktopPaneContext(props)
@@ -555,6 +574,8 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const currentRuntime =
     paneContext.runtimeTaskSummary?.runtime ?? paneContext.currentRuntimeTask?.runtime
   const currentProvider = findRuntimeProvider(currentRuntime)
+  const boundHandle =
+    paneContext.runtimeTaskSummary?.runtimeHandle ?? paneContext.currentRuntimeTask?.runtimeHandle
   const boundToolId = currentProvider?.modelPolicy.resolveToolIdForTask(
     paneContext.currentRuntimeTask,
     paneContext.runtimeTaskSummary
@@ -704,15 +725,16 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
       if (!canSwitchTools) return false
       if (activeHandoffDraft?.toolId === tool.id && !unavailableDraftTool) return false
       const launcher = launcherForTool(tool)
-      if (!paneContext.currentRuntimeTask) {
-        const applySelection = paneContext.paneModelChat.setSelectedModelAndOptions
-        if (requestedModel && (!requestedOptions || !applySelection)) return false
-        const toolSupportsGoal =
-          supportsRuntimeCapability(tool.runtime, 'supportsGoal') ||
-          (tool.runtime === 'acp' && isAntigravityProviderId(unqualifiedExecutionToolId(tool.id)))
-        if (!toolSupportsGoal && paneContext.paneSession.goalDraftActive) {
-          paneContext.paneSession.cancelGoalDraft()
-        }
+      const applySelection = paneContext.paneModelChat.setSelectedModelAndOptions
+      if (isNewChat && requestedModel && (!requestedOptions || !applySelection)) return false
+      if (
+        paneContext.paneSession.goalDraftActive &&
+        (isNewChat || requestedModel) &&
+        !supportsToolGoal(tool.runtime, tool, requestedModel)
+      ) {
+        paneContext.paneSession.cancelGoalDraft()
+      }
+      if (isNewChat) {
         setNewChatLauncher(launcher)
         panelState.setCentralHarnessError(null)
         setToolChoice({ scope: paneContext.paneSession.scopeKey, id: tool.id, epochKey: '' })
@@ -743,7 +765,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
       // switching tools never silently widens `read-only` / `workspace-write` to `full-access`.
       const currentOpts =
         activeHandoffDraft?.options ?? paneContext.paneModelChat.selectedModelOptions
-      const preservedDraftOptions = withDraftPolicy({}, currentOpts)
+      const preservedDraftOptions = requestedOptions ?? withDraftPolicy({}, currentOpts)
       setToolChoice({
         scope: paneContext.paneSession.scopeKey,
         id: tool.id,
@@ -754,15 +776,41 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
         toolId: tool.id,
         epochKey: handoffEpochKey,
         harnessLauncher: launcher === 'conversation' ? undefined : launcher,
-        model: tool.preferredModel
-          ? modelForNewChatToolSwitch(ownershipKey, null, tool, undefined)
-          : null,
+        model:
+          requestedModel ??
+          (tool.preferredModel
+            ? modelForNewChatToolSwitch(ownershipKey, null, tool, undefined)
+            : null),
         ...(Object.keys(preservedDraftOptions).length > 0
           ? { options: preservedDraftOptions }
           : {}),
       })
     }
   )
+  const chooseToolModel = useStableEvent<
+    Parameters<NonNullable<WorkbenchHarnessSelectorProps['onChooseToolModel']>>,
+    void | false
+  >((tool, model, requestBoundSelection) => {
+    if (!canSwitchTools) return false
+    const chat = paneContext.paneModelChat
+    const options = { ...getDefaultModelOptions(model), [MODEL_SELECTION_OPTION]: 'model' }
+    if (!isNewChat && tool.id === boundToolId) {
+      if (isSameModelSelection(chat.selectedModel, model)) {
+        return chooseConversationTool(tool, model)
+      }
+      if (!requestBoundSelection || chat.fixedModelName) return false
+      // The composer must see the bound session's controls before it decides whether
+      // to ask for confirmation. Draft handoff controls deliberately skip that check.
+      flushSync(() => chooseConversationTool(tool, model))
+      requestBoundSelection(model, withDraftPolicy(options, chat.selectedModelOptions))
+      return
+    }
+    return chooseConversationTool(
+      tool,
+      model,
+      withDraftPolicy(options, activeHandoffDraft?.options ?? chat.selectedModelOptions)
+    )
+  })
   const harnessActions = useDesktopPaneHarnessActions({
     captureScope: panelSession.captureScope,
     onLocalHarnessSessionStarted: props.onLocalHarnessSessionStarted,
@@ -910,17 +958,11 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     canSwitchTools &&
     activeNewChatLauncher === 'conversation' &&
     (!selectedToolId || unavailableDraftTool)
-  const activeNewChatSupportsGoal =
-    supportsRuntimeCapability(activeNewChatRuntime, 'supportsGoal') ||
-    (activeNewChatRuntime === 'acp' &&
-      (Boolean(
-        conversationTool && isAntigravityProviderId(unqualifiedExecutionToolId(conversationTool.id))
-      ) ||
-        isAntigravityModel(
-          pendingHandoffToolId
-            ? (activeHandoffDraft?.model ?? null)
-            : paneContext.paneModelChat.selectedModel
-        )))
+  const activeNewChatSupportsGoal = supportsToolGoal(
+    activeNewChatRuntime,
+    conversationTool,
+    pendingHandoffToolId ? activeHandoffDraft?.model : paneContext.paneModelChat.selectedModel
+  )
   const composerSupportsGoal =
     activeDeviceSupportsGoal &&
     (isNewChat || pendingHandoffToolId ? activeNewChatSupportsGoal : currentRuntimeSupportsGoal)
@@ -1221,7 +1263,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     toolIndex,
     pendingHandoffToolId ? undefined : boundToolId,
     paneContext.currentRuntimeTask,
-    paneContext.runtimeTaskSummary?.runtimeHandle ?? paneContext.currentRuntimeTask?.runtimeHandle,
+    boundHandle,
     paneDeviceModels,
     conversationToolCatalog.useAppKey,
     conversationToolCatalog.billingReady
@@ -1619,8 +1661,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
           toolIndex,
           boundToolId,
           paneContext.currentRuntimeTask,
-          paneContext.runtimeTaskSummary?.runtimeHandle ??
-            paneContext.currentRuntimeTask?.runtimeHandle,
+          boundHandle,
           paneContext.paneModelChat,
           conversationToolCatalog.useAppKey
         )
@@ -1639,10 +1680,27 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
         : EMPTY_CONVERSATION_TOOLS,
     [boundAntigravity, canSwitchTools, toolIndex, toolMenuOpen]
   )
-  const boundAgentTab =
+  const boundTab =
     boundAntigravity && boundToolId && menuToolId && toolMenuOpen && canSwitchTools
-      ? pickerToolForBinding(toolIndex.get(menuToolId), boundToolId)
+      ? toolIndex.get(menuToolId)
       : undefined
+  // When billing changed, a pending handoff can show the original session as
+  // another group. Its rows must carry the same binding as the active picker.
+  const boundRows =
+    pendingHandoffToolId && boundTab?.preferredModel && menuToolId !== boundToolId
+      ? withAntigravityBilling(
+          paneContext.paneModelChat,
+          toolIndex,
+          boundToolId,
+          paneContext.currentRuntimeTask,
+          boundHandle,
+          paneDeviceModels,
+          true,
+          conversationToolCatalog.useAppKey,
+          conversationToolCatalog.billingReady
+        ).models
+      : undefined
+  const boundAgentTab = pickerToolForBinding(boundTab, boundToolId, boundRows)
   const setToolMenuOpen = useStableEvent((open: boolean) => {
     setMenuOpen(open)
     if (open && paneContext.currentRuntimeTask && !keepInventory) {
@@ -1736,6 +1794,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     conversationTools,
     selectedToolId,
     chooseConversationTool,
+    chooseToolModel,
     nativeFallbackRuntimes,
     conversationToolCatalogError: conversationToolCatalog.failed,
     retryConversationToolCatalog: conversationToolCatalog.reload,

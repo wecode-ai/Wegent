@@ -9,8 +9,6 @@ import type {
 } from '../contracts'
 
 export const claudeCodeModelPolicy: RuntimeProviderModelPolicy = {
-  // Claude's native approval modes do not enforce filesystem sandboxes.
-  supportsPermissionMode: (_, mode) => mode === 'full-access',
   waitsForCloudCatalogDefault: false,
   usesLegacyActiveProviderLookup: false,
 

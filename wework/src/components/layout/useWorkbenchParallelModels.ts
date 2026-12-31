@@ -4,17 +4,16 @@ import {
   RUNTIME_PERMISSION_MODE_OPTION,
   runtimeCommandApprovalMode,
   runtimePermissionMode,
-  supportedRuntimeCommandApprovals,
 } from '@wegent/chat-core/runtime-permission'
 import { getDefaultModelOptions, inferModelFamily, MODEL_SELECTION_OPTION } from '@/lib/model-ui'
 import type { ChatSubmitOptions, ProjectChatControls } from '@/components/chat/ChatInput'
 import {
+  composerLaunchOptions,
   inferRuntimeName,
   type ConversationExecutionTool,
 } from '@/features/workbench/runtimeModelSelection'
 import { toSelectionConfig } from '@/features/workbench/workbenchModelSelection'
 import { useTranslation } from '@/hooks/useTranslation'
-import { getRuntimeProvider } from '@/providers'
 import type { ModelOptions, UnifiedModel } from '@/types/api'
 import type { RuntimePaneSendOptions } from './workbenchPaneSessionTypes'
 import {
@@ -60,26 +59,21 @@ function launchOptions(
 ): ModelOptions | undefined {
   const permission =
     chat.permissionControls?.value ?? runtimePermissionMode(chat.selectedModelOptions)
-  const { modelPolicy } = getRuntimeProvider(inferRuntimeName(model))
-  if (!modelPolicy.supportsPermissionMode(model, permission)) return
-  const approvals = supportedRuntimeCommandApprovals(model)
-  const requested =
+  const approval =
     chat.permissionControls?.commandApproval ??
     runtimeCommandApprovalMode(chat.selectedModelOptions)
-  const approval = !approvals || approvals.includes(requested) ? requested : 'manual'
-  if (approvals?.length && !approvals.includes(approval)) return
   const { collaborationMode } = chat.selectedModelOptions
   const keepModelOptions =
     primary &&
     chat.selectedModel &&
     inferModelFamily(chat.selectedModel) === inferModelFamily(model)
-  return {
+  return composerLaunchOptions(model, {
     ...(keepModelOptions ? chat.selectedModelOptions : getDefaultModelOptions(model)),
     [RUNTIME_PERMISSION_MODE_OPTION]: permission,
     [RUNTIME_COMMAND_APPROVAL_OPTION]: approval,
     ...(collaborationMode ? { collaborationMode } : {}),
     [MODEL_SELECTION_OPTION]: 'model',
-  }
+  })
 }
 
 export function useWorkbenchParallelModels({

@@ -10,6 +10,7 @@ interface DesktopPanelProps {
   panelRef: Ref<HTMLDivElement>
   simplePanelHeight: number
   renderSimple?: (inlineChoices?: ReactNode) => ReactNode
+  renderChoices?: (choices: ReactNode) => ReactNode
   children: ReactNode
 }
 
@@ -20,6 +21,7 @@ export function ModelSelectorDesktopPanel({
   panelRef,
   simplePanelHeight,
   renderSimple,
+  renderChoices,
   children,
 }: DesktopPanelProps) {
   const simple = view === 'simple'
@@ -38,7 +40,7 @@ export function ModelSelectorDesktopPanel({
       {!embedded && (
         <div className={styles.sectionLabel}>{t('workbench.model_picker_title', '选择模型')}</div>
       )}
-      {children}
+      {renderChoices ? renderChoices(children) : children}
     </div>
   )
 

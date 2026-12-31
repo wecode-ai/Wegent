@@ -86,6 +86,7 @@ export type ModelSelectorHostProps = {
   closeOnModelSelect?: boolean
   showModelNameOnly?: boolean
   executionToolLabel?: string
+  renderDesktopChoices?: (choices: ReactNode) => ReactNode
   parallelSelection?: { count: number; onEnter(): void }
   renderMenu?: (
     close: () => void,
@@ -109,6 +110,7 @@ export function ModelSelector({
   closeOnModelSelect = false,
   showModelNameOnly = false,
   executionToolLabel,
+  renderDesktopChoices,
   renderMenu,
   onOpenCloudConnections,
   onFlyoutOpenChange,
@@ -533,6 +535,12 @@ export function ModelSelector({
           : undefined
       }
       renderPresets={onSelectModelOption ? renderPowerPresetOptions : undefined}
+      windowed={Boolean(renderDesktopChoices)}
+      selected={
+        open && renderDesktopChoices && selectedModel && desktopModels.length > 64
+          ? resolveChoice(choiceKey(selectedModel))
+          : undefined
+      }
       renderOptions={renderDesktopModelOptions}
     />
   )
@@ -772,6 +780,7 @@ export function ModelSelector({
                   {desktopModels.length > 0 && (
                     <ModelSelectorDesktopPanel
                       embedded={Boolean(renderMenu)}
+                      renderChoices={renderDesktopChoices}
                       view={resolvedDesktopMenuView}
                       translate={t}
                       panelRef={advancedPanelRef}

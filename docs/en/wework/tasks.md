@@ -331,9 +331,11 @@ The model provides the AI capability; the device determines where files and comm
 
 On desktop, choose **Tasks → New task** or open a conversation. Click the model picker at the bottom right of the composer. When tool switching is available, the picker shows the tool and model names, for example **Codex · GPT-6.3 Astra · Medium**.
 
-1. Choose an execution tool on the left. Search by tool or model name. Click the pin next to a tool to keep it at the top, or click again to unpin it. When you switch back to a tool in a new task, Wework restores the last model you used with it if available.
-2. Choose a model on the right. In a narrow window, choose a tool first to see its models. Choosing a single model closes the picker. Reopen it to adjust reasoning effort if the model supports it.
-3. New regular tasks start in single-task mode. To send the same message to several tools or models, click the **Multi-select** icon to the right of **All tools** in the left pane. Click **Add task** in the **Parallel tasks** list and choose a tool and model. The next time you open the list on the same account and device, Wework restores your selections. See [Run multiple models in split view](./user-guide/model-settings.md#parallel-models).
+In a wide window, the right pane shows one scrolling list of models grouped by execution tool. For example, while using Codex, click a model under **Claude Code** to switch both the tool and the model in one click. As you scroll, the left pane highlights the group in view. Your selected tool and model stay the same. Choosing a single model closes the picker. Reopen it to adjust reasoning effort if the model supports it.
+
+- You can also click a tool on the left to jump to its group. Search by tool or model name. Click the pin next to a tool to keep it at the top, or click again to unpin it. When you switch back to a tool in a new task, Wework restores the last model you used with it if available.
+- In a narrow window, choose a tool first to see its models. You can still open native CLI tools without selectable models from the tool list.
+- New regular tasks start in single-task mode. To send the same message to several tools or models, click the **Multi-select** icon to the right of **All tools** in the left pane. Click **Add task** in the **Parallel tasks** list and click a model under the tool you want. The next time you open the list on the same account and device, Wework restores your selections. See [Run multiple models in split view](./user-guide/model-settings.md#parallel-models).
 
 <a id="add-local-tool"></a>
 
@@ -424,7 +426,7 @@ In an assistant conversation, you can send your next message right after skippin
 
 ## Switch execution tools in the same conversation (Portable Handoff)
 
-In an idle regular local task, open the [model picker](#task-execution-tool) at the bottom right of the composer. Choose the tool that will take over, then choose a model. Before switching, wait for the current reply to finish and queued messages to send, then resolve any pending approvals or questions.
+In an idle regular local task, open the [model picker](#task-execution-tool) at the bottom right of the composer. In a wide window, click a model under the tool that will take over. Before switching, wait for the current reply to finish and queued messages to send, then resolve any pending approvals or questions.
 
 - **No side effects before sending**: Switching tools updates only the local draft state, refreshes the permission pill to match the target tool's real supported modes, and shows a compact banner above the composer with a **Restore original tool** action.
 - **Automatic bounded handoff on send**: Pressing Enter freezes the outgoing segment (preserving its original native `sessionId` permanently) and starts a clean native session on the target tool with bounded handoff context (default 16,000-token cap covering the original goal, workspace Git state, recent turns, and key outcomes; your new prompt is never truncated).

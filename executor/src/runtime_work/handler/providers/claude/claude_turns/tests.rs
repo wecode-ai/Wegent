@@ -2,6 +2,61 @@ use super::*;
 use tokio::sync::broadcast::error::TryRecvError;
 
 #[test]
+fn claude_composer_policy_reaches_native_tool_review() {
+    let mut device = ExecutionRequest::default();
+    device
+        .extra
+        .insert("runtime_permission_profile".into(), Value::Null);
+    approvals::validate_workspace_access(&device).unwrap();
+    device
+        .extra
+        .insert("runtimePermissionProfile".into(), json!(":read-only"));
+    assert!(approvals::validate_workspace_access(&device).is_err());
+    for profile in [
+        CODEX_READ_ONLY_PERMISSION_PROFILE,
+        CODEX_WORKSPACE_PERMISSION_PROFILE,
+    ] {
+        let mut request = ExecutionRequest::default();
+        request
+            .extra
+            .insert("runtime_permission_profile".into(), json!(profile));
+        assert!(approvals::validate_workspace_access(&request).is_err());
+    }
+    for (approval, forced, expected) in [
+        ("manual", false, true),
+        ("ai", false, true),
+        ("automatic", false, false),
+        ("automatic", true, true),
+    ] {
+        let mut request = ExecutionRequest::default();
+        request.extra.insert(
+            "runtime_permission_profile".into(),
+            json!(CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE),
+        );
+        if forced {
+            request
+                .extra
+                .insert("standInDelegation".into(), json!({"askBeforeAct":true}));
+        }
+        crate::runtime_work::util::apply_runtime_payload_metadata(
+            &mut request,
+            &json!({"modelSelection":{"options":{"commandApproval":approval}}}),
+        );
+        approvals::validate_workspace_access(&request).unwrap();
+        approvals::configure_tool_review(&mut request);
+        let command = crate::agents::build_claude_command(&request, "claude");
+        let has_pair =
+            |key: &str, value: &str| command.args().windows(2).any(|pair| pair == [key, value]);
+        assert_eq!(has_pair("--permission-prompt-tool", "stdio"), expected);
+        assert_eq!(has_pair("--permission-mode", "default"), expected);
+        assert_eq!(
+            has_pair("--permission-mode", "bypassPermissions"),
+            !expected
+        );
+    }
+}
+
+#[test]
 fn private_discussion_context_follows_claude_source_turn_without_hiding_stream() {
     let (events, mut receiver) = broadcast::channel(6);
     let handler = RuntimeWorkRpcHandler::with_event_sender("device", "unused", events);

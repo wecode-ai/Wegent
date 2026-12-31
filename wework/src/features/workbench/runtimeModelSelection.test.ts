@@ -8,6 +8,7 @@ import { normalizeModelOptions } from '@/lib/model-ui'
 import { projectAntigravityCatalogModel } from './antigravityCatalogModels'
 import { antigravityMenuToolId, withAntigravityBilling } from './antigravityBillingPicker'
 import {
+  composerLaunchOptions,
   conversationExecutionTool,
   conversationExecutionToolLabel,
   conversationExecutionTools,
@@ -22,6 +23,22 @@ import {
 } from './runtimeModelSelection'
 
 describe('runtimeModelSelection', () => {
+  test('checks the launching tool even with a proxy model or a native default', () => {
+    const model: UnifiedModel = { name: 'proxy', type: 'runtime', runtime: { family: 'codex' } }
+    const draft = { permissionMode: 'workspace-write', commandApproval: 'ai' }
+    expect(composerLaunchOptions(model, draft)).toEqual(draft)
+    for (const selection of [model, null]) {
+      expect(composerLaunchOptions(selection, draft, 'claude_code')).toBeUndefined()
+      const full = { permissionMode: 'full-access', commandApproval: 'ai' }
+      expect(composerLaunchOptions(selection, full, 'claude_code')).toEqual({
+        ...full,
+        commandApproval: 'manual',
+      })
+      const automatic = { ...full, commandApproval: 'automatic' }
+      expect(composerLaunchOptions(selection, automatic, 'claude_code')).toEqual(automatic)
+    }
+  })
+
   test('restores session restrictions despite conflicting saved launcher and model options', () => {
     const saved = {
       permissionMode: 'full-access',

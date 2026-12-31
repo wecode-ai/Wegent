@@ -32,10 +32,14 @@ Each edit, upload and submission belongs to a specific conversation editor. Desk
   execution tool, model, and supported reasoning effort. Keep the project row
   free of tool selectors. Preserve fixed tool bindings and existing handoff
   eligibility. Issue and collaboration drafts keep their own tool controls.
-- On wide layouts, keep the searchable, pinnable tool list on the left and
-  the selected tool's models and controls on the right. Keep the setup action
-  below the scrolling tool list. In narrow layouts, show the tool list and
-  models in sequence and preserve the draft and selection on Back.
+- On wide layouts, keep the searchable, pinnable tool list on the left. Show
+  one continuous list of models grouped by execution tool on the right.
+  Scrolling highlights the visible group on the left while preserving the
+  selected tool and model. Clicking a model selects both in one action.
+  Choosing a tool on the left jumps to its group. Keep native CLI tools
+  without selectable models accessible from the tool list and the setup
+  action below it. In narrow layouts, show the tool list and models in
+  sequence and preserve the draft and selection on Back.
 - Keep local setup scoped to the selected device. After connecting OpenCode
   or adding an ACP tool, select the new tool only when its models are ready.
   Preserve the draft and leave the prior selection intact on failure.
@@ -48,8 +52,10 @@ Each edit, upload and submission belongs to a specific conversation editor. Desk
   Exclude goal drafts, existing conversations, and tools offering only a
   native CLI without selectable conversation models.
 - Open **Parallel tasks** with a row showing the execution tool and model
-  for each task. **Add task** opens the tool and model picker. Choosing a
-  model adds one row and returns to the list. Allow up to four tasks across
+  for each task. Open the same picker when users click **Add task** or an
+  added row. On wide layouts, let users choose directly from any tool group.
+  Choosing a model adds or replaces one row and returns to the list.
+  Allow up to four tasks across
   tools, including the primary task. Allow users to replace or remove each
   added task. Preserve these tasks while editing **Primary model settings**.
 - **Switch to single task** keeps the list for later use. Restore the last
@@ -58,6 +64,9 @@ Each edit, upload and submission belongs to a specific conversation editor. Desk
   to replace or remove them before sending.
 - Use each selection's provider and model for its own task. Preserve the
   user's permissions across tasks and never escalate access automatically.
+  Check each execution tool before launching any task, including tools
+  using a native default model. Block unsupported sandbox modes and ask
+  the user to review commands when Claude Code cannot provide AI review.
 - Keep the last successfully loaded local model catalog visible when a
   background refresh fails. A transient catalog or authentication-status
   request must not remove the model currently attached to an active thread.

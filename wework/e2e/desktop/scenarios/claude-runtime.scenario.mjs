@@ -457,7 +457,7 @@ async function waitForCompletedReply(control, taskRow, text, timeoutMs) {
   await waitForTaskIdle(control, taskRow, timeoutMs)
 }
 
-async function sendNewClaudeTask(control, prompt, completion, runtimeTimeoutMs) {
+async function sendNewClaudeTask(control, prompt, completion, runtimeTimeoutMs, artifact) {
   const knownRows = new Set(
     JSON.parse(await control.command('snapshot', 'body')).testIds.filter(testId =>
       testId.startsWith('runtime-local-task-row-')
@@ -466,6 +466,19 @@ async function sendNewClaudeTask(control, prompt, completion, runtimeTimeoutMs) 
   await control.command('fill', COMPOSER_SELECTOR, { value: prompt })
   await control.command('press', COMPOSER_SELECTOR, { key: 'Enter' })
   const taskRow = await waitForNewTaskRow(control, knownRows, runtimeTimeoutMs)
+  const card = '[data-testid="request-user-input-card"]'
+  const allow = card + ' [data-testid="request-user-input-option-__mcp_approval-0"]:enabled'
+  await control.command(
+    'waitFor',
+    card + ' [data-testid="request-user-input-question-__mcp_approval"]',
+    {
+      visible: true,
+      text: `printf '${artifact.content}' > ${artifact.name}`,
+      timeoutMs: 20_000,
+    }
+  )
+  await assert.rejects(access(join(artifact.workspace, artifact.name)), { code: 'ENOENT' })
+  await control.command('clickWhenEnabled', allow)
   await waitForCompletedReply(control, taskRow, completion, runtimeTimeoutMs)
   return taskRow
 }
@@ -899,7 +912,8 @@ export async function createDesktopScenario(
         control,
         LOCAL_INITIAL_PROMPT,
         LOCAL_INITIAL_COMPLETION,
-        runtimeTimeoutMs
+        runtimeTimeoutMs,
+        { workspace: workspacePath, name: LOCAL_ARTIFACT, content: LOCAL_ARTIFACT_CONTENT }
       )
       assert.equal(
         (await readFile(join(workspacePath, LOCAL_ARTIFACT), 'utf8')).trim(),
@@ -1156,7 +1170,8 @@ export async function createDesktopScenario(
         control,
         REMOTE_INITIAL_PROMPT,
         REMOTE_INITIAL_COMPLETION,
-        runtimeTimeoutMs
+        runtimeTimeoutMs,
+        { workspace: remoteWorkspacePath, name: REMOTE_ARTIFACT, content: REMOTE_ARTIFACT_CONTENT }
       )
       await captureScreenshot(control, 'claude-runtime-remote-completed.png')
       assert.equal(

@@ -9199,11 +9199,20 @@ describe('WorkbenchProvider runtime tasks', () => {
         runtimeExecutablePath: '/tmp/claude',
         modelId: 'local-model:claude-test',
         modelType: 'runtime',
-        modelOptions: expect.objectContaining({ reasoning: 'high' }),
+        modelOptions: expect.objectContaining({
+          reasoning: 'high',
+          permissionMode: 'full-access',
+          commandApproval: 'manual',
+        }),
         modelSelection: {
           modelName: 'local-model:claude-test',
           modelType: 'runtime',
-          options: { collaborationMode: 'default', reasoning: 'high' },
+          options: {
+            collaborationMode: 'default',
+            reasoning: 'high',
+            permissionMode: 'full-access',
+            commandApproval: 'manual',
+          },
         },
       })
     )
@@ -10277,7 +10286,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         runtime: 'claude_code',
         runtimeExecutablePath: '/tmp/claude',
         runtimePermissionMode: 'default',
-        modelOptions: { runnerModelProvider: 'account' },
+        modelOptions: { runnerModelProvider: 'account', commandApproval: 'manual' },
       },
       {
         runtime: 'codex',

@@ -48,7 +48,6 @@ export function resolveSavedCodexProvider(
 }
 
 export const codexModelPolicy: RuntimeProviderModelPolicy = {
-  supportsPermissionMode: () => true,
   waitsForCloudCatalogDefault: true,
   usesLegacyActiveProviderLookup: true,
 

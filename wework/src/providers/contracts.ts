@@ -1,5 +1,4 @@
 import type { RuntimeProviderAccounts } from './accountContracts'
-import type { RuntimePermissionMode as SandboxMode } from '@wegent/chat-core/runtime-permission'
 import type {
   ModelOptions,
   ModelSelectionConfig,
@@ -134,7 +133,6 @@ export interface RuntimeTextGenerationInput {
 }
 
 export interface RuntimeProviderModelPolicy {
-  supportsPermissionMode(model: UnifiedModel, mode: SandboxMode): boolean
   readonly waitsForCloudCatalogDefault: boolean
   readonly usesLegacyActiveProviderLookup: boolean
   matchesModel(model: UnifiedModel): boolean

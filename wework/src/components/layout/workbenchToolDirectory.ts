@@ -1,5 +1,8 @@
 import { OrderedItemList } from '@wegent/collaboration/platform'
-import { isAntigravityTool } from '@/features/workbench/runtimeModelSelection'
+import {
+  conversationExecutionTools,
+  isAntigravityTool,
+} from '@/features/workbench/runtimeModelSelection'
 import type { ConversationExecutionTool } from '@/providers'
 
 type Tool = ConversationExecutionTool
@@ -9,15 +12,27 @@ const inventoryTools = new WeakMap<ReadonlyMap<string, Tool>, Tool[]>()
 const unboundTools = new WeakMap<ReadonlyMap<string, Tool>, Tool[]>()
 
 // A conversation keeps its original tool ID even if the active billing source changes.
-const boundTools = new WeakMap<Tool, Tool>()
+const boundTools = new WeakMap<Tool, { id: string; rows?: Tool['models']; bound?: Tool }>()
 
-export function pickerToolForBinding(tool: Tool | undefined, id: string) {
-  if (!tool?.preferredModel) return
-  if (tool.id === id) return tool
+export function pickerToolForBinding(
+  tool: Tool | undefined,
+  id: string | undefined,
+  rows?: Tool['models']
+) {
+  if (!tool?.preferredModel || !id) return
+  if (tool.id === id && !rows) return tool
   const cached = boundTools.get(tool)
-  if (cached?.id === id) return cached
-  const bound = { ...tool, id }
-  boundTools.set(tool, bound)
+  if (cached?.id === id && cached.rows === rows) return cached.bound
+  // Keep the paying tool's availability, but resolve choices using the session identity.
+  const choices = rows ? conversationExecutionTools(rows, []).get(id) : tool
+  const bound = choices && {
+    ...tool,
+    id,
+    models: choices.models,
+    preferredModel: choices.preferredModel,
+    selectableModels: choices.selectableModels,
+  }
+  boundTools.set(tool, { id, rows, bound })
   return bound
 }
 

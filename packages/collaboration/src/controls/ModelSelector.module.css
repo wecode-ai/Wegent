@@ -193,6 +193,21 @@
   padding-block: 4px;
 }
 
+.inlineChoices:has(> [data-model-directory]) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.inlineChoices [data-model-directory] :is([role='radio'], button) {
+  scroll-margin-top: 36px;
+}
+
+[data-model-picker-panel='simple'] > .inlineChoices:has(> [data-model-directory]) {
+  flex: 1 1 128px;
+  min-height: 92px;
+}
+
 .inlineChoices .groupLabel {
   padding-top: 4px;
 }

@@ -40,15 +40,17 @@ test('a model search reaches an offscreen instance with a duplicate name without
   )
   const select = vi.fn()
   const close = vi.fn()
-  render(
+  const picker = (id: string) => (
     <WorkbenchHarnessSelector
+      mobile
       toolIndex={tools}
       conversationTools={[...tools.values()]}
-      selectedToolId={providerExecutionToolId('example-0')}
+      selectedToolId={providerExecutionToolId(id)}
       onConversationToolChange={select}
       closeParent={close}
     />
   )
+  const { rerender } = render(picker('example-0'))
   expect(screen.queryByText('example-511')).toBeNull()
   const search = screen.getByTestId('workbench-tool-search')
   fireEvent.change(search, { target: { value: 'model-511-v127' } })
@@ -59,7 +61,41 @@ test('a model search reaches an offscreen instance with a duplicate name without
   expect(select).not.toHaveBeenCalled()
   fireEvent.keyDown(search, { key: 'Enter' })
   expect(select).toHaveBeenCalledExactlyOnceWith(tools.get(providerExecutionToolId('example-511')))
+  rerender(picker('example-511'))
+  const back = screen.getByTestId('workbench-tool-back')
+  expect(back).toHaveFocus()
+  fireEvent.click(back)
+  await waitFor(() => expect(screen.getByText('example-511').closest('button')).toHaveFocus())
   expect(close).not.toHaveBeenCalled()
+
+  const active = tools.get(providerExecutionToolId('example-511'))!
+  const selected = active.models[73]
+  rerender(
+    <ModelSelector
+      models={active.models}
+      selectedModel={selected}
+      selectedModelOptions={{}}
+      disabled={false}
+      onSelectModel={vi.fn()}
+      workbenchPicker={{
+        toolMenu: {
+          toolIndex: tools,
+          conversationTools: [...tools.values()],
+          selectedToolId: active.id,
+          onConversationToolChange: select,
+          onChooseToolModel: vi.fn(),
+        },
+      }}
+    />
+  )
+  fireEvent.click(screen.getByTestId('model-selector-button'))
+  const directory = await screen.findByTestId('workbench-model-directory')
+  expect(screen.getByTestId('model-option-' + selected.name)).toBeInTheDocument()
+  expect(directory.querySelectorAll('[role="radio"]').length).toBeLessThan(32)
+  fireEvent.scroll(directory, { target: { scrollTop: 0 } })
+  expect(
+    screen.getByTestId('workbench-tool-model-' + providerExecutionToolId('example-0') + '-model-0')
+  ).toBeEnabled()
 })
 
 test('only usable agents appear as the inventory changes, including managed access without login', () => {
@@ -275,13 +311,17 @@ test('a recalled task keeps its provider when a different instance has the same 
     config: { weworkModelKind: 'codex-official', ui: { family: 'codex-official' } },
   }
   const first = providerModel('first', 'shared', 'First')
+  const largeGroup = Array.from({ length: 128 }, (_, i) =>
+    providerModel('first', 'extra-' + i, 'First')
+  )
   const second = providerModel('second', 'shared', 'Second')
+  const chooseModel = vi.fn()
   const submit = vi.fn().mockResolvedValue(true)
   const error = vi.fn()
   const choose = vi.fn()
   function Composer({ owner, offline = false }: { owner: string; offline?: boolean }) {
     const tools = conversationExecutionTools(
-      offline ? [primary, first] : [primary, first, second],
+      offline ? [primary, first] : [primary, first, ...largeGroup, second],
       [],
       true
     )
@@ -311,6 +351,7 @@ test('a recalled task keeps its provider when a different instance has the same 
               conversationTools: [...tools.values()],
               selectedToolId: 'codex',
               onConversationToolChange: choose,
+              onChooseToolModel: chooseModel,
               conversationToolLabel: 'Codex',
             },
             parallelTasks: parallel.tasks,
@@ -332,8 +373,38 @@ test('a recalled task keeps its provider when a different instance has the same 
     await click('model-selector-parallel-toggle')
   }
   const { rerender } = render(<Composer owner="alice" />)
+  const secondId = providerExecutionToolId('second')
+  const otherModel = 'workbench-tool-model-' + secondId + '-shared'
+  await click('model-selector-button')
+  const directory = await screen.findByTestId('workbench-model-directory')
+  const scrollToLastGroup = (list: HTMLElement) => {
+    const height = parseFloat((list.firstElementChild as HTMLElement).style.height)
+    fireEvent.scroll(list, { target: { scrollTop: height - 72 } })
+  }
+  expect(screen.queryByTestId(otherModel)).toBeNull()
+  scrollToLastGroup(directory)
+  expect(
+    screen.getByTestId('workbench-conversation-tool-' + secondId).getAttribute('aria-current')
+  ).toBe('location')
+  expect(choose).not.toHaveBeenCalled()
+  expect(chooseModel).not.toHaveBeenCalled()
+  await click(otherModel)
+  expect(chooseModel).toHaveBeenCalledWith(
+    expect.objectContaining({ id: secondId }),
+    second,
+    undefined
+  )
+  await waitFor(() => expect(screen.queryByTestId('model-selector-menu')).toBeNull())
   await open()
   await click('workbench-parallel-add')
+  const firstTool = 'workbench-conversation-tool-' + providerExecutionToolId('first')
+  await click(firstTool)
+  const firstChoice = 'workbench-parallel-model-shared'
+  expect(screen.getByTestId(firstChoice)).toBeEnabled()
+  scrollToLastGroup(screen.getByTestId('workbench-model-directory'))
+  expect(screen.queryByTestId(firstChoice)).toBeNull()
+  await click(firstTool)
+  expect(screen.getByTestId(firstChoice)).toBeEnabled()
   await click('workbench-conversation-tool-' + providerExecutionToolId('second'))
   await click('workbench-parallel-model-shared')
   expect(screen.getByTestId('workbench-parallel-task-1').textContent).toContain('Second')

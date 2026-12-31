@@ -18,6 +18,7 @@ type Tool = ConversationExecutionTool
 interface WorkbenchToolListProps {
   tools: readonly Tool[]
   selectedToolId?: string
+  browsingToolId?: string
   onChoose(tool: Tool): void
   mobile: boolean
   ownershipKey?: string
@@ -31,6 +32,7 @@ function ToolRow({
   tool,
   position,
   selected,
+  browsing,
   duplicate,
   showModel,
   pinned,
@@ -40,6 +42,7 @@ function ToolRow({
   tool: Tool
   position: number
   selected: boolean
+  browsing?: boolean
   duplicate: boolean
   showModel: boolean
   pinned: boolean
@@ -63,8 +66,10 @@ function ToolRow({
         data-tool-position={position}
         aria-label={name}
         aria-pressed={selected}
+        aria-current={browsing ? 'location' : undefined}
         data-selected={selected || undefined}
-        className={`${controlMenuOption} flex h-full min-w-0 flex-1 items-center gap-1.5 px-2 text-left text-text-primary data-[selected]:bg-muted`}
+        data-highlighted={(browsing ?? selected) || undefined}
+        className={`${controlMenuOption} flex h-full min-w-0 flex-1 items-center gap-1.5 px-2 text-left text-text-primary`}
         onClick={() => onChoose(tool)}
       >
         <WorkbenchToolIcon toolId={tool.id} />
@@ -93,6 +98,7 @@ export function WorkbenchToolList({
   tools,
   onChoose,
   selectedToolId,
+  browsingToolId,
   mobile,
   ownershipKey,
   enterParallel,
@@ -145,15 +151,20 @@ export function WorkbenchToolList({
     [rowTop, height]
   )
 
-  const selectedPosition = term ? 0 : directory.position(selectedToolId)
+  const browsingPosition = directory.position(browsingToolId)
+  const visiblePosition = term
+    ? 0
+    : browsingPosition >= 0
+      ? browsingPosition
+      : directory.position(selectedToolId)
   const attach = useCallback(
     (node: HTMLDivElement | null) => {
       list.current = node
       if (!node) return
-      moveTo(node, selectedPosition)
+      moveTo(node, visiblePosition)
       return observe(node)
     },
-    [observe, selectedPosition, moveTo]
+    [observe, visiblePosition, moveTo]
   )
 
   function choose(tool: Tool) {
@@ -297,6 +308,7 @@ export function WorkbenchToolList({
                   <ToolRow
                     tool={tool}
                     selected={selectedToolId === tool.id}
+                    browsing={browsingPosition >= 0 ? browsingToolId === tool.id : undefined}
                     pinned={directory.isPinned(tool.id)}
                     duplicate={directory.duplicates.has(tool.label)}
                     showModel={mobile && !term}

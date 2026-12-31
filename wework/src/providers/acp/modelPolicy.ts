@@ -1,5 +1,4 @@
 import { isCloudModelType } from '@wegent/chat-core/local-runtime-model'
-import { restrictedRuntimePermissionModes } from '@wegent/chat-core/runtime-permission'
 import {
   hasProviderKeyPrefix,
   providerExecutionToolId,
@@ -28,8 +27,6 @@ function delegatedAntigravityModelName(input: RuntimeModelConfigInput): string |
 }
 
 export const acpModelPolicy: RuntimeProviderModelPolicy = {
-  supportsPermissionMode: (model, mode) =>
-    restrictedRuntimePermissionModes(model)?.includes(mode) ?? false,
   waitsForCloudCatalogDefault: false,
   usesLegacyActiveProviderLookup: false,
 

@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { access } from 'node:fs/promises'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
+import { readPersistedRuntimeWorkTask } from '../modules/runtime-task-evidence.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { readRequestBody } from '../modules/response-protocol.mjs'
 import {
@@ -114,6 +115,11 @@ export async function createDesktopScenario(context) {
         )
         const address = active.workbench.currentRuntimeTask
         return {
+          verifyFirstTurn() {
+            const task = readPersistedRuntimeWorkTask(context.executorHome, address.taskId)
+            assert.equal(task?.runtime, 'claude_code')
+            assert.equal(task.runtime_handle.executionRequest.runtime_command_approval, 'manual')
+          },
           controlQueue: ({ action, ...payload }) =>
             requestExecutor(
               control,
@@ -204,6 +210,7 @@ async function verifyEditableQueue(
     )
     const pending = await controlQueue({ action: 'get' })
     assert.equal(pending.started, true)
+    queue.verifyFirstTurn?.()
     assert.deepEqual(
       pending.steps.map(step => step.content),
       [marker(location, 'FIRST'), marker(location, 'ORIGINAL_LAST')]
