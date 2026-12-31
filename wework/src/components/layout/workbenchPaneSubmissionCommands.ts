@@ -26,8 +26,7 @@ import type {
   RuntimeTaskLaunchBatch,
   SendCurrentInputOptions,
 } from '@/features/workbench/workbenchContextTypes'
-import { inferRuntimeName, resolveAutomaticModel } from '@/features/workbench/runtimeModelSelection'
-import { toSelectionConfig } from '@/features/workbench/workbenchModelSelection'
+import { resolveSubmissionModelSelection } from './workbenchPaneSubmissionModel'
 import { getRuntimeTaskChatScopeKey } from '@/features/workbench/workbenchProviderHelpers'
 import { persistAttachmentReferences } from '@/lib/attachments'
 
@@ -153,7 +152,6 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       lifecycleStore,
       pendingGoalState,
       projectChat,
-      projectId,
       queuedMessageBusyBlocks,
       resetAttachments: resetDraftAttachments,
       sendCurrentInput,
@@ -215,25 +213,14 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       if (setErrorForScope) setErrorForScope(scopeKey, message)
       else setError(message)
     }
-    const resolveSubmissionModelSelection = () => {
-      if (Object.prototype.hasOwnProperty.call(options, 'modelSelection')) {
-        return { modelSelection: options.modelSelection }
-      }
-      if (currentRuntimeTask || !projectChat?.resolveBlankPaneModelSelection) {
-        return {}
-      }
-      const blankSelection = projectChat.resolveBlankPaneModelSelection(inputScopeKey, projectId)
-      const effectiveModel =
-        blankSelection.selectedModel ?? resolveAutomaticModel(projectChat.models)
-      if (!effectiveModel) {
-        return projectChat.activeModelDeviceId && !blankSelection.selectionReady
-          ? { modelSelection: null }
-          : {}
-      }
-      return {
-        modelSelection: toSelectionConfig(effectiveModel, blankSelection.selectedModelOptions),
-        ...(!options.runtime ? { runtime: inferRuntimeName(effectiveModel) } : {}),
-      }
+    const submissionModel = resolveSubmissionModelSelection(
+      submissionFrame,
+      options,
+      Boolean(sequenceAdmission?.relaunch)
+    )
+    if (!submissionModel) {
+      setError(i18n.t('workbench.permission_mode_choose_supported'))
+      return false
     }
     const submittedInput = (inputOverride ?? input).trim()
     const sharedInputRevision = getInputRevisionForScope(inputScopeKey)
@@ -343,13 +330,12 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       return false
     }
     if (!compact && goalDraftActive && !standalone) {
-      const submissionSelection = resolveSubmissionModelSelection()
       const goalRuntime =
         handoff?.target.runtime ??
         (currentRuntimeTask
           ? (sessionOwner.frame.taskLifecycle?.task?.runtime ?? sessionOwner.frame.currentRuntime)
           : (options.runtime ??
-            ('runtime' in submissionSelection ? submissionSelection.runtime : undefined)))
+            ('runtime' in submissionModel ? submissionModel.runtime : undefined)))
       const goalProviderInstanceId =
         handoff?.target.providerInstanceId ??
         handoff?.target.modelSelection?.options?.providerInstanceId ??
@@ -357,7 +343,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
           ? (sessionOwner.frame.taskLifecycle?.task?.runtimeHandle?.providerInstanceId ??
             currentRuntimeTask.runtimeHandle?.providerInstanceId)
           : undefined) ??
-        submissionSelection.modelSelection?.options?.providerInstanceId
+        submissionModel.modelSelection?.options?.providerInstanceId
       const goalSupported =
         !goalRuntime ||
         supportsRuntimeCapability(goalRuntime, 'supportsGoal') ||
@@ -510,7 +496,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
             ? { runtimePermissionMode: options.runtimePermissionMode }
             : {}),
           ...(options.wegentTeamId ? { wegentTeamId: options.wegentTeamId } : {}),
-          ...resolveSubmissionModelSelection(),
+          ...submissionModel,
           onError: nextError => {
             reportedError = true
             setErrorForScope(errorScopeKey, nextError)
@@ -658,7 +644,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
           ? { runtimePermissionMode: options.runtimePermissionMode }
           : {}),
         ...(options.wegentTeamId ? { wegentTeamId: options.wegentTeamId } : {}),
-        ...resolveSubmissionModelSelection(),
+        ...submissionModel,
         onError: nextError => setErrorForScope(inputScopeKey, nextError),
       })
       return true
@@ -730,7 +716,6 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       const launchBatch: RuntimeTaskLaunchBatch | undefined = parallelModels.length
         ? { attachmentsByDevice: new Map() }
         : undefined
-      const submissionModel = resolveSubmissionModelSelection()
       const relaunchSequence = async () => {
         let address: RuntimeTaskAddress | undefined
         await sessionOwner.commands.send(inputOverride, {
@@ -745,34 +730,30 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
         if (!address) throw new Error(i18n.t('workbench.message_sequence_submit_failed'))
         return address
       }
-      const launchOptions: SendCurrentInputOptions = {
+      // Secondary tasks resolve their runtime and credentials from their own model selection.
+      const sharedLaunchOptions: SendCurrentInputOptions = {
         launchBatch,
         forceNewTask: true,
         attachments: messageAttachments,
         preserveAttachments: true,
-        optimisticUserMessage: optimisticMessage,
         codeCommentContexts,
-        initialGoal: pendingInitialGoal,
         additionalContext: resolvedAdditionalContext,
         cloudProjectId: options.cloudProjectId,
         origin: options.origin,
         initialSupervisor: options.initialSupervisor,
-        ...(options.runtime ? { runtime: options.runtime } : {}),
-        ...(options.runtimeExecutablePath
-          ? { runtimeExecutablePath: options.runtimeExecutablePath }
-          : {}),
-        ...(options.runtimePermissionMode
-          ? { runtimePermissionMode: options.runtimePermissionMode }
-          : {}),
         ...(options.wegentTeamId ? { wegentTeamId: options.wegentTeamId } : {}),
-        ...submissionModel,
       }
-      const launchParallelModel = async ({ label, selection }: (typeof parallelModels)[number]) => {
+      const launchParallelModel = async ({
+        label,
+        runtime,
+        selection,
+      }: (typeof parallelModels)[number]) => {
         let error = ''
         try {
           const address = await sendCurrentInput(messageInput, {
-            ...launchOptions,
+            ...sharedLaunchOptions,
             openInMainPane: false,
+            runtime,
             modelSelection: selection,
             optimisticUserMessage: {
               ...optimisticMessage,
@@ -795,7 +776,13 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       try {
         options.onSequenceModelSelection?.(submissionModel.modelSelection)
         const primaryLaunch = sendCurrentInput(messageInput, {
-          ...launchOptions,
+          ...sharedLaunchOptions,
+          optimisticUserMessage: optimisticMessage,
+          initialGoal: pendingInitialGoal,
+          runtime: options.runtime,
+          runtimeExecutablePath: options.runtimeExecutablePath,
+          runtimePermissionMode: options.runtimePermissionMode,
+          ...submissionModel,
           initialMessageSequence: options.initialMessageSequence,
           prepareInitialMessageSequence: options.prepareInitialMessageSequence,
           onError: nextError => {

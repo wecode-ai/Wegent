@@ -465,6 +465,13 @@ async function waitForCurrentRuntimeTask(control, taskId) {
   )
 }
 
+async function readConversationCacheStats(control) {
+  const snapshot = await control.command('performanceSnapshot', 'body', {
+    value: JSON.stringify({ collectMemory: false }),
+  })
+  return JSON.parse(snapshot).runtimeConversationCache
+}
+
 async function verifyBackgroundTaskWindowLifecycle({
   app,
   appBundlePath,
@@ -916,9 +923,7 @@ async function verifyBackgroundTaskWindowLifecycle({
     lifecycleScreenshotName('09-first-virtualized-turn-navigation-target.png')
   )
   setPhase('archived-task-cache-eviction')
-  const cacheBeforeArchive = JSON.parse(
-    await control.command('performanceSnapshot', 'body')
-  ).runtimeConversationCache
+  const cacheBeforeArchive = await readConversationCacheStats(control)
   const freshTaskId = freshTaskRowTestId.replace('runtime-local-task-row-', '')
   await control.command('click', `[data-testid="runtime-local-task-archive-${freshTaskId}"]`)
   await control.command(
@@ -946,9 +951,7 @@ async function verifyBackgroundTaskWindowLifecycle({
   const archiveEvictionStartedAt = Date.now()
   let cacheAfterArchive = cacheBeforeArchive
   while (Date.now() - archiveEvictionStartedAt < DEFAULT_STEP_TIMEOUT_MS) {
-    cacheAfterArchive = JSON.parse(
-      await control.command('performanceSnapshot', 'body')
-    ).runtimeConversationCache
+    cacheAfterArchive = await readConversationCacheStats(control)
     if (cacheAfterArchive.messageEntries < cacheBeforeArchive.messageEntries) break
     await new Promise(resolvePromise => setTimeout(resolvePromise, 100))
   }

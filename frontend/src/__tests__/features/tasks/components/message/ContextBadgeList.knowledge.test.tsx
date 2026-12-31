@@ -5,6 +5,7 @@
 import '@testing-library/jest-dom'
 import { render, screen } from '@testing-library/react'
 
+import type { SubtaskContextBrief } from '@/types/api'
 import { ContextBadgeList } from '@/features/tasks/components/message/ContextBadgeList'
 
 jest.mock('@/hooks/useTranslation', () => ({
@@ -29,6 +30,22 @@ jest.mock('@/features/knowledge/externalKnowledgeSourceRegistry', () => ({
   ) => source?.shortLabel ?? source?.label ?? provider,
 }))
 
+function externalContext(
+  input: Pick<
+    SubtaskContextBrief,
+    'id' | 'name' | 'external_target_type' | 'external_node_id' | 'external_scope'
+  >
+): SubtaskContextBrief {
+  return {
+    context_type: 'external_knowledge',
+    status: 'ready',
+    external_provider: 'ap',
+    external_mode: 'explicit',
+    external_id: 'kb-1',
+    ...input,
+  }
+}
+
 describe('ContextBadgeList knowledge presentation', () => {
   it('uses the same scope summaries and provider label as the composer', () => {
     render(
@@ -50,28 +67,18 @@ describe('ContextBadgeList knowledge presentation', () => {
             folder_ids: [10, 11],
             scope_restricted: true,
           },
-          {
+          externalContext({
             id: 3,
-            context_type: 'external_knowledge',
             name: 'External KB',
-            status: 'ready',
-            external_provider: 'ap',
-            external_mode: 'explicit',
-            external_id: 'kb-1',
             external_target_type: 'document',
             external_node_id: 'doc-1',
-          },
-          {
+          }),
+          externalContext({
             id: 4,
-            context_type: 'external_knowledge',
             name: 'External KB',
-            status: 'ready',
-            external_provider: 'ap',
-            external_mode: 'explicit',
-            external_id: 'kb-1',
             external_target_type: 'document',
             external_node_id: 'doc-2',
-          },
+          }),
         ]}
       />
     )
@@ -89,38 +96,23 @@ describe('ContextBadgeList knowledge presentation', () => {
     render(
       <ContextBadgeList
         contexts={[
-          {
+          externalContext({
             id: 10,
-            context_type: 'external_knowledge',
             name: 'Project Space',
-            status: 'ready',
-            external_provider: 'ap',
-            external_mode: 'explicit',
-            external_id: 'kb-1',
             external_target_type: 'folder',
             external_node_id: 'folder-1',
-          },
-          {
+          }),
+          externalContext({
             id: 11,
-            context_type: 'external_knowledge',
             name: 'Project Space',
-            status: 'ready',
-            external_provider: 'ap',
-            external_mode: 'explicit',
-            external_id: 'kb-1',
             external_target_type: 'document',
             external_node_id: 'doc-1',
-          },
-          {
+          }),
+          externalContext({
             id: 12,
-            context_type: 'external_knowledge',
             name: 'Project Space',
-            status: 'ready',
-            external_provider: 'ap',
-            external_mode: 'explicit',
-            external_id: 'kb-1',
             external_target_type: 'knowledge_base',
-          },
+          }),
         ]}
       />
     )
@@ -134,28 +126,18 @@ describe('ContextBadgeList knowledge presentation', () => {
     render(
       <ContextBadgeList
         contexts={[
-          {
+          externalContext({
             id: 20,
-            context_type: 'external_knowledge',
             name: 'Project Space',
-            status: 'ready',
-            external_provider: 'ap',
-            external_mode: 'explicit',
-            external_id: 'kb-1',
             external_target_type: 'folder',
             external_node_id: 'folder-1',
-          },
-          {
+          }),
+          externalContext({
             id: 21,
-            context_type: 'external_knowledge',
             name: 'Project Space',
-            status: 'ready',
-            external_provider: 'ap',
-            external_mode: 'explicit',
-            external_id: 'kb-1',
             external_target_type: 'document',
             external_node_id: 'doc-1',
-          },
+          }),
         ]}
       />
     )
@@ -168,28 +150,18 @@ describe('ContextBadgeList knowledge presentation', () => {
     render(
       <ContextBadgeList
         contexts={[
-          {
+          externalContext({
             id: 30,
-            context_type: 'external_knowledge',
             name: 'Organization Space',
-            status: 'ready',
-            external_provider: 'ap',
-            external_mode: 'explicit',
             external_scope: 'organization',
-            external_id: 'kb-1',
             external_target_type: 'knowledge_base',
-          },
-          {
+          }),
+          externalContext({
             id: 31,
-            context_type: 'external_knowledge',
             name: 'Personal Space',
-            status: 'ready',
-            external_provider: 'ap',
-            external_mode: 'explicit',
             external_scope: 'personal',
-            external_id: 'kb-1',
             external_target_type: 'knowledge_base',
-          },
+          }),
         ]}
       />
     )

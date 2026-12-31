@@ -23,22 +23,6 @@ interface ProjectTaskBulkDeleteResult {
 }
 
 // Task Request/Response Types
-export interface CreateTaskRequest {
-  title: string
-  team_id: number
-  git_url: string
-  git_repo: string
-  git_repo_id: number
-  git_domain: string
-  branch_name: string
-  prompt: string
-  task_type?: string
-  batch: number
-  user_id: number
-  user_name: string
-  model_id?: string
-  force_override_bot_model?: boolean
-}
 
 export interface UpdateTaskRequest {
   title?: string
@@ -222,15 +206,6 @@ export interface PipelineStageInfo {
   }>
 }
 
-// Task Skills Types
-export interface TaskSkillsResponse {
-  task_id: number
-  team_id: number | null
-  team_namespace: string
-  skills: string[]
-  preload_skills: string[]
-}
-
 export interface GeneratePromptDraftRequest {
   model?: string
   source?: string
@@ -258,16 +233,6 @@ export interface GeneratePromptDraftStreamEvent {
 // Task Services
 
 export const taskApis = {
-  getTasks: async (
-    params?: PaginationParams & { status?: TaskStatus }
-  ): Promise<TaskListResponse> => {
-    const query = new URLSearchParams()
-    if (params?.limit) query.append('limit', params.limit.toString())
-    if (params?.page) query.append('page', params.page.toString())
-    if (params?.status) query.append('status', params.status)
-    return apiClient.get(`/tasks?${query}`)
-  },
-
   getTasksLite: async (
     params?: PaginationParams & { status?: TaskStatus }
   ): Promise<TaskListResponse> => {
@@ -309,12 +274,6 @@ export const taskApis = {
     return apiClient.get(`/tasks/search?${query}`)
   },
 
-  // Create task and return its id directly ({ task_id: number } from backend)
-  createTask: async (): Promise<number> => {
-    const res = await apiClient.post<{ task_id: number }>('/tasks')
-    return res.task_id
-  },
-
   updateTask: async (id: number, data: UpdateTaskRequest): Promise<Task> => {
     return apiClient.put(`/tasks/${id}`, data)
   },
@@ -325,29 +284,6 @@ export const taskApis = {
 
   getTaskRuntimeCheck: async (id: number): Promise<TaskRuntimeCheck> => {
     return apiClient.get(`/tasks/${id}/runtime-check`)
-  },
-
-  // Send a message. If task_id not provided, create task first, then send.
-  sendTaskMessage: async (
-    params: { task_id?: number; message: string } & CreateTaskRequest
-  ): Promise<{ task_id: number }> => {
-    let taskId = params.task_id
-
-    if (!taskId) {
-      // /tasks returns { task_id }, directly get the id; this method no longer fetches the full Task
-      const newId = await taskApis.createTask()
-      taskId = newId
-    }
-
-    // Send message with related info (reuse CreateTaskRequest fields)
-    const { message, ...rest } = params
-    await apiClient.post<SuccessMessage>(`/tasks/${taskId}`, {
-      message,
-      ...rest,
-    })
-
-    // Returns a mock object containing only task_id
-    return { task_id: taskId }
   },
 
   deleteTask: async (id: number): Promise<SuccessMessage> => {
@@ -508,21 +444,6 @@ export const taskApis = {
     return apiClient.get(`/tasks/${taskId}/pipeline-stage-info`)
   },
 
-  /**
-   * Get task skills configuration
-   * @param taskId - Task ID
-   */
-  getTaskSkills: async (taskId: number): Promise<TaskSkillsResponse> => {
-    return apiClient.get(`/tasks/${taskId}/skills`)
-  },
-
-  generatePromptDraft: async (
-    taskId: number,
-    request: GeneratePromptDraftRequest = {}
-  ): Promise<GeneratePromptDraftResponse> => {
-    return apiClient.post(`/tasks/${taskId}/prompt-drafts/generate`, request)
-  },
-
   generatePromptDraftStream: async (
     taskId: number,
     request: GeneratePromptDraftRequest = {},
@@ -621,32 +542,4 @@ export const taskApis = {
       created_at: new Date().toISOString(),
     }
   },
-
-  /**
-   * Set preserve executor flag for a task
-   * When set, the executor pod will not be cleaned up after task completion
-   * @param taskId - Task ID
-   */
-  setPreserveExecutor: async (
-    taskId: number
-  ): Promise<{ task_id: number; preserve_executor: boolean; message: string }> => {
-    return apiClient.post(`/tasks/${taskId}/preserve-executor`, {})
-  },
-
-  /**
-   * Cancel preserve executor flag for a task
-   * When cancelled, the executor pod will be cleaned up normally
-   * @param taskId - Task ID
-   */
-  cancelPreserveExecutor: async (
-    taskId: number
-  ): Promise<{ task_id: number; preserve_executor: boolean; message: string }> => {
-    return apiClient.delete(`/tasks/${taskId}/preserve-executor`)
-  },
 }
-
-/**
- * Fetch task skills configuration
- * @param taskId - Task ID
- */
-export const fetchTaskSkills = taskApis.getTaskSkills

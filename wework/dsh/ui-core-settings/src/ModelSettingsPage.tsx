@@ -38,7 +38,7 @@ import {
 } from '@wegent/chat-core/async-resource'
 import { createLocalCodexAccountSession } from './localCodexAccountSession'
 
-import { LOCAL_MODEL_SETTINGS_CHANGED_EVENT } from '@/features/model-settings/localModelSettings'
+import { notifyLocalCatalogChanged } from '@/features/model-settings/localModelSettings'
 import { useTranslation } from '@/hooks/useTranslation'
 import { isClaudeCodeDevice } from '@/lib/device-capabilities'
 
@@ -354,9 +354,7 @@ export function ModelSettingsPage({
           return requireRuntimeProviderExtension(runtime, 'officialModels').getOfficialModels()
         },
         {
-          success() {
-            window.dispatchEvent(new CustomEvent(LOCAL_MODEL_SETTINGS_CHANGED_EVENT))
-          },
+          success: notifyLocalCatalogChanged,
         }
       ),
     [runtime]

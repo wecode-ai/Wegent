@@ -9,7 +9,8 @@ import type {
 } from '@wegent/chat-core/runtime-composer-snapshot'
 // @vitest-environment jsdom
 import { act, useState } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
+import { setupTestRoot } from '../test/setupTestRoot'
+import { setupRangeGeometry, stubResizeObserver } from '../test/setupEditorTestRoot'
 import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest'
 import { BrowserTaskComposer } from './BrowserTaskComposer'
 import { BrowserTaskDrafts } from './BrowserTaskDrafts'
@@ -122,35 +123,21 @@ function Harness({
 }
 
 describe('browser adapter for the PC task composer', () => {
-  let root: Root
-  let container: HTMLDivElement
   let runtime: SharedWorkspaceRuntimeApi
+  setupRangeGeometry()
   beforeEach(() => {
-    globalThis.IS_REACT_ACT_ENVIRONMENT = true
-    // jsdom has no text-range geometry; ProseMirror reads it after selection changes.
-    Object.defineProperty(Range.prototype, 'getClientRects', {
-      configurable: true,
-      value: () => [],
-    })
-    Object.defineProperty(Range.prototype, 'getBoundingClientRect', {
-      configurable: true,
-      value: () => new DOMRect(),
-    })
     vi.stubGlobal('matchMedia', () => ({
       matches: false,
       addEventListener() {},
       removeEventListener() {},
     }))
-    vi.stubGlobal(
-      'ResizeObserver',
-      class {
-        observe() {}
-        disconnect() {}
-      }
-    )
-    container = document.createElement('div')
-    document.body.append(container)
-    root = createRoot(container)
+    stubResizeObserver()
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+  const view = setupTestRoot('sync')
+  beforeEach(() => {
     runtime = {
       executeCommand: vi.fn(),
       fileChangesFromError: () => undefined,
@@ -184,34 +171,27 @@ describe('browser adapter for the PC task composer', () => {
       dispose: vi.fn(),
     }
   })
-  afterEach(() => {
-    act(() => root.unmount())
-    container.remove()
-    vi.unstubAllGlobals()
-  })
   const element = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`)!
   async function click(id: string) {
     await act(async () => element(id).click())
   }
   async function mount(running = false) {
-    await act(async () =>
-      root.render(
-        <BrowserTaskDrafts runtime={runtime}>
-          <Harness runtime={runtime} running={running} />
-        </BrowserTaskDrafts>
-      )
+    await view.render(
+      <BrowserTaskDrafts runtime={runtime}>
+        <Harness runtime={runtime} running={running} />
+      </BrowserTaskDrafts>
     )
   }
 
   it('refreshes a failed model catalog from the retry action', async () => {
     vi.mocked(runtime.listModels).mockRejectedValueOnce(new Error('Model directory unavailable'))
     await mount()
-    expect(container.textContent).toContain('Model directory unavailable')
+    expect(view.container.textContent).toContain('Model directory unavailable')
     expect(runtime.listModels).toHaveBeenCalledTimes(1)
     await click('task-conversation-models-retry')
     expect(runtime.listModels).toHaveBeenCalledTimes(2)
-    expect(container.querySelector('[data-testid="task-conversation-models-retry"]')).toBeNull()
-    expect(container.textContent).not.toContain('Model directory unavailable')
+    expect(view.container.querySelector('[data-testid="task-conversation-models-retry"]')).toBeNull()
+    expect(view.container.textContent).not.toContain('Model directory unavailable')
   })
 
   it('displays the addressed task usage and sends its confirmed compact command', async () => {
@@ -549,7 +529,7 @@ describe('browser adapter for the PC task composer', () => {
     await click('seed')
     await click('attach')
     await click('send-message-button')
-    expect(container.textContent).toContain('Device offline')
+    expect(view.container.textContent).toContain('Device offline')
     expect(element('chat-input').textContent).toContain('Follow up task-1')
     expect(element('attachment-badge')).toBeTruthy()
     expect(runtime.work.sendRuntimeMessage).toHaveBeenLastCalledWith(
@@ -583,7 +563,7 @@ describe('browser adapter for the PC task composer', () => {
     )
     await click('send-message-button')
     expect(element('chat-input').textContent).not.toContain('Follow up task-1')
-    expect(container.querySelector('[data-testid="attachment-badge"]')).toBeNull()
+    expect(view.container.querySelector('[data-testid="attachment-badge"]')).toBeNull()
   })
 
   it('keeps unsent text and files scoped to the task through closing and switching drawers', async () => {
@@ -596,7 +576,7 @@ describe('browser adapter for the PC task composer', () => {
     expect(element('attachment-badge')).toBeTruthy()
     await click('switch')
     expect(element('chat-input').textContent).not.toContain('Follow up task-1')
-    expect(container.querySelector('[data-testid="attachment-badge"]')).toBeNull()
+    expect(view.container.querySelector('[data-testid="attachment-badge"]')).toBeNull()
     await click('seed')
     await click('switch')
     expect(element('chat-input').textContent).toContain('Follow up task-1')
@@ -656,7 +636,7 @@ describe('browser adapter for the PC task composer', () => {
     await click('seed')
     await click('send-mode-menu-button')
     await click('guide-current-turn-option')
-    expect(container.textContent).toContain('Guidance rejected')
+    expect(view.container.textContent).toContain('Guidance rejected')
     expect(element('chat-input').textContent).not.toContain('Follow up task-1')
     expect(element('conversation-queue-panel').textContent).toContain('Follow up task-1')
   })
@@ -665,7 +645,7 @@ describe('browser adapter for the PC task composer', () => {
     vi.mocked(runtime.cancel).mockRejectedValue(new Error('Stop rejected'))
     await mount(true)
     await click('pause-response-button')
-    expect(container.textContent).toContain('Stop rejected')
+    expect(view.container.textContent).toContain('Stop rejected')
     expect(runtime.cancel).toHaveBeenCalledWith(address)
   })
   it('shows the PC queue while busy and sends it once when the conversation becomes idle', async () => {
@@ -689,24 +669,24 @@ describe('browser adapter for the PC task composer', () => {
         modelOptions: expect.objectContaining({ reasoningEffort: 'high' }),
       })
     )
-    expect(container.querySelector('[data-testid="conversation-queue-panel"]')).toBeNull()
+    expect(view.container.querySelector('[data-testid="conversation-queue-panel"]')).toBeNull()
   })
   it('edits or deletes a queued reply using the PC queue controls', async () => {
     await mount(true)
     await click('seed')
     await click('attach')
     await click('send-message-button')
-    const row = container.querySelector<HTMLElement>('[data-testid^="conversation-queue-row-"]')!
+    const row = view.container.querySelector<HTMLElement>('[data-testid^="conversation-queue-row-"]')!
     const id = row.dataset.testid!.replace('conversation-queue-row-', '')
     await click('queue-more-button-' + id)
     await click('queue-edit-button-' + id)
     expect(element('chat-input').textContent).toContain('Follow up task-1')
     expect(element('attachment-badge')).toBeTruthy()
-    expect(container.querySelector('[data-testid="conversation-queue-panel"]')).toBeNull()
+    expect(view.container.querySelector('[data-testid="conversation-queue-panel"]')).toBeNull()
     await click('send-message-button')
-    const next = container.querySelector<HTMLElement>('[data-testid^="queue-cancel-button-"]')!
+    const next = view.container.querySelector<HTMLElement>('[data-testid^="queue-cancel-button-"]')!
     await act(async () => next.click())
-    expect(container.querySelector('[data-testid="conversation-queue-panel"]')).toBeNull()
+    expect(view.container.querySelector('[data-testid="conversation-queue-panel"]')).toBeNull()
     expect(runtime.work.sendRuntimeMessage).not.toHaveBeenCalled()
   })
 
@@ -715,7 +695,7 @@ describe('browser adapter for the PC task composer', () => {
     await click('seed')
     await click('send-mode-menu-button')
     await click('guide-current-turn-option')
-    const row = container.querySelector<HTMLElement>('[data-testid^="conversation-queue-row-"]')!
+    const row = view.container.querySelector<HTMLElement>('[data-testid^="conversation-queue-row-"]')!
     const id = row.dataset.testid!.replace('conversation-queue-row-', '')
     expect(row.textContent).toContain('引导中')
     await click('toggle')
@@ -733,7 +713,7 @@ describe('browser adapter for the PC task composer', () => {
         appliedAtMs: 1,
       })
     )
-    expect(container.querySelector('[data-testid="conversation-queue-panel"]')).toBeNull()
+    expect(view.container.querySelector('[data-testid="conversation-queue-panel"]')).toBeNull()
   })
   it('queues an explicit busy transport rejection without resubmitting against unchanged state', async () => {
     vi.mocked(runtime.work.sendRuntimeMessage).mockRejectedValueOnce(
@@ -744,7 +724,7 @@ describe('browser adapter for the PC task composer', () => {
     await click('attach')
     await click('send-message-button')
     expect(element('conversation-queue-panel').textContent).toContain('Follow up task-1')
-    expect(container.querySelector('[role="alert"]')).toBeNull()
+    expect(view.container.querySelector('[role="alert"]')).toBeNull()
     expect(element('chat-input').textContent).not.toContain('Follow up task-1')
     await click('toggle')
     await click('toggle')

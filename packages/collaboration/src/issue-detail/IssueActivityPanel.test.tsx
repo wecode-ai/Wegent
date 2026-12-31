@@ -8,8 +8,8 @@ import { issueActivityEntries } from "./issueActivityEntries";
 
 import { act, useState } from "react";
 import { createCollaborationTranslator } from "../i18n";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setupEditorTestRoot } from "../test/setupEditorTestRoot";
+import { describe, expect, it, vi } from "vitest";
 
 import type { SharedWorkspaceApi } from "../ports/SharedWorkspaceApi";
 import type {
@@ -49,8 +49,7 @@ const issue = {
 } satisfies CollaborationIssue;
 
 describe("IssueActivityPanel", () => {
-  let container: HTMLDivElement;
-  let root: Root;
+  const view = setupEditorTestRoot();
 
   it.each([
     { provider: 'local', succeeds: true, expectsRead: true },
@@ -95,39 +94,37 @@ describe("IssueActivityPanel", () => {
       } as unknown as Parameters<typeof IssueActivityPanel>[0]["api"];
       const onTaskUpdated = vi.fn();
       const onTaskRead = vi.fn();
-      await act(async () =>
-        root.render(
-          <IssueActivityPanel
-            api={api}
-            project={{
-              id: issue.cloud_project_id,
-              project_key: 'PRJ',
-              name: 'Project',
-              description: '',
-              project_store: 'backend',
-              task_provider: provider,
-              provider_config: {},
-              created_by_user_id: 1,
-              status: 'active',
-              tags: [],
-              version: 1,
-              created_at: issue.created_at,
-              updated_at: issue.updated_at,
-            }}
-            issue={unreadIssue}
-            members={[]}
-            agents={[]}
-            assignments={[]}
-            comments={[]}
-            executions={[]}
-            canComment={false}
-            translate={createCollaborationTranslator("en")}
-            onCommentsChange={vi.fn()}
-            onError={vi.fn()}
-            onTaskUpdated={onTaskUpdated}
-            onTaskRead={onTaskRead}
-          />,
-        ),
+      await view.render(
+        <IssueActivityPanel
+          api={api}
+          project={{
+            id: issue.cloud_project_id,
+            project_key: 'PRJ',
+            name: 'Project',
+            description: '',
+            project_store: 'backend',
+            task_provider: provider,
+            provider_config: {},
+            created_by_user_id: 1,
+            status: 'active',
+            tags: [],
+            version: 1,
+            created_at: issue.created_at,
+            updated_at: issue.updated_at,
+          }}
+          issue={unreadIssue}
+          members={[]}
+          agents={[]}
+          assignments={[]}
+          comments={[]}
+          executions={[]}
+          canComment={false}
+          translate={createCollaborationTranslator("en")}
+          onCommentsChange={vi.fn()}
+          onError={vi.fn()}
+          onTaskUpdated={onTaskUpdated}
+          onTaskRead={onTaskRead}
+        />,
       );
       await act(async () => {
         const pending = [...frames.values()];
@@ -186,35 +183,33 @@ describe("IssueActivityPanel", () => {
         }),
       },
     } as unknown as Parameters<typeof IssueActivityPanel>[0]["api"];
-    await act(async () =>
-      root.render(
-        <IssueActivityPanel
-          api={api}
-          issue={issue}
-          members={[]}
-          agents={[]}
-          assignments={[]}
-          comments={Array.from(
-            { length: 5 },
-            (_, index) =>
-              ({
-                id: "rest-" + index,
-                body: "probe",
-                created_at: issue.created_at,
-              }) as CollaborationComment,
-          )}
-          executions={[]}
-          canComment={false}
-          translate={createCollaborationTranslator("zh-CN")}
-          onCommentsChange={vi.fn()}
-          onTaskRead={vi.fn()}
-          onError={vi.fn()}
-        />,
-      ),
+    await view.render(
+      <IssueActivityPanel
+        api={api}
+        issue={issue}
+        members={[]}
+        agents={[]}
+        assignments={[]}
+        comments={Array.from(
+          { length: 5 },
+          (_, index) =>
+            ({
+              id: "rest-" + index,
+              body: "probe",
+              created_at: issue.created_at,
+            }) as CollaborationComment,
+        )}
+        executions={[]}
+        canComment={false}
+        translate={createCollaborationTranslator("zh-CN")}
+        onCommentsChange={vi.fn()}
+        onTaskRead={vi.fn()}
+        onError={vi.fn()}
+      />,
     );
-    expect(container.textContent).toContain("共 7 条");
-    expect(container.textContent).not.toContain("probe");
-    expect(container.textContent).not.toContain("Other Issue");
+    expect(view.container.textContent).toContain("共 7 条");
+    expect(view.container.textContent).not.toContain("probe");
+    expect(view.container.textContent).not.toContain("Other Issue");
     await act(async () =>
       receive({
         ...messages[0],
@@ -223,8 +218,8 @@ describe("IssueActivityPanel", () => {
         content: "Other live Issue",
       }),
     );
-    expect(container.textContent).toContain("共 7 条");
-    expect(container.textContent).not.toContain("Other live Issue");
+    expect(view.container.textContent).toContain("共 7 条");
+    expect(view.container.textContent).not.toContain("Other live Issue");
     await act(async () =>
       receive({
         ...messages[0],
@@ -233,8 +228,8 @@ describe("IssueActivityPanel", () => {
         content: "New current message",
       }),
     );
-    expect(container.textContent).toContain("共 8 条");
-    expect(container.textContent).toContain("New current message");
+    expect(view.container.textContent).toContain("共 8 条");
+    expect(view.container.textContent).toContain("New current message");
   });
 
   it("preserves activity cards and execution actions for manager dispatches", async () => {
@@ -267,26 +262,24 @@ describe("IssueActivityPanel", () => {
         }),
       },
     } as unknown as Parameters<typeof IssueActivityPanel>[0]["api"];
-    await act(async () =>
-      root.render(
-        <IssueActivityPanel
-          api={api}
-          issue={issue}
-          members={[]}
-          agents={[]}
-          assignments={[]}
-          comments={[]}
-          executions={[]}
-          canComment={false}
-          translate={createCollaborationTranslator("en")}
-          onCommentsChange={vi.fn()}
-          onTaskRead={vi.fn()}
-          onError={vi.fn()}
-          onOpenExecution={onOpenExecution}
-        />,
-      ),
+    await view.render(
+      <IssueActivityPanel
+        api={api}
+        issue={issue}
+        members={[]}
+        agents={[]}
+        assignments={[]}
+        comments={[]}
+        executions={[]}
+        canComment={false}
+        translate={createCollaborationTranslator("en")}
+        onCommentsChange={vi.fn()}
+        onTaskRead={vi.fn()}
+        onError={vi.fn()}
+        onOpenExecution={onOpenExecution}
+      />,
     );
-    const card = container.querySelector(
+    const card = view.container.querySelector(
       '[data-testid="cloud-task-activity-card-manager-dispatch"]',
     );
     expect(card?.textContent).toContain("Collect CPU evidence");
@@ -378,8 +371,8 @@ describe("IssueActivityPanel", () => {
         </RuntimeConversationScope>
       );
     }
-    await act(async () => root.render(<Harness />));
-    const badge = container.querySelector<HTMLButtonElement>(
+    await view.render(<Harness />);
+    const badge = view.container.querySelector<HTMLButtonElement>(
       '[data-testid="cloud-task-activity-execution-badge-running-message"]',
     )!;
     expect(badge.getAttribute("data-status")).toBe("running");
@@ -455,26 +448,24 @@ describe("IssueActivityPanel", () => {
       },
       runtime: { cancel } as unknown as SharedWorkspaceRuntimeApi,
     } as unknown as Parameters<typeof IssueActivityPanel>[0]["api"];
-    await act(async () =>
-      root.render(
-        <IssueActivityPanel
-          api={api}
-          issue={issue}
-          members={[]}
-          agents={[]}
-          assignments={[]}
-          comments={[]}
-          executions={[]}
-          canComment={false}
-          translate={createCollaborationTranslator("zh-CN")}
-          onCommentsChange={vi.fn()}
-          onTaskRead={vi.fn()}
-          onError={vi.fn()}
-          onOpenExecution={vi.fn()}
-        />,
-      ),
+    await view.render(
+      <IssueActivityPanel
+        api={api}
+        issue={issue}
+        members={[]}
+        agents={[]}
+        assignments={[]}
+        comments={[]}
+        executions={[]}
+        canComment={false}
+        translate={createCollaborationTranslator("zh-CN")}
+        onCommentsChange={vi.fn()}
+        onTaskRead={vi.fn()}
+        onError={vi.fn()}
+        onOpenExecution={vi.fn()}
+      />,
     );
-    const stop = container.querySelector<HTMLButtonElement>(
+    const stop = view.container.querySelector<HTMLButtonElement>(
       '[data-testid="cloud-task-activity-stop-running-message"]',
     )!;
     expect(stop).not.toBeNull();
@@ -483,45 +474,13 @@ describe("IssueActivityPanel", () => {
       deviceId: "actual-device",
       taskId: "runtime-task",
     });
-    expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+    expect(view.container.querySelector('[role="alert"]')?.textContent).toBe(
       "executor offline",
     );
     expect(stop.disabled).toBe(false);
     await act(async () => stop.click());
     expect(cancel).toHaveBeenCalledTimes(2);
-    expect(container.querySelector('[role="alert"]')).toBeNull();
-  });
-
-  beforeEach(() => {
-    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-    // jsdom has no text-range geometry; ProseMirror reads it when restoring selection.
-    Object.defineProperty(Range.prototype, "getClientRects", {
-      configurable: true,
-      value: () => [],
-    });
-    Object.defineProperty(Range.prototype, "getBoundingClientRect", {
-      configurable: true,
-      value: () => new DOMRect(),
-    });
-    vi.stubGlobal("requestAnimationFrame", () => 0);
-    vi.stubGlobal("cancelAnimationFrame", () => {});
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
-    container = document.createElement("div");
-    document.body.append(container);
-    root = createRoot(container);
-  });
-
-  afterEach(() => {
-    act(() => root.unmount());
-    container.remove();
-    vi.unstubAllGlobals();
+    expect(view.container.querySelector('[role="alert"]')).toBeNull();
   });
 
   function render(
@@ -548,39 +507,37 @@ describe("IssueActivityPanel", () => {
       } as unknown as Pick<SharedWorkspaceApi, "assignments" | "comments">);
     const onAssignmentsChange = options.onAssignmentsChange ?? vi.fn();
     const onCommentsChange = options.onCommentsChange ?? vi.fn();
-    act(() => {
-      root.render(
-        <IssueActivityPanel
-          api={api}
-          issue={targetIssue}
-          members={
-            options.members ?? [
-              {
-                id: 1,
-                user_id: 7,
-                user_name: "李明",
-                email: null,
-                role: "Developer",
-              },
-            ]
-          }
-          agents={options.agents ?? []}
-          assignments={options.assignments ?? []}
-          comments={options.comments ?? []}
-          executions={options.executions ?? []}
-          canComment={options.canComment ?? true}
-          translate={createCollaborationTranslator("zh-CN")}
-          onCommentsChange={onCommentsChange}
-          onTaskRead={vi.fn()}
-          onError={options.onError ?? vi.fn()}
-        />,
-      );
-    });
+    view.renderSync(
+      <IssueActivityPanel
+        api={api}
+        issue={targetIssue}
+        members={
+          options.members ?? [
+            {
+              id: 1,
+              user_id: 7,
+              user_name: "李明",
+              email: null,
+              role: "Developer",
+            },
+          ]
+        }
+        agents={options.agents ?? []}
+        assignments={options.assignments ?? []}
+        comments={options.comments ?? []}
+        executions={options.executions ?? []}
+        canComment={options.canComment ?? true}
+        translate={createCollaborationTranslator("zh-CN")}
+        onCommentsChange={onCommentsChange}
+        onTaskRead={vi.fn()}
+        onError={options.onError ?? vi.fn()}
+      />,
+    );
     return { api, onAssignmentsChange, onCommentsChange };
   }
 
   function change(testId: string, value: string) {
-    const target = container.querySelector<HTMLElement>(
+    const target = view.container.querySelector<HTMLElement>(
       `[data-testid="${testId}"]`,
     ) as
       | (HTMLInputElement & { value: string })
@@ -615,7 +572,7 @@ describe("IssueActivityPanel", () => {
   }
 
   function typeMentionTrigger() {
-    const input = container.querySelector<HTMLElement & { value: string }>(
+    const input = view.container.querySelector<HTMLElement & { value: string }>(
       '[data-testid="collaboration-issue-comment"]',
     )!;
     act(() => {
@@ -627,7 +584,7 @@ describe("IssueActivityPanel", () => {
   }
 
   async function click(testId: string) {
-    const target = container.querySelector<HTMLButtonElement>(
+    const target = view.container.querySelector<HTMLButtonElement>(
       `[data-testid="${testId}"]`,
     );
     expect(target).toBeTruthy();
@@ -646,30 +603,30 @@ describe("IssueActivityPanel", () => {
 
     expect(
       (
-        container.querySelector(
+        view.container.querySelector(
           '[data-testid="collaboration-issue-comment"]',
         ) as HTMLTextAreaElement
       ).value,
     ).toBe("");
     expect(
-      container.querySelector(
+      view.container.querySelector(
         '[data-testid="collaboration-assignment-target"]',
       ),
     ).toBeNull();
     expect(
-      container.querySelector(
+      view.container.querySelector(
         '[data-testid="collaboration-assignment-workflow-step"]',
       ),
     ).toBeNull();
     expect(
-      container.querySelectorAll(".composer-prosemirror-editor"),
+      view.container.querySelectorAll(".composer-prosemirror-editor"),
     ).toHaveLength(1);
   });
 
   it("preserves the comment draft across focus changes", () => {
     render(issue);
 
-    const editor = container.querySelector<HTMLElement & { value: string }>(
+    const editor = view.container.querySelector<HTMLElement & { value: string }>(
       '[data-testid="collaboration-issue-comment"]',
     );
 
@@ -688,24 +645,24 @@ describe("IssueActivityPanel", () => {
 
     typeMentionTrigger();
     expect(
-      container.querySelector('[data-testid="local-skill-autocomplete"]'),
+      view.container.querySelector('[data-testid="local-skill-autocomplete"]'),
     ).toBeTruthy();
     await click("collaboration-issue-mention-member-7");
 
     expect(
       (
-        container.querySelector(
+        view.container.querySelector(
           '[data-testid="collaboration-issue-comment"]',
         ) as HTMLElement & { value: string }
       ).value,
     ).toBe("[$@李明](wework-member://7) ");
     expect(
-      container.querySelector(
+      view.container.querySelector(
         '[data-testid="collaboration-issue-assignment-preview"]',
       ),
     ).toBeNull();
     expect(
-      container
+      view.container
         .querySelector('[data-testid="collaboration-issue-comment-submit"]')
         ?.getAttribute("aria-label"),
     ).toBe("发送消息");
@@ -718,18 +675,18 @@ describe("IssueActivityPanel", () => {
     await click("collaboration-issue-mention-member-7");
     expect(
       (
-        container.querySelector(
+        view.container.querySelector(
           '[data-testid="collaboration-issue-comment"]',
         ) as HTMLElement & { value: string }
       ).value,
     ).toBe("[$@李明](wework-member://7) ");
     expect(
-      container.querySelector(
+      view.container.querySelector(
         '[data-testid="collaboration-issue-assignment-preview"]',
       ),
     ).toBeNull();
     expect(
-      container
+      view.container
         .querySelector('[data-testid="collaboration-issue-comment-submit"]')
         ?.getAttribute("aria-label"),
     ).toBe("发送消息");
@@ -751,12 +708,12 @@ describe("IssueActivityPanel", () => {
     change("collaboration-issue-comment", "@李明 看一下");
 
     expect(
-      container.querySelector(
+      view.container.querySelector(
         '[data-testid="collaboration-issue-assignment-preview"]',
       ),
     ).toBeNull();
     expect(
-      container
+      view.container
         .querySelector('[data-testid="collaboration-issue-comment-submit"]')
         ?.getAttribute("aria-label"),
     ).toBe("发送消息");
@@ -771,7 +728,7 @@ describe("IssueActivityPanel", () => {
     await click("collaboration-issue-mention-agent-agent-1");
 
     expect(
-      container.querySelector(
+      view.container.querySelector(
         '[data-testid="collaboration-issue-assignment-preview"]',
       ),
     ).toBeNull();
@@ -818,14 +775,14 @@ describe("IssueActivityPanel", () => {
     render(issue, { api });
 
     change("collaboration-issue-comment", comment.body);
-    const submitButton = container.querySelector<HTMLButtonElement>(
+    const submitButton = view.container.querySelector<HTMLButtonElement>(
       '[data-testid="collaboration-issue-comment-submit"]',
     );
     act(() => submitButton?.click());
 
     expect(
       (
-        container.querySelector(
+        view.container.querySelector(
           '[data-testid="collaboration-issue-comment"]',
         ) as HTMLTextAreaElement
       ).value,
@@ -836,7 +793,7 @@ describe("IssueActivityPanel", () => {
       await pendingComment;
     });
     expect(
-      container.querySelector<HTMLTextAreaElement>(
+      view.container.querySelector<HTMLTextAreaElement>(
         '[data-testid="collaboration-issue-comment"]',
       )!.value,
     ).toBe("");
@@ -857,7 +814,7 @@ describe("IssueActivityPanel", () => {
 
     expect(
       (
-        container.querySelector(
+        view.container.querySelector(
           '[data-testid="collaboration-issue-comment"]',
         ) as HTMLTextAreaElement
       ).value,
@@ -881,7 +838,7 @@ describe("IssueActivityPanel", () => {
 
     change("collaboration-issue-comment", "旧 Issue 内容");
     act(() => {
-      container
+      view.container
         .querySelector<HTMLButtonElement>(
           '[data-testid="collaboration-issue-comment-submit"]',
         )
@@ -896,7 +853,7 @@ describe("IssueActivityPanel", () => {
 
     expect(
       (
-        container.querySelector(
+        view.container.querySelector(
           '[data-testid="collaboration-issue-comment"]',
         ) as HTMLTextAreaElement
       ).value,
@@ -925,7 +882,7 @@ describe("IssueActivityPanel", () => {
 
     change("collaboration-issue-comment", submittedComment.body);
     act(() => {
-      container
+      view.container
         .querySelector<HTMLButtonElement>(
           '[data-testid="collaboration-issue-comment-submit"]',
         )
@@ -969,18 +926,18 @@ describe("IssueActivityPanel", () => {
     expect(onCommentsChange).toHaveBeenCalledWith([comment]);
     expect(
       (
-        container.querySelector(
+        view.container.querySelector(
           '[data-testid="collaboration-issue-comment"]',
         ) as HTMLTextAreaElement
       ).value,
     ).toBe("");
     expect(
-      container.querySelector(
+      view.container.querySelector(
         '[data-testid="collaboration-issue-assignment-preview"]',
       ),
     ).toBeNull();
     expect(
-      container
+      view.container
         .querySelector('[data-testid="collaboration-issue-comment-submit"]')
         ?.getAttribute("aria-label"),
     ).toBe("发送消息");
@@ -1013,7 +970,7 @@ describe("IssueActivityPanel", () => {
           : {}),
       } satisfies CollaborationAssignment;
       render(issue, { assignments: [assignment] });
-      const activity = container.querySelector(
+      const activity = view.container.querySelector(
         '[data-testid="collaboration-assignment-source-assignment"]',
       )!;
       expect(activity.textContent).toContain(
@@ -1063,12 +1020,12 @@ describe("IssueActivityPanel", () => {
     change("collaboration-issue-comment", body);
 
     expect(
-      container.querySelector(
+      view.container.querySelector(
         '[data-testid="collaboration-issue-assignment-preview"]',
       ),
     ).toBeNull();
     expect(
-      container
+      view.container
         .querySelector('[data-testid="collaboration-issue-comment-submit"]')
         ?.getAttribute("aria-label"),
     ).toBe("发送消息");
@@ -1155,7 +1112,7 @@ describe("IssueActivityPanel", () => {
       executions: [staleExecution],
     });
 
-    const current = container.querySelector(
+    const current = view.container.querySelector(
       '[data-testid="collaboration-assignment-assignment-1"]',
     );
     expect(current?.textContent).toContain("Codex");
@@ -1212,7 +1169,7 @@ describe("IssueActivityPanel", () => {
       executions: [failedExecution],
     });
 
-    const error = container.querySelector(
+    const error = view.container.querySelector(
       '[data-testid="collaboration-run-error-2"]',
     );
     expect(error?.textContent).toBe(failedExecution.error_message);
@@ -1227,7 +1184,7 @@ describe("IssueActivityPanel", () => {
       ],
     })
     expect(
-      container.querySelector('[data-testid="collaboration-run-error-2"]')
+      view.container.querySelector('[data-testid="collaboration-run-error-2"]')
         ?.textContent,
     ).toContain('在执行设备上')
   });

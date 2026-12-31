@@ -235,44 +235,6 @@ export interface ModelCRD {
   }
 }
 
-export interface ModelListResponse {
-  items: ModelCRD[]
-  total?: number
-}
-
-// Public Model Types
-export interface PublicModelItem {
-  id: number
-  name: string
-  config: {
-    env?: {
-      model?: string
-      model_id?: string
-      api_key?: string
-      base_url?: string
-      custom_headers?: Record<string, string> // Custom HTTP headers to override defaults
-    }
-  }
-  is_active: boolean
-  created_at: string
-  updated_at: string
-}
-
-export interface PublicModelListResponse {
-  total: number
-  items: PublicModelItem[]
-}
-
-// Legacy Model Types (for backward compatibility)
-export interface Model {
-  name: string
-  displayName?: string | null
-}
-
-export interface ModelNamesResponse {
-  data: Model[]
-}
-
 // Unified Model Types (new API with type differentiation)
 export type ModelTypeEnum = 'public' | 'user' | 'group' | 'runtime'
 
@@ -342,21 +304,6 @@ export interface TestConnectionResponse {
   message: string
 }
 
-export interface DecisionModel {
-  id: string
-  displayName: string
-  modelId: string
-  protocol: 'systemone' | 'openai'
-  type: ModelTypeEnum
-  namespace: string
-}
-
-export interface DecisionModelCatalog {
-  protocolVersion: 1
-  defaultModel: string
-  models: DecisionModel[]
-}
-
 // Fetch Available Models Types
 export interface FetchAvailableModelsRequest {
   provider_type: 'openai' | 'anthropic' | 'gemini' | 'custom'
@@ -378,29 +325,8 @@ export interface FetchAvailableModelsResponse {
   message?: string
 }
 
-// Compatible Models Types
-export interface CompatibleModel {
-  name: string
-}
-
-export interface CompatibleModelsResponse {
-  models: CompatibleModel[]
-}
-
-// Model Services
 // Model Services
 export const modelApis = {
-  async getDecisionModels(): Promise<DecisionModelCatalog> {
-    return apiClient.get('/models/decisions')
-  },
-
-  /**
-   * Get model names for a specific shell type (legacy API, use getUnifiedModels for new implementations)
-   */
-  async getModelNames(shellType: string): Promise<ModelNamesResponse> {
-    return apiClient.get(`/models/names?shell_type=${encodeURIComponent(shellType)}`)
-  },
-
   /**
    * Get unified list of all available models (both public and user-defined)
    *
@@ -439,53 +365,6 @@ export const modelApis = {
     const queryString = params.toString()
     const endpoint = `/models/unified${queryString ? `?${queryString}` : ''}`
     return getClientRequestCache(apiClient).get(endpoint, () => apiClient.get(endpoint))
-  },
-
-  /**
-   * Get a specific model by name and optional type
-   *
-   * @param modelName - Model name
-   * @param modelType - Optional model type ('public' or 'user')
-   */
-  async getUnifiedModel(modelName: string, modelType?: ModelTypeEnum): Promise<UnifiedModel> {
-    const params = new URLSearchParams()
-    if (modelType) {
-      params.append('model_type', modelType)
-    }
-    const queryString = params.toString()
-    return apiClient.get(
-      `/models/unified/${encodeURIComponent(modelName)}${queryString ? `?${queryString}` : ''}`
-    )
-  },
-  /**
-   * Get all models as CRD resources (user's own models)
-   * @param scope - Resource scope: 'personal', 'group', or 'all'
-   * @param groupName - Optional group name. Also used as namespace when creating in group scope.
-   */
-  async getAllModels(
-    scope?: 'personal' | 'group' | 'all',
-    groupName?: string
-  ): Promise<ModelListResponse> {
-    const params = new URLSearchParams()
-    if (scope) {
-      params.append('scope', scope)
-    }
-    if (groupName) {
-      params.append('group_name', groupName)
-    }
-    const queryString = params.toString()
-    // Use groupName as namespace when provided, otherwise use 'default'
-    const namespace = groupName || 'default'
-    return apiClient.get(
-      `/v1/namespaces/${encodeURIComponent(namespace)}/models${queryString ? `?${queryString}` : ''}`
-    )
-  },
-
-  /**
-   * Get all public models
-   */
-  async getPublicModels(page: number = 1, limit: number = 100): Promise<PublicModelListResponse> {
-    return apiClient.get(`/models?page=${page}&limit=${limit}`)
   },
 
   /**
@@ -554,13 +433,6 @@ export const modelApis = {
     config: FetchAvailableModelsRequest
   ): Promise<FetchAvailableModelsResponse> {
     return apiClient.post('/models/fetch-available-models', config)
-  },
-
-  /**
-   * Get models compatible with a specific shell type
-   */
-  async getCompatibleModels(shellType: string): Promise<CompatibleModelsResponse> {
-    return apiClient.get(`/models/compatible?shell_type=${encodeURIComponent(shellType)}`)
   },
 
   /**

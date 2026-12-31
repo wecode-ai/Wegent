@@ -15,12 +15,12 @@ import {
   type LocalHarnessPreference,
 } from '@/lib/local-harness'
 
-function createLocalHarnessResource(executableOverridesKey: string) {
+function createLocalHarnessResource(scope: string, executableOverridesKey: string) {
   const executableOverrides: Partial<Record<LocalHarnessId, string | null>> =
     JSON.parse(executableOverridesKey)
   let previous: LocalHarnessDescriptor[] = []
   return createAsyncResource(
-    executableOverridesKey,
+    `${scope}/${executableOverridesKey}`,
     createInstallationCheck(async () => {
       const paths = await listLocalHarnesses(executableOverrides, { pathsOnly: true })
       // Keep the conversation tool index stable when the fixed terminal list is unchanged.
@@ -42,11 +42,21 @@ function createLocalHarnessResource(executableOverridesKey: string) {
   )
 }
 
-export function useLocalHarnessCatalog(
-  enabled: boolean,
-  preferences: LocalHarnessPreference[],
+const EMPTY_HARNESSES: LocalHarnessDescriptor[] = []
+
+export function useLocalHarnessCatalog({
+  enabled,
+  preferences,
+  detect,
+  ownershipKey,
+  deviceId,
+}: {
+  enabled: boolean
+  preferences: LocalHarnessPreference[]
   detect: boolean
-) {
+  ownershipKey: string
+  deviceId: string | null | undefined
+}) {
   // Keep the probe identity across picker visibility and unrelated preference changes.
   const executableOverridesKey = useMemo(
     () =>
@@ -63,19 +73,21 @@ export function useLocalHarnessCatalog(
   )
   const available = detect && enabledLocalHarnesses.length > 0 && isLocalHarnessAvailable()
   const resource = useMemo(
-    () => createLocalHarnessResource(executableOverridesKey),
-    [executableOverridesKey]
+    () => createLocalHarnessResource(`${ownershipKey}/${deviceId ?? ''}`, executableOverridesKey),
+    [ownershipKey, deviceId, executableOverridesKey]
   )
+  // Opening controls the subscription. Keep the scoped result stable while the picker is closed.
+  const getSnapshot = enabledLocalHarnesses.length ? resource.getSnapshot : getIdleResourceSnapshot
   const snapshot = useSyncExternalStore(
     available ? resource.subscribe : subscribeIdleResource,
-    available ? resource.getSnapshot : getIdleResourceSnapshot,
-    available ? resource.getSnapshot : getIdleResourceSnapshot
+    getSnapshot,
+    getSnapshot
   )
   return {
     enabledLocalHarnesses,
-    localHarnesses: snapshot.data ?? [],
+    localHarnesses: snapshot.data ?? EMPTY_HARNESSES,
     localHarnessesLoading: available && !snapshot.settled,
-    localHarnessDetectionFailed: snapshot.status === 'error',
+    localHarnessDetectionFailed: available && snapshot.status === 'error',
     // The first open subscribes and loads automatically. A selected CLI keeps this subscription.
     refreshLocalHarnesses: available ? resource.reload : undefined,
   }

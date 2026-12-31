@@ -45,6 +45,7 @@ it('keeps use and maintenance separate from owner and project privileges', () =>
   expect(marketPermissions({ ...shared, canMaintain: true }, 7)).toMatchObject({
     delegate: true,
     manage: true,
+    assistantSource: undefined,
     remove: false,
     invite: false,
   })
@@ -62,6 +63,8 @@ it('restricts independent delegation to selectable personal cloud Teams without 
   expect(marketPermissions({ ...personal, shared: true }, 7).delegate).toBe(false)
   expect(marketPermissions({ ...personal, status: 'unavailable' }, 7).delegate).toBe(false)
   expect(marketPermissions(local, 7)).toMatchObject({ delegate: false, invite: true })
+  expect(marketPermissions(local, 7).assistantSource).toEqual({ id: local.id, local: true })
+  expect(marketPermissions(personal, 7).assistantSource).toEqual({ id: '12', local: false })
 })
 
 it('ranks the full discovery category before previewing, preserving ties and management order', () => {

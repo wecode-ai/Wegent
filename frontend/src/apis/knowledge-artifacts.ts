@@ -16,9 +16,6 @@ export const knowledgeArtifactApi = {
   list: (knowledgeBaseId: number) =>
     client.get<KnowledgeArtifactListResponse>(artifactPath(knowledgeBaseId)),
 
-  get: (knowledgeBaseId: number, artifactId: string) =>
-    client.get<KnowledgeArtifact>(artifactPath(knowledgeBaseId, artifactId)),
-
   create: (knowledgeBaseId: number, request: KnowledgeArtifactCreate) =>
     client.post<KnowledgeArtifact>(artifactPath(knowledgeBaseId), request),
 

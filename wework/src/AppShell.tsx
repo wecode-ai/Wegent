@@ -18,6 +18,7 @@ import {
 import { RuntimeTaskCloseGuard } from '@/features/workbench/RuntimeTaskCloseGuard'
 import { getWorkbenchBackground, useOptionalAppearance } from '@/features/appearance'
 import { ChromeTitlebar } from '@/components/topnav/ChromeTitlebar'
+import { WorkbenchStatusLayout } from '@/components/layout/WorkbenchStatusBar'
 import { useChromeTabs } from '@/components/topnav/useChromeTabs'
 import {
   getDesktopWindowLabel,
@@ -157,7 +158,6 @@ function AppShellContent() {
   ])
   const cloudApiBaseUrl = cloudConnection.apiBaseUrl
   const cloudToken = cloudConnection.token
-  const titlebarOverlaysContent = false
   const showChromeTitlebar = (isDesktop || isElectron) && !isPopoutWindow
   const isIsolatedSurface = isolatedWindow || deviceSurfaceExtension.isIsolatedSurface(path, search)
   const workspaceTabStorageScope = useMemo(
@@ -439,10 +439,11 @@ function AppShellContent() {
       >
         <RuntimeInteractionsProvider accountKey={ownershipKey}>
           <WorkspaceAssignmentProvider enabled={showChromeTitlebar}>
-            <div
-              data-testid="app-shell"
+            <WorkbenchStatusLayout
+              enabled={showChromeTitlebar}
+              ready={workbenchStartupReady}
               className={cn(
-                'workspace-shell',
+                'workspace-shell flex flex-col',
                 isDesktop ? 'fixed inset-0' : 'h-dvh',
                 isPopoutWindow
                   ? 'overflow-visible bg-transparent'
@@ -450,8 +451,7 @@ function AppShellContent() {
                     ? 'overflow-hidden bg-[rgb(var(--color-titlebar))]'
                     : hasWorkbenchBackground
                       ? 'overflow-hidden bg-transparent'
-                      : 'overflow-hidden bg-surface',
-                titlebarOverlaysContent ? 'relative' : 'flex flex-col'
+                      : 'overflow-hidden bg-surface'
               )}
             >
               {showChromeTitlebar ? (
@@ -471,9 +471,8 @@ function AppShellContent() {
               <div
                 data-testid="app-route-host"
                 className={cn(
-                  'workspace-route-host relative min-h-0',
-                  isPopoutWindow ? 'overflow-visible' : 'overflow-hidden',
-                  titlebarOverlaysContent ? 'h-full' : 'flex-1'
+                  'workspace-route-host relative min-h-0 flex-1',
+                  isPopoutWindow ? 'overflow-visible' : 'overflow-hidden'
                 )}
               >
                 <span aria-hidden="true" className="workspace-view-indicator" />
@@ -488,7 +487,7 @@ function AppShellContent() {
                 <BrowserAgentApprovalNotice />
               )}
               {isElectron && !isPopoutWindow && !isWorkspaceWindow && <PluginPythonRuntimeNotice />}
-            </div>
+            </WorkbenchStatusLayout>
           </WorkspaceAssignmentProvider>
         </RuntimeInteractionsProvider>
       </WorkspaceTabsProvider>

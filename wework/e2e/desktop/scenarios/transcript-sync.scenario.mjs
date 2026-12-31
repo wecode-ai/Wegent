@@ -122,7 +122,7 @@ async function selectHandoffTool(control, providerId) {
   )
   await control.command('clickWhenEnabled', trigger)
   await control.command('clickWhenEnabled', tool)
-  await control.command('waitFor', `${tool}[data-checked]`, { visible: true })
+  await control.command('waitFor', `${tool}[aria-pressed="true"]`, { visible: true })
   await control.command('setExpanded', trigger, { value: 'false', visible: true })
   await control.command('waitFor', selector('model-selector-menu'), { visible: false })
   if (providerId) {

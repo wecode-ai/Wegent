@@ -36,13 +36,15 @@ export function ProjectChatComposerSurface({
   embeddedInForm?: boolean
 }) {
   const formRef = useRef<HTMLElement>(null)
-  const [shortComposerExpanded, setShortComposerExpanded] = useState(false)
+  // Clicks keep portalled menus open. CSS tracks transient focus, which a
+  // reparented pane can lose without dispatching a React blur event.
+  const [expandedByClick, setExpandedByClick] = useState(false)
   useWindowEvent(
     'click',
     event => {
-      if (!formRef.current?.contains(event.target as Node)) setShortComposerExpanded(false)
+      if (!formRef.current?.contains(event.target as Node)) setExpandedByClick(false)
     },
-    { enabled: shortComposerExpanded, capture: true }
+    { enabled: expandedByClick, capture: true }
   )
   const surfaceClassName = cn(
     'relative z-10 flex w-full flex-col bg-background transition-colors',
@@ -67,18 +69,14 @@ export function ProjectChatComposerSurface({
     </>
   )
   const expandOnClick = (event: React.MouseEvent<HTMLElement>) => {
-    setShortComposerExpanded(true)
+    setExpandedByClick(true)
     formProps.onClickCapture?.(event as never)
-  }
-  const expandOnFocus = (event: React.FocusEvent<HTMLElement>) => {
-    setShortComposerExpanded(true)
-    formProps.onFocusCapture?.(event as never)
   }
   const commonDataProps = {
     'data-testid': 'project-chat-composer-form',
     'data-composer-menu-anchor': presentation === 'chat' ? '' : undefined,
     'data-short-collapse': presentation === 'chat' && canCollapseInShortPane ? 'true' : undefined,
-    'data-short-expanded': shortComposerExpanded ? 'true' : 'false',
+    'data-short-expanded': expandedByClick ? 'true' : 'false',
   }
   return (
     <div
@@ -102,7 +100,7 @@ export function ProjectChatComposerSurface({
           onDragLeave={formProps.onDragLeave as never}
           onDrop={formProps.onDrop as never}
           onClickCapture={expandOnClick}
-          onFocusCapture={expandOnFocus}
+          onFocusCapture={formProps.onFocusCapture as never}
           ref={node => {
             formRef.current = node
           }}
@@ -115,7 +113,6 @@ export function ProjectChatComposerSurface({
         <form
           {...formProps}
           onClickCapture={expandOnClick}
-          onFocusCapture={expandOnFocus}
           ref={node => {
             formRef.current = node
           }}

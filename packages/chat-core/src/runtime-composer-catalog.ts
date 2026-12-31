@@ -18,6 +18,8 @@ export interface LocalDeviceApp {
   id: string
   name: string
   pluginKey?: string | null
+  /** Installed package identity for an app that keeps its own invocation address. */
+  pluginUri?: string
   description?: string | null
   logoUrl?: string | null
   logoUrlDark?: string | null

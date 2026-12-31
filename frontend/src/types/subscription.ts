@@ -298,11 +298,6 @@ export interface InviteUserRequest {
   email?: string
 }
 
-// Invite namespace request
-export interface InviteNamespaceRequest {
-  namespace_id: number
-}
-
 // Subscription invitation response
 export interface SubscriptionInvitationResponse {
   id: number
@@ -404,12 +399,6 @@ export interface RentalSubscriptionResponse {
 export interface RentalSubscriptionsListResponse {
   total: number
   items: RentalSubscriptionResponse[]
-}
-
-// Rental count response
-export interface RentalCountResponse {
-  subscription_id: number
-  rental_count: number
 }
 
 // ========== Notification Level Types ==========

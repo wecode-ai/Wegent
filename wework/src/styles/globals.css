@@ -310,6 +310,46 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   margin: 0 var(--app-view-inline-inset) var(--app-view-block-end-inset);
 }
 
+/* Fixed panels bypass the route's flex layout. Keep them clear of the status bar. */
+.workspace-shell[data-status-bar] {
+  --workbench-status-height: 2.75rem;
+
+  @screen md {
+    --workbench-status-height: 1.5rem;
+  }
+}
+
+.workbench-status-bar {
+  height: var(--workbench-status-height);
+}
+
+.workbench-quota {
+  container: workbench-quota / inline-size;
+}
+
+/* Fit whole readings in the space left by account, device and notification actions. */
+@container workbench-quota (min-width: 12rem) {
+  .workbench-quota-fallback {
+    display: none;
+  }
+}
+
+@container workbench-quota (width < 12rem) {
+  .workbench-quota-readings {
+    display: none;
+  }
+}
+
+@container workbench-quota (width < 36rem) {
+  .workbench-quota-meter {
+    display: none;
+  }
+}
+
+.workbench-bottom-overlay {
+  margin-bottom: var(--workbench-status-height, 0px);
+}
+
 .plugin-creator-context {
   color: color-mix(in srgb, rgb(var(--color-focus)) 80%, rgb(var(--color-text-primary)) 20%);
 }
@@ -2654,9 +2694,12 @@ button.plugin-market-card-menu:active {
   }
 }
 
+.workspace-shell {
+  --workspace-corner-radius: 12px;
+}
+
 /* Extend the rail color behind the rounded corner without moving the divider. */
 .workspace-rail-surface {
-  --workspace-corner-radius: 12px;
   box-shadow: var(--workspace-corner-radius) 0 rgb(var(--color-sidebar));
 }
 
@@ -2677,6 +2720,13 @@ button.plugin-market-card-menu:active {
   :is(.desktop-workbench-frame, .web-workbench-main) {
   border-radius: 0;
   box-shadow: -0.5px 0 rgb(var(--color-text-primary) / 8%);
+}
+
+.workspace-shell[data-status-bar]
+  > .workspace-split-header:has(> .workspace-rail-header:not([data-sidebar-collapsed]))
+  ~ .workspace-route-host
+  :is(.desktop-workbench-frame, .web-workbench-main) {
+  border-bottom-left-radius: var(--workspace-corner-radius);
 }
 
 /* The text travels within its native scroll range so manual input can take over anywhere. */

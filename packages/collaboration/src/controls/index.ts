@@ -16,6 +16,9 @@ export {
   type SearchableSelectProps,
 } from './SearchableSelect'
 
+export { ModelSelectorDesktopSources } from './ModelSelectorDesktopSources'
+export { useChoiceSearch } from './choiceSearch'
+
 export { SelectField, type SelectFieldOption, type SelectFieldProps } from './SelectField'
 
 export { SectionTitle, SettingsGroup, SettingsRow } from './SettingsLayout'

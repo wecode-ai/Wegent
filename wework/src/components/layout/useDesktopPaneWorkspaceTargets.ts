@@ -1,10 +1,8 @@
 import { useMemo } from 'react'
-import { getActiveWorkbenchDeviceId } from '@/lib/workbench-device'
 import { resolveProjectRuntimeWorkspaceTargets } from '@/lib/workspace-target'
 import { isRemoteTaskDevice } from '@/lib/device-capabilities'
 import type { WorkspaceFileOpenRequest, WorkspaceTarget } from '@/types/workspace-files'
 import { getWeworkDevInstanceInfo } from '@/lib/wework-dev-instance'
-import { type WorkbenchPaneIdentity } from './workbenchPaneIdentity'
 import { type WorkspacePanelRenderContext } from './desktopWorkbenchPaneTypes'
 import { useWorkbenchPaneEnvironment } from './useWorkbenchPaneEnvironment'
 import type { RuntimeTaskAddress } from '@/types/api'
@@ -18,7 +16,7 @@ interface Input {
   state: WorkbenchPaneContextValue['state']
   services: WorkbenchServices
   currentRuntimeTask: RuntimeTaskAddress | null
-  currentProject: WorkbenchPaneIdentity['currentProject']
+  activeDeviceId: string | undefined
   runtimeWork: WorkbenchPaneContextValue['state']['runtimeWork']
   currentRuntimeConversationSource: RuntimeTaskAddress | null
   workbenchTitle: string | null
@@ -37,7 +35,7 @@ export function useDesktopPaneWorkspaceTargets({
   state,
   services,
   currentRuntimeTask,
-  currentProject,
+  activeDeviceId,
   runtimeWork,
   currentRuntimeConversationSource,
   workbenchTitle,
@@ -51,25 +49,6 @@ export function useDesktopPaneWorkspaceTargets({
   bottomPanelContexts,
   openFileRequest,
 }: Input) {
-  const activeDeviceId =
-    currentRuntimeTask?.deviceId ??
-    getActiveWorkbenchDeviceId({
-      currentProject,
-      standaloneDeviceId: paneProjectWork.currentStandaloneDeviceId,
-    })
-  const soleActiveDeviceWorkspacePath = useMemo(() => {
-    if (!runtimeWork || !activeDeviceId) return null
-    const workspaces = [
-      ...runtimeWork.chats,
-      ...runtimeWork.projects.flatMap(project => project.deviceWorkspaces),
-    ]
-    const matches = workspaces.filter(workspace => workspace.deviceId === activeDeviceId)
-    return matches.length === 1
-      ? matches[0].workspacePath
-      : workspaces.length === 1
-        ? workspaces[0].workspacePath
-        : null
-  }, [activeDeviceId, runtimeWork])
   const standaloneRootWorkspaceTarget = useMemo(
     () =>
       !workspaceProject && !workspaceTarget && activeDeviceId
@@ -104,6 +83,23 @@ export function useDesktopPaneWorkspaceTargets({
   }, [effectiveWorkspaceTarget, projectFileWorkspaceTargets])
   const soleProjectWorkspaceTarget =
     projectFileWorkspaceTargets.length === 1 ? projectFileWorkspaceTargets[0] : null
+  const fallbackDeviceId =
+    workspaceTarget || state.standaloneWorkspacePath || soleProjectWorkspaceTarget
+      ? undefined
+      : activeDeviceId
+  const soleActiveDeviceWorkspacePath = useMemo(() => {
+    if (!runtimeWork || !fallbackDeviceId) return null
+    const workspaces = [
+      ...runtimeWork.chats,
+      ...runtimeWork.projects.flatMap(project => project.deviceWorkspaces),
+    ]
+    const matches = workspaces.filter(workspace => workspace.deviceId === fallbackDeviceId)
+    return matches.length === 1
+      ? matches[0].workspacePath
+      : workspaces.length === 1
+        ? workspaces[0].workspacePath
+        : null
+  }, [fallbackDeviceId, runtimeWork])
   const composerWorkspaceTarget = useMemo(() => {
     if (workspaceTarget) return workspaceTarget
     if (activeDeviceId && state.standaloneWorkspacePath) {

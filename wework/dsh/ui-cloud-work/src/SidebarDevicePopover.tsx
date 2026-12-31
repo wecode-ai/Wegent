@@ -1,8 +1,9 @@
 import { Popover, PopoverContent, PopoverTrigger } from '@wegent/collaboration/controls/Popover'
 import { controlMenuOption, controlPopup } from '@wegent/collaboration/controls/recipes'
 import { Button } from '@wegent/collaboration/markdown/Button'
-import { Cloud, Plus } from 'lucide-react'
-import { useRef, useState, type ReactNode } from 'react'
+import { ChevronRight, Cloud, MonitorSmartphone, Plus } from 'lucide-react'
+import { useState, type ReactNode } from 'react'
+import { STATUS_BAR_TEXT_BUTTON_CLASS } from '@/components/layout/paneHeaderStyles'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 import { useTranslation } from '@/hooks/useTranslation'
 import { isDeviceRunningTask } from '@/lib/device-capabilities'
@@ -138,6 +139,7 @@ function DeviceList({
 export function SidebarDevicePopover({
   devices,
   count,
+  statusBarCount,
   cloudWorkStatus,
   onAddDevice,
   onOpenCloudWork,
@@ -145,6 +147,7 @@ export function SidebarDevicePopover({
 }: {
   devices: DeviceInfo[]
   count: number
+  statusBarCount?: number
   cloudWorkStatus?: CloudWorkStatus
   onAddDevice: () => void
   onOpenCloudWork: () => void
@@ -153,71 +156,80 @@ export function SidebarDevicePopover({
   const { t } = useTranslation('common')
   const cloud = useOptionalCloudConnection()
   const [open, setOpen] = useState(false)
-  const trigger = useRef<HTMLButtonElement>(null)
-  const [anchor, setAnchor] = useState<HTMLElement | null>(null)
-  // The account sits inside the 4px rail gutters. Anchor to its full width so
-  // the list follows sidebar resizes independently of the online count.
-  const toggle = (next: boolean) => {
-    if (next)
-      setAnchor(
-        trigger.current?.closest<HTMLElement>('[data-testid="desktop-sidebar-account"]') ?? null
-      )
-    setOpen(next)
-  }
   const label = t('workbench.sidebar_devices_online', { count })
-  const unavailable =
-    cloud.status === 'expired' ||
-    cloud.status === 'error' ||
-    (cloud.isConnected && cloudWorkStatus?.availability === 'unavailable')
+  const inMenu = statusBarCount === undefined
+  const inventory = cloudWorkStatus?.deviceInventory
+  const syncing = inventory === 'syncing'
+  const syncFailed = inventory === 'unavailable'
+  const statusLabel = inMenu
+    ? label
+    : t('workbench.sidebar_other_devices_online', { count: statusBarCount })
+  const title = inMenu
+    ? label
+    : syncFailed
+      ? statusLabel + ' · ' + t('workbench.sidebar_devices_sync_failed')
+      : syncing
+        ? statusLabel + ' · ' + t('workbench.cloud_work_syncing')
+        : statusLabel
   const openDevice = (device: DeviceInfo) => {
     setOpen(false)
     requestCloudDevice(cloud.serviceKey, device)
     onOpenCloudWork()
   }
-  const syncing = cloud.isConnected && cloudWorkStatus?.availability === 'syncing'
-  const title = unavailable
-    ? label + ' · ' + t('workbench.cloud_work_error_title')
-    : syncing
-      ? label + ' · ' + t('workbench.cloud_work_syncing')
-      : label
   return (
-    <Popover modal="trap-focus" open={open} onOpenChange={toggle}>
+    <Popover modal="trap-focus" open={open} onOpenChange={setOpen}>
       <PopoverTrigger
         render={
           <Button
             type="button"
             variant="unstyled"
-            ref={trigger}
             data-testid="sidebar-devices-button"
-            className="flex h-11 min-w-11 items-center justify-center gap-1 rounded-lg px-1 text-sm tabular-nums text-text-secondary hover:bg-sidebar-hover hover:text-text-primary aria-expanded:bg-sidebar-hover keyboard:focus-visible:ring-1 keyboard:focus-visible:ring-focus md:h-8 md:min-w-8 md:px-1.5"
+            className={
+              inMenu
+                ? 'flex min-h-11 w-full items-center gap-2 rounded-lg px-2 text-left text-sm text-text-primary hover:bg-muted aria-expanded:bg-muted md:min-h-8'
+                : cn(STATUS_BAR_TEXT_BUTTON_CLASS, 'tabular-nums')
+            }
             aria-label={title}
-            tooltip={open ? undefined : title}
+            tooltip={open || inMenu ? undefined : title}
           />
         }
       >
-        <Cloud
-          aria-hidden="true"
-          className={cn(
-            'size-4',
-            unavailable && 'text-destructive',
-            syncing && 'motion-safe:animate-pulse'
-          )}
-        />
-        {count}
+        {inMenu ? (
+          <>
+            <MonitorSmartphone aria-hidden="true" className="size-4 shrink-0 text-text-secondary" />
+            <span className="min-w-0 flex-1 truncate">{label}</span>
+            <ChevronRight className="size-4 shrink-0 text-text-secondary" aria-hidden="true" />
+          </>
+        ) : (
+          <>
+            <Cloud
+              aria-hidden="true"
+              className={cn(
+                'size-4 shrink-0',
+                syncFailed && 'text-destructive',
+                syncing && 'motion-safe:animate-pulse'
+              )}
+            />
+            <span className="leading-4">{statusBarCount}</span>
+          </>
+        )}
       </PopoverTrigger>
       <PopoverContent
-        side="top"
-        anchor={anchor}
-        align="start"
-        alignOffset={5}
-        sideOffset={2}
+        side={inMenu ? 'right' : 'top'}
+        align={inMenu ? 'end' : 'start'}
+        sideOffset={8}
         aria-label={label}
         data-testid="sidebar-devices-popover"
-        className={cn(controlPopup, 'w-[min(292px,calc((var(--anchor-width)_+_8px)*0.94))] p-2')}
+        className={cn(controlPopup, 'w-72 p-2')}
       >
         <h2 className="px-[9px] pb-1.5 pt-[9px] text-xs font-medium text-text-secondary">
           {label}
         </h2>
+        {syncFailed && (
+          <p className="px-2 pb-1.5 text-xs text-destructive">
+            {t('workbench.sidebar_devices_sync_failed')}
+          </p>
+        )}
         {open && (
           <DeviceList
             devices={devices}

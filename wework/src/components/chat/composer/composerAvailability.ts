@@ -44,7 +44,6 @@ export function createComposerAvailability() {
     editor: createAvailability<'ordinary' | 'specialized' | 'permission' | 'configured'>(),
     canSend: createAvailability<boolean>(),
     models: createAvailability<() => void>(),
-    tools: createAvailability<() => void>(),
     projects: createAvailability<(anchor: HTMLButtonElement) => void>(),
   }
 }

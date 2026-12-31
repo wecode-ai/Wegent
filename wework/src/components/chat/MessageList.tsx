@@ -7,7 +7,7 @@ import {
   useDesktopConversationPresentation,
   type DesktopConversationPresentationProp,
 } from './useDesktopConversationPresentation'
-export { AssistantMessage } from './AssistantMessage'
+
 export function MessageList({
   imageTarget,
   ...props

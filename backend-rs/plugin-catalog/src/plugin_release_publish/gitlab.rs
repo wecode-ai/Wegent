@@ -105,6 +105,31 @@ impl GitlabConfig {
     }
 }
 
+pub(crate) async fn close_merge_request(iid: i64) -> Result<(), ProvenanceFailure> {
+    let config = GitlabConfig::from_settings();
+    config.ensure_configured()?;
+    let url = format!("{}/merge_requests/{iid}", config.project_api());
+    let failed = || ProvenanceFailure::gitlab("Unable to close the publication merge request");
+    let response = brz_http::Client::new()
+        .put(&url)
+        .map_err(|_| failed())?
+        .header("PRIVATE-TOKEN", config.token.as_str())
+        .header("Accept", "application/json")
+        .json(&serde_json::json!({"state_event":"close"}))
+        .timeout(config.timeout)
+        .send()
+        .await
+        .map_err(|_| failed())?;
+    if !response.status().is_success() {
+        return Err(failed());
+    }
+    response
+        .json::<serde::de::IgnoredAny>()
+        .await
+        .map_err(|_| failed())?;
+    Ok(())
+}
+
 /// `verify_release_provenance`.
 pub(crate) async fn verify_release_provenance(
     provenance: ReleaseProvenance<'_>,

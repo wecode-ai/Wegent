@@ -291,6 +291,7 @@ export interface RuntimeProviderAuthStatus {
   runtime: RuntimeProviderId
   targetPath: string
   exists: boolean
+  quota: RuntimeUsageAvailability
   updatedAt: string | null
   sha256: string | null
   catalogScope: string | null
@@ -303,7 +304,10 @@ export interface RuntimeProviderAuthService {
   listAccounts(request?: LocalExecutorRequest): Promise<RuntimeProviderAccounts>
   switchAccount(accountId: string, request?: LocalExecutorRequest): Promise<RuntimeProviderAccounts>
   cancelLogin(loginId: string, request?: LocalExecutorRequest): Promise<void>
-  getAuthStatus(options?: { startRuntime?: boolean }): Promise<RuntimeProviderAuthStatus>
+  getAuthStatus(options?: {
+    startRuntime?: boolean
+    request?: LocalExecutorRequest
+  }): Promise<RuntimeProviderAuthStatus>
   notifyCatalogScopeChanged(): void
 }
 
@@ -405,8 +409,10 @@ export interface RuntimeUsageAvailability {
 }
 
 export interface RuntimeProviderUsageService {
+  /** Explicit refresh can join a passive read to apply provider-side changes. */
+  readonly promotePendingRead?: boolean
   getUsageAvailability?(): Promise<RuntimeUsageAvailability>
-  getUsageDisplay(): Promise<RuntimeUsageDisplay>
+  getUsageDisplay(options: { readOnly: boolean }): Promise<RuntimeUsageDisplay>
   getEmptyUsageDisplay(): RuntimeUsageDisplay
   formatUsageResetTime(resetsAt: number | null, now?: Date, locale?: string): string | null
 }

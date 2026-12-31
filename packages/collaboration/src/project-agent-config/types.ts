@@ -16,7 +16,14 @@ export interface WorkingMethodsReview {
   preview?: { name: string; responsibility: string }[]
 }
 
+export interface AgentTemplateSource {
+  id: string
+  projectId?: string
+  local?: boolean
+}
+
 export interface ProjectAgentConfigurationHost {
+  copyToAssistant?(source: AgentTemplateSource): void
   reviewWorkingMethods?(agent?: WorkingMethodsReview['agent'], preview?: WorkingMethodsReview['preview']): void
   subscribeWorkingMethods?(refresh: () => void): () => void
   renderPersonalTeamAdoption?(props: {

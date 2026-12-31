@@ -10,7 +10,19 @@ sidebar_position: 19
 
 ## Run multiple models in split view
 
-In a new regular Codex task in Wework desktop with another compatible model available, select the primary model in the composer’s model picker, then choose **Select multiple models** in the same menu and check additional available Codex models. Use **Primary model settings** in the menu to change the primary model or its reasoning effort while keeping the other selections. The picker shows how many models are selected. Sending gives each model the same first message and attachments, opens a separate task per model, and places them side by side. You can select up to four models, including the primary model. With four models, the panes open in a 2×2 grid with the primary model in the upper left. Each task pane shows its model in the title bar. Follow up in any pane, or use the sidebar to select or archive grouped tasks individually.
+New regular tasks on desktop send to one model by default. To compare responses, send the same message to several models from one execution tool or to different tools such as Codex and Claude Code. Existing conversations and goal tasks do not show this action. Tools that only offer a native CLI without selectable conversation models cannot participate.
+
+1. Choose **Tasks → New task**. Open the model picker at the bottom right of the composer. In a wide window, click the primary model under the execution tool you want. In a narrow window, choose the tool first, then the model.
+2. Reopen the picker and hover over the icon to the right of **All tools** in the left pane. When you see **Multi-select**, click the icon to open the **Parallel tasks** list and see each task’s tool and model.
+3. Click **Add task**. In a wide window, scroll to any tool in the list and click a model. In a narrow window, choose the tool first, then the model. Repeat for up to four tasks in total, including the primary task.
+4. Click a task you added and choose a replacement model as in step 3. You can also remove that task. Click the row marked **Primary** to change the primary model or its reasoning effort. Replace or remove any unavailable entries before sending.
+5. Check that the selected tools support the current permissions, then send. Wework never raises permissions automatically. Each row creates a separate task with the same first message and attachments. Four tasks open in a 2×2 grid with the primary task in the upper left.
+
+Switching tools preserves the draft's permissions. Claude Code requires **Full access**. For a read-only or workspace-only draft, choose a tool that supports that restriction or explicitly switch to full access if you need it. Claude Code asks you to confirm risky commands when the draft requests AI review. It keeps **Run risky commands automatically** if you explicitly selected it.
+
+To send only to the primary model, click **Switch to single task**. Wework keeps your list. In a new task on the same account and device, click the **Multi-select** icon to restore your last list.
+
+Each task pane shows its model in the title bar. Follow up in any pane, or use the sidebar to select or archive grouped tasks individually.
 
 Each task uses the selected execution target and workspace mode. Tasks in a shared directory use the same directory. In new-worktree mode, each task gets its own worktree.
 
@@ -18,7 +30,7 @@ Each task uses the selected execution target and workspace mode. Tasks in a shar
 
 ## Individual model controls
 
-Open **bottom-left account menu → Settings → Personal → Models**. The task composer model selector chooses a model; it is not the provider configuration form.
+Click the gear on the left of the status bar and choose **Personal → Models** to manage providers and model interfaces. When sending a task, [choose the execution tool, model, and reasoning effort](../tasks.md#task-execution-tool) at the bottom right of the composer.
 
 On a new device, select **Codex subscription → Manage account → Sign in** and complete authorization in your browser.
 
@@ -103,6 +115,6 @@ Reply suggestions are under **Settings → General → AI assistance**. See [Rep
 
 ## Force sync Codex credentials
 
-Connect to the cloud and enable the Codex subscription. Open the lower-left account menu → **Settings → Personal → Models → Codex account → Manage account → Codex auth sync**. Save fresh credentials from a local file or an online device. Under **Target device**, select one trusted online executor and choose **Force sync**. Verify the name, ID and credential digest before choosing **Replace and sync**. Cancel leaves the device unchanged.
+Connect to the cloud and enable the Codex subscription. Click the gear on the left of the status bar and choose **Personal → Models → Codex account → Manage account → Codex auth sync**. Save fresh credentials from a local file or an online device. Under **Target device**, select one trusted online executor and choose **Force sync**. Verify the name, ID and credential digest before choosing **Replace and sync**. Cancel leaves the device unchanged.
 
 Only the selected device receives the replacement. Automatic sync still fills missing files only. The target executor must support force sync. Codex reloads the updated credentials when you retry in the original conversation. A busy device keeps its credentials. Sync again after tasks and background terminals finish. A verified write confirms file integrity only. If token refresh still fails, sign in again on the source device and save fresh credentials.

@@ -78,7 +78,7 @@ export function WeworkDevInstanceBadge() {
     <div
       data-testid="wework-dev-instance-badge"
       style={position}
-      className="group pointer-events-auto fixed bottom-3 right-3 z-critical max-w-[min(460px,calc(100vw-1.5rem))]"
+      className="workbench-bottom-overlay group pointer-events-auto fixed bottom-3 right-3 z-critical max-w-[min(460px,calc(100vw-1.5rem))]"
     >
       <ControlButton
         variant="unstyled"

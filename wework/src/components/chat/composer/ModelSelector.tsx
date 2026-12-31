@@ -1,4 +1,5 @@
 import { recordComponentRenderDiagnostic } from '@wegent/collaboration/conversation/conversationDiagnostics'
+import { WorkbenchModelDirectory } from '@/components/layout/WorkbenchModelDirectory'
 import {
   HandoffModelOptions,
   WorkbenchHarnessSelector,
@@ -93,6 +94,12 @@ export const ModelSelector = memo(function ModelSelector({
   const toolMenu = workbenchPicker?.toolMenu
   const harness = workbenchPicker?.harness
   const native = workbenchPicker?.nativeCliSession
+  const needsTool = toolMenu?.requiresSelection
+  const parallelTasks = workbenchPicker?.parallelTasks
+  const providerCount =
+    parallelTasks && parallelTasks.items.length > 1
+      ? new Set(parallelTasks.items.map(item => item.toolId)).size
+      : 0
   const customState = harness ? (
     (close: () => void) => <HandoffModelOptions {...harness} close={close} />
   ) : native ? (
@@ -115,28 +122,49 @@ export const ModelSelector = memo(function ModelSelector({
     <SharedModelSelector
       {...props}
       openSignal={request ? (props.openSignal ?? 0) + request.signal : props.openSignal}
-      {...(harness || native
+      parallelSelection={parallelTasks}
+      {...(harness || native || needsTool
         ? {
             models: EMPTY_MODELS,
             selectedModel: null,
+            parallelSelection: undefined,
             buttonTestId: harness ? 'workbench-harness-model-selector' : props.buttonTestId,
-            emptyTriggerLabel: harness?.selectedModel
-              ? getModelUiMetadata(harness.selectedModel.model).modelLabel
-              : t(
-                  harness?.selectionUnavailable
-                    ? 'workbench.harness_model_required'
-                    : 'workbench.harness_model_unspecified'
-                ),
+            emptyTriggerLabel: needsTool
+              ? t('workbench.tool_choose')
+              : harness?.selectedModel
+                ? getModelUiMetadata(harness.selectedModel.model).modelLabel
+                : t(
+                    harness?.selectionUnavailable
+                      ? 'workbench.harness_model_required'
+                      : 'workbench.harness_model_unspecified'
+                  ),
           }
         : {})}
-      preferredMenuWidth={toolMenu ? 360 : undefined}
+      preferredMenuWidth={toolMenu ? 554 : undefined}
+      renderDesktopChoices={
+        toolMenu?.onChooseToolModel
+          ? choices => <WorkbenchModelDirectory>{choices}</WorkbenchModelDirectory>
+          : undefined
+      }
       closeOnModelSelect={Boolean(toolMenu)}
       showModelNameOnly={showModelNameOnly}
-      executionToolLabel={toolMenu?.conversationToolLabel}
+      executionToolLabel={
+        providerCount > 1
+          ? t('workbench.parallel_tool_count', { count: providerCount })
+          : toolMenu?.conversationToolLabel
+      }
       renderMenu={
         toolMenu
-          ? (close, models) => (
-              <WorkbenchHarnessSelector {...toolMenu} closeParent={close} mobile={isMobile}>
+          ? (close, models, navigation) => (
+              <WorkbenchHarnessSelector
+                key={JSON.stringify([toolMenu.scopeKey, toolMenu.ownershipKey, toolMenu.deviceId])}
+                {...toolMenu}
+                requestBoundSelection={props.onSelectModelAndOptions}
+                closeParent={close}
+                mobile={isMobile}
+                parallelTasks={navigation?.showPrimarySettings ? parallelTasks : undefined}
+                {...navigation}
+              >
                 {models}
               </WorkbenchHarnessSelector>
             )

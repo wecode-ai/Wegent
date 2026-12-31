@@ -444,10 +444,6 @@ export const userApis = {
     return apiClient.get(`/users/by-ids?${params.toString()}`)
   },
 
-  async getMcpProviderServices(providerId: string): Promise<McpProviderServiceConfig[]> {
-    return apiClient.get(`/users/me/mcps/providers/${encodeURIComponent(providerId)}/services`)
-  },
-
   async getMcpAuthorizationTarget(
     providerId: string,
     serviceId: string
@@ -500,12 +496,6 @@ export const userApis = {
     const params = new URLSearchParams({ poll_token: session.poll_token })
     return apiClient.get(
       `/users/me/mcps/providers/${encodeURIComponent(providerId)}/services/${encodeURIComponent(serviceId)}/oauth/sessions/${encodeURIComponent(session.session_id)}/poll?${params.toString()}`
-    )
-  },
-
-  async disconnectMcpProviderOAuth(providerId: string, serviceId: string): Promise<void> {
-    return apiClient.delete(
-      `/users/me/mcps/providers/${encodeURIComponent(providerId)}/services/${encodeURIComponent(serviceId)}/oauth/connection`
     )
   },
 

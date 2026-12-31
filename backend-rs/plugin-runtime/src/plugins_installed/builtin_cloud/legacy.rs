@@ -4,7 +4,7 @@ use super::*;
 use crate::sql_support::ID_BATCH;
 
 /// Match InstalledPluginService._safe_kind_name for earlier package installs.
-pub(super) fn kind_name(value: &str) -> String {
+pub(in crate::plugins_installed) fn kind_name(value: &str) -> String {
     let mut cleaned = String::new();
     let mut invalid = false;
     for character in value.trim().chars() {

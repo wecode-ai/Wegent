@@ -1,7 +1,7 @@
 import { Button as ControlButton } from '../../markdown/Button'
 import { useClock } from '../../clock'
-import { useCallback, useLayoutEffect, useRef, useState } from 'react'
-import type { CSSProperties } from 'react'
+import { useCallback, useRef, useState } from 'react'
+import type { CSSProperties, RefCallback } from 'react'
 import { ChevronDown, FileDiff } from 'lucide-react'
 import { useConversationTranslation } from '../ConversationTranslation'
 import type { TurnFileChangeItem } from '@wegent/chat-core/runtime'
@@ -14,22 +14,18 @@ import { usePersistentProcessingSelection } from './processingExpansionState'
 export function ProcessFileChangesBlockItem({
   block,
   fileEditDurations,
-  onExpandedChange,
+  expandedDetailRef,
   stateKey,
 }: {
   block: Extract<ProcessingBlock, { type: 'file_changes' }>
   fileEditDurations?: FileEditDurationsByBlock
-  onExpandedChange?: (expanded: boolean) => void
+  expandedDetailRef?: RefCallback<HTMLDivElement>
   stateKey?: string
 }) {
   const { t } = useConversationTranslation()
   const summary = block.fileChanges
   const isRunning = block.status !== 'done' && block.status !== 'error'
   const [expandedFilePath, setExpandedFilePath] = usePersistentProcessingSelection(stateKey)
-
-  useLayoutEffect(() => {
-    onExpandedChange?.(expandedFilePath !== null)
-  }, [expandedFilePath, onExpandedChange])
 
   if (!summary.files.length) return null
 
@@ -45,7 +41,11 @@ export function ProcessFileChangesBlockItem({
           const fileExpanded = expandedFilePath === file.path && previewLines.length > 0
           const editDuration = fileEditDurations?.get(block.id)?.get(file.path)
           return (
-            <div key={`${file.old_path ?? ''}:${file.path}`} className="min-w-0">
+            <div
+              key={`${file.old_path ?? ''}:${file.path}`}
+              ref={fileExpanded ? expandedDetailRef : undefined}
+              className="min-w-0"
+            >
               <ControlButton variant="unstyled"
                 type="button"
                 disabled={previewLines.length === 0}

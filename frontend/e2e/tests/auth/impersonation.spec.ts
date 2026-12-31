@@ -12,7 +12,7 @@ import {
 import { createAuthenticatedSocketClient } from '../../../../packages/chat-core/src/socket/authenticatedSocketClient'
 import { ADMIN_USER, REGULAR_USER } from '../../config/test-users'
 import { DataBuilders } from '../../fixtures/data-builders'
-import { createApiClient } from '../../utils/api-client'
+import { createApiClient, type ApiClient } from '../../utils/api-client'
 import { buildStorageState, getJwtExpiryMs } from '../../utils/auth-state'
 
 const accountMenu = (page: Page) =>
@@ -98,24 +98,27 @@ async function loginApi(request: APIRequestContext, username: string, password: 
   return { api, token: result.data!.access_token }
 }
 
-type BotAccounts = {
-  admin: ReturnType<typeof createApiClient>
+interface AccountResources {
+  admin: ApiClient
   userIds: number[]
   botIds: number[]
   contexts: BrowserContext[]
   clients: ReturnType<typeof createAuthenticatedSocketClient>[]
 }
 
-// Keep the request context alive through teardown, outside the scenario's timeout.
-const test = base.extend<{ accounts: BotAccounts }>({
+// Playwright tears this fixture down before disposing the request used to delete accounts.
+const test = base.extend<{ accounts: AccountResources }>({
   accounts: async ({ request }, use) => {
     const { api: admin } = await loginApi(request, ADMIN_USER.username, ADMIN_USER.password)
-    const accounts: BotAccounts = { admin, userIds: [], botIds: [], contexts: [], clients: [] }
-    await use(accounts)
-    for (const client of accounts.clients) client.dispose()
-    for (const context of accounts.contexts) await context.close()
-    for (const id of accounts.botIds) expect((await admin.adminDeleteUser(id)).status).toBe(204)
-    for (const id of accounts.userIds) expect((await admin.adminDeleteUser(id)).status).toBe(204)
+    const accounts: AccountResources = { admin, userIds: [], botIds: [], contexts: [], clients: [] }
+    try {
+      await use(accounts)
+    } finally {
+      for (const client of accounts.clients) client.dispose()
+      for (const context of accounts.contexts) await context.close()
+      for (const id of accounts.botIds) expect((await admin.adminDeleteUser(id)).status).toBe(204)
+      for (const id of accounts.userIds) expect((await admin.adminDeleteUser(id)).status).toBe(204)
+    }
   },
 })
 

@@ -91,6 +91,7 @@ export function useRuntimeComposerCatalog(
     )
     return {
       ...binding,
+      listCapabilities: source.listCapabilities,
       listApps: source.listApps,
       listSkills: source.listSkills,
       nativeCommandsStore,

@@ -24,7 +24,7 @@ import { agentMarketMessages, marketPermissions } from '../platform/agentMarketM
 import market from '../platform/AgentMarket.module.css'
 import { listIssueAgents } from '../platform/issueParticipantDirectory'
 import { usePanelData, PanelFeedback } from '../platform/usePanelData'
-import type { ProjectAgentConfigurationRecord as Agent } from './model'
+import { canCopyProjectAgent, type ProjectAgentConfigurationRecord as Agent } from './model'
 import type { ProjectAgentConfigurationHost } from './types'
 import type { createProjectAgentConfigurationState } from './projectAgentConfigurationState'
 import { projectAgentRunDetails, indexDeviceNames } from './projectAgentRunDetails'
@@ -444,6 +444,16 @@ export function ProjectAgentList(props: Props) {
         onSelect: () => setProfile(id),
       },
     ]
+    const copyToAssistant = props.host?.copyToAssistant
+    if (scope === 'project' && copyToAssistant && canCopyProjectAgent(agent)) {
+      const item = {
+        testId: 'project-agent-copy-assistant-' + id,
+        label: translate('todo.copy_to_assistant', '复制为我的助理'),
+        onSelect: () => copyToAssistant({ projectId, id }),
+      }
+      if (pages) menu.push(item)
+      else actions.push(item)
+    }
     if (onDelegate)
       menu.push({
         testId: 'project-agent-delegate-' + id,

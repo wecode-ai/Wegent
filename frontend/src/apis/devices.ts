@@ -126,14 +126,6 @@ export const deviceApis = {
     return apiClient.get('/devices')
   },
 
-  /**
-   * Get only online devices for the current user.
-   * For backward compatibility.
-   */
-  async getOnlineDevices(): Promise<DeviceListResponse> {
-    return apiClient.get('/devices/online')
-  },
-
   async startCodeServer(deviceId: string, path?: string): Promise<{ url: string }> {
     const endpoint = `/devices/${encodeURIComponent(deviceId)}/code-server`
     return path ? apiClient.post(endpoint, { path }) : apiClient.post(endpoint)
@@ -158,20 +150,6 @@ export const deviceApis = {
    */
   async deleteDevice(recordId: number): Promise<{ message: string }> {
     return apiClient.delete(`/devices/records/${recordId}`)
-  },
-
-  /**
-   * Cancel a running task or close session for completed tasks.
-   *
-   * - For running tasks: This will pause the task execution
-   * - For completed tasks: This will close the session and free up the device slot
-   *
-   * The backend automatically determines the action based on task status.
-   *
-   * @param taskId - Task ID to cancel/close
-   */
-  async cancelTask(taskId: number): Promise<{ message: string; status: string }> {
-    return apiClient.post(`/tasks/${taskId}/cancel`)
   },
 
   /**

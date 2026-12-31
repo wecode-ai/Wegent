@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url'
 import { localHarnessCliPath, localHarnessCliVersion } from '../modules/local-harness-cli.mjs'
 import { verifyRuntimeRequestSecurity } from '../modules/runtime-security.mjs'
 import { waitForLogPattern } from '../modules/shared.mjs'
+import { chooseTaskHarness } from '../modules/composer-picker.mjs'
+import { testId } from '../modules/plugin-regression-fixture.mjs'
 import { readHarnessToolResultOrder } from '../modules/harness-tool-result-order.mjs'
 import {
   responseCompleted,
@@ -472,6 +474,25 @@ async function startTerminalHarness({
   await control.command('waitFor', CENTRAL_HARNESS_SELECTOR, { timeoutMs: startupTimeoutMs })
 }
 
+async function approveClaudeTools(control, calls, timeoutMs) {
+  const allow = testId('request-user-input-option-__mcp_approval-0') + ':enabled'
+  const card = `${ACTIVE_WORKBENCH_SELECTOR} ${testId('request-user-input-card')}`
+  const question = testId('request-user-input-question-__mcp_approval')
+  // The front card can change between control commands. Match and approve in one action.
+  const pending = new Set(
+    calls.map(({ command, description }) => `Bash\n${command}\ndescription: ${description}`)
+  )
+  while (pending.size) {
+    const text = await control.command('clickDescendantInElementWithText', card, {
+      exactText: { selector: question, oneOf: [...pending] },
+      target: allow,
+      visible: true,
+      timeoutMs,
+    })
+    assert.ok(pending.delete(text), `Unexpected or duplicate Claude tool approval: ${text}`)
+  }
+}
+
 async function startClaudeConversation({
   control,
   harnessId,
@@ -482,27 +503,19 @@ async function startClaudeConversation({
   runtimeMenuScreenshot,
   modelMenuScreenshot,
   readyScreenshot,
-  expectedAssistantText,
-  responseTimeoutMs = timeoutMs,
 }) {
-  await control.command(
-    'click',
-    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="workbench-harness-selector"]`
-  )
-  await control.command('waitFor', `[data-testid="workbench-harness-option-${harnessId}"]`, {
-    visible: true,
-    timeoutMs,
+  await chooseTaskHarness(control, ACTIVE_WORKBENCH_SELECTOR, harnessId, timeoutMs, async () => {
+    await control.command('waitFor', testId('workbench-harness-option-codex'), {
+      visible: true,
+      timeoutMs,
+    })
+    assert.equal(
+      Number(await control.command('getElementCount', testId('workbench-harness-setup-codex'))),
+      0,
+      'Configured Codex must appear only as a runnable tool alongside Claude Code'
+    )
+    await capturePage(control, runtimeMenuScreenshot)
   })
-  await capturePage(control, runtimeMenuScreenshot)
-  await control.command(
-    'clickWhenEnabled',
-    `[data-testid="workbench-harness-option-${harnessId}"]`,
-    { timeoutMs }
-  )
-  await control.command(
-    'click',
-    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="workbench-harness-model-selector"]`
-  )
   await control.command(
     'waitFor',
     `[data-testid^="workbench-harness-model-option-${harnessId}-"]`,
@@ -539,14 +552,6 @@ async function startClaudeConversation({
     'clickWhenEnabled',
     `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`,
     { timeoutMs }
-  )
-  await control.command(
-    'waitFor',
-    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
-    {
-      text: expectedAssistantText,
-      timeoutMs: responseTimeoutMs,
-    }
   )
 }
 
@@ -710,6 +715,7 @@ async function verifyHarnessWorkbenchChrome({
 export async function createDesktopScenario({
   captureScreenshot,
   uiTimeoutMs,
+  modelResponseTimeoutMs,
   workbenchReadyTimeoutMs,
   workspacePath,
   resultDir,
@@ -722,7 +728,11 @@ export async function createDesktopScenario({
     captureScreenshot(control, name, ACTIVE_WORKBENCH_SELECTOR)
 
   return {
-    appEnvironment: { WEGENT_HARNESS_PROTOCOL_DIAGNOSTICS: '1' },
+    appEnvironment: {
+      // The native panel shortcut needs an active macOS window with terminal focus.
+      WEWORK_E2E_BACKGROUND_WINDOW: '0',
+      WEGENT_HARNESS_PROTOCOL_DIAGNOSTICS: '1',
+    },
     async prepareApp({ appEnvironment }) {
       appEnvironment.PATH = [HARNESS_BIN_DIR, appEnvironment.PATH ?? process.env.PATH]
         .filter(Boolean)
@@ -935,13 +945,28 @@ export async function createDesktopScenario({
         runtimeMenuScreenshot: 'local-harness-15-claude-code-runtime-menu.png',
         modelMenuScreenshot: 'local-harness-16-claude-code-model-menu.png',
         readyScreenshot: 'local-harness-17-claude-code-ready.png',
-        expectedAssistantText: CLAUDE_PARALLEL_TOOL_COMPLETION,
-        responseTimeoutMs: Math.max(uiTimeoutMs, 30_000),
       })
+      // The CLI must reach the model before the UI can show any tool approvals.
+      await waitForRequests(
+        harnessModelRequests,
+        requests =>
+          assertPromptRequest(
+            requests,
+            CLAUDE_PARALLEL_TOOL_PROMPT,
+            'deepseek-v4-pro',
+            'responses'
+          ),
+        modelResponseTimeoutMs
+      )
+      await approveClaudeTools(control, CLAUDE_PARALLEL_TOOL_CALLS, uiTimeoutMs)
+      await control.command(
+        'waitFor',
+        `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
+        { text: CLAUDE_PARALLEL_TOOL_COMPLETION, timeoutMs: modelResponseTimeoutMs }
+      )
       await waitForRequests(
         harnessModelRequests,
         requests => {
-          assertPromptRequest(requests, CLAUDE_PARALLEL_TOOL_PROMPT, 'deepseek-v4-pro', 'responses')
           assert.ok(
             requests.some(
               request =>

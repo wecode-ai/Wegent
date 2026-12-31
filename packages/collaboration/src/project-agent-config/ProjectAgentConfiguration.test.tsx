@@ -8,8 +8,8 @@ import { runnerModelKey, type RunnerModel } from '../agent-form/runnerRouting'
 import { ProjectAgentPages } from '../platform/ProjectAgentPages'
 import type { CollaborationPlatformHostAdapter } from '../platform/types'
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setupTestRoot } from "../test/setupTestRoot";
+import { describe, expect, it, vi } from "vitest";
 
 import type {
   SharedWorkspaceApi,
@@ -222,31 +222,18 @@ const hostedCreationHost: ProjectAgentConfigurationHost = {
 };
 
 describe("ProjectAgentConfiguration", () => {
-  let container: HTMLDivElement;
-  let root: Root;
 
-  beforeEach(() => {
-    container = document.createElement("div");
-    document.body.append(container);
-    root = createRoot(container);
-  });
-
-  afterEach(() => {
-    act(() => root.unmount());
-    container.remove();
-  });
+  const view = setupTestRoot("sync");
 
   async function render(api: SharedWorkspaceApi, target = project) {
-    await act(async () => {
-      root.render(
-        <ProjectAgentConfiguration
-          api={api}
-          project={target}
-          onError={vi.fn()}
-          translate={(_key, fallback) => fallback}
-        />,
-      );
-    });
+    await view.render(
+      <ProjectAgentConfiguration
+        api={api}
+        project={target}
+        onError={vi.fn()}
+        translate={(_key, fallback) => fallback}
+      />,
+    );
   }
 
   it.each([false, true])(
@@ -281,24 +268,22 @@ describe("ProjectAgentConfiguration", () => {
         listTemplateAgentEnvironments: devices,
         listTemplateCloudAgentModels: cloud,
       } as ProjectAgentConfigurationHost
-      await act(async () =>
-        root.render(
-          <ProjectAgentPages
+      await view.render(
+        <ProjectAgentPages
+          api={api}
+          locale="zh-CN"
+          workspaces={[]}
+          isCurrent={() => true}
+          host={{} as CollaborationPlatformHostAdapter}
+        >
+          <ProjectAgentConfiguration
             api={api}
-            locale="zh-CN"
-            workspaces={[]}
-            isCurrent={() => true}
-            host={{} as CollaborationPlatformHostAdapter}
-          >
-            <ProjectAgentConfiguration
-              api={api}
-              host={host}
-              project={project}
-              onError={vi.fn()}
-              translate={(_key, fallback) => fallback}
-            />
-          </ProjectAgentPages>
-        )
+            host={host}
+            project={project}
+            onError={vi.fn()}
+            translate={(_key, fallback) => fallback}
+          />
+        </ProjectAgentPages>,
       )
       const device = 'project-agent-device-project-agent-1'
       expect(element(device).textContent).toContain('My Mac · 离线')
@@ -357,33 +342,31 @@ describe("ProjectAgentConfiguration", () => {
         listTemplateCloudAgentModels: async () => [model],
       }
       const renderRoster = (canManage: boolean) =>
-        act(async () =>
-          root.render(
-            <ProjectAgentPages
+        view.render(
+          <ProjectAgentPages
+            api={api}
+            locale="zh-CN"
+            workspaces={[]}
+            isCurrent={() => true}
+            host={{} as CollaborationPlatformHostAdapter}
+          >
+            <ProjectAgentConfiguration
               api={api}
-              locale="zh-CN"
-              workspaces={[]}
-              isCurrent={() => true}
-              host={{} as CollaborationPlatformHostAdapter}
-            >
-              <ProjectAgentConfiguration
-                api={api}
-                host={host}
-                project={project}
-                canManage={canManage}
-                onError={vi.fn()}
-                translate={(_key, fallback) => fallback}
-              />
-            </ProjectAgentPages>
-          )
+              host={host}
+              project={project}
+              canManage={canManage}
+              onError={vi.fn()}
+              translate={(_key, fallback) => fallback}
+            />
+          </ProjectAgentPages>,
         )
       await renderRoster(false)
       expect(element('project-agent-row-project-agent-1').textContent).toContain(expectedDevice)
       expect(
-        container.querySelector('[data-testid="project-agent-model-project-agent-1"]')
+        view.container.querySelector('[data-testid="project-agent-model-project-agent-1"]')
       ).toBeNull()
       expect(
-        container.querySelector('[data-testid="project-agent-device-project-agent-1"]')
+        view.container.querySelector('[data-testid="project-agent-device-project-agent-1"]')
       ).toBeNull()
       await renderRoster(true)
       const trigger = 'project-agent-model-project-agent-1'
@@ -410,12 +393,12 @@ describe("ProjectAgentConfiguration", () => {
     expect(remove).not.toHaveBeenCalled();
     await click("project-agent-delete-cancel");
     expect(remove).not.toHaveBeenCalled();
-    expect(container.textContent).toContain("已有智能体");
+    expect(view.container.textContent).toContain("已有智能体");
     await click("project-agent-delete-project-agent-1");
     await click("project-agent-delete-confirm");
     expect(remove).toHaveBeenCalledWith(project.id, "project-agent-1", 1);
     expect(
-      container.querySelector(
+      view.container.querySelector(
         '[data-testid="project-agent-delete-project-agent-1"]',
       ),
     ).toBeNull();
@@ -427,16 +410,16 @@ describe("ProjectAgentConfiguration", () => {
     await render(api);
     await click("project-agent-delete-project-agent-1");
     await click("project-agent-delete-confirm");
-    expect(container.textContent).toContain("请先在对应智能体下替换或移除该协作成员");
+    expect(view.container.textContent).toContain("请先在对应智能体下替换或移除该协作成员");
     expect(
-      container.querySelector(
+      view.container.querySelector(
         '[data-testid="project-agent-delete-project-agent-1"]',
       ),
     ).not.toBeNull();
     await click("project-agent-delete-confirm");
     expect(remove).toHaveBeenCalledTimes(2);
     expect(
-      container.querySelector(
+      view.container.querySelector(
         '[data-testid="project-agent-delete-project-agent-1"]',
       ),
     ).toBeNull();
@@ -450,19 +433,19 @@ describe("ProjectAgentConfiguration", () => {
     await click("project-agent-delete-confirm");
     expect(remove).toHaveBeenCalledTimes(1);
     expect(
-      container.querySelector('[data-testid="project-agent-delete-dialog"]'),
+      view.container.querySelector('[data-testid="project-agent-delete-dialog"]'),
     ).toBeNull();
     expect(
-      container.querySelector('[data-testid="project-agent-config-error"]')
+      view.container.querySelector('[data-testid="project-agent-config-error"]')
         ?.textContent,
     ).toContain("Refresh unavailable");
     await click("project-agent-config-retry");
     expect(remove).toHaveBeenCalledTimes(1);
     expect(
-      container.querySelector('[data-testid="project-agent-config-error"]'),
+      view.container.querySelector('[data-testid="project-agent-config-error"]'),
     ).toBeNull();
     expect(
-      container.querySelector(
+      view.container.querySelector(
         '[data-testid="project-agent-delete-project-agent-1"]',
       ),
     ).toBeNull();
@@ -472,28 +455,28 @@ describe("ProjectAgentConfiguration", () => {
     const { api, list } = createApi();
     list.mockRejectedValueOnce(new Error("Agent service unavailable"));
     await render(api);
-    expect(container.textContent).toContain("Agent service unavailable");
+    expect(view.container.textContent).toContain("Agent service unavailable");
     expect(
-      container.querySelector('[data-testid="project-agent-list"]'),
+      view.container.querySelector('[data-testid="project-agent-list"]'),
     ).toBeNull();
     expect(
-      container.querySelector('[data-testid="project-agent-list-empty"]'),
+      view.container.querySelector('[data-testid="project-agent-list-empty"]'),
     ).toBeNull();
     expect(
-      container.querySelector<HTMLButtonElement>(
+      view.container.querySelector<HTMLButtonElement>(
         '[data-testid="project-agent-add"]',
       )!.disabled,
     ).toBe(true);
     await click("project-agent-config-retry");
     expect(
-      container.querySelector('[data-testid="project-agent-list"]'),
+      view.container.querySelector('[data-testid="project-agent-list"]'),
     ).not.toBeNull();
     expect(
-      container.querySelector('[data-testid="project-agent-config-error"]'),
+      view.container.querySelector('[data-testid="project-agent-config-error"]'),
     ).toBeNull();
     expect(api.resources!.list).not.toHaveBeenCalled();
     expect(
-      container.querySelector<HTMLButtonElement>(
+      view.container.querySelector<HTMLButtonElement>(
         '[data-testid="project-agent-add"]',
       )!.disabled,
     ).toBe(false);
@@ -508,23 +491,21 @@ describe("ProjectAgentConfiguration", () => {
       target?: CollaborationProject;
     } = {},
   ) {
-    await act(async () => {
-      root.render(
-        <ProjectAgentConfiguration
-          api={api}
-          host={options.host ?? hostedCreationHost}
-          project={options.target ?? project}
-          resourceContext={{
-            name: "研发空间",
-            namespace: "engineering",
-          }}
-          onAgentsChange={options.onAgentsChange}
-          onError={vi.fn()}
-          scope={options.scope}
-          translate={(_key, fallback) => fallback}
-        />,
-      );
-    });
+    await view.render(
+      <ProjectAgentConfiguration
+        api={api}
+        host={options.host ?? hostedCreationHost}
+        project={options.target ?? project}
+        resourceContext={{
+          name: "研发空间",
+          namespace: "engineering",
+        }}
+        onAgentsChange={options.onAgentsChange}
+        onError={vi.fn()}
+        scope={options.scope}
+        translate={(_key, fallback) => fallback}
+      />,
+    );
   }
 
   it("keeps the project list visible when the deferred candidate catalog fails", async () => {
@@ -585,8 +566,8 @@ describe("ProjectAgentConfiguration", () => {
     })
     await click('project-agent-add')
     expect(element('project-agent-wegent-team').textContent).toContain(workspaceAgent.name)
-    expect(container.textContent).not.toContain('私人助手')
-    expect(container.querySelector('[data-testid="project-agent-mode-create"]')).toBeNull()
+    expect(view.container.textContent).not.toContain('私人助手')
+    expect(view.container.querySelector('[data-testid="project-agent-mode-create"]')).toBeNull()
   })
 
   it("checks actual space membership when v1 project responses omit permission sources", async () => {
@@ -653,18 +634,16 @@ describe("ProjectAgentConfiguration", () => {
     const { api } = createApi();
     const onConsumed = vi.fn();
 
-    await act(async () => {
-      root.render(
-        <ProjectAgentConfiguration
-          api={api}
-          openComposerRequestId={17}
-          onOpenComposerRequestConsumed={onConsumed}
-          project={project}
-          onError={vi.fn()}
-          translate={(_key, fallback) => fallback}
-        />,
-      );
-    });
+    await view.render(
+      <ProjectAgentConfiguration
+        api={api}
+        openComposerRequestId={17}
+        onOpenComposerRequestConsumed={onConsumed}
+        project={project}
+        onError={vi.fn()}
+        translate={(_key, fallback) => fallback}
+      />,
+    );
 
     expect(onConsumed).toHaveBeenCalledWith(17);
     expect(element("project-agent-dialog")).toBeTruthy();
@@ -685,18 +664,16 @@ describe("ProjectAgentConfiguration", () => {
       );
       const onConsumed = vi.fn();
       const onError = vi.fn();
-      await act(async () => {
-        root.render(
-          <ProjectAgentConfiguration
-            api={api}
-            openComposerRequestId={18}
-            onOpenComposerRequestConsumed={onConsumed}
-            project={{ ...project, workspace_access_role: undefined }}
-            onError={onError}
-            translate={(_key, fallback) => fallback}
-          />,
-        );
-      });
+      await view.render(
+        <ProjectAgentConfiguration
+          api={api}
+          openComposerRequestId={18}
+          onOpenComposerRequestConsumed={onConsumed}
+          project={{ ...project, workspace_access_role: undefined }}
+          onError={onError}
+          translate={(_key, fallback) => fallback}
+        />,
+      );
       expect(onConsumed).not.toHaveBeenCalled();
       expect(api.resources!.list).not.toHaveBeenCalled();
       expect(api.workspaces!.listAgents).not.toHaveBeenCalled();
@@ -712,7 +689,7 @@ describe("ProjectAgentConfiguration", () => {
         expect(element("project-agent-dialog")).toBeTruthy();
       } else {
         expect(
-          container.querySelector('[data-testid="project-agent-dialog"]'),
+          view.container.querySelector('[data-testid="project-agent-dialog"]'),
         ).toBeNull();
         expect(api.resources!.list).not.toHaveBeenCalled();
         expect(api.workspaces!.listAgents).not.toHaveBeenCalled();
@@ -732,21 +709,19 @@ describe("ProjectAgentConfiguration", () => {
       ...hostedCreationHost,
       supportsExistingAgentSelection: true,
     };
-    await act(async () => {
-      root.render(
-        <ProjectAgentConfiguration
-          api={api}
-          host={host}
-          project={localProject}
-          onError={vi.fn()}
-          translate={(_key, fallback) => fallback}
-        />,
-      );
-    });
+    await view.render(
+      <ProjectAgentConfiguration
+        api={api}
+        host={host}
+        project={localProject}
+        onError={vi.fn()}
+        translate={(_key, fallback) => fallback}
+      />,
+    );
 
     await click("project-agent-add");
     expect(
-      container.querySelector('[data-testid="project-agent-wegent-team"]'),
+      view.container.querySelector('[data-testid="project-agent-wegent-team"]'),
     ).toBeNull();
   });
 
@@ -784,17 +759,15 @@ describe("ProjectAgentConfiguration", () => {
       ],
       workspaceAgents: [],
     });
-    await act(async () => {
-      root.render(
-        <ProjectAgentConfiguration
-          api={api}
-          host={{ ...hostedCreationHost, supportsExistingAgentSelection: true }}
-          project={{ ...project, project_store: "local" }}
-          onError={vi.fn()}
-          translate={(_key, fallback) => fallback}
-        />,
-      );
-    });
+    await view.render(
+      <ProjectAgentConfiguration
+        api={api}
+        host={{ ...hostedCreationHost, supportsExistingAgentSelection: true }}
+        project={{ ...project, project_store: "local" }}
+        onError={vi.fn()}
+        translate={(_key, fallback) => fallback}
+      />,
+    );
 
     await click("project-agent-add");
     expect(document.querySelector('[data-testid="project-agent-option-existing"]')).toBeNull()
@@ -853,12 +826,12 @@ describe("ProjectAgentConfiguration", () => {
     create.mockRejectedValueOnce(new Error('Project unavailable'))
     await click('hosted-agent-create')
     expect(element('project-agent-dialog-error').textContent).toContain('智能体已创建')
-    expect(container.querySelector('[data-testid="hosted-agent-create"]')).toBeNull()
+    expect(view.container.querySelector('[data-testid="hosted-agent-create"]')).toBeNull()
     const selected = element('project-agent-wegent-team').querySelector('[aria-checked="true"]')
     expect(selected?.getAttribute('aria-label')).toBe('空间新智能体')
     await click('project-agent-wegent-create')
     expect(element('project-agent-row-created-wegent').textContent).toContain('空间新智能体')
-    expect(container.querySelector('[data-testid="project-agent-dialog"]')).toBeNull()
+    expect(view.container.querySelector('[data-testid="project-agent-dialog"]')).toBeNull()
   })
 
   it("reuses the root local-Agent creator in local workspace settings", async () => {

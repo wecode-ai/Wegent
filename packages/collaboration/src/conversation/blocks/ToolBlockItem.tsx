@@ -6,7 +6,7 @@ import {
   CollapsiblePanel,
 } from '../../controls/Collapsible'
 import { isRuntimeRateLimitWaitBlock } from '@wegent/chat-core/runtime-conversation-turns'
-import { useLayoutEffect } from 'react'
+import type { ReactNode, RefCallback } from 'react'
 import { ActivityShimmerText } from '../../issue-card/ActivityShimmerText'
 import { AssistantMarkdown } from '../../markdown/AssistantMarkdown'
 import { Button as ControlButton } from '../../markdown/Button'
@@ -59,7 +59,7 @@ interface ToolBlockItemProps {
     options?: WorkspaceFileOpenOptions,
   ) => void
   onOpenAssistantPlan?: (request: AssistantPlanOpenRequest) => void
-  onExpandedChange?: (expanded: boolean) => void
+  expandedDetailRef?: RefCallback<HTMLDivElement>
 }
 
 // Compact rows use min-h-8 on desktop. Mobile touch targets, focus rings and
@@ -79,10 +79,9 @@ export function ToolBlockItem({
   stateKey,
   onOpenWorkspaceFile,
   onOpenAssistantPlan,
-  onExpandedChange,
+  expandedDetailRef,
 }: ToolBlockItemProps) {
   const { t, translate } = useConversationTranslation()
-  const interactions = useToolInteractionServices()
   const [userExpanded, setUserExpanded] = usePersistentProcessingExpansion(
     stateKey ??
       (block.type === 'tool' && block.toolName === 'auto_approval_review'
@@ -92,10 +91,6 @@ export function ToolBlockItem({
   const isRunning = !approvalState && block.status !== 'done' && block.status !== 'error'
   const hasDetail = block.type === 'tool' && hasBlockDetail(block)
   const expanded = hasDetail && (forceExpanded || userExpanded)
-
-  useLayoutEffect(() => {
-    if (block.type === 'tool') onExpandedChange?.(expanded)
-  }, [block.type, expanded, onExpandedChange])
 
   if (block.type === 'text' || block.type === 'thinking') {
     if (block.type === 'thinking' && !showThinkingContent) return null
@@ -117,7 +112,7 @@ export function ToolBlockItem({
       <ProcessFileChangesBlockItem
         block={block}
         fileEditDurations={fileEditDurations}
-        onExpandedChange={onExpandedChange}
+        expandedDetailRef={expandedDetailRef}
         stateKey={stateKey}
       />
     )
@@ -150,6 +145,7 @@ export function ToolBlockItem({
         </CollapsibleTrigger>
         <CollapsiblePanel>
           <div
+            ref={expanded ? expandedDetailRef : undefined}
             className="mt-2 space-y-2 whitespace-pre-wrap break-words"
             data-testid="auto-approval-review-evidence"
           >
@@ -195,16 +191,7 @@ export function ToolBlockItem({
           role="status"
         >
           <span>{status}</span>
-          <ControlButton
-            variant="unstyled"
-            type="button"
-            data-testid="runtime-reconnecting-open-proxy-settings"
-            onClick={interactions.openProxySettings}
-            disabled={!interactions.openProxySettings}
-            className="font-medium text-blue-600 hover:underline dark:text-blue-300"
-          >
-            {t('tool_activity.open_proxy_settings')}
-          </ControlButton>
+          <ProxySettingsButton />
         </div>
       )
     }
@@ -247,17 +234,9 @@ export function ToolBlockItem({
         className={`flex w-full max-w-full items-center gap-1.5 text-text-muted ${compact ? 'min-h-8' : ''}`}
       >
         {workspaceFilePath && onOpenWorkspaceFile ? (
-          <ControlButton
-            variant="unstyled"
-            type="button"
-            onClick={() => {
-              onOpenWorkspaceFile(workspaceFilePath)
-              interactions.onOutputAction?.('open_file')
-            }}
-            className="flex min-w-0 items-center gap-1.5 hover:text-text-primary"
-          >
+          <WorkspaceFileButton path={workspaceFilePath} onOpen={onOpenWorkspaceFile}>
             {labelContent}
-          </ControlButton>
+          </WorkspaceFileButton>
         ) : hasDetail ? (
           <ControlButton
             variant="unstyled"
@@ -299,11 +278,54 @@ export function ToolBlockItem({
         </span>
       </div>
       {expanded ? (
-        <div className="mt-2 min-w-0 overflow-x-clip">
+        <div ref={expandedDetailRef} className="mt-2 min-w-0 overflow-x-clip">
           {renderBlockDetail(block)}
         </div>
       ) : null}
     </div>
+  )
+}
+
+// Only actions that call host services need to subscribe to changes in the conversation.
+function ProxySettingsButton() {
+  const { t } = useConversationTranslation()
+  const { openProxySettings } = useToolInteractionServices()
+  return (
+    <ControlButton
+      variant="unstyled"
+      type="button"
+      data-testid="runtime-reconnecting-open-proxy-settings"
+      onClick={openProxySettings}
+      disabled={!openProxySettings}
+      className="font-medium text-blue-600 hover:underline dark:text-blue-300"
+    >
+      {t('tool_activity.open_proxy_settings')}
+    </ControlButton>
+  )
+}
+
+function WorkspaceFileButton({
+  path,
+  onOpen,
+  children,
+}: {
+  path: string
+  onOpen: (path: string) => void
+  children: ReactNode
+}) {
+  const { onOutputAction } = useToolInteractionServices()
+  return (
+    <ControlButton
+      variant="unstyled"
+      type="button"
+      onClick={() => {
+        onOpen(path)
+        onOutputAction?.('open_file')
+      }}
+      className="flex min-w-0 items-center gap-1.5 hover:text-text-primary"
+    >
+      {children}
+    </ControlButton>
   )
 }
 

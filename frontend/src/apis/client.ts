@@ -125,8 +125,7 @@ class APIClient {
   private async request<T>(
     endpoint: string,
     options: RequestInit = {},
-    requestOptions: RequestOptions = {},
-    decode: (response: Response) => Promise<T> = response => response.json()
+    requestOptions: RequestOptions = {}
   ): Promise<T> {
     const baseURL = this.getBaseURL()
     const url = `${baseURL}${endpoint}`
@@ -144,54 +143,50 @@ class APIClient {
       },
     }
 
-    try {
-      const response = await fetch(url, config)
-      // Handle authentication errors
-      if (response.status === 401) {
-        if (
-          requestOptions.redirectOnUnauthorized === false ||
-          getToken() !== token ||
-          this.getBaseURL() !== baseURL
-        ) {
-          const errorText = await response.text()
-          throw this.createApiError(errorText || 'Authentication failed', response.status)
-        }
-        if (exitImpersonation(token)) throw new ApiError('Impersonation ended', 401)
-        removeToken()
-        if (typeof window !== 'undefined') {
-          const loginPath = paths.auth.login.getHref()
-          if (window.location.pathname === loginPath) {
-            window.location.href = loginPath
+    const response = await fetch(url, config)
+    // Handle authentication errors
+    if (response.status === 401) {
+      if (
+        requestOptions.redirectOnUnauthorized === false ||
+        getToken() !== token ||
+        this.getBaseURL() !== baseURL
+      ) {
+        const errorText = await response.text()
+        throw this.createApiError(errorText || 'Authentication failed', response.status)
+      }
+      if (exitImpersonation(token)) throw new ApiError('Impersonation ended', 401)
+      removeToken()
+      if (typeof window !== 'undefined') {
+        const loginPath = paths.auth.login.getHref()
+        if (window.location.pathname === loginPath) {
+          window.location.href = loginPath
+        } else {
+          const disallowedTargets = [loginPath, '/login/oidc']
+          const currentPathWithSearch = `${window.location.pathname}${window.location.search}`
+          const redirectTarget = sanitizeRedirectPath(currentPathWithSearch, disallowedTargets)
+          if (redirectTarget) {
+            sessionStorage.setItem(POST_LOGIN_REDIRECT_KEY, redirectTarget)
+            window.location.href = `${loginPath}?redirect=${encodeURIComponent(redirectTarget)}`
           } else {
-            const disallowedTargets = [loginPath, '/login/oidc']
-            const currentPathWithSearch = `${window.location.pathname}${window.location.search}`
-            const redirectTarget = sanitizeRedirectPath(currentPathWithSearch, disallowedTargets)
-            if (redirectTarget) {
-              sessionStorage.setItem(POST_LOGIN_REDIRECT_KEY, redirectTarget)
-              window.location.href = `${loginPath}?redirect=${encodeURIComponent(redirectTarget)}`
-            } else {
-              sessionStorage.removeItem(POST_LOGIN_REDIRECT_KEY)
-              window.location.href = loginPath
-            }
+            sessionStorage.removeItem(POST_LOGIN_REDIRECT_KEY)
+            window.location.href = loginPath
           }
         }
-        throw new Error('Authentication failed')
       }
-
-      if (!response.ok) {
-        const errorText = await response.text()
-        throw this.createApiError(errorText, response.status)
-      }
-
-      // Handle 204 No Content responses
-      if (response.status === 204) {
-        return null as T
-      }
-
-      return await decode(response)
-    } catch (error) {
-      throw error
+      throw new Error('Authentication failed')
     }
+
+    if (!response.ok) {
+      const errorText = await response.text()
+      throw this.createApiError(errorText, response.status)
+    }
+
+    // Handle 204 No Content responses
+    if (response.status === 204) {
+      return null as T
+    }
+
+    return await response.json()
   }
 
   /** Preserve serialized request bodies supplied by shared browser transports. */
@@ -205,10 +200,6 @@ class APIClient {
 
   async get<T>(endpoint: string, requestOptions?: RequestOptions): Promise<T> {
     return this.request<T>(endpoint, { method: 'GET' }, requestOptions)
-  }
-
-  getBlob(endpoint: string): Promise<Blob> {
-    return this.request(endpoint, { method: 'GET' }, {}, response => response.blob())
   }
 
   async post<T>(endpoint: string, data?: unknown, requestOptions?: RequestOptions): Promise<T> {

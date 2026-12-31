@@ -24,6 +24,7 @@ import {
   StandInOnboardingSetup,
   type StandInOnboardingConfiguration,
 } from './StandInOnboardingSetup'
+import { StandInRouteState } from './StandInRouteState'
 import type { StandInSettingsHandle } from './StandInSettingsPage'
 import { useStandInModels } from './useStandInModels'
 import { standInSettingsForChat } from './personalStandInSettingsResource'
@@ -268,18 +269,22 @@ function StandInOnboardingContent({
     !guideOpen &&
     !bypass &&
     !result?.state.completed && (
-      <div className="flex flex-wrap items-center gap-3 border-b border-border px-5 py-3">
-        <p className="text-sm text-text-secondary">{t('standIn.onboarding.setup_required')}</p>
-        <Button
-          type="button"
-          size="sm"
-          className="min-h-11 md:min-h-9"
-          data-testid="stand-in-onboarding-resume"
-          onClick={() => setDismissed(false)}
-        >
-          {t('standIn.onboarding.resume_setup')}
-        </Button>
-      </div>
+      <StandInRouteState
+        role="status"
+        title={settingsTitle}
+        description={t('standIn.onboarding.setup_required')}
+        actions={
+          <Button
+            type="button"
+            size="sm"
+            className="min-h-11 md:min-h-9"
+            data-testid="stand-in-onboarding-resume"
+            onClick={() => setDismissed(false)}
+          >
+            {t('standIn.onboarding.resume_setup')}
+          </Button>
+        }
+      />
     )
   return (
     <>
