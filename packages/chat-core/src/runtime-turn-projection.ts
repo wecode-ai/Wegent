@@ -314,6 +314,17 @@ export function projectRuntimeConversationTurn(
   return projectRuntimeConversationTurns([turn]);
 }
 
+function reusableRows(turn: RuntimeConversationTurn, requireText: boolean) {
+  const cached = flatTurnProjections.get(turn)
+  if (cached) return !requireText || cached.textOnly ? cached.messages : undefined
+  const preceding = precedingTailProjections.get(turn)
+  if (!preceding || (requireText && !preceding.textOnly)) return
+  const updated = updateTailProjection(turn, preceding)
+  if (!updated) return
+  flatTurnProjections.set(turn, updated)
+  return updated.messages
+}
+
 /** Resolve child ownership before guidance or turn boundaries split assistant views. */
 export function projectRuntimeConversationTurns(
   turns: RuntimeConversationTurn[],
@@ -326,6 +337,19 @@ export function projectRuntimeConversationTurns(
   // appendHistory can return an input array for an empty prefix. Do not
   // associate its detached dispatches with an independent tail projection.
   if (live && !live.messages.length && detached.has(live.messages)) live = undefined
+  // A validated tail edit preserves item kinds. Even after a child thread,
+  // its cached text-only projection proves no earlier ownership can change.
+  const tailIndex = prefix && live ? prefix.count : 0
+  if (!retained && turns.length === tailIndex + 1) {
+    const rows = reusableRows(turns[tailIndex], live?.hierarchical ?? false)
+    if (rows) {
+      if (!live) return rows
+      const messages = appendHistory(live.messages, rows)
+      carryDetached(messages, live.messages)
+      views.set(turns, { messages, hierarchical: live.hierarchical })
+      return messages
+    }
+  }
   if (prefix && live) {
     const tail = turns.slice(prefix.count)
     // A new tool can change ownership of a child in an older turn.
@@ -337,19 +361,10 @@ export function projectRuntimeConversationTurns(
   const hierarchy = changed.some(needsHierarchy) ? resolveBlockHierarchy(turns) : undefined
   let index = 0
   const projectRows = (turn: RuntimeConversationTurn) => {
-    const cached = flatTurnProjections.get(turn);
-    if (cached && (!hierarchy || cached.textOnly)) {
-      index += cached.messages.length
-      return cached.messages
-    }
-    const preceding = precedingTailProjections.get(turn);
-    if (preceding && (!hierarchy || preceding.textOnly)) {
-      const updated = updateTailProjection(turn, preceding);
-      if (updated) {
-        flatTurnProjections.set(turn, updated);
-        index += updated.messages.length
-        return updated.messages;
-      }
+    const rows = reusableRows(turn, Boolean(hierarchy))
+    if (rows) {
+      index += rows.length
+      return rows
     }
     const messages = projectTurn(turn, hierarchy, index);
     index += messages.length

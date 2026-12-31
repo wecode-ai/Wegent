@@ -271,3 +271,32 @@ test("preserves root output attached to a loaded non-subagent tool", () => {
     "tool-text",
   ]);
 });
+
+test('appending prose after a child thread does not recheck earlier text items', () => {
+  const history = [turn('root', [parent]), turn('child', children)]
+  projectRuntimeConversationTurns(history)
+  let live = reduceRuntimeConversationTurns(history, {
+    type: 'assistant_started',
+    clientUserMessageId: null,
+    subtaskId: 'next',
+  })
+  const append = (itemId: string, content: string) =>
+    reduceRuntimeConversationTurns(live, { type: 'assistant_chunk', subtaskId: 'next', itemId, content })
+  live = append('first', 'One')
+  live = append('last', 'Two')
+  const before = projectRuntimeConversationTurns(live)
+  const next = append('last', ' more')
+  const first = next.at(-1)!.items[0]
+  let reads = 0
+  const type = first.type
+  Object.defineProperty(first, 'type', {
+    get() {
+      reads++
+      return type
+    },
+  })
+  const after = projectRuntimeConversationTurns(next)
+  expect(reads).toBe(0)
+  expect(after[0]).toBe(before[0])
+  expect(after.at(-1)?.content).toBe(before.at(-1)?.content + ' more')
+})
