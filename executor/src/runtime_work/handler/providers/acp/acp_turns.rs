@@ -242,6 +242,7 @@ impl RuntimeWorkRpcHandler {
                                 &instance_id,
                                 &revision,
                                 PathBuf::from(workspace_path),
+                                protected,
                                 managed,
                                 personal_antigravity
                                     && !saved_policy_required
@@ -253,26 +254,29 @@ impl RuntimeWorkRpcHandler {
                         biased;
                         _ = &mut cancel => (cancelled(), None),
                         result = resolve_launch => match result {
-                            Ok(Ok(launch::Resolved { mut launch, app_generation, sign_in, active_lease, billing })) => {
+                            Ok(Ok(launch::Resolved { target, app_generation, sign_in, active_lease, billing })) => {
                                 let lease = active_lease.as_ref().unwrap_or(&owner_lease);
                                 let outcome = with_current_acp_binding(&owner_lease, active_lease.as_ref(), async {
-                                    if let Some(protected) = protected.as_ref() {
-                                        drop(lease.take(&id));
-                                        let bound = tokio::select! {
-                                            biased;
-                                            _ = &mut cancel => return cancelled(),
-                                            result = handler.bind_protected_opencode(
-                                                &id, execution_id, &portable_provider.1, protected, &sink, &request,
-                                            ) => match result {
-                                                Ok(bound) => bound,
-                                                Err(message) => return ExecutionOutcome::Failed { message },
-                                            },
-                                        };
-                                        return handler.run_acp_turn(
-                                            &id, execution_id, &request, bound.launch, bound.native_session.as_deref().map_or(SessionStart::New, SessionStart::Resume),
-                                            &model, cancel, &builder, &sink, lease, &portable_provider, false, Some(&bound.broker), None, None,
-                                        ).await;
-                                    }
+                                    let mut launch = match target {
+                                        launch::Target::Configured(launch) => launch,
+                                        launch::Target::Protected(protected) => {
+                                            drop(lease.take(&id));
+                                            let bound = tokio::select! {
+                                                biased;
+                                                _ = &mut cancel => return cancelled(),
+                                                result = handler.bind_protected_opencode(
+                                                    &id, execution_id, &portable_provider.1, &protected, &sink, &request,
+                                                ) => match result {
+                                                    Ok(bound) => bound,
+                                                    Err(message) => return ExecutionOutcome::Failed { message },
+                                                },
+                                            };
+                                            return handler.run_acp_turn(
+                                                &id, execution_id, &request, bound.launch, bound.native_session.as_deref().map_or(SessionStart::New, SessionStart::Resume),
+                                                &model, cancel, &builder, &sink, lease, &portable_provider, false, Some(&bound.broker), None, None,
+                                            ).await;
+                                        }
+                                    };
                                     let _app_proxy = if let Some(generation) = app_generation.as_deref() {
                                         match tokio::select! {
                                             biased;

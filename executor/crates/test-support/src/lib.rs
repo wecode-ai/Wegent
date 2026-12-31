@@ -108,7 +108,12 @@ pub fn write_codex_fixture(path: &std::path::Path, script: &str) {
 
 /// Write a Codex test binary without launching it during setup.
 pub fn install_codex_script(path: &std::path::Path, script: &str) {
-    std::fs::write(path, with_codex_bundled_catalog(script)).unwrap();
+    install_executable(path, &with_codex_bundled_catalog(script));
+}
+
+/// Install a tool fixture with the same executable permissions as a local CLI.
+pub fn install_executable(path: &std::path::Path, script: &str) {
+    std::fs::write(path, script).unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

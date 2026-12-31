@@ -727,7 +727,10 @@ impl AppIpcServer {
         if method == "executor.harnesses.list" {
             let request = serde_json::from_value::<ListLocalHarnessesRequest>(params)
                 .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?;
-            return serde_json::to_value(list_local_harnesses(request).await)
+            let harnesses = list_local_harnesses(request)
+                .await
+                .map_err(|error| AppIpcError::new("harness_detection_failed", error.to_string()))?;
+            return serde_json::to_value(harnesses)
                 .map_err(|error| AppIpcError::new("serialization_failed", error.to_string()));
         }
 

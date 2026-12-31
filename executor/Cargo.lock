@@ -3661,6 +3661,7 @@ dependencies = [
  "regex",
  "tempfile",
  "tokio",
+ "wegent-runtime-config",
  "wegent-runtime-logging",
  "windows-sys 0.61.2",
 ]

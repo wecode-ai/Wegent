@@ -2,7 +2,10 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{collections::HashMap, env, path::PathBuf};
+#[cfg(all(test, windows))]
+use std::path::PathBuf;
+use std::{collections::HashMap, env};
+use wegent_runtime_config::executables::process_search_paths;
 
 #[cfg(unix)]
 use std::{
@@ -22,14 +25,6 @@ use std::{
 
 use regex::Regex;
 use std::sync::OnceLock;
-
-const STANDARD_DEVELOPER_PATHS: &[&str] = &[
-    "/opt/homebrew/bin",
-    "/opt/homebrew/sbin",
-    "/usr/local/bin",
-    "/usr/local/sbin",
-    "/Library/Apple/usr/bin",
-];
 
 #[cfg(unix)]
 const SHELL_ENV_DELIMITER: &str = "_WEGENT_SHELL_ENV_DELIMITER_";
@@ -274,19 +269,7 @@ fn normalized_process_path_with_extra(
     runtime_bin: Option<&str>,
     extra_paths: Option<&str>,
 ) -> String {
-    let mut paths = Vec::new();
-    if let Some(runtime_bin) = runtime_bin {
-        append_path_entries(&mut paths, runtime_bin);
-    }
-    append_path_entries(&mut paths, current_path);
-    if let Some(extra_paths) = extra_paths {
-        append_path_entries(&mut paths, extra_paths);
-    }
-    for path in STANDARD_DEVELOPER_PATHS {
-        append_unique_path(&mut paths, PathBuf::from(path));
-    }
-
-    env::join_paths(paths)
+    env::join_paths(process_search_paths(current_path, runtime_bin, extra_paths))
         .map(|value| value.to_string_lossy().to_string())
         .unwrap_or_else(|_| current_path.to_owned())
 }
@@ -538,19 +521,6 @@ fn protected_executor_env_key(key: &str) -> bool {
                 | "LOCAL_WORKSPACE_ROOT"
                 | "TASK_API_DOMAIN"
         )
-}
-
-fn append_path_entries(paths: &mut Vec<PathBuf>, value: &str) {
-    for path in env::split_paths(value) {
-        append_unique_path(paths, path);
-    }
-}
-
-fn append_unique_path(paths: &mut Vec<PathBuf>, path: PathBuf) {
-    if path.as_os_str().is_empty() || paths.iter().any(|existing| existing == &path) {
-        return;
-    }
-    paths.push(path);
 }
 
 fn ignored_process_env_key(key: &str) -> bool {
