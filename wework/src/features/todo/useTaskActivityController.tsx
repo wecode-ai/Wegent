@@ -683,7 +683,7 @@ export function useTaskActivityController({
     threadMessages,
     jump?.id ?? (notificationCommentId !== undefined ? notificationCommentId : focusedCommentId),
     jump ? 'discussion-' + jump.revision : filterScope,
-    !loading && Boolean(activityLoaded) && !activityHistory.loading,
+    !loading && Boolean(activityLoaded) && (separateHistory || !activityHistory.loading),
     ownsNotification && !jump ? questionRef : undefined
   )
   const effectiveCommentProject =
@@ -1247,7 +1247,7 @@ export function useTaskActivityController({
       reportError(cause instanceof Error ? cause.message : t('workbench.project_chat_send_failed'))
     } finally {
       if (persisted && isCurrent())
-        await refreshTaskAfterComment({
+        void refreshTaskAfterComment({
           projectId: project.id,
           taskId: task.id,
           getTask: projectDeliveryApi?.getLoopItem,

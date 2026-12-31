@@ -276,7 +276,7 @@ export async function startTaskAiRun<ExecutionProject, Task extends CommentExecu
         })
         onMessages(responses)
       }
-      await refreshTaskAfterComment({
+      void refreshTaskAfterComment({
         projectId: project.id,
         taskId: task.id,
         getTask: services.deliveryApi?.getLoopItem,

@@ -419,17 +419,38 @@ describe('browser main comment with the PC execution pipeline', () => {
       expect(api.taskBindings.unbindTask).toHaveBeenCalledOnce()
     }
   )
-  it('keeps a saved comment successful when its metadata refresh fails', async () => {
+  it('accepts consecutive comments and publishes only the latest Issue details', async () => {
+    const first = Promise.withResolvers<CollaborationIssue>()
+    const latest = { ...issue, version: 4 }
+    vi.mocked(api.issues.get).mockReturnValueOnce(first.promise).mockResolvedValue(latest)
+    await mount([], [])
+    for (const text of ['One', 'Two', 'Three']) {
+      await type(text)
+      await click('collaboration-issue-comment-submit')
+      expect(input().value).toBe('')
+    }
+    expect(client.send).toHaveBeenCalledTimes(3)
+    expect(api.issues.get).toHaveBeenCalledOnce()
+    await act(async () => first.resolve({ ...issue, version: 2 }))
+    expect(api.issues.get).toHaveBeenCalledTimes(2)
+    expect(onTaskUpdated).toHaveBeenCalledExactlyOnceWith(latest)
+  })
+  it('keeps the next draft usable while the saved comment refresh is pending or fails', async () => {
     const failure = new Error('Refresh failed')
-    vi.mocked(api.issues.get).mockRejectedValue(failure)
+    const refresh = Promise.withResolvers<CollaborationIssue>()
+    vi.mocked(api.issues.get).mockReturnValueOnce(refresh.promise)
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     await mount([], [])
     await type('Saved comment')
     await click('collaboration-issue-comment-submit')
     expect(client.send).toHaveBeenCalledOnce()
     expect(onMessages).toHaveBeenCalledWith([message])
-    expect(container.textContent).not.toContain('Refresh failed')
     expect(input().value).toBe('')
+    await type('Next comment')
+    expect(element('collaboration-issue-comment-submit').matches(':enabled')).toBe(true)
+    await act(async () => refresh.reject(failure))
+    expect(container.textContent).not.toContain('Refresh failed')
+    expect(input().value).toBe('Next comment')
     expect(warn).toHaveBeenCalledWith(
       '[collaboration] Failed to refresh Issue after saving comment',
       expect.objectContaining({
