@@ -116,9 +116,7 @@ export class RuntimeTaskLifecycleProjection {
         (this.revisionByTask.get(key) ?? 0) > version
       )
         return false
-      // Invalidate older history without invalidating a scheduled trailing status read.
-      const transcript = this.transcriptRequestByTask.get(key)
-      if (transcript !== undefined && transcript < version) this.transcriptRequestByTask.delete(key)
+      this.invalidateOlderTranscript(key, version)
       if (previous === running) {
         this.workReads.get(address.deviceId)?.set(key, { version, running })
         return false
@@ -325,6 +323,12 @@ export class RuntimeTaskLifecycleProjection {
     }
   }
 
+  // Invalidate only the history status, without cancelling a queued recovery read.
+  private invalidateOlderTranscript(key: string, version: number) {
+    const transcript = this.transcriptRequestByTask.get(key)
+    if (transcript !== undefined && transcript < version) this.transcriptRequestByTask.delete(key)
+  }
+
   transcriptRequested(address: RuntimeTaskAddress): RuntimeTranscriptObservation {
     const key = runtimeTaskKey(address)
     const requestId = ++this.clock
@@ -372,6 +376,7 @@ export class RuntimeTaskLifecycleProjection {
       )
         continue
       if (version !== undefined) {
+        this.invalidateOlderTranscript(key, version)
         const status = this.statusReads.get(key)
         if (status && status.version < version) this.statusReads.delete(key)
         const confirmed = read?.confirmations.get(key)

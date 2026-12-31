@@ -87,12 +87,24 @@ describe('RuntimeTaskLifecycleProjection', () => {
       const lifecycle = new RuntimeTaskLifecycleProjection()
       const key = runtimeTaskKey(address)
       if (projected) lifecycle.executorStarted(address)
+      const history = lifecycle.transcriptRequested(address)
       const apply = lifecycle.observeStatus(address)
       lifecycle.syncWork(workWithRunning(true), lifecycle.workVersion(address.deviceId))
       expect(apply(false)).toBe(false)
+      expect(lifecycle.transcriptReceived(history, false)).toBe(false)
       expect(lifecycle.snapshot().has(key)).toBe(false)
     }
   )
+
+  it('accepts history started after the list request and keeps it isolated by device', () => {
+    const lifecycle = new RuntimeTaskLifecycleProjection()
+    const other = lifecycle.transcriptRequested({ ...address, deviceId: 'device-2' })
+    const list = lifecycle.workVersion(address.deviceId)
+    const newer = lifecycle.transcriptRequested(address)
+    lifecycle.syncWork(workWithRunning(true), list)
+    expect(lifecycle.transcriptReceived(newer, false)).toBe(true)
+    expect(lifecycle.transcriptReceived(other, false)).toBe(true)
+  })
 
   it('corrects a missed completion but protects a newer turn and pending send', () => {
     const lifecycle = new RuntimeTaskLifecycleProjection()

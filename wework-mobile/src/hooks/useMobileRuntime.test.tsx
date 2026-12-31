@@ -2585,6 +2585,40 @@ describe('creating a conversation on the only computer', () => {
     }
   )
 
+  it.each([true, false])(
+    'keeps a newer list running=%s when earlier history delivers messages late',
+    async running => {
+      const initial = workFor('app-record-11')
+      initial.chats[0]!.tasks[0]!.running = !running
+      mocks.listWork.mockResolvedValue(initial)
+      await mount()
+      const item = state.conversations[0]!
+      const messages = [{ id: 'reply', role: 'assistant', content: 'History' }]
+      const page = { taskId: item.address.taskId, running: !running, messages }
+      const history = deferred<typeof page>()
+      mocks.transcript.mockReturnValueOnce(history.promise)
+      let open!: Promise<void>
+      await act(() => {
+        open = state.openConversation(item)
+      })
+      expect(mocks.transcript).toHaveBeenCalledOnce()
+      const next = workFor(item.address.deviceId)
+      next.chats[0]!.tasks[0]!.running = running
+      mocks.listWork.mockResolvedValueOnce(next)
+      await act(async () => {
+        await state.refreshWork(item.address.deviceId)
+      })
+      expect(state.running).toBe(running)
+      await act(async () => {
+        history.resolve(page)
+        await open
+      })
+      expect(state.messages.map(message => message.content)).toEqual(['History'])
+      expect(state.running).toBe(running)
+      expect(state.conversations[0]?.running).toBe(running)
+    }
+  )
+
   it('shares one causal observation when reads overlap a newer running event', async () => {
     mocks.listWork.mockResolvedValue(workFor('app-record-11'))
     const transcript = deferred<{ taskId: string; running: boolean; messages: [] }>()
