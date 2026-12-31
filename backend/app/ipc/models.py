@@ -8,6 +8,7 @@ import os
 import re
 from typing import Any
 
+import httpx
 from pydantic import BaseModel, TypeAdapter
 
 from app.ipc.client import post, socket_path
@@ -120,14 +121,19 @@ class SummaryExecutor:
                 raw_content=response.raw_content,
                 parsed_content=response.parsed_content if parse_json else None,
             )
-        except Exception:
+        except Exception as exc:
             # A timeout may occur after task creation. Never dispatch again.
             result = BackgroundTaskResult(
                 success=False,
                 task_id=0,
                 subtask_id=0,
                 raw_content="",
-                error="Summary execution failed",
+                error=(
+                    "Summary stream timed out"
+                    if isinstance(exc, httpx.HTTPStatusError)
+                    and exc.response.status_code == 504
+                    else "Summary execution failed"
+                ),
             )
         return report_generation(
             result, config=config, model_config=config.model_config
