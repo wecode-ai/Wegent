@@ -75,7 +75,7 @@ export function IssueActivityFeed({
   tools,
   history,
   discussion = false,
-  onLeaveThread,
+  threadBack,
   discussionTotal = count,
   discussionUnread = 0,
   onMarkDiscussionRead,
@@ -98,7 +98,7 @@ export function IssueActivityFeed({
   tools?: ReactNode;
   history?(readRef?: Ref<HTMLDivElement>): ReactNode;
   discussion?: boolean;
-  onLeaveThread?(): void
+  threadBack?: { ref?: Ref<HTMLButtonElement>; onClick(): void }
   discussionTotal?: number;
   discussionUnread?: number;
   onMarkDiscussionRead?: () => void;
@@ -109,7 +109,7 @@ export function IssueActivityFeed({
   children: ReactNode;
 }) {
   const [activityNewestFirst, setNewestFirst] = useState(true)
-  const newestFirst = discussion ? !onLeaveThread : activityNewestFirst
+  const newestFirst = discussion ? !threadBack : activityNewestFirst
   const rail = mode === "rail";
   const linear = mode === "linear";
   const compact = rail || linear;
@@ -155,13 +155,14 @@ export function IssueActivityFeed({
           >
             <Hash className="h-4 w-4" />
           </span>
-          {onLeaveThread ? (
+          {threadBack ? (
             <ControlButton
               variant="unstyled"
               type="button"
               className="inline-flex min-h-7 items-center gap-1 rounded-md text-sm font-medium text-text-primary hover:bg-muted max-md:min-h-11"
               data-testid="issue-discussion-back"
-              onClick={onLeaveThread}
+              ref={threadBack.ref}
+              onClick={threadBack.onClick}
             >
               <ArrowLeft aria-hidden="true" className="size-4" />
               {t('activity.issue_discussion_back')}

@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
+import { useCommitFocusRequest } from '../dom-events'
 import type { DiscussionMode, indexIssueDiscussion } from './issueDiscussionIndex'
 
 type Selection = {
@@ -12,6 +13,7 @@ type Location = Selection & {
   scope: string
   revision: number
   target?: string
+  focus?: 'back' | 'action' | 'quote'
 }
 
 const all: Selection = { mode: 'all', author: '' }
@@ -22,13 +24,17 @@ export function useIssueDiscussionNavigation(
   index: ReturnType<typeof indexIssueDiscussion> | null
 ) {
   const [location, setLocation] = useState<Location>({ scope, revision: 0, ...all })
-  const { mode, author, conversation, quoteFrom, target, revision } =
-    location.scope === scope ? location : { ...all, revision: 0, target: undefined }
+  const { mode, author, conversation, quoteFrom, target, revision, focus }: Location =
+    location.scope === scope ? location : { ...all, scope, revision: 0 }
   const thread = conversation ? index?.threadFor(conversation.from) : undefined
   const quoting = Boolean(quoteFrom && target && index?.contains(target))
   const readingContext = Boolean(thread || quoting)
-  const navigate = (selection: Selection, target?: string) =>
-    setLocation({ ...selection, scope, target, revision: revision + 1 })
+  const navigate = (selection: Selection, target?: string, focus?: Location['focus']) =>
+    setLocation({ ...selection, scope, target, focus, revision: revision + 1 })
+
+  // Only explicit navigation moves focus. The readable scroll request owns positioning.
+  const button = useRef<HTMLButtonElement>(null)
+  useCommitFocusRequest(button, revision, { enabled: Boolean(focus), preventScroll: true })
 
   return {
     mode: readingContext ? ('all' as const) : mode,
@@ -37,6 +43,8 @@ export function useIssueDiscussionNavigation(
     selectAuthor: (author: string) => navigate({ mode, author }),
     locate: (id: string) => navigate(all, id),
     jump: target ? { id: target, revision } : null,
+    actionRef: (id: string) => (focus === 'action' && target === id ? button : undefined),
+    quoteRef: (id: string) => (focus === 'quote' && target === id ? button : undefined),
     thread,
     canOpen: (id: string) => !thread && Boolean(index?.threadFor(id)),
     open: (id: string) => {
@@ -44,7 +52,8 @@ export function useIssueDiscussionNavigation(
       if (first)
         navigate(
           { mode, author, conversation: { from: id, expanded: false } },
-          first.card.root.messageId
+          first.card.root.messageId,
+          'back'
         )
     },
     threadExpanded: conversation?.expanded ?? false,
@@ -52,10 +61,15 @@ export function useIssueDiscussionNavigation(
       if (conversation)
         setLocation({ ...location, conversation: { ...conversation, expanded: true } })
     },
-    close: () => navigate({ mode, author }, conversation?.from),
+    threadBack: thread
+      ? {
+          ref: focus === 'back' ? button : undefined,
+          onClick: () => navigate({ mode, author }, conversation?.from, 'action'),
+        }
+      : undefined,
     quote: (from: string, to: string) =>
-      navigate({ mode, author, conversation, quoteFrom: from }, to),
+      navigate({ mode, author, conversation, quoteFrom: from }, to, 'action'),
     returnAt: quoting && quoteFrom && index?.contains(quoteFrom) ? target : undefined,
-    returnToSource: () => navigate({ mode, author, conversation }, quoteFrom),
+    returnToSource: () => navigate({ mode, author, conversation }, quoteFrom, 'quote'),
   }
 }

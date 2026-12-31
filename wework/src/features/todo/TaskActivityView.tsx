@@ -616,7 +616,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
         onOrderChange={checkVisibleRead}
         translate={activityTranslate}
         count={issueTimeline ? discussion.entries.length : threadMessages.length}
-        onLeaveThread={thread ? navigation.close : undefined}
+        threadBack={navigation.threadBack}
         discussionTotal={thread?.length ?? discussion.total}
         discussionUnread={thread ? 0 : discussion.unread}
         onMarkDiscussionRead={

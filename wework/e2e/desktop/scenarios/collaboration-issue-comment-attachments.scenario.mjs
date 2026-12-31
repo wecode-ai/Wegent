@@ -96,18 +96,31 @@ async function verifyDiscussionReading(
   await control.command('waitFor', quote, { text: ROOT_TEXT.split('\n')[0] })
   await control.command('scrollIntoViewAsUser', quote)
   await captureScreenshot(control, 'issue-discussion-newest-first.png')
+  const author = `${CONTENT} [data-testid="issue-discussion-author"]`
+  const authorOption = '[role="option"][data-value^="user:"]'
+  await control.command('clickWhenEnabled', author)
+  await control.command('waitFor', authorOption, { timeoutMs: 2000 })
+  const authorName = await control.command('getText', authorOption)
+  await control.command('clickWhenEnabled', authorOption)
+  const expectAuthor = () =>
+    control.command('waitFor', author, { text: authorName, timeoutMs: 2000 })
+  await expectAuthor()
   await control.command('clickWhenEnabled', quote)
   const returnToReply = `${list} [data-testid="issue-discussion-return-${root.id}"]`
   await expectReadable(returnToReply, 'The quote should locate the original comment')
+  await control.command('waitFor', `${returnToReply}:focus`, { timeoutMs: 2000 })
   await verifyLongComment(control, root.id)
   await control.command('clickWhenEnabled', returnToReply)
   await control.command('waitFor', returnToReply, { visible: false })
   await expectReadable(quote, 'Returning should bring the quoted reply back into view')
+  await control.command('waitFor', `${quote}:focus`, { timeoutMs: 2000 })
+  await expectAuthor()
 
   const thread = `${list} [data-testid="issue-discussion-view-thread-${reply.id}"]`
   const back = `${CONTENT} [data-testid="issue-discussion-back"]`
   await control.command('clickWhenEnabled', thread)
   await control.command('waitFor', back)
+  await control.command('waitFor', `${back}:focus`, { timeoutMs: 2000 })
   await checkOrder([root, reply], 'The thread should show only related comments, oldest first')
   await captureScreenshot(control, 'issue-discussion-conversation.png')
   await control.command('clickWhenEnabled', back)
@@ -117,6 +130,8 @@ async function verifyDiscussionReading(
     'Leaving the thread should restore the complete feed in its original order'
   )
   await expectReadable(quote, 'Leaving the thread should return to the originating reply')
+  await control.command('waitFor', `${thread}:focus`, { timeoutMs: 2000 })
+  await expectAuthor()
 }
 
 /**

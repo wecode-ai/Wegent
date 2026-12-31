@@ -472,6 +472,9 @@ export function createDesktopScenario({ uiTimeoutMs }) {
         0,
         'Explicit mark-read must remain cleared after reloading the window'
       )
+      const mentions = `${longActivity} [data-testid="issue-discussion-mentions"]`
+      await control.command('clickWhenEnabled', mentions)
+      await control.command('waitFor', `${mentions}[data-checked]`, { timeoutMs: 2000 })
 
       // A Developer can remove their own post without removing another member's reply.
       const issue = issues[0]
@@ -492,6 +495,13 @@ export function createDesktopScenario({ uiTimeoutMs }) {
         text: 'Withdraw my comment',
         timeoutMs: uiTimeoutMs,
       })
+      await control.command(
+        'waitFor',
+        `${ACTIVE} [data-testid="issue-discussion-all"][data-checked]`,
+        {
+          timeoutMs: 2000,
+        }
+      )
       const order = JSON.parse(await control.command('getTestIdOrder', ACTIVE))
       const ids = [reply, interleaved, post].map(item => `cloud-task-activity-card-${item.id}`)
       assert.deepEqual(

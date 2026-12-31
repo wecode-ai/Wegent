@@ -27,6 +27,7 @@ export function IssueDiscussionActions({
       {actions}
       {returning || navigation.canOpen(id) ? (
         <Button
+          ref={navigation.actionRef(id)}
           type="button"
           variant="unstyled"
           className="issue-discussion-link"
@@ -58,6 +59,7 @@ export function IssueDiscussionQuote({
   return (
     <blockquote className="issue-discussion-quote">
       <Button
+        ref={navigation.quoteRef(id)}
         type="button"
         variant="unstyled"
         data-testid={`issue-discussion-quote-${id}`}

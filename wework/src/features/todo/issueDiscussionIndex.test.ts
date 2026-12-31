@@ -108,34 +108,25 @@ test('resolves out-of-order reply chains independently of filters and missing pa
   expect(orphan.contains('reply')).toBe(false)
 })
 
-test('keeps the original selection while following replies and scopes expansion to the conversation', () => {
-  const original = card('original', 0, [[1, 'me']])
-  const reply = card('reply', 1, [[2, 'other', true]])
-  reply.card.root.rootMessageId = 'original'
-  const index = indexIssueDiscussion([original, reply], new Set(['me']))
-  const { result, rerender } = renderHook(
-    (scope: string) => useIssueDiscussionNavigation(scope, index),
-    {
-      initialProps: 'issue',
-    }
-  )
-  act(() => result.current.selectMode('mentions'))
-  act(() => result.current.open('reply'))
-  act(() => result.current.expandThread())
-  act(() => result.current.quote('reply', 'original'))
-  expect(result.current.returnAt).toBe('original')
-  act(() => result.current.returnToSource())
-  expect(result.current.threadExpanded).toBe(true)
-  act(() => result.current.close())
-  expect(result.current).toMatchObject({
-    mode: 'mentions',
-    threadExpanded: false,
-    jump: { id: 'reply' },
+test('returning to a deep reply preserves expansion only inside its conversation', () => {
+  const comments = Array.from({ length: 4096 }, (_, i) => {
+    const comment = card(String(i), i, [[i + 1, 'other']])
+    if (i > 0) comment.card.root.rootMessageId = '0'
+    return comment
   })
-  act(() => result.current.quote('reply', 'original'))
-  expect(result.current.mode).toBe('all')
+  const index = indexIssueDiscussion(comments, new Set())
+  const { result } = renderHook(() => useIssueDiscussionNavigation('issue', index))
+  const visible = () => {
+    const { thread, threadExpanded, jump } = result.current
+    return collapsedIssueActivity(thread ?? index.groups.all, threadExpanded, jump?.id)
+  }
+  act(() => result.current.open('2048'))
+  act(() => result.current.expandThread())
+  act(() => result.current.quote('1024', '0'))
   act(() => result.current.returnToSource())
-  expect(result.current.mode).toBe('mentions')
-  rerender('another-issue')
-  expect(result.current).toMatchObject({ mode: 'all', jump: null })
+  expect(visible()).toHaveLength(comments.length)
+  act(() => result.current.threadBack!.onClick())
+  const feed = visible()
+  expect(feed.some(row => row.kind === 'collapsed')).toBe(true)
+  expect(feed).toContainEqual({ kind: 'activity', activity: comments[2048] })
 })
