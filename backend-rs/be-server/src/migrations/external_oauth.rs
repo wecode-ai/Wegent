@@ -77,6 +77,7 @@ async fn exercise(base: &str, app: &crate::state::AppState) -> Result<()> {
     let id = client["client_id"].as_str().unwrap();
     let secret = client["client_secret"].as_str().unwrap();
     let oauth = format!("{base}/external/oauth");
+    revoke(&http, &oauth, &app.mysql, &client).await?;
     let verifier = wegent_identity::random_token_urlsafe(32);
     let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .encode(Sha256::digest(verifier.as_bytes()));
@@ -119,6 +120,51 @@ async fn exercise(base: &str, app: &crate::state::AppState) -> Result<()> {
     ensure!(param(callback, "iss")?.ends_with("/api"));
     let code = param(callback, "code")?;
     exchange(&http, &oauth, id, secret, &code, &verifier).await
+}
+
+async fn revoke(
+    http: &brz_http::Client,
+    oauth: &str,
+    mysql: &brz_mysql::MysqlService,
+    client: &Value,
+) -> Result<()> {
+    let kind = client["id"].as_i64().unwrap();
+    let id = client["client_id"].as_str().unwrap();
+    let secret = client["client_secret"].as_str().unwrap();
+    mysql
+        .execute(
+            "INSERT INTO oauth_refresh_tokens(token_hash,family_id,client_kind_id,used_at)
+         VALUES (SHA2('old',256),'rotated',?,UTC_TIMESTAMP()),
+                (SHA2('new',256),'rotated',?,DEFAULT),
+                (SHA2('foreign',256),'other',0,DEFAULT)",
+            (kind, kind),
+        )
+        .await?;
+    let request = |token: &str, hint: &str, password: &str| {
+        http.post(format!("{oauth}/revoke"))
+            .unwrap()
+            .header(
+                "authorization",
+                format!("Basic {}", STANDARD.encode(format!("{id}:{password}"))),
+            )
+            .form(&[("token", token), ("token_type_hint", hint)])
+    };
+    let unsupported = request("old", "access_token", secret).send().await?;
+    ensure!(unsupported.status().as_u16() == 400);
+    ensure!(unsupported.json::<Value>().await?["error"] == "unsupported_token_type");
+    ensure!(request("old", "", "wrong").send().await?.status().as_u16() == 401);
+    for token in ["unknown", "foreign", "old", "old"] {
+        let response = request(token, "refresh_token", secret).send().await?;
+        ensure!(response.status().as_u16() == 200 && response.bytes().await?.is_empty());
+        let (revoked,): (i64,) = mysql
+            .fetch_one(
+                "SELECT COUNT(*) FROM oauth_refresh_tokens WHERE revoked_at<>'1970-01-01 00:00:00'",
+                (),
+            )
+            .await?;
+        ensure!(revoked == if token == "old" { 2 } else { 0 });
+    }
+    Ok(())
 }
 
 async fn exchange(

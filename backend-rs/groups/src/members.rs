@@ -42,6 +42,8 @@ impl RefreshedMember {
 
 #[derive(FromMysqlRow)]
 pub(super) struct Group {
+    pub(super) namespace_id: i64,
+    namespace_name: String,
     pub(super) namespace_owner_user_id: i64,
     namespace_level: Option<String>,
 }
@@ -87,6 +89,14 @@ pub(super) async fn approved_member(
     else {
         return Ok(None);
     };
+    approved_member_by_id(mysql, namespace.namespace_id, user_id).await
+}
+
+pub(super) async fn approved_member_by_id(
+    mysql: &MysqlService,
+    namespace_id: i64,
+    user_id: i64,
+) -> Result<Option<Target>, FastApiError> {
     let query = format!(
         "SELECT {MEMBER_COLUMNS} FROM resource_members \
          WHERE resource_members.resource_type = 'Namespace' AND resource_members.resource_id = ? \
@@ -94,7 +104,7 @@ pub(super) async fn approved_member(
          AND resource_members.status = 'approved' LIMIT 1"
     );
     mysql
-        .fetch_optional(query, (namespace.namespace_id, user_id.to_string()))
+        .fetch_optional(query, (namespace_id, user_id.to_string()))
         .await
         .map_err(internal)
 }
@@ -108,6 +118,8 @@ fn allowed(role: Option<&str>, user_role: &str, level: Option<&str>, required: &
 
 pub(super) enum Action {
     List,
+    Delete,
+    CreateSubgroup,
     Add(i64),
     Remove(i64),
 }
@@ -124,8 +136,13 @@ pub(super) async fn require_group(
     let group: Group = mysql.fetch_optional(
         format!("SELECT {NAMESPACE_COLUMNS} \nFROM namespace \nWHERE namespace.name = ? AND namespace.is_active = true \n LIMIT 1"),
         (group_name,),
-    ).await.map_err(internal)?.ok_or_else(|| FastApiError::not_found("Group not found"))?;
+    ).await.map_err(internal)?.ok_or_else(|| match action {
+        Action::CreateSubgroup => FastApiError::detail(brz_http_server::StatusCode::BAD_REQUEST, format!("Parent group '{group_name}' does not exist")),
+        _ => FastApiError::not_found("Group not found"),
+    })?;
     let (required, denied) = match action {
+        Action::Delete => ("Owner", "Only group Owner can delete the group"),
+        Action::CreateSubgroup => ("Maintainer", "Insufficient permissions to create subgroup"),
         Action::List => ("RestrictedAnalyst", "You are not a member of this group"),
         Action::Add(target_id) => {
             let query = format!(
@@ -143,6 +160,10 @@ pub(super) async fn require_group(
         Action::Remove(id) if id == user_id => return Ok(group),
         Action::Remove(_) => ("Owner", "Only Owners can remove other members"),
     };
+    let group_name = match action {
+        Action::CreateSubgroup | Action::Delete | Action::Add(_) => &group.namespace_name[..],
+        _ => group_name,
+    };
     let roles = effective_roles_for_names(
         mysql,
         resolvers,
@@ -159,7 +180,10 @@ pub(super) async fn require_group(
         group.namespace_level.as_deref(),
         required,
     ) {
-        return Err(FastApiError::forbidden(denied));
+        return Err(FastApiError::forbidden(match action {
+            Action::CreateSubgroup => format!("{denied} under '{group_name}'"),
+            _ => denied.to_owned(),
+        }));
     }
     Ok(group)
 }

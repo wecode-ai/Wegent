@@ -79,32 +79,40 @@ struct Actions {
     can_reconcile: bool,
     blocked_reasons: Vec<String>,
 }
+pub(super) fn can_withdraw(status: &str) -> bool {
+    matches!(
+        status,
+        "uploading"
+            | "submitted"
+            | "automatic_checking"
+            | "automatic_check_failed"
+            | "awaiting_admin"
+            | "admin_review"
+            | "changes_requested"
+            | "admin_accepted"
+            | "draft_mr_open"
+            | "ci_running"
+            | "code_changes_requested"
+            | "merge_ready"
+    )
+}
+
+pub(super) fn can_create_revision(status: &str) -> bool {
+    matches!(
+        status,
+        "changes_requested"
+            | "automatic_check_failed"
+            | "code_changes_requested"
+            | "publish_failed"
+            | "withdrawn"
+            | "closed"
+    )
+}
+
 fn actions(status: &str, target: i64, checks: &[CheckRow]) -> Actions {
     Actions {
-        can_withdraw: matches!(
-            status,
-            "uploading"
-                | "submitted"
-                | "automatic_checking"
-                | "automatic_check_failed"
-                | "awaiting_admin"
-                | "admin_review"
-                | "changes_requested"
-                | "admin_accepted"
-                | "draft_mr_open"
-                | "ci_running"
-                | "code_changes_requested"
-                | "merge_ready"
-        ),
-        can_create_revision: matches!(
-            status,
-            "changes_requested"
-                | "automatic_check_failed"
-                | "code_changes_requested"
-                | "publish_failed"
-                | "withdrawn"
-                | "closed"
-        ),
+        can_withdraw: can_withdraw(status),
+        can_create_revision: can_create_revision(status),
         can_view_enterprise_plugin: status == "published" && target != 0,
         can_return: false,
         can_accept: false,
