@@ -405,7 +405,12 @@ branch can reuse an ancestor's binary when the inputs match. The workflow
 checks the producer job and archive digest, packages the current application
 and reruns the gates.
 
-Rust backend E2E first looks up the exact runtime. On a miss, the build can
+Rust backend E2E first looks up the exact runtime. On an image miss, an ordinary
+fork PR update with unchanged build inputs can reuse the Linux server and both
+attachment binaries from the previous successful head on the same PR and branch.
+The workflow checks the one-day archives, source key and all three file digests
+before creating manifests for the current commit. Missing artifacts trigger a build.
+The build can
 reuse a prebuilt dependency image and GHCR BuildKit layers written by main.
 The dependency resolver is part of the runtime cache key so changes to it
 exercise a real build.

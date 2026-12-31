@@ -30,6 +30,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       platform_e2e: ${{ steps.classify.outputs.platform_e2e }}
+      previous_backend_head: ${{ steps.previous-backend.outputs.sha }}
       executor_base_recipe: ${{ steps.classify.outputs.executor_base_recipe }}
       wework_desktop_e2e: ${{ steps.classify.outputs.wework_desktop_e2e }}
       backend_delivery_image: ${{ steps.delivery.outputs.required }}
@@ -71,6 +72,21 @@ jobs:
             desktop_args=()
             if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then desktop_args+=(--pull-request); fi
             .github/scripts/classify-wework-desktop-e2e.sh "${desktop_args[@]}" < "$changed_files"
+          fi
+
+      - name: Identify unchanged Linux backend inputs on a fork update
+        id: previous-backend
+        if: github.repository == 'wecode-ai/Wegent' && github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.event.pull_request.head.repo.fork && !contains(github.event.pull_request.labels.*.name, 'ci:all')
+        env:
+          BEFORE: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # Avoid transferring either archive when the build inputs changed.
+          if [[ "$BEFORE" =~ ^[0-9a-f]{40}$ ]] && git merge-base --is-ancestor "$BEFORE" "$HEAD_SHA" &&
+            git diff --quiet --no-renames "$BEFORE" "$HEAD_SHA" -- backend-rs shared/rust shared/assets shared/data shared/protocol \
+              packages/smart-app-sdk/wegent.js wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json \
+              .dockerignore .github/runtime-images .github/ci .github/actions/setup-rust-cache .github/scripts/resolve-backend-rs-e2e-dependencies.sh; then
+            echo "sha=$BEFORE" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Classify Backend delivery image inputs
@@ -194,6 +210,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
+      actions: read
       contents: read
       packages: write
     outputs:
@@ -242,12 +259,21 @@ jobs:
             exit 1
           fi
 
+      - name: Restore verified Linux backend from the previous fork head
+        id: previous-runtime
+        if: steps.image-check.outputs.exists != 'true' && needs.changes.outputs.previous_backend_head != ''
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PREVIOUS_HEAD: ${{ needs.changes.outputs.previous_backend_head }}
+          IMAGE: ${{ steps.runtime.outputs.image }}
+        run: node .github/scripts/restore-fork-backend.mjs
+
       - name: Set up Backend E2E Buildx
-        if: steps.image-check.outputs.exists != 'true'
+        if: steps.image-check.outputs.exists != 'true' && steps.previous-runtime.outputs.hit != 'true'
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
 
       - name: Build Backend Rust E2E runtime
-        if: steps.image-check.outputs.exists != 'true'
+        if: steps.image-check.outputs.exists != 'true' && steps.previous-runtime.outputs.hit != 'true'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
