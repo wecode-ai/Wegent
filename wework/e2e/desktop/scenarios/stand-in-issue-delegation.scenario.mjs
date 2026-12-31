@@ -1,3 +1,4 @@
+import { reloadMainWindow } from '../modules/workspace-flows.mjs'
 import { configureAssistantModel } from '../modules/stand-in-profile-navigation.mjs'
 import { standInRoleFixture } from '../modules/stand-in-role-fixture.mjs'
 import assert from 'node:assert/strict'
@@ -241,6 +242,8 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, wor
           await control.command('clickWhenEnabled', welcomeLink)
         await control.command('waitFor', home)
       }
+      // The preceding issue story changed roles outside the renderer.
+      await reloadMainWindow(control, 'Reload the current assistant revision before template setup')
       await openTemplates()
       await control.command(
         'clickWhenEnabled',

@@ -1,4 +1,5 @@
 import {
+  configureAssistantModel,
   closeStandInSettingsAfterBinding,
   openStandInSettings,
 } from './stand-in-profile-navigation.mjs'
@@ -16,7 +17,7 @@ export async function verifyStandInResourceScopes(
   rpc,
   providerId,
   accountRequest,
-  { restore = true } = {}
+  { restore = true, uiTimeoutMs } = {}
 ) {
   const user = 9001
   const original = await rpc(control, 'runtime.stand_in.personal.get', { userId: user })
@@ -38,6 +39,7 @@ export async function verifyStandInResourceScopes(
     await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
     await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
     await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-open"]')
+    await configureAssistantModel(control, { timeoutMs: uiTimeoutMs })
     await open()
     await control.command('waitFor', '[data-testid="stand-in-connection-scope-status"]', {
       text: '尚未配置接收范围',

@@ -52,7 +52,8 @@ type Props = {
 
 /** Share the personal assistant identity while keeping collaboration history separate. */
 export function StandInHomeWorkspace(props: Props) {
-  const openPrimarySettings = () => navigateTo('/stand-in?profileId=@primary')
+  const openPrimarySettings = () =>
+    navigateTo(`/stand-in?profileId=@primary&settingsRequest=${crypto.randomUUID()}`)
   const { services, userId, deviceId, active, settings, projects } = props
   const definition = props.account?.definitions.find(item => item.roleId === '@primary')
   const configured = definition?.bot.spec?.execution_policy?.environment_id

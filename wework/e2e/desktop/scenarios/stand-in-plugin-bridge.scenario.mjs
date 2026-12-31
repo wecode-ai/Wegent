@@ -267,6 +267,7 @@ export function createDesktopScenario(
       })
       try {
         await verifyStandInResourceScopes(control, rpc, PROVIDER, accountRequest, {
+          uiTimeoutMs,
           restore: false,
         })
         await verifyStandInListProviderRetry(
