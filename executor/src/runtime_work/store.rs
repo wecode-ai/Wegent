@@ -622,7 +622,15 @@ impl RuntimeWorkIndex {
     }
 
     fn replace_task(&mut self, task: RuntimeTaskLink) {
-        self.replace_task_with_history(task, ClosedHistoryChange::Detect, None, false, None);
+        self.replace_task_with_history(
+            task,
+            ClosedHistoryChange::Detect,
+            None,
+            false,
+            None,
+            None,
+            None,
+        );
     }
 
     // SQLite already identified the changed presentation rows. Archive and
@@ -649,10 +657,19 @@ impl RuntimeWorkIndex {
             }
             positions.clear_active()
         });
-        self.replace_task_with_history(task, history, native_child, retired.is_some(), attachments);
+        self.replace_task_with_history(
+            task,
+            history,
+            native_child,
+            retired.is_some(),
+            attachments,
+            None,
+            None,
+        );
         retired
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn replace_task_with_history(
         &mut self,
         mut task: RuntimeTaskLink,
@@ -660,6 +677,8 @@ impl RuntimeWorkIndex {
         native_child: Option<&str>,
         indexed: bool,
         attachments: Option<attachment_index::AttachmentIndex>,
+        detached_collaboration_round: Option<Option<String>>,
+        retired: Option<&mut RetiredTranscripts>,
     ) {
         if !indexed {
             self.presentation_indexes
@@ -725,14 +744,20 @@ impl RuntimeWorkIndex {
         } else {
             self.tasks.insert(id.clone(), task)
         };
-        if previous
-            .as_ref()
-            .and_then(collaboration_rounds::active_round_id)
-            != next_collaboration_round
+        let previous_collaboration_round = detached_collaboration_round.unwrap_or_else(|| {
+            previous
+                .as_ref()
+                .and_then(collaboration_rounds::active_round_id)
+        });
+        if previous_collaboration_round != next_collaboration_round
             && self.collaboration_round_members.contains_key(&id)
         {
-            let mut released_retired = RetiredTranscripts::default();
-            self.release_stale_collaboration_round_members(&id, now, &mut released_retired);
+            if let Some(retired) = retired {
+                self.release_stale_collaboration_round_members(&id, now, retired);
+            } else {
+                let mut released_retired = RetiredTranscripts::default();
+                self.release_stale_collaboration_round_members(&id, now, &mut released_retired);
+            }
         }
         self.update_active_assistant(&id, previous.as_ref().and_then(active_assistant), assistant);
         self.assistant_work.update(
@@ -1056,15 +1081,15 @@ impl RuntimeWorkIndex {
                     } else {
                         persisted.into_runtime()
                     };
-                    let next_round = collaboration_rounds::active_round_id(&task);
-                    self.replace_task(task);
-                    if prev_round != next_round {
-                        self.release_stale_collaboration_round_members(
-                            &id,
-                            Instant::now(),
-                            retired,
-                        );
-                    }
+                    self.replace_task_with_history(
+                        task,
+                        ClosedHistoryChange::Detect,
+                        None,
+                        false,
+                        None,
+                        Some(prev_round),
+                        Some(retired),
+                    );
                     if let Some(frozen) = frozen {
                         self.presentation_indexes
                             .get_mut(&id)
@@ -1138,21 +1163,15 @@ impl RuntimeWorkIndex {
                         presentations,
                         positions,
                     );
-                    let next_round = collaboration_rounds::active_round_id(&task);
                     self.replace_task_with_history(
                         task,
                         ClosedHistoryChange::Detect,
                         None,
                         true,
                         Some(attachments),
+                        Some(prev_round),
+                        Some(retired),
                     );
-                    if prev_round != next_round {
-                        self.release_stale_collaboration_round_members(
-                            &id,
-                            Instant::now(),
-                            retired,
-                        );
-                    }
                 }
                 sqlite::TaskRowChange::Deleted => {
                     self.remove_task(&id);
@@ -6093,6 +6112,8 @@ impl RuntimeWorkStore {
                     None,
                     true,
                     Some(attachments),
+                    None,
+                    None,
                 );
                 if let Some(slots) = slots {
                     let task = index.tasks.transcript_mut(task_id).expect("replaced task");
@@ -6375,6 +6396,8 @@ impl RuntimeWorkStore {
                 native_child,
                 true,
                 Some(attachments),
+                None,
+                None,
             );
             return Ok(Some(updated));
         }
@@ -6515,6 +6538,8 @@ impl RuntimeWorkStore {
             native_child,
             metadata_only,
             attachments,
+            None,
+            None,
         );
         drop(index);
         *self.last_written_payload.lock().map_err(|_| poisoned())? = Some(payload);
