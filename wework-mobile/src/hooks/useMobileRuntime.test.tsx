@@ -2619,6 +2619,39 @@ describe('creating a conversation on the only computer', () => {
     }
   )
 
+  it('keeps the newer list cached while another device is selected', async () => {
+    mocks.devices.mockResolvedValue({ items: [computer, socketDevice] })
+    mocks.listWork.mockImplementation(async (id: string) => workFor(id))
+    await mount()
+    const item = state.conversations[0]!
+    const history = deferred<{ taskId: string; running: boolean; messages: [] }>()
+    mocks.transcript.mockReturnValueOnce(history.promise)
+    let open!: Promise<void>
+    await act(() => {
+      open = state.openConversation(item)
+    })
+    const pending = deferred<RuntimeWorkListResponse>()
+    mocks.listWork.mockReturnValueOnce(pending.promise)
+    let refresh!: Promise<unknown>
+    await act(() => {
+      refresh = state.refreshWork(item.address.deviceId)
+    })
+    await act(() => state.selectDevice(socketDevice.device_id))
+    const next = workFor(item.address.deviceId)
+    next.chats[0]!.tasks[0]!.running = true
+    await act(async () => {
+      pending.resolve(next)
+      await refresh
+      history.resolve({ taskId: item.address.taskId, running: false, messages: [] })
+      await open
+    })
+    expect(state.selectedDeviceId).toBe(socketDevice.device_id)
+    mocks.listWork.mockRejectedValueOnce(new Error('unavailable'))
+    await act(() => state.selectDevice(item.address.deviceId))
+    expect(state.work).toBe(next)
+    expect(state.conversations[0]?.running).toBe(true)
+  })
+
   it('shares one causal observation when reads overlap a newer running event', async () => {
     mocks.listWork.mockResolvedValue(workFor('app-record-11'))
     const transcript = deferred<{ taskId: string; running: boolean; messages: [] }>()

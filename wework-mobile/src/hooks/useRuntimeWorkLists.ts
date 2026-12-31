@@ -70,20 +70,23 @@ export function useRuntimeWorkLists({
   const commitDeviceWork = useCallback(
     async (deviceId: string, nextWork: RuntimeWorkListResponse, read?: WorkRead) => {
       workByDeviceRef.current = { ...workByDeviceRef.current, [deviceId]: nextWork }
-      if (allDevicesSelectedRef.current) {
+      const selected = selectedDeviceIdRef.current === deviceId
+      const all = allDevicesSelectedRef.current
+      if (all) {
         const merged = mergeRuntimeWorkForDevices(
           workByDeviceRef.current,
           devicesRef.current.map(device => device.device_id)
         )
         workRef.current = merged
         setWork(merged)
-        if (lifecycle.syncWork(nextWork, read)) publishTaskLifecycle()
         setLoading(false)
-      } else if (selectedDeviceIdRef.current === deviceId) {
+      } else if (selected) {
         workRef.current = nextWork
         setWork(nextWork)
-        if (lifecycle.syncWork(nextWork, read)) publishTaskLifecycle()
       }
+      // A list can finish after a device switch. Its status still supersedes older
+      // reads, but a background model edit is not a fresh status observation.
+      if ((read || all || selected) && lifecycle.syncWork(nextWork, read)) publishTaskLifecycle()
       void persistCache().catch(cause =>
         recordMobileDiagnosticFailure('Failed to cache device work', cause)
       )

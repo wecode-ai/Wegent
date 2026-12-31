@@ -104,9 +104,15 @@ export class RuntimeTaskLifecycleProjection {
     return this.revisionByTask.get(key)
   }
 
+  private beginTaskRead(deviceId: string) {
+    // Zero registers a device with pending reads without publishing a status change.
+    if (!this.deviceVersions.has(deviceId)) this.deviceVersions.set(deviceId, 0)
+    return ++this.clock
+  }
+
   observeStatus(address: RuntimeTaskAddress, token = Symbol()) {
     const key = runtimeTaskKey(address)
-    const version = ++this.clock
+    const version = this.beginTaskRead(address.deviceId)
     const pending = this.pendingSends.has(key)
     this.statusReads.set(key, { token, version })
     return (running: boolean, previous?: boolean) => {
@@ -331,7 +337,7 @@ export class RuntimeTaskLifecycleProjection {
 
   transcriptRequested(address: RuntimeTaskAddress): RuntimeTranscriptObservation {
     const key = runtimeTaskKey(address)
-    const requestId = ++this.clock
+    const requestId = this.beginTaskRead(address.deviceId)
     this.transcriptRequestByTask.set(key, requestId)
     return {
       key,
@@ -365,6 +371,8 @@ export class RuntimeTaskLifecycleProjection {
   }
 
   private syncWorkspace(workspace: RuntimeDeviceWorkspace, read?: WorkRead): boolean {
+    // Devices without reads or overrides have no lifecycle state to reconcile.
+    if (!this.deviceVersions.has(workspace.deviceId)) return false
     const version = read?.version
     let changed = false
     for (const task of workspace.tasks) {
