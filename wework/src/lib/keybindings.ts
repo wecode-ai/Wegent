@@ -58,7 +58,7 @@ export function mergeKeybindings(
   return Object.fromEntries(merged.entries())
 }
 
-export function navigationModifierHeld(event: KeyboardEvent): boolean {
+export function navigationModifierHeld(event: Pick<KeyboardEvent, 'metaKey' | 'ctrlKey'>): boolean {
   return getPlatform() === 'mac' ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
 }
 

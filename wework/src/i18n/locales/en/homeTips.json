@@ -1320,7 +1320,7 @@
     {
       "id": "openCurrentWorkspaceTab",
       "module": "workbench",
-      "text": "In Task, Assistants or Collaboration, select More tools → Open in new tab to keep the current page open separately. Click its top tab to return to that page."
+      "text": "Hold ⌘ on Mac or Ctrl on Windows or Linux and click a task or assistant in the sidebar, or a project or issue in Collaboration, to open it in a new tab. Right-click to open it in a new window."
     },
     {
       "id": "openPendingPreview",

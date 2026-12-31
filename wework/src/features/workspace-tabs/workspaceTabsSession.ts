@@ -248,7 +248,10 @@ function workspaceTabsReducer(
       next = { ...next, previousTaskView: from }
     }
   }
-  const previousTabId = previousWorkspaceTabId(state, next.tabs, next.activeTabId)
+  // Only the sidebar queue overlays the previous page. An independent queue owns its tab.
+  const previousTabId = isMainWorkspaceTab(next.tabs, next.activeTabId)
+    ? previousWorkspaceTabId(state, next.tabs, next.activeTabId)
+    : undefined
   const previous = state.previousTabId ?? state.activeTabId
   const lastMainTabId =
     previous !== next.activeTabId && isMainWorkspaceTab(state.tabs, previous)

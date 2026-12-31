@@ -1,6 +1,13 @@
-import { workspaceTabMenuTarget, type TabMenuTarget } from './workspaceTabMenuTarget'
 import { workspaceTabForId } from './workspaceDisplayTabs'
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
+import {
+  WorkspaceMenuContext,
+  type WorkspaceMenu,
+  isWorkspaceMenuKey,
+  openIndependentPage,
+  pageMenuItems,
+  workspaceMenuPosition,
+} from './useOpenSidebarPage'
 import { useDocumentEvent } from '@wegent/collaboration/dom-events'
 import { Pencil, Pin } from 'lucide-react'
 import { TextInputDialog } from '@/components/common/TextInputDialog'
@@ -15,7 +22,7 @@ import {
 import { useAppPreferencesState } from '@/features/app-preferences/useAppPreferencesState'
 import { getDesktopWindowLabel } from '@/lib/runtime-environment'
 import { namedWorkspaceTab } from './workspaceTabTitles'
-import { ActionMenu, type ActionMenuItem } from '@wegent/collaboration/controls/ActionMenu'
+import { ActionMenu } from '@wegent/collaboration/controls/ActionMenu'
 import {
   fixedWorkspaceTabPreference,
   fixedWorkspaceWindowLabel,
@@ -27,32 +34,42 @@ import {
   returnWorkspaceTabToMain,
 } from './workspaceWindow'
 
-export function WorkspaceTabContextMenu() {
-  const [contextMenu, setContextMenu] = useState<TabMenuTarget | null>(null)
-  const showMenu = (event: MouseEvent | KeyboardEvent) => {
-    const target = workspaceTabMenuTarget(event)
-    if (target) setContextMenu(target)
-  }
-  useDocumentEvent('contextmenu', showMenu)
-  useDocumentEvent('keydown', showMenu)
-  return <WorkspaceTabMenu contextMenu={contextMenu} close={() => setContextMenu(null)} />
+export function WorkspaceMenus({ children }: { children: ReactNode }) {
+  const [menu, setMenu] = useState<WorkspaceMenu | null>(null)
+  return (
+    <WorkspaceMenuContext.Provider value={setMenu}>
+      {children}
+      <WorkspaceTabContextMenu contextMenu={menu} setContextMenu={setMenu} />
+    </WorkspaceMenuContext.Provider>
+  )
 }
 
-export function WorkspaceTabMenu({
+function WorkspaceTabContextMenu({
   contextMenu,
-  close,
-  label,
-  actions = [],
+  setContextMenu,
 }: {
-  contextMenu: TabMenuTarget | null
-  close: () => void
-  label?: string
-  actions?: ActionMenuItem[]
+  contextMenu: WorkspaceMenu | null
+  setContextMenu: (menu: WorkspaceMenu | null) => void
 }) {
   const { t } = useTranslation('common')
-  const { tabs, detachTab, closeTab, closeOtherTabs, updateTab } = useWorkspaceTabs()
+  const workspace = useWorkspaceTabs()
+  const { tabs, detachTab, closeTab, closeOtherTabs, updateTab } = workspace
   const appPreferences = useAppPreferencesState()
   const [rename, setRename] = useState<WorkspaceTab | null>(null)
+  const showMenu = (event: MouseEvent | KeyboardEvent) => {
+    const trigger =
+      event.target instanceof Element
+        ? event.target.closest<HTMLElement>('[role="tab"][data-workspace-tab-menu]')
+        : null
+    const tabId = trigger?.dataset.workspaceTabMenu
+    if (!trigger || !tabId || event.defaultPrevented) return
+    event.preventDefault()
+    setContextMenu({ tabId, ...workspaceMenuPosition(event, trigger) })
+  }
+  useDocumentEvent('contextmenu', showMenu)
+  useDocumentEvent('keydown', event => {
+    if (isWorkspaceMenuKey(event)) showMenu(event)
+  })
   const source = contextMenu?.tabId ? workspaceTabForId(tabs, contextMenu.tabId) : null
   const contextTab = source && namedWorkspaceTab(source)
   const detachedWindow = getDesktopWindowLabel().startsWith('workspace-')
@@ -65,7 +82,7 @@ export function WorkspaceTabMenu({
     setRename(null)
   const returnContextTabToMain = async () => {
     if (!contextTab || !detachedWindow) return
-    close()
+    setContextMenu(null)
     try {
       await returnWorkspaceTabToMain(contextTab)
       detachTab?.(contextTab.id)
@@ -76,7 +93,7 @@ export function WorkspaceTabMenu({
   }
   const pinContextTab = async () => {
     if (!contextTab || contextTab.fixed || !appPreferences?.loaded) return
-    close()
+    setContextMenu(null)
     const preference = fixedWorkspaceTabPreference(contextTab)
     const windowLabel = getDesktopWindowLabel()
     try {
@@ -94,7 +111,7 @@ export function WorkspaceTabMenu({
   }
   const unpinContextTab = async () => {
     if (!contextTab?.fixed || !appPreferences?.loaded) return
-    close()
+    setContextMenu(null)
     try {
       const preferences = await getAppPreferences()
       await saveFixedWorkspaceTabs(
@@ -107,7 +124,7 @@ export function WorkspaceTabMenu({
   }
   const openContextTabInNewWindow = async () => {
     if (!contextTab) return
-    close()
+    setContextMenu(null)
     let preferences: AppPreferences | null = null
     let fixedPreference: FixedWorkspaceTabPreference | undefined
     try {
@@ -160,9 +177,10 @@ export function WorkspaceTabMenu({
         }}
       />
     )
-  const ariaLabel = label ?? contextTab?.title
-  if (!contextMenu || ariaLabel == null) return null
-  const tabActions: ActionMenuItem[] = contextTab
+  const page = contextMenu?.page
+  const sourceTitle = page?.title ?? contextTab?.title
+  if (!contextMenu || sourceTitle === undefined) return null
+  const tabItems = contextTab
     ? [
         {
           testId: contextTab.fixed ? 'workspace-tab-unpin' : 'workspace-tab-pin',
@@ -183,7 +201,7 @@ export function WorkspaceTabMenu({
                 label: t('workbench.browser_tab_rename'),
                 icon: Pencil,
                 onSelect: () => {
-                  close()
+                  setContextMenu(null)
                   setRename(contextTab)
                 },
               },
@@ -191,7 +209,11 @@ export function WorkspaceTabMenu({
           : []),
         {
           testId: 'workspace-tab-open-new-window',
-          label: t('workbench.workspace_tab_open_new_window', '在新窗口中打开'),
+          label: t(
+            page
+              ? 'workbench.workspace_tab_move_new_window'
+              : 'workbench.workspace_tab_open_new_window'
+          ),
           onSelect: () => void openContextTabInNewWindow(),
         },
         ...(detachedWindow
@@ -208,7 +230,7 @@ export function WorkspaceTabMenu({
           label: t('workbench.workspace_tab_close_others', '关闭其他标签页'),
           onSelect: () => {
             closeOtherTabs(contextTab.id)
-            close()
+            setContextMenu(null)
           },
         },
       ]
@@ -217,11 +239,18 @@ export function WorkspaceTabMenu({
     <ActionMenu
       hideTrigger
       contextMenuPosition={contextMenu}
-      onContextMenuClose={close}
-      ariaLabel={ariaLabel}
-      menuTestId="workspace-tab-context-menu"
+      onContextMenuClose={() => setContextMenu(null)}
+      ariaLabel={sourceTitle}
+      menuTestId={
+        contextMenu.menuTestId ??
+        (contextTab ? 'workspace-tab-context-menu' : 'workspace-page-context-menu')
+      }
       width={196}
-      items={[...actions, ...tabActions]}
+      items={[
+        ...(page ? pageMenuItems(t, target => openIndependentPage(workspace, page, target)) : []),
+        ...(contextMenu.extraItems ?? []),
+        ...tabItems,
+      ]}
     />
   )
 }

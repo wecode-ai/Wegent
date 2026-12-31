@@ -241,10 +241,10 @@ const DesktopSidebarContent = memo(function DesktopSidebarContent({
       icon={Plus}
       label={t('workbench.new_task')}
       testId="new-chat-button"
+      page="/"
       onClick={onNewChat}
     />
   )
-
   const deviceIndex = getSidebarDeviceIndex(devices)
   const hasLocalSessions = standaloneLocalHarnessSessions.length > 0
   const taskTargets = standaloneTaskTargets(devices)
@@ -415,6 +415,7 @@ const DesktopSidebarContent = memo(function DesktopSidebarContent({
                         icon={UserRound}
                         label={t('standIn.title')}
                         testId="personal-stand-in-button"
+                        page="/stand-in"
                         badge={<AssistantNavigationBadge />}
                         selected={activeItem === 'stand-in'}
                         onClick={onOpenStandIn ?? (() => navigateTo('/stand-in'))}

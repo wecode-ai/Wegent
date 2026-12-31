@@ -11,6 +11,7 @@ import { cloudUpgradeReminder } from '@/features/cloud-devices/cloudDeviceUpgrad
 import type { WeworkInstalledReleaseNotes } from '@/features/app-update/app-release-notes'
 
 import { useTranslation } from '@/hooks/useTranslation'
+import { useOpenSidebarPage } from '@/features/workspace-tabs/useOpenSidebarPage'
 
 import { cn } from '@/lib/utils'
 import { SidebarTaskTitle } from './SidebarTaskTitle'
@@ -273,6 +274,19 @@ export function LocalHarnessSessionRow({
   )
   const canClose = !session.isPrimary
   const useArchiveTestId = canArchive && session.isPrimary
+  const openPage = useOpenSidebarPage()
+  const activate = (event: React.MouseEvent) => {
+    if (!onOpen) return
+    if (
+      openPage(event, () => ({
+        kind: 'task',
+        contentRoute: '/?' + new URLSearchParams({ harnessSession: session.sessionId }),
+        title: session.title,
+      }))
+    )
+      return
+    if (event.type === 'click') onOpen(session.sessionId)
+  }
 
   return (
     <div data-sidebar-task-row className="group/harness-session relative flex items-center">
@@ -281,7 +295,8 @@ export function LocalHarnessSessionRow({
         type="button"
         data-sidebar-shortcut-task={onOpen ? true : undefined}
         data-testid={`local-harness-session-row-${session.sessionId}`}
-        onClick={() => onOpen?.(session.sessionId)}
+        onClick={activate}
+        onContextMenu={activate}
         aria-current={selected ? 'page' : undefined}
         className={cn(
           'sidebar-row workbench-icon-label flex-1 rounded-[10px] px-2 text-left text-sm',

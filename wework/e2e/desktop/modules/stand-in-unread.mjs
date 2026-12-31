@@ -67,7 +67,12 @@ async function markTabRead(control, view, badge, activeView) {
   await control.command('waitFor', active, { visible: true })
   await control.command('waitFor', badge, { visible: true })
   if (view === activeView) await openSidebarTools(control)
-  else await control.command('contextMenu', `${strip} [data-tab-kind="${view}"]`)
+  else {
+    await control.command('contextMenu', `${strip} [data-tab-kind="${view}"]`)
+    await control.command('waitFor', '[data-testid="workspace-page-open-new-tab"]', {
+      visible: true,
+    })
+  }
   await control.command('clickWhenEnabled', action, { visible: true })
   await control.command('waitFor', action, { visible: false })
   await control.command('waitFor', badge, { visible: false })

@@ -55,7 +55,7 @@ export interface WeworkCollaborationPlatformProps {
   focusedCommentId?: string | null
   focusedCommentRequestKey?: string | null
   onFocusedItemHandled?: () => void
-  onActiveProjectChange?: (project: LocatedProjectSpace | null) => void
+  onActiveProjectChange?: (project: LocatedProjectSpace | null, contentRoute: string) => void
   onOpenRuntimeTask?: (address: RuntimeTaskAddress) => Promise<void> | void
   onArchiveRuntimeTasks?: (
     addresses: RuntimeTaskAddress[]

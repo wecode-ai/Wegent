@@ -27,6 +27,7 @@
   },
   "paths": [
     "wework/e2e/desktop/scenarios/collaboration-personal-issues.scenario.mjs",
+    "wework/e2e/desktop/modules/sidebar-page-tabs.mjs",
     "backend-rs/be-server/src/collaboration_agent_access/a2a.rs",
     "backend-rs/be-server/src/collaboration_agent_access/a2a/**",
     "executor/src/runtime_work/handler/a2a.rs",
