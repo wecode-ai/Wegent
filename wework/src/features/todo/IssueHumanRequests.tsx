@@ -38,12 +38,12 @@ export function IssueHumanRequests({
   members,
   focusedQuestion,
   coordination,
-  replyById,
+  threadMessageById,
   replyToThread,
   onLocate,
 }: {
   coordination?: IssueCoordination | null
-  replyById: ReadonlyMap<string, { root: ProjectChatMessage }>
+  threadMessageById: ReadonlyMap<string, ProjectChatMessage>
   replyToThread(threadId: string, body: string): Promise<void>
   onLocate(request: IssueQuestion): void
   services: WorkbenchServices
@@ -123,7 +123,7 @@ export function IssueHumanRequests({
     for (const item of pending) {
       if (!item) continue
       const recipient = item.recipients.find(user => String(user.id) === String(handlingUserId))
-      const message = replyById.get(item.questionId)?.root
+      const message = threadMessageById.get(item.questionId)
       if (!recipient || !message?.content) continue
       const question = coordinationQuestion(item, message.content)
       result.push({
@@ -142,7 +142,7 @@ export function IssueHumanRequests({
       })
     }
     return result
-  }, [coordination, replyById, handlingUserId])
+  }, [coordination, threadMessageById, handlingUserId])
   const active = useMemo(() => {
     const rows: IssueQuestion[] = [...teamQuestions]
     for (const item of requests ?? []) {
@@ -188,7 +188,9 @@ export function IssueHumanRequests({
           if ('coordination' in request || !interactions) return
           const interaction = issueHumanInteraction(request, store)
           const questionIds =
-            interaction.payload.questions?.map((question, index) => question.id?.trim() || `question_${index + 1}`) ?? []
+            interaction.payload.questions?.map(
+              (question, index) => question.id?.trim() || `question_${index + 1}`
+            ) ?? []
           const draft = interactions?.drafts[interaction.id] ?? ''
           let draftAnswers: Record<string, string> = { [questionIds[0] ?? request.id]: draft }
           if (questionIds.length > 1) {

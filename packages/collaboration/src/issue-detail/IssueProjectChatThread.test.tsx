@@ -98,7 +98,7 @@ describe("shared Issue threads", () => {
     const question: IssueQuestion = {
       coordination: true, id: 'q', root_comment_id: 'root', question: 'What to test?',
       questions: [{ id: 'q', question: 'What to test?', question_context: 'Technical plan', multi_select: true,
-        options: [{ label: 'Auth' }, { label: 'Limits' }] }],
+        options: [{ label: 'Auth', value: 'auth_scope' }, { label: 'Limits' }] }],
       recipient_user_id: 7, can_reply: true, blocks_progress: true,
       created_at: message.createdAt, status: 'pending', version: 1,
     }
@@ -128,7 +128,7 @@ describe("shared Issue threads", () => {
       submit.click()
     })
     expect(answer).toHaveBeenCalledTimes(1)
-    expect(answer).toHaveBeenCalledWith(question, 'Auth\nLimits\nStaging only')
+    expect(answer).toHaveBeenCalledWith(question, 'auth_scope\nLimits\nStaging only')
     expect(submit.disabled).toBe(true)
   })
 

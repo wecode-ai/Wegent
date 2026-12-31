@@ -225,7 +225,7 @@ function QuestionBody({
   if (!open) return null
   const draft: Draft = request.can_reply ? (getDraft?.(request) ?? notes) : {}
   const answers = questions.map(({ id, options }) =>
-    [...(choices[id] ?? []).map(index => options[index]?.label), draft[id]?.trim()]
+    [...(choices[id] ?? []).map(index => options[index]?.value), draft[id]?.trim()]
       .filter(Boolean)
       .join('\n')
   )

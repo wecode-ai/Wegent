@@ -144,6 +144,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
     setExpandedActivityScope,
     locateQuestion,
     replyById,
+    threadMessageById,
     setNewCommentDraft,
     setReplyTarget,
     stopRuntimeTask,
@@ -587,7 +588,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
         focusedQuestion={focusedQuestion}
         onLocate={locateQuestion}
         coordination={task.coordination}
-        replyById={replyById}
+        threadMessageById={threadMessageById}
         replyToThread={async (threadId, text) => {
           const card = replyById.get(threadId)
           if (!client || !card) throw new Error(t('workbench.project_chat_send_failed'))
@@ -621,7 +622,10 @@ function TaskActivityContent(props: TaskActivityViewProps) {
         markingDiscussionRead={!canMarkDiscussionRead}
         discussion={separateHistory}
         showWhenEmpty={Boolean(
-          discussion.entries.length || task.execution_state || task.ai_state?.status || task.status === 'in_review'
+          discussion.entries.length ||
+          task.execution_state ||
+          task.ai_state?.status ||
+          task.status === 'in_review'
         )}
         history={
           separateHistory

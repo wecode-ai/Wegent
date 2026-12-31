@@ -501,14 +501,16 @@ export function useTaskActivityController({
   const executionBinding = useActivityExecutionBinding(messages, executionDetail?.messageId)
   const compact = rail || linear
   const visibleContentRevision = task.content_revision ?? task.version
-  const latestThreadSequence = useMemo(() => {
+  const { latestThreadSequence, threadMessageById } = useMemo(() => {
+    const threadMessageById = new Map<string, ProjectChatMessage>()
     let latest = 0
     for (const message of threadMessages) {
+      threadMessageById.set(message.messageId, message)
       if (Number.isFinite(message.sequenceNumber) && message.sequenceNumber > latest) {
         latest = message.sequenceNumber
       }
     }
-    return latest
+    return { latestThreadSequence: latest, threadMessageById }
   }, [threadMessages])
   const [ackedReadByScope, setAckedReadByScope] = useState<
     Record<string, { sequence: number; revision: number; consumedAll: boolean }>
@@ -650,9 +652,11 @@ export function useTaskActivityController({
     questionJump?.scope === activityScope && questionJump.filterScope === filterScope
       ? questionJump
       : null
-  const locateQuestion = (request: Pick<IssueHumanRequest, 'source_message_id' | 'root_comment_id'>) => {
+  const locateQuestion = (
+    request: Pick<IssueHumanRequest, 'source_message_id' | 'root_comment_id'>
+  ) => {
     const source = request.source_message_id
-    const id = source && replyById.has(source) ? source : request.root_comment_id
+    const id = source && threadMessageById.has(source) ? source : request.root_comment_id
     setFilters({ scope: filterScope, mode: 'all', author: '' })
     setQuestionJump(previous => ({
       scope: activityScope,
@@ -1387,6 +1391,7 @@ export function useTaskActivityController({
     setExpandedActivityScope,
     locateQuestion,
     replyById,
+    threadMessageById,
     setNewCommentDraft,
     setReplyTarget,
     stopRuntimeTask,
