@@ -22,6 +22,7 @@ export const scriptTool = {
     'app.getState(options), app.query({role,name,text}), app.verify({window:{exists:true}}), ' +
     'app.click(target), app.typeText(text,target?), ' +
     'app.pressKey(key), app.scroll(target,direction,amount), app.setValue(target,value) or app.drag(from,to). ' +
+    'On a macOS Open sheet use app.selectOpenPanelFile({folder,name}) to select only, returning ready, reopen or unverified. ' +
     'Targets are element tokens, [x,y] or {role,name,nth?}. Use explicit IDs for ambiguous windows. ' +
     'No filesystem, network, clipboard, session changes or parallel actions.',
   annotations: {
@@ -164,8 +165,53 @@ program => {
     const act = async (name, t, opts) => send(name, { ...opts, ...await target(t) })
     const pressKey = (key, t, opts) => act('press_key', t,
       { ...opts, key: Array.isArray(key) ? key.join('+') : key })
+    // Column view exposes file rows as AXTextField even though clicking one
+    // tries to focus an editor. Only navigate the list, never accept the sheet.
+    const selectOpenPanelFile = async ({folder, name}) => {
+      const inspect = async () => {
+        const s = await getState({tree_format:'elements', max_depth:5, max_elements:2048, timeout_ms:6000})
+        const rows = s.elements
+        if (s.pid !== pid || s.window_id !== windowId || !Number.isSafeInteger(s.ui_tree_revision) ||
+            s.degraded || s.truncated !== false || s.elements_complete !== true ||
+            !Array.isArray(rows) || rows.length !== s.total_element_count ||
+            rows.length !== s.returned_element_count || rows.length > 2048 ||
+            rows[0]?.role !== 'AXSheet' || rows[0].automation_id !== 'open-panel' ||
+            rows.some((r,i) => r.element_index !== i || r.in_web_content ||
+              (i && r.role === 'AXSheet') || (r.role === 'AXTextField' && r.focused))) return
+        const one = predicate => {
+          const hits = rows.filter(predicate)
+          if (hits.length === 1) return hits[0]
+        }
+        const where = one(r => r.automation_id === 'where popup')
+        const ok = one(r => r.automation_id === 'OKButton')
+        const browser = one(r => r.automation_id === 'ColumnView')
+        if (where?.role !== 'AXPopUpButton' || where.value !== folder ||
+            ok?.role !== 'AXButton' || typeof ok.enabled !== 'boolean' ||
+            browser?.role !== 'AXBrowser') return
+        const list = rows.filter(r => r.parent_index === browser.element_index && r.role === 'AXList').at(-1)
+        if (!list) return
+        const files = rows.filter(r => r.parent_index === list.element_index)
+        const file = one(r => r.parent_index === list.element_index && r.label === name)
+        if (file?.role !== 'AXTextField' || file.value !== name || file.enabled !== true ||
+            !file.actions?.includes('AXOpen') || typeof file.selected !== 'boolean' ||
+            files.some(r => r !== file && r.selected !== false)) return
+        return {files, file, enabled:ok.enabled, revision:s.ui_tree_revision}
+      }
+      const before = await inspect()
+      if (!before) return 'unverified'
+      if (before.file.selected) return before.enabled ? 'ready' : 'reopen'
+      if (before.enabled) return 'unverified'
+      const initial = lower(name[0])
+      const unique = /^[a-z0-9]$/.test(initial) &&
+        before.files.every(r => r === before.file || !lower(r.label).startsWith(initial))
+      const key = unique ? initial : before.files[0] === before.file ? 'right' : null
+      if (!key) return 'unverified'
+      await pressKey(key, null, {ui_tree_revision:before.revision})
+      const after = await inspect()
+      return after?.file.selected && after.enabled ? 'ready' : 'unverified'
+    }
     return {
-      pid, windowId, name: appName, title, getState, query, pressKey, hotkey: pressKey,
+      selectOpenPanelFile, pid, windowId, name: appName, title, getState, query, pressKey, hotkey: pressKey,
       verify: (expect, opts) => send('verify_state', { ...opts, expect: Array.isArray(expect) ? expect : [expect] }),
       click: (t, opts) => act('click', t, opts),
       doubleClick: (t, opts) => act('click', t, { ...opts, count: 2 }),

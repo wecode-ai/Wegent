@@ -98,6 +98,70 @@ describe('isolated desktop scripts', () => {
     )
   })
 
+  test('distinguishes a stale highlight from an actionable single file in the native Open sheet', async () => {
+    const script = control + 'return app.selectOpenPanelFile({folder:"Photos",name:"icon.png"})'
+    const row = (label: string, selected: boolean) => ({
+      parent_index: 4,
+      role: 'AXTextField',
+      label,
+      value: label,
+      enabled: true,
+      selected,
+      actions: ['AXOpen'],
+    })
+    const sheet = (selected: boolean, enabled: boolean, extra: ReturnType<typeof row>[] = []) => {
+      const elements = [
+        { role: 'AXSheet', automation_id: 'open-panel' },
+        { role: 'AXPopUpButton', automation_id: 'where popup', value: 'Photos' },
+        { role: 'AXButton', automation_id: 'OKButton', enabled },
+        { role: 'AXBrowser', automation_id: 'ColumnView' },
+        { role: 'AXList', parent_index: 3 },
+        ...extra,
+        row('icon.png', selected),
+      ].map((r, element_index) => ({ ...r, element_index }))
+      return {
+        ...target,
+        elements,
+        ui_tree_revision: 9,
+        truncated: false,
+        elements_complete: true,
+        total_element_count: elements.length,
+        returned_element_count: elements.length,
+      }
+    }
+    const run = async (before: ReturnType<typeof sheet>, after?: ReturnType<typeof sheet>) => {
+      const keys: unknown[] = []
+      const output = await runDesktopScript(
+        { script },
+        async (name, args) => {
+          if (name === 'get_window_state') return result(keys.length ? after : before)
+          expect(name).toBe('press_key')
+          expect(args).toMatchObject({ ...target, ui_tree_revision: 9 })
+          keys.push(args.key)
+          return result({})
+        },
+        new AbortController().signal
+      )
+      return [JSON.parse(output.text).value, keys]
+    }
+    const ready = sheet(true, true)
+    const fresh = sheet(false, false, [row('cover.png', false)])
+    expect(await run(sheet(true, false))).toEqual(['reopen', []])
+    expect(await run(ready)).toEqual(['ready', []])
+    expect(await run(fresh, ready)).toEqual(['ready', ['i']])
+    expect(await run(fresh, sheet(false, true, [row('cover.png', true)]))).toEqual([
+      'unverified',
+      ['i'],
+    ])
+    expect(await run(fresh, { ...ready, window_id: 8 })).toEqual(['unverified', ['i']])
+    expect(await run({ ...fresh, truncated: true })).toEqual(['unverified', []])
+    expect(await run(sheet(false, false, [row('image.png', false)]))).toEqual(['unverified', []])
+    expect(await run(sheet(true, true, [row('cover.png', true)]))).toEqual(['unverified', []])
+    const moved = sheet(true, true)
+    Object.assign(moved.elements[1], { value: 'Other' })
+    expect(await run(fresh, moved)).toEqual(['unverified', ['i']])
+  })
+
   test('requires an exact app name or a live bundle ID tied to the window PID', async () => {
     const helper = { ...target, app_name: 'Mail Helper' }
     const dispatch = vi.fn(async (name: string) => {
