@@ -8,7 +8,6 @@ import hashlib
 import json
 import os
 import secrets
-import socket
 import subprocess
 import sys
 import tempfile
@@ -20,6 +19,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import httpx
+from _runtime_tools import loopback_port_pair
 from minio import Minio, MinioAdmin
 from minio.credentials import StaticProvider
 from PIL import Image
@@ -35,12 +35,6 @@ from .model import ModelServer
 
 ROOT = Path(__file__).resolve().parents[4]
 REPORT = Path(os.environ["E2E_REPORT_DIR"]).resolve()
-
-
-def free_port() -> int:
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        return listener.getsockname()[1]
 
 
 class HostingFixture(unittest.TestCase):
@@ -236,12 +230,12 @@ class HostingFixture(unittest.TestCase):
 
     @classmethod
     def start_application(cls) -> None:
-        python_port, rust_port = free_port(), free_port()
-        cls.url = f"http://127.0.0.1:{rust_port}"
         empty_env = REPORT / "empty.env"
         empty_env.write_text("")
         ipc_dir = tempfile.TemporaryDirectory(prefix="hosting-ipc-")
         cls.addClassCleanup(ipc_dir.cleanup)
+        python_port, rust_port = loopback_port_pair()
+        cls.url = f"http://127.0.0.1:{rust_port}"
         environment = dict(
             os.environ,
             E2E_MEDIA_BUCKET=cls.bucket,

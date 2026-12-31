@@ -304,7 +304,13 @@ export interface StandInLearningDimension {
   notApplicableCount: number
 }
 
-type LearningBlocker = 'baseline_better' | 'insufficient' | 'duplicate'
+type LearningBlocker =
+  | 'baseline_better'
+  | 'insufficient'
+  | 'duplicate'
+  | 'too_few_cases'
+  | 'missing_historical'
+  | 'missing_new'
 
 export interface StandInLearningResult {
   blockedBy?: LearningBlocker | null
@@ -323,6 +329,7 @@ export interface StandInLearningReport {
     | (StandInLearningResult & {
         blockReason?: string | null
         checked?: number
+        excludedCount?: number
         currentScore: number | null
         sampleCount: number | null
         dimensions?: StandInLearningDimension[] | null

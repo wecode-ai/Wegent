@@ -1431,6 +1431,11 @@
       "id": "taskQuickStart",
       "module": "workbench",
       "text": "Go to Task → New task and open Quick start above the composer. Choose Use meeting example or Use README example to fill in a draft, then review it and select Send message to ask AI."
+    },
+    {
+      "id": "assistantTaskUpdates",
+      "module": "assistants",
+      "text": "In an assistant chat, select “View previous updates” on a task card to read consecutive updates. If other messages came in between, select an earlier summary where it appears in the chat."
     }
   ]
 }
