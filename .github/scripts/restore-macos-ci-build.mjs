@@ -215,7 +215,7 @@ export function forkExecutorKey(number, digest) {
     '.github/workflows/wework-e2e.yml',
   ])
     hash.update('\0').update(readFileSync(resolve(root, path)))
-  return `macos-arm64-pr-${number}-executor-opt1-${hash.digest('hex')}`
+  return `macos-arm64-pr-${number}-executor-min-opt1-${hash.digest('hex')}`
 }
 
 async function findForkExecutor(event, key, json) {

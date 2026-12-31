@@ -1716,7 +1716,8 @@ jobs:
           github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork &&
           env.MACOS_COMPLETE_BUILD == 'false' && steps.renderer-profile.outcome == 'success' &&
           steps.macos-build.outputs.fork-executor-key != '' &&
-          steps.macos-build.outputs.executor-built == 'true' && steps.macos-build.outputs.executor-opt-level == '1'
+          steps.macos-build.outputs.executor-built == 'true' &&
+          (steps.macos-build.outputs.executor-opt-level == '1' || steps.macos-build.outputs.executor-opt-level == '3')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ${{ steps.macos-build.outputs.fork-executor-key }}
