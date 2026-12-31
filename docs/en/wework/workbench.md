@@ -340,9 +340,9 @@ Synchronous answers release the original waiting request. Asynchronous answers s
 
 <a id="task-split-panes"></a>
 
-## Split tasks by dragging
+## Split tasks
 
-In the task title bar, select **Split pane actions** and choose left, right, up, or down. When multiple panes are open, you can close the current pane at the bottom of the same menu.
+In the task title bar, select **More (…) → Split pane** and choose **Split left**, **Split right**, **Split up**, or **Split down**. When multiple panes are open, select **More (…) → Split pane → Close split pane** in the pane you want to close. The other panes stay open.
 
 Drag a task from the sidebar to the top, bottom, left, or right target in the workbench to create a split in that direction. Dropping on the center target replaces the task in the current area. Once the pointer enters the workbench, sidebar sorting and automatic scrolling stop so they cannot take over the split operation. Move the pointer back into the sidebar to resume task reordering.
 
@@ -398,21 +398,19 @@ Excel workbooks (`.xlsx`, `.xlsm`) store the last calculated result of each form
 | Copy contents                  | Copies supported text; unavailable for binary or unreadable remote content                            |
 | Reveal location                | Locate the local file or directory in the system file manager                                         |
 
-In a local workspace, select the app icon in the task title bar to open the current directory with the preferred app. Select **Open** or the arrow to switch apps. A checkmark identifies the current choice. Wework remembers your choice for this directory after the app opens successfully. Narrow panes show only the app icon and arrow. **Manage open-with apps** stays at the bottom as you scroll through the apps.
+In a local workspace, select **More (…) → Open** in the task title bar and choose an app such as VS Code to open the current folder. After the app opens successfully, Wework remembers it as the preferred app for this folder. At the bottom of the menu, **Open folder** opens Finder or File Explorer and leaves your preferred app unchanged.
 
-In a remote workspace that supports file browsing, select **Open** to open the directory in the Files panel. The menu indicates when the project IDE is unavailable on the device.
+In a remote workspace, select **More (…) → Open** in the task title bar. Choose **Open project IDE** if the device has it enabled.
 
 ### Choose apps and order
 
-On macOS, **Open** uses the system default app for the local file in the preview. The adjacent dropdown and **Open with** in the file path’s context menu list the apps macOS provides for that file and mark the default. The title bar’s workspace menu offers shortcuts for opening the directory and selecting an IDE.
+On macOS, **Open** in the preview toolbar uses the system default app for the local file. The adjacent dropdown and **Open with** in the file path’s context menu list the apps macOS provides for that file and mark the default.
 
 <!-- ui-source: src/components/settings/WorkspaceOpenersSettingsPage.tsx -->
 
-In a local task, click **Open** in the title bar to open the folder with the displayed app. The arrow lists available apps and marks the current one with a check. Wework remembers your choice for this folder after the app opens successfully.
+Choose **Manage open-with apps** just above **Open folder** or go to **Settings → Coding → Open with**. Both actions stay visible as you scroll through the app list. The list includes only applications found locally. Use the arrows to order apps shown in the menu. Hidden apps appear in a separate **Hidden from menu** section and do not take part in reordering. Hiding does not uninstall the application, and showing it again reuses its previous relative position. **Reset** clears visibility and order preferences.
 
-Use **the arrow beside Open → Manage open-with apps** or **Settings → Coding → Open with** to manage apps Wework detects for its workspace shortcuts on the current computer. The list includes only applications found locally. Use the arrows to order apps shown in the menu. Hidden apps appear in a separate **Hidden from menu** section and do not take part in reordering. Hiding does not uninstall the application, and showing it again reuses its previous relative position. **Reset** clears visibility and order preferences.
-
-Wework refreshes local tool detection when the opening menu is shown or the settings page opens. When the application regains focus, it checks again only after the 30-second cooldown. Applications installed or removed during the cooldown may not appear immediately, so use **Refresh** in the settings page for an immediate update. If a listed application was moved or uninstalled, a failed launch refreshes the list and shows a recovery message. The host log records the opener ID, operation, target path and underlying error for investigation in Wework logs and developer tools.
+Wework checks for local apps when you expand **More (…) → Open** or visit the **Open with** settings page. When Wework regains focus, it checks again only after the 30-second cooldown. Applications installed or removed during the cooldown may not appear immediately, so use **Refresh** in the settings page for an immediate update. If a listed application was moved or uninstalled, a failed launch refreshes the list and shows a recovery message. The host log records the opener ID, operation, target path and underlying error for investigation in Wework logs and developer tools.
 
 When you switch tasks, the title bar reuses the app list if the last successful check was less than 30 seconds ago. If detection times out or fails, click **Refresh** beside the message. You can still use the apps from the last successful check. Once the check succeeds, the list updates and the message disappears.
 

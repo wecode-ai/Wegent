@@ -110,7 +110,7 @@
     {
       "id": "closePane",
       "module": "workbench",
-      "text": "To keep only the chats you need, open Split pane actions in the title bar of the pane you want to close and choose Close split pane."
+      "text": "In the title bar of the pane you want to close, choose More (…) → Split pane → Close split pane. The other panes stay open."
     },
     {
       "id": "fold",

@@ -1,65 +1,83 @@
-import { ActionMenu } from '@/components/common/ActionMenu'
+import { ActionMenu, type ActionMenuItem } from '@/components/common/ActionMenu'
 import { useTranslation } from '@/hooks/useTranslation'
-import { PanelBottom, PanelLeft, PanelRight, PanelsLeftBottom, PanelTop, X } from 'lucide-react'
+import {
+  ArrowLeftRight,
+  PanelBottom,
+  PanelLeft,
+  PanelRight,
+  PanelsLeftBottom,
+  PanelTop,
+  X,
+} from 'lucide-react'
+import { memo, useContext, type ReactNode } from 'react'
 import { PANE_HEADER_BUTTON_CLASS, PANE_MENU_ITEM_CLASS } from './paneHeaderStyles'
-import type { WorkbenchSplitDirection } from './workbenchSplitLayout'
+import { PaneSplitActionsContext } from './workbenchPanePresentation'
 
-export function WorkbenchPaneMenu({
-  paneId,
-  canClose,
-  onSplit,
-  onClose,
-}: {
+const splitDirections = [
+  ['left', PanelLeft],
+  ['right', PanelRight],
+  ['up', PanelTop],
+  ['down', PanelBottom],
+] as const
+
+export interface WorkbenchPaneMenuProps {
   paneId: string
-  canClose: boolean
-  onSplit: (paneId: string, direction: WorkbenchSplitDirection) => void
-  onClose: (paneId: string) => void
-}) {
+  onForkDialogOpenChange?: (open: boolean) => void
+}
+
+export const WorkbenchPaneMenu = memo(function WorkbenchPaneMenu({
+  paneId,
+  onForkDialogOpenChange,
+  children,
+}: WorkbenchPaneMenuProps & { children?: ReactNode }) {
   const { t } = useTranslation('common')
-  return (
-    <ActionMenu
-      ariaLabel={t('workbench.split_pane_menu', '分屏操作')}
-      testId={`workbench-pane-menu-${paneId}`}
-      placement="bottom-end"
-      density="dense"
-      icon={PanelsLeftBottom}
-      unstyledTrigger
-      triggerClassName={PANE_HEADER_BUTTON_CLASS}
-      itemClassName={PANE_MENU_ITEM_CLASS}
-      items={[
-        {
-          label: t('workbench.split_left', '向左分屏'),
-          icon: PanelLeft,
-          testId: `workbench-split-left-${paneId}`,
-          onSelect: () => onSplit(paneId, 'left'),
-        },
-        {
-          label: t('workbench.split_right', '向右分屏'),
-          icon: PanelRight,
-          testId: `workbench-split-right-${paneId}`,
-          onSelect: () => onSplit(paneId, 'right'),
-        },
-        {
-          label: t('workbench.split_up', '向上分屏'),
-          icon: PanelTop,
-          testId: `workbench-split-up-${paneId}`,
-          onSelect: () => onSplit(paneId, 'up'),
-        },
-        {
-          label: t('workbench.split_down', '向下分屏'),
-          icon: PanelBottom,
-          testId: `workbench-split-down-${paneId}`,
-          onSelect: () => onSplit(paneId, 'down'),
-        },
+  const split = useContext(PaneSplitActionsContext)
+  const items: ActionMenuItem[] = []
+  if (children) items.push({ id: 'workspace', label: null, custom: children })
+  if (split) {
+    items.push({
+      label: t('workbench.split_pane_menu'),
+      icon: PanelsLeftBottom,
+      testId: `workbench-split-menu-${paneId}`,
+      children: [
+        ...splitDirections.map(([direction, icon]) => ({
+          label: t(`workbench.split_${direction}`),
+          icon,
+          testId: `workbench-split-${direction}-${paneId}`,
+          onSelect: () => split.onSplit(paneId, direction),
+        })),
         { id: 'close-pane-separator', label: null, separator: true },
         {
-          label: t('workbench.close_split_pane', '关闭分屏'),
+          label: t('workbench.close_split_pane'),
           icon: X,
           testId: `workbench-close-pane-menu-${paneId}`,
-          disabled: !canClose,
-          onSelect: () => onClose(paneId),
+          disabled: !split.splitMode,
+          onSelect: () => split.onClose(paneId),
         },
-      ]}
-    />
+      ],
+    })
+  }
+  if (onForkDialogOpenChange) {
+    items.push({
+      label: t('workbench.task_fork_button'),
+      icon: ArrowLeftRight,
+      testId: 'fork-runtime-task-button',
+      onSelect: () => onForkDialogOpenChange(true),
+    })
+  }
+  if (!items.length) return null
+  return (
+    <div data-testid="workbench-split-actions" className="flex h-full shrink-0 items-center">
+      <ActionMenu
+        ariaLabel={t('workbench.more')}
+        testId={`workbench-pane-menu-${paneId}`}
+        placement="bottom-end"
+        density="dense"
+        unstyledTrigger
+        triggerClassName={PANE_HEADER_BUTTON_CLASS}
+        itemClassName={PANE_MENU_ITEM_CLASS}
+        items={items}
+      />
+    </div>
   )
-}
+})

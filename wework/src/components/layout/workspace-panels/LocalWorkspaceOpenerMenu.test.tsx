@@ -4,27 +4,33 @@ import * as localTerminal from '@/lib/local-terminal'
 import { act, render, renderHook, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, test, vi } from 'vitest'
-import { WorkspaceOpenerPicker } from './LocalWorkspaceOpenerMenu'
+import { WorkbenchPaneMenu } from '../WorkbenchPaneMenu'
+import { WorkspaceOpenerMenu } from './LocalWorkspaceOpenerMenu'
 
 test('a pending catalog refresh keeps the current app usable and cannot reopen a dismissed menu', async () => {
   const user = userEvent.setup()
   const refresh = Promise.withResolvers<void>()
   const onSelect = vi.fn()
   render(
-    <WorkspaceOpenerPicker
-      local
-      catalog={[{ id: 'vscode', label: 'VS Code', category: 'ide', available: true }]}
-      currentOpener="vscode"
-      initialLoading={false}
-      onOpen={() => refresh.promise}
-      onSelect={onSelect}
-    />
+    <WorkbenchPaneMenu paneId="test">
+      <WorkspaceOpenerMenu
+        local
+        catalog={[{ id: 'vscode', label: 'VS Code', category: 'ide', available: true }]}
+        currentOpener="vscode"
+        initialLoading={false}
+        onOpen={() => refresh.promise}
+        onSelect={onSelect}
+      />
+    </WorkbenchPaneMenu>
   )
   const trigger = screen.getByRole('button')
   await user.click(trigger)
+  const open = await screen.findByTestId('open-local-workspace-picker-button')
+  await user.keyboard('{ArrowDown}')
+  await waitFor(() => expect(open).toHaveFocus())
+  await user.keyboard('{ArrowRight}')
   const app = await screen.findByRole('menuitem', { name: 'VS Code' })
   expect(app).toHaveAttribute('aria-current', 'true')
-  await user.keyboard('{ArrowDown}')
   await waitFor(() => expect(app).toHaveFocus())
   await user.keyboard('{Enter}')
   expect(onSelect).toHaveBeenCalledWith('vscode')
@@ -33,29 +39,30 @@ test('a pending catalog refresh keeps the current app usable and cannot reopen a
   expect(screen.queryByRole('menu')).not.toBeInTheDocument()
 })
 
-test('remote files stay accessible while the local app catalog is refreshing', async () => {
+test('the remote IDE stays accessible while the local app catalog is refreshing', async () => {
   const user = userEvent.setup()
   const onOpen = vi.fn()
-  const onBrowseFiles = vi.fn()
+  const onOpenIde = vi.fn()
   render(
-    <WorkspaceOpenerPicker
-      local={false}
-      ideUnavailable
-      showFolder
-      catalog={[{ id: 'vscode', label: 'VS Code', category: 'ide', available: true }]}
-      currentOpener={null}
-      initialLoading
-      onOpen={onOpen}
-      onBrowseFiles={onBrowseFiles}
-      onSelect={vi.fn()}
-    />
+    <WorkbenchPaneMenu paneId="test">
+      <WorkspaceOpenerMenu
+        local={false}
+        catalog={[{ id: 'vscode', label: 'VS Code', category: 'ide', available: true }]}
+        currentOpener={null}
+        initialLoading
+        onOpen={onOpen}
+        onOpenIde={onOpenIde}
+        onSelect={vi.fn()}
+      />
+    </WorkbenchPaneMenu>
   )
-  await user.click(screen.getByTestId('open-workspace-location-label'))
-  const files = await screen.findByRole('menuitem')
+  await user.click(screen.getByRole('button'))
+  await user.click(await screen.findByTestId('open-workspace-location-label'))
+  const ide = await screen.findByTestId('open-code-server-titlebar-button')
   expect(screen.queryByText('VS Code')).not.toBeInTheDocument()
   expect(onOpen).not.toHaveBeenCalled()
-  await user.click(files)
-  expect(onBrowseFiles).toHaveBeenCalledOnce()
+  await user.click(ide)
+  expect(onOpenIde).toHaveBeenCalledOnce()
 })
 
 test('task switches reuse a fresh catalog but a timed-out refresh stays retryable', async ({

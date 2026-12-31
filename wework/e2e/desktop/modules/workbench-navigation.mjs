@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { DEFAULT_STEP_TIMEOUT_MS } from './shared.mjs'
 
 export const ACTIVE_WORKSPACE = '[data-workspace-tab-content][aria-hidden="false"]'
 
@@ -28,6 +29,36 @@ export async function selectDesktopView(control, view, timeoutMs) {
   const options = { visible: true, timeoutMs }
   await control.command('clickWhenEnabled', selector, options)
   await control.command('waitFor', `${selector}[aria-selected="true"]`, options)
+}
+
+export async function openWorkspaceOpenerMenu(
+  control,
+  target,
+  timeoutMs = DEFAULT_STEP_TIMEOUT_MS
+) {
+  const options = { visible: true, timeoutMs }
+  const titlebar = `[data-testid="${target}-workspace-titlebar-control"]`
+  await control.command(
+    'clickWhenEnabled',
+    `${titlebar} [data-testid^="workbench-pane-menu-"]`,
+    options
+  )
+  await control.command(
+    'clickWhenEnabled',
+    `[data-testid="open-${target}-workspace-picker-button"]`,
+    options
+  )
+  await control.command('waitFor', `[data-testid="open-${target}-workspace-picker-menu"]`, options)
+}
+
+export async function closeWorkspaceOpenerMenu(control, target) {
+  const menu = `[data-testid="open-${target}-workspace-picker-menu"]`
+  const trigger = `[data-testid="open-${target}-workspace-picker-button"]`
+  const closed = { visible: false, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+  await control.command('press', menu, { key: 'Escape' })
+  await control.command('waitFor', menu, closed)
+  await control.command('press', trigger, { key: 'Escape' })
+  await control.command('waitFor', trigger, closed)
 }
 
 const centerY = item => item.top + item.height / 2

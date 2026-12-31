@@ -2,9 +2,9 @@ import {
   Bug,
   Clock,
   Cloud,
-  Download,
   Grid3X3,
   Puzzle,
+  SquareArrowUp,
   type LucideIcon,
   type LucideProps,
 } from 'lucide-react'
@@ -17,8 +17,8 @@ const DSH_ICON_ALIASES: Record<string, LucideIcon> = {
   clock: Clock,
   applications: Grid3X3,
   cloud: Cloud,
-  download: Download,
   puzzle: Puzzle,
+  'square-arrow-up': SquareArrowUp,
 }
 
 interface DshIconProps extends LucideProps {
