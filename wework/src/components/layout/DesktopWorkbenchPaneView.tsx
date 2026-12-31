@@ -37,7 +37,6 @@ import { LocalRuntimeNotice } from '@/features/local-runtime/LocalRuntimeNotice'
 import {
   TITLEBAR_ACTIONS_PORTAL_ID,
   TITLEBAR_RIGHT_PANEL_PORTAL_ID,
-  WORKBENCH_SPLIT_ACTIONS_PORTAL_ID,
   WorkbenchMainHeaderPortal,
   WorkbenchPaneHeaderActionsPortal,
 } from '@/components/topnav/TitlebarActionsPortal'
@@ -107,10 +106,8 @@ export function DesktopWorkbenchPaneView({
   ) => import('react').ReactNode
 }) {
   const headerVisible = useWorkbenchHeaderVisible('task', model.workbenchVisible)
-  const splitActionsPortalId = useWorkspaceTabPortalTargetId(WORKBENCH_SPLIT_ACTIONS_PORTAL_ID)
   const rightPanelPortalId = useWorkspaceTabPortalTargetId(TITLEBAR_RIGHT_PANEL_PORTAL_ID)
   const titlebarActionsPortalId = useWorkspaceTabPortalTargetId(TITLEBAR_ACTIONS_PORTAL_ID)
-  const splitActionsPortalRef = usePortalTargetRef(splitActionsPortalId)
   const rightPanelPortalRef = usePortalTargetRef(rightPanelPortalId)
   const titlebarActionsPortalRef = usePortalTargetRef(titlebarActionsPortalId)
   const {
@@ -121,8 +118,6 @@ export function DesktopWorkbenchPaneView({
     desktopMainHeaderContent,
     paneHeaderActions,
   } = createDesktopWorkbenchPaneChrome(model, {
-    splitActionsPortalId,
-    splitActionsPortalRef,
     rightPanelPortalId,
     rightPanelPortalRef,
     titlebarActionsPortalId,

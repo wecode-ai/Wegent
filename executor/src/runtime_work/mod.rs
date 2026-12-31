@@ -75,7 +75,9 @@ pub use codex_global_state::run_project_state_query;
 pub(crate) use collaboration_projects::duplicate_collaboration_project_keys;
 pub(crate) use events::{codex_approval_render_payload, CodexNotificationEventMapper};
 pub use handler::RuntimeWorkRpcHandler;
-pub(crate) use handler::{read_codex_auth_status, CONTEXT_COMPACTION_ACTION_BUDGET_SECONDS};
+pub(crate) use handler::{
+    bind_runtime_token, read_codex_auth_status, CONTEXT_COMPACTION_ACTION_BUDGET_SECONDS,
+};
 pub(crate) use notification_mapping::codex_stream_debug_enabled;
 pub use store::runtime_work_storage_command;
 pub(crate) use util::runtime_task_title;

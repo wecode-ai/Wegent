@@ -18,6 +18,10 @@ import {
 } from '@/lib/runtime-project'
 import { isAbsoluteWorkspacePath } from '@/lib/workspace-paths'
 import {
+  getLocalRuntimeWorkspaceIdentity,
+  qualifyLocalRuntimeSource,
+} from '@/lib/local-runtime-sidebar-identity'
+import {
   isAbsoluteWorkspacePath as isAbsoluteFilePath,
   normalizeAbsoluteWorkspacePath,
   splitAbsoluteWorkspaceFilePath,
@@ -320,6 +324,23 @@ export function workspaceTargetDeviceId(workspace: RuntimeDeviceWorkspace): stri
   return workspace.workspaceSource === 'remote' && remoteHostId ? remoteHostId : workspace.deviceId
 }
 
+function runtimeWorkspaceTarget(
+  workspace: RuntimeDeviceWorkspace,
+  path: string,
+  taskId?: string
+): WorkspaceTarget {
+  const target: WorkspaceTarget = {
+    deviceId: workspaceTargetDeviceId(workspace),
+    path,
+    ...(taskId === undefined ? { source: 'project' } : { source: 'runtime', taskId }),
+    ...(workspace.workspaceSource !== undefined
+      ? { workspaceSource: workspace.workspaceSource }
+      : {}),
+  }
+  const localSource = getLocalRuntimeWorkspaceIdentity(workspace)
+  return localSource ? qualifyLocalRuntimeSource(target, localSource) : target
+}
+
 export function resolveProjectRuntimeWorkspaceTarget({
   currentProject,
   runtimeWork,
@@ -333,28 +354,16 @@ export function resolveProjectRuntimeWorkspaceTarget({
   const workspacePath = workspace?.workspacePath.trim()
   if (!workspace || !workspacePath) return null
 
-  return {
-    deviceId: workspaceTargetDeviceId(workspace),
-    path: workspacePath,
-    source: 'project',
-    ...(workspace.workspaceSource !== undefined
-      ? { workspaceSource: workspace.workspaceSource }
-      : {}),
-  }
+  return runtimeWorkspaceTarget(workspace, workspacePath)
 }
 
 export function resolveProjectRuntimeWorkspaceTargets({
   currentProject,
   runtimeWork,
 }: ResolveProjectRuntimeWorkspaceTargetsOptions): WorkspaceTarget[] {
-  return projectDeviceWorkspaces(runtimeWork, currentProject?.id).map(workspace => ({
-    deviceId: workspaceTargetDeviceId(workspace),
-    path: workspace.workspacePath,
-    source: 'project',
-    ...(workspace.workspaceSource !== undefined
-      ? { workspaceSource: workspace.workspaceSource }
-      : {}),
-  }))
+  return projectDeviceWorkspaces(runtimeWork, currentProject?.id).map(workspace =>
+    runtimeWorkspaceTarget(workspace, workspace.workspacePath)
+  )
 }
 
 function workspaceTargetFromRuntimeTask(
@@ -383,15 +392,7 @@ function workspaceTargetFromRuntimeTask(
       ? workspace.workspacePath
       : task.workspacePath || workspace.workspacePath
 
-  return {
-    deviceId: workspaceTargetDeviceId(workspace),
-    path: resolvedWorkspacePath,
-    source: 'runtime',
-    taskId: task.taskId,
-    ...(workspace.workspaceSource !== undefined
-      ? { workspaceSource: workspace.workspaceSource }
-      : {}),
-  }
+  return runtimeWorkspaceTarget(workspace, resolvedWorkspacePath, task.taskId)
 }
 
 function runtimeTaskMatches(

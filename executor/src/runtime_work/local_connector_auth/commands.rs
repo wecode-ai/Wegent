@@ -153,6 +153,8 @@ fn prepare_package_command(
             "WEGENT_AUTH_TOKEN",
             "WEWORK_SPACE_AUTH_TOKEN",
             "WEGENT_RUNTIME_AUTH_TOKEN",
+            "WEGENT_TURN_BROKER",
+            "WEGENT_TURN_BROKER_TOKEN",
             "WEGENT_SKILL_IDENTITY_TOKEN",
             "WEGENT_PLUGIN_AUTH_BROKER",
             "WEGENT_PLUGIN_AUTH_BROKER_TOKEN",

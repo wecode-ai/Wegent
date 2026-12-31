@@ -16,6 +16,8 @@ pub(super) const TASK_SCOPED_ENV_KEYS: &[&str] = &[
     "WEGENT_PLUGIN_AUTH_BROKER_TOKEN",
     "WEGENT_PLUGIN_AUTH_MODE",
     "WEGENT_RUNTIME_AUTH_TOKEN",
+    "WEGENT_TURN_BROKER",
+    "WEGENT_TURN_BROKER_TOKEN",
     "WEGENT_RUNTIME_BACKEND_URL",
     "WEGENT_SKILL_IDENTITY_TOKEN",
     "WEGENT_SKILL_USER_NAME",
@@ -107,6 +109,16 @@ pub(super) fn shell_identity_env(
         env.insert("AUTH_TOKEN".to_owned(), auth_token.to_owned());
     }
     if let Some(runtime_auth_token) = non_empty(request.runtime_auth_token.as_deref()) {
+        if let Some((url, key)) = crate::plugin_account_auth::broker::runtime::launch(
+            task_id,
+            runtime_auth_token,
+            request.backend_url.as_deref(),
+            request.auth_token.as_deref(),
+            request.extra.get("origin"),
+        ) {
+            env.insert("WEGENT_TURN_BROKER".into(), url);
+            env.insert("WEGENT_TURN_BROKER_TOKEN".into(), key);
+        }
         env.insert(
             "WEGENT_RUNTIME_AUTH_TOKEN".to_owned(),
             runtime_auth_token.to_owned(),
@@ -172,6 +184,20 @@ mod tests {
                     .to_string()
             )
         );
+    }
+
+    #[test]
+    fn pulled_collaboration_turn_exposes_runtime_token_separately_from_callback() {
+        let request: ExecutionRequest = serde_json::from_value(serde_json::json!({
+            "task_id": "runtime-group",
+            "task_data": {"project_group_execution": true},
+            "auth_token": "callback",
+            "runtime_auth_token": "personal-runtime"
+        }))
+        .unwrap();
+        let env = task_identity_env(&request);
+        assert_eq!(env["WEGENT_RUNTIME_AUTH_TOKEN"], "personal-runtime");
+        assert_eq!(env["WEGENT_PLUGIN_AUTH_MODE"], "project");
     }
 
     #[test]

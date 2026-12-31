@@ -546,7 +546,7 @@ fn local_project_request_keeps_device_without_backend_context() {
 
 #[test]
 fn project_group_execution_keeps_callback_without_borrowing_device_login() {
-    let config = backend_config("local-device");
+    let mut config = backend_config("local-device");
     let mut request = ExecutionRequest {
         auth_token: Some("dispatch-only".into()),
         ..Default::default()
@@ -555,6 +555,16 @@ fn project_group_execution_keeps_callback_without_borrowing_device_login() {
     normalize_local_task_request(&mut request, &config);
     assert_eq!(request.auth_token.as_deref(), Some("dispatch-only"));
     assert!(request.runtime_auth_token.is_none());
+    request
+        .extra
+        .insert("user_id".into(), serde_json::json!(73));
+    config.authenticated_user_id = Some(42);
+    normalize_local_task_request(&mut request, &config);
+    assert!(request.runtime_auth_token.is_none());
+    config.authenticated_user_id = Some(73);
+    normalize_local_task_request(&mut request, &config);
+    assert_eq!(request.runtime_auth_token.as_deref(), Some("runtime-token"));
+    assert_eq!(request.auth_token.as_deref(), Some("dispatch-only"));
     request.auth_token = None;
     normalize_local_task_request(&mut request, &config);
     assert!(request.auth_token.is_none());

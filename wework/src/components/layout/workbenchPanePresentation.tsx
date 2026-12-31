@@ -16,6 +16,13 @@ import {
   workbenchPanesShareTask,
   type WorkbenchPaneIdentity,
 } from './workbenchPaneIdentity'
+import type { WorkbenchSplitDirection } from './workbenchSplitLayout'
+
+export const PaneSplitActionsContext = createContext<{
+  splitMode: boolean
+  onSplit: (paneId: string, direction: WorkbenchSplitDirection) => void
+  onClose: (paneId: string) => void
+} | null>(null)
 
 export interface WorkbenchPanePresentation {
   visible: boolean

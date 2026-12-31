@@ -65,6 +65,30 @@ async fn role_request(
     };
     let data: Value = serde_json::from_str(data.0.get())
         .map_err(|_| ClientError::new("INVALID_PAYLOAD", "Invalid event payload"))?;
+    if data["method"] == "runtime.plugin.renew" {
+        let result = renew_runtime(
+            ResourceLookup {
+                mysql,
+                redis: redis.as_ref(),
+                entity_resolvers: resolvers,
+            },
+            &crate::runtime_work::request_services(
+                mysql,
+                redis.as_ref(),
+                auth_config,
+                socketio_rpc,
+                socketio_redis.as_ref(),
+            ),
+            session.user_id,
+            device,
+            context.id(),
+            &data["params"],
+        )
+        .await;
+        return Ok(Reply::payload(
+            serde_json::json!({"id":data["id"],"ok":result.is_ok(),"retryable":matches!(result,Err(true)),"result":result.ok()}),
+        ));
+    }
     if data["method"] == "runtime.collaboration.model_turn" {
         let result = crate::socketio::device_model::turn(
             ResourceLookup {
@@ -187,6 +211,114 @@ async fn assistant_execution_placement(
         Outcome::Stopped => Ok(json!({"success":false,"code":"stand_in_role_stopped"})),
         Outcome::MissingDevice => Ok(json!({"success":false,"code":"permission_denied"})),
     }
+}
+
+// Only transport and infrastructure failures are retryable.
+async fn renew_runtime(
+    lookup: ResourceLookup<'_>,
+    app: &wegent_runtime_work::RuntimeRequestServices<'_>,
+    owner: i64,
+    device: &str,
+    socket: &str,
+    params: &Value,
+) -> Result<Value, bool> {
+    use crate::socketio::device_pull_claim::QUEUE_EXECUTION_COLUMNS;
+    use sha2::{Digest, Sha256};
+    use wegent_identity::task_token::{recovery_identity, renewal_identity};
+    use wegent_project_coordination::project_execution::Execution;
+    let auth = app.auth;
+    let credential = params["credential"].as_str().ok_or(false)?;
+    let mut identity = if params["recover"] == true {
+        recovery_identity(auth, credential, device)
+    } else {
+        renewal_identity(auth, credential, device)
+    }
+    .ok_or(false)?;
+    let actor = identity.actor;
+    let binding = &mut identity.binding;
+    let online = crate::device_online_state::read_online_state_with(
+        lookup.redis.ok_or(true)?,
+        owner,
+        device,
+    )
+    .await
+    .map_err(|_| true)?
+    .ok_or(true)?;
+    if online["socket_id"] != socket {
+        return Err(true);
+    }
+    if let Some(id) = binding.execution {
+        let sql = format!(
+            "SELECT {QUEUE_EXECUTION_COLUMNS} FROM loop_item_executions \
+            WHERE id=? AND executor_owner_user_id=? AND runtime_device_id=? \
+            AND assigner_user_id=? AND runtime_task_id=? AND status IN ('claimed','running')"
+        );
+        let row: Execution = lookup
+            .mysql
+            .fetch_optional(sql, (id, owner, device, actor, binding.task.as_str()))
+            .await
+            .map_err(|_| true)?
+            .ok_or(false)?;
+        if !crate::background_jobs::robot::authority::authorized(lookup, &auth.jwt_key, &row)
+            .await
+            .map_err(|e| crate::background_jobs::robot::authority::infrastructure(&e))?
+        {
+            return Err(false);
+        }
+    } else {
+        let task = params["task"].as_str().ok_or(false)?;
+        if owner != actor {
+            return Err(false);
+        }
+        // Only a signed private identity can resolve to a rotated conversation.
+        // Verify the live task below and pin every renewed credential to that exact task.
+        if binding.private_conversation {
+            if binding.task != task
+                && !task
+                    .strip_prefix(&binding.task)
+                    .and_then(|suffix| suffix.strip_prefix("-session-"))
+                    .is_some_and(|hash| {
+                        hash.len() == 64
+                            && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                    })
+            {
+                return Err(false);
+            }
+            binding.task = task.to_owned();
+            binding.private_conversation = false;
+        } else if task != binding.task {
+            return Err(false);
+        }
+        let request = serde_json::json!({"method":"runtime.plugin.active","payload":{
+            "task":binding.task,"digest":format!("{:x}",Sha256::digest(credential.as_bytes())),"recover":params["recover"]
+        }});
+        let live = wegent_runtime_work::call_runtime_method_envelope(
+            app.transport,
+            owner,
+            socket,
+            request,
+            3,
+        )
+        .await
+        .map_err(|_| true)?;
+        if live["active"] != true {
+            return Err(false);
+        }
+    }
+    let (name,): (String,) = lookup
+        .mysql
+        .fetch_optional(
+            "SELECT user_name FROM users WHERE id=? AND is_active=1",
+            (actor,),
+        )
+        .await
+        .map_err(|_| true)?
+        .ok_or(false)?;
+    let renewed = identity
+        .issue(auth, &name, chrono::Utc::now().timestamp())
+        .map_err(|_| true)?;
+    tracing::info!("Runtime plugin credential renewed");
+    Ok(serde_json::json!({"runtime_auth_token":renewed}))
 }
 
 /// `on_device_register` -> `_register_device_session`.

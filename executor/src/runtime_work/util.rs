@@ -445,7 +445,13 @@ pub(crate) fn restore_origin(request: &mut ExecutionRequest, runtime_handle: &Va
         // A generic personal send does not grant its login or model session to this group.
         if !request.project_group_execution() {
             request.auth_token = None;
-            request.runtime_auth_token = None;
+            if request
+                .extra
+                .get(super::handler::REMOTE_PERSONAL_RUNTIME_IDENTITY)
+                != Some(&Value::Bool(true))
+            {
+                request.runtime_auth_token = None;
+            }
             request.skill_identity_token = None;
             request.model_config = json!({});
         }

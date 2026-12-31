@@ -9,6 +9,13 @@ const OWNER: &str = "json_extract(metadata,'$.userId')";
 const DUE: &str = "COALESCE(julianday(json_extract(metadata,'$.nextAttemptAt')),0)";
 const RECEIPT: &str = "resource_type='assignment_receipt' AND json_valid(metadata)";
 
+// Visibility is checked before dispatch validation. Once a target returns
+// 404, its timestamped states share a retry slot until delivery succeeds.
+// SQLite encodes the tuple unambiguously, including null task IDs.
+const MISSING_TARGET: &str = "CASE WHEN json_type(metadata,'$.dispatch.observedAt')='text'
+    THEN 'assignment-receipt:v2:missing:' || json_extract(metadata,
+        '$.backendUrl','$.userId','$.issueId','$.assignmentId','$.taskId','$.deviceId') END";
+
 // Both legacy and current outboxes keep the owner, device and state in metadata.
 // Match their empty relational fields so SQLite can seek straight to the time range.
 const EXPIRED_RECEIPTS: &str = "resource_type='assignment_receipt'
@@ -49,20 +56,26 @@ fn outbox_id(receipt: &Value) -> String {
 
 // Observations are emitted in UTC with variable fractional precision.
 // Keep the retry schedule even when the latest observation replaces the old one.
-const QUEUE_RECEIPT: &str = "
+static QUEUE_RECEIPT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    format!(
+        "
     INSERT INTO loop_items (id,resource_type,metadata,created_at,updated_at)
-    VALUES (?1,'assignment_receipt',?2,?3,?3)
+    VALUES (COALESCE((SELECT id FROM loop_items
+        WHERE id=(SELECT {MISSING_TARGET} FROM (SELECT ?2 AS metadata))
+          AND resource_type='assignment_receipt'),?1),'assignment_receipt',?2,?3,?3)
     ON CONFLICT(id) DO UPDATE SET
         metadata=json_set(metadata,'$.dispatch',json_extract(excluded.metadata,'$.dispatch')),
         created_at=max(created_at,excluded.created_at),updated_at=excluded.updated_at
     WHERE resource_type='assignment_receipt'
       AND rtrim(json_extract(excluded.metadata,'$.dispatch.observedAt'),'Z')
-          > rtrim(json_extract(metadata,'$.dispatch.observedAt'),'Z')";
+          > rtrim(json_extract(metadata,'$.dispatch.observedAt'),'Z')"
+    )
+});
 
 impl LocalTaskStore {
     pub fn queue_assignment_receipt(&self, receipt: &Value) -> Result<(), TaskRuntimeError> {
         self.connection()?.execute(
-            QUEUE_RECEIPT,
+            &QUEUE_RECEIPT,
             params![outbox_id(receipt), receipt.to_string(), now()],
         )?;
         Ok(())
@@ -76,28 +89,41 @@ impl LocalTaskStore {
         cutoff: &str,
     ) -> Result<Vec<(String, Value)>, TaskRuntimeError> {
         let mut connection = self.connection()?;
+        let mut folds = HashMap::new();
         let mut page = Self::read_assignment_receipts(
             &connection,
             &format!(
-                "SELECT id,metadata FROM (
-                    SELECT id,metadata,created_at FROM loop_items WHERE {RECEIPT}
+                "SELECT page.id,page.metadata,held.id FROM (
+                    SELECT id,metadata,created_at,{MISSING_TARGET} AS target
+                    FROM loop_items WHERE {RECEIPT}
                       AND {BACKEND}=?1 AND {OWNER}=?2 AND {DUE} <= julianday(?3)
                     ORDER BY {DUE},id LIMIT {ASSIGNMENT_RECEIPT_BATCH}
-                ) WHERE created_at >= ?4"
+                ) AS page LEFT JOIN loop_items AS held
+                  ON held.id=page.target AND held.resource_type='assignment_receipt'
+                WHERE page.created_at >= ?4"
             ),
             params![backend, owner, at, cutoff],
+            |id, receipt, row| {
+                if let Some(target) = row.get::<_, Option<String>>(2)? {
+                    if target != id {
+                        folds.insert(id.to_owned(), target);
+                    }
+                } else if !id.starts_with(OUTBOX_PREFIX) {
+                    folds.insert(id.to_owned(), outbox_id(receipt));
+                }
+                Ok(())
+            },
         )?;
-        if page.iter().all(|(id, _)| id.starts_with(OUTBOX_PREFIX)) {
+        if folds.is_empty() {
             return Ok(page);
         }
 
-        // Older executors keyed every timestamp separately. Fold just this due
-        // page before sending, including collisions with a deferred v2 receipt.
+        // Fold only this page. A missing target takes precedence over the
+        // per-state key, including for older timestamp-keyed observations.
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        for (id, receipt) in &mut page {
-            if !id.starts_with(OUTBOX_PREFIX) {
-                let canonical = outbox_id(receipt);
-                fold_legacy_receipt(&tx, id, &canonical, at)?;
+        for (id, _) in &mut page {
+            if let Some(canonical) = folds.remove(id) {
+                fold_receipt(&tx, id, &canonical, at)?;
                 *id = canonical;
             }
         }
@@ -114,6 +140,7 @@ impl LocalTaskStore {
                  ) WHERE {RECEIPT} AND {DUE} <= julianday(?) AND created_at >= ?"
             ),
             params_from_iter(keys.chain([at, cutoff])),
+            |_, _, _| Ok(()),
         )?;
         tx.commit()?;
         Ok(due)
@@ -125,6 +152,7 @@ impl LocalTaskStore {
             &connection,
             "SELECT id,metadata FROM loop_items WHERE resource_type='assignment_receipt'",
             [],
+            |_, _, _| Ok(()),
         )
     }
 
@@ -132,20 +160,20 @@ impl LocalTaskStore {
         connection: &Connection,
         sql: &str,
         parameters: impl rusqlite::Params,
+        mut inspect: impl FnMut(&str, &Value, &Row) -> rusqlite::Result<()>,
     ) -> Result<Vec<(String, Value)>, TaskRuntimeError> {
         let mut statement = connection.prepare_cached(sql)?;
-        let rows = statement.query_map(parameters, |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?;
-        rows.map(|row| {
-            let (id, raw) = row?;
-            Ok((
-                id,
-                serde_json::from_str(&raw)
-                    .map_err(|error| TaskRuntimeError::Invalid(error.to_string()))?,
-            ))
-        })
-        .collect()
+        let mut rows = statement.query(parameters)?;
+        let mut receipts = Vec::new();
+        while let Some(row) = rows.next()? {
+            let id = row.get::<_, String>(0)?;
+            let raw: String = row.get(1)?;
+            let receipt = serde_json::from_str(&raw)
+                .map_err(|error| TaskRuntimeError::Invalid(error.to_string()))?;
+            inspect(&id, &receipt, row)?;
+            receipts.push((id, receipt));
+        }
+        Ok(receipts)
     }
 
     pub fn complete_assignment_receipt(
@@ -167,10 +195,20 @@ impl LocalTaskStore {
         id: &str,
         attempts: u32,
         retry_at: &str,
+        missing: bool,
     ) -> Result<(), TaskRuntimeError> {
+        let move_slot = if missing {
+            format!("id=COALESCE({MISSING_TARGET},id),")
+        } else {
+            String::new()
+        };
         self.connection()?.execute(
-            "UPDATE loop_items SET metadata=json_set(metadata,'$.retryCount',?2,'$.nextAttemptAt',?3) WHERE id=?1 AND resource_type='assignment_receipt'",
-            params![id,attempts,retry_at],
+            &format!(
+                "UPDATE loop_items SET {move_slot}
+                metadata=json_set(metadata,'$.retryCount',?2,'$.nextAttemptAt',?3)
+                WHERE id=?1 AND resource_type='assignment_receipt'"
+            ),
+            params![id, attempts, retry_at],
         )?;
         Ok(())
     }
@@ -248,7 +286,7 @@ impl LocalTaskStore {
     }
 }
 
-fn fold_legacy_receipt(
+fn fold_receipt(
     tx: &rusqlite::Transaction<'_>,
     id: &str,
     canonical: &str,
@@ -264,7 +302,7 @@ fn fold_legacy_receipt(
         })
         .optional()?;
     if let Some((metadata, created, attempts)) = row {
-        tx.prepare_cached(QUEUE_RECEIPT)?
+        tx.prepare_cached(&QUEUE_RECEIPT)?
             .execute(params![canonical, metadata, created])?;
         if attempts > 0 {
             // The latest observation and the furthest retry can come from different rows.
@@ -721,6 +759,7 @@ mod tests {
                     id,
                     1,
                     &(Utc::now() + chrono::Duration::hours(1)).to_rfc3339(),
+                    false,
                 )
                 .unwrap();
         }
@@ -769,7 +808,9 @@ mod tests {
         let (id, sent) = &batch[0];
         assert_eq!(sent["dispatch"], receipt["dispatch"]);
         assert_eq!(sent["retryCount"], 9);
-        store.defer_assignment_receipt(id, 10, &retry_at).unwrap();
+        store
+            .defer_assignment_receipt(id, 10, &retry_at, false)
+            .unwrap();
         receipt["dispatch"]["observedAt"] = json!("2026-12-27T00:00:01.010Z");
         insert_legacy("assignment-receipt:third", &receipt);
         assert!(due().is_empty(), "an old outbox cannot bypass v2 backoff");
@@ -802,6 +843,55 @@ mod tests {
         assert!(independent.iter().any(|(_, row)| *row == other_device));
         assert!(independent.iter().any(|(_, row)| *row == receipt));
         assert_eq!(store.expire_assignment_receipts(&retry_at).unwrap(), 3);
+    }
+
+    #[test]
+    fn missing_assignment_folds_other_states_without_deferring_other_devices() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = LocalTaskStore::open(directory.path().join("tasks.sqlite")).unwrap();
+        let mut receipt = json!({"backendUrl":"backend","userId":7,"assignmentId":"one",
+            "issueId":"issue","taskId":"task","deviceId":"device",
+            "dispatch":{"state":"queued","observedAt":"2026-12-27T00:00:01Z"}});
+        let due = || {
+            store
+                .due_assignment_receipts("backend", 7, &now(), "")
+                .unwrap()
+        };
+        store.queue_assignment_receipt(&receipt).unwrap();
+        let id = &due()[0].0;
+        // A new state arrived while the first request was in flight.
+        receipt["dispatch"] = json!({"state":"running","observedAt":"2026-12-27T00:00:02Z"});
+        store.queue_assignment_receipt(&receipt).unwrap();
+        let retry = (Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
+        store.defer_assignment_receipt(id, 4, &retry, true).unwrap();
+        let mut other = receipt.clone();
+        other["deviceId"] = json!("other");
+        store.queue_assignment_receipt(&other).unwrap();
+        let independent = sqlite_budget::check(&store, "missing assignment fold", 2, 2, due);
+        assert_eq!(independent.len(), 1);
+        assert_eq!(independent[0].1, other);
+        store
+            .complete_assignment_receipt(&independent[0].0, &other)
+            .unwrap();
+        let latest = || {
+            store
+                .due_assignment_receipts("backend", 7, &retry, "")
+                .unwrap()
+        };
+        let sent = latest();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].1["dispatch"], receipt["dispatch"]);
+        assert_eq!(sent[0].1["retryCount"], 4);
+        receipt["dispatch"] = json!({"state":"completed","publicMessageId":"result","observedAt":"2026-12-27T00:00:03Z"});
+        store.queue_assignment_receipt(&receipt).unwrap();
+        store
+            .complete_assignment_receipt(&sent[0].0, &sent[0].1)
+            .unwrap();
+        assert!(sqlite_budget::check(&store, "missing assignment backoff", 1, 0, due).is_empty());
+        let pending = latest();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].1["dispatch"], receipt["dispatch"]);
+        assert_eq!(pending[0].1["nextAttemptAt"], retry);
     }
 
     #[test]

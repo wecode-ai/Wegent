@@ -478,7 +478,7 @@ pub(super) async fn refresh(
     if !token.as_str().is_some_and(|s| !s.is_empty()) {
         return denied;
     }
-    json!({"manager_callback_token":token,"manager_model_config":request["model_config"],
+    json!({"manager_callback_token":token,"manager_runtime_auth_token":request["runtime_auth_token"],"manager_model_config":request["model_config"],
         "manager_model_selection":manager["modelSelection"],"member_runtime_profiles":members})
 }
 

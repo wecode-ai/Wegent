@@ -22,7 +22,7 @@ window.__ModuleLoader__.load({
             },
             'Export the complete conversation as Markdown or HTML.'
           ),
-          icon: 'download',
+          icon: 'square-arrow-up',
         },
         reference => {
           if (!isConversationReference(reference)) {

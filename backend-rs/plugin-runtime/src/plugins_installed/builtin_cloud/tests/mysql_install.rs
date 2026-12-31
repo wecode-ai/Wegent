@@ -9,17 +9,11 @@ pub(super) async fn ensure_installed_contract(
     name: &str,
 ) {
     use crate::plugins_installed::{
-        auth::{InstalledPluginsUser, UserRow},
-        marketplace_install::builtin::ensure_builtin_plugin_installed,
+        auth::InstalledPluginsUser, marketplace_install::builtin::ensure_builtin_plugin_installed,
     };
     let state = fixture_plugin_state(mysql, redis);
     let ensure = async |user: i64, key: &str| {
-        let account = InstalledPluginsUser(UserRow {
-            id: user,
-            user_name: "fixture".into(),
-            is_active: true,
-            role: "user".into(),
-        });
+        let account = InstalledPluginsUser::fixture(user);
         let _response = ensure_builtin_plugin_installed(
             &state,
             account,

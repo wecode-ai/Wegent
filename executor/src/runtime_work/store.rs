@@ -8323,6 +8323,7 @@ mod active_assistant_index_tests {
 mod assignment_tasks;
 use assignment_tasks::AssignmentTaskKey;
 mod identity_conversations;
+pub(crate) use identity_conversations::is_rotated_identity_task_id;
 mod issue_conversations;
 mod role_children;
 mod task_materialization;

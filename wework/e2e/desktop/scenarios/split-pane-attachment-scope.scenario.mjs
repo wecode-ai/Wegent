@@ -89,6 +89,10 @@ async function splitRightIntoBlankPane(control, uiTimeoutMs) {
     visible: true,
   })
   await control.command('click', '[data-testid^="workbench-pane-menu-"]')
+  await control.command('clickWhenEnabled', '[data-testid^="workbench-split-menu-"]', {
+    timeoutMs: uiTimeoutMs,
+    visible: true,
+  })
   await control.command('waitFor', '[data-testid^="workbench-split-right-"]', {
     timeoutMs: uiTimeoutMs,
     visible: true,

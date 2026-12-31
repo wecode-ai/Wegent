@@ -613,7 +613,7 @@ impl RuntimeWorkRpcHandler {
         }
     }
     pub(super) async fn stand_in_conversation(&self, payload: Value) -> Result<Value, AppIpcError> {
-        self.stand_in_conversation_with_activity(payload, None)
+        self.stand_in_conversation_with_activity(payload, None, None)
             .await
     }
 
@@ -621,6 +621,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         payload: Value,
         activity_task: Option<&str>,
+        runtime_token: Option<String>,
     ) -> Result<Value, AppIpcError> {
         let activity = activity_task.is_some();
         let user = payload["userId"]
@@ -870,6 +871,9 @@ impl RuntimeWorkRpcHandler {
             )
         };
         prepared["executionRequest"]["system_prompt"] = json!(system);
+        if let Some(token) = runtime_token {
+            prepared["executionRequest"]["runtime_auth_token"] = Value::String(token);
+        }
         if reserve {
             let reservation = if replace_identity {
                 self.store.reserve_replacement_identity_conversation(
