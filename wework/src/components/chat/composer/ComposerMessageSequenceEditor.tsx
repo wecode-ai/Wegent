@@ -33,7 +33,7 @@ export type SequenceEditorContext = Pick<
   | 'onOpenSkillFile'
   | 'workspaceTarget'
   | 'workspaceFileApi'
-  | 'cloudMentionCandidates'
+  | 'cloudMentionSource'
   | 'externalMentionCandidates'
   | 'mentionScope'
   | 'getConversationMentionCandidates'

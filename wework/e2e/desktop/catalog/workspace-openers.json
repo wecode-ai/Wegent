@@ -7,7 +7,10 @@
     "wework/e2e/desktop/modules/workspace-file-editing.mjs",
     "wework/src/components/layout/workspace-panels/fileWorkspacePanelState.ts",
     "wework/src/components/layout/workspace-panels/unsavedWorkspaceFiles.ts",
-    "wework/src/features/workbench/useWorkbenchNavigationCallbacks.ts"
+    "wework/src/features/workbench/useWorkbenchNavigationCallbacks.ts",
+    "wework/electron/src/host/isolated-surface-security.ts",
+    "wework/electron/src/main.ts",
+    "wework/src/e2e/automation.ts"
   ],
   "ci": {
     "core": {

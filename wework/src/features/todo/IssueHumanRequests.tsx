@@ -1,5 +1,4 @@
 import { formatOperationError } from '@/lib/operation-error'
-import { DesktopConversationTranslation } from '@/components/chat/DesktopConversationTranslation'
 import { replyToInteractionProject } from '@/features/notifications/interactionProjectReply'
 import { issueHumanInteraction } from '@/features/notifications/issueHumanInteractions'
 import { IssueWaitingTime } from '@/features/notifications/IssueWaitingTime'
@@ -11,9 +10,16 @@ import {
   getIdleResourceSnapshot,
   subscribeIdleResource,
 } from '@wegent/chat-core/async-resource'
-import { requestUserInputResponseText } from '@wegent/chat-core/runtime-user-input'
 import type { CollaborationMember, IssueHumanRequest } from '@wegent/collaboration'
-import { issueHumanAssignees, WaitingForPersonIcon } from '@wegent/collaboration'
+import type { ProjectChatMessage } from '@/api/backend/projectChatSocket'
+import {
+  IssueQuestions,
+  coordinationQuestion,
+  type IssueCoordination,
+  type IssueQuestion,
+  issueHumanAssignees,
+  WaitingForPersonIcon,
+} from '@wegent/collaboration'
 import {
   SelectContent,
   SelectItem,
@@ -21,8 +27,7 @@ import {
   SelectTrigger,
 } from '@wegent/collaboration/controls/SelectParts'
 import { normalizeSelectValue } from '@wegent/collaboration/controls/selectValue'
-import { RequestUserInputCard } from '@wegent/collaboration/conversation'
-import { useMemo, useState, useSyncExternalStore } from 'react'
+import { type RefObject, useMemo, useState, useSyncExternalStore } from 'react'
 
 export function IssueHumanRequests({
   services,
@@ -31,15 +36,25 @@ export function IssueHumanRequests({
   store,
   userId,
   members,
+  focusedQuestion,
+  coordination,
+  threadMessageById,
+  replyToThread,
+  onLocate,
 }: {
+  coordination?: IssueCoordination | null
+  threadMessageById: ReadonlyMap<string, ProjectChatMessage>
+  replyToThread(threadId: string, body: string): Promise<void>
+  onLocate(request: IssueQuestion): void
   services: WorkbenchServices
   projectId: string
   issueId: string
   store: 'local' | 'backend'
   userId?: string | number
   members: CollaborationMember[]
+  focusedQuestion?: { id: string; ref: RefObject<HTMLDivElement | null> }
 }) {
-  const { t } = useTranslation('common')
+  const { t, i18n } = useTranslation('common')
   const interactions = useRuntimeInteractions()
   const localAuthor = services.localParticipationIdentity?.currentUser ?? {
     id: 0,
@@ -75,7 +90,7 @@ export function IssueHumanRequests({
     resource.getSnapshot,
     getIdleResourceSnapshot
   )
-  const requests = snapshot.data?.requests ?? []
+  const requests = snapshot.data?.requests
   const busy = busyState?.owner === resource ? busyState.value : undefined
   const error =
     snapshot.status === 'error'
@@ -101,8 +116,56 @@ export function IssueHumanRequests({
           ),
         ]
       : members
-  if (!api || (!requests.some(item => ['pending', 'answering'].includes(item.status)) && !error))
-    return null
+  const teamQuestions = useMemo(() => {
+    const pending = [coordination?.pendingReply, ...(coordination?.pendingMemberReplies ?? [])]
+    const result: IssueQuestion[] = []
+    if (!pending.some(Boolean)) return result
+    for (const item of pending) {
+      if (!item) continue
+      const recipient = item.recipients.find(user => String(user.id) === String(handlingUserId))
+      const message = threadMessageById.get(item.questionId)
+      if (!recipient || !message?.content) continue
+      const question = coordinationQuestion(item, message.content)
+      result.push({
+        coordination: true,
+        id: 'coordination-' + item.questionId,
+        source_message_id: item.questionId,
+        root_comment_id: item.threadId,
+        question: question.question || message.content,
+        questions: [{ ...question, header: message.sender.name }],
+        recipient_user_id: recipient.id,
+        can_reply: true,
+        blocks_progress: true,
+        created_at: item.waitingSince,
+        status: 'pending',
+        version: 1,
+      })
+    }
+    return result
+  }, [coordination, threadMessageById, handlingUserId])
+  const active = useMemo(() => {
+    const rows: IssueQuestion[] = [...teamQuestions]
+    for (const item of requests ?? []) {
+      if (item.status !== 'pending' && item.status !== 'answering') continue
+      rows.push({
+        ...item,
+        can_reply:
+          item.status === 'pending' &&
+          item.can_reply !== false &&
+          String(item.recipient_user_id) === String(handlingUserId) &&
+          busy !== item.id &&
+          snapshot.status !== 'error',
+      })
+    }
+    return rows
+  }, [requests, teamQuestions, handlingUserId, busy, snapshot.status])
+  if (!active.length && !error) return null
+  const focused =
+    focusedQuestion &&
+    active.find(
+      item =>
+        !('coordination' in item) && issueHumanInteraction(item, store).id === focusedQuestion.id
+    )
   return (
     <section
       className="task-detail-human-requests space-y-3 py-3"
@@ -114,17 +177,20 @@ export function IssueHumanRequests({
           {error}
         </p>
       )}
-      {requests
-        .filter(item => ['pending', 'answering'].includes(item.status))
-        .map(request => {
+      <IssueQuestions
+        requests={active}
+        viewerId={handlingUserId}
+        locale={i18n.language}
+        focusedId={focused?.id}
+        focusedRef={focusedQuestion?.ref}
+        onLocate={onLocate}
+        getDraft={request => {
+          if ('coordination' in request || !interactions) return
           const interaction = issueHumanInteraction(request, store)
-          const person = issueHumanAssignees({ human_requests: [request] })[0]
-          const personName =
-            person?.name ||
-            candidates.find(member => Number(member.user_id) === person?.id)?.user_name ||
-            ''
           const questionIds =
-            interaction.payload.questions?.map(question => question.id ?? '') ?? []
+            interaction.payload.questions?.map(
+              (question, index) => question.id?.trim() || `question_${index + 1}`
+            ) ?? []
           const draft = interactions?.drafts[interaction.id] ?? ''
           let draftAnswers: Record<string, string> = { [questionIds[0] ?? request.id]: draft }
           if (questionIds.length > 1) {
@@ -142,120 +208,98 @@ export function IssueHumanRequests({
               draftAnswers = {}
             }
           }
+          return draftAnswers
+        }}
+        onDraftChange={(request, answers) => {
+          if ('coordination' in request || !interactions) return
+          const interaction = issueHumanInteraction(request, store)
+          const questions = interaction.payload.questions ?? []
+          interactions.setDraft(
+            interaction.id,
+            questions.length > 1
+              ? JSON.stringify(answers)
+              : (answers[questions[0]?.id?.trim() || 'question_1'] ?? '')
+          )
+        }}
+        onAnswer={async (request, body) => {
+          if ('coordination' in request) return replyToThread(request.root_comment_id, body)
+          const interaction = issueHumanInteraction(request, store)
+          await replyToInteractionProject(
+            interaction,
+            body,
+            crypto.randomUUID(),
+            services,
+            t('interactions.failed')
+          )
+          interactions?.setDraft(interaction.id, '')
+          void refresh()
+          void interactions?.refresh()
+        }}
+        renderAssignment={request => {
+          if ('coordination' in request || !api) return null
+          const person = issueHumanAssignees({ human_requests: [request] })[0]
+          const personName =
+            person?.name ||
+            candidates.find(member => Number(member.user_id) === person?.id)?.user_name ||
+            ''
           return (
-            <div
-              key={request.id}
-              className="task-detail-human-request space-y-2"
-              data-testid={`issue-human-request-${request.id}`}
-            >
-              <div className="flex flex-wrap items-center gap-2 text-sm text-text-secondary">
-                <span
-                  role="img"
-                  aria-label={t('issueParticipation.waiting_for', { name: personName })}
-                  className="inline-flex items-center gap-1"
-                >
-                  <WaitingForPersonIcon />
-                  {personName}
-                </span>
-                <IssueWaitingTime
-                  since={
-                    request.waiting_since ??
-                    (request.recipient_user_id == null ? request.created_at : null)
-                  }
+            <div className="flex flex-wrap items-center gap-2 text-sm text-text-secondary">
+              <span
+                role="img"
+                aria-label={t('issueParticipation.waiting_for', { name: personName })}
+                className="inline-flex items-center gap-1"
+              >
+                <WaitingForPersonIcon />
+                {personName}
+              </span>
+              <IssueWaitingTime
+                since={
+                  request.waiting_since ??
+                  (request.recipient_user_id == null ? request.created_at : null)
+                }
+              />
+              <SelectRoot
+                value={normalizeSelectValue(request.recipient_user_id ?? '')}
+                disabled={
+                  Boolean(error) ||
+                  busy === request.id ||
+                  request.status !== 'pending' ||
+                  request.can_assign === false
+                }
+                onValueChange={selectedValue => {
+                  if (selectedValue === null) return
+                  const member = candidates.find(member => String(member.user_id) === selectedValue)
+                  if (!member) return
+                  setBusy(request.id)
+                  void api
+                    .assign(projectId, issueId, request, {
+                      id: Number(member.user_id),
+                      name: member.user_name,
+                    })
+                    .then(refresh)
+                    .catch(cause => setError(String(cause)))
+                    .finally(() => setBusy(undefined))
+                }}
+              >
+                <SelectTrigger
+                  density="compact"
+                  aria-label={t('issueParticipation.assign')}
+                  data-testid={`issue-human-request-assignee-${request.id}`}
                 />
-                <SelectRoot
-                  value={normalizeSelectValue(request.recipient_user_id ?? '')}
-                  disabled={
-                    Boolean(error) ||
-                    busy === request.id ||
-                    request.status !== 'pending' ||
-                    request.can_assign === false
-                  }
-                  onValueChange={selectedValue => {
-                    if (selectedValue === null) return
-                    const member = candidates.find(
-                      member => String(member.user_id) === selectedValue
-                    )
-                    if (!member) return
-                    setBusy(request.id)
-                    void api
-                      .assign(projectId, issueId, request, {
-                        id: Number(member.user_id),
-                        name: member.user_name,
-                      })
-                      .then(refresh)
-                      .catch(cause => setError(String(cause)))
-                      .finally(() => setBusy(undefined))
-                  }}
-                >
-                  <SelectTrigger
-                    density="compact"
-                    aria-label={t('issueParticipation.assign')}
-                    data-testid={`issue-human-request-assignee-${request.id}`}
-                  />
-                  <SelectContent>
-                    <SelectItem value="">{t('issueParticipation.assign')}</SelectItem>
-                    {candidates.map(member => (
-                      <SelectItem key={member.user_id} value={String(member.user_id)}>
-                        {member.user_name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </SelectRoot>
-                {request.status === 'answering' && (
-                  <span>{t('issueParticipation.delivering')}</span>
-                )}
-                {request.blocks_progress && <span>{t('issueParticipation.blocking')}</span>}
-                {request.delivery_error && (
-                  <span role="status">
-                    {t(`issueParticipation.delivery_${request.delivery_error}`)}
-                  </span>
-                )}
-              </div>
-              <DesktopConversationTranslation>
-                <RequestUserInputCard
-                  payload={interaction.payload}
-                  draftAnswers={interactions ? draftAnswers : undefined}
-                  onDraftAnswersChange={answers =>
-                    interactions?.setDraft(
-                      interaction.id,
-                      questionIds.length > 1
-                        ? JSON.stringify(answers)
-                        : (answers[questionIds[0] ?? request.id] ?? '')
-                    )
-                  }
-                  disabled={
-                    Boolean(error) ||
-                    busy === request.id ||
-                    request.status !== 'pending' ||
-                    request.can_reply === false ||
-                    String(request.recipient_user_id) !== String(handlingUserId)
-                  }
-                  onSubmit={async response => {
-                    setBusy(request.id)
-                    try {
-                      await replyToInteractionProject(
-                        interaction,
-                        requestUserInputResponseText(response),
-                        crypto.randomUUID(),
-                        services,
-                        t('interactions.failed')
-                      )
-                      await refresh()
-                      interactions?.setDraft(interaction.id, '')
-                      return true
-                    } catch (cause) {
-                      setError(cause instanceof Error ? cause.message : String(cause))
-                      return false
-                    } finally {
-                      setBusy(undefined)
-                    }
-                  }}
-                />
-              </DesktopConversationTranslation>
+                <SelectContent>
+                  <SelectItem value="">{t('issueParticipation.assign')}</SelectItem>
+                  {candidates.map(member => (
+                    <SelectItem key={member.user_id} value={String(member.user_id)}>
+                      {member.user_name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </SelectRoot>
+              {request.blocks_progress && <span>{t('issueParticipation.blocking')}</span>}
             </div>
           )
-        })}
+        }}
+      />
     </section>
   )
 }

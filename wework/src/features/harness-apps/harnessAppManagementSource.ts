@@ -3,34 +3,10 @@ import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { WorkspaceTabsContextValue } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { getSmartAppErrorMessage, type SmartAppTranslate } from '@/lib/smart-app-error-message'
 import type { LocalHarnessModelOption } from '@/features/local-harness/localHarnessModels'
-import {
-  harnessAppRoute,
-  openHarnessAppTab,
-  registerHarnessAppTab,
-  unregisterHarnessAppTab,
-} from './harnessAppTabs'
-import { updateHarnessAppTabState } from './harnessAppLaunchState'
+import { openHarnessAppTab } from './harnessAppTabs'
 import { releaseHarnessAppRoutes } from './harnessAppRoutes'
-import {
-  isHarnessAppRuntimeOperationPending,
-  runHarnessAppRuntimeOperation,
-} from './harnessAppRuntimeOperations'
+import { runHarnessAppRuntimeOperation } from './harnessAppRuntimeOperations'
 
-const closeHarnessAppTabs = (workspaceTabs: WorkspaceTabsContextValue, installationId: string) => {
-  const route = harnessAppRoute(installationId)
-  const mountedTabIds = Array.from(
-    document.querySelectorAll<HTMLElement>(
-      `[data-testid="app-iframe-harness-${CSS.escape(installationId)}"]`
-    )
-  )
-    .map(element => element.dataset.workspaceTabId)
-    .filter((tabId): tabId is string => Boolean(tabId))
-  const tabIds = new Set([
-    ...workspaceTabs.tabs.filter(tab => tab.contentRoute === route).map(tab => tab.id),
-    ...mountedTabIds,
-  ])
-  tabIds.forEach(tabId => workspaceTabs.closeTab(tabId))
-}
 export interface HarnessAppManagementOptions {
   installations: HarnessAppInstallation[]
   onBusyChange: (installationId: string | null) => void
@@ -73,7 +49,6 @@ export function createHarnessAppManagementSource(initial: HarnessAppManagementIn
   }
   const listeners = new Set<() => void>()
   let generation = 0
-  let registered = false
   let deferredBusy = false
   let deferredError = false
   const emit = () => listeners.forEach(listener => listener())
@@ -111,26 +86,12 @@ export function createHarnessAppManagementSource(initial: HarnessAppManagementIn
       return
     }
     onError(null)
-    // A retained management page may have republished its old running
-    // snapshot before refreshing. Do not mount that stopped runtime's URL
-    // while the new launcher is still registering and handing off routes.
-    // An existing tab or operation owns its registration even if this
-    // management snapshot has not received the running update yet.
-    if (
-      installation.state !== 'running' &&
-      !isHarnessAppRuntimeOperationPending(installation.id) &&
-      !workspaceTabs.tabs.some(tab => tab.contentRoute === harnessAppRoute(installation.id))
-    ) {
-      unregisterHarnessAppTab(installation.id)
-    }
+    // Only the launch actor can publish a URL after checking the live runtime.
     openHarnessAppTab(workspaceTabs, installation)
   }
   const open = (installation: HarnessAppInstallation) => {
     const { workspaceTabs } = input
     if (!installation.webUrl) return
-    if (!isHarnessAppRuntimeOperationPending(installation.id)) {
-      registerHarnessAppTab(installation)
-    }
     openHarnessAppTab(workspaceTabs, installation)
   }
   const stop = async (
@@ -139,26 +100,20 @@ export function createHarnessAppManagementSource(initial: HarnessAppManagementIn
     operation?: () => Promise<import('@/api/local/harnessApps').HarnessAppRouteTokens | undefined>
   ): Promise<boolean> => {
     const owner = generation
-    const request = input
-    const { services, t } = request
+    const { services, t } = input
     const { onBusyChange, onError, onRefresh } = operationCallbacks(owner)
-    const closeAppTabs = (id: string) => {
-      closeHarnessAppTabs(request.workspaceTabs, id)
-    }
     onBusyChange(installation.id)
     onError(null)
     try {
       await runHarnessAppRuntimeOperation(installation.id, async () => {
         const retained = await operation?.()
         if (!operation) await harnessAppsApi.stop(installation.id)
-        updateHarnessAppTabState(installation.id, { installation: null, launch: null })
-        closeAppTabs(installation.id)
-        await releaseHarnessAppRoutes(
-          installation.id,
-          services.localHarnessModelApi,
-          services.localDecisionRouterApi,
-          retained
-        )
+        if (retained)
+          await releaseHarnessAppRoutes(
+            services.localHarnessModelApi,
+            services.localDecisionRouterApi,
+            retained
+          )
       })
       if (refresh) await onRefresh()
       return true
@@ -217,7 +172,6 @@ export function createHarnessAppManagementSource(initial: HarnessAppManagementIn
         deferredBusy = snapshot.busyInstallationId !== null
         deferredError = snapshot.error !== null
         snapshot = { ...snapshot, busyInstallationId: null, error: null }
-        registered = false
       }
       input = next
       if (deferredBusy) {
@@ -240,24 +194,8 @@ export function createHarnessAppManagementSource(initial: HarnessAppManagementIn
         }
         emit()
       }
-      if (!registered || catalogChanged) {
-        // The lifecycle owner completes token handoff before a tab may use a running URL.
-        snapshot.installations
-          .filter(
-            installation =>
-              installation.state === 'running' &&
-              installation.webUrl &&
-              !isHarnessAppRuntimeOperationPending(installation.id)
-          )
-          .forEach(registerHarnessAppTab)
-        registered = true
-      }
       return () => {
         listeners.delete(notify)
-        queueMicrotask(() => {
-          if (listeners.size) return
-          registered = false
-        })
       }
     },
     changeModel,

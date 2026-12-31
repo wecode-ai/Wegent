@@ -3,7 +3,7 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { requestExecutor, writeCodexModelConfig } from './executor-rpc.mjs'
+import { readCodexModelConfig, requestExecutor, writeCodexModelConfig } from './executor-rpc.mjs'
 import { rejectModelWebSocketUpgrade } from './reject-model-upgrade.mjs'
 import { MODEL_PROVIDER_ID } from './shared.mjs'
 import { openStandInSettings } from './stand-in-profile-navigation.mjs'
@@ -195,8 +195,7 @@ export function createSubscriptionConfigRegression() {
         assert.equal(task?.status, 'done', JSON.stringify(task))
         assert.ok(modelRequests > before, 'The subscription task must reach the model service')
       }
-      const previousConfig = await native('config/read', { includeLayers: false, cwd: null })
-      const previousModel = previousConfig.config.model
+      const { model: previousModel } = await readCodexModelConfig(control, uiTimeoutMs)
       assert.equal(typeof previousModel, 'string', 'The isolated fixture must have a default model')
       let expectedDefault
       try {

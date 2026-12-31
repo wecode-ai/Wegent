@@ -20,8 +20,12 @@ async fn cancelled_member_reaches_manager_and_rejected_resume_remains_recoverabl
         .route(
             "/api/v1/cloud-projects/7/executions/assignment-status",
             post(|State(publications): State<Arc<AtomicUsize>>| async move {
-                publications.fetch_add(1, Ordering::SeqCst);
-                (StatusCode::FORBIDDEN, "private rejection")
+                let status = match publications.fetch_add(1, Ordering::SeqCst) {
+                    0 => StatusCode::FORBIDDEN,
+                    1 => StatusCode::SERVICE_UNAVAILABLE,
+                    _ => StatusCode::GONE,
+                };
+                (status, "private rejection")
             }),
         )
         .with_state(publications.clone());
@@ -57,6 +61,45 @@ async fn cancelled_member_reaches_manager_and_rejected_resume_remains_recoverabl
     assert!(!reports
         .values()
         .any(|r| r.to_string().contains("private rejection")));
+
+    // Recovery must survive a transient failure, then retire the obsolete round.
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        handler.monitor_cloud_collaboration_round(command.clone()),
+    )
+    .await
+    .expect("gone dispatch must stop manager refresh");
+    assert_eq!(publications.load(Ordering::SeqCst), 3);
+    assert!(handler.collaboration_recovery_page("").unwrap().is_empty());
+    let after = handler
+        .local_task_link(&command.manager_runtime_task_id)
+        .unwrap();
+    assert!(after
+        .runtime_handle
+        .get(CLOUD_COLLABORATION_ROUND_KEY)
+        .is_none());
+    assert_eq!(after.status, link.status);
+    assert_eq!(after.running, link.running);
+    // Delivery may have marked the prior notice rejected, but no new notice is owed.
+    assert!(after.runtime_handle[PUBLIC_REPLIES]
+        .as_object()
+        .is_none_or(|after| after.keys().all(|key| reports.contains_key(key))));
+    // A delayed response cannot remove the same round ID under a new dispatch.
+    handler
+        .store
+        .update_task(&command.manager_runtime_task_id, |link| {
+            link.runtime_handle["collaborationDispatchStopped"] = json!(command.dispatch_id);
+        });
+    assert!(handler.persist_cloud_collaboration_round(&command).is_err());
+    assert!(handler.collaboration_recovery_page("").unwrap().is_empty());
+    let mut replacement = command.clone();
+    replacement.dispatch_id = "dispatch-2".into();
+    handler
+        .persist_cloud_collaboration_round(&replacement)
+        .unwrap();
+    assert!(handler.ensure_current_round(&command).is_err());
+    handler.clear_cloud_collaboration_round(&command);
+    assert!(handler.ensure_current_round(&replacement).is_ok());
     server.abort();
 }
 

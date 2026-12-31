@@ -1,3 +1,4 @@
+import { selectDesktopView } from '../modules/workbench-navigation.mjs'
 import { createRemoteHandoff } from '../modules/collaboration-remote-handoff.mjs'
 import { withCloudRuntimeRequest } from '../modules/cloud-runtime-request.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
@@ -873,12 +874,7 @@ export function createDesktopScenario({
 
       // The assignment is answered from another tab, so the click itself has to
       // bring the project that owns the Issue back on screen.
-      await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
-      await control.command(
-        'waitFor',
-        '[data-testid="workspace-tab-select-fixed-task"][aria-selected="true"]',
-        { timeoutMs: uiTimeoutMs }
-      )
+      await selectDesktopView(control, 'task', uiTimeoutMs)
       assert.equal(
         Number(
           await control.command(

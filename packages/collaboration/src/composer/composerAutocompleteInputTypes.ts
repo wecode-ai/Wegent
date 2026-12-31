@@ -7,7 +7,7 @@ import type { ComposerTextInputProps } from './ComposerTextInput'
 import type { ComposerEditorHandle } from './ComposerProseMirrorEditor'
 import type { ComposerInputHandle, ComposerPosition, MapComposerPosition } from './composerInputTypes'
 import type { ComposerCatalogStore, ComposerCatalogEvents } from './useComposerCatalog'
-import type { ComposerMentionCandidate } from './composerMentionCandidates'
+import type { ComposerCloudMentionSource, ComposerMentionCandidate } from './composerMentionCandidates'
 import type { WorkspaceMentionSearchApi, WorkspaceMentionTarget } from './workspaceMentionTypes'
 import type { SlashCommand } from './composerAutocomplete'
 import type { ComposerAutocompleteState } from './composerAutocompleteState'
@@ -61,10 +61,7 @@ export interface ComposerAutocompleteInputProps<
   onOpenSkillFile?: (path: string) => void
   workspaceTarget?: WorkspaceMentionTarget | null
   workspaceFileApi?: WorkspaceMentionSearchApi
-  cloudMentionCandidates?: Extract<
-    ComposerMentionCandidate<Project, Conversation>,
-    { kind: 'cloud' }
-  >[]
+  cloudMentionSource?: ComposerCloudMentionSource<Project>
   getConversationMentionCandidates?: () => Extract<
     ComposerMentionCandidate<Project, Conversation>,
     { kind: 'conversation' }
@@ -99,7 +96,7 @@ export interface ComposerAutocompleteInputProps<
   isModelSelectionReady?: boolean
   appsStore?: ComposerCatalogStore<LocalDeviceApp>
   catalogEvents?: ComposerCatalogEvents
-  compareApps?: (left: LocalDeviceApp, right: LocalDeviceApp) => number
+  createAppComparator?: () => (left: LocalDeviceApp, right: LocalDeviceApp) => number
   resolveAppLogo?: (app: LocalDeviceApp) => {
     url: string | null
     contrastPad: boolean

@@ -2,6 +2,7 @@ import type { WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
 import type { RuntimeSendRequest } from '@wegent/chat-core/runtime-task-api-types'
 import { createRuntimeUserMessage } from './runtimeUserMessage'
 
+export const RUNTIME_RETRY_CONTINUATION_PREFIX = 'runtime-retry-continuation-'
 export const RUNTIME_RETRY_CONTINUATION_PROMPT =
   'Continue the unfinished work from the previous turn. Use the existing conversation context and do not repeat work that is already complete.'
 
@@ -31,7 +32,7 @@ export async function retryRuntimeConversation({
   ) {
     throw new Error(labels.missing)
   }
-  const clientUserMessageId = `runtime-retry-continuation-${crypto.randomUUID()}`
+  const clientUserMessageId = `${RUNTIME_RETRY_CONTINUATION_PREFIX}${crypto.randomUUID()}`
   const result = await send({
     ...request,
     message: RUNTIME_RETRY_CONTINUATION_PROMPT,

@@ -3,11 +3,13 @@ import { Button } from '@/components/ui/button'
 import { HoverCard } from '@/components/ui/hover-card'
 import { useTranslation } from '@/hooks/useTranslation'
 import { ArrowRight, Bot, Folder, MessagesSquare } from 'lucide-react'
+import { ProjectActionLabel } from './IssueWaitingTime'
 import { RuntimeInteractionReply } from './RuntimeInteractionReply'
-import { canReplyToInteraction, interactionSource } from './runtimeInteractions'
+import { interactionReplyTarget, interactionSource } from './runtimeInteractions'
 import { useOpenPendingQueue, usePendingSummary } from './usePendingQueue'
 import { projectItemId } from './usePendingProjectIssues'
 import { usePreviewTextScroll } from './usePreviewTextScroll'
+import { InteractionActions, InteractionPrompt, InteractionQuestion } from './InteractionContent'
 
 const sourceIcons = { task: MessagesSquare, project: Folder, stand_in: Bot }
 
@@ -20,6 +22,7 @@ export function PendingPreview({ children }: { children?: ReactNode }) {
   const pinned = pinnedId ? queue?.pendingById.get(pinnedId) : undefined
   if (pinnedId && !pinned) setPinnedId(undefined)
   const request = pinned ?? queue?.request
+  const target = request && interactionReplyTarget(request)
   const project = queue?.project
   const id = request?.id ?? (project && projectItemId(project))
   const handleOpen = () => open(id)
@@ -31,7 +34,7 @@ export function PendingPreview({ children }: { children?: ReactNode }) {
   const Icon = sourceIcons[source]
   const label = t(`interactions.sources.${source}`)
   return (
-    <div className="electron-titlebar-interactive-region mr-1 w-full min-w-0 max-w-72">
+    <div className="workspace-rail-preview electron-titlebar-interactive-region mr-1 w-full min-w-0 max-w-72">
       <HoverCard
         key={id}
         testId="pending-preview-card"
@@ -44,24 +47,29 @@ export function PendingPreview({ children }: { children?: ReactNode }) {
         estimatedWidth={360}
         content={
           <div className="flex min-w-0 flex-col gap-3">
-            <p className="text-xs text-text-secondary [overflow-wrap:anywhere]">
-              {label} · {title}
+            <p className="text-sm font-normal text-text-secondary [overflow-wrap:anywhere]">
+              {label}
+              {title && title !== question && ' · ' + title}
             </p>
-            {question !== title && (
-              <p className="whitespace-pre-wrap font-medium [overflow-wrap:anywhere]">{question}</p>
+            {!request && project?.followUp && (
+              <p className="text-sm text-text-secondary">
+                <ProjectActionLabel action={project.followUp.kind} since={project.followUp.since} />
+              </p>
             )}
-            {request && !request.cached && canReplyToInteraction(request) && (
-              <RuntimeInteractionReply item={request} detail />
-            )}
-            <Button
-              variant="ghost"
-              size="sm"
-              data-testid="pending-preview-open"
-              onClick={handleOpen}
-              className="self-start text-text-secondary"
-            >
-              {t('interactions.view_context')} <ArrowRight aria-hidden="true" />
-            </Button>
+            {request && target && <InteractionPrompt item={request} target={target} />}
+            <InteractionQuestion testId="pending-preview-question">{question}</InteractionQuestion>
+            {request && target && <RuntimeInteractionReply item={request} detail />}
+            <InteractionActions>
+              <Button
+                variant="ghost"
+                size="sm"
+                data-testid="pending-preview-open"
+                onClick={handleOpen}
+                className="gap-1.5 px-2 font-normal text-text-secondary"
+              >
+                {t('interactions.view_context')} <ArrowRight aria-hidden="true" />
+              </Button>
+            </InteractionActions>
           </div>
         }
       >
@@ -72,19 +80,16 @@ export function PendingPreview({ children }: { children?: ReactNode }) {
           data-testid="pending-preview"
           data-interaction-id={id}
           aria-label={`${t('interactions.pending')} · ${label} · ${question}`}
-          className="flex h-8 w-full min-w-0 touch-pan-y select-none items-center gap-1.5 rounded-lg bg-primary/10 px-2 text-left text-sm text-sidebar-text-secondary hover:bg-primary/15 hover:text-sidebar-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-inset keyboard:focus-visible:ring-focus"
+          className="flex h-7 w-full min-w-0 touch-pan-y select-none items-center gap-1.5 rounded-lg border border-sidebar-text-primary/15 bg-transparent px-2 text-left text-sm text-sidebar-text-secondary hover:bg-sidebar-hover hover:text-sidebar-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-inset keyboard:focus-visible:ring-focus"
           {...handlers}
         >
-          <Icon
-            aria-hidden="true"
-            className="size-3.5 shrink-0 text-[rgb(var(--color-sidebar-attention))]"
-          />
+          <Icon aria-hidden="true" className="size-4 shrink-0" />
           <span
             ref={setText}
             data-testid="pending-preview-text"
             className="pending-preview-scroll horizontal-scroll-fade min-w-0 flex-1 overflow-x-auto overflow-y-hidden overscroll-x-contain whitespace-nowrap scrollbar-none"
           >
-            <span className="inline-block w-max">{question}</span>
+            <span className="pending-preview-content inline-block w-max">{question}</span>
           </span>
         </Button>
       </HoverCard>

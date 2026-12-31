@@ -29,8 +29,8 @@ enum Visibility<'a> {
     Queue,
 }
 pub use model_binding::{
-    RecordedModel, resolve_execution_model, resolve_model_for_bot_with_override,
-    resolve_recorded_model,
+    RecordedModel, fixed_cloud_binding, request_model_name, resolve_execution_model,
+    resolve_model_for_bot_with_override, resolve_recorded_model,
 };
 use model_binding::{find_model_with_namespace, first_visible_model};
 

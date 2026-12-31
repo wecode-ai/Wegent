@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { writeHeapSnapshot } from 'node:v8'
-import { redactLog } from '../runtime/rotating-log.js'
+import { redactLog, RotatingLog } from '../runtime/rotating-log.js'
 import { redact } from './feedback-bundle-manager.js'
 import { profileHotFrames } from './diagnostic-profile-summary.js'
 
@@ -92,6 +92,7 @@ export class LiveProcessDiagnostics {
   }
 
   private async recentLogs(source: unknown) {
+    await RotatingLog.flushForDiagnostics()
     const entries = await readdir(this.logs, { withFileTypes: true })
     const sources = entries
       .filter(entry => entry.isFile() && LOG_TYPES.test(entry.name))

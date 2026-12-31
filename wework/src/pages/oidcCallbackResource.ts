@@ -7,7 +7,8 @@ import { navigateTo } from '@/lib/navigation'
 /** A callback URL owns one login/exchange result, without exposing its credentials in the snapshot. */
 export function createOidcCallbackResource(
   search: string,
-  loginWithOidcToken: AuthContextValue['loginWithOidcToken']
+  loginWithOidcToken: AuthContextValue['loginWithOidcToken'],
+  redirectTargetOverride?: string
 ) {
   const parameters = new URLSearchParams(search)
   const reject = () => {
@@ -35,13 +36,14 @@ export function createOidcCallbackResource(
           window.location.href = `${apiBaseUrl}/auth/oidc/callback?code=${encodeURIComponent(parameters.get('code')!)}&state=${encodeURIComponent(parameters.get('state')!)}`
         } else {
           const disallow = ['/login', '/login/oidc']
+          const pinnedRedirect = sanitizeRedirectPath(redirectTargetOverride, disallow)
           const queryRedirect = sanitizeRedirectPath(parameters.get('redirect'), disallow)
           const storedRedirect = sanitizeRedirectPath(
             sessionStorage.getItem(POST_LOGIN_REDIRECT_KEY),
             disallow
           )
           sessionStorage.removeItem(POST_LOGIN_REDIRECT_KEY)
-          navigateTo(queryRedirect || storedRedirect || '/')
+          navigateTo(pinnedRedirect || queryRedirect || storedRedirect || '/')
         }
       },
       failure: reject,

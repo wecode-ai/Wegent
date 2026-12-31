@@ -436,20 +436,7 @@ export function ProjectBoardAdapter({
         }
         emptyState={issues.length === 0 && !savedViews.view ? emptyState : undefined}
         customView={Boolean(savedViews.view)}
-        dropFeedback={
-          controller.lastMove
-            ? {
-                ...controller.lastMove,
-                message: translate('todo.board_drop_success', undefined, {
-                  title:
-                    issues.find(issue => issue.id === controller.lastMove?.itemId)?.title ?? '',
-                  action:
-                    controller.columns.find(column => column.key === controller.lastMove?.columnKey)
-                      ?.label ?? '',
-                }),
-              }
-            : null
-        }
+        dropFeedback={controller.getDropFeedback(translate, item => item.title)}
         viewNavigation={
           <BoardViewNavigation
             key={`${project.project_store}:${project.id}`}

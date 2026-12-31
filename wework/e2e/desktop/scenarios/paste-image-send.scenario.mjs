@@ -4,9 +4,11 @@ import { readRawRequestBody } from '../modules/response-protocol.mjs'
 import {
   ACTIVE_COMPOSER_SELECTOR,
   IMAGE_ARTIFACT_BASE64,
+  MODEL_REQUEST_TIMEOUT_MS,
   createSingleRootLocalProject,
   selectE2EModel,
 } from '../modules/shared.mjs'
+import { withTimeout } from '../modules/wait.mjs'
 
 async function readTiffBase64() {
   const fixture = new URL('../fixtures/clipboard-history-image.json', import.meta.url)
@@ -19,6 +21,7 @@ export function createDesktopScenario({
   openProject = control => createSingleRootLocalProject(control, workspacePath, 'paste-image-send'),
 }) {
   const received = new Set()
+  const submissions = new Map()
   return {
     async handleHttp(request, response, url) {
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
@@ -53,6 +56,7 @@ export function createDesktopScenario({
       response.end(
         events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join('')
       )
+      submissions.get(marker)?.resolve()
       return true
     },
     async verify(control) {
@@ -67,6 +71,8 @@ export function createDesktopScenario({
         const marker = `PASTE_AND_SEND_${type}`
         await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: marker })
         await control.command('waitFor', '[data-testid="send-message-button"]', { enabled: true })
+        const submission = Promise.withResolvers()
+        submissions.set(marker, submission)
         await control.command('pasteFile', ACTIVE_COMPOSER_SELECTOR, {
           filename: `immediate.${type}`,
           mimeType: `image/${type}`,
@@ -74,6 +80,12 @@ export function createDesktopScenario({
         })
         // Submit immediately, without waiting for preview, conversion or upload.
         await control.command('press', ACTIVE_COMPOSER_SELECTOR, { key: 'Enter' })
+        // Native turn startup precedes the model response. Time the UI from that response.
+        await withTimeout(
+          control.guard(submission.promise),
+          MODEL_REQUEST_TIMEOUT_MS,
+          `The model did not receive ${marker} with its pasted image`
+        )
         await control.command('waitFor', '[data-testid="message-assistant"]', {
           text: `${marker}_DONE`,
           timeoutMs: uiTimeoutMs,

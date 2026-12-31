@@ -32,7 +32,8 @@ import {
   Radio,
   Target,
 } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { subscribeIdleResource } from '@wegent/chat-core/async-resource'
+import { useMemo, useState, useSyncExternalStore } from 'react'
 import {
   classifyComposerReference,
   composerPathReference,
@@ -40,6 +41,10 @@ import {
 } from '../composer/composerMentions'
 import { parseComposerReferences } from '../composer/composerReference'
 import { FileReferenceIcon } from '../composer/FileReferenceIcon'
+import {
+  RUNTIME_RETRY_CONTINUATION_PREFIX,
+  RUNTIME_RETRY_CONTINUATION_PROMPT,
+} from '../execution/retryRuntimeConversation'
 import {
   AttachmentImageView,
   type AttachmentImageServices,
@@ -56,6 +61,8 @@ import type { MarkdownFileOpenOptions as WorkspaceFileOpenOptions } from '../mar
 import { CodeCommentPreview } from './CodeCommentPreview'
 import { useConversationTranslation } from './ConversationTranslation'
 import { ImSourceBadge } from './ImSourceBadge'
+import { MessageQuote } from './MessageQuote'
+import { readMessageQuote } from './messageQuoteFormat'
 import { MessageHoverActions } from './MessageHoverActions'
 import { isStandInActivityMessage } from './standInActivity'
 import { isConnectorAuthContinuation } from './connectorAuth'
@@ -66,8 +73,10 @@ import type { ComposerTransferServices } from '../composer/useComposerTransfers'
 import { Tooltip } from '../controls/Tooltip'
 
 export interface UserMessageServices {
-  localSkills?: readonly { name: string; path: string }[]
-  localSkillHomeDirectory?: string
+  skillCatalog?: {
+    subscribe: (notify: () => void) => () => void
+    getSkill: (path: string) => MessageSkill | undefined
+  }
   images: AttachmentImageServices<Attachment>
   editor?: ComposerEditorServices
   transfers?: ComposerTransferServices
@@ -130,14 +139,16 @@ export function UserMessage({
   onCancelEdit?: () => void
   onSubmitEdit?: (content: string) => Promise<boolean | void> | boolean | void
 }) {
-  const { t } = useConversationTranslation()
+  const { t, translate } = useConversationTranslation()
   const [isExpanded, setIsExpanded] = useState(false)
   const [areHoverActionsVisible, setAreHoverActionsVisible] = useState(false)
   const codexLocalFileMentions = useMemo(
     () => parseCodexLocalFileMentions(message.content),
     [message.content]
   )
-  const displayContent = getUserMessageTextContent(message.content)
+  const displayContent = getUserMessageTextProjection(message, translate, editing).content
+  const quote = useMemo(() => readMessageQuote(displayContent), [displayContent])
+  const reply = quote?.reply ?? displayContent
   const imageAttachments = useMemo(
     () => (message.attachments ?? []).filter(isImageAttachment),
     [message.attachments]
@@ -164,12 +175,12 @@ export function UserMessage({
   )
   const hasImagePreviews = imagePreviewAttachments.length > 0
   const hasMultipleImagePreviews = imagePreviewAttachments.length > 1
-  const collapseText = parseComposerReferences(displayContent).reduceRight(
+  const collapseText = parseComposerReferences(reply).reduceRight(
     (text, link) =>
       classifyComposerReference(link.label, link.href)
         ? text.slice(0, link.start) + link.label.replace(/^[@$]/, '') + text.slice(link.end)
         : text,
-    displayContent
+    reply
   )
   const shouldCollapse =
     message.runtimeGuidance !== true &&
@@ -314,15 +325,7 @@ export function UserMessage({
             editorServices={services.editor}
             transferServices={services.transfers}
             onOpenMentionPlugin={services.onOpenPlugin}
-            initialContent={
-              displayContent
-                ? normalizeCodexUserMessageContent(
-                    projectRuntimeUserText(message.content, {
-                      preserveWhitespace: true,
-                    }).content
-                  )
-                : ''
-            }
+            initialContent={displayContent}
             correction={message.runtimeGuidance === true}
             allowEmpty={canEditEmptyGuidance}
             submitting={editSubmitting}
@@ -343,9 +346,14 @@ export function UserMessage({
               data-message-selectable-text
               className={[
                 'overflow-hidden break-words px-4 py-1.5',
-                isCollapsed ? 'max-h-44 pb-8' : '',
+                isCollapsed && !quote ? 'max-h-44 pb-8' : '',
               ].join(' ')}
             >
+              {quote && (
+                <div className="my-1">
+                  <MessageQuote quote={quote} forceExpanded={forceExpanded} />
+                </div>
+              )}
               {replyQuestions && replyQuestions.length > 0 ? (
                 <div data-testid="user-message-question-reply" className="flex flex-col gap-2">
                   {replyQuestions.map((row, index) => (
@@ -356,12 +364,9 @@ export function UserMessage({
                   ))}
                 </div>
               ) : (
-                renderUserContent(
-                  displayContent,
-                  services,
-                  onOpenLocalSkillFile,
-                  onOpenWorkspaceFile
-                )
+                <div className={isCollapsed && quote ? 'max-h-44 overflow-hidden pb-8' : undefined}>
+                  {renderUserContent(reply, services, onOpenLocalSkillFile, onOpenWorkspaceFile)}
+                </div>
               )}
               {showGoalRequestBadge && (
                 <div className="mt-1.5 flex">
@@ -440,6 +445,7 @@ export function UserMessage({
         <MessageHoverActions
           message={message}
           copyContent={displayContent}
+          forwardContent={reply}
           align="right"
           visible={areHoverActionsVisible}
           onEdit={editable ? onStartEdit : undefined}
@@ -449,13 +455,27 @@ export function UserMessage({
   )
 }
 
-export function getUserMessageTextContent(content: string): string {
-  return getUserMessageTextProjection(content).content
-}
-
-export function getUserMessageTextProjection(content: string) {
-  const request = projectRuntimeUserText(content)
-  const mentions = parseCodexLocalFileMentions(content)
+export function getUserMessageTextProjection(
+  message: WorkbenchMessage,
+  translate: (key: string) => string,
+  preserveWhitespace = false
+) {
+  const request = projectRuntimeUserText(
+    message.content,
+    preserveWhitespace ? { preserveWhitespace } : undefined
+  )
+  const text = preserveWhitespace ? request.content.trim() : request.content
+  if (!text) return { ...request, content: '' }
+  // Native history retains the execution prompt. Guidance corrections share the retry prefix.
+  if (
+    message.id.startsWith(RUNTIME_RETRY_CONTINUATION_PREFIX) &&
+    !isConnectorAuthContinuation(message) &&
+    !message.runtimeGuidance &&
+    text === RUNTIME_RETRY_CONTINUATION_PROMPT
+  ) {
+    return { ...request, content: translate('workbench.retry_continue_message') }
+  }
+  const mentions = parseCodexLocalFileMentions(message.content)
   if (mentions && !mentions.requestText) return { content: '', sourceStart: 0, sourceEnd: 0 }
   return {
     ...request,
@@ -737,6 +757,59 @@ function normalizeRegisteredSkillPath(path: string, homeDirectory?: string): str
   return normalized
 }
 
+type MessageSkill = { name: string; path: string }
+
+// Catalog snapshots are immutable. Share one index across all mounted mentions.
+export function createMessageSkillIndex() {
+  let previous: readonly MessageSkill[] | undefined
+  let home: string | undefined
+  const paths = new Map<string, MessageSkill | undefined>()
+  return (path: string, skills?: readonly MessageSkill[], directory?: string) => {
+    if (skills !== previous || home !== directory) {
+      paths.clear()
+      previous = skills
+      home = directory
+      for (const skill of skills ?? []) {
+        const key = normalizeRegisteredSkillPath(skill.path, home)
+        paths.set(key, paths.has(key) ? undefined : skill)
+      }
+    }
+    return paths.get(normalizeRegisteredSkillPath(path, home))
+  }
+}
+
+function SkillMention({ href, label, catalog, onOpen }: {
+  href: string
+  label: string
+  catalog: UserMessageServices['skillCatalog']
+  onOpen?: (path: string) => void
+}) {
+  const path = href.replace(/^skill:\/\//, '')
+  const read = () => path ? catalog?.getSkill(path) : undefined
+  const known = useSyncExternalStore(catalog?.subscribe ?? subscribeIdleResource, read, read)
+  const skill = composerSkillName(label)
+  const id = codexMentionTokenTestId(skill.name)
+  const enabled = Boolean(known && onOpen)
+  return (
+    <a
+      href={href}
+      aria-disabled={!enabled}
+      tabIndex={enabled ? 0 : -1}
+      data-testid={`sent-local-skill-token-${id}`}
+      className="composer-mention-node gap-1 no-underline [&>:first-child]:self-center rounded-xl bg-muted text-blue-600"
+      onClick={event => {
+        event.preventDefault()
+        if (known) onOpen?.(known.path)
+      }}
+    >
+      <Package data-testid={`sent-local-skill-icon-${id}`} className="h-3.5 w-3.5 shrink-0 text-blue-600" />
+      <span className="min-w-0 truncate">
+        {skill.displayLabel ?? (known ? displayCodexMentionName(known.name) : '$' + skill.name)}
+      </span>
+    </a>
+  )
+}
+
 /** Renders user message Markdown with navigable composer reference chips. */
 function renderUserContent(
   content: string,
@@ -753,8 +826,10 @@ function renderUserContent(
         const reference = '[' + text + '](' + linkHref + ')'
         const mentionKind = classifyComposerReference(text, linkHref)
         if (!mentionKind) return undefined
-        const skill = composerSkillName(text)
-        const mentionName = mentionKind === 'skill' ? skill.name : text.replace(/^[@$]/, '')
+        if (mentionKind === 'skill') {
+          return <SkillMention href={linkHref} label={text} catalog={services.skillCatalog} onOpen={onOpenLocalSkillFile} />
+        }
+        const mentionName = text.replace(/^[@$]/, '')
         if (mentionKind === 'device' || mentionKind === 'project') {
           const Icon = mentionKind === 'device' ? Laptop : Folder
           return (
@@ -771,17 +846,7 @@ function renderUserContent(
           )
         }
         const href = linkHref
-        const skillFilePath = mentionKind === 'skill' ? linkHref.replace(/^skill:\/\//, '') : null
         const pathReference = composerPathReference(reference)
-        const matchingSkills = skillFilePath
-          ? (services.localSkills?.filter(
-              item =>
-                normalizeRegisteredSkillPath(item.path, services.localSkillHomeDirectory) ===
-                normalizeRegisteredSkillPath(skillFilePath, services.localSkillHomeDirectory)
-            ) ?? [])
-          : []
-        const knownSkill = matchingSkills.length === 1 ? matchingSkills[0] : undefined
-        const canOpenSkill = Boolean(knownSkill && onOpenLocalSkillFile)
         const canOpenConversation =
           mentionKind === 'conversation' && Boolean(services.onOpenConversation)
         const canOpenIssue = mentionKind === 'issue' && Boolean(services.onOpenIssue)
@@ -793,17 +858,10 @@ function renderUserContent(
             ? (services.resolveMentionIconUrl?.(href) ?? null)
             : null
         const tokenTestId = codexMentionTokenTestId(mentionName)
-        const testId =
-          mentionKind === 'skill'
-            ? `sent-local-skill-token-${tokenTestId}`
-            : `sent-${mentionKind}-token-${tokenTestId}`
-        const iconTestId =
-          mentionKind === 'skill'
-            ? `sent-local-skill-icon-${tokenTestId}`
-            : `sent-${mentionKind}-icon-${tokenTestId}`
+        const testId = `sent-${mentionKind}-token-${tokenTestId}`
+        const iconTestId = `sent-${mentionKind}-icon-${tokenTestId}`
         const isIssueReference = mentionKind === 'issue'
         const canOpen = Boolean(
-          canOpenSkill ||
           (pathReference && onOpenWorkspaceFile) ||
           (parsePluginUri(href) && services.onOpenPlugin) ||
           canOpenConversation ||
@@ -823,7 +881,6 @@ function renderUserContent(
             ].join(' ')}
             onClick={event => {
               event.preventDefault()
-              if (canOpenSkill && knownSkill) onOpenLocalSkillFile?.(knownSkill.path)
               if (pathReference) {
                 onOpenWorkspaceFile?.(
                   pathReference.path,
@@ -886,10 +943,7 @@ function renderUserContent(
               <Package data-testid={iconTestId} className="h-3.5 w-3.5 shrink-0 text-blue-600" />
             )}
             <span className="min-w-0 truncate">
-              {mentionKind === 'skill'
-                ? (skill.displayLabel ??
-                  (knownSkill ? displayCodexMentionName(knownSkill.name) : `$${skill.name}`))
-                : mentionKind === 'file' ||
+              {mentionKind === 'file' ||
                     mentionKind === 'folder' ||
                     mentionKind === 'cloud' ||
                     mentionKind === 'conversation' ||

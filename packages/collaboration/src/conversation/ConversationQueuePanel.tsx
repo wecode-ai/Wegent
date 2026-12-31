@@ -1,3 +1,4 @@
+import { decodeMessageQuoteBody, splitMessageQuote } from './messageQuoteFormat'
 import { SortableRoot, SortableItem, SortableHandle } from '../controls/Sortable'
 import {
   canReorderQueuedMessage,
@@ -272,6 +273,10 @@ function QueueRow({
   canReorder = false,
   onCancel,
 }: QueueRowProps) {
+  const summary = useMemo(() => {
+    const quote = splitMessageQuote(content)
+    return quote ? quote.reply || decodeMessageQuoteBody(quote.body) : content
+  }, [content])
   const isBusy = status === 'sending'
   const isSendingGuidance = isBusy && deliveryMode === 'guidance'
   const showInlineInterrupt = Boolean(onInterrupt) && !runtimeQueued && !onRetry
@@ -295,7 +300,7 @@ function QueueRow({
   return (
     <SortableItem
       value={mode === 'guidance' ? `guidance:${id}` : id}
-      label={content}
+      label={summary}
       disabled={!canReorder}
       data-testid={`conversation-queue-row-${id}`}
       className={[
@@ -315,7 +320,7 @@ function QueueRow({
       )}
       <span className="flex min-w-0 flex-1 items-center gap-2">
         <CornerDownRight className="h-3.5 w-3.5 shrink-0 text-text-muted" />
-        <span className="truncate text-text-secondary">{content}</span>
+        <span className="truncate text-text-secondary">{summary}</span>
         {statusText && (
           <span
             className={[

@@ -3,10 +3,14 @@ import {
   findTurnItem,
   mayHaveGuidance,
   mayHaveReconnect,
+  processingBlockCandidates,
+  recordTextAppend,
   replaceTurnSuffix,
   replaceTurnItem,
 } from './runtime-turn-item-index'
 import {
+  isRuntimeRateLimitWaitBlock,
+  isRuntimeRetryWaitBlock,
   RUNTIME_RECONNECTING_TOOL_NAME,
   MAX_VISIBLE_RUNTIME_PROCESSING_BLOCKS,
 } from "./runtime-turn-helpers";
@@ -19,6 +23,7 @@ import type { RuntimePaneMessageAction } from "./runtime-conversation";
 import { retainLivePrefix } from './runtime-turn-projection'
 import {
   appendHistory,
+  createLastHistoryIndex,
   copyHistory,
   lastHistoryIndex as findLastIndex,
   historyPrefix,
@@ -475,6 +480,23 @@ export function hasVisibleAssistantText(item: RuntimeConversationItem): boolean 
 
 const withoutActiveReconnect = new WeakSet<RuntimeConversationItem[]>();
 
+// Both turns and their items share immutable history. Cache negative lookups
+// at both levels, but always check the live tail for a newly settled wait.
+const lastRateLimitBlock = createLastHistoryIndex<RuntimeConversationItem>(
+  item => item.type === 'block' && isRuntimeRateLimitWaitBlock(item.block)
+)
+
+const lastRateLimitTurn = createLastHistoryIndex<RuntimeConversationTurn>(
+  turn =>
+    (turn.status === 'streaming' || turn.status === 'pending') &&
+    !withoutActiveReconnect.has(turn.items) &&
+    lastRateLimitBlock(turn.items) >= 0
+)
+
+export function hasRuntimeRateLimitWait(turns: RuntimeConversationTurn[]) {
+  return lastRateLimitTurn(turns) >= 0
+}
+
 function retainSettledReconnects(
   before: RuntimeConversationItem[],
   after: RuntimeConversationItem[],
@@ -520,10 +542,11 @@ export function upsertAssistantText(
         }
       : existing;
   if (current.type !== "assistant_text") return items;
+  const append = offset === undefined || offset >= current.content.length
   const mergedContent =
     contentMode === "snapshot"
       ? content
-      : offset === undefined
+      : append
         ? `${current.content}${content}`
         : `${current.content.slice(0, offset)}${content}${current.content.slice(
             offset + content.length,
@@ -534,10 +557,12 @@ export function upsertAssistantText(
     streamTextOffset,
   });
   if (existing.type === 'block') edits.record(existing, next[index])
+  if (append && contentMode !== 'snapshot' && existing.type === 'assistant_text')
+    recordTextAppend(existing, next[index])
   const visible = assistantTextVisibility.get(existing)
   if (visible !== undefined && contentMode !== 'snapshot') {
     // An overwrite can erase the only visible character. Recheck on demand.
-    if (!visible || offset === undefined || offset >= current.content.length)
+    if (!visible || append)
       assistantTextVisibility.set(next[index], visible || /\S/.test(content))
   }
   assistantTextItemIndexes.set(next, cached?.id === itemId ? cached : { id: itemId, index });
@@ -879,16 +904,33 @@ export function boundVisibleRuntimeProcessingBlocks(
   return { items: next, contentTruncated: true }
 }
 
+function updateOpenProcessingBlocks(
+  items: RuntimeConversationItem[],
+  update: (block: ProcessingBlock) => ProcessingBlock
+): RuntimeConversationItem[] {
+  let next = items
+  for (const index of processingBlockCandidates(items)) {
+    const item = items[index]
+    if (item.type !== 'block') continue
+    const block = update(item.block)
+    if (block === item.block) continue
+    if (next === items || items.length > MAX_VISIBLE_RUNTIME_PROCESSING_BLOCKS)
+      next = replaceTurnItem(next, index, { ...item, block })
+    else next[index] = { ...item, block }
+  }
+  return next
+}
+
 export function settleProcessingBlocks(
   items: RuntimeConversationItem[],
+  finalStatus: 'done' | 'error' = 'done'
 ): RuntimeConversationItem[] {
-  return items.map((item) => {
-    if (item.type !== "block") return item;
-    return {
-      ...item,
-      block: settleWorkbenchProcessingBlock(item.block),
-    };
-  });
+  return updateOpenProcessingBlocks(items, block =>
+    settleWorkbenchProcessingBlock(
+      block,
+      block.type === 'thinking' || isRuntimeReconnectingBlock(block) ? 'done' : finalStatus
+    )
+  )
 }
 
 export function settleRuntimeReconnectingBlocks(
@@ -897,28 +939,15 @@ export function settleRuntimeReconnectingBlocks(
   // A WebView refresh can miss the dedicated completion event. Any later turn
   // progress proves the connection recovered, so the transient block must settle.
   if (withoutActiveReconnect.has(items) || !mayHaveReconnect(items)) return items;
-  let next = items;
-  let completedAt: number | undefined;
-  for (let index = 0; index < items.length; index++) {
-    const item = items[index];
-    if (
-      item.type !== "block" ||
-      !isRuntimeReconnectingBlock(item.block) ||
-      item.block.status === "done" ||
-      item.block.status === "error"
-    ) {
-      continue;
+  let completedAt: number | undefined
+  const next = updateOpenProcessingBlocks(items, block => {
+    if (!isRuntimeRetryWaitBlock(block)) return block
+    return {
+      ...block,
+      status: 'done',
+      completedAt: block.completedAt ?? (completedAt ??= Date.now()),
     }
-    if (next === items) next = items.slice();
-    next[index] = {
-      ...item,
-      block: {
-        ...item.block,
-        status: "done",
-        completedAt: item.block.completedAt ?? (completedAt ??= Date.now()),
-      },
-    };
-  }
+  })
   withoutActiveReconnect.add(next);
   return next;
 }

@@ -1013,8 +1013,9 @@ pub(crate) fn encode_response(response: Value, method: &str) -> Result<Value, Ru
 #[path = "runtime_rpc_payload.rs"]
 mod payload;
 use payload::enforce_remote_runtime_proxy;
+pub use payload::{apply_runtime_proxy, has_runtime_model_configs};
 #[cfg(test)]
-use payload::{apply_runtime_proxy, needs_account_runtime_proxy, set_runtime_proxy, url_path};
+use payload::{needs_account_runtime_proxy, set_runtime_proxy, url_path};
 
 #[cfg(test)]
 #[path = "runtime_rpc_tests.rs"]

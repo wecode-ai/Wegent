@@ -10,6 +10,35 @@ import {
   useRuntimeMessageSequence,
 } from './runtimeMessageSequenceStore'
 
+test('keeps an empty sequence revision for transfers without refreshing the composer', async () => {
+  const address = { deviceId: 'sequence-device', taskId: 'empty-sequence' }
+  const empty = {
+    taskId: address.taskId,
+    revision: 0,
+    steps: [],
+    started: false,
+    stopReason: null,
+  }
+  let snapshot: RuntimeMessageSequenceSnapshot = empty
+  const load = async () => snapshot
+  const pane = renderHook(() => useRuntimeMessageSequence(load, address))
+  const initial = pane.result.current
+  await waitFor(() => expect(hasObservedRuntimeSequenceTransfer(address, 'step', 0)).toBe(true))
+  expect(pane.result.current).toBe(initial)
+
+  const step = { id: 'step', mode: 'normal' as const, content: 'Continue' }
+  snapshot = { ...empty, revision: 1, steps: [step] }
+  await act(async () => notifyRuntimeMessageSequenceChanged(address))
+  expect(pane.result.current.snapshot?.steps).toEqual([step])
+
+  snapshot = { ...empty, revision: 2 }
+  await act(async () => notifyRuntimeMessageSequenceChanged(address))
+  expect(hasObservedRuntimeSequenceTransfer(address, 'step', 2)).toBe(true)
+  expect(hasPendingRuntimeMessageSequence(address)).toBe(false)
+  expect(pane.result.current.snapshot).toMatchObject({ revision: 2, steps: [] })
+  pane.unmount()
+})
+
 test('refreshes an unseen delivered attempt and observes cancelled transfers after the pane closes', async () => {
   const address = { deviceId: 'sequence-device', taskId: 'sequence-task' }
   const goal = { id: 'goal', mode: 'goal' as const, content: 'Wait for an event' }

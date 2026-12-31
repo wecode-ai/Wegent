@@ -208,7 +208,9 @@ async function verifyWorkspaceCloseShortcut(control, workspacePath, platform) {
 
   const dialog = '[data-testid="projects-create-button-menu"]'
   const localOption = `${dialog} [data-testid="project-create-local-option"]`
-  await control.command('clickWhenEnabled', '[data-testid="projects-create-button"]')
+  await control.command('clickWhenEnabled', '[data-testid="projects-create-button"]', {
+    visible: true,
+  })
   await control.command('waitFor', localOption, { visible: true })
   await control.command('nativePress', localOption, { key: `${modifier}+W` })
   await control.command('waitFor', dialog, { visible: false })

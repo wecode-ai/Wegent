@@ -1,3 +1,4 @@
+import { findTurnItem, replaceTurnItem, turnBlockIndexes } from './runtime-turn-item-index'
 import { describe, expect, it } from "vitest";
 import type { RuntimeConversationTurn } from "./runtime-conversation";
 import { getLatestRuntimeLiveActivityFromTurns } from "./runtime-thinking";
@@ -483,7 +484,10 @@ describe("native positions mixed with streamed turns", () => {
         if (index === 0) reads++
         return String(index)
       },
-      type: 'assistant_text' as const,
+      get type() {
+        if (index === 0) reads++
+        return 'assistant_text' as const
+      },
       content: 'reply',
       createdAt: '2026-10-20T02:32:26Z',
     }))
@@ -502,6 +506,81 @@ describe("native positions mixed with streamed turns", () => {
     expect(reads).toBe(0)
     expect(live[0].items.at(-1)).toMatchObject({ block: { content: 'a' } })
     expect(updated[0].items.at(-1)).toMatchObject({ block: { content: 'ab' } })
+    const failed = reduceRuntimeConversationTurns(updated, {
+      type: 'assistant_error',
+      subtaskId: 't',
+      error: 'Interrupted',
+    })
+    expect(reads).toBe(0)
+    expect(failed[0].items.at(-1)).toMatchObject({ block: { status: 'error' } })
+    expect(updated[0].items.at(-1)).toMatchObject({ block: { status: 'streaming' } })
+  })
+
+  it('keeps duplicate block positions across deltas but isolates rewritten branches', () => {
+    const block = {
+      id: 'shared', type: 'block' as const,
+      block: { type: 'text' as const, id: 'shared', subtaskId: 't', content: 'a', status: 'streaming' as const, createdAt: 1 },
+    }
+    let reads = 0
+    const other = { ...block, get id() { reads++; return 'other' } }
+    const text = { ...older.items[0], id: 'shared' }
+    const items = [text, block, other, block]
+    expect(turnBlockIndexes(items, 'shared')).toEqual([1, 3])
+    reads = 0
+    const next = replaceTurnItem(items, 1, { ...block, block: { ...block.block, content: 'ab' } })
+    expect(findTurnItem(next, 'shared')).toBe(0)
+    expect(findTurnItem(next, 'shared', true)).toBe(1)
+    expect(turnBlockIndexes(next, 'shared')).toEqual([1, 3])
+    expect(reads).toBe(0)
+    expect(turnBlockIndexes(replaceTurnItem(next, 1, text), 'shared')).toEqual([3])
+    expect(turnBlockIndexes(replaceTurnItem(next, 3, other), 'shared')).toEqual([1])
+    expect(turnBlockIndexes(items, 'shared')).toEqual([1, 3])
+  })
+
+  it('settles and updates sparse blocks including duplicate IDs without reading unrelated rows', () => {
+    const block = (id: string, toolName: string, status: 'done' | 'pending') => ({
+      id, type: 'tool' as const, subtaskId: 't', toolName, status, createdAt: 1,
+    })
+    const items = Array.from({ length: 600 }, (_, index) => {
+      const id = index === 599 ? '1' : String(index)
+      const tool = index === 0
+        ? block(id, 'context_compaction', 'pending')
+        : block(id, 'shell', 'done')
+      return { id, position: index, type: 'block' as const, block: tool }
+    })
+    const live = reduceRuntimeConversationTurns([{ id: 't', status: 'streaming', items }], {
+      type: 'block_created',
+      subtaskId: 't',
+      block: block('reconnect', 'runtime_reconnecting', 'pending'),
+    })
+    let reads = 0
+    const middle = items[300]
+    Object.defineProperty(items, 300, {
+      get() {
+        reads++
+        return middle
+      },
+    })
+    const error = { type: 'assistant_error' as const, subtaskId: 't', error: 'Rejected' }
+    const failed = reduceRuntimeConversationTurns(live, error)
+    const replayed = reduceRuntimeConversationTurns(failed, error)
+    expect(reads).toBe(0)
+    const update = (turns: RuntimeConversationTurn[], blockId: string) =>
+      reduceRuntimeConversationTurns(turns, {
+        type: 'block_updated',
+        subtaskId: 't',
+        blockId,
+        updates: { toolOutput: blockId },
+      })
+    const changed = update(update(replayed, '0'), '1')
+    expect(reads).toBe(0)
+    expect(changed[0].items[0]).toMatchObject({ block: { toolOutput: '0' } })
+    expect(changed[0].items[1]).toMatchObject({ block: { toolOutput: '1' } })
+    expect(changed[0].items[599]).toMatchObject({ block: { toolOutput: '1' } })
+    expect(replayed[0].items[0]).toMatchObject({ block: { status: 'error' } })
+    expect(replayed[0].items.at(-1)).toMatchObject({ block: { status: 'done' } })
+    expect(replayed[0].items[300]).toBe(middle)
+    expect(live[0].items[0]).toMatchObject({ block: { status: 'pending' } })
   })
 
   it('indexes new assistant IDs without changing older snapshots on discard', () => {

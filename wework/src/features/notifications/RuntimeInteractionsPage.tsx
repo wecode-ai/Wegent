@@ -18,11 +18,6 @@ import {
   usePendingWorkRows,
   type PendingWorkRow,
 } from './pendingWorkRows'
-import {
-  CollapsiblePanel,
-  CollapsibleRoot,
-  CollapsibleTrigger,
-} from '@wegent/collaboration/controls/Collapsible'
 import { TabsList, TabsRoot, TabsTab } from '@wegent/collaboration/controls/Tabs'
 import { ListPagination } from '@wegent/collaboration/controls/ListPagination'
 import { useFocusRequest, useScrollRequest } from '@wegent/collaboration/dom-events'
@@ -38,7 +33,6 @@ import {
   MessageCircle,
   MessagesSquare,
   RefreshCw,
-  ScrollText,
 } from 'lucide-react'
 import {
   useCallback,
@@ -51,10 +45,11 @@ import {
 } from 'react'
 import { InteractionDraftRecovery } from './InteractionDraftRecovery'
 import { INTERACTION_HISTORY_LIMIT } from './interactionStorage'
+import { InteractionActions, InteractionPrompt, InteractionQuestion } from './InteractionContent'
 import { InteractionTime } from './InteractionTime'
 import { RuntimeInteractionReply } from './RuntimeInteractionReply'
 import { InteractionActionSummary, InteractionContextButton } from './InteractionActionSummary'
-import { HistoryStatus, PendingWorkListRow } from './PendingWorkListRow'
+import { HistoryStatus, PendingWorkErrors, PendingWorkListRow } from './PendingWorkListRow'
 import { InteractionPopover } from './InteractionPopover'
 import { useDesktopSidebarCollapsed } from '@/components/layout/useDesktopSidebarCollapsed'
 import { ReplyDestinationContext } from './NotificationEntityContext'
@@ -429,10 +424,11 @@ export function RuntimeInteractionsPage({
       <span className={iconActions ? 'sr-only' : undefined}>{t('question_discussion.open')}</span>
     </ControlButton>
   )
-  const contextButton = row && expandable && (
+  const contextButton = row && (expandable || (showProcessing && !showContext)) && (
     <InteractionContextButton
       showContext={showContext}
       privateReply={privateReply}
+      primary={showProcessing && !quickReply}
       onToggle={() => setContextRowId(showContext ? null : row.id)}
     />
   )
@@ -515,7 +511,7 @@ export function RuntimeInteractionsPage({
                 value={value}
                 data-testid={current ? 'interactions-current' : 'interactions-history'}
                 className={cn(
-                  '-mb-px flex min-w-0 shrink items-center gap-2 px-0 text-base',
+                  '-mb-px flex min-w-0 shrink items-center gap-1 px-1 text-base',
                   unified && 'md:min-h-8'
                 )}
               >
@@ -649,6 +645,7 @@ export function RuntimeInteractionsPage({
                       question={entry.question}
                       waitingSince={entry.waitingSince}
                       projectAction={entry.projectAction}
+                      followUp={entry.followUp}
                       dismissed={entry.dismissed}
                       historyLabel={history ? historyStatus(entry) : null}
                       draftLabel={
@@ -674,35 +671,11 @@ export function RuntimeInteractionsPage({
                 {emptyLabel}
               </p>
             )}
-            {Object.entries(errors)
-              .filter(
-                ([key]) => !pendingQueue.byId.has(key) && !archived.has(key) && !unsent.has(key)
-              )
-              .map(([key, error]) => (
-                <p key={key} role="alert" className="px-3 py-2 text-sm text-status-error">
-                  {error}
-                </p>
-              ))}
-            {!history &&
-              Object.entries(projectIssues?.errors ?? {})
-                .filter(([, error]) => error)
-                .map(([store, error]) => (
-                  <CollapsibleRoot key={store} className="px-3 py-2 text-sm text-status-error">
-                    <CollapsibleTrigger
-                      data-testid={`project-work-error-${store}`}
-                      className="min-h-11 cursor-pointer md:min-h-8"
-                    >
-                      {t(
-                        store.endsWith('local')
-                          ? 'issueParticipation.local_load_failed'
-                          : 'issueParticipation.cloud_load_failed'
-                      )}
-                    </CollapsibleTrigger>
-                    <CollapsiblePanel>
-                      <p className="mt-2 break-words whitespace-pre-wrap">{error}</p>
-                    </CollapsiblePanel>
-                  </CollapsibleRoot>
-                ))}
+            <PendingWorkErrors
+              errors={errors}
+              projectErrors={history ? undefined : projectIssues?.errors}
+              hasRow={key => pendingQueue.byId.has(key) || archived.has(key) || unsent.has(key)}
+            />
           </div>
           {history && pages > 1 && (
             <div className="shrink-0 px-3 pb-3">
@@ -795,7 +768,7 @@ export function RuntimeInteractionsPage({
                     data-testid="interaction-history-summary"
                     className={cn(
                       'min-h-0 overflow-y-auto overscroll-contain',
-                      compact ? 'p-4' : 'interaction-issue-actions',
+                      compact ? 'px-4 pb-2 pt-3' : 'interaction-issue-actions',
                       showContext && 'max-h-[50%] shrink-0 border-b border-border py-4',
                       !showContext && !overlay && 'interaction-focus-panel flex-1'
                     )}
@@ -809,21 +782,16 @@ export function RuntimeInteractionsPage({
                           'rounded-2xl border border-border bg-background p-4 shadow-sm'
                       )}
                     >
-                      <h2
+                      <InteractionQuestion
                         ref={element => {
                           detailFocus.current = element
                         }}
-                        tabIndex={0}
-                        data-testid="interaction-question-heading"
-                        className={cn(
-                          'whitespace-pre-wrap outline-none [overflow-wrap:anywhere] keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus',
-                          compact
-                            ? 'text-lg font-normal leading-relaxed'
-                            : 'max-h-[22vh] overflow-y-auto overscroll-contain text-heading-md font-medium leading-relaxed'
-                        )}
+                        className={
+                          compact ? undefined : 'max-h-[22vh] overflow-y-auto overscroll-contain'
+                        }
                       >
                         {row.question || row.title}
-                      </h2>
+                      </InteractionQuestion>
                       <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-text-secondary">
                         <HistoryStatus
                           dismissed={row.dismissed}
@@ -839,10 +807,11 @@ export function RuntimeInteractionsPage({
                             <InteractionSource row={row} />
                           </span>
                         )}
-                        {contextButton}
-                        {openOriginal}
                       </div>
                       {draft && <InteractionDraftRecovery id={row.id} text={draft} />}
+                      <div className="mt-3">
+                        <InteractionActions context={contextButton} original={openOriginal} />
+                      </div>
                     </div>
                   </header>
                 )}
@@ -851,7 +820,7 @@ export function RuntimeInteractionsPage({
                     key={row.id}
                     className={cn(
                       compact
-                        ? 'min-h-0 overflow-y-auto overscroll-contain px-4 py-3'
+                        ? 'min-h-0 overflow-y-auto overscroll-contain px-4 pb-2 pt-3'
                         : showContext
                           ? 'shrink-0 border-border px-5 py-3'
                           : 'flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-5 py-6 md:px-10 md:pb-[clamp(32px,18vh,180px)]',
@@ -860,7 +829,13 @@ export function RuntimeInteractionsPage({
                       overlay && compareContext && 'interaction-comparison-question'
                     )}
                   >
-                    <div className={showContext ? 'contents' : 'mx-auto my-auto w-full max-w-2xl'}>
+                    <div
+                      className={
+                        showContext
+                          ? 'contents'
+                          : 'mx-auto my-auto flex w-full max-w-2xl flex-col gap-3'
+                      }
+                    >
                       {!overlay && (
                         <header
                           ref={element => {
@@ -872,60 +847,30 @@ export function RuntimeInteractionsPage({
                           {detailHeading}
                         </header>
                       )}
+                      {!showContext && quickReply && (
+                        <InteractionPrompt item={quickReply} target={replyTarget} />
+                      )}
                       {showProcessing && (
-                        <p
-                          data-testid="interaction-question"
-                          role="heading"
-                          aria-level={3}
-                          className={cn(
-                            'whitespace-pre-wrap [overflow-wrap:anywhere]',
-                            !overlay && 'mt-4',
-                            compact
-                              ? 'text-lg font-normal leading-relaxed'
-                              : showContext
-                                ? 'interaction-comparison-question text-base leading-relaxed'
-                                : 'text-heading-md font-medium leading-relaxed md:text-heading-lg md:leading-normal'
-                          )}
+                        <InteractionQuestion
+                          testId="interaction-question"
+                          className={showContext ? 'interaction-comparison-question' : undefined}
                         >
                           {row.question}
-                        </p>
+                        </InteractionQuestion>
                       )}
                       {!showContext && (
                         <>
-                          {quickReply && (
-                            <div className={compact ? 'mt-3' : 'mt-6'}>
-                              <RuntimeInteractionReply item={quickReply} detail />
-                            </div>
-                          )}
+                          {quickReply && <RuntimeInteractionReply item={quickReply} detail />}
                           {pendingQuestion?.cached && (
-                            <p className="mt-4 text-sm text-text-secondary">
+                            <p className="text-sm text-text-secondary">
                               {t('interactions.cached')}
                             </p>
                           )}
-                          <div
-                            className={cn(
-                              'flex flex-wrap items-center gap-1',
-                              compact ? 'mt-3' : 'mt-6',
-                              quickReply && 'border-t border-border/60 pt-3'
-                            )}
-                          >
-                            <ControlButton
-                              variant={quickReply ? 'ghost' : 'primary'}
-                              size="sm"
-                              data-testid="interaction-show-context"
-                              className={
-                                quickReply
-                                  ? '-ml-2 gap-1.5 px-2 font-normal text-text-secondary'
-                                  : undefined
-                              }
-                              onClick={() => setContextRowId(row.id)}
-                            >
-                              <ScrollText aria-hidden="true" />
-                              {t('interactions.context')}
-                            </ControlButton>
-                            {discuss}
-                            {openOriginal}
-                          </div>
+                          <InteractionActions
+                            discuss={discuss}
+                            original={openOriginal}
+                            context={contextButton}
+                          />
                         </>
                       )}
                     </div>
@@ -952,6 +897,7 @@ export function RuntimeInteractionsPage({
                           active={active && showContext}
                           issueHeaderActions={issueHeaderActions}
                           projectAction={row.projectAction}
+                          followUp={row.followUp}
                         />
                       </ReplyDestinationContext.Provider>
                     </WorkbenchErrorBoundary>

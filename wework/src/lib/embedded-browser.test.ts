@@ -120,7 +120,7 @@ test('routes shared task requests once even when another window also knows the t
   const detached = createDesktopWorkbenchWorkspaceSource()
   const routing = {
     activePaneKey: pane,
-    runtimePaneKeysKey: JSON.stringify([pane]),
+    runtimePanes: new Map([[pane, {}]]),
     resolveBrowserOpenRequestPaneKey: () => pane,
   }
   const stopMain = main.observe(routing).subscribe(() => {})

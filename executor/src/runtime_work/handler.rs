@@ -178,6 +178,7 @@ mod history_maintenance;
 mod hooks;
 pub(super) mod lifecycle;
 mod manager_event;
+mod manager_stop;
 mod mcp_app_source;
 mod mcp_approval_context;
 mod mcp_apps;
@@ -779,6 +780,7 @@ impl StartupReconciliationState {
 }
 
 struct ActiveLocalExecution {
+    provider_turn_id: Option<String>,
     delegation: Option<Box<stand_in_outcome::AcceptedDelegation>>,
     platform_task: Option<(
         String,
@@ -1209,8 +1211,14 @@ impl RuntimeWorkRpcHandler {
         // The shared task index also records Goal changes made by a rolled-back executor.
         // Clearing recovery ownership also updates this index before the queue deletion.
         // A restart during a failed delete must not resurrect the old recovery request.
-        let goal_is_inactive = |task: &str| {
-            store.read_loaded_task(task, |link| !link.has_goal_recovery()) == Some(true)
+        let goal_recovery = |task: &str| {
+            store.read_loaded_task(task, |link| {
+                (
+                    link.has_goal_recovery(),
+                    is_claude_runtime(&link.runtime)
+                        && link.goal_execution_status.as_deref() == Some("needsAttention"),
+                )
+            })
         };
         // Older executors could replace a queued Claude /goal with an ordinary follow-up
         // in the recovery journal. Only a single matching queued command can reclaim it.
@@ -1218,7 +1226,7 @@ impl RuntimeWorkRpcHandler {
         persisted_turns.queued_turns.retain(|turn| {
             let retained = turn.request.extra.get(RESUME_GOAL_ONLY_MARKER)
                 != Some(&Value::Bool(true))
-                || !goal_is_inactive(&turn.local_task_id);
+                || !matches!(goal_recovery(&turn.local_task_id), Some((false, _)));
             if !retained && turn.request.extra.contains_key(quota_recovery::MARKER) {
                 log_executor_event(
                     "quota recovery wait dropped on startup",
@@ -1236,7 +1244,8 @@ impl RuntimeWorkRpcHandler {
             retained
         });
         persisted_turns.active_goal_turns.retain(|task, turn| {
-            if goal_is_inactive(task) {
+            let recovery = goal_recovery(task);
+            if matches!(recovery, Some((false, _))) {
                 return false;
             }
             if let Some(candidate) = displaced_goals.remove(task) {
@@ -1248,6 +1257,16 @@ impl RuntimeWorkRpcHandler {
                             .insert(GOAL_NEEDS_ATTENTION_MARKER.into(), json!(true));
                     }
                 }
+            }
+            // A Claude failure commits with the reply before its separate
+            // recovery journal can be updated. Never replay that failed input.
+            if matches!(recovery, Some((_, true)))
+                && is_claude_runtime(&turn.runtime)
+                && claude_turns::is_claude_goal_invocation(&turn.request)
+            {
+                turn.request
+                    .extra
+                    .insert(GOAL_NEEDS_ATTENTION_MARKER.into(), json!(true));
             }
             let Some(id) = turn
                 .request

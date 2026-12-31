@@ -448,6 +448,45 @@ fn reconciliation_diagnostics_allow_only_known_device_codes() {
 }
 
 #[test]
+fn rejected_package_reports_item_failures_without_exposing_device_errors() {
+    use brz_http_server::StatusCode;
+    use sync_device_reconcile::reconciliation_failure;
+
+    let snapshot = json!({"scope":"plugins","plugin_sync":{"version":2,"generation":5,"complete":true},
+        "plugins":[{"installed_plugin_id":7},{"installed_plugin_id":8}]});
+    let failure = json!({"id":7,"name":"demo","operation":"upsert","generation":5,
+        "status":"failed","stage":"package","error_code":"PLUGIN_PACKAGE_INTEGRITY_FAILED",
+        "retryable":false,"error":"Package archive SHA256 mismatch"});
+    let mut ack = json!({"success":false,"scope":"plugins","plugin_sync":snapshot["plugin_sync"],
+        "plugins":[failure, failure]});
+    ack["plugins"][1]["id"] = json!(8);
+    let reject = |ack: &Value| {
+        assert_eq!(validate_plugin_ack(&snapshot, ack), None);
+        let result = SyncResult::from_ack("device", ack);
+        assert!(result.errors.is_empty());
+        let failed = result.plugin_failure.as_ref().unwrap();
+        assert_eq!(failed.count, 2);
+        let (error, reason) = reconciliation_failure(&result, Some(&result.plugins[failed.index]));
+        assert_eq!(error.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(reason, "PLUGIN_PACKAGE_INTEGRITY_FAILED");
+        error
+    };
+    assert_eq!(reject(&ack).detail_reason(), Some("checksum_mismatch"));
+    ack["plugins"][0]["error"] = json!(
+        "Duplicate archive entry path; package recovery failed: Duplicate archive entry path"
+    );
+    assert_eq!(reject(&ack).detail_reason(), Some("unsafe_archive"));
+    ack["plugins"][0]["error"] =
+        json!("Duplicate archive entry path; package recovery failed: private path");
+    let error = reject(&ack);
+    assert_eq!(error.detail_reason(), None);
+    assert_eq!(
+        error.detail_message(),
+        Some("Plugin reconciliation failed for demo: PLUGIN_PACKAGE_INTEGRITY_FAILED")
+    );
+}
+
+#[test]
 fn preparation_groups_isolate_independent_plugins_and_merge_catalog_duplicates() {
     let groups = group_preparation_installations(vec![
         DesiredInstalledKind {

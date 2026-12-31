@@ -14,8 +14,13 @@ export type HarnessAppInstallationsChangedDetail =
     }
   | {
       type: 'stopped'
-      installationId: string
+      installationIds: ReadonlySet<string>
     }
+
+export function notifyHarnessAppsStopped(ids: readonly string[]) {
+  if (ids.length)
+    notifyHarnessAppInstallationsChanged({ type: 'stopped', installationIds: new Set(ids) })
+}
 
 export function notifyHarnessAppInstallationsChanged(
   detail: HarnessAppInstallationsChangedDetail

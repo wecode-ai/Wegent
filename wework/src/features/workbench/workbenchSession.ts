@@ -2,7 +2,6 @@ import { retainAppshotReceiver } from '@/features/appshots/appshotReceiver'
 import type { Attachment } from '@/types/api'
 import { createWorkbenchOwnerObservations } from './workbenchOwnerObservations'
 import { createWorkbenchRouteNavigation } from './workbenchRouteNavigation'
-import { createHarnessAppLaunchActor } from '@/features/harness-apps/harnessAppLaunchActor'
 import {
   registerFeedbackRemoteRuntimeProvider,
   unregisterFeedbackRemoteRuntimeProvider,
@@ -59,7 +58,7 @@ export interface WorkbenchSessionInput extends WorkbenchStreamInput {
   addAppshotAttachment: (attachment: Attachment) => void
   cloudConnected: boolean
   taskRouteActive?: boolean
-  harnessAppLaunch: Parameters<ReturnType<typeof createHarnessAppLaunchActor>['observe']>[0]
+  harnessAppLaunch: (() => void) | null
   operations: WorkbenchSessionOperations
   notificationRegistry?: NotificationTaskRegistry | null
   debugSnapshot: WorkbenchDiagnosticInput | null
@@ -73,6 +72,7 @@ export interface WorkbenchSessionInput extends WorkbenchStreamInput {
   isWorkspaceTabActive: WorkspaceTabActivity | null
   temporaryProjectSession?: boolean
   syncRuntimeTaskLifecycle: boolean
+  syncStreams?: boolean
   syncRemoteProjects: boolean
   consumePluginTrials: boolean
   composerAppsSourceActive: boolean
@@ -175,7 +175,6 @@ export function createWorkbenchSession(
         active && mainWindowTab && input?.syncRuntimeTaskLifecycle ? taskReminders : undefined,
     })
   }
-  const harnessLauncher = createHarnessAppLaunchActor()
   const diagnostics = createWorkbenchDebugPublisher()
   const feedbackRemoteRuntime: FeedbackRemoteRuntimeProvider = {
     isActive: canNavigate,
@@ -228,7 +227,6 @@ export function createWorkbenchSession(
   }
   function stop() {
     routeNavigation.stop()
-    harnessLauncher.dispose()
     diagnostics.suspend()
     unregisterFeedbackRemoteRuntimeProvider(feedbackRemoteRuntime)
     notifications.release()
@@ -302,7 +300,10 @@ export function createWorkbenchSession(
     if (!running) {
       running = true
       state.activate()
-      streams = createWorkbenchSessionStreams(owner, tabId)
+      // A read-only surface such as the isolated device desktop does not own the
+      // conversation socket or local workspace listeners. This flag is read once
+      // when the session starts; callers pass a constant for the session lifetime.
+      if (input.syncStreams !== false) streams = createWorkbenchSessionStreams(owner, tabId)
       stopState = state.subscribe(schedule)
       stopInventory = subscribePluginMarketplaceCache(snapshot => {
         if (snapshot && snapshot.cacheKey !== inputs().marketplaceCacheKey) return
@@ -320,7 +321,7 @@ export function createWorkbenchSession(
       workbenchTelemetry.deactivate()
       coreDshModels.suspend()
     }
-    harnessLauncher.observe(input.harnessAppLaunch)
+    input.harnessAppLaunch?.()
     const desiredApps = active && input.composerAppsSourceActive ? input.marketplaceCacheKey : ''
     if (desiredApps !== appsKey) {
       unbindApps?.()

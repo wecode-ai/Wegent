@@ -252,6 +252,25 @@ fn bot_summary_uses_public_model_fallback() {
     assert_eq!(summary["shell_type"], "Chat");
     assert_eq!(summary["agent_config"]["bind_model"], "m1");
     assert_eq!(summary["agent_config"]["bind_model_type"], "public");
+    assert!(summary.get("model_policy").is_none());
+
+    let routed = KindRow {
+        kinds_json: stored_json(json!({"spec":{
+            "execution_policy":{"mode":"user_select"},
+            "model_policy":{"mode":"fixed","model":{"source":"cloud","runtime":"codex",
+                "provider":"openai","model_id":"chat","cloud_model":{
+                    "name":"chosen","type":"group","namespace":"team","resource_user_id":42
+                }}}
+        }})),
+        ..bot
+    };
+    let item = bot_summary(&routed, 0, &preloaded);
+    assert_eq!(item["agent_config"], json!({}));
+    assert_eq!(item["execution_policy"]["mode"], "user_select");
+    assert_eq!(
+        item["model_policy"]["model"]["cloud_model"]["resource_user_id"],
+        42
+    );
 }
 
 #[test]

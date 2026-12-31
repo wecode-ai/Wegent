@@ -829,6 +829,15 @@ export function ModelSelector({
                       ref={advancedPanelRef}
                       data-model-picker-panel="advanced"
                       className={styles.advancedPanel}
+                      onFocusCapture={(event) => {
+                        // Restoring popover focus prevents native scrolling. Only
+                        // reveal the choice that actually received focus.
+                        if (
+                          event.target.matches('[role="radio"], [role="checkbox"], [role="option"]')
+                        ) {
+                          event.target.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+                        }
+                      }}
                       style={
                         renderMenu
                           ? { maxHeight: 'none', overflowY: 'visible' }

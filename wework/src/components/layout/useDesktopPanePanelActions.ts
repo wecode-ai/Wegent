@@ -1,3 +1,4 @@
+import { SmartAppPreviewError } from '@/lib/smart-app-error-message'
 import { useDialogRequests } from '@/components/common/useDialogRequests'
 import { useCloudDeviceUpgradeReminder } from '@/features/cloud-devices/useWorkbenchCloudDeviceRestarts'
 import type { WorkbenchMessage } from '@/types/workbench'
@@ -38,8 +39,9 @@ import { useStableEvent } from '@/features/workbench/useStableEvent'
 import { closeEmbeddedBrowser, closeEmbeddedBrowsers } from '@/lib/embedded-browser'
 import { type WorkbenchPaneIdentity } from './workbenchPaneIdentity'
 import type { RuntimeTaskAddress } from '@/types/api'
-import { stopHarnessAppDevelopmentRuntime } from '@/features/harness-apps/harnessAppDevelopmentRuntime'
-import { harnessAppsApi } from '@/api/local/harnessApps'
+import { addHarnessAppPreviewPlugin } from '@/features/harness-apps/harnessAppDevelopmentRuntime'
+import { releaseHarnessAppPreview } from '@/features/harness-apps/synchronizeHarnessAppTabs'
+
 import {
   CONVERSATION_COMPOSER_FOCUS_EXCLUSION_SELECTOR,
   rightPanelTabType,
@@ -58,8 +60,7 @@ interface Input {
   onLocalHarnessSessionClose: DesktopWorkbenchPaneProps['onLocalHarnessSessionClose']
   paneActive: boolean
   paneVisible: boolean
-  services: WorkbenchServices
-  workspaceTabId: string | undefined
+
   t: TFunction<'common'>
   currentRuntimeTask: RuntimeTaskAddress | null
   currentProject: WorkbenchPaneIdentity['currentProject']
@@ -142,8 +143,6 @@ export function useDesktopPanePanelActions({
   onLocalHarnessSessionClose,
   paneActive,
   paneVisible,
-  services,
-  workspaceTabId,
   t,
   currentRuntimeTask,
   currentProject,
@@ -298,56 +297,52 @@ export function useDesktopPanePanelActions({
     [openRightPanelTab, rightPanelExtensionTabsRef, setRightPanelExtensionTabs, t]
   )
   const addSmartAppDevelopmentPlugin = useCallback(
-    async (tab: RightWorkspaceBrowserTab, installationId: string, pluginSpec: string) => {
-      const installations = await harnessAppsApi.list()
-      const installation = installations.find(item => item.id === installationId)
-      if (!installation) {
-        throw new Error(t('workbench.smart_app_preview_not_found', '找不到要预览的智能工作台'))
-      }
-      await closeSmartAppDevelopmentPreviewBrowser(tab)
-      updateBrowserState(tab, {
-        developmentPreview: {
-          installationId,
-          displayName: installation.manifest.displayName,
-          workspaceTabId:
-            browserStatesRef.current[tab]?.developmentPreview?.workspaceTabId ?? workspaceTabId,
-          status: 'reloading',
-          verificationStatus: 'unverified',
-        },
-      })
+    async (
+      tab: RightWorkspaceBrowserTab,
+      installationId: string,
+      pluginSpec: string,
+      viewId: string
+    ) => {
+      const preview = browserStatesRef.current[tab]?.developmentPreview
+      const missing = () => new SmartAppPreviewError('workbench.smart_app_preview_not_found')
+      if (preview?.viewId !== viewId || preview.installationId !== installationId) throw missing()
+      const request = smartAppDevelopmentPreviewRequestsRef.current.get(tab)
+      const isCurrent = () =>
+        browserStatesRef.current[tab]?.developmentPreview?.viewId === viewId &&
+        smartAppDevelopmentPreviewRequestsRef.current.get(tab) === request
+      let closed = false
       try {
-        if (installation.state === 'running') {
-          await stopHarnessAppDevelopmentRuntime(
-            installationId,
-            services.localHarnessModelApi,
-            services.localDecisionRouterApi
-          )
-        }
-        await harnessAppsApi.addPlugin(installationId, pluginSpec)
-        await loadSmartAppDevelopmentPreview(tab, installationId, false)
-      } catch (error) {
-        updateBrowserState(tab, {
-          developmentPreview: {
-            installationId,
-            displayName: installation.manifest.displayName,
-            workspaceTabId:
-              browserStatesRef.current[tab]?.developmentPreview?.workspaceTabId ?? workspaceTabId,
-            status: 'ready',
-            verificationStatus: 'unverified',
+        await addHarnessAppPreviewPlugin(
+          preview,
+          pluginSpec,
+          () => {
+            if (!isCurrent()) throw missing()
           },
-        })
+          async () => {
+            await closeSmartAppDevelopmentPreviewBrowser(tab)
+            closed = true
+            if (isCurrent())
+              updateBrowserState(tab, {
+                developmentPreview: {
+                  ...preview,
+                  status: 'reloading',
+                  verificationStatus: 'unverified',
+                },
+              })
+          }
+        )
+      } catch (error) {
+        if (closed && isCurrent()) await loadSmartAppDevelopmentPreview(tab, installationId, false)
         throw error
       }
+      if (isCurrent()) await loadSmartAppDevelopmentPreview(tab, installationId, false)
     },
     [
       browserStatesRef,
       closeSmartAppDevelopmentPreviewBrowser,
       loadSmartAppDevelopmentPreview,
-      services.localDecisionRouterApi,
-      services.localHarnessModelApi,
-      t,
+      smartAppDevelopmentPreviewRequestsRef,
       updateBrowserState,
-      workspaceTabId,
     ]
   )
   const selectRightPanelTab = useCallback(
@@ -479,13 +474,7 @@ export function useDesktopPanePanelActions({
           browserTab,
           (smartAppDevelopmentPreviewRequestsRef.current.get(browserTab) ?? 0) + 1
         )
-        void stopHarnessAppDevelopmentRuntime(
-          browserState.developmentPreview.installationId,
-          services.localHarnessModelApi,
-          services.localDecisionRouterApi
-        ).catch(error => {
-          console.error('Failed to stop closed Smart app development preview:', error)
-        })
+        void releaseHarnessAppPreview(browserState.developmentPreview)
       }
       if (browserState && !closedNativeLabel) closeNativeBrowser(browserState)
       if (extensionState) {

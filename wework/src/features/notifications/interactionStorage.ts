@@ -19,6 +19,10 @@ function read(key: string): unknown {
   }
 }
 
+export function readInteractionAcceptance(key: string): boolean {
+  return read(key) === true
+}
+
 export function readInteractionDismissal(key: string): boolean {
   return read(key) === 'dismissed'
 }

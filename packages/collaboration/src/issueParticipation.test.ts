@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
+import { coordinationQuestion } from './issue-detail/coordinationQuestion'
 import {
   issueAwaitsUser,
+  issueCreatorFollowUp,
   issueWaitingSince,
   issueHumanAssignees,
   issueNeedsUser,
@@ -171,6 +173,21 @@ describe('Issue participation', () => {
       )
     ).toBe('2026-11-08T03:00:00Z')
   })
+  it('distinguishes idle AI follow-up from personal review and explicit requests', () => {
+    const item = {
+      status: 'in_review',
+      created_by_user_id: 7,
+      assignee_agent_id: 'agent',
+      execution_state: 'succeeded',
+      human_waiting_since: '2026-11-08T03:00:00Z'
+    }
+    expect(issueCreatorFollowUp(item)).toEqual({ kind: 'idle', since: item.human_waiting_since })
+    expect(issueCreatorFollowUp({ ...item, human_waiting_since: null })).toEqual({ kind: 'idle', since: null })
+    expect(issueCreatorFollowUp({ ...item, execution_state: 'queued' })).toEqual({ kind: 'progress', since: null })
+    expect(issueCreatorFollowUp({ ...item, execution_state: 'running' })).toBeNull()
+    expect(issueCreatorFollowUp({ ...item, assignee_user_id: 7 })).toBeNull()
+    expect(issueCreatorFollowUp({ ...item, human_requests: [request] })).toBeNull()
+  })
   it('does not infer AI activity from the Issue business status or absence of questions', () => {
     for (const status of ['pending', 'in_progress', 'in_review']) {
       expect(issueParticipation({ status })).toBe('human')
@@ -325,4 +342,41 @@ describe('Issue participation', () => {
       expect(issueNeedsUser({ status, human_requests: [request] }, 7)).toBe(false)
     }
   })
+})
+
+describe('coordinationQuestion', () => {
+  const pending = { threadId: 'root', questionId: 'q', recipients: [], waitingSince: '' }
+
+  it.each([
+    ['单选', false],
+    ['Multiple choice', true],
+  ] as const)('keeps context and free input for %s', (marker, multiple) => {
+    expect(coordinationQuestion(pending, `Context\n[${marker}] Select\n- A\n- B`)).toEqual({
+      id: 'q',
+      question: 'Select',
+      question_context: 'Context',
+      is_other: true,
+      multi_select: multiple,
+      options: [{ label: 'A' }, { label: 'B' }],
+    })
+  })
+
+  it('shows the authorization section of a long legacy comment without inventing choices', () => {
+    const plan = '技术方案'.repeat(550)
+    const result = coordinationQuestion(pending, plan + '\n### 待确认授权\n- 是否允许开发？')
+    expect(result.question).toBe('待确认授权\n- 是否允许开发？')
+    expect(result.question_context).toBe(plan)
+    expect(result.options).toBeUndefined()
+  })
+
+  it.each(['Plan\n- A\n- B', '[单选] 选择\n- A\n- B\nAdditional restriction'])(
+    'retains the complete comment for historical or ambiguous choices',
+    content => {
+      expect(coordinationQuestion(pending, content)).toEqual({
+        id: 'q',
+        question: content,
+        is_other: true,
+      })
+    }
+  )
 })

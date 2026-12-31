@@ -12,6 +12,7 @@ import {
   responseCompleted,
   responseCreated,
 } from './response-protocol.mjs'
+import { testId } from './plugin-regression-fixture.mjs'
 import { waitForValue } from './wait.mjs'
 
 // The local assistant needs no cloud account.
@@ -113,6 +114,13 @@ export function createAssistantStandaloneSchedule({
       )
       assert.equal(schedule.taskRequest.type, 'wework_control')
       assert.equal(schedule.taskRequest.sourceTaskId, assistant.taskId)
+      // The end of the assistant's own turn also refreshes the page. Let it pass first.
+      await waitForValue(
+        async () => (await rpc('runtime.tasks.get', { taskId: assistant.taskId })).task,
+        ({ executionState }) => executionState?.phase === 'idle',
+        'The assistant did not finish its turn',
+        modelResponseTimeoutMs
+      )
       await rpc('runtime.automations.run_now', { automationId: schedule.id })
       const run = await waitForValue(
         () => rpc('runtime.automation_runs.list', { automationId: schedule.id }),
@@ -123,6 +131,19 @@ export function createAssistantStandaloneSchedule({
       assert.equal(run.status, 'succeeded', JSON.stringify(run))
       assert.notEqual(run.taskId, assistant.taskId, 'The run must start its own task')
       assert.equal(workRequests, 1)
+      // Nothing on the page started this task: it must be listed and announced on its own.
+      await control.command('waitFor', testId(`runtime-local-task-row-${run.taskId}`), {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      const bell = testId('wework-notifications-button')
+      await control.command('click', bell)
+      await control.command('clickWhenEnabled', testId('wework-notifications-category-tasks'))
+      await control.command('waitFor', testId(`wework-notification-task-${run.taskId}`), {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('click', bell)
 
       const { task } = await rpc('runtime.tasks.get', { taskId: run.taskId })
       assert.notEqual(task.runtimeHandle?.origin?.type, 'stand_in_identity')

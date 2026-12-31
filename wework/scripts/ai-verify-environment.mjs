@@ -83,6 +83,7 @@ export function buildAiVerifyEnvironment(
     VITE_WEWORK_DESKTOP_E2E_CONTROL_URL: controlUrl,
     VITE_WEWORK_DESKTOP_E2E_CONTROL_TOKEN: token,
     WEWORK_E2E_CONTROL_TOKEN: token,
+    WEWORK_LIVE_LOGS: '1',
     WEWORK_E2E_CONTROL_URL: controlUrl,
     CODEX_HOME: codexHome,
     WEGENT_CODEX_HOME: codexHome,

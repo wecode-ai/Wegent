@@ -28,7 +28,7 @@ import {
   flushProcessOutput,
 } from '../process-output.mjs'
 import {
-  InvalidOwnedProcessSnapshotError,
+  captureWindowsCrashSnapshot,
   processIsAlive,
   validateOwnedProcessSnapshot,
 } from '../process-lifecycle.mjs'
@@ -530,6 +530,16 @@ async function sendProjectAiCheckpointPrompt(
     : Number(await control.command('getElementCount', '[data-testid="message-assistant"]'))
   const requestCount = control.scenarioRequests.get('checkpoint_task')?.length ?? 0
   await sendPrompt(control, composerSelector, CHECKPOINT_TASK_PROMPT)
+  if (createsConversation) {
+    await waitForWorkbenchDebugState(
+      control,
+      snapshot => {
+        const taskId = snapshot.pane?.currentRuntimeTask?.taskId
+        return Boolean(taskId) && taskId !== activeTaskIdBefore
+      },
+      'The project prompt did not open a new task before the model request check'
+    )
+  }
   const request = await control.awaitScenarioRequestCount('checkpoint_task', requestCount + 1)
   await waitForWorkbenchDebugState(
     control,
@@ -1737,6 +1747,7 @@ async function main() {
         cloudEnvironment?.authToken ??
         desktopScenario?.authToken ??
         'wework-desktop-e2e-cloud-token',
+      WEWORK_LIVE_LOGS: '1',
       WEWORK_E2E_CONTROL_URL: control.controlUrl,
       WEWORK_DESKTOP_CONTROL_REGISTRY_DIR: join(resultDir, 'desktop-control'),
       WEWORK_E2E_MODEL_API_KEY: MODEL_API_KEY,
@@ -1964,30 +1975,22 @@ async function main() {
       const readyCountBeforeRestart = control.readyCount
       let forceSnapshot = null
       if (options?.forceStop) {
-        for (let attempt = 0; ; attempt++) {
-          forceSnapshot = JSON.parse(
-            await control.command('getOwnedProcessSnapshot', 'body', {
-              value: JSON.stringify({ fresh: true }),
-            })
-          )
-          await writeFile(
-            join(resultDir, 'forced-restart-process-tree.json'),
-            JSON.stringify(forceSnapshot, null, 2)
-          )
-          try {
-            validateOwnedProcessSnapshot(app, forceSnapshot)
-            break
-          } catch (error) {
-            // A short-lived helper can vanish between Electron metrics and the OS table.
-            if (
-              process.platform !== 'win32' ||
-              attempt >= 2 ||
-              !(error instanceof InvalidOwnedProcessSnapshotError)
-            ) {
-              throw error
-            }
-            console.log('[desktop-e2e] Recapturing Windows crash process tree:', error.message)
-          }
+        const clientId = control.activeControlClientId
+        forceSnapshot =
+          process.platform === 'win32'
+            ? await captureWindowsCrashSnapshot(app, control)
+            : JSON.parse(
+                await control.command('getOwnedProcessSnapshot', 'body', {
+                  value: JSON.stringify({ fresh: true }),
+                })
+              )
+        await writeFile(
+          join(resultDir, 'forced-restart-process-tree.json'),
+          JSON.stringify(forceSnapshot, null, 2)
+        )
+        validateOwnedProcessSnapshot(app, forceSnapshot)
+        if (process.platform === 'win32' && control.activeControlClientId !== clientId) {
+          throw new Error('Windows crash control client changed before injection')
         }
       }
       await stopDesktopAppProcess(app, { forceSnapshot })

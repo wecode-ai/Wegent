@@ -133,7 +133,7 @@ export function WorkbenchHarnessSelector(
         )}
         <div
           data-testid="workbench-agent-models"
-          className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain"
+          className="flex min-h-0 flex-1 scroll-py-2 flex-col overflow-y-auto overscroll-contain"
         >
           {items.map(item => (
             <div key={item.testId} className="px-2">

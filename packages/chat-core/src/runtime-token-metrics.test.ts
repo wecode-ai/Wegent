@@ -434,6 +434,17 @@ describe("runtime token metrics", () => {
     expect(getRuntimeTokenMetrics(address)?.speed?.measuredCalls).toBe(1);
   });
 
+  test('preserves active call timing when concurrency exceeds the history limit', () => {
+    beginRuntimeTokenMetrics(identity, null, 0)
+    recordRuntimeTokenOutputObserved(identity, 100)
+    for (let i = 0; i < 64; i++) {
+      beginRuntimeTokenMetrics({ address: { ...address, taskId: `other-${i}` }, turnId: 't' }, null, 200)
+    }
+    recordRuntimeTokenOutputObserved(identity, 1100)
+    recordRuntimeTokenUsage(identity, usage({ lastInput: 1000, lastCached: 900, lastOutput: 100 }), 1200)
+    expect(getRuntimeTokenMetrics(address)?.speed?.tokensPerSecond).toBeCloseTo(100, 5)
+  })
+
   test("keeps task metrics across turns and settles without clearing them", () => {
     beginRuntimeTokenMetrics(identity, null, 0);
     recordCall({

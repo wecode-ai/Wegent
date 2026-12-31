@@ -557,12 +557,20 @@ describe('ProjectContext task pagination', () => {
     await waitFor(() => expect(currentProjects()[0].tasks).toEqual([task(1)]))
     expect(screen.getByTestId('expanded-projects')).toHaveTextContent('[2]')
     expect(screen.getByTestId('section-collapsed')).toHaveTextContent('true')
-    expect(api.updateProject).toHaveBeenCalledWith(1, { is_expanded: false })
+    expect(api.updateProject).toHaveBeenCalledWith(
+      1,
+      { is_expanded: false },
+      { includeTaskCount: false }
+    )
     expect(currentProjects()[0].is_expanded).toBe(false)
 
     fireEvent.click(screen.getByText('toggle group'))
     expect(screen.getByTestId('expanded-projects')).toHaveTextContent('[2,1]')
-    expect(api.updateProject).toHaveBeenLastCalledWith(1, { is_expanded: true })
+    expect(api.updateProject).toHaveBeenLastCalledWith(
+      1,
+      { is_expanded: true },
+      { includeTaskCount: false }
+    )
   })
 
   test('preserves route expansion and manual collapse across metadata refreshes', async () => {

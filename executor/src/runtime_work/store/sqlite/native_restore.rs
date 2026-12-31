@@ -41,6 +41,14 @@ impl RuntimeEventOwnershipReader {
     }
 }
 
+// Avoid building two temporary IN indexes for a single event address.
+// Only the prepared statement is reused. Ownership may change between events.
+const NO_NATIVE_ADDRESS_BINDING: &str = "SELECT NOT EXISTS (
+    SELECT 1 FROM runtime_work_native_restores WHERE task_id = ?1
+) AND NOT EXISTS (
+    SELECT 1 FROM runtime_work_native_restores WHERE thread_id = ?1
+)";
+
 const NO_NATIVE_EVENT_BINDING: &str = "SELECT NOT EXISTS (
     SELECT 1 FROM runtime_work_native_restores WHERE task_id IN (?1, ?2, ?3, ?4, ?5)
 ) AND NOT EXISTS (
@@ -62,9 +70,14 @@ fn read_public_event_addresses(
         db.busy_timeout(Duration::ZERO)?;
         *slot = Some(db);
     }
-    slot.as_ref()
-        .expect("event ownership reader opened above")
-        .prepare_cached(NO_NATIVE_EVENT_BINDING)?
+    let db = slot.as_ref().expect("event ownership reader opened above");
+    let mut present = addresses.iter().flatten();
+    if let (Some(address), None) = (present.next(), present.next()) {
+        return db
+            .prepare_cached(NO_NATIVE_ADDRESS_BINDING)?
+            .query_row([address], |row| row.get(0));
+    }
+    db.prepare_cached(NO_NATIVE_EVENT_BINDING)?
         .query_row(parameters, |row| row.get(0))
 }
 

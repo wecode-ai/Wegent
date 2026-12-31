@@ -600,7 +600,7 @@ function ConnectedNotificationCenter({
           {unreadCount === 0 && pendingInteractionCount > 0 && (
             <span
               data-testid="wework-notifications-pending-indicator"
-              className="absolute right-0 top-0 h-1.5 w-1.5 rounded-full bg-text-primary"
+              className="absolute bottom-1/2 left-1/2 mb-2 ml-2 h-1.5 w-1.5 rounded-full bg-text-primary"
             />
           )}
         </ControlButton>

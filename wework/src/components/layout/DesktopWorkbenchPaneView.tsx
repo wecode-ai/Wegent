@@ -754,14 +754,15 @@ export function DesktopWorkbenchPaneView({
           )
         })}
       <>
-        <HarnessSessionPickerDialog
-          open={harnessSessionPickerTarget !== null}
-          options={harnessSessionPickerOptions}
-          onClose={() => setHarnessSessionPickerTarget(null)}
-          onSelect={(harnessId, model) =>
-            startAdditionalHarnessSession(harnessId, harnessSessionPickerTarget ?? 'main', model)
-          }
-        />
+        {harnessSessionPickerTarget !== null && (
+          <HarnessSessionPickerDialog
+            options={harnessSessionPickerOptions}
+            onClose={() => setHarnessSessionPickerTarget(null)}
+            onSelect={(harnessId, model) =>
+              startAdditionalHarnessSession(harnessId, harnessSessionPickerTarget, model)
+            }
+          />
+        )}
         {forkDialogOpen && currentRuntimeTask && (
           <TaskForkDialog
             key={currentRuntimeTask.taskId}
@@ -819,21 +820,19 @@ export function DesktopWorkbenchPaneView({
           action={projectSpaceContextRetryAction}
         />
         <TransientNotice message={cloudActionNotice} onClear={clearCloudActionNotice} />
-        <TaskBoardAssociationDialog
-          key={
-            taskBoardAssociation
-              ? `board-association-${taskBoardAssociation.project.project_store}:${taskBoardAssociation.project.id}`
-              : 'board-association-closed'
-          }
-          project={taskBoardAssociation?.project ?? null}
-          currentProject={boundCloudProject}
-          items={taskBoardAssociation?.items ?? []}
-          loading={taskBoardAssociation?.loading ?? false}
-          pending={taskBoardAssociation?.pending ?? false}
-          onClose={closeTaskBoardAssociation}
-          onCreate={associateRuntimeTaskWithNewItem}
-          onSelect={associateRuntimeTaskWithExistingItem}
-        />
+        {taskBoardAssociation && (
+          <TaskBoardAssociationDialog
+            key={`${taskBoardAssociation.project.project_store}:${taskBoardAssociation.project.id}`}
+            project={taskBoardAssociation.project}
+            currentProject={boundCloudProject}
+            items={taskBoardAssociation.items}
+            loading={taskBoardAssociation.loading}
+            pending={taskBoardAssociation.pending}
+            onClose={closeTaskBoardAssociation}
+            onCreate={associateRuntimeTaskWithNewItem}
+            onSelect={associateRuntimeTaskWithExistingItem}
+          />
+        )}
         {deliveryDialogOpen && activeDeliveryItem && currentRuntimeTask && boundProjectSpaceApi && (
           <DeliveryDialog
             item={activeDeliveryItem}

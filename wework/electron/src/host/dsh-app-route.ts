@@ -1,4 +1,4 @@
-const WEWORK_APP_PATH = '/wework/app'
+export const WEWORK_APP_PATH = '/wework/app'
 
 export function resolveDshAppRoute(baseUrl: string, route: string): URL {
   const content = new URL(route, baseUrl)

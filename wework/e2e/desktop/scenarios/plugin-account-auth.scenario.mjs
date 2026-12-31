@@ -483,8 +483,13 @@ export async function createDesktopScenario({
               'plugin-auth-background-python-preparation.png',
               'body'
             )
+            // Surface a failed bootstrap before waiting for a dialog that requires Python.
+            await waitForPythonRuntimeEvent(join(resultDir, 'app.log'), [
+              'python-runtime-install-completed',
+              'python-runtime-ensure-completed',
+            ])
             await control.command('waitFor', '[data-testid="local-connector-auth-cancel"]', {
-              timeoutMs: PYTHON_BOOTSTRAP_TIMEOUT_MS,
+              timeoutMs: uiTimeoutMs,
             })
             await control.command('click', '[data-testid="local-connector-auth-cancel"]')
 

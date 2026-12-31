@@ -4,7 +4,11 @@ import { useRef, useState, useSyncExternalStore } from 'react'
 import { executionEnvironmentResource } from '@/desktop/executionEnvironmentResource'
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/hooks/useTranslation'
-import { chooseNodeExecutable, useBuiltinNode } from '@/desktop/executionEnvironments'
+import {
+  chooseNodeExecutable,
+  pythonPreparationError,
+  useBuiltinNode,
+} from '@/desktop/executionEnvironments'
 
 import { SettingsPage, SettingsPageHeader } from '@/components/settings/settings-ui'
 import { Tooltip } from '@wegent/collaboration/controls/Tooltip'
@@ -43,7 +47,13 @@ export function ExecutionEnvironmentsSettingsPage() {
       await action()
       await executionEnvironmentResource.reload(scope)
     } catch (cause) {
-      setActionError(cause)
+      // Keep transport failures visible if the host published no Python status.
+      if (id === 'python') {
+        const latest = executionEnvironmentResource.getSnapshot()
+        const python = latest.environments.find(item => item.id === 'python')
+        if (latest.scope === scope && !(python && pythonPreparationError(python, t)))
+          setActionError(t('workbench.plugin_python_preparation_failed'))
+      } else setActionError(cause)
     } finally {
       pending.current.delete(id)
       setActiveActions(new Set(pending.current))
@@ -77,6 +87,7 @@ export function ExecutionEnvironmentsSettingsPage() {
         )}
         {environments.map(environment => {
           const isNode = environment.id === 'node'
+          const detail = isNode ? environment.error : pythonPreparationError(environment, t)
           const busy = activeActions.has(environment.id) || (!isNode && snapshot.preparingPython)
           const downloading = environment.state === 'downloading'
           const installed = environment.state === 'installed'
@@ -162,10 +173,8 @@ export function ExecutionEnvironmentsSettingsPage() {
                       )}
                     </div>
                   )}
-                  {environment.error && (
-                    <p className="mt-2 text-xs text-destructive wework:text-red-600">
-                      {environment.error}
-                    </p>
+                  {detail && (
+                    <p className="mt-2 text-xs text-destructive wework:text-red-600">{detail}</p>
                   )}
                   {installed && environment.path && (
                     <Tooltip label={environment.path ?? ''} onlyWhenTruncated="not-full">

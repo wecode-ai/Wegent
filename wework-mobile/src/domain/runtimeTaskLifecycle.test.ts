@@ -81,6 +81,39 @@ describe('RuntimeTaskLifecycleProjection', () => {
     expect(lifecycle.snapshot().has(runtimeTaskKey(address))).toBe(false)
   })
 
+  it.each([true, false])(
+    'rejects reads older than accepted lists with projection=%s',
+    projected => {
+      const lifecycle = new RuntimeTaskLifecycleProjection()
+      const key = runtimeTaskKey(address)
+      if (projected) lifecycle.executorStarted(address)
+      const apply = lifecycle.observeStatus(key)
+      lifecycle.syncWork(workWithRunning(true), lifecycle.workVersion())
+      expect(apply(false)).toBe(false)
+      expect(lifecycle.snapshot().has(key)).toBe(false)
+    }
+  )
+
+  it('corrects a missed completion but protects a newer turn and pending send', () => {
+    const lifecycle = new RuntimeTaskLifecycleProjection()
+    const key = runtimeTaskKey(address)
+    lifecycle.executorStarted(address, { id: 'first' })
+    const version = lifecycle.workVersion()
+    const old = lifecycle.observeStatus(key)
+    lifecycle.executorStarted(address, { id: 'second' })
+    expect(old(false)).toBe(false)
+    expect(lifecycle.syncWork(workWithRunning(false), version)).toBe(false)
+    expect(lifecycle.activeSubtaskId(address)).toBe('second')
+    expect(lifecycle.syncWork(workWithRunning(false), lifecycle.workVersion())).toBe(true)
+    expect(lifecycle.activeSubtaskId(address)).toBeUndefined()
+    const send = lifecycle.sendRequested(address)
+    const check = lifecycle.observeStatus(key)
+    expect(lifecycle.syncWork(workWithRunning(false), lifecycle.workVersion())).toBe(false)
+    lifecycle.finishSend(send)
+    expect(check(false)).toBe(false)
+    expect(lifecycle.isRunning(key)).toBe(true)
+  })
+
   it('recognizes executor cancellation events as terminal', () => {
     expect(isTerminalRuntimeEvent('runtime.task.cancelled')).toBe(true)
     expect(isTerminalRuntimeEvent('runtime.tasks.cancelled')).toBe(true)

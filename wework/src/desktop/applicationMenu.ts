@@ -1,5 +1,5 @@
 import { invokeDesktopHost, subscribeDesktopHostEvents } from '@/api/dsh/desktopHost'
-import { getDesktopWindowLabel } from '@/lib/runtime-environment'
+import { getDesktopWindowLabel, isIsolatedSurfaceWindow } from '@/lib/runtime-environment'
 import { navigateTo } from '@/lib/navigation'
 import i18n from '@/i18n'
 import { openDeveloperCommandMenu } from '@/lib/developerCommandMenu'
@@ -28,6 +28,7 @@ export const APPLICATION_MENU_WORK_ROUTES: Record<string, string> = {
  * workspaceMenuService because they need the committed workspace tab commands.
  */
 export function installApplicationMenuNavigation(): () => void {
+  if (isIsolatedSurfaceWindow()) return () => {}
   return subscribeDesktopHostEvents(event => {
     if (event.type !== 'application-menu.action') return
     if (event.payload.windowLabel !== getDesktopWindowLabel()) return
@@ -87,12 +88,13 @@ export function reportApplicationMenuCapabilities(
 export function syncApplicationMenuLanguage(
   language = i18n.resolvedLanguage || i18n.language
 ): Promise<unknown> {
+  if (isIsolatedSurfaceWindow()) return Promise.resolve()
   return invokeDesktopHost('applicationMenu.setLanguage', { language })
 }
 
 /** Reports the current language and follows subsequent in-app changes. */
 export function installApplicationMenuLanguageSync(): void {
-  if (applicationMenuLanguageSyncInstalled) return
+  if (applicationMenuLanguageSyncInstalled || isIsolatedSurfaceWindow()) return
   applicationMenuLanguageSyncInstalled = true
   void syncApplicationMenuLanguage().catch(error =>
     console.error('[application-menu] failed to sync menu language', error)

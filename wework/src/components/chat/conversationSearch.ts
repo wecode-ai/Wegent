@@ -1,5 +1,7 @@
 import type { WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
 import { isConnectorAuthContinuation } from '@wegent/collaboration/connector-auth'
+import { RUNTIME_RETRY_CONTINUATION_PREFIX } from '@wegent/collaboration/execution/retryRuntimeConversation'
+import i18n from '@/i18n'
 import type { RuntimeTranscriptSearchResponse } from '@wegent/chat-core/runtime'
 import {
   matchConversationText,
@@ -39,6 +41,7 @@ const repliesByMessages = new WeakMap<
   Map<string, AsyncRequestUserInputReply[]>
 >()
 const projectionsByMessage = new WeakMap<WorkbenchMessage, ConversationSearchRegion[]>()
+const retryProjectionLanguages = new WeakMap<WorkbenchMessage, string>()
 
 /** Associate replies within the same reading window that MessageList renders. */
 export function conversationReplyQuestions(messages: WorkbenchMessage[]) {
@@ -52,7 +55,8 @@ export function conversationReplyQuestions(messages: WorkbenchMessage[]) {
 /** Each row is one actual Markdown render region, never one independently parsed item. */
 export function getConversationSearchProjection(
   message: WorkbenchMessage,
-  replyQuestions?: AsyncRequestUserInputReply[]
+  replyQuestions?: AsyncRequestUserInputReply[],
+  language = i18n.language
 ): ConversationSearchRegion[] {
   if (
     message.role === 'system' ||
@@ -60,9 +64,11 @@ export function getConversationSearchProjection(
     isConnectorAuthContinuation(message)
   )
     return []
+  // Retry labels follow the UI language, which can change without a new message.
+  const retry = message.id.startsWith(RUNTIME_RETRY_CONTINUATION_PREFIX)
   if (!replyQuestions?.length) {
     const cached = projectionsByMessage.get(message)
-    if (cached) return cached
+    if (cached && (!retry || retryProjectionLanguages.get(message) === language)) return cached
   }
   let regions: ConversationSearchRegion[]
   if (message.role === 'assistant') {
@@ -71,7 +77,7 @@ export function getConversationSearchProjection(
     )
   } else {
     const id = message.runtimeItemId ?? message.id
-    const request = getUserMessageTextProjection(message.content)
+    const request = getUserMessageTextProjection(message, retry ? i18n.getFixedT(language) : i18n.t)
     const content = replyQuestions?.length
       ? replyQuestions.map(row => `${row.question}\n${row.answer}`).join('\n')
       : request.content
@@ -109,7 +115,10 @@ export function getConversationSearchProjection(
       ? [{ id, text: content, sources: region.sources }]
       : [projectConversationSearchRegion(region, false)]
   }
-  if (!replyQuestions?.length) projectionsByMessage.set(message, regions)
+  if (!replyQuestions?.length) {
+    projectionsByMessage.set(message, regions)
+    if (retry) retryProjectionLanguages.set(message, language)
+  }
   return regions
 }
 
@@ -125,23 +134,26 @@ type SearchIndexEntry = {
 
 /** Stable region ids survive overlap between loaded context and live messages. */
 export function deduplicateConversationSearchIndex(
-  entries: SearchIndexEntry[]
+  entries: SearchIndexEntry[],
+  language = i18n.language
 ): Array<SearchIndexEntry & { text: string }> {
   const seen = new Set<string>()
   return entries.flatMap(entry =>
-    getConversationSearchProjection(entry.message, entry.replyQuestions).flatMap(region => {
-      if (seen.has(region.id)) return []
-      seen.add(region.id)
-      return [
-        {
-          ...entry,
-          messageId: region.id,
-          itemId: region.id,
-          regionId: region.id,
-          text: region.text,
-        },
-      ]
-    })
+    getConversationSearchProjection(entry.message, entry.replyQuestions, language).flatMap(
+      region => {
+        if (seen.has(region.id)) return []
+        seen.add(region.id)
+        return [
+          {
+            ...entry,
+            messageId: region.id,
+            itemId: region.id,
+            regionId: region.id,
+            text: region.text,
+          },
+        ]
+      }
+    )
   )
 }
 

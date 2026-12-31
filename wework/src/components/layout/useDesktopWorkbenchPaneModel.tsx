@@ -58,6 +58,8 @@ import type { DesktopPaneBrowserInput } from './desktopPaneBrowserService'
 import { useLocalHarnessCatalog } from './useLocalHarnessCatalog'
 import { useDOMEvent } from '@wegent/collaboration/dom-events'
 import { createDesktopPaneWorkspaceStateForPane } from './desktopPaneWorkspaceState'
+import { getRuntimeTaskChatScopeKey } from '@/features/workbench/workbenchProviderHelpers'
+import { QuestionReceiptContext } from '@/features/notifications/RuntimeInteractionsContext'
 import { useQuestionDiscussionPanels } from '@/features/notifications/questionDiscussion'
 import { useMcpAppPanels } from '@/features/mcp-apps/workspacePanels'
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
@@ -69,7 +71,8 @@ import {
 import type { ProjectChatControls } from '@/components/chat/ChatInput'
 import { getPopoutComposerPlaceholder } from '@/features/workbench/popoutWorkspaceContext'
 import { RemoteDeviceModelEmptyState } from '@/components/chat/composer/RemoteDeviceModelEmptyState'
-import { lastHistoryIndex } from '@/features/workbench/runtimeConversationTurns'
+import type { WorkbenchMessage } from '@/types/workbench'
+import { createLastHistoryIndex } from '@/features/workbench/runtimeConversationTurns'
 import {
   findNativeLocalWorkbenchDevice,
   findWorkbenchDevice,
@@ -97,7 +100,7 @@ import {
 import { useRightWorkspaceShortcuts } from './workspace-panels/useRightWorkspaceShortcuts'
 import { defaultLocalHarnessPreferences, type LocalHarnessId } from '@/lib/local-harness'
 import { WORKBENCH_NEW_CHAT_FOCUS_EVENT } from '@/lib/workbenchComposerFocus'
-import { pendingRequestUserInputPayload } from './requestUserInputOverlay'
+import { createPendingQuestionSelector } from './requestUserInputOverlay'
 import { useDeadlineExpired } from '@wegent/collaboration/clock'
 import { type BottomPanelRenderContext } from './desktopWorkbenchPaneTypes'
 import { type TaskSupervisorConfig } from './TaskSupervisorControl'
@@ -120,6 +123,10 @@ import {
 } from './desktopWorkbenchMainHelpers'
 import { createSubagentCollector } from '@wegent/collaboration/conversation'
 import { getSubagentConversationId } from '@/components/chat/blocks/subagentPresentation'
+
+const lastFileChangeIndex = createLastHistoryIndex<WorkbenchMessage>(
+  message => Boolean(message.fileChanges) && typeof message.subtaskId === 'string'
+)
 
 export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const paneContext = useDesktopPaneContext(props)
@@ -253,6 +260,29 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const tabs = useContext(WorkspaceTabsSessionContext)
   const paneAccountConnection = useOptionalCloudConnection()
   const ownershipKey = resolveWorkbenchOwnership(paneAccountConnection, paneContext.state.user).key
+  const paneMessages = paneContext.paneSession.messages
+  const answeredRequestUserInputIds = paneContext.paneSession.answeredRequestUserInputIds
+  const [selectQuestion] = useState(createPendingQuestionSelector)
+  const { form: pendingRequestUserInputCandidate, requests } = useMemo(
+    () => selectQuestion(paneMessages, answeredRequestUserInputIds),
+    [selectQuestion, paneMessages, answeredRequestUserInputIds]
+  )
+  const pendingRequestExpired = useDeadlineExpired(
+    pendingRequestUserInputCandidate?.expiresAtUnixMs
+  )
+  const pendingRequestUserInput = pendingRequestExpired ? null : pendingRequestUserInputCandidate
+  const questionScope = paneContext.paneSession.scopeKey
+  const observeReceipts = useContext(QuestionReceiptContext)
+  const deviceId = paneContext.currentRuntimeTask?.deviceId
+  const taskId = paneContext.currentRuntimeTask?.taskId
+  const skipRequest = paneContext.paneSession.skipRequestUserInput
+  const watchAsync = pendingRequestUserInput?.delivery === 'async'
+  const observeQuestion = useMemo(() => {
+    if (!watchAsync || !deviceId || !taskId || !observeReceipts) return undefined
+    const address = { deviceId, taskId }
+    if (questionScope !== getRuntimeTaskChatScopeKey(address)) return undefined
+    return () => observeReceipts(address, requests, skipRequest)
+  }, [observeReceipts, deviceId, taskId, watchAsync, requests, skipRequest, questionScope])
   const panelObservation = panelSession.observe({
     get isRightPanelTabAvailable() {
       return paneLayout.isRightPanelTabAvailable
@@ -288,16 +318,13 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     get browser(): DesktopPaneBrowserInput {
       return {
         paneKey: paneContext.paneKey,
+        draftStore: paneContext.paneSession.draftStore,
         active: paneContext.paneActive && paneContext.paneVisible && props.workbenchVisible,
         visible: paneContext.paneVisible && props.workbenchVisible,
         workspaceTabId: paneContext.workspaceTabId,
         sourceBrowserLabel: paneContext.defaultEmbeddedBrowserLabel,
         initialBlankWorkspaceState: paneContext.initialBlankWorkspaceState,
-        currentTaskKey: paneContext.currentRuntimeTask
-          ? JSON.stringify(paneContext.currentRuntimeTask)
-          : null,
         pendingBrowserOpenRequest: props.pendingBrowserOpenRequest,
-        services: paneContext.services,
         routeBrowserOpenRequest: browserActions.routeEmbeddedBrowserOpenRequest,
         openBrowserTab: browserActions.openBrowserTab,
         onBrowserPanelShortcut: (action, tab) => {
@@ -346,6 +373,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     get selectedSubagent() {
       return selectedSubagentBlock
     },
+    observeQuestion,
     get paneMessages() {
       return paneContext.paneSession.transcript.getSnapshot().messages
     },
@@ -806,20 +834,10 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     })
   }, [panelSession.resources.activeBottomPanelContextRef])
 
-  const paneMessages = paneContext.paneSession.messages
   const terminalMessages = useTerminalMessages(
     paneContext.paneSession,
     paneLayout.effectiveRightPanelTabs
   )
-  const answeredRequestUserInputIds = paneContext.paneSession.answeredRequestUserInputIds
-  const pendingRequestUserInputCandidate = useMemo(
-    () => pendingRequestUserInputPayload(paneMessages, answeredRequestUserInputIds),
-    [paneMessages, answeredRequestUserInputIds]
-  )
-  const pendingRequestExpired = useDeadlineExpired(
-    pendingRequestUserInputCandidate?.expiresAtUnixMs
-  )
-  const pendingRequestUserInput = pendingRequestExpired ? null : pendingRequestUserInputCandidate
   const hasPendingQuestion = Boolean(pendingRequestUserInput)
   const [draftEditorOverride, setDraftEditorOverride] = useState<boolean | null>(null)
   const bindDraftEditor = useCallback(
@@ -844,10 +862,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const paneGuidanceMessages = paneContext.paneSession.guidanceMessages
   const paneIsBusy = paneContext.paneSession.status.isBusy
   const latestPreviousTurnSubtaskId = useMemo(() => {
-    const index = lastHistoryIndex(
-      paneMessages,
-      message => Boolean(message.fileChanges) && typeof message.subtaskId === 'string'
-    )
+    const index = lastFileChangeIndex(paneMessages)
     return index < 0 ? null : (paneMessages[index].subtaskId ?? null)
   }, [paneMessages])
 
@@ -1361,8 +1376,6 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     onLocalHarnessSessionClose: props.onLocalHarnessSessionClose,
     paneActive: paneContext.paneActive,
     paneVisible: paneContext.paneVisible,
-    services: paneContext.services,
-    workspaceTabId: paneContext.workspaceTabId,
     t: paneContext.t,
     currentRuntimeTask: paneContext.currentRuntimeTask,
     currentProject: paneContext.currentProject,

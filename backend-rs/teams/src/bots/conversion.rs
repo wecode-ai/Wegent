@@ -64,6 +64,14 @@ pub struct BotSpec {
     pub model_policy: Option<ModelPolicy>,
 }
 
+impl BotSpec {
+    // Model resolution may produce inline credentials or no configuration at all.
+    // Neither representation tells a routing editor that modelRef takes precedence.
+    pub(crate) fn has_legacy_model_ref(&self) -> bool {
+        self.model_policy.is_some() && self.model_ref.is_some()
+    }
+}
+
 /// `ExecutionPolicy` (`app/schemas/runner_routing.py`); the serialized field
 /// order matches the pydantic declaration order.
 #[derive(Debug, Default, Clone, serde::Deserialize, serde::Serialize)]
@@ -223,6 +231,8 @@ pub struct BotItem {
     pub capability_mode: String,
     pub execution_policy: Option<ExecutionPolicy>,
     pub model_policy: Option<ModelPolicy>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub has_legacy_model_ref: bool,
     pub inherit_base_capabilities: bool,
     pub default_knowledge_base_refs: RawJson,
     pub skills: RawJson,
@@ -282,6 +292,7 @@ pub fn bot_item(
         system_prompt: capabilities.system_prompt,
         mcp_servers: capabilities.mcp_servers,
         plugins: capabilities.plugins,
+        has_legacy_model_ref: spec.has_legacy_model_ref(),
         capability_mode: spec.capability_mode.unwrap_or_else(|| "manual".to_string()),
         execution_policy: spec.execution_policy.clone(),
         model_policy: spec.model_policy.clone(),
@@ -614,6 +625,7 @@ mod tests {
             serde_json::to_string(&value["execution_policy"]).unwrap(),
             r#"{"mode":"fixed","environment_id":"123"}"#
         );
+        assert_eq!(value["has_legacy_model_ref"], true);
         assert_eq!(
             value["model_policy"]["model"]["cloud_model"],
             json!({"name":"m","type":"public","namespace":"default","resource_user_id":0})

@@ -120,18 +120,20 @@ export function createConversationScrollState(
     viewport: null,
     interaction: null,
   }
-  function publish(change: Partial<ScrollSnapshot> = {}) {
-    const next = { ...state, ...change }
+  function publish(change?: Partial<ScrollSnapshot>) {
     // Only one writer can own the viewport while a follow animation is active.
-    next.virtualAnchorToEnd =
-      next.mode === 'follow' && !streaming && !autoScrollSuspended && followMotion === null
+    const virtualAnchorToEnd =
+      (change?.mode ?? state.mode) === 'follow' &&
+      !streaming &&
+      !autoScrollSuspended &&
+      followMotion === null
     if (
-      Object.keys(next).every(
-        key => next[key as keyof ScrollSnapshot] === state[key as keyof ScrollSnapshot]
-      )
+      virtualAnchorToEnd === state.virtualAnchorToEnd &&
+      (!change ||
+        (Object.keys(change) as (keyof ScrollSnapshot)[]).every(key => change[key] === state[key]))
     )
       return
-    state = next
+    state = { ...state, ...change, virtualAnchorToEnd }
     for (const listener of listeners) listener()
   }
   const readerState = {
@@ -256,6 +258,7 @@ export function createConversationScrollState(
     const showScrollButton = distanceFromBottom > BOTTOM_THRESHOLD
     if (state.showScrollButton !== showScrollButton) publish({ showScrollButton })
   }
+  const pinned: ConversationScrollSnapshot = { pinnedToBottom: true, distanceFromBottomPx: 0 }
   const save = (measuredDistanceFromBottomPx?: number, sampledAnchor?: UserViewportAnchor) => {
     if (!owned()) return
     const viewport = scrollRef.current
@@ -268,7 +271,7 @@ export function createConversationScrollState(
     }
     const snapshot: ConversationScrollSnapshot =
       state.mode === 'follow'
-        ? { pinnedToBottom: true, distanceFromBottomPx: 0 }
+        ? pinned
         : state.mode === 'drag'
           ? {
               pinnedToBottom: false,
@@ -276,12 +279,8 @@ export function createConversationScrollState(
             }
           : createScrollSnapshot(viewport, sampledAnchor)
     if (state.mode === 'read' || state.mode === 'drag') snapshot.pinnedToBottom = false
-    if (state.mode === 'follow') {
-      snapshot.pinnedToBottom = true
-      snapshot.distanceFromBottomPx = 0
-      delete snapshot.anchor
-    }
-    lastSnapshot = { key: currentScrollKey, snapshot }
+    if (lastSnapshot?.key !== currentScrollKey || lastSnapshot.snapshot !== snapshot)
+      lastSnapshot = { key: currentScrollKey, snapshot }
     if (currentScrollKey) setConversationScrollSnapshot(currentScrollKey, snapshot)
     publishScrollButton(measuredDistanceFromBottomPx ?? getDistanceFromBottom(viewport))
   }
@@ -327,6 +326,8 @@ export function createConversationScrollState(
         : nativeHeight
     return Math.max(0, height - viewport.clientHeight)
   }
+  // MediaQueryList.matches stays live when the user changes the system preference.
+  let reducedMotion: MediaQueryList | undefined
   const follow = (behavior: 'auto' | 'instant' | 'jump' = 'auto') => {
     if (!owned()) return
     if (
@@ -356,7 +357,7 @@ export function createConversationScrollState(
       !animate ||
       skipVirtualRows ||
       (jump && distanceFromBottom <= JUMP_SNAP_PX) ||
-      window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ||
+      (reducedMotion ??= window.matchMedia?.('(prefers-reduced-motion: reduce)'))?.matches ||
       typeof viewport.scrollTo !== 'function'
     ) {
       if (!jump) cancelMotion()
@@ -489,7 +490,13 @@ export function createConversationScrollState(
       const resized = nextViewportWidth !== viewportWidth || nextContentWidth !== contentWidth
       viewportWidth = nextViewportWidth
       contentWidth = nextContentWidth
-      handleVirtualLayoutChange(resized ? 'resize' : undefined)
+      // Native layout is current in ResizeObserver. Start the smooth follow here,
+      // but keep coalescing retargets and virtual measurements in their own frame.
+      if (!resized && !inputActive && !layoutFrame && !followMotion && observesStreamingBottom()) {
+        handleContentLayoutChange()
+      } else {
+        handleVirtualLayoutChange(resized ? 'resize' : undefined)
+      }
     })
     layoutObserver = observer
     observer.observe(viewport)

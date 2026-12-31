@@ -353,15 +353,6 @@ function FilePreviewContent({
           </Text>
         </View>
       ) : null}
-      {document?.truncated ? (
-        <Text
-          variant="bodySmall"
-          style={[styles.notice, { color: theme.colors.onSurfaceVariant }]}
-          testID="file-truncated-notice"
-        >
-          仅预览前 256 KB，分享或存储可获取完整文件。
-        </Text>
-      ) : null}
       {searchVisible && canFind ? (
         <View style={styles.searchPanel}>
           <View style={styles.searchRow}>
@@ -510,6 +501,5 @@ const styles = StyleSheet.create({
   },
   center: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 24, gap: 16 },
   errorContent: { flexGrow: 1, justifyContent: 'center' },
-  notice: { paddingHorizontal: 16, paddingBottom: 8 },
   input: { minHeight: 44, borderRadius: 10, paddingHorizontal: 12 },
 })

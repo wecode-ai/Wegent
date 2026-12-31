@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { browserMarkdownServices } from '../markdown/MarkdownServices'
 import { codeHighlightClient } from '../markdown/codeHighlightClient'
 import { highlightCode } from '../markdown/highlightCode'
+import { SCROLLBAR_DRAG_POSITION_EVENT } from './conversationScrollWrite'
 import { WindowedMarkdownChunk } from "../markdown/WindowedMarkdownChunk";
 import {
   createMarkdownWindowingScope,
@@ -70,6 +71,46 @@ const summary: TurnFileChangesSummary = {
 };
 
 describe("shared conversation cards without Electron", () => {
+  it('hides and restores a text step as the streamed reply passes its exact content', () => {
+    const message = {
+      id: 'reply', role: 'assistant' as const, status: 'streaming' as const, createdAt: '',
+      content: 'Checking',
+      blocks: [{
+        type: 'text' as const, id: 'step', subtaskId: 'turn', status: 'done' as const,
+        content: 'Checking access', createdAt: 0,
+      }],
+    }
+    const first = getAssistantRenderProjection(message)
+    const duplicate = getAssistantRenderProjection({ ...message, content: 'Checking access' }, false, first)
+    const final = getAssistantRenderProjection({ ...message, content: 'Checking access now' }, false, duplicate)
+    expect([first, duplicate, final].map(view => view.blocks.length)).toEqual([1, 0, 1])
+  })
+
+  it('distinguishes unknown duration from a measured zero in restored processing segments', () => {
+    const createdAt = Date.UTC(2026, 0, 1)
+    const show = (completedAt?: number) => {
+      const block = {
+        type: 'subagent' as const, id: 'agent', title: 'Research', subtaskId: 1,
+        status: 'done' as const, createdAt, completedAt,
+      }
+      render(
+        <AssistantMessage
+          message={{
+            id: 'segment', role: 'assistant', status: 'done', content: '',
+            createdAt: new Date(createdAt).toISOString(), runtimeGuidanceSplitBefore: true,
+            blocks: [block], runtimeDisplayItems: [{ type: 'block', id: block.id }],
+          }}
+          devices={[]}
+          imageServices={{ identity: () => '', load: vi.fn(), download: vi.fn() }}
+        />
+      )
+      return element('final-processing-toggle').textContent
+    }
+    expect(show()).toBe('Processed')
+    expect(show(createdAt)).toBe('Worked for 0s')
+    expect(show(createdAt + 3300)).toBe('Worked for 3s')
+  })
+
   it('removes one authorization record split across a processing step', () => {
     const before = 'Saved.\n\nconnector_auth_required'
     const after = 'connectorSlug=docs\nSign in to continue.'
@@ -776,8 +817,15 @@ describe("shared conversation cards without Electron", () => {
       secondLayout.mockClear();
       mount(second, "Updated prose");
       expect(secondLayout).toHaveBeenCalledExactlyOnceWith(chunk, false);
-      move(3000);
-      expect(placeholder()?.dataset.markdownPlaceholderRowWidth).toBe("640");
+      for (const type of [SCROLLBAR_DRAG_POSITION_EVENT, 'scroll']) {
+        move(3000)
+        expect(placeholder()?.dataset.markdownPlaceholderRowWidth).toBe('640')
+        top = 0
+        act(() => {
+          view.container.dispatchEvent(new Event(type))
+        })
+        expect(placeholder()).toBeNull()
+      }
     } finally {
       act(() => view.root.render(null));
       vi.restoreAllMocks();

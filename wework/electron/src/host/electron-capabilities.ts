@@ -633,11 +633,20 @@ export function createElectronCapabilityRouter(
   router.register('app.relaunch', (_params, context) => {
     context.deferUntilResponseSent(desktopServices.relaunchApplication)
   })
-  router.register('desktop.events', params =>
-    params.wait === true
+  router.register('desktop.events', params => {
+    // A read-only baseline lets a fresh renderer start after history without
+    // marking events as read or replaying the broker's retained buffer.
+    if (params.baseline === true) {
+      return {
+        events: [],
+        latestSequence: desktopServices.events.latestSequence(),
+        historyLost: false,
+      }
+    }
+    return params.wait === true
       ? desktopServices.events.wait(integerParam(params, 'after') ?? 0)
       : desktopServices.events.read(integerParam(params, 'after') ?? 0)
-  )
+  })
   router.register('renderer.startupReady', params => {
     const source = optionalStringParam(params, 'source')
     return e2eHost.rendererStartupReady(
@@ -2025,6 +2034,10 @@ export function createElectronCapabilityRouter(
   router.register('smartApps.start', params =>
     requiredSmartApps(smartApps).start({
       installationId: stringParam(params, 'installationId'),
+      startupId: optionalStringParam(params, 'startupId'),
+      proxyToken: nullableStringParam(params, 'proxyToken'),
+      additionalProxyTokens: stringArrayParam(params, 'additionalProxyTokens'),
+      decisionToken: nullableStringParam(params, 'decisionToken'),
       modelBaseUrl: nullableStringParam(params, 'modelBaseUrl'),
       additionalModels: additionalModelRoutesParam(params, 'additionalModels'),
       contextBaseUrl: nullableStringParam(params, 'contextBaseUrl'),
@@ -2033,9 +2046,24 @@ export function createElectronCapabilityRouter(
       decisionProtocolVersion: nullableNumberParam(params, 'decisionProtocolVersion'),
     })
   )
-  router.register('smartApps.stop', params =>
-    requiredSmartApps(smartApps).stop(stringParam(params, 'installationId'))
+  router.register('smartApps.startResult', params =>
+    requiredSmartApps(smartApps).startResult(
+      stringParam(params, 'installationId'),
+      stringParam(params, 'startupId')
+    )
   )
+  router.register('smartApps.stop', params => {
+    const mode = params.mode
+    if (
+      mode !== undefined &&
+      mode !== 'explicit' &&
+      mode !== 'unused' &&
+      mode !== 'restart' &&
+      mode !== 'edit'
+    )
+      invalidParam('mode')
+    return requiredSmartApps(smartApps).stop(stringParam(params, 'installationId'), mode)
+  })
   router.register('smartApps.update', params =>
     requiredSmartApps(smartApps).update(stringParam(params, 'installationId'), {
       modelKey: optionalStringParam(params, 'modelKey'),
@@ -2117,42 +2145,6 @@ export function createElectronCapabilityRouter(
       booleanParam(params, 'active') ?? false
     )
   })
-  router.register('smartApps.storeProxyToken', params =>
-    requiredSmartApps(smartApps).storeProxyToken(
-      stringParam(params, 'installationId'),
-      stringParam(params, 'token')
-    )
-  )
-  router.register('smartApps.takeProxyToken', params =>
-    requiredSmartApps(smartApps).takeProxyToken(stringParam(params, 'installationId'))
-  )
-  router.register('smartApps.storeAdditionalProxyTokens', params =>
-    requiredSmartApps(smartApps).storeAdditionalProxyTokens(
-      stringParam(params, 'installationId'),
-      stringArrayParam(params, 'tokens') ?? []
-    )
-  )
-  router.register('smartApps.takeAdditionalProxyTokens', params =>
-    requiredSmartApps(smartApps).takeAdditionalProxyTokens(stringParam(params, 'installationId'))
-  )
-  router.register('smartApps.storeContextToken', params =>
-    requiredSmartApps(smartApps).storeContextToken(
-      stringParam(params, 'installationId'),
-      stringParam(params, 'token')
-    )
-  )
-  router.register('smartApps.takeContextToken', params =>
-    requiredSmartApps(smartApps).takeContextToken(stringParam(params, 'installationId'))
-  )
-  router.register('smartApps.storeDecisionToken', params =>
-    requiredSmartApps(smartApps).storeDecisionToken(
-      stringParam(params, 'installationId'),
-      stringParam(params, 'token')
-    )
-  )
-  router.register('smartApps.takeDecisionToken', params =>
-    requiredSmartApps(smartApps).takeDecisionToken(stringParam(params, 'installationId'))
-  )
   return router
 }
 
@@ -2359,31 +2351,35 @@ export function registerBrowserAnnotationCapabilities(
 
 export function createWorkbenchCapabilityRouter(
   browser: Pick<EmbeddedBrowserManager, 'capture' | 'has' | 'state'> | null,
-  ownerLabel: string | null
+  owner: string | null | (() => string | null)
 ): HostCapabilityRouter {
   const router = new HostCapabilityRouter()
-  router.register('dshCapture.capabilities', () => ({
-    available: Boolean(
-      browser && ownerLabel && browser.has(ownerLabel) && browser.state(ownerLabel).visible
-    ),
-  }))
-  router.register('dshCapture.ownerRect', async params => {
-    if (!browser || !ownerLabel || !browser.has(ownerLabel)) {
-      throw unavailableOwnerCapture()
+  const resolveOwner = () => (typeof owner === 'function' ? owner() : owner)
+  router.register('dshCapture.capabilities', () => {
+    const label = resolveOwner()
+    return {
+      available: Boolean(browser && label && browser.has(label) && browser.state(label).visible),
     }
-    if (!browser.state(ownerLabel).visible) {
+  })
+  router.register('dshCapture.ownerRect', async params => {
+    const label = resolveOwner()
+    if (!browser || !owner || (label && !browser.has(label))) throw unavailableOwnerCapture()
+    const before = label && browser.state(label)
+    if (!label || !before || !before.visible) {
       throw new HostCapabilityError(
         'owner_view_hidden',
         'The Smart App view is not visible for capture'
       )
     }
     const rect = ownerCaptureRectParam(params)
-    return {
-      dataUrl: await browser.capture(ownerLabel, rect, {
-        preferDebugger: true,
-        debuggerFromSurface: true,
-      }),
-    }
+    const dataUrl = await browser.capture(label, rect, {
+      preferDebugger: true,
+      debuggerFromSurface: true,
+    })
+    if (resolveOwner() !== label || !browser.has(label)) throw unavailableOwnerCapture()
+    const after = browser.state(label)
+    if (!after.visible || before.documentId !== after.documentId) throw unavailableOwnerCapture()
+    return { dataUrl }
   })
   registerMicrophoneDiagnostics(router, readMacosMicrophoneChecks)
   router.grant(WEWORK_WORKBENCH_PRINCIPAL, [

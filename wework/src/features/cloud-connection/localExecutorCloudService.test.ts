@@ -229,7 +229,7 @@ describe('localExecutorCloudService restart recovery', () => {
         configured: false,
         connected: false,
       })
-      await vi.advanceTimersByTimeAsync(1_000)
+      await vi.advanceTimersByTimeAsync(30_000)
 
       await vi.waitFor(() => expect(mocks.reconfigureLocalExecutor).toHaveBeenCalledTimes(1))
       expect(order).toEqual(['backend.configure', 'runtime_config.update', 'connectors.sync'])
@@ -275,6 +275,94 @@ describe('localExecutorCloudService restart recovery', () => {
     }
   })
 
+  test('polls executor backend status at a low idle cadence', async () => {
+    const service = createLocalExecutorCloudService()
+    try {
+      service.observe(CONNECTED_INPUT)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(mocks.refreshLocalExecutorCloudConnectionStatus).toHaveBeenCalledTimes(1)
+
+      await vi.advanceTimersByTimeAsync(29_999)
+      expect(mocks.refreshLocalExecutorCloudConnectionStatus).toHaveBeenCalledTimes(1)
+
+      await vi.advanceTimersByTimeAsync(1)
+      expect(mocks.refreshLocalExecutorCloudConnectionStatus).toHaveBeenCalledTimes(2)
+    } finally {
+      service.dispose()
+    }
+  })
+
+  test.each([null, { configured: true, connected: false }])(
+    'retries unavailable status %j quickly and resumes the idle cadence',
+    async unavailable => {
+      mocks.refreshLocalExecutorCloudConnectionStatus
+        .mockResolvedValueOnce(unavailable)
+        .mockResolvedValueOnce({ configured: true, connected: true })
+      const service = createLocalExecutorCloudService()
+      try {
+        service.observe(CONNECTED_INPUT)
+        await vi.advanceTimersByTimeAsync(0)
+        expect(mocks.refreshLocalExecutorCloudConnectionStatus).toHaveBeenCalledTimes(1)
+
+        await vi.advanceTimersByTimeAsync(5_000)
+        expect(mocks.refreshLocalExecutorCloudConnectionStatus).toHaveBeenCalledTimes(2)
+
+        await vi.advanceTimersByTimeAsync(29_999)
+        expect(mocks.refreshLocalExecutorCloudConnectionStatus).toHaveBeenCalledTimes(2)
+
+        await vi.advanceTimersByTimeAsync(1)
+        expect(mocks.refreshLocalExecutorCloudConnectionStatus).toHaveBeenCalledTimes(3)
+      } finally {
+        service.dispose()
+      }
+    }
+  )
+
+  test('bounds immediate reapplication when the executor keeps reporting missing configuration', async () => {
+    const service = createLocalExecutorCloudService()
+    try {
+      service.observe(CONNECTED_INPUT)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(mocks.applyLocalExecutorCloudConnection).toHaveBeenCalledTimes(1)
+      mocks.refreshLocalExecutorCloudConnectionStatus
+        .mockResolvedValueOnce({ configured: false, connected: false })
+        .mockResolvedValueOnce({ configured: false, connected: false })
+        .mockResolvedValueOnce({ configured: false, connected: false })
+        .mockResolvedValue({ configured: true, connected: true })
+
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(mocks.applyLocalExecutorCloudConnection).toHaveBeenCalledTimes(2)
+      expect(mocks.refreshLocalExecutorCloudConnectionStatus).toHaveBeenCalledTimes(3)
+
+      await vi.advanceTimersByTimeAsync(4_999)
+      expect(mocks.applyLocalExecutorCloudConnection).toHaveBeenCalledTimes(2)
+
+      await vi.advanceTimersByTimeAsync(1)
+      expect(mocks.applyLocalExecutorCloudConnection).toHaveBeenCalledTimes(3)
+    } finally {
+      service.dispose()
+    }
+  })
+
+  test('refreshes plugin authorization from its own deadline', async () => {
+    mocks.applyLocalExecutorCloudConnection.mockResolvedValue({
+      connected: true,
+      pluginAuthorization: Promise.resolve({ ready: true, expiresIn: 60 }),
+    })
+    mocks.configurePluginNativeAuthorization.mockResolvedValue({ ready: true, expiresIn: null })
+    const service = createLocalExecutorCloudService()
+    try {
+      service.observe(CONNECTED_INPUT)
+      await vi.advanceTimersByTimeAsync(47_999)
+      expect(mocks.configurePluginNativeAuthorization).not.toHaveBeenCalled()
+
+      await vi.advanceTimersByTimeAsync(1)
+      expect(mocks.configurePluginNativeAuthorization).toHaveBeenCalledTimes(1)
+    } finally {
+      service.dispose()
+    }
+  })
+
   test('handleExecutorRestarted interrupts retry backoff and retries runtime config after transient failure', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined)
@@ -294,17 +382,17 @@ describe('localExecutorCloudService restart recovery', () => {
         .mockResolvedValueOnce({ configured: true, connected: true })
       mocks.reconfigureLocalExecutor
         .mockRejectedValueOnce(new Error('transient proxy read failure'))
+        .mockRejectedValueOnce(new Error('still unavailable'))
         .mockResolvedValueOnce({ running: true, ready: true })
 
       expect(service.handleExecutorRestarted()).toBe(true)
       await vi.waitFor(() =>
         expect(mocks.applyLocalExecutorCloudConnection).toHaveBeenCalledTimes(2)
       )
-      await vi.waitFor(() => expect(mocks.reconfigureLocalExecutor).toHaveBeenCalledTimes(1))
-
-      // Next 1s health tick retries the failed runtime config resync cleanly.
-      await vi.advanceTimersByTimeAsync(1_000)
+      // The immediate status recheck retries once, then the short failure cadence retries again.
       await vi.waitFor(() => expect(mocks.reconfigureLocalExecutor).toHaveBeenCalledTimes(2))
+      await vi.advanceTimersByTimeAsync(5_000)
+      await vi.waitFor(() => expect(mocks.reconfigureLocalExecutor).toHaveBeenCalledTimes(3))
     } finally {
       service.dispose()
       warn.mockRestore()

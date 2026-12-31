@@ -17,14 +17,15 @@ fn lease(value: &Value) -> bool {
 }
 
 pub(super) fn validate(state: &Value) -> Result<(), &'static str> {
-    validate_with_review_demand(state, false).map(|_| ())
+    validate_with_review_demand(state, false, |_, _, _| {}).map(|_| ())
 }
 
 // Index demand during the mandatory durable-state validation pass. Deriving it
 // from validated subscriptions avoids a second scan and stale persisted indexes.
-pub(super) fn validate_with_review_demand(
-    state: &Value,
+pub(super) fn validate_with_review_demand<'a>(
+    state: &'a Value,
     collect_demand: bool,
+    mut visit: impl FnMut(&'static str, &str, &'a Value),
 ) -> Result<BTreeMap<String, (i64, String)>, &'static str> {
     let mut review_demand = BTreeMap::<String, (i64, String)>::new();
     let valid = matches!(state["version"].as_u64(), Some(1 | 2))
@@ -34,8 +35,9 @@ pub(super) fn validate_with_review_demand(
     if !valid {
         return Err("observation_storage_conflict");
     }
-    super::observers::validate(state)?;
+    super::observers::validate(state, &mut visit)?;
     for (id, row) in state["observations"].as_object().unwrap() {
+        visit("observations", id, row);
         let collector =
             super::collector::stored(state, row).map_err(|_| "observation_storage_conflict")?;
         let events = row["events"]
@@ -74,6 +76,7 @@ pub(super) fn validate_with_review_demand(
         }
     }
     for (id, row) in state["subscriptions"].as_object().unwrap() {
+        visit("subscriptions", id, row);
         let target = super::target::Target::parse(&row["intent"]["target"])
             .map_err(|_| "observation_storage_conflict")?;
         let observation = row["observationId"]
@@ -136,6 +139,7 @@ pub(super) fn validate_with_review_demand(
         }
     }
     for (id, row) in state["deliveries"].as_object().unwrap() {
+        visit("deliveries", id, row);
         let events = row["events"]
             .as_array()
             .ok_or("observation_storage_conflict")?;

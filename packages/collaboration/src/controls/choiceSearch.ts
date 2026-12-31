@@ -150,18 +150,21 @@ export function useChoiceSearch<T>(
     active && resource ? resource.getSnapshot : getIdleResourceSnapshot,
     getIdleResourceSnapshot
   )
-  return {
-    find(query: string, key = '') {
-      if (resource) return index.data?.(query, key) ?? []
-      return (
-        items?.filter(
-          item =>
-            (group?.(item) ?? '') === key &&
-            fields(item).some(field => field?.toLocaleLowerCase().includes(query))
-        ) ?? []
-      )
-    },
-    pending: active && !!resource && !index.settled,
-    failed: index.status === 'error',
-  }
+  return useMemo(
+    () => ({
+      find(query: string, key = '') {
+        if (resource) return index.data?.(query, key) ?? []
+        return (
+          items?.filter(
+            item =>
+              (group?.(item) ?? '') === key &&
+              fields(item).some(field => field?.toLocaleLowerCase().includes(query))
+          ) ?? []
+        )
+      },
+      pending: active && !!resource && !index.settled,
+      failed: index.status === 'error',
+    }),
+    [resource, index, items, fields, group, active]
+  )
 }

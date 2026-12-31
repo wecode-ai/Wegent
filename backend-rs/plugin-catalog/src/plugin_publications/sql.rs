@@ -586,41 +586,6 @@ fn escape_sql_literal(value: &str) -> String {
     value.replace('\'', "''")
 }
 
-/// `_current_revision`: the aggregate pointer resolved within its request.
-pub(super) async fn current_revision<M: Mysql>(
-    mysql: &M,
-    request_id: i64,
-    revision_id: i64,
-) -> MysqlResult<Option<RevisionRow>> {
-    mysql
-        .fetch_optional(
-            format!(
-                "SELECT {REVISION_COLUMNS} FROM plugin_publication_revisions \
-                 WHERE plugin_publication_revisions.id = ? \
-                 AND plugin_publication_revisions.request_id = ? LIMIT 1"
-            ),
-            (revision_id, request_id),
-        )
-        .await
-}
-
-/// `_checks`: the revision's checks ordered by id.
-pub(super) async fn checks_for_revision<M: Mysql>(
-    mysql: &M,
-    revision_id: i64,
-) -> MysqlResult<Vec<CheckRow>> {
-    mysql
-        .fetch_all(
-            format!(
-                "SELECT {CHECK_COLUMNS} FROM plugin_publication_checks \
-                 WHERE plugin_publication_checks.revision_id = ? \
-                 ORDER BY plugin_publication_checks.id"
-            ),
-            (revision_id,),
-        )
-        .await
-}
-
 /// `db.query(User.id).filter(User.user_name.ilike(...))`.
 pub(super) async fn user_ids_like<M: Mysql>(mysql: &M, pattern: &str) -> MysqlResult<Vec<i64>> {
     let rows: Vec<UserIdRow> = mysql

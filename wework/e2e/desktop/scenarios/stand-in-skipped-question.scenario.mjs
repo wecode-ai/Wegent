@@ -1,3 +1,4 @@
+import { configureAssistantModel } from '../modules/stand-in-profile-navigation.mjs'
 import assert from 'node:assert/strict'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -47,7 +48,6 @@ export function createDesktopScenario({
       await mkdir(capabilities, { recursive: true })
       await writeFile(
         join(capabilities, 'model-catalog-overrides.json'),
-        // The account assistant saves no model, so its chat can start on a cloud model.
         JSON.stringify(
           [
             DEFAULT_MODEL_ID,
@@ -108,6 +108,7 @@ export function createDesktopScenario({
       await ensureExperimentalFeaturesEnabled(control)
       await openStoryPrimary(control)
 
+      await configureAssistantModel(control, { chat: CHAT, timeoutMs: uiTimeoutMs })
       await send(PROMPT)
       await awaitQuestion(0)
       await control.command(

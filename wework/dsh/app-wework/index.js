@@ -329,6 +329,7 @@ export function desktopWindowLabel(value) {
       label === 'popout-window' ||
       label === 'system-drag-panel' ||
       label === 'process-explorer' ||
+      label === 'isolated-surface' ||
       /^workspace-[a-zA-Z0-9_-]+$/.test(label))
     ? label
     : 'main'

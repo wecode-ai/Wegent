@@ -270,7 +270,7 @@ test('one Antigravity row switches billing directly and remembers the configured
   )
   const assistants = renderHook(() => [
     useStandInConversationModel(services, settings),
-    useStandInConversationModel(services, settings, true, undefined, sub.id),
+    useStandInConversationModel(services, settings, { boundProvider: sub.id }),
     useStandInConversationModel(services, { ...settings, executionDeviceId: 'remote' }),
   ])
   const assistantProviders = () =>

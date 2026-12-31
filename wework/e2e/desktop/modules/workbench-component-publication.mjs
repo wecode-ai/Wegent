@@ -69,7 +69,7 @@ import { syncBuiltinESMExports } from 'node:module'
 import { basename, dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 const input = JSON.parse(process.argv[2])
-const { waitForNativeFileHolder } = await import(pathToFileURL(input.holderHelper).href)
+const { waitForNativeHelper } = await import(pathToFileURL(input.holderHelper).href)
 const occupiedPublicationEntry = ${occupiedPublicationEntry.toString()}
 app.setPath('userData', join(input.root, 'electron'))
 const originalSymlink = fs.symlink
@@ -90,7 +90,7 @@ async function holdFile(file, releaseAfterMs = 0) {
   })
   // Publication workers can fail before anyone awaits the eventual close receipt.
   closed.catch(() => {})
-  await waitForNativeFileHolder(child)
+  await waitForNativeHelper(child, 'Native file holder', 'held', 10_000)
 }
 fs.symlink = async (source, target, type) => {
   const file = occupiedPublicationEntry(input.root, source, target)
@@ -151,7 +151,7 @@ try {
         root,
         resources,
         holder,
-        holderHelper: fileURLToPath(new URL('./native-file-holder.mjs', import.meta.url)),
+        holderHelper: fileURLToPath(new URL('./native-helper-ready.mjs', import.meta.url)),
       }),
     ],
     { env, timeout: 120000, maxBuffer: 1024 * 1024 }

@@ -1,12 +1,74 @@
 import { memo, type Ref } from 'react'
 import { CircleCheck, CircleMinus, X } from 'lucide-react'
+import {
+  CollapsiblePanel,
+  CollapsibleRoot,
+  CollapsibleTrigger,
+} from '@wegent/collaboration/controls/Collapsible'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Tooltip } from '@/components/ui/tooltip'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
 import { InteractionTime } from './InteractionTime'
-import { IssueWaitingTime } from './IssueWaitingTime'
+import { IssueWaitingTime, ProjectActionLabel } from './IssueWaitingTime'
 import type { PendingWorkRow } from './pendingWorkRows'
+
+const projectStores = ['local', 'backend'] as const
+
+export function PendingWorkErrors({
+  errors,
+  projectErrors,
+  hasRow,
+}: {
+  errors: Record<string, string>
+  projectErrors?: Record<string, string>
+  hasRow: (key: string) => boolean
+}) {
+  const { t } = useTranslation('common')
+  return (
+    <>
+      {Object.entries(errors).map(([key, error]) =>
+        hasRow(key) || projectStores.some(store => key === `issue:${store}`) ? null : (
+          <p key={key} role="alert" className="px-3 py-2 text-sm text-status-error">
+            {error}
+          </p>
+        )
+      )}
+      {projectStores.map(store => {
+        // Inbox, project list and live updates share one recovery action per source.
+        const inbox = errors[`issue:${store}`]
+        const list = projectErrors?.[store]
+        const live = projectErrors?.[`live:${store}`]
+        if (!inbox && !list && !live) return null
+        const details = new Set([inbox, list, live].filter(Boolean))
+        return (
+          <CollapsibleRoot key={store} className="px-3 py-2 text-sm text-status-error">
+            <CollapsibleTrigger
+              data-testid={`project-work-error-${store}`}
+              className="cursor-pointer"
+            >
+              <span
+                role="alert"
+                data-testid={live ? `project-work-error-live:${store}` : undefined}
+              >
+                {t(
+                  store === 'local'
+                    ? 'issueParticipation.local_load_failed'
+                    : 'issueParticipation.cloud_load_failed'
+                )}
+              </span>
+            </CollapsibleTrigger>
+            <CollapsiblePanel>
+              <p className="mt-2 whitespace-pre-wrap [overflow-wrap:anywhere]">
+                {Array.from(details).join('\n')}
+              </p>
+            </CollapsiblePanel>
+          </CollapsibleRoot>
+        )
+      })}
+    </>
+  )
+}
 
 export function HistoryStatus({ dismissed, label }: { dismissed?: boolean; label: string }) {
   const Icon = dismissed ? CircleMinus : CircleCheck
@@ -31,6 +93,7 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
   question,
   waitingSince,
   projectAction,
+  followUp,
   dismissed,
   historyLabel,
   draftLabel,
@@ -50,6 +113,7 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
   | 'question'
   | 'waitingSince'
   | 'projectAction'
+  | 'followUp'
   | 'dismissed'
 > & {
   ref?: Ref<HTMLButtonElement>
@@ -63,14 +127,17 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
   onSelect: (id: string) => void
   onDismiss: (id: string) => void
 }) {
-  const { t } = useTranslation('common')
   const history = historyLabel !== null
-  const questionFirst = projectAction || history || source === 'stand_in'
-  const heading = questionFirst ? question || title : title || question
-  const summary = questionFirst ? title : question
-  const showSummary = summary && summary !== heading
+  const heading = question || title
+  const showSummary = title && title !== heading
   return (
-    <div className="group relative">
+    <div
+      data-testid="interaction-list-row"
+      className={cn(
+        'group relative rounded-[10px]',
+        selected ? 'bg-[rgb(var(--color-sidebar-active))]' : 'hover:bg-sidebar-hover'
+      )}
+    >
       <ControlButton
         ref={ref}
         variant="unstyled"
@@ -84,8 +151,7 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
         aria-pressed={selected}
         className={cn(
           'flex min-h-12 w-full items-start rounded-[10px] px-2 py-1.5 text-left text-text-primary keyboard:focus-visible:ring-1 keyboard:focus-visible:ring-inset',
-          !history && 'pr-12 md:pr-9',
-          selected ? 'bg-[rgb(var(--color-sidebar-active))]' : 'hover:bg-sidebar-hover'
+          !history && 'pr-12 md:pr-9'
         )}
         onClick={() => onSelect(id)}
       >
@@ -94,12 +160,7 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
             <Tooltip label={heading} onlyWhenTruncated="not-full">
               <span
                 data-testid="interaction-list-title"
-                className={cn(
-                  'min-w-0 text-base leading-5',
-                  source === 'stand_in' && !history
-                    ? 'line-clamp-2 [overflow-wrap:anywhere]'
-                    : 'truncate'
-                )}
+                className="min-w-0 truncate text-base leading-5"
               >
                 {heading}
               </span>
@@ -124,9 +185,9 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
               )}
               {history && showSummary && <span aria-hidden="true">·</span>}
               {showSummary && (
-                <Tooltip label={summary} onlyWhenTruncated="not-full">
+                <Tooltip label={title} onlyWhenTruncated="not-full">
                   <span data-testid="interaction-list-summary" className="min-w-0 truncate">
-                    {summary}
+                    {title}
                   </span>
                 </Tooltip>
               )}
@@ -135,9 +196,14 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
           {!history && source === 'project' && (projectAction || waitingSince) && (
             <span className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs">
               {projectAction && (
-                <span className="font-medium">{t(`interactions.project_${projectAction}`)}</span>
+                <span className="font-medium">
+                  <ProjectActionLabel
+                    action={followUp?.kind ?? projectAction}
+                    since={followUp?.since}
+                  />
+                </span>
               )}
-              {waitingSince && <IssueWaitingTime since={waitingSince} />}
+              {!followUp && waitingSince && <IssueWaitingTime since={waitingSince} />}
             </span>
           )}
         </span>
@@ -149,7 +215,7 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
           data-testid="interaction-dismiss"
           aria-label={dismissLabel}
           disabled={dismissDisabled}
-          className="absolute right-0.5 top-0.5 flex h-11 w-11 items-center justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary disabled:opacity-50 md:h-7 md:w-7 md:opacity-0 md:group-hover:opacity-100 md:group-has-[:focus-visible]:opacity-100 keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus"
+          className="absolute right-0.5 top-0.5 flex h-11 w-11 items-center justify-center rounded-md text-text-secondary hover:bg-text-primary/10 hover:text-text-primary disabled:opacity-50 md:h-7 md:w-7 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 [@media(hover:none)]:opacity-100 keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus"
           onClick={() => onDismiss(id)}
         >
           <X className="h-4 w-4" aria-hidden="true" />

@@ -11,6 +11,7 @@ use super::{
     FastApiError, StatusCode, Submission, db_error, invalid, notify, owned, release, storage_error,
     validate,
 };
+use crate::plugin_release_publish::personal::validate_name;
 use crate::plugin_release_publish::{UploadInfo as Package, analyze_package, scan_report};
 use crate::{
     CatalogState,
@@ -247,19 +248,6 @@ fn promote(version: &str, previous: &str, next_id: i64, old_id: i64) -> bool {
         (Ok(next), Ok(old)) => next > old,
         _ => next_id >= old_id,
     }
-}
-
-fn validate_name(name: &str, slug: &str) -> Result<(), FastApiError> {
-    if matches!(name, "." | "..") || name.contains(['/', '\\', ':', '\0']) {
-        return Err(invalid(
-            "Personal plugin manifest name must be a safe path component",
-        ));
-    }
-    let pattern = regex::Regex::new("[^a-z0-9._-]+").expect("slug pattern");
-    if pattern.replace_all(&name.to_lowercase(), "-") != slug {
-        return Err(invalid("Personal plugin slug must match the manifest name"));
-    }
-    Ok(())
 }
 
 async fn reject(

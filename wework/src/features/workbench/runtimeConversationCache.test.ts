@@ -21,6 +21,7 @@ import {
   getRuntimeConversationMetadata,
   getRuntimeConversationMessages,
   getRuntimeConversationMessagesForLogicalAddress,
+  getRuntimeConversationSnapshot,
   getRuntimeConversationQueuedMessages,
   getRuntimeConversationQueuePaused,
   getRuntimeConversationTurns,
@@ -149,7 +150,9 @@ describe('runtimeConversationCache', () => {
   test('reuses the projection while the canonical turns are unchanged', () => {
     startAssistant('turn-1')
 
+    const snapshot = getRuntimeConversationSnapshot(address)
     const projected = getRuntimeConversationMessages(address)
+    expect(snapshot.messages).toBe(projected)
     expect(getRuntimeConversationMessages(address)).toBe(projected)
 
     applyRuntimeConversationAction(address, {
@@ -159,10 +162,12 @@ describe('runtimeConversationCache', () => {
       updates: { status: 'done' },
     })
     expect(getRuntimeConversationMessages(address)).toBe(projected)
+    expect(getRuntimeConversationSnapshot(address)).toBe(snapshot)
 
     appendChunk('turn-1', 'assistant-1', 'next')
 
     const updated = getRuntimeConversationMessages(address)
+    expect(getRuntimeConversationSnapshot(address).messages).toBe(updated)
     expect(updated).not.toBe(projected)
     expect(getRuntimeConversationMessages(address)).toBe(updated)
   })
@@ -569,6 +574,30 @@ describe('runtimeConversationCache', () => {
     vi.advanceTimersByTime(5 * 60 * 1000)
     expect(getRuntimeConversationCacheStats().messageEntries).toBe(0)
     vi.useRealTimers()
+  })
+
+  test('preserves a paused queue across idle transcript eviction until explicit removal', () => {
+    vi.useFakeTimers()
+    try {
+      startAssistant('turn-1')
+      finishAssistant('turn-1')
+      cacheRuntimeConversationQueuePaused(address, true)
+      const stopSummary = subscribeRuntimeConversation(address, () => undefined, {
+        retainWhileSubscribed: false,
+      })
+
+      vi.advanceTimersByTime(4 * 60 * 1000)
+      expect(getRuntimeConversationTurns(address)).toHaveLength(1)
+      stopSummary()
+      vi.advanceTimersByTime(60 * 1000)
+
+      expect(getRuntimeConversationTurns(address)).toEqual([])
+      expect(getRuntimeConversationQueuePaused(address)).toBe(true)
+      evictRuntimeConversation(address)
+      expect(getRuntimeConversationQueuePaused(address)).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   test('expires a terminal conversation observed only by a board summary', () => {

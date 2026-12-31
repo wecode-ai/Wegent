@@ -99,6 +99,8 @@ impl LocalModelProxyRegistry {
         if route.active_references != 0 {
             return (false, route.active_references);
         }
+        // Never keep member credentials or tool results in an idle leader route.
+        route.member_routes = Default::default();
         // A signed execution route ends with its last native user. In particular
         // an idle parent must never lend a completed turn to a prediction fork.
         if route.retired || route.scoped() {

@@ -798,7 +798,12 @@ export function StandInOverviewPage({
     ]
       .filter(Boolean)
       .join(' · ') || null
-  const savedRole = roleId ? saved?.roles.find(item => item.id === roleId) : undefined
+  const savedRoles = useMemo(
+    () => new Map(saved?.roles.map((role, index) => [role.id, { role, index }])),
+    [saved?.roles]
+  )
+  const savedEntry = roleId ? savedRoles.get(roleId) : undefined
+  const savedRole = savedEntry?.role
   const shortcuts: StandInSettingsShortcut[] = []
   if (api && saved) {
     shortcuts.push({
@@ -822,10 +827,10 @@ export function StandInOverviewPage({
             deviceId={reportDeviceId}
             roleId={roleId}
             identityName={
-              savedRole
+              savedEntry
                 ? standInRoleName(
-                    savedRole,
-                    saved.roles.indexOf(savedRole),
+                    savedEntry.role,
+                    savedEntry.index,
                     t('standIn.personal.unnamed_assistant')
                   )
                 : t('standIn.personal.default_role')
@@ -1440,12 +1445,18 @@ export function StandInOverviewPage({
                 }
                 definition={activeConversationScope ? undefined : conversationDefinition}
                 shellType={conversationDefinition?.bot.spec?.shellRef?.name}
+                onConfigureModel={trigger =>
+                  leavePanel(() => {
+                    setOpenDetailsScope(null)
+                    setCalendarRequest(0)
+                    setRoleId(activeConversationRole)
+                    openProfile(activeConversationRole ? 'role' : 'primary', trigger)
+                  })
+                }
                 settings={
-                  activeConversationDevice !== deviceId
-                    ? undefined
-                    : activeConversationRole
-                      ? saved?.roles.find(role => role.id === activeConversationRole)
-                      : saved?.primary
+                  activeConversationRole
+                    ? savedRoles.get(activeConversationRole)?.role
+                    : saved?.primary
                 }
                 services={props.services}
                 onOpenTask={onOpenTask}
@@ -1801,7 +1812,7 @@ export function StandInOverviewPage({
                       setProfile(null)
                     }}
                     onCancel={() => setProfile(null)}
-                    onScopeSaved={() => reload()}
+                    onNestedSaved={reload}
                     onSaved={value => {
                       if (profile === 'create') setChooser(undefined)
                       if (value.executionDeviceId && value.executionDeviceId !== deviceId) {

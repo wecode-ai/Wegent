@@ -10,6 +10,7 @@ import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import {
   beginRuntimeGoalSnapshot,
   getRuntimeConversationMessages,
+  getRuntimeConversationSnapshot,
   getRuntimeConversationTurns,
   isRuntimeGoalSnapshotCurrent,
   runtimeConversationSnapshotSettlesLatestTurn,
@@ -17,7 +18,7 @@ import {
 
 import { committedRuntimeTranscriptSource } from '@/features/workbench/runtimeConversationCacheStore'
 import type { PaneCommandContext } from './workbenchPaneCommandContext'
-import { emptyTranscriptPage, type PaneTranscriptState } from './workbenchPaneSessionState'
+import { EMPTY_TRANSCRIPT_PAGE, type PaneTranscriptState } from './workbenchPaneSessionState'
 import {
   runtimeTaskLoadAddressKey,
   runtimeTranscriptHasMoreBefore,
@@ -113,22 +114,18 @@ export function hydrateRuntimePaneTranscript(
   context.live.loadedRuntimeTranscript = null
   let cancelNavigationLoad = () => {}
   signal.addEventListener('abort', () => cancelNavigationLoad(), { once: true })
-  const cachedSeededMessages = getRuntimeConversationMessages(address)
-  const seededMessages =
-    context.live.displayedTranscriptIdentity === runtimeTaskLoadTarget.identityKey
-      ? context.live.messages.length > 0
-        ? context.live.messages
-        : cachedSeededMessages
-      : cachedSeededMessages
+  // Mark the opened conversation as recently used while the read is in flight.
+  const seededMessages = getRuntimeConversationMessages(address)
+  const seededCount = seededMessages.length
   context.live.displayedTranscriptIdentity = runtimeTaskLoadTarget.identityKey
-  debugRuntimePaneMessageFlow('transcript-load-start', {
+  debugRuntimePaneMessageFlow('transcript-load-start', () => ({
     address: runtimeAddressDebug(address),
     key: loadKey,
-    seededCount: seededMessages.length,
+    seededCount,
     seededMessages: summarizeWorkbenchMessages(seededMessages),
-  })
+  }))
   publishTranscript({
-    ...emptyTranscriptPage(),
+    ...EMPTY_TRANSCRIPT_PAGE,
     transcriptLoadingKey: loadKey,
     transcriptError: null,
     transcriptLoadingMoreBeforeKey: null,
@@ -155,7 +152,6 @@ export function hydrateRuntimePaneTranscript(
           !runtimeConversationSnapshotSettlesLatestTurn(address, transcript.turns)
         lifecycleStore.syncTranscript(address, transcript, { preserveActiveTurn })
         if (signal.aborted || !isTranscriptScopeCurrent()) return
-        const nextMessages = getRuntimeConversationMessages(address)
         const hasMoreBefore = runtimeTranscriptHasMoreBefore(transcript)
         // Reuse a complete read when the inventory catches up with its confirmed thread.
         // Partial pages still need a fresh cursor and navigation scope on address changes.
@@ -175,15 +171,26 @@ export function hydrateRuntimePaneTranscript(
           transcriptHasMoreBefore: hasMoreBefore,
           transcriptBeforeCursor: transcript.beforeCursor ?? null,
           loadedTranscriptRanges: transcriptRangeFromPage(transcript),
-          turnNavigation: transcript.turnNavigation ?? [],
+          turnNavigation: transcript.turnNavigation?.length
+            ? transcript.turnNavigation
+            : EMPTY_TRANSCRIPT_PAGE.turnNavigation,
         })
-        debugRuntimePaneMessageFlow('transcript-load-resolved', {
-          address: runtimeAddressDebug(address),
-          key: loadKey,
-          transcriptCount: transcript.messages.length,
-          seededCount: seededMessages.length,
-          resetSource: transcript.messages.length > 0 ? 'transcript' : 'seed',
-          nextMessages: summarizeWorkbenchMessages(nextMessages),
+        debugRuntimePaneMessageFlow('transcript-load-resolved', () => {
+          const nextMessages = getRuntimeConversationSnapshot(address).messages
+          return {
+            address: runtimeAddressDebug(address),
+            key: loadKey,
+            transcriptCount: transcript.messages.length,
+            seededCount,
+            resetSource: transcript.messages.length > 0 ? 'transcript' : 'seed',
+            nextCount: nextMessages.length,
+            hasThread: Boolean(transcript.threadId),
+            runtimeMatches: transcript.runtime === address.runtime,
+            partial: hasMoreBefore || Boolean(transcript.hasMoreAfter),
+            historyUnavailable: Boolean(transcript.historyUnavailable),
+            committed: source?.deref() === transcript,
+            nextMessages: summarizeWorkbenchMessages(nextMessages),
+          }
         })
         if (
           findRuntimeProvider(transcript.runtime)?.conversationPolicy
@@ -204,7 +211,7 @@ export function hydrateRuntimePaneTranscript(
         if (error instanceof SupersededConversationRead) return clearLoading()
         context.live.loadedRuntimeTranscript = null
         publishTranscript({
-          ...emptyTranscriptPage(),
+          ...EMPTY_TRANSCRIPT_PAGE,
           transcriptLoadingKey: null,
           transcriptError: error,
         })
@@ -216,10 +223,10 @@ export function hydrateRuntimePaneTranscript(
       }
     })
     .finally(() => {
-      debugRuntimePaneMessageFlow('transcript-load-settled', {
+      debugRuntimePaneMessageFlow('transcript-load-settled', () => ({
         key: loadKey,
         cancelled: signal.aborted,
         activeKey: context.live.runtimeTaskLoadTarget?.key,
-      })
+      }))
     })
 }

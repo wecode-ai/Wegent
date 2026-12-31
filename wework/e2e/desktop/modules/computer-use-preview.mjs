@@ -21,12 +21,17 @@ async function call(record, name, args, signal = AbortSignal.timeout(10_000)) {
 }
 
 /** Use the isolated workbench, never another desktop application, as the test subject. */
-export async function verifyComputerUseAppAccess(control, record, timeoutMs) {
+export async function workbenchWindow(control, record) {
+  const target = JSON.parse(await control.command('computerUsePanel', 'body', { value: 'target' }))
+  assert.equal(target.pid, record.pid, 'The panel target must belong to this isolated host')
+  assert.ok(Number.isSafeInteger(target.window_id) && target.window_id > 0)
+  return target
+}
+
+export async function verifyComputerUseAppAccess(control, record, timeoutMs, target) {
   await control.command('focusMainWindow', 'body')
   const panel = async value =>
     JSON.parse(await control.command('computerUsePanel', 'body', { value }))
-  const target = await panel('target')
-  assert.equal(target.pid, record.pid)
   const observe = signal =>
     call(record, 'verify_state', { ...target, expect: [{ window: { exists: true } }] }, signal)
   const assertObserved = result => {
@@ -230,8 +235,7 @@ export async function verifyComputerUsePreview(control, record, timeoutMs, platf
     return
   }
   await control.command('focusMainWindow', 'body')
-  const target = JSON.parse(await control.command('computerUsePanel', 'body', { value: 'target' }))
-  assert.equal(target.pid, record.pid, 'The panel target must belong to this isolated host')
+  const target = await workbenchWindow(control, record)
   const denied = await call(record, 'bring_to_front', target)
   assert.equal(denied.ok, false)
   assert.match(denied.error, /background/i)

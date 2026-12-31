@@ -11,7 +11,8 @@ const IDLE = {
   error: undefined,
 }
 export const getIdleResourceSnapshot = () => IDLE
-export const subscribeIdleResource = () => () => {}
+const releaseIdleResource = () => {}
+export const subscribeIdleResource = () => releaseIdleResource
 
 /** One request identity owns its snapshot; detached or superseded requests cannot publish.
  * A release callback makes successful values exclusive to active subscribers, without caching after detach.

@@ -216,9 +216,7 @@ function BinaryPreview({ state }: { state: PreviewState }) {
   const host = useRef<HTMLDivElement>(null)
   const [file, setFile] = useState<File | null>(null)
   const [ready, setReady] = useState(false)
-  const [source, setSource] = useState<{ file: File; text: string; truncated: boolean } | null>(
-    null
-  )
+  const [source, setSource] = useState<{ file: File; text: string } | null>(null)
   const initial = useRef(state.initialPosition)
   const reportReady = useCallback(() => setReady(true), [])
   const options = useMemo(
@@ -285,10 +283,7 @@ function BinaryPreview({ state }: { state: PreviewState }) {
 
   if (state.mode === 'source' && canPreviewSource(state))
     return source?.file === file ? (
-      <>
-        <TextPreview state={{ ...state, kind: 'text', text: source.text }} modeState={state} />
-        {source.truncated ? <div className="truncated">文件较大，当前显示部分内容</div> : null}
-      </>
+      <TextPreview state={{ ...state, kind: 'text', text: source.text }} modeState={state} />
     ) : (
       <p className="empty">正在加载源码…</p>
     )
@@ -341,6 +336,30 @@ function BinaryPreview({ state }: { state: PreviewState }) {
   )
 }
 
+function FileTextPreview({ state }: { state: PreviewState }) {
+  const [text, setText] = useState<string>()
+  useEffect(() => {
+    const controller = new AbortController()
+    void fetch(state.url, { signal: controller.signal })
+      .then(response => {
+        if (!response.ok) throw new Error(`文件读取失败 (${response.status})`)
+        return readSourcePreview(response)
+      })
+      .then(result => {
+        if (!controller.signal.aborted) setText(result.text)
+      })
+      .catch(error => {
+        if (!controller.signal.aborted) reportError(error)
+      })
+    return () => controller.abort()
+  }, [state.url])
+  return text === undefined ? (
+    <p className="empty">正在加载文件…</p>
+  ) : (
+    <BoundedPreview state={{ ...state, text }} />
+  )
+}
+
 function Preview({ state }: { state: PreviewState }) {
   const resources = useMemo(
     () => createPreviewResourceBridge(bridgeToken, post, window),
@@ -378,7 +397,6 @@ function Preview({ state }: { state: PreviewState }) {
         ) : (
           <TextPreview key={`${state.url}:${state.mode}`} state={state} />
         )}
-        {state.truncated ? <div className="truncated">文件较大，当前显示部分内容</div> : null}
       </WorkerPoolContextProvider>
     </MarkdownServicesProvider>
   )
@@ -388,18 +406,32 @@ function App() {
   const [state, setState] = useState<PreviewState | null>(null)
   useEffect(() => {
     const update = (event: Event) => {
-      const detail = (event as CustomEvent<{ token: string; state: PreviewState }>).detail
-      if (bridgeToken && detail?.token === bridgeToken) setState(detail.state)
+      const detail = (
+        event as CustomEvent<{ token: string; reuseText?: boolean; state: PreviewState }>
+      ).detail
+      if (bridgeToken && detail?.token === bridgeToken)
+        setState(previous =>
+          detail.reuseText ? { ...detail.state, text: previous?.text } : detail.state
+        )
     }
     window.addEventListener('wework-preview', update)
     post({ type: 'ready' })
     return () => window.removeEventListener('wework-preview', update)
   }, [])
-  return state ? (
+  if (!state) return null
+  return state.kind === 'text' && state.text === undefined ? (
+    <FileTextPreview key={state.url} state={state} />
+  ) : (
+    <BoundedPreview state={state} />
+  )
+}
+
+function BoundedPreview({ state }: { state: PreviewState }) {
+  return (
     <PreviewBoundary key={`${state.url}:${state.mode}`}>
       <Preview state={state} />
     </PreviewBoundary>
-  ) : null
+  )
 }
 
 document.addEventListener(

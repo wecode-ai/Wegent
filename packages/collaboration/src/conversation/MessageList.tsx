@@ -10,7 +10,7 @@ import {
 } from '@wegent/chat-core/runtime-conversation-turns'
 import { indexMessageRows, rowAt, sameGeometry } from './messageRowIndex'
 import { lastUserMessageIndex } from './conversationScrollGeometry'
-import { MainComposerActionContext } from './mainComposerAction'
+import { composerActionFor, MainComposerActionContext } from './mainComposerAction'
 import { findMessageIndex, messageScrollState, visibleMessageHistory } from './messageHistory'
 import {
   Fragment,
@@ -62,7 +62,6 @@ import { ConversationMeasurements } from './conversationMeasurements'
 import { useMessageRowMeasure, useMessageRowMeasurements } from './useMessageRowMeasurements'
 import {
   createMarkdownWindowingScope,
-  useMarkdownWindowingViewport,
   MarkdownWindowingContext,
   MarkdownWindowingDisabledContext,
 } from '../markdown/MarkdownWindowingScope'
@@ -226,7 +225,6 @@ export const MessageList = memo(function MessageList({
 }: MessageListProps) {
   recordComponentRenderDiagnostic('message-list')
   const mainComposer = useContext(MainComposerActionContext)
-  const onAddSelectionToConversation = mainComposer?.append ?? addSelection
   const listRef = useRef<HTMLDivElement>(null)
   // Register business font-cache invalidation before the native typography observer mounts.
   const fontEpoch = getMessageFontMetricsRevision()
@@ -466,11 +464,11 @@ export const MessageList = memo(function MessageList({
     viewportPort,
     onNativeScrollRange,
   ])
-  useMarkdownWindowingViewport(markdownWindowingState.scope)
 
   const hasSelectionActions = Boolean(
     onShareSelectionAsIssue ||
-    onAddSelectionToConversation ||
+    mainComposer ||
+    addSelection ||
     onAskSelectionInSidebar ||
     onFillSelectionToAnswer
   )
@@ -575,40 +573,45 @@ export const MessageList = memo(function MessageList({
     >
       {observeSelection && (
         <MessageSelectionOverlay state={selectionState} conversationKey={conversationKey}>
-          {(textSelection, applySelectionAction) => (
-            <SelectionActionsPopover
-              addButtonLabel={mainComposer?.label}
-              selectedText={textSelection.text}
-              position={{ left: textSelection.left, top: textSelection.top }}
-              onShareAsIssue={
-                onShareSelectionAsIssue && textSelection.content !== undefined
-                  ? () =>
-                      applySelectionAction(text =>
-                        onShareSelectionAsIssue(text, {
-                          ...textSelection,
-                          messages,
-                          turns,
-                        })
-                      )
-                  : undefined
-              }
-              onAddToConversation={
-                onAddSelectionToConversation
-                  ? () => applySelectionAction(onAddSelectionToConversation, Boolean(mainComposer))
-                  : undefined
-              }
-              onAskInSidebar={
-                onAskSelectionInSidebar
-                  ? () => applySelectionAction(onAskSelectionInSidebar)
-                  : undefined
-              }
-              onFillAnswer={
-                onFillSelectionToAnswer
-                  ? () => applySelectionAction(onFillSelectionToAnswer)
-                  : undefined
-              }
-            />
-          )}
+          {(textSelection, applySelectionAction) => {
+            const insert = mainComposer
+              ? composerActionFor(mainComposer, textSelection.author, 'text')
+              : addSelection
+            return (
+              <SelectionActionsPopover
+                addButtonLabel={
+                  mainComposer?.kind === 'quote' ? mainComposer.selectionLabel : mainComposer?.label
+                }
+                selectedText={textSelection.text}
+                position={{ left: textSelection.left, top: textSelection.top }}
+                onShareAsIssue={
+                  onShareSelectionAsIssue && textSelection.content !== undefined
+                    ? () =>
+                        applySelectionAction(text =>
+                          onShareSelectionAsIssue(text, {
+                            ...textSelection,
+                            messages,
+                            turns,
+                          })
+                        )
+                    : undefined
+                }
+                onAddToConversation={
+                  insert ? () => applySelectionAction(insert, Boolean(mainComposer)) : undefined
+                }
+                onAskInSidebar={
+                  onAskSelectionInSidebar
+                    ? () => applySelectionAction(onAskSelectionInSidebar)
+                    : undefined
+                }
+                onFillAnswer={
+                  onFillSelectionToAnswer
+                    ? () => applySelectionAction(onFillSelectionToAnswer)
+                    : undefined
+                }
+              />
+            )
+          }}
         </MessageSelectionOverlay>
       )}
       {(virtualMessages
@@ -651,6 +654,8 @@ export const MessageList = memo(function MessageList({
         const isHistoricalTurn = Boolean(
           message.turnId && latestNativeTurnId && message.turnId !== latestNativeTurnId
         )
+        const isActiveTurn =
+          message.role === 'assistant' && message.status === 'streaming' && !isHistoricalTurn
         const article = (
           <article
             className={cn(
@@ -667,7 +672,11 @@ export const MessageList = memo(function MessageList({
                 ? animatedUserMessage.ref
                 : undefined
             }
+            data-live-reply={
+              isActiveTurn && index === streamingVirtualMessageIndex ? '' : undefined
+            }
             data-message-id={message.id}
+            data-message-role={message.role}
             data-testid={`message-${message.role}`}
           >
             <MessageListMessage
@@ -679,9 +688,7 @@ export const MessageList = memo(function MessageList({
               }
               forceExpanded={searchMessageId === message.id}
               // Waiting for the next assistant must not keep a completed turn's process open.
-              isActiveTurn={
-                message.role === 'assistant' && message.status === 'streaming' && !isHistoricalTurn
-              }
+              isActiveTurn={isActiveTurn}
               isHistoricalTurn={isHistoricalTurn}
               userMessageServices={userMessageServices}
               renderVisualization={renderVisualization}

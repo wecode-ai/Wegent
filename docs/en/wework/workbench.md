@@ -45,7 +45,7 @@ Process attribution and collection have the following limits:
 
 Expand the desktop sidebar. Pending work appears beside the sidebar toggle in the window bar. The row below shows **WeWork** and **Workbenches** on the left, with a magnifying glass and **…** (More tools) on the right. These buttons stay in place across all four views. Click the magnifying glass to search conversations in **Task**, **Assistants** or **Pending**, or to find issues in **Collaboration**.
 
-The tabs below the title are **Task**, **Assistants**, **Collaboration** and **Pending**. An underline marks the current view. Gray badges count unread tasks, unread assistant messages, issues assigned to you and pending items. A badge appears only when its count is greater than zero. Switching views restores the last page you selected in each view without adding a top tab.
+The tabs below the title are **Task**, **Assistants**, **Collaboration** and **Pending**. An underline marks the current view. Narrow sidebars replace labels with icons. Gray badges count unread tasks, unread assistant messages, issues assigned to you and pending items. Only positive counts appear, capped at **99+**. Switching views restores the last page you selected in each view without adding a top tab.
 
 **Task** counts each unread task once. A collapsed project shows its own unread count. Click the arrow next to **New task** and choose **Filter by priority** to find unread tasks, including those in collapsed projects or behind **Show more**. Opening an unread task reduces the count. Hidden projects and filtered-out offline tasks are excluded.
 
@@ -83,9 +83,9 @@ On Windows and Linux, the mobile layout places workspace tabs below the window a
 
 To keep the current page open separately in **Task**, **Assistants** or **Collaboration**, choose **More tools → Open in new tab**. Select the new tab above the right pane to return to that page. Select **Main window** to return to the main views.
 
-Select **Workbenches** at the upper left to [open or manage custom workbenches on this computer](./plugins-and-skills.md#smart-apps). When the sidebar is collapsed, the button moves beside the sidebar toggle.
+Select **Workbenches** at the upper left to [open or manage custom workbenches on this computer](./plugins-and-skills.md#smart-apps). Choosing an open workbench returns you to its existing tab. When the sidebar is collapsed, the button moves beside the sidebar toggle.
 
-To open another page, click **+** (Open new tab) in the top bar. Choose **Task**, **Collaboration**, **Wegent**, **Needs your input** or an available tool or extension page. In a detached window, use **+** to open a local workbench as well.
+Click **+** (Open new tab) in the top bar to choose **Task**, **Collaboration**, **Wegent**, **Needs your input**, or an available tool or extension page. In both the main window and detached windows, you can also choose a local workbench from the **+** menu. Select the same workbench again to [open its home page in a new tab](./plugins-and-skills.md#smart-app-tabs).
 
 With only the main workspace open, the right pane shows the current title. Opening an additional page shows the **Main window** tab and the additional page in that same row, alongside the page actions. Tabs fit their labels. The tab strip starts in the same place when you switch tabs or collapse the sidebar. Select a tab to switch pages or click **×** to close an unpinned tab. Closing the last extra tab restores the title. A pin marks a fixed tab.
 
@@ -225,7 +225,11 @@ Click the strip to open that item's conversation or issue in **Pending**. Hover 
 
 Select **Pending** from your workspace in the main desktop window to open the first item. In wide windows, task questions, project issues, stand-in questions and approvals open in a popover beside the list. Your workspace and its title stay visible on the right, and the same tab stays selected in the top bar. The same applies to **Handled** records. Select **Context** or **View issue** to expand the content in the popover.
 
-In **Pending → Projects**, each ordinary issue tells you whether to review a result, reply to a discussion or follow up. For **Review the result**, check the work and select **Confirm complete** at the top of the issue if satisfied. Request changes in the discussion if needed. **Completed** on an execution only means that run finished.
+In **Pending → Projects**, each ordinary issue tells you whether to review a result, reply to a discussion or follow up. For **Review the result**, check the work and select **Confirm complete** at the bottom of the issue if satisfied. Request changes in the discussion if needed. **Completed** on an execution only means that run finished.
+
+When you open a question that requires an answer in the issue, the view scrolls to the original message. If there is enough room, the answer card appears alongside the message in the same view. In a short window, scroll up to review all the options before submitting.
+
+An issue you created may need your attention even if it is not assigned to you. If you see **AI has been idle for** followed by a duration, check the latest result and decide whether to add instructions in the discussion. The duration starts when the last AI run ended.
 
 To go to the source, select **View conversation** on a question card to return to a task or private chat with your assistant, or **View discussion** to open the issue thread. On other cards, select **Open in original view** (↗). If you only see **Context**, expand it first, then select ↗ beside the heading.
 

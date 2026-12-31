@@ -240,7 +240,13 @@ fn project_file(
             .strip_prefix(root)
             .expect("validated package file")
             .to_owned();
-        let mut config: Value = serde_json::from_slice(&fs::read(file)?)?;
+        // The manifest can supply an arbitrary path. Only report the document type.
+        let mut config: Value = serde_json::from_slice(&fs::read(file)?).map_err(|source| {
+            CapabilitySyncError::MetadataJson {
+                document: "MCP configuration",
+                source,
+            }
+        })?;
         let changed = if let Some(key) = mcp_wrapper(&config) {
             update_config(&mut config[key], root, python, require_source_files)?
         } else {

@@ -5,6 +5,7 @@ import { EMPTY_ISSUE_KEYS, issueKey, type ProjectIssueKeys } from './projectIssu
 import {
   hasPendingIssueInput,
   issueAwaitsUser,
+  issueCreatorFollowUp,
   issueWaitingSince,
   pendingIssueHumanRequests,
 } from '@wegent/collaboration'
@@ -18,6 +19,7 @@ import {
 } from './pendingProjectIssuesStore'
 
 export type PendingProjectIssueWithAge = PendingProjectIssue & {
+  followUp?: ReturnType<typeof issueCreatorFollowUp>
   waitingSince: string | null
   timestamp: number
 }
@@ -106,6 +108,7 @@ export function usePendingProjectIssues(
       const waitingSince = issueWaitingSince(row.item, row.userId)
       rows.push({
         ...row,
+        followUp: issueCreatorFollowUp(row.item),
         waitingSince,
         timestamp: Date.parse(waitingSince ?? row.item.updated_at) || 0,
       })

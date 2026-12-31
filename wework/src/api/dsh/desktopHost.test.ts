@@ -220,10 +220,10 @@ describe('desktop host events', () => {
     gates.armRuntimeTransportGate({
       id: 'handoff',
       kind: 'response',
-      name: 'smartApps.storeAdditionalProxyTokens',
+      name: 'smartApps.start',
       where: [{ path: 'params.installationId', equals: 'app-1' }],
     })
-    const result = { stored: true }
+    const result = { state: 'running' }
     const response = {
       ok: true,
       status: 200,
@@ -233,9 +233,9 @@ describe('desktop host events', () => {
     vi.stubGlobal('fetch', fetchMock)
     const { invokeDesktopHost } = await import('./desktopHost')
     let delivered = false
-    const pending = invokeDesktopHost('smartApps.storeAdditionalProxyTokens', {
+    const pending = invokeDesktopHost('smartApps.start', {
       installationId: 'app-1',
-      tokens: ['test-token'],
+      additionalProxyTokens: ['test-token'],
     }).then(value => {
       delivered = true
       return value
@@ -251,6 +251,90 @@ describe('desktop host events', () => {
       gates.resetRuntimeTransportGates()
       await pending
     }
+  })
+
+  test('recovers a lost Smart app launch response only for the original attempt', async () => {
+    vi.stubEnv('VITE_WEWORK_E2E', 'true')
+    const gates = await import('@/e2e/runtime-transport-gates')
+    const { harnessAppsApi, UnconfirmedSmartAppStart } = await import('@/api/local/harnessApps')
+    const running = { id: 'canvas', state: 'running', webUrl: 'https://example.test/' }
+    let startId: string | undefined
+    let confirmed = true
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof globalThis.fetch>(async (_, init) => {
+        const { capability, params } = JSON.parse(String(init?.body))
+        if (capability === 'smartApps.start') {
+          startId = params.startupId
+          return Response.json({ ok: true, result: running })
+        }
+        if (
+          capability === 'smartApps.startResult' &&
+          startId &&
+          params.startupId === startId &&
+          params.installationId === running.id &&
+          confirmed
+        )
+          return Response.json({ ok: true, result: running })
+        throw new Error('Unknown launch')
+      })
+    )
+    try {
+      for (confirmed of [true, false]) {
+        gates.armRuntimeTransportGate({
+          id: 'lost-start',
+          kind: 'response',
+          name: 'smartApps.start',
+          drop: true,
+        })
+        const attempt = harnessAppsApi.start({ installationId: running.id })
+        if (confirmed) await expect(attempt).resolves.toEqual(running)
+        else await expect(attempt).rejects.toBeInstanceOf(UnconfirmedSmartAppStart)
+        expect(gates.readRuntimeTransportGate('lost-start')).toMatchObject({ dropped: true })
+        gates.resetRuntimeTransportGates()
+      }
+    } finally {
+      gates.resetRuntimeTransportGates()
+    }
+  })
+
+  test('reconciles a timed-out Smart app start before releasing its routes', async () => {
+    const { harnessAppsApi, hostOwnsStartRoutes } = await import('@/api/local/harnessApps')
+    const running = { id: 'canvas', state: 'running', webUrl: 'https://example.test/' }
+    const fail = (code: string, status: number) =>
+      Response.json({ ok: false, error: { code, message: code } }, { status })
+    const request = vi.fn<typeof globalThis.fetch>()
+    vi.stubGlobal('fetch', request)
+    const start = () => harnessAppsApi.start({ installationId: running.id })
+
+    request.mockResolvedValueOnce(fail('body_timeout', 408))
+    await expect(start().catch(hostOwnsStartRoutes)).resolves.toBe(false)
+    request.mockResolvedValueOnce(fail('smart_app_start_failed', 500))
+    await expect(start().catch(hostOwnsStartRoutes)).resolves.toBe(true)
+    expect(request).toHaveBeenCalledTimes(2)
+
+    request
+      .mockClear()
+      .mockResolvedValueOnce(fail('host_timeout', 504))
+      .mockResolvedValueOnce(Response.json({ ok: true, result: running }))
+    await expect(start()).resolves.toEqual(running)
+    const [sent, lookup] = request.mock.calls.map(([, init]) => JSON.parse(String(init?.body)))
+    expect(sent.capability).toBe('smartApps.start')
+    expect(sent.params.startupId).toBeTruthy()
+    expect(lookup).toEqual({
+      capability: 'smartApps.startResult',
+      params: { installationId: running.id, startupId: sent.params.startupId },
+    })
+
+    request
+      .mockResolvedValueOnce(fail('host_timeout', 504))
+      .mockResolvedValueOnce(Response.json({ ok: true, result: null }))
+    await expect(start().catch(hostOwnsStartRoutes)).resolves.toBe(false)
+    request
+      .mockResolvedValueOnce(fail('host_timeout', 504))
+      .mockResolvedValueOnce(fail('host_timeout', 504))
+    await expect(start().catch(hostOwnsStartRoutes)).resolves.toBe(true)
+    expect(request).toHaveBeenCalledTimes(6)
   })
 
   test('E2E can drop a completed real host response as a transport failure', async () => {
@@ -330,6 +414,149 @@ describe('desktop host events', () => {
     expect(sockets[1].closed).toBe(true)
     await vi.advanceTimersByTimeAsync(10_000)
     expect(sockets).toHaveLength(2)
+  })
+
+  test('a fresh isolated guest primes a side-effect-free baseline before connecting and never replays history', async () => {
+    vi.useFakeTimers()
+    const runtimeConfig = window.__WEWORK_RUNTIME_CONFIG__
+    window.__WEWORK_RUNTIME_CONFIG__ = {
+      ...runtimeConfig,
+      desktopHost: 'electron',
+      desktopWindowLabel: 'isolated-surface',
+    }
+    const sockets: FakeSocket[] = []
+    vi.stubGlobal(
+      'WebSocket',
+      class extends FakeSocket {
+        constructor(url: URL) {
+          super(url)
+          sockets.push(this)
+        }
+      }
+    )
+    const fetchMock = vi.fn().mockResolvedValue(
+      Response.json({
+        ok: true,
+        result: { events: [], latestSequence: 41, historyLost: false },
+      })
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const { subscribeDesktopHostEvents, readDesktopHostEventCursor } =
+        await import('./desktopHost')
+      const handler = vi.fn()
+      const unsubscribe = subscribeDesktopHostEvents(handler)
+      await vi.waitFor(() => expect(sockets).toHaveLength(1))
+      expect(fetchMock).toHaveBeenCalledOnce()
+      expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({
+        capability: 'desktop.events',
+        params: { baseline: true },
+      })
+      expect(sockets[0].url.searchParams.get('after')).toBe('41')
+      expect(handler).not.toHaveBeenCalled()
+      expect(readDesktopHostEventCursor()).toBe(41)
+      // No event batch has arrived yet: a disconnect reconnects with the same
+      // cached baseline without issuing another read.
+      sockets[0].onclose?.()
+      await vi.advanceTimersByTimeAsync(500)
+      expect(sockets).toHaveLength(2)
+      expect(sockets[1].url.searchParams.get('after')).toBe('41')
+      expect(fetchMock).toHaveBeenCalledOnce()
+      unsubscribe()
+    } finally {
+      window.__WEWORK_RUNTIME_CONFIG__ = runtimeConfig
+    }
+  })
+
+  test('notifies baseline listeners when another caller fixes the baseline after an initial failure, once only', async () => {
+    vi.useFakeTimers()
+    const runtimeConfig = window.__WEWORK_RUNTIME_CONFIG__
+    window.__WEWORK_RUNTIME_CONFIG__ = {
+      ...runtimeConfig,
+      desktopHost: 'electron',
+      desktopWindowLabel: 'isolated-surface',
+    }
+    const sockets: FakeSocket[] = []
+    vi.stubGlobal(
+      'WebSocket',
+      class extends FakeSocket {
+        constructor(url: URL) {
+          super(url)
+          sockets.push(this)
+        }
+      }
+    )
+    const fetchMock = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('first baseline unavailable'))
+      .mockResolvedValue(
+        Response.json({ ok: true, result: { events: [], latestSequence: 55, historyLost: false } })
+      )
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const {
+        subscribeDesktopHostEvents,
+        waitForDesktopHostEventBaseline,
+        onDesktopHostEventBaselineReady,
+      } = await import('./desktopHost')
+      const ready = vi.fn()
+      const off = onDesktopHostEventBaselineReady(ready)
+      const unsubscribe = subscribeDesktopHostEvents(vi.fn())
+      await vi.advanceTimersByTimeAsync(0)
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(ready).not.toHaveBeenCalled()
+
+      // Another caller resolves the shared baseline before the socket retry timer fires.
+      await expect(waitForDesktopHostEventBaseline()).resolves.toBe(55)
+      expect(ready).toHaveBeenCalledTimes(1)
+      await waitForDesktopHostEventBaseline()
+      expect(ready).toHaveBeenCalledTimes(1)
+
+      // The scheduled socket retry now sees the cached cursor and opens without re-notifying.
+      await vi.advanceTimersByTimeAsync(500)
+      expect(sockets).toHaveLength(1)
+      expect(sockets[0].url.searchParams.get('after')).toBe('55')
+      expect(ready).toHaveBeenCalledTimes(1)
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+
+      off()
+      unsubscribe()
+    } finally {
+      window.__WEWORK_RUNTIME_CONFIG__ = runtimeConfig
+    }
+  })
+
+  test('an isolated guest with a stored cursor resumes from it without a baseline read', async () => {
+    vi.useFakeTimers()
+    const runtimeConfig = window.__WEWORK_RUNTIME_CONFIG__
+    window.__WEWORK_RUNTIME_CONFIG__ = {
+      ...runtimeConfig,
+      desktopHost: 'electron',
+      desktopWindowLabel: 'isolated-surface',
+    }
+    window.sessionStorage.setItem('wework.desktopHostEventCursor', '12')
+    const sockets: FakeSocket[] = []
+    vi.stubGlobal(
+      'WebSocket',
+      class extends FakeSocket {
+        constructor(url: URL) {
+          super(url)
+          sockets.push(this)
+        }
+      }
+    )
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const { subscribeDesktopHostEvents } = await import('./desktopHost')
+      const unsubscribe = subscribeDesktopHostEvents(vi.fn())
+      expect(sockets).toHaveLength(1)
+      expect(sockets[0].url.searchParams.get('after')).toBe('12')
+      expect(fetchMock).not.toHaveBeenCalled()
+      unsubscribe()
+    } finally {
+      window.__WEWORK_RUNTIME_CONFIG__ = runtimeConfig
+    }
   })
 
   test('keeps only the latest browser page state for each browser in a batch', async () => {

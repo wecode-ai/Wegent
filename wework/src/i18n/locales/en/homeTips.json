@@ -290,7 +290,7 @@
     {
       "id": "inbox",
       "module": "workbench",
-      "text": "On desktop, select a private question in Pending → Stand-in to reply in a popover beside the row. Press Esc to close it and leave the question pending."
+      "text": "In the desktop sidebar, select a private question under Pending → Stand-in to reply in a popover beside the row. Press Esc to close it and leave the question pending."
     },
     {
       "id": "browserLogin",
@@ -1275,7 +1275,7 @@
     {
       "id": "issueTeamQuestion",
       "module": "collab",
-      "text": "When an agent on a cloud issue mentions you with a question, click Reply under that question and send your answer. The original task resumes."
+      "text": "In Needs my input on an issue, select an option, add details or type your own answer. Click View comment to see the original discussion."
     },
     {
       "id": "directWorkbenchSettings",
@@ -1325,7 +1325,12 @@
     {
       "id": "openPendingPreview",
       "module": "workbench",
-      "text": "Select Pending in the main window’s sidebar to answer questions or work on issues in a popover without leaving your workspace. If a preview appears in the upper left, click it to open that item directly."
+      "text": "In the main window’s sidebar, select Pending to answer questions or work on issues in a popover without leaving your workspace. If a preview appears in the upper left, click it to open that item directly."
+    },
+    {
+      "id": "openAnotherSmartAppTab",
+      "module": "workbench",
+      "text": "Select + in the top bar and choose the same Smart app again to open it in a new tab. Right-click the tab and choose Rename tab to change only its name."
     },
     {
       "id": "openCustomWorkbench",
@@ -1381,6 +1386,11 @@
       "id": "dockerProjectStorage",
       "module": "cloud",
       "text": "When creating or cloning a project on a remote Docker device, keep the default folder. With the default mounts, reusing the data volume keeps your project available after the container is recreated."
+    },
+    {
+      "id": "quoteAssistantMessage",
+      "module": "assistants",
+      "text": "In an assistant chat, select a sentence and choose Quote selection. The author and sentence appear above the composer so you can ask a follow-up."
     }
   ]
 }

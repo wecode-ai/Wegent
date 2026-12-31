@@ -2,6 +2,7 @@ import { watch, type FSWatcher } from 'node:fs'
 import { lstat, mkdir, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { sha256 } from './component-content-hash.js'
+import { serializePathOperation } from './path-operation-queue.js'
 import type { PluginDevelopmentStatus } from './plugin-development-manager.js'
 
 interface PluginDevelopmentChildRuntimeOptions {
@@ -62,30 +63,21 @@ export class PluginDevelopmentChildRuntime {
   }
 
   async writeState(status: PluginDevelopmentStatus, error: Error | null = null): Promise<void> {
+    const { statePath } = this.options
     const updatedAt = new Date().toISOString()
-    await mkdir(dirname(this.options.statePath), { recursive: true, mode: 0o700 })
-    await writeFile(
-      this.options.statePath,
-      `${JSON.stringify(
-        {
-          status,
-          coreDshPid: this.options.getCoreDshPid(),
-          hmrGeneration: this.hmrGeneration,
-          updatedAt,
-          hmrUpdatedAt: this.hmrUpdatedAt,
-          lastError: error
-            ? {
-                stage: 'core-dsh',
-                message: error.message,
-                timestamp: new Date().toISOString(),
-              }
-            : null,
-        },
-        null,
-        2
-      )}\n`,
-      { mode: 0o600 }
-    )
+    const state = {
+      status,
+      coreDshPid: this.options.getCoreDshPid(),
+      hmrGeneration: this.hmrGeneration,
+      updatedAt,
+      hmrUpdatedAt: this.hmrUpdatedAt,
+      lastError: error ? { stage: 'core-dsh', message: error.message, timestamp: updatedAt } : null,
+    }
+    // A slow restart failure must not overwrite a subsequent recovery.
+    await serializePathOperation(statePath, async () => {
+      await mkdir(dirname(statePath), { recursive: true, mode: 0o700 })
+      await writeFile(statePath, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 })
+    })
   }
 
   startWatcher(): void {
