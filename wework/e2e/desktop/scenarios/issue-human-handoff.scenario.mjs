@@ -40,6 +40,7 @@ import {
 
 const MARKER = 'ISSUE_HUMAN_HANDOFF_NATIVE_EXECUTION'
 const QUESTION = '这个 Issue 的交付范围由你决定，请确认只交付内部版本还是公开发布。'
+const PUBLIC_UPDATE = '独立检查仍在进行，依赖发布范围的步骤等待人工答复。'
 const ANSWER = '只交付内部版本，不公开发布。'
 const CALL = 'issue-human-handoff-question'
 const testId = id => `[data-testid=${JSON.stringify(id)}]`
@@ -211,24 +212,19 @@ export function createDesktopScenario({
     )
     await verifyPendingInteractionsTab(control, 0, { expectedProjectCount: 0 })
   }
-  async function verifyQuestionContext(control, surface) {
+  async function verifyQuestionContext(control, surface, sourceId) {
     const deadline = Date.now() + uiTimeoutMs
+    // The execution comment keeps its ID when a later public reply replaces its text.
     const list = scoped('cloud-task-activity-list')
-    const messages = JSON.parse(
-      await control.command('getElementMetrics', `${list} [data-message-id]`, {
-        text: QUESTION,
+    const sourceSelector = `${list} [data-message-id=${JSON.stringify(sourceId)}]`
+    const matches = JSON.parse(
+      await control.command('getElementMetrics', sourceSelector, {
+        text: PUBLIC_UPDATE,
         timeoutMs: uiTimeoutMs,
-        value: JSON.stringify({
-          waitForMatch: true,
-          includeText: true,
-          attributeNames: ['data-message-id'],
-        }),
+        value: JSON.stringify({ waitForMatch: true }),
       })
     )
-    const matches = messages.filter(box => box.text.includes(QUESTION))
     assert.equal(matches.length, 1, 'The question must have a unique source in the activity list')
-    const id = matches[0].attributes['data-message-id']
-    const sourceSelector = `${list} [data-message-id=${JSON.stringify(id)}]`
     const selector = [scoped('cloud-todo-detail-scroll'), surface, sourceSelector].join(', ')
     await until(
       async () => {
@@ -243,7 +239,7 @@ export function createDesktopScenario({
         const card = elements.find(box =>
           box.attributes['data-testid']?.startsWith('issue-human-request-')
         )
-        const source = elements.find(box => box.attributes['data-message-id'] === id)
+        const source = elements.find(box => box.attributes['data-message-id'] === sourceId)
         return {
           height: viewport?.visibleIntersection?.height,
           span: source && card ? source.bottom - card.top : undefined,
@@ -416,7 +412,7 @@ export function createDesktopScenario({
         }
         assert.equal(held.length, 0, 'Independent model work must not be launched twice')
         response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
-        const progress = assistantMessage('独立检查仍在进行，依赖发布范围的步骤等待人工答复。')
+        const progress = assistantMessage(PUBLIC_UPDATE)
         response.write(createSse([responseCreated(id), progress]))
         held.push({ id, response, output: [progress.item] })
         return true
@@ -645,6 +641,8 @@ export function createDesktopScenario({
         const pendingQuestion = `${scoped('interaction-list-item')}[data-interaction-id=${JSON.stringify(interactionId)}]`
         assert.equal(question.recipient_user_id, null)
         assert.equal(question.root_comment_id, root.message_id)
+        assert.ok(question.source_message_id, 'The question must identify its execution comment')
+        assert.equal(question.question, QUESTION)
         assert.equal(question.questions[0].options[0].label, '内部版本')
         assert.ok(question.waiting_since)
         await until(
@@ -743,6 +741,7 @@ export function createDesktopScenario({
           recipient_name: viewerName,
         })
         assert.equal(returned.waiting_since, returned.updated_at)
+        assert.equal(returned.source_message_id, question.source_message_id)
         assert.deepEqual(
           returned.events
             .filter(event => event.type === 'assigned')
@@ -761,7 +760,7 @@ export function createDesktopScenario({
         )
         await control.command('clickWhenEnabled', pendingQuestion)
         await control.command('waitFor', surface, { text: QUESTION })
-        await verifyQuestionContext(control, surface)
+        await verifyQuestionContext(control, surface, question.source_message_id)
         await recordSurface(control, 'issue-handoff-03-targeted-question', [
           scoped('runtime-interactions-page'),
           pendingQuestion,
