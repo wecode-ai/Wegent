@@ -4086,8 +4086,8 @@
       "end_session": "结束电脑操控会话",
       "parse_visual_regions": "分析截图区域"
     },
-    "computer_use_app_prompt_session": "当前对话允许",
-    "computer_use_app_prompt_session_scope": "「本次允许」仅限这一次请求。「当前对话允许」在电脑操控断开后失效。「始终允许」也适用于后续任务，可在设置中撤销。",
+    "computer_use_app_prompt_session": "允许发起请求的对话",
+    "computer_use_app_prompt_session_scope": "「本次允许」仅限这一次请求。「允许发起请求的对话」在电脑操控断开后失效。「始终允许」也适用于后续任务，可在设置中撤销。",
     "computer_use_app_prompt_scope": "「本次允许」仅适用于当前请求。「始终允许」也适用于后续任务对该应用的常规启动和访问，可在「设置 → 电脑操控」中撤销。",
     "computer_use_app_prompt_global_scope": "此操作不限于单个应用，可能涉及整个桌面、剪贴板或其他应用。WeWork 不会记住这次授权。",
     "computer_use_app_prompt_writes": "点击和输入遵循任务的审核设置。识别到敏感操作时，仍需你确认。",

@@ -485,12 +485,15 @@ test('refreshes only unambiguous native button clicks and stops the batch on a c
   Object.defineProperty(process, 'platform', { value: 'darwin' })
   const target = { pid: 12, window_id: 29 }
   let snapshot = 0
-  let label = 'Next'
+  const label = 'Next'
   let overlap = false
   const writes: string[] = []
   const prompts: string[] = []
   const scope = 'test-transport'
-  const native = async (name: string, json: string) => {
+  const native = async (
+    name: string,
+    json: string
+  ): Promise<{ isError: boolean; structuredJson: string; text?: string }> => {
     const args = JSON.parse(json)
     if (name === 'get_window_state') {
       const snapshot_id = 's' + (++snapshot).toString(16).padStart(8, '0')
@@ -529,12 +532,20 @@ test('refreshes only unambiguous native button clicks and stops the batch on a c
     expect(click.x).toBeUndefined()
     expect(click.ui_tree_revision).toBe(snapshot)
     writes.push(click.element_token)
-    if (name === 'run_steps') label = 'Delete'
+    if (name === 'run_steps') {
+      expect(args.observe.since).toBeNull()
+      overlap = true
+    }
+    const observation =
+      name === 'run_steps'
+        ? { ok: true, state: JSON.parse((await native('get_window_state', '{}')).structuredJson) }
+        : undefined
     return {
       isError: false,
       text: 'click',
       structuredJson: JSON.stringify({
         executed: 1,
+        observation,
         ok: true,
         steps: [{ ok: true, message: 'sent' }],
       }),
@@ -604,7 +615,10 @@ test('refreshes only unambiguous native button clicks and stops the batch on a c
   expect(await rpc('click', point)).toMatchObject({ ok: true })
   expect(writes).toEqual(['s00000009:0', 's0000000a:0'])
   const reply = await rpc('run_steps', { steps: [{ click: point }, { click: point }] })
-  expect(reply).toMatchObject({ ok: false, error: expect.stringContaining('after 1 clicks') })
+  expect(reply).toMatchObject({
+    ok: false,
+    error: expect.stringContaining('after 1 completed step'),
+  })
   expect(writes).toEqual(['s00000009:0', 's0000000a:0', 's0000000b:0'])
   expect(prompts).toHaveLength(7)
 })

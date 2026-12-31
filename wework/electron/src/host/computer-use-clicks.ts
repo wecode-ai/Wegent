@@ -4,7 +4,7 @@ import { batchSteps, exactWindow, objectArgs, type DesktopWindow } from './compu
 import { actionRisk, indexControls } from './computer-use-risk.js'
 
 type Args = Record<string, unknown>
-type Button = { index: number; signature: string }
+type Button = { index: number; signature: string; point?: { x: number; y: number; bounds: Frame } }
 type Frame = { x: number; y: number; w: number; h: number }
 type Read = (name: string, json: string, options?: { signal: AbortSignal }) => Promise<ToolResult>
 
@@ -26,7 +26,8 @@ function frame(value: unknown): value is Frame {
 // Keep no labels or screenshots after the observation.
 function complete(
   state: Args,
-  target: DesktopWindow
+  target: DesktopWindow,
+  filtered = false
 ): state is Args & { elements: unknown[]; snapshot_id: string; ui_tree_revision: number } {
   return (
     state.pid === target.pid &&
@@ -38,7 +39,7 @@ function complete(
     !state.observations_truncated &&
     Array.isArray(state.elements) &&
     state.elements.length <= 512 &&
-    state.elements.length === state.total_element_count &&
+    (filtered || state.elements.length === state.total_element_count) &&
     state.elements.length === state.returned_element_count &&
     typeof state.snapshot_id === 'string' &&
     /^s[0-9a-f]{8}$/.test(state.snapshot_id) &&
@@ -81,6 +82,35 @@ function button(row: Args, index: number, snapshot: string, tags: Uint8Array): B
   return { index, signature }
 }
 
+function boundsOf(state: Args) {
+  const b = state.window_bounds
+  if (!objectArgs(b)) return
+  const rect = { x: b.x, y: b.y, w: b.width, h: b.height }
+  if (frame(rect)) return rect
+}
+
+// A new overlay must invalidate the point even if the old button is still in the tree.
+function uniqueHit(areas: Frame[], x: number, y: number) {
+  let hit: number | undefined
+  for (const [index, f] of areas.entries()) {
+    if (!f || x < f.x || y < f.y || x >= f.x + f.w || y >= f.y + f.h) continue
+    if (hit !== undefined || Math.min(x - f.x, y - f.y, f.x + f.w - x, f.y + f.h - y) < 2) return
+    hit = index
+  }
+  return hit
+}
+
+function geometry(rows: unknown[]) {
+  const areas: Frame[] = []
+  for (const [i, row] of rows.entries()) {
+    if (!objectArgs(row)) return
+    if (i === 0 && row.role === 'AXWindow') continue
+    if (!frame(row.frame)) return
+    areas[i] = row.frame
+  }
+  return areas
+}
+
 const plain = new Set([
   'pid',
   'window_id',
@@ -107,9 +137,8 @@ const batch = new Set([
 /** A candidate is never authority to click. Re-read and match before each dispatch. */
 export class ClickSnapshot {
   private readonly buttons = new Map<string, Button>()
-  private readonly areas: { frame: Frame; button?: Button }[] = []
-  private pixels?: { x: number; y: number; width: number; height: number; sx: number; sy: number }
-
+  private pixels?: { bounds: Frame; width: number; height: number; areas: Frame[] }
+  private readonly byIndex = new Map<number, Button>()
   constructor(
     readonly target: DesktopWindow,
     readonly session: unknown,
@@ -120,45 +149,34 @@ export class ClickSnapshot {
   ) {
     if (!complete(state, target) || args.query != null || args.region != null || args.since != null)
       return
-    const bounds = state.window_bounds
-    let mapped = true
-    for (const [i, row] of state.elements.entries()) {
-      if (!objectArgs(row)) return
-      if (i === 0 && row.role === 'AXWindow') continue
-      const candidate = button(row, i, state.snapshot_id, tags)
-      if (candidate) this.buttons.set(state.snapshot_id + ':' + i, candidate)
-      if (!frame(row.frame)) mapped = false
-      else this.areas.push({ frame: row.frame, button: candidate })
-    }
-    const width = state.screenshot_width,
-      height = state.screenshot_height
+    const bounds = boundsOf(state)
+    const width = state.screenshot_width
+    const height = state.screenshot_height
     if (
-      mapped &&
+      bounds &&
       state.screenshot_frame_valid === true &&
       !state.screenshot_composited &&
       typeof width === 'number' &&
+      Number.isSafeInteger(width) &&
       width > 0 &&
       typeof height === 'number' &&
-      height > 0 &&
-      objectArgs(bounds) &&
-      typeof bounds.x === 'number' &&
-      typeof bounds.y === 'number' &&
-      typeof bounds.width === 'number' &&
-      bounds.width > 0 &&
-      typeof bounds.height === 'number' &&
-      bounds.height > 0
-    )
-      this.pixels = {
-        x: bounds.x,
-        y: bounds.y,
-        width,
-        height,
-        sx: bounds.width / width,
-        sy: bounds.height / height,
+      Number.isSafeInteger(height) &&
+      height > 0
+    ) {
+      const areas = geometry(state.elements)
+      if (areas) this.pixels = { bounds, width, height, areas }
+    }
+    for (const [i, row] of state.elements.entries()) {
+      if (!objectArgs(row)) continue
+      const candidate = button(row, i, state.snapshot_id, tags)
+      if (candidate) {
+        this.buttons.set(state.snapshot_id + ':' + i, candidate)
+        this.byIndex.set(i, candidate)
       }
+    }
   }
 
-  private match(args: Args) {
+  private match(args: Args, points?: Map<string, Button>) {
     if (
       Object.keys(args).some(key => !plain.has(key)) ||
       (args.delivery_mode ?? 'background') !== 'background' ||
@@ -183,15 +201,18 @@ export class ClickSnapshot {
       args.y >= p.height
     )
       return
-    const x = p.x + args.x * p.sx,
-      y = p.y + args.y * p.sy
-    let hit: Button | undefined
-    for (const { frame: f, button } of this.areas) {
-      if (x < f.x || y < f.y || x >= f.x + f.w || y >= f.y + f.h) continue
-      if (hit || !button || Math.min(x - f.x, y - f.y, f.x + f.w - x, f.y + f.h - y) < 2) return
-      hit = button
-    }
-    return hit
+    const key = String(args.x) + ':' + args.y
+    const prior = points?.get(key)
+    if (prior) return prior
+    const { bounds } = p
+    const x = bounds.x + (args.x * bounds.w) / p.width
+    const y = bounds.y + (args.y * bounds.h) / p.height
+    const index = uniqueHit(p.areas, x, y)
+    const hit = index === undefined ? undefined : this.byIndex.get(index)
+    if (!hit) return
+    const matched = { ...hit, point: { x, y, bounds } }
+    points?.set(key, matched)
+    return matched
   }
 
   plan(name: string, args: Args, scope?: string) {
@@ -215,10 +236,11 @@ export class ClickSnapshot {
     )
       return
     const clicks: Button[] = []
+    const repeated = new Map<string, Button>()
     for (const [tool, step] of batchSteps(args)) {
       if (tool !== 'click' || (('pid' in step || 'window_id' in step) && !same(exactWindow(step))))
         return
-      const candidate = this.match(step)
+      const candidate = this.match(step, repeated)
       if (!candidate) return
       clicks.push(candidate)
     }
@@ -226,29 +248,28 @@ export class ClickSnapshot {
   }
 }
 
-async function refresh(
-  read: Read,
-  target: DesktopWindow,
-  session: unknown,
-  expected: Button,
-  signal: AbortSignal
-) {
-  const result = await read(
-    'get_window_state',
-    JSON.stringify({
-      ...target,
-      session,
-      tree_format: 'elements',
-      include_screenshot: false,
-      max_elements: 512,
-    }),
-    { signal }
-  )
-  signal.throwIfAborted()
-  if (result.isError !== false || result.degraded || !result.structuredJson) return
-  const state: unknown = JSON.parse(result.structuredJson)
-  if (!objectArgs(state) || !complete(state, target)) return
-  const row = state.elements[expected.index]
+const observation = { tree_format: 'elements', include_screenshot: false, max_elements: 512 }
+function revalidate(state: unknown, snapshot: ClickSnapshot, expected: Button, filtered: boolean) {
+  const { target, session } = snapshot
+  if (!objectArgs(state) || !complete(state, target, filtered)) return
+  const point = expected.point
+  if (point) {
+    const b = boundsOf(state)
+    const areas = geometry(state.elements)
+    if (
+      !b ||
+      b.x !== point.bounds.x ||
+      b.y !== point.bounds.y ||
+      b.w !== point.bounds.w ||
+      b.h !== point.bounds.h ||
+      !areas ||
+      uniqueHit(areas, point.x, point.y) !== expected.index
+    )
+      return
+  }
+  const row = filtered
+    ? state.elements.find(r => objectArgs(r) && r.element_index === expected.index)
+    : state.elements[expected.index]
   if (!objectArgs(row)) return
   const tags = indexControls(state.snapshot_id, [row])
   if (
@@ -274,23 +295,45 @@ export async function clickVerified(
   clicks: Button[],
   signal: AbortSignal
 ) {
+  const initial = await read(
+    'get_window_state',
+    JSON.stringify({ ...snapshot.target, session: snapshot.session, ...observation }),
+    { signal }
+  )
+  if (initial.isError !== false || initial.degraded || !initial.structuredJson)
+    throw new Error('Cannot verify click target. Read this window again.')
+  const first: unknown = JSON.parse(initial.structuredJson)
+  let state = first
+  let filtered = false
   const steps: Args[] = []
   for (const [index, expected] of clicks.entries()) {
     signal.throwIfAborted()
-    const current = await refresh(read, snapshot.target, snapshot.session, expected, signal)
-    signal.throwIfAborted()
+    const current = revalidate(state, snapshot, expected, filtered)
     if (!current)
       throw new Error(
-        `Click target changed or could not be verified after ${index} clicks. Read this window again before continuing.`
+        `Click target changed or could not be verified after ${index} completed step(s). Read this window again before continuing.`
       )
     if (name === 'click') return read('click', JSON.stringify(current))
     const last = index === clicks.length - 1
+    // Native run_steps can return the next control in the same trip. Keep
+    // the full geometry for coordinates, and never retain query text across calls.
+    const next = clicks[index + 1]
+    const row =
+      next && !next.point && objectArgs(first) && Array.isArray(first.elements)
+        ? first.elements[next.index]
+        : undefined
+    const query =
+      objectArgs(row) && typeof row.label === 'string' && !row.label.includes('|')
+        ? row.label
+        : undefined
+    filtered = query !== undefined
     const result = await read(
       'run_steps',
       JSON.stringify({
         ...args,
         steps: [{ click: current }],
-        observe: last ? args.observe : undefined,
+        // Native observations default to a diff that omits unchanged buttons.
+        observe: last ? args.observe : { ...observation, query, since: null },
       })
     )
     const report: unknown = result.structuredJson && JSON.parse(result.structuredJson)
@@ -307,21 +350,28 @@ export async function clickVerified(
     const step = report.steps[0]
     steps.push({ ...step, index })
     const failed = result.isError !== false || report.ok !== true || step.ok !== true
-    if (failed || last) {
-      const structuredJson = JSON.stringify({
-        ...report,
-        steps,
-        total: clicks.length,
-        executed: index + report.executed,
-        failed_step: failed ? index : null,
-      })
-      const text = [
-        `run_steps: ${failed ? index : steps.length}/${clicks.length} steps ok`,
-        ...steps.map((s, i) => `${i + 1}. click ${s.ok ? 'ok' : 'failed'}: ${s.message}`),
-        ...result.text.split('\n').slice(2),
-      ].join('\n')
-      return { ...result, isError: failed, structuredJson, rawJson: structuredJson, text }
+    if (!failed && !last) {
+      state =
+        objectArgs(report.observation) && report.observation.ok === true && !result.degraded
+          ? report.observation.state
+          : undefined
+      continue
     }
+    if (failed && !last)
+      throw new Error(`Step ${index + 1} failed. Check the window before continuing.`)
+    const structuredJson = JSON.stringify({
+      ...report,
+      steps,
+      total: clicks.length,
+      executed: index + report.executed,
+      failed_step: failed ? index : null,
+    })
+    const text = [
+      `run_steps: ${failed ? index : steps.length}/${clicks.length} steps ok`,
+      ...steps.map((s, i) => `${i + 1}. click ${s.ok ? 'ok' : 'failed'}: ${s.message}`),
+      ...result.text.split('\n').slice(2),
+    ].join('\n')
+    return { ...result, isError: failed, structuredJson, rawJson: structuredJson, text }
   }
   throw new Error('Empty click batch')
 }

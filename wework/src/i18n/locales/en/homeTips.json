@@ -1380,7 +1380,7 @@
     {
       "id": "computerUseAppApproval",
       "module": "settings",
-      "text": "When Computer use requests an app, check the path and choose Allow this conversation until disconnect, or Always allow for future tasks. Sensitive actions still require confirmation."
+      "text": "When Computer use requests an app, check the path and choose Allow requesting conversation until disconnect, or Always allow for future tasks. Sensitive actions still require confirmation."
     },
     {
       "id": "dockerProjectStorage",

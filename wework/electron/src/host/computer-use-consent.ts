@@ -186,7 +186,10 @@ export class ComputerUseConsent {
       }
       const apps = await this.resolveApps(pids, signal)
       const keys = apps.map(app => JSON.stringify([app.id, app.instance]))
-      const unchecked = apps.filter((_, index) => !admitted.has(keys[index]))
+      const unchecked = apps.filter(
+        (app, index) =>
+          !admitted.has(keys[index]) && !(scope && this.sessions.get(app.id)?.has(scope))
+      )
       const trusted = await this.storage.approved(unchecked)
       const remember = new Map<string, Decision>()
       let prompted = false

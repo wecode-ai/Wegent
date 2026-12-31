@@ -25,10 +25,12 @@ export async function verifyComputerUseConversation(
           name: 'verify_state',
           arguments: { ...target, expect: [{ window: { exists: true } }] },
         })
-      const first = observe()
-      await control.command('waitFor', button, { visible: true, enabled: true, timeoutMs })
-      await control.command('nativePress', button, { key: 'Enter' })
-      assert.equal((await first).structuredContent?.exists, true)
+      const confirm = async () => {
+        await control.command('waitFor', button, { visible: true, enabled: true, timeoutMs })
+        await control.command('nativePress', button, { key: 'Enter' })
+      }
+      const [first] = await Promise.all([observe(), confirm()])
+      assert.equal(first.structuredContent?.exists, true)
       await control.command('waitFor', button, { visible: false, timeoutMs })
       assert.equal((await observe()).structuredContent?.exists, true)
     }
