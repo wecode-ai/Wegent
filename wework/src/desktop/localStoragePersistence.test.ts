@@ -272,6 +272,7 @@ describe('committed localStorage commands', () => {
     const durable: Record<string, string> = {}
     mocks.invokeDesktopHost.mockImplementation(async (method: string, params) => {
       if (method === 'rendererStorage.initialize') return { ...durable }
+      if (method === 'rendererStorage.readValue') return durable[params.key] ?? null
       if (params.changes.failed) throw new Error('Disk unavailable')
       Object.assign(durable, params.changes)
       return { persisted: true }
@@ -289,11 +290,11 @@ describe('committed localStorage commands', () => {
   })
 
   it('reads another window’s durable value even when this window has stale cached history', async () => {
-    mocks.invokeDesktopHost.mockResolvedValue({ archive: 'another-window' })
+    mocks.invokeDesktopHost.mockResolvedValue('another-window')
     const persistence = await loadPersistence()
     expect(await persistence.readCommittedLocalStorageValue('archive')).toBe('another-window')
-    expect(mocks.invokeDesktopHost).toHaveBeenCalledWith('rendererStorage.initialize', {
-      entries: {},
+    expect(mocks.invokeDesktopHost).toHaveBeenCalledWith('rendererStorage.readValue', {
+      key: 'archive',
     })
   })
 

@@ -693,8 +693,12 @@ impl RuntimeWorkRpcHandler {
             prompt_text(&request.prompt),
             session_system_prompt.as_deref().unwrap_or(""),
             session.system_prompt_appended(),
-            handoff_context,
-            skills.as_ref().map(|skills| skills.context.as_str()),
+            &[
+                handoff_context,
+                skills.as_ref().map(|skills| skills.context.as_str()),
+                (!managed && wegent_model_proxy::away_mode::enabled())
+                    .then_some(wegent_model_proxy::away_mode::INSTRUCTIONS),
+            ],
             boundary_receipt.is_some(),
         );
         let (control, actions) = mpsc::channel(16);
@@ -1268,8 +1272,7 @@ fn compose_acp_prompt_text(
     user_text: String,
     system_prompt: &str,
     system_prompt_appended: bool,
-    handoff_context: Option<&str>,
-    skills_context: Option<&str>,
+    turn_context: &[Option<&str>],
     side_boundary: bool,
 ) -> String {
     let mut context_parts = Vec::new();
@@ -1279,12 +1282,13 @@ fn compose_acp_prompt_text(
     if !system_prompt_appended && !system_prompt.is_empty() {
         context_parts.push(system_prompt);
     }
-    if let Some(handoff) = handoff_context.filter(|context| !context.is_empty()) {
-        context_parts.push(handoff);
-    }
-    if let Some(skills) = skills_context.filter(|context| !context.is_empty()) {
-        context_parts.push(skills);
-    }
+    context_parts.extend(
+        turn_context
+            .iter()
+            .copied()
+            .flatten()
+            .filter(|s| !s.is_empty()),
+    );
     if context_parts.is_empty() {
         return user_text;
     }

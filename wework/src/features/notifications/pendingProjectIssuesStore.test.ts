@@ -10,7 +10,12 @@ it('publishes local pages while the backend is pending and keeps them after back
   let fail!: (error: Error) => void
   let finishLocalPage!: () => void
   const completed = { ...item('completed-history'), status: 'completed' }
-  const pending = (id: string) => ({ ...item(id), status: 'in_review' })
+  const pending = (id: string) => ({
+    ...item(id),
+    status: 'in_review',
+    assignee_user_id: 7,
+    created_at: '2026-12-01T00:00:01Z',
+  })
   const local = {
     listMyWork: vi.fn(
       ({ cursor, includeCompleted }: { cursor?: string; includeCompleted?: boolean }) => {
@@ -31,13 +36,21 @@ it('publishes local pages while the backend is pending and keeps them after back
         })
     ),
   }
-  const store = createPendingProjectIssuesStore({ local, cloud, userId: 7, localViewer: [0, 7] })
+  const store = createPendingProjectIssuesStore({
+    local,
+    cloud,
+    userId: 7,
+    localViewer: [0, 7],
+  })
   const stop = store.subscribe(vi.fn())
   try {
     await Promise.resolve()
     await Promise.resolve()
     expect(store.getSnapshot().items.map(row => row.item.id)).toEqual(['local-first'])
     expect(store.getSnapshot().loading).toEqual({ local: true, backend: true })
+    // Another window can acknowledge an older snapshot while a newer page is in flight.
+    const firstPage = store.getSnapshot().assignments.local
+    const readAt = Date.parse('2026-12-01T00:00:00Z')
     finishLocalPage()
     await Promise.resolve()
     await Promise.resolve()
@@ -46,6 +59,11 @@ it('publishes local pages while the backend is pending and keeps them after back
       'local-second',
     ])
     expect(store.getSnapshot().loading).toEqual({ local: false, backend: true })
+    expect(firstPage.countAfter(readAt)).toBe(1)
+    const { local: assignments } = store.getSnapshot().assignments
+    expect(assignments.countAfter(readAt)).toBe(2)
+    expect(assignments.latest).toBe(Date.parse('2026-12-01T00:00:01Z'))
+    expect(assignments.countAfter(assignments.latest)).toBe(0)
     fail(new Error('offline'))
     await Promise.resolve()
     await Promise.resolve()
@@ -60,11 +78,19 @@ it('publishes local pages while the backend is pending and keeps them after back
 })
 
 it('counts live assignments across pages and drops closed, reassigned and missing provider rows', async () => {
-  const mine = { ...item('mine'), status: 'pending', assignee_user_id: 7 }
+  const mine = {
+    ...item('mine'),
+    status: 'pending',
+    assignee_user_id: 7,
+    created_at: '2026-12-01T00:00:00Z',
+  }
   const cloud = {
     listMyWork: vi
       .fn()
-      .mockResolvedValueOnce({ items: [mine], next_cursor: 'next' })
+      .mockResolvedValueOnce({
+        items: [mine, { ...mine, id: 'closed' }, { ...mine, id: 'other' }],
+        next_cursor: 'next',
+      })
       .mockResolvedValueOnce({
         items: [
           mine,
@@ -73,16 +99,40 @@ it('counts live assignments across pages and drops closed, reassigned and missin
           { ...mine, id: 'other', assignee_user_id: 8 },
         ],
       })
-      .mockResolvedValueOnce({ items: [] }),
+      .mockResolvedValueOnce({ items: [] })
+      .mockResolvedValueOnce({
+        items: [
+          mine,
+          {
+            ...mine,
+            id: 'new-assignment',
+            assignment_context: { created_at: '2026-12-01T00:00:01Z' },
+          },
+        ],
+      }),
   }
   const local = { listMyWork: async () => ({ items: [{ ...mine, assignee_user_id: 0 }] }) }
-  const store = createPendingProjectIssuesStore({ cloud, local, userId: 7, localViewer: [0, 7] })
+  const store = createPendingProjectIssuesStore({
+    cloud,
+    local,
+    userId: 7,
+    localViewer: [0, 7],
+  })
+  const counts = (readAt?: number) => {
+    const { local, backend } = store.getSnapshot().assignments
+    return { local: local.countAfter(readAt), backend: backend.countAfter(readAt) }
+  }
   const stop = store.subscribe(vi.fn())
   try {
     await vi.waitFor(() => expect(store.getSnapshot().ready.backend).toBe(true))
-    expect(store.getSnapshot().assigned).toEqual({ local: 1, backend: 1 })
+    expect(counts()).toEqual({ local: 1, backend: 1 })
     await store.refresh('backend')
-    expect(store.getSnapshot().assigned).toEqual({ local: 1, backend: 0 })
+    expect(counts()).toEqual({ local: 1, backend: 0 })
+    const readAt = Date.parse(mine.created_at)
+    await store.refresh()
+    expect(counts()).toEqual({ local: 1, backend: 2 })
+    expect(counts(readAt)).toEqual({ local: 0, backend: 1 })
+    expect(store.getSnapshot().items).toHaveLength(3)
   } finally {
     stop()
   }

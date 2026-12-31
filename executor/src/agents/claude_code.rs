@@ -13,6 +13,10 @@ fn launch_context(
     wegent_claude_harness::claude_code::ClaudeLaunchContext {
         task_identity_environment: super::task_identity::task_identity_env(request),
         additional_instructions: Some(crate::plugin_python::instructions()),
+        // Routed models receive the live policy on each upstream request.
+        away_instructions: (wegent_model_proxy::away_mode::enabled()
+            && request.model_config["api_key"] != crate::server::local_model_proxy::API_KEY)
+            .then_some(wegent_model_proxy::away_mode::INSTRUCTIONS),
         artifact_instructions: crate::artifact_cli::AGENT_INSTRUCTIONS,
         control_instructions: crate::workbench_control::ControlContext::for_connection_events(
             request,

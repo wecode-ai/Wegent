@@ -49,7 +49,10 @@ The tabs below the title are **Task**, **Assistants**, **Collaboration** and **P
 
 **Task** counts each unread task once. A collapsed project shows its own unread count. Click the arrow next to **New task** and choose **Filter by priority** to find unread tasks, including those in collapsed projects or behind **Show more**. Opening an unread task reduces the count. Hidden projects and filtered-out offline tasks are excluded.
 
-Right-click **Task** or **Assistants** in the sidebar and choose **Mark all read** without switching pages. For the current tab, you can also choose **More tools → Mark all read**. This clears only the unread tasks or direct assistant messages counted in that tab’s badge. The other tab’s unread items and all pending work stay intact. The command is disabled when the tab has no unread items.
+Right-click any of the four sidebar tabs. The only command is **Mark all read**, disabled when the tab has no unread items. Choosing it keeps your current page and the other tabs’ counts unchanged.
+
+- **Task** and **Assistants** mark the tasks or direct assistant messages counted by that tab as read.
+- **Collaboration** and **Pending** clear the badge on the tab you chose. It then counts only newly assigned issues or new pending items. WeWork saves this read state per account on this device. Issue assignments, pending items and approval status stay unchanged.
 
 In **Task** or **Collaboration**, click **New task** or **New issue** below the tabs. In **Assistants**, select **More tools → Delegate work**. Enter the details on the right. Select a list item to return to existing work.
 
@@ -81,11 +84,11 @@ In narrow windows, the strip reveals the current tab and fits each tab within th
 
 On Windows and Linux, the mobile layout places workspace tabs below the window action bar. The application menu and window controls stay at the top. Notifications and feedback are in the status bar at the bottom.
 
-Hold `⌘` on macOS or `Ctrl` on Windows or Linux and click a view, task or assistant in the left sidebar to open it in a separate top tab. The original page stays open. You can also use this shortcut on an issue in **My work**, a project list or a board. In **Pending**, it opens the source task or issue. If the destination is already open in another separate tab, WeWork switches to it. You can also right-click these entries and choose **Open in new tab** or **Open in new window**.
+Hold `⌘` on macOS or `Ctrl` on Windows or Linux and click a view, task or assistant in the left sidebar to open it in a separate top tab. The original page stays open. You can also use this shortcut on an issue in **My work**, a project list or a board. In **Pending**, it opens the source task or issue. If the destination is already open in another separate tab, WeWork switches to it. You can also right-click an individual task, assistant or issue and choose **Open in new tab** or **Open in new window**.
 
 To open a project in a new tab or window, switch to **Collaboration** and use the same shortcut or right-click menu on a project in the sidebar. In the **Task** sidebar, holding the modifier key while clicking a project name only expands or collapses its task group.
 
-To keep the current page open separately in **Task**, **Assistants** or **Collaboration**, choose **More tools → Open in new tab**. Select the new tab above the right pane to return to that page. Select **Main window** to return to the main views.
+After opening a page in a new tab, select its tab above the right pane to return to that page. Select **Main window** to return to the main views.
 
 Select **Workbenches** at the upper left to [open or manage custom workbenches on this computer](./plugins-and-skills.md#smart-apps). Choosing an open workbench returns you to its existing tab. When the sidebar is collapsed, the button moves beside the sidebar toggle.
 
@@ -125,12 +128,24 @@ The full desktop workspace shows global status and actions on one row at the bot
 - To open **Account and settings**, click your username at the left end of the bar, or your email if no username is available. If a cloud address is configured and you’re signed out, click **Sign in to Wegent** to sign in or the adjacent arrow to open the menu. With a local-only account, click the profile icon. The menu offers **About**, **Check for updates** and quota details, plus **Log out** when signed in.
 - Click **Plugins** on the left or choose **More tools → Plugins** to [install and manage plugins](./plugins-and-skills.md). Use **Plugins** in the task composer to choose plugins for the current task.
 - The cloud beside **Plugins** counts other online devices, including busy ones. It excludes this computer and offline devices. If all other devices are offline, it shows **0**. Click the cloud for [My devices](./devices.md). If this computer is your only device, choose **Account and settings → My devices**.
-- The middle stays clear. On the **right**, [Model quota](./settings.md#account-menu-quota-details) sits directly to the left of the bell. Once the workspace is ready, it shows each period’s remaining percentage by model or model group, with short progress bars when space allows. Your cloud balance appears when you sign in to the cloud. If no data is available, hover over the icon for a hint. Click the summary or icon to see details, check reset times or refresh manually.
+- The middle stays clear. On the **right**, [Model quota](./settings.md#account-menu-quota-details) sits to the left of the coffee cup. Once the workspace is ready, it shows each period’s remaining percentage by model or model group, with short progress bars when space allows. Your cloud balance appears when you sign in to the cloud. If no data is available, hover over the icon for a hint. Click the summary or icon to see details, check reset times or refresh manually.
+- Click the coffee cup between Model quota and the bell to turn [Away mode](#away-mode) on or off.
 - Click the bell for [Notifications](#notification-controls) or **Report a problem** at the far right to [troubleshoot or export logs](./troubleshooting.md#getting-help).
 
 Cloud and local service alerts appear only when something needs attention. Staying signed out does not trigger an alert or block local tasks.
 
 Focused conversation windows hide the status bar. Click **Full workspace** in the title bar to show it.
+
+<a id="away-mode"></a>
+
+### Away mode
+
+Before stepping away, click the **Away mode** coffee cup in the bottom status bar of any full workspace window. A checkmark shows that the mode is on for all windows on this computer. Other devices are unaffected.
+
+- The computer stays awake when idle, even if no tasks are running or Wework is minimized to the tray. The display can still turn off. Manually putting the computer to sleep or closing the lid follows your system settings.
+- Starting with the next model request, new and running tasks on this computer continue authorized work that doesn’t need your input. When a step needs your decision, AI reports what’s blocked without asking a question or assuming your answer. Existing questions remain pending. Approval and sign-in requirements still apply.
+
+Click the coffee cup again when you return. Quitting Wework also turns off Away mode. Your existing **Settings → General → Runtime → Prevent sleep while tasks are running** preference then applies again.
 
 <a id="board-automations"></a>
 
@@ -238,7 +253,7 @@ New tasks appear immediately at the top of their project's task list. Tasks with
 
 Open **Left sidebar → Pending**, or choose **Status bar → Bell → Needs your input**. This view collects structured questions from task conversations, projects and your stand-in, plus ordinary Issues currently awaiting you in native local and cloud projects. Its left list groups entries under **Tasks, Projects, and Stand-in**, newest recorded time first within each group. Empty groups are hidden. Each question appears once; project questions initiated by your stand-in belong to Stand-in, and an Issue with a question entry is not repeated as ordinary work.
 
-The count next to **Pending** shows how many items still need your attention. When work is waiting and you're outside **Pending**, the strip in the upper left shows a source icon and one item's summary. If the text is too long to fit, it pauses briefly at the start, scrolls horizontally to the end, pauses again and returns to the start. The icon stays in place and short summaries stay still.
+After you choose **Mark all read** on the **Pending** sidebar tab, its badge counts only new items. Open **Pending** to see the full count above the list. When work is waiting and you're outside **Pending**, the strip in the upper left shows a source icon and one item's summary. If the text is too long to fit, it pauses briefly at the start, scrolls horizontally to the end, pauses again and returns to the start. The icon stays in place and short summaries stay still.
 
 Automatic scrolling pauses when you hover over the strip, focus it or scroll manually. Swipe left or right with a trackpad, hold **Shift** while scrolling the mouse wheel, drag the text sideways, or focus the strip and press **←** or **→**. If your system uses reduced motion, only manual scrolling is available. Scrolling keeps the same item in view and leaves its unread status unchanged.
 

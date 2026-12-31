@@ -3569,6 +3569,7 @@ async function configureDesktopRuntime(): Promise<void> {
     if (snapshot) applyWindowActivationDiagnosticsPreference(snapshot)
   })
   desktopRuntime = new DesktopRuntime({
+    isAway: () => systemSleep.awayMode,
     applicationId,
     managedMcpNode:
       (process as NodeJS.Process & { helperExecPath?: string }).helperExecPath || process.execPath,
@@ -3985,6 +3986,7 @@ async function configureDesktopRuntime(): Promise<void> {
           },
           getSystemDragContext: currentSystemDragContext,
           runtimeDiagnostics: () => ({
+            systemSleepBlocked: systemSleep.blocked,
             ...(desktopRuntime?.diagnostics() ?? {
               coreDshPid: null,
               developmentPlugin: null,
@@ -4013,6 +4015,15 @@ async function configureDesktopRuntime(): Promise<void> {
             resizePopoutWindow(previousMode, mode)
           },
           setSystemSleepEnabled: enabled => systemSleep.setEnabled(enabled),
+          getAwayMode: () => systemSleep.awayMode,
+          setAwayMode: async enabled => {
+            const away = await systemSleep.setAwayMode(enabled, async value => {
+              if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
+              await desktopRuntime.setAwayMode(value)
+            })
+            desktopHostEvents.publish('awayMode.changed', { enabled: away })
+            return away
+          },
           setSystemSleepTaskActive: (source, active) => systemSleep.setTaskActive(source, active),
           showPopout: showPopoutWindow,
           showSystemDragPanel,

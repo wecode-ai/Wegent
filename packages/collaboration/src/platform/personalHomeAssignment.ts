@@ -22,16 +22,14 @@ export function isOpenHomeAssignment(
   )
 }
 
+type HomeAssignment = Pick<
+  WorkspaceMyWorkItem,
+  'assignee_user_id' | 'assignment_history' | 'assignment_context'
+>
+
 /** Age belongs to the current human assignment, never the Issue's creation date. */
-export function personalHomeAssignmentAt(
-  issue: WorkspaceMyWorkItem,
-  viewers: readonly (string | number)[]
-): string | null {
-  if (
-    issue.assignee_user_id == null ||
-    !viewers.some(id => String(id) === String(issue.assignee_user_id))
-  )
-    return null
+export function currentAssignmentTime(issue: HomeAssignment) {
+  if (issue.assignee_user_id == null) return null
   const last = issue.assignment_history?.at(-1)
   const raw =
     issue.assignment_context?.created_at ??
@@ -40,7 +38,16 @@ export function personalHomeAssignmentAt(
       : null)
   if (!raw) return null
   const instant = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw) ? raw : `${raw.replace(' ', 'T')}Z`
-  return Number.isFinite(Date.parse(instant)) ? instant : null
+  const milliseconds = Date.parse(instant)
+  return Number.isFinite(milliseconds) ? { instant, milliseconds } : null
+}
+
+export function personalHomeAssignmentAt(
+  issue: HomeAssignment,
+  viewers: readonly (string | number)[]
+): string | null {
+  if (!viewers.some(id => isHomeAssignee(issue, id))) return null
+  return currentAssignmentTime(issue)?.instant ?? null
 }
 
 export function personalHomeAssignmentDuration(

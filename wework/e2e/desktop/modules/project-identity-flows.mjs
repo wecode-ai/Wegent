@@ -264,7 +264,17 @@ async function assertSidebarGrid(control, deviceId, projectId) {
     control,
     async () => {
       const schedules = '[data-testid="sidebar-more-automation-button"]'
-      await control.command('waitFor', '[data-testid="workspace-tab-open-page"]', { visible: true })
+      await control.command('waitFor', '[data-testid="sidebar-cloud-connection-button"]', {
+        visible: true,
+      })
+      assert.equal(
+        await control.command(
+          'getElementCount',
+          '[data-testid="workspace-tab-open-page"], [data-testid="sidebar-task-mark-all-read"]'
+        ),
+        '0',
+        'More tools must not offer page or read actions'
+      )
       assert.equal(
         Number(await control.command('getElementCount', schedules)),
         0,

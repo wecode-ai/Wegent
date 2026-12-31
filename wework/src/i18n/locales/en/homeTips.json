@@ -1290,7 +1290,7 @@
     {
       "id": "modelQuota",
       "module": "workbench",
-      "text": "Click the quota summary or icon just to the left of the bell in the lower-right corner to see remaining quota and reset times by period. Select Refresh for the latest figures."
+      "text": "Click the quota summary or icon to the left of the coffee cup in the lower-right corner to see remaining quota and reset times by period. Select Refresh for the latest figures."
     },
     {
       "id": "directWorkbenchSettings",
@@ -1410,7 +1410,7 @@
     {
       "id": "sidebarMarkAllRead",
       "module": "sidebar",
-      "text": "Right-click Task or Assistants in the sidebar and choose Mark all read. You stay on the same page and keep the other tab’s unread items."
+      "text": "Right-click any sidebar tab and choose Mark all read to clear its badge. Collaboration and Pending then count only new items and keep existing work in their lists."
     },
     {
       "id": "impersonateBotAccount",
@@ -1431,6 +1431,11 @@
       "id": "taskQuickStart",
       "module": "workbench",
       "text": "Go to Task → New task and open Quick start above the composer. Choose Use meeting example or Use README example to fill in a draft, then review it and select Send message to ask AI."
+    },
+    {
+      "id": "awayMode",
+      "module": "workbench",
+      "text": "Before stepping away, click the coffee cup beside the bell in the bottom status bar to turn on Away mode. Your computer stays awake when idle, and local tasks continue authorized work without asking you questions."
     },
     {
       "id": "assistantTaskUpdates",
