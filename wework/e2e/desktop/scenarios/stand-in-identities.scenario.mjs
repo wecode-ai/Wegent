@@ -39,6 +39,8 @@ const ROLE = 'identity-reviewer'
 const EXISTING_ROLE = 'identity-cloud-assistant'
 const PROPOSE = 'IDENTITY_CREATE_REVIEW_ROLE'
 const FOLLOWUP = 'IDENTITY_FOLLOW_UP'
+const FILE_FOLLOWUP = `${FOLLOWUP} with a file`
+const FILE_REPLY = '附件也收到了'
 
 export function createDesktopScenario({
   captureScreenshot,
@@ -76,7 +78,13 @@ export function createDesktopScenario({
       const id = `identity-${Date.now()}`
       let events
       if (input.includes(FOLLOWUP))
-        events = [assistantMessage('已记住这次补充，我们继续在同一个助理会话沟通。')]
+        events = [
+          assistantMessage(
+            input.includes(FILE_FOLLOWUP)
+              ? `已记住这次补充，${FILE_REPLY}。`
+              : '已记住这次补充，我们继续在同一个助理会话沟通。'
+          ),
+        ]
       else if (requestContainsToolOutput(body, 'identity-proposal'))
         events = [assistantMessage('已拟好评审角色，请查看并确认上方的变更。确认后才会生效。')]
       else {
@@ -258,10 +266,10 @@ export function createDesktopScenario({
       await captureScreenshot(control, '05-persistent-follow-up.png', ROOT)
       await verifyStandInAttachmentDraft(control, {
         chat: CHAT,
-        message: `${FOLLOWUP} with a file`,
+        message: FILE_FOLLOWUP,
         otherAssistant: `[data-testid="stand-in-overview-role-${ROLE}"]`,
         resultDir,
-        responseText: '已记住这次补充',
+        responseText: FILE_REPLY,
         uiTimeoutMs,
         modelResponseTimeoutMs,
         capture: () => captureScreenshot(control, '05-restored-unsent-file.png', ROOT),
