@@ -10,6 +10,8 @@ pub(crate) const PROVIDER_HISTORY_THREAD_ID: &str = "providerHistoryThreadId";
 pub(crate) const COMPLETED_TRANSCRIPT_ASSISTANT_TAIL: &str = "completedTranscriptAssistantTail";
 pub(crate) const COMPLETED_TRANSCRIPT_ASSISTANT_TAIL_MESSAGE_ID: &str =
     "completedTranscriptAssistantTailMessageId";
+pub(crate) const COMPLETED_TRANSCRIPT_ASSISTANT_TAIL_IS_LATEST: &str =
+    "completedTranscriptAssistantTailIsLatest";
 const ASSISTANT_TAIL_WINDOW_CHARS: usize = 2400;
 
 pub(crate) fn extract_assistant_message_text(message: &Value) -> Option<&str> {
@@ -275,6 +277,7 @@ pub(crate) fn clear_completed_transcript_messages(runtime_handle: &mut Value) {
         object.remove(PROVIDER_HISTORY_THREAD_ID);
         object.remove(COMPLETED_TRANSCRIPT_ASSISTANT_TAIL);
         object.remove(COMPLETED_TRANSCRIPT_ASSISTANT_TAIL_MESSAGE_ID);
+        object.remove(COMPLETED_TRANSCRIPT_ASSISTANT_TAIL_IS_LATEST);
     }
 }
 
@@ -286,6 +289,7 @@ pub(crate) fn clear_transcript_snapshot_messages(runtime_handle: &mut Value) {
         object.remove(PROVIDER_HISTORY_THREAD_ID);
         object.remove(COMPLETED_TRANSCRIPT_ASSISTANT_TAIL);
         object.remove(COMPLETED_TRANSCRIPT_ASSISTANT_TAIL_MESSAGE_ID);
+        object.remove(COMPLETED_TRANSCRIPT_ASSISTANT_TAIL_IS_LATEST);
     }
 }
 

@@ -158,6 +158,7 @@ pub(crate) fn clear_session_scoped_handle_keys(
         "providerHistoryThreadId",
         "completedTranscriptAssistantTail",
         "completedTranscriptAssistantTailMessageId",
+        "completedTranscriptAssistantTailIsLatest",
     ]
     .into_iter()
     .filter_map(|key| handle.remove(key))

@@ -10,17 +10,21 @@ use super::{
     transcript_cache::{
         compact_pinned_completed_message, message_has_running_command,
         preserve_evicted_messages_metadata, preserve_evicted_messages_metadata_if_absent,
-        record_compacted_history_metadata, COMPLETED_BG_COUNT_KEY,
+        record_compacted_history_metadata, set_assistant_tail_is_latest, COMPLETED_BG_COUNT_KEY,
         COMPLETED_MESSAGES_KEY as MESSAGES, COMPLETED_THREAD_KEY as THREAD,
         MAX_COMPLETED_CACHE_BYTES_PER_TASK, MAX_COMPLETED_CACHE_MESSAGES_PER_TASK,
     },
     RuntimeTaskLink,
 };
-use crate::json_size::{encoded_len, encoded_len_within};
+use crate::{
+    json_size::{encoded_len, encoded_len_within},
+    runtime_work::runtime_handle_messages::extract_assistant_message_text,
+};
 
-// Compact tombstones only after at least this many non-contiguous evictions AND
-// at least as many tombstones as live entries, giving O(log n) amortized eviction
-// with strictly bounded array slack.
+// Reclaim tombstones only when `tombstones >= TOMBSTONE_COMPACT_MIN` and
+// `tombstones >= live_count`. Both prefix and non-contiguous evictions therefore
+// run in O(log n) amortized time (never O(n^2) under sequential command finishes)
+// while keeping array slack strictly bounded.
 const TOMBSTONE_COMPACT_MIN: usize = 64;
 
 /// Indexes the in-memory completed transcript cache, whose commands can outlive a turn.
@@ -47,6 +51,8 @@ pub(in crate::runtime_work) struct CompletedMessages {
     commands: BTreeMap<String, BTreeSet<BlockLocation>>,
     running: RunningCommands,
     unpinned: BTreeSet<usize>,
+    // Logical indices of live messages that currently carry non-empty assistant text.
+    live_assistant_text: BTreeSet<usize>,
     message_bytes: Vec<usize>,
     total_bytes: usize,
     needs_trim: bool,
@@ -245,10 +251,16 @@ impl CompletedMessages {
         } else {
             self.unpinned.insert(logical);
         }
+        if extract_assistant_message_text(message).is_some() {
+            self.live_assistant_text.insert(logical);
+        } else {
+            self.live_assistant_text.remove(&logical);
+        }
     }
 
     fn remove_message(&mut self, logical: usize, message: &Value) {
         self.unpinned.remove(&logical);
+        self.live_assistant_text.remove(&logical);
         let turn = message["turnId"].as_str().unwrap_or_default();
         if let Some(positions) = self.turns.get_mut(turn) {
             positions.remove(&logical);
@@ -323,6 +335,11 @@ impl CompletedMessages {
         }
         self.running.remap_messages(&remap);
         self.unpinned = self.unpinned.iter().map(|&idx| remap(idx)).collect();
+        self.live_assistant_text = self
+            .live_assistant_text
+            .iter()
+            .map(|&idx| remap(idx))
+            .collect();
         self.tail_recorded_logical = self.tail_recorded_logical.and_then(|logical| {
             let vec_idx = logical.checked_sub(base)?;
             let before = new_pos_by_old
@@ -335,6 +352,29 @@ impl CompletedMessages {
         self.base_offset = 0;
         self.tombstones = 0;
         self.indexed = existing.len();
+    }
+    fn assistant_tail_is_latest(&self) -> bool {
+        self.tail_recorded_logical.is_some_and(|recorded| {
+            self.live_assistant_text
+                .last()
+                .is_none_or(|&newest_live| recorded > newest_live)
+        })
+    }
+
+    fn reclaim_tombstones(&mut self, existing: &mut Vec<Value>) {
+        // Fast path: when every tombstone is contiguous at the front, advance
+        // `base_offset` instead of rebuilding any index maps or sets.
+        let leading_nulls = existing.iter().take_while(|value| value.is_null()).count();
+        if leading_nulls > 0 && leading_nulls == self.tombstones {
+            existing.drain(..leading_nulls);
+            let bytes_drain = leading_nulls.min(self.message_bytes.len());
+            self.message_bytes.drain(..bytes_drain);
+            self.base_offset += leading_nulls;
+            self.tombstones = 0;
+            self.indexed = existing.len();
+            return;
+        }
+        self.compact_tombstones(existing);
     }
 }
 
@@ -366,9 +406,11 @@ impl BackgroundCommands {
     pub(super) fn evict_task(
         &mut self,
         task: &mut RuntimeTaskLink,
+        preserve_cache: bool,
         retired: &mut Vec<Value>,
     ) -> bool {
-        if self.has_running_commands(&task.local_task_id)
+        if preserve_cache
+            || self.has_running_commands(&task.local_task_id)
             || !super::transcript_cache::task_can_evict_transcript_cache(task)
         {
             return false;
@@ -396,11 +438,12 @@ impl BackgroundCommands {
     fn trim_task_to_budget(
         &mut self,
         task: &mut RuntimeTaskLink,
+        preserve_cache: bool,
         max_messages: usize,
         max_bytes: usize,
     ) {
         let task_id = task.local_task_id.clone();
-        if !super::transcript_cache::task_can_evict_transcript_cache(task) {
+        if preserve_cache || !super::transcript_cache::task_can_evict_transcript_cache(task) {
             if let Some(state) = self.tasks.get_mut(&task_id) {
                 state.needs_trim = false;
             }
@@ -440,8 +483,8 @@ impl BackgroundCommands {
             return;
         };
         let mut evicted = Vec::with_capacity(evicted_logical.len());
-        // Evict each victim in O(log n) using in-place `Value::Null` tombstones
-        // without scanning surviving entries or rebuilding any index structures.
+        // Evict each victim in O(log n) using in-place `Value::Null` tombstones;
+        // never shift `existing` per eviction (avoids O(n^2) under ordered finishes).
         for &logical in &evicted_logical {
             let Some(vec_idx) = logical.checked_sub(base) else {
                 continue;
@@ -457,31 +500,24 @@ impl BackgroundCommands {
             state.tombstones += 1;
             evicted.push(message);
         }
-        // Reclaim any leading tombstones in O(1) index maintenance by advancing `base_offset`.
-        let leading_nulls = existing.iter().take_while(|value| value.is_null()).count();
-        if leading_nulls > 0 {
-            existing.drain(..leading_nulls);
-            let bytes_drain = leading_nulls.min(state.message_bytes.len());
-            state.message_bytes.drain(..bytes_drain);
-            state.base_offset = base + leading_nulls;
-            state.tombstones = state.tombstones.saturating_sub(leading_nulls);
-            state.indexed = existing.len();
-        }
         let live_count = existing.len().saturating_sub(state.tombstones);
         let emptied = live_count == 0;
         let max_evicted = evicted_logical.last().copied().unwrap_or(0);
         if !thread_id.is_empty() && task.thread_id.as_deref() == Some(thread_id.as_str()) {
-            if emptied
+            let recorded_tail = if emptied
                 || state
                     .tail_recorded_logical
                     .is_none_or(|recorded| max_evicted >= recorded)
             {
-                preserve_evicted_messages_metadata(handle, &thread_id, &evicted);
-                state.tail_recorded_logical = Some(max_evicted);
+                preserve_evicted_messages_metadata(handle, &thread_id, &evicted)
             } else {
                 // Keep the fresher tail already recorded by a newer compacted pinned message.
-                preserve_evicted_messages_metadata_if_absent(handle, &thread_id, &evicted);
+                preserve_evicted_messages_metadata_if_absent(handle, &thread_id, &evicted)
+            };
+            if recorded_tail {
+                state.tail_recorded_logical = Some(max_evicted);
             }
+            set_assistant_tail_is_latest(handle, !emptied && state.assistant_tail_is_latest());
         }
         self.retired.extend(evicted);
         if emptied {
@@ -491,7 +527,7 @@ impl BackgroundCommands {
             self.forget(&task_id);
         } else if state.tombstones >= TOMBSTONE_COMPACT_MIN && state.tombstones >= live_count {
             if let Some(existing) = handle.get_mut(MESSAGES).and_then(Value::as_array_mut) {
-                state.compact_tombstones(existing);
+                state.reclaim_tombstones(existing);
             }
         }
     }
@@ -538,7 +574,7 @@ impl BackgroundCommands {
         self.running += state.counted;
     }
 
-    pub(super) fn trim_task(&mut self, task: &mut RuntimeTaskLink) {
+    pub(super) fn trim_task(&mut self, task: &mut RuntimeTaskLink, preserve_cache: bool) {
         if !self
             .tasks
             .get(&task.local_task_id)
@@ -548,9 +584,21 @@ impl BackgroundCommands {
         }
         self.trim_task_to_budget(
             task,
+            preserve_cache,
             MAX_COMPLETED_CACHE_MESSAGES_PER_TASK,
             MAX_COMPLETED_CACHE_BYTES_PER_TASK,
         );
+    }
+
+    pub(super) fn mark_needs_trim(&mut self, task_id: &str) {
+        if let Some(state) = self.tasks.get_mut(task_id) {
+            if state.unpinned.len() > MAX_COMPLETED_CACHE_MESSAGES_PER_TASK
+                || (state.total_bytes > MAX_COMPLETED_CACHE_BYTES_PER_TASK
+                    && !state.unpinned.is_empty())
+            {
+                state.needs_trim = true;
+            }
+        }
     }
 
     pub(super) fn append(
@@ -558,6 +606,7 @@ impl BackgroundCommands {
         task: &mut RuntimeTaskLink,
         thread: &str,
         messages: Vec<Value>,
+        preserve_cache: bool,
         merge: impl Fn(&mut Value, &Value),
     ) {
         if thread.trim().is_empty() {
@@ -572,7 +621,8 @@ impl BackgroundCommands {
             task.runtime_handle[THREAD] = Value::String(thread.to_owned());
         }
         self.sync(task);
-        let can_evict = super::transcript_cache::task_can_evict_transcript_cache(task);
+        let can_evict =
+            !preserve_cache && super::transcript_cache::task_can_evict_transcript_cache(task);
         let Some(cached) = task.runtime_handle[MESSAGES].as_array_mut() else {
             return;
         };
@@ -645,16 +695,28 @@ impl BackgroundCommands {
                 .tail_recorded_logical
                 .is_none_or(|recorded| compacted_logical >= recorded)
             {
-                state.tail_recorded_logical = Some(compacted_logical);
                 if let Some(handle) = task.runtime_handle.as_object_mut() {
-                    if task.thread_id.as_deref() == Some(thread) {
-                        record_compacted_history_metadata(handle, thread, Some(tail), compacted_id);
+                    if task.thread_id.as_deref() == Some(thread)
+                        && record_compacted_history_metadata(
+                            handle,
+                            thread,
+                            Some(tail),
+                            compacted_id,
+                        )
+                    {
+                        state.tail_recorded_logical = Some(compacted_logical);
                     }
                 }
             }
         }
+        if task.thread_id.as_deref() == Some(thread) {
+            if let Some(handle) = task.runtime_handle.as_object_mut() {
+                set_assistant_tail_is_latest(handle, state.assistant_tail_is_latest());
+            }
+        }
         self.trim_task_to_budget(
             task,
+            preserve_cache,
             MAX_COMPLETED_CACHE_MESSAGES_PER_TASK,
             MAX_COMPLETED_CACHE_BYTES_PER_TASK,
         );

@@ -323,6 +323,8 @@ struct RuntimeWorkIndex {
     #[serde(skip)]
     collaboration_rounds: BTreeSet<String>,
     #[serde(skip)]
+    collaboration_round_members: HashMap<String, BTreeSet<String>>,
+    #[serde(skip)]
     personal_pipeline_handoffs: BTreeSet<(Reverse<i64>, String)>,
     #[serde(skip)]
     background_commands: BackgroundCommands,
@@ -680,13 +682,15 @@ impl RuntimeWorkIndex {
         let pending = assignment_tasks::pending_scope(&task);
         self.background_commands.sync(&task);
         let now = Instant::now();
+        let pinned_by_consumer = self.track_pending_collaboration_round_consumer(&task);
         self.transcript_cache.sync_completed_preserving_recency(
             &task,
             &self.background_commands,
+            pinned_by_consumer,
             now,
         );
         self.transcript_cache
-            .sync_snapshot_preserving_recency(&task, now);
+            .sync_snapshot_preserving_recency(&task, pinned_by_consumer, now);
         sync_side_inputs(&mut self.pending_side_inputs, &task);
         let handoff = personal_pipeline_handoffs::updated_at(&task);
         let result = pending_stand_in_result_at(&task);
@@ -720,6 +724,10 @@ impl RuntimeWorkIndex {
         } else {
             self.tasks.insert(id.clone(), task)
         };
+        if self.collaboration_round_members.contains_key(&id) {
+            let mut released_retired = RetiredTranscripts::default();
+            self.release_stale_collaboration_round_members(&id, now, &mut released_retired);
+        }
         self.update_active_assistant(&id, previous.as_ref().and_then(active_assistant), assistant);
         self.assistant_work.update(
             &id,
@@ -772,18 +780,122 @@ impl RuntimeWorkIndex {
         self.detach_task(id)
     }
 
+    fn pending_collaboration_round_manager(&self, task: &RuntimeTaskLink) -> Option<String> {
+        let origin = task
+            .runtime_handle
+            .get("origin")
+            .and_then(Value::as_object)?;
+        if origin.get("dispatchRole").and_then(Value::as_str) != Some("member") {
+            return None;
+        }
+        let manager_id = origin
+            .get("managerRuntimeTaskId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())?;
+        let round_id = origin
+            .get("coordinationRoundId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())?;
+        if !self.collaboration_rounds.contains(manager_id) {
+            return None;
+        }
+        self.tasks
+            .get(manager_id)
+            .is_some_and(|manager| {
+                manager
+                    .runtime_handle
+                    .get(collaboration_rounds::KEY)
+                    .and_then(|round| round.get("round_id"))
+                    .and_then(Value::as_str)
+                    == Some(round_id)
+            })
+            .then(|| manager_id.to_owned())
+    }
+
+    fn track_pending_collaboration_round_consumer(&mut self, task: &RuntimeTaskLink) -> bool {
+        let Some(manager_id) = self.pending_collaboration_round_manager(task) else {
+            return false;
+        };
+        self.collaboration_round_members
+            .entry(manager_id)
+            .or_default()
+            .insert(task.local_task_id.clone());
+        true
+    }
+
+    fn track_pending_collaboration_round_consumer_by_id(&mut self, id: &str) -> bool {
+        let Some(manager_id) = self
+            .tasks
+            .get(id)
+            .and_then(|task| self.pending_collaboration_round_manager(task))
+        else {
+            return false;
+        };
+        self.collaboration_round_members
+            .entry(manager_id)
+            .or_default()
+            .insert(id.to_owned());
+        true
+    }
+
+    fn has_pending_collaboration_round_consumer_by_id(&self, id: &str) -> bool {
+        self.tasks
+            .get(id)
+            .and_then(|task| self.pending_collaboration_round_manager(task))
+            .is_some()
+    }
+
+    fn release_stale_collaboration_round_members(
+        &mut self,
+        manager_id: &str,
+        now: Instant,
+        retired: &mut RetiredTranscripts,
+    ) {
+        let Some(members) = self.collaboration_round_members.remove(manager_id) else {
+            return;
+        };
+        for member_id in members {
+            if self.track_pending_collaboration_round_consumer_by_id(&member_id) {
+                continue;
+            }
+            let RuntimeWorkIndex {
+                tasks,
+                background_commands,
+                transcript_cache,
+                ..
+            } = self;
+            if let Some(task) = tasks.transcript_mut(&member_id) {
+                background_commands.mark_needs_trim(&member_id);
+                background_commands.trim_task(task, false);
+            }
+            background_commands.drain_retired(&mut retired.values);
+            if let Some(task) = tasks.get(&member_id) {
+                transcript_cache.sync_completed_preserving_recency(
+                    task,
+                    background_commands,
+                    false,
+                    now,
+                );
+                transcript_cache.sync_snapshot_preserving_recency(task, false, now);
+            }
+        }
+    }
+
     fn evict_task_transcript_caches(&mut self, id: &str, retired: &mut RetiredTranscripts) {
+        let pinned_by_consumer = self.track_pending_collaboration_round_consumer_by_id(id);
         if let Some(task) = self.tasks.transcript_mut(id) {
             if !transcript_cache::task_can_evict_transcript_cache(task) {
                 return;
             }
-            if !self.background_commands.has_running_commands(id) {
+            if !pinned_by_consumer && !self.background_commands.has_running_commands(id) {
                 self.transcript_cache.forget_completed(id);
                 self.background_commands
-                    .evict_task(task, &mut retired.values);
+                    .evict_task(task, false, &mut retired.values);
             }
-            self.transcript_cache
-                .evict_snapshot_from_task(task, &mut retired.values);
+            if !pinned_by_consumer {
+                self.transcript_cache
+                    .evict_snapshot_from_task(task, &mut retired.values);
+            }
         } else {
             self.transcript_cache.forget(id);
         }
@@ -792,6 +904,7 @@ impl RuntimeWorkIndex {
     fn enforce_transcript_cache_budgets(&mut self, now: Instant, retired: &mut RetiredTranscripts) {
         let completed_evictions = self.transcript_cache.pop_completed_evictions(now);
         for id in completed_evictions {
+            let pinned_by_consumer = self.track_pending_collaboration_round_consumer_by_id(&id);
             let RuntimeWorkIndex {
                 tasks,
                 background_commands,
@@ -799,12 +912,14 @@ impl RuntimeWorkIndex {
                 ..
             } = &mut *self;
             if let Some(task) = tasks.transcript_mut(&id) {
-                if !background_commands.evict_task(task, &mut retired.values) {
-                    // Command flipped back to running between sync and eviction; re-pin it.
+                if !background_commands.evict_task(task, pinned_by_consumer, &mut retired.values) {
+                    // Command flipped back to running or a collaboration round still
+                    // needs this member's result; keep it pinned.
                     let bytes = background_commands.total_bytes(&id);
                     transcript_cache.sync_completed_preserving_recency(
                         task,
                         background_commands,
+                        pinned_by_consumer,
                         now,
                     );
                     if bytes == 0 {
@@ -815,6 +930,14 @@ impl RuntimeWorkIndex {
         }
         let snapshot_evictions = self.transcript_cache.pop_snapshot_evictions(now);
         for id in snapshot_evictions {
+            let pinned_by_consumer = self.track_pending_collaboration_round_consumer_by_id(&id);
+            if pinned_by_consumer {
+                if let Some(task) = self.tasks.get(&id) {
+                    self.transcript_cache
+                        .sync_snapshot_preserving_recency(task, true, now);
+                }
+                continue;
+            }
             if let Some(task) = self.tasks.transcript_mut(&id) {
                 self.transcript_cache
                     .evict_snapshot_from_task(task, &mut retired.values);
@@ -844,6 +967,8 @@ impl RuntimeWorkIndex {
         self.issue_publications.remove(id);
         self.update_stand_in_result(id, pending_stand_in_result_at(&task), None);
         self.collaboration_rounds.remove(id);
+        let mut released_retired = RetiredTranscripts::default();
+        self.release_stale_collaboration_round_members(id, Instant::now(), &mut released_retired);
         self.update_personal_pipeline_handoff(
             id,
             personal_pipeline_handoffs::updated_at(&task),
@@ -900,6 +1025,7 @@ impl RuntimeWorkIndex {
                             "providerHistoryThreadId",
                             "completedTranscriptAssistantTail",
                             "completedTranscriptAssistantTailMessageId",
+                            "completedTranscriptAssistantTailIsLatest",
                         ] {
                             retired.values.extend(handle.remove(field));
                         }
@@ -964,6 +1090,7 @@ impl RuntimeWorkIndex {
                                 "providerHistoryThreadId",
                                 "completedTranscriptAssistantTail",
                                 "completedTranscriptAssistantTailMessageId",
+                                "completedTranscriptAssistantTailIsLatest",
                             ] {
                                 retired.values.extend(handle.remove(field));
                             }
@@ -1056,6 +1183,7 @@ impl RuntimeWorkIndex {
         self.issue_publications.clear();
         self.stand_in_results.clear();
         self.collaboration_rounds.clear();
+        self.collaboration_round_members.clear();
         self.personal_pipeline_handoffs.clear();
         self.background_commands = BackgroundCommands::default();
         self.transcript_cache.clear();
@@ -1066,6 +1194,24 @@ impl RuntimeWorkIndex {
         }
         self.segment_retention = SegmentRetentionIndex::default();
         self.presentation_indexes.clear();
+        // Seed active collaboration rounds before syncing transcript caches so
+        // member tasks belonging to a pending round are pinned immediately.
+        for (id, task) in self.tasks.iter() {
+            if collaboration_rounds::ready(task) {
+                self.collaboration_rounds.insert(id.clone());
+            }
+        }
+        let now = Instant::now();
+        let mut pinned_members = HashMap::<String, BTreeSet<String>>::new();
+        for (id, task) in self.tasks.iter() {
+            if let Some(manager_id) = self.pending_collaboration_round_manager(task) {
+                pinned_members
+                    .entry(manager_id)
+                    .or_default()
+                    .insert(id.clone());
+            }
+        }
+        self.collaboration_round_members = pinned_members;
         for (id, task) in self.tasks.iter_mut() {
             self.presentation_indexes
                 .insert(id.clone(), PresentationIndex::build(task));
@@ -1081,20 +1227,25 @@ impl RuntimeWorkIndex {
             self.history_tasks
                 .update(id, None, history_tasks::position(task));
             let (workspaces, blocker) = task_workspace(task);
+            let pinned_by_consumer = self
+                .collaboration_round_members
+                .values()
+                .any(|members| members.contains(id));
             self.background_commands.sync(task);
+            self.transcript_cache.sync_completed(
+                task,
+                &self.background_commands,
+                pinned_by_consumer,
+                now,
+            );
             self.transcript_cache
-                .sync_completed(task, &self.background_commands, Instant::now());
-            self.transcript_cache
-                .sync_snapshot(task, None, Instant::now());
+                .sync_snapshot(task, None, pinned_by_consumer, now);
             sync_side_inputs(&mut self.pending_side_inputs, task);
             if let Some(scope) = assignment_tasks::pending_scope(task) {
                 self.pending_assignment_states
                     .entry(scope)
                     .or_default()
                     .insert(id.clone());
-            }
-            if collaboration_rounds::ready(task) {
-                self.collaboration_rounds.insert(id.clone());
             }
             if let Some(updated_at) = personal_pipeline_handoffs::updated_at(task) {
                 self.personal_pipeline_handoffs
@@ -5651,6 +5802,7 @@ impl RuntimeWorkStore {
         let mut history_evidence_thread = handle.remove("providerHistoryThreadId");
         let mut assistant_tail = handle.remove("completedTranscriptAssistantTail");
         let assistant_tail_message_id = handle.remove("completedTranscriptAssistantTailMessageId");
+        let assistant_tail_is_latest = handle.remove("completedTranscriptAssistantTailIsLatest");
         let presentation_count = presentations
             .as_ref()
             .and_then(Value::as_array)
@@ -5816,6 +5968,9 @@ impl RuntimeWorkStore {
                         next.runtime_handle["completedTranscriptAssistantTailMessageId"] =
                             message_id;
                     }
+                    if let Some(is_latest) = assistant_tail_is_latest {
+                        next.runtime_handle["completedTranscriptAssistantTailIsLatest"] = is_latest;
+                    }
                 }
                 // A message-only write keeps the subscription keys in place.
                 // Never carry the cached public response across a task replacement.
@@ -5952,6 +6107,9 @@ impl RuntimeWorkStore {
                     if let Some(message_id) = assistant_tail_message_id {
                         task.runtime_handle["completedTranscriptAssistantTailMessageId"] =
                             message_id;
+                    }
+                    if let Some(is_latest) = assistant_tail_is_latest {
+                        task.runtime_handle["completedTranscriptAssistantTailIsLatest"] = is_latest;
                     }
                     if let Some(presentations) = presentations {
                         task.runtime_handle["userMessagePresentations"] = presentations;
@@ -6423,6 +6581,8 @@ impl RuntimeWorkStore {
             return;
         };
         let now = Instant::now();
+        let pinned_by_consumer =
+            index.track_pending_collaboration_round_consumer_by_id(local_task_id);
         if let Some(task) = index.tasks.transcript_mut(local_task_id) {
             if task.thread_id.as_deref() == Some(thread_id) {
                 super::runtime_handle_messages::set_transcript_snapshot_messages(
@@ -6438,7 +6598,12 @@ impl RuntimeWorkStore {
                     ..
                 } = &mut *index;
                 if let Some(task_ref) = tasks.get(local_task_id) {
-                    transcript_cache.sync_snapshot(task_ref, Some(measured_bytes), now);
+                    transcript_cache.sync_snapshot(
+                        task_ref,
+                        Some(measured_bytes),
+                        pinned_by_consumer,
+                        now,
+                    );
                 }
                 index.enforce_transcript_cache_budgets(now, &mut retired);
             }
@@ -6457,8 +6622,11 @@ impl RuntimeWorkStore {
         let Ok(mut index) = self.index.lock() else {
             return;
         };
+        let pinned_by_consumer =
+            index.has_pending_collaboration_round_consumer_by_id(local_task_id);
         if let Some(task) = index.tasks.transcript_mut(local_task_id) {
-            if task.thread_id.as_deref() == Some(thread_id)
+            if !pinned_by_consumer
+                && task.thread_id.as_deref() == Some(thread_id)
                 && transcript_cache::task_can_evict_transcript_cache(task)
             {
                 if !task.runtime_handle.is_object() {
@@ -6493,14 +6661,15 @@ impl RuntimeWorkStore {
         messages: Vec<Value>,
         merge: impl Fn(&mut Value, &Value),
     ) {
-        self.update_task_indexed(
+        self.update_task_indexed_with_preserve(
             task,
-            |link, commands| {
+            |link, commands, preserve_cache| {
                 link.updated_at = link.updated_at.max(completed_at);
-                commands.append(link, thread, messages, merge);
+                commands.append(link, thread, messages, preserve_cache, merge);
             },
             true,
             TaskMutation::PreserveAttachments,
+            || (),
             |_| (),
         );
     }
@@ -6513,9 +6682,9 @@ impl RuntimeWorkStore {
         snapshot: impl FnOnce(&RuntimeTaskLink) -> T,
     ) -> Option<T> {
         let delta = std::cell::RefCell::new(AttachmentDelta::default());
-        self.update_task_indexed(
+        self.update_task_indexed_with_preserve(
             task,
-            |task, commands| {
+            |task, commands, preserve_cache| {
                 let (clear_messages, appended_message, completed) = update(task);
                 if clear_messages {
                     super::runtime_handle_messages::clear_runtime_handle_messages(task);
@@ -6537,11 +6706,12 @@ impl RuntimeWorkStore {
                     }
                 }
                 if let Some((thread, messages)) = completed {
-                    commands.append(task, &thread, messages, merge);
+                    commands.append(task, &thread, messages, preserve_cache, merge);
                 }
             },
             true,
             TaskMutation::Incremental(&delta),
+            || (),
             snapshot,
         )
     }
@@ -6561,6 +6731,7 @@ impl RuntimeWorkStore {
             return;
         };
         let now = Instant::now();
+        let pinned_by_consumer = index.track_pending_collaboration_round_consumer_by_id(task);
         {
             let RuntimeWorkIndex {
                 tasks,
@@ -6568,9 +6739,20 @@ impl RuntimeWorkStore {
                 transcript_cache,
                 ..
             } = &mut *index;
-            tasks.update_completed_command(background_commands, task, command, update);
+            tasks.update_completed_command(
+                background_commands,
+                task,
+                command,
+                pinned_by_consumer,
+                update,
+            );
             if let Some(link) = tasks.get(task) {
-                transcript_cache.sync_completed_preserving_recency(link, background_commands, now);
+                transcript_cache.sync_completed_preserving_recency(
+                    link,
+                    background_commands,
+                    pinned_by_consumer,
+                    now,
+                );
             }
             background_commands.drain_retired(&mut retired.values);
         }
@@ -6603,9 +6785,9 @@ impl RuntimeWorkStore {
         mutation: TaskMutation<'_>,
         snapshot: impl FnOnce(&RuntimeTaskLink) -> T,
     ) -> Option<T> {
-        self.update_task_indexed_with_lock_hook(
+        self.update_task_indexed_with_preserve(
             local_task_id,
-            updater,
+            |task, commands, _| updater(task, commands),
             persist,
             mutation,
             || (),
@@ -6622,6 +6804,25 @@ impl RuntimeWorkStore {
         on_locked: impl FnOnce(),
         snapshot: impl FnOnce(&RuntimeTaskLink) -> T,
     ) -> Option<T> {
+        self.update_task_indexed_with_preserve(
+            local_task_id,
+            |task, commands, _| updater(task, commands),
+            persist,
+            mutation,
+            on_locked,
+            snapshot,
+        )
+    }
+
+    fn update_task_indexed_with_preserve<T>(
+        &self,
+        local_task_id: &str,
+        updater: impl FnOnce(&mut RuntimeTaskLink, &mut BackgroundCommands, bool),
+        persist: bool,
+        mutation: TaskMutation<'_>,
+        on_locked: impl FnOnce(),
+        snapshot: impl FnOnce(&RuntimeTaskLink) -> T,
+    ) -> Option<T> {
         let _writer = if persist {
             self.sqlite_writer().ok()?
         } else {
@@ -6631,6 +6832,8 @@ impl RuntimeWorkStore {
         let mut retired = RetiredTranscripts::default();
         let mut index = self.index.lock().ok()?;
         on_locked();
+        let preserve_cache_before =
+            index.has_pending_collaboration_round_consumer_by_id(local_task_id);
         let index_presentations = index.legacy_presentation_ids.is_some();
         let RuntimeWorkIndex {
             tasks,
@@ -6685,7 +6888,7 @@ impl RuntimeWorkStore {
             .map(|state| state.revision.clone());
         let updated_at_before = task.updated_at;
         let lifecycle_before = task_lifecycle(task);
-        updater(task, background_commands);
+        updater(task, background_commands, preserve_cache_before);
         issue_wakeups::index_receipts(&mut task.runtime_handle);
         let messages_written = matches!(
             mutation,
@@ -6930,6 +7133,8 @@ impl RuntimeWorkStore {
         index.update_issue_publications(local_task_id, pending_publication);
         index.update_stand_in_result(local_task_id, previous_result, pending_result);
         index.update_collaboration_round(local_task_id, pending_round);
+        let now = Instant::now();
+        index.release_stale_collaboration_round_members(local_task_id, now, &mut retired);
         index.update_personal_pipeline_handoff(local_task_id, previous_handoff, handoff);
         index.update_pending_assignment_state(local_task_id, previous_pending, pending_assignment);
         index.update_native_tasks(local_task_id, previous_native_ids, native_ids);
@@ -6937,7 +7142,8 @@ impl RuntimeWorkStore {
         index
             .history_tasks
             .update(local_task_id, previous_history_position, history_position);
-        let now = Instant::now();
+        let pinned_by_consumer =
+            index.track_pending_collaboration_round_consumer_by_id(local_task_id);
         let status_archived = {
             let RuntimeWorkIndex {
                 tasks,
@@ -6946,7 +7152,7 @@ impl RuntimeWorkStore {
                 ..
             } = &mut *index;
             if let Some(task) = tasks.transcript_mut(local_task_id) {
-                background_commands.trim_task(task);
+                background_commands.trim_task(task, pinned_by_consumer);
             }
             background_commands.drain_retired(&mut retired.values);
             if let Some(task) = tasks.get(local_task_id) {
@@ -6954,15 +7160,21 @@ impl RuntimeWorkStore {
                     mutation,
                     TaskMutation::Incremental(_) | TaskMutation::PreserveAttachments
                 ) {
-                    transcript_cache.sync_completed(task, background_commands, now);
+                    transcript_cache.sync_completed(
+                        task,
+                        background_commands,
+                        pinned_by_consumer,
+                        now,
+                    );
                 } else {
                     transcript_cache.sync_completed_preserving_recency(
                         task,
                         background_commands,
+                        pinned_by_consumer,
                         now,
                     );
                 }
-                transcript_cache.sync_snapshot_preserving_recency(task, now);
+                transcript_cache.sync_snapshot_preserving_recency(task, pinned_by_consumer, now);
                 task.status == "archived" && !task.running
             } else {
                 false

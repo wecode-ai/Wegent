@@ -281,8 +281,8 @@ fn copy_tail_from_completed_messages(
 /// then platform-history `messages`, then matching `transcriptSnapshotMessages`.
 pub(super) fn copy_raw_assistant_tail_window(source: &RuntimeTaskLink) -> String {
     use crate::runtime_work::runtime_handle_messages::{
-        COMPLETED_TRANSCRIPT_ASSISTANT_TAIL, COMPLETED_TRANSCRIPT_ASSISTANT_TAIL_MESSAGE_ID,
-        PROVIDER_HISTORY_THREAD_ID,
+        COMPLETED_TRANSCRIPT_ASSISTANT_TAIL, COMPLETED_TRANSCRIPT_ASSISTANT_TAIL_IS_LATEST,
+        COMPLETED_TRANSCRIPT_ASSISTANT_TAIL_MESSAGE_ID, PROVIDER_HISTORY_THREAD_ID,
     };
 
     let thread_id = source.thread_id.as_deref();
@@ -302,6 +302,17 @@ pub(super) fn copy_raw_assistant_tail_window(source: &RuntimeTaskLink) -> String
                 .filter(|id| !id.is_empty())
         })
         .flatten();
+    // If a newer ordinary reply was evicted (or compacted) while only older
+    // pinned messages remain in `completedTranscriptMessages`, prefer the
+    // newer saved tail directly instead of reading an older pinned message.
+    if matching_history_thread
+        && source.runtime_handle[COMPLETED_TRANSCRIPT_ASSISTANT_TAIL_IS_LATEST].as_bool()
+            == Some(true)
+    {
+        if let Some(tail) = recorded_tail {
+            return truncate_tail_chars(tail, RAW_ASSISTANT_TAIL_WINDOW_CHARS);
+        }
+    }
 
     if let Some(tid) = thread_id {
         if source.runtime_handle["completedTranscriptThreadId"].as_str() == Some(tid) {
@@ -908,6 +919,26 @@ mod tests {
         assert_eq!(
             copy_raw_assistant_tail_window(&compacted_latest),
             "最新长回复的尾部摘要"
+        );
+
+        // When a newer ordinary reply was evicted while an older pinned message
+        // stayed in `completedTranscriptMessages`, `completedTranscriptAssistantTailIsLatest`
+        // takes precedence over the older pinned message.
+        let newer_evicted = test_link(
+            Some("thread-newer-evicted"),
+            json!({
+                "completedTranscriptThreadId": "thread-newer-evicted",
+                "providerHistoryThreadId": "thread-newer-evicted",
+                "completedTranscriptAssistantTail": "较新但已被淘汰的普通回复",
+                "completedTranscriptAssistantTailIsLatest": true,
+                "completedTranscriptMessages": [
+                    {"id": "assistant-pinned-older", "role": "assistant", "content": "旧的固定消息正文"}
+                ]
+            }),
+        );
+        assert_eq!(
+            copy_raw_assistant_tail_window(&newer_evicted),
+            "较新但已被淘汰的普通回复"
         );
 
         // Falls back to platform `messages` and `transcriptSnapshotMessages` when present.

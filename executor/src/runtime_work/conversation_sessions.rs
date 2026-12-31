@@ -239,6 +239,7 @@ pub(crate) fn history_link_for_home(
             "providerHistoryThreadId",
             "completedTranscriptAssistantTail",
             "completedTranscriptAssistantTailMessageId",
+            "completedTranscriptAssistantTailIsLatest",
         ] {
             handle.remove(key);
         }
