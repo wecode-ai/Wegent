@@ -2,7 +2,7 @@ import { expect, test } from 'vitest'
 import {
   appendHistory,
   createLastHistoryIndex,
-  replaceProcessingItem,
+  replaceHistoryRow,
 } from './runtime-history-pages'
 import type { RuntimeConversationTurn } from './runtime-conversation'
 import {
@@ -421,11 +421,11 @@ test('streaming after an earlier tool update reuses the corrected history index'
     [64]
   )
   expect(lastWait(original)).toBe(1)
-  const completed = replaceProcessingItem(original, 1, 0)
-  const first = replaceProcessingItem(completed, 64, 65)
+  const completed = replaceHistoryRow(original, 1, 0)
+  const first = replaceHistoryRow(completed, 64, 65)
   expect(lastWait(first)).toBe(-1)
   reads = 0
-  expect(lastWait(replaceProcessingItem(first, 64, 66))).toBe(-1)
+  expect(lastWait(replaceHistoryRow(first, 64, 66))).toBe(-1)
   expect(reads).toBe(1)
   expect(lastWait(original)).toBe(1)
 })

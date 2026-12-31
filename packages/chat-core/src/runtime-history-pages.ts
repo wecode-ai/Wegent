@@ -371,15 +371,17 @@ export function historyPrefix<T>(rows: T[], count: number, firstTurn?: T[]): T[]
 }
 
 export function replaceHistoryRow<T>(previous: T[], index: number, row: T) {
+  if (index === 0 && previous.length === 1) return [row]
   const pages = snapshots.get(previous) as Pages<T> | undefined
   if (!pages && previous.length <= MAX_DENSE_ROWS) {
     const next = previous.slice()
     next[index] = row
     return next
   }
-  // A non-tail edit invalidates the shared prefix even when the last chunk
-  // still has one row. Rebuild it once below before reusing the live tail.
-  const prior = index === previous.length - 1 ? appends.get(previous) : undefined
+  // Edits before the live tail invalidate the shared prefix. Copy only the
+  // affected path and leave the new snapshot without an append boundary.
+  if (index !== previous.length - 1) return replaceEarlierRow(previous, index, row, pages)
+  const prior = appends.get(previous)
   if (pages && prior?.tail.length === 1) {
     const suffix = pages.suffix.slice()
     suffix[0] = { rows: [row], start: 0, size: 1, level: 0 }
@@ -387,9 +389,7 @@ export function replaceHistoryRow<T>(previous: T[], index: number, row: T) {
     appends.set(view, { base: prior.base, tail: suffix[0].rows })
     return view
   }
-  const rows = previous.slice(index)
-  rows[0] = row
-  return appendHistory(historyPrefix(previous, index), rows)
+  return appendHistory(historyPrefix(previous, index), [row])
 }
 
 // An open processing block can precede thousands of finished items. Copy only
@@ -415,9 +415,7 @@ function replaceChunkItem<T>(chunk: Chunk<T>, index: number, item: T): Chunk<T> 
     : { ...chunk, right: replaceChunkItem(chunk.right, index - chunk.left.size, item) }
 }
 
-export function replaceProcessingItem<T>(items: T[], index: number, item: T): T[] {
-  if (index === items.length - 1) return replaceHistoryRow(items, index, item)
-  const pages = snapshots.get(items) as Pages<T> | undefined
+function replaceEarlierRow<T>(items: T[], index: number, item: T, pages?: Pages<T>): T[] {
   let front = pages?.front ?? items
   const suffix = pages?.suffix.slice() ?? []
   if (index < front.length) {
@@ -433,7 +431,7 @@ export function replaceProcessingItem<T>(items: T[], index: number, item: T): T[
     }
     offset -= chunk.size
   }
-  throw new RangeError('Processing item index out of bounds')
+  throw new RangeError('History row index out of bounds')
 }
 
 function historyView<T>(pages: Pages<T>, length: number): T[] {
