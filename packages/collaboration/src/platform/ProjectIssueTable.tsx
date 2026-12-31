@@ -16,7 +16,12 @@ import { IssueOpenControl } from '../issue-card/IssueOpenControl'
 import { executionErrorText } from '../issue-detail/activityDisplayBody'
 import { formatIssueTimestamp } from '../issue-detail/issueTimestamp'
 import { canEditCollaborationIssue } from '../permissions'
-import type { CollaborationAssignment, CollaborationIssue, CollaborationPriority } from '../types'
+import type {
+  CollaborationAssignment,
+  CollaborationIssue,
+  CollaborationPriority,
+  CollaborationProject,
+} from '../types'
 import type { IssueStatusFailure } from './bulkIssueStatus'
 import { Tooltip } from '../controls/Tooltip'
 
@@ -67,6 +72,7 @@ type ProjectIssueTableProps<Issue extends CollaborationIssue> = {
   startAtLabel?: string
   dueAtLabel?: string
   projectKey?: string
+  projectStore?: CollaborationProject['project_store']
   showIssueKey?: boolean
   selectable?: boolean
   searchPlaceholder?: string
@@ -148,6 +154,7 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
   startAtLabel = 'Start',
   dueAtLabel = 'End',
   projectKey,
+  projectStore,
   showIssueKey = false,
   selectable = true,
   searchPlaceholder,
@@ -619,19 +626,21 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
               return (
                 <IssueOpenControl<HTMLTableRowElement>
                   key={issue.id}
+                  issue={issue}
+                  projectStore={projectStore}
                   onOpen={() => onOpen(issue)}
                   buttonProps={{
                     'aria-label': issue.title,
                     'aria-current': row?.active || undefined,
                   }}
                   testId={row?.buttonTestId ?? `collaboration-issue-table-open-${issue.id}`}
-                  renderRow={(button, onRowClick) => (
+                  renderRow={(button, events) => (
                     <tr
                       className="cursor-pointer"
                       aria-current={row?.active || undefined}
                       ref={row?.ref}
                       data-testid={`collaboration-issue-table-row-${issue.id}`}
-                      onClick={onRowClick}
+                      {...events}
                     >
                       {selectable && (
                         <td className="collaboration-issue-table-select">

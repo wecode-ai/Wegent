@@ -23,6 +23,7 @@ pub(crate) use runtime::WorkbenchEvents;
 mod terminal;
 
 use admission::AuthenticatedUser;
+pub(super) use admission::stalled_cleanup;
 
 #[cfg(test)]
 pub(crate) async fn build_test_server() -> Result<brz_socket_io::Server, BoxError> {

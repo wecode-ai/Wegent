@@ -6,6 +6,7 @@ import {
   type DesktopLayoutConversationInput,
 } from './desktopLayoutConversations'
 import type { createWorkspaceTabsSession } from '@/features/workspace-tabs/workspaceTabsSession'
+import { workspaceTabForId } from '@/features/workspace-tabs/workspaceDisplayTabs'
 import { stripAppBasePath } from '@/config/runtime'
 import { isSettingsRoute, navigateTo } from '@/lib/navigation'
 import { writeSettingsReturnPath } from '@/features/workspace-tabs/settingsReturnPath'
@@ -73,7 +74,7 @@ export function createDesktopLayoutSession(
     return (
       owners.get(tabs)?.get(key) === accountOwner &&
       snapshot.active &&
-      (!tabId || snapshot.state.tabs.some(tab => tab.id === tabId))
+      (!tabId || workspaceTabForId(snapshot.state.tabs, tabId) !== undefined)
     )
   }
   const isActive = () =>
@@ -89,7 +90,7 @@ export function createDesktopLayoutSession(
   const currentRoute = () => {
     if (tabs && tabId)
       return (
-        tabs.getSessionSnapshot().state.tabs.find(tab => tab.id === tabId)?.contentRoute ??
+        workspaceTabForId(tabs.getSessionSnapshot().state.tabs, tabId)?.contentRoute ??
         inputs().ownedRoute
       )
     return inputs().ownedRoute
@@ -105,23 +106,33 @@ export function createDesktopLayoutSession(
         mutationRevision !== state.getHarnessRevision()
       )
         return
-      const sessions: LocalHarnessWorkbenchSession[] = rows.map(session => ({
-        sessionId: session.session_id,
-        harnessId: session.harness_id,
-        title: session.title,
-        cwd: session.cwd,
-        createdAt: session.created_at,
-        isPrimary: session.is_primary,
-        projectId: session.project_id,
-        active: session.active,
-        modelKey: session.model_key,
-        pluginRoots: session.plugin_roots?.length ? session.plugin_roots : undefined,
-        proxyToken: session.proxy_token,
-      }))
+      const route = inputs().ownedRoute
+      const targetId =
+        openSessionId ??
+        (route.startsWith('/?harnessSession=')
+          ? new URLSearchParams(route.slice(2)).get('harnessSession')
+          : null)
+      let selectedId: string | undefined
+      const sessions: LocalHarnessWorkbenchSession[] = rows.map(session => {
+        if (session.session_id === targetId) selectedId = session.session_id
+        return {
+          sessionId: session.session_id,
+          harnessId: session.harness_id,
+          title: session.title,
+          cwd: session.cwd,
+          createdAt: session.created_at,
+          isPrimary: session.is_primary,
+          projectId: session.project_id,
+          active: session.active,
+          modelKey: session.model_key,
+          pluginRoots: session.plugin_roots?.length ? session.plugin_roots : undefined,
+          proxyToken: session.proxy_token,
+        }
+      })
       state.replaceRestoredHarnessSessions(sessions)
-      if (openSessionId && sessions.some(session => session.sessionId === openSessionId)) {
-        state.setActiveLocalHarnessSessionId(openSessionId)
-        navigateTo('/')
+      if (selectedId) {
+        state.setActiveLocalHarnessSessionId(selectedId)
+        if (openSessionId) navigateTo('/')
       }
     } catch (error) {
       if (isHeld() && generation === harnessGeneration)

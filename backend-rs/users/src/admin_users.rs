@@ -579,4 +579,7 @@ mod tests {
         assert!(require_admin("admin").is_ok());
     }
 }
+mod bot_accounts;
+mod bot_members;
+mod impersonation;
 mod mutations;

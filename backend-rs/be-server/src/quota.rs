@@ -8,11 +8,11 @@
 //! current user before returning an empty JSON object for every path.
 use brz_http_server::StatusCode;
 use brz_mysql::Mysql;
-use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
 use serde::Serialize;
+#[cfg(test)]
 use serde_json::Value;
 
-use crate::auth::{RuntimeAccount, USER_BY_NAME_QUERY, UserRow};
+use crate::auth::{RuntimeAccount, SessionClaims};
 use crate::config::AuthConfig;
 use crate::http_compat::FastApiError;
 
@@ -82,12 +82,12 @@ impl brz_http_server::Authenticator<QuotaPrincipal> for crate::auth::AppAuthenti
                 is_active: true,
             }));
         }
-        let username = verify_session_token(token, &self.state().auth)
+        let claims = verify_session_token(token, &self.state().auth)
             .map_err(|_| brz_http_server::AuthFailure::invalid_credentials("Bearer"))?;
         let user = self
             .state()
             .mysql
-            .find_by_name(&username)
+            .find_session(&claims)
             .await
             .map_err(|_| brz_http_server::AuthFailure::Internal)?
             .ok_or_else(|| brz_http_server::AuthFailure::invalid_credentials("Bearer"))?;
@@ -132,18 +132,18 @@ impl brz_http_server::Authenticator<QuotaPrincipal> for crate::auth::AppAuthenti
 }
 
 trait QuotaUsers: Send + Sync {
-    async fn find_by_name(
+    async fn find_session(
         &self,
-        username: &str,
+        claims: &SessionClaims,
     ) -> Result<Option<QuotaUser>, brz_mysql::MysqlError>;
 }
 
 impl<M: Mysql> QuotaUsers for M {
-    async fn find_by_name(
+    async fn find_session(
         &self,
-        username: &str,
+        claims: &SessionClaims,
     ) -> Result<Option<QuotaUser>, brz_mysql::MysqlError> {
-        let user: Option<UserRow> = self.fetch_optional(USER_BY_NAME_QUERY, (username,)).await?;
+        let user = crate::auth::session_identity_by_claims(self, claims).await?;
         Ok(user.map(|user| QuotaUser {
             user_name: user.user_name,
             email: user.email,
@@ -172,9 +172,9 @@ async fn get_quota<U: QuotaUsers>(
     authorization: Option<&str>,
 ) -> Result<EmptyQuota, QuotaError> {
     let token = bearer_token(authorization)?;
-    let username = verify_session_token(token, auth)?;
+    let claims = verify_session_token(token, auth)?;
     let user = users
-        .find_by_name(&username)
+        .find_session(&claims)
         .await
         .map_err(|error| {
             tracing::error!(%error, "quota user lookup failed");
@@ -189,52 +189,14 @@ async fn get_quota<U: QuotaUsers>(
 }
 
 fn bearer_token(authorization: Option<&str>) -> Result<&str, FastApiError> {
-    let (scheme, token) = authorization
-        .unwrap_or_default()
-        .split_once(' ')
-        .unwrap_or((authorization.unwrap_or_default(), ""));
-    if scheme.eq_ignore_ascii_case("bearer") {
-        Ok(token)
-    } else {
-        Err(FastApiError::unauthorized("Not authenticated"))
-    }
+    crate::auth::bearer_credential(authorization)
+        .ok_or_else(|| FastApiError::unauthorized("Not authenticated"))
 }
 
-fn verify_session_token(token: &str, config: &AuthConfig) -> Result<String, FastApiError> {
-    let algorithm = match config.algorithm.as_str() {
-        "HS256" => Algorithm::HS256,
-        "HS384" => Algorithm::HS384,
-        "HS512" => Algorithm::HS512,
-        _ => return Err(invalid_credentials()),
-    };
-    let mut validation = Validation::new(algorithm);
-    validation.required_spec_claims.clear();
-    validation.leeway = 0;
-    validation.validate_nbf = true;
-    let keys = std::iter::once(config.jwt_key.as_str())
-        .chain(config.legacy_jwt_keys.iter().map(String::as_str));
-    for key in keys {
-        if let Ok(decoded) = decode::<Value>(
-            token,
-            &DecodingKey::from_secret(key.as_bytes()),
-            &validation,
-        ) {
-            let claims = decoded.claims;
-            let session = !python_truthy(claims.get("scope"))
-                && claims.get("token_use").is_none_or(|use_name| {
-                    use_name.is_null() || use_name.as_str() == Some("wework_access")
-                });
-            if session && let Some(username) = claims.get("sub").and_then(Value::as_str) {
-                return Ok(username.to_owned());
-            }
-            return Err(invalid_credentials());
-        }
-    }
-    Err(invalid_credentials())
-}
-
-fn python_truthy(value: Option<&Value>) -> bool {
-    value.is_some_and(brz_json::adapters::python_truthy)
+fn verify_session_token(token: &str, config: &AuthConfig) -> Result<SessionClaims, FastApiError> {
+    crate::auth::decode_session_claims(config, token)
+        .filter(|claims| claims.username().is_some())
+        .ok_or_else(invalid_credentials)
 }
 
 fn invalid_credentials() -> FastApiError {
@@ -247,7 +209,7 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use brz_http_server::{EphemeralBytesArena, IntoHttpError, ResponseBody};
-    use jsonwebtoken::{EncodingKey, Header, encode};
+    use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 
     use super::*;
 
@@ -277,10 +239,11 @@ mod tests {
     }
 
     impl QuotaUsers for TestUsers {
-        async fn find_by_name(
+        async fn find_session(
             &self,
-            username: &str,
+            claims: &SessionClaims,
         ) -> Result<Option<QuotaUser>, brz_mysql::MysqlError> {
+            let username = claims.sub.as_deref().unwrap();
             self.queried_names.lock().unwrap().push(username.to_owned());
             match self.state {
                 UserState::Active => Ok(Some(QuotaUser {
@@ -374,8 +337,12 @@ mod tests {
         let audience = token(serde_json::json!({
             "sub": "public-user", "exp": now + 3600, "aud": "other-service"
         }));
+        let malformed_session = token(serde_json::json!({
+            "sub": "public-user", "exp": now + 3600, "jti": 42
+        }));
         for header in [
             "Bearer invalid".to_owned(),
+            format!("Bearer {malformed_session}"),
             format!("Bearer {scoped}"),
             format!("Bearer {expired}"),
             format!("Bearer {future}"),

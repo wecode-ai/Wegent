@@ -110,7 +110,7 @@ import { defaultLocalHarnessPreferences, type LocalHarnessId } from '@/lib/local
 import { WORKBENCH_NEW_CHAT_FOCUS_EVENT } from '@/lib/workbenchComposerFocus'
 import { createPendingQuestionSelector } from './requestUserInputOverlay'
 import { useDeadlineExpired } from '@wegent/collaboration/clock'
-import { type BottomPanelRenderContext } from './desktopWorkbenchPaneTypes'
+import { type WorkspacePanelRenderContext } from './desktopWorkbenchPaneTypes'
 import { type TaskSupervisorConfig } from './TaskSupervisorControl'
 import { isEditableShortcutTarget, WEWORK_TOGGLE_WORKSPACE_PANEL_EVENT } from '@/lib/keybindings'
 import {
@@ -398,8 +398,8 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     get paneMessages() {
       return paneContext.paneSession.transcript.getSnapshot().messages
     },
-    get activeBottomPanelContext() {
-      return workspaceTargets.activeBottomPanelContext
+    get activePanelContext() {
+      return workspaceTargets.activePanelContext
     },
     get environmentInfoLayoutRightPanelOpen() {
       return paneLayout.rightPanelPresent
@@ -457,7 +457,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     : undefined
 
   const [bottomPanelOpenByKey, setBottomPanelOpenByKey] = useState<Record<string, boolean>>({})
-  const [bottomPanelContexts, setBottomPanelContexts] = useState<BottomPanelRenderContext[]>([])
+  const [bottomPanelContexts, setBottomPanelContexts] = useState<WorkspacePanelRenderContext[]>([])
   const [openFileRequest, setOpenFileRequest] = useState<WorkspaceFileOpenRequest | null>(null)
   const [forkDialogOpen, setForkDialogOpen] = useState(false)
   const [hasPreviousTurnReview, setHasPreviousTurnReview] = useState(false)
@@ -866,7 +866,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   )
 
   const rememberActiveBottomPanelContext = useCallback(() => {
-    const context = panelSession.resources.activeBottomPanelContextRef.current
+    const context = panelSession.resources.activePanelContextRef.current
     setBottomPanelContexts(current => {
       const existingIndex = current.findIndex(item => item.key === context.key)
       if (existingIndex < 0) {
@@ -879,7 +879,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
       next[existingIndex] = context
       return next
     })
-  }, [panelSession.resources.activeBottomPanelContextRef])
+  }, [panelSession.resources.activePanelContextRef])
 
   const terminalMessages = useTerminalMessages(
     paneContext.paneSession,
@@ -1443,7 +1443,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     effectiveRightPanelTabs: paneLayout.effectiveRightPanelTabs,
     workspacePanelTarget: workspaceTargets.workspacePanelTarget,
     workspacePanelPrefersLocalTerminal:
-      workspaceTargets.activeBottomPanelContext.preferLocalTerminal ?? false,
+      workspaceTargets.activePanelContext.preferLocalTerminal ?? false,
     bottomPanelOpen: workspaceTargets.bottomPanelOpen,
     bottomPanelWorkspaceKey: workspaceTargets.bottomPanelWorkspaceKey,
     rememberActiveBottomPanelContext,

@@ -36,7 +36,9 @@ use brz_http_server::StatusCode;
 use wegent_identity::AuthServices;
 use wegent_identity::auth::{SessionClaims, UserRow};
 use wegent_identity::config::AuthConfig;
-use wegent_identity::user_reader::{USER_BY_ID_QUERY, USER_BY_NAME_QUERY, UserRecord};
+#[cfg(test)]
+use wegent_identity::user_reader::USER_BY_NAME_QUERY;
+use wegent_identity::user_reader::{USER_BY_ID_QUERY, UserRecord};
 
 /// A mapped source failure carrying the HTTP status and `detail` message.
 #[derive(Debug)]
@@ -254,18 +256,6 @@ where
     Ok(row.map(UserRecord::from))
 }
 
-/// `UserReader.get_by_name` as a direct SQL lookup; see
-/// [`direct_user_by_id`].
-async fn direct_user_by_name<M>(mysql: &M, user_name: &str) -> MysqlResult<Option<UserRecord>>
-where
-    M: Mysql,
-{
-    let row: Option<UserRow> = mysql
-        .fetch_optional(USER_BY_NAME_QUERY, (user_name,))
-        .await?;
-    Ok(row.map(UserRecord::from))
-}
-
 /// `verify_jwt_token_with_db`: decode a user-session JWT and load the user.
 async fn verify_jwt_token_with_db(
     config: &AuthConfig,
@@ -275,11 +265,9 @@ async fn verify_jwt_token_with_db(
     let Some(claims) = decode_with_keys::<SessionClaims>(config, token) else {
         return Ok(None);
     };
-    let Some(user_name) = claims.username() else {
-        return Ok(None);
-    };
-    let user = direct_user_by_name(mysql, &user_name)
+    let user = wegent_identity::auth::session_user_by_claims(mysql, &claims)
         .await
+        .map(|row| row.map(UserRecord::from))
         .map_err(|error| ApiFailure::internal(error.to_string()))?;
     Ok(user.filter(|user| user.is_active))
 }

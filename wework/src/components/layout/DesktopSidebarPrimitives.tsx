@@ -1,6 +1,14 @@
-import { ActionMenu, type MenuPosition } from '@wegent/collaboration/controls/ActionMenu'
+import {
+  ActionMenu,
+  type ActionMenuItem,
+  type MenuPosition,
+} from '@wegent/collaboration/controls/ActionMenu'
 import { useState } from 'react'
 import { cn } from '@/lib/utils'
+import {
+  useOpenSidebarPage,
+  type SidebarDestination,
+} from '@/features/workspace-tabs/useOpenSidebarPage'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import type { LucideProps } from 'lucide-react'
 import { ChevronRight } from 'lucide-react'
@@ -32,6 +40,9 @@ export function DesktopSidebarHeader({
 }
 
 interface DesktopSidebarNavItemProps {
+  page?: string | SidebarDestination
+  menuItems?: ActionMenuItem[]
+  onContextMenu?: MouseEventHandler<HTMLButtonElement>
   icon?: ComponentType<LucideProps>
   iconElement?: ReactNode
   label: string
@@ -46,6 +57,9 @@ interface DesktopSidebarNavItemProps {
 
 /** Renders a sidebar destination with an optional non-interactive status badge. */
 export function DesktopSidebarNavItem({
+  page,
+  menuItems,
+  onContextMenu,
   icon: Icon,
   iconElement,
   label,
@@ -57,6 +71,19 @@ export function DesktopSidebarNavItem({
   testId,
   onPointerEnter,
 }: DesktopSidebarNavItemProps) {
+  const openPage = useOpenSidebarPage()
+  const activate: MouseEventHandler<HTMLButtonElement> = event => {
+    if (page) {
+      const destination =
+        typeof page === 'string' ? () => ({ contentRoute: page, title: label }) : page
+      if (
+        openPage(event, destination, menuItems, menuItems && testId ? testId + '-menu' : undefined)
+      )
+        return
+    }
+    if (event.type === 'contextmenu') onContextMenu?.(event)
+    else onClick(event)
+  }
   return (
     <ControlButton
       variant="unstyled"
@@ -66,7 +93,8 @@ export function DesktopSidebarNavItem({
       data-testid={testId}
       disabled={disabled}
       aria-current={selected ? 'page' : undefined}
-      onClick={onClick}
+      onClick={activate}
+      onContextMenu={activate}
       onPointerEnter={onPointerEnter}
       className={cn(
         'sidebar-row workbench-icon-label w-full rounded-[10px] px-2 text-left text-base leading-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary max-md:h-11',
@@ -97,6 +125,7 @@ export function DesktopSidebarActionItem({
   }
 }) {
   const Icon = action.icon
+  const menuItems = [{ ...action, testId: action.testId + '-menu' }]
   const [menu, setMenu] = useState<MenuPosition | null>(null)
   return (
     <div
@@ -106,7 +135,7 @@ export function DesktopSidebarActionItem({
         setMenu({ left: event.clientX, top: event.clientY })
       }}
     >
-      <DesktopSidebarNavItem {...item} />
+      <DesktopSidebarNavItem {...item} menuItems={menuItems} />
       <ControlButton
         type="button"
         variant="ghost"
@@ -126,7 +155,7 @@ export function DesktopSidebarActionItem({
           menuTestId={item.testId + '-menu'}
           contextMenuPosition={menu}
           onContextMenuClose={() => setMenu(null)}
-          items={[{ ...action, testId: action.testId + '-menu' }]}
+          items={menuItems}
         />
       )}
     </div>

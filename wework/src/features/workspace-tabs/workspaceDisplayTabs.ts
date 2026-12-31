@@ -31,6 +31,7 @@ interface TabIndex {
   primary: Partial<Record<MainKind, WorkspaceTab>>
   byRoute: Map<string, WorkspaceTab>
   independent: Map<string, WorkspaceTab>
+  alternate: Map<string, WorkspaceTab>
   main: Map<string, WorkspaceTab>
   extra: WorkspaceTab[]
   launcher?: WorkspaceTab
@@ -49,6 +50,7 @@ function indexTabs(tabs: readonly WorkspaceTab[]) {
     primary: {},
     byRoute: new Map(),
     independent: new Map(),
+    alternate: new Map(),
     main: new Map(),
     extra: [],
   }
@@ -72,7 +74,11 @@ function indexTabs(tabs: readonly WorkspaceTab[]) {
     else if (tab.fixed && tab.kind === 'agent' && tab.id === 'fixed-agent') index.launcher = tab
     else {
       index.extra.push(tab)
-      if (!index.independent.has(tab.contentRoute)) index.independent.set(tab.contentRoute, tab)
+      // Only one tab can be active, so two candidates always suffice.
+      const candidates = index.independent.has(tab.contentRoute)
+        ? index.alternate
+        : index.independent
+      if (!candidates.has(tab.contentRoute)) candidates.set(tab.contentRoute, tab)
     }
   }
   indexes.set(tabs, index)
@@ -195,6 +201,22 @@ export function workspaceDisplayTabs(
   return display
 }
 
+export function primaryWorkspacePage(
+  workspace: Pick<WorkspaceTabsContextValue, 'tabs' | 'previousTaskView'>,
+  view: MainKind | 'assistant'
+) {
+  const kind = view === 'assistant' ? 'task' : view
+  const primary = primaryWorkspaceTab(workspace.tabs, kind)
+  if (view === 'board') return primary
+  const matches = (tab: WorkspaceTab) =>
+    view === 'assistant'
+      ? tab.contentRoute.split('?', 1)[0] === '/stand-in'
+      : isTaskView(tab.contentRoute)
+  if (primary && matches(primary)) return primary
+  const previous = workspace.previousTaskView
+  return previous && previous.id === primary?.id && matches(previous) ? previous : undefined
+}
+
 export function openPrimaryWorkspaceView(
   workspace: Pick<
     WorkspaceTabsContextValue,
@@ -210,18 +232,12 @@ export function openPrimaryWorkspaceView(
     else workspace.openTab(kind)
     return
   }
-  const path = existing.contentRoute.split('?', 1)[0]
-  if ((view === 'assistant' && path !== '/stand-in') || (view === 'task' && !isTaskView(path))) {
-    const previous = workspace.previousTaskView
-    const returning =
-      previous?.id === existing.id &&
-      (view === 'assistant'
-        ? previous.contentRoute.split('?', 1)[0] === '/stand-in'
-        : isTaskView(previous.contentRoute))
+  const page = primaryWorkspacePage(workspace, view)
+  if (page !== existing) {
     workspace.selectTab(
       existing.id,
-      returning
-        ? { contentRoute: previous.contentRoute, title: previous.title }
+      page
+        ? { contentRoute: page.contentRoute, title: page.title }
         : { contentRoute: view === 'assistant' ? '/stand-in' : '/' }
     )
   } else if (restore || existing.id !== workspace.activeTabId) workspace.selectTab(existing.id)
@@ -234,14 +250,17 @@ export function openWorkspacePage(
     'tabs' | 'activeTab' | 'activeTabId' | 'selectTab' | 'openTab'
   >,
   route: string,
-  title: string
+  title: string,
+  kind: WorkspaceTabKind | ((path: string) => WorkspaceTabKind) = workspace.activeTab.kind
 ) {
   const [path, query] = route.split('?')
   const params = new URLSearchParams(query)
   params.delete('focusRequest')
   params.delete('settingsRequest')
   const contentRoute = params.size ? path + '?' + params : path
-  const existing = indexTabs(workspace.tabs).independent.get(contentRoute)
-  if (existing && existing.id !== workspace.activeTabId) workspace.selectTab(existing.id)
-  else workspace.openTab(workspace.activeTab.kind, { contentRoute, title })
+  const { independent, alternate } = indexTabs(workspace.tabs)
+  const first = independent.get(contentRoute)
+  const existing = first?.id === workspace.activeTabId ? alternate.get(contentRoute) : first
+  if (existing) workspace.selectTab(existing.id)
+  else workspace.openTab(typeof kind === 'function' ? kind(path) : kind, { contentRoute, title })
 }

@@ -1,14 +1,14 @@
 import '@xterm/xterm/css/xterm.css'
 import { useCallback, useMemo, useRef, useState } from 'react'
 import { readElementSizeRect, useElementGeometry } from '@wegent/collaboration/dom-events'
-import type { RemoteTerminalClientFactory } from '@/lib/remote-terminal-socket'
+import type { RemoteTerminalClient } from '@/lib/remote-terminal-socket'
 import { defaultAppearance, useOptionalAppearance } from '@/features/appearance'
 import { useTranslation } from '@/hooks/useTranslation'
 import { createRemoteTerminalWidget } from './remoteTerminalWidget'
 
 interface RemoteTerminalProps {
   sessionId: string
-  clientFactory: RemoteTerminalClientFactory
+  client: RemoteTerminalClient
   active: boolean
   taskId?: string | null
   workspacePath?: string | null
@@ -22,7 +22,7 @@ interface RemoteTerminalProps {
 
 export function RemoteTerminal({
   sessionId,
-  clientFactory,
+  client,
   active,
   taskId,
   workspacePath,
@@ -45,9 +45,10 @@ export function RemoteTerminal({
       if (!container) return
       const release = widget.attach(
         container,
-        { sessionId, clientFactory, showWorkbenchBackground },
+        { sessionId, client },
         {
           active,
+          showWorkbenchBackground,
           appearance,
           t,
           taskId,
@@ -67,7 +68,7 @@ export function RemoteTerminal({
     [
       widget,
       sessionId,
-      clientFactory,
+      client,
       showWorkbenchBackground,
       active,
       appearance,

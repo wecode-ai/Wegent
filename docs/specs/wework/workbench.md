@@ -79,6 +79,13 @@ Both panes start at the top edge of the main window. Preserve the reader’s pos
 - Place + (Open new tab) beside the title or tabs for other views, tools and
   extensions. Keep the + menu in detached windows. Opening another page shows
   tabs. Closing the last extra page restores the title.
+- Command-click on macOS or Ctrl-click on Windows and Linux opens a sidebar
+  destination or Issue in a separate top tab. Preserve the source page and reuse
+  another independent tab for the same route. Pending rows open their source.
+  The same destinations offer Open in new tab and Open in new window on
+  right-click. Keep existing row actions and distinguish moving a tab from
+  opening a separate copy in another window.
+  Keep nested actions, disclosure controls and ordinary clicks independent.
 - Switching sidebar views restores each view’s last selected page without
   adding a top tab. In Task, Assistants and Collaboration, More tools →
   Open in new tab opens the current page separately. Select its top tab

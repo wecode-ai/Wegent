@@ -1320,7 +1320,7 @@
     {
       "id": "openCurrentWorkspaceTab",
       "module": "workbench",
-      "text": "In Task, Assistants or Collaboration, select More tools → Open in new tab to keep the current page open separately. Click its top tab to return to that page."
+      "text": "Hold ⌘ on Mac or Ctrl on Windows or Linux and click a task or assistant in the sidebar, or a project or issue in Collaboration, to open it in a new tab. Right-click to open it in a new window."
     },
     {
       "id": "openPendingPreview",
@@ -1391,6 +1391,16 @@
       "id": "quoteAssistantMessage",
       "module": "assistants",
       "text": "In an assistant chat, select a sentence and choose Quote selection. The author and sentence appear above the composer so you can ask a follow-up."
+    },
+    {
+      "id": "impersonateBotAccount",
+      "module": "cloud",
+      "text": "Choose “Switch identity” in the bottom-left account menu, then click “Impersonate” next to a bot you own or maintain. Click “Return to my account” at the top when you’re done."
+    },
+    {
+      "id": "manageBotAccount",
+      "module": "cloud",
+      "text": "Choose “Switch identity” in the bottom-left account menu and click “Manage” next to a bot. Owners and administrators can find a username to add a maintainer or transfer ownership."
     },
     {
       "id": "inlineWebPreview",

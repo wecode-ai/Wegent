@@ -67,6 +67,14 @@ describe('workspaceTabs', () => {
     const current = { ...workspace, tabs: [assistant, copy], previousTaskView: task }
     openWorkspacePage(current, route + '&focusRequest=123', task.title)
     expect(workspace.selectTab).toHaveBeenLastCalledWith('copy')
+    const another = { ...copy, id: 'another' }
+    openWorkspacePage(
+      { ...current, activeTab: copy, activeTabId: copy.id, tabs: [assistant, copy, another] },
+      route,
+      task.title
+    )
+    expect(workspace.selectTab).toHaveBeenLastCalledWith(another.id)
+    expect(workspace.openTab).toHaveBeenCalledTimes(1)
     openPrimaryWorkspaceView(current, 'task')
     expect(workspace.selectTab).toHaveBeenLastCalledWith('primary', {
       contentRoute: route,

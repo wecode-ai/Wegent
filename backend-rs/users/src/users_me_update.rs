@@ -136,10 +136,18 @@ async fn update_current_user_route(
     #[inject(updates)] updates: &ProfileUpdates,
     #[inject(user_profile)] profile: &Arc<dyn UserViewExtension>,
     #[inject(device_notifier)] notifier: &Arc<dyn DefaultDeviceNotifier>,
-    #[auth] user: SessionUser,
+    #[auth] user: crate::auth::AccountSession,
     body: Value,
 ) -> Result<UserView, FastApiError> {
     let update = UserUpdate::decode_with(body, profile.as_ref())?;
+    if update.credential.is_some()
+        || update
+            .user_name
+            .as_ref()
+            .is_some_and(|name| *name != user.0.user_name)
+    {
+        user.require_direct()?;
+    }
     let preferences = PreferenceUpdate {
         profile: profile.as_ref(),
         notifier,

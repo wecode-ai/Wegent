@@ -15,7 +15,7 @@ describe('useSessionToken', () => {
   })
 
   afterEach(() => {
-    removeToken()
+    act(() => removeToken())
     jest.restoreAllMocks()
   })
 

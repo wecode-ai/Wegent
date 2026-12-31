@@ -135,7 +135,7 @@ async fn mark_all_read(
     run(
         mysql,
         async |tx| {
-            let actor = session_user_in_transaction(tx, &user.user_name)
+            let actor = session_user_in_transaction(tx, &user)
                 .await
                 .map_err(session_auth_error)?;
             let now = Utc::now();
@@ -168,7 +168,7 @@ async fn mark_read(
     run(
         mysql,
         async |tx| {
-            let actor = session_user_in_transaction(tx, &user.user_name)
+            let actor = session_user_in_transaction(tx, &user)
                 .await
                 .map_err(session_auth_error)?;
             let id = q(notification_id);

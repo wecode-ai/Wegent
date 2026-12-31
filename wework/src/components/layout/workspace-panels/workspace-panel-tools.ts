@@ -1,9 +1,7 @@
 import { configuredWorkspacePath } from '@/lib/project-workspace'
 import type { DeviceSurfaceWorkspaceMenuItem } from '@/extensions/device-surface-contract'
-import type { RemoteTerminalClientFactory } from '@/lib/remote-terminal-socket'
-import type { ProjectDeviceSessionResponse, ProjectWithTasks } from '@/types/api'
-
-export type WorkspaceTool = 'terminal'
+import type { RemoteTerminalClient } from '@/lib/remote-terminal-socket'
+import type { ProjectWithTasks } from '@/types/api'
 
 export interface WorkspacePanelMenuAction {
   visible: boolean
@@ -21,20 +19,14 @@ export type WorkspacePanelMenuActions = {
   extension: WorkspacePanelExtensionMenuAction | null
 }
 
-export type WorkspaceTerminalSessionBase = ProjectDeviceSessionResponse & {
+export type WorkspaceTerminalSession = {
+  sessionId: string
+  deviceId: string
+  taskId?: string
+  workspacePath?: string
   cwd?: string
   title?: string
-  diagnostic_task_id?: string
-}
-
-export type WorkspaceTerminalSession =
-  | (WorkspaceTerminalSessionBase & {
-      terminal_kind: 'local'
-    })
-  | (WorkspaceTerminalSessionBase & {
-      terminal_kind: 'remote'
-      remoteClientFactory: RemoteTerminalClientFactory
-    })
+} & ({ kind: 'local' } | { kind: 'remote'; client: RemoteTerminalClient })
 
 export function getProjectDeviceId(project: ProjectWithTasks | null): string | undefined {
   return project?.config?.execution?.deviceId ?? project?.config?.device_id
@@ -58,7 +50,7 @@ function getPathBasename(path?: string | null): string {
   return normalizedPath.split('/').filter(Boolean).pop() ?? ''
 }
 
-export function getTerminalSessionLabel(session: WorkspaceTerminalSessionBase | null): string {
+export function getTerminalSessionLabel(session: WorkspaceTerminalSession | null): string {
   if (!session) return ''
 
   const title = session.title?.trim()
@@ -66,9 +58,9 @@ export function getTerminalSessionLabel(session: WorkspaceTerminalSessionBase | 
 
   return (
     getPathBasename(session.cwd) ||
-    getPathBasename(session.path) ||
-    session.device_id?.trim() ||
-    session.session_id
+    getPathBasename(session.workspacePath) ||
+    session.deviceId.trim() ||
+    session.sessionId
   )
 }
 

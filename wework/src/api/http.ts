@@ -9,6 +9,15 @@ import { recordNetworkDiagnostic } from '@/lib/feedbackDiagnostics'
 
 const SLOW_HTTP_REQUEST_MS = 5000
 
+// Only the credential that was actually sent can lose its session on a 401.
+const rejectedTokens = new Map<string, () => void>()
+export function observeTokenRejection(token: string, onRejected: () => void) {
+  rejectedTokens.set(token, onRejected)
+  return () => {
+    if (rejectedTokens.get(token) === onRejected) rejectedTokens.delete(token)
+  }
+}
+
 function nowMs(): number {
   return typeof performance !== 'undefined' ? performance.now() : Date.now()
 }
@@ -40,6 +49,7 @@ interface HttpResponseDiagnostics {
   response: Response
   logContext: HttpRequestLogContext
   backendRequestId: string | null
+  onRejected?: () => void
 }
 
 interface HttpFetchOptions {
@@ -173,6 +183,7 @@ export function createHttpClient(options: HttpClientOptions): HttpClient & {
     fetchOptions: HttpFetchOptions
   ): Promise<HttpResponseDiagnostics> {
     const { token } = fetchOptions
+    const onRejected = token && rejectedTokens.size ? rejectedTokens.get(token) : undefined
     const signal =
       fetchOptions.signal && options.signal && fetchOptions.signal !== options.signal
         ? AbortSignal.any([options.signal, fetchOptions.signal])
@@ -286,7 +297,7 @@ export function createHttpClient(options: HttpClientOptions): HttpClient & {
       })
     }
 
-    return { response, logContext, backendRequestId }
+    return { response, logContext, backendRequestId, onRejected }
   }
 
   async function parseAndLogHttpError(
@@ -297,6 +308,7 @@ export function createHttpClient(options: HttpClientOptions): HttpClient & {
     const error = options.sensitive
       ? new ApiError(`HTTP ${response.status}`, response.status)
       : await parseError(response)
+    if (response.status === 401) diagnostics.onRejected?.()
     const report = expected ? console.debug : console.warn
     report(
       `[Wework] HTTP ${diagnostics.logContext.method} ${diagnostics.logContext.endpoint} returned ${response.status}.`,
@@ -349,7 +361,7 @@ export function createHttpClient(options: HttpClientOptions): HttpClient & {
       )
       const redirectOnUnauthorized =
         requestOptions.redirectOnUnauthorized ?? options.redirectOnUnauthorized ?? true
-      if (response.status === 401 && redirectOnUnauthorized) {
+      if (response.status === 401 && redirectOnUnauthorized && !diagnostics.onRejected) {
         removeToken()
         redirectToLogin()
       }

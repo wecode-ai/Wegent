@@ -72,6 +72,11 @@ impl LifecycleEffects for SocketRuntime {
         self.remember_registration(user_id, device_id, fingerprint, display_name);
     }
 
+    fn join_device_rooms(&self, socket_id: &str, rooms: [String; 2]) -> Result<(), ClientError> {
+        self.emitters()
+            .join_rooms(wegent_socket_adapter::EXECUTOR_NAMESPACE, socket_id, rooms)
+    }
+
     fn registered(&self, user_id: i64, route_id: &str) {
         self.enqueue(DeviceJob::RegisterSync {
             user_id,

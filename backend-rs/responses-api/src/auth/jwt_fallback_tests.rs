@@ -69,9 +69,14 @@ async fn jwt_fallback_ordering_is_pinned() {
     for authorization in [None, Some("Bearer not-a-jwt"), Some("Bearer wg-deadbeef")] {
         let reader = CountingReader::default();
         let headers = OwnedHeaders::from_pairs([("authorization", authorization)]);
-        let user = jwt_fallback(&config(), &reader, &headers.view())
-            .await
-            .expect("fallback");
+        let user = jwt_fallback(
+            &config(),
+            &crate::sql_test_support::KindQueryCapture::default(),
+            &reader,
+            &headers.view(),
+        )
+        .await
+        .expect("fallback");
         assert!(user.is_none(), "{authorization:?}");
         assert_eq!(reader.calls(), 0, "{authorization:?}");
         // The caller's rejection point is unchanged.
@@ -96,9 +101,14 @@ async fn a_session_token_reads_the_user_once() {
     let authorization = format!("Bearer {token}");
     let reader = CountingReader::default();
     let headers = OwnedHeaders::from_pairs([("authorization", Some(authorization.as_str()))]);
-    let user = jwt_fallback(&config(), &reader, &headers.view())
-        .await
-        .expect("fallback");
+    let user = jwt_fallback(
+        &config(),
+        &crate::sql_test_support::KindQueryCapture::default(),
+        &reader,
+        &headers.view(),
+    )
+    .await
+    .expect("fallback");
     // The stub returns no row, so the user is absent; the session branch
     // still made exactly one read and the task-token branch was skipped.
     assert!(user.is_none());
