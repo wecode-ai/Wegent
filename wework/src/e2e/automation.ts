@@ -2527,7 +2527,19 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
       if (!view?.isConnected) return JSON.stringify({ connected: false, label: null, href: null })
       try {
         const result = await view.executeJavaScript(
-          "JSON.stringify({connected:true,label:window.__WEWORK_RUNTIME_CONFIG__?.desktopWindowLabel??null,href:window.location.pathname+window.location.search,hasIsolatedRoute:Boolean(document.querySelector('[data-testid=isolated-surface-route]')),shellCount:document.querySelectorAll('.workspace-shell').length,tabAddCount:document.querySelectorAll('[data-testid=workspace-tab-add]').length})"
+          [
+            'JSON.stringify({',
+            'connected:true,',
+            'label:window.__WEWORK_RUNTIME_CONFIG__?.desktopWindowLabel??null,',
+            'href:window.location.pathname+window.location.search,',
+            "hasIsolatedRoute:Boolean(document.querySelector('[data-testid=isolated-surface-route]')),",
+            "shellCount:document.querySelectorAll('.workspace-shell').length,",
+            "tabAddCount:document.querySelectorAll('[data-testid=workspace-tab-add]').length,",
+            "hasUnavailableRoute:Boolean(document.querySelector('[data-testid=workspace-route-unavailable]')),",
+            "unavailableCode:document.querySelector('[data-testid=workspace-route-unavailable] code')?.textContent??null,",
+            "unavailableText:document.querySelector('[data-testid=workspace-route-unavailable]')?.textContent??''",
+            '})',
+          ].join('')
         )
         return typeof result === 'string' ? result : JSON.stringify({ connected: false })
       } catch (error) {
@@ -2551,6 +2563,27 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
         '})()',
       ].join('')
       return String(await view.executeJavaScript(script))
+    }
+    case 'openIsolatedSurfaceProbeWithoutPin': {
+      const view = isolatedSurfaceProbeWebview
+      if (!view?.isConnected) throw new Error('Isolated surface probe webview is not mounted')
+      const target = new URL(
+        joinAppPath(getRuntimeConfig().appBasePath, normalizeAppPath(command.value || '/login')),
+        window.location.origin
+      )
+      const script = [
+        "window.sessionStorage.removeItem('wework.isolatedSurfacePinnedTarget');",
+        'window.location.replace(',
+        JSON.stringify(target.pathname + target.search),
+        ');',
+        "'navigating'",
+      ].join('')
+      try {
+        await view.executeJavaScript(script)
+      } catch {
+        // Navigation can destroy the guest context before executeJavaScript resolves.
+      }
+      return ''
     }
     case 'unmountIsolatedSurfaceProbe':
       isolatedSurfaceProbeWebview?.remove()

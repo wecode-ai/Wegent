@@ -910,10 +910,7 @@ export function AppRoutes({
         className="h-dvh min-h-0 overflow-hidden bg-background"
         data-testid="isolated-surface-route"
       >
-        <UnavailableWorkspaceRoute
-          path={formatIsolatedSurfaceTarget({ pathname: path, search })}
-          onRetry={reloadIsolatedSurface}
-        />
+        <UnavailableWorkspaceRoute path={path} onRetry={reloadIsolatedSurface} />
       </div>
     )
   }

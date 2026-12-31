@@ -270,6 +270,21 @@ async function verifyIsolatedSurfaceWebview(control, timeoutMs) {
       timeoutMs,
     })
     await waitForIsolatedProbeState(control, expectedHref, timeoutMs, 'guest route drift')
+
+    // Regression: without a pinned target, an OIDC callback URL on the unavailable
+    // page must show only its pathname and never expose query secrets in the DOM.
+    const oidcQuery =
+      '?code=e2e-sensitive-code-9f8e7d6c&state=e2e-oidc-state-55&access_token=e2e-sensitive-token-1a2b3c4d'
+    await control.command('openIsolatedSurfaceProbeWithoutPin', 'body', {
+      value: '/login/oidc' + oidcQuery,
+      timeoutMs,
+    })
+    await waitForIsolatedUnavailablePath(control, '/login/oidc', timeoutMs, [
+      'e2e-sensitive-code-9f8e7d6c',
+      'e2e-sensitive-token-1a2b3c4d',
+      'e2e-oidc-state-55',
+      'access_token=',
+    ])
   } finally {
     await control.command('unmountIsolatedSurfaceProbe', 'body', { timeoutMs })
     await control.command('navigate', 'body', { value: restoreMainPath, timeoutMs })
@@ -299,6 +314,37 @@ async function waitForIsolatedProbeState(control, expectedHref, timeoutMs, step)
       timeoutMs +
       'ms; expectedHref=' +
       expectedHref +
+      '; last=' +
+      JSON.stringify(last)
+  )
+}
+
+async function waitForIsolatedUnavailablePath(
+  control,
+  expectedPath,
+  timeoutMs,
+  forbiddenFragments
+) {
+  const deadline = Date.now() + timeoutMs
+  let last = null
+  while (Date.now() < deadline) {
+    last = JSON.parse(await control.command('inspectIsolatedSurfaceProbe', 'body', { timeoutMs }))
+    if (
+      last.connected === true &&
+      last.label === 'isolated-surface' &&
+      last.hasUnavailableRoute === true &&
+      last.unavailableCode === expectedPath &&
+      forbiddenFragments.every(fragment => !String(last.unavailableText).includes(fragment))
+    ) {
+      return last
+    }
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  assert.fail(
+    'isolated unavailable route did not render pathname-only text within ' +
+      timeoutMs +
+      'ms; expectedPath=' +
+      expectedPath +
       '; last=' +
       JSON.stringify(last)
   )
