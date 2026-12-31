@@ -42,6 +42,7 @@ impl PersistedLocalExecution {
                 completed_at: task.completed_at,
                 turn_id: match task.runtime_handle["lastTurnId"].as_str() {
                     Some(id) => Some(id.to_owned()),
+                    None if cancelled_manager(task, &task.status, task.completed_at) => None,
                     None if task.status == "failed" && is_failed_start(task, task.completed_at) => {
                         None
                     }
@@ -132,6 +133,7 @@ impl PersistedLocalExecution {
                 || task.execution_state.is_some()
                 || self.turn_id.as_deref() != task.runtime_handle["lastTurnId"].as_str()
                 || (self.turn_id.is_none()
+                    && !cancelled_manager(task, &self.status, self.completed_at)
                     && (self.status != "failed" || !is_failed_start(task, self.completed_at)))
             {
                 return;
@@ -139,12 +141,13 @@ impl PersistedLocalExecution {
             task.status = self.status;
             task.turn_status = self.turn_status;
             task.completed_at = self.completed_at;
-            task.thread_status = if self.turn_id.is_none() && task.thread_id.is_none() {
-                "failed"
-            } else {
-                "idle"
-            }
-            .into();
+            task.thread_status =
+                if task.status == "failed" && self.turn_id.is_none() && task.thread_id.is_none() {
+                    "failed"
+                } else {
+                    "idle"
+                }
+                .into();
             return;
         }
         if !matches!(task.runtime.as_str(), "claude_code" | "acp") {
@@ -170,15 +173,8 @@ impl PersistedLocalExecution {
                 }
             }
             // A dispatch can be stopped before its first provider turn is admitted.
-            let stopped_before_turn = turn.is_none()
-                && self.status == "cancelled"
-                && self.completed_at.is_some()
-                && task.runtime_handle["collaborationDispatchStopped"]
-                    .as_str()
-                    .is_some_and(|dispatch| {
-                        !dispatch.is_empty()
-                            && task.runtime_handle["origin"]["dispatchId"] == dispatch
-                    });
+            let stopped_before_turn =
+                turn.is_none() && cancelled_manager(task, &self.status, self.completed_at);
             if (turn.is_none() && !stopped_before_turn) || self.turn_id.as_deref() != turn {
                 task.status = "interrupted".into();
                 task.turn_status = None;
@@ -200,6 +196,17 @@ impl PersistedLocalExecution {
         };
         task.completed_at = self.completed_at;
     }
+}
+
+fn cancelled_manager(task: &RuntimeTaskLink, status: &str, completed_at: Option<i64>) -> bool {
+    status == "cancelled"
+        && completed_at.is_some()
+        && task.runtime_handle["origin"]["dispatchRole"] == "manager"
+        && task.runtime_handle["collaborationDispatchStopped"]
+            .as_str()
+            .is_some_and(|dispatch| {
+                !dispatch.is_empty() && task.runtime_handle["origin"]["dispatchId"] == dispatch
+            })
 }
 
 fn is_failed_start(task: &RuntimeTaskLink, completed_at: Option<i64>) -> bool {

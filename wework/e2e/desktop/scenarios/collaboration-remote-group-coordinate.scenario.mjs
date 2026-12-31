@@ -1,10 +1,8 @@
 import assert from 'node:assert/strict'
 import { readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import {
-  createArchivedManagerStory,
-  createRemoteManagerCancellation,
-} from '../modules/remote-manager-cancellation.mjs'
+import { createArchivedManagerStory } from '../modules/collaboration-archived-manager.mjs'
+import { createRemoteManagerCancellation } from '../modules/remote-manager-cancellation.mjs'
 import { commentDelegationStory, investigationStory } from '../modules/collaboration-comment-delegation.mjs'
 import { managerEventStory } from '../modules/collaboration-manager-event.mjs'
 import { blockingQuestion } from '../modules/collaboration-blocking-question.mjs'

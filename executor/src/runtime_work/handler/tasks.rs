@@ -2147,6 +2147,8 @@ impl RuntimeWorkRpcHandler {
         let question = self.unanswered_async_question_reply(&payload)?;
         let is_direct_owner = matches!(context.owner_message, Some(OwnerMessage::Direct { .. }));
         let prediction_followup = self.extract_followup_hint_if_pending(&payload, is_direct_owner);
+        // Capture the backend turn before restore_origin reinstates the immutable dispatch.
+        let manager_reply = super::manager_stop::ManagerReply::from_send(&payload);
         let dispatch = super::dispatch::boxed_rpc(|| {
             self.dispatch_message_with_activity_checks(payload, context)
         })
@@ -2172,10 +2174,16 @@ impl RuntimeWorkRpcHandler {
                             turn.request.extra.get("providerInstanceId").cloned(),
                         )
                     });
+                let reservation = manager_reply.map(|reply| reply.bind(self)).transpose()?;
                 let schedule_result = super::dispatch::boxed_rpc(|| {
                     self.schedule_turn(*turn, admission, permission_source)
                 })
                 .await;
+                if !matches!(schedule_result, Ok(true)) {
+                    if let Some(binding) = reservation {
+                        binding.rollback(self)?;
+                    }
+                }
                 let scheduled = match schedule_result {
                     Ok(scheduled) => scheduled,
                     Err(error) => {
@@ -4923,9 +4931,21 @@ impl RuntimeWorkRpcHandler {
         let terminals_stopped = self
             .finish_stopping_turn_terminals(local_task_id, &stopping_terminals, deadline)
             .await;
-        let cleanup_pending = !local_stopped || provider_pending || !terminals_stopped;
+        // A restored manager may have no native capacity record. An omitted
+        // provider status or an unknown task without a worker is not stop evidence.
+        let unverified_manager = is_codex
+            && require_stopped
+            && resolved_link.is_some_and(|link| {
+                link.runtime_handle["collaborationDispatchStopped"].is_string()
+                    && !super::manager_stop::terminal(link)
+            })
+            && (provider_outcome != super::archives::CodexInterruptOutcome::Stopped
+                || (thread_id.is_none() && !removed_queued && !had_active_local_execution));
+        let cleanup_pending =
+            !local_stopped || provider_pending || !terminals_stopped || unverified_manager;
         if is_codex
             && !had_active_local_execution
+            && !unverified_manager
             && provider_outcome == super::archives::CodexInterruptOutcome::Stopped
             && self.native_task_holds_capacity(local_task_id)
         {
