@@ -302,8 +302,25 @@ const canonicalDeviceIdByAlias = new Map<string, string>()
 let revisionByValue = new WeakMap<object, number>()
 let nextRevision = 1
 
-export function runtimeConversationKey(address: RuntimeTaskAddress): string {
-  return `${resolveWorkbenchDeviceAlias(canonicalDeviceIdByAlias, address.deviceId.trim())}:${address.taskId}`
+// Metadata, presentation and transcript reads often address the same task in
+// succession. Keep only the last key, without retaining an address or its handles.
+let lastDeviceId: string | undefined
+let lastTaskId: string | undefined
+let lastConversationKey: string | undefined
+
+function clearLastConversationKey() {
+  lastDeviceId = lastTaskId = lastConversationKey = undefined
+}
+
+export function runtimeConversationKey({ deviceId, taskId }: RuntimeTaskAddress): string {
+  if (lastConversationKey !== undefined && deviceId === lastDeviceId && taskId === lastTaskId) {
+    return lastConversationKey
+  }
+  const canonical = resolveWorkbenchDeviceAlias(canonicalDeviceIdByAlias, deviceId.trim())
+  lastDeviceId = deviceId
+  lastTaskId = taskId
+  lastConversationKey = `${canonical}:${taskId}`
+  return lastConversationKey
 }
 
 export function syncRuntimeConversationDeviceAliases(devices: DeviceInfo[]): void {
@@ -314,6 +331,7 @@ export function syncRuntimeConversationDeviceAliases(devices: DeviceInfo[]): voi
     changed = true
   }
   if (!changed) return
+  clearLastConversationKey()
 
   const aliases = [...canonicalDeviceIdByAlias.keys()].sort((a, b) => b.length - a.length)
   const keys = new Set(conversationMaps().flatMap(entries => [...entries.keys()]))
@@ -805,6 +823,7 @@ export function clearRuntimeConversationCacheStore(): void {
     entries.clear()
   }
   canonicalDeviceIdByAlias.clear()
+  clearLastConversationKey()
   archivedConversationKeys.clear()
   revisionByValue = new WeakMap()
   nextRevision = 1
