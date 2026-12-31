@@ -80,13 +80,13 @@ export function PluginPickerMenu({
     events: catalogEvents,
     isMenuOpen,
   })
-  const availableApps = apps.filter(isComposerAppSelectable)
-  const enabledApps = sortApps ? sortApps(availableApps) : availableApps
+  const availableApps = open || !iconOnly ? apps.filter(isComposerAppSelectable) : []
+  const enabledApps = sortApps && availableApps.length ? sortApps(availableApps) : availableApps
   return (
     <SearchableSelect
       appearance="composer"
       value=""
-      options={enabledApps.map(app => ({
+      options={(open ? enabledApps : []).map(app => ({
         value: app.id,
         label: displayAppName(app),
         description: app.description ?? undefined,

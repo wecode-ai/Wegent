@@ -204,23 +204,29 @@ async function verifyBookmarks(
         expect(edge.launches).toBe(2)
         await context.clearCookies({ name: 'wegent_ide_0' })
         edge.rejectCookies()
-        // The first commit opens the recovery page. Only the gateway's return navigation
-        // after cookie verification can render the retry action.
-        await Promise.all([
-          page.waitForURL(
-            url =>
-              url.origin === webOrigin &&
-              url.pathname === '/ide/authorize' &&
-              url.searchParams.get('device') === device &&
-              url.searchParams.get('failed') === '1',
-            { waitUntil: 'domcontentloaded', timeout: 10000 }
-          ),
-          page.goto(bookmark, { waitUntil: 'commit' }),
-        ])
-        await expect(page.getByTestId('retry-ide-authorization')).toBeVisible({ timeout: 5000 })
-        expect(new URL(page.url()).searchParams.get('failed')).toBe('1')
-        expect((await context.cookies(base)).some(c => c.name === 'wegent_ide_0')).toBe(false)
-        expect(edge.launches, 'Cookie rejection must stop after one recovery attempt').toBe(3)
+        const diagnostics = observeIdeRecovery(page)
+        try {
+          // The first commit opens the recovery page. Only the gateway's return navigation
+          // after cookie verification can render the retry action.
+          await Promise.all([
+            page.waitForURL(
+              url =>
+                url.origin === webOrigin &&
+                url.pathname === '/ide/authorize' &&
+                url.searchParams.get('device') === device &&
+                url.searchParams.get('failed') === '1',
+              { waitUntil: 'domcontentloaded', timeout: 10000 }
+            ),
+            page.goto(bookmark, { waitUntil: 'commit' }),
+          ])
+          await expect(page.getByTestId('retry-ide-authorization')).toBeVisible({ timeout: 5000 })
+          expect(new URL(page.url()).searchParams.get('failed')).toBe('1')
+          expect((await context.cookies(base)).some(c => c.name === 'wegent_ide_0')).toBe(false)
+          expect(edge.launches, 'Cookie rejection must stop after one recovery attempt').toBe(3)
+        } catch (error) {
+          await diagnostics(edge.launches)
+          throw error
+        }
       } finally {
         await context.close()
       }
@@ -298,4 +304,54 @@ async function reportBookmarkFailure(page: Page, project: number) {
     pageErrors: errors.length,
     resources,
   })
+}
+
+// This bookmark context is created manually and is absent from the fixture's trace.
+// Only record categories and counts. IDE URLs, errors and page text can contain secrets.
+function observeIdeRecovery(page: Page) {
+  const start = Date.now()
+  const events: string[] = []
+  const record = (event: string) => {
+    if (events.length === 40) events.shift()
+    events.push(`${Date.now() - start}ms ${event}`)
+  }
+  const route = (raw: string) => {
+    if (!URL.canParse(raw)) return 'unknown'
+    const url = new URL(raw)
+    if (url.origin === ideOrigin) return 'ide'
+    if (url.origin !== webOrigin) return 'external'
+    if (url.pathname !== '/ide/authorize') return 'web'
+    return url.searchParams.get('failed') === '1' ? 'authorize-failed' : 'authorize'
+  }
+  page.on('framenavigated', frame => {
+    if (frame === page.mainFrame()) record('navigate ' + route(frame.url()))
+  })
+  page.on('domcontentloaded', () => record('dom-ready ' + route(page.url())))
+  page.on('pageerror', error => {
+    record(error instanceof TypeError ? 'type-error' : 'page-error')
+  })
+  page.on('requestfailed', request => {
+    record('failed ' + request.resourceType() + ' ' + route(request.url()))
+  })
+  page.on('response', response => {
+    const type = response.request().resourceType()
+    if (type === 'document' || response.status() >= 400) {
+      record([type, route(response.url()), response.status()].join(' '))
+    }
+  })
+  return async (launches: number) => {
+    const state = await page
+      .evaluate(() => ({
+        ready: document.readyState,
+        main: Boolean(document.querySelector('main')),
+        retry: Boolean(document.querySelector('[data-testid="retry-ide-authorization"]')),
+        alert: Boolean(document.querySelector('main [role="alert"]')),
+        opening: Boolean(document.querySelector('main [role="status"]')),
+      }))
+      .catch(() => null)
+    console.error(
+      '[ide-recovery]',
+      JSON.stringify({ launches, route: route(page.url()), state, events })
+    )
+  }
 }

@@ -62,13 +62,41 @@ the first turn and on follow-ups. Goal drafts still require an objective.
 Transfers must preserve edits made while resolving files and show failures
 in the composer.
 
+在助理会话中，“引用消息”和“引用选中文字”都保存发言人和当时的文字。
+每个会话保留一段待发送的引文，替换或取消引用时保留草稿。
+输入框上方的预览和已发送气泡都显示发言人，长引文默认显示两行，点箭头可展开或收起。
+新回复始终单独显示在引文下方。再次引用这条消息时只取新回复。
+
+In assistant chats, **Quote message** and **Quote selection** capture the
+author and a snapshot of the text. Each chat holds one pending quote.
+Replacing or removing it preserves the draft. The preview and sent bubble
+show the author and up to two lines of text, with a chevron to expand or
+collapse long quotes. The reply stays visible below the quote. Quoting the
+whole reply again captures only the new text.
+
+沿用现有消息字段，无需更改表结构。Markdown 引文以 `> [!QUOTE] assistant`
+或 `> [!QUOTE] user` 开头，正文逐行转义并加上 `> ` 前缀，空行后接新回复。
+
+Use the existing message field without a schema change. Start the Markdown
+quote with `> [!QUOTE] assistant` or `> [!QUOTE] user`. Escape and prefix
+each quoted line with `> `, then separate the reply with a blank line.
+
 ```mermaid
 sequenceDiagram
     participant Composer as Side chat composer
     participant Chat as Temporary chat
     participant Runtime as Owning executor
+    opt Quote a message or selection in an assistant conversation
+        Chat->>Composer: Preview the author and text in this chat, preserving the draft
+    end
     Composer->>Chat: Submit text or images from this draft
-    Chat->>Chat: Show the message or enqueue it before attachment preparation
+    Chat->>Chat: Show or enqueue the reply before waiting for quote or attachment preparation
+    opt Reply with a quote
+        Chat->>Chat: Finish pending text extraction in the reserved queue position
+        Note over Chat: On failure, show the error and keep the reply for editing without sending it
+        Chat->>Chat: Prepend the Markdown quote and resolve mentions only from new input
+        Note over Chat: No history read, attachment transfer or approval comes from the quote
+    end
     opt Remote executor or enabled peer App
         Chat->>Chat: Upload local files and retain their attachment IDs
     end
@@ -78,6 +106,14 @@ sequenceDiagram
         Chat->>Runtime: Send or guide with attachments (peer App HTTP sends require a message label when text is empty)
     end
     Runtime-->>Chat: Report acceptance, queue state or failure
+    opt Rejected side chat reply
+        alt Draft unchanged
+            Chat->>Composer: Restore submitted text, quote and attachments together
+        else User started another draft
+            Chat->>Chat: Keep the failed reply editable without automatically sending it
+            Note over Chat: Carry failed drafts into the chat when a later submission opens it
+        end
+    end
 ```
 
 ```mermaid

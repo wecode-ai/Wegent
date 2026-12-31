@@ -1,4 +1,5 @@
 import type { RuntimePaneQueuedMessage, WorkbenchMessage } from '@/types/workbench'
+import { literalMessageQuote, splitMessageQuote } from '@wegent/collaboration/conversation'
 
 export interface ExternalProjectDirectory {
   projects: ReadonlyArray<{ id: string; name: string; project_store: 'backend' | 'local' }>
@@ -60,19 +61,10 @@ export function readApprovalAttachment(content: string) {
       Object.keys(value).length !== 4
     )
       return
-    // Quote all lines, including Markdown and code fences, as literal outgoing text.
-    const literal = value.approvedText
-      .replace(/[\\`*_[\]<>#~|!+.-]/g, '\\$&')
-      .replace(/\n/g, '  \n> ')
     return {
       draft: content.slice(0, header),
-      queueSummary:
-        caption.replace('** · ', ' · ') +
-        ' · ' +
-        value.approvedText +
-        '\n' +
-        content.slice(0, header),
-      summary: content.slice(0, grant) + '\n\n> ' + literal,
+      queueCaption: caption.replace('** · ', ' · ') + ' · ' + value.approvedText,
+      summary: content.slice(0, grant) + '\n\n' + literalMessageQuote(value.approvedText),
     }
   } catch {
     return
@@ -84,7 +76,12 @@ function queuePresentation(message: RuntimePaneQueuedMessage) {
   const cached = queued.get(message)
   if (cached) return cached
   const attachment = readApprovalAttachment(message.content)
-  const row = attachment ? { ...message, content: attachment.queueSummary } : message
+  let row = message
+  if (attachment) {
+    const { draft, queueCaption } = attachment
+    const reply = splitMessageQuote(draft)?.reply ?? draft
+    row = { ...message, content: reply ? queueCaption + '\n' + reply : queueCaption }
+  }
   queued.set(message, row)
   return row
 }

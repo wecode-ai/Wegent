@@ -7,6 +7,7 @@ import { COLLAPSED_PROCESSING_HEIGHT } from './blocks/ToolBlocksDisplay'
 import { DEFAULT_CODE_FONT_SIZE, DEFAULT_UI_FONT_SIZE } from '../theme/typography'
 import { diagramPreviewHeight } from '../markdown/diagramLayout'
 import { splitMarkdownCodeBlocks } from '../markdown/markdownCodeBlocks'
+import { decodeMessageQuoteBody, splitMessageQuote } from './messageQuoteFormat'
 
 const DEFAULT_LAYOUT_WIDTH = 720
 const MIN_TEXT_WIDTH = 160
@@ -99,6 +100,7 @@ const HOVER_ACTION_HEIGHT = 20
 const MIN_ASSISTANT_ROW_HEIGHT = 44
 const MIN_USER_ROW_HEIGHT = 48
 const COLLAPSED_USER_TEXT_HEIGHT = 176
+const MAX_QUOTE_MEASURE_LENGTH = 512
 const IMAGE_ATTACHMENT_HEIGHT = 80
 const DOCUMENT_ATTACHMENT_HEIGHT = 34
 const FAILED_ASSISTANT_CARD_HEIGHT = 128
@@ -222,23 +224,43 @@ function estimateUserMessageHeight(
     resolveTextBubbleMaxWidth(containerWidth, typography, USER_MAX_WIDTH_RATIO) -
       USER_CONTENT_HORIZONTAL_PADDING
   )
-  const textHeight = message.content
+  const quote = splitMessageQuote(message.content)
+  const reply = quote?.reply ?? message.content
+  const quoteHeight = quote ? estimateQuoteHeight(message, quote.body, contentWidth, typography) : 0
+  const textHeight = reply
     ? measurePretextHeight(
         message,
-        message.content,
+        reply,
         contentWidth,
         typography.userLineHeight,
         typography.userFont
       )
     : 0
-  const collapsedTextHeight = shouldCollapseUserMessage(message.content)
+  const replyHeight = shouldCollapseUserMessage(reply)
     ? Math.min(textHeight, COLLAPSED_USER_TEXT_HEIGHT)
     : textHeight
+  const bubbleHeight = quoteHeight + replyHeight
   const attachmentHeight = estimateAttachmentStackHeight(message.attachments)
   const contentHeight =
-    (collapsedTextHeight > 0 ? collapsedTextHeight + MESSAGE_VERTICAL_BUFFER : 0) + attachmentHeight
+    (bubbleHeight > 0 ? bubbleHeight + MESSAGE_VERTICAL_BUFFER : 0) + attachmentHeight
 
   return Math.max(MIN_USER_ROW_HEIGHT, contentHeight + HOVER_ACTION_HEIGHT)
+}
+
+function estimateQuoteHeight(
+  message: WorkbenchMessage,
+  body: string,
+  width: number,
+  typography: MessageLayoutTypography
+): number {
+  // MessageQuote clamps to two lines with my-1 margins, independently of the reply.
+  const { userLineHeight, userFont, rootFontSize } = typography
+  const maxHeight = 2 * userLineHeight
+  const margin = rootFontSize * 0.5
+  if (body.length > MAX_QUOTE_MEASURE_LENGTH || body.includes('\n')) return maxHeight + margin
+  const text = decodeMessageQuoteBody(body)
+  const height = measurePretextHeight(message, text, width, userLineHeight, userFont)
+  return Math.min(maxHeight, height) + margin
 }
 
 function estimateAssistantMessageHeight(

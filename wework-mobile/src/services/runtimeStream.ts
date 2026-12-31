@@ -95,7 +95,7 @@ export class RuntimeStream {
   private listener: Listener | null = null
   private reconnectListener: (() => void) | null = null
   private lifecycleListener: LifecycleListener | null = null
-  private lifecycleReconnectListener: (() => void) | null = null
+  private lifecycleReconnectListener: ((local: boolean) => void) | null = null
   private accessToken: string
   private hasConnected = false
   private catchUpOnFirstConnection = false
@@ -130,7 +130,7 @@ export class RuntimeStream {
         local.onEvent(event => this.onEvent(event, 'local')),
         local.onRecovery(() => {
           if (local.ownsDevice(this.scope?.deviceId)) this.reconnectListener?.()
-          this.lifecycleReconnectListener?.()
+          this.lifecycleReconnectListener?.(true)
         })
       )
   }
@@ -230,7 +230,7 @@ export class RuntimeStream {
     })
     this.client.onReconnect(() => {
       if (revision !== this.backendRevision) return
-      this.lifecycleReconnectListener?.()
+      this.lifecycleReconnectListener?.(false)
     })
     void this.client.connect()
   }
@@ -300,7 +300,10 @@ export class RuntimeStream {
     }
   }
 
-  subscribeLifecycle(listener: LifecycleListener, onReconnect: () => void): () => void {
+  subscribeLifecycle(
+    listener: LifecycleListener,
+    onReconnect: (local: boolean) => void
+  ): () => void {
     this.lifecycleListener = listener
     this.lifecycleReconnectListener = onReconnect
     return () => {

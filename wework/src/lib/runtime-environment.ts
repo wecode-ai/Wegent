@@ -12,3 +12,8 @@ export function getDesktopWindowLabel(): string {
   if (isElectronRuntime()) return getRuntimeConfig().desktopWindowLabel
   return 'main'
 }
+
+/** A webview guest that owns an isolated application surface, not the workbench chrome. */
+export function isIsolatedSurfaceWindow(): boolean {
+  return isElectronRuntime() && getDesktopWindowLabel() === 'isolated-surface'
+}

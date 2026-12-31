@@ -44,6 +44,9 @@ impl CodexNotificationEventMapper {
         context: &EventEmitContext<'_>,
         params: &Value,
     ) {
+        if self.native_retry_waits.is_empty() {
+            return;
+        }
         let thread_id = stream_thread_id(params).unwrap_or_default();
         let scoped_resumed = self.native_retry_waits.remove(&thread_id).is_some();
         let unscoped_resumed =

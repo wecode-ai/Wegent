@@ -1,7 +1,6 @@
-import { subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import type { splitStreamingProse } from './useBufferedStreamingText'
 import type { Element } from 'hast'
-import { createContext, memo, use, useContext, useLayoutEffect, useSyncExternalStore, useMemo, type ReactNode } from 'react'
+import { createContext, memo, use, useContext, useLayoutEffect, useState, useMemo, type ReactNode } from 'react'
 import {
   Block,
   parseMarkdownIntoBlocks,
@@ -42,25 +41,19 @@ export const StreamingBlocks = createContext<
   ReturnType<typeof createStreamingBlockParser> | undefined
 >(undefined)
 export const StreamingListLayout = createContext<ListLayout | undefined>(undefined)
-const StreamingListText = createContext<string | undefined>(undefined)
-
-const emptySuffix = () => ''
+type ProseStructure = ReturnType<typeof splitStreamingProse>
+const StreamingListText = createContext<{ text?: string; structure?: ProseStructure }>({})
 
 export function StreamingTail({ tail, structure, children }: {
   tail?: ListTail
-  structure?: ReturnType<typeof splitStreamingProse>
+  structure?: ProseStructure
   children: ReactNode
 }) {
   useLayoutEffect(() => {
-    if (structure && tail) return structure.attach(tail.source)
+    if (structure && tail) return structure.attach(tail.source, tail.text)
   }, [structure, tail])
-  const read = structure?.readSuffix ?? emptySuffix
-  const suffix = useSyncExternalStore(structure?.subscribe ?? subscribeIdleResource, read, read)
-  // Trailing spaces in the source become visible when another word arrives.
-  const text = suffix && tail
-    ? (tail.text + tail.source.slice(tail.source.trimEnd().length) + suffix).trimEnd()
-    : tail?.text
-  return <StreamingListText value={text}>{children}</StreamingListText>
+  const value = useMemo(() => ({ text: tail?.text, structure }), [tail?.text, structure])
+  return <StreamingListText value={value}>{children}</StreamingListText>
 }
 
 function extendList(
@@ -283,10 +276,34 @@ function useProseText(
   children: ReactNode,
   appended?: ListItemProps['appended']
 ) {
-  if (appended && children === undefined) return use(StreamingListText)
-  if (!node?.properties.dataPlainProseTail || typeof children !== 'string') return children
-  const tail = use(PlainProseTail)
-  return tail === true ? use(StreamingListText) : (tail ?? children)
+  const marked = node?.properties.dataPlainProseTail && typeof children === 'string'
+  const tail = marked ? use(PlainProseTail) : undefined
+  const live = (appended && children === undefined) || tail === true
+  const source = live ? use(StreamingListText) : undefined
+  const value = live ? source?.text : (tail ?? children)
+  const structure = source?.structure
+  // React creates the literal and still owns transitions to rich children.
+  // Keep its string prop stable through handoff: assigning nodeValue even to
+  // the same text collapses an existing selection in this node.
+  const initial = structure && typeof value === 'string' ? value : undefined
+  const [seed, setSeed] = useState(initial)
+  if (!seed && initial) setSeed(initial)
+  if (!seed || typeof value !== 'string' || !value) return { text: value }
+
+  const bind = (element: HTMLElement | null) => {
+    const literal = element?.firstChild
+    if (!literal || literal.nodeType !== Node.TEXT_NODE || literal.nextSibling) return
+    const node = literal as Text
+    const paint = (next: string) => {
+      const previous = node.data
+      if (next === previous) return
+      if (next.startsWith(previous)) node.appendData(next.slice(previous.length))
+      else node.data = next
+    }
+    if (structure) return structure.bindText(paint, value)
+    paint(value)
+  }
+  return { text: seed, ref: bind }
 }
 
 function sameListText(previous: ListItemProps, next: ListItemProps) {
@@ -307,28 +324,32 @@ export function createProseComponents(
   variant: AssistantMarkdownProps['variant'],
   sourceLineAnchors: boolean
 ) {
-  function MarkdownParagraph({ children, node }: ListItemProps) {
+  function MarkdownParagraph({ children, node, appended }: ListItemProps) {
+    const { text, ref } = useProseText(node, children, appended)
     return (
       <p
+        ref={ref}
         data-scroll-anchor
         {...sourceLineData(node, sourceLineAnchors)}
         className={`${variant === 'process' ? 'mb-1.5' : variant === 'user' ? 'mb-2 whitespace-pre-wrap' : 'mb-3'} min-w-0 break-words ${variant === 'user' ? 'leading-5' : 'leading-6'}`}
       >
-        {useProseText(node, children)}
+        {text}
       </p>
     )
   }
   const ListItem = memo(
     function MarkdownListItem({ children, node, appended }: ListItemProps) {
-      const text = useProseText(node, children, appended)
+      const loose = appended === 'loose'
+      const { text, ref } = useProseText(node, loose ? undefined : children, loose ? undefined : appended)
       return (
         <li
+          ref={ref}
           data-scroll-anchor
           {...sourceLineData(node, sourceLineAnchors)}
           className={`min-w-0 break-words ${variant === 'user' ? 'leading-5' : 'leading-6'} ${variant === 'process' ? '' : 'pl-1'}`}
         >
-          {appended === 'loose'
-            ? ['\n', <MarkdownParagraph key="p-0">{text}</MarkdownParagraph>, '\n']
+          {loose
+            ? ['\n', <MarkdownParagraph key="p-0" appended={appended}>{children}</MarkdownParagraph>, '\n']
             : text}
         </li>
       )

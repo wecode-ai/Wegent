@@ -23,6 +23,7 @@ import {
   getDesktopWindowLabel,
   isDesktopRuntime,
   isElectronRuntime,
+  isIsolatedSurfaceWindow,
 } from '@/lib/runtime-environment'
 import { LocalRuntimeInitializer } from '@/features/local-runtime/LocalRuntimeInitializer'
 import { LocalRuntimeNotice } from '@/features/local-runtime/LocalRuntimeNotice'
@@ -118,9 +119,10 @@ function AppShellContent() {
   const currentWindowLabel = isElectron ? getDesktopWindowLabel() : null
   const isMainWindow = currentWindowLabel === 'main'
   const isWorkspaceWindow = currentWindowLabel?.startsWith('workspace-') === true
+  const isolatedWindow = isIsolatedSurfaceWindow()
   const localExecutorCloudInput = useMemo(
     () =>
-      !isPopoutWindow && !isWorkspaceWindow
+      !isPopoutWindow && !isWorkspaceWindow && !isolatedWindow
         ? {
             apiBaseUrl: cloudConnection.apiBaseUrl,
             backendUrl: cloudConnection.backendUrl,
@@ -139,6 +141,7 @@ function AppShellContent() {
     [
       isPopoutWindow,
       isWorkspaceWindow,
+      isolatedWindow,
       cloudConnection.apiBaseUrl,
       cloudConnection.backendUrl,
       cloudConnection.socketBaseUrl,
@@ -154,7 +157,7 @@ function AppShellContent() {
   const cloudToken = cloudConnection.token
   const titlebarOverlaysContent = false
   const showChromeTitlebar = (isDesktop || isElectron) && !isPopoutWindow
-  const isIsolatedSurface = deviceSurfaceExtension.isIsolatedSurface(path, search)
+  const isIsolatedSurface = isolatedWindow || deviceSurfaceExtension.isIsolatedSurface(path, search)
   const workspaceTabStorageScope = useMemo(
     () => (isElectron ? (currentWindowLabel ?? 'main') : browserWorkspaceTabStorageScope()),
     [currentWindowLabel, isElectron]
@@ -248,26 +251,29 @@ function AppShellContent() {
       appSession.subscribe(listener, {
         ownershipKey,
         reconnectKey,
-        telemetry: {
-          user: cloudConnection.user ?? user,
-          isLoading,
-          enabled: telemetryEnabled,
-          explicitlyDisabled:
-            sessionConsent === false ||
-            (appPreferences?.loaded === true &&
-              appPreferences.preferences.telemetryConsentAsked === true &&
-              appPreferences.preferences.telemetryEnabled !== true),
-          electronRuntime: isElectron,
-          pathname: path,
-          search,
-          feature: registeredRoutes.find(route => route.path === path)?.telemetryFeature,
-        },
+        telemetry: isIsolatedSurface
+          ? undefined
+          : {
+              user: cloudConnection.user ?? user,
+              isLoading,
+              enabled: telemetryEnabled,
+              explicitlyDisabled:
+                sessionConsent === false ||
+                (appPreferences?.loaded === true &&
+                  appPreferences.preferences.telemetryConsentAsked === true &&
+                  appPreferences.preferences.telemetryEnabled !== true),
+              electronRuntime: isElectron,
+              pathname: path,
+              search,
+              feature: registeredRoutes.find(route => route.path === path)?.telemetryFeature,
+            },
         dshContext,
         t,
         isDesktop,
         isElectron,
         isMainWindow,
         isPopoutWindow,
+        isIsolatedSurface,
         isLoading,
         path,
         assistantPreferenceFailed,
@@ -295,6 +301,7 @@ function AppShellContent() {
       isElectron,
       isMainWindow,
       isPopoutWindow,
+      isIsolatedSurface,
       isLoading,
       path,
       assistantPreferenceFailed,
@@ -315,11 +322,11 @@ function AppShellContent() {
     [appSession, ownershipKey]
   )
   useDOMEvent<KeyboardEvent>('window', 'keydown', appSession.handleKeyDown, {
-    enabled: isDesktop && !isPopoutWindow,
+    enabled: isDesktop && !isPopoutWindow && !isolatedWindow,
     capture: true,
   })
   useDOMEvent<MouseEvent>('window', 'mouseup', appSession.handleMouseUp, {
-    enabled: isDesktop && !isPopoutWindow,
+    enabled: isDesktop && !isPopoutWindow && !isolatedWindow,
   })
   useDOMEvent(
     'window',
@@ -327,7 +334,7 @@ function AppShellContent() {
     () => {
       void appSession.loadKeybindings()
     },
-    { enabled: isDesktop && !isPopoutWindow }
+    { enabled: isDesktop && !isPopoutWindow && !isolatedWindow }
   )
   // No chrome on login/setup pages
   if (path === '/login' || path === '/login/oidc') {

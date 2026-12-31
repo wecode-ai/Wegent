@@ -256,6 +256,7 @@ import { redactLog, runtimeLogFlushIntervalMs } from './runtime/rotating-log.js'
 import { GlobalShortcutController } from './host/global-shortcut-controller.js'
 import {
   isTrustedIsolatedSurfaceAttachment,
+  loadE2eIsolatedSurfacePolicies,
   loadTrustedIsolatedSurfacePolicies,
 } from './host/isolated-surface-security.js'
 import { resolveDshAppRoute } from './host/dsh-app-route.js'
@@ -351,9 +352,10 @@ function workbenchWebPreferences(): Electron.WebPreferences {
 const startupSplashPreloadPath = resolve(packageRoot, 'dist/startup-splash-preload.cjs')
 const browserAnnotationPreloadPath = resolve(packageRoot, 'dist/browser-annotation-preload.cjs')
 const isolatedSurfacePreloadPath = resolve(packageRoot, 'dist/isolated-surface-preload.cjs')
-const isolatedSurfacePolicies = loadTrustedIsolatedSurfacePolicies(
-  resolve(packageRoot, 'dist/isolated-surfaces.json')
-)
+const isolatedSurfacePolicies = [
+  ...loadTrustedIsolatedSurfacePolicies(resolve(packageRoot, 'dist/isolated-surfaces.json')),
+  ...loadE2eIsolatedSurfacePolicies(process.env),
+]
 const developmentResourcesRoot = resolve(packageRoot, '..', 'resources')
 const execFileAsync = promisify(execFile)
 const keepE2EWindowInBackground = keepDesktopE2EInBackground(process.env, process.platform)
@@ -449,6 +451,7 @@ const mcpAppCleanups = new Set<() => Promise<void>>()
 let mcpAppRuntime: McpAppRuntime | null = null
 let cloudModelRuntime: CloudModelRuntime | null = null
 const dshWindowLabels = new Map<number, string>()
+const ISOLATED_SURFACE_WINDOW_LABEL = 'isolated-surface'
 let applicationMenu: ApplicationMenu | null = null
 let nativeDialogLanguage: string | undefined
 let lastFocusedWorkbenchWindow: BrowserWindow | null = null
@@ -1038,7 +1041,11 @@ function secureDshContents(contents: WebContents, dshUrl: string | (() => string
       console.log('[isolated-surface] isolated Chromium renderer attached', {
         guestId: guestContents.id,
         ownerId: contents.id,
+        label: ISOLATED_SURFACE_WINDOW_LABEL,
       })
+      // did-attach-webview fires before the guest's first main-frame request, so registering
+      // here covers the runtime-config.js fetch without guessing at creation time.
+      registerDshWindowLabel(guestContents, ISOLATED_SURFACE_WINDOW_LABEL)
       secureDshContents(guestContents, currentDshUrl)
       return
     }

@@ -61,6 +61,8 @@ import type { MarkdownFileOpenOptions as WorkspaceFileOpenOptions } from '../mar
 import { CodeCommentPreview } from './CodeCommentPreview'
 import { useConversationTranslation } from './ConversationTranslation'
 import { ImSourceBadge } from './ImSourceBadge'
+import { MessageQuote } from './MessageQuote'
+import { readMessageQuote } from './messageQuoteFormat'
 import { MessageHoverActions } from './MessageHoverActions'
 import { isStandInActivityMessage } from './standInActivity'
 import { isConnectorAuthContinuation } from './connectorAuth'
@@ -145,6 +147,8 @@ export function UserMessage({
     [message.content]
   )
   const displayContent = getUserMessageTextProjection(message, translate, editing).content
+  const quote = useMemo(() => readMessageQuote(displayContent), [displayContent])
+  const reply = quote?.reply ?? displayContent
   const imageAttachments = useMemo(
     () => (message.attachments ?? []).filter(isImageAttachment),
     [message.attachments]
@@ -171,12 +175,12 @@ export function UserMessage({
   )
   const hasImagePreviews = imagePreviewAttachments.length > 0
   const hasMultipleImagePreviews = imagePreviewAttachments.length > 1
-  const collapseText = parseComposerReferences(displayContent).reduceRight(
+  const collapseText = parseComposerReferences(reply).reduceRight(
     (text, link) =>
       classifyComposerReference(link.label, link.href)
         ? text.slice(0, link.start) + link.label.replace(/^[@$]/, '') + text.slice(link.end)
         : text,
-    displayContent
+    reply
   )
   const shouldCollapse =
     message.runtimeGuidance !== true &&
@@ -342,9 +346,14 @@ export function UserMessage({
               data-message-selectable-text
               className={[
                 'overflow-hidden break-words px-4 py-1.5',
-                isCollapsed ? 'max-h-44 pb-8' : '',
+                isCollapsed && !quote ? 'max-h-44 pb-8' : '',
               ].join(' ')}
             >
+              {quote && (
+                <div className="my-1">
+                  <MessageQuote quote={quote} forceExpanded={forceExpanded} />
+                </div>
+              )}
               {replyQuestions && replyQuestions.length > 0 ? (
                 <div data-testid="user-message-question-reply" className="flex flex-col gap-2">
                   {replyQuestions.map((row, index) => (
@@ -355,12 +364,9 @@ export function UserMessage({
                   ))}
                 </div>
               ) : (
-                renderUserContent(
-                  displayContent,
-                  services,
-                  onOpenLocalSkillFile,
-                  onOpenWorkspaceFile
-                )
+                <div className={isCollapsed && quote ? 'max-h-44 overflow-hidden pb-8' : undefined}>
+                  {renderUserContent(reply, services, onOpenLocalSkillFile, onOpenWorkspaceFile)}
+                </div>
               )}
               {showGoalRequestBadge && (
                 <div className="mt-1.5 flex">
@@ -439,6 +445,7 @@ export function UserMessage({
         <MessageHoverActions
           message={message}
           copyContent={displayContent}
+          forwardContent={reply}
           align="right"
           visible={areHoverActionsVisible}
           onEdit={editable ? onStartEdit : undefined}

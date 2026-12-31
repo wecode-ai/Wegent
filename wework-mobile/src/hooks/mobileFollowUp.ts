@@ -49,6 +49,7 @@ export function useMobileFollowUp(options: Options) {
     lifecycle,
     publish,
     captureReceipt,
+    confirmIdle,
     address,
     task,
     selection,
@@ -68,9 +69,13 @@ export function useMobileFollowUp(options: Options) {
     () =>
       address && key
         ? (registry.get(address) ??
-          new FollowUpQueue({ api, lifecycle, publish, captureReceipt }, registry, address))
+          new FollowUpQueue(
+            { api, lifecycle, publish, captureReceipt, confirmIdle },
+            registry,
+            address
+          ))
         : null,
-    [registry, scope, api, lifecycle, publish, captureReceipt]
+    [registry, scope, api, lifecycle, publish, captureReceipt, confirmIdle]
   )
   useLayoutEffect(() => {
     // An empty queue can be rebuilt on navigation while its grant is still denied.

@@ -11,7 +11,19 @@ export interface TrustedIsolatedSurfacePolicy {
 
 export function loadTrustedIsolatedSurfacePolicies(path: string): TrustedIsolatedSurfacePolicy[] {
   if (!existsSync(path)) return []
-  const value: unknown = JSON.parse(readFileSync(path, 'utf8'))
+  return parseIsolatedSurfacePolicies(JSON.parse(readFileSync(path, 'utf8')))
+}
+
+export function loadE2eIsolatedSurfacePolicies(
+  environment: NodeJS.ProcessEnv
+): TrustedIsolatedSurfacePolicy[] {
+  if (environment.VITE_WEWORK_E2E !== 'true') return []
+  const serialized = environment.WEWORK_E2E_ISOLATED_SURFACE_POLICIES_JSON
+  if (!serialized) return []
+  return parseIsolatedSurfacePolicies(JSON.parse(serialized))
+}
+
+function parseIsolatedSurfacePolicies(value: unknown): TrustedIsolatedSurfacePolicy[] {
   if (!Array.isArray(value)) throw new Error('Invalid isolated surface policy manifest')
   return value.map(candidate => {
     if (!candidate || typeof candidate !== 'object') {

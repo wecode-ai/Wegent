@@ -7,6 +7,7 @@ export interface IssueActivityThreadModel<T> {
   displayReplies?: T[]
   quote?: { targetId: string; author: string; text: string }
   discussionAt?: string
+  executionParentId?: string
   replyContext?: IssueActivityThreadModel<T>
 }
 
