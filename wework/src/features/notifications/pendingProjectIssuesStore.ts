@@ -1,4 +1,4 @@
-import { isOpenHomeAssignment, personalHomeAssignmentAt } from '@wegent/collaboration/platform'
+import { currentAssignmentTime, isOpenHomeAssignment } from '@wegent/collaboration/platform'
 import type { CloudMyWorkItem } from '@/api/deliveries'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 
@@ -23,7 +23,7 @@ interface WorkReader {
 type LiveClient = WorkbenchServices['projectChatClient']
 interface PendingSnapshot {
   assigned: Record<Store, number>
-  assignedAfter: Partial<Record<Store, number | undefined>>
+  latestAssignment: Partial<Record<Store, number>>
   items: PendingProjectIssue[]
   errors: Record<string, string>
   loading: Record<Store, boolean>
@@ -40,7 +40,7 @@ export function createPendingProjectIssuesStore({
   cloudClient,
   readAssignmentTime,
 }: {
-  readAssignmentTime?: () => number | undefined
+  readAssignmentTime?: (store: Store) => number | undefined
   local?: WorkReader
   cloud?: WorkReader
   userId?: number
@@ -55,7 +55,7 @@ export function createPendingProjectIssuesStore({
   let disconnect: (() => void) | undefined
   let snapshot: PendingSnapshot = {
     assigned: { local: 0, backend: 0 },
-    assignedAfter: {},
+    latestAssignment: {},
     items: [],
     errors: {},
     ready: { local: !local, backend: !cloud || userId == null },
@@ -86,22 +86,27 @@ export function createPendingProjectIssuesStore({
         try {
           const viewerIds = typeof viewer === 'number' ? [viewer] : viewer
           const identity = typeof viewer === 'number' ? viewer : new Set(viewer.map(String))
-          const collected = new Map<string, PendingProjectIssue>()
+          const collected = new Map<string, PendingProjectIssue & { assignedAt?: number }>()
           const seen = new Set<string>()
-          let assigned = 0
-          let readAt: number | undefined
-          const contributes = (item: CloudMyWorkItem) => {
-            if (!isOpenHomeAssignment(item, identity)) return false
-            if (readAt == null) return true
-            const at = personalHomeAssignmentAt(item, viewerIds)
-            return Date.parse(at ?? item.created_at) > readAt
+          const pageSnapshot = () => {
+            // Count as we publish the deduplicated rows, using one read time for the whole page set.
+            const items = snapshot.items.filter(row => row.store !== store)
+            const readAt = readAssignmentTime?.(store) ?? -1
+            let assigned = 0
+            let latest: number | undefined
+            for (const row of collected.values()) {
+              items.push(row)
+              if (row.assignedAt == null) continue
+              if (row.assignedAt > readAt) assigned++
+              latest = Math.max(latest ?? 0, row.assignedAt)
+            }
+            return {
+              ...snapshot,
+              items,
+              assigned: { ...snapshot.assigned, [store]: assigned },
+              latestAssignment: { ...snapshot.latestAssignment, [store]: latest },
+            }
           }
-          const pageSnapshot = () => ({
-            ...snapshot,
-            items: [...snapshot.items.filter(row => row.store !== store), ...collected.values()],
-            assigned: { ...snapshot.assigned, [store]: assigned },
-            assignedAfter: { ...snapshot.assignedAfter, [store]: readAt },
-          })
           let cursor: string | undefined
           do {
             const response = await api.listMyWork({
@@ -110,18 +115,12 @@ export function createPendingProjectIssuesStore({
               viewerIds: store === 'local' ? viewerIds : undefined,
             })
             if (!current()) return
-            // A read can land between pages. Earlier assignments now belong to the read side.
-            const latest = readAssignmentTime?.()
-            if (latest !== readAt) {
-              assigned = 0
-              readAt = latest
-            }
             for (const item of response.items) {
               const key = `${item.cloud_project_id}:${item.id}`
-              const previous = collected.get(key)
-              if (previous && contributes(previous.item)) assigned--
-              if (contributes(item)) assigned++
-              collected.set(key, { item, store, userId: viewer })
+              const assignedAt = isOpenHomeAssignment(item, identity)
+                ? (currentAssignmentTime(item)?.milliseconds ?? (Date.parse(item.created_at) || 0))
+                : undefined
+              collected.set(key, { item, store, userId: viewer, assignedAt })
             }
             if (response.errors?.length) throw new Error(response.errors.join('\n'))
             cursor = response.next_cursor || undefined

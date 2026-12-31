@@ -12,7 +12,7 @@ import { useCloudIssueApis } from './useCloudIssueApis'
 
 export function useIssueAssignmentCount(cloud: CloudConnectionContextValue, enabled: boolean) {
   const projects = useContext(ProjectAssignmentCountContext)
-  const readAt = projects?.readAt
+  const readAt = projects?.independentReadAt
   const personal = useCloudIssueApis(cloud)?.personal
   const resource = useMemo(
     () =>
@@ -45,11 +45,12 @@ export function useIssueAssignmentCount(cloud: CloudConnectionContextValue, enab
     getIdleResourceSnapshot
   )
   const independent = !personal ? 0 : snapshot.error ? undefined : snapshot.data?.unlinked_count
+  const latest = snapshot.data?.latest_assigned_ms ?? undefined
   return useMemo(() => {
     if (!enabled || !projects) return null
     const total = projects.count + (independent ?? 0)
     const count =
       projects.complete && independent != null ? total : total > 0 ? (`${total}+` as const) : null
-    return { count, markAllRead: projects.markAllRead }
-  }, [enabled, projects, independent])
+    return { count, markAllRead: () => projects.markAllRead(latest) }
+  }, [enabled, projects, independent, latest])
 }

@@ -74,7 +74,7 @@ export function usePendingProjectIssues(
   interactions: Pick<RuntimeInteractionsValue, 'isDismissed' | 'history'>,
   questionIssues: ProjectIssueKeys,
   source: TaskSource | null,
-  readAssignmentTime: () => number | undefined
+  readAssignmentTime: (store: PendingProjectIssue['store']) => number | undefined
 ) {
   const local = source?.services?.projectSpaceApis?.local
   const cloud = source?.services?.projectSpaceApis?.cloud
@@ -147,14 +147,16 @@ export function usePendingProjectIssues(
     snapshot.ready.backend &&
     !snapshot.errors.local &&
     !snapshot.errors.backend
-  const { assigned, assignedAfter, errors } = snapshot
+  const { assigned, latestAssignment, errors } = snapshot
   const assignmentCount = useCallback(
-    (readAt?: number) => {
+    (readAt: typeof latestAssignment = {}) => {
       const count = (store: 'local' | 'backend') =>
-        errors[store] || assignedAfter[store] !== readAt ? 0 : assigned[store]
+        errors[store] || (latestAssignment[store] ?? -1) <= (readAt[store] ?? -1)
+          ? 0
+          : assigned[store]
       return { count: count('local') + count('backend'), complete }
     },
-    [assigned, assignedAfter, errors, complete]
+    [assigned, latestAssignment, errors, complete]
   )
   const loading = snapshot.loading.local || snapshot.loading.backend
   const ready =
@@ -169,6 +171,7 @@ export function usePendingProjectIssues(
           ? visible.size
           : visible.lowerBoundIndex(countAfter(candidates, readAt, row => row.timestamp)),
       assignmentCount,
+      latestAssignment,
       get items() {
         return items()
       },
@@ -184,6 +187,7 @@ export function usePendingProjectIssues(
       first,
       candidates,
       assignmentCount,
+      latestAssignment,
       snapshot.errors,
       loading,
       ready,

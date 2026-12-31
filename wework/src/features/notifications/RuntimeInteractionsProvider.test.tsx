@@ -140,6 +140,9 @@ describe('unified human response', () => {
     const transcript = interactionTranscript()
     transcript.messages[0].createdAt = '2026-10-29T00:00:00Z'
     const updated = interactionTranscript({ ...interactionQuestion, itemId: 'new-request' })
+    updated.messages[0].createdAt = transcript.messages[0].createdAt
+    const askedAt = Date.parse('2026-10-29T00:01:00Z')
+    updated.messages[0].blocks![0].timestamp = askedAt
     harness.list.mockImplementation(async () => workspaceWork(['first', 'second']))
     view(undefined, undefined, false, undefined, false)
     harness.transcript.mockResolvedValue(transcript)
@@ -158,6 +161,7 @@ describe('unified human response', () => {
     await waitFor(() =>
       expect(context!.pending.some(item => item.payload.itemId === 'new-request')).toBe(true)
     )
+    expect(context!.pending[0].createdAt).toBe(askedAt)
     expect(context!.loading).toBe(true)
     await act(async () => {
       held.resolve(transcript)

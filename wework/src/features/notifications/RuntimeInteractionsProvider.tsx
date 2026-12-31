@@ -76,7 +76,10 @@ export function RuntimeInteractionsProvider({
   )
   const boardRead = useSidebarReadTime(accountKey, 'board')
   const pendingRead = useSidebarReadTime(accountKey, 'pending')
-  const readAssignmentTime = useStableEvent(() => boardRead.readAt, accountKey)
+  const readAssignmentTime = useStableEvent(
+    (store: 'local' | 'backend') => boardRead.readAt[store],
+    accountKey
+  )
   const projectIssues = usePendingProjectIssues(
     snapshot.value,
     snapshot.questionIssues,
@@ -84,9 +87,15 @@ export function RuntimeInteractionsProvider({
     readAssignmentTime
   )
   const { count: assigned, complete } = projectIssues.assignmentCount(boardRead.readAt)
+  const { local, backend } = projectIssues.latestAssignment
   const assignments = useMemo(
-    () => ({ count: assigned, complete, ...boardRead }),
-    [assigned, complete, boardRead]
+    () => ({
+      count: assigned,
+      complete,
+      independentReadAt: boardRead.readAt.independent,
+      markAllRead: (independent?: number) => boardRead.markAllRead({ local, backend, independent }),
+    }),
+    [assigned, complete, boardRead, local, backend]
   )
   const refreshInteractions = snapshot.value.refresh
   const refreshProjectIssues = projectIssues.refresh
@@ -119,13 +128,16 @@ export function RuntimeInteractionsProvider({
   const questionCount = value.pending.length
   const { pendingProjectCount: projectCount, projectItemsSupported: projectsSupported } = value
   const unreadCount =
-    projectsSupported && projectCount == null
-      ? null
-      : countAfter(value.pending, pendingRead.readAt, item => item.createdAt) +
-        projectIssues.unreadCount(pendingRead.readAt)
+    countAfter(value.pending, pendingRead.readAt.questions, item => item.createdAt) +
+    projectIssues.unreadCount(pendingRead.readAt.issues)
+  const questions = firstQuestion?.createdAt
+  const issues = firstIssue?.timestamp
   const queue = useMemo(
     () => ({
-      unread: { count: unreadCount, markAllRead: pendingRead.markAllRead },
+      unread: {
+        count: unreadCount,
+        markAllRead: () => pendingRead.markAllRead({ questions, issues }),
+      },
       count,
       questionCount,
       projectCount,
@@ -143,7 +155,9 @@ export function RuntimeInteractionsProvider({
       project,
       pendingById,
       unreadCount,
-      pendingRead.markAllRead,
+      questions,
+      issues,
+      pendingRead,
     ]
   )
   useDOMEvent<StorageEvent>('window', 'storage', store.handleStorage)

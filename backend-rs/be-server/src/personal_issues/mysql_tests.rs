@@ -622,22 +622,20 @@ async fn verify(mysql: MysqlService) {
             }),
         )
     };
-    assert_eq!(
-        independent_count(8, None).await.unwrap()["unlinked_count"],
-        1
-    );
-    assert_eq!(
-        independent_count(7, None).await.unwrap()["unlinked_count"],
-        0
-    );
     let assigned_ms =
         chrono::DateTime::parse_from_rfc3339(invited.metadata.0.assigned_at.as_deref().unwrap())
             .unwrap()
             .timestamp_millis();
-    for (after, expected) in [(assigned_ms - 1, 1), (assigned_ms, 0)] {
+    for after in [None, Some(assigned_ms - 1)] {
         assert_eq!(
-            independent_count(8, Some(after)).await.unwrap()["unlinked_count"],
-            expected
+            independent_count(8, after).await.unwrap(),
+            json!({"unlinked_count": 1, "latest_assigned_ms": assigned_ms})
+        );
+    }
+    for (id, after) in [(7, None), (8, Some(assigned_ms))] {
+        assert_eq!(
+            independent_count(id, after).await.unwrap(),
+            json!({"unlinked_count": 0, "latest_assigned_ms": null})
         );
     }
     let assignment = invited.metadata.0.assignment_id.as_deref().unwrap();

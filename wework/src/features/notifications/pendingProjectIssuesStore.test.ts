@@ -10,7 +10,13 @@ it('publishes local pages while the backend is pending and keeps them after back
   let fail!: (error: Error) => void
   let finishLocalPage!: () => void
   const completed = { ...item('completed-history'), status: 'completed' }
-  const pending = (id: string) => ({ ...item(id), status: 'in_review' })
+  const pending = (id: string) => ({
+    ...item(id),
+    status: 'in_review',
+    assignee_user_id: 7,
+    created_at: '2026-12-01T00:00:01Z',
+  })
+  let readAt: number | undefined
   const local = {
     listMyWork: vi.fn(
       ({ cursor, includeCompleted }: { cursor?: string; includeCompleted?: boolean }) => {
@@ -31,13 +37,21 @@ it('publishes local pages while the backend is pending and keeps them after back
         })
     ),
   }
-  const store = createPendingProjectIssuesStore({ local, cloud, userId: 7, localViewer: [0, 7] })
+  const store = createPendingProjectIssuesStore({
+    local,
+    cloud,
+    userId: 7,
+    localViewer: [0, 7],
+    readAssignmentTime: () => readAt,
+  })
   const stop = store.subscribe(vi.fn())
   try {
     await Promise.resolve()
     await Promise.resolve()
     expect(store.getSnapshot().items.map(row => row.item.id)).toEqual(['local-first'])
     expect(store.getSnapshot().loading).toEqual({ local: true, backend: true })
+    // Another window can acknowledge an older snapshot while a newer page is in flight.
+    readAt = Date.parse('2026-12-01T00:00:00Z')
     finishLocalPage()
     await Promise.resolve()
     await Promise.resolve()
@@ -46,6 +60,8 @@ it('publishes local pages while the backend is pending and keeps them after back
       'local-second',
     ])
     expect(store.getSnapshot().loading).toEqual({ local: false, backend: true })
+    expect(store.getSnapshot().assigned.local).toBe(2)
+    expect(store.getSnapshot().latestAssignment.local).toBe(Date.parse('2026-12-01T00:00:01Z'))
     fail(new Error('offline'))
     await Promise.resolve()
     await Promise.resolve()

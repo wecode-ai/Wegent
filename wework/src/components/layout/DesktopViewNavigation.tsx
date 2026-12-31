@@ -147,7 +147,8 @@ const PendingViewTab = memo(function PendingViewTab({
   const interactions = usePendingSummary()
   const projects = interactions?.projectsSupported
   const label = t('workbench.pending_view')
-  const count = interactions?.unread.count ?? null
+  const count =
+    projects && interactions.projectCount == null ? null : (interactions?.unread.count ?? null)
   const title = count ? t('interactions.tab_title_with_count', { count }) : t('interactions.title')
   return (
     <TabsTab

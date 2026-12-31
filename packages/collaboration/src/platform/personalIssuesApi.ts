@@ -224,7 +224,7 @@ export function createPersonalIssuesApi<Project>(client: PersonalIssueTransport)
     independentAssignmentCount(
       signal?: AbortSignal,
       assignedAfterMs?: number
-    ): Promise<{ unlinked_count: number }> {
+    ): Promise<{ unlinked_count: number; latest_assigned_ms: number | null }> {
       const query = new URLSearchParams({ unlinked: 'true' })
       if (assignedAfterMs != null) query.set('assigned_after_ms', String(assignedAfterMs))
       return client.get(`/v1/me/issue-assignment-count?${query}`, { signal })
