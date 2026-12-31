@@ -53,6 +53,14 @@ interface ActiveTurn {
   persistent?: boolean
 }
 
+type Confirmations = Map<string, { version: number; running: boolean }>
+
+export interface WorkRead {
+  deviceId: string
+  version: number
+  confirmations: Confirmations
+}
+
 type RunningListener = (key: string, running: boolean | undefined) => void
 
 export class RuntimeTaskLifecycleProjection {
@@ -65,43 +73,55 @@ export class RuntimeTaskLifecycleProjection {
 
   private clock = 0
 
-  workVersion() {
-    return this.clock
+  // Only overlapping list reads need unchanged status confirmations. A successful
+  // publication supersedes the other reads for this device, including removed tasks.
+  private readonly workReads = new Map<string, Confirmations>()
+
+  workVersion(deviceId: string): WorkRead {
+    const confirmations = this.workReads.get(deviceId) ?? new Map()
+    this.workReads.set(deviceId, confirmations)
+    return { deviceId, version: ++this.clock, confirmations }
   }
 
   private readonly pendingSends = new Map<string, number>()
 
   finishSend(transition: RuntimeSendTransition) {
-    if (this.pendingSends.get(transition.key) === transition.revision)
-      this.pendingSends.delete(transition.key)
+    const { key, revision } = transition
+    if (this.pendingSends.get(key) !== revision) return
+    this.pendingSends.delete(key)
+    // A list started before acceptance may still describe the previous idle turn.
+    if (this.revisionByTask.get(key) === revision) this.advanceRevision(key)
   }
 
-  private readonly statusReads = new Map<string, symbol>()
+  private readonly statusReads = new Map<string, { token: symbol; version: number }>()
 
   statusVersion(key: string) {
     return this.revisionByTask.get(key)
   }
 
   observeStatus(key: string, token = Symbol()) {
-    const revision = this.revisionByTask.get(key)
+    const version = ++this.clock
     const pending = this.pendingSends.has(key)
-    this.statusReads.set(key, token)
-    return (running: boolean) => {
+    this.statusReads.set(key, { token, version })
+    return (running: boolean, unchangedOnDevice?: string) => {
       if (
-        this.statusReads.get(key) !== token ||
+        this.statusReads.get(key)?.token !== token ||
         pending ||
-        this.revisionByTask.get(key) !== revision
+        (this.revisionByTask.get(key) ?? 0) > version
       )
         return false
+      if (unchangedOnDevice !== undefined) {
+        this.workReads.get(unchangedOnDevice)?.set(key, { version, running })
+        return false
+      }
       if (!running) this.activeTurns.delete(key)
-      if (this.runningByTask.get(key) === running) return false
-      this.advanceRevision(key)
+      this.revisionByTask.set(key, version)
       return this.setRunning(key, running)
     }
   }
 
   finishStatus(key: string, token: symbol) {
-    if (this.statusReads.get(key) === token) this.statusReads.delete(key)
+    if (this.statusReads.get(key)?.token === token) this.statusReads.delete(key)
   }
 
   snapshot(): ReadonlyMap<string, boolean> {
@@ -126,9 +146,11 @@ export class RuntimeTaskLifecycleProjection {
   }
 
   // Cached inventories can be revisited after stream events changed the running tasks.
-  *runningKeys(snapshot: ReadonlySet<string>) {
-    for (const key of snapshot) if (this.runningByTask.get(key) !== false) yield key
-    for (const key of this.runningOverrides) if (!snapshot.has(key)) yield key
+  runningKeys(snapshot: ReadonlySet<string>, tasks: ReadonlyMap<string, unknown>) {
+    const active = new Set<string>()
+    for (const key of snapshot) if (this.runningByTask.get(key) !== false) active.add(key)
+    for (const key of this.runningOverrides) if (tasks.has(key)) active.add(key)
+    return active
   }
 
   isRunning(key: string, task?: RuntimeTaskSummary) {
@@ -263,18 +285,21 @@ export class RuntimeTaskLifecycleProjection {
     return this.setRunning(observation.key, running)
   }
 
-  syncWork(work: RuntimeWorkListResponse, version?: number): boolean {
+  syncWork(work: RuntimeWorkListResponse, read?: WorkRead): boolean {
+    if (read && this.workReads.get(read.deviceId) === read.confirmations)
+      this.workReads.delete(read.deviceId)
     let changed = false
     for (const project of work.projects) {
       for (const workspace of project.deviceWorkspaces) {
-        changed = this.syncWorkspace(workspace, version) || changed
+        changed = this.syncWorkspace(workspace, read) || changed
       }
     }
-    for (const workspace of work.chats) changed = this.syncWorkspace(workspace, version) || changed
+    for (const workspace of work.chats) changed = this.syncWorkspace(workspace, read) || changed
     return changed
   }
 
-  private syncWorkspace(workspace: RuntimeDeviceWorkspace, version?: number): boolean {
+  private syncWorkspace(workspace: RuntimeDeviceWorkspace, read?: WorkRead): boolean {
+    const version = read?.version
     let changed = false
     for (const task of workspace.tasks) {
       if (typeof task.running !== 'boolean') continue
@@ -284,14 +309,24 @@ export class RuntimeTaskLifecycleProjection {
         ((this.revisionByTask.get(key) ?? 0) > version || this.pendingSends.has(key))
       )
         continue
-      if (version !== undefined) this.statusReads.delete(key)
+      if (version !== undefined) {
+        const status = this.statusReads.get(key)
+        if (status && status.version < version) this.statusReads.delete(key)
+        const confirmed = read?.confirmations.get(key)
+        if (confirmed && confirmed.version > version) {
+          this.revisionByTask.set(key, confirmed.version)
+          const override = confirmed.running === task.running ? undefined : confirmed.running
+          changed = this.setRunning(key, override) || changed
+          continue
+        }
+      }
       if (
         version !== undefined &&
         this.runningByTask.has(key) &&
         this.runningByTask.get(key) !== task.running
       ) {
         if (!task.running) this.activeTurns.delete(key)
-        this.advanceRevision(key)
+        this.revisionByTask.set(key, version)
         changed = this.setRunning(key, undefined) || changed
         continue
       }

@@ -11,7 +11,7 @@ export function useTaskStatusRecovery(options: {
   watching: string | null
   lastActivity: React.RefObject<number>
   refreshGranted: (address: RuntimeTaskAddress) => Promise<unknown>
-  active: ReadonlySet<string>
+  runningKeys: ReadonlySet<string>
   tasks: ReadonlyMap<string, IndexedConversation>
   lifecycle: RuntimeTaskLifecycleProjection
   api: RuntimeApi
@@ -25,7 +25,11 @@ export function useTaskStatusRecovery(options: {
   const { tasks, lifecycle, api, identity } = options
   const latest = useRef(options)
   latest.current = options
-  const { active } = options
+  const { runningKeys } = options
+  const active = useMemo(
+    () => lifecycle.runningKeys(runningKeys, tasks),
+    [lifecycle, runningKeys, tasks]
+  )
   const recovery = useMemo(() => {
     const waiting = new Set<string>()
     const reading = new Set<string>()
@@ -66,7 +70,7 @@ export function useTaskStatusRecovery(options: {
       )
         return
       const wasRunning = lifecycle.isRunning(key, latest.current.tasks.get(key)?.task)
-      if (task.running === wasRunning || !apply(task.running)) return
+      if (!apply(task.running, task.running === wasRunning ? address.deviceId : undefined)) return
       applied()
       recordMobileDiagnostic('[MobileRuntime] Task status corrected', () => ({
         running: task.running,
@@ -191,6 +195,15 @@ export function useTaskStatusRecovery(options: {
     }
   }, [api, lifecycle, identity])
   useEffect(() => recovery.start(), [recovery])
+  useEffect(
+    () =>
+      lifecycle.subscribeRunning((key, running) => {
+        if (!tasks.has(key)) return
+        if (running ?? runningKeys.has(key)) active.add(key)
+        else active.delete(key)
+      }),
+    [active, lifecycle, runningKeys, tasks]
+  )
   const reconcile = useMemo(
     () => (local?: boolean) => {
       const current = latest.current.currentAddress.current
@@ -201,14 +214,14 @@ export function useTaskStatusRecovery(options: {
         (local === undefined || local === isPhoneLocalDeviceId(current.deviceId))
       )
         recovery.schedule(selected)
-      for (const key of lifecycle.runningKeys(active)) {
+      for (const key of active) {
         if (key === selected) continue
         const address = tasks.get(key)?.item.address
         if (address && (local === undefined || local === isPhoneLocalDeviceId(address.deviceId)))
           recovery.schedule(key)
       }
     },
-    [active, lifecycle, tasks, recovery]
+    [active, tasks, recovery]
   )
   useEffect(() => {
     let previous = AppState.currentState

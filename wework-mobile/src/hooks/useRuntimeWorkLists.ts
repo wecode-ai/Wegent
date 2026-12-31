@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, type RefObject } from 'react'
 import { runtimeDeviceIndex } from '@/domain/deviceOrdering'
 import { mergeRuntimeWorkForDevices } from '@/domain/work'
-import type { RuntimeTaskLifecycleProjection } from '@/domain/runtimeTaskLifecycle'
+import type { RuntimeTaskLifecycleProjection, WorkRead } from '@/domain/runtimeTaskLifecycle'
 import type { LocalRuntime } from '@/services/localRuntime'
 import type { RuntimeStream } from '@/services/runtimeStream'
 import {
@@ -68,7 +68,7 @@ export function useRuntimeWorkLists({
   }, [])
 
   const commitDeviceWork = useCallback(
-    async (deviceId: string, nextWork: RuntimeWorkListResponse, version?: number) => {
+    async (deviceId: string, nextWork: RuntimeWorkListResponse, read?: WorkRead) => {
       workByDeviceRef.current = { ...workByDeviceRef.current, [deviceId]: nextWork }
       if (allDevicesSelectedRef.current) {
         const merged = mergeRuntimeWorkForDevices(
@@ -77,12 +77,12 @@ export function useRuntimeWorkLists({
         )
         workRef.current = merged
         setWork(merged)
-        if (lifecycle.syncWork(nextWork, version)) publishTaskLifecycle()
+        if (lifecycle.syncWork(nextWork, read)) publishTaskLifecycle()
         setLoading(false)
       } else if (selectedDeviceIdRef.current === deviceId) {
         workRef.current = nextWork
         setWork(nextWork)
-        if (lifecycle.syncWork(nextWork, version)) publishTaskLifecycle()
+        if (lifecycle.syncWork(nextWork, read)) publishTaskLifecycle()
       }
       void persistCache().catch(cause =>
         recordMobileDiagnosticFailure('Failed to cache device work', cause)
@@ -97,7 +97,7 @@ export function useRuntimeWorkLists({
     (deviceId: string) => {
       if (pendingReads.current.has(deviceId)) return
       const revision = workRequestRevisionRef.current.get(deviceId)
-      const version = lifecycle.workVersion()
+      const read = lifecycle.workVersion(deviceId)
       const previous = workByDeviceRef.current[deviceId]
       const devices = devicesRef.current
       const connection = local?.ownsDevice(deviceId) ? null : stream.getCloudConnection()
@@ -120,7 +120,7 @@ export function useRuntimeWorkLists({
         }
         if (previous !== current) return
         confirmRead(deviceId, snapshot)
-        void commitDeviceWork(deviceId, work, version)
+        void commitDeviceWork(deviceId, work, read)
         clearFailure(`work:${deviceId}`)
       }
     },
@@ -154,7 +154,7 @@ export function useRuntimeWorkLists({
       const deviceName = runtimeDeviceIndex(devicesRef.current).byId.get(deviceId)?.name
       if (selectedDeviceIdRef.current === deviceId) setLoading(!workByDeviceRef.current[deviceId])
       try {
-        const version = lifecycle.workVersion()
+        const read = lifecycle.workVersion(deviceId)
         const nextWork = await stream.listWork(deviceId, deviceName)
         if (
           workRequestRevisionRef.current.get(deviceId) !== revision ||
@@ -166,7 +166,7 @@ export function useRuntimeWorkLists({
         diagnostic.step('commit-work-snapshot')
         publishedReads.current.set(nextWork, revision)
         if (typeof observed === 'number') confirmRead(deviceId, observed)
-        await commitDeviceWork(deviceId, nextWork, version)
+        await commitDeviceWork(deviceId, nextWork, read)
         clearFailure(`work:${deviceId}`)
         diagnostic.complete({ totalTasks: nextWork.totalTasks })
         return nextWork

@@ -773,7 +773,7 @@ export function useMobileRuntime(
   )
 
   const recovery = useTaskStatusRecovery({
-    active: runningKeys,
+    runningKeys,
     lastActivity,
     watching:
       currentAddress && currentTaskRunning && !transcriptFailure?.accessRevoked
@@ -1226,6 +1226,7 @@ export function useMobileRuntime(
           activateTranscript(resolvedAddress, { createdFrom: provisionalAddress })
           if (resolvedAddress.taskId !== taskId) await subscribeAndRead(resolvedAddress, true)
         }
+        lifecycle.finishSend(sendTransition)
         void reloadWork(resolvedAddress.deviceId).catch(readFailureRecorded)
         return true
       } catch (cause) {

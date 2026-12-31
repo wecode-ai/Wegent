@@ -1,7 +1,13 @@
 import React from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { expect, it, vi } from 'vitest'
-import { config, mocks, resetMobileRuntimeMocks, workFor } from '@/hooks/mobileRuntimeTestFixtures'
+import {
+  config,
+  deferred,
+  mocks,
+  resetMobileRuntimeMocks,
+  workFor,
+} from '@/hooks/mobileRuntimeTestFixtures'
 import { useMobileRuntime, type MobileRuntimeState } from '@/hooks/useMobileRuntime'
 import { loadAssistants, type AssistantDirectory } from '@/services/mobileAssistant'
 import {
@@ -73,6 +79,7 @@ it('refreshes the selected assistant project from the directory without restarti
   ) {
     const workspace = workFor(deviceId).chats[0]!
     const task = workspace.tasks[0]!
+    task.running = false
     task.runtimeHandle = {
       origin: {
         type: 'stand_in_task',
@@ -199,6 +206,36 @@ it('refreshes the selected assistant project from the directory without restarti
     expect(mocks.listWork).toHaveBeenCalledTimes(2)
     expect(mocks.conversationSubscribe).toHaveBeenCalledOnce()
     expect(mocks.transcript).toHaveBeenCalledOnce()
+    // A later status request wins regardless of which result arrives first.
+    for (const directoryFirst of [true, false]) {
+      const pending = await inventory('recovered', { otherRunning: true })
+      const status = deferred<{ taskId: string; running: boolean }>()
+      mocks.collaborationTask.mockReturnValueOnce(status.promise)
+      await act(async () => {
+        const [event] = mocks.lifecycleSubscribe.mock.lastCall!
+        event(other().address, { name: 'runtime.work.changed', payload: {} })
+      })
+      if (directoryFirst) await publish(pending)
+      await act(async () => status.resolve({ taskId: 'other', running: false }))
+      if (!directoryFirst) await publish(pending)
+      expect(other().running).toBe(false)
+    }
+
+    const receipt = deferred<{ accepted: boolean }>()
+    mocks.sendMessage.mockReturnValueOnce(receipt.promise)
+    let sent!: Promise<boolean>
+    await act(async () => {
+      sent = runtime.send('Continue')
+    })
+    expect(mocks.sendMessage).toHaveBeenCalledOnce()
+    const beforeAcceptance = await inventory('recovered')
+    await act(async () => {
+      receipt.resolve({ accepted: true })
+      expect(await sent).toBe(true)
+    })
+    expect(runtime.running).toBe(true)
+    await publish(beforeAcceptance)
+    expect(runtime.running).toBe(true)
   } finally {
     await act(() => renderer.unmount())
   }
