@@ -9,8 +9,9 @@ import {
   IssueActivityThread,
   groupIssueTimelineThreads,
 } from "./IssueActivityThread";
+import { IssueQuestions, type IssueQuestion } from './IssueQuestions'
 import { issueDiscussionCards } from './issueDiscussionCards'
-import { issueActivityTimeline } from './issueActivityTimeline'
+import { indexDiscussionExecutions, issueActivityTimeline } from './issueActivityTimeline'
 import { IssueProjectChatThread } from "./IssueProjectChatThread";
 import { IssueActivityMarkdown } from "./IssueActivityMarkdown";
 import { IssueChatMessage } from "./IssueChatMessage";
@@ -70,6 +71,44 @@ describe("shared Issue threads", () => {
     container.remove();
     vi.unstubAllGlobals();
   });
+
+  it('retains choices and notes through collapse and submits them once to the owning thread', async () => {
+    const question: IssueQuestion = {
+      coordination: true, id: 'q', root_comment_id: 'root', question: 'What to test?',
+      questions: [{ id: 'q', question: 'What to test?', question_context: 'Technical plan', multi_select: true,
+        options: [{ label: 'Auth' }, { label: 'Limits' }] }],
+      recipient_user_id: 7, can_reply: true, blocks_progress: true,
+      created_at: message.createdAt, status: 'pending', version: 1,
+    }
+    const answer = vi.fn(async () => {})
+    act(() => root.render(<IssueQuestions requests={[question]} locale="en"
+      onAnswer={answer} onLocate={() => {}} />))
+    const click = (id: string) => act(() =>
+      container.querySelector<HTMLButtonElement>('[data-testid="' + id + '"]')!.click())
+    const context = container.querySelector('details')!
+    expect(context.open).toBe(false)
+    expect(container.querySelector('legend')!.textContent).toContain('What to test?')
+    click('issue-question-context-q')
+    expect(context.open).toBe(true)
+    expect(context.textContent).toContain('Technical plan')
+    click('request-user-input-option-q-0')
+    click('request-user-input-option-q-1')
+    const input = container.querySelector('textarea')!
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, 'Staging only')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    click('issue-question-toggle-q')
+    click('issue-question-toggle-q')
+    const submit = container.querySelector<HTMLButtonElement>('[data-testid="request-user-input-submit-button"]')!
+    await act(async () => {
+      submit.click()
+      submit.click()
+    })
+    expect(answer).toHaveBeenCalledTimes(1)
+    expect(answer).toHaveBeenCalledWith(question, 'Auth\nLimits\nStaging only')
+    expect(submit.disabled).toBe(true)
+  })
 
   it.each([
     ["pending_approval", "等待审批"],
@@ -360,7 +399,14 @@ describe("shared Issue threads", () => {
       metadata: { ...identity, workflow_task_title: "Task" },
     });
     expect(threads[0].replies).toEqual([result]);
-    const discussion = issueDiscussionCards([result, start, execution], '').cards
+    const { cards: discussion, executions } = issueDiscussionCards([result, start, execution], '')
+    const timeline = (cards: typeof discussion) =>
+      issueActivityTimeline({ cards, enabled: true, statusHistory: [], assignmentHistory: [] })
+    const comments = timeline(discussion)
+    const merge = indexDiscussionExecutions(comments, timeline(executions))
+    const rows = merge(comments, false)
+    expect(rows.map(row => row.kind === 'comment' && row.card.root.messageId)).toEqual(['result', 'start'])
+    expect(merge([], true)).toEqual([])
     expect(discussion.map(card => card.root.messageId)).toEqual([result.messageId])
     expect(discussion[0].replyContext?.replies[0].runtimeAddress).toEqual(runtimeAddress)
     expect(discussion[0].quote).toBeUndefined()

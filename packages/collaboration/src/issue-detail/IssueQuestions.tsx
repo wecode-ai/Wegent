@@ -1,0 +1,352 @@
+import { ChevronDown, ChevronUp } from 'lucide-react'
+import { useId, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
+import { normalizeQuestions } from '../conversation/requestUserInputQuestions'
+import type { IssueHumanRequest } from '../issueParticipation'
+import { Button } from '../markdown/Button'
+
+export type IssueQuestion =
+  | IssueHumanRequest
+  | (Pick<
+      IssueHumanRequest,
+      | 'id'
+      | 'question'
+      | 'questions'
+      | 'root_comment_id'
+      | 'source_message_id'
+      | 'recipient_user_id'
+      | 'can_reply'
+      | 'blocks_progress'
+      | 'waiting_since'
+      | 'created_at'
+      | 'status'
+      | 'version'
+      | 'delivery_error'
+    > & { coordination: true })
+
+type Draft = Record<string, string>
+
+interface Props {
+  requests: readonly IssueQuestion[]
+  viewerId?: string | number
+  locale: string
+  onAnswer(request: IssueQuestion, body: string): Promise<void>
+  onLocate(request: IssueQuestion): void
+  renderAssignment?(request: IssueQuestion): ReactNode
+  getDraft?(request: IssueQuestion): Draft | undefined
+  onDraftChange?(request: IssueQuestion, answers: Draft): void
+  focusedId?: string
+  focusedRef?: Ref<HTMLDivElement>
+  disabled?: boolean
+}
+
+const messages = {
+  zh: {
+    mine: '待我处理',
+    others: '其他人处理中',
+    unassigned: '待分派',
+    blocked: '阻塞执行',
+    later: '可稍后处理',
+    multiple: '可多选',
+    clear: '清除选择',
+    custom: '直接输入回答，或补充所选方案的要求…',
+    locate: '查看原评论',
+    send: '提交回答',
+    sending: '正在提交…',
+    waiting: '已提交，等待接收',
+    uncertain: '正在确认投递结果，请勿重复提交',
+    rejected: '未能送达，请重新提交',
+    context: '技术方案与背景',
+    failed: '回答提交失败',
+  },
+  en: {
+    mine: 'Needs my input',
+    others: 'Assigned to others',
+    unassigned: 'Needs assignment',
+    blocked: 'Blocking progress',
+    later: 'Can wait',
+    multiple: 'Select all that apply',
+    clear: 'Clear selection',
+    custom: 'Write an answer or add details…',
+    locate: 'View comment',
+    send: 'Submit answer',
+    sending: 'Submitting…',
+    waiting: 'Submitted, awaiting receipt',
+    uncertain: 'Confirming delivery. Do not resubmit.',
+    rejected: 'Delivery failed. Submit again.',
+    context: 'Technical plan and context',
+    failed: 'Could not submit your answer',
+  },
+}
+
+function group(request: IssueQuestion, viewerId?: string | number) {
+  if (request.recipient_user_id == null) return 'unassigned'
+  return request.can_reply || String(request.recipient_user_id) === String(viewerId)
+    ? 'mine'
+    : 'others'
+}
+
+export function IssueQuestions(props: Props) {
+  const { requests, locale, focusedId, focusedRef, viewerId } = props
+  const t = locale.startsWith('zh') ? messages.zh : messages.en
+  const groups = useMemo(() => {
+    const lists: Record<ReturnType<typeof group>, IssueQuestion[]> = {
+      mine: [],
+      unassigned: [],
+      others: [],
+    }
+    for (const request of requests) {
+      if (request.status !== 'pending' && request.status !== 'answering') continue
+      lists[group(request, viewerId)].push(request)
+    }
+    for (const list of Object.values(lists)) {
+      list.sort(
+        (a, b) =>
+          Number(b.blocks_progress) - Number(a.blocks_progress) ||
+          Date.parse(a.waiting_since ?? a.created_at) - Date.parse(b.waiting_since ?? b.created_at)
+      )
+    }
+    return lists
+  }, [requests, viewerId])
+  const [selection, setSelection] = useState<{ focus?: string; id: string | null }>()
+  const chosen = selection && selection.focus === focusedId ? selection.id : focusedId
+  const active =
+    chosen === null || Object.values(groups).some(list => list.some(r => r.id === chosen))
+      ? chosen
+      : (groups.mine[0] ?? groups.unassigned[0] ?? groups.others[0])?.id
+  return (
+    <>
+      {(['mine', 'unassigned', 'others'] as const).map(
+        key =>
+          groups[key].length > 0 && (
+            <section key={key} className="min-w-0 space-y-3 text-sm text-text-primary">
+              <h3 className="text-base font-semibold">
+                {t[key]}{' '}
+                <span className="rounded-md bg-muted px-2 text-sm">{groups[key].length}</span>
+              </h3>
+              <div className="divide-y divide-border overflow-hidden rounded-xl border border-border">
+                {groups[key].map(request => {
+                  const open = active === request.id
+                  return (
+                    <div
+                      key={request.id + ':' + request.recipient_user_id}
+                      ref={request.id === focusedId ? focusedRef : undefined}
+                      className="task-detail-human-request min-w-0"
+                      data-testid={`issue-human-request-${request.id}`}
+                    >
+                      <Button
+                        type="button"
+                        variant="unstyled"
+                        aria-expanded={open}
+                        data-testid={`issue-question-toggle-${request.id}`}
+                        onClick={() =>
+                          setSelection({ focus: focusedId, id: open ? null : request.id })
+                        }
+                        className="flex w-full items-center gap-2 bg-muted/50 px-4 py-3 text-left hover:bg-muted"
+                      >
+                        <span className="min-w-0 flex-1 truncate font-medium">
+                          {request.questions?.[0]?.header ||
+                            request.question ||
+                            request.questions?.[0]?.question}
+                        </span>
+                        <span className="text-xs text-text-secondary">
+                          {request.blocks_progress ? t.blocked : t.later}
+                        </span>
+                        {open ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+                      </Button>
+                      <div hidden={!open}>
+                        <QuestionBody {...props} open={open} request={request} t={t} />
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            </section>
+          )
+      )}
+    </>
+  )
+}
+
+function QuestionBody({
+  open,
+  request,
+  t,
+  getDraft,
+  onDraftChange,
+  onAnswer,
+  renderAssignment,
+  onLocate,
+  disabled,
+}: Props & { open: boolean; request: IssueQuestion; t: typeof messages.en }) {
+  const inputGroup = useId()
+  const questions = useMemo(
+    () =>
+      normalizeQuestions(
+        request.questions?.length
+          ? request.questions
+          : [{ id: request.id, question: request.question }]
+      ),
+    [request]
+  )
+  const [notes, setNotes] = useState<Draft>({})
+  const [choices, setChoices] = useState<Record<string, number[]>>({})
+  const [sending, setSending] = useState(false)
+  const [sentVersion, setSentVersion] = useState<number>()
+  const [error, setError] = useState('')
+  const submitting = useRef(false)
+  const waiting = request.status === 'answering' || sentVersion === request.version
+  const locked =
+    disabled ||
+    !request.can_reply ||
+    request.recipient_user_id == null ||
+    waiting ||
+    sending ||
+    request.delivery_error === 'uncertain'
+  if (!open) return null
+  const draft: Draft = request.can_reply ? (getDraft?.(request) ?? notes) : {}
+  const answers = questions.map(({ id, options }) =>
+    [...(choices[id] ?? []).map(index => options[index]?.label), draft[id]?.trim()]
+      .filter(Boolean)
+      .join('\n')
+  )
+
+  async function submit() {
+    if (locked || submitting.current || answers.some(answer => !answer)) return
+    submitting.current = true
+    setSending(true)
+    setError('')
+    try {
+      await onAnswer(
+        request,
+        answers
+          .map((answer, i) => (answers.length > 1 ? questions[i].question + '\n' + answer : answer))
+          .join('\n\n')
+      )
+      setSentVersion(request.version)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : t.failed)
+    } finally {
+      submitting.current = false
+      setSending(false)
+    }
+  }
+
+  return (
+    <div data-testid="request-user-input-card" className="space-y-3 p-4 [overflow-wrap:anywhere]">
+      {renderAssignment?.(request)}
+      {questions.map(({ id, question, options }, i) => {
+        const selected = new Set(choices[id])
+        const raw = request.questions?.[i]
+        const multiple = raw?.multi_select === true
+        return (
+          <fieldset
+            key={id}
+            disabled={locked}
+            className="min-w-0 space-y-2"
+            data-testid={`request-user-input-question-${id}`}
+          >
+            <legend className="mb-2 max-h-48 w-full overflow-y-auto whitespace-pre-wrap font-medium">
+              {question}{' '}
+              {multiple && <span className="text-xs text-text-secondary">{t.multiple}</span>}
+            </legend>
+            {options.map(({ label, description }, index) => (
+              <label
+                key={index}
+                className="flex cursor-pointer items-start gap-3 rounded-lg border border-border px-3 py-2 hover:bg-muted has-[:checked]:border-focus has-[:checked]:bg-muted"
+              >
+                <input
+                  type={multiple ? 'checkbox' : 'radio'}
+                  name={inputGroup + '-' + id}
+                  className="mt-1 shrink-0"
+                  checked={selected.has(index)}
+                  data-testid={`request-user-input-option-${id}-${index}`}
+                  onChange={event =>
+                    setChoices({
+                      ...choices,
+                      [id]: !multiple
+                        ? [index]
+                        : event.target.checked
+                          ? [...selected, index]
+                          : [...selected].filter(x => x !== index),
+                    })
+                  }
+                />
+                <span>
+                  {label}
+                  {description && (
+                    <span className="block text-xs text-text-secondary">{description}</span>
+                  )}
+                </span>
+              </label>
+            ))}
+            {selected.size > 0 && (
+              <Button
+                type="button"
+                variant="link"
+                size="sm"
+                data-testid={`issue-question-clear-${id}`}
+                onClick={() => setChoices({ ...choices, [id]: [] })}
+              >
+                {t.clear}
+              </Button>
+            )}
+            {raw?.question_context && (
+              <details className="text-sm text-text-secondary">
+                <summary
+                  className="cursor-pointer py-1"
+                  data-testid={`issue-question-context-${id}`}
+                >
+                  {t.context}
+                </summary>
+                <div className="max-h-64 overflow-y-auto whitespace-pre-wrap py-2">
+                  {raw.question_context}
+                </div>
+              </details>
+            )}
+            <textarea
+              rows={2}
+              aria-label={question}
+              value={draft[id] ?? ''}
+              placeholder={t.custom}
+              className="block w-full resize-y rounded-lg border border-border bg-background px-3 py-2 text-sm focus:border-focus"
+              data-testid={`request-user-input-custom-${id}`}
+              onChange={event => {
+                const next = { ...draft, [id]: event.target.value }
+                setNotes(next)
+                onDraftChange?.(request, next)
+              }}
+            />
+          </fieldset>
+        )
+      })}
+      {error && (
+        <p role="alert" className="text-error">
+          {error}
+        </p>
+      )}
+      <p role="status" className="text-xs text-text-secondary">
+        {request.delivery_error ? t[request.delivery_error] : waiting ? t.waiting : null}
+      </p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Button
+          type="button"
+          size="sm"
+          variant="link"
+          onClick={() => onLocate(request)}
+          data-testid={`issue-question-locate-${request.id}`}
+        >
+          {t.locate}
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          disabled={locked || answers.some(answer => !answer)}
+          data-testid="request-user-input-submit-button"
+          onClick={() => void submit()}
+        >
+          {sending ? t.sending : t.send}
+        </Button>
+      </div>
+    </div>
+  )
+}
