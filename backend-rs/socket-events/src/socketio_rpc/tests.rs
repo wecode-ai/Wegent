@@ -316,6 +316,17 @@ fn a_route_read_spanning_fence_expiry_keeps_its_disconnect_event() {
 }
 
 #[test]
+fn a_route_fence_expires_without_another_disconnect() {
+    let now = Instant::now();
+    let mut routes = ClosedRoutes::default();
+    let ttl = Duration::from_secs(90);
+    routes.remember(("0".into(), "/local-executor".into()), ttl, now);
+    assert!(routes.rejects("0", "/local-executor", now));
+    assert!(!routes.rejects("1", "/local-executor", now));
+    assert!(!routes.rejects("0", "/local-executor", now + ttl));
+}
+
+#[test]
 fn route_fences_are_bounded_without_evicting_live_fences() {
     let now = Instant::now();
     let mut routes = ClosedRoutes::default();

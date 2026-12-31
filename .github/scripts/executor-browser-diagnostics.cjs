@@ -23,7 +23,8 @@ function nativeMarker(line, browserPid) {
     );
   if (!match) return;
   const [, pid, level, file, colon, parens] = match;
-  const category =
+  const networkError = file === "ssl_client_socket_impl.cc" && /net_error (-\d{1,4})\b/.exec(line);
+  const category = networkError ? "tls-" + networkError[1].slice(1) :
     [
       ["out-of-space", "No space left on device"],
       ["out-of-memory", "Cannot allocate memory"],
@@ -54,7 +55,9 @@ function nativeMarker(line, browserPid) {
 
 // Never echo arbitrary names from stderr, even if a line resembles a native header.
 const nativeSources = new Set([
-  "bus.cc", "object_proxy.cc", "ssl_client_socket_impl.cc", "network_service_instance_impl.cc",
+  "cert_verify_proc_builtin.cc", "ssl_client_socket_impl.cc", "ssl_client_socket.cc",
+  "service_worker_context_core.cc", "service_worker_registration.cc", "indexed_db_factory.cc",
+  "bus.cc", "object_proxy.cc", "network_service_instance_impl.cc",
   "gpu_process_host.cc", "gpu_data_manager_impl_private.cc", "command_buffer_proxy_impl.cc",
   "platform_thread_posix.cc", "zygote_host_impl_linux.cc", "process_singleton_posix.cc",
   "shared_memory_switch.cc", "platform_shared_memory_region_posix.cc", "file_posix.cc",

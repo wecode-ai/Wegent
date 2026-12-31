@@ -539,16 +539,19 @@ pub(super) async fn sync_routed_payload(
         )
         .with_binding(binding));
     };
-    // `sio.call` keeps waiting for the device acknowledgement after a
-    // `runtime_peer_closed` advisory in the source's Python adapter, which
-    // ignores adapter methods it does not know. Only the acknowledgement, the
-    // dispatch deadline, or a route change settles the call.
-    let call = rpc
-        .begin_ignoring_peer_close(socket_id, SYNC_NAMESPACE)
-        .map_err(|error| {
+    let call = match sync_device_ack::begin_sync_call(rpc, socket_id, versioned) {
+        Ok(call) => call,
+        Err(error @ crate::socketio_rpc::RpcError::Closed) => {
+            return Ok(
+                snapshot_failure(device_id, &snapshot, error_text(&error)).with_binding(binding)
+            );
+        }
+        Err(error) => {
             tracing::error!(%error, user_id, "sync-device callback registration failed");
-            FastApiError::unhandled()
-        })?;
+            return Err(FastApiError::unhandled());
+        }
+    };
+    let callback_id = call.id();
     let data = serde_json::to_string(&Value::Array(vec![dispatch.clone()]))
         .expect("a JSON value serializes");
     let message = crate::socketio_emit::emit_message_with_callback(
@@ -556,7 +559,7 @@ pub(super) async fn sync_routed_payload(
         &data,
         SYNC_NAMESPACE,
         socket_id,
-        Some((socket_id, call.id())),
+        Some((socket_id, callback_id)),
     );
     tracing::info!(source = source(), retry = false, "plugin_sync_rpc_publish");
     if let Err(error) = redis
@@ -596,7 +599,7 @@ pub(super) async fn sync_routed_payload(
             Ok(result.with_binding(binding))
         }
         Err(error) => {
-            tracing::warn!(%error, user_id, device_id, "sync-device RPC failed");
+            tracing::warn!(%error, user_id, device_id, initial_room = socket_id, initial_callback_id = callback_id, "sync-device RPC failed");
             Ok(snapshot_failure(device_id, &snapshot, error_text(&error)).with_binding(binding))
         }
     }

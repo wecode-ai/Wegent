@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { execFileSync } from 'node:child_process'
-import { readFile } from 'node:fs/promises'
+import { createHash, X509Certificate } from 'node:crypto'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { request, type IncomingMessage, type ServerResponse } from 'node:http'
 import { createServer } from 'node:https'
 import { join } from 'node:path'
@@ -32,31 +34,45 @@ async function publishSession(upstream: IncomingMessage, res: ServerResponse, ba
   res.end(JSON.stringify(session))
 }
 
-export async function startIdeProxy(root: string, device: string, gateway: URL) {
+// Pin only this worker's ephemeral certificate for both sides of the redirect.
+export async function createIdeCertificate() {
+  const root = await mkdtemp(join(tmpdir(), 'wegent-ide-tls-'))
+  try {
+    const file = join(root, 'edge.key')
+    const names = [ideOrigin, webOrigin].map(origin => 'DNS:' + new URL(origin).hostname)
+    const cert = execFileSync(
+      'openssl',
+      [
+        'req',
+        '-x509',
+        '-newkey',
+        'rsa:2048',
+        '-nodes',
+        '-days',
+        '1',
+        '-subj',
+        '/CN=proxy.example.org',
+        '-addext',
+        'subjectAltName=' + names.join(','),
+        '-keyout',
+        file,
+      ],
+      { stdio: ['ignore', 'pipe', 'ignore'] }
+    )
+    const publicKey = new X509Certificate(cert).publicKey.export({ type: 'spki', format: 'der' })
+    const pin = createHash('sha256').update(publicKey).digest('base64')
+    return { key: await readFile(file), cert, pin }
+  } finally {
+    await rm(root, { recursive: true })
+  }
+}
+
+export type IdeCertificate = Awaited<ReturnType<typeof createIdeCertificate>>
+
+export async function startIdeProxy(tls: IdeCertificate, device: string, gateway: URL) {
   const prefix = '/' + device
   const frontend = new URL(process.env.E2E_BASE_URL || 'http://localhost:3000')
-  const key = join(root, 'edge.key')
-  const cert = join(root, 'edge.crt')
-  execFileSync(
-    'openssl',
-    [
-      'req',
-      '-x509',
-      '-newkey',
-      'rsa:2048',
-      '-nodes',
-      '-days',
-      '1',
-      '-subj',
-      '/CN=proxy.example.org',
-      '-keyout',
-      key,
-      '-out',
-      cert,
-    ],
-    { stdio: 'ignore' }
-  )
-  const server = createServer({ key: await readFile(key), cert: await readFile(cert) })
+  const server = createServer({ key: tls.key, cert: tls.cert })
   const sockets = new Set<Duplex>()
   server.on('connection', socket => {
     sockets.add(socket)

@@ -516,6 +516,23 @@ describe("native positions mixed with streamed turns", () => {
     expect(updated[0].items.at(-1)).toMatchObject({ block: { status: 'streaming' } })
   })
 
+  it('clips reasoning by Unicode code points and preserves replay branches', () => {
+    const append = (turns: RuntimeConversationTurn[], reasoningChunk: string) =>
+      reduceRuntimeConversationTurns(turns, {
+        type: 'assistant_chunk', subtaskId: 't', content: '', reasoningChunk,
+      })
+    const prefix = '🙂'.repeat(119_999)
+    const initial = append([{ id: 't', status: 'streaming', items: [] }], prefix)
+    const full = append(initial, '文')
+    expect(full[0].items[0]).toMatchObject({
+      block: { content: prefix + '文', contentTruncated: undefined },
+    })
+    expect(append(full, '🚀')[0].items[0]).toMatchObject({
+      block: { content: prefix.slice(2) + '文🚀', contentOriginalChars: 120_001 },
+    })
+    expect(append(initial, '另')[0].streamingThinkingContent).toBe(prefix + '另')
+  })
+
   it('keeps duplicate block positions across deltas but isolates rewritten branches', () => {
     const block = {
       id: 'shared', type: 'block' as const,
