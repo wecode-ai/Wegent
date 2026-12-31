@@ -15,6 +15,8 @@ import type {
 import { subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { getRuntimeMessageActiveThinking } from '@wegent/chat-core/runtime-thinking'
 import {
+  appendHistory,
+  historyParts,
   isKnownTextAppend,
   runtimeTurnTailRevisionKey,
 } from '@wegent/chat-core/runtime-conversation-turns'
@@ -178,6 +180,7 @@ function projectProcessingSegments(
 }
 
 function createAssistantMessageProjector() {
+  let prefix: { source: RuntimeDisplaySegment[]; retained: RuntimeDisplaySegment[] } | undefined
   let previousMessage: WorkbenchMessage | undefined
   let previousProjection: ReturnType<typeof getAssistantRenderProjection> | undefined
   let processingSegments: ReturnType<typeof splitProcessingBlocks> = []
@@ -200,10 +203,23 @@ function createAssistantMessageProjector() {
         ? processingSegments
         : projectProcessingSegments(result.blocks, processingSegments)
     previousMessage = message
-    previousProjection =
-      result.interleaved && previous
-        ? { ...result, segments: retainProcessingSegments(result.segments, previous.segments) }
-        : result
+    previousProjection = result
+    if (result.interleaved && previous) {
+      const { history, tail } = historyParts(result.segments)
+      // Only the trailing prose changed. Reconcile the immutable tool history
+      // once and preserve its row identities until the prefix changes.
+      if (tail.length === 1 && tail[0].kind === 'content') {
+        if (prefix?.source !== history)
+          prefix = { source: history, retained: retainProcessingSegments(history, previous.segments) }
+        previousProjection = { ...result, segments: appendHistory(prefix.retained, tail) }
+      } else {
+        prefix = undefined
+        previousProjection = {
+          ...result,
+          segments: retainProcessingSegments(result.segments, previous.segments),
+        }
+      }
+    } else prefix = undefined
     return { result: previousProjection, processingSegments }
   }
 }
