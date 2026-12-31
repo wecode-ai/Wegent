@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { createArchivedManagerStory } from '../modules/collaboration-archived-manager.mjs'
 import { createRemoteManagerCancellation } from '../modules/remote-manager-cancellation.mjs'
 import { commentDelegationStory, investigationStory } from '../modules/collaboration-comment-delegation.mjs'
 import { managerEventStory } from '../modules/collaboration-manager-event.mjs'
@@ -412,6 +413,7 @@ export async function createDesktopScenario({
   const deliveryEvidencePath = join(workspacePath, `delivery-evidence-${process.pid}.txt`)
   const deliveryEvidenceText = `${MARKER} delivery evidence`
   const cancellation = createRemoteManagerCancellation()
+  let archiveStory
   const guidedReplies = createGuidedReplies({
     marker: MARKER,
     firstQuestion: MEMBER_REPLY,
@@ -505,6 +507,11 @@ export async function createDesktopScenario({
 
       const requestRole = collaborationRequestRole(body)
       assert.ok(requestRole, '协作调度请求没有携带明确的 manager/member 请求上下文')
+      if (archiveStory) {
+        const events = await archiveStory.events(body, requestRole, request, response)
+        if (events) writeEvents(response, responseId, events)
+        return true
+      }
       if (managerEvent) {
         writeEvents(response, responseId, managerEvent.events(body, requestRole))
         return true
@@ -1529,10 +1536,30 @@ export async function createDesktopScenario({
         deviceId: REMOTE_DOCKER_DEVICE_ID,
         timeoutMs: modelResponseTimeoutMs,
       })
+
+      await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-detail-close"]'))
+      await selectCollaborationProjectView(control, CONTENT, 'board', uiTimeoutMs)
+      archiveStory = createArchivedManagerStory(collectorAgentId)
+      const archiveIssue = await createIssue(
+        control,
+        request,
+        project.id,
+        uiTimeoutMs,
+        archiveStory.title
+      )
+      await assignStoryGroup(control, scoped, group.id, LEADER, uiTimeoutMs)
+      await archiveStory.verify(
+        cloudEnvironment,
+        request,
+        project.id,
+        archiveIssue.id,
+        modelResponseTimeoutMs
+      )
     },
 
     async cleanup() {
       cancellation.cleanup()
+      archiveStory?.cleanup()
       releaseManagerPlanning()
       releaseFirstChild()
       releaseSecondChild()

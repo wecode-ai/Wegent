@@ -977,11 +977,22 @@ export function createDesktopScenario({
         0,
         'Obsolete routine issue delegation whitelist UI must not render'
       )
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-profile-close"]')
+      await control.command('waitFor', '[data-testid="stand-in-primary-profile"]', {
+        visible: false,
+        timeoutMs: uiTimeoutMs,
+      })
       await until(
         () => rpc('runtime.tasks.running_count', {}),
         value => value.runningCount === 0,
         'All issue-conversation tasks must settle before deleting temporary roles'
       )
+      // Leave the temporary role's settings route before removing its identity.
+      await control.command('navigate', 'body', { value: '/stand-in' })
+      await control.command('waitFor', '[data-testid="stand-in-overview"]', {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
       settings = await rpc('runtime.stand_in.personal.get', { userId: user.id })
       await rpc('runtime.stand_in.personal.save', {
         userId: user.id,

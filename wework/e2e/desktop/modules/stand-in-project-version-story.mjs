@@ -95,7 +95,11 @@ export function createProjectVersionStory(options, providerId) {
         await control.command('fill', `${STORY_CHAT} [data-testid="chat-message-input"]`, {
           value: `${MARKER}-OWNER：持续关注选定PR的新检查变化，把具体结论告诉我。`,
         })
-        await control.command('press', `${STORY_CHAT} [data-testid="chat-message-input"]`, {
+        await control.command('waitFor', STORY_CHAT + ' [data-testid="send-message-button"]', {
+          enabled: true,
+          timeoutMs: options.uiTimeoutMs,
+        })
+        await control.command('press', STORY_CHAT + ' [data-testid="chat-message-input"]', {
           key: 'Enter',
         })
         await control.command('waitFor', `${STORY_CHAT} [data-testid="message-assistant"]`, {

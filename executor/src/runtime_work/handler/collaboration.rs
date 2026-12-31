@@ -14,12 +14,12 @@ use crate::task_runtime::{
 mod manager;
 #[path = "collaboration_recovery.rs"]
 mod recovery;
+pub(super) use manager::cloud_manager_round_turn_id;
 #[cfg(test)]
 use manager::{
     apply_fresh_cloud_manager_profiles, fresh_cloud_manager_payload, fresh_cloud_manager_task_id,
     fresh_cloud_manager_task_started,
 };
-pub(super) use recovery::DispatchStop;
 use recovery::Stage;
 
 use crate::runtime_work::store::collaboration_rounds::KEY as CLOUD_COLLABORATION_ROUND_KEY;
@@ -33,14 +33,21 @@ const CLOUD_COLLABORATION_LAUNCH_MAX_ATTEMPTS: u32 = 5;
 #[derive(Debug)]
 struct CollaborationReportError {
     message: String,
-    retryable: bool,
+    status: Option<reqwest::StatusCode>,
+}
+
+impl CollaborationReportError {
+    fn retryable(&self) -> bool {
+        self.status
+            .is_none_or(|status| !status.is_client_error() || matches!(status.as_u16(), 408 | 429))
+    }
 }
 
 impl From<String> for CollaborationReportError {
     fn from(message: String) -> Self {
         Self {
             message,
-            retryable: true,
+            status: None,
         }
     }
 }
@@ -140,7 +147,7 @@ impl RuntimeWorkRpcHandler {
         self.store
             .try_update_task_metadata_when(
                 &command.manager_runtime_task_id,
-                |link| !recovery::dispatch_stopped(link),
+                |link| link.runtime_handle["collaborationDispatchStopped"] != command.dispatch_id,
                 |link| {
                     if !link.runtime_handle.is_object() {
                         link.runtime_handle = json!({});
@@ -152,7 +159,9 @@ impl RuntimeWorkRpcHandler {
                 },
             )
             .map_err(|error| error.to_string())?
-            .ok_or_else(|| "Collaboration manager task is missing or stopped".to_owned())?;
+            .ok_or_else(|| {
+                "Collaboration manager Runtime task is no longer available".to_owned()
+            })?;
         Ok(())
     }
 
@@ -164,7 +173,10 @@ impl RuntimeWorkRpcHandler {
                 };
                 if handle
                     .get(CLOUD_COLLABORATION_ROUND_KEY)
-                    .is_some_and(|round| round["round_id"] == command.round_id)
+                    .is_some_and(|round| {
+                        round["round_id"] == command.round_id
+                            && round["dispatch_id"] == command.dispatch_id
+                    })
                 {
                     handle.remove(CLOUD_COLLABORATION_ROUND_KEY);
                 }
@@ -172,9 +184,11 @@ impl RuntimeWorkRpcHandler {
     }
 
     async fn monitor_cloud_collaboration_round(&self, command: CloudCollaborationRoundCommand) {
-        let still_pending = self
-            .store
-            .is_pending_collaboration_round(&command.manager_runtime_task_id, &command.round_id);
+        let still_pending = self.store.is_pending_collaboration_round(
+            &command.manager_runtime_task_id,
+            &command.dispatch_id,
+            &command.round_id,
+        );
         match still_pending {
             Ok(true) => {}
             Ok(false) => return,
@@ -186,7 +200,10 @@ impl RuntimeWorkRpcHandler {
                 return;
             }
         }
-        let key = format!("{}:{}", command.manager_runtime_task_id, command.round_id);
+        let key = format!(
+            "{}:{}:{}",
+            command.manager_runtime_task_id, command.dispatch_id, command.round_id
+        );
         {
             let mut active = self
                 .active_collaboration_rounds
@@ -499,7 +516,7 @@ impl RuntimeWorkRpcHandler {
                         )
                         .await
                     {
-                        if !error.retryable {
+                        if !error.retryable() {
                             self.store
                                 .update_task(&command.manager_runtime_task_id, |link| {
                                     if let Some(round) = link
@@ -618,8 +635,7 @@ impl RuntimeWorkRpcHandler {
         }
         Err(CollaborationReportError {
             message: format!("Collaboration assignment status report failed ({response_status})"),
-            retryable: !response_status.is_client_error()
-                || matches!(response_status.as_u16(), 408 | 429),
+            status: Some(response_status),
         })
     }
 
@@ -732,7 +748,7 @@ impl RuntimeWorkRpcHandler {
         if !status.is_success() {
             return Err(CollaborationReportError {
                 message: format!("Collaboration assignment status request failed ({status})"),
-                retryable: !status.is_client_error() || matches!(status.as_u16(), 408 | 429),
+                status: Some(status),
             });
         }
         response

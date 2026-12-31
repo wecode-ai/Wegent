@@ -2,7 +2,6 @@
 use super::*;
 
 pub(crate) const KEY: &str = "cloudCollaborationRound";
-pub(crate) const STOPPED_DISPATCH: &str = "stoppedCollaborationDispatchTaskId";
 pub(super) const INDEX: &str = "runtime_work_pending_collaboration_rounds";
 pub(super) const ROUND: &str =
     "json_extract(CAST(metadata AS TEXT), '$.runtime_handle.cloudCollaborationRound')";
@@ -39,6 +38,7 @@ impl RuntimeWorkStore {
     pub(crate) fn is_pending_collaboration_round(
         &self,
         id: &str,
+        dispatch_id: &str,
         round_id: &str,
     ) -> io::Result<bool> {
         if let Some(sqlite) = &self.sqlite {
@@ -46,7 +46,7 @@ impl RuntimeWorkStore {
                 .lock()
                 .map_err(|_| round_index_poisoned())?
                 .database
-                .is_pending_collaboration_round(id, round_id);
+                .is_pending_collaboration_round(id, dispatch_id, round_id);
         }
         self.refresh_index_from_disk_if_changed();
         let index = self.index.lock().map_err(|_| round_index_poisoned())?;
@@ -55,7 +55,9 @@ impl RuntimeWorkStore {
                 .tasks
                 .get(id)
                 .and_then(|task| pending_round(&task.runtime_handle))
-                .is_some_and(|round| round["round_id"] == round_id))
+                .is_some_and(|round| {
+                    round["round_id"] == round_id && round["dispatch_id"] == dispatch_id
+                }))
     }
 
     pub(crate) fn pending_collaboration_rounds(

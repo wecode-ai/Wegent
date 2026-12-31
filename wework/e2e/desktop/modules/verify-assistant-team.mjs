@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { verifyAssistantTeamCreation } from './assistant-team-creation.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
-import { openStandInSettings } from './stand-in-profile-navigation.mjs'
+import { configureAssistantModel, openStandInSettings } from './stand-in-profile-navigation.mjs'
 import { fixtureAssistantRequest } from './stand-in-onboarding-fixture.mjs'
 
 import {
@@ -114,6 +114,7 @@ export async function verifyAssistantTeam(
   await click('stand-in-close')
   const chat =
     '[data-workspace-tab-content][aria-hidden="false"] [data-testid="stand-in-conversation"]'
+  await configureAssistantModel(control, { chat, role: true, timeoutMs: uiTimeoutMs })
   await control.command('fill', chat + ' [data-testid="chat-message-input"]', { value: message })
   await control.command('clickWhenEnabled', chat + ' [data-testid="send-message-button"]', {
     timeoutMs: uiTimeoutMs,

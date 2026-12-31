@@ -30,6 +30,18 @@ struct Report<'a> {
     body: &'a Value,
 }
 impl<'a> Report<'a> {
+    fn check_dispatch(&self, status: &str) -> Result<(), Error> {
+        // Both session and device refresh publish a manager activity first.
+        // Members can still report their final outcome during cancellation.
+        if self.manager && !matches!(status, "claimed" | "running") {
+            return Err(Error::detail(
+                StatusCode::GONE,
+                "Collaboration dispatch is no longer active",
+            ));
+        }
+        Ok(())
+    }
+
     fn activity_key(&self, message_id: &str) -> Result<String, Error> {
         if self.manager {
             // The initial execution already owns the session key. Each resumed
@@ -70,6 +82,34 @@ impl<'a> Report<'a> {
             body,
         })
     }
+}
+
+#[test]
+fn inactive_dispatch_stops_manager_publication_but_accepts_member_outcomes() {
+    let mut body = json!({
+        "loop_item_id":"issue", "role":"manager", "dispatch_id":"d",
+        "round_id":"r1", "runtime_device_id":"device", "runtime_task_id":"session"
+    });
+    for refresh in [true, false] {
+        body["refresh_runtime_profiles"] = json!(refresh);
+        let report = Report::parse(&body).unwrap();
+        for status in ["claimed", "running"] {
+            report.check_dispatch(status).unwrap();
+        }
+        for status in ["cancel_requested", "cancelled", "completed", "failed"] {
+            assert_eq!(
+                report.check_dispatch(status).unwrap_err().status(),
+                StatusCode::GONE
+            );
+        }
+    }
+    body["role"] = json!("member");
+    body["assignment_id"] = json!("a");
+    body["status"] = json!("cancelled");
+    Report::parse(&body)
+        .unwrap()
+        .check_dispatch("cancel_requested")
+        .unwrap();
 }
 
 #[test]
@@ -117,7 +157,13 @@ async fn assignment_status(
         redis: redis.as_ref(),
         entity_resolvers: resolvers,
     };
-    let (row, changed, dispatch) = run(
+    let refresh = report.refresh;
+    let AppliedReport {
+        row,
+        changed,
+        dispatch,
+        renewed_claim,
+    } = run(
         mysql,
         async move |tx| {
             let actor = flexible_user_in_transaction(tx, user)
@@ -128,12 +174,9 @@ async fn assignment_status(
                 actor: &actor,
                 project: project_id,
             };
-            let (row, changed, dispatch) = Box::pin(apply(tx, &board, &report)).await?;
-            Ok(Completion::Commit((
-                row,
-                changed,
-                report.refresh.then_some(dispatch),
-            )))
+            Ok(Completion::Commit(
+                Box::pin(apply(tx, &board, &report)).await?,
+            ))
         },
         Error::internal,
     )
@@ -143,33 +186,30 @@ async fn assignment_status(
         crate::project_activity_comments::publish_created_message(redis.as_ref(), &view).await;
     }
     let mut result = json!({"message":view,"changed":changed});
-    if let Some(run) = dispatch {
-        result["runtime_profiles"] = resume_profiles(
-            lookup,
-            auth_config,
-            erp.as_ref(),
-            run.id,
-            run.executor_owner_user_id,
-            &run.runtime_device_id,
-        )
-        .await
-        .map_err(|_| {
-            Error::detail(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Collaboration Runtime profiles are unavailable",
-            )
-        })?;
+    if refresh {
+        result["runtime_profiles"] =
+            resume_profiles(lookup, auth_config, erp.as_ref(), &dispatch, renewed_claim)
+                .await
+                .map_err(|_| {
+                    Error::detail(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "Collaboration Runtime profiles are unavailable",
+                    )
+                })?;
     }
     HttpResponse::new(result)
         .header("cache-control", "no-store")
         .map_err(internal)
 }
 
-async fn apply(
-    tx: &mut Tx,
-    board: &Board<'_>,
-    r: &Report<'_>,
-) -> Result<(MessageRow, bool, robot::model::Execution), Error> {
+struct AppliedReport {
+    row: MessageRow,
+    changed: bool,
+    dispatch: robot::model::Execution,
+    renewed_claim: Option<i64>,
+}
+
+async fn apply(tx: &mut Tx, board: &Board<'_>, r: &Report<'_>) -> Result<AppliedReport, Error> {
     let project = board.project.to_string();
     let issue = store::locked(tx, "task", r.issue)
         .await
@@ -181,10 +221,6 @@ async fn apply(
         return Err(denied());
     }
     let (run, _) = dispatch_execution(tx, &issue, r.dispatch, None).await?;
-    // A terminal dispatch cannot resume, even if late member reports are still arriving.
-    if r.manager && !matches!(run.status.as_str(), "claimed" | "running") {
-        return Err(denied());
-    }
     let owner = run.executor_owner_user_id;
     if owner != i64::from(board.actor.id)
         || run.runtime_device_id.is_empty()
@@ -200,6 +236,7 @@ async fn apply(
         .await
         .map_err(internal)?
         .ok_or_else(denied)?;
+    r.check_dispatch(&run.status)?;
     let batch = coordination_key(
         "manager_assignment",
         &[&project, r.issue, r.dispatch, r.round],
@@ -247,12 +284,20 @@ FOR UPDATE OF m",
             return Err(denied());
         }
         if r.manager || !card.changed {
-            return Ok((previous.unwrap(), false, run));
+            return Ok(AppliedReport {
+                row: previous.unwrap(),
+                changed: false,
+                dispatch: run,
+                renewed_claim: None,
+            });
         }
     }
-    if r.manager && run.assigner_user_id != owner && origin["dispatch_protocol_version"] == 2 {
-        begin_shared_manager_turn(tx, &run).await?;
-    }
+    let renewed_claim =
+        if r.manager && run.assigner_user_id != owner && origin["dispatch_protocol_version"] == 2 {
+            Some(begin_shared_manager_turn(tx, &run).await?)
+        } else {
+            None
+        };
     let mut meta = card.metadata;
     let binding = if let Some(id) = previous
         .as_ref()
@@ -315,7 +360,12 @@ FOR UPDATE OF m",
         )
         .await
         .map_err(internal)?;
-    Ok((row, true, run))
+    Ok(AppliedReport {
+        row,
+        changed: true,
+        dispatch: run,
+        renewed_claim,
+    })
 }
 
 /// Waiting for a member can outlive the initial manager lease. Only the device
@@ -325,12 +375,13 @@ FOR UPDATE OF m",
 async fn begin_shared_manager_turn(
     tx: &mut Tx,
     run: &robot::model::Execution,
-) -> Result<(), Error> {
+) -> Result<i64, Error> {
     use crate::socketio::execution_aggregate::DEFAULT_LEASE_SECONDS;
+    let claim = run.version.checked_add(1).ok_or_else(denied)?;
     let changed = tx
         .execute(
             "UPDATE loop_item_executions SET
-         execution_payload=JSON_SET(execution_payload,'$.shared_task_claim',version+1),
+         execution_payload=JSON_SET(execution_payload,'$.shared_task_claim',?),
          heartbeat_at=UTC_TIMESTAMP(6),
          lease_expires_at=TIMESTAMPADD(SECOND,?,UTC_TIMESTAMP(6)),
          sync_state='in_sync',termination_reason='',error_message='',
@@ -338,14 +389,14 @@ async fn begin_shared_manager_turn(
          WHERE id=? AND version=? AND status IN ('claimed','running')
          AND JSON_EXTRACT(execution_payload,'$.shared_task_claim')>0
          AND COALESCE(termination_reason,'') IN ('','start_confirmation_timeout')",
-            (DEFAULT_LEASE_SECONDS, run.id, run.version),
+            (claim, DEFAULT_LEASE_SECONDS, run.id, run.version),
         )
         .await
         .map_err(internal)?;
     if changed.rows_affected != 1 {
         return Err(denied());
     }
-    Ok(())
+    Ok(claim)
 }
 
 struct Card {

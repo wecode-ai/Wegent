@@ -183,7 +183,7 @@ async fn claim_execution(
     if let Some(reserved) = unconfirmed_claim(lookup.mysql, command).await?
         && supports_dispatch(command, &reserved.intent())
     {
-        let Some(mut prepared) = claim::redelivery_preparation(&reserved) else {
+        let Some(mut prepared) = claim::redelivery_preparation(&reserved, None) else {
             return Ok(json!({
                 "success": false, "task": null, "error": "Claimed execution has no Runtime task identity"
             }));
@@ -862,36 +862,24 @@ pub(crate) async fn resume_profiles(
     lookup: ResourceLookup<'_>,
     auth_config: &AuthConfig,
     erp: &dyn ErpProvider,
-    id: i64,
-    owner: i64,
-    device: &str,
+    row: &Execution,
+    renewed_claim: Option<i64>,
 ) -> anyhow::Result<Value> {
-    let row: Execution = lookup
-        .mysql
-        .fetch_one(
-            format!(
-                "SELECT {} FROM loop_item_executions WHERE id=? AND executor_owner_user_id=? \
-            AND runtime_device_id=? AND status IN ('claimed','running')",
-                claim::QUEUE_EXECUTION_COLUMNS
-            ),
-            (id, owner, device),
-        )
-        .await?;
     anyhow::ensure!(
         !row.execution_device_id.is_empty()
             && crate::background_jobs::robot::authority::authorized(
                 lookup,
                 &auth_config.jwt_key,
-                &row
+                row
             )
             .await?,
         "Inactive execution"
     );
-    let mut prepared =
-        claim::redelivery_preparation(&row).ok_or_else(|| anyhow::anyhow!("Unbound execution"))?;
+    let mut prepared = claim::redelivery_preparation(row, renewed_claim)
+        .ok_or_else(|| anyhow::anyhow!("Unbound execution"))?;
     let command = PullCommand {
-        owner_user_id: owner,
-        runtime_device_id: device,
+        owner_user_id: row.executor_owner_user_id,
+        runtime_device_id: &row.runtime_device_id,
         execution_target_id: &row.execution_device_id,
         runtime_instance_id: "",
         environment: if row.execution_environment == "cloud" {
@@ -909,7 +897,7 @@ pub(crate) async fn resume_profiles(
         auth_config,
         erp,
         &command,
-        &row,
+        row,
         &mut prepared,
     )
     .await?;
@@ -917,8 +905,9 @@ pub(crate) async fn resume_profiles(
     let request = &manager["executionRequest"];
     // The transport session belongs to the device. The scoped callback must
     // keep the same principal and reservation used for the initial turn.
+    let owner = row.executor_owner_user_id;
     let actor =
-        crate::background_jobs::project::runtime_rpc::dispatch_actor(&row, &prepared.intent, owner);
+        crate::background_jobs::project::runtime_rpc::dispatch_actor(row, &prepared.intent, owner);
     anyhow::ensure!(
         request["auth_token"].is_string()
             && request["user_id"] == actor

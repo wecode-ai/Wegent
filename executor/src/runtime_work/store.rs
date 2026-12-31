@@ -65,6 +65,7 @@ const DELETED_ARCHIVED_TASK_ID_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
 const DELETED_ARCHIVED_TASK_ID_MAX_COUNT: usize = 2_000;
 pub(super) const OWNER_STOPPED_THROUGH: &str = "standInOwnerStoppedThroughRevision";
 pub(super) const PENDING_TERMINAL_CLEANUP: &str = "pendingTerminalCleanupThreadId";
+pub(super) const CONFIRMED_MANAGER_STOP: &str = "confirmedManagerStopExecutionId";
 const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
     PENDING_TERMINAL_CLEANUP,
     "standInIdentityHistorical",
@@ -74,9 +75,10 @@ const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
     "cloudProjectId",
     "cloud_project_id",
     collaboration_rounds::KEY,
-    collaboration_rounds::STOPPED_DISPATCH,
     "collaborationManagerContext",
     "collaborationDispatchTaskId",
+    "collaborationDispatchStopped",
+    CONFIRMED_MANAGER_STOP,
     "cloudTranscript",
     "executionRequest",
     "execution_request",
@@ -339,6 +341,8 @@ struct RuntimeWorkIndex {
     identity_conversation_instances: HashMap<String, String>,
     deleted_issue_wakeups: HashMap<String, BTreeSet<String>>,
     deleted_role_attempts: HashMap<String, DeletedRoleAttempt>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    manager_replies: sqlite::ManagerReplies,
     #[serde(default, deserialize_with = "deserialize_deleted_archived_task_ids")]
     deleted_archived_task_ids: HashMap<String, i64>,
 }
@@ -755,6 +759,7 @@ impl RuntimeWorkIndex {
     }
 
     fn remove_task(&mut self, id: &str) -> Option<RuntimeTaskLink> {
+        self.manager_replies.remove(id);
         self.presentation_indexes.remove(id);
         self.pending_side_inputs.remove(id);
         self.detach_task(id)
@@ -969,6 +974,7 @@ impl RuntimeWorkIndex {
         self.identity_conversation_instances = persisted.identity_conversation_instances;
         self.deleted_issue_wakeups = persisted.deleted_issue_wakeups;
         self.deleted_role_attempts = persisted.deleted_role_attempts;
+        self.manager_replies = persisted.manager_replies;
         self.deleted_archived_task_ids = persisted.deleted_archived_task_ids;
     }
 
@@ -1255,6 +1261,8 @@ struct PersistedRuntimeWorkIndex {
     identity_conversation_instances: HashMap<String, String>,
     deleted_issue_wakeups: HashMap<String, BTreeSet<String>>,
     deleted_role_attempts: HashMap<String, DeletedRoleAttempt>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    manager_replies: sqlite::ManagerReplies,
     #[serde(default, deserialize_with = "deserialize_deleted_archived_task_ids")]
     deleted_archived_task_ids: HashMap<String, i64>,
 }
@@ -1269,6 +1277,8 @@ struct PersistedIndexMetadata<'a> {
     identity_conversation_instances: &'a HashMap<String, String>,
     deleted_issue_wakeups: &'a HashMap<String, BTreeSet<String>>,
     deleted_role_attempts: &'a HashMap<String, DeletedRoleAttempt>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    manager_replies: &'a sqlite::ManagerReplies,
     deleted_archived_task_ids: &'a HashMap<String, i64>,
 }
 
@@ -7069,6 +7079,7 @@ fn serialize_index(index: &mut RuntimeWorkIndex) -> Result<Vec<u8>, serde_json::
         identity_conversation_instances: &index.identity_conversation_instances,
         deleted_issue_wakeups: &index.deleted_issue_wakeups,
         deleted_role_attempts: &index.deleted_role_attempts,
+        manager_replies: &index.manager_replies,
         deleted_archived_task_ids: &deleted_archived_task_ids,
     })?;
     // Append the tasks member to the serialized metadata object. Task entries
@@ -7092,6 +7103,7 @@ fn collection_metadata(index: &RuntimeWorkIndex) -> PersistedRuntimeWorkIndex {
         identity_conversation_instances: index.identity_conversation_instances.clone(),
         deleted_issue_wakeups: index.deleted_issue_wakeups.clone(),
         deleted_role_attempts: index.deleted_role_attempts.clone(),
+        manager_replies: Default::default(),
         deleted_archived_task_ids: index.deleted_archived_task_ids.clone(),
     }
 }
@@ -7819,4 +7831,12 @@ pub(crate) use archive_references::exclude_archive_references;
 
 mod portable_sync_feed;
 mod sqlite;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[repr(i64)]
+pub(crate) enum ReplyState {
+    Accepted = 0,
+    Stopped = 1,
+    Removing = 2,
+}
 pub(super) use portable_sync_feed::Cursor as PortableFeedCursor;

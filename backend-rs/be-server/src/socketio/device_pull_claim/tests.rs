@@ -217,8 +217,10 @@ fn delegated_callback_is_fenced_by_the_active_reservation_on_its_original_device
     run.status = "claimed".into();
     run.runtime_task_id = "codex-queue-41".into();
     run.runtime_device_id = "runner-b".into();
-    let mut intent =
-        json!({"runtime_selection":{"runner_routing":{"source":"fixed"}},"shared_task_claim":3});
+    run.execution_payload =
+        json!({"runtime_selection":{"runner_routing":{"source":"fixed"}},"shared_task_claim":3})
+            .to_string();
+    let intent = redelivery_preparation(&run, None).unwrap().intent;
     let proof = SharedTask {
         id: 41,
         claim: 3,
@@ -230,9 +232,12 @@ fn delegated_callback_is_fenced_by_the_active_reservation_on_its_original_device
     assert!(proof.current(&run, &intent, 7));
     assert!(!proof.current(&run, &intent, 86));
     assert!(!proof.current(&run, &intent, 8));
-    intent["shared_task_claim"] = json!(4);
+    let intent = redelivery_preparation(&run, Some(4)).unwrap().intent;
     assert!(!proof.current(&run, &intent, 7));
     let current = SharedTask { claim: 4, ..proof };
+    assert!(current.current(&run, &intent, 7));
+    run.execution_payload = intent.to_string();
+    let intent = redelivery_preparation(&run, None).unwrap().intent;
     assert!(current.current(&run, &intent, 7));
     for change in [
         SharedTask {

@@ -44,11 +44,11 @@ pub(super) enum OwnerMessage {
 
 #[derive(Default)]
 pub(super) struct MessageSendContext {
+    manager_round: Option<(String, String)>,
     activity: bool,
     owner_message: Option<OwnerMessage>,
     from_event: bool,
     manager_callback: Option<super::manager_event::Callback>,
-    collaboration_round: Option<String>,
     prepared: Option<PreparedQuestionReply>,
     portable_scope: Option<(String, String)>,
     stand_in_admission: Option<StandInSendAdmission>,
@@ -1597,15 +1597,15 @@ impl RuntimeWorkRpcHandler {
         self.send_message_from_owner(payload, false).await
     }
 
-    pub(super) async fn continue_collaboration_round(
+    pub(super) async fn send_cloud_manager_message(
         &self,
         payload: Value,
-        round_id: &str,
+        command: &crate::task_runtime::mcp::CloudCollaborationRoundCommand,
     ) -> Result<Value, AppIpcError> {
         self.send_message_with_task_gate(
             payload,
             MessageSendContext {
-                collaboration_round: Some(round_id.to_owned()),
+                manager_round: Some((command.dispatch_id.clone(), command.round_id.clone())),
                 ..Default::default()
             },
             None,
@@ -1952,19 +1952,16 @@ impl RuntimeWorkRpcHandler {
         let local_task_id = self.canonical_local_task_id(&local_task_id);
         let gate = self.task_send_gate(&local_task_id);
         let _guard = gate.lock().await;
-        // A replacement may have retired the round while this continuation
-        // was waiting for the same task's send gate.
-        if let Some(round_id) = context.collaboration_round.take() {
-            if !self
+        // Cancellation may retire the round while profile refresh or send admission waits.
+        if let Some((dispatch, round)) = context.manager_round.take() {
+            let pending = self
                 .store
-                .is_pending_collaboration_round(&local_task_id, &round_id)
-                .map_err(|_| {
-                    AppIpcError::new("storage_error", "Unable to read the manager round")
-                })?
-            {
+                .is_pending_collaboration_round(&local_task_id, &dispatch, &round)
+                .map_err(|_| AppIpcError::new("storage_error", "Cannot read manager round"))?;
+            if !pending {
                 return Err(AppIpcError::new(
-                    "conflict",
-                    "Collaboration round is no longer active",
+                    "cancelled",
+                    "Manager round is no longer active",
                 ));
             }
         }
@@ -2150,6 +2147,8 @@ impl RuntimeWorkRpcHandler {
         let question = self.unanswered_async_question_reply(&payload)?;
         let is_direct_owner = matches!(context.owner_message, Some(OwnerMessage::Direct { .. }));
         let prediction_followup = self.extract_followup_hint_if_pending(&payload, is_direct_owner);
+        // Capture the backend turn before restore_origin reinstates the immutable dispatch.
+        let manager_reply = super::manager_stop::ManagerReply::from_send(&payload);
         let dispatch = super::dispatch::boxed_rpc(|| {
             self.dispatch_message_with_activity_checks(payload, context)
         })
@@ -2175,10 +2174,18 @@ impl RuntimeWorkRpcHandler {
                             turn.request.extra.get("providerInstanceId").cloned(),
                         )
                     });
+                let reservation = manager_reply
+                    .map(|reply| reply.bind(self, &turn.request.subtask_id))
+                    .transpose()?;
                 let schedule_result = super::dispatch::boxed_rpc(|| {
                     self.schedule_turn(*turn, admission, permission_source)
                 })
                 .await;
+                if !matches!(schedule_result, Ok(true)) {
+                    if let Some(binding) = reservation {
+                        binding.rollback(self)?;
+                    }
+                }
                 let scheduled = match schedule_result {
                     Ok(scheduled) => scheduled,
                     Err(error) => {
@@ -2279,7 +2286,7 @@ impl RuntimeWorkRpcHandler {
             owner_message,
             from_event,
             manager_callback,
-            collaboration_round: _,
+            manager_round: _,
             prepared,
             portable_scope,
             stand_in_admission,
@@ -3384,7 +3391,7 @@ impl RuntimeWorkRpcHandler {
             let provider_stopped = matches!(
                 tokio::time::timeout(
                     Duration::from_secs(10),
-                    self.interrupt_codex_active_turn(thread_id),
+                    self.interrupt_codex_active_turn(thread_id, None),
                 )
                 .await,
                 Ok(super::archives::CodexInterruptOutcome::Stopped)
@@ -3451,9 +3458,10 @@ impl RuntimeWorkRpcHandler {
         )
     }
 
-    async fn interrupt_codex_active_turn(
+    pub(super) async fn interrupt_codex_active_turn(
         &self,
         thread_id: &str,
+        expected_turn: Option<&str>,
     ) -> super::archives::CodexInterruptOutcome {
         use super::archives::CodexInterruptOutcome;
         let thread = match self.read_codex_recent_turns(thread_id).await {
@@ -3480,6 +3488,9 @@ impl RuntimeWorkRpcHandler {
                 CodexInterruptOutcome::ReadFailed
             };
         };
+        if expected_turn.is_some_and(|id| id != turn_id) {
+            return CodexInterruptOutcome::StillActive;
+        }
         if let Err(error) = self
             .codex_app_server
             .request(
@@ -4728,6 +4739,9 @@ impl RuntimeWorkRpcHandler {
         payload: Value,
         stop_timeout: Duration,
     ) -> Result<Value, AppIpcError> {
+        if payload.get("collaborationDispatchTaskId").is_some() {
+            return self.cancel_cloud_manager(&payload, stop_timeout).await;
+        }
         self.cancel_task_with_stop_policy(payload, stop_timeout, false, None)
             .await
     }
@@ -4748,22 +4762,14 @@ impl RuntimeWorkRpcHandler {
         let local_task_id = self.canonical_local_task_id(&requested_task_id);
         let pending_client_user_message_id = string_field(&payload, "clientUserMessageId")
             .or_else(|| string_field(&payload, "client_user_message_id"));
-        let stop = super::collaboration::DispatchStop::requested(
-            self,
-            &payload,
-            &local_task_id,
-            pending_client_user_message_id.as_deref(),
-        )?;
-        let require_stopped = require_stopped || stop.is_some();
         // A preparation can own the send gate while awaiting cancellable provider I/O.
-        let stopped_preparation = !stop.as_ref().is_some_and(|stop| stop.recorded)
-            && self
-                .stop_preparing_turn_before_send_gate(
-                    &local_task_id,
-                    role_attempt,
-                    pending_client_user_message_id.as_deref(),
-                )
-                .await?;
+        let stopped_preparation = self
+            .stop_preparing_turn_before_send_gate(
+                &local_task_id,
+                role_attempt,
+                pending_client_user_message_id.as_deref(),
+            )
+            .await?;
         if stopped_preparation && !require_stopped {
             // The notified owner cleans up its own preparation and queue reservation.
             // Acknowledgement must not wait behind another send or touch its state.
@@ -4780,25 +4786,15 @@ impl RuntimeWorkRpcHandler {
         } else {
             send_gate.lock().await
         };
-        if let Some(stop) = &stop {
-            if let Some(response) = stop.receipt(self, &local_task_id)? {
-                return Ok(response);
-            }
-        }
-        let mut response = self
-            .cancel_task_under_send_gate(
-                &local_task_id,
-                None,
-                pending_client_user_message_id.as_deref(),
-                stop_timeout,
-                require_stopped,
-                role_attempt,
-            )
-            .await?;
-        if let Some(stop) = stop {
-            stop.confirm(self, &local_task_id, &mut response)?;
-        }
-        Ok(response)
+        self.cancel_task_under_send_gate(
+            &local_task_id,
+            None,
+            pending_client_user_message_id.as_deref(),
+            stop_timeout,
+            require_stopped,
+            role_attempt,
+        )
+        .await
     }
 
     pub(super) async fn cancel_task_under_send_gate(
@@ -4920,11 +4916,12 @@ impl RuntimeWorkRpcHandler {
         let provider_stop = async {
             use super::archives::CodexInterruptOutcome;
             match (is_codex, had_active_local_execution, thread_id.as_deref()) {
-                (true, false, Some(thread_id)) => {
-                    tokio::time::timeout_at(deadline, self.interrupt_codex_active_turn(thread_id))
-                        .await
-                        .unwrap_or(CodexInterruptOutcome::StillActive)
-                }
+                (true, false, Some(thread_id)) => tokio::time::timeout_at(
+                    deadline,
+                    self.interrupt_codex_active_turn(thread_id, None),
+                )
+                .await
+                .unwrap_or(CodexInterruptOutcome::StillActive),
                 _ => CodexInterruptOutcome::Stopped,
             }
         };
@@ -4941,9 +4938,21 @@ impl RuntimeWorkRpcHandler {
         let terminals_stopped = self
             .finish_stopping_turn_terminals(local_task_id, &stopping_terminals, deadline)
             .await;
-        let cleanup_pending = !local_stopped || provider_pending || !terminals_stopped;
+        // A restored manager may have no native capacity record. An omitted
+        // provider status or an unknown task without a worker is not stop evidence.
+        let unverified_manager = is_codex
+            && require_stopped
+            && resolved_link.is_some_and(|link| {
+                link.runtime_handle["collaborationDispatchStopped"].is_string()
+                    && !super::manager_stop::terminal(link)
+            })
+            && (provider_outcome != super::archives::CodexInterruptOutcome::Stopped
+                || (thread_id.is_none() && !removed_queued && !had_active_local_execution));
+        let cleanup_pending =
+            !local_stopped || provider_pending || !terminals_stopped || unverified_manager;
         if is_codex
             && !had_active_local_execution
+            && !unverified_manager
             && provider_outcome == super::archives::CodexInterruptOutcome::Stopped
             && self.native_task_holds_capacity(local_task_id)
         {

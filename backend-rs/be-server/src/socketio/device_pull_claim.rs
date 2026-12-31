@@ -521,14 +521,23 @@ async fn bind_runtime(
     Ok(())
 }
 
-pub(super) fn redelivery_preparation(row: &model::Execution) -> Option<ClaimPreparation> {
+pub(super) fn redelivery_preparation(
+    row: &model::Execution,
+    renewed_claim: Option<i64>,
+) -> Option<ClaimPreparation> {
     if row.runtime_task_id.is_empty() {
         return None;
+    }
+    // On first publication the locked execution predates the manager's lease update.
+    // Duplicate publications and ordinary redeliveries retain the persisted claim.
+    let mut intent = row.intent();
+    if let Some(claim) = renewed_claim {
+        intent["shared_task_claim"] = json!(claim);
     }
     Some(ClaimPreparation {
         runtime_task_id: row.runtime_task_id.clone(),
         runtime_turn_id: format!("{}-execution-{}", row.runtime_task_id, row.id),
-        intent: row.intent(),
+        intent,
         profile: None,
         runner: None,
     })

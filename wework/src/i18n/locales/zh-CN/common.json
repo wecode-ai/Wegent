@@ -7001,6 +7001,7 @@
       "leader_title": "{{group}} · {{leader}}"
     },
     "model_label": "模型",
+    "configure_chat_model": "去配置模型",
     "model_unsaved": "尚未指定模型，这里显示的是当前默认模型。",
     "device_label": "设备",
     "local_project": "本地项目",
@@ -7760,7 +7761,8 @@
       "conversation_runtime_unsupported": "助理聊天暂不支持 Claude Code，请在模型菜单中选择可用模型。",
       "model_catalog_timeout": "加载模型超时，请重试。",
       "app_catalog_timeout": "加载应用超时，可以重试或稍后连接。",
-      "conversation_profile_model_unavailable": "当前模型不可用。请从右上角进入「助理详情 → 管理助理 → 运行环境」，选择可用的 Codex 模型。",
+      "conversation_model_required": "请先在助理的「运行环境」中选择并保存聊天模型，再发送消息。",
+      "conversation_profile_model_unavailable": "已配置的模型不可用。请重新加载模型，或在助理的「运行环境」中选择其他模型。",
       "conversation_provider_unavailable": "暂时无法读取当前会话的模型提供方，请重新打开模型菜单重试。",
       "conversation_provider_read_failed": "暂时无法读取当前会话的模型提供方。",
       "conversation_new_session_action": "使用新会话继续",

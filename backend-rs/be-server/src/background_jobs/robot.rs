@@ -271,7 +271,6 @@ async fn scan(scan: &QueueScan, context: &JobContext) -> Result<Value> {
     )
     .await?;
     wake::cancels(
-        &scan.queue.mysql,
         &scan.attachment_http,
         &scan.internal_chat,
         &stalled,

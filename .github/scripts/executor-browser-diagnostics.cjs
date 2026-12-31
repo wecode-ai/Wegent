@@ -18,7 +18,7 @@ function counters(file) {
 // native headers, then classify the rest without printing it.
 function nativeMarker(line, browserPid) {
   const match =
-    /^\[(?:(\d{1,10}):\d{1,10}:)?\d{4}\/\d{6}(?:\.\d+)?:(FATAL|ERROR):(?:[a-z0-9_.-]+\/)*([a-z0-9_]{1,80}\.(?:cc|cpp|c|h|mm))(?::(\d{1,8})|\((\d{1,8})\))\]/.exec(
+    /^\[(?:(\d{1,10}):\d{1,10}:)?\d{4}\/\d{6}(?:\.\d+)?:(FATAL|ERROR|WARNING):(?:[a-z0-9_.-]+\/)*([a-z0-9_]{1,80}\.(?:cc|cpp|c|h|mm))(?::(\d{1,8})|\((\d{1,8})\))\]/.exec(
       line,
     );
   if (!match) return;
@@ -32,6 +32,9 @@ function nativeMarker(line, browserPid) {
       ["check-failed", "Check failed:"],
     ].find(([, text]) => line.includes(text))?.[0] ?? "unclassified";
   const browser = pid === browserPid;
+  if (level === "WARNING") {
+    return { level, browser, source: file + ":" + (colon ?? parens) };
+  }
   if (level === "ERROR") {
     const origin = !pid ? "unknown" : browser ? "browser" : "other";
     return {
@@ -53,6 +56,10 @@ function observeStderr(child) {
   const browserPid = String(child.pid);
   const counts = { bytes: 0, lines: 0, truncated: 0, v8Fatal: 0, signals: 0 };
   const markers = { FATAL: undefined, ERROR: undefined };
+  let signalSeen = false;
+  let stackEnded = false;
+  const frames = new Map();
+  const sources = new Set();
   let prefix = "";
   let truncated = false;
   function finishLine() {
@@ -61,7 +68,21 @@ function observeStderr(child) {
     if (/^# Fatal error\b/.test(prefix)) counts.v8Fatal++;
     if (/^Received signal \d+\b/.test(prefix)) counts.signals++;
     const marker = nativeMarker(prefix, browserPid);
-    if (marker) {
+    // Never emit native message text, command lines, absolute addresses or paths.
+    if (/^Received signal 5\b/.test(prefix)) signalSeen = true;
+    if (prefix.startsWith("[end of stack trace]")) stackEnded = true;
+    if (signalSeen && !stackEnded && frames.size < 5) {
+      const frame =
+        /^#(\d{1,3})\s+0x[\da-f]+\s+\((?:[^()\s]+\/)?(?:chrome-headless-shell|chrome|chromium|headless_shell|chrome_headless_shell)\+0x([\da-f]{1,12})\)/i.exec(prefix);
+      if (frame) frames.set(frame[1], frame[2]);
+    }
+    if (marker?.level === "WARNING") {
+      if (marker.browser) {
+        sources.delete(marker.source);
+        sources.add(marker.source);
+        if (sources.size > 4) sources.delete(sources.values().next().value);
+      }
+    } else if (marker) {
       // Subprocesses share stderr. Prefer the browser's own marker.
       const previous = markers[marker.level];
       if (
@@ -102,7 +123,7 @@ function observeStderr(child) {
       markers.FATAL?.label ?? "no-fatal-marker",
       "error-marker",
       markers.ERROR?.label ?? "none",
-      JSON.stringify(counts),
+      JSON.stringify({ ...counts, signalSeen, stackEnded, frames: [...frames], sources: [...sources] }),
     );
   });
 }
