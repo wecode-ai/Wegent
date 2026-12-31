@@ -378,13 +378,15 @@ pub(crate) fn merge_assistant_transcript_message(existing: &Value, mut incoming:
             object.insert(key.to_owned(), Value::Array(items));
         }
     }
-    if object
-        .get("content")
-        .and_then(Value::as_str)
-        .is_none_or(str::is_empty)
-    {
-        if let Some(content) = existing.get("content") {
-            object.insert("content".to_owned(), content.clone());
+    for field in ["content", "text"] {
+        if object
+            .get(field)
+            .and_then(Value::as_str)
+            .is_none_or(str::is_empty)
+        {
+            if let Some(value) = existing.get(field) {
+                object.insert(field.to_owned(), value.clone());
+            }
         }
     }
     if let Some(previous) = existing.as_object() {

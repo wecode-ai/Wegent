@@ -157,6 +157,27 @@ async fn individual(
     serde_json::from_str(text).map_err(|error| error.to_string())
 }
 
+fn shared_cloud_batch_http_client() -> Result<reqwest::Client, String> {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    static INIT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    if let Some(client) = CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let _guard = INIT_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(client) = CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let client = reqwest::Client::builder()
+        .use_rustls_tls()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|error| error.to_string())?;
+    let _ = CLIENT.set(client.clone());
+    Ok(client)
+}
+
 pub(super) async fn cloud(
     context: &SpaceMcpRequestContext,
     name: &str,
@@ -166,7 +187,7 @@ pub(super) async fn cloud(
         return Err("Backend connection is unavailable".into());
     };
     let endpoint = crate::agents::runtime_capabilities::api_url(url, "/api/mcp/wework-space/sse")?;
-    let mut request = crate::agents::backend_url::backend_http_client_no_redirects()?
+    let mut request = shared_cloud_batch_http_client()?
         .post(endpoint)
         .timeout(std::time::Duration::from_secs(45))
         .bearer_auth(token)

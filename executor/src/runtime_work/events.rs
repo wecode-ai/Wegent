@@ -2073,15 +2073,29 @@ fn limit_tool_output_delta(delta: &str) -> String {
     truncate_utf8(delta, MAX_TOOL_OUTPUT_DELTA_BYTES)
 }
 
+pub(super) fn ceil_char_boundary(value: &str, index: usize) -> usize {
+    let mut boundary = index.min(value.len());
+    while boundary < value.len() && !value.is_char_boundary(boundary) {
+        boundary += 1;
+    }
+    boundary
+}
+
 pub(super) fn push_limited_tool_output(content: &mut String, delta: &str) {
-    content.push_str(delta);
-    if content.len() <= MAX_TOOL_OUTPUT_BUFFER_BYTES {
+    if content.len().saturating_add(delta.len()) <= MAX_TOOL_OUTPUT_BUFFER_BYTES {
+        content.push_str(delta);
         return;
     }
-
-    let suffix = truncate_utf8_from_end(content, MAX_TOOL_OUTPUT_BUFFER_BYTES);
-    content.clear();
-    content.push_str(&suffix);
+    if delta.len() >= MAX_TOOL_OUTPUT_BUFFER_BYTES {
+        let boundary = ceil_char_boundary(delta, delta.len() - MAX_TOOL_OUTPUT_BUFFER_BYTES);
+        content.clear();
+        content.push_str(&delta[boundary..]);
+        return;
+    }
+    let overflow = content.len() + delta.len() - MAX_TOOL_OUTPUT_BUFFER_BYTES;
+    let boundary = ceil_char_boundary(content, overflow);
+    content.drain(..boundary);
+    content.push_str(delta);
 }
 
 fn truncate_utf8(value: &str, max_bytes: usize) -> String {
@@ -2094,18 +2108,6 @@ fn truncate_utf8(value: &str, max_bytes: usize) -> String {
         boundary -= 1;
     }
     value[..boundary].to_owned()
-}
-
-fn truncate_utf8_from_end(value: &str, max_bytes: usize) -> String {
-    if value.len() <= max_bytes {
-        return value.to_owned();
-    }
-
-    let mut boundary = value.len() - max_bytes;
-    while boundary < value.len() && !value.is_char_boundary(boundary) {
-        boundary += 1;
-    }
-    value[boundary..].to_owned()
 }
 
 fn plan_block_id(params: &Value) -> String {

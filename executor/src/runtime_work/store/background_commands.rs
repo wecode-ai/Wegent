@@ -9,13 +9,14 @@ use serde_json::{Map, Value};
 use super::{
     transcript_cache::{
         compact_pinned_completed_message, message_has_running_command,
-        preserve_evicted_messages_metadata, record_evicted_history_metadata,
-        COMPLETED_BG_COUNT_KEY, COMPLETED_MESSAGES_KEY as MESSAGES, COMPLETED_THREAD_KEY as THREAD,
+        preserve_evicted_messages_metadata, preserve_evicted_messages_metadata_if_absent,
+        record_evicted_history_metadata, COMPLETED_BG_COUNT_KEY,
+        COMPLETED_MESSAGES_KEY as MESSAGES, COMPLETED_THREAD_KEY as THREAD,
         MAX_COMPLETED_CACHE_BYTES_PER_TASK, MAX_COMPLETED_CACHE_MESSAGES_PER_TASK,
     },
     RuntimeTaskLink,
 };
-use crate::json_size::encoded_len;
+use crate::json_size::{encoded_len, encoded_len_within};
 
 /// Indexes the in-memory completed transcript cache, whose commands can outlive a turn.
 #[derive(Clone, Default)]
@@ -29,10 +30,16 @@ pub(super) struct BackgroundCommands {
 pub(in crate::runtime_work) struct CompletedMessages {
     thread: String,
     indexed: usize,
+    // Logical offset of `messages[0]` so contiguous prefix evictions advance
+    // in O(k log n) without shifting or rebuilding any maps/sets.
+    base_offset: usize,
+    // Highest logical index whose assistant tail was written to `runtime_handle`.
+    tail_recorded_logical: Option<usize>,
     messages: BTreeMap<String, usize>,
     turns: BTreeMap<String, BTreeSet<usize>>,
     commands: BTreeMap<String, BTreeSet<BlockLocation>>,
     running: RunningCommands,
+    unpinned: BTreeSet<usize>,
     message_bytes: Vec<usize>,
     total_bytes: usize,
     needs_trim: bool,
@@ -48,7 +55,6 @@ struct RunningCommands {
     blocks: usize,
     blocks_by_message: BTreeMap<usize, usize>,
     items: BTreeMap<usize, BTreeSet<usize>>,
-    pinned_messages: usize,
 }
 
 impl RunningCommands {
@@ -56,7 +62,6 @@ impl RunningCommands {
         if before == after {
             return;
         }
-        let was_pinned = self.message_is_pinned(location.message);
         if location.array == BlockArray::Blocks {
             self.blocks -= usize::from(before);
             self.blocks += usize::from(after);
@@ -79,12 +84,6 @@ impl RunningCommands {
                 self.items.remove(&location.message);
             }
         }
-        let is_pinned = self.message_is_pinned(location.message);
-        match (was_pinned, is_pinned) {
-            (false, true) => self.pinned_messages += 1,
-            (true, false) => self.pinned_messages = self.pinned_messages.saturating_sub(1),
-            _ => {}
-        }
     }
 
     fn message_is_pinned(&self, message_index: usize) -> bool {
@@ -94,6 +93,17 @@ impl RunningCommands {
 
     fn is_empty(&self) -> bool {
         self.blocks == 0 && self.items.is_empty()
+    }
+
+    fn remap_messages(&mut self, remap: &impl Fn(usize) -> usize) {
+        self.blocks_by_message = std::mem::take(&mut self.blocks_by_message)
+            .into_iter()
+            .map(|(message, count)| (remap(message), count))
+            .collect();
+        self.items = std::mem::take(&mut self.items)
+            .into_iter()
+            .map(|(message, items)| (remap(message), items))
+            .collect();
     }
 }
 
@@ -139,12 +149,13 @@ impl CompletedMessages {
         &self,
         turns: &HashSet<&str>,
     ) -> BTreeSet<usize> {
+        let base = self.base_offset;
         turns
             .iter()
             .filter_map(|turn| self.turns.get(*turn))
             .flatten()
             .chain(self.running.items.keys())
-            .copied()
+            .filter_map(|&logical| logical.checked_sub(base))
             .collect()
     }
 
@@ -155,9 +166,10 @@ impl CompletedMessages {
         on_page: bool,
     ) -> impl Iterator<Item = &'a Value> {
         let items = &message["runtimeItems"];
+        let logical = self.base_offset + ordinal;
         // Only page turns can have native neighbors to preserve.
         let page = items.as_array().filter(|_| on_page);
-        let live = self.running.items.get(&ordinal).filter(|_| !on_page);
+        let live = self.running.items.get(&logical).filter(|_| !on_page);
         let selected = page
             .into_iter()
             .flatten()
@@ -172,31 +184,32 @@ impl CompletedMessages {
         self.overlay_reads.get()
     }
 
-    fn index_message(&mut self, message_index: usize, message: &Value) {
+    fn index_message(&mut self, vec_index: usize, message: &Value) {
+        let logical = self.base_offset + vec_index;
         let bytes = encoded_len(message);
-        if message_index == self.message_bytes.len() {
+        if vec_index == self.message_bytes.len() {
             self.message_bytes.push(bytes);
-        } else if message_index < self.message_bytes.len() {
+        } else if vec_index < self.message_bytes.len() {
             self.total_bytes = self
                 .total_bytes
-                .saturating_sub(self.message_bytes[message_index]);
-            self.message_bytes[message_index] = bytes;
+                .saturating_sub(self.message_bytes[vec_index]);
+            self.message_bytes[vec_index] = bytes;
         } else {
-            self.message_bytes.resize(message_index + 1, 0);
-            self.message_bytes[message_index] = bytes;
+            self.message_bytes.resize(vec_index + 1, 0);
+            self.message_bytes[vec_index] = bytes;
         }
         self.total_bytes = self.total_bytes.saturating_add(bytes);
         if let Some(id) = message["id"].as_str() {
-            self.messages.entry(id.to_owned()).or_insert(message_index);
+            self.messages.entry(id.to_owned()).or_insert(logical);
         }
         if message["role"] == "assistant" && message["runtimeItems"].is_array() {
             let turn = message["turnId"].as_str().unwrap_or_default();
             self.turns
                 .entry(turn.to_owned())
                 .or_default()
-                .insert(message_index);
+                .insert(logical);
         }
-        for_each_command(message, message_index, |id, location, block| {
+        for_each_command(message, logical, |id, location, block| {
             if let Some(id) = id {
                 self.commands
                     .entry(id.to_owned())
@@ -206,17 +219,23 @@ impl CompletedMessages {
             self.running
                 .change(location, false, is_running(location, block));
         });
+        if self.running.message_is_pinned(logical) {
+            self.unpinned.remove(&logical);
+        } else {
+            self.unpinned.insert(logical);
+        }
     }
 
-    fn remove_message(&mut self, message_index: usize, message: &Value) {
+    fn remove_message(&mut self, logical: usize, message: &Value) {
+        self.unpinned.remove(&logical);
         let turn = message["turnId"].as_str().unwrap_or_default();
         if let Some(positions) = self.turns.get_mut(turn) {
-            positions.remove(&message_index);
+            positions.remove(&logical);
             if positions.is_empty() {
                 self.turns.remove(turn);
             }
         }
-        for_each_command(message, message_index, |id, location, block| {
+        for_each_command(message, logical, |id, location, block| {
             if let Some(id) = id {
                 if let std::collections::btree_map::Entry::Occupied(mut entry) =
                     self.commands.entry(id.to_owned())
@@ -230,6 +249,57 @@ impl CompletedMessages {
             self.running
                 .change(location, is_running(location, block), false);
         });
+    }
+
+    fn evict_message_entry(&mut self, logical: usize, message: &Value) {
+        self.remove_message(logical, message);
+        if let Some(id) = message["id"].as_str() {
+            if self.messages.get(id) == Some(&logical) {
+                self.messages.remove(id);
+            }
+        }
+    }
+
+    fn shift_sparse_indices(&mut self, evicted_logical: &[usize]) {
+        let base = self.base_offset;
+        let remap = |logical: usize| {
+            let vec_idx = logical - base;
+            vec_idx - evicted_logical.partition_point(|&e| e < logical)
+        };
+        for idx in self.messages.values_mut() {
+            *idx = remap(*idx);
+        }
+        for positions in self.turns.values_mut() {
+            *positions = positions.iter().map(|&idx| remap(idx)).collect();
+        }
+        for locations in self.commands.values_mut() {
+            *locations = locations
+                .iter()
+                .map(|&loc| BlockLocation {
+                    message: remap(loc.message),
+                    ..loc
+                })
+                .collect();
+        }
+        self.running.remap_messages(&remap);
+        self.unpinned = self.unpinned.iter().map(|&idx| remap(idx)).collect();
+        let mut evict_pos = 0;
+        let mut write = 0;
+        for read in 0..self.message_bytes.len() {
+            let logical = base + read;
+            if evicted_logical.get(evict_pos) == Some(&logical) {
+                evict_pos += 1;
+            } else {
+                self.message_bytes[write] = self.message_bytes[read];
+                write += 1;
+            }
+        }
+        self.message_bytes.truncate(write);
+        self.tail_recorded_logical = self
+            .tail_recorded_logical
+            .and_then(|logical| (logical >= base).then(|| remap(logical)));
+        self.base_offset = 0;
+        self.indexed = self.message_bytes.len();
     }
 }
 
@@ -305,60 +375,91 @@ impl BackgroundCommands {
             return;
         };
         state.needs_trim = false;
-        let len = state.indexed;
-        let unpinned_count = len.saturating_sub(state.running.pinned_messages);
-        if unpinned_count <= max_messages && state.total_bytes <= max_bytes {
+        if state.unpinned.len() <= max_messages && state.total_bytes <= max_bytes {
             return;
         }
-        if unpinned_count == 0 {
+        if state.unpinned.is_empty() {
+            return;
+        }
+        // Pick oldest unpinned victims directly in O(k log n) without scanning pinned entries.
+        let base = state.base_offset;
+        let mut evicted_logical = Vec::new();
+        while state.unpinned.len() > max_messages || state.total_bytes > max_bytes {
+            let Some(logical) = state.unpinned.pop_first() else {
+                break;
+            };
+            let vec_idx = logical.saturating_sub(base);
+            let msg_bytes = state.message_bytes.get(vec_idx).copied().unwrap_or(0);
+            state.total_bytes = state.total_bytes.saturating_sub(msg_bytes);
+            evicted_logical.push(logical);
+        }
+        if evicted_logical.is_empty() {
             return;
         }
         let thread_id = state.thread.clone();
-        let mut drop_flags = vec![false; len];
-        let mut remaining_unpinned = unpinned_count;
-        let mut remaining_bytes = state.total_bytes;
-        for (index, &msg_bytes) in state.message_bytes.iter().enumerate() {
-            if remaining_unpinned <= max_messages && remaining_bytes <= max_bytes {
-                break;
-            }
-            if state.running.message_is_pinned(index) {
-                continue;
-            }
-            drop_flags[index] = true;
-            remaining_unpinned = remaining_unpinned.saturating_sub(1);
-            remaining_bytes = remaining_bytes.saturating_sub(msg_bytes);
-        }
-        if !drop_flags.iter().any(|&drop| drop) {
-            return;
-        }
         let Some(handle) = task.runtime_handle.as_object_mut() else {
             return;
         };
-        let Some(Value::Array(existing)) = handle.remove(MESSAGES) else {
+        let Some(existing) = handle.get_mut(MESSAGES).and_then(Value::as_array_mut) else {
             self.forget(&task_id);
             return;
         };
-        let mut kept = Vec::with_capacity(existing.len());
-        let mut evicted = Vec::new();
-        for (index, message) in existing.into_iter().enumerate() {
-            if drop_flags.get(index).copied().unwrap_or(false) {
+        let mut evicted = Vec::with_capacity(evicted_logical.len());
+        let is_contiguous_prefix = evicted_logical.first() == Some(&base)
+            && evicted_logical.last() == Some(&(base + evicted_logical.len() - 1));
+        if is_contiguous_prefix {
+            let drain_end = evicted_logical.len().min(existing.len());
+            for (offset, message) in existing.drain(..drain_end).enumerate() {
+                state.evict_message_entry(base + offset, &message);
                 evicted.push(message);
+            }
+        } else {
+            let mut evict_pos = 0;
+            let mut write = 0;
+            for read in 0..existing.len() {
+                let logical = base + read;
+                if evicted_logical.get(evict_pos) == Some(&logical) {
+                    evict_pos += 1;
+                    let message = std::mem::replace(&mut existing[read], Value::Null);
+                    state.evict_message_entry(logical, &message);
+                    evicted.push(message);
+                } else {
+                    if write != read {
+                        existing.swap(write, read);
+                    }
+                    write += 1;
+                }
+            }
+            existing.truncate(write);
+        }
+        let emptied = existing.is_empty();
+        let max_evicted = evicted_logical.last().copied().unwrap_or(0);
+        if !thread_id.is_empty() && task.thread_id.as_deref() == Some(thread_id.as_str()) {
+            if emptied
+                || state
+                    .tail_recorded_logical
+                    .is_none_or(|recorded| max_evicted >= recorded)
+            {
+                preserve_evicted_messages_metadata(handle, &thread_id, &evicted);
+                state.tail_recorded_logical = Some(max_evicted);
             } else {
-                kept.push(message);
+                // Keep the fresher tail already recorded by a newer compacted pinned message.
+                preserve_evicted_messages_metadata_if_absent(handle, &thread_id, &evicted);
             }
         }
-        if !thread_id.is_empty() && task.thread_id.as_deref() == Some(thread_id.as_str()) {
-            preserve_evicted_messages_metadata(handle, &thread_id, &evicted);
-        }
         self.retired.extend(evicted);
-        if kept.is_empty() {
+        if emptied {
+            handle.remove(MESSAGES);
             handle.remove(THREAD);
             handle.remove(COMPLETED_BG_COUNT_KEY);
             self.forget(&task_id);
+        } else if is_contiguous_prefix {
+            let drain_end = evicted_logical.len().min(state.message_bytes.len());
+            state.message_bytes.drain(..drain_end);
+            state.base_offset = base + drain_end;
+            state.indexed = state.message_bytes.len();
         } else {
-            handle.insert(MESSAGES.to_owned(), Value::Array(kept));
-            self.forget(&task_id);
-            self.sync(task);
+            state.shift_sparse_indices(&evicted_logical);
         }
     }
 
@@ -446,39 +547,41 @@ impl BackgroundCommands {
             .tasks
             .get_mut(&task.local_task_id)
             .expect("completed transcript is indexed");
-        let mut compacted_tails = Vec::new();
+        let mut compacted_tail: Option<(usize, String)> = None;
         for mut message in messages {
-            let index = message["id"]
+            let logical = message["id"]
                 .as_str()
                 .and_then(|id| state.messages.get(id))
                 .copied();
-            if let Some(index) = index {
-                merge(&mut message, &cached[index]);
-                state.remove_message(index, &cached[index]);
+            if let Some(logical) = logical {
+                let vec_index = logical.saturating_sub(state.base_offset);
+                merge(&mut message, &cached[vec_index]);
+                state.remove_message(logical, &cached[vec_index]);
                 if can_evict
                     && message_has_running_command(&message)
-                    && encoded_len(&message) > MAX_COMPLETED_CACHE_BYTES_PER_TASK
+                    && encoded_len_within(&message, MAX_COMPLETED_CACHE_BYTES_PER_TASK).is_none()
                 {
                     if let Some(tail) = compact_pinned_completed_message(
                         &mut message,
                         MAX_COMPLETED_CACHE_BYTES_PER_TASK,
                     ) {
-                        compacted_tails.push(tail);
+                        compacted_tail = Some((logical, tail));
                     }
                 }
-                state.index_message(index, &message);
-                cached[index] = message;
+                state.index_message(vec_index, &message);
+                cached[vec_index] = message;
             } else {
                 let next_index = cached.len();
+                let next_logical = state.base_offset + next_index;
                 if can_evict
                     && message_has_running_command(&message)
-                    && encoded_len(&message) > MAX_COMPLETED_CACHE_BYTES_PER_TASK
+                    && encoded_len_within(&message, MAX_COMPLETED_CACHE_BYTES_PER_TASK).is_none()
                 {
                     if let Some(tail) = compact_pinned_completed_message(
                         &mut message,
                         MAX_COMPLETED_CACHE_BYTES_PER_TASK,
                     ) {
-                        compacted_tails.push(tail);
+                        compacted_tail = Some((next_logical, tail));
                     }
                 }
                 state.index_message(next_index, &message);
@@ -486,11 +589,22 @@ impl BackgroundCommands {
             }
         }
         state.indexed = cached.len();
-        state.needs_trim = true;
-        if let Some(tail) = compacted_tails.into_iter().last() {
-            if let Some(handle) = task.runtime_handle.as_object_mut() {
-                if task.thread_id.as_deref() == Some(thread) {
-                    record_evicted_history_metadata(handle, thread, Some(tail));
+        if state.unpinned.len() > MAX_COMPLETED_CACHE_MESSAGES_PER_TASK
+            || (state.total_bytes > MAX_COMPLETED_CACHE_BYTES_PER_TASK
+                && !state.unpinned.is_empty())
+        {
+            state.needs_trim = true;
+        }
+        if let Some((compacted_logical, tail)) = compacted_tail {
+            if state
+                .tail_recorded_logical
+                .is_none_or(|recorded| compacted_logical >= recorded)
+            {
+                state.tail_recorded_logical = Some(compacted_logical);
+                if let Some(handle) = task.runtime_handle.as_object_mut() {
+                    if task.thread_id.as_deref() == Some(thread) {
+                        record_evicted_history_metadata(handle, thread, Some(tail));
+                    }
                 }
             }
         }
@@ -518,9 +632,13 @@ impl BackgroundCommands {
         let messages = task.runtime_handle[MESSAGES]
             .as_array_mut()
             .expect("completed transcript is indexed");
+        let base = state.base_offset;
         for &location in locations {
+            let Some(vec_index) = location.message.checked_sub(base) else {
+                continue;
+            };
             let Some(block) = messages
-                .get_mut(location.message)
+                .get_mut(vec_index)
                 .and_then(|message| message.get_mut(location.array.key()))
                 .and_then(|items| items.get_mut(location.item))
                 .and_then(|item| location.array.block_mut(item))
@@ -538,12 +656,16 @@ impl BackgroundCommands {
                 0
             };
             if delta != 0 {
-                if let Some(msg_bytes) = state.message_bytes.get_mut(location.message) {
+                if let Some(msg_bytes) = state.message_bytes.get_mut(vec_index) {
                     if delta > 0 {
                         let add = delta as usize;
                         state.total_bytes = state.total_bytes.saturating_add(add);
                         *msg_bytes = msg_bytes.saturating_add(add);
-                        state.needs_trim = true;
+                        if state.total_bytes > MAX_COMPLETED_CACHE_BYTES_PER_TASK
+                            && !state.unpinned.is_empty()
+                        {
+                            state.needs_trim = true;
+                        }
                     } else {
                         let sub = delta.unsigned_abs();
                         state.total_bytes = state.total_bytes.saturating_sub(sub);
@@ -552,10 +674,19 @@ impl BackgroundCommands {
                 }
             }
             let now_running = is_running(location, block);
-            if was_running && !now_running {
-                state.needs_trim = true;
-            }
+            let was_pinned = state.running.message_is_pinned(location.message);
             state.running.change(location, was_running, now_running);
+            let now_pinned = state.running.message_is_pinned(location.message);
+            if was_pinned && !now_pinned {
+                state.unpinned.insert(location.message);
+                if state.unpinned.len() > MAX_COMPLETED_CACHE_MESSAGES_PER_TASK
+                    || state.total_bytes > MAX_COMPLETED_CACHE_BYTES_PER_TASK
+                {
+                    state.needs_trim = true;
+                }
+            } else if !was_pinned && now_pinned {
+                state.unpinned.remove(&location.message);
+            }
         }
         self.sync(task);
     }

@@ -3307,6 +3307,12 @@ fn transcript_cache_protects_non_provider_tasks_preserves_merged_items_and_trims
     );
 
     store.evict_transcript_caches_at(Instant::now() + IDLE_CACHE_TTL + Duration::from_secs(1));
+    // Oversized snapshot eviction must also protect non-provider-backed tasks.
+    store.record_evicted_transcript_snapshot(
+        "claude-task",
+        "claude-thread",
+        Some("claude tail".into()),
+    );
     assert_eq!(
         store.get_task("claude-task").unwrap().runtime_handle["completedTranscriptMessages"]
             .as_array()
@@ -3329,26 +3335,40 @@ fn transcript_cache_protects_non_provider_tasks_preserves_merged_items_and_trims
         MAX_COMPLETED_CACHE_MESSAGES_PER_TASK + 4
     );
 
-    // 2. Merging a compacted pinned message with ID-only stubs must preserve existing full native items.
+    // 2. Merging a compacted pinned message with ID-only stubs and omitted oversized
+    //    content must preserve existing full native items and full original assistant text.
+    let full_reply = format!("HEAD-{}TAIL", "x".repeat(4000));
     let existing = json!({
         "id": "assistant-1",
         "role": "assistant",
-        "content": "Full reply",
+        "content": full_reply,
         "runtimeItems": [
             {"id": "done-cmd", "type": "block", "block": {"id": "done-cmd", "tool_output": "full output"}},
             {"id": "live-cmd", "type": "block", "block": {"id": "live-cmd", "status": "pending", "tool_output": "old"}}
         ]
     });
-    let incoming_compacted = json!({
+    let mut incoming_compacted = json!({
         "id": "assistant-1",
         "role": "assistant",
-        "content": "Full reply",
+        "content": full_reply,
+        "blocks": [
+            {"id": "live-cmd", "status": "pending", "tool_output": "updated", "render_payload": {"kind": "command_execution", "status": "inProgress"}}
+        ],
         "runtimeItems": [
-            {"id": "done-cmd"},
-            {"id": "live-cmd", "type": "block", "block": {"id": "live-cmd", "status": "pending", "tool_output": "updated"}}
+            {"id": "done-cmd", "type": "block", "block": {"id": "done-cmd", "tool_output": "stale"}},
+            {"id": "live-cmd", "type": "block", "block": {"id": "live-cmd", "status": "pending", "tool_output": "updated", "render_payload": {"kind": "command_execution", "status": "inProgress"}}}
         ]
     });
+    let compacted_tail = transcript_cache::compact_pinned_completed_message(
+        &mut incoming_compacted,
+        transcript_cache::MAX_COMPLETED_CACHE_BYTES_PER_TASK,
+    );
+    assert!(compacted_tail
+        .as_deref()
+        .is_some_and(|t| t.ends_with("TAIL")));
+    assert!(incoming_compacted.get("content").is_none());
     let merged = merge_assistant_transcript_message(&existing, incoming_compacted);
+    assert_eq!(merged["content"], full_reply);
     assert_eq!(merged["runtimeItems"][0]["type"], "block");
     assert_eq!(
         merged["runtimeItems"][0]["block"]["tool_output"],
@@ -3440,5 +3460,120 @@ fn transcript_cache_protects_non_provider_tasks_preserves_merged_items_and_trims
             .unwrap()
             .len(),
         MAX_COMPLETED_CACHE_MESSAGES_PER_TASK
+    );
+
+    // 5. Trimming unpinned messages around a pinned running command keeps
+    //    command indices aligned without rebuilding the index.
+    let mut mixed_task =
+        RuntimeTaskLink::new_pending("mixed-task".into(), "/proj".into(), "Mixed".into());
+    mixed_task.thread_id = Some("mixed-thread".into());
+    store.upsert_task(mixed_task);
+    let pinned_block = json!({
+        "id": "pinned-cmd",
+        "type": "tool",
+        "tool_name": "bash",
+        "tool_output": "start",
+        "status": "pending",
+        "render_payload": {"kind": "command_execution", "status": "inProgress"}
+    });
+    let mut mixed_msgs = vec![
+        json!({"id": "u-0", "role": "assistant", "content": "old 0", "blocks": [], "runtimeItems": []}),
+        json!({
+            "id": "p-1",
+            "role": "assistant",
+            "content": "pinned",
+            "blocks": [pinned_block.clone()],
+            "runtimeItems": [{"id": "pinned-cmd", "type": "block", "block": pinned_block}]
+        }),
+    ];
+    for i in 1..=(MAX_COMPLETED_CACHE_MESSAGES_PER_TASK + 2) {
+        mixed_msgs.push(json!({
+            "id": format!("u-{i}"),
+            "role": "assistant",
+            "content": format!("msg {i}"),
+            "blocks": [],
+            "runtimeItems": []
+        }));
+    }
+    store.record_completed_codex_output("mixed-task", 1, "mixed-thread", mixed_msgs, |_, _| {});
+    // u-0, u-1, u-2 evicted; p-1 shifted from index 1 to index 0.
+    assert_eq!(
+        store.get_task("mixed-task").unwrap().runtime_handle["completedTranscriptMessages"][0]
+            ["id"],
+        "p-1"
+    );
+    store.update_completed_codex_command("mixed-task", "pinned-cmd", |block| {
+        block.insert("tool_output".into(), json!("start+more"));
+        5
+    });
+    assert_eq!(
+        store.get_task("mixed-task").unwrap().runtime_handle["completedTranscriptMessages"][0]
+            ["blocks"][0]["tool_output"],
+        "start+more"
+    );
+
+    // 6. Evicting an older unpinned prefix must not overwrite a fresher tail
+    //    recorded by a newer compacted pinned message on the same thread.
+    let mut compacted_task = RuntimeTaskLink::new_pending(
+        "compacted-tail-task".into(),
+        "/proj".into(),
+        "CompactedTail".into(),
+    );
+    compacted_task.thread_id = Some("compacted-thread".into());
+    store.upsert_task(compacted_task);
+    store.record_completed_codex_output(
+        "compacted-tail-task",
+        1,
+        "compacted-thread",
+        vec![json!({
+            "id": "older-msg",
+            "role": "assistant",
+            "content": "older reply text",
+            "blocks": [],
+            "runtimeItems": []
+        })],
+        |_, _| {},
+    );
+    let oversized_block = json!({
+        "id": "big-cmd",
+        "type": "tool",
+        "tool_name": "bash",
+        "tool_output": "y".repeat(transcript_cache::MAX_COMPLETED_CACHE_BYTES_PER_TASK + 1024),
+        "status": "pending",
+        "render_payload": {"kind": "command_execution", "status": "inProgress"}
+    });
+    store.record_completed_codex_output(
+        "compacted-tail-task",
+        2,
+        "compacted-thread",
+        vec![json!({
+            "id": "newer-pinned",
+            "role": "assistant",
+            "content": format!("{}NEWER-COMPACTED-TAIL", "z".repeat(4000)),
+            "blocks": [oversized_block.clone()],
+            "runtimeItems": [{"id": "big-cmd", "type": "block", "block": oversized_block}]
+        })],
+        |_, _| {},
+    );
+    let task_after = store.get_task("compacted-tail-task").unwrap();
+    assert!(
+        task_after.runtime_handle["completedTranscriptAssistantTail"]
+            .as_str()
+            .is_some_and(|tail| tail.ends_with("NEWER-COMPACTED-TAIL")),
+        "expected newer compacted tail to survive older-message eviction, got {:?}",
+        task_after.runtime_handle["completedTranscriptAssistantTail"]
+    );
+    // Updating the pinned command after contiguous prefix eviction (`base_offset > 0`)
+    // must still locate the block at its logical offset.
+    store.update_completed_codex_command("compacted-tail-task", "big-cmd", |block| {
+        block.insert("tool_output".into(), json!("after-prefix-evict"));
+        0
+    });
+    assert_eq!(
+        store
+            .get_task("compacted-tail-task")
+            .unwrap()
+            .runtime_handle["completedTranscriptMessages"][0]["blocks"][0]["tool_output"],
+        "after-prefix-evict"
     );
 }

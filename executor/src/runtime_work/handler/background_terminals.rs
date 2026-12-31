@@ -3,7 +3,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
-use crate::runtime_work::events::{push_limited_tool_output, MAX_TOOL_OUTPUT_BUFFER_BYTES};
+use crate::runtime_work::events::{
+    ceil_char_boundary, push_limited_tool_output, MAX_TOOL_OUTPUT_BUFFER_BYTES,
+};
 use crate::runtime_work::store::PENDING_TERMINAL_CLEANUP;
 use crate::runtime_work::transcript::tool_update_from_notification;
 
@@ -436,13 +438,28 @@ fn append_command_output(value: &mut Value, field: &str, delta: &str) {
     value[field] = Value::String(output);
 }
 
+fn json_string_content_len(text: &str) -> usize {
+    // JSON string escaping is character-local; subtracting the 2 surrounding quotes
+    // yields the exact escaped byte count contributed by `text`.
+    crate::json_size::encoded_len(text).saturating_sub(2)
+}
+
 fn append_command_block_output(block: &mut serde_json::Map<String, Value>, delta: &str) -> isize {
     if let Some(Value::String(output)) = block.get_mut("tool_output") {
         if output.len().saturating_add(delta.len()) <= MAX_TOOL_OUTPUT_BUFFER_BYTES {
             output.push_str(delta);
-            // Escaping is character-local, so appending to an existing JSON
-            // string adds exactly the escaped content bytes of `delta`.
-            return crate::json_size::encoded_len(delta).saturating_sub(2) as isize;
+            return json_string_content_len(delta) as isize;
+        }
+        if delta.len() < MAX_TOOL_OUTPUT_BUFFER_BYTES {
+            // Once capped at MAX_TOOL_OUTPUT_BUFFER_BYTES, only the dropped prefix
+            // (<= delta.len() + 3 bytes) and `delta` change the encoded length.
+            let overflow = output.len() + delta.len() - MAX_TOOL_OUTPUT_BUFFER_BYTES;
+            let boundary = ceil_char_boundary(output, overflow);
+            let removed = json_string_content_len(&output[..boundary]) as isize;
+            let added = json_string_content_len(delta) as isize;
+            output.drain(..boundary);
+            output.push_str(delta);
+            return added.saturating_sub(removed);
         }
         let before = crate::json_size::encoded_len(output.as_str()) as isize;
         push_limited_tool_output(output, delta);
@@ -585,5 +602,29 @@ mod tests {
             tracked as usize,
             crate::json_size::encoded_len(&block["tool_output"])
         );
+        // Steady-state small appends at the 512 KiB cap crossing multi-byte UTF-8
+        // and escaped characters must keep exact encoded length without full re-encoding.
+        let mut steady_block = serde_json::Map::new();
+        let mut steady_tracked = append_command_block_output(
+            &mut steady_block,
+            &format!(
+                "中文\"\\\n{}",
+                "a".repeat(MAX_TOOL_OUTPUT_BUFFER_BYTES - 12)
+            ),
+        );
+        assert_eq!(
+            steady_tracked as usize,
+            crate::json_size::encoded_len(&steady_block["tool_output"])
+        );
+        for chunk in ["\"escape\n", "边界测试\\t", "\u{0007}end"] {
+            steady_tracked += append_command_block_output(&mut steady_block, chunk);
+            assert!(
+                steady_block["tool_output"].as_str().unwrap().len() <= MAX_TOOL_OUTPUT_BUFFER_BYTES
+            );
+            assert_eq!(
+                steady_tracked as usize,
+                crate::json_size::encoded_len(&steady_block["tool_output"])
+            );
+        }
     }
 }

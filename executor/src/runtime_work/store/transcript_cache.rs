@@ -13,8 +13,8 @@ use super::{background_commands::BackgroundCommands, RuntimeTaskLink};
 use crate::{
     json_size::{encoded_len, encoded_len_within},
     runtime_work::runtime_handle_messages::{
-        extract_assistant_tail_from_messages, truncate_tail_chars,
-        COMPLETED_TRANSCRIPT_ASSISTANT_TAIL, PROVIDER_HISTORY_THREAD_ID,
+        extract_assistant_tail_from_messages, COMPLETED_TRANSCRIPT_ASSISTANT_TAIL,
+        PROVIDER_HISTORY_THREAD_ID,
     },
 };
 
@@ -127,6 +127,18 @@ fn record_evicted_history_metadata_with_mode(
     }
 }
 
+pub(in crate::runtime_work) fn preserve_evicted_messages_metadata_if_absent(
+    handle: &mut Map<String, Value>,
+    thread_id: &str,
+    evicted: &[Value],
+) {
+    if evicted.is_empty() {
+        return;
+    }
+    let tail = extract_assistant_tail_from_messages(evicted);
+    record_evicted_history_metadata_if_absent(handle, thread_id, tail);
+}
+
 pub(in crate::runtime_work) fn preserve_evicted_messages_metadata(
     handle: &mut Map<String, Value>,
     thread_id: &str,
@@ -203,14 +215,21 @@ pub(in crate::runtime_work) fn compact_pinned_completed_message(
         items.retain(|item| !item.is_null());
     }
     if object.get("role").and_then(Value::as_str) == Some("assistant") {
-        if let Some(content) = object.get("content").and_then(Value::as_str) {
-            if content.chars().nth(ASSISTANT_TAIL_WINDOW_CHARS).is_some() {
-                let truncated = truncate_tail_chars(content, ASSISTANT_TAIL_WINDOW_CHARS);
-                object.insert("content".to_owned(), Value::String(truncated));
+        // Remove oversized text fields instead of replacing them with a truncated
+        // suffix: the tail is already captured in `completedTranscriptAssistantTail`,
+        // and omitting the field ensures merging with native history preserves
+        // the full original reply rather than overwriting it.
+        for field in ["content", "text"] {
+            if object
+                .get(field)
+                .and_then(Value::as_str)
+                .is_some_and(|text| text.chars().nth(ASSISTANT_TAIL_WINDOW_CHARS).is_some())
+            {
+                object.remove(field);
             }
         }
     }
-    if encoded_len(object) > max_bytes {
+    if encoded_len_within(object, max_bytes).is_none() {
         object.remove("fileChanges");
     }
     tail

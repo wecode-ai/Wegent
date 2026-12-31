@@ -6447,7 +6447,9 @@ impl RuntimeWorkStore {
             return;
         };
         if let Some(task) = index.tasks.transcript_mut(local_task_id) {
-            if task.thread_id.as_deref() == Some(thread_id) {
+            if task.thread_id.as_deref() == Some(thread_id)
+                && transcript_cache::task_can_evict_transcript_cache(task)
+            {
                 if !task.runtime_handle.is_object() {
                     task.runtime_handle = Value::Object(serde_json::Map::new());
                 }

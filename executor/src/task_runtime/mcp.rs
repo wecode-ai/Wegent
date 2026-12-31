@@ -2384,12 +2384,34 @@ struct BackendToolContext<'a> {
     comment_origin: Option<&'a Value>,
 }
 
+fn shared_mcp_backend_http_client() -> Result<reqwest::Client, String> {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    static INIT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    if let Some(client) = CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let _guard = INIT_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(client) = CLIENT.get() {
+        return Ok(client.clone());
+    }
+    // Preserve system/enterprise proxy configuration so presigned object-storage
+    // downloads and corporate-proxied endpoints continue working.
+    let client = reqwest::Client::builder()
+        .use_rustls_tls()
+        .build()
+        .map_err(|error| format!("failed to configure the MCP HTTP client: {error}"))?;
+    let _ = CLIENT.set(client.clone());
+    Ok(client)
+}
+
 async fn call_backend_tool(
     context: &BackendToolContext<'_>,
     name: &str,
     arguments: &Value,
 ) -> Result<Value, String> {
-    let client = crate::agents::backend_url::backend_http_client()?;
+    let client = shared_mcp_backend_http_client()?;
     let base = crate::agents::runtime_capabilities::api_url(context.backend_url, "/api/v1")?;
     let project_id = context.project_id;
     let grant = context.grant;
