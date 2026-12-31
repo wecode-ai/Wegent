@@ -3,6 +3,7 @@ import type {
   ProjectChatMessage,
   ProjectChatMention,
 } from '@wegent/chat-core/project-chat'
+import { withRequestDeadline } from '@wegent/chat-core/request-cache'
 
 type Agent = { id: string; name: string }
 
@@ -48,7 +49,7 @@ export function projectReplyTarget(root: ProjectChatMessage, latest?: ProjectCha
 type CommentRefresh<Task> = {
   projectId: string | number
   taskId: string
-  getTask?: (taskId: string) => Promise<Task>
+  getTask?: (taskId: string, signal: AbortSignal) => Promise<Task>
   onTaskUpdated?: (task: Task) => void
 }
 
@@ -73,7 +74,7 @@ export async function refreshTaskAfterComment<Task>(input: CommentRefresh<Task>)
   const request: PendingRefresh = {}
   requests.set(key, request)
   try {
-    const updated = await getTask(taskId)
+    const updated = await withRequestDeadline(signal => getTask(taskId, signal))
     if (!request.next) onTaskUpdated(updated)
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') return

@@ -665,8 +665,8 @@ export function createWebSharedWorkspaceApi(
           ),
         }
       },
-      get(issueId) {
-        return client.get(`/v1/loop-items/${encoded(issueId)}`)
+      get(issueId, signal) {
+        return client.get(`/v1/loop-items/${encoded(issueId)}`, { signal })
       },
       create(projectId, input) {
         return client.post('/v1/loop-items', {

@@ -68,7 +68,7 @@ export interface CommentExecutionServices<Task extends CommentExecutionTask> {
   deliveryApi?: {
     bindTask(taskId: string, address: RuntimeTaskAddress, title: string): Promise<void>
     unbindTask(taskId: string, address: RuntimeTaskAddress): Promise<void>
-    getLoopItem(taskId: string): Promise<Task>
+    getLoopItem(taskId: string, signal?: AbortSignal): Promise<Task>
   }
   chatStream?: {
     subscribe(handlers: ChatStreamHandlers): (() => void) | Promise<() => void>

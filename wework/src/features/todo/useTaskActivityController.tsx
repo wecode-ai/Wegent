@@ -71,6 +71,7 @@ import {
 } from '@/features/workbench/runtimeTaskLifecycle'
 
 import {
+  commentDeliveryFor,
   selectActivityRerunModel,
   isCommentOnly,
   refreshTaskAfterComment,
@@ -191,7 +192,7 @@ export function useTaskActivityController({
   )
   const taskAiServices = useMemo(
     () => ({
-      deliveryApi: projectDeliveryApi,
+      deliveryApi: projectDeliveryApi && commentDeliveryFor(projectDeliveryApi),
       chatStream: services.chatStream,
     }),
     [projectDeliveryApi, services.chatStream]
@@ -1250,7 +1251,7 @@ export function useTaskActivityController({
         void refreshTaskAfterComment({
           projectId: project.id,
           taskId: task.id,
-          getTask: projectDeliveryApi?.getLoopItem,
+          getTask: taskAiServices.deliveryApi?.getLoopItem,
           onTaskUpdated: updated => {
             if (isCurrent()) updateActivityTask(updated)
           },
