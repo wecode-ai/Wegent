@@ -708,8 +708,10 @@ async fn create_runtime_task(
     #[inject(socketio_redis)] socketio_redis: &Option<RedisService>,
     #[auth] user: ReadOnlyRuntimeAccount,
     #[header("x-wework-control-task")] control: Option<&str>,
+    #[header("x-request-id")] request_id: Option<crate::http_compat::LogRequestId<'_>>,
     body: Value,
 ) -> Result<Value, FastApiError> {
+    let started = std::time::Instant::now();
     wegent_runtime_work::require_personal_control(
         &state.auth,
         user.id,
@@ -745,14 +747,15 @@ async fn create_runtime_task(
     } else {
         "runtime.tasks.create"
     };
-    let result = wegent_runtime_work::call_owned_runtime(
-        &crate::runtime_work::request_services(
-            &state.mysql,
-            state.redis.as_ref(),
-            &state.auth,
-            socketio_rpc,
-            socketio_redis.as_ref(),
-        ),
+    let services = crate::runtime_work::request_services(
+        &state.mysql,
+        state.redis.as_ref(),
+        &state.auth,
+        socketio_rpc,
+        socketio_redis.as_ref(),
+    );
+    let rpc = wegent_runtime_work::call_owned_runtime(
+        &services,
         i64::from(user.id),
         device,
         method,
@@ -760,6 +763,12 @@ async fn create_runtime_task(
         600,
         false,
         None,
+    );
+    let result = wegent_runtime_work::observe_create_rpc(
+        started,
+        request_id.and_then(|id| id.0),
+        method,
+        rpc,
     )
     .await
     .map_err(|e| match e {
