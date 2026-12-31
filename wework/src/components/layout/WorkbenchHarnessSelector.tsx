@@ -2,6 +2,7 @@ import { memo, useCallback, useState, type ReactNode } from 'react'
 import { composerContextAction, controlOption } from '@wegent/collaboration/controls/recipes'
 import { Tooltip } from '@wegent/collaboration/controls/Tooltip'
 import { useElementWidth } from '@wegent/collaboration/dom-events'
+import { useIsDesktop } from '@/hooks/useIsDesktop'
 import { ParallelTaskOptions, WorkbenchParallelList } from './WorkbenchParallelTasks'
 import type { ParallelTasks } from './useWorkbenchParallelModels'
 import { ModelOptionWindow } from './ModelOptionWindow'
@@ -120,6 +121,7 @@ function WorkbenchToolPicker(props: PickerProps & { closeParent: () => void }) {
   const [page, setPage] = useState<'tools' | 'models' | 'add'>('tools')
   const [width, measure] = useElementWidth<HTMLDivElement>(!mobile)
   const narrow = mobile || (width > 0 && width < 480)
+  const desktop = useIsDesktop()
   const reportOpen = useCallback(
     (node: HTMLDivElement | null) => {
       if (!node) return
@@ -209,7 +211,7 @@ function WorkbenchToolPicker(props: PickerProps & { closeParent: () => void }) {
                   ownershipKey={props.ownershipKey}
                   tools={tools}
                   selectedToolId={edit?.toolId ?? selectedToolId}
-                  mobile={Boolean(mobile)}
+                  mobile={mobile || !desktop}
                   onChoose={choose}
                   enterParallel={props.enterParallel}
                 />
@@ -235,6 +237,7 @@ function WorkbenchToolPicker(props: PickerProps & { closeParent: () => void }) {
               >
                 {narrow && (
                   <Button
+                    autoFocus
                     variant="unstyled"
                     type="button"
                     className={`${controlOption} shrink-0`}

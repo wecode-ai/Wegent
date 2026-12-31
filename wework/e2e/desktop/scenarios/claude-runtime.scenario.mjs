@@ -334,8 +334,8 @@ async function createRemoteProject(control, workspacePath, timeoutMs, captureScr
 }
 
 const TASK_MODEL_BUTTON = `${ACTIVE_WORKSPACE_WORKBENCH_SELECTOR} ${TASK_PICKER}`
-const TASK_TOOL_LIST =
-  '[data-testid="model-selector-menu"] [data-testid="workbench-harness-selector"]'
+const TASK_MODEL_MENU = '[data-testid="model-selector-menu"]'
+const TASK_TOOL_LIST = `${TASK_MODEL_MENU} [data-testid="workbench-harness-selector"]`
 const CLAUDE_TOOL = '[data-testid="workbench-harness-option-claude_code"]'
 const CODEX_TOOL = '[data-testid="workbench-harness-option-codex"]'
 
@@ -357,7 +357,7 @@ async function switchToClaude(control, timeoutMs) {
     const metrics = JSON.parse(
       await control.command(
         'getElementMetrics',
-        '[data-testid="model-selector-menu"], [data-testid="workbench-agent-tabs"]'
+        `${TASK_MODEL_MENU}, [data-testid="workbench-agent-tabs"]`
       )
     )
     assert.equal(metrics.length, 2)
@@ -368,16 +368,18 @@ async function switchToClaude(control, timeoutMs) {
       height,
     }))
   }
-  // The opening animation scales the panel, so measure once the scale reaches one.
-  const originalBounds = await waitFor(
+  // Flex rows can have fractional heights while clientHeight is rounded. Read the animated scale directly.
+  await waitFor(
     async () => {
-      const bounds = await pickerBounds()
-      const list = bounds[1]
-      return Math.abs(list.height - list.clientHeight) < 0.01 && bounds
+      const transform = await control.command('getComputedStyleValue', TASK_MODEL_MENU, {
+        value: 'transform',
+      })
+      return transform === 'none' || transform === 'matrix(1, 0, 0, 1, 0, 0)'
     },
     'The executor list did not settle after opening the model picker',
     timeoutMs
   )
+  const originalBounds = await pickerBounds()
   await control.command('clickWhenEnabled', CLAUDE_TOOL, { timeoutMs })
   await control.command('waitFor', `${CLAUDE_TOOL}[aria-pressed="true"]`, {
     visible: true,
@@ -386,6 +388,7 @@ async function switchToClaude(control, timeoutMs) {
   const currentBounds = await pickerBounds()
   for (const [i, bounds] of currentBounds.entries()) {
     assert.equal(bounds.clientHeight, originalBounds[i].clientHeight)
+    assert.equal(bounds.height, originalBounds[i].height)
     assert.ok(
       Math.abs(bounds.top - originalBounds[i].top) < 1 &&
         Math.abs(bounds.left - originalBounds[i].left) < 1,

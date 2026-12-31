@@ -52,6 +52,7 @@ import {
   initializeFixtureAssistant,
   prepareStandInOnboardingFixture,
 } from '../modules/stand-in-onboarding-fixture.mjs'
+import { configureAssistantModel } from '../modules/stand-in-profile-navigation.mjs'
 import {
   openStoryPrimary,
   STORY_CHAT,
@@ -1098,7 +1099,11 @@ export function createDesktopScenario({
       await initializeFixtureAssistant(cloud.backendUrl, cloud.authToken, deviceId)
       await prepareStandInOnboardingFixture(control, cloud, uiTimeoutMs)
       await openStoryPrimary(control)
-      await selectModel(control, STORY_CHAT, model)
+      await configureAssistantModel(control, {
+        chat: STORY_CHAT,
+        key: [model.runtime, model.provider, model.model_id],
+        timeoutMs: uiTimeoutMs,
+      })
       const assistantReply = `ANTIGRAVITY_ASSISTANT_${nonce}`
       await send(
         control,
@@ -1117,6 +1122,7 @@ export function createDesktopScenario({
       })
       const assistantHandle = readHandle(assistantTask.taskId)
       assert.equal(assistantHandle?.providerInstanceId, PROVIDER)
+      assert.equal(assistantHandle.executorSession.modelId, model.model_id)
       assert.ok(assistantHandle?.executorSession?.sessionId)
       await capture('antigravity-04-assistant.png')
 

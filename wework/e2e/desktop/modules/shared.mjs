@@ -1595,6 +1595,20 @@ async function ensureModelOptionVisible(
     }
     await new Promise(resolvePromise => setTimeout(resolvePromise, 150))
     menu = JSON.parse(await control.command('snapshot', 'body'))
+    // A single-column picker shows tools first. Open the current tool without changing providers.
+    if (
+      menu.testIds.includes('workbench-agent-tabs') &&
+      !menu.testIds.includes('workbench-agent-models')
+    ) {
+      const ready = { visible: true, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+      await control.command(
+        'clickWhenEnabled',
+        '[data-testid="model-selector-menu"] [data-testid="workbench-agent-tabs"] [aria-pressed="true"]',
+        ready
+      )
+      await control.command('waitFor', '[data-testid="workbench-agent-models"]', ready)
+      menu = JSON.parse(await control.command('snapshot', 'body'))
+    }
     if (await hasExpectedModelOption(control, menu, targetOptionIds, expectedProviderId))
       return menu
     if (await revealGroupedModelOption(control, targetOptionIds, expectedProviderId)) {

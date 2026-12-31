@@ -24,7 +24,7 @@ const TIMEOUT_MS = 25_000
 const marker = (location, name) => `WEWORK_CLAUDE_SEQUENCE_${location}_${name}`
 
 export async function createDesktopScenario(context) {
-  const { workspacePath } = context
+  const { workspacePath, uiTimeoutMs } = context
   const mixed = CLOUD_ONLY ? null : mixedRuntimeTasks(context)
   const claudeBinary = process.env.CLAUDE_BINARY_PATH || CLAUDE_BINARY
   await access(claudeBinary, constants.X_OK)
@@ -90,11 +90,11 @@ export async function createDesktopScenario(context) {
       value: JSON.stringify({ claude_code: claudeBinary }),
     })
     await control.command('clickWhenEnabled', '[data-testid="new-chat-button"]')
-    await chooseTaskHarness(control, ACTIVE_WORKBENCH_SELECTOR, 'claude_code', TIMEOUT_MS)
+    await chooseTaskHarness(control, ACTIVE_WORKBENCH_SELECTOR, 'claude_code', uiTimeoutMs)
     await control.command(
       'clickDescendantInElementWithText',
       '[data-testid^="workbench-harness-model-option-claude_code-"]',
-      { text: 'Desktop E2E DeepSeek Pro Vision Main', target: 'span', timeoutMs: TIMEOUT_MS }
+      { text: 'Desktop E2E DeepSeek Pro Vision Main', target: 'span', timeoutMs: uiTimeoutMs }
     )
     return verifyEditableQueue(location, state, {
       async start() {

@@ -183,9 +183,16 @@ test.each(['open', 'closed'])(
 
 test('promoting a secondary swaps rows and restoring that primary never widens draft permissions', async () => {
   const codex: UnifiedModel = { name: 'gpt-5.5', type: 'runtime', runtime: { family: 'codex' } }
+  const alternate = { ...codex, name: 'gpt-5.6' }
+  const claude: UnifiedModel = {
+    name: 'claude-sonnet',
+    type: 'runtime',
+    runtime: { family: 'claude_code' },
+  }
   const other = providerModel('restricted', 'shared', 'Restricted')
   other.config = { ...other.config, supportedPermissionModes: ['workspace-write', 'full-access'] }
-  const tools = conversationExecutionTools([codex, other], [], true)
+  const models = [codex, alternate, claude, other]
+  const tools = conversationExecutionTools(models, [], true)
   const first = taskTarget(tools.get('codex')!, codex)
   const second = taskTarget(tools.get(providerExecutionToolId('restricted'))!, other)
   const submit = vi.fn()
@@ -198,7 +205,7 @@ test('promoting a secondary swaps rows and restoring that primary never widens d
       collaborationMode: 'plan',
     } as ModelOptions,
   })
-  const api = { listModels: async () => ({ data: [codex, other] }) }
+  const api = { listModels: async () => ({ data: models }) }
   const { result } = renderHook(() => {
     const chat = useWorkbenchModels({ api, locked: false, persistSelection: false })
     const setChat = (next: ReturnType<typeof draft>) =>
@@ -208,7 +215,8 @@ test('promoting a secondary swaps rows and restoring that primary never widens d
       tools,
       scopeKey: 'swap',
       ownershipKey: 'swap-test',
-      selectedToolId: chat.selectedModel === codex ? first.toolId : second.toolId,
+      selectedToolId:
+        chat.selectedModel?.runtime?.family === 'codex' ? first.toolId : second.toolId,
       projectChat: chat,
       submit,
       setError: error,
@@ -219,27 +227,44 @@ test('promoting a secondary swaps rows and restoring that primary never widens d
   await waitFor(() => expect(result.current.chat.isCatalogReady).toBe(true))
   act(() => result.current.setChat(draft(codex, 'read-only')))
   act(() => result.current.tasks!.onEnter())
+  act(() => result.current.tasks!.setItem(1, taskTarget(tools.get('claude_code')!, claude)))
+  for (const mode of ['read-only', 'workspace-write']) {
+    act(() => result.current.setChat(draft(codex, mode)))
+    expect(await result.current.submit('draft')).toBe(false)
+    expect(error).toHaveBeenLastCalledWith(expect.stringContaining('Claude Code'))
+  }
+  act(() => result.current.setChat(draft(codex, 'read-only')))
   act(() => result.current.tasks!.setItem(1, second))
   expect(await result.current.submit('draft')).toBe(false)
   expect(error).toHaveBeenCalledWith(expect.stringContaining('Restricted'))
+  act(() => result.current.chat.setSelectedModel(alternate))
   // A refreshed catalog can return a new object with the same model identity.
   act(() => result.current.chat.setSelectedModel({ ...other }))
   expect(result.current.chat).toMatchObject(draft(other, 'read-only'))
   expect(await result.current.submit('draft')).toBe(false)
   act(() => result.current.chat.setSelectedModelOption('permissionMode', 'workspace-write'))
-  expect(result.current.tasks!.items).toEqual([second, first])
+  const swapped = [second, taskTarget(tools.get('codex')!, alternate)]
+  expect(result.current.tasks!.items).toEqual(swapped)
   act(() => result.current.tasks!.exit())
   act(() => result.current.setChat(draft(codex, 'read-only')))
   act(() => result.current.tasks!.onEnter())
   expect(result.current.chat).toMatchObject(draft(codex, 'read-only'))
-  expect(result.current.tasks!.items).toEqual([second, first])
+  expect(result.current.tasks!.items).toEqual(swapped)
   expect(await result.current.submit('draft')).toBe(false)
   expect(submit).not.toHaveBeenCalled()
   act(() => result.current.tasks!.exit())
   act(() => result.current.setChat(draft(codex, 'workspace-write')))
   act(() => result.current.tasks!.onEnter())
   expect(result.current.chat).toMatchObject(draft(other, 'workspace-write'))
-  expect(result.current.tasks!.items).toEqual([second, first])
+  expect(result.current.tasks!.items).toEqual(swapped)
+  await result.current.submit('draft')
+  expect(submit).toHaveBeenCalledWith('draft', {
+    parallelModels: [
+      expect.objectContaining({
+        selection: expect.objectContaining({ modelName: alternate.name }),
+      }),
+    ],
+  })
 })
 
 test('a recalled task keeps its provider when a different instance has the same model name', async () => {

@@ -347,7 +347,7 @@ bash executor/scripts/dev-cloud-device.sh stop     # 停止
 
 选择本机作为执行设备，打开输入框右下角的模型选择器，点执行器列表底部的 **添加执行器**。可用操作取决于本机的安装和登录状态。
 
-- 已安装 OpenCode 时，点 **连接 OpenCode**。添加其他 ACP 工具时，填写实例名称、可执行文件和所需参数。连接成功且读到可用模型后，Wework 会自动选中该执行器，并保留输入框中的草稿。
+- 已安装 OpenCode 时，点 **连接 OpenCode**。接入其他 ACP 工具时，点 **添加 ACP 工具**，填写实例名称、可执行文件和所需参数。两种方式都需要在表单底部点 **连接并使用**。连接成功且读到可用模型后，Wework 会自动选中该执行器，并保留输入框中的草稿。
 - 使用 Antigravity 时，点 **登录 Antigravity** 或 **Antigravity · App Key**，在[编码工具设置](./settings.md#local-coding-harnesses)完成配置。如果未检测到 Claude Code，点 **查看 Claude Code 安装指南** 打开官方说明。完成配置后，回到输入框选择执行器。
 
 ### 在协作任务中选择执行工具

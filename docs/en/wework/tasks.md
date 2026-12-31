@@ -341,7 +341,7 @@ On desktop, choose **Tasks → New task** or open a conversation. Click the mode
 
 Choose this computer as the execution device. Open the model picker at the bottom right of the composer and click **Add execution tool** at the bottom of the tool list. Available actions depend on which tools are installed and signed in.
 
-- If OpenCode is installed, click **Connect OpenCode**. To add another ACP tool, enter the instance name, executable, and required arguments. Once Wework connects and finds an available model, it selects the tool and keeps your draft.
+- If OpenCode is installed, click **Connect OpenCode**. For another ACP tool, click **Add ACP tool** and enter the instance name, executable, and required arguments. In either form, click **Connect and use** at the bottom. Once Wework connects and finds an available model, it selects the tool and keeps your draft.
 - For Antigravity, choose **Sign in to Antigravity** or **Antigravity · App Key** and finish setup in [Coding tools settings](./settings.md#local-coding-harnesses). If Wework cannot find Claude Code, click **View Claude Code installation guide** for the official instructions. Return to the composer to choose the tool after setup.
 
 ### Choose a tool for a collaboration task

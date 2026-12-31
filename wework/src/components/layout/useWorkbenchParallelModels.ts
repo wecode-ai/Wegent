@@ -2,7 +2,6 @@ import { useCallback, useMemo, useState } from 'react'
 import {
   RUNTIME_COMMAND_APPROVAL_OPTION,
   RUNTIME_PERMISSION_MODE_OPTION,
-  restrictedRuntimePermissionModes,
   runtimeCommandApprovalMode,
   runtimePermissionMode,
   supportedRuntimeCommandApprovals,
@@ -15,6 +14,7 @@ import {
 } from '@/features/workbench/runtimeModelSelection'
 import { toSelectionConfig } from '@/features/workbench/workbenchModelSelection'
 import { useTranslation } from '@/hooks/useTranslation'
+import { getRuntimeProvider } from '@/providers'
 import type { ModelOptions, UnifiedModel } from '@/types/api'
 import type { RuntimePaneSendOptions } from './workbenchPaneSessionTypes'
 import {
@@ -32,6 +32,7 @@ interface ParallelDraft {
   scope: string
   items: readonly TaskTarget[]
   missingPrimary?: boolean
+  primaryChanged?: boolean
 }
 
 export interface ParallelTasks {
@@ -59,7 +60,8 @@ function launchOptions(
 ): ModelOptions | undefined {
   const permission =
     chat.permissionControls?.value ?? runtimePermissionMode(chat.selectedModelOptions)
-  if (restrictedRuntimePermissionModes(model)?.includes(permission) === false) return
+  const { modelPolicy } = getRuntimeProvider(inferRuntimeName(model))
+  if (!modelPolicy.supportsPermissionMode(model, permission)) return
   const approvals = supportedRuntimeCommandApprovals(model)
   const requested =
     chat.permissionControls?.commandApproval ??
@@ -118,14 +120,10 @@ export function useWorkbenchParallelModels({
   const primary = enabled && selectedToolId ? tools.get(selectedToolId) : undefined
   const selectedModel = projectChat.selectedModel
 
-  // List edits are already saved. Settings can independently change the first row.
-  const rememberPrimaryChange = useCallback(
-    (items: readonly TaskTarget[]) => {
-      if (active && items.length > 1 && !sameTarget(active.items[0], items[0]))
-        rememberTaskTargets(storageKey, items)
-    },
-    [active, storageKey]
-  )
+  const rememberPrimaryChange = useCallback(() => {
+    if (active?.primaryChanged && active.items.length > 1)
+      rememberTaskTargets(storageKey, active.items)
+  }, [active, storageKey])
 
   const tasks = useMemo<ParallelTasks | undefined>(() => {
     if (!primary || !selectedModel) return
@@ -158,11 +156,7 @@ export function useWorkbenchParallelModels({
     return {
       count: items.length - 1,
       onEnter() {
-        if (active) {
-          if (!sameTarget(active.items[0], main) || Boolean(active.missingPrimary) !== needsPrimary)
-            update(items)
-          return
-        }
+        if (active) return
         const saved = readTaskTargets(storageKey)
         if (!saved) return setDraft({ scope, items })
         const model = resolveTarget(tools, saved[0])
@@ -191,7 +185,7 @@ export function useWorkbenchParallelModels({
         if (index > 0) update(items.filter((_, i) => i !== index))
       },
       exit() {
-        rememberPrimaryChange(items)
+        rememberPrimaryChange()
         setDraft(undefined)
       },
     }
@@ -208,6 +202,16 @@ export function useWorkbenchParallelModels({
     setError,
     t,
   ])
+
+  // Each primary edit must start from the last exchange, including edits made outside the list.
+  if (
+    active &&
+    tasks &&
+    !tasks.needsPrimary &&
+    (active.missingPrimary || !sameTarget(active.items[0], tasks.items[0]))
+  ) {
+    setDraft({ scope, items: tasks.items, primaryChanged: true })
+  }
 
   const submitSelected = async (value?: string, options?: ChatSubmitOptions) => {
     const items = tasks?.items
@@ -236,7 +240,7 @@ export function useWorkbenchParallelModels({
         selection: toSelectionConfig(model, launch),
       })
     }
-    rememberPrimaryChange(items)
+    rememberPrimaryChange()
     const accepted = await submit(value, { ...options, parallelModels })
     if (accepted) setDraft(current => (current === active ? undefined : current))
     return accepted
