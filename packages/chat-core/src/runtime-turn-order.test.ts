@@ -1,3 +1,4 @@
+import { findTurnItem, replaceTurnItem, turnBlockIndexes } from './runtime-turn-item-index'
 import { describe, expect, it } from "vitest";
 import type { RuntimeConversationTurn } from "./runtime-conversation";
 import { getLatestRuntimeLiveActivityFromTurns } from "./runtime-thinking";
@@ -513,6 +514,27 @@ describe("native positions mixed with streamed turns", () => {
     expect(reads).toBe(0)
     expect(failed[0].items.at(-1)).toMatchObject({ block: { status: 'error' } })
     expect(updated[0].items.at(-1)).toMatchObject({ block: { status: 'streaming' } })
+  })
+
+  it('keeps duplicate block positions across deltas but isolates rewritten branches', () => {
+    const block = {
+      id: 'shared', type: 'block' as const,
+      block: { type: 'text' as const, id: 'shared', subtaskId: 't', content: 'a', status: 'streaming' as const, createdAt: 1 },
+    }
+    let reads = 0
+    const other = { ...block, get id() { reads++; return 'other' } }
+    const text = { ...older.items[0], id: 'shared' }
+    const items = [text, block, other, block]
+    expect(turnBlockIndexes(items, 'shared')).toEqual([1, 3])
+    reads = 0
+    const next = replaceTurnItem(items, 1, { ...block, block: { ...block.block, content: 'ab' } })
+    expect(findTurnItem(next, 'shared')).toBe(0)
+    expect(findTurnItem(next, 'shared', true)).toBe(1)
+    expect(turnBlockIndexes(next, 'shared')).toEqual([1, 3])
+    expect(reads).toBe(0)
+    expect(turnBlockIndexes(replaceTurnItem(next, 1, text), 'shared')).toEqual([3])
+    expect(turnBlockIndexes(replaceTurnItem(next, 3, other), 'shared')).toEqual([1])
+    expect(turnBlockIndexes(items, 'shared')).toEqual([1, 3])
   })
 
   it('settles and updates sparse blocks including duplicate IDs without reading unrelated rows', () => {
