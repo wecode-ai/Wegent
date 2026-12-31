@@ -886,7 +886,16 @@ pub(super) fn validate_package_identity(
         if !source.is_file() {
             continue;
         }
-        let value: Value = serde_json::from_slice(&fs::read(source)?)?;
+        let value: Value = serde_json::from_slice(&fs::read(source)?).map_err(|source| {
+            CapabilitySyncError::MetadataJson {
+                document: if manifest == CODEX_PLUGIN_MANIFEST_PATH {
+                    "Codex plugin manifest"
+                } else {
+                    "Claude plugin manifest"
+                },
+                source,
+            }
+        })?;
         let matches = value["name"].as_str().is_some_and(|name| {
             name == spec.name
                 || (spec.marketplace == PERSONAL_SHARED_PLUGIN_MARKETPLACE
