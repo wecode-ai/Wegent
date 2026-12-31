@@ -336,6 +336,30 @@ function BinaryPreview({ state }: { state: PreviewState }) {
   )
 }
 
+function FileTextPreview({ state }: { state: PreviewState }) {
+  const [text, setText] = useState<string>()
+  useEffect(() => {
+    const controller = new AbortController()
+    void fetch(state.url, { signal: controller.signal })
+      .then(response => {
+        if (!response.ok) throw new Error(`文件读取失败 (${response.status})`)
+        return readSourcePreview(response)
+      })
+      .then(result => {
+        if (!controller.signal.aborted) setText(result.text)
+      })
+      .catch(error => {
+        if (!controller.signal.aborted) reportError(error)
+      })
+    return () => controller.abort()
+  }, [state.url])
+  return text === undefined ? (
+    <p className="empty">正在加载文件…</p>
+  ) : (
+    <BoundedPreview state={{ ...state, text }} />
+  )
+}
+
 function Preview({ state }: { state: PreviewState }) {
   const resources = useMemo(
     () => createPreviewResourceBridge(bridgeToken, post, window),
@@ -394,11 +418,20 @@ function App() {
     post({ type: 'ready' })
     return () => window.removeEventListener('wework-preview', update)
   }, [])
-  return state ? (
+  if (!state) return null
+  return state.kind === 'text' && state.text === undefined ? (
+    <FileTextPreview key={state.url} state={state} />
+  ) : (
+    <BoundedPreview state={state} />
+  )
+}
+
+function BoundedPreview({ state }: { state: PreviewState }) {
+  return (
     <PreviewBoundary key={`${state.url}:${state.mode}`}>
       <Preview state={state} />
     </PreviewBoundary>
-  ) : null
+  )
 }
 
 document.addEventListener(

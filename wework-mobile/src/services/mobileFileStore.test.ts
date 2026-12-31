@@ -513,19 +513,20 @@ describe('MobileFileStore', () => {
       truncated: true,
     })
     api.readWorkspaceFileChunk
-      .mockResolvedValueOnce(chunk('abc', 0, 6, false))
-      .mockResolvedValueOnce(chunk('def', 3, 6))
+      .mockResolvedValueOnce(chunk('ab\xd6', 0, 6, false))
+      .mockResolvedValueOnce(chunk('\xd0\xce\xc4', 3, 6))
     const preview = await load(store, workspace(), options())
     const complete = await load(store, workspace(), { ...options(), complete: true })
-    expect(preview).toMatchObject({ text: 'abcdef', size: 6 })
+    expect(preview).toMatchObject({ kind: 'text', size: 6, uri: complete.uri })
+    expect(preview.text).toBeUndefined()
     expect(complete).toMatchObject({ size: 6, kind: 'text' })
     expect(complete.text).toBeUndefined()
-    expect(new TextDecoder().decode(native.files.get(complete.uri))).toBe('abcdef')
+    expect(native.files.get(complete.uri)).toEqual(new Uint8Array([97, 98, 0xd6, 0xd0, 0xce, 0xc4]))
     expect(native.text).not.toHaveBeenCalled()
-    expect(native.reads).toEqual([6])
+    expect(native.reads).toEqual([])
     expect(await load(store, workspace(), options())).toMatchObject({
       uri: preview.uri,
-      text: 'abcdef',
+      kind: 'text',
     })
     expect(await load(store, workspace(), { ...options(), complete: true })).toMatchObject({
       uri: complete.uri,
@@ -1164,7 +1165,7 @@ describe('MobileFileStore', () => {
     api.readWorkspaceFileChunk.mockResolvedValue(chunk('complete'))
     const first = await load(store, workspace('/repo/first.md'), options())
     await load(store, workspace('/repo/second.md'), options())
-    expect(first.text).toBe('complete')
+    expect(new TextDecoder().decode(native.files.get(first.uri))).toBe('complete')
     expect(native.files.has(first.uri)).toBe(true)
     expect(native.files.size).toBe(2)
   })

@@ -617,7 +617,8 @@ export class MobileFileStore {
       mobileFileName(request),
       request.path,
       mimeTypeForFileName(request.path),
-      options.complete
+      // Decode chunked text in the WebView, where GB18030 is available.
+      options.complete || kind === 'text'
     )
     return {
       document: { ...loaded, lineStart: request.lineStart, lineEnd: request.lineEnd },
@@ -629,14 +630,14 @@ export class MobileFileStore {
     name: string,
     path: string,
     mimeType: string,
-    complete = false
+    metadataOnly = false
   ): Promise<LoadedMobileFile> {
     let kind = workspaceFilePreviewKind(name, mimeType)
     // Attachments preserve PC's spreadsheet presentation for CSV and TSV.
     if (path === name && /\.(csv|tsv)$/i.test(name)) kind = 'binary'
     const metadata = { name, path, size: file.size, uri: file.uri, mimeType }
-    // A complete load is a native share/download operation, never a JS text read.
-    if (complete || kind === 'binary')
+    // File-backed previews and native shares keep the original bytes.
+    if (metadataOnly || kind === 'binary')
       return { ...metadata, kind: kind === 'text' ? 'text' : 'binary' }
     if (kind === 'unknown' && metadata.size > 4096) {
       const handle = file.open()
