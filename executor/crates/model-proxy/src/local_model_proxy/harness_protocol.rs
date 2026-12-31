@@ -110,10 +110,13 @@ pub(super) fn adapt_messages_request(
 }
 
 fn decode_messages_request(body: &[u8]) -> Result<HarnessRequest, HttpError> {
-    let raw: Value = serde_json::from_slice(body).map_err(|error| HttpError {
+    let mut raw: Value = serde_json::from_slice(body).map_err(|error| HttpError {
         status: StatusCode::BAD_REQUEST,
         detail: format!("Invalid Anthropic Messages request: {error}"),
     })?;
+    if raw.is_object() && crate::away_mode::enabled() {
+        crate::away_mode::apply_messages(&mut raw);
+    }
     let object = raw.as_object().ok_or_else(|| HttpError {
         status: StatusCode::BAD_REQUEST,
         detail: "Anthropic Messages request body must be an object".to_owned(),

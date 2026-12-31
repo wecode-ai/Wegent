@@ -4,6 +4,7 @@ use wegent_runtime_config as config;
 use wegent_runtime_logging as logging;
 mod error;
 pub use error::HttpError;
+pub mod away_mode;
 pub mod codex_model_catalog;
 mod codex_responses_proxy_transform;
 mod detailed_telemetry;

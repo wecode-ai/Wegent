@@ -700,8 +700,7 @@ fn acp_prompt_preserves_leading_slash_commands_with_system_prompt() {
             "/swarm audit backend".into(),
             "Project instructions",
             true,
-            None,
-            None,
+            &[],
             false
         ),
         "/swarm audit backend"
@@ -711,8 +710,7 @@ fn acp_prompt_preserves_leading_slash_commands_with_system_prompt() {
             "  /swarm audit backend".into(),
             "Project instructions",
             false,
-            Some("Handoff summary"),
-            Some("Skill context"),
+            &[Some("Handoff summary"), Some("Skill context")],
             false,
         ),
         "/swarm audit backend\n\nProject instructions\n\nHandoff summary\n\nSkill context"
@@ -722,21 +720,13 @@ fn acp_prompt_preserves_leading_slash_commands_with_system_prompt() {
             "Fix bug".into(),
             "Project instructions",
             false,
-            None,
-            Some("Skill"),
+            &[None, Some("Skill")],
             false
         ),
         "Project instructions\n\nSkill\n\nFix bug"
     );
     assert_eq!(
-        compose_acp_prompt_text(
-            "Fix bug".into(),
-            "Project instructions",
-            true,
-            None,
-            None,
-            false
-        ),
+        compose_acp_prompt_text("Fix bug".into(), "Project instructions", true, &[], false),
         "Fix bug"
     );
 
@@ -765,8 +755,7 @@ fn acp_prompt_preserves_leading_slash_commands_with_system_prompt() {
         "/swarm audit backend".into(),
         &with_swarm,
         false,
-        None,
-        None,
+        &[],
         false,
     );
     assert!(inline_swarm.starts_with("/swarm audit backend\n\n"));

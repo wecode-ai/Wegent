@@ -87,7 +87,11 @@ pub(super) async fn forward_harness_chat(
         status: StatusCode::BAD_GATEWAY,
         detail: "The saved model has no upstream model ID".into(),
     })?;
-    let body = rewrite_request_model(&body, model)?;
+    let body = if crate::away_mode::enabled() {
+        crate::away_mode::Harness::Chat(model).prepare(body)?
+    } else {
+        rewrite_request_model(&body, model)?.into()
+    };
     let response = send_upstream_request_with_rate_limit_retry(
         client,
         upstream,

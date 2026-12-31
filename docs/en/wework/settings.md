@@ -266,7 +266,7 @@ Owners and administrators can select **Manage** next to a bot account. Enter the
 
 ### Check model quota
 
-The full desktop workspace fetches quota automatically when it’s ready. Find **Model quota** just to the left of the bell in the lower-right corner. It shows periods and remaining percentages by model or model group, with short progress bars when space allows. If you’re signed in to the cloud, it also shows your cloud balance.
+The full desktop workspace fetches quota automatically when it’s ready. Find **Model quota** to the left of the coffee cup in the lower-right corner. It shows periods and remaining percentages by model or model group, with short progress bars when space allows. If you’re signed in to the cloud, it also shows your cloud balance.
 
 If no figures are available, the icon remains visible. Hover over it for a hint. Click the summary or icon for details by period and any reset times the provider reports. Select **Refresh** for current figures. Missing percentages never appear as 0%.
 
