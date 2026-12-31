@@ -43,8 +43,9 @@ export function useModelSelectorControls(
   persistentModeEnabled: boolean,
   t: CollaborationTranslate
 ) {
+  const hasOptions = Boolean(selectOption)
   const { controlsAboveFamilies, controlsBelowModels } = useMemo(() => {
-    const controls = selectOption
+    const controls = hasOptions
       ? model
         ? getControlsForModel(model)
         : (familyControls ?? [])
@@ -56,7 +57,7 @@ export function useModelSelectorControls(
         control => model && control.scope === 'model' && control.placement === 'belowModels'
       ),
     }
-  }, [familyControls, model, selectOption])
+  }, [familyControls, model, hasOptions])
   const reasoningControl = controlsAboveFamilies.find(control => control.id === 'reasoning')
   const speedControl = controlsBelowModels.find(control => control.id === 'speed')
   const reasoning = getSelectedReasoningOption(model, options)

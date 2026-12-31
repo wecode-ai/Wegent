@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { commandExecutionPayload, mergeCommandExecutionPayload } from './command-execution'
+import { replaceHistoryRow } from './runtime-history-pages'
 import { retainSubagentPath } from './workbench-subagent-activity'
 export { projectWorkbenchSubagentActivity } from './workbench-subagent-activity'
 
@@ -332,7 +333,7 @@ export function reduceWorkbenchMessages<
           subtaskId: action.subtaskId,
           content: contentMerge.content
         })
-        const blocks = getChunkBlocks(message, action)
+        const blocks = limitOrderedBlocks(getChunkBlocks(message, action))
         return [
           ...state,
           limitWorkbenchMessage({
@@ -354,7 +355,7 @@ export function reduceWorkbenchMessages<
           ? message.status === 'done'
             ? message
             : (() => {
-                const blocks = getChunkBlocks(message, action)
+                const blocks = limitOrderedBlocks(getChunkBlocks(message, action))
                 const merged = mergeWorkbenchChunkContent(
                   message.content,
                   message.streamTextOffset,
@@ -677,9 +678,7 @@ function limitWorkbenchMessage<TAttachment, TFileChanges>(
     message.contentOriginalChars,
     visibleChars ?? visibleContentChars.get(message)
   )
-  const blocks = sortProcessingBlocksByCreatedAt(
-    message.blocks?.map(limitWorkbenchProcessingBlock)
-  )
+  const blocks = limitOrderedBlocks(message.blocks)
   const limited = {
     ...message,
     content: content.text,
@@ -705,6 +704,12 @@ export function limitWorkbenchProcessingBlock<TFileChanges>(
     block.type === 'text' ||
     block.type === 'plan'
   ) {
+    if (
+      block.content.length <= MAX_LIVE_BLOCK_CONTENT_CHARS &&
+      block.contentOriginalChars === undefined &&
+      block.contentTruncated === undefined &&
+      block.contentLoadRef === undefined
+    ) return block
     const content = limitTextContent(
       block.content,
       MAX_LIVE_BLOCK_CONTENT_CHARS,
@@ -832,26 +837,23 @@ export function nestWorkbenchProcessingBlocks<TFileChanges>(
   return buildSiblings(roots, new Set())
 }
 
-function sortProcessingBlocksByCreatedAt<TFileChanges>(
+// Only reducer-owned snapshots have a known sorted, limited prefix. A
+// reasoning delta keeps the tail timestamp and cannot reorder earlier tools.
+const orderedBlocks = new WeakSet<WorkbenchProcessingBlock[]>()
+
+function limitOrderedBlocks<TFileChanges>(
   blocks: WorkbenchProcessingBlock<TFileChanges>[] | undefined
 ): WorkbenchProcessingBlock<TFileChanges>[] | undefined {
   if (!blocks) return undefined
-
-  return blocks
-    .map((block, index) => ({ block, index }))
-    .sort((left, right) => {
-      const leftCreatedAt = Number.isFinite(left.block.createdAt)
-        ? left.block.createdAt
-        : Number.POSITIVE_INFINITY
-      const rightCreatedAt = Number.isFinite(right.block.createdAt)
-        ? right.block.createdAt
-        : Number.POSITIVE_INFINITY
-      if (leftCreatedAt === rightCreatedAt) {
-        return left.index - right.index
-      }
-      return leftCreatedAt - rightCreatedAt
-    })
-    .map(({ block }) => block)
+  if (orderedBlocks.has(blocks)) return blocks
+  const limited = blocks.map(limitWorkbenchProcessingBlock)
+  // Stable sort preserves native order for matching or missing timestamps.
+  limited.sort((left, right) =>
+    (Number.isFinite(left.createdAt) ? left.createdAt : Infinity) -
+    (Number.isFinite(right.createdAt) ? right.createdAt : Infinity)
+  )
+  orderedBlocks.add(limited)
+  return limited
 }
 
 function limitToolBlock(block: WorkbenchToolBlock): WorkbenchToolBlock {
@@ -1339,6 +1341,33 @@ function tailTextCodePoints(value: string, maxChars: number, currentChars: numbe
   return dropCodePoints(value, currentChars - maxChars)
 }
 
+export function appendThinkingDelta(
+  block: WorkbenchThinkingBlock,
+  chunk: string
+): WorkbenchThinkingBlock {
+  if (
+    block.contentOriginalChars === undefined &&
+    block.content.length + chunk.length <= MAX_LIVE_BLOCK_CONTENT_CHARS
+  )
+    return { ...block, content: block.content + chunk, status: 'streaming' }
+  const merged = mergeWorkbenchChunkContent(
+    block.content,
+    undefined,
+    block.contentOriginalChars,
+    chunk,
+    undefined,
+    visibleContentChars.get(block)
+  )
+  const next: WorkbenchThinkingBlock = {
+    ...block,
+    content: merged.content,
+    contentOriginalChars: merged.contentOriginalChars,
+    status: 'streaming'
+  }
+  visibleContentChars.set(next, merged.visibleChars)
+  return next
+}
+
 function appendThinkingChunk<TFileChanges>(
   blocks: WorkbenchProcessingBlock<TFileChanges>[] | undefined,
   subtaskId: string | undefined,
@@ -1347,16 +1376,16 @@ function appendThinkingChunk<TFileChanges>(
   if (!chunk) return blocks
   if (!subtaskId) return blocks
 
-  const nextBlocks = [...(blocks ?? [])]
-  const lastBlock = nextBlocks[nextBlocks.length - 1]
-  if (lastBlock?.type === 'thinking' && lastBlock.status === 'streaming') {
-    nextBlocks[nextBlocks.length - 1] = {
-      ...lastBlock,
-      content: lastBlock.content + chunk
-    }
-    return nextBlocks
+  const lastBlock = blocks?.at(-1)
+  if (blocks && lastBlock?.type === 'thinking' && lastBlock.status === 'streaming') {
+    const tail = appendThinkingDelta(lastBlock, chunk)
+    if (!orderedBlocks.has(blocks)) return replaceHistoryRow(blocks, blocks.length - 1, tail)
+    const next = replaceHistoryRow(blocks, blocks.length - 1, limitWorkbenchProcessingBlock(tail))
+    orderedBlocks.add(next)
+    return next
   }
 
+  const nextBlocks = blocks ?? []
   const thinkingCount = nextBlocks.filter(
     (block) => block.type === 'thinking'
   ).length
