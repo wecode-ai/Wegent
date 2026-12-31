@@ -2,12 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import type { KnowledgeBasesResponse, PersonalKnowledgeBaseGroup } from '@/types/api'
-import type {
-  AllGroupedKnowledgeResponse,
-  DocumentDetailResponse,
-  KnowledgeBaseSummaryResponse,
-} from '@/types/knowledge'
+import type { KnowledgeBasesResponse } from '@/types/api'
+import type { AllGroupedKnowledgeResponse, DocumentDetailResponse } from '@/types/knowledge'
 import client from './client'
 
 export const knowledgeBaseApi = {
@@ -27,17 +23,6 @@ export const knowledgeBaseApi = {
     const url = `/knowledge-bases${queryString ? `?${queryString}` : ''}`
 
     const response = await client.get<KnowledgeBasesResponse>(url)
-    return response
-  },
-
-  /**
-   * Get personal knowledge bases grouped by ownership
-   * Returns { created_by_me: KnowledgeBase[], shared_with_me: KnowledgeBase[] }
-   */
-  getPersonalGrouped: async (): Promise<PersonalKnowledgeBaseGroup> => {
-    const response = await client.get<PersonalKnowledgeBaseGroup>(
-      '/knowledge-bases/personal/grouped'
-    )
     return response
   },
 
@@ -96,23 +81,6 @@ export const knowledgeBaseApi = {
    */
   refreshDocumentSummary: async (kbId: number, docId: number): Promise<void> => {
     await client.post(`/knowledge-bases/${kbId}/documents/${docId}/summary/refresh`)
-  },
-
-  /**
-   * Get knowledge base summary
-   */
-  getKnowledgeBaseSummary: async (kbId: number): Promise<KnowledgeBaseSummaryResponse> => {
-    const response = await client.get<KnowledgeBaseSummaryResponse>(
-      `/knowledge-bases/${kbId}/summary`
-    )
-    return response
-  },
-
-  /**
-   * Refresh knowledge base summary
-   */
-  refreshKnowledgeBaseSummary: async (kbId: number): Promise<void> => {
-    await client.post(`/knowledge-bases/${kbId}/summary/refresh`)
   },
 
   /**

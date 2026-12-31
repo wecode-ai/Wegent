@@ -176,18 +176,6 @@ export interface TeamInputPlaceholder extends LocalizedInputPlaceholder {
   desktop?: LocalizedInputPlaceholder | null
 }
 
-// Shell Types
-export interface Shell {
-  id: number
-  name: string
-  runtime: string
-  shell_type?: 'local_engine' | 'external_api'
-  support_model?: string[]
-  is_active: boolean
-  created_at: string
-  updated_at: string
-}
-
 export interface Team {
   id: number
   name: string
@@ -824,7 +812,6 @@ export interface DefaultTeamsResponse {
 export type {
   KnowledgeBase,
   KnowledgeBaseListResponse as KnowledgeBasesResponse,
-  PersonalKnowledgeBaseGroup,
 } from './knowledge'
 
 // Project Types

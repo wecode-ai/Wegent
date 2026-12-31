@@ -6,8 +6,12 @@ import '@testing-library/jest-dom'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { useState, type ComponentProps } from 'react'
 
-import { registerExternalKnowledgeSource } from '@/features/knowledge/externalKnowledgeSourceRegistry'
-import ContextSelectorBase from '@/features/tasks/components/chat/ContextSelector'
+import { deferred } from '@/test/deferred'
+import {
+  registerExternalKnowledgeSource,
+  type ExternalKnowledgeSource,
+} from '@/features/knowledge/externalKnowledgeSourceRegistry'
+import ContextSelector from '@/features/tasks/components/chat/ContextSelector'
 import type { ContextItem } from '@/types/context'
 import type {
   ExternalKbNode,
@@ -15,10 +19,22 @@ import type {
   ExternalKnowledgeBaseListResponse,
 } from '@/types/external-knowledge'
 
-type ContextSelectorProps = ComponentProps<typeof ContextSelectorBase>
+type ContextSelectorProps = ComponentProps<typeof ContextSelector>
 
-function ContextSelector(props: ContextSelectorProps) {
-  return <ContextSelectorBase {...props} />
+function renderSelector(props: Partial<ContextSelectorProps> = {}) {
+  return render(
+    <ContextSelector
+      open
+      onOpenChange={jest.fn()}
+      selectedContexts={[]}
+      onSelect={jest.fn()}
+      onDeselect={jest.fn()}
+      onReplaceContexts={jest.fn()}
+      {...props}
+    >
+      <button>trigger</button>
+    </ContextSelector>
+  )
 }
 
 const mockListKnowledgeBases = jest.fn()
@@ -35,14 +51,6 @@ afterEach(() => {
     paginationPhases.length = 0
   }
 })
-
-function deferredKnowledgeBasePage() {
-  let resolve!: (response: ExternalKnowledgeBaseListResponse) => void
-  const promise = new Promise<ExternalKnowledgeBaseListResponse>(resolvePromise => {
-    resolve = resolvePromise
-  })
-  return { promise, resolve }
-}
 
 const mockT = (key: string, fallback?: string | Record<string, unknown>) =>
   typeof fallback === 'string' ? fallback : key
@@ -145,8 +153,7 @@ function makeFakeDocument(index: number): ExternalKbNode {
   }
 }
 
-beforeEach(() => {
-  jest.clearAllMocks()
+function registerProvider(capabilities: ExternalKnowledgeSource['capabilities'] = {}) {
   registerExternalKnowledgeSource(FAKE_PROVIDER, {
     providerId: FAKE_PROVIDER,
     label: 'Fake Provider',
@@ -155,6 +162,7 @@ beforeEach(() => {
       supportsDocumentSelection: true,
       supportsDocumentTree: true,
       supportsScopedRetrieval: false,
+      ...capabilities,
     },
     scopes: [
       {
@@ -164,7 +172,7 @@ beforeEach(() => {
       },
     ],
     listKnowledgeBases: mockListFakeKnowledgeBases,
-    listNodes: mockListFakeNodes,
+    ...(capabilities.supportsDocumentTree === false ? {} : { listNodes: mockListFakeNodes }),
     toRef: kb => ({
       provider: FAKE_PROVIDER,
       mode: 'explicit',
@@ -173,17 +181,23 @@ beforeEach(() => {
       scope: kb.scope ?? undefined,
     }),
   })
+}
+
+async function openOrganizationScope() {
+  await waitFor(() =>
+    expect(
+      screen.getByTestId(`knowledge-picker-source-external:${FAKE_PROVIDER}`)
+    ).toBeInTheDocument()
+  )
+  fireEvent.click(screen.getByTestId(`knowledge-picker-source-external:${FAKE_PROVIDER}`))
+  fireEvent.click(screen.getByTestId('knowledge-picker-external-scope-organization'))
+}
+
+beforeEach(() => {
+  jest.clearAllMocks()
+  registerProvider()
   mockListFakeKnowledgeBases.mockResolvedValue({ items: [FAKE_KB] })
-  mockListFakeNodes.mockResolvedValue({
-    items: [
-      {
-        node_id: 'document:doc-1',
-        raw_id: 'doc-1',
-        name: 'Doc 1',
-        node_type: 'document',
-      },
-    ],
-  })
+  mockListFakeNodes.mockResolvedValue({ items: [makeFakeDocument(1)] })
   mockListKnowledgeBases.mockResolvedValue({ items: [] })
   mockGetAllGroupedKnowledgeBases.mockResolvedValue({
     personal: {
@@ -210,18 +224,7 @@ beforeEach(() => {
 
 describe('external knowledge source registry — ContextSelector (conversation)', () => {
   it('renders browse-capable providers through the three-column picker', async () => {
-    render(
-      <ContextSelector
-        open={true}
-        onOpenChange={jest.fn()}
-        selectedContexts={[]}
-        onSelect={jest.fn()}
-        onDeselect={jest.fn()}
-        onReplaceContexts={jest.fn()}
-      >
-        <button>trigger</button>
-      </ContextSelector>
-    )
+    renderSelector()
 
     await waitFor(() => {
       expect(
@@ -251,8 +254,8 @@ describe('external knowledge source registry — ContextSelector (conversation)'
         phase,
         elapsedMs: Math.round(performance.now() - startedAt),
       })
-    const firstPage = deferredKnowledgeBasePage()
-    const lastPage = deferredKnowledgeBasePage()
+    const firstPage = deferred<ExternalKnowledgeBaseListResponse>()
+    const lastPage = deferred<ExternalKnowledgeBaseListResponse>()
     trace('start')
     mockListFakeKnowledgeBases.mockImplementation((params?: { offset?: number }) => {
       trace(`page-${params?.offset}`)
@@ -262,18 +265,7 @@ describe('external knowledge source registry — ContextSelector (conversation)'
     })
 
     await act(async () => {
-      render(
-        <ContextSelector
-          open={true}
-          onOpenChange={jest.fn()}
-          selectedContexts={[]}
-          onSelect={jest.fn()}
-          onDeselect={jest.fn()}
-          onReplaceContexts={jest.fn()}
-        >
-          <button>trigger</button>
-        </ContextSelector>
-      )
+      renderSelector()
     })
 
     trace('rendered')
@@ -317,26 +309,9 @@ describe('external knowledge source registry — ContextSelector (conversation)'
       has_more: false,
     })
 
-    render(
-      <ContextSelector
-        open={true}
-        onOpenChange={jest.fn()}
-        selectedContexts={[]}
-        onSelect={jest.fn()}
-        onDeselect={jest.fn()}
-        onReplaceContexts={jest.fn()}
-      >
-        <button>trigger</button>
-      </ContextSelector>
-    )
+    renderSelector()
 
-    await waitFor(() =>
-      expect(
-        screen.getByTestId(`knowledge-picker-source-external:${FAKE_PROVIDER}`)
-      ).toBeInTheDocument()
-    )
-    fireEvent.click(screen.getByTestId(`knowledge-picker-source-external:${FAKE_PROVIDER}`))
-    fireEvent.click(screen.getByTestId('knowledge-picker-external-scope-organization'))
+    await openOrganizationScope()
     await waitFor(() =>
       expect(screen.getByTestId('knowledge-picker-external-kb-lib-1')).toBeInTheDocument()
     )
@@ -356,18 +331,7 @@ describe('external knowledge source registry — ContextSelector (conversation)'
   it('writes a full ExternalKnowledgeRef (incl. mode/scope) onto the selectedContexts channel', async () => {
     const onSelect = jest.fn()
     const onReplaceContexts = jest.fn()
-    render(
-      <ContextSelector
-        open={true}
-        onOpenChange={jest.fn()}
-        selectedContexts={[]}
-        onSelect={onSelect}
-        onDeselect={jest.fn()}
-        onReplaceContexts={onReplaceContexts}
-      >
-        <button>trigger</button>
-      </ContextSelector>
-    )
+    renderSelector({ onSelect, onReplaceContexts })
 
     await waitFor(() =>
       expect(
@@ -443,13 +407,7 @@ describe('external knowledge source registry — ContextSelector (conversation)'
 
     render(<StatefulSelector />)
 
-    await waitFor(() =>
-      expect(
-        screen.getByTestId(`knowledge-picker-source-external:${FAKE_PROVIDER}`)
-      ).toBeInTheDocument()
-    )
-    fireEvent.click(screen.getByTestId(`knowledge-picker-source-external:${FAKE_PROVIDER}`))
-    fireEvent.click(screen.getByTestId('knowledge-picker-external-scope-organization'))
+    await openOrganizationScope()
     await waitFor(() =>
       expect(screen.getByTestId('knowledge-picker-external-kb-lib-1')).toBeInTheDocument()
     )
@@ -538,13 +496,7 @@ describe('external knowledge source registry — ContextSelector (conversation)'
     }
 
     render(<StatefulSelector />)
-    await waitFor(() =>
-      expect(
-        screen.getByTestId(`knowledge-picker-source-external:${FAKE_PROVIDER}`)
-      ).toBeInTheDocument()
-    )
-    fireEvent.click(screen.getByTestId(`knowledge-picker-source-external:${FAKE_PROVIDER}`))
-    fireEvent.click(screen.getByTestId('knowledge-picker-external-scope-organization'))
+    await openOrganizationScope()
     fireEvent.click(await screen.findByTestId('knowledge-picker-external-kb-lib-1'))
 
     const folderSelection = await screen.findByTestId(
@@ -563,52 +515,11 @@ describe('external knowledge source registry — ContextSelector (conversation)'
 
   it('opens and selects whole-KB-only external sources without a document loader', async () => {
     const onReplaceContexts = jest.fn()
-    registerExternalKnowledgeSource(FAKE_PROVIDER, {
-      providerId: FAKE_PROVIDER,
-      label: 'Fake Provider',
-      capabilities: {
-        supportsKnowledgeBaseSelection: true,
-        supportsDocumentSelection: false,
-        supportsDocumentTree: false,
-        supportsScopedRetrieval: false,
-      },
-      scopes: [
-        {
-          key: 'organization',
-          label: 'Organization',
-          icon: 'organization',
-        },
-      ],
-      listKnowledgeBases: mockListFakeKnowledgeBases,
-      toRef: kb => ({
-        provider: FAKE_PROVIDER,
-        mode: 'explicit',
-        id: kb.knowledge_base_id,
-        name: kb.knowledge_base_name,
-        scope: kb.scope ?? undefined,
-      }),
-    })
+    registerProvider({ supportsDocumentSelection: false, supportsDocumentTree: false })
 
-    render(
-      <ContextSelector
-        open={true}
-        onOpenChange={jest.fn()}
-        selectedContexts={[]}
-        onSelect={jest.fn()}
-        onDeselect={jest.fn()}
-        onReplaceContexts={onReplaceContexts}
-      >
-        <button>trigger</button>
-      </ContextSelector>
-    )
+    renderSelector({ onReplaceContexts })
 
-    await waitFor(() =>
-      expect(
-        screen.getByTestId(`knowledge-picker-source-external:${FAKE_PROVIDER}`)
-      ).toBeInTheDocument()
-    )
-    fireEvent.click(screen.getByTestId(`knowledge-picker-source-external:${FAKE_PROVIDER}`))
-    fireEvent.click(screen.getByTestId('knowledge-picker-external-scope-organization'))
+    await openOrganizationScope()
     fireEvent.click(await screen.findByTestId('knowledge-picker-external-kb-lib-1'))
 
     await waitFor(() => {
@@ -636,53 +547,11 @@ describe('external knowledge source registry — ContextSelector (conversation)'
 
   it('opens external knowledge bases without selecting them when whole-KB selection is unsupported', async () => {
     const onSelect = jest.fn()
-    registerExternalKnowledgeSource(FAKE_PROVIDER, {
-      providerId: FAKE_PROVIDER,
-      label: 'Fake Provider',
-      capabilities: {
-        supportsKnowledgeBaseSelection: false,
-        supportsDocumentSelection: true,
-        supportsDocumentTree: true,
-        supportsScopedRetrieval: false,
-      },
-      scopes: [
-        {
-          key: 'organization',
-          label: 'Organization',
-          icon: 'organization',
-        },
-      ],
-      listKnowledgeBases: mockListFakeKnowledgeBases,
-      listNodes: mockListFakeNodes,
-      toRef: kb => ({
-        provider: FAKE_PROVIDER,
-        mode: 'explicit',
-        id: kb.knowledge_base_id,
-        name: kb.knowledge_base_name,
-        scope: kb.scope ?? undefined,
-      }),
-    })
+    registerProvider({ supportsKnowledgeBaseSelection: false })
 
-    render(
-      <ContextSelector
-        open={true}
-        onOpenChange={jest.fn()}
-        selectedContexts={[]}
-        onSelect={onSelect}
-        onDeselect={jest.fn()}
-        onReplaceContexts={jest.fn()}
-      >
-        <button>trigger</button>
-      </ContextSelector>
-    )
+    renderSelector({ onSelect })
 
-    await waitFor(() =>
-      expect(
-        screen.getByTestId(`knowledge-picker-source-external:${FAKE_PROVIDER}`)
-      ).toBeInTheDocument()
-    )
-    fireEvent.click(screen.getByTestId(`knowledge-picker-source-external:${FAKE_PROVIDER}`))
-    fireEvent.click(screen.getByTestId('knowledge-picker-external-scope-organization'))
+    await openOrganizationScope()
     await waitFor(() =>
       expect(screen.getByTestId('knowledge-picker-external-kb-lib-1')).toBeInTheDocument()
     )
@@ -699,53 +568,11 @@ describe('external knowledge source registry — ContextSelector (conversation)'
 
   it('disables external document rows when the provider does not support document selection', async () => {
     const onSelect = jest.fn()
-    registerExternalKnowledgeSource(FAKE_PROVIDER, {
-      providerId: FAKE_PROVIDER,
-      label: 'Fake Provider',
-      capabilities: {
-        supportsKnowledgeBaseSelection: true,
-        supportsDocumentSelection: false,
-        supportsDocumentTree: true,
-        supportsScopedRetrieval: false,
-      },
-      scopes: [
-        {
-          key: 'organization',
-          label: 'Organization',
-          icon: 'organization',
-        },
-      ],
-      listKnowledgeBases: mockListFakeKnowledgeBases,
-      listNodes: mockListFakeNodes,
-      toRef: kb => ({
-        provider: FAKE_PROVIDER,
-        mode: 'explicit',
-        id: kb.knowledge_base_id,
-        name: kb.knowledge_base_name,
-        scope: kb.scope ?? undefined,
-      }),
-    })
+    registerProvider({ supportsDocumentSelection: false })
 
-    render(
-      <ContextSelector
-        open={true}
-        onOpenChange={jest.fn()}
-        selectedContexts={[]}
-        onSelect={onSelect}
-        onDeselect={jest.fn()}
-        onReplaceContexts={jest.fn()}
-      >
-        <button>trigger</button>
-      </ContextSelector>
-    )
+    renderSelector({ onSelect })
 
-    await waitFor(() =>
-      expect(
-        screen.getByTestId(`knowledge-picker-source-external:${FAKE_PROVIDER}`)
-      ).toBeInTheDocument()
-    )
-    fireEvent.click(screen.getByTestId(`knowledge-picker-source-external:${FAKE_PROVIDER}`))
-    fireEvent.click(screen.getByTestId('knowledge-picker-external-scope-organization'))
+    await openOrganizationScope()
     await waitFor(() =>
       expect(screen.getByTestId('knowledge-picker-external-kb-lib-1')).toBeInTheDocument()
     )

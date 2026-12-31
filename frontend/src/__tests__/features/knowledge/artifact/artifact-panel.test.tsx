@@ -105,22 +105,32 @@ function renderArtifactPanel(
   )
 }
 
+type ArtifactState = Omit<ReturnType<typeof useKnowledgeArtifacts>, 'items'> & {
+  items: Partial<KnowledgeArtifact>[]
+}
+
+function mockArtifacts(overrides: Partial<ArtifactState>) {
+  const useArtifactsMock = useKnowledgeArtifacts as jest.Mock<ArtifactState>
+  useArtifactsMock.mockReturnValue({
+    items: [],
+    canManage: true,
+    availableDocumentCount: 36,
+    processingDocumentCount: 0,
+    isLoading: false,
+    error: null,
+    create: createMock,
+    rename: jest.fn(),
+    retry: jest.fn(),
+    remove: jest.fn(),
+    refresh: jest.fn(),
+    ...overrides,
+  })
+}
+
 describe('ArtifactPanel AI Workshop', () => {
   beforeEach(() => {
     jest.clearAllMocks()
-    ;(useKnowledgeArtifacts as jest.Mock).mockReturnValue({
-      items: [],
-      canManage: true,
-      availableDocumentCount: 36,
-      processingDocumentCount: 0,
-      isLoading: false,
-      error: null,
-      create: createMock,
-      rename: jest.fn(),
-      retry: jest.fn(),
-      remove: removeMock,
-      refresh: refreshMock,
-    })
+    mockArtifacts({ remove: removeMock, refresh: refreshMock })
     createMock.mockResolvedValue({ artifact_id: 'artifact-1' })
     removeMock.mockResolvedValue(undefined)
   })
@@ -153,7 +163,7 @@ describe('ArtifactPanel AI Workshop', () => {
   })
 
   it('reuses the panel state for a compact capability and recent-artifact rail', () => {
-    ;(useKnowledgeArtifacts as jest.Mock).mockReturnValue({
+    mockArtifacts({
       items: [
         {
           artifact_id: 'artifact-1',
@@ -164,16 +174,7 @@ describe('ArtifactPanel AI Workshop', () => {
           created_at: '2026-07-26T12:00:00+08:00',
         },
       ],
-      canManage: true,
       availableDocumentCount: 1,
-      processingDocumentCount: 0,
-      isLoading: false,
-      error: null,
-      create: createMock,
-      rename: jest.fn(),
-      retry: jest.fn(),
-      remove: jest.fn(),
-      refresh: jest.fn(),
     })
 
     renderArtifactPanel({ layout: 'rail', onCreatePptDraft: createPptDraftMock })
@@ -239,19 +240,7 @@ describe('ArtifactPanel AI Workshop', () => {
   })
 
   it('lets read-only knowledge base users start a personal PPT task', () => {
-    ;(useKnowledgeArtifacts as jest.Mock).mockReturnValue({
-      items: [],
-      canManage: false,
-      availableDocumentCount: 36,
-      processingDocumentCount: 0,
-      isLoading: false,
-      error: null,
-      create: createMock,
-      rename: jest.fn(),
-      retry: jest.fn(),
-      remove: jest.fn(),
-      refresh: jest.fn(),
-    })
+    mockArtifacts({ canManage: false })
 
     renderArtifactPanel({ onCreatePptDraft: createPptDraftMock })
 
@@ -267,7 +256,7 @@ describe('ArtifactPanel AI Workshop', () => {
 
   it('closes the viewer and forwards a node question to the workspace', () => {
     const onAskNode = jest.fn()
-    ;(useKnowledgeArtifacts as jest.Mock).mockReturnValue({
+    mockArtifacts({
       items: [
         {
           artifact_id: 'artifact-1',
@@ -280,14 +269,6 @@ describe('ArtifactPanel AI Workshop', () => {
       ],
       canManage: false,
       availableDocumentCount: 1,
-      processingDocumentCount: 0,
-      isLoading: false,
-      error: null,
-      create: createMock,
-      rename: jest.fn(),
-      retry: jest.fn(),
-      remove: jest.fn(),
-      refresh: jest.fn(),
     })
 
     renderArtifactPanel({ onCreatePptDraft: createPptDraftMock, onAskNode })
@@ -307,19 +288,7 @@ describe('ArtifactPanel AI Workshop', () => {
   })
 
   it('explains why generation is unavailable while documents are processing', () => {
-    ;(useKnowledgeArtifacts as jest.Mock).mockReturnValue({
-      items: [],
-      canManage: true,
-      availableDocumentCount: 0,
-      processingDocumentCount: 1,
-      isLoading: false,
-      error: null,
-      create: createMock,
-      rename: jest.fn(),
-      retry: jest.fn(),
-      remove: jest.fn(),
-      refresh: jest.fn(),
-    })
+    mockArtifacts({ availableDocumentCount: 0, processingDocumentCount: 1 })
 
     renderArtifactPanel({ onCreatePptDraft: createPptDraftMock })
 
@@ -329,18 +298,10 @@ describe('ArtifactPanel AI Workshop', () => {
   })
 
   it('keeps the personal PPT task available when artifact source status is unknown', () => {
-    ;(useKnowledgeArtifacts as jest.Mock).mockReturnValue({
-      items: [],
+    mockArtifacts({
       canManage: false,
       availableDocumentCount: null,
-      processingDocumentCount: 0,
-      isLoading: false,
       error: new Error('artifact list unavailable'),
-      create: createMock,
-      rename: jest.fn(),
-      retry: jest.fn(),
-      remove: jest.fn(),
-      refresh: jest.fn(),
     })
 
     renderArtifactPanel({ onCreatePptDraft: createPptDraftMock })
@@ -352,7 +313,7 @@ describe('ArtifactPanel AI Workshop', () => {
   })
 
   it('routes viewer deletion through the shared alert dialog', async () => {
-    ;(useKnowledgeArtifacts as jest.Mock).mockReturnValue({
+    mockArtifacts({
       items: [
         {
           artifact_id: 'artifact-1',
@@ -364,16 +325,8 @@ describe('ArtifactPanel AI Workshop', () => {
           can_delete: true,
         },
       ],
-      canManage: true,
       availableDocumentCount: 1,
-      processingDocumentCount: 0,
-      isLoading: false,
-      error: null,
-      create: createMock,
-      rename: jest.fn(),
-      retry: jest.fn(),
       remove: removeMock,
-      refresh: jest.fn(),
     })
 
     renderArtifactPanel({ onCreatePptDraft: createPptDraftMock })

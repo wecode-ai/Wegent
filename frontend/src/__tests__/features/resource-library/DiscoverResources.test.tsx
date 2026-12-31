@@ -384,7 +384,7 @@ describe('DiscoverResources', () => {
     render(<SkillMarketplace />)
 
     expect(await screen.findByTestId('skillhub-marketplace-content')).toBeInTheDocument()
-    fireEvent.click(screen.getByTestId('marketplace-tag-filter-technical_development'))
+    fireEvent.click(await screen.findByTestId('marketplace-tag-filter-technical_development'))
 
     expect(screen.queryByTestId('skillhub-marketplace-content')).not.toBeInTheDocument()
     expect(mockReplace).toHaveBeenCalledWith(

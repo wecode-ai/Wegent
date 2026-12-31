@@ -6,10 +6,6 @@ import apiClient from './client'
 import type { TaskDetailSubtask as HistorySubtask, TaskHistoryCursor } from '@wegent/chat-core'
 import type { TaskDetailSubtask } from '@/types/api'
 
-export interface MessageEditRequest {
-  new_content: string
-}
-
 export interface MessageEditResponse {
   success: boolean
   subtask_id: number

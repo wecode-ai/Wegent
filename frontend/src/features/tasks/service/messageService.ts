@@ -2,8 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import type { Team, GitRepoInfo, GitBranch, TaskType } from '@/types/api'
-import { taskApis, CreateTaskRequest } from '@/apis/tasks'
+import type { Team, TaskType } from '@/types/api'
 
 /**
  * Check if a team uses Chat Shell type (supports direct streaming chat via WebSocket).
@@ -84,89 +83,6 @@ export function isCodingAgent(team: Team | null): boolean {
  */
 export function canSwitchModelAfterMessages(team: Team | null): boolean {
   return isChatShell(team) || isCodingAgent(team)
-}
-
-/**
- * Send message result type
- */
-export interface SendMessageResult {
-  error: string
-  newTask: { task_id: number } | null
-}
-
-/**
- * Send message for non-Chat Shell teams.
- *
- * NOTE: For Chat Shell teams, use TaskSessionContext.startStream() instead.
- * This function is only for non-streaming task creation (e.g., code tasks, Dify, etc.)
- *
- * @param params - Message parameters
- * @returns Result with error message or new task info
- */
-export async function sendMessage(params: {
-  message: string
-  team: Team | null
-  repo: GitRepoInfo | null
-  branch: GitBranch | null
-  task_id?: number
-  taskType?: 'chat' | 'code'
-  title?: string
-  model_id?: string
-  force_override_bot_model?: boolean
-}): Promise<SendMessageResult> {
-  const {
-    message,
-    team,
-    repo,
-    branch,
-    task_id,
-    taskType = 'chat',
-    title,
-    model_id,
-    force_override_bot_model,
-  } = params
-  const trimmed = message?.trim() ?? ''
-
-  if (!trimmed) {
-    return { error: 'Message is empty', newTask: null }
-  }
-
-  // If there is no task_id, a complete context is required for the first send
-  if ((!task_id || !Number.isFinite(task_id)) && !team) {
-    return { error: 'Please select Team', newTask: null }
-  }
-
-  // For code type tasks, repository is required
-  if (taskType === 'code' && !repo) {
-    return { error: 'Please select a repository for code tasks', newTask: null }
-  }
-
-  // Unified delegation to taskApis.sendTaskMessage (internally handles whether to create a task first)
-  const payload: { task_id?: number; message: string } & CreateTaskRequest = {
-    task_id: Number.isFinite(task_id as number) ? (task_id as number) : undefined,
-    message: trimmed,
-    title: title || trimmed.substring(0, 100),
-    team_id: team?.id ?? 0,
-    git_url: repo?.git_url ?? '',
-    git_repo: repo?.git_repo ?? '',
-    git_repo_id: repo?.git_repo_id ?? 0,
-    git_domain: repo?.git_domain ?? '',
-    branch_name: branch?.name ?? '',
-    prompt: trimmed,
-    task_type: taskType,
-    batch: 0,
-    user_id: 0,
-    user_name: '',
-    model_id: model_id,
-    force_override_bot_model: Boolean(model_id) || force_override_bot_model,
-  }
-
-  try {
-    const { task_id } = await taskApis.sendTaskMessage(payload)
-    return { error: '', newTask: { task_id } }
-  } catch (error) {
-    return { error: (error as Error)?.message || 'Failed to send message', newTask: null }
-  }
 }
 
 /**

@@ -30,7 +30,8 @@ function task(overrides: Partial<RuntimeTaskSummary> = {}): RuntimeTaskSummary {
 
 function runtimeWork(
   summary: RuntimeTaskSummary,
-  deviceId = address.deviceId
+  deviceId = address.deviceId,
+  remoteHostId?: string
 ): RuntimeWorkListResponse {
   return {
     projects: [
@@ -39,6 +40,7 @@ function runtimeWork(
         deviceWorkspaces: [
           {
             deviceId,
+            ...(remoteHostId === undefined ? {} : { remoteHostId }),
             available: true,
             workspacePath: address.workspacePath ?? '',
             tasks: [summary],
@@ -49,6 +51,17 @@ function runtimeWork(
     chats: [],
     totalTasks: 1,
   }
+}
+
+const activeTurn = { running: true, threadStatus: 'active', turnStatus: 'inProgress' } as const
+const completedTurn = { running: false, status: 'done', turnStatus: 'completed' } as const
+
+function syncWork(store: RuntimeTaskLifecycleStore, overrides: Partial<RuntimeTaskSummary>) {
+  store.syncRuntimeWork(runtimeWork(task(overrides)))
+}
+
+function streamingTranscript(id: string, running: boolean) {
+  return transcript({ running, turns: [{ id, status: 'streaming', items: [] }] })
 }
 
 function transcript(overrides: Partial<RuntimePaneTranscript> = {}): RuntimePaneTranscript {
@@ -133,13 +146,13 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('retains the latest turn identity after a terminal task snapshot clears the active turn', () => {
     const store = new RuntimeTaskLifecycleStore('latest-turn')
-    store.syncRuntimeWork(runtimeWork(task({ running: true, status: 'running' })))
+    syncWork(store, { running: true, status: 'running' })
     store.turnStarted(address, 'turn-1')
     store.turnSettled(address, 'turn-1', 'succeeded')
-    store.syncRuntimeWork(runtimeWork(task({ status: 'done', completedAt: 1000 })))
+    syncWork(store, { status: 'done', completedAt: 1000 })
     expect(store.getTask(address)?.turn.id).toBeNull()
     expect(store.getTask(address)?.turn.latestId).toBe('turn-1')
-    store.syncRuntimeWork(runtimeWork(task({ status: 'done', completedAt: 1000, updatedAt: 2000 })))
+    syncWork(store, { status: 'done', completedAt: 1000, updatedAt: 2000 })
     expect(store.getTask(address)?.turn.latestId).toBe('turn-1')
   })
 
@@ -158,7 +171,7 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('restores the latest completed turn identity from the transcript', () => {
     const store = new RuntimeTaskLifecycleStore('restored-turn')
-    store.syncRuntimeWork(runtimeWork(task({ status: 'done', completedAt: 1000 })))
+    syncWork(store, { status: 'done', completedAt: 1000 })
     store.syncTranscript(
       address,
       transcript({
@@ -172,18 +185,18 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('keeps an unresolved action running when the previous completion gains precision', () => {
     const store = new RuntimeTaskLifecycleStore('pending-action-completion-test')
-    store.syncRuntimeWork(
-      runtimeWork(
-        task({ status: 'done', completedAt: 1_791_829_759_000, updatedAt: 1_791_829_758_994 })
-      )
-    )
+    syncWork(store, {
+      status: 'done',
+      completedAt: 1_791_829_759_000,
+      updatedAt: 1_791_829_758_994,
+    })
     store.sendRequested(address)
 
-    store.syncRuntimeWork(
-      runtimeWork(
-        task({ status: 'done', completedAt: 1_791_829_759_167, updatedAt: 1_791_829_759_167 })
-      )
-    )
+    syncWork(store, {
+      status: 'done',
+      completedAt: 1_791_829_759_167,
+      updatedAt: 1_791_829_759_167,
+    })
 
     expect(store.getTask(address)?.execution.phase).toBe('starting')
     expect(store.getTask(address)?.derived.shouldShowSidebarRunning).toBe(true)
@@ -194,24 +207,10 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('accepts completion once the executor confirms the pending action is running', () => {
     const store = new RuntimeTaskLifecycleStore('confirmed-pending-action-test')
-    store.syncRuntimeWork(
-      runtimeWork(task({ status: 'done', completedAt: 1_000, updatedAt: 1_000 }))
-    )
+    syncWork(store, { status: 'done', completedAt: 1_000, updatedAt: 1_000 })
     store.sendRequested(address)
-    store.syncRuntimeWork(
-      runtimeWork(
-        task({
-          running: true,
-          status: 'running',
-          threadStatus: 'active',
-          turnStatus: 'inProgress',
-          updatedAt: 2_000,
-        })
-      )
-    )
-    store.syncRuntimeWork(
-      runtimeWork(task({ status: 'done', completedAt: 3_000, updatedAt: 3_000 }))
-    )
+    syncWork(store, { ...activeTurn, status: 'running', updatedAt: 2_000 })
+    syncWork(store, { status: 'done', completedAt: 3_000, updatedAt: 3_000 })
 
     expect(store.getTask(address)?.execution.phase).toBe('idle')
     expect(store.getTask(address)?.derived.shouldShowSidebarRunning).toBe(false)
@@ -219,34 +218,25 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('preserves a live turn when an older completion snapshot arrives late', () => {
     const store = new RuntimeTaskLifecycleStore('late-completion-test')
-    store.syncRuntimeWork(
-      runtimeWork(
-        task({ running: true, status: 'running', turnStatus: 'inProgress', updatedAt: 20_200 })
-      )
-    )
+    syncWork(store, {
+      running: true,
+      status: 'running',
+      turnStatus: 'inProgress',
+      updatedAt: 20_200,
+    })
     store.turnStarted(address, 'current-turn')
 
-    store.syncRuntimeWork(
-      runtimeWork(task({ running: false, status: 'done', completedAt: 10_000, updatedAt: 30_000 }))
-    )
+    syncWork(store, { running: false, status: 'done', completedAt: 10_000, updatedAt: 30_000 })
 
     expect(store.getTask(address)?.derived.shouldShowSidebarRunning).toBe(true)
     expect(store.getTask(address)?.turn.id).toBe('current-turn')
-    store.syncRuntimeWork(
-      runtimeWork(task({ running: false, status: 'done', completedAt: 30_000, updatedAt: 30_000 }))
-    )
+    syncWork(store, { running: false, status: 'done', completedAt: 30_000, updatedAt: 30_000 })
     expect(store.getTask(address)?.derived.shouldShowSidebarRunning).toBe(false)
   })
 
   test('does not revive a completed turn from its earlier millisecond-precision snapshot', () => {
     const store = new RuntimeTaskLifecycleStore('completion-precision-test')
-    const started = task({
-      running: true,
-      status: 'running',
-      threadStatus: 'active',
-      turnStatus: 'inProgress',
-      updatedAt: 1_791_522_458_204,
-    })
+    const started = task({ ...activeTurn, status: 'running', updatedAt: 1_791_522_458_204 })
     store.syncRuntimeWork(runtimeWork(started))
     store.turnStarted(address, 'turn-1')
     store.turnSettled(address, 'turn-1', 'succeeded')
@@ -266,7 +256,7 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('compares lifecycle transitions by stable fields instead of snapshot identity', () => {
     const store = new RuntimeTaskLifecycleStore('stable-transition-test')
-    store.syncRuntimeWork(runtimeWork(task({ running: true })))
+    syncWork(store, { running: true })
 
     const first = store.getTask(address)
     const equivalent = structuredClone(first)
@@ -281,7 +271,7 @@ describe('RuntimeTaskLifecycleStore', () => {
     expect(runtimeTaskLifecycleTransitionChanged(first, store.getTask(address))).toBe(true)
 
     const beforeContinuableChange = store.getTask(address)
-    store.syncRuntimeWork(runtimeWork(task({ running: true, continuable: false })))
+    syncWork(store, { running: true, continuable: false })
     expect(
       runtimeTaskLifecycleTransitionChanged(beforeContinuableChange, store.getTask(address))
     ).toBe(true)
@@ -291,7 +281,7 @@ describe('RuntimeTaskLifecycleStore', () => {
     const store = new RuntimeTaskLifecycleStore('task-revision-test')
 
     expect(store.getTaskRevision(address)).toBe(0)
-    store.syncRuntimeWork(runtimeWork(task({ running: false })))
+    syncWork(store, { running: false })
     const idleRevision = store.getTaskRevision(address)
 
     store.executorStarted(address)
@@ -305,7 +295,7 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('consumes a queued lifecycle block only after a stable transition', () => {
     const store = new RuntimeTaskLifecycleStore('queued-block-transition-test')
-    store.syncRuntimeWork(runtimeWork(task({ running: true })))
+    syncWork(store, { running: true })
     const blocked = store.getTask(address)
     const blocks = new Map([['message-1', blocked]])
 
@@ -323,7 +313,7 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('routes executor snapshots to the matching task machine', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(runtimeWork(task({ running: true })))
+    syncWork(store, { running: true })
 
     expect(store.getTask(address)?.execution).toMatchObject({
       known: true,
@@ -401,15 +391,11 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('keeps execution busy while replacing the running spinner with a waiting signal', () => {
     const store = new RuntimeTaskLifecycleStore('waiting-input-snapshot-test')
-    store.syncRuntimeWork(
-      runtimeWork(
-        task({
-          running: true,
-          status: 'running',
-          interactionStatus: 'waitingForUserInput',
-        })
-      )
-    )
+    syncWork(store, {
+      running: true,
+      status: 'running',
+      interactionStatus: 'waitingForUserInput',
+    })
 
     const snapshot = store.getTask(address)
     expect(snapshot?.execution.running).toBe(true)
@@ -421,15 +407,11 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('keeps an idle execution busy when its independent interaction state awaits input', () => {
     const store = new RuntimeTaskLifecycleStore('waiting-input-idle-execution-test')
-    store.syncRuntimeWork(
-      runtimeWork(
-        task({
-          running: false,
-          status: 'running',
-          interactionStatus: 'waitingForUserInput',
-        })
-      )
-    )
+    syncWork(store, {
+      running: false,
+      status: 'running',
+      interactionStatus: 'waitingForUserInput',
+    })
 
     const snapshot = store.getTask(address)
     expect(snapshot?.execution.running).toBe(false)
@@ -441,12 +423,12 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('preserves realtime waiting state until an explicit response or snapshot clears it', () => {
     const store = new RuntimeTaskLifecycleStore('waiting-input-realtime-test')
-    store.syncRuntimeWork(runtimeWork(task({ running: true, status: 'running' })))
+    syncWork(store, { running: true, status: 'running' })
 
     store.userInputRequested(address)
     expect(store.getTask(address)?.interactionStatus).toBe('waitingForUserInput')
 
-    store.syncRuntimeWork(runtimeWork(task({ running: true, status: 'running' })))
+    syncWork(store, { running: true, status: 'running' })
     expect(store.getTask(address)?.derived.shouldShowSidebarWaiting).toBe(true)
 
     store.turnSettled(address, 'turn-1', 'succeeded')
@@ -462,16 +444,14 @@ describe('RuntimeTaskLifecycleStore', () => {
     expect(store.getTask(address)?.derived.shouldShowSidebarRunning).toBe(true)
 
     store.userInputRequested(address)
-    store.syncRuntimeWork(
-      runtimeWork(task({ running: true, status: 'running', interactionStatus: null }))
-    )
+    syncWork(store, { running: true, status: 'running', interactionStatus: null })
     expect(store.getTask(address)?.derived.shouldShowSidebarWaiting).toBe(false)
     expect(store.getTask(address)?.derived.shouldShowSidebarRunning).toBe(true)
   })
 
   test('keeps an unanswered async question visible after execution completes and reloads', () => {
     const store = new RuntimeTaskLifecycleStore('async-question-test')
-    store.syncRuntimeWork(runtimeWork(task({ running: true, status: 'running' })))
+    syncWork(store, { running: true, status: 'running' })
     store.userInputRequested(address, 'async')
     expect(store.getTask(address)?.derived.isBusy).toBe(true)
     expect(store.getTask(address)?.derived.shouldShowSidebarWaiting).toBe(true)
@@ -522,23 +502,17 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('keeps realtime async input through a terminal snapshot without interaction metadata', () => {
     const store = new RuntimeTaskLifecycleStore('async-question-terminal-test')
-    store.syncRuntimeWork(runtimeWork(task({ running: true, status: 'running' })))
+    syncWork(store, { running: true, status: 'running' })
     store.userInputRequested(address, 'async')
-    store.syncRuntimeWork(runtimeWork(task({ running: false, status: 'done', completedAt: 123 })))
+    syncWork(store, { running: false, status: 'done', completedAt: 123 })
     expect(store.getTask(address)?.derived.shouldShowSidebarWaiting).toBe(true)
-    store.syncRuntimeWork(
-      runtimeWork(
-        task({ running: false, status: 'done', completedAt: 123, interactionStatus: null })
-      )
-    )
+    syncWork(store, { running: false, status: 'done', completedAt: 123, interactionStatus: null })
     expect(store.getTask(address)?.derived.shouldShowSidebarWaiting).toBe(false)
   })
 
   test('does not let a terminal transcript clear newer async interaction state', () => {
     const store = new RuntimeTaskLifecycleStore('async-question-transcript-test')
-    store.syncRuntimeWork(
-      runtimeWork(task({ running: true, status: 'running', interactionStatus: null }))
-    )
+    syncWork(store, { running: true, status: 'running', interactionStatus: null })
     store.userInputRequested(address, 'async')
     store.syncRuntimeTranscriptSnapshot(address, {
       running: false,
@@ -554,10 +528,8 @@ describe('RuntimeTaskLifecycleStore', () => {
     const store = new RuntimeTaskLifecycleStore('identical-executor-work-test')
     const work = runtimeWork(
       task({
-        running: true,
+        ...activeTurn,
         status: 'running',
-        threadStatus: 'active',
-        turnStatus: 'inProgress',
         updatedAt: 1_786_676_400_000,
         gitInfo: {
           branch: 'fix/runtime-lifecycle',
@@ -684,32 +656,13 @@ describe('RuntimeTaskLifecycleStore', () => {
     store.sendRequested(remoteAddress)
     store.sendAccepted(remoteAddress)
     store.turnStarted(remoteAddress, 'turn-1')
-    store.syncRuntimeWork({
-      projects: [
-        {
-          project: { key: 'project-1', id: 1, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              deviceId: address.deviceId,
-              remoteHostId: remoteAddress.deviceId,
-              available: true,
-              workspacePath: address.workspacePath ?? '',
-              tasks: [
-                task({
-                  runtime: 'claude_code',
-                  status: 'done',
-                  running: false,
-                  completedAt: 1_786_692_066_192,
-                  turnStatus: 'completed',
-                }),
-              ],
-            },
-          ],
-        },
-      ],
-      chats: [],
-      totalTasks: 1,
-    })
+    store.syncRuntimeWork(
+      runtimeWork(
+        task({ ...completedTurn, runtime: 'claude_code', completedAt: 1_786_692_066_192 }),
+        address.deviceId,
+        remoteAddress.deviceId
+      )
+    )
 
     expect(store.getTask(remoteAddress)?.key).toBe(getRuntimeTaskLifecycleKey(address))
     expect(store.getTask(address)?.task).toMatchObject({
@@ -752,23 +705,9 @@ describe('RuntimeTaskLifecycleStore', () => {
         ],
       },
     ])
-    store.syncRuntimeWork({
-      projects: [
-        {
-          project: { key: 'project-1', id: 1, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              deviceId: runtimeAddress.deviceId,
-              available: true,
-              workspacePath: address.workspacePath ?? '',
-              tasks: [task({ running: true, status: 'running' })],
-            },
-          ],
-        },
-      ],
-      chats: [],
-      totalTasks: 1,
-    })
+    store.syncRuntimeWork(
+      runtimeWork(task({ running: true, status: 'running' }), runtimeAddress.deviceId)
+    )
     store.turnStarted(appAddress, 'turn-1')
     store.turnSettled(appAddress, 'turn-1', 'succeeded')
 
@@ -791,47 +730,18 @@ describe('RuntimeTaskLifecycleStore', () => {
       runtime: 'claude_code',
     }
     const completedAt = 1_786_692_066_192
-    store.syncRuntimeWork(
-      runtimeWork(
-        task({
-          runtime: 'claude_code',
-          status: 'done',
-          running: false,
-          completedAt,
-          turnStatus: 'completed',
-        })
-      )
-    )
+    syncWork(store, { ...completedTurn, runtime: 'claude_code', completedAt })
     store.sendRequested(remoteAddress)
     store.sendAccepted(remoteAddress)
     store.turnStarted(remoteAddress, 'streaming-turn')
 
-    store.syncRuntimeWork({
-      projects: [
-        {
-          project: { key: 'project-1', id: 1, name: 'Wegent' },
-          deviceWorkspaces: [
-            {
-              deviceId: address.deviceId,
-              remoteHostId: remoteAddress.deviceId,
-              available: true,
-              workspacePath: address.workspacePath ?? '',
-              tasks: [
-                task({
-                  runtime: 'claude_code',
-                  status: 'done',
-                  running: false,
-                  completedAt,
-                  turnStatus: 'completed',
-                }),
-              ],
-            },
-          ],
-        },
-      ],
-      chats: [],
-      totalTasks: 1,
-    })
+    store.syncRuntimeWork(
+      runtimeWork(
+        task({ ...completedTurn, runtime: 'claude_code', completedAt }),
+        address.deviceId,
+        remoteAddress.deviceId
+      )
+    )
 
     expect(store.getTask(remoteAddress)?.key).toBe(getRuntimeTaskLifecycleKey(address))
     expect(store.getTask(address)?.turn).toMatchObject({
@@ -847,7 +757,7 @@ describe('RuntimeTaskLifecycleStore', () => {
     store.sendRequested(address)
     store.sendAccepted(address)
 
-    store.syncRuntimeWork(runtimeWork(task({ running: false, status: 'queued' })))
+    syncWork(store, { running: false, status: 'queued' })
 
     const snapshot = store.getTask(address)
     expect(snapshot?.execution).toMatchObject({
@@ -868,7 +778,7 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('records an accepted send as queued before the next executor snapshot', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(runtimeWork(task({ running: false })))
+    syncWork(store, { running: false })
     store.sendRequested(address)
 
     store.sendQueued(address, 2)
@@ -886,7 +796,7 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('preserves an active turn when a follow-up is queued', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(runtimeWork(task({ running: true, status: 'running' })))
+    syncWork(store, { running: true, status: 'running' })
     store.turnStarted(address, 'turn-1')
     store.sendRequested(address)
 
@@ -907,7 +817,7 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('clears a stale queue position when the executor returns null', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(runtimeWork(task({ running: false, status: 'queued', queuePosition: 3 })))
+    syncWork(store, { running: false, status: 'queued', queuePosition: 3 })
     store.sendRequested(address)
 
     store.sendQueued(address, null)
@@ -934,13 +844,13 @@ describe('RuntimeTaskLifecycleStore', () => {
     expect(store.getTask(address)?.turn.outcome).toBe('succeeded')
     expect(store.getTask(address)?.derived.isRunning).toBe(true)
 
-    store.syncRuntimeWork(runtimeWork(task({ running: false })))
+    syncWork(store, { running: false })
     expect(store.getTask(address)?.derived.isRunning).toBe(false)
   })
 
   test('tracks terminal turn outcome without relying on persisted task status', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(runtimeWork(task({ status: 'active' })))
+    syncWork(store, { status: 'active' })
 
     store.turnStarted(address, 'turn-1')
     store.turnSettled(address, 'turn-1', 'succeeded')
@@ -954,7 +864,7 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('keeps execution running after turn settlement until the executor becomes idle', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(runtimeWork(task({ running: true })))
+    syncWork(store, { running: true })
 
     store.turnSettled(address, null, 'succeeded')
 
@@ -970,7 +880,7 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('does not settle execution from a stale idle snapshot cached before the turn', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(runtimeWork(task({ running: false })))
+    syncWork(store, { running: false })
     store.sendRequested(address)
     store.sendAccepted(address)
     store.turnStarted(address, 'turn-1')
@@ -986,28 +896,10 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('keeps a confirmed-active executor snapshot running after a terminal event', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(
-      runtimeWork(
-        task({
-          running: true,
-          status: 'active',
-          threadStatus: 'active',
-          turnStatus: 'inProgress',
-        })
-      )
-    )
+    syncWork(store, { ...activeTurn, status: 'active' })
 
     store.turnSettled(address, null, 'succeeded')
-    store.syncRuntimeWork(
-      runtimeWork(
-        task({
-          running: true,
-          status: 'active',
-          threadStatus: 'active',
-          turnStatus: 'inProgress',
-        })
-      )
-    )
+    syncWork(store, { ...activeTurn, status: 'active' })
 
     expect(store.getTask(address)?.execution.running).toBe(true)
     expect(store.getTask(address)?.turn.outcome).toBe('succeeded')
@@ -1015,29 +907,15 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('does not revive a completed task from a late active snapshot after its Goal completes', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(
-      runtimeWork(
-        task({
-          running: false,
-          status: 'done',
-          completedAt: 1_787_321_634_000,
-          goalStatus: 'complete',
-        })
-      )
-    )
+    syncWork(store, {
+      running: false,
+      status: 'done',
+      completedAt: 1_787_321_634_000,
+      goalStatus: 'complete',
+    })
     store.goalStatusReceived(address, 'complete')
 
-    store.syncRuntimeWork(
-      runtimeWork(
-        task({
-          running: true,
-          status: 'active',
-          threadStatus: 'active',
-          turnStatus: 'inProgress',
-          goalStatus: 'complete',
-        })
-      )
-    )
+    syncWork(store, { ...activeTurn, status: 'active', goalStatus: 'complete' })
 
     expect(store.getTask(address)?.execution.phase).toBe('idle')
     expect(store.getTask(address)?.task).toMatchObject({
@@ -1049,31 +927,17 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('allows an explicit send to restart a completed task after its Goal completes', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(
-      runtimeWork(
-        task({
-          running: false,
-          status: 'done',
-          completedAt: 1_787_321_634_000,
-          goalStatus: 'complete',
-        })
-      )
-    )
+    syncWork(store, {
+      running: false,
+      status: 'done',
+      completedAt: 1_787_321_634_000,
+      goalStatus: 'complete',
+    })
     store.goalStatusReceived(address, 'complete')
     store.sendRequested(address)
     store.sendAccepted(address)
 
-    store.syncRuntimeWork(
-      runtimeWork(
-        task({
-          running: true,
-          status: 'active',
-          threadStatus: 'active',
-          turnStatus: 'inProgress',
-          goalStatus: 'complete',
-        })
-      )
-    )
+    syncWork(store, { ...activeTurn, status: 'active', goalStatus: 'complete' })
 
     expect(store.getTask(address)?.execution.phase).toBe('running')
     expect(store.getTask(address)?.turn.phase).toBe('awaiting')
@@ -1098,17 +962,7 @@ describe('RuntimeTaskLifecycleStore', () => {
     expect(store.getTask(address)?.execution.phase).toBe('running')
     expect(store.getTask(address)?.turn.phase).toBe('awaiting')
 
-    store.syncRuntimeWork(
-      runtimeWork(
-        task({
-          running: true,
-          status: 'running',
-          threadStatus: 'active',
-          turnStatus: 'inProgress',
-          goalStatus: 'complete',
-        })
-      )
-    )
+    syncWork(store, { ...activeTurn, status: 'running', goalStatus: 'complete' })
 
     expect(store.getTask(address)?.execution.phase).toBe('running')
     expect(store.getTask(address)?.task).toMatchObject({
@@ -1119,16 +973,12 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('keeps an explicit continuation running when a completed Goal snapshot arrives late', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(
-      runtimeWork(
-        task({
-          running: false,
-          status: 'done',
-          completedAt: 1_787_321_634_000,
-          goalStatus: 'complete',
-        })
-      )
-    )
+    syncWork(store, {
+      running: false,
+      status: 'done',
+      completedAt: 1_787_321_634_000,
+      goalStatus: 'complete',
+    })
     store.goalStatusReceived(address, 'complete')
     store.sendRequested(address)
     store.sendAccepted(address)
@@ -1144,7 +994,7 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('keeps a live turn running when its active Goal reaches a terminal status', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(runtimeWork(task({ running: true, goalStatus: 'active' })))
+    syncWork(store, { running: true, goalStatus: 'active' })
     store.turnStarted(address, 'live-turn')
 
     store.goalStatusReceived(address, 'complete')
@@ -1168,13 +1018,7 @@ describe('RuntimeTaskLifecycleStore', () => {
 
     expect(store.getTask(address)?.derived.isBusy).toBe(false)
     store.syncRuntimeWork(runningWork)
-    store.syncTranscript(
-      address,
-      transcript({
-        running: true,
-        turns: [{ id: 'goal-turn', items: [], status: 'streaming' }],
-      })
-    )
+    store.syncTranscript(address, streamingTranscript('goal-turn', true))
     expect(store.getTask(address)?.derived.shouldShowSidebarRunning).toBe(false)
     expect(store.getTask(address)?.derived.canSend).toBe(true)
 
@@ -1188,24 +1032,12 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('retains a restored native Goal turn identity until its completion arrives', () => {
     const store = new RuntimeTaskLifecycleStore('restored-goal-identity')
-    store.syncRuntimeWork(
-      runtimeWork(
-        task({
-          running: true,
-          threadStatus: 'active',
-          turnStatus: 'inProgress',
-          goalStatus: 'active',
-          runtimeHandle: { lastTurnId: 'native-goal-turn' },
-        })
-      )
-    )
-    store.syncTranscript(
-      address,
-      transcript({
-        running: false,
-        turns: [{ id: 'stale-running-state-turn', status: 'streaming', items: [] }],
-      })
-    )
+    syncWork(store, {
+      ...activeTurn,
+      goalStatus: 'active',
+      runtimeHandle: { lastTurnId: 'native-goal-turn' },
+    })
+    store.syncTranscript(address, streamingTranscript('stale-running-state-turn', false))
     expect(store.getTask(address)?.turn.id).toBe('native-goal-turn')
     store.goalStatusReceived(address, 'complete')
     store.turnSettled(address, 'native-goal-turn', 'succeeded')
@@ -1218,10 +1050,8 @@ describe('RuntimeTaskLifecycleStore', () => {
     order => {
       const store = new RuntimeTaskLifecycleStore(`settled-snapshot-${order}`)
       const running = task({
-        running: true,
+        ...activeTurn,
         status: 'running',
-        turnStatus: 'inProgress',
-        threadStatus: 'active',
         runtimeHandle: { lastTurnId: 'completed-native-turn' },
       })
       store.syncRuntimeWork(runtimeWork(running))
@@ -1238,10 +1068,8 @@ describe('RuntimeTaskLifecycleStore', () => {
   test('a delayed settled-turn snapshot cannot revive a turn during a rejected send', () => {
     const store = new RuntimeTaskLifecycleStore('settled-turn-rejected-send')
     const running = task({
-      running: true,
+      ...activeTurn,
       status: 'running',
-      turnStatus: 'inProgress',
-      threadStatus: 'active',
       runtimeHandle: { lastTurnId: 'old-turn' },
     })
     store.syncRuntimeWork(runtimeWork(running))
@@ -1261,24 +1089,14 @@ describe('RuntimeTaskLifecycleStore', () => {
     store.turnStarted(address, 'old-turn')
     store.turnSettled(address, 'old-turn', 'failed')
     store.executorSettled(address)
-    store.syncRuntimeWork(
-      runtimeWork(
-        task({
-          running: true,
-          status: 'running',
-          turnStatus: 'inProgress',
-          threadStatus: 'active',
-          runtimeHandle: { lastTurnId: 'new-turn' },
-        })
-      )
-    )
+    syncWork(store, { ...activeTurn, status: 'running', runtimeHandle: { lastTurnId: 'new-turn' } })
     expect(store.getTask(address)?.turn.id).toBe('new-turn')
     expect(store.getTask(address)?.turn.outcome).toBeNull()
   })
 
   test('settles a live turn when its active Goal is explicitly paused', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(runtimeWork(task({ running: true, goalStatus: 'active' })))
+    syncWork(store, { running: true, goalStatus: 'active' })
     store.turnStarted(address, 'live-turn')
 
     store.goalStatusReceived(address, 'paused')
@@ -1291,30 +1109,17 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('recovers a completed task from a confirmed active snapshot without a terminal Goal', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(
-      runtimeWork(
-        task({
-          running: false,
-          status: 'done',
-          completedAt: 1_787_321_634_000,
-        })
-      )
-    )
+    syncWork(store, {
+      running: false,
+      status: 'done',
+      completedAt: 1_787_321_634_000,
+    })
     store.sendRequested(address)
     store.sendAccepted(address)
     store.turnStarted(address, 'follow-up-turn')
     store.executorSettled(address)
 
-    store.syncRuntimeWork(
-      runtimeWork(
-        task({
-          running: true,
-          status: 'running',
-          threadStatus: 'active',
-          turnStatus: 'inProgress',
-        })
-      )
-    )
+    syncWork(store, { ...activeTurn, status: 'running' })
 
     expect(store.getTask(address)?.execution.phase).toBe('running')
     expect(store.getTask(address)?.derived.shouldShowSidebarRunning).toBe(true)
@@ -1342,7 +1147,7 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('rejects a snapshot when a newer send starts before the response arrives', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(runtimeWork(task({ running: true })))
+    syncWork(store, { running: true })
     store.turnSettled(address, null, 'succeeded')
     const expectedSnapshot = store.getTask(address)
 
@@ -1355,12 +1160,12 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('accepts canonical completion after an equivalent optimistic projection update', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(runtimeWork(task({ running: true, status: 'active' })))
+    syncWork(store, { running: true, status: 'active' })
     store.turnStarted(address, 'turn-1')
     store.turnSettled(address, 'turn-1', 'succeeded')
     const expectedSnapshot = store.getTask(address)
 
-    store.syncRuntimeWork(runtimeWork(task({ running: false, status: 'active', optimistic: true })))
+    syncWork(store, { running: false, status: 'active', optimistic: true })
     expect(runtimeTaskLifecycleTransitionChanged(expectedSnapshot, store.getTask(address))).toBe(
       false
     )
@@ -1461,9 +1266,7 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('preserves a recovered Goal when an older completed transcript arrives after turn start', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(
-      runtimeWork(task({ running: false, status: 'queued', goalStatus: 'active' }))
-    )
+    syncWork(store, { running: false, status: 'queued', goalStatus: 'active' })
     store.turnStarted(address, 'recovered-turn')
     const before = store.getTask(address)
     const listener = vi.fn()
@@ -1527,13 +1330,7 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('does not revive a completed turn from its unchanged millisecond start snapshot', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    const running = task({
-      running: true,
-      status: 'running',
-      threadStatus: 'active',
-      turnStatus: 'inProgress',
-      updatedAt: 1_791_473_979_351,
-    })
+    const running = task({ ...activeTurn, status: 'running', updatedAt: 1_791_473_979_351 })
     store.syncRuntimeWork(runtimeWork(running))
     store.turnStarted(address, 'turn-1')
     store.turnSettled(address, 'turn-1', 'succeeded')
@@ -1567,13 +1364,7 @@ describe('RuntimeTaskLifecycleStore', () => {
     store.turnStarted(address, 'turn-1')
     store.turnSettled(address, 'turn-1', 'succeeded')
     store.executorSettled(address)
-    store.syncTranscript(
-      address,
-      transcript({
-        running: true,
-        turns: [{ id: 'turn-1', items: [], status: 'streaming' }],
-      })
-    )
+    store.syncTranscript(address, streamingTranscript('turn-1', true))
 
     const snapshot = store.getTask(address)
     expect(snapshot?.execution.phase).toBe('idle')
@@ -1585,24 +1376,12 @@ describe('RuntimeTaskLifecycleStore', () => {
   test('does not revive authoritative completion from a stale streaming transcript', () => {
     const store = new RuntimeTaskLifecycleStore('test')
 
-    store.syncRuntimeWork(
-      runtimeWork(
-        task({
-          running: false,
-          status: 'done',
-          completedAt: 1_787_200_000_000,
-          turnStatus: 'completed',
-          runtimeHandle: { lastTurnId: 'stale-turn' },
-        })
-      )
-    )
-    store.syncTranscript(
-      address,
-      transcript({
-        running: true,
-        turns: [{ id: 'stale-turn', items: [], status: 'streaming' }],
-      })
-    )
+    syncWork(store, {
+      ...completedTurn,
+      completedAt: 1_787_200_000_000,
+      runtimeHandle: { lastTurnId: 'stale-turn' },
+    })
+    store.syncTranscript(address, streamingTranscript('stale-turn', true))
 
     const snapshot = store.getTask(address)
     expect(snapshot?.execution.phase).toBe('idle')
@@ -1613,46 +1392,18 @@ describe('RuntimeTaskLifecycleStore', () => {
   test('waits for executor confirmation before recovering a new transcript turn', () => {
     const store = new RuntimeTaskLifecycleStore('test')
 
-    store.syncRuntimeWork(
-      runtimeWork(
-        task({
-          running: false,
-          status: 'done',
-          completedAt: 1_787_200_000_000,
-          turnStatus: 'completed',
-          runtimeHandle: { lastTurnId: 'turn-1' },
-        })
-      )
-    )
-    store.syncTranscript(
-      address,
-      transcript({
-        running: true,
-        turns: [{ id: 'turn-2', items: [], status: 'streaming' }],
-      })
-    )
+    syncWork(store, {
+      ...completedTurn,
+      completedAt: 1_787_200_000_000,
+      runtimeHandle: { lastTurnId: 'turn-1' },
+    })
+    store.syncTranscript(address, streamingTranscript('turn-2', true))
 
     expect(store.getTask(address)?.execution.phase).toBe('idle')
     expect(store.getTask(address)?.turn.phase).toBe('idle')
 
-    store.syncRuntimeWork(
-      runtimeWork(
-        task({
-          running: true,
-          status: 'active',
-          threadStatus: 'active',
-          turnStatus: 'inProgress',
-          runtimeHandle: { lastTurnId: 'turn-2' },
-        })
-      )
-    )
-    store.syncTranscript(
-      address,
-      transcript({
-        running: true,
-        turns: [{ id: 'turn-2', items: [], status: 'streaming' }],
-      })
-    )
+    syncWork(store, { ...activeTurn, status: 'active', runtimeHandle: { lastTurnId: 'turn-2' } })
+    store.syncTranscript(address, streamingTranscript('turn-2', true))
 
     expect(store.getTask(address)?.execution.phase).toBe('running')
     expect(store.getTask(address)?.turn.phase).toBe('streaming')
@@ -1662,25 +1413,10 @@ describe('RuntimeTaskLifecycleStore', () => {
   test('recovers a streaming transcript after an explicit send restarts a completed task', () => {
     const store = new RuntimeTaskLifecycleStore('test')
 
-    store.syncRuntimeWork(
-      runtimeWork(
-        task({
-          running: false,
-          status: 'done',
-          completedAt: 1_787_200_000_000,
-          turnStatus: 'completed',
-        })
-      )
-    )
+    syncWork(store, { ...completedTurn, completedAt: 1_787_200_000_000 })
     store.sendRequested(address)
     store.sendAccepted(address)
-    store.syncTranscript(
-      address,
-      transcript({
-        running: true,
-        turns: [{ id: 'turn-2', items: [], status: 'streaming' }],
-      })
-    )
+    store.syncTranscript(address, streamingTranscript('turn-2', true))
 
     const snapshot = store.getTask(address)
     expect(snapshot?.execution.phase).toBe('running')
@@ -1691,24 +1427,8 @@ describe('RuntimeTaskLifecycleStore', () => {
   test('recovers a streaming transcript while an active Goal continues', () => {
     const store = new RuntimeTaskLifecycleStore('test')
 
-    store.syncRuntimeWork(
-      runtimeWork(
-        task({
-          running: false,
-          status: 'done',
-          completedAt: 1_787_200_000_000,
-          turnStatus: 'completed',
-          goalStatus: 'active',
-        })
-      )
-    )
-    store.syncTranscript(
-      address,
-      transcript({
-        running: true,
-        turns: [{ id: 'goal-turn-2', items: [], status: 'streaming' }],
-      })
-    )
+    syncWork(store, { ...completedTurn, completedAt: 1_787_200_000_000, goalStatus: 'active' })
+    store.syncTranscript(address, streamingTranscript('goal-turn-2', true))
 
     const snapshot = store.getTask(address)
     expect(snapshot?.execution.phase).toBe('running')
@@ -1740,16 +1460,7 @@ describe('RuntimeTaskLifecycleStore', () => {
     const store = new RuntimeTaskLifecycleStore('test')
 
     store.sendRequested(address)
-    store.syncRuntimeWork(
-      runtimeWork(
-        task({
-          running: false,
-          status: 'done',
-          completedAt: 1_787_200_000_000,
-          turnStatus: 'completed',
-        })
-      )
-    )
+    syncWork(store, { ...completedTurn, completedAt: 1_787_200_000_000 })
     store.sendAccepted(address)
 
     const snapshot = store.getTask(address)
@@ -1763,9 +1474,7 @@ describe('RuntimeTaskLifecycleStore', () => {
 
     store.sendRequested(address)
     store.sendAccepted(address)
-    store.syncRuntimeWork(
-      runtimeWork(task({ runtime: 'claude_code', running: false, status: 'active' }))
-    )
+    syncWork(store, { runtime: 'claude_code', running: false, status: 'active' })
 
     const snapshot = store.getTask(address)
     expect(snapshot?.execution.phase).toBe('running')
@@ -1775,17 +1484,7 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('ignores a settled transcript from the previous turn and converges on the new completion', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(
-      runtimeWork(
-        task({
-          runtime: 'claude_code',
-          running: false,
-          status: 'done',
-          completedAt: 1_786_676_400_000,
-          turnStatus: 'completed',
-        })
-      )
-    )
+    syncWork(store, { ...completedTurn, runtime: 'claude_code', completedAt: 1_786_676_400_000 })
     store.sendRequested(address)
     store.sendAccepted(address)
 
@@ -1827,17 +1526,7 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('settles a late stream projection from the matching completed transcript turn', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(
-      runtimeWork(
-        task({
-          runtime: 'claude_code',
-          running: false,
-          status: 'done',
-          completedAt: 1_786_676_400_000,
-          turnStatus: 'completed',
-        })
-      )
-    )
+    syncWork(store, { ...completedTurn, runtime: 'claude_code', completedAt: 1_786_676_400_000 })
 
     store.turnStarted(address, 'completed-turn')
     expect(store.getTask(address)?.derived.shouldShowSidebarRunning).toBe(true)
@@ -1931,14 +1620,9 @@ describe('RuntimeTaskLifecycleStore', () => {
 
     store.sendRequested(address)
     store.turnStarted(address)
-    store.syncTranscript(
-      address,
-      transcript({
-        running: false,
-        turns: [{ id: 'turn-1', items: [], status: 'streaming' }],
-      }),
-      { preserveActiveTurn: true }
-    )
+    store.syncTranscript(address, streamingTranscript('turn-1', false), {
+      preserveActiveTurn: true,
+    })
 
     const snapshot = store.getTask(address)
     expect(snapshot?.execution.phase).toBe('running')
@@ -1950,23 +1634,14 @@ describe('RuntimeTaskLifecycleStore', () => {
     'preserves a native Goal turn over stale streaming history (running: %s)',
     running => {
       const store = new RuntimeTaskLifecycleStore(`goal-stale-stream-${running}`)
-      store.syncRuntimeWork(runtimeWork(task({ running: true, goalStatus: 'active' })))
+      syncWork(store, { running: true, goalStatus: 'active' })
       store.turnStarted(address, 'previous-turn')
       store.turnSettled(address, 'previous-turn', 'succeeded')
       store.turnStarted(address, 'native-goal-turn')
 
       store.syncTranscript(
         address,
-        transcript({
-          running,
-          turns: [
-            {
-              id: running ? 'previous-turn' : 'stale-history-turn',
-              status: 'streaming',
-              items: [],
-            },
-          ],
-        })
+        streamingTranscript(running ? 'previous-turn' : 'stale-history-turn', running)
       )
 
       expect(store.getTask(address)?.turn.id).toBe('native-goal-turn')
@@ -1985,9 +1660,7 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('retains the newer turn when idle history only contains its predecessor', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(
-      runtimeWork(task({ running: true, runtimeHandle: { lastTurnId: 'initial-turn' } }))
-    )
+    syncWork(store, { running: true, runtimeHandle: { lastTurnId: 'initial-turn' } })
     store.turnStarted(address, 'initial-turn')
     store.turnSettled(address, 'initial-turn', 'succeeded')
     store.turnStarted(address, 'correction-turn')
@@ -2114,16 +1787,12 @@ describe('RuntimeTaskLifecycleStore', () => {
     store.executorSettled(address)
     store.turnStarted(address, 'recovered-turn')
 
-    store.syncRuntimeWork(
-      runtimeWork(
-        task({
-          running: false,
-          status: 'done',
-          completedAt: 2000,
-          runtimeHandle: { lastTurnId: 'initial-turn' },
-        })
-      )
-    )
+    syncWork(store, {
+      running: false,
+      status: 'done',
+      completedAt: 2000,
+      runtimeHandle: { lastTurnId: 'initial-turn' },
+    })
 
     const snapshot = store.getTask(address)
     expect(snapshot?.task).toMatchObject({
@@ -2173,13 +1842,7 @@ describe('RuntimeTaskLifecycleStore', () => {
   test('recovers a streaming turn after restart when coarse transcript running state is stale', () => {
     const store = new RuntimeTaskLifecycleStore('test')
 
-    store.syncTranscript(
-      address,
-      transcript({
-        running: false,
-        turns: [{ id: 'restored-turn', items: [], status: 'streaming' }],
-      })
-    )
+    store.syncTranscript(address, streamingTranscript('restored-turn', false))
 
     const snapshot = store.getTask(address)
     expect(snapshot?.execution.phase).toBe('running')
@@ -2195,7 +1858,7 @@ describe('RuntimeTaskLifecycleStore', () => {
 
     store.sendRequested(address)
     store.turnStarted(address)
-    store.syncRuntimeWork(runtimeWork(task({ running: false, status: 'done' })))
+    syncWork(store, { running: false, status: 'done' })
 
     const snapshot = store.getTask(address)
     expect(snapshot?.execution.phase).toBe('idle')
@@ -2205,11 +1868,11 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('keeps an identified live turn when the task list still reports prior completion', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(runtimeWork(task({ running: false, status: 'done' })))
+    syncWork(store, { running: false, status: 'done' })
 
     store.turnStarted(address, 'correction-turn')
-    store.syncRuntimeWork(runtimeWork(task({ running: false, status: 'done' })))
-    store.syncRuntimeWork(runtimeWork(task({ running: false, status: 'done' })))
+    syncWork(store, { running: false, status: 'done' })
+    syncWork(store, { running: false, status: 'done' })
 
     const runningSnapshot = store.getTask(address)
     expect(runningSnapshot?.execution.phase).toBe('running')
@@ -2224,11 +1887,9 @@ describe('RuntimeTaskLifecycleStore', () => {
   test('keeps an identified live turn over an unchanged completed snapshot', () => {
     const store = new RuntimeTaskLifecycleStore('test')
     const completedTask = task({
+      ...completedTurn,
       runtime: 'claude_code',
-      running: false,
-      status: 'done',
       completedAt: 1_786_676_400_000,
-      turnStatus: 'completed',
     })
     store.syncRuntimeWork(runtimeWork(completedTask))
 
@@ -2245,30 +1906,9 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('does not let a stale optimistic work list revive authoritative completion', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(
-      runtimeWork(
-        task({
-          runtime: 'claude_code',
-          running: false,
-          status: 'done',
-          completedAt: 1_786_676_400_000,
-          turnStatus: 'completed',
-        })
-      )
-    )
+    syncWork(store, { ...completedTurn, runtime: 'claude_code', completedAt: 1_786_676_400_000 })
 
-    store.syncRuntimeWork(
-      runtimeWork(
-        task({
-          runtime: 'claude_code',
-          running: true,
-          status: 'active',
-          threadStatus: 'active',
-          turnStatus: 'inProgress',
-          optimistic: true,
-        })
-      )
-    )
+    syncWork(store, { ...activeTurn, runtime: 'claude_code', status: 'active', optimistic: true })
 
     const snapshot = store.getTask(address)
     expect(snapshot?.task).toMatchObject({
@@ -2283,9 +1923,7 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('keeps task execution running across an active Goal turn gap', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(
-      runtimeWork(task({ running: true, goalStatus: 'active', status: 'active' }))
-    )
+    syncWork(store, { running: true, goalStatus: 'active', status: 'active' })
 
     store.turnStarted(address)
     store.turnSettled(address)
@@ -2299,9 +1937,7 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('does not reconstruct running from an active Goal after renderer restart', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(
-      runtimeWork(task({ running: false, goalStatus: 'active', status: 'active' }))
-    )
+    syncWork(store, { running: false, goalStatus: 'active', status: 'active' })
 
     const snapshot = store.getTask(address)
     expect(snapshot?.execution.running).toBe(false)
@@ -2313,17 +1949,13 @@ describe('RuntimeTaskLifecycleStore', () => {
     'restores running from the executor Goal execution %s state',
     goalExecutionStatus => {
       const store = new RuntimeTaskLifecycleStore('test')
-      store.syncRuntimeWork(
-        runtimeWork(
-          task({
-            running: false,
-            goalStatus: 'active',
-            goalExecutionStatus,
-            status: 'active',
-            completedAt: 1_786_676_400_000,
-          })
-        )
-      )
+      syncWork(store, {
+        running: false,
+        goalStatus: 'active',
+        goalExecutionStatus,
+        status: 'active',
+        completedAt: 1_786_676_400_000,
+      })
 
       const snapshot = store.getTask(address)
       expect(snapshot?.execution.phase).toBe('running')
@@ -2334,16 +1966,12 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('restores running from a real executor queued active Goal snapshot', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(
-      runtimeWork(
-        task({
-          running: false,
-          goalStatus: 'active',
-          status: 'queued',
-          completedAt: 1_789_483_225_000,
-        })
-      )
-    )
+    syncWork(store, {
+      running: false,
+      goalStatus: 'active',
+      status: 'queued',
+      completedAt: 1_789_483_225_000,
+    })
 
     const snapshot = store.getTask(address)
     expect(snapshot?.execution.phase).toBe('running')
@@ -2353,17 +1981,13 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('keeps a Goal needing attention idle after restart', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(
-      runtimeWork(
-        task({
-          running: false,
-          goalStatus: 'active',
-          goalExecutionStatus: 'needsAttention',
-          status: 'active',
-          completedAt: 1_786_676_400_000,
-        })
-      )
-    )
+    syncWork(store, {
+      running: false,
+      goalStatus: 'active',
+      goalExecutionStatus: 'needsAttention',
+      status: 'active',
+      completedAt: 1_786_676_400_000,
+    })
 
     const snapshot = store.getTask(address)
     expect(snapshot?.execution.phase).toBe('idle')
@@ -2381,40 +2005,24 @@ describe('RuntimeTaskLifecycleStore', () => {
     })
     store.syncRuntimeWork(runtimeWork(stoppedTask))
 
-    store.syncTranscript(
-      address,
-      transcript({
-        running: true,
-        turns: [{ id: 'stopped-turn', status: 'streaming', items: [] }],
-      })
-    )
+    store.syncTranscript(address, streamingTranscript('stopped-turn', true))
 
     expect(store.getTask(address)?.execution.phase).toBe('idle')
     expect(store.getTask(address)?.turn.phase).toBe('idle')
     expect(store.getTask(address)?.derived.isThinking).toBe(false)
     expect(store.getTask(address)?.derived.isBusy).toBe(false)
 
-    store.syncRuntimeWork(
-      runtimeWork(
-        task({
-          running: true,
-          status: 'running',
-          goalStatus: 'active',
-          goalExecutionStatus: 'running',
-          completedAt: null,
-        })
-      )
-    )
+    syncWork(store, {
+      running: true,
+      status: 'running',
+      goalStatus: 'active',
+      goalExecutionStatus: 'running',
+      completedAt: null,
+    })
     store.turnStarted(address, 'resumed-turn')
     expect(store.getTask(address)?.derived.isRunning).toBe(true)
     expect(store.getTask(address)?.turn.id).toBe('resumed-turn')
-    store.syncTranscript(
-      address,
-      transcript({
-        running: true,
-        turns: [{ id: 'stopped-turn', status: 'streaming', items: [] }],
-      })
-    )
+    store.syncTranscript(address, streamingTranscript('stopped-turn', true))
     expect(store.getTask(address)?.turn.id).toBe('resumed-turn')
     store.turnSettled(address, 'resumed-turn', 'succeeded')
     expect(store.getTask(address)?.turn.outcome).toBe('succeeded')
@@ -2422,34 +2030,34 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('preserves a known Goal status when a later executor snapshot omits it', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(runtimeWork(task({ running: true, goalStatus: 'active' })))
+    syncWork(store, { running: true, goalStatus: 'active' })
 
-    store.syncRuntimeWork(runtimeWork(task({ running: true, goalStatus: undefined })))
+    syncWork(store, { running: true, goalStatus: undefined })
 
     expect(store.getTask(address)?.goalStatus).toBe('active')
   })
 
   test('ignores stale snapshots while an optimistic start awaits executor confirmation', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(runtimeWork(task({ running: false })))
+    syncWork(store, { running: false })
     store.sendRequested(address)
     store.sendAccepted(address)
 
-    store.syncRuntimeWork(runtimeWork(task({ running: false })))
+    syncWork(store, { running: false })
     expect(store.getTask(address)?.execution.running).toBe(true)
     expect(store.getTask(address)?.turn.phase).toBe('awaiting')
 
-    store.syncRuntimeWork(runtimeWork(task({ running: true })))
+    syncWork(store, { running: true })
     expect(store.getTask(address)?.execution.running).toBe(true)
   })
 
   test('settles the active turn when an authoritative terminal snapshot is idle', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(runtimeWork(task({ running: false })))
+    syncWork(store, { running: false })
     store.sendRequested(address)
     store.sendAccepted(address)
 
-    store.syncRuntimeWork(runtimeWork(task({ running: false, status: 'failed' })))
+    syncWork(store, { running: false, status: 'failed' })
 
     const snapshot = store.getTask(address)
     expect(snapshot?.execution.phase).toBe('idle')
@@ -2460,33 +2068,23 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('ignores stale running snapshots after a terminal transition until idle is confirmed', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(runtimeWork(task({ running: true })))
+    syncWork(store, { running: true })
     store.executorSettled(address)
 
-    store.syncRuntimeWork(runtimeWork(task({ running: true })))
+    syncWork(store, { running: true })
     expect(store.getTask(address)?.execution.running).toBe(false)
 
-    store.syncRuntimeWork(runtimeWork(task({ running: false })))
+    syncWork(store, { running: false })
     expect(store.getTask(address)?.execution.running).toBe(false)
   })
 
   test('keeps a completed turn busy while executor snapshots remain active', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(runtimeWork(task({ running: true })))
+    syncWork(store, { running: true })
     store.turnStarted(address, 'turn-1')
     store.turnSettled(address, 'turn-1')
 
-    store.syncRuntimeWork(
-      runtimeWork(
-        task({
-          completedAt: '2026-08-14T19:26:26+08:00',
-          running: true,
-          status: 'active',
-          threadStatus: 'active',
-          turnStatus: 'inProgress',
-        })
-      )
-    )
+    syncWork(store, { ...activeTurn, completedAt: '2026-08-14T19:26:26+08:00', status: 'active' })
 
     const snapshot = store.getTask(address)
     expect(snapshot?.execution.running).toBe(true)
@@ -2496,21 +2094,12 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('accepts an executor-confirmed autonomous turn after the previous turn settles', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(runtimeWork(task({ running: true })))
+    syncWork(store, { running: true })
     store.turnStarted(address, 'turn-1')
     store.turnSettled(address, 'turn-1', 'succeeded')
     store.executorSettled(address)
 
-    store.syncRuntimeWork(
-      runtimeWork(
-        task({
-          running: true,
-          status: 'running',
-          threadStatus: 'active',
-          turnStatus: 'inProgress',
-        })
-      )
-    )
+    syncWork(store, { ...activeTurn, status: 'running' })
 
     const snapshot = store.getTask(address)
     expect(snapshot?.execution.running).toBe(true)
@@ -2523,21 +2112,11 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('does not let an optimistic projection settle an executor that remains active', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(runtimeWork(task({ running: true })))
+    syncWork(store, { running: true })
     store.turnStarted(address, 'turn-1')
     store.turnSettled(address, 'turn-1', 'succeeded')
 
-    store.syncRuntimeWork(
-      runtimeWork(
-        task({
-          running: true,
-          status: 'active',
-          threadStatus: 'active',
-          turnStatus: 'inProgress',
-          optimistic: true,
-        })
-      )
-    )
+    syncWork(store, { ...activeTurn, status: 'active', optimistic: true })
 
     const snapshot = store.getTask(address)
     expect(snapshot?.execution.phase).toBe('running')
@@ -2560,10 +2139,10 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('keeps a live stream when an idle executor snapshot lags behind it', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(runtimeWork(task({ running: false })))
+    syncWork(store, { running: false })
 
     store.turnStarted(address)
-    store.syncRuntimeWork(runtimeWork(task({ running: false, status: 'active' })))
+    syncWork(store, { running: false, status: 'active' })
 
     const snapshot = store.getTask(address)
     expect(snapshot?.execution.phase).toBe('running')
@@ -2573,8 +2152,8 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('marks a running task unread when startup reconciliation settles it', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(runtimeWork(task({ running: true })))
-    store.syncRuntimeWork(runtimeWork(task({ running: true })))
+    syncWork(store, { running: true })
+    syncWork(store, { running: true })
 
     store.syncRuntimeTranscriptSnapshot(address, {
       running: false,
@@ -2614,7 +2193,7 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('marks background non-Goal completion unread and clears it when opened', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(runtimeWork(task({ running: true })))
+    syncWork(store, { running: true })
     store.executorSettled(address)
 
     expect(store.getTask(address)?.derived.shouldShowUnread).toBe(true)
@@ -2625,7 +2204,7 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('marks the open task unread when it settles while the window is unfocused', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(runtimeWork(task({ running: true })))
+    syncWork(store, { running: true })
     store.setCurrentTask(address)
     store.setWindowFocused(false)
     store.executorSettled(address)
@@ -2674,7 +2253,7 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('never marks an active Goal turn gap unread', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(runtimeWork(task({ running: true, goalStatus: 'active' })))
+    syncWork(store, { running: true, goalStatus: 'active' })
     store.turnStarted(address)
     store.turnSettled(address)
 
@@ -2683,7 +2262,7 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('marks background Goal completion unread when Goal inactivity arrives after idle', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(runtimeWork(task({ running: true, goalStatus: 'active' })))
+    syncWork(store, { running: true, goalStatus: 'active' })
 
     store.executorSettled(address)
     expect(store.getTask(address)?.derived.shouldShowUnread).toBe(false)
@@ -2747,12 +2326,10 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('does not let a stale active executor snapshot overwrite Goal completion', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(runtimeWork(task({ running: true, goalStatus: 'active' })))
+    syncWork(store, { running: true, goalStatus: 'active' })
 
     store.goalStatusReceived(address, 'complete')
-    store.syncRuntimeWork(
-      runtimeWork(task({ running: false, goalStatus: 'active', status: 'done' }))
-    )
+    syncWork(store, { running: false, goalStatus: 'active', status: 'done' })
 
     expect(store.getTask(address)?.goalStatus).toBe('complete')
     expect(store.getTask(address)?.derived.shouldShowUnread).toBe(true)
@@ -2760,10 +2337,10 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('does not let a stale active executor snapshot restore an authoritative Goal clear', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(runtimeWork(task({ running: true, goalStatus: 'active' })))
+    syncWork(store, { running: true, goalStatus: 'active' })
 
     store.goalStatusReceived(address, null)
-    store.syncRuntimeWork(runtimeWork(task({ running: true, goalStatus: 'active' })))
+    syncWork(store, { running: true, goalStatus: 'active' })
 
     expect(store.getTask(address)?.goalStatus).toBeNull()
   })
@@ -2771,10 +2348,10 @@ describe('RuntimeTaskLifecycleStore', () => {
   test('preserves an explicit executor Goal clear against an equal-time stale snapshot', () => {
     const store = new RuntimeTaskLifecycleStore('test')
     const updatedAt = 1_789_387_200_000
-    store.syncRuntimeWork(runtimeWork(task({ running: true, goalStatus: 'active', updatedAt })))
+    syncWork(store, { running: true, goalStatus: 'active', updatedAt })
 
-    store.syncRuntimeWork(runtimeWork(task({ running: true, goalStatus: null, updatedAt })))
-    store.syncRuntimeWork(runtimeWork(task({ running: true, goalStatus: 'active', updatedAt })))
+    syncWork(store, { running: true, goalStatus: null, updatedAt })
+    syncWork(store, { running: true, goalStatus: 'active', updatedAt })
 
     expect(store.getTask(address)?.goalStatus).toBeNull()
   })
@@ -2783,7 +2360,7 @@ describe('RuntimeTaskLifecycleStore', () => {
     'settles execution when the Goal reports %s',
     goalStatus => {
       const store = new RuntimeTaskLifecycleStore('test')
-      store.syncRuntimeWork(runtimeWork(task({ running: true, goalStatus: 'active' })))
+      syncWork(store, { running: true, goalStatus: 'active' })
       store.turnStarted(address, 'goal-turn')
       store.turnSettled(address, 'goal-turn')
 
@@ -2830,7 +2407,7 @@ describe('RuntimeTaskLifecycleStore', () => {
   test('migrates Goal status when the executor resolves a new task identity', () => {
     const store = new RuntimeTaskLifecycleStore('test')
     const resolved = { ...address, taskId: 'resolved-task' }
-    store.syncRuntimeWork(runtimeWork(task({ running: true, goalStatus: 'active' })))
+    syncWork(store, { running: true, goalStatus: 'active' })
 
     store.rename(address, resolved)
 
@@ -2842,7 +2419,7 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('notifies subscribers even when unread persistence fails', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(runtimeWork(task({ running: true })))
+    syncWork(store, { running: true })
     const listener = vi.fn()
     store.subscribe(listener)
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
@@ -2867,7 +2444,7 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('does not rewrite unchanged unread persistence on unrelated lifecycle events', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(runtimeWork(task({ running: true })))
+    syncWork(store, { running: true })
     const setItem = vi.spyOn(Storage.prototype, 'setItem')
 
     store.executorSettled(address)
@@ -2885,15 +2462,11 @@ describe('RuntimeTaskLifecycleStore', () => {
     localStorage.setItem('wework.runtimeTaskLifecycle.test.running', JSON.stringify([key]))
 
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(
-      runtimeWork(
-        task({
-          running: false,
-          status: 'done',
-          completedAt: 1_786_692_066_192,
-        })
-      )
-    )
+    syncWork(store, {
+      running: false,
+      status: 'done',
+      completedAt: 1_786_692_066_192,
+    })
 
     expect(store.getTask(address)?.derived.shouldShowUnread).toBe(false)
     expect(new Set(store.getSnapshot().runningTaskKeys)).toEqual(new Set())
@@ -2901,16 +2474,7 @@ describe('RuntimeTaskLifecycleStore', () => {
 
   test('gates every lifecycle mutation through one provider ownership boundary', () => {
     const store = new RuntimeTaskLifecycleStore('test')
-    store.syncRuntimeWork(
-      runtimeWork(
-        task({
-          status: 'done',
-          running: false,
-          completedAt: 1_786_692_066_192,
-          turnStatus: 'completed',
-        })
-      )
-    )
+    syncWork(store, { ...completedTurn, completedAt: 1_786_692_066_192 })
     let ownsWrites = false
     const providerView = createRuntimeTaskLifecycleOwnershipView(store, () => ownsWrites)
     const settledSnapshot = store.getSnapshot()
