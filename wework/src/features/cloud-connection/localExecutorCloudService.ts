@@ -68,8 +68,9 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
   let cancelled = false
   let refreshTimer: ReturnType<typeof setTimeout> | null = null
   let pluginAuthorizationTimer: ReturnType<typeof setTimeout> | null = null
-  let applyingConnection = false
-  let recheckStatusRequested = false
+  type ConnectionUpdate = 'background' | 'recovery'
+  let applyingConnection: ConnectionUpdate | undefined
+  let recheckStatusRequested = connected
   let retryScheduled = false
   let needsConnectorResync = false
   let needsRuntimeConfigResync = false
@@ -131,12 +132,14 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
 
   const resyncRuntimeConfig = async () => {
     if (!needsRuntimeConfigResync || !isCurrentConnectionAttempt()) return
+    // Claim this restart before yielding. A concurrent renewal cannot repeat
+    // the write, and a later restart can request another one.
+    needsRuntimeConfigResync = false
     try {
       await reconfigureLocalExecutor()
-      if (!isCurrentConnectionAttempt()) return
-      needsRuntimeConfigResync = false
     } catch (error) {
       if (isCurrentConnectionAttempt()) {
+        needsRuntimeConfigResync = true
         console.warn(
           '[CloudConnection] Failed to reconfigure restarted runtime configuration',
           error
@@ -154,7 +157,7 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
       // so a persistent configuration failure cannot trigger a tight loop.
       needsConnectorResync = true
       needsRuntimeConfigResync = true
-      if (!(await applyConnection())) {
+      if (!(await applyConnection('recovery'))) {
         return retryScheduled
           ? CONNECTION_STATUS_POLL_INTERVAL_MS
           : CONNECTION_STATUS_RETRY_INTERVAL_MS
@@ -170,9 +173,9 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
       : CONNECTION_STATUS_POLL_INTERVAL_MS
   })
 
-  const applyConnection = async (): Promise<boolean> => {
+  const applyConnection = async (mode: ConnectionUpdate = 'background'): Promise<boolean> => {
     if (applyingConnection || retryScheduled) return false
-    applyingConnection = true
+    applyingConnection = mode
     try {
       const result = await applyLocalExecutorCloudConnection(
         {
@@ -232,7 +235,7 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
       console.error('[CloudConnection] Failed to disconnect runtime task service from cloud', error)
       return false
     } finally {
-      applyingConnection = false
+      applyingConnection = undefined
       if (restoreRequested && isCurrentConnectionAttempt()) {
         restoreRequested = false
         void applyConnection()
@@ -261,11 +264,8 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
     }
     if (!apiBaseUrl) return false
     needsRuntimeConfigResync = true
-    if (applyingConnection) {
-      recheckStatusRequested = true
-      return true
-    }
-    void statusPoller.wake()
+    if (applyingConnection) recheckStatusRequested = true
+    else void statusPoller.wake()
     return true
   }
 
@@ -273,14 +273,15 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
     apiBaseUrl: apiBaseUrl || '',
     connected: false,
   })
-  // Invalidate on transport changes. The status RPC remains authoritative even
-  // if another connection has replaced the one that produced the event.
+  // Startup and restart recovery already request a status read after applying
+  // the connection. Otherwise wake immediately, including during renewal.
   const unsubscribe = connected
     ? subscribeDshExecutorEvents(({ event }) => {
-        if (event === 'executor.backend.status_changed') void statusPoller.wake()
+        if (event !== 'executor.backend.status_changed') return
+        if (!recheckStatusRequested && applyingConnection !== 'recovery') void statusPoller.wake()
       })
     : undefined
-  void applyConnection().then(() => statusPoller.wake())
+  void applyConnection()
   return {
     stop: () => {
       cancelled = true

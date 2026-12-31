@@ -234,6 +234,8 @@ describe('localExecutorCloudService restart recovery', () => {
     const order: string[] = []
     mocks.applyLocalExecutorCloudConnection.mockImplementation(async () => {
       order.push('backend.configure')
+      const notify = mocks.subscribeDshExecutorEvents.mock.calls[0][0]
+      notify({ event: 'executor.backend.status_changed' })
       return { connected: true }
     })
     mocks.reconfigureLocalExecutor.mockImplementation(async () => {
@@ -262,6 +264,7 @@ describe('localExecutorCloudService restart recovery', () => {
 
       await vi.waitFor(() => expect(mocks.reconfigureLocalExecutor).toHaveBeenCalledTimes(1))
       expect(order).toEqual(['backend.configure', 'runtime_config.update', 'connectors.sync'])
+      expect(mocks.refreshLocalExecutorCloudConnectionStatus).toHaveBeenCalledTimes(3)
     } finally {
       service.dispose()
     }
@@ -318,6 +321,53 @@ describe('localExecutorCloudService restart recovery', () => {
       expect(mocks.refreshLocalExecutorCloudConnectionStatus).toHaveBeenCalledTimes(2)
     } finally {
       service.dispose()
+    }
+  })
+
+  test('registration during restart recovery shares the pending configuration write', async () => {
+    const writing = Promise.withResolvers<{ running: boolean; ready: boolean }>()
+    mocks.reconfigureLocalExecutor.mockReturnValueOnce(writing.promise)
+    const service = createLocalExecutorCloudService()
+    try {
+      service.observe(CONNECTED_INPUT)
+      expect(service.handleExecutorRestarted()).toBe(true)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(mocks.reconfigureLocalExecutor).toHaveBeenCalledOnce()
+      const notify = mocks.subscribeDshExecutorEvents.mock.calls[0][0]
+      notify({ event: 'executor.backend.status_changed' })
+      await vi.advanceTimersByTimeAsync(0)
+      writing.resolve({ running: true, ready: true })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(mocks.reconfigureLocalExecutor).toHaveBeenCalledOnce()
+      expect(mocks.refreshLocalExecutorCloudConnectionStatus).toHaveBeenCalledOnce()
+    } finally {
+      service.dispose()
+    }
+  })
+
+  test('keeps disconnect notifications and status polling live during credential renewal', async () => {
+    const renewal = Promise.withResolvers<{ connected: boolean }>()
+    mocks.applyLocalExecutorCloudConnection
+      .mockResolvedValueOnce({ connected: true, runtimeAuthTokenExpiresIn: 5 })
+      .mockReturnValueOnce(renewal.promise)
+    const service = createLocalExecutorCloudService()
+    try {
+      service.observe(CONNECTED_INPUT)
+      await vi.advanceTimersByTimeAsync(4_000)
+      expect(mocks.applyLocalExecutorCloudConnection).toHaveBeenCalledTimes(2)
+      const notify = mocks.subscribeDshExecutorEvents.mock.calls[0][0]
+      mocks.refreshLocalExecutorCloudConnectionStatus.mockResolvedValueOnce({
+        configured: true,
+        connected: false,
+      })
+      notify({ event: 'executor.backend.status_changed' })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(mocks.refreshLocalExecutorCloudConnectionStatus).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(mocks.refreshLocalExecutorCloudConnectionStatus).toHaveBeenCalledTimes(3)
+    } finally {
+      service.dispose()
+      renewal.resolve({ connected: true })
     }
   })
 
