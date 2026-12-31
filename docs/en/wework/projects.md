@@ -274,7 +274,12 @@ In a wide window, drag the right sidebar divider to resize the panel or double-c
 
 The **Assistant tasks** entry above the chat shows pending items from the visible Issue list and running counts from known collaboration tasks. Counts appear only for known work; unread task sources are not treated as zero. Opening it uses the existing work list without additional background polling.
 
-Desktop **Discussion** lists messages from oldest to newest. Replies quote the original message in place. Deleting the original removes the quote and keeps the reply. Automatic assignments and empty execution records stay out of the discussion. When runs are linked, **Execution details** above the discussion shows their status and lets you open or reply to a task when authorized. Open **My tasks** for linked work and **History** for Issue changes. You can still reply to human assignments.
+On desktop, open **Issue details → Discussion** to see the newest comments and replies first. Use **By author**, **@Me** or **Unread** to filter messages. For messages longer than four lines, choose **Show full text** to read the rest.
+
+- Select the one-line quote in a reply to jump to the original message. You can then return to the reply. Deleting the original removes the quote and keeps the reply.
+- Select **View conversation** to read the exchange from oldest to newest, then return to the discussion list. In either view, **Reply** uses the same composer at the bottom.
+
+Automatic assignments and empty execution records stay out of the discussion. When runs are linked, **Execution details** above the discussion shows their status and lets you open or reply to a task when authorized. Open **My tasks** for linked work and **History** for Issue changes. You can still reply to human assignments.
 
 In the desktop Issue details, properties, linked tasks, discussion, and history have separate sections. When a linked task is waiting for command approval, open its native approval card within the Issue to review the command and choose whether to allow it. DingTalk AI Table Issues read their fields from the source table. Select a member field and enter the DingTalk user and organization IDs. Choose **Add member** for a multiple-member field or **Select member** for a single-member field, then choose **Save** to write back to the table.
 
@@ -298,9 +303,9 @@ The **Assistant** tab opens a conversation using the default assistant’s ident
 
 Issue rows show title, status, assignee, tags, date and a content excerpt. When an actual assignment comment exists, **Assignment comment** shows its text and author. Assignment context and task bindings load in the same bounded page without per-Issue requests. The linked-task summary shows the task count, the first two names and up to two live statuses. Narrow lists prioritize the count and status, wrapping them when needed. A single task opens directly. Select the summary to choose between multiple tasks. Collaboration items awaiting you show a bell and **Needs my input**, linking to the Issue. Projects use readable group names, cards use #numbers, and detail tabs show Issue titles, with project names and numbers in their tooltips.
 
-Activity in Issue details shows the newest entries first. Click the order button beside Activity to switch to oldest first, then click again to switch back. Replies within each thread stay in chronological order.
+If Issue details includes an **Activity** section, click **Newest first** beside the heading to switch to **Oldest first**. Click again to switch back. This changes only the order of activity entries. Replies within each entry stay in chronological order.
 
-Discussions exceeding 20 activity entries preserve the first two and latest ten, with an expandable middle. Comment links and reply targets remain visible.
+When **Activity** has more than 20 entries, the earliest two and latest ten stay visible. Expand the middle to see the rest. Comment links and reply targets remain visible.
 
 The reply composer names its recipient. Ordinary discussions show **Continues this discussion**; **Continues the existing execution** appears only when an execution session is bound. Replies to human assignments explicitly indicate a new personal task and name the work to start. Cancel the reply to return to the new-discussion composer.
 

@@ -76,7 +76,6 @@ function TaskActivityContent(props: TaskActivityViewProps) {
     setDiscussionFilter,
     issueHistory,
     separateHistory,
-    activityScope,
     activityTranslate,
     approveTaskRun,
     assignedAgent,
@@ -141,7 +140,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
     sending,
     services,
     setExecutionDetail,
-    setExpandedActivityScope,
+    expandActivity,
     locateQuestion,
     replyById,
     threadMessageById,
@@ -172,7 +171,10 @@ function TaskActivityContent(props: TaskActivityViewProps) {
     ) : (
       <AvatarMark name={authorName} size="xs" />
     )
+  const { navigation } = discussion
+  const { thread } = navigation
   const showUnreadJump =
+    !thread &&
     separateHistory &&
     discussionFilter === 'all' &&
     !discussionAuthor &&
@@ -409,19 +411,20 @@ function TaskActivityContent(props: TaskActivityViewProps) {
       </div>
     )
   }
-  const renderTimeline = (rows: typeof visibleActivity, expand: (scope: string) => void) => (
+  const renderTimeline = () => (
     <IssueActivityTimelineRows
-      rows={rows}
+      rows={visibleActivity}
       creator={creator}
       memberName={userId => memberNameById(projectMembers, userId)}
       translate={activityTranslate}
       expandLabel={count => t('personalHome.expandActivity', { count })}
-      onExpand={() => expand(activityScope)}
-      collapseAgentProgress={separateHistory && discussionFilter !== 'unread'}
+      onExpand={expandActivity}
+      collapseAgentProgress={separateHistory && !thread && discussionFilter !== 'unread'}
       pinnedMessageIds={pinnedProgressMessageIds}
       onProgressGroupOpen={checkVisibleRead}
       renderAssignmentDetails={renderAssignmentDetails}
-      renderBeforeComment={card =>
+      renderUnreadDivider={card =>
+        !thread &&
         separateHistory &&
         discussionFilter === 'all' &&
         !discussionAuthor &&
@@ -526,6 +529,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
             key={rootId}
             thread={card}
             cardAttributes={{ 'data-activity-at': at }}
+            navigation={separateHistory ? navigation : undefined}
             renderMessage={(message, isRoot) =>
               renderActivityMessage(message, {
                 isRoot,
@@ -612,8 +616,9 @@ function TaskActivityContent(props: TaskActivityViewProps) {
         onOrderChange={checkVisibleRead}
         translate={activityTranslate}
         count={issueTimeline ? discussion.entries.length : threadMessages.length}
-        discussionTotal={discussion.total}
-        discussionUnread={discussion.unread}
+        onLeaveThread={thread ? navigation.close : undefined}
+        discussionTotal={thread?.length ?? discussion.total}
+        discussionUnread={thread ? 0 : discussion.unread}
         onMarkDiscussionRead={
           separateHistory && projectDeliveryApi && discussion.unread > 0
             ? () => void markAllDiscussionRead()
@@ -652,7 +657,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
         }
         tools={
           <div className="flex items-center gap-2">
-            {separateHistory && discussion.total > 0 ? (
+            {separateHistory && !thread && discussion.total > 0 ? (
               <div className="desktop-issue-discussion-filters">
                 <SelectRoot
                   value={discussionAuthor}
@@ -899,7 +904,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
         }
       >
         {linear ? (
-          renderTimeline(visibleActivity, setExpandedActivityScope)
+          renderTimeline()
         ) : (
           <div
             className={

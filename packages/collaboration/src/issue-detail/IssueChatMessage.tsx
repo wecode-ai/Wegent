@@ -1,3 +1,8 @@
+import {
+  IssueDiscussionActions,
+  IssueDiscussionQuote,
+  IssueDiscussionRowContext,
+} from './IssueDiscussionRow'
 import { ExternalTaskActions } from './ExternalTaskActions'
 import { CopyWebLink } from '../WebLinkActions'
 import { CollapsibleRoot, CollapsibleTrigger, CollapsiblePanel } from '../controls/Collapsible'
@@ -19,7 +24,7 @@ import {
   LoaderCircle,
   Square,
 } from 'lucide-react'
-import { useMemo, useRef, useState } from 'react'
+import { useContext, useMemo, useRef, useState } from 'react'
 import type { CollaborationTranslate } from '../i18n'
 import { Button as ControlButton } from '../markdown/Button'
 import { activityClassNames as cn } from './activityClassNames'
@@ -333,6 +338,7 @@ export function IssueChatMessage({
   /** Momentarily highlight this comment, e.g. after a notification opened it. */
   flash?: boolean
 }) {
+  const discussionRow = useContext(IssueDiscussionRowContext)
   const focusAttributes = {
     'data-message-id': message.messageId,
     'data-flash': flash ? 'true' : undefined,
@@ -744,11 +750,14 @@ export function IssueChatMessage({
       <IssueActivityMessage
         {...focusAttributes}
         author={activityAuthor}
+        headerActions={discussionRow && <IssueDiscussionActions row={discussionRow} translate={t} />}
         createdAt={discussion ? message.createdAt : issueActivityTimestamp(message)}
         avatar={avatar}
         hideTime={hideTime}
         metadata={
-          isAgent && showInlineExecutionStatus ? (
+          isAgent && discussionRow ? (
+            <span className="text-xs text-text-muted">{t('activity.issue_discussion_ai')}</span>
+          ) : isAgent && showInlineExecutionStatus ? (
             isManager ? (
               <span
                 className="text-xs text-text-muted"
@@ -782,6 +791,7 @@ export function IssueChatMessage({
         data-side={mine ? 'right' : 'left'}
         className="task-detail-thread-message"
       >
+        {discussionRow && <IssueDiscussionQuote row={discussionRow} translate={t} />}
         <div
           data-testid={
             taskSummary ? `cloud-task-activity-task-summary-${message.messageId}` : undefined

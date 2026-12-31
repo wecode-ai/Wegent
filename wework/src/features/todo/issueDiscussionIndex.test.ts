@@ -1,4 +1,9 @@
-import { collapsedIssueActivity, type IssueActivity } from '@wegent/collaboration'
+import { act, renderHook } from '@testing-library/react'
+import {
+  collapsedIssueActivity,
+  useIssueDiscussionNavigation,
+  type IssueActivity,
+} from '@wegent/collaboration'
 import { expect, test } from 'vitest'
 import {
   indexIssueDiscussion,
@@ -83,4 +88,54 @@ test('streams only the visible body without moving the row or copying runtime ac
   expect(live[1]).toBe(rows[1])
   expect(index.unreadMessageCount(1)).toBe(1)
   expect(index.byAuthor.get('user:other')?.all).toEqual([early])
+})
+
+test('resolves out-of-order reply chains independently of filters and missing parents', () => {
+  const original = card('root', 0, [[1, 'me']])
+  const nested = card('nested', 1, [[2, 'third', true]])
+  const reply = card('reply', 2, [[3, 'other']])
+  const unrelated = card('unrelated', 3, [[4, 'third']])
+  nested.card.root.replyToMessageId = 'reply'
+  reply.card.root.replyToMessageId = 'root'
+  const index = indexIssueDiscussion([original, nested, reply, unrelated], new Set(['me']))
+  expect(index.groups.mentions).toEqual([nested])
+  expect(index.threadFor('nested')).toEqual([original, nested, reply])
+  expect(index.threadFor('root')).toBe(index.threadFor('nested'))
+  expect(index.threadFor('unrelated')).toBeUndefined()
+
+  const orphan = indexIssueDiscussion([nested, unrelated], new Set())
+  expect(orphan.threadFor('nested')).toBeUndefined()
+  expect(orphan.contains('reply')).toBe(false)
+})
+
+test('keeps the original selection while following replies and scopes expansion to the conversation', () => {
+  const original = card('original', 0, [[1, 'me']])
+  const reply = card('reply', 1, [[2, 'other', true]])
+  reply.card.root.rootMessageId = 'original'
+  const index = indexIssueDiscussion([original, reply], new Set(['me']))
+  const { result, rerender } = renderHook(
+    (scope: string) => useIssueDiscussionNavigation(scope, index),
+    {
+      initialProps: 'issue',
+    }
+  )
+  act(() => result.current.selectMode('mentions'))
+  act(() => result.current.open('reply'))
+  act(() => result.current.expandThread())
+  act(() => result.current.quote('reply', 'original'))
+  expect(result.current.returnAt).toBe('original')
+  act(() => result.current.returnToSource())
+  expect(result.current.threadExpanded).toBe(true)
+  act(() => result.current.close())
+  expect(result.current).toMatchObject({
+    mode: 'mentions',
+    threadExpanded: false,
+    jump: { id: 'reply' },
+  })
+  act(() => result.current.quote('reply', 'original'))
+  expect(result.current.mode).toBe('all')
+  act(() => result.current.returnToSource())
+  expect(result.current.mode).toBe('mentions')
+  rerender('another-issue')
+  expect(result.current).toMatchObject({ mode: 'all', jump: null })
 })

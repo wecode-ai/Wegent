@@ -3,10 +3,12 @@ import type { HTMLAttributes, ReactNode } from 'react'
 import type { ProjectChatMessage } from '@wegent/chat-core'
 import { IssueActivityCard } from './IssueActivityPresentation'
 import type { IssueActivityThreadModel } from './issueThreads'
+import { IssueDiscussionRowContext, type IssueDiscussionRow } from './IssueDiscussionRow'
 export * from './issueThreads'
 
 export function IssueActivityThread({
   thread,
+  navigation,
   renderMessage,
   rootActions,
   composer,
@@ -18,6 +20,7 @@ export function IssueActivityThread({
   cardAttributes,
 }: {
   thread: IssueActivityThreadModel<ProjectChatMessage>
+  navigation?: IssueDiscussionRow['navigation']
   renderMessage(message: ProjectChatMessage, root: boolean): ReactNode
   rootActions?: ReactNode
   composer?: ReactNode
@@ -33,6 +36,10 @@ export function IssueActivityThread({
 }) {
   const replies = thread.displayReplies ?? thread.replies
   const rootId = thread.root.messageId
+  const row =
+    navigation && thread.discussionAt
+      ? { id: rootId, quote: thread.quote, navigation, actions: rootActions }
+      : undefined
   const replyRows =
     replies.length > 0 ? (
       <div
@@ -53,11 +60,12 @@ export function IssueActivityThread({
       >
         <div
           className="task-detail-comment-root"
+          data-discussion-row={row ? true : undefined}
           data-testid={
             thread.quote ? `cloud-task-activity-replies-${thread.quote.targetId}` : undefined
           }
         >
-          {thread.quote ? (
+          {!row && thread.quote ? (
             <blockquote
               className="ml-9 mb-1 min-w-0 truncate border-l-2 border-border pl-2 text-xs text-text-secondary"
               data-testid={`issue-discussion-quote-${rootId}`}
@@ -65,8 +73,16 @@ export function IssueActivityThread({
               <span className="font-medium">{thread.quote.author}</span> {thread.quote.text}
             </blockquote>
           ) : null}
-          {renderMessage(thread.root, true)}
-          {rootActions}
+          {row ? (
+            <IssueDiscussionRowContext.Provider value={row}>
+              {renderMessage(thread.root, true)}
+            </IssueDiscussionRowContext.Provider>
+          ) : (
+            <>
+              {renderMessage(thread.root, true)}
+              {rootActions}
+            </>
+          )}
         </div>
         {replyRows}
         {composer}

@@ -25,13 +25,19 @@ Comment editors expose accessible names. Property labels, input hints, and times
 The scroll viewport reserves the composer's measured footprint so keyboard focus and automatic positioning remain visible. Description Save and Cancel wait for an in-flight write; cancelling a failed edit also discards that description's retry operation.
 While a pending human question is visible in the reading viewport, the comment composer follows document flow so the question and submission controls remain readable. After scrolling past the question, the composer resumes sticking when space permits. When the composer plus bottom inset exceeds half the reading viewport, it also follows document flow: readers can scroll up through the full discussion and return to editing. Reducing its content or enlarging the window restores sticky positioning. Retries apply only to the latest submission for that field and cannot restore values superseded by later edits.
 
-Opening an Issue from the Collaboration board shows creation, status changes, and comments in time order in the right detail drawer. An execution belongs to the comment that started it: the comment shows its run status, and its task entry opens the linked transcript, workspace, Terminal, and files. The execution page is read-only and does not expose a second reply composer. Return to the source Issue and reply in the corresponding discussion to add instructions.
+Open an Issue on the Collaboration board and go to **Discussion**. Comments and replies appear newest first. Use **By author**, **@Me** or **Unread** to filter messages.
 
-A comment initially shows a body preview, with expansion for long content. The author, run status, time, and Reply action remain visible when the body is collapsed. In the timeline, Reply selects that discussion in the bottom composer; non-timeline layouts open the card's inline composer. Replies remain available while an execution is active: later instructions enter the same execution's message queue, do not start a concurrent run, and do not expose a low-level "task is already running" error. Completed runs display their persisted terminal status instead of an unverified status.
+- Select the one-line quote in a reply to jump to the original message. You can then return to the reply.
+- Choose **View conversation** to read that exchange from oldest to newest, then return to the discussion list.
+- Choose **Reply** to continue in the same bottom composer. Non-timeline layouts use the inline composer on the card.
+
+An execution belongs to the comment that started it. The comment shows the run status, and its task entry opens the linked transcript, workspace, Terminal, and files. The execution page is read-only. Return to the source Issue and reply in the corresponding discussion to add instructions.
+
+Replies remain available while an execution is active. Later instructions enter the same execution's message queue, do not start a concurrent run, and do not expose a low-level "task is already running" error. Completed runs display their persisted terminal status instead of an unverified status.
 
 The Issue status describes the current work phase. It moves to In progress when the agent starts or receives a follow-up, then moves to In review after the final queued instruction finishes. Historical AI replies keep the Completed state of their own turn; that state does not imply that the Issue has no newer active run. Use the Issue header and latest execution card as the current progress indicators.
 
-The activity list uses one vertical timeline for creation, status changes, and comments. System events use compact nodes, while comment avatars act as timeline nodes; horizontal separators must not break the continuous flow. A comment header keeps the author and role in the main information column, with run status and time in a separate trailing area. Long author or role text may truncate only within the main column and must not push run status below the author or shift the body start position.
+Open **History** to see when the Issue was created and how its status changed. In the combined **Activity** timeline, system events use compact nodes and comments use avatars. Keep the timeline continuous without horizontal separators. A comment header keeps the author and role in the main information column, with run status and time in a separate trailing area. Long author or role text may truncate only within the main column and must not push run status below the author or shift the body start position.
 
 For AI managed workflows, the manager writes an execution prompt for each child task from the Issue. Executors report their outcomes to the manager, who then decides whether the Issue moves to In review or Completed. Finishing a child task does not automatically make either transition. These manager decisions appear alongside manual status changes in the activity timeline. The automation summary shows the current stage and child task progress without repeating the full stage chain.
 
@@ -88,8 +94,7 @@ In short panels, constrain composer height to the visible height minus the botto
 
 ## Acceptance evidence
 
-Each activity body initially shows up to `240px`, or `192px` on narrow screens (at most `767px`), roughly 8–10 ordinary text lines.
-Measure rendered height: short content needs no toggle; overflowing content offers Show full content / Collapse without truncating Markdown source.
+Comments and replies in Discussion initially show up to four lines of text. Measure the rendered height and offer **Show full text** only when the body exceeds four lines. After expanding it, select **Collapse** to restore the preview. Preserve the full Markdown source.
 Only collapse the body, keeping authors, timestamps, reply controls and run status accessible. Expansion preserves tables, code and links without introducing a nested vertical scroller.
 Remeasure after resizing, streaming updates and image loading; preserve the user's expanded state.
 If collapsing moves the activity above the panel, bring its top into view instead of jumping to the list's bottom.

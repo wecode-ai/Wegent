@@ -209,8 +209,20 @@ cannot shift the track.
 
 ## Activity controls
 
+桌面端「讨论」按消息发送时间倒序展示评论与回复，保留按人、@我和未读筛选。
+回复中的单行引用可跳至原文并返回。「查看对话」按时间正序展示同一段对话，
+可返回讨论列表。两种视图共用底部评论框，正文超过四行时默认折叠。
+执行记录和事项历史保留独立入口。
+
+Desktop Discussion lists comments and replies newest first and retains the
+By author, @Me and Unread filters. A one-line quote links to the original
+message with a way back to the reply. View conversation shows the exchange
+oldest first and offers a return to the list. Both views share the bottom
+composer and preview up to four lines of each message. Execution history
+and Issue history remain separate.
+
 `IssueChatMessage` owns message avatars, timestamps, run disclosures, status
-pills and execution actions. `IssueThreadReplyComposer` owns the complete
+pills and execution actions. For inline replies, `IssueThreadReplyComposer` owns the complete
 reply input, attachment chips, uploads, send state and inline errors. Desktop
 wrappers provide runtime callbacks and rich-content services. Web wrappers
 provide backend callbacks. Do not reimplement these components in a host.

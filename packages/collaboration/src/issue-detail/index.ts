@@ -72,3 +72,4 @@ export { AvatarMark } from './IssueEditorControls'
 export { issueDiscussionCards, isIssueExecutionRecord } from './issueDiscussionCards'
 
 export { IssueQuestions, type IssueQuestion } from './IssueQuestions'
+export * from './useIssueDiscussionNavigation'

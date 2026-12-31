@@ -100,6 +100,7 @@ export function IssueActivityMessage({
   avatar,
   metadata,
   trailing,
+  headerActions,
   hideTime = false,
   children,
   ...attributes
@@ -110,6 +111,7 @@ export function IssueActivityMessage({
   avatar?: ReactNode
   metadata?: ReactNode
   trailing?: ReactNode
+  headerActions?: ReactNode
   hideTime?: boolean
 }) {
   return (
@@ -132,6 +134,7 @@ export function IssueActivityMessage({
             )}
           </span>
         ) : null}
+        {headerActions}
       </header>
       <div className="task-detail-thread-message-body">{children}</div>
     </article>
