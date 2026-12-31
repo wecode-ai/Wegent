@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
+import { adaptRuntimeWorkListResponse } from './runtimeWorkAdapter'
 import type { RuntimeTaskAddress, RuntimeWorkListResponse } from '@/types/runtime'
 import {
   isRunningRuntimeEvent,
@@ -128,6 +129,34 @@ describe('RuntimeTaskLifecycleProjection', () => {
     lifecycle.finishSend(send)
     expect(check(false)).toBe(false)
     expect(lifecycle.isRunning(key)).toBe(true)
+  })
+
+  it('orders a stop against an older list, a new turn and a later transcript', () => {
+    let work: RuntimeWorkListResponse
+    const lifecycle = new RuntimeTaskLifecycleProjection(() => work)
+    const read = () => {
+      const version = lifecycle.workVersion(address.deviceId)
+      return () => {
+        work = adaptRuntimeWorkListResponse(workWithRunning(false), address.deviceId)
+        lifecycle.recordWork(work, version)
+      }
+    }
+    lifecycle.executorStarted(address)
+    const old = read()
+    const confirm = lifecycle.observeStop(address)
+    old()
+    expect(confirm()).toBe(false)
+    const delayed = read()
+    lifecycle.executorStarted(address, { id: 'next' })
+    delayed()
+    expect(confirm()).toBe(false)
+    expect(lifecycle.activeSubtaskId(address)).toBe('next')
+    const latest = read()
+    const history = lifecycle.transcriptRequested(address)
+    latest()
+    expect(confirm()).toBe(true)
+    expect(lifecycle.activeSubtaskId(address)).toBeUndefined()
+    expect(lifecycle.transcriptReceived(history, true)).toBe(true)
   })
 
   it('recognizes executor cancellation events as terminal', () => {

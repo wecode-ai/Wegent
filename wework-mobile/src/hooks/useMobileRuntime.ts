@@ -256,7 +256,7 @@ export function useMobileRuntime(
   const preferredDeviceIdRef = useRef<string | null>(null)
   const selectionRevisionRef = useRef(0)
   const allDevicesSelectedRef = useRef(false)
-  const stopRequestsRef = useRef(new Set<string>())
+  const stopRequestsRef = useRef(new Map<string, () => boolean>())
 
   const tasksRef = useRef(tasks)
   tasksRef.current = tasks
@@ -329,6 +329,15 @@ export function useMobileRuntime(
     stopRequestsRef.current.delete(key)
     setStoppingTaskKey(current => (current === key ? null : current))
   }, [])
+
+  const confirmListedStop = useCallback(
+    (address: RuntimeTaskAddress) => {
+      if (!stopRequestsRef.current.get(runtimeTaskKey(address))?.()) return
+      clearStoppingTask(address)
+      publishTaskLifecycle()
+    },
+    [clearStoppingTask, publishTaskLifecycle]
+  )
 
   const retryCatalog = useCallback(
     (address: RuntimeTaskAddress, commandExit = false) => {
@@ -570,6 +579,8 @@ export function useMobileRuntime(
       workRequestRevisionRef,
       observeRead,
       confirmRead,
+      currentAddressRef,
+      confirmListedStop,
       lifecycle,
       setWork,
       setLoading,
@@ -1346,20 +1357,25 @@ export function useMobileRuntime(
     const key = runtimeTaskKey(address)
     if (stopRequestsRef.current.has(key)) return false
 
-    stopRequestsRef.current.add(key)
+    const request = lifecycle.observeStop(address)
+    stopRequestsRef.current.set(key, request)
     setStoppingTaskKey(key)
     setError(null)
     try {
       const response = await api.cancelTask(address)
       if (!response.accepted) throw new Error(response.error || '停止当前回复失败')
-      void reloadWork(address.deviceId).catch(readFailureRecorded)
+      if (stopRequestsRef.current.get(key) === request)
+        void reloadWork(address.deviceId).then(() => {
+          if (stopRequestsRef.current.get(key) === request) confirmListedStop(address)
+        }, readFailureRecorded)
       return true
     } catch (cause) {
+      if (stopRequestsRef.current.get(key) !== request) return false
       clearStoppingTask(address)
       setError(messageFrom(cause))
       return false
     }
-  }, [api, clearStoppingTask, lifecycle, reloadWork])
+  }, [api, clearStoppingTask, confirmListedStop, lifecycle, reloadWork])
 
   const resources = useComposerResources(
     api,

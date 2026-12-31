@@ -9,7 +9,12 @@ import {
   recordMobileDiagnostic,
   recordMobileDiagnosticFailure,
 } from '@/services/mobileDiagnostics'
-import type { ConversationItem, DeviceInfo, RuntimeWorkListResponse } from '@/types/runtime'
+import type {
+  ConversationItem,
+  DeviceInfo,
+  RuntimeTaskAddress,
+  RuntimeWorkListResponse,
+} from '@/types/runtime'
 import type { RuntimeFailureAction } from './useRuntimeFailures'
 import { messageFrom } from './mobileRuntimeHelpers'
 
@@ -25,6 +30,8 @@ interface RuntimeWorkListOptions {
   workRequestRevisionRef: RefObject<Map<string, number>>
   observeRead: (deviceId: string) => number | undefined
   confirmRead: (deviceId: string, snapshot: number) => void
+  currentAddressRef: RefObject<RuntimeTaskAddress | null>
+  confirmListedStop: (address: RuntimeTaskAddress) => void
   lifecycle: RuntimeTaskLifecycleProjection
   setWork: (work: RuntimeWorkListResponse) => void
   setLoading: (loading: boolean) => void
@@ -48,6 +55,8 @@ export function useRuntimeWorkLists({
   workRequestRevisionRef,
   observeRead,
   confirmRead,
+  currentAddressRef,
+  confirmListedStop,
   lifecycle,
   setWork,
   setLoading,
@@ -87,11 +96,13 @@ export function useRuntimeWorkLists({
         setWork(nextWork)
         if (read && lifecycle.syncWork(nextWork, read)) publishTaskLifecycle()
       }
+      const current = currentAddressRef.current
+      if (read && current?.deviceId === deviceId) confirmListedStop(current)
       void persistCache().catch(cause =>
         recordMobileDiagnosticFailure('Failed to cache device work', cause)
       )
     },
-    [lifecycle, persistCache, publishTaskLifecycle]
+    [currentAddressRef, confirmListedStop, lifecycle, persistCache, publishTaskLifecycle]
   )
 
   // Assistant discovery reads the same runtime.tasks.list payload. Only share a read

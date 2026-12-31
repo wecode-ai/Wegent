@@ -122,6 +122,29 @@ export class RuntimeTaskLifecycleProjection {
     return read && read.version > version ? read.running.get(address.taskId) : undefined
   }
 
+  // A stop may finish via a list alone when the terminal event was missed.
+  // Only a read started after this request may settle it.
+  observeStop(address: RuntimeTaskAddress) {
+    const key = runtimeTaskKey(address)
+    const version = ++this.clock
+    return () => {
+      const work = this.currentWork?.(address.deviceId)
+      const read = work && this.workStatuses.get(work)
+      if (
+        !read ||
+        read.version <= version ||
+        read.running.get(address.taskId) !== false ||
+        (this.revisionByTask.get(key) ?? 0) > read.version ||
+        this.pendingSends.has(key)
+      )
+        return false
+      this.activeTurns.delete(key)
+      this.revisionByTask.set(key, read.version)
+      this.setRunning(address.deviceId, key, false)
+      return true
+    }
+  }
+
   private readonly pendingSends = new Map<string, number>()
 
   finishSend(transition: RuntimeSendTransition) {
