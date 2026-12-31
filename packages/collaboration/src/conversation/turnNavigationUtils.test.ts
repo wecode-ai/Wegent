@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { buildUserTurnsForNavigation, hasStableAssistantPreview } from './turnNavigationUtils'
+import { createTurnLookup, buildUserTurnsForNavigation, hasStableAssistantPreview } from './turnNavigationUtils'
 
 test('does not restore raw native visualization previews over loaded prose', () => {
   const content = 'visualize{"path":"/tmp/chart.html"}'
@@ -25,4 +25,17 @@ test('only freezes a truncated response preview that cannot change on append', (
   expect(hasStableAssistantPreview({ content: short }, short + 'page')).toBe(false)
   const partial = 'First\nvisualize{"path":"' + 'a'.repeat(100)
   expect(hasStableAssistantPreview({ content: partial }, partial + '.html"}')).toBe(false)
+})
+
+test('keeps positional ownership within the ordered prefix and isolates replacement history', () => {
+  const turns = buildUserTurnsForNavigation([2, 9, 4].map(index => ({
+    id: String(index), role: 'user', content: 'question', turnId: String(index),
+    runtimeMessageIndex: index,
+  })))
+  const row = { id: 'reply', role: 'assistant' as const, content: '', runtimeMessageIndex: 6 }
+  const first = createTurnLookup(turns, [row])
+  expect(first.resolve(row.id)?.id).toBe('2')
+  expect(createTurnLookup(turns, [{ ...row, turnId: '4' }]).resolve(row.id)?.id).toBe('4')
+  expect(createTurnLookup(turns, [{ ...row, turnId: 'missing' }]).resolve(row.id)).toBeNull()
+  expect(first.resolve(row.id)?.id).toBe('2')
 })

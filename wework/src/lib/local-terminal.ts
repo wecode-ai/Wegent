@@ -223,12 +223,14 @@ export async function startLocalTerminal({
 }
 
 export async function listLocalHarnesses(
-  executableOverrides: Partial<Record<LocalHarnessId, string | null>> = {}
+  executableOverrides: Partial<Record<LocalHarnessId, string | null>> = {},
+  { pathsOnly = false } = {}
 ): Promise<LocalHarnessDescriptor[]> {
   if (!isLocalHarnessAvailable()) return []
 
   return requestLocalExecutor<LocalHarnessDescriptor[]>('executor.harnesses.list', {
     executable_overrides: executableOverrides,
+    paths_only: pathsOnly,
   })
 }
 

@@ -301,11 +301,7 @@ async fn live_credentials(
 }
 
 async fn gateway_token_owner(backend_url: &str, token: &str) -> Option<i64> {
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .ok()?;
+    let client = crate::agents::backend_url::backend_http_client_no_redirects().ok()?;
     let response = client
         .get(
             api_url(

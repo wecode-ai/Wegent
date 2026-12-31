@@ -5,7 +5,7 @@
 use super::super::{
     db::{PLUGIN_COLUMNS, PluginReleaseRow, PluginRow, UserRepository},
     models::MarketplaceItem,
-    service::{MarketplaceItemInput, marketplace_item, select_installed},
+    service::{MarketplaceItemInput, ReleaseView, marketplace_item, select_installed},
 };
 use super::{
     FastApiError, StatusCode, Submission, db_error, invalid, notify, owned, release, storage_error,
@@ -225,7 +225,7 @@ async fn render(
         .map_err(db_error)?;
     Ok(marketplace_item(MarketplaceItemInput {
         plugin,
-        release,
+        release: ReleaseView::new(plugin, release),
         user_id: Some(uid),
         device_id: None,
         device_row: None,

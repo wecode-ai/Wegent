@@ -563,6 +563,29 @@ describe('reduceWorkbenchMessages', () => {
     })
   })
 
+  test('preserves tool order and isolates reasoning branches after an out-of-order chunk', () => {
+    const action = { type: 'assistant_chunk' as const, subtaskId: '9', content: '' }
+    const initial = reduceWorkbenchMessages(startAssistantTurn([]), {
+      ...action,
+      blocks: [2, 1, 1, ...Array.from({ length: 40 }, (_, i) => i + 3)].map((createdAt, i) => ({
+        id: String(i), type: 'tool' as const, subtaskId: '9', toolName: 'shell',
+        toolOutput: 'done', status: 'done' as const, createdAt
+      }))
+    })
+    const first = reduceWorkbenchMessages(initial, { ...action, reasoningChunk: '初' })
+    const next = reduceWorkbenchMessages(first, { ...action, reasoningChunk: '稿' })
+    expect(next[0].blocks?.slice(0, 3).map(block => block.id)).toEqual(['1', '2', '0'])
+    expect(next[0].blocks?.[0]).toBe(first[0].blocks?.[0])
+    expect(next[0].streamingThinkingContent).toBe('初稿')
+    expect(first[0].blocks?.at(-1)).toMatchObject({ content: '初' })
+    const fork = reduceWorkbenchMessages(first, { ...action, reasoningChunk: '始' })
+    expect(fork[0].streamingThinkingContent).toBe('初始')
+    const longer = reduceWorkbenchMessages(next, { ...action, reasoningChunk: '文'.repeat(120_000) })
+    expect(longer[0].blocks?.at(-1)).toMatchObject({ contentOriginalChars: 120_002 })
+    expect(longer[0].streamingThinkingContent).toBe('文'.repeat(120_000))
+    expect(next[0].blocks?.at(-1)).toMatchObject({ content: '初稿' })
+  })
+
   test('finalizes thinking blocks when a tool block is created', () => {
     const state = reduceWorkbenchMessages(
       startAssistantTurn([]),
@@ -980,6 +1003,35 @@ describe('reduceWorkbenchMessages', () => {
     })
   })
 
+  test('counts the visible Unicode suffix independently across replays and branches', () => {
+    const initial = reduceWorkbenchMessages([], {
+      type: 'block_created',
+      subtaskId: '9',
+      block: {
+        id: 'plan', subtaskId: '9', type: 'plan', status: 'streaming', createdAt: 1,
+        content: '文'.repeat(119_999)
+      }
+    })
+    const append = (state: typeof initial, contentDelta: string, contentOffset?: number) =>
+      reduceWorkbenchMessages(state, {
+        type: 'block_updated', subtaskId: '9', blockId: 'plan',
+        updates: { contentDelta, contentOffset }
+      })
+    const first = append(initial, '🙂')
+    const replay = append(first, '🙂完', 119_999)
+    expect(append(replay, '🙂完', 119_999)[0].blocks?.[0]).toMatchObject({
+      content: '文'.repeat(119_998) + '🙂完',
+      contentOriginalChars: 120_001
+    })
+    expect(append(first, '好')[0].blocks?.[0]).toMatchObject({
+      content: '文'.repeat(119_998) + '🙂好'
+    })
+    expect(append(append(initial, '\ud83d'), '\ude42')[0].blocks?.[0]).toMatchObject({
+      content: '文'.repeat(119_999) + '🙂',
+      contentTruncated: undefined
+    })
+  })
+
   test('positions a plan delta against the replacement after a truncated plan', () => {
     const initial = reduceWorkbenchMessages([], {
       type: 'block_created',
@@ -1049,6 +1101,7 @@ describe('reduceWorkbenchMessages', () => {
     ],
     ['看🙂结尾', '🙂结尾继续', 1, '看🙂结尾继续'],
     ['重复', '重复', 2, '重复重复'],
+    ['abc', 'cde', 1.5, 'abcde'],
   ] as const)(
     'merges positioned process text against history: %s',
     (content, delta, offset, expected) => {

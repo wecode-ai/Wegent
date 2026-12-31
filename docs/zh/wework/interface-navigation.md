@@ -190,6 +190,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 跨执行器分屏比较模型 | 桌面端 → 新建任务 → 输入框右下角的模型选择器 → 左栏 **全部执行器** 右侧的 **多选** 图标 → **并行任务** → **添加任务** | 仅新建普通任务时可用。每次添加一组执行器和模型，含主任务在内最多 4 个。下次进入多选可恢复清单。见[多模型分屏](./user-guide/model-settings.md#parallel-models)。 |
 | 添加附件、选择 Skill / 插件     | 任务输入区 → + 或能力选择入口                                                              | 见[与 AI 协作](./tasks.md)和[插件与 Skills](./plugins-and-skills.md)                                                                                                                                                                                            |
 | 预览和编辑图片 | 桌面任务输入区或对话 → 图片缩略图 | 见[图片预览](./tasks.md#image-preview)。 |
+| 放大网页或在右侧浏览器中打开 | 桌面任务对话 → AI 回复中的网页预览 → 右上角 | 见[查看会话中的网页](./tasks.md#inline-web-preview)。 |
 | 切换只读、工作区、完整访问权限  | 输入框左侧工具区 → 快捷短语右边的权限图标                                                  | Codex 和 Antigravity 对话在完整访问下可选择[高危命令的处理方式](./settings.md#command-approval) |
 | 按轮次查看子代理 | 任务对话 → 多代理摘要（或点行内子代理 → 返回关系图）→ 右侧工作区 → 子代理 → 仅当目标轮次已折叠时点击轮次标题 → 关系图右下角的缩小、放大或选择子代理（图缩得较小时显示） | 见[子代理活动](./tasks.md#subagent-activity)。 |
 | 查看文件 / 编辑文件             | 右侧工作区 → 文件                                                                                                                | 见[文件树、路径菜单和 IDE](./workbench.md#file-tree-path-menu-and-ide)                                                                                                                                                                                          |

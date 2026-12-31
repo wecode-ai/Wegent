@@ -1,4 +1,9 @@
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
 use super::*;
+
+const MAX_CACHED_PROXY_CLIENTS: usize = 32;
 
 const FORWARDED_OFFICIAL_AUTH_HEADERS: [&str; 5] = [
     "authorization",
@@ -7,6 +12,14 @@ const FORWARDED_OFFICIAL_AUTH_HEADERS: [&str; 5] = [
     "openai-project",
     "x-openai-actor-authorization",
 ];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum ProxyClientProfile {
+    Default,
+    NoRedirects,
+    NoRedirectsWithTimeout,
+    WebSocketHttp1,
+}
 
 pub(super) fn bearer_token(headers: &HeaderMap) -> Option<String> {
     let auth = headers
@@ -22,32 +35,150 @@ pub(super) fn bearer_token(headers: &HeaderMap) -> Option<String> {
 }
 
 pub(super) fn proxy_client(proxy_url: Option<&str>) -> Result<reqwest::Client, HttpError> {
-    proxy_client_builder(proxy_url)?
-        .timeout(Duration::from_secs(
-            LOCAL_MODEL_PROXY_REQUEST_TIMEOUT_SECONDS,
-        ))
-        .build()
-        .map_err(|error| HttpError {
-            status: StatusCode::BAD_GATEWAY,
-            detail: format!("Failed to configure local model proxy client: {error}"),
-        })
+    cached_proxy_client(ProxyClientProfile::Default, proxy_url)
 }
 
 pub(super) fn proxy_client_without_redirects(
     proxy_url: Option<&str>,
 ) -> Result<reqwest::Client, HttpError> {
-    proxy_client_builder(proxy_url)?
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|error| HttpError {
-            status: StatusCode::BAD_GATEWAY,
-            detail: format!("Failed to configure local model proxy client: {error}"),
-        })
+    cached_proxy_client(ProxyClientProfile::NoRedirects, proxy_url)
 }
 
-pub(super) fn proxy_client_builder(
+pub(super) fn proxy_client_without_redirects_with_timeout(
     proxy_url: Option<&str>,
-) -> Result<reqwest::ClientBuilder, HttpError> {
+) -> Result<reqwest::Client, HttpError> {
+    cached_proxy_client(ProxyClientProfile::NoRedirectsWithTimeout, proxy_url)
+}
+
+pub(super) fn proxy_websocket_client(
+    proxy_url: Option<&str>,
+) -> Result<reqwest::Client, HttpError> {
+    cached_proxy_client(ProxyClientProfile::WebSocketHttp1, proxy_url)
+}
+
+#[derive(Default)]
+struct BoundedProxyClientCache {
+    tick: u64,
+    entries: HashMap<(ProxyClientProfile, String), (reqwest::Client, u64)>,
+}
+
+impl BoundedProxyClientCache {
+    fn get(&mut self, key: &(ProxyClientProfile, String)) -> Option<reqwest::Client> {
+        let entry = self.entries.get_mut(key)?;
+        self.tick = self.tick.wrapping_add(1);
+        entry.1 = self.tick;
+        Some(entry.0.clone())
+    }
+
+    fn insert(
+        &mut self,
+        key: (ProxyClientProfile, String),
+        client: reqwest::Client,
+    ) -> reqwest::Client {
+        if let Some(existing) = self.get(&key) {
+            return existing;
+        }
+        if self.entries.len() >= MAX_CACHED_PROXY_CLIENTS {
+            if let Some(lru_key) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (_, last_used))| *last_used)
+                .map(|(k, _)| k.clone())
+            {
+                self.entries.remove(&lru_key);
+            }
+        }
+        self.tick = self.tick.wrapping_add(1);
+        self.entries.insert(key, (client.clone(), self.tick));
+        client
+    }
+}
+
+/// Reuse `reqwest::Client` instances across requests so rustls native root
+/// certificates are loaded once and upstream HTTP connection pools are shared
+/// instead of rebuilding TLS verification state on every model request.
+fn cached_proxy_client(
+    profile: ProxyClientProfile,
+    proxy_url: Option<&str>,
+) -> Result<reqwest::Client, HttpError> {
+    let normalized_proxy = proxy_url.map(str::trim).filter(|value| !value.is_empty());
+    let Some(proxy_url) = normalized_proxy else {
+        return direct_proxy_client(profile);
+    };
+    static PROXY_CLIENTS: OnceLock<Mutex<BoundedProxyClientCache>> = OnceLock::new();
+    let cache = PROXY_CLIENTS.get_or_init(|| Mutex::new(BoundedProxyClientCache::default()));
+    let key = (profile, proxy_url.to_owned());
+    if let Some(client) = cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&key)
+    {
+        return Ok(client);
+    }
+    let client = build_proxy_client(profile, Some(proxy_url))?;
+    let mut guard = cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    Ok(guard.insert(key, client))
+}
+
+fn direct_proxy_client(profile: ProxyClientProfile) -> Result<reqwest::Client, HttpError> {
+    static DEFAULT: (OnceLock<reqwest::Client>, Mutex<()>) = (OnceLock::new(), Mutex::new(()));
+    static NO_REDIRECTS: (OnceLock<reqwest::Client>, Mutex<()>) = (OnceLock::new(), Mutex::new(()));
+    static NO_REDIRECTS_WITH_TIMEOUT: (OnceLock<reqwest::Client>, Mutex<()>) =
+        (OnceLock::new(), Mutex::new(()));
+    static WEBSOCKET_HTTP1: (OnceLock<reqwest::Client>, Mutex<()>) =
+        (OnceLock::new(), Mutex::new(()));
+
+    let (slot, init_lock) = match profile {
+        ProxyClientProfile::Default => &DEFAULT,
+        ProxyClientProfile::NoRedirects => &NO_REDIRECTS,
+        ProxyClientProfile::NoRedirectsWithTimeout => &NO_REDIRECTS_WITH_TIMEOUT,
+        ProxyClientProfile::WebSocketHttp1 => &WEBSOCKET_HTTP1,
+    };
+    if let Some(client) = slot.get() {
+        return Ok(client.clone());
+    }
+    let _guard = init_lock
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(client) = slot.get() {
+        return Ok(client.clone());
+    }
+    let client = build_proxy_client(profile, None)?;
+    let _ = slot.set(client.clone());
+    Ok(client)
+}
+
+fn build_proxy_client(
+    profile: ProxyClientProfile,
+    proxy_url: Option<&str>,
+) -> Result<reqwest::Client, HttpError> {
+    let builder = proxy_client_builder(proxy_url)?;
+    let builder = match profile {
+        ProxyClientProfile::Default => builder.timeout(Duration::from_secs(
+            LOCAL_MODEL_PROXY_REQUEST_TIMEOUT_SECONDS,
+        )),
+        ProxyClientProfile::NoRedirects => builder.redirect(reqwest::redirect::Policy::none()),
+        ProxyClientProfile::NoRedirectsWithTimeout => builder
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(
+                LOCAL_MODEL_PROXY_REQUEST_TIMEOUT_SECONDS,
+            )),
+        ProxyClientProfile::WebSocketHttp1 => builder
+            .redirect(reqwest::redirect::Policy::none())
+            .http1_only()
+            .timeout(Duration::from_secs(
+                LOCAL_MODEL_PROXY_REQUEST_TIMEOUT_SECONDS,
+            )),
+    };
+    builder.build().map_err(|error| HttpError {
+        status: StatusCode::BAD_GATEWAY,
+        detail: format!("Failed to configure local model proxy client: {error}"),
+    })
+}
+
+fn proxy_client_builder(proxy_url: Option<&str>) -> Result<reqwest::ClientBuilder, HttpError> {
     let Some(proxy_url) = proxy_url.map(str::trim).filter(|value| !value.is_empty()) else {
         // The executor hydrates the user's login-shell environment, which may
         // export proxy variables for unrelated tooling. Reaching the backend
@@ -331,5 +462,31 @@ mod tests {
         .unwrap();
 
         assert_eq!(request.headers()[header::AUTHORIZATION], "Bearer model-key");
+    }
+
+    #[test]
+    fn proxy_clients_reuse_cached_instances_and_validate_proxy_urls() {
+        assert!(proxy_client(Some("not a proxy url")).is_err());
+
+        // Warm once, then verify repeated calls do not rebuild TLS root stores.
+        let _ = proxy_client(None).unwrap();
+        let _ = proxy_client_without_redirects(None).unwrap();
+        let _ = proxy_client_without_redirects_with_timeout(None).unwrap();
+        let _ = proxy_websocket_client(None).unwrap();
+        let _ = proxy_client(Some("http://127.0.0.1:8080")).unwrap();
+
+        let started = Instant::now();
+        for _ in 0..100 {
+            let _ = proxy_client(None).unwrap();
+            let _ = proxy_client_without_redirects(None).unwrap();
+            let _ = proxy_client_without_redirects_with_timeout(None).unwrap();
+            let _ = proxy_websocket_client(None).unwrap();
+            let _ = proxy_client(Some("http://127.0.0.1:8080")).unwrap();
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "cached proxy_client lookups should be O(1), took {:?}",
+            started.elapsed()
+        );
     }
 }

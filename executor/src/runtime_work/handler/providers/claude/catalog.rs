@@ -3,41 +3,42 @@
 
 use super::*;
 
-pub(super) fn add_claude_catalog(catalog: &mut RunnerCatalog) {
-    let RunnerCatalog {
-        models,
-        runtimes,
-        errors,
-        ..
-    } = catalog;
+pub(super) async fn add_claude_catalog(catalog: &mut RunnerCatalog) {
+    let models = match tokio::task::spawn_blocking(installed_claude_models).await {
+        Ok(None) => return,
+        Ok(Some(models)) => models,
+        Err(_) => {
+            catalog.errors.push("claude_catalog_unreadable");
+            return;
+        }
+    };
     // Installed harnesses can serve cloud models without a native account.
-    if !std::path::Path::new(&wegent_runtime_config::executables::resolve_claude_binary()).is_file()
-    {
-        return;
+    catalog.runtimes.push(CLAUDE.id);
+    match models {
+        Ok(mut models) => {
+            for model in &mut models {
+                model["provider_instance_id"] = json!(CLAUDE.id);
+            }
+            catalog.models.extend(models);
+        }
+        Err(error) => catalog.errors.push(error),
     }
-    runtimes.push("claude_code");
+}
+
+fn installed_claude_models() -> Option<Result<Vec<Value>, &'static str>> {
+    installed_claude_binary()?;
     let path = std::env::var_os("WEGENT_CLAUDE_HOME")
         .filter(|value| !value.is_empty())
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".claude"))
         .join("settings.json");
-    match fs::read_to_string(&path) {
-        Ok(contents) => match serde_json::from_str::<Value>(&contents) {
-            Ok(settings) => match claude_runner_models(&settings) {
-                Ok(mut claude_models) => {
-                    if !runtimes.contains(&"claude_code") {
-                        runtimes.push("claude_code");
-                    }
-                    for model in &mut claude_models {
-                        model["provider_instance_id"] = json!("claude_code");
-                    }
-                    models.extend(claude_models);
-                }
-                Err(_) => errors.push("claude_catalog_invalid"),
-            },
-            Err(_) => errors.push("claude_catalog_invalid"),
-        },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => errors.push("claude_catalog_unreadable"),
-    }
+    Some(match fs::read_to_string(path) {
+        Ok(contents) => serde_json::from_str::<Value>(&contents)
+            .map_err(|_| "claude_catalog_invalid")
+            .and_then(|settings| {
+                claude_runner_models(&settings).map_err(|_| "claude_catalog_invalid")
+            }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(_) => Err("claude_catalog_unreadable"),
+    })
 }

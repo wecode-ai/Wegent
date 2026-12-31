@@ -249,6 +249,21 @@ impl HeartbeatAuth {
     }
 }
 
+/// Check the read pool for a candidate without loading any credentials.
+pub async fn has_heartbeat_config<M: Mysql>(
+    mysql: &M,
+    user_id: i64,
+) -> brz_mysql::MysqlResult<bool> {
+    let candidate: Option<i64> = mysql
+        .fetch_optional(
+            "SELECT 1 FROM kinds WHERE user_id = ? AND kind = ? AND namespace = ? \
+             AND name = ? AND is_active IS true LIMIT 1",
+            (user_id, RUNTIME_CONFIG_KIND, CONFIG_NAMESPACE, "codex"),
+        )
+        .await?;
+    Ok(candidate.is_some())
+}
+
 /// Read the opt-in and credential from the same snapshot, preserving the
 /// original per-user lookup limit even when multiple rows match.
 pub async fn heartbeat_auth<T: brz_mysql::MysqlTransaction>(

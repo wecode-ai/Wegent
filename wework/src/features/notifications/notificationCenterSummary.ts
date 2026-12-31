@@ -3,15 +3,17 @@ import { runtimeTaskNotificationCategory } from '@/features/workbench/runtimeTas
 import { reminderItemsByKey } from '@/features/workbench/runtimeTaskReminderSource'
 import type { RuntimeTaskReminderItem } from '@/features/workbench/runtimeTaskReminders'
 import { getDesktopWindowLabel } from '@/lib/runtime-environment'
+import type { MissedSchedulesNotice } from './missedSchedules'
 import type { TaskSource } from './NotificationTaskSourceContext'
 import { standInOrigin, type StandInNotification } from './standInNotifications'
 
-type Entry = RuntimeTaskReminderItem | StandInNotification
+type Entry = RuntimeTaskReminderItem | StandInNotification | MissedSchedulesNotice
 interface Input {
   items?: TaskSource['items']
   unreadTaskKeys?: TaskSource['unreadTaskKeys']
   unreadMessageCounts?: TaskSource['unreadMessageCounts']
   alerts: ReadonlySet<StandInNotification>
+  missedSchedules?: MissedSchedulesNotice | null
   cloudUnreadCount: number
 }
 
@@ -21,6 +23,7 @@ export function notificationTimestamp(item: Entry): number {
     const timestamp = value == null ? 0 : new Date(value).getTime()
     return Number.isFinite(timestamp) ? timestamp : 0
   }
+  if ('schedules' in item) return Date.parse(item.recordedAt)
   // The cloud inbox serializes UTC datetimes without a timezone suffix.
   const value = item.created_at
   const created = Date.parse(/(?:Z|[+-]\d{2}:\d{2})$/i.test(value) ? value : value + 'Z')
@@ -59,6 +62,7 @@ export function summarizeNotifications({
   unreadTaskKeys,
   unreadMessageCounts,
   alerts,
+  missedSchedules,
   cloudUnreadCount,
 }: Input) {
   const local: Record<'tasks' | 'stand_in', LocalInbox> = {
@@ -74,6 +78,7 @@ export function summarizeNotifications({
       addUnread(local[runtimeTaskNotificationCategory(item)], item, unreadMessageCounts?.get(key))
     }
   }
+  if (missedSchedules) addUnread(local.tasks, missedSchedules)
   for (const alert of alerts) addUnread(local.stand_in, alert)
   return { local, unreadCount: local.tasks.unread + local.stand_in.unread + cloudUnreadCount }
 }

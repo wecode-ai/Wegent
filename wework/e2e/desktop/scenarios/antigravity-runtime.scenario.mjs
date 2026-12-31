@@ -2,7 +2,17 @@ import { desktopToolChecks } from '../modules/desktop-tool-checks.mjs'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { constants } from 'node:fs'
-import { access, mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import {
+  access,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import { delimiter, isAbsolute, join } from 'node:path'
 import {
   readStoredConversation,
@@ -86,6 +96,36 @@ export function antigravityPrerequisites(env = process.env) {
 
 function modelsFrom(catalog) {
   return catalog.models.filter(model => model.provider_instance_id === PROVIDER)
+}
+
+async function verifyToolRediscovery(control, alias) {
+  const trigger = MODEL_PICKER
+  const tool = testId('workbench-conversation-tool-acp:' + PROVIDER)
+  const setup = testId('workbench-harness-setup-antigravity')
+  const closeMenu = async () => {
+    await control.command('press', trigger, { key: 'Escape' })
+    await control.command('waitFor', MODEL_MENU, { visible: false })
+  }
+  await control.command('clickWhenEnabled', trigger)
+  await control.command('waitFor', tool, { visible: true })
+  await closeMenu()
+  // Move only the isolated CLI link. Keep the same draft, account and model catalog.
+  const removed = alias + '.removed'
+  await rename(alias, removed)
+  try {
+    await control.command('clickWhenEnabled', trigger)
+    // Check absence in the directory before opening setup replaces the list.
+    const addTool = testId('workbench-tool-add')
+    await control.command('waitFor', MODEL_MENU + ':has(' + addTool + '):not(:has(' + tool + '))', {
+      visible: true,
+    })
+    await control.command('clickWhenEnabled', addTool)
+    await control.command('waitFor', setup, { visible: true })
+    await closeMenu()
+  } finally {
+    await rename(removed, alias)
+  }
+  // The caller reopens the same picker and sends a real managed-model turn.
 }
 
 async function readAntigravityProfileLogs(profileDir) {
@@ -417,6 +457,14 @@ export function createDesktopScenario({
       const capture = filename => captureScreenshot(control, filename)
       const rpc = (method, args = {}, timeout = uiTimeoutMs) =>
         requestExecutor(control, method, args, timeout)
+      const { provider_instances: initial } = await rpc('runtime.runner.acp_provider.list')
+      const detected = initial.find(instance => instance.id === PROVIDER)
+      assert.equal(detected?.installed, true, 'Antigravity must be detected before account setup')
+      assert.equal(detected.executable, 'agy', 'Signing in must not pin the discovered path')
+      assert.equal(await realpath(detected.resolved_executable), await realpath(executable))
+      assert.equal(detected.available, false, 'Discovery must not imply a signed-in account')
+      assert.equal(detected.error, 'not_configured')
+      assert.equal(detected.managed_model_available, true)
       const directory = join(
         executorHome,
         'runtime-work',
@@ -440,12 +488,17 @@ export function createDesktopScenario({
         uiTimeoutMs
       )
       const managedRow = testId('project-row-' + managedProjectId)
+      let verifiedDiscovery = false
       for (const [source, managed] of Object.entries(CATALOG_MODELS)) {
         await control.command('hover', managedRow)
         await control.command(
           'clickWhenEnabled',
           managedRow + ' ' + testId('project-new-conversation-button')
         )
+        if (!verifiedDiscovery) {
+          await verifyToolRediscovery(control, join(executorHome, 'antigravity-bin', 'agy'))
+          verifiedDiscovery = true
+        }
         await openAntigravityPicker(control)
         const toggle = testId('model-advanced-toggle')
         if (Number(await control.command('getElementCount', toggle, { visible: true }))) {

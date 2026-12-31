@@ -1,5 +1,6 @@
 // Register provider mocks before importing modules that consume them.
-import { context, harness, view } from './runtimeInteractionsProvider.fixtures'
+import { context, harness, openStandInQuestion, view } from './runtimeInteractionsProvider.fixtures'
+import { ApiError } from '@/api/http'
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { useRuntimeTaskReminders } from '@/features/workbench/runtimeTaskReminders'
@@ -788,42 +789,27 @@ describe('unified human response', () => {
     expect(canReplyToInteraction(context!.pending[0])).toBe(false)
   })
 
-  async function openStandInQuestion(createdAt?: string) {
-    const { taskSource, rerenderSource } = view(undefined, undefined, false, undefined, false)
-    await waitFor(() => expect(context!.loading).toBe(false))
-    const origin = {
-      type: 'issue_dispatch',
-      initiatedBy: 'stand_in',
-      publicConversation: true,
-      runtimeTaskId: interactionTask.address.taskId,
-      deviceId: interactionTask.address.deviceId,
-      userId: 7,
-      standInId: 'reviewer',
-      projectStore: 'cloud',
-      cloudProjectId: '22',
-      loopItemId: 'issue',
-      triggerCommentId: 'mention',
-    }
-    const transcript = { ...interactionTranscript(), origin }
-    transcript.messages[0].createdAt = '2026-10-29T00:00:00Z'
-    transcript.messages[0].blocks![0].createdAt = createdAt
-    const list = vi.fn().mockResolvedValue({ items: [] })
-    harness.transcript.mockResolvedValue(transcript)
-    rerenderSource({
-      ...taskSource,
-      userId: 7,
-      items: [interactionTask],
-      services: {
-        ...taskSource.services,
-        issueHumanRequestsApi: { inbox: async () => ({ items: [] }), list },
-      } as WorkbenchServices,
-    })
-    await waitFor(() => expect(context!.pending).toHaveLength(1))
-    const item = context!.pending[0]
-    expect(interactionReplyTarget(item)).toBe('owner')
-    expect(canReplyToInteraction(item)).toBe(true)
-    return { item, list, transcript, origin }
-  }
+  it('backs off missing Issues without retiring questions and rechecks access on refresh', async ({
+    onTestFinished,
+  }) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    onTestFinished(() => vi.useRealTimers())
+    const { item, list } = await openStandInQuestion()
+    list.mockClear().mockRejectedValue(new ApiError('Issue not found', 404))
+    await act(() => vi.advanceTimersByTimeAsync(30_000))
+    expect(list).toHaveBeenCalledOnce()
+    expect(context!.pending[0]).toMatchObject({ id: item.id, replyUnavailable: true })
+    await act(() => vi.advanceTimersByTimeAsync(270_000))
+    expect(list).toHaveBeenCalledOnce()
+    expect(context!.history).toHaveLength(0)
+    await act(() => vi.advanceTimersByTimeAsync(30_000))
+    expect(list).toHaveBeenCalledTimes(2)
+    list.mockResolvedValue({ items: [] })
+    await act(() => context!.refresh())
+    expect(canReplyToInteraction(context!.pending[0])).toBe(true)
+    await act(() => vi.advanceTimersByTimeAsync(30_000))
+    expect(list).toHaveBeenCalledTimes(4)
+  })
 
   it('rechecks the owner and shared handoff before answering a private Issue question', async () => {
     const { item, list, transcript, origin } = await openStandInQuestion()

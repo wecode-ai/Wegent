@@ -22,6 +22,8 @@ are scheduled by the local Executor.
   scheduled task directly in that worktree directory.
 - Creating, editing, disabling, and running automations works without a Wegent connection.
 - Recurring runs missed while Wework is closed are recorded as skipped instead of being replayed.
+  After you reopen Wework, **Task updates** in the title-bar bell lists the missed schedules. Select the notice
+  to open **Scheduled**. Schedules with notifications turned off are left out.
 - A missed one-time run executes once after Wework starts again.
 - A new trigger is skipped while another run of the same automation is active.
 - Configuration and run history are not synchronized to the cloud.

@@ -545,7 +545,12 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const localHarnessPreferences =
     paneContext.appPreferences?.preferences.localHarnesses ?? defaultLocalHarnessPreferences
   const hasArmedHandoffChoice = Boolean(scopedToolChoiceId && paneContext.currentRuntimeTask)
-  const { enabledLocalHarnesses, localHarnesses } = useLocalHarnessCatalog({
+  const {
+    enabledLocalHarnesses,
+    localHarnesses,
+    localHarnessDetectionFailed,
+    refreshLocalHarnesses,
+  } = useLocalHarnessCatalog({
     enabled: paneContext.ownsConversation,
     ownershipKey,
     deviceId: activeDeviceId,
@@ -1090,7 +1095,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     [paneModelCatalogError, paneModelCatalogLoading, paneModelDeviceId, refreshPaneModels]
   )
   const retryBillingCatalog =
-    boundToolId && conversationToolCatalog.failed
+    boundToolId && conversationToolCatalog.failed && !conversationToolCatalog.billingReady
       ? conversationToolCatalog.refreshInventory
       : undefined
   const boundHarnessModels =
@@ -1703,6 +1708,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const boundAgentTab = pickerToolForBinding(boundTab, boundToolId, boundRows)
   const setToolMenuOpen = useStableEvent((open: boolean) => {
     setMenuOpen(open)
+    if (open && hasLocalDeviceForTools) void refreshLocalHarnesses?.()
     if (open && paneContext.currentRuntimeTask && !keepInventory) {
       const { deviceId, taskId } = paneContext.currentRuntimeTask
       setInspectedTask({ deviceId, taskId })
@@ -1710,11 +1716,15 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     if (
       open &&
       !retryBillingCatalog &&
-      (conversationToolCatalog.failed ||
-        (hasLocalDeviceForTools && conversationToolSetup(toolIndex).claudeCode))
+      (conversationToolCatalog.failed || hasLocalDeviceForTools)
     ) {
       conversationToolCatalog.refreshInventory?.()
     }
+  })
+  const localPathsFailed = hasLocalDeviceForTools && localHarnessDetectionFailed
+  const retryConversationToolCatalog = useStableEvent(() => {
+    if (localPathsFailed) void refreshLocalHarnesses?.()
+    if (conversationToolCatalog.failed) conversationToolCatalog.reload()
   })
 
   const { submitPaneInput: baseSubmitPaneInput } = conversationActions
@@ -1796,8 +1806,8 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     chooseConversationTool,
     chooseToolModel,
     nativeFallbackRuntimes,
-    conversationToolCatalogError: conversationToolCatalog.failed,
-    retryConversationToolCatalog: conversationToolCatalog.reload,
+    conversationToolCatalogError: conversationToolCatalog.failed || localPathsFailed,
+    retryConversationToolCatalog,
     setToolMenuOpen,
     requiresConversationToolSelection,
     ownershipKey,

@@ -71,6 +71,13 @@ fn internal<E: std::fmt::Display>(e: E) -> FastApiError {
     FastApiError::unhandled()
 }
 
+fn creation_error(error: anyhow::Error) -> FastApiError {
+    if error.is::<super::context::Permanent>() {
+        return FastApiError::detail(StatusCode::CONFLICT, "Rental source unavailable");
+    }
+    internal(error)
+}
+
 async fn lookup(tx: &mut impl MysqlTransaction, token: &str) -> Result<Subscription, FastApiError> {
     let rows: Vec<Subscription> = tx
         .fetch_all(
@@ -128,7 +135,7 @@ async fn trigger(
             let execution =
                 schedule::create_execution(tx, &sub, schedule::Trigger::Webhook(&payload))
                     .await
-                    .map_err(internal)?;
+                    .map_err(creation_error)?;
             Ok(Completion::Commit((execution, sub)))
         },
         FastApiError::unhandled,
@@ -174,7 +181,7 @@ async fn manual_trigger(
             allow_manual(&sub.json.0)?;
             let execution = schedule::create_execution(tx, &sub, schedule::Trigger::Manual)
                 .await
-                .map_err(internal)?;
+                .map_err(creation_error)?;
             Ok(Completion::Commit((execution, sub)))
         },
         FastApiError::unhandled,

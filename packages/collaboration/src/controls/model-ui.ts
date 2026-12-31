@@ -540,7 +540,18 @@ export function hasCatalogReasoningEfforts(model: UnifiedModel): boolean {
   return resolveModelCatalogReasoning(model) !== null;
 }
 
+// Sorting, labels and controls all read the same immutable model snapshot.
+const metadataByModel = new WeakMap<UnifiedModel, ModelUiMetadata>()
+
 export function getModelUiMetadata(model: UnifiedModel): ModelUiMetadata {
+  const cached = metadataByModel.get(model)
+  if (cached) return cached
+  const metadata = readModelUiMetadata(model)
+  metadataByModel.set(model, metadata)
+  return metadata
+}
+
+function readModelUiMetadata(model: UnifiedModel): ModelUiMetadata {
   const ui = getConfigUi(model);
   const defaultReasoningEffort =
     ui.defaultReasoningEffort ?? getCloudModelReasoning(model).effort;

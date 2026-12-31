@@ -2,7 +2,7 @@ import { readRequestBody as readJsonBody } from '../modules/response-protocol.mj
 import assert from 'node:assert/strict'
 import { constants } from 'node:fs'
 import { access } from 'node:fs/promises'
-import { dirname, join, resolve } from 'node:path'
+import { delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { localHarnessCliPath, localHarnessCliVersion } from '../modules/local-harness-cli.mjs'
@@ -291,6 +291,23 @@ async function configureHarnesses(control, executables, timeoutMs, capturePage) 
     false,
     'Coding tool settings should start collapsed'
   )
+  // A fresh device discovers both conversation and terminal tools without writing overrides.
+  await control.command(
+    'waitFor',
+    '[data-testid="conversation-provider-status-codex"][data-installed="true"]'
+  )
+  const { localHarnesses } = JSON.parse(await control.command('getAppPreferences', 'body'))
+  for (const [id, version] of [
+    ['claude_code', executables.claudeCodeVersion],
+    ['opencode', executables.openCodeVersion],
+    ['kimi_code', executables.kimiCodeVersion],
+  ]) {
+    assert.equal(localHarnesses.find(item => item.id === id)?.executablePath, null)
+    await control.command('waitFor', `[data-testid="harness-settings-${id}"]`, {
+      text: version,
+      timeoutMs: 18_000,
+    })
+  }
   await capturePage(control, 'local-harness-01-settings-open.png')
   await control.command('setLocalHarnessExecutablePaths', 'body', {
     value: JSON.stringify({
@@ -733,6 +750,11 @@ export async function createDesktopScenario({
       // The native panel shortcut needs an active macOS window with terminal focus.
       WEWORK_E2E_BACKGROUND_WINDOW: '0',
       WEGENT_HARNESS_PROTOCOL_DIAGNOSTICS: '1',
+    },
+    async prepareApp({ appEnvironment }) {
+      appEnvironment.PATH = [HARNESS_BIN_DIR, appEnvironment.PATH ?? process.env.PATH]
+        .filter(Boolean)
+        .join(delimiter)
     },
     async handleHttp(request, response, url) {
       if (request.method !== 'POST') return false

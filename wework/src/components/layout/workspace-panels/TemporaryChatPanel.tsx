@@ -64,6 +64,7 @@ import {
   findWorkbenchDevice,
   getUnambiguousWorkbenchDeviceAliases,
   resolveLocalWorkbenchDeviceId,
+  resolveRemoteModelDeviceId,
 } from '@/lib/workbench-device'
 import {
   runtimeQueuedMessageRequest,
@@ -108,7 +109,10 @@ import {
 } from '@/components/layout/desktopWorkbenchMainHelpers'
 import { useWorkbenchPaneContext } from '@/features/workbench/useWorkbench'
 import { TemporaryConnectionApprovals } from '@/components/plugins/TemporaryConnectionApprovals'
-import { useWorkbenchAttachments } from '@/features/workbench/useWorkbenchAttachments'
+import {
+  draftAttachmentsModel,
+  useWorkbenchAttachments,
+} from '@/features/workbench/useWorkbenchAttachments'
 import {
   getDefaultModelOptions,
   inferModelFamily,
@@ -185,6 +189,7 @@ export function TemporaryChatPanel({
   catalogWorkspace = source,
   projectChatOverride,
   instanceId,
+  retainDraftAttachments = false,
   testId = 'right-workspace-chat-panel',
   initialInput = '',
   draftRequest,
@@ -272,11 +277,14 @@ export function TemporaryChatPanel({
   } = useWorkbenchPaneContext()
   const projectChat = projectChatOverride ?? workbenchProjectChat
   const remindOnUse = useCloudDeviceUpgradeReminder()
-  const attachmentSelection = useWorkbenchAttachments({
-    uploadAttachment: services.attachmentApi?.uploadAttachment,
-    deleteAttachment: services.attachmentApi?.deleteAttachment,
-    scopeKey: instanceId,
-  })
+  const attachmentSelection = useWorkbenchAttachments(
+    {
+      uploadAttachment: services.attachmentApi?.uploadAttachment,
+      deleteAttachment: services.attachmentApi?.deleteAttachment,
+      scopeKey: instanceId,
+    },
+    retainDraftAttachments ? draftAttachmentsModel(projectChat.draftStore) : undefined
+  )
   const [localTask, setLocalTask] = useState({ address: initialAddress, opening: false })
   const [starterTarget, setStarterTarget] = useState<HTMLDivElement | null>(null)
   const address = controlledAddress === undefined ? localTask.address : controlledAddress
@@ -502,6 +510,7 @@ export function TemporaryChatPanel({
     )
   const toolSelection = useConversationToolSelection({
     enabled: filterByConversationTool,
+    localDevice: !resolveRemoteModelDeviceId(state.devices, catalogDeviceId),
     catalogEnabled: active && (toolSelectionSurfaceEnabled || searchActive),
     canSwitchTools: canSwitchConversationTools,
     scopeKey: `${instanceId}:${catalogDeviceId ?? ''}:${catalogWorkspace?.workspacePath ?? ''}`,

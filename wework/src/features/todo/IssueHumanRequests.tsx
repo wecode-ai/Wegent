@@ -1,4 +1,5 @@
 import { formatOperationError } from '@/lib/operation-error'
+import { createIssueHumanRequestPolling } from '@/api/issueHumanRequests'
 import { replyToInteractionProject } from '@/features/notifications/interactionProjectReply'
 import { issueHumanInteraction } from '@/features/notifications/issueHumanInteractions'
 import { IssueWaitingTime } from '@/features/notifications/IssueWaitingTime'
@@ -81,7 +82,7 @@ export function IssueHumanRequests({
           if (!api) throw new Error('A human request API is required')
           return { requests: (await api.list(projectId, issueId)).items }
         },
-        { refreshIntervalMs: 5000 }
+        createIssueHumanRequestPolling(store)
       ),
     [api, projectId, issueId, store, handlingUserId]
   )

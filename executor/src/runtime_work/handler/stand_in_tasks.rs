@@ -235,14 +235,16 @@ impl RuntimeWorkRpcHandler {
         caller_command: Option<&str>,
     ) -> Result<Value, AppIpcError> {
         if identity.is_project_inquiry() {
-            return self
-                .project_inquiry_operation(&identity, name, &args, caller_command)
-                .await;
+            return super::dispatch::boxed_rpc(|| {
+                self.project_inquiry_operation(&identity, name, &args, caller_command)
+            })
+            .await;
         }
         if crate::task_runtime::mcp::stand_in_connectors::handles(name) {
-            return self
-                .assistant_connector_operation(&identity, name, args, caller_command)
-                .await;
+            return super::dispatch::boxed_rpc(|| {
+                self.assistant_connector_operation(&identity, name, args, caller_command)
+            })
+            .await;
         }
         if name == "list_models" {
             if !args.as_object().is_some_and(|args| args.is_empty()) {
@@ -251,7 +253,10 @@ impl RuntimeWorkRpcHandler {
                     "list_models takes no arguments",
                 ));
             }
-            return self.list_stand_in_models(&identity, caller_command).await;
+            return super::dispatch::boxed_rpc(|| {
+                self.list_stand_in_models(&identity, caller_command)
+            })
+            .await;
         }
         let actor = self.stand_in_orchestration_task(&identity.task_id);
         let execution_tool = matches!(
@@ -357,13 +362,19 @@ impl RuntimeWorkRpcHandler {
             name,
             "list_memory_sources" | "next_memory_page" | "complete_memory_source"
         ) {
-            return self.memory_progress_operation(&identity, name, &args).await;
+            return super::dispatch::boxed_rpc(|| {
+                self.memory_progress_operation(&identity, name, &args)
+            })
+            .await;
         }
         if name == "save_training_case" {
-            return self.save_training_case(&identity, &args).await;
+            return super::dispatch::boxed_rpc(|| self.save_training_case(&identity, &args)).await;
         }
         if name == "remember_from_conversation" {
-            return self.remember_from_conversation(&identity, &args).await;
+            return super::dispatch::boxed_rpc(|| {
+                self.remember_from_conversation(&identity, &args)
+            })
+            .await;
         }
         if matches!(
             name,
@@ -409,17 +420,18 @@ impl RuntimeWorkRpcHandler {
                 identity.user,
                 identity.role.as_deref().unwrap_or("@primary"),
             );
-            return self
-                .start_temporary_connection(
+            return super::dispatch::boxed_rpc(|| {
+                self.start_temporary_connection(
                     &actor.local_task_id,
                     &actor.workspace_path,
                     path,
                     &scope,
                 )
-                .await;
+            })
+            .await;
         }
         if name == "list_devices" {
-            return self.list_stand_in_devices(&identity).await;
+            return super::dispatch::boxed_rpc(|| self.list_stand_in_devices(&identity)).await;
         }
         if stand_in_tasks::is_collaboration_tool(name) {
             if !command_matches
@@ -465,15 +477,19 @@ impl RuntimeWorkRpcHandler {
                 });
         }
         if name == "validate_git_binding" {
-            return self.bound_git_work_args(&identity, args).await;
+            return super::dispatch::boxed_rpc(|| self.bound_git_work_args(&identity, args)).await;
         }
         if name == "prepare_git_workspace" {
-            return self.prepare_git_source_workspace(&identity, args).await;
+            return super::dispatch::boxed_rpc(|| {
+                self.prepare_git_source_workspace(&identity, args)
+            })
+            .await;
         }
         if matches!(name, "configure_git_webhook" | "git_webhook_plan") {
-            return self
-                .configure_git_webhook(&identity, &args, name == "git_webhook_plan")
-                .await;
+            return super::dispatch::boxed_rpc(|| {
+                self.configure_git_webhook(&identity, &args, name == "git_webhook_plan")
+            })
+            .await;
         }
         if matches!(
             name,
@@ -484,28 +500,32 @@ impl RuntimeWorkRpcHandler {
                 | "resolve_dingtalk_inquiry_reply"
                 | "resume_dingtalk_inquiry"
         ) {
-            return self
-                .dingtalk_inquiry_operation(&identity, name, &args)
-                .await;
+            return super::dispatch::boxed_rpc(|| {
+                self.dingtalk_inquiry_operation(&identity, name, &args)
+            })
+            .await;
         }
         if name == "search_context" {
-            return self.search_stand_in_context(&identity, &args).await;
+            return super::dispatch::boxed_rpc(|| self.search_stand_in_context(&identity, &args))
+                .await;
         }
         if name == "submit_review_conclusion" {
-            return self
-                .submit_review_conclusion(&identity, &args, caller_command)
-                .await;
+            return super::dispatch::boxed_rpc(|| {
+                self.submit_review_conclusion(&identity, &args, caller_command)
+            })
+            .await;
         }
         if matches!(name, "list_tasks" | "read_task") {
-            return self
-                .read_stand_in_conversations(&identity, name, &args)
-                .await;
+            return super::dispatch::boxed_rpc(|| {
+                self.read_stand_in_conversations(&identity, name, &args)
+            })
+            .await;
         }
         if identity.work.is_some() && name == "create_task" {
             if args.get("execution").is_some() {
                 return Err(super::stand_in_role_delegation::denied());
             }
-            return self.create_source_task(&identity, &args).await;
+            return super::dispatch::boxed_rpc(|| self.create_source_task(&identity, &args)).await;
         }
         if identity.device != self.device_id
             || identity.work.is_some()
@@ -625,9 +645,10 @@ impl RuntimeWorkRpcHandler {
                     "Background batches cannot create independent recurring arrangements",
                 ));
             }
-            return self
-                .stand_in_schedule_operation(&identity, name, &args)
-                .await;
+            return super::dispatch::boxed_rpc(|| {
+                self.stand_in_schedule_operation(&identity, name, &args)
+            })
+            .await;
         }
         if name == "list_task_execution_options" {
             if !scoped_execution
@@ -636,9 +657,10 @@ impl RuntimeWorkRpcHandler {
             {
                 return Err(super::stand_in_role_delegation::denied());
             }
-            return self
-                .list_assistant_task_execution_options(&identity, &args, cross_device)
-                .await;
+            return super::dispatch::boxed_rpc(|| {
+                self.list_assistant_task_execution_options(&identity, &args, cross_device)
+            })
+            .await;
         }
         if name == "create_task" {
             let owner_request = (scoped_execution

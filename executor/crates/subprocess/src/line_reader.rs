@@ -2,6 +2,8 @@
 use std::io;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt};
 
+const MAX_RETAINED_PENDING_CAPACITY: usize = 64 * 1024;
+
 pub struct LineReader<R> {
     reader: R,
     pending: Vec<u8>,
@@ -70,6 +72,9 @@ impl<R: AsyncBufRead + Unpin> LineReader<R> {
         output.push_str(text);
         let count = self.pending.len();
         self.pending.clear();
+        if self.pending.capacity() > MAX_RETAINED_PENDING_CAPACITY {
+            self.pending = Vec::new();
+        }
         Ok(count)
     }
 }
@@ -166,5 +171,36 @@ mod tests {
         ));
         assert!(line.is_empty());
         assert!(reader.pending.is_empty());
+    }
+
+    #[test]
+    fn large_line_releases_oversized_pending_buffer_capacity() {
+        let mut context = Context::from_waker(Waker::noop());
+        let mut payload = vec![b'x'; MAX_RETAINED_PENDING_CAPACITY * 4];
+        payload.push(b'\n');
+        payload.extend_from_slice(b"{\"ok\":true}\n");
+        let mut reader = LineReader::new(std::io::Cursor::new(payload));
+        let mut line = String::new();
+        assert!(matches!(
+            Box::pin(reader.read_line(&mut line))
+                .as_mut()
+                .poll(&mut context),
+            Poll::Ready(Ok(count)) if count == MAX_RETAINED_PENDING_CAPACITY * 4 + 1
+        ));
+        assert!(
+            reader.pending.capacity() <= MAX_RETAINED_PENDING_CAPACITY,
+            "pending capacity {} must drop below threshold {}",
+            reader.pending.capacity(),
+            MAX_RETAINED_PENDING_CAPACITY
+        );
+        line.clear();
+        assert!(matches!(
+            Box::pin(reader.read_line(&mut line))
+                .as_mut()
+                .poll(&mut context),
+            Poll::Ready(Ok(12))
+        ));
+        assert_eq!(line, "{\"ok\":true}\n");
+        assert!(reader.pending.capacity() <= MAX_RETAINED_PENDING_CAPACITY);
     }
 }

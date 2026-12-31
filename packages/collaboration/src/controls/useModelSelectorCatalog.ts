@@ -47,16 +47,46 @@ export function useModelSelectorCatalog(
         defaultModel: null,
         powerPresets: [],
       }
-    const familyGroups = groupModelsByFamily(visibleModels)
-    const desktopModels = familyGroups.flatMap(group => group.models)
-    const defaultModel = defaultNewChatModel(visibleModels)
-    return {
-      familyGroups,
-      desktopModels,
-      defaultModel,
-      powerPresets: getModelPowerPresets(desktopModels, defaultModel),
-      choiceKey: modelSelectionKey,
-      resolveChoice: (key: string) => modelCatalogIndex(visibleModels).byKey.get(key),
-    }
+    return pickerCatalog(visibleModels)
   }, [isField, visibleModels, grouped])
+}
+
+// Both entry points receive immutable catalog snapshots. Keep query, translation
+// and selection state local, and avoid building presets for slash-only consumers.
+const orders = new WeakMap<UnifiedModel[], ReturnType<typeof buildOrder>>()
+const pickers = new WeakMap<UnifiedModel[], ReturnType<typeof buildPicker>>()
+
+function buildOrder(models: UnifiedModel[]) {
+  const familyGroups = groupModelsByFamily(models)
+  return { familyGroups, desktopModels: familyGroups.flatMap(group => group.models) }
+}
+
+export function modelPickerOrder(models: UnifiedModel[]) {
+  let order = orders.get(models)
+  if (!order) {
+    order = buildOrder(models)
+    orders.set(models, order)
+  }
+  return order
+}
+
+function buildPicker(models: UnifiedModel[]) {
+  const order = modelPickerOrder(models)
+  const defaultModel = defaultNewChatModel(models)
+  return {
+    ...order,
+    defaultModel,
+    powerPresets: getModelPowerPresets(order.desktopModels, defaultModel),
+    choiceKey: modelSelectionKey,
+    resolveChoice: (key: string) => modelCatalogIndex(models).byKey.get(key),
+  }
+}
+
+function pickerCatalog(models: UnifiedModel[]) {
+  let catalog = pickers.get(models)
+  if (!catalog) {
+    catalog = buildPicker(models)
+    pickers.set(models, catalog)
+  }
+  return catalog
 }

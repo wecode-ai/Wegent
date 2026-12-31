@@ -528,6 +528,38 @@ fn runtime_rpc_dispatch_fits_a_bounded_worker_stack() {
     let runtime = crate::test_env::runtime();
     let handler = runtime
         .block_on(async { RuntimeWorkRpcHandler::new("bounded-stack", "unused-codex-binary") });
+    let dummy_turn =
+        || SpawnTurnRequest::new("t".into(), "codex".into(), ExecutionRequest::default());
+    const MAX_TURN_FUTURE_BYTES: usize = 16 * 1024;
+    let start_automatic_size =
+        std::mem::size_of_val(&handler.start_automatic_turn(dummy_turn(), None));
+    let launch_authorized_size =
+        std::mem::size_of_val(&handler.launch_authorized_turn(dummy_turn(), None));
+    let finish_authorized_size = std::mem::size_of_val(&handler.finish_authorized_turn_async(
+        dummy_turn(),
+        None,
+        false,
+        None,
+        false,
+    ));
+    let launch_with_permit_size =
+        std::mem::size_of_val(&handler.launch_turn_with_restore_permit(dummy_turn(), None));
+    assert!(
+        start_automatic_size <= MAX_TURN_FUTURE_BYTES,
+        "start_automatic_turn future grew to {start_automatic_size} bytes (max {MAX_TURN_FUTURE_BYTES})"
+    );
+    assert!(
+        launch_authorized_size <= MAX_TURN_FUTURE_BYTES,
+        "launch_authorized_turn future grew to {launch_authorized_size} bytes (max {MAX_TURN_FUTURE_BYTES})"
+    );
+    assert!(
+        finish_authorized_size <= MAX_TURN_FUTURE_BYTES,
+        "finish_authorized_turn_async future grew to {finish_authorized_size} bytes (max {MAX_TURN_FUTURE_BYTES})"
+    );
+    assert!(
+        launch_with_permit_size <= MAX_TURN_FUTURE_BYTES,
+        "launch_turn_with_restore_permit future grew to {launch_with_permit_size} bytes (max {MAX_TURN_FUTURE_BYTES})"
+    );
     std::thread::Builder::new()
         .stack_size(512 * 1024)
         .spawn(move || {

@@ -9,29 +9,40 @@ import {
   listLocalHarnesses,
   type LocalHarnessDescriptor,
 } from '@/lib/local-terminal'
-import type { LocalHarnessId, LocalHarnessPreference } from '@/lib/local-harness'
+import {
+  createInstallationCheck,
+  type LocalHarnessId,
+  type LocalHarnessPreference,
+} from '@/lib/local-harness'
 
-const EMPTY_HARNESSES: LocalHarnessDescriptor[] = []
-
-function createHarnessProbe(scope: string, executableOverridesKey: string) {
-  // Closing the picker unsubscribes, but the executor probe continues.
-  let pending: ReturnType<typeof listLocalHarnesses> | undefined
+function createLocalHarnessResource(scope: string, executableOverridesKey: string) {
+  const executableOverrides: Partial<Record<LocalHarnessId, string | null>> =
+    JSON.parse(executableOverridesKey)
+  let previous: LocalHarnessDescriptor[] = []
   return createAsyncResource(
     `${scope}/${executableOverridesKey}`,
-    () => {
-      if (pending) return pending
-      const executableOverrides: Partial<Record<LocalHarnessId, string | null>> =
-        JSON.parse(executableOverridesKey)
-      pending = listLocalHarnesses(executableOverrides).finally(() => {
-        pending = undefined
-      })
-      return pending
-    },
+    createInstallationCheck(async () => {
+      const paths = await listLocalHarnesses(executableOverrides, { pathsOnly: true })
+      // Keep the conversation tool index stable when the fixed terminal list is unchanged.
+      if (
+        paths.length !== previous.length ||
+        paths.some(
+          (entry, index) =>
+            entry.id !== previous[index].id ||
+            entry.executable_path !== previous[index].executable_path
+        )
+      )
+        previous = paths
+      return previous
+    }),
     {
+      refreshOnSubscribe: true,
       failure: error => console.error('Failed to detect local harnesses:', error),
     }
   )
 }
+
+const EMPTY_HARNESSES: LocalHarnessDescriptor[] = []
 
 export function useLocalHarnessCatalog({
   enabled,
@@ -62,7 +73,7 @@ export function useLocalHarnessCatalog({
   )
   const available = detect && enabledLocalHarnesses.length > 0 && isLocalHarnessAvailable()
   const resource = useMemo(
-    () => createHarnessProbe(`${ownershipKey}/${deviceId ?? ''}`, executableOverridesKey),
+    () => createLocalHarnessResource(`${ownershipKey}/${deviceId ?? ''}`, executableOverridesKey),
     [ownershipKey, deviceId, executableOverridesKey]
   )
   // Opening controls the subscription. Keep the scoped result stable while the picker is closed.
@@ -74,9 +85,10 @@ export function useLocalHarnessCatalog({
   )
   return {
     enabledLocalHarnesses,
-    localHarnesses:
-      snapshot.status === 'error' ? EMPTY_HARNESSES : (snapshot.data ?? EMPTY_HARNESSES),
+    localHarnesses: snapshot.data ?? EMPTY_HARNESSES,
     localHarnessesLoading: available && !snapshot.settled,
     localHarnessDetectionFailed: available && snapshot.status === 'error',
+    // The first open subscribes and loads automatically. A selected CLI keeps this subscription.
+    refreshLocalHarnesses: available ? resource.reload : undefined,
   }
 }

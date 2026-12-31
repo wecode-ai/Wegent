@@ -32,8 +32,7 @@ use crate::{
 use super::{
     elicitation::native_user_input_timeout,
     mcp_form::{deferred_form, form_item},
-    resolve_codex_binary, CodexAppServerTurn, CodexAppServerTurnOptions, CodexNotification,
-    CodexTurnConnection,
+    CodexAppServerTurn, CodexAppServerTurnOptions, CodexNotification, CodexTurnConnection,
 };
 
 const INTERACTION_CLOCK_CHECK_INTERVAL: Duration = Duration::from_secs(15);
@@ -128,7 +127,7 @@ impl Drop for StreamingCallbacks {
 impl CodexAppServerEngine {
     pub fn new(binary: impl Into<String>) -> Self {
         Self {
-            binary: resolve_codex_binary(&binary.into()),
+            binary: binary.into(),
             pending: Arc::new(Mutex::new(BTreeMap::new())),
             gateway_connection: None,
         }
