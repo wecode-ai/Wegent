@@ -502,8 +502,9 @@ export function StandInConversation({
         }
         renderActivityResult={
           findWork && (!scope || scope === 'collaboration')
-            ? (message, activity, original) => (
+            ? (message, activity, original, group) => (
                 <StandInActivityResult
+                  group={group}
                   original={original}
                   message={message}
                   activity={activity}

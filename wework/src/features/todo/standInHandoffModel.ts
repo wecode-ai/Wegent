@@ -87,11 +87,22 @@ export function handoffSuggestions(content: string, truncated = false) {
   return { choices: [...choices].map(([label, draft]) => ({ label, draft })), change }
 }
 
+function lastRunEnd(item: RuntimeTaskReminderItem) {
+  const run = item.task.runtimeHandle?.standInLastRun
+  return Array.isArray(run) && Number.isSafeInteger(run[1]) ? Number(run[1]) : 0
+}
+
+// A receipt without a stamp must never authorize a run that ended after it arrived.
+export function receiptRun(item: RuntimeTaskReminderItem, stamp: unknown, createdAt: string) {
+  if (stamp != null) return typeof stamp === 'number' && Number.isSafeInteger(stamp) ? stamp : 0
+  const ended = lastRunEnd(item)
+  return Date.parse(createdAt) >= ended ? ended : 0
+}
+
 export function handoffState(item: RuntimeTaskReminderItem, expected?: number) {
   const state = standInState(item)
-  const handle = item.task.runtimeHandle
-  const run = handle?.standInLastRun
-  const ended = Array.isArray(run) && Number.isSafeInteger(run[1]) ? Number(run[1]) : 0
+  const run = item.task.runtimeHandle?.standInLastRun
+  const ended = lastRunEnd(item)
   const status = activityOutcome(item, state) ?? state.status
   const current = ended > 0 && (expected == null || expected === ended)
   const pending =

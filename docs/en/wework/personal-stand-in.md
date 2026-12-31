@@ -40,9 +40,13 @@ Live and previously posted stand-in replies on an Issue show the owning user fol
 
 ## Stand-in chat and desktop notifications
 
-When the assistant flags a handoff, risk, uncertain outcome or failure, select a suggestion or **Ask assistant to continue** under the reply. Review or edit the instruction, then select **Send to assistant**. This continues the original task. Assistant responses on Issue tasks may be visible to other participants. Sign-in and native approvals still require their usual confirmation. Approval to run CI does not include merging a PR.
+Open **Assistants** in the sidebar and select an assistant to see task updates in chat. Select a card’s summary to read the full reply. To handle the task yourself, choose **… → Open original task** on the card. The same menu includes links to the related Issue, PR or MR when available.
 
-Select an alert summary in chat to expand the full reply. The status, reply time and task name appear below the summary. Choose **Open original task** on the right to handle it yourself. Issue, PR and MR links are available when provided. **Later** collapses the actions without scheduling reminders. Select **Resume** on the message or expand the work in **Work report**. The message shows the latest progress. If the task has changed, open it to check the current request.
+When updates for the same task arrive in a row, the card shows the latest one. Expand the history on that card to read the earlier updates. If a chat message or another task interrupts the sequence, earlier updates stay in place as expandable rows. The latest card omits updates already shown elsewhere in the conversation.
+
+When the assistant flags a handoff, risk, uncertain outcome or failure, select a suggestion or **Ask assistant to continue** on the card. Review or edit the instruction, then select **Send to assistant** to send it to the original task. If submission is unconfirmed or the task has changed, check the original task first. Assistant responses on Issue tasks may be visible to other participants. Sign-in and native approvals still require their usual confirmation. Approval to run CI does not include merging a PR.
+
+Select **Later** to collapse the actions without scheduling reminders. When you’re ready, select **Resume** on the card or expand the task in **Work report**.
 
 Select **Work report** in the upper right of the assistant chat to see a brief and task details for today, yesterday or the last seven days. Switch assistants to see their reports. Select **Back to chat** to continue the conversation.
 

@@ -6809,6 +6809,12 @@
     },
     "retry": "Retry",
     "handoff": {
+      "more": "More actions for {{title}}",
+      "less": "Hide details",
+      "previous": "View previous updates ({{count}})",
+      "collapse": "Hide previous updates",
+      "deferred": "Deferred",
+      "reviewChoice": "Review instruction · {{label}}",
       "details": "View details",
       "kept": "Kept in the work report without automatic reminders.",
       "resume": "Resume",

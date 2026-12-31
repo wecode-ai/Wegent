@@ -102,7 +102,6 @@ function shouldRenderMessage(message: WorkbenchMessage, allowEmptyStreaming = tr
 }
 
 const lastActivity = createLastHistoryIndex<WorkbenchMessage>(isStandInActivityMessage)
-const noActivities = new Map<string, WorkbenchMessage>()
 const projectVisibleMessages = createHistoryProjection<WorkbenchMessage>((message, original) =>
   shouldRenderMessage(message, message === original)
 )
@@ -192,7 +191,7 @@ export function visibleMessageHistory(
   if (lastActivity(resolved) < 0) {
     return {
       visibleMessages: projectVisibleMessages(resolved, overrides),
-      activityTurns: noActivities,
+      activityTurns: undefined,
     }
   }
   const { index: stable, tail } = activityPages(resolved)

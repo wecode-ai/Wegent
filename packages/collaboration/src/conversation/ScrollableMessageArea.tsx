@@ -276,6 +276,7 @@ function ScrollableMessagePaneContent({
             />
             <MessageList
               timelineItem={timelineItem}
+              loadedTranscriptRanges={loadedTranscriptRanges}
               userMessageServices={userMessageServices}
               virtualize={virtualize}
               useContentVisibility={useContentVisibility}
