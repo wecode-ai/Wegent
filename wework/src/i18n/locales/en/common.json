@@ -6981,6 +6981,12 @@
       "cancelled": "Some tasks cancelled",
       "completed": "Completed"
     },
+    "quote_preparing": "Preparing quote…",
+    "quote_failed": "Couldn’t prepare the quote. Try again.",
+    "quote_message": "Quote message",
+    "quote_no_text": "This message has no text to quote. Choose a different message.",
+    "remove_quote": "Remove quote",
+    "quote_selection": "Quote selection",
     "native_input_pending": "Resolve the current question or permission card before sending another message.",
     "native_input_pending_action": "Go to request",
     "desktop_notifications": {

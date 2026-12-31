@@ -24,6 +24,7 @@ export type MessageTextSelection = (
     }
 ) & {
   text: string
+  author?: 'user' | 'assistant'
   left: number
   top: number
   conversationKey?: string | number | null
@@ -153,7 +154,7 @@ export function createMessageTextSelectionState(
     }
     const nextSelection: MessageTextSelection = {
       text: selectedText,
-      messageId: owner.dataset.messageId ?? '',
+      ...messageOwner(owner),
       content: projection.text,
       start,
       ...selectionPosition(range),
@@ -255,6 +256,14 @@ function selectionPosition(range: Range) {
   }
 }
 
+function messageOwner(owner: HTMLElement) {
+  const role = owner.dataset.messageRole
+  return {
+    messageId: owner.dataset.messageId ?? '',
+    author: role === 'user' || role === 'assistant' ? role : undefined,
+  } as const
+}
+
 // Draft insertion needs only the selected prose, never the surrounding message or its offsets.
 function selectedProse(root: HTMLElement, range: Range, selection: Selection) {
   const bodyOf = (node: Node) =>
@@ -270,8 +279,9 @@ function selectedProse(root: HTMLElement, range: Range, selection: Selection) {
     last.closest('[data-message-id]') !== owner
   )
     return null
-  const text = first === last ? selection.toString() : selectedProseBlocks(owner, first, last, range)
-  return text.trim() ? { text, messageId: owner.dataset.messageId ?? '' } : null
+  const text =
+    first === last ? selection.toString() : selectedProseBlocks(owner, first, last, range)
+  return text.trim() ? { text, ...messageOwner(owner) } : null
 }
 
 // Process text and the final answer can live under different containers.

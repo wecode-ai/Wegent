@@ -1,3 +1,4 @@
+import { readMessageQuote, encodeMessageQuote, type QuoteInput } from './messageQuoteFormat'
 import type { Root, RootContent } from "mdast";
 import { unified } from "unified";
 import remarkParse from "remark-parse";
@@ -38,6 +39,9 @@ export function projectConversationSearchRegion(
         ],
       };
   const source = projection.content;
+  const quote = assistant ? undefined : readMessageQuote(source)
+  const markdown = quote?.reply ?? source
+  const offset = source.length - markdown.length
   const result: ConversationSearchRegion = {
     id: region.id,
     text: "",
@@ -46,9 +50,9 @@ export function projectConversationSearchRegion(
   const append = (value: string, node?: Root | RootContent) => {
     const start = result.text.length;
     result.text += value;
-    if (!value || !node?.position) return;
-    const nodeStart = node.position.start.offset ?? 0;
-    const nodeEnd = node.position.end.offset ?? source.length;
+    if (!value || !region.sources.length || !node?.position) return;
+    const nodeStart = offset + (node.position.start.offset ?? 0);
+    const nodeEnd = offset + (node.position.end.offset ?? markdown.length);
     const raw = source.slice(nodeStart, nodeEnd);
     const literalOffset = raw.indexOf(value);
     const valueStart =
@@ -103,7 +107,24 @@ export function projectConversationSearchRegion(
       index && BLOCK_TYPES.has(node.type) ? [{ value: "\n" }, ...child] : child,
     );
   };
-  for (const token of tokens(parser.parse(source)))
+  if (quote) {
+    // The renderer displays the snapshot literally and excludes its localized author label.
+    result.text = quote.text + (markdown ? '\n' : '')
+    const part = region.sources[0]
+    if (part) result.sources.push({
+      itemId: part.itemId, start: 0, end: quote.text.length,
+      sourceStart: part.sourceStart, sourceEnd: part.sourceStart + quote.source.length,
+    })
+  }
+  for (const token of tokens(parser.parse(markdown)))
     append(token.value, token.node);
   return result;
+}
+
+export function projectMessageQuote({ content, author, format }: QuoteInput) {
+  const text = format === 'text' ? content : projectConversationSearchRegion(
+    { id: '', content, sources: [] },
+    author === 'assistant'
+  ).text
+  return text.trim() ? encodeMessageQuote(author, text) : ''
 }

@@ -1,4 +1,5 @@
 import { type PluginTrialGuide } from '@wegent/chat-core/composer-plugin-trial'
+import type { MessageQuoteDraft } from '@/features/todo/standInMessageQuote'
 import { includeDraftAttachmentGroup } from '@wegent/collaboration/composer'
 import {
   attachExternalApproval,
@@ -107,6 +108,7 @@ interface TemporaryChatSendContext extends Pick<
   setAcceptedSourceMessageIds: TemporaryChatSessionCommands['setAcceptedSourceMessageIds']
   sessionCommands: TemporaryChatSessionCommands
   takeExternalApproval?(): ExternalApproval | undefined
+  quoteDraft?: MessageQuoteDraft
   onValidatedSubmit?(): void
   onValidSubmit?(): void
   onComposerMessageAdmitted?(id: string): void
@@ -195,6 +197,7 @@ export async function sendTemporaryChatMessage(
   const draftText = draftValue.trim()
   const { standaloneAttachments } = options
   const standalone = standaloneAttachments !== undefined
+  if (!standalone && context.quoteDraft?.read() === null) return false
   if (
     !draftText &&
     (standalone
@@ -212,6 +215,8 @@ export async function sendTemporaryChatMessage(
     !standalone && nativeConversation && address && !context.opening && !replaceConversation
       ? draft?.beginSubmission
       : undefined
+  const quote = standalone ? undefined : context.quoteDraft?.take()
+  const quoteRevision = context.quoteDraft?.revision()
   if (!standalone && !transactionalDraft) setInput('')
   if (!standalone) setTrialGuide(null)
 
@@ -226,10 +231,12 @@ export async function sendTemporaryChatMessage(
     draftText,
     currentAttachments
   )
+  // Only the new draft can introduce execution and conversation references.
+  const body = quote ? [quote, content].filter(Boolean).join('\n\n') : content
   const externalApproval = standalone ? undefined : context.takeExternalApproval?.()
   const message = externalApproval
-    ? attachExternalApproval(content, externalApproval, t('standIn.external.summary'))
-    : content
+    ? attachExternalApproval(body, externalApproval, t('standIn.external.summary'))
+    : body
   const resetAttachments = () => {
     if (!standalone) sideChatProjectChat.resetAttachments()
   }
@@ -243,6 +250,8 @@ export async function sendTemporaryChatMessage(
   const submittedDraftEditVersion = sessionCommands.getDraftEditVersion()
   const restoreInput = () => {
     if (standalone || sessionCommands.getDraftEditVersion() !== submittedDraftEditVersion) return
+    if (context.quoteDraft?.revision() !== quoteRevision || !sessionCommands.isCurrent()) return
+    if (quote) context.quoteDraft?.replace(quote)
     setInput(draftValue)
   }
   resetAttachments()

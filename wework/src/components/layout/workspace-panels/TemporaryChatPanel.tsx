@@ -13,6 +13,8 @@ import { track } from '@/telemetry/client'
 import { useCloudDeviceUpgradeReminder } from '@/features/cloud-devices/useWorkbenchCloudDeviceRestarts'
 import { useScopedDraft } from '@/features/workbench/scopedDraftStore'
 import { useStandInExternalDelivery } from '@/features/todo/useStandInExternalDelivery'
+import { StandInQuoteActions, StandInQuotePreview } from '@/features/todo/StandInQuoteControls'
+import { useMessageQuoteDraft } from '@/features/todo/standInMessageQuote'
 import { approvalQueueView, readApprovalAttachment } from '@/features/todo/standInExternalApproval'
 import { sendTemporaryConversationMessage } from './temporaryChatConversationSend'
 import { sendTemporaryChatMessage, temporaryChatRequiresText } from './temporaryChatSend'
@@ -67,6 +69,7 @@ import { useCallback, useId, useMemo, useRef, useState, useSyncExternalStore } f
 import {
   findMessageIndex,
   getAssistantContentPresentation,
+  readMessageQuote,
   TemporaryConversationLayout,
 } from '@wegent/collaboration/conversation'
 import { createCollaborationTranslator } from '@wegent/collaboration'
@@ -1098,6 +1101,12 @@ export function TemporaryChatPanel({
 
   const localEditor = useRef<ChatInputHandle>(null)
   const assistantEditor = assistantEditorRef ?? localEditor
+  const quoteScope =
+    isAssistantView && address && !readOnly ? `${instanceId}:${address.taskId}` : null
+  const { quoteDraft, quoteSource } = useMessageQuoteDraft(projectChat.draftStore, quoteScope)
+  const quotePreview = quoteDraft && quoteSource !== '' && (
+    <StandInQuotePreview draft={quoteDraft} source={quoteSource} editor={assistantEditor} />
+  )
   const [admittedMotion, setAdmittedMotion] = useState<AssistantMessageMotion>()
   const assistantMotion = admittedMotion ?? initialAssistantMessageMotion
   const animatedUserMessage = useMemo(() => {
@@ -1169,6 +1178,7 @@ export function TemporaryChatPanel({
         setGoalDraftActive,
         setAcceptedSourceMessageIds,
         takeExternalApproval: externalDelivery.take,
+        quoteDraft,
         onValidatedSubmit: () => {
           releaseFocus()
           if (isAssistantView && address) remindOnUse?.(address.deviceId)
@@ -1190,11 +1200,10 @@ export function TemporaryChatPanel({
     const message = conversationQueue.take(id)
     if (!message) return
     sessionCommands.noteDraftEdit()
-    setInput(
-      message.imageMarkupDraftText ??
-        readApprovalAttachment(message.content)?.draft ??
-        message.content
-    )
+    const content = readApprovalAttachment(message.content)?.draft ?? message.content
+    const quote = quoteDraft && readMessageQuote(content)
+    quoteDraft?.replace(quote?.source)
+    setInput(message.imageMarkupDraftText ?? quote?.reply ?? content)
     setReplaceDraftKey(current => current + 1)
     sideChatProjectChat.resetAttachments()
     message.attachments?.forEach(sideChatProjectChat.addExistingAttachment)
@@ -1637,6 +1646,7 @@ export function TemporaryChatPanel({
                 <ComposerCatalogContext.Provider value={composerCatalog}>
                   <BufferedChatInput
                     inputRef={isAssistantView ? assistantEditor : undefined}
+                    readDraftRevision={quoteDraft?.revision}
                     predictionAddress={showAssistantWaiting ? null : address}
                     value={input}
                     replaceDraftKey={replaceDraftKey}
@@ -1659,11 +1669,14 @@ export function TemporaryChatPanel({
                       (nativeConversation && sending)
                     }
                     submitDisabled={
+                      quoteSource === null ||
                       taskModelIdentityPending ||
                       requiresConversationToolSelection ||
                       taskModelSelection?.billingModelUnavailable === true
                     }
                     showExecutionTools={showExecutionTools}
+                    inputLeadingContext={quotePreview}
+                    onDismissInputLeadingContext={quotePreview ? quoteDraft?.replace : undefined}
                     contextHeader={
                       renderStarter && (
                         <div
@@ -1899,7 +1912,19 @@ export function TemporaryChatPanel({
         onEnsureSearchMatch={conversationSearch.onEnsureSearchMatch}
         onReleaseSearchPage={conversationSearch.onReleaseSearchPage}
       >
-        {layout}
+        {isAssistantView ? (
+          <StandInQuoteActions
+            draft={
+              showComposer && (!pendingRequest || showComposerWhilePending) ? quoteDraft : undefined
+            }
+            editor={assistantEditor}
+            onError={setError}
+          >
+            {layout}
+          </StandInQuoteActions>
+        ) : (
+          layout
+        )}
       </TemporaryChatFindSurface>
     </ImageEditProvider>
   )

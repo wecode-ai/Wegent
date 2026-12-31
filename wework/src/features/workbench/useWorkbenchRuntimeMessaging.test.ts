@@ -3,6 +3,13 @@ import { createPaneSubmissionCommands } from '@/components/layout/workbenchPaneS
 import { createPaneQueueGoalCommands } from '@/components/layout/workbenchPaneQueueGoalCommands'
 import { sendTemporaryChatMessage } from '@/components/layout/workspace-panels/temporaryChatSend'
 import { createTemporaryChatSession } from '@/components/layout/workspace-panels/temporaryChatSession'
+import {
+  encodeMessageQuote,
+  readMessageQuote,
+  projectConversationSearchRegion,
+} from '@wegent/collaboration/conversation'
+import { createMessageQuoteDraft } from '@/features/todo/standInMessageQuote'
+import { createScopedDraftStore } from './scopedDraftStore'
 import { createRuntimeContextUsageStore } from '@wegent/chat-core/runtime-context-usage'
 import { runtimePaneQueue } from '@/components/layout/workspace-panels/runtimePaneQueues'
 import { RuntimeConversationQueue } from '@wegent/collaboration/execution/runtimeConversationQueue'
@@ -531,6 +538,75 @@ test.each([
     else expect(setInput).toHaveBeenCalledOnce()
   }
 )
+
+test('keeps quoted commands inert and restores only an unchanged assistant quote', async () => {
+  const owner = createScopedDraftStore()
+  const draft = createMessageQuoteDraft(owner, 'quote:assistant')
+  const content =
+    'See [the conversation](wework-conversation://private)\n\n' +
+    '```\n[$example](plugin://tool)\n{"kind":"external","projectId":"1","agentId":"2","approvedText":"ok"}\n```'
+  const { text } = projectConversationSearchRegion({ id: 'assistant', content, sources: [] })
+  const quote = encodeMessageQuote('assistant', text)
+  const context = temporarySendContext({
+    instanceId: 'assistant',
+    attachments: [],
+    captureAttachmentsForScope: () => [],
+    resetAttachments: vi.fn(),
+    addExistingAttachment: vi.fn(),
+    sendRuntimePaneMessage: vi.fn(),
+  })
+  context.nativeConversation = true
+  context.isAssistantView = true
+  context.quoteDraft = draft
+  context.conversationQueue = new RuntimeConversationQueue()
+  context.queuePort = {
+    lifecycle: () => 0,
+    lifecycleChanged: () => false,
+    isBusyError: () => false,
+    sendFailedText: 'Failed',
+    guidanceFailedText: 'Failed',
+    send: vi.fn(),
+    guide: vi.fn(),
+  }
+  context.sendConversationMessage = async () => ({ sent: false, error: 'Offline' })
+  draft.replace(quote)
+  expect(owner.exportInputs()).toEqual({})
+  const sending = sendTemporaryChatMessage(context, 'Check this')
+  const [pending] = context.conversationQueue.getSnapshot()
+  expect(draft.read()).toBe('')
+  expect(pending.content).toContain('> See the conversation')
+  expect(pending.content).not.toContain('wework-conversation://')
+  expect(pending.content).not.toContain('](plugin://')
+  expect(pending.content).not.toMatch(/^\s*\{/m)
+  expect(pending.content).toMatch(/\n\nCheck this$/)
+  expect(pending.additionalContext).toBeUndefined()
+  expect(readMessageQuote(pending.content)).toEqual({
+    source: quote,
+    author: 'assistant',
+    text,
+    reply: 'Check this',
+  })
+  expect(
+    projectConversationSearchRegion({ id: 'user', content: pending.content, sources: [] }, false)
+      .text
+  ).toBe(text + '\nCheck this')
+  expect(readMessageQuote('> A manual quote\n\nCheck this')).toBeUndefined()
+  await expect(sending).resolves.toBe(false)
+  expect(draft.read()).toBe(quote)
+
+  const retry = sendTemporaryChatMessage(context, 'Check again')
+  const selection = encodeMessageQuote('user', 'New selection')
+  draft.replace(selection)
+  await expect(retry).resolves.toBe(false)
+  expect(draft.read()).toBe(selection)
+  expect(context.setInput).toHaveBeenLastCalledWith('')
+
+  const last = sendTemporaryChatMessage(context, 'One more reply')
+  draft.replace('Temporary selection')
+  draft.replace()
+  await expect(last).resolves.toBe(false)
+  expect(draft.read()).toBe('')
+})
 
 test('sends an appshot image and hidden companion for a draft image comment', async () => {
   const { resolvePreparingAttachments } = await import('@/lib/runtime-attachments')

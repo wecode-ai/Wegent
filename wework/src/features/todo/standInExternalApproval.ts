@@ -1,4 +1,5 @@
 import type { RuntimePaneQueuedMessage, WorkbenchMessage } from '@/types/workbench'
+import { literalMessageQuote } from '@wegent/collaboration/conversation'
 
 export interface ExternalProjectDirectory {
   projects: ReadonlyArray<{ id: string; name: string; project_store: 'backend' | 'local' }>
@@ -60,10 +61,6 @@ export function readApprovalAttachment(content: string) {
       Object.keys(value).length !== 4
     )
       return
-    // Quote all lines, including Markdown and code fences, as literal outgoing text.
-    const literal = value.approvedText
-      .replace(/[\\`*_[\]<>#~|!+.-]/g, '\\$&')
-      .replace(/\n/g, '  \n> ')
     return {
       draft: content.slice(0, header),
       queueSummary:
@@ -72,7 +69,7 @@ export function readApprovalAttachment(content: string) {
         value.approvedText +
         '\n' +
         content.slice(0, header),
-      summary: content.slice(0, grant) + '\n\n> ' + literal,
+      summary: content.slice(0, grant) + '\n\n' + literalMessageQuote(value.approvedText),
     }
   } catch {
     return
