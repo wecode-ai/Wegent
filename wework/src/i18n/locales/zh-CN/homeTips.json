@@ -1391,6 +1391,11 @@
       "id": "quoteAssistantMessage",
       "module": "assistants",
       "text": "在助理会话中选中一句话，点击「引用选中文字」。输入框上方会显示发言人和原话，方便你接着追问。"
+    },
+    {
+      "id": "inlineWebPreview",
+      "module": "chat",
+      "text": "在 AI 回复的网页预览右上角，点「放大预览」查看细节，或点「在右侧浏览器中打开」边看网页边继续对话。"
     }
   ]
 }

@@ -26,6 +26,7 @@ export interface WorkbenchPanePresentation {
 
 // The portal host is stable across layout and focus changes.
 const PaneHostContext = createContext<HTMLDivElement | null>(null)
+export const OpenPaneBrowserContext = createContext<((url: string) => void) | null>(null)
 
 export function useWorkbenchPaneHost() {
   return useContext(PaneHostContext)
