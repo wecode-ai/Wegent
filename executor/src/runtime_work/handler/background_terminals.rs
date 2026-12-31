@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
-use crate::runtime_work::events::push_limited_tool_output;
+use crate::runtime_work::events::{push_limited_tool_output, MAX_TOOL_OUTPUT_BUFFER_BYTES};
 use crate::runtime_work::store::PENDING_TERMINAL_CLEANUP;
 use crate::runtime_work::transcript::tool_update_from_notification;
 
@@ -427,22 +427,35 @@ fn pending_terminal_cleanup(link: &RuntimeTaskLink, thread_id: &str) -> bool {
 }
 
 fn append_command_output(value: &mut Value, field: &str, delta: &str) {
-    let mut output = raw_string_field(value, field).unwrap_or_default();
+    if let Some(Value::String(output)) = value.get_mut(field) {
+        push_limited_tool_output(output, delta);
+        return;
+    }
+    let mut output = String::new();
     push_limited_tool_output(&mut output, delta);
     value[field] = Value::String(output);
 }
 
 fn append_command_block_output(block: &mut serde_json::Map<String, Value>, delta: &str) -> isize {
-    let old_value = block.get("tool_output");
-    let before = old_value.map_or(0, |value| crate::json_size::encoded_len(value) as isize);
-    let mut output = old_value
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
+    if let Some(Value::String(output)) = block.get_mut("tool_output") {
+        if output.len().saturating_add(delta.len()) <= MAX_TOOL_OUTPUT_BUFFER_BYTES {
+            output.push_str(delta);
+            // Escaping is character-local, so appending to an existing JSON
+            // string adds exactly the escaped content bytes of `delta`.
+            return crate::json_size::encoded_len(delta).saturating_sub(2) as isize;
+        }
+        let before = crate::json_size::encoded_len(output.as_str()) as isize;
+        push_limited_tool_output(output, delta);
+        let after = crate::json_size::encoded_len(output.as_str()) as isize;
+        return after.saturating_sub(before);
+    }
+    let before = block
+        .get("tool_output")
+        .map_or(0, |value| crate::json_size::encoded_len(value) as isize);
+    let mut output = String::new();
     push_limited_tool_output(&mut output, delta);
-    let new_value = Value::String(output);
-    let after = crate::json_size::encoded_len(&new_value) as isize;
-    block.insert("tool_output".into(), new_value);
+    let after = crate::json_size::encoded_len(output.as_str()) as isize;
+    block.insert("tool_output".into(), Value::String(output));
     after.saturating_sub(before)
 }
 
@@ -552,6 +565,25 @@ mod tests {
         assert_eq!(
             messages[0]["runtimeItems"][0]["block"]["render_payload"]["exitCode"],
             0
+        );
+    }
+
+    #[test]
+    fn append_command_block_output_tracks_exact_encoded_delta() {
+        let mut block = serde_json::Map::new();
+        let mut tracked = 0isize;
+        for chunk in ["hello\n", "\"quoted\"\\path\t\u{0007}", "tail"] {
+            tracked += append_command_block_output(&mut block, chunk);
+            assert_eq!(
+                tracked as usize,
+                crate::json_size::encoded_len(&block["tool_output"])
+            );
+        }
+        let overflow = "x".repeat(MAX_TOOL_OUTPUT_BUFFER_BYTES + 128);
+        tracked += append_command_block_output(&mut block, &overflow);
+        assert_eq!(
+            tracked as usize,
+            crate::json_size::encoded_len(&block["tool_output"])
         );
     }
 }

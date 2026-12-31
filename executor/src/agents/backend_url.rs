@@ -90,6 +90,29 @@ pub(crate) fn backend_http_client() -> Result<reqwest::Client, String> {
     Ok(client)
 }
 
+/// Shared direct backend HTTP client with redirects disabled.
+pub(crate) fn backend_http_client_no_redirects() -> Result<reqwest::Client, String> {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    static INIT_LOCK: Mutex<()> = Mutex::new(());
+    if let Some(client) = CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let _guard = INIT_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(client) = CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let client = reqwest::Client::builder()
+        .use_rustls_tls()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|error| format!("failed to configure the backend HTTP client: {error}"))?;
+    let _ = CLIENT.set(client.clone());
+    Ok(client)
+}
+
 /// Account lookup relative to the Backend's /api root.
 pub(crate) fn backend_identity_path(token: &str) -> &'static str {
     if token.trim().starts_with("wg-") {

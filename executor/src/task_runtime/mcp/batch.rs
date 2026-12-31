@@ -166,12 +166,9 @@ pub(super) async fn cloud(
         return Err("Backend connection is unavailable".into());
     };
     let endpoint = crate::agents::runtime_capabilities::api_url(url, "/api/mcp/wework-space/sse")?;
-    let mut request = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(45))
-        .build()
-        .map_err(|error| error.to_string())?
+    let mut request = crate::agents::backend_url::backend_http_client_no_redirects()?
         .post(endpoint)
+        .timeout(std::time::Duration::from_secs(45))
         .bearer_auth(token)
         .header("Accept", "application/json, text/event-stream")
         .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}}));

@@ -42,7 +42,7 @@ use super::{
 };
 
 const MAX_TOOL_OUTPUT_DELTA_BYTES: usize = 64 * 1024;
-const MAX_TOOL_OUTPUT_BUFFER_BYTES: usize = 512 * 1024;
+pub(super) const MAX_TOOL_OUTPUT_BUFFER_BYTES: usize = 512 * 1024;
 static LAST_RUNTIME_EVENT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[path = "retry_status.rs"]

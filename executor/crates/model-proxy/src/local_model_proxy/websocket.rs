@@ -16,7 +16,7 @@ use tokio_tungstenite::{
 
 use super::{
     handlers::{authorize_request, forward_official_response_headers},
-    upstream_transport::{proxy_client_builder, with_upstream_headers},
+    upstream_transport::{proxy_websocket_client, with_upstream_headers},
     *,
 };
 
@@ -58,14 +58,7 @@ pub(super) async fn handle_upgrade(
         .try_acquire()
         .map_err(|_| upgrade_required("Responses WebSocket capacity is full. Use HTTP POST."))?;
     let started_at = Instant::now();
-    let client = proxy_client_builder(upstream.proxy_url.as_deref())?
-        .redirect(reqwest::redirect::Policy::none())
-        .http1_only()
-        .timeout(Duration::from_secs(
-            LOCAL_MODEL_PROXY_REQUEST_TIMEOUT_SECONDS,
-        ))
-        .build()
-        .map_err(|_| bad_gateway("Failed to configure Responses WebSocket client"))?;
+    let client = proxy_websocket_client(upstream.proxy_url.as_deref())?;
     let key = generate_key();
     let request = client
         .get(upstream.resolved_request_url())

@@ -2389,7 +2389,7 @@ async fn call_backend_tool(
     name: &str,
     arguments: &Value,
 ) -> Result<Value, String> {
-    let client = reqwest::Client::new();
+    let client = crate::agents::backend_url::backend_http_client()?;
     let base = crate::agents::runtime_capabilities::api_url(context.backend_url, "/api/v1")?;
     let project_id = context.project_id;
     let grant = context.grant;
