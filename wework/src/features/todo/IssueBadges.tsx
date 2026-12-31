@@ -1,3 +1,6 @@
+import { ChangeRequestStatusGlyph } from '@/components/common/ChangeRequestStatusGlyph'
+import { changeRequestStatusTone } from '@/components/common/changeRequestStatusTone'
+import type { ChangeRequestVisualStatus } from '@/features/workbench/changeRequestStatus'
 import { Tooltip } from '@/components/ui/tooltip'
 import { useTranslation } from '@/hooks/useTranslation'
 import { openExternalUrl } from '@/lib/external-links'
@@ -17,6 +20,7 @@ import {
 } from 'lucide-react'
 
 export interface IssueBadgeDisplay extends CollaborationIssueBadge {
+  requestStatus?: ChangeRequestVisualStatus
   objectIcon?: keyof typeof badgeIcons
   displayRef?: string
   statusLabel?: string
@@ -85,8 +89,12 @@ const badgeTones = {
 function IssueBadgeView({ badge, compact }: { badge: IssueBadgeDisplay; compact: boolean }) {
   const Icon = badgeIcons[badge.icon as keyof typeof badgeIcons]
   const ObjectIcon = badge.objectIcon ? badgeIcons[badge.objectIcon] : undefined
-  const toneClass = badgeTones[badge.tone ?? 'neutral']
-  const iconNode = Icon ? (
+  const toneClass = badge.requestStatus
+    ? changeRequestStatusTone(badge.requestStatus)
+    : badgeTones[badge.tone ?? 'neutral']
+  const iconNode = badge.requestStatus ? (
+    <ChangeRequestStatusGlyph status={badge.requestStatus} className="size-3.5" />
+  ) : Icon ? (
     <Icon
       aria-hidden="true"
       className={

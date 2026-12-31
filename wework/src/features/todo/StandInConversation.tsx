@@ -48,7 +48,7 @@ import {
 import { parseComposerMentions } from '@wegent/collaboration/composer/composerMentions'
 import { composerIconActionDensity } from '@wegent/collaboration/controls/recipes'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { LayoutGrid } from 'lucide-react'
+import { LayoutTemplate } from 'lucide-react'
 import {
   useCallback,
   useContext,
@@ -496,7 +496,7 @@ export function StandInConversation({
                     aria-expanded={expanded}
                     onClick={event => onOpenTemplates(event.currentTarget, expanded)}
                   >
-                    <LayoutGrid aria-hidden="true" className="size-4" />
+                    <LayoutTemplate aria-hidden="true" className="size-4" />
                   </Button>
                 </Tooltip>
               )}

@@ -173,7 +173,7 @@ const testSettings = [
   [
     'model-settings',
     '/settings/personal/models',
-    'user-round',
+    'model',
     'settings_nav_model_settings',
     '模型',
     'personal',
@@ -212,7 +212,7 @@ const testSettings = [
     '应用快照',
     'integrations',
   ],
-  ['plugins', '/settings/plugins', 'package', 'settings_nav_plugins', '插件', 'integrations'],
+  ['plugins', '/settings/plugins', 'puzzle', 'settings_nav_plugins', '插件', 'integrations'],
   [
     'computer-use',
     '/settings/computer-use',

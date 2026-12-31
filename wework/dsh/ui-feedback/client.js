@@ -6,7 +6,7 @@ window.__ModuleLoader__.load({
       ctx.wework.menus.register(ctx, 'titlebar.actions', {
         id: 'feedback.titlebar',
         command: 'feedback.open',
-        icon: 'message-square-warning',
+        icon: 'bug',
         testId: 'topnav-feedback-button',
       })
       ctx.slots.inject('wework.shell.overlay', () =>
