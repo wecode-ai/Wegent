@@ -1,5 +1,5 @@
 import { createPoller } from '@/lib/createPoller'
-import { DshExecutorTransportError } from '@/api/dsh/executorTransport'
+import { DshExecutorTransportError, subscribeDshExecutorEvents } from '@/api/dsh/executorTransport'
 import {
   CONNECTOR_AUTHORIZATION_CHANGED_EVENT,
   CONNECTOR_TOOLS_READY_EVENT,
@@ -273,10 +273,18 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
     apiBaseUrl: apiBaseUrl || '',
     connected: false,
   })
+  // Invalidate on transport changes. The status RPC remains authoritative even
+  // if another connection has replaced the one that produced the event.
+  const unsubscribe = connected
+    ? subscribeDshExecutorEvents(({ event }) => {
+        if (event === 'executor.backend.status_changed') void statusPoller.wake()
+      })
+    : undefined
   void applyConnection().then(() => statusPoller.wake())
   return {
     stop: () => {
       cancelled = true
+      unsubscribe?.()
       if (refreshTimer) clearTimeout(refreshTimer)
       statusPoller.stop()
       clearPluginAuthorizationTimer()

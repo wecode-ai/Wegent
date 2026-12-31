@@ -31,6 +31,14 @@ const EVENT_ENVELOPE_MAX_BYTES: usize = 256 * 1024;
 const EVENT_COALESCE_INTERVAL: Duration = Duration::from_millis(16);
 const EVENT_METADATA_MAX_CHARS: usize = 256;
 
+pub(super) const BACKEND_STATUS_CHANGED: &str = "executor.backend.status_changed";
+
+// Local invalidations wake live readers without disturbing task batches,
+// occupying replay history, or traveling back to the backend.
+pub(super) fn is_local_invalidation(event: &Value) -> bool {
+    event["event"] == BACKEND_STATUS_CHANGED
+}
+
 #[derive(Clone)]
 pub(crate) struct ExecutorEventHub {
     raw_tx: broadcast::Sender<Value>,
@@ -252,6 +260,9 @@ impl EventJournal {
         let sequence = self.take_sequence();
         let (event, bytes) = bounded_event_envelope(raw, sequence);
         let event = Arc::new(event);
+        if is_local_invalidation(&event) {
+            return event;
+        }
         self.events.push_back(JournalEvent {
             sequence,
             bytes,
@@ -615,6 +626,7 @@ mod tests {
             update("a", "1", "old"),
             update("b", "1", "b1"),
             update("a", "2", "a2"),
+            json!({"event": super::BACKEND_STATUS_CHANGED}),
             update("c", "1", "c1"),
             update("a", "1", "a1"),
             update("b", "2", "b2"),

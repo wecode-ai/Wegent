@@ -9,6 +9,7 @@ import { createLocalExecutorCloudService } from './localExecutorCloudService'
 import { createLocalRuntimeStartupSource } from '@/features/local-runtime/localRuntimeStartupSource'
 
 const mocks = vi.hoisted(() => ({
+  subscribeDshExecutorEvents: vi.fn(),
   applyLocalExecutorCloudConnection: vi.fn(),
   refreshLocalExecutorCloudConnectionStatus: vi.fn(),
   setLocalExecutorCloudConnectionStatus: vi.fn(),
@@ -18,6 +19,11 @@ const mocks = vi.hoisted(() => ({
   renewConnectorToken: vi.fn(),
   synchronizeConnectorApps: vi.fn(),
   configurePluginNativeAuthorization: vi.fn(),
+}))
+
+vi.mock('@/api/dsh/executorTransport', async original => ({
+  ...(await original<object>()),
+  subscribeDshExecutorEvents: mocks.subscribeDshExecutorEvents,
 }))
 
 vi.mock('./localExecutorCloudConnection', () => ({
@@ -313,6 +319,30 @@ describe('localExecutorCloudService restart recovery', () => {
     } finally {
       service.dispose()
     }
+  })
+
+  test('coalesces connection changes during a status read and releases the listener', async () => {
+    const pending = Promise.withResolvers<{ configured: boolean; connected: boolean }>()
+    mocks.refreshLocalExecutorCloudConnectionStatus.mockReturnValueOnce(pending.promise)
+    const unsubscribe = vi.fn()
+    mocks.subscribeDshExecutorEvents.mockReturnValueOnce(unsubscribe)
+    const service = createLocalExecutorCloudService()
+    try {
+      service.observe(CONNECTED_INPUT)
+      await vi.advanceTimersByTimeAsync(0)
+      const notify = mocks.subscribeDshExecutorEvents.mock.calls[0][0]
+      notify({ event: 'executor.backend.status_changed' })
+      notify({ event: 'executor.backend.status_changed' })
+      expect(mocks.refreshLocalExecutorCloudConnectionStatus).toHaveBeenCalledTimes(1)
+      pending.resolve({ configured: true, connected: false })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(mocks.refreshLocalExecutorCloudConnectionStatus).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(29_999)
+      expect(mocks.refreshLocalExecutorCloudConnectionStatus).toHaveBeenCalledTimes(2)
+    } finally {
+      service.dispose()
+    }
+    expect(unsubscribe).toHaveBeenCalledOnce()
   })
 
   test.each([null, { configured: true, connected: false }])(

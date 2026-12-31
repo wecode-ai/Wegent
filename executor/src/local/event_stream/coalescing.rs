@@ -7,7 +7,7 @@ use std::{collections::HashMap, sync::Arc};
 use hashlink::LinkedHashMap;
 use serde_json::{Map, Value};
 
-use super::{event_task_id, ExecutorEventHub};
+use super::{event_task_id, is_local_invalidation, ExecutorEventHub};
 
 const EVENT_COALESCE_MAX_KEYS: usize = 1024;
 
@@ -26,7 +26,9 @@ impl PendingEvents {
 
     pub(super) fn accept(&mut self, hub: &ExecutorEventHub, mut event: Value) {
         let Some(key) = coalescing_key(&event) else {
-            self.flush(hub, event_task_id(&event));
+            if !is_local_invalidation(&event) {
+                self.flush(hub, event_task_id(&event));
+            }
             hub.publish(event);
             return;
         };

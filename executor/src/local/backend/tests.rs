@@ -458,6 +458,8 @@ async fn socket_close_invalidates_ready_status_and_reconnects_before_heartbeat()
         record_id: Some(42),
         device_type: "app".to_owned(),
     });
+    let hub = runner.runtime_event_hub.as_ref().unwrap();
+    let mut events = hub.subscribe_from_now();
     runner.register_handlers();
     let on_close = transport
         .close_handler
@@ -477,6 +479,12 @@ async fn socket_close_invalidates_ready_status_and_reconnects_before_heartbeat()
             .expect("closed transport must reconnect before the heartbeat interval");
     assert!(!stable_connection);
     assert_eq!(transport.disconnect_calls.load(AtomicOrdering::Acquire), 1);
+    let disconnected = tokio::time::timeout(Duration::from_secs(1), events.receiver.recv())
+        .await
+        .expect("connection loss must invalidate local status")
+        .unwrap();
+    assert_eq!(disconnected["event"], "executor.backend.status_changed");
+    assert!(hub.subscribe_after(events.resume_after).replay.is_empty());
 }
 
 #[tokio::test]
