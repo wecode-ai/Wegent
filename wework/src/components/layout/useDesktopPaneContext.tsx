@@ -689,6 +689,7 @@ export function useDesktopPaneContext({
     tChat,
     currentRuntimeTask: currentRuntimeTask ?? null,
     currentProject,
+    paneProjectWorkspace,
     paneModelChat,
     paneProjectChat,
     paneModelDeviceId,

@@ -40,6 +40,30 @@ it('coalesces editor persistence until the debounce window closes', () => {
   expect(createScopedDraftStore({ storageScope }).read('blank:0').value).toBe('Latest input')
 })
 
+it('publishes draft presence edges during buffered edits without publishing the editor text', () => {
+  const store = createScopedDraftStore()
+  const changes: boolean[] = []
+  const textChanged = vi.fn()
+  store.subscribe('main', textChanged)
+  const unsubscribe = store.subscribePresence('main', () => {
+    changes.push(Boolean(store.read('main').value))
+  })
+
+  store.persistDraft('other', 'Another pane')
+  store.persistDraft('main', 'H')
+  store.persistDraft('main', 'Hi')
+  store.write('main', 'Hi')
+  store.persistDraft('main', '')
+  expect(textChanged).not.toHaveBeenCalled()
+  expect(changes).toEqual([true, false])
+
+  store.replace('main', 'Example')
+  store.persistDraft('main', '')
+  unsubscribe()
+  store.replace('main', 'Next draft')
+  expect(changes).toEqual([true, false, true, false])
+})
+
 it('removes empty drafts immediately', () => {
   vi.useFakeTimers()
   const storageScope = 'account:one:tab:main'
@@ -65,15 +89,29 @@ it('ignores malformed persisted drafts without blocking startup', () => {
 })
 
 it('publishes a complete tab handoff after every restored scope is installed', () => {
-  const store = createScopedDraftStore()
+  const storageScope = 'account:one:tab:main'
+  const store = createScopedDraftStore({ storageScope })
   store.write('blank:0', 'Old first')
   store.write('blank:1', 'Old second')
+  store.write('blank:2', 'Removed')
+  store.write('blank:3', 'Also removed')
   let observed: Record<string, string> | null = null
   store.subscribe('blank:0', () => {
     observed = store.exportInputs()
   })
+  let persisted: Record<string, string> | null = null
+  store.subscribePresence('blank:2', () => {
+    persisted = createScopedDraftStore({ storageScope }).exportInputs()
+  })
 
-  store.restore({ 'blank:0': 'New first', 'blank:1': 'New second' })
+  const writes = vi.spyOn(Storage.prototype, 'setItem')
+  try {
+    store.restore({ 'blank:0': 'New first', 'blank:1': 'New second' })
+    expect(writes).toHaveBeenCalledTimes(1)
+  } finally {
+    writes.mockRestore()
+  }
 
   expect(observed).toEqual({ 'blank:0': 'New first', 'blank:1': 'New second' })
+  expect(persisted).toEqual(observed)
 })

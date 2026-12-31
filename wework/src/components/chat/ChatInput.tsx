@@ -92,6 +92,7 @@ import { ComposerPluginIcon } from './composer/ComposerPluginIcon'
 import type { ComposerTextareaHandle } from './composer/ComposerTextarea'
 import type { ComposerFollowUpBehavior } from './composer/composerTextareaTypes'
 import { ConversationEventContext } from './composer/ConversationEventContext'
+import { ComposerAvailabilityContext } from './composer/composerAvailability'
 import { ProjectChatComposer } from './composer/ProjectChatComposer'
 import { TaskPlanProgress } from './composer/TaskPlanProgress'
 import type {
@@ -978,6 +979,21 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   const permissionMode =
     controls.permissionControls?.value ?? runtimePermissionMode(controls.selectedModelOptions)
   const unsupportedPermission = supportedPermissionModes?.includes(permissionMode) === false
+  const availability = useContext(ComposerAvailabilityContext)
+  const specializedEditor =
+    sequenceQueueOnly ||
+    editingQueuedStep ||
+    draftEditorHidden ||
+    controls.trialPluginName ||
+    controls.trialTemplates?.length
+  const editor = specializedEditor
+    ? 'specialized'
+    : unsupportedPermission
+      ? 'permission'
+      : planModeActive || swarmModeActive || controls.parallelSelection?.selectedKeys.size
+        ? 'configured'
+        : 'ordinary'
+  useImperativeHandle(availability?.editor.report, () => editor, [editor])
   const {
     pendingHandoffRuntime: controlPendingHandoffRuntime,
     permissionControls: controlPermissionControls,

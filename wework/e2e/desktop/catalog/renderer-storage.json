@@ -22,6 +22,8 @@
     "wework/electron/src/runtime/rotating-log.ts",
     "wework/electron/src/host/live-*-diagnostics.ts",
     "wework/src/api/http.ts",
+    "wework/src/components/layout/TaskHomeGuide.tsx",
+    "wework/src/features/discovery/useFirstUseGuide.ts",
     "wework/src/e2e/automation.ts",
     "wework/src/lib/feedbackDiagnostics.ts",
     "wework/src/main.tsx",

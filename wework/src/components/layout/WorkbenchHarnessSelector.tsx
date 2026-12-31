@@ -1,4 +1,4 @@
-import { memo, useCallback, useState, type ReactNode } from 'react'
+import { memo, useCallback, useImperativeHandle, useState, type ReactNode, type Ref } from 'react'
 import { composerContextAction } from '@wegent/collaboration/controls/recipes'
 import { Tooltip } from '@wegent/collaboration/controls/Tooltip'
 import { WorkbenchAgentTabs } from './WorkbenchAgentTabs'
@@ -84,6 +84,7 @@ export const HandoffModelOptions = memo(function HandoffModelOptions({
 export function WorkbenchHarnessSelector(
   props: WorkbenchHarnessSelectorProps & {
     closeParent?: () => void
+    openMenuRef?: Ref<() => void>
     children?: ReactNode
     mobile?: boolean
   }
@@ -94,6 +95,14 @@ export function WorkbenchHarnessSelector(
   const selectionLabel = t('workbench.harness_selector')
   const triggerText = conversationToolLabel ?? selectionLabel
   const resetMenu = useToolTriggerRef(onOpenChange)
+  const changeOpen = useCallback(
+    (next: boolean) => {
+      setOpen(next)
+      onOpenChange?.(next)
+    },
+    [onOpenChange]
+  )
+  useImperativeHandle(props.openMenuRef, () => () => changeOpen(true), [changeOpen])
   const { tools, choice, index, items, count, disconnected } = useToolMenuItems(props, closeParent)
   const [panel, setPanel] = useState<HTMLDivElement | null>(null)
   const reportTabsOpen = useCallback(
@@ -175,10 +184,8 @@ export function WorkbenchHarnessSelector(
         </>
       }
       placement="bottom-end"
-      onOpenChange={nextOpen => {
-        setOpen(nextOpen)
-        onOpenChange?.(nextOpen)
-      }}
+      open={open}
+      onOpenChange={changeOpen}
       density="dense"
       unstyledTrigger
       triggerClassName={`${composerContextAction} shrink-0`}

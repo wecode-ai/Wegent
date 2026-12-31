@@ -1,6 +1,14 @@
 import { CloudTodoModal } from '@/features/todo/CloudTodoModal'
 import type { UnifiedModel } from '@/types/api'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 const isMobileMock = vi.hoisted(() => vi.fn())
@@ -35,10 +43,12 @@ vi.mock('@/hooks/useTranslation', () => ({
   }),
 }))
 
+import { useWorkbenchParallelModels } from '@/components/layout/useWorkbenchParallelModels'
 import { useWorkbenchModels } from '@/features/workbench/useWorkbenchModels'
 import { conversationRunnerModels } from '@wegent/collaboration'
 import { getDesktopModelSelectorCollisionPadding } from '@wegent/collaboration/controls/model-selector-layout'
 import { ModelSelector } from './ModelSelector'
+import { ComposerAvailabilityContext, createComposerAvailability } from './composerAvailability'
 
 const SHELL_LEFT = 800
 const WINDOW_INNER_WIDTH = 1200
@@ -219,6 +229,60 @@ describe('ModelSelector desktop layout', () => {
     fireEvent.pointerOver(button, { pointerType: 'mouse' })
     expect(await screen.findByTestId('model-selector-tooltip')).toHaveTextContent('GPT 5.5 High')
     expect(button).toHaveAccessibleDescription('Model selector, GPT 5.5 High')
+  })
+
+  test('blocks a stale parallel choice after a catalog refresh until the user removes it', async () => {
+    const primary: UnifiedModel = {
+      ...SAMPLE_MODEL,
+      runtime: { family: 'codex', provider: 'codex' },
+    }
+    const secondary = { ...primary, name: 'gpt-secondary', modelId: 'gpt-secondary' }
+    const submit = vi.fn().mockResolvedValue(true)
+    const { result, rerender } = renderHook(
+      (models: UnifiedModel[]) =>
+        useWorkbenchParallelModels({
+          enabled: true,
+          projectChat: { models, selectedModel: primary, selectedModelOptions: {} },
+          submit,
+        }),
+      { initialProps: [primary, secondary] }
+    )
+    act(() => result.current.selection!.onToggle(secondary, true))
+    rerender([primary])
+    expect(result.current.selection?.unavailableModels).toEqual([secondary])
+    expect(result.current.selectionError).toBeTruthy()
+    expect(await result.current.submit('draft')).toBe(false)
+    expect(submit).not.toHaveBeenCalled()
+    act(() => result.current.selection!.onToggle(secondary, false))
+    expect(result.current.selectionError).toBeUndefined()
+    expect(await result.current.submit('draft')).toBe(true)
+  })
+
+  test('a replacement tool picker waits for a new open request in the same draft', () => {
+    const availability = createComposerAvailability()
+    const picker = (tool: string, disabled = false) => (
+      <ComposerAvailabilityContext.Provider value={availability}>
+        <ModelSelector
+          key={tool}
+          models={[SAMPLE_MODEL]}
+          selectedModel={SAMPLE_MODEL}
+          selectedModelOptions={{}}
+          onSelectModel={vi.fn()}
+          onSelectModelOption={vi.fn()}
+          disabled={disabled}
+        />
+      </ComposerAvailabilityContext.Provider>
+    )
+    const { rerender } = render(picker('one', true))
+    expect(availability.models.read()).toBeNull()
+    rerender(picker('one'))
+    act(() => availability.models.read()?.())
+    expect(screen.getByTestId('model-selector-menu')).toBeInTheDocument()
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    rerender(picker('two'))
+    expect(screen.queryByTestId('model-selector-menu')).not.toBeInTheDocument()
+    act(() => availability.models.read()?.())
+    expect(screen.getByTestId('model-selector-menu')).toBeInTheDocument()
   })
 
   test('shows tool selection guidance separately from a genuinely empty model catalog', () => {
