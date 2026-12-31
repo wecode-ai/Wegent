@@ -689,6 +689,9 @@ export function createDesktopScenario({
           expectedUnreadCount: 1,
         })
         const surface = `${ACTIVE} [data-testid="issue-human-request-${question.id}"]`
+        const assignee = `${surface} ${testId(`issue-human-request-assignee-${question.id}`)}`
+        const input = `${surface} ${testId(`request-user-input-custom-${question.questions[0].id}`)}`
+        const submit = `${surface} ${testId('request-user-input-submit-button')}`
         await control.command('waitFor', surface, { text: QUESTION })
         assert.equal(
           (await readQuestions(control, project, issue)).items[0].status,
@@ -700,11 +703,7 @@ export function createDesktopScenario({
         const destination = await readDestination()
         assert.match(destination, /指定接收人.*事项讨论|designated recipient.*issue discussion/i)
         await recordSurface(control, 'issue-handoff-02b-awaiting-explicit-assignment', [surface])
-        await control.command(
-          'select',
-          `${surface} [data-testid="issue-human-request-assignee-${question.id}"]`,
-          { value: String(viewerId) }
-        )
+        await control.command('select', assignee, { value: String(viewerId) })
         const assigned = await until(
           () =>
             rpc(control, 'todos.humanRequests.list', { project_id: project.id, task_id: issue.id }),
@@ -767,8 +766,8 @@ export function createDesktopScenario({
           scoped('runtime-interactions-page'),
           pendingQuestion,
           surface,
-          `${surface} ${testId(`issue-human-request-assignee-${question.id}`)}`,
-          `${surface} ${testId('request-user-input-submit-button')}`,
+          assignee,
+          submit,
         ])
         await verifyIssueQuestionReflow(control, {
           contentScope: ACTIVE,
@@ -783,16 +782,22 @@ export function createDesktopScenario({
           value: JSON.stringify({ width: 480, height: 760 }),
         })
         try {
+          // An empty answer disables the submit button and excludes it from pointer hit testing.
+          await control.command('waitFor', `${submit}:disabled`, { timeoutMs: uiTimeoutMs })
+          await control.command('scrollIntoViewAsUser', input, {
+            visible: true,
+            enabled: true,
+            timeoutMs: uiTimeoutMs,
+          })
+          await control.command('fill', input, { value: ANSWER })
+          await control.command('waitFor', submit, { enabled: true, timeoutMs: uiTimeoutMs })
           await control.command('scrollIntoViewAsUser', surface)
           const narrow = await until(
             async () => JSON.parse(await control.command('getElementMetrics', surface))[0],
             value => value?.viewportWidth <= 480 && fullyVisible(value),
             'The narrow question must be hit-testable and fully inside every ancestor scrollport'
           )
-          for (const target of [
-            `${surface} ${testId(`issue-human-request-assignee-${question.id}`)}`,
-            `${surface} ${testId('request-user-input-submit-button')}`,
-          ]) {
+          for (const target of [assignee, submit]) {
             const [metrics] = JSON.parse(await control.command('getElementMetrics', target))
             if (!fullyVisible(metrics)) {
               await recordSurface(control, 'issue-handoff-narrow-control-obscured', [
@@ -815,19 +820,18 @@ export function createDesktopScenario({
           await recordSurface(control, 'issue-handoff-03b-narrow-question', [
             scoped('runtime-interactions-page'),
             surface,
-            `${surface} ${testId(`issue-human-request-assignee-${question.id}`)}`,
-            `${surface} ${testId('request-user-input-submit-button')}`,
+            assignee,
+            submit,
           ])
         } finally {
           await control.command('setMainWindowSize', 'body', { value: previousSize })
         }
-        const input = `${surface} [data-testid="request-user-input-custom-${question.questions[0].id}"]`
-        await control.command('waitFor', `${input}:not(:disabled)`)
-        await control.command('fill', input, { value: ANSWER })
-        await control.command(
-          'clickWhenEnabled',
-          `${surface} [data-testid="request-user-input-submit-button"]`
+        assert.equal(
+          await control.command('getValue', input),
+          ANSWER,
+          'Resize must retain the answer'
         )
+        await control.command('clickWhenEnabled', submit)
         const queued = (
           await until(
             () => readQuestions(control, project, issue),
