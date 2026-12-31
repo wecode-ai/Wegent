@@ -6,15 +6,25 @@ import {
 import { prepareMessageQuote, type QuoteInput } from '@wegent/collaboration/conversation'
 
 // Keep unsent transcript text out of the workbench's persisted draft collection.
-const quotesByOwner = new WeakMap<ScopedDraftStore, ScopedDraftStore>()
+const quotesByOwner = new WeakMap<
+  ScopedDraftStore,
+  {
+    store: ScopedDraftStore
+    pending: Map<string, Worker>
+  }
+>()
 
 export function createMessageQuoteDraft(owner: ScopedDraftStore, scope: string) {
-  const store = quotesByOwner.get(owner) ?? createScopedDraftStore()
-  quotesByOwner.set(owner, store)
-  let pending: Worker | undefined
+  // A panel can unmount during projection. Its draft still belongs to this conversation.
+  let state = quotesByOwner.get(owner)
+  if (!state) {
+    state = { store: createScopedDraftStore(), pending: new Map() }
+    quotesByOwner.set(owner, state)
+  }
+  const { store, pending } = state
   function cancel() {
-    pending?.terminate()
-    pending = undefined
+    pending.get(scope)?.terminate()
+    pending.delete(scope)
   }
   function replace(source = '') {
     cancel()
@@ -29,12 +39,12 @@ export function createMessageQuoteDraft(owner: ScopedDraftStore, scope: string) 
       const result = prepareMessageQuote(input)
       if (typeof result === 'string') return finish(result)
       cancel()
-      pending = result
+      pending.set(scope, result)
       result.onmessage = ({ data }: MessageEvent<string>) => {
-        if (pending === result) finish(data)
+        if (pending.get(scope) === result) finish(data)
       }
-      result.onerror = () => {
-        if (pending !== result) return
+      result.onmessageerror = result.onerror = () => {
+        if (pending.get(scope) !== result) return
         replace()
         fail('failed')
       }
@@ -45,14 +55,8 @@ export function createMessageQuoteDraft(owner: ScopedDraftStore, scope: string) 
     }
   }
   return {
-    subscribe(notify: () => void) {
-      const unsubscribe = store.subscribe(scope, notify)
-      return () => {
-        unsubscribe()
-        cancel()
-      }
-    },
-    read: () => (pending ? null : store.read(scope).value),
+    subscribe: (notify: () => void) => store.subscribe(scope, notify),
+    read: () => (pending.has(scope) ? null : store.read(scope).value),
     revision: () => store.read(scope).revision,
     replace,
     quote,

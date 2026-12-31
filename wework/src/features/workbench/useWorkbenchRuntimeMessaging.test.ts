@@ -539,6 +539,39 @@ test.each([
   }
 )
 
+test('a pending quote follows its conversation across remounts and respects replacement', () => {
+  const owner = createScopedDraftStore()
+  const workers: QuoteWorker[] = []
+  class QuoteWorker {
+    onmessage?: (event: { data: string }) => void
+    postMessage() {
+      workers.push(this)
+    }
+    terminate() {}
+  }
+  vi.stubGlobal('Worker', QuoteWorker)
+  try {
+    const first = createMessageQuoteDraft(owner, 'chat')
+    const unsubscribe = first.subscribe(() => {})
+    const input = { author: 'assistant', format: 'markdown', content: '**Hello**' } as const
+    first.quote(input, vi.fn())
+    unsubscribe()
+    const reopened = createMessageQuoteDraft(owner, 'chat')
+    expect(reopened.read()).toBeNull()
+    expect(createMessageQuoteDraft(owner, 'other').read()).toBe('')
+    const source = encodeMessageQuote('assistant', 'Hello')
+    workers[0].onmessage?.({ data: source })
+    expect(reopened.read()).toBe(source)
+
+    reopened.quote(input, vi.fn())
+    reopened.quote({ ...input, format: 'text', content: 'New' }, vi.fn())
+    workers[1].onmessage?.({ data: source })
+    expect(reopened.read()).toBe(encodeMessageQuote('assistant', 'New'))
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
 test('keeps quoted commands inert and restores only an unchanged assistant quote', async () => {
   const owner = createScopedDraftStore()
   const draft = createMessageQuoteDraft(owner, 'quote:assistant')
