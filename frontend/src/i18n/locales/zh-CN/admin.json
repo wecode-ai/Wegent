@@ -463,6 +463,7 @@
       "user": "普通用户"
     },
     "auth_sources": {
+      "bot": "机器人账号",
       "password": "密码认证",
       "oidc": "OIDC 认证",
       "unknown": "未知"

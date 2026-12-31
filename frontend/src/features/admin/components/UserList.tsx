@@ -269,8 +269,6 @@ const UserList: React.FC = () => {
       user_name: user.user_name,
       email: user.email || '',
       role: user.role,
-      auth_source:
-        user.auth_source === 'unknown' ? 'password' : (user.auth_source as 'password' | 'oidc'),
     })
     setIsEditDialogOpen(true)
   }
@@ -396,7 +394,7 @@ const UserList: React.FC = () => {
                     >
                       <PencilIcon className="w-4 h-4" />
                     </Button>
-                    {user.auth_source !== 'oidc' && (
+                    {user.auth_source !== 'oidc' && user.auth_source !== 'bot' && (
                       <Button
                         variant="ghost"
                         size="icon"
@@ -479,7 +477,12 @@ const UserList: React.FC = () => {
             )}
             {/* Add Button */}
             <div className="flex justify-center">
-              <UnifiedAddButton onClick={() => setIsCreateDialogOpen(true)}>
+              <UnifiedAddButton
+                onClick={() => {
+                  resetForm()
+                  setIsCreateDialogOpen(true)
+                }}
+              >
                 {t('admin:users.create_user')}
               </UnifiedAddButton>
             </div>
@@ -591,6 +594,7 @@ const UserList: React.FC = () => {
               <Label htmlFor="edit-username">{t('admin:users.form.username')}</Label>
               <Input
                 id="edit-username"
+                disabled={selectedUser?.auth_source === 'bot'}
                 value={formData.user_name}
                 onChange={e => setFormData({ ...formData, user_name: e.target.value })}
                 placeholder={t('admin:users.form.username_placeholder')}
@@ -609,6 +613,7 @@ const UserList: React.FC = () => {
             <div className="space-y-2">
               <Label htmlFor="edit-role">{t('admin:users.form.role')}</Label>
               <Select
+                disabled={selectedUser?.auth_source === 'bot'}
                 value={formData.role}
                 onValueChange={value => setFormData({ ...formData, role: value as UserRole })}
               >

@@ -6,6 +6,7 @@ import {
   notifyConnectorAuthorizationChanged,
 } from '@/api/cloud/connectorApps'
 import { createLocalExecutorCloudService } from './localExecutorCloudService'
+import { createLocalRuntimeStartupSource } from '@/features/local-runtime/localRuntimeStartupSource'
 
 const mocks = vi.hoisted(() => ({
   applyLocalExecutorCloudConnection: vi.fn(),
@@ -73,6 +74,28 @@ describe('localExecutorCloudService restart recovery', () => {
 
   afterEach(() => {
     vi.useRealTimers()
+  })
+
+  test('keeps the registered device owner when impersonation starts during executor startup', async () => {
+    const ready = Promise.withResolvers<{ phase: 'ready'; error: null }>()
+    const startup = createLocalRuntimeStartupSource(true, 10_000)
+    const start = () => ready.promise
+    const previous = startup.subscribe(() => {}, start, CONNECTED_INPUT)
+    previous()
+    const leave = startup.subscribe(() => {}, start, 'keep-registration')
+    try {
+      ready.resolve({ phase: 'ready', error: null })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(startup.getSnapshot().state.phase).toBe('ready')
+      expect(mocks.applyLocalExecutorCloudConnection.mock.lastCall?.[0]).toMatchObject({
+        isConnected: true,
+        user: CONNECTED_INPUT.user,
+        token: CONNECTED_INPUT.token,
+      })
+    } finally {
+      leave()
+      await vi.advanceTimersByTimeAsync(0)
+    }
   })
 
   test('renews during slow scoped discovery without repeating a catalog sync', async () => {

@@ -246,7 +246,7 @@ where
     transaction_outcome::run(
         mysql,
         async |tx| {
-            let user = session_user_in_transaction(tx, &principal.user_name)
+            let user = session_user_in_transaction(tx, principal)
                 .await
                 .map_err(session_auth_error)?;
             let input = Input::parse(body, create)?;
@@ -1055,9 +1055,7 @@ mod tests {
             mysql,
             "1001",
             None,
-            TransactionSessionUser {
-                user_name: "owner".to_owned(),
-            },
+            TransactionSessionUser::from("owner"),
             json!({"name": "Reviewer"}),
         )
         .await
@@ -1156,9 +1154,7 @@ mod tests {
                 &mysql,
                 "1001",
                 Some(&agent_id),
-                TransactionSessionUser {
-                    user_name: "owner".to_owned(),
-                },
+                TransactionSessionUser::from("owner"),
                 json!({"version": 1, "name": "Renamed"}),
             )
             .await
@@ -1215,9 +1211,7 @@ mod tests {
                 &mysql,
                 "1001",
                 Some(&agent_id),
-                TransactionSessionUser {
-                    user_name: "owner".to_owned(),
-                },
+                TransactionSessionUser::from("owner"),
                 json!({"version": 1, "name": "Renamed"}),
             )
             .await
@@ -1266,9 +1260,7 @@ mod tests {
                 &mysql,
                 "1001",
                 Some(&agent_id),
-                TransactionSessionUser {
-                    user_name: "owner".to_owned(),
-                },
+                TransactionSessionUser::from("owner"),
                 json!({"version": 1, "name": "Renamed"}),
             )
             .await

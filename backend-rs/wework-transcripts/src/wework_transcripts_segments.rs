@@ -169,15 +169,7 @@ async fn upload_segment(
 ) -> Result<TranscriptAppendResponse, FastApiError> {
     let (metadata, file_bytes) = bind_multipart(&multipart)?;
     let request = parse_segment_request(metadata)?;
-    upload_segment_impl(
-        &mysql,
-        &http,
-        &user.user_name,
-        transcript_id,
-        &request,
-        file_bytes,
-    )
-    .await
+    upload_segment_impl(&mysql, &http, &user, transcript_id, &request, file_bytes).await
 }
 
 /// FastAPI's `Form(...)`/`File(...)` binding: both parts are required and a
@@ -228,7 +220,7 @@ enum SegmentWrite {
 async fn upload_segment_impl(
     mysql: &RequestMysql<'_>,
     http: &brz_http::RequestHttp<'_>,
-    user_name: &str,
+    session: &crate::auth::TransactionSessionUser,
     transcript_id: &str,
     request: &SegmentRequest,
     file_bytes: &[u8],
@@ -237,7 +229,7 @@ async fn upload_segment_impl(
     let write = transaction::run(
         mysql,
         async |tx| {
-            let user = crate::auth::session_user_in_transaction(tx, user_name)
+            let user = crate::auth::session_user_in_transaction(tx, session)
                 .await
                 .map_err(crate::auth::session_auth_error)?;
             write_segment_on(

@@ -151,7 +151,7 @@ async fn mutate(
     let row = transaction_outcome::run(
         mysql,
         async move |tx| {
-            let actor = session_user_in_transaction(tx, &principal.user_name)
+            let actor = session_user_in_transaction(tx, &principal)
                 .await
                 .map_err(session_auth_error)?;
             let db = TransactionView::new(tx, &state.mysql);

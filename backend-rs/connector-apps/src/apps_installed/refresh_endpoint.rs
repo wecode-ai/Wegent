@@ -18,11 +18,11 @@ use chrono::Utc;
 
 use super::connection::{self, ConnectorConnection};
 use super::db::{self, UserRow};
-use super::handler::InstalledAppsUser;
 use super::mcp;
 use super::refresh::{self, RefreshError};
 use super::service::{self, ConnectorApp};
 use crate::ConnectorState;
+use crate::auth::SessionUser;
 use crate::http_compat::FastApiError;
 
 const APP_NOT_FOUND: &str = "Connector app not found";
@@ -33,7 +33,7 @@ const NOT_OAUTH: &str = "Connector app does not use OAuth";
 #[brz_http_server::post("/api/connector-apps/:slug/connection/refresh")]
 async fn refresh_connector_connection(
     #[inject(state)] state: &Arc<ConnectorState>,
-    #[auth] principal: InstalledAppsUser,
+    #[auth] principal: SessionUser,
     #[header("x-request-id")] request_id: Option<crate::LogRequestId<'_>>,
     slug: String,
 ) -> Result<super::models::ConnectionResponse, FastApiError> {
@@ -41,7 +41,7 @@ async fn refresh_connector_connection(
         request_id,
         crate::apps_installed::coordination::scope(
             state,
-            refresh_for(&state.mysql, &principal.into_row(), &slug),
+            refresh_for(&state.mysql, &principal.0.into(), &slug),
         ),
     )
     .await

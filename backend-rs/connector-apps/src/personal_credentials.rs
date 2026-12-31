@@ -16,12 +16,12 @@ use wegent_backend_persistence::transaction_outcome::{self, Completion};
 
 use crate::apps_installed::{
     db::{KIND_COLUMNS, KindRow},
-    handler::InstalledAppsUser,
     models::{ConnectionResponse, connected_no_auth},
     service::{self, ConnectorApp},
 };
 use crate::{
-    http_compat::FastApiError, oauth::grant, profiles, sensitive_data::encrypt_sensitive_data,
+    auth::SessionUser, http_compat::FastApiError, oauth::grant, profiles,
+    sensitive_data::encrypt_sensitive_data,
 };
 
 #[derive(Deserialize)]
@@ -145,12 +145,12 @@ pub(crate) fn open_fields(
 #[brz_http_server::put("/api/connector-apps/:slug/credentials")]
 async fn save(
     #[inject(mysql)] mysql: RequestMysql<'_>,
-    #[auth] principal: InstalledAppsUser,
+    #[auth] principal: SessionUser,
     slug: String,
     body: &[u8],
 ) -> Result<ConnectionResponse, FastApiError> {
     let input: Credentials = serde_json::from_slice(body).map_err(|_| invalid())?;
-    let user_id = principal.into_row().users_id;
+    let user_id = i64::from(principal.id);
     transaction_outcome::run(
         &mysql,
         async |tx| {

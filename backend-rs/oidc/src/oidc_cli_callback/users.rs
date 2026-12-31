@@ -93,6 +93,9 @@ async fn resolve_user_on<T: MysqlTransaction>(
         .map_err(|error| error.to_string())?;
     let created = existing.is_none();
     let user = match existing {
+        Some(user) if user.auth_source == crate::auth::BOT_AUTH_SOURCE => {
+            return Err("Bot accounts cannot sign in with OIDC".into());
+        }
         Some(user) => {
             update_changed_columns(transaction, &user, email, employee_id).await?;
             refresh_user(transaction, user.id).await?
@@ -206,4 +209,37 @@ async fn create_user<T: MysqlTransaction>(
     )]
     let user_id = execution.last_insert_id as i32;
     refresh_user(transaction, user_id).await
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn oidc_cannot_claim_a_bot_with_a_matching_email_prefix() {
+    use wegent_backend_test_support::mysql_rows::{MysqlRows, Value as Cell};
+
+    let db = MysqlRows::start(|_| {
+        vec![
+            ("id", Cell::I32(42)),
+            ("user_name", Cell::Text("build-bot".into())),
+            ("password_hash", Cell::Text("!".into())),
+            ("email", Cell::Null),
+            ("git_info", Cell::Text("[]".into())),
+            ("is_active", Cell::I8(1)),
+            ("role", Cell::Text("user".into())),
+            ("auth_source", Cell::Text("bot".into())),
+            ("preferences", Cell::Text("{}".into())),
+            ("created_at", Cell::DateTime),
+            ("updated_at", Cell::DateTime),
+        ]
+    })
+    .await;
+    let result = resolve_user(&db.mysql, "build-bot", "build-bot@example.org", Some("abc")).await;
+    assert_eq!(
+        result.err().as_deref(),
+        Some("Bot accounts cannot sign in with OIDC")
+    );
+    assert!(
+        db.queries()
+            .iter()
+            .all(|query| !query.starts_with("UPDATE"))
+    );
 }

@@ -15,49 +15,13 @@ use jsonwebtoken::Algorithm;
 use super::auth_error::AuthError;
 use crate::config::AuthConfig;
 
-/// `verify_token` with key rotation: try the active key, then legacy keys.
-fn verify_token(config: &AuthConfig, token: &str) -> Result<String, AuthError> {
-    crate::auth::verify_token(config, token).map_err(|_| AuthError::invalid_credentials())
-}
+pub use crate::auth::UserRow;
 
-/// Database user row (`users` table) for authentication.
-///
-/// The projection mirrors the source SQLAlchemy `db.query(User)` column list
-/// exactly (all twelve mapped columns, aliased `users_<column>`), so the
-/// prepared statement matches the recorded exchange for replay. Only `id`,
-/// `user_name`, and `is_active` are consumed here.
-#[derive(Debug, brz_mysql::FromMysqlRow)]
-pub struct UserRow {
-    #[mysql(rename = "users_id")]
-    pub id: i32,
-    #[mysql(rename = "users_user_name")]
-    pub user_name: String,
-    #[allow(dead_code)]
-    #[mysql(rename = "users_password_hash")]
-    pub users_password_hash: String,
-    #[allow(dead_code)]
-    #[mysql(rename = "users_email")]
-    pub email: Option<String>,
-    #[allow(dead_code)]
-    #[mysql(rename = "users_git_info")]
-    pub git_info: brz_mysql::Json<brz_json::OpaqueJson>,
-    #[mysql(rename = "users_is_active")]
-    pub is_active: i8,
-    #[allow(dead_code)]
-    #[mysql(rename = "users_role")]
-    pub role: String,
-    #[allow(dead_code)]
-    #[mysql(rename = "users_auth_source")]
-    pub auth_source: String,
-    #[allow(dead_code)]
-    #[mysql(rename = "users_preferences")]
-    pub preferences: String,
-    #[allow(dead_code)]
-    #[mysql(rename = "users_created_at")]
-    pub created_at: chrono::NaiveDateTime,
-    #[allow(dead_code)]
-    #[mysql(rename = "users_updated_at")]
-    pub updated_at: chrono::NaiveDateTime,
+/// Keep the original actor and subject IDs through the database lookup.
+fn verify_token(config: &AuthConfig, token: &str) -> Result<crate::auth::SessionClaims, AuthError> {
+    crate::auth::decode_session_claims(config, token)
+        .filter(|claims| claims.username().is_some())
+        .ok_or_else(AuthError::invalid_credentials)
 }
 
 /// `get_current_user`: verify the bearer token and load the active user.
@@ -71,9 +35,8 @@ where
 {
     let token =
         crate::auth::bearer_credential(authorization).ok_or_else(AuthError::missing_token)?;
-    let username = verify_token(config, token)?;
-    let user: Option<UserRow> = mysql
-        .fetch_optional(crate::auth::USER_BY_NAME_QUERY, (username,))
+    let claims = verify_token(config, token)?;
+    let user = crate::auth::session_user_by_claims(mysql, &claims)
         .await
         .map_err(AuthError::dependency)?;
     match user {
@@ -130,7 +93,10 @@ mod tests {
     #[test]
     fn verifies_session_token_and_rejects_scoped_tokens() {
         let token = token_for(serde_json::json!({"sub": "junlong5"}));
-        assert_eq!(verify_token(&config(), &token).unwrap(), "junlong5");
+        assert_eq!(
+            verify_token(&config(), &token).unwrap().sub.as_deref(),
+            Some("junlong5")
+        );
 
         let scoped = token_for(serde_json::json!({"sub": "u", "scope": "read"}));
         assert!(verify_token(&config(), &scoped).is_err());
@@ -139,7 +105,10 @@ mod tests {
         assert!(verify_token(&config(), &service).is_err());
 
         let wework = token_for(serde_json::json!({"sub": "u", "token_use": "wework_access"}));
-        assert_eq!(verify_token(&config(), &wework).unwrap(), "u");
+        assert_eq!(
+            verify_token(&config(), &wework).unwrap().sub.as_deref(),
+            Some("u")
+        );
     }
 
     #[test]
@@ -167,7 +136,10 @@ mod tests {
             let key = EncodingKey::from_secret("old-key".as_bytes());
             jsonwebtoken::encode(&header, &serde_json::json!({"sub": "legacy-user"}), &key).unwrap()
         };
-        assert_eq!(verify_token(&config, &legacy_token).unwrap(), "legacy-user");
+        assert_eq!(
+            verify_token(&config, &legacy_token).unwrap().sub.as_deref(),
+            Some("legacy-user")
+        );
     }
 }
 

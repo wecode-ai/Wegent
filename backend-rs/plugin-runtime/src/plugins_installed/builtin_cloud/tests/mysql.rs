@@ -848,11 +848,7 @@ async fn periodic_round_trip(state: &PluginState, observed: &std::sync::Mutex<Ve
         "socket_id":"builtin-registration-socket","runtime_instance_id":"pinned","personal_key_id":42,
         "runtime_features":{"pluginSync":{"protocolVersion":2}}
     }).to_string()).await.unwrap();
-    let actor = SyncDeviceUser {
-        user_name: "list-fixture".into(),
-        api_key: None,
-        legacy_candidate: false,
-    };
+    let actor = SyncDeviceUser::Session("list-fixture".into());
     let run = async |step: &str, report: Option<&Report>| {
         reconcile_device_plugins(state, &actor, Ok("runtime-route"), None, report)
             .await
@@ -902,9 +898,8 @@ async fn periodic_round_trip(state: &PluginState, observed: &std::sync::Mutex<Ve
                 _ => None,
             },
         );
-        let actor = SyncDeviceUser {
-            user_name: String::new(),
-            api_key: Some(key.into()),
+        let actor = SyncDeviceUser::DeviceKey {
+            key: key.into(),
             legacy_candidate,
         };
         reconcile_device_plugins(state, &actor, Ok("runtime-route"), Some(request_id), None)

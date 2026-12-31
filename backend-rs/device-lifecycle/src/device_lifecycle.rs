@@ -94,10 +94,19 @@ pub async fn register(
         tracing::error!("device identity lock unavailable: no Redis service");
         return Ok(identity_lock_unavailable());
     };
-    with_identity_lock(redis, snapshot.user_id, || {
+    let registration = with_identity_lock(redis, snapshot.user_id, || {
         register_session(state, effects, session, socket_id, payload)
     })
-    .await
+    .await?;
+    let Some((reply, rooms)) = registration else {
+        return Ok(identity_lock_unavailable());
+    };
+    // A failed lock release must not subscribe the device. Recheck the
+    // connection after the final await, before publishing the ACK.
+    if let Some(rooms) = rooms {
+        effects.join_device_rooms(socket_id, rooms)?;
+    }
+    Ok(reply)
 }
 
 /// The source's unavailable ACK when the lock cannot be taken or released.
@@ -113,19 +122,19 @@ pub(super) fn identity_lock_unavailable() -> Reply<Value> {
 /// happens before the ACK is returned. Acquisition
 /// exhaustion, a Redis failure, the 20 s body timeout and a failed release all
 /// take the source's "temporarily unavailable" branch.
-async fn with_identity_lock<R, F, Fut>(
+async fn with_identity_lock<R, F, Fut, T>(
     redis: &R,
     user_id: i64,
     body: F,
-) -> Result<Reply<Value>, ClientError>
+) -> Result<Option<T>, ClientError>
 where
     R: brz_redis::Redis,
     F: FnOnce() -> Fut,
-    Fut: std::future::Future<Output = Result<Reply<Value>, ClientError>>,
+    Fut: std::future::Future<Output = Result<T, ClientError>>,
 {
     match with_device_identity_lock(redis, user_id, body).await {
-        Ok(reply) => reply,
-        Err(()) => Ok(identity_lock_unavailable()),
+        Ok(reply) => reply.map(Some),
+        Err(()) => Ok(None),
     }
 }
 
@@ -176,7 +185,7 @@ async fn register_session(
     session: &DeviceSession,
     socket_id: &str,
     mut payload: RegisterPayload,
-) -> Result<Reply<Value>, ClientError> {
+) -> Result<(Reply<Value>, Option<[String; 2]>), ClientError> {
     let snapshot = session.snapshot();
     let user_id = snapshot.user_id;
     let client_ip = snapshot.client_ip.clone();
@@ -226,9 +235,10 @@ async fn register_session(
         }
         Ok(None) => {}
         Err(mismatch) => {
-            return Ok(Reply::payload(error_ack(&format!(
-                "Registration failed: {mismatch}"
-            ))));
+            return Ok((
+                Reply::payload(error_ack(&format!("Registration failed: {mismatch}"))),
+                None,
+            ));
         }
     }
 
@@ -287,9 +297,10 @@ async fn register_session(
                     );
                 }
                 Err(error) => {
-                    return Ok(Reply::payload(error_ack(&format!(
-                        "Registration failed: {error}"
-                    ))));
+                    return Ok((
+                        Reply::payload(error_ack(&format!("Registration failed: {error}"))),
+                        None,
+                    ));
                 }
             }
         }
@@ -357,9 +368,11 @@ async fn register_session(
     // `complete_event` only runs those continuations for a completed reply
     // (`brz-socket-io business.rs:352-385`).
     effects.registered(user_id, &route_id);
-    Ok(Reply::payload(ack)
-        .join(format!("device:{user_id}:{route_id}"))
-        .join(format!("execution-target:{user_id}:{execution_target_id}")))
+    let rooms = [
+        format!("device:{user_id}:{route_id}"),
+        format!("execution-target:{user_id}:{execution_target_id}"),
+    ];
+    Ok((Reply::payload(ack), Some(rooms)))
 }
 
 /// `DeviceRegistrationFingerprint` for the reconnect debounce.
