@@ -19,6 +19,8 @@ export interface TemporaryChatPanelProps {
   source: RuntimeTaskAddress | null
   catalogWorkspace?: Pick<RuntimeTaskAddress, 'deviceId' | 'workspacePath'> | null
   instanceId: string
+  /** Keeps unsent files with the text draft of this instance after the panel unmounts. */
+  retainDraftAttachments?: boolean
   testId?: string
   initialInput?: string
   draftRequest?: { id: number; text: string }

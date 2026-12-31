@@ -6,6 +6,7 @@ import {
 } from '../modules/stand-in-profile-navigation.mjs'
 import { createStandInDingTalkFixture } from '../modules/stand-in-dingtalk-fixture.mjs'
 import { createStandInProposalRegression } from '../modules/stand-in-proposal-regression.mjs'
+import { verifyStandInAttachmentDraft } from '../modules/stand-in-attachment-draft.mjs'
 import { verifyStandInLocalDeviceRecovery } from '../modules/stand-in-local-device-recovery.mjs'
 import { openStoryPrimary } from '../modules/stand-in-source-story-evidence.mjs'
 import { openConnectionTypePicker } from '../modules/stand-in-flows.mjs'
@@ -255,6 +256,16 @@ export function createDesktopScenario({
         timeoutMs: modelResponseTimeoutMs,
       })
       await captureScreenshot(control, '05-persistent-follow-up.png', ROOT)
+      await verifyStandInAttachmentDraft(control, {
+        chat: CHAT,
+        message: `${FOLLOWUP} with a file`,
+        otherAssistant: `[data-testid="stand-in-overview-role-${ROLE}"]`,
+        resultDir,
+        responseText: '已记住这次补充',
+        uiTimeoutMs,
+        modelResponseTimeoutMs,
+        capture: () => captureScreenshot(control, '05-restored-unsent-file.png', ROOT),
+      })
       await control.command('click', `[data-testid="stand-in-overview-role-${ROLE}"]`)
       await openStandInActivity(control)
       await control.command('waitFor', '[data-testid="stand-in-activity"]')

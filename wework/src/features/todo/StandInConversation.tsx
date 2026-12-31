@@ -442,6 +442,7 @@ export function StandInConversation({
         currentProject={null}
         source={null}
         instanceId={`stand-in:${deviceId}:${identityTaskId}`}
+        retainDraftAttachments
         testId="stand-in-conversation"
         draftRequest={readOnly ? undefined : draftRequest}
         timelineItem={timelineItem}
