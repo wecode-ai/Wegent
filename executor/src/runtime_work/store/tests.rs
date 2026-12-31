@@ -3242,3 +3242,203 @@ fn transcript_snapshot_cache_enforces_lru_byte_and_idle_budgets() {
     store.evict_transcript_caches_at(Instant::now() + IDLE_CACHE_TTL + Duration::from_secs(1));
     assert_eq!(store.transcript_cache_stats().snapshot_tasks, 0);
 }
+
+#[test]
+fn transcript_cache_protects_non_provider_tasks_preserves_merged_items_and_trims_finished_commands()
+{
+    use crate::runtime_work::runtime_handle_messages::merge_assistant_transcript_message;
+    use serde_json::json;
+    use transcript_cache::{
+        measure_messages_bytes, IDLE_CACHE_TTL, MAX_COMPLETED_CACHE_MESSAGES_PER_TASK,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = RuntimeWorkStore::new(dir.path().join("index.json"));
+
+    // 1. Non-provider-backed tasks (non-Codex, ephemeral, unbound thread) must not be trimmed or evicted.
+    let mut claude = RuntimeTaskLink::new_pending_with_runtime(
+        "claude-task".into(),
+        "/proj".into(),
+        "Claude".into(),
+        "claude_code",
+    );
+    claude.thread_id = Some("claude-thread".into());
+    store.upsert_task(claude);
+
+    let mut ephemeral =
+        RuntimeTaskLink::new_pending("ephemeral-task".into(), "/proj".into(), "Ephemeral".into());
+    ephemeral.ephemeral = true;
+    ephemeral.thread_id = Some("ephemeral-thread".into());
+    store.upsert_task(ephemeral);
+
+    for (task_id, thread_id) in [
+        ("claude-task", "claude-thread"),
+        ("ephemeral-task", "ephemeral-thread"),
+    ] {
+        for i in 0..(MAX_COMPLETED_CACHE_MESSAGES_PER_TASK + 4) {
+            store.record_completed_codex_output(
+                task_id,
+                i as i64,
+                thread_id,
+                vec![json!({
+                    "id": format!("msg-{i}"),
+                    "role": "assistant",
+                    "content": format!("kept {i}"),
+                    "blocks": [],
+                    "runtimeItems": []
+                })],
+                |_, _| {},
+            );
+        }
+    }
+    let snap_msgs = vec![json!({
+        "id": "snap-1",
+        "role": "assistant",
+        "content": "claude snapshot"
+    })];
+    let snap_bytes = measure_messages_bytes(&snap_msgs);
+    store.set_transcript_snapshot_messages(
+        "claude-task",
+        "claude-thread",
+        snap_msgs,
+        None,
+        None,
+        snap_bytes,
+    );
+
+    store.evict_transcript_caches_at(Instant::now() + IDLE_CACHE_TTL + Duration::from_secs(1));
+    assert_eq!(
+        store.get_task("claude-task").unwrap().runtime_handle["completedTranscriptMessages"]
+            .as_array()
+            .unwrap()
+            .len(),
+        MAX_COMPLETED_CACHE_MESSAGES_PER_TASK + 4
+    );
+    assert_eq!(
+        store.get_task("claude-task").unwrap().runtime_handle["transcriptSnapshotMessages"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        store.get_task("ephemeral-task").unwrap().runtime_handle["completedTranscriptMessages"]
+            .as_array()
+            .unwrap()
+            .len(),
+        MAX_COMPLETED_CACHE_MESSAGES_PER_TASK + 4
+    );
+
+    // 2. Merging a compacted pinned message with ID-only stubs must preserve existing full native items.
+    let existing = json!({
+        "id": "assistant-1",
+        "role": "assistant",
+        "content": "Full reply",
+        "runtimeItems": [
+            {"id": "done-cmd", "type": "block", "block": {"id": "done-cmd", "tool_output": "full output"}},
+            {"id": "live-cmd", "type": "block", "block": {"id": "live-cmd", "status": "pending", "tool_output": "old"}}
+        ]
+    });
+    let incoming_compacted = json!({
+        "id": "assistant-1",
+        "role": "assistant",
+        "content": "Full reply",
+        "runtimeItems": [
+            {"id": "done-cmd"},
+            {"id": "live-cmd", "type": "block", "block": {"id": "live-cmd", "status": "pending", "tool_output": "updated"}}
+        ]
+    });
+    let merged = merge_assistant_transcript_message(&existing, incoming_compacted);
+    assert_eq!(merged["runtimeItems"][0]["type"], "block");
+    assert_eq!(
+        merged["runtimeItems"][0]["block"]["tool_output"],
+        "full output"
+    );
+    assert_eq!(merged["runtimeItems"][1]["block"]["tool_output"], "updated");
+
+    // 3. Snapshot eviction must not overwrite a fresher completed tail for the same thread.
+    let mut tail_task =
+        RuntimeTaskLink::new_pending("tail-task".into(), "/proj".into(), "Tail".into());
+    tail_task.thread_id = Some("tail-thread".into());
+    store.upsert_task(tail_task);
+    let old_snap = vec![json!({
+        "id": "old-1",
+        "role": "assistant",
+        "content": "older snapshot reply"
+    })];
+    let old_snap_bytes = measure_messages_bytes(&old_snap);
+    store.set_transcript_snapshot_messages(
+        "tail-task",
+        "tail-thread",
+        old_snap,
+        None,
+        None,
+        old_snap_bytes,
+    );
+    store.record_completed_codex_output(
+        "tail-task",
+        100,
+        "tail-thread",
+        vec![json!({
+            "id": "new-1",
+            "role": "assistant",
+            "content": "fresher completed reply",
+            "blocks": [],
+            "runtimeItems": []
+        })],
+        |_, _| {},
+    );
+    // Evicting both caches at idle TTL: completed runs first and writes "fresher completed reply",
+    // then snapshot eviction runs and must NOT overwrite it with "older snapshot reply".
+    store.evict_transcript_caches_at(Instant::now() + IDLE_CACHE_TTL + Duration::from_secs(1));
+    assert_eq!(
+        store.get_task("tail-task").unwrap().runtime_handle["completedTranscriptAssistantTail"],
+        "fresher completed reply"
+    );
+
+    // 4. Finishing a running command triggers per-task budget trimming when over message limit.
+    let mut cmd_task =
+        RuntimeTaskLink::new_pending("cmd-task".into(), "/proj".into(), "Cmd".into());
+    cmd_task.thread_id = Some("cmd-thread".into());
+    store.upsert_task(cmd_task);
+    let mut running_msgs = Vec::new();
+    for i in 0..(MAX_COMPLETED_CACHE_MESSAGES_PER_TASK + 3) {
+        let block = json!({
+            "id": format!("cmd-{i}"),
+            "type": "tool",
+            "tool_name": "bash",
+            "tool_output": "ok",
+            "status": "pending",
+            "render_payload": {"kind": "command_execution", "status": "inProgress"}
+        });
+        running_msgs.push(json!({
+            "id": format!("m-{i}"),
+            "role": "assistant",
+            "content": format!("cmd {i}"),
+            "blocks": [block.clone()],
+            "runtimeItems": [{"id": format!("cmd-{i}"), "type": "block", "block": block}]
+        }));
+    }
+    store.record_completed_codex_output("cmd-task", 1, "cmd-thread", running_msgs, |_, _| {});
+    assert_eq!(
+        store.get_task("cmd-task").unwrap().runtime_handle["completedTranscriptMessages"]
+            .as_array()
+            .unwrap()
+            .len(),
+        MAX_COMPLETED_CACHE_MESSAGES_PER_TASK + 3
+    );
+    for i in 0..(MAX_COMPLETED_CACHE_MESSAGES_PER_TASK + 3) {
+        store.update_completed_codex_command("cmd-task", &format!("cmd-{i}"), |block| {
+            block.insert("status".into(), json!("done"));
+            block["render_payload"]["status"] = json!("completed");
+            0
+        });
+    }
+    assert_eq!(
+        store.get_task("cmd-task").unwrap().runtime_handle["completedTranscriptMessages"]
+            .as_array()
+            .unwrap()
+            .len(),
+        MAX_COMPLETED_CACHE_MESSAGES_PER_TASK
+    );
+}

@@ -9,8 +9,8 @@ from forcing `reqwest` and WebSocket TLS onto macOS SecureTransport (which leaks
 
 Local patches:
 - Cargo.toml omits the `native-tls` dependency and unused `benches/` target.
-- `reqwest` uses `default-features = false, features = ["blocking", "rustls-tls", "stream"]`
+- `reqwest` uses `default-features = false, features = ["blocking", "rustls-tls-native-roots", "rustls-tls-webpki-roots", "stream"]`
   and polling transports explicitly call `.use_rustls_tls()`.
-- `tokio-tungstenite` uses `default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"]`.
+- `tokio-tungstenite` uses `default-features = false, features = ["connect", "handshake", "rustls-tls-native-roots", "rustls-tls-webpki-roots"]`.
 - `tls_config(native_tls::TlsConnector)` is removed from `ClientBuilder`,
   `PollingTransport`, and `WebsocketSecureTransport` (unused by `wegent-executor`).

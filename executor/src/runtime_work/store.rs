@@ -774,6 +774,9 @@ impl RuntimeWorkIndex {
 
     fn evict_task_transcript_caches(&mut self, id: &str, retired: &mut RetiredTranscripts) {
         if let Some(task) = self.tasks.transcript_mut(id) {
+            if !transcript_cache::task_can_evict_transcript_cache(task) {
+                return;
+            }
             if !self.background_commands.has_running_commands(id) {
                 self.transcript_cache.forget_completed(id);
                 self.background_commands

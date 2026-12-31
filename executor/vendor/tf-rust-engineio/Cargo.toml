@@ -77,7 +77,8 @@ version = "0.12.4"
 default-features = false
 features = [
     "blocking",
-    "rustls-tls",
+    "rustls-tls-native-roots",
+    "rustls-tls-webpki-roots",
     "stream",
 ]
 
@@ -100,6 +101,7 @@ default-features = false
 features = [
     "connect",
     "handshake",
+    "rustls-tls-native-roots",
     "rustls-tls-webpki-roots",
 ]
 

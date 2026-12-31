@@ -106,7 +106,7 @@ mod test {
     fn polling_transport_emit_returns_http_error_with_body() {
         let body = r#"{"code":4008,"message":"Protocol version mismatch"}"#;
         let url = crate::test::spawn_http_error_mock(400, body);
-        let transport = PollingTransport::new(url, None, None);
+        let transport = PollingTransport::new(url, None);
 
         let err = transport
             .emit(Bytes::from_static(b"hello"), false)
@@ -125,7 +125,7 @@ mod test {
     fn polling_transport_poll_returns_http_error_with_body() {
         let body = r#"{"code":4008,"message":"Protocol version mismatch"}"#;
         let url = crate::test::spawn_http_error_mock(400, body);
-        let transport = PollingTransport::new(url, None, None);
+        let transport = PollingTransport::new(url, None);
 
         let err = transport
             .poll(Duration::from_secs(2))
@@ -143,7 +143,7 @@ mod test {
     #[test]
     fn polling_transport_base_url() -> Result<()> {
         let url = crate::test::engine_io_server()?.to_string();
-        let transport = PollingTransport::new(Url::from_str(&url[..]).unwrap(), None, None);
+        let transport = PollingTransport::new(Url::from_str(&url[..]).unwrap(), None);
         assert_eq!(
             transport.base_url()?.to_string(),
             url.clone() + "?transport=polling"
@@ -167,8 +167,7 @@ mod test {
     #[test]
     fn transport_debug() -> Result<()> {
         let mut url = crate::test::engine_io_server()?;
-        let transport =
-            PollingTransport::new(Url::from_str(&url.to_string()[..]).unwrap(), None, None);
+        let transport = PollingTransport::new(Url::from_str(&url.to_string()[..]).unwrap(), None);
         url.query_pairs_mut().append_pair("transport", "polling");
         assert_eq!(format!("PollingTransport {{ client: {:?}, base_url: RwLock {{ data: {:?}, poisoned: false, .. }} }}", transport.client, url), format!("{:?}", transport));
         let test: Box<dyn Transport> = Box::new(transport);

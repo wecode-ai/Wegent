@@ -64,10 +64,37 @@ pub(in crate::runtime_work) fn measure_messages_bytes_within(
     Some(total)
 }
 
+pub(in crate::runtime_work) fn task_can_evict_transcript_cache(task: &RuntimeTaskLink) -> bool {
+    !task.ephemeral
+        && !task.has_platform_history()
+        && task.runtime.trim().eq_ignore_ascii_case("codex")
+        && task
+            .thread_id
+            .as_deref()
+            .is_some_and(|tid| !tid.trim().is_empty())
+}
+
 pub(in crate::runtime_work) fn record_evicted_history_metadata(
     handle: &mut Map<String, Value>,
     thread_id: &str,
     assistant_tail: Option<String>,
+) {
+    record_evicted_history_metadata_with_mode(handle, thread_id, assistant_tail, true);
+}
+
+pub(in crate::runtime_work) fn record_evicted_history_metadata_if_absent(
+    handle: &mut Map<String, Value>,
+    thread_id: &str,
+    assistant_tail: Option<String>,
+) {
+    record_evicted_history_metadata_with_mode(handle, thread_id, assistant_tail, false);
+}
+
+fn record_evicted_history_metadata_with_mode(
+    handle: &mut Map<String, Value>,
+    thread_id: &str,
+    assistant_tail: Option<String>,
+    overwrite_same_thread_tail: bool,
 ) {
     let thread_id = thread_id.trim();
     if thread_id.is_empty() {
@@ -84,11 +111,19 @@ pub(in crate::runtime_work) fn record_evicted_history_metadata(
         );
         handle.remove(COMPLETED_TRANSCRIPT_ASSISTANT_TAIL);
     }
-    if let Some(tail) = assistant_tail.filter(|tail| !tail.is_empty()) {
-        handle.insert(
-            COMPLETED_TRANSCRIPT_ASSISTANT_TAIL.to_owned(),
-            Value::String(tail),
-        );
+    let should_write_tail = !same_thread
+        || overwrite_same_thread_tail
+        || handle
+            .get(COMPLETED_TRANSCRIPT_ASSISTANT_TAIL)
+            .and_then(Value::as_str)
+            .is_none_or(str::is_empty);
+    if should_write_tail {
+        if let Some(tail) = assistant_tail.filter(|tail| !tail.is_empty()) {
+            handle.insert(
+                COMPLETED_TRANSCRIPT_ASSISTANT_TAIL.to_owned(),
+                Value::String(tail),
+            );
+        }
     }
 }
 
@@ -418,7 +453,9 @@ impl TranscriptCacheIndex {
             self.completed.remove(&task.local_task_id);
             return;
         }
-        let pinned = task.running || commands.has_running_commands(&task.local_task_id);
+        let pinned = task.running
+            || commands.has_running_commands(&task.local_task_id)
+            || !task_can_evict_transcript_cache(task);
         self.completed
             .record(&task.local_task_id, bytes, pinned, now);
     }
@@ -434,7 +471,9 @@ impl TranscriptCacheIndex {
             self.completed.remove(&task.local_task_id);
             return;
         }
-        let pinned = task.running || commands.has_running_commands(&task.local_task_id);
+        let pinned = task.running
+            || commands.has_running_commands(&task.local_task_id)
+            || !task_can_evict_transcript_cache(task);
         self.completed
             .sync_preserving_recency(&task.local_task_id, bytes, pinned, now);
     }
@@ -463,7 +502,7 @@ impl TranscriptCacheIndex {
             .unwrap_or_else(|| measure_messages_bytes(messages));
         self.snapshot_bytes_by_task
             .insert(task.local_task_id.clone(), measured);
-        let pinned = task.running;
+        let pinned = task.running || !task_can_evict_transcript_cache(task);
         self.snapshot
             .record(&task.local_task_id, measured, pinned, now);
     }
@@ -492,8 +531,9 @@ impl TranscriptCacheIndex {
                     .insert(task.local_task_id.clone(), bytes);
                 bytes
             });
+        let pinned = task.running || !task_can_evict_transcript_cache(task);
         self.snapshot
-            .sync_preserving_recency(&task.local_task_id, measured, task.running, now);
+            .sync_preserving_recency(&task.local_task_id, measured, pinned, now);
     }
 
     pub(super) fn pop_completed_evictions(&mut self, now: Instant) -> Vec<String> {
@@ -513,6 +553,9 @@ impl TranscriptCacheIndex {
         task: &mut RuntimeTaskLink,
         retired: &mut Vec<Value>,
     ) {
+        if !task_can_evict_transcript_cache(task) {
+            return;
+        }
         let task_id = task.local_task_id.clone();
         self.snapshot.remove(&task_id);
         self.snapshot_bytes_by_task.remove(&task_id);
@@ -526,7 +569,9 @@ impl TranscriptCacheIndex {
             .to_owned();
         if let Some(Value::Array(messages)) = handle.remove(SNAPSHOT_MESSAGES_KEY) {
             if !thread_id.is_empty() && task.thread_id.as_deref() == Some(thread_id.as_str()) {
-                preserve_evicted_messages_metadata(handle, &thread_id, &messages);
+                let tail = extract_assistant_tail_from_messages(&messages);
+                // Do not let an older snapshot eviction overwrite a fresher completed tail.
+                record_evicted_history_metadata_if_absent(handle, &thread_id, tail);
             }
             retired.extend(messages);
         }

@@ -90,11 +90,7 @@ mod test {
         let url = crate::test::engine_io_server_secure()?.to_string()
             + "engine.io/?EIO="
             + &ENGINE_IO_VERSION.to_string();
-        WebsocketSecureTransport::new(
-            Url::from_str(&url[..])?,
-            Some(crate::test::tls_connector()?),
-            None,
-        )
+        WebsocketSecureTransport::new(Url::from_str(&url[..])?, None)
     }
 
     #[test]

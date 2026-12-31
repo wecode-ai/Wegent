@@ -433,15 +433,16 @@ fn append_command_output(value: &mut Value, field: &str, delta: &str) {
 }
 
 fn append_command_block_output(block: &mut serde_json::Map<String, Value>, delta: &str) -> isize {
-    let mut output = block
-        .get("tool_output")
+    let old_value = block.get("tool_output");
+    let before = old_value.map_or(0, |value| crate::json_size::encoded_len(value) as isize);
+    let mut output = old_value
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
-    let before = output.len() as isize;
     push_limited_tool_output(&mut output, delta);
-    let after = output.len() as isize;
-    block.insert("tool_output".into(), Value::String(output));
+    let new_value = Value::String(output);
+    let after = crate::json_size::encoded_len(&new_value) as isize;
+    block.insert("tool_output".into(), new_value);
     after.saturating_sub(before)
 }
 

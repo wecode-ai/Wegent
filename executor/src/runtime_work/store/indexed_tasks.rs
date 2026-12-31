@@ -215,6 +215,7 @@ impl IndexedTasks {
         // Commands only mutate completedTranscriptMessages, never either attachment source.
         if let Some(link) = self.get_mut_preserving_attachments(id) {
             commands.update(link, command, update);
+            commands.trim_task(link);
         }
     }
 

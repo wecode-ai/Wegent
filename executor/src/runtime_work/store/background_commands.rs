@@ -263,7 +263,9 @@ impl BackgroundCommands {
         task: &mut RuntimeTaskLink,
         retired: &mut Vec<Value>,
     ) -> bool {
-        if self.has_running_commands(&task.local_task_id) {
+        if self.has_running_commands(&task.local_task_id)
+            || !super::transcript_cache::task_can_evict_transcript_cache(task)
+        {
             return false;
         }
         self.forget(&task.local_task_id);
@@ -293,6 +295,12 @@ impl BackgroundCommands {
         max_bytes: usize,
     ) {
         let task_id = task.local_task_id.clone();
+        if !super::transcript_cache::task_can_evict_transcript_cache(task) {
+            if let Some(state) = self.tasks.get_mut(&task_id) {
+                state.needs_trim = false;
+            }
+            return;
+        }
         let Some(state) = self.tasks.get_mut(&task_id) else {
             return;
         };
@@ -430,6 +438,7 @@ impl BackgroundCommands {
             task.runtime_handle[THREAD] = Value::String(thread.to_owned());
         }
         self.sync(task);
+        let can_evict = super::transcript_cache::task_can_evict_transcript_cache(task);
         let Some(cached) = task.runtime_handle[MESSAGES].as_array_mut() else {
             return;
         };
@@ -446,7 +455,8 @@ impl BackgroundCommands {
             if let Some(index) = index {
                 merge(&mut message, &cached[index]);
                 state.remove_message(index, &cached[index]);
-                if message_has_running_command(&message)
+                if can_evict
+                    && message_has_running_command(&message)
                     && encoded_len(&message) > MAX_COMPLETED_CACHE_BYTES_PER_TASK
                 {
                     if let Some(tail) = compact_pinned_completed_message(
@@ -460,7 +470,8 @@ impl BackgroundCommands {
                 cached[index] = message;
             } else {
                 let next_index = cached.len();
-                if message_has_running_command(&message)
+                if can_evict
+                    && message_has_running_command(&message)
                     && encoded_len(&message) > MAX_COMPLETED_CACHE_BYTES_PER_TASK
                 {
                     if let Some(tail) = compact_pinned_completed_message(
@@ -540,9 +551,11 @@ impl BackgroundCommands {
                     }
                 }
             }
-            state
-                .running
-                .change(location, was_running, is_running(location, block));
+            let now_running = is_running(location, block);
+            if was_running && !now_running {
+                state.needs_trim = true;
+            }
+            state.running.change(location, was_running, now_running);
         }
         self.sync(task);
     }

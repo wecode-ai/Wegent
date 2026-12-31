@@ -332,6 +332,11 @@ pub(crate) fn visit_transcript_blocks_mut(
     }
 }
 
+fn is_id_only_stub(item: &Value) -> bool {
+    item.as_object()
+        .is_some_and(|object| object.len() == 1 && object.contains_key("id"))
+}
+
 pub(crate) fn merge_assistant_transcript_message(existing: &Value, mut incoming: Value) -> Value {
     if existing.get("role").and_then(Value::as_str) != Some("assistant")
         || incoming.get("role").and_then(Value::as_str) != Some("assistant")
@@ -342,7 +347,8 @@ pub(crate) fn merge_assistant_transcript_message(existing: &Value, mut incoming:
         return incoming;
     };
     // A live projection contains only observed notifications. Preserve native
-    // history items, replacing overlapping IDs with their latest state.
+    // history items, replacing overlapping IDs with their latest state while
+    // ignoring compacted ID-only stubs from pinned completed-cache entries.
     for key in ["blocks", "runtimeItems"] {
         let mut items = existing
             .get(key)
@@ -355,6 +361,9 @@ pub(crate) fn merge_assistant_transcript_message(existing: &Value, mut incoming:
             .into_iter()
             .flatten()
         {
+            if is_id_only_stub(item) {
+                continue;
+            }
             let id = item.get("id").and_then(Value::as_str);
             if let Some(previous) = items
                 .iter_mut()

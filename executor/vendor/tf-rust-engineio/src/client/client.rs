@@ -533,8 +533,7 @@ mod test {
     #[test]
     fn test_connection_dynamic_secure() -> Result<()> {
         let url = crate::test::engine_io_server_secure()?;
-        let mut builder = builder(url);
-        builder = builder.tls_config(crate::test::tls_connector()?);
+        let builder = builder(url);
         let socket = builder.build()?;
         test_connection(socket)
     }
@@ -559,7 +558,6 @@ mod test {
         headers.insert(HOST, host);
         let mut builder = builder(url.clone());
 
-        builder = builder.tls_config(crate::test::tls_connector()?);
         builder = builder.headers(headers.clone());
         let socket = builder.clone().build_websocket_with_upgrade()?;
 
@@ -571,9 +569,7 @@ mod test {
 
         url.set_scheme("wss").unwrap();
 
-        let builder = self::builder(url)
-            .tls_config(crate::test::tls_connector()?)
-            .headers(headers);
+        let builder = self::builder(url).headers(headers);
         let socket = builder.clone().build_websocket()?;
 
         test_connection(socket)?;
@@ -635,14 +631,7 @@ mod test {
             std::env::var("ENGINE_IO_SECURE_HOST").unwrap_or_else(|_| "localhost:4201".to_owned());
         headers.insert(HOST, host);
 
-        let _ = builder(url.clone())
-            .tls_config(
-                TlsConnector::builder()
-                    .danger_accept_invalid_certs(true)
-                    .build()
-                    .unwrap(),
-            )
-            .build()?;
+        let _ = builder(url.clone()).build()?;
         let _ = builder(url).headers(headers).build()?;
         Ok(())
     }

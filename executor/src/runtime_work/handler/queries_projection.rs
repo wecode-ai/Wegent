@@ -249,18 +249,22 @@ impl RuntimeWorkRpcHandler {
                         measured_bytes,
                     );
                 }
-            } else {
+            } else if !messages.is_empty() {
+                let tail =
+                    crate::runtime_work::runtime_handle_messages::extract_assistant_tail_from_messages(
+                        &messages,
+                    );
                 let needs_record = handler.store.read_task(&local_task_id, |link| {
                     link.thread_id.as_deref() == Some(thread_id.as_str())
                         && (transcript_snapshot_message_refs(link).next().is_some()
                             || link.runtime_handle["providerHistoryThreadId"].as_str()
-                                != Some(thread_id.as_str()))
+                                != Some(thread_id.as_str())
+                            || tail.as_deref().is_some_and(|next_tail| {
+                                link.runtime_handle["completedTranscriptAssistantTail"].as_str()
+                                    != Some(next_tail)
+                            }))
                 });
-                if needs_record == Some(true) && !messages.is_empty() {
-                    let tail =
-                        crate::runtime_work::runtime_handle_messages::extract_assistant_tail_from_messages(
-                            &messages,
-                        );
+                if needs_record == Some(true) {
                     handler.store.record_evicted_transcript_snapshot(
                         &local_task_id,
                         &thread_id,

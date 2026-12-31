@@ -171,7 +171,7 @@ mod test {
     async fn polling_transport_emit_returns_http_error_with_body() {
         let body = r#"{"code":4008,"message":"Protocol version mismatch"}"#;
         let url = crate::test::spawn_http_error_mock(400, body);
-        let transport = PollingTransport::new(url, None, None);
+        let transport = PollingTransport::new(url, None);
 
         let err = transport
             .emit(Bytes::from_static(b"hello"), false)
@@ -191,7 +191,7 @@ mod test {
     async fn polling_transport_get_returns_http_error_with_body() {
         let body = r#"{"code":4008,"message":"Protocol version mismatch"}"#;
         let url = crate::test::spawn_http_error_mock(400, body);
-        let mut transport = PollingTransport::new(url, None, None);
+        let mut transport = PollingTransport::new(url, None);
 
         let err = transport
             .next()
@@ -211,7 +211,7 @@ mod test {
     #[tokio::test]
     async fn polling_transport_base_url() -> Result<()> {
         let url = crate::test::engine_io_server()?.to_string();
-        let transport = PollingTransport::new(Url::from_str(&url[..]).unwrap(), None, None);
+        let transport = PollingTransport::new(Url::from_str(&url[..]).unwrap(), None);
         assert_eq!(
             transport.base_url().await?.to_string(),
             url.clone() + "?transport=polling"

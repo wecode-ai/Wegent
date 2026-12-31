@@ -267,19 +267,6 @@ pub(super) fn copy_raw_assistant_tail_window(source: &RuntimeTaskLink) -> String
                 }
             }
         }
-        if source.runtime_handle
-            [crate::runtime_work::runtime_handle_messages::PROVIDER_HISTORY_THREAD_ID]
-            .as_str()
-            == Some(tid)
-        {
-            if let Some(tail) = source.runtime_handle
-                [crate::runtime_work::runtime_handle_messages::COMPLETED_TRANSCRIPT_ASSISTANT_TAIL]
-                .as_str()
-                .filter(|tail| !tail.is_empty())
-            {
-                return truncate_tail_chars(tail, RAW_ASSISTANT_TAIL_WINDOW_CHARS);
-            }
-        }
     }
     if let Some(messages) = source.runtime_handle["messages"].as_array() {
         if let Some(tail) = copy_tail_from_messages(messages) {
@@ -292,6 +279,19 @@ pub(super) fn copy_raw_assistant_tail_window(source: &RuntimeTaskLink) -> String
                 if let Some(tail) = copy_tail_from_messages(messages) {
                     return tail;
                 }
+            }
+        }
+        if source.runtime_handle
+            [crate::runtime_work::runtime_handle_messages::PROVIDER_HISTORY_THREAD_ID]
+            .as_str()
+            == Some(tid)
+        {
+            if let Some(tail) = source.runtime_handle
+                [crate::runtime_work::runtime_handle_messages::COMPLETED_TRANSCRIPT_ASSISTANT_TAIL]
+                .as_str()
+                .filter(|tail| !tail.is_empty())
+            {
+                return truncate_tail_chars(tail, RAW_ASSISTANT_TAIL_WINDOW_CHARS);
             }
         }
     }
