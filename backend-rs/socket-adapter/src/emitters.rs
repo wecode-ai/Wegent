@@ -189,15 +189,18 @@ impl SocketEmitters {
         self
     }
 
-    // Direct joins can follow async authorization. Serialize just the final
-    // membership change with revocation, without holding a guard over I/O.
-    fn join_live(&self, socket: &SocketRef, room: &str) -> Option<()> {
+    // Authorizations and send retries can finish after a grant is revoked.
+    // Only hold the guard for local membership or queue operations.
+    fn while_live<T>(&self, socket: &SocketRef, action: impl FnOnce() -> T) -> Option<T> {
         let _guard = self.room_gate.read().expect("socket membership");
         if !socket.connected() || socket.extensions.get::<Revoked>().is_some() {
             return None;
         }
-        socket.join(room.to_owned());
-        Some(())
+        Some(action())
+    }
+
+    fn join_live(&self, socket: &SocketRef, room: &str) -> Option<()> {
+        self.while_live(socket, || socket.join(room.to_owned()))
     }
 
     /// Call only after authorizing the browser against the stored terminal.
@@ -275,13 +278,26 @@ impl SocketEmitters {
         })
     }
 
-    /// Start receiving authorized Issue updates before the initial snapshot is read.
-    pub fn join_issue_chat(&self, socket_id: &str, room: &str) -> Option<()> {
+    /// Apply subscriptions before replying so a late framework reply cannot
+    /// recreate membership on a stalled, revoked transport.
+    pub fn join_rooms(
+        &self,
+        namespace: &str,
+        socket_id: &str,
+        rooms: impl IntoIterator<Item = String>,
+    ) -> Result<(), brz_socket_io::ClientError> {
+        let closed = || brz_socket_io::ClientError::new("DISCONNECTED", "Socket disconnected");
         let socket = self
             .io
-            .of(crate::RUNTIME_NAMESPACE)?
-            .get_socket(socket_id.parse().ok()?)?;
-        self.join_live(&socket, room)
+            .of(namespace)
+            .and_then(|ns| ns.get_socket(socket_id.parse().ok()?))
+            .ok_or_else(closed)?;
+        self.while_live(&socket, || {
+            for room in rooms {
+                socket.join(room);
+            }
+        })
+        .ok_or_else(closed)
     }
 
     /// `get_participants`: an adapter RPC is delivered only by the process
@@ -371,7 +387,10 @@ impl SocketEmitters {
         let result = fanout(
             recipients,
             runtime_event && room.starts_with("wework-runtime:user:"),
-            |socket| socket.emit(event, args),
+            |socket| {
+                self.while_live(socket, || socket.emit(event, args))
+                    .unwrap_or(Err(SendError::Socket(SocketError::Closed)))
+            },
             |socket, error| {
                 tracing::warn!(%error, namespace, event, room,
                     socket_id = %socket.id, transport = ?socket.transport_type(),

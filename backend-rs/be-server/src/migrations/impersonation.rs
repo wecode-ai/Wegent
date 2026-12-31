@@ -413,6 +413,12 @@ async fn check_management(
             .bind_terminal_room(&attaching, "late", None)
             .is_none()
     );
+    ensure!(
+        sockets
+            .emitters
+            .join_rooms("/terminal", &attaching, ["late".to_owned()])
+            .is_err()
+    );
     ensure!(stalled.rooms().is_empty());
     ensure!(!owner_chat.connected() && !owner_terminal.connected());
     ensure!(direct.connected() && member.connected() && operator.connected());
