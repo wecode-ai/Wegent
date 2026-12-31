@@ -862,36 +862,23 @@ pub(crate) async fn resume_profiles(
     lookup: ResourceLookup<'_>,
     auth_config: &AuthConfig,
     erp: &dyn ErpProvider,
-    id: i64,
-    owner: i64,
-    device: &str,
+    row: &Execution,
 ) -> anyhow::Result<Value> {
-    let row: Execution = lookup
-        .mysql
-        .fetch_one(
-            format!(
-                "SELECT {} FROM loop_item_executions WHERE id=? AND executor_owner_user_id=? \
-            AND runtime_device_id=? AND status IN ('claimed','running')",
-                claim::QUEUE_EXECUTION_COLUMNS
-            ),
-            (id, owner, device),
-        )
-        .await?;
     anyhow::ensure!(
         !row.execution_device_id.is_empty()
             && crate::background_jobs::robot::authority::authorized(
                 lookup,
                 &auth_config.jwt_key,
-                &row
+                row
             )
             .await?,
         "Inactive execution"
     );
     let mut prepared =
-        claim::redelivery_preparation(&row).ok_or_else(|| anyhow::anyhow!("Unbound execution"))?;
+        claim::redelivery_preparation(row).ok_or_else(|| anyhow::anyhow!("Unbound execution"))?;
     let command = PullCommand {
-        owner_user_id: owner,
-        runtime_device_id: device,
+        owner_user_id: row.executor_owner_user_id,
+        runtime_device_id: &row.runtime_device_id,
         execution_target_id: &row.execution_device_id,
         runtime_instance_id: "",
         environment: if row.execution_environment == "cloud" {
@@ -909,14 +896,14 @@ pub(crate) async fn resume_profiles(
         auth_config,
         erp,
         &command,
-        &row,
+        row,
         &mut prepared,
     )
     .await?;
     let manager = &payload["managerRuntimeRequest"];
     let request = &manager["executionRequest"];
     anyhow::ensure!(
-        request["auth_token"].is_string() && request["user_id"] == owner,
+        request["auth_token"].is_string() && request["user_id"] == row.executor_owner_user_id,
         "Manager profile unavailable"
     );
     Ok(
