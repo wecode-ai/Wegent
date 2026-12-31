@@ -6,7 +6,7 @@ export const acpCapabilities: RuntimeProviderCapabilities = {
   supportsQueuedGuidance: false,
   supportsParallelLaunch: false,
   supportsTaskFork: false,
-  supportsReplyPrediction: false,
+  supportsReplyPrediction: true,
   supportsAgentPlugins: false,
   supportsLazyTurnNavigation: true,
   requiresExecutorWarmup: false,

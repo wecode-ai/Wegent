@@ -20,7 +20,7 @@ fn prediction_fork_params(thread_id: &str) -> Value {
     })
 }
 
-fn build_prediction_prompt(style_guidance: Option<&str>) -> String {
+pub(crate) fn build_prediction_prompt(style_guidance: Option<&str>) -> String {
     let Some(style) = style_guidance.map(str::trim).filter(|s| !s.is_empty()) else {
         return REPLY_PREDICTION_PROMPT.to_owned();
     };
@@ -358,8 +358,20 @@ impl CodexAppServerClient {
     }
 }
 
-fn parse_prediction(content: &str) -> Result<Value, String> {
-    let result: Value = serde_json::from_str(content).map_err(|_| "Invalid prediction JSON")?;
+pub(crate) fn parse_prediction(content: &str) -> Result<Value, String> {
+    parse_prediction_text(content, false)
+}
+
+pub(crate) fn parse_prediction_text(
+    content: &str,
+    allow_markdown_fence: bool,
+) -> Result<Value, String> {
+    let candidate = if allow_markdown_fence {
+        unwrap_single_markdown_fence(content)
+    } else {
+        content
+    };
+    let result: Value = serde_json::from_str(candidate).map_err(|_| "Invalid prediction JSON")?;
     let suggestion = result
         .get("suggestion")
         .ok_or("Prediction has no suggestion field")?;
@@ -367,6 +379,23 @@ fn parse_prediction(content: &str) -> Result<Value, String> {
         return Err("Prediction suggestion must be text or null".to_owned());
     }
     Ok(json!({"suggestion": suggestion.as_str().map(str::trim).filter(|text| !text.is_empty())}))
+}
+
+fn unwrap_single_markdown_fence(content: &str) -> &str {
+    let trimmed = content.trim();
+    let Some(after_open) = trimmed.strip_prefix("```") else {
+        return trimmed;
+    };
+    let Some((header, body)) = after_open.split_once('\n') else {
+        return trimmed;
+    };
+    if !header.trim().is_empty() && !header.trim().eq_ignore_ascii_case("json") {
+        return trimmed;
+    }
+    let Some(inner) = body.strip_suffix("```") else {
+        return trimmed;
+    };
+    inner.trim()
 }
 
 fn log_prediction_usage(params: &Value) {
@@ -454,6 +483,21 @@ mod tests {
             parse_prediction(r#"{"suggestion":null}"#).unwrap(),
             json!({"suggestion": null})
         );
+        let fenced_with_code = concat!(
+            "```json\n",
+            r#"{"suggestion":"Run ```rust\nfn main() {}\n``` next"}"#,
+            "\n```"
+        );
+        assert_eq!(
+            parse_prediction_text(fenced_with_code, true).unwrap(),
+            json!({"suggestion": "Run ```rust\nfn main() {}\n``` next"})
+        );
+        assert!(parse_prediction_text(fenced_with_code, false).is_err());
+        assert!(parse_prediction_text(
+            "```json\n{\"suggestion\":\"a\"}\n```\n```json\n{\"suggestion\":\"b\"}\n```",
+            true
+        )
+        .is_err());
         for value in ["请继续", "{}", r#"{"suggestion":42}"#] {
             assert!(parse_prediction(value).is_err());
         }

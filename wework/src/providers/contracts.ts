@@ -160,6 +160,10 @@ export interface RuntimeProviderModelPolicy {
   resolveAssignmentModelBinding(nativeModel: RunnerModel): RuntimeAssignmentModelBinding
   supportsLocalTextGeneration(model: UnifiedModel): boolean
   supportsSupervisorModel(model: UnifiedModel): boolean
+  supportsTaskReplyPrediction?(
+    address: RuntimeTaskAddress,
+    modelSelection?: ModelSelectionConfig | null
+  ): boolean
   resolveTextGenerationDecision(input: RuntimeTextGenerationInput): RuntimeTextGenerationDecision
   decorateModelControl?(model: UnifiedModel | null): UnifiedModel | null
   resolveProtectedTaskModelName?(

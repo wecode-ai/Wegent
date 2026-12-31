@@ -2,11 +2,12 @@ import { serveBrowserFixture } from './desktop-tool-checks.mjs'
 import { join } from 'node:path'
 import { workspaceEdits, reportName } from './workspace-edit.mjs'
 import assert from 'node:assert/strict'
-import { readRequestBody } from './response-protocol.mjs'
+import { readRequestBody, REPLY_PREDICTION_PROMPT } from './response-protocol.mjs'
 
 export const ANTIGRAVITY_MODEL = 'wework-antigravity'
 export const ANTIGRAVITY_SECOND_MODEL = 'wework-antigravity-secondary'
 export const ANTIGRAVITY_MODELS = [ANTIGRAVITY_MODEL, ANTIGRAVITY_SECOND_MODEL]
+export const ANTIGRAVITY_REPLY_PREDICTION_SUGGESTION = '继续验证 Antigravity 回复建议'
 export const CATALOG_MODELS = {
   local: { name: 'agy-local-e2e', label: 'Antigravity local catalog E2E', alias: 'agy-local-chat' },
   cloud: { name: 'agy-cloud-e2e', label: 'Antigravity cloud catalog E2E', alias: 'agy-cloud-chat' },
@@ -130,6 +131,24 @@ export function createAntigravityModelFixture(workspacePath, toolChecks, scopedE
         )
       }
       const messages = body.messages ?? []
+      const lastAssistantIndex = messages.findLastIndex(message => message.role === 'assistant')
+      const isPredictionPrompt = messages
+        .slice(lastAssistantIndex + 1)
+        .some(
+          message =>
+            message.role === 'user' && promptText(message).includes(REPLY_PREDICTION_PROMPT)
+        )
+      if (isPredictionPrompt) {
+        const hasResumedReply = messages.some(
+          message =>
+            message.role === 'assistant' && /ANTIGRAVITY_RESUME_[a-f0-9]+/.test(promptText(message))
+        )
+        const content = hasResumedReply
+          ? `\`\`\`json\n${JSON.stringify({ suggestion: ANTIGRAVITY_REPLY_PREDICTION_SUGGESTION })}\n\`\`\``
+          : JSON.stringify({ suggestion: null })
+        writeCompletion(response, body, { content }, 'stop')
+        return true
+      }
       if (body.tools?.some(tool => tool.function?.name === 'submit_verdict')) {
         const risky = lastBypassCommandRisky
         reviewDecisions.add(risky ? 'escalate' : 'approve')

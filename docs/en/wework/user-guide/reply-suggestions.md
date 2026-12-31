@@ -4,7 +4,7 @@ sidebar_position: 20
 
 # Reply suggestions
 
-**Predict next reply** is enabled by default. Turn it off or back on in **Settings → General → AI assistance**. A saved preference to disable predictions is preserved. Predictions inherit the current Codex conversation model; there is no separate prediction model selector.
+**Predict next reply** is enabled by default. Turn it off or back on in **Settings → General → AI assistance**. A saved preference to disable predictions is preserved. Predictions inherit the current Codex or native Antigravity (subscription / App Key) conversation model; there is no separate prediction model selector.
 
 After an AI response completes in a task, temporary chat, or project activity conversation, the empty composer may display a gray suggestion. Press **Tab, Right Arrow, or Enter** to accept it as an editable draft. This key press only accepts the suggestion. Review the text, then send it using your normal send shortcut. You can edit, undo, or ignore the suggestion and type your own reply.
 
@@ -16,7 +16,7 @@ While the window is running, switching tasks does not stop prediction generation
 
 Multiple windows share one generation and cached result for the same task, turn, and model configuration, and acceptance is synchronized. Closing a window that is only waiting for the result does not interrupt generation already running in another window.
 
-Predictions use the current conversation model's allowance. Wework forks an ephemeral Codex prediction thread, inheriting the original history, effective configuration, instructions, and tool definitions. It adds a prediction prompt and requests low reasoning effort. The prompt instructs the model not to call tools or perform actions; predictions are not added to the original conversation history. Starting another turn or disabling the feature cancels pending predictions. New conversations without a completed Codex turn do not generate suggestions.
+Predictions use the current conversation model's allowance. For Codex conversations, Wework forks an ephemeral prediction thread inheriting the original history, effective configuration, instructions, and tool definitions, adds a prediction prompt, and requests low reasoning effort. For native Antigravity conversations (Google subscription and macOS App Key, excluding managed catalog models), Wework creates a temporary ACP session fork (`session/fork`) using the active billing profile, aborts fail-closed if any tool call or permission request is emitted, and removes the temporary fork files once finished. The prompt instructs the model not to call tools or perform actions; predictions are not added to the original conversation history. Starting another turn or disabling the feature cancels pending predictions. New conversations without a completed turn do not generate suggestions.
 
 Goals that remain active do not generate suggestions, including interrupted Goals waiting in the queue. Predictions do not resume these Goals to read their history or change their status.
 

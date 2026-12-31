@@ -17,6 +17,7 @@ import {
 import {
   ANTIGRAVITY_MODEL,
   ANTIGRAVITY_MODELS,
+  ANTIGRAVITY_REPLY_PREDICTION_SUGGESTION,
   ANTIGRAVITY_SECOND_MODEL,
   createAntigravityModelFixture,
   CATALOG_MODELS,
@@ -47,7 +48,11 @@ import {
   verifyToolResult,
   verifyFullAccessTools,
 } from '../modules/risky-command-approval-flow.mjs'
-import { ACTIVE_COMPOSER_SELECTOR, fetchJson } from '../modules/shared.mjs'
+import {
+  ACTIVE_COMPOSER_SELECTOR,
+  ACTIVE_WORKBENCH_SELECTOR,
+  fetchJson,
+} from '../modules/shared.mjs'
 import {
   initializeFixtureAssistant,
   prepareStandInOnboardingFixture,
@@ -830,13 +835,33 @@ export function createDesktopScenario({
         'failed',
         'The interrupted reply must reopen as failed'
       )
+      const conversationsDir = join(defaultProfileDir, 'antigravity-acp', 'conversations')
+      const brainDir = join(defaultProfileDir, 'antigravity-acp', 'brain')
+      const snapshotForkArtifacts = async () => ({
+        conversations: (await readdir(conversationsDir).catch(() => [])).sort(),
+        brain: (await readdir(brainDir).catch(() => [])).sort(),
+      })
+      const artifactsBeforeResume = await snapshotForkArtifacts()
       await sendTask(replyPrompt(reply))
       await control.command('waitFor', ASSISTANT, {
         text: reply,
         timeoutMs: modelResponseTimeoutMs,
       })
       await control.command('waitFor', STOP, { visible: false })
+      await control.command(
+        'waitFor',
+        `${ACTIVE_WORKBENCH_SELECTOR} ${testId('chat-message-input-prediction')}`,
+        {
+          text: ANTIGRAVITY_REPLY_PREDICTION_SUGGESTION,
+          timeoutMs: modelResponseTimeoutMs,
+        }
+      )
       assert.equal(readHandle(taskId)?.executorSession?.sessionId, handle.executorSession.sessionId)
+      assert.deepEqual(
+        await snapshotForkArtifacts(),
+        artifactsBeforeResume,
+        'Antigravity reply prediction must remove temporary forked conversation and brain artifacts'
+      )
       await assert.rejects(access(artifact), { code: 'ENOENT' })
       await capture('antigravity-03-native-session-resumed.png')
       const sidePanel = testId('right-workspace-chat-panel')

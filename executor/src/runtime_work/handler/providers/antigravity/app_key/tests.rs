@@ -198,6 +198,73 @@ fn requires_a_single_well_formed_keyring_value() {
     }
 }
 
+#[test]
+fn prediction_key_read_yields_when_busy_and_coalesces_with_foreground_turns() {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+
+    crate::test_env::run_with_executor_home(async {
+        let entered = Arc::new(std::sync::Barrier::new(2));
+        let release = Arc::new(std::sync::Barrier::new(2));
+        let calls = Arc::new(AtomicUsize::new(0));
+
+        // Prediction starts an in-flight read and is then cancelled (drops its receiver).
+        let prediction_rx = acquire_or_start_key_read(true, {
+            let entered = Arc::clone(&entered);
+            let release = Arc::clone(&release);
+            let calls = Arc::clone(&calls);
+            move || {
+                calls.fetch_add(1, Ordering::SeqCst);
+                entered.wait();
+                release.wait();
+                Ok(b"coalesced-key".to_vec())
+            }
+        })
+        .unwrap()
+        .expect("idle prediction starts read");
+        entered.wait();
+        drop(prediction_rx);
+
+        // Another prediction yields immediately while the Keychain read is in flight.
+        let yielded = acquire_or_start_key_read(true, || {
+            panic!("yielding prediction must not start a second Keychain read");
+        })
+        .unwrap();
+        assert!(yielded.is_none());
+
+        // A foreground turn joins the in-flight read instead of failing with app_key_pending.
+        let foreground_rx = acquire_or_start_key_read(false, || {
+            panic!("coalesced foreground turn must not start a duplicate Keychain read");
+        })
+        .unwrap()
+        .expect("foreground turn joins in-flight read");
+        let foreground = tokio::spawn(await_shared_key_read(foreground_rx, Duration::from_secs(5)));
+        release.wait();
+
+        let (key, _version) = foreground.await.unwrap().unwrap();
+        assert_eq!(key.unwrap(), b"coalesced-key");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Subsequent reads are never served from a stale cache.
+        let fresh_rx = acquire_or_start_key_read(false, {
+            let calls = Arc::clone(&calls);
+            move || {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Err(UNAVAILABLE)
+            }
+        })
+        .unwrap()
+        .expect("subsequent turn starts fresh read");
+        let (fresh_key, _) = await_shared_key_read(fresh_rx, Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(fresh_key, Err(UNAVAILABLE));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    });
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn keychain_tracks_replacement_removal_and_ambiguity() {

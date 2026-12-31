@@ -296,6 +296,7 @@ impl RuntimeWorkRpcHandler {
         if let Some(previous) = previous {
             let _ = previous.cancel.send(());
         }
+        self.cancel_predictions_for_task(&local_task_id);
         let mut projection = None;
         let updated = self.store.update_task_metadata(&local_task_id, |link| {
             if link.runtime != "codex" {

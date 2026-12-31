@@ -1,4 +1,4 @@
-import { supportsRuntimeCapability } from '@/providers'
+import { findRuntimeProvider } from '@/providers'
 import type {
   ReplyPredictionLearningModelConfig,
   ReplyPredictionLearningReport,
@@ -34,14 +34,23 @@ export function createReplyPredictionApi(
     predict(data) {
       return cancellableTextGeneration(data.signal, 30000, async signal => {
         const runtime = data.address.runtime ?? data.address.runtimeHandle?.runtime
-        if (
-          typeof runtime === 'string' &&
-          runtime &&
-          !supportsRuntimeCapability(runtime, 'supportsReplyPrediction')
-        ) {
-          return { suggestion: null }
+        const provider =
+          typeof runtime === 'string' && runtime ? findRuntimeProvider(runtime) : undefined
+        if (typeof runtime === 'string' && runtime) {
+          if (
+            !provider?.capabilities.supportsReplyPrediction ||
+            provider.modelPolicy.supportsTaskReplyPrediction?.(
+              data.address,
+              data.modelSelection
+            ) === false
+          ) {
+            return { suggestion: null }
+          }
         }
-        const modelConfig = await resolveModelConfig(data.modelSelection)
+        const modelConfig =
+          !provider || provider.capabilities.requiresModelCatalogReady
+            ? await resolveModelConfig(data.modelSelection)
+            : undefined
         signal.throwIfAborted()
         const requestId = `reply-prediction-${crypto.randomUUID()}`
         return textGenerationRequest(

@@ -145,6 +145,13 @@ impl Transport {
     pub(crate) fn close(&mut self) {
         drop(self.child.take());
     }
+
+    pub(crate) async fn close_and_wait(&mut self) {
+        let _ = self.close_stdin().await;
+        if let Some(mut child) = self.child.take() {
+            let _ = timeout(Duration::from_secs(5), child.terminate_and_wait()).await;
+        }
+    }
 }
 
 fn ordinary_command(launch: &Launch) -> Command {

@@ -686,6 +686,8 @@ pub struct RuntimeWorkRpcHandler {
     active_codex_turn_count: Arc<AtomicUsize>,
     live_acp_sessions: Arc<acp_sessions::AcpSessions<acp_turns::ParkedSession>>,
     active_text_generations: Arc<Mutex<HashMap<String, Option<oneshot::Sender<()>>>>>,
+    active_task_predictions: Arc<Mutex<HashMap<String, HashSet<String>>>>,
+    antigravity_prediction_permits: Arc<tokio::sync::Semaphore>,
     pending_reply_predictions: Arc<Mutex<reply_prediction_learning::PendingReplyPredictions>>,
     pending_reply_prediction_count: Arc<AtomicUsize>,
     reply_prediction_learning_cache:
@@ -1459,6 +1461,8 @@ impl RuntimeWorkRpcHandler {
             active_codex_turn_count: Arc::new(AtomicUsize::new(0)),
             live_acp_sessions: Arc::default(),
             active_text_generations: Arc::new(Mutex::new(HashMap::new())),
+            active_task_predictions: Arc::new(Mutex::new(HashMap::new())),
+            antigravity_prediction_permits: Arc::new(tokio::sync::Semaphore::new(2)),
             pending_reply_predictions: Arc::new(Mutex::new(
                 reply_prediction_learning::PendingReplyPredictions::default(),
             )),

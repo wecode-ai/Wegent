@@ -19,7 +19,8 @@ pub(crate) use codex::{
     task_identity_thread_config, turn_context_for_test,
 };
 pub(crate) use codex::{
-    codex_error_type, codex_guidance_input, CodexTurnConnection, SIDE_BOUNDARY_PROMPT,
+    build_prediction_prompt, codex_error_type, codex_guidance_input, parse_prediction_text,
+    CodexTurnConnection, SIDE_BOUNDARY_PROMPT,
 };
 pub(crate) use codex::{existing_rollout_path, is_rollout_path, read_rollout_header};
 pub(crate) use codex::{
