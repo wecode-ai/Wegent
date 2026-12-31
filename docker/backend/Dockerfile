@@ -41,6 +41,7 @@ COPY --exclude=be-server/src --exclude=be-server/examples --exclude=be-server/te
     --exclude=config --exclude=docs --exclude=init_data --exclude=migrations/reference --exclude=scripts backend-rs/ ./
 COPY shared/rust /app/shared/rust
 COPY shared/assets/calendars /app/shared/assets/calendars
+COPY shared/assets/codex-models /app/shared/assets/codex-models
 COPY shared/data/builtin-connector-apps.json /app/shared/data/builtin-connector-apps.json
 COPY shared/protocol/wework_space_tools_v2.json /app/shared/protocol/wework_space_tools_v2.json
 COPY shared/data/collaboration-team.sql /app/shared/data/collaboration-team.sql
@@ -52,7 +53,6 @@ RUN mkdir -p be-server/src \
     && cargo build --release --locked --bin wegent-backend-rs
 
 FROM rust-builder-deps AS rust-builder
-COPY shared/assets/codex-models /app/shared/assets/codex-models
 COPY backend-rs/be-server/src ./be-server/src
 RUN find be-server/src -type f -exec touch {} + \
     && if [ -n "${CARGO_PROFILE_RELEASE_OPT_LEVEL:-}" ]; then \

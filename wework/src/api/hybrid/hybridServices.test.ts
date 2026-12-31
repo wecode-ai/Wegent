@@ -800,14 +800,101 @@ test('remote device catalog isolates devices, converts Antigravity models, and c
   await machineB.refresh()
   expect(machineB.getState().authBlocked).toBe(true)
   expect(machineB.getState().error).toMatchObject({ code: 'runtime_rpc_timeout' })
+  resubB()
+  const unsubBlocked = machineB.subscribe(() => {})
+  await machineB.loadIfNeeded()
+  expect(machineB.getState().authBlocked).toBe(true)
 
   await machineB.refresh()
   expect(machineB.getState().authBlocked).toBe(false)
   expect(machineB.getState().error).toBeNull()
 
-  resubB()
+  unsubBlocked()
   unsubCloud()
 })
+
+const remoteRunnerCatalog: RemoteRunnerCatalogPayload = {
+  models: [
+    {
+      runtime: 'codex',
+      provider: 'openai',
+      model_id: 'native',
+      local_model_id: 'native',
+      label: 'Native',
+      account_label: 'OpenAI',
+      is_default: true,
+    },
+  ],
+}
+
+test('an open model picker recovers its first offline catalog when the device returns', async () => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  status.mockResolvedValue({ running: false, deviceId: 'desktop' })
+  const device = {
+    id: 2,
+    device_id: 'remote',
+    device_type: 'remote',
+    name: 'Remote',
+    status: 'offline',
+  }
+  vi.stubGlobal('fetch', async () => Response.json({ items: [device], data: [] }))
+  remoteRequest.mockResolvedValue(remoteRunnerCatalog)
+  const { modelApi, cloudBackgroundApi } = createServices()
+  const target = { deviceId: device.device_id }
+  const release = modelApi.subscribe?.(() => {}, target)
+  await modelApi.listModels(target)
+  await vi.waitFor(async () =>
+    expect((await modelApi.listModels(target)).deviceCatalogError?.code).toBe('device_disconnected')
+  )
+  device.status = 'online'
+  await cloudBackgroundApi!.listDevices!()
+  await vi.waitFor(async () => {
+    const catalog = await modelApi.listModels(target)
+    expect(catalog.deviceCatalogLoading).toBe(false)
+    expect(catalog.deviceCatalogError).toBeNull()
+    expect(catalog.data).toContainEqual(expect.objectContaining({ name: 'native' }))
+  })
+  await cloudBackgroundApi!.listDevices!()
+  expect(
+    remoteRequest.mock.calls.filter(([method]) => method === 'runtime.runner.catalog')
+  ).toHaveLength(1)
+  release?.()
+})
+
+test.each(['reopen', 'detach during read', 'reconnect during read'])(
+  'a failed first catalog load recovers once on %s',
+  async boundary => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const readCatalog = vi
+      .fn<() => Promise<RemoteRunnerCatalogPayload>>()
+      .mockRejectedValueOnce(new Error('executor-offline:remote'))
+      .mockResolvedValue(remoteRunnerCatalog)
+    const entry = createRemoteDeviceCatalogRegistry(readCatalog).getOrCreate('remote')
+    const unsubscribe = entry.subscribe(() => void entry.loadIfNeeded())
+    const pending = entry.loadIfNeeded()
+    if (boundary === 'detach during read') unsubscribe()
+    if (boundary === 'reconnect during read') {
+      entry.reconnect()
+      entry.reconnect()
+    }
+    await pending
+    if (boundary === 'reopen') {
+      await entry.loadIfNeeded()
+      expect(entry.getState().error).toMatchObject({ code: 'device_disconnected' })
+      expect(readCatalog).toHaveBeenCalledTimes(1)
+      unsubscribe()
+      await Promise.resolve()
+    }
+
+    const detach = entry.subscribe(() => void entry.loadIfNeeded())
+    await Promise.all([entry.loadIfNeeded(), entry.loadIfNeeded()])
+    expect(entry.getState().models.map(model => model.name)).toEqual(['native'])
+    expect(entry.getState().error).toBeNull()
+    expect(readCatalog).toHaveBeenCalledTimes(2)
+    if (boundary === 'reconnect during read') unsubscribe()
+    detach()
+  }
+)
 
 test('reuses an in-flight remote catalog request when switching away and back before completion', async () => {
   let resolveCatalog: ((payload: RemoteRunnerCatalogPayload) => void) | null = null

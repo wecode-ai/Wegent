@@ -201,6 +201,11 @@ export class RuntimeApi {
     this.config = config
   }
 
+  captureBackendGuard() {
+    const generation = this.backendGeneration
+    return () => this.assertBackendGeneration(generation)
+  }
+
   private assertBackendGeneration(generation: number): void {
     if (generation !== this.backendGeneration) throw new Error('Wegent 账号已变化，请重新操作')
   }
@@ -217,9 +222,9 @@ export class RuntimeApi {
   }
 
   collaborationTransport(): PendingTransport {
-    const generation = this.backendGeneration
+    const checkAccount = this.captureBackendGuard()
     const request = async <T>(endpoint: string, init: RequestInit) => {
-      this.assertBackendGeneration(generation)
+      checkAccount()
       return this.request<T>(endpoint, init)
     }
     return {
@@ -266,10 +271,7 @@ export class RuntimeApi {
   async listNativeModels(
     deviceRecordId: number,
     deviceId?: string
-  ): Promise<{
-    models: RunnerModel[]
-    catalog_error?: string | null
-  }> {
+  ): Promise<import('./localRuntimeApi').DeviceModelList> {
     if (this.local?.runtime.ownsDevice(deviceId)) return this.local.listModels()
     // Scope before the server refreshes online runners, as in PC Wework.
     const rows = await this.request<

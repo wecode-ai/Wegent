@@ -1,3 +1,4 @@
+import { selectDesktopView } from '../modules/workbench-navigation.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import assert from 'node:assert/strict'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
@@ -111,19 +112,19 @@ function createFollowUpVisibility({ uiTimeoutMs, modelResponseTimeoutMs, resultD
       projectId = binding.projectId
       issue = binding.issue
       assert.equal(issue.description, OLD_DESCRIPTION)
-      await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
-      await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
+      await selectDesktopView(control, 'board', uiTimeoutMs)
+      await selectDesktopView(control, 'task', uiTimeoutMs)
       await control.command('waitFor', `${PANE} [data-testid="work-item-guide-summary-title"]`, {
         text: issue.title,
       })
-      await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+      await selectDesktopView(control, 'board', uiTimeoutMs)
       await gates.arm({
         id: GATE,
         kind: 'response',
         ...fixture.contextResponse(address),
       })
       try {
-        await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
+        await selectDesktopView(control, 'task', uiTimeoutMs)
         const held = await gates.wait(GATE, undefined, uiTimeoutMs)
         assert.equal(
           fixture.boundIssueId(held.value.result),

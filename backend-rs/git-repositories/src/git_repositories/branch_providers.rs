@@ -119,13 +119,13 @@ pub fn domains_match(left: &str, right: &str) -> bool {
 }
 
 /// `shared.utils.url_util.normalize_domain`.
-fn normalize_domain(domain: &str) -> String {
+fn normalize_domain(domain: &str) -> &str {
     let domain = domain.trim();
     let domain = domain
         .strip_prefix("http://")
         .or_else(|| domain.strip_prefix("https://"))
         .unwrap_or(domain);
-    domain.trim_end_matches('/').to_string()
+    domain.trim_end_matches('/')
 }
 
 /// One `git_info` entry as the provider's `_get_git_infos` renders it: the

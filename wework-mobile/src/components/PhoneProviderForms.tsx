@@ -284,10 +284,7 @@ export function usePhoneProviderOperation(
     }
   }
   const synchronize = async () => {
-    if (runtime?.status.state === 'running') {
-      await phoneLocalModels.sync(runtime)
-      await onChanged()
-    }
+    if (runtime) await phoneLocalModels.applySavedChanges(runtime, onChanged)
   }
   return { busy, writing, error, act, synchronize, mounted }
 }

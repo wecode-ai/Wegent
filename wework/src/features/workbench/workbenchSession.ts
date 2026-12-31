@@ -2,13 +2,13 @@ import { retainAppshotReceiver } from '@/features/appshots/appshotReceiver'
 import type { Attachment } from '@/types/api'
 import { createWorkbenchOwnerObservations } from './workbenchOwnerObservations'
 import { createWorkbenchRouteNavigation } from './workbenchRouteNavigation'
-import { createHarnessAppLaunchActor } from '@/features/harness-apps/harnessAppLaunchActor'
 import {
   registerFeedbackRemoteRuntimeProvider,
   unregisterFeedbackRemoteRuntimeProvider,
   type FeedbackRemoteRuntimeProvider,
 } from '@/components/layout/activePaneDiagnostics'
 import { getKnownLocalExecutorDeviceId } from '@/desktop/localExecutor'
+import { getDesktopWindowLabel, isElectronRuntime } from '@/lib/runtime-environment'
 import { getWorkbenchDeviceIds } from '@/lib/workbench-device'
 import {
   createWorkbenchDebugPublisher,
@@ -58,7 +58,7 @@ export interface WorkbenchSessionInput extends WorkbenchStreamInput {
   addAppshotAttachment: (attachment: Attachment) => void
   cloudConnected: boolean
   taskRouteActive?: boolean
-  harnessAppLaunch: Parameters<ReturnType<typeof createHarnessAppLaunchActor>['observe']>[0]
+  harnessAppLaunch: (() => void) | null
   operations: WorkbenchSessionOperations
   notificationRegistry?: NotificationTaskRegistry | null
   debugSnapshot: WorkbenchDiagnosticInput | null
@@ -166,7 +166,14 @@ export function createWorkbenchSession(
     canSyncRemote: () => Boolean(input?.syncRemoteProjects) && canNavigate(),
   }
   const routeNavigation = createWorkbenchRouteNavigation(state, operations.stableOpenRuntimeTask)
-  const harnessLauncher = createHarnessAppLaunchActor()
+  const mainWindowTab = Boolean(tabId) && isElectronRuntime() && getDesktopWindowLabel() === 'main'
+  function updateNavigation(active: boolean) {
+    routeNavigation.update({
+      taskRouteActive: active && input?.taskRouteActive === true,
+      trayReminders:
+        active && mainWindowTab && input?.syncRuntimeTaskLifecycle ? taskReminders : undefined,
+    })
+  }
   const diagnostics = createWorkbenchDebugPublisher()
   const feedbackRemoteRuntime: FeedbackRemoteRuntimeProvider = {
     isActive: canNavigate,
@@ -219,7 +226,6 @@ export function createWorkbenchSession(
   }
   function stop() {
     routeNavigation.stop()
-    harnessLauncher.dispose()
     diagnostics.suspend()
     unregisterFeedbackRemoteRuntimeProvider(feedbackRemoteRuntime)
     notifications.release()
@@ -311,7 +317,7 @@ export function createWorkbenchSession(
       workbenchTelemetry.deactivate()
       coreDshModels.suspend()
     }
-    harnessLauncher.observe(input.harnessAppLaunch)
+    input.harnessAppLaunch?.()
     const desiredApps = active && input.composerAppsSourceActive ? input.marketplaceCacheKey : ''
     if (desiredApps !== appsKey) {
       unbindApps?.()
@@ -351,7 +357,7 @@ export function createWorkbenchSession(
       previousReadyCallback = input.onStartupReadyChange
       input.onStartupReadyChange?.(ready)
     }
-    routeNavigation.update(active && input.taskRouteActive === true, taskReminders)
+    updateNavigation(active)
     if (active) registerFeedbackRemoteRuntimeProvider(feedbackRemoteRuntime)
     else unregisterFeedbackRemoteRuntimeProvider(feedbackRemoteRuntime)
     if (active && input.appshotReceiver) {
@@ -438,7 +444,7 @@ export function createWorkbenchSession(
       if (taskReminders === next) return
       taskReminders = next
       if (!input || !observers || !isHeld()) return
-      routeNavigation.update(canNavigate() && input.taskRouteActive === true, taskReminders)
+      updateNavigation(canNavigate())
       diagnostics.update(input.debugSnapshot)
       updateNotificationSource()
     },

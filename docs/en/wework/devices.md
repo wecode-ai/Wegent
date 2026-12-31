@@ -88,6 +88,12 @@ The workbench then includes server models, cloud devices, and remote devices. Di
 
 <a id="cloud-device-upgrade-reminder"></a>
 
+### Bookmark a cloud IDE
+
+On deployments with an IDE proxy, wait for the IDE to load and bookmark the final `/ide/` or `/ide/project/<id>/` address. Avoid saving or sharing launch links containing `token`. When the session expires, reopen the bookmark and sign in to Wegent if prompted. Device bookmarks retain the working directory. Project bookmarks use the current device binding and project directory. The device must be online and the browser must accept cookies for the proxy.
+
+Set Executor's `DEVICE_IDE_PROXY_ORIGIN` and Web's `RUNTIME_DEVICE_IDE_PROXY_ORIGIN` to the HTTPS proxy origin used by Backend for launch links. Set Executor's `DEVICE_IDE_WEB_ORIGIN` to the Wegent Web HTTPS origin. The proxy must strip the device prefix, set `X-Forwarded-Host`, `X-Forwarded-Proto` and `X-Forwarded-Prefix`, and restore the prefix on root-relative redirects and cookie paths.
+
 ### Cloud device upgrade reminder
 
 The deployment sets a single reminder threshold in `CLOUD_DEVICE_UPGRADE_THRESHOLD`. For example, with a threshold of `2.0.4`, the desktop app prompts on a device running `2.0.4` or earlier when the environment has published a newer version and you send a task to that device, message an assistant running on it, open its cloud terminal, or access its cloud workspace. Opening Wework, restoring a project, browsing history, and working locally do not prompt. Each device prompts at most once a day per account in this desktop client. The automatic reminder appears only while the window is visible, no restart confirmation is open, and the device is not restarting. Sending an assistant message proceeds without waiting for a dialog choice.
@@ -110,6 +116,10 @@ Use **Connection settings** in the page header to open **Settings → Connection
 Select an online cloud device when creating a project or task. Its files, terminal, and commands stay on that device.
 
 To add a self-managed machine, open **Settings → Connections → Add device**, choose a remote Docker device, and run the generated command on the target host. Treat the generated command as a credential.
+
+New blank projects and Git clones default to `/home/wegent/.wegent/workspace/projects`. The generated Docker command mounts `/home/wegent/.wegent` and `/home/wegent/.wecode/wegent-executor`. Reuse those volumes when recreating the container. Outside those directories, Wework reminds you to check custom mounts and still lets you create or open the project.
+
+If the project terminal reports a missing folder, open a terminal from the device details and check the mounts and project path. Restore files from the original volume, old container or backup, or clone the repository again and open the restored project. Creating an empty directory cannot recover uncommitted changes.
 
 ### Device-side backend address resolution
 

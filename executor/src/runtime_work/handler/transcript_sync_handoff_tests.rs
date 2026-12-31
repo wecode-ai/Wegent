@@ -8,7 +8,7 @@ use crate::runtime_work::{
         handoff::{HandoffPreparation, ParsedHandoffTarget},
         tests::{cleanup_event, install_native_history, isolated_runtime_work_handler_for_device},
     },
-    store::{HandoffSessionCommit, PortableTurnStatus},
+    store::{HandoffSessionCommit, HandoffWrite, PortableTurnStatus},
 };
 use sha2::{Digest, Sha256};
 
@@ -258,13 +258,13 @@ fn complete_claude_turn(handler: &RuntimeWorkRpcHandler, claude: &ExecutionReque
             reply,
             now_ms(),
             Some(PortableTurnStatus::Completed),
-            Some(HandoffSessionCommit {
+            Some(HandoffWrite::Bind(HandoffSessionCommit {
                 segment,
                 token,
                 runtime: "claude_code",
                 session: &session,
                 portable_session: &session,
-            }),
+            })),
             |_| true,
             |link| link.runtime_handle["executorSession"] = json!({"sessionId":session}),
         )

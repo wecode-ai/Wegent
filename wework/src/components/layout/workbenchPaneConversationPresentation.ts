@@ -8,6 +8,7 @@ import type {
 import { commandExecutionPayload } from '@wegent/chat-core/command-execution'
 import {
   MAX_VISIBLE_RUNTIME_PROCESSING_BLOCKS,
+  isKnownTextAppend,
   projectRuntimeConversationTurns,
   runtimeTurnTailRevisionKey,
   sameTurnsBeforeLast,
@@ -17,6 +18,7 @@ type Conversation = ReturnType<typeof getRuntimeConversationSnapshot>
 
 export interface PaneTranscript {
   getSnapshot: () => Conversation
+  readDisplaySnapshot: (atDeadline?: boolean) => Conversation
   getTerminalMessages: () => Conversation['messages']
   subscribe: (listener: (textOnly?: boolean) => void) => () => void
 }
@@ -109,22 +111,67 @@ function isReasoningUpdate(
   )
 }
 
+function hasConnectorAuth(previous: Conversation, current: Conversation) {
+  return (
+    latestConnectorAuthMessage(previous.messages) || latestConnectorAuthMessage(current.messages)
+  )
+}
+
+function isFirstReplyText(
+  previous: Conversation,
+  current: Conversation,
+  before: RuntimeConversationTurn,
+  after: RuntimeConversationTurn
+) {
+  // The empty streaming row already established the turn and its controls.
+  // Only its first prose item can arrive without changing the pane structure.
+  const row = previous.messages.at(-1)
+  const reply = current.messages.at(-1)
+  const text = after.items.at(-1)
+  return (
+    before.items.length <= 1 &&
+    after.items.length === before.items.length + 1 &&
+    before.items.every((item, i) => item.type === 'user_message' && item === after.items[i]) &&
+    text?.type === 'assistant_text' &&
+    !!text.content &&
+    row?.role === 'assistant' &&
+    row.status === 'streaming' &&
+    !row.content &&
+    reply?.content === text.content &&
+    previous.messages.length === current.messages.length &&
+    equalExcept(row, reply, 'content', 'runtimeDisplayItems', 'createdAt')
+  )
+}
+
 /** Updates to an established reply's text or reasoning can leave the pane chrome untouched. */
-export function isTranscriptOnlyStreamingUpdate(previous: Conversation, current: Conversation) {
+export function isTranscriptOnlyStreamingUpdate(
+  previous: Conversation,
+  current: Conversation,
+  atDisplayDeadline = false
+) {
   const before = previous.turns.at(-1)
   const after = current.turns.at(-1)
   if (
     !before ||
     !after ||
     before.status !== 'streaming' ||
-    !sameTurnsBeforeLast(previous.turns, current.turns) ||
-    before.items.length !== after.items.length ||
-    !equalExcept(before, after, 'items', 'streamingThinkingContent')
+    !sameTurnsBeforeLast(previous.turns, current.turns)
   ) {
     return false
   }
+  if (before.items.length !== after.items.length) {
+    return (
+      isFirstReplyText(previous, current, before, after) &&
+      equalExcept(before, after, 'items') &&
+      !hasConnectorAuth(previous, current)
+    )
+  }
+  if (!equalExcept(before, after, 'items', 'streamingThinkingContent')) return false
   const first = before.items.at(-1)
   const next = after.items.at(-1)
+  const appended = first && next && isKnownTextAppend(first, next)
+  // An opportunistic paint must not rescan a whole answer to prove prefix identity.
+  if (atDisplayDeadline && !appended) return false
   // The turn reducer shares this key only when all items before the tail are unchanged.
   const sharedPrefix = runtimeTurnTailRevisionKey(before) === runtimeTurnTailRevisionKey(after)
   if (isReasoningUpdate(first, next)) {
@@ -142,11 +189,11 @@ export function isTranscriptOnlyStreamingUpdate(previous: Conversation, current:
   )
     return false
   // Authorization is derived from the tail message, including its live text.
-  if (latestConnectorAuthMessage(previous.messages) || latestConnectorAuthMessage(current.messages))
-    return false
+  if (hasConnectorAuth(previous, current)) return false
   if (first?.type === 'assistant_text' && next?.type === 'assistant_text') {
     return (
-      equalExcept(first, next, 'content', 'streamTextOffset') && grows(first.content, next.content)
+      equalExcept(first, next, 'content', 'streamTextOffset') &&
+      (appended || grows(first.content, next.content))
     )
   }
   if (

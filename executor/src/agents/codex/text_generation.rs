@@ -5,6 +5,9 @@ pub(super) async fn prepare_text_model_catalog(
     request: &mut ExecutionRequest,
     generated_files: &mut Vec<PathBuf>,
 ) -> Result<(), String> {
+    if investigation(request) {
+        return Ok(());
+    }
     if request.extra.get("enable_tools").and_then(Value::as_bool) != Some(false)
         && !super::memory_review::applies(request)
         && !super::supervisor_review::applies(request)
@@ -73,6 +76,24 @@ fn restricted_model_catalog(models: &[Value], memory_review: bool) -> Result<Val
 
 pub(super) fn configure_text_generation(config: &mut CodexLaunchConfig) {
     configure_no_execution_tools(config);
+    isolate_tools(config);
+    if let Some(registration) = config.local_proxy_registration.as_deref() {
+        local_model_proxy::set_text_only(&registration.0);
+    }
+}
+
+// Only sandboxed inspection commands are available. No MCP, plugins, apps or escalation.
+pub(super) fn configure_investigation(config: &mut CodexLaunchConfig) {
+    restrict_tools(config, true);
+    isolate_tools(config);
+    config.config_overrides.extend([
+        "sandbox_mode=\"read-only\"".into(),
+        "approval_policy=\"never\"".into(),
+        CODEX_DISABLE_AGENTS_OVERRIDE.into(),
+    ]);
+}
+
+fn isolate_tools(config: &mut CodexLaunchConfig) {
     // A text-only auxiliary turn must not inherit workspace or connector capabilities.
     config.user_developer_instructions.clear();
     config
@@ -96,12 +117,13 @@ pub(super) fn configure_text_generation(config: &mut CodexLaunchConfig) {
         .into_iter()
         .map(str::to_owned),
     );
-    if let Some(registration) = config.local_proxy_registration.as_deref() {
-        local_model_proxy::set_text_only(&registration.0);
-    }
 }
 
 pub(super) fn configure_no_execution_tools(config: &mut CodexLaunchConfig) {
+    restrict_tools(config, false);
+}
+
+fn restrict_tools(config: &mut CodexLaunchConfig, inspect: bool) {
     for feature in [
         "shell_tool",
         "unified_exec",
@@ -120,6 +142,9 @@ pub(super) fn configure_no_execution_tools(config: &mut CodexLaunchConfig) {
         "view_image",
         "stable_environment_tools",
     ] {
+        if inspect && matches!(feature, "shell_tool" | "unified_exec") {
+            continue;
+        }
         config
             .config_overrides
             .push(format!("features.{feature}=false"));
@@ -184,6 +209,28 @@ mod tests {
     }
 
     #[test]
+    fn investigation_cannot_use_connectors_or_escalate() {
+        let mut config = CodexLaunchConfig::default();
+        config
+            .thread_config
+            .insert("mcp_servers.private".into(), json!({}));
+        configure_investigation(&mut config);
+        let request:ExecutionRequest=serde_json::from_value(json!({"origin":{"read_only_investigation":true},"enable_tools":false,"runtime_permission_profile":":danger-full-access"})).unwrap();
+        assert_eq!(codex_runtime_approval_policy(&request), json!("never"));
+        assert_eq!(
+            codex_runtime_permission_profile(&request),
+            CODEX_READ_ONLY_PERMISSION_PROFILE
+        );
+        let instructions = effective_instructions::native_instructions(&request, &config);
+        assert!(instructions.contains("sandboxed inspection"));
+        assert!(!instructions.contains("Do not execute actions"));
+        let params = thread_start_params(&request, &config);
+        assert_eq!(params["config"]["mcp_servers"], json!({}));
+        assert_eq!(params["config"]["features.plugins"], false);
+        assert_ne!(params["environments"], json!([]));
+    }
+
+    #[test]
     fn text_generation_removes_workspace_and_connector_capabilities() {
         let mut config = CodexLaunchConfig {
             user_developer_instructions: "workspace-specific instructions".to_owned(),
@@ -224,5 +271,13 @@ mod tests {
             .contains("Unrelated workspace instructions"));
         let params = turn_start_params("thread", &request, &config, Vec::new());
         assert_eq!(params["environments"], json!([]));
+
+        let mut bot_turn = request;
+        bot_turn.bot = json!([{"system_prompt":"Reply with the configured marker."}]);
+        let params = thread_start_params(&bot_turn, &config);
+        let instructions = params["developerInstructions"].as_str().unwrap();
+        assert!(instructions.contains("Reply with the configured marker."));
+        assert!(instructions.contains("Do not execute actions or call tools."));
+        assert!(!instructions.contains("Unrelated workspace instructions"));
     }
 }

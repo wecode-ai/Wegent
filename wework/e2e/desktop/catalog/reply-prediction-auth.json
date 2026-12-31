@@ -14,6 +14,13 @@
     "wework/dsh/ui-reply-predictions/**",
     "wework/src/features/reply-predictions/**",
     "wework/src/api/runtime/replyPredictionApi.ts",
-    "wework/src/api/runtime/textGenerationCancellation.ts"
+    "wework/src/api/runtime/textGenerationCancellation.ts",
+    "wework/src/components/settings/ReplyPredictionSettings.tsx",
+    "wework/src/components/settings/ReplyPredictionLearningSettings.tsx",
+    "wework/electron/src/host/model-interface-runtime.ts",
+    "executor/src/agents/codex/reply_prediction.rs",
+    "executor/src/runtime_work/handler/reply_prediction_learning.rs",
+    "executor/src/runtime_work/handler/reply_prediction_learning_distill.rs",
+    "executor/crates/task-store/src/task_runtime/reply_prediction_learning.rs"
   ]
 }

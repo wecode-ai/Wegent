@@ -11,7 +11,10 @@ import {
 } from '@wegent/collaboration/conversation/conversationViewportCache'
 import { getDesktopE2ERuntimeConfig } from '@/e2e/runtime-config'
 import { logSlowRuntimeSubscriber } from '@/lib/runtime-create-diagnostics'
-import { getUnambiguousWorkbenchDeviceAliases } from '@/lib/workbench-device'
+import {
+  getUnambiguousWorkbenchDeviceAliases,
+  resolveWorkbenchDeviceAlias,
+} from '@/lib/workbench-device'
 import type {
   DeviceInfo,
   RuntimeGoal,
@@ -25,9 +28,15 @@ import type {
   RuntimeSubagentStatus,
   WorkbenchMessage,
 } from '@/types/workbench'
+import { runningAttachmentPreparation } from '@/lib/runtime-attachments'
 import type { RuntimePaneMessageAction } from './runtimePaneMessages'
 import {
+  persistRuntimeConversationQueue,
+  readPersistedRuntimeConversationQueues,
+} from './runtimeConversationQueuePersistence'
+import {
   excludeSupersededTurns,
+  findClientUserTurn,
   findHistoryTurn,
   hasStartedTurnForMessage,
   hasUnsettledHistory,
@@ -167,22 +176,86 @@ export const hydrationByConversation = new Map<
 export const queuedMessagesByConversation = new Map<string, RuntimePaneQueuedMessage[]>()
 export const queuesWithSequenceFollowers = new WeakSet<RuntimePaneQueuedMessage[]>()
 
-function recordSequenceFollowers(messages: RuntimePaneQueuedMessage[]) {
-  if (
-    messages.some(
-      message =>
-        message.sequenceFollower &&
-        !message.runtimeQueued &&
-        (message.status === 'queued' || message.status === 'sending')
-    )
-  ) {
-    queuesWithSequenceFollowers.add(messages)
+export const queuedMessagesPausedByConversation = new Map<string, boolean>()
+
+// A message id identifies a delivery within its own queue, including across reloads.
+const pendingReceipts = new WeakMap<
+  RuntimePaneQueuedMessage[],
+  { restored: Set<string>; sending: string[] }
+>()
+
+function indexQueue(
+  messages: RuntimePaneQueuedMessage[],
+  restoredIds?: ReadonlySet<string> | 'all'
+) {
+  const restored = new Set<string>()
+  const sending: string[] = []
+  for (const message of messages) {
+    if (
+      message.sequenceFollower &&
+      !message.runtimeQueued &&
+      (message.status === 'queued' || message.status === 'sending')
+    ) {
+      queuesWithSequenceFollowers.add(messages)
+    }
+    // Once this window sends a restored message, its own request decides the outcome.
+    if (message.status === 'sending') {
+      if (message.deliveryMode === 'message') sending.push(message.id)
+    } else if (restoredIds === 'all' || restoredIds?.has(message.id)) {
+      restored.add(message.id)
+    }
   }
+  if (restored.size || sending.length) pendingReceipts.set(messages, { restored, sending })
   return messages
 }
-export const queuedMessagesPausedByConversation = new Map<string, boolean>()
+
+/** Bring back follow-ups that a reload or quit left unsent. The user resumes them explicitly. */
+export function restoreRuntimeConversationQueues(): void {
+  for (const [key, messages] of readPersistedRuntimeConversationQueues()) {
+    if (queuedMessagesByConversation.has(key)) continue
+    cacheBoundedEntry(queuedMessagesByConversation, key, indexQueue(messages, 'all'))
+    if (messages.some(message => message.status === 'queued')) {
+      cacheBoundedEntry(queuedMessagesPausedByConversation, key, true)
+    }
+    notifyRuntimeConversation(key)
+  }
+}
+
+function persistQueue(key: string): void {
+  persistRuntimeConversationQueue(key, queuedMessagesByConversation.get(key) ?? [])
+}
+
+const uploadOwners = new WeakMap<object, Set<string>>()
+
+/** An upload finishes without a queue update, so save its result as soon as it is known. */
+function persistFinishedUploads(key: string, messages: RuntimePaneQueuedMessage[]): void {
+  for (const message of messages) {
+    for (const attachment of message.attachments ?? []) {
+      if (attachment.status === 'ready') continue
+      const watching = uploadOwners.get(attachment)
+      if (watching) {
+        watching.add(key)
+        continue
+      }
+      const preparation = runningAttachmentPreparation(attachment)
+      if (!preparation) continue
+      const owners = new Set([key])
+      uploadOwners.set(attachment, owners)
+      void preparation.then(prepared => {
+        uploadOwners.delete(attachment)
+        if (!prepared) return
+        // The queue may hold a copy that the preparation itself does not update.
+        if (prepared !== attachment) Object.assign(attachment, prepared)
+        for (const owner of owners) {
+          const queue = queuedMessagesByConversation.get(owner)
+          if (queue?.some(item => item.attachments?.includes(attachment))) persistQueue(owner)
+        }
+      })
+    }
+  }
+}
 export const interruptedGuidanceIdsByConversation = new Map<string, Set<string>>()
-const pendingStreamingNotifications = new Map<string, () => void>()
+const pendingStreamingNotifications = new Map<string, ReturnType<typeof globalThis.setTimeout>>()
 const terminalConversationEvictionTimers = new Map<
   string,
   ReturnType<typeof globalThis.setTimeout>
@@ -193,7 +266,7 @@ let revisionByValue = new WeakMap<object, number>()
 let nextRevision = 1
 
 export function runtimeConversationKey(address: RuntimeTaskAddress): string {
-  return `${canonicalRuntimeConversationDeviceId(address.deviceId)}:${address.taskId}`
+  return `${resolveWorkbenchDeviceAlias(canonicalDeviceIdByAlias, address.deviceId.trim())}:${address.taskId}`
 }
 
 export function syncRuntimeConversationDeviceAliases(devices: DeviceInfo[]): void {
@@ -221,18 +294,6 @@ export function syncRuntimeConversationDeviceAliases(devices: DeviceInfo[]): voi
     notifyRuntimeConversation(key)
     notifyRuntimeConversationMetadata(key)
   }
-}
-
-function canonicalRuntimeConversationDeviceId(deviceId: string): string {
-  let current = deviceId.trim()
-  const visited = new Set<string>()
-  while (!visited.has(current)) {
-    visited.add(current)
-    const canonical = canonicalDeviceIdByAlias.get(current)
-    if (!canonical || canonical === current) break
-    current = canonical
-  }
-  return current
 }
 
 function conversationMaps(): Map<string, unknown>[] {
@@ -334,16 +395,26 @@ function migrateRuntimeConversation(previousKey: string, nextKey: string): void 
     token: current.token,
     bufferedActions: [...previous.bufferedActions, ...current.bufferedActions],
   }))
+  const movesQueue = queuedMessagesByConversation.has(previousKey)
   moveEntry(queuedMessagesByConversation, previousKey, nextKey, (previous, current) => {
     const messages = isMoreRecent(previous, current)
       ? [...current, ...previous]
       : [...previous, ...current]
-    return recordSequenceFollowers(
+    return indexQueue(
       [...new Map(messages.map(message => [message.id, message])).values()].sort((left, right) =>
         left.createdAt.localeCompare(right.createdAt)
-      )
+      ),
+      new Set([
+        ...(pendingReceipts.get(previous)?.restored ?? []),
+        ...(pendingReceipts.get(current)?.restored ?? []),
+      ])
     )
   })
+  if (movesQueue) {
+    persistFinishedUploads(nextKey, queuedMessagesByConversation.get(nextKey) ?? [])
+    persistQueue(previousKey)
+    persistQueue(nextKey)
+  }
   moveEntry(queuedMessagesPausedByConversation, previousKey, nextKey, (_, current) => current)
   moveEntry(interruptedGuidanceIdsByConversation, previousKey, nextKey, mergeSets)
   moveEntry(goalSnapshotVersionsByConversation, previousKey, nextKey, Math.max)
@@ -449,7 +520,13 @@ export function subscribeRuntimeConversation(
     const retainingListeners = retainingListenersByConversation.get(currentKey)
     retainingListeners?.delete(subscription)
     if (retainingListeners?.size === 0) retainingListenersByConversation.delete(currentKey)
-    scheduleTerminalConversationEviction(currentKey)
+    // Scrolling a summary out of view must not extend an existing idle deadline.
+    if (
+      options?.retainWhileSubscribed !== false ||
+      !terminalConversationEvictionTimers.has(currentKey)
+    ) {
+      scheduleTerminalConversationEviction(currentKey)
+    }
   }
 }
 
@@ -462,8 +539,7 @@ export function scheduleStreamingConversationNotification(key: string): void {
   }
   // Leave time for queued native events before another expensive transcript layout.
   // Completion and interactive actions cancel this timer and publish immediately.
-  const timer = globalThis.setTimeout(flush, 100)
-  pendingStreamingNotifications.set(key, () => globalThis.clearTimeout(timer))
+  pendingStreamingNotifications.set(key, globalThis.setTimeout(flush, 100))
 }
 
 export function subscribeRuntimeConversationMetadata(
@@ -560,7 +636,7 @@ export function cacheRuntimeConversationTurns(
     cancelPendingStreamingNotification(evictedKey)
     cancelTerminalConversationEviction(evictedKey)
   })
-  reconcileAcceptedQueuedMessages(key, turns)
+  reconcileAcceptedQueuedMessages(key, turns, structuralChange)
   scheduleTerminalConversationEviction(key)
 }
 
@@ -574,21 +650,47 @@ export function cacheRuntimeConversationQueuedMessagesByKey(
     scheduleTerminalConversationEviction(key)
   } else {
     cancelTerminalConversationEviction(key)
-    cacheBoundedEntry(queuedMessagesByConversation, key, recordSequenceFollowers(messages))
+    const previous = queuedMessagesByConversation.get(key)
+    cacheBoundedEntry(
+      queuedMessagesByConversation,
+      key,
+      indexQueue(messages, previous && pendingReceipts.get(previous)?.restored),
+      evicted => persistRuntimeConversationQueue(evicted, [])
+    )
+    persistFinishedUploads(key, messages)
   }
+  persistQueue(key)
   notifyRuntimeConversation(key)
 }
 
-function reconcileAcceptedQueuedMessages(key: string, turns: RuntimeConversationTurn[]): void {
-  const queuedMessages = queuedMessagesByConversation.get(key)
-  if (!queuedMessages) return
-  const remaining = queuedMessages.filter(
-    message =>
-      message.status !== 'sending' ||
-      message.deliveryMode !== 'message' ||
-      !hasStartedTurnForMessage(turns, message.id)
-  )
-  if (remaining.length === queuedMessages.length) return
+function reconcileAcceptedQueuedMessages(
+  key: string,
+  turns: RuntimeConversationTurn[],
+  structuralChange = true
+): void {
+  const queued = queuedMessagesByConversation.get(key)
+  if (!queued) return
+  const receipts = pendingReceipts.get(queued)
+  if (!receipts) return
+  let accepted: Set<string> | undefined
+  // Content deltas can start a reply, but cannot add a client user identity.
+  for (const id of receipts.sending) {
+    if (!hasStartedTurnForMessage(turns, id)) continue
+    accepted ??= new Set()
+    accepted.add(id)
+  }
+  let droppedRestored = false
+  if (structuralChange) {
+    for (const id of receipts.restored) {
+      if (findClientUserTurn(turns, id) < 0) continue
+      accepted ??= new Set()
+      accepted.add(id)
+      droppedRestored = true
+    }
+  }
+  if (!accepted) return
+  const remaining = queued.filter(message => !accepted.has(message.id))
+  if (droppedRestored && remaining.length === 0) queuedMessagesPausedByConversation.delete(key)
   cacheRuntimeConversationQueuedMessagesByKey(key, remaining)
 }
 
@@ -603,7 +705,10 @@ export function turnContainsClientUserMessage(
   )
 }
 
-export function evictRuntimeConversationKey(key: string): void {
+export function evictRuntimeConversationKey(
+  key: string,
+  reason: 'idle' | 'explicit' = 'explicit'
+): void {
   cancelPendingStreamingNotification(key)
   cancelTerminalConversationEviction(key)
   turnsByConversation.delete(key)
@@ -615,8 +720,9 @@ export function evictRuntimeConversationKey(key: string): void {
   messageStructureRevisionByConversation.delete(key)
   goalSnapshotVersionsByConversation.delete(key)
   hydrationByConversation.delete(key)
-  queuedMessagesByConversation.delete(key)
-  queuedMessagesPausedByConversation.delete(key)
+  if (queuedMessagesByConversation.delete(key)) persistQueue(key)
+  // A paused queue can outlive its idle transcript, even before the next message arrives.
+  if (reason !== 'idle') queuedMessagesPausedByConversation.delete(key)
   interruptedGuidanceIdsByConversation.delete(key)
   evictConversationViewport(key)
 }
@@ -626,7 +732,10 @@ export function markRuntimeConversationArchived(key: string): void {
 }
 
 export function isRuntimeConversationArchived(address: RuntimeTaskAddress): boolean {
-  return archivedConversationKeys.has(runtimeConversationKey(address))
+  return (
+    archivedConversationKeys.size > 0 &&
+    archivedConversationKeys.has(runtimeConversationKey(address))
+  )
 }
 
 export function unmarkRuntimeConversationArchived(key: string): void {
@@ -654,7 +763,7 @@ export function getRuntimeConversationCacheStats() {
 }
 
 export function clearRuntimeConversationCacheStore(): void {
-  pendingStreamingNotifications.forEach(cancel => cancel())
+  pendingStreamingNotifications.forEach(timer => globalThis.clearTimeout(timer))
   terminalConversationEvictionTimers.forEach(timer => globalThis.clearTimeout(timer))
   for (const entries of conversationMaps()) {
     entries.clear()
@@ -667,10 +776,10 @@ export function clearRuntimeConversationCacheStore(): void {
 }
 
 export function cancelPendingStreamingNotification(key: string): void {
-  const cancel = pendingStreamingNotifications.get(key)
-  if (!cancel) return
+  const timer = pendingStreamingNotifications.get(key)
+  if (timer === undefined) return
   pendingStreamingNotifications.delete(key)
-  cancel()
+  globalThis.clearTimeout(timer)
 }
 
 export function scheduleTerminalConversationEviction(key: string): void {
@@ -679,7 +788,7 @@ export function scheduleTerminalConversationEviction(key: string): void {
   const timer = globalThis.setTimeout(() => {
     terminalConversationEvictionTimers.delete(key)
     if (!canEvictTerminalConversation(key)) return
-    evictRuntimeConversationKey(key)
+    evictRuntimeConversationKey(key, 'idle')
     notifyRuntimeConversation(key)
   }, terminalConversationIdleTtlMs())
   terminalConversationEvictionTimers.set(key, timer)

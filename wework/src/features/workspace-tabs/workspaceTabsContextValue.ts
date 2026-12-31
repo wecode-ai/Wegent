@@ -5,6 +5,8 @@ import type { createWorkspaceTabsSession } from './workspaceTabsSession'
 import type { WorkspaceTab, WorkspaceTabKind } from './workspaceTabs'
 
 export interface WorkspaceTabsContextValue {
+  previousTabId?: string
+  backdrop?: WorkspaceTab
   display?: WorkspaceDisplayTabs
   previousTaskView?: WorkspaceTab
   tabs: WorkspaceTab[]
@@ -17,6 +19,7 @@ export interface WorkspaceTabsContextValue {
     updates?: Partial<Pick<WorkspaceTab, 'title' | 'contentRoute'>>
   ) => void
   closeTab: (tabId: string) => void
+  closeTabs: (matches: (tab: WorkspaceTab) => boolean) => void
   detachTab?: (tabId: string) => void
   closeOtherTabs: (tabId: string) => void
   restoreClosedTab: () => void

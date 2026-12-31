@@ -2785,6 +2785,7 @@
 }
 
 @container issue-comment (max-width: 475px) {
+  .task-detail-comment-action-prefix,
   .task-detail-comment-action-picker:has(.task-detail-comment-action-icon)
     .task-detail-comment-action-label {
     display: none;
@@ -2803,7 +2804,6 @@
   }
 
   @container issue-comment (max-width: 475px) {
-    .task-detail-comment-action-prefix,
     .task-detail-new-comment-actions:has(.has-action-value) .task-detail-comment-mode-label {
       display: none;
     }
@@ -3020,6 +3020,16 @@
   min-width: 0;
   width: 100%;
   margin: 0;
+}
+
+/* Questions can displace the sticky bar. Cancel its reserved scroll space
+   without making a short target's scroll rectangle negative. */
+.task-detail-human-requests,
+.task-detail-human-request {
+  scroll-margin-bottom: var(
+    --task-comment-focused-scroll-inset,
+    calc(-1 * min(var(--task-comment-bar-inset, 0px), var(--task-question-height, 0px)))
+  );
 }
 
 .task-detail-comment-bar[data-human-request-visible='true'],

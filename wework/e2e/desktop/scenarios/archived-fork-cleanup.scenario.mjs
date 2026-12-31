@@ -193,6 +193,15 @@ export function createDesktopScenario({
         'click',
         '[data-testid="archived-delete-confirm-dialog-confirm-button"]'
       )
+      // Leave settings before background cleanup finishes, as a user returning to work would.
+      await control.command('navigate', 'body', { value: '/' })
+      const notice = '[data-testid="transient-notice"]'
+      await control.command('waitFor', notice, { timeoutMs: uiTimeoutMs })
+      const message = await control.command('getText', notice)
+      assert.doesNotMatch(message, /forked history still references it/)
+      assert.ok(!message.includes(threadId), 'Global notices must not expose thread IDs')
+      assert.match(message, /已归档任务|Archived tasks/i)
+      await control.command('navigate', 'body', { value: '/settings/archived-conversations' })
       await control.command('waitFor', '[data-testid="archived-operation-error"]', {
         text: 'forked history still references it',
         timeoutMs: uiTimeoutMs,

@@ -26,6 +26,11 @@ import { telemetryEvents } from './response-protocol.mjs'
 import { verifySmartAppMarketplaceIdentity } from './smart-app-marketplace-identity.mjs'
 import { prepareSmartAppCookieRegression } from './smart-app-cookie-lifecycle.mjs'
 import {
+  movePinnedCanvas,
+  verifyRestoredCanvas,
+  verifyStoppedCanvasPreview,
+} from './harness-app-tabs.mjs'
+import {
   verifyRunningSmartAppInstallRejected,
   verifyStoppedSmartAppInstallAllowed,
 } from './smart-app-running-install-guard.mjs'
@@ -34,6 +39,8 @@ export async function verifyHarnessLifecycle(
   control,
   {
     packagePath,
+    electronUserDataDirectory,
+    pluginPath,
     uiTimeoutMs,
     captureScreenshot,
     importedPackagePath,
@@ -512,6 +519,7 @@ export async function verifyHarnessLifecycle(
     value: 'data-workspace-tab-id',
   })
   assert.ok(reopenedAppTabId, 'Reopened Harness app did not expose its workspace tab ID')
+  const pinned = await movePinnedCanvas(control, INSTALLATION_ID, uiTimeoutMs)
   await control.command('click', `[data-testid="workspace-tab-select-${managementTabId}"]`)
   await control.command(
     'waitFor',
@@ -542,6 +550,11 @@ export async function verifyHarnessLifecycle(
     0,
     'Stopping a Harness app left its stale app tab mounted'
   )
+  await verifyStoppedCanvasPreview(control, INSTALLATION_ID, pinned, {
+    timeoutMs: uiTimeoutMs,
+    pluginPath,
+    electronUserDataDirectory,
+  })
   const readyCountBeforeReload = control.readyCount
   const stoppedSnapshot = await control.command('reloadMainWindow', 'body', {
     value: 'capture',
@@ -556,6 +569,7 @@ export async function verifyHarnessLifecycle(
     Buffer.from(stoppedSnapshot.slice('data:image/png;base64,'.length), 'base64')
   )
   await control.awaitReadyAfter(readyCountBeforeReload)
+  await verifyRestoredCanvas(control, INSTALLATION_ID, pinned, uiTimeoutMs)
   await verifyInstalledWorkbenchMenu(control, uiTimeoutMs)
   await control.command('click', `[data-testid="workspace-tab-add-smart-app-${INSTALLATION_ID}"]`)
   await control.command('waitFor', `[data-testid="harness-app-launch-${INSTALLATION_ID}"]`, {

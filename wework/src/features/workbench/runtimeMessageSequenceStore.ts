@@ -1,4 +1,4 @@
-import { useCallback, useSyncExternalStore } from 'react'
+import { useCallback, useMemo, useSyncExternalStore } from 'react'
 import { ApiError } from '@/api/http'
 import type {
   RuntimeMessageSequenceRequest,
@@ -213,12 +213,25 @@ export function useRuntimeMessageSequence(
     },
     [scope, load]
   )
-  const read = () => (scope ? (sequences.get(scope)?.snapshot ?? null) : null)
-  const snapshot = useSyncExternalStore(subscribe, read, read)
-  return {
-    snapshot,
-    refresh: () => {
-      if (scope) sequences.get(scope)?.refresh()
-    },
+  const read = () => {
+    const snapshot = scope ? sequences.get(scope)?.snapshot : null
+    if (!snapshot) return null
+    // Transfer checks still see revision zero even when the composer has no queue to display.
+    return snapshot.revision === 0 &&
+      !snapshot.steps.length &&
+      !snapshot.started &&
+      !snapshot.stopReason
+      ? null
+      : snapshot
   }
+  const snapshot = useSyncExternalStore(subscribe, read, read)
+  return useMemo(
+    () => ({
+      snapshot,
+      refresh: () => {
+        if (scope) sequences.get(scope)?.refresh()
+      },
+    }),
+    [scope, snapshot]
+  )
 }

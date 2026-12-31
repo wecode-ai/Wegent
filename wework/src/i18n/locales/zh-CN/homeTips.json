@@ -28,6 +28,11 @@
       "text": "把侧栏里的另一个任务拖到当前对话的左边缘或右边缘。两段对话会并排显示，方便对照两份方案。"
     },
     {
+      "id": "personal-workspace-groups",
+      "module": "collab",
+      "text": "在「协作」侧栏打开项目组旁的「… → 移动到分组 → 新建分组并移入」，就能按自己的习惯整理整个项目组，不影响其他成员。"
+    },
+    {
       "id": "myWork",
       "module": "collab",
       "text": "打开「协作 → 我的工作 → 分给我的」，查看你负责的未完成事项。等你回复或确认的事项默认排在前面。"
@@ -145,7 +150,7 @@
     {
       "id": "authDevice",
       "module": "plugins",
-      "text": "在插件市场顶部选择设备，打开「账号插件同步」核对安装情况，或点「应用认证」查看该设备使用的账号。"
+      "text": "点击「插件市场」标题旁的设备名，选「已装插件」查看这台设备的插件清单。连接云端后，还可选「账号同步」查看同步结果。"
     },
     {
       "id": "issue",
@@ -285,7 +290,7 @@
     {
       "id": "inbox",
       "module": "workbench",
-      "text": "在桌面端的「待处理 → 助理」里点开私聊问题，就能在列表旁的浮层中回复。按 Esc 收起浮层，未回答的问题仍会保留。"
+      "text": "在桌面端的「待办 → 助理」里点开私聊问题，就能在列表旁的浮层中回复。按 Esc 收起浮层，未回答的问题仍会保留。"
     },
     {
       "id": "browserLogin",
@@ -401,6 +406,11 @@
       "id": "voice",
       "module": "composer",
       "text": "不方便打字时，点麦克风说出需求。停止录音后，先在输入框里校对识别出的文字再发送。"
+    },
+    {
+      "id": "assistantDetailsSidebar",
+      "module": "assistants",
+      "text": "在桌面端「助理」左侧列表里，右键点击助理并选择「助理详情」，就能查看该助理的状态和工作记录。"
     },
     {
       "id": "assistantDevice",
@@ -985,7 +995,7 @@
     {
       "id": "unread",
       "module": "sidebar",
-      "text": "任务在后台完成后，任务名旁的小圆点表示有未读回复。点开任务查看结果，圆点就会消失。"
+      "text": "「任务」和折叠的项目旁会显示未读任务数。点「新建任务」右侧的箭头，选「按优先级筛选」，就能找到带未读圆点的任务。"
     },
     {
       "id": "quota",
@@ -1315,7 +1325,12 @@
     {
       "id": "openPendingPreview",
       "module": "workbench",
-      "text": "在主窗口点侧栏「待处理」，可在浮层中回答问题或处理项目事项，保留当前工作区。左上角有待办摘要时，也可点它直接打开对应条目。"
+      "text": "在主窗口点侧栏「待办」，可在浮层中回答问题或处理项目事项，保留当前工作区。左上角有待办摘要时，也可点它直接打开对应条目。"
+    },
+    {
+      "id": "openAnotherSmartAppTab",
+      "module": "workbench",
+      "text": "点顶栏的「＋」，再次选择同一智能工作台，就能在新标签页打开它。右键点标签，选择「重命名标签页」只会改这个标签的名称。"
     },
     {
       "id": "openCustomWorkbench",
@@ -1331,6 +1346,46 @@
       "id": "messageGroupAssistant",
       "module": "assistants",
       "text": "如果你是群组所有者，在助理私聊中说「请向研发组林青的默认助理打个招呼」。对方助理的回复会出现在原对话里，你可以接着追问。"
+    },
+    {
+      "id": "manageBrowserPasswords",
+      "module": "browser",
+      "text": "在内置浏览器右上角选择「更多 → 密码管理器」，可以搜索、修改或删除本机保存的账号密码。"
+    },
+    {
+      "id": "chooseStartupPage",
+      "module": "settings",
+      "text": "在「设置 → 通用 → 启动时打开」选择主窗口启动时显示的页面。调整固定标签页的顺序不会改变这个选择。"
+    },
+    {
+      "id": "computerUseTakeOver",
+      "module": "settings",
+      "text": "电脑操控时，在画中画中点击「接管」可暂停本机操作。确认当前窗口的结果后，在主窗口点击「恢复电脑操控」。"
+    },
+    {
+      "id": "computerUsePermissionGuide",
+      "module": "settings",
+      "text": "在 Mac 的「设置 → 集成 → 电脑操控」中点「设置权限」，再点需要的「允许」。若找不到当前应用，点「＋」打开文件选择器，把第 3 步的应用拖到文件列表中。"
+    },
+    {
+      "id": "computerUseAllowedApps",
+      "module": "settings",
+      "text": "在 Mac 或 Windows 的「设置 → 集成 → 电脑操控 → 已允许的应用」点「撤销」，会停止当前操作。下次访问该应用时，WeWork 会重新询问。"
+    },
+    {
+      "id": "computerUseWindowsCheck",
+      "module": "settings",
+      "text": "在「设置 → 集成 → 电脑操控」开启画中画预览，点「Windows 能力检测 → 开始检测」。WeWork 只核对驱动声明并截取当前工作台窗口，不会点击或输入。"
+    },
+    {
+      "id": "computerUseAppApproval",
+      "module": "settings",
+      "text": "在 Mac 和 Windows 上，电脑操控首次访问应用时，在 WeWork 主窗口顶部核对路径，点「始终允许」可让后续本地任务访问同一份应用。识别到发送、删除或付款操作时，仍需你单独确认。"
+    },
+    {
+      "id": "dockerProjectStorage",
+      "module": "cloud",
+      "text": "在远程 Docker 设备上新建或克隆项目时，保留默认目录。使用默认挂载并复用数据卷，重建容器后仍可打开项目。"
     }
   ]
 }

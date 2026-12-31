@@ -71,7 +71,7 @@ test('PR builds and trusted main warmup share exact artifacts and complete nativ
   assert.ok(source.includes('fromJSON(needs.changes.outputs.windows_desktop_core_e2e_matrix)'))
 })
 
-test('Windows package reuse follows build inputs and toolchain, independently of E2E selection', () => {
+test('Windows package reuse follows build inputs and toolchain, independently of E2E selection', async () => {
   const cwd = mkdtempSync(join(tmpdir(), 'wework-windows-build-key-'))
   const git = (...args) => execFileSync('git', args, { cwd, stdio: 'pipe' })
   const write = (path, content) => {
@@ -83,9 +83,9 @@ test('Windows package reuse follows build inputs and toolchain, independently of
   try {
     git('init', '-q')
     write('wework/src/main.ts', 'renderer')
-    let before = key()
+    let before = await key()
     write('wework/e2e/scenarios.mjs', 'changed test assertions')
-    assert.deepEqual(key(), before)
+    assert.deepEqual(await key(), before)
 
     for (const input of [
       'wework/src/main.ts',
@@ -108,17 +108,29 @@ test('Windows package reuse follows build inputs and toolchain, independently of
       '.github/scripts/wework-windows-e2e-build-key.mjs',
     ]) {
       write(input, `changed ${input}`)
-      const after = key()
+      const after = await key()
       assert.notEqual(after.key, before.key, input)
       assert.equal(after.toolchain, before.toolchain)
       before = after
     }
-    const changedToolchain = windowsBuildKey({
+    const changedToolchain = await windowsBuildKey({
       cwd,
       toolchain: 'windows-x64-node24-rust2-image2',
     })
     assert.notEqual(changedToolchain.key, before.key)
     assert.notEqual(changedToolchain.toolchain, before.toolchain)
+
+    // Populate the index without creating thousands of files. The last input
+    // must still affect the key beyond the default 1 MiB child process buffer.
+    const blob = git('rev-parse', ':wework/src/main.ts').toString().trim()
+    const entries = Array.from(
+      { length: 12000 },
+      (_, i) => `100644 ${blob}\tbackend-rs/generated/manifest-input-${i}.rs\n`
+    ).join('')
+    execFileSync('git', ['update-index', '--index-info'], { cwd, input: entries })
+    const large = await key()
+    write('wework/src/main.ts', 'updated renderer')
+    assert.notEqual((await key()).key, large.key)
   } finally {
     rmSync(cwd, { recursive: true, force: true })
   }

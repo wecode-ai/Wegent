@@ -235,6 +235,14 @@ where
                     if command_key == "task_artifact" {
                         return Some(json!(crate::artifact_workspace::command(payload).await));
                     }
+                    if command_key == "ls_skills" {
+                        return Some(json!(
+                            crate::local::local_skills::list_local_skills_in(
+                                crate::agents::wework_codex_home(),
+                            )
+                            .await
+                        ));
+                    }
                     if command_key == "git_clone" {
                         let args = payload["args"]
                             .as_array()
@@ -365,6 +373,16 @@ where
                         return Some(runtime_error_response(error));
                     }
                 }
+                let transfer = (method == "runtime.tasks.list"
+                    && payload["payload"]["taskListProtocolVersion"] == 1)
+                    .then(super::socket_transport::inbound_task_lists)
+                    .flatten();
+                if let (Some(store), Some(cursor)) = (
+                    transfer.as_ref(),
+                    payload["payload"].get("taskListTransfer"),
+                ) {
+                    return Some(store.resume(cursor));
+                }
                 let request_id = payload
                     .get("request_id")
                     .and_then(Value::as_str)
@@ -467,7 +485,7 @@ where
                     .unwrap_or(true);
                 let logical_error = response.get("error").cloned();
                 let logical_error_code = response.get("code").cloned();
-                let response = encoder.encode(response).await;
+                let response = encoder.encode(response, transfer.as_ref()).await;
                 write_executor_log_line(&format_executor_log(
                     "runtime:rpc responded",
                     &[

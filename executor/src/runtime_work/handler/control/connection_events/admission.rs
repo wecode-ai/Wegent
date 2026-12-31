@@ -192,7 +192,7 @@ impl RuntimeWorkRpcHandler {
         let goal = self
             .get_claude_goal(&link)
             .ok_or("Original waiting Goal is unavailable")?;
-        if !is_claude_runtime(&link.runtime)
+        if (!is_claude_runtime(&link.runtime) && !acp_turns::is_antigravity_acp_task(&link))
             || goal["status"] != "blocked"
             || goal_identity(&goal) != claim.record["waiting_goal"]
         {

@@ -8,12 +8,17 @@ import type {
   WindowInfo,
   WindowStateOutput,
 } from '@trycua/cua-driver'
-import { globalShortcut, shell, systemPreferences } from 'electron'
+import { globalShortcut, systemPreferences } from 'electron'
 import { ComputerUseDriverProcess } from './computer-use-driver-process.js'
 import {
   GlobalShortcutController,
   type GlobalShortcutRegistry,
 } from './global-shortcut-controller.js'
+import {
+  openMacOsAccessibilitySettings,
+  openMacOsScreenRecordingSettings,
+  requestMacOsPermissions,
+} from './macos-permission-settings.js'
 
 export const APPSHOT_CAPTURED_EVENT = 'wework-appshot-captured'
 export const APPSHOT_FAILED_EVENT = 'wework-appshot-failed'
@@ -82,11 +87,13 @@ export class AppshotsService {
     this.appPid = options.appPid ?? process.pid
     this.createDriver = options.createDriver ?? (() => this.createDefaultDriver())
     this.readPermissions = options.readPermissions ?? (() => this.readMacOsPermissions())
-    this.requestPermissions = options.requestPermissions ?? (() => this.requestMacOsPermissions())
+    this.requestPermissions =
+      options.requestPermissions ??
+      (this.platform === 'darwin' ? requestMacOsPermissions : () => this.readMacOsPermissions())
     this.openScreenRecordingSettings =
-      options.openScreenRecordingSettings ?? (() => openMacOsScreenRecordingSettings())
+      options.openScreenRecordingSettings ?? openMacOsScreenRecordingSettings
     this.openAccessibilitySettings =
-      options.openAccessibilitySettings ?? (() => openMacOsAccessibilitySettings())
+      options.openAccessibilitySettings ?? openMacOsAccessibilitySettings
     this.createId = options.createId ?? randomUUID
     this.shortcutController = new GlobalShortcutController(
       options.shortcutRegistry ?? globalShortcut,
@@ -260,12 +267,6 @@ export class AppshotsService {
       accessibility: systemPreferences.isTrustedAccessibilityClient(false),
     }
   }
-
-  private async requestMacOsPermissions(): Promise<AppshotPermissions> {
-    if (this.platform !== 'darwin') return this.readMacOsPermissions()
-    const { requestMacOSPermissions } = await import('@trycua/cua-driver/electron')
-    return requestMacOSPermissions()
-  }
 }
 
 export function selectFrontmostWindow(
@@ -322,15 +323,4 @@ async function writeTextContext(
     textLength: text.length,
     textPreview: text.slice(0, 500),
   }
-}
-
-async function openMacOsScreenRecordingSettings(): Promise<void> {
-  const { openMacOSScreenRecordingSettings } = await import('@trycua/cua-driver/electron')
-  await openMacOSScreenRecordingSettings()
-}
-
-async function openMacOsAccessibilitySettings(): Promise<void> {
-  await shell.openExternal(
-    'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'
-  )
 }

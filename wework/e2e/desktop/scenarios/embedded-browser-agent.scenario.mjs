@@ -10,11 +10,13 @@ import {
   readEditorFixtureState,
   verifyBrowserFullControl,
 } from '../modules/browser-full-control.mjs'
+import { disconnectDesktopCloud } from '../modules/desktop-cloud-login.mjs'
 import { createSetupRenderingEvidence } from '../modules/setup-rendering-evidence.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
 import { waitForValue } from '../modules/wait.mjs'
 import { verifyBrowserAnnotationWorkflow } from './browser-annotation-regression.mjs'
+import { handlePasswordFixture, verifyBrowserPasswords } from './browser-passwords.mjs'
 import { verifyBrowserChromeFocus } from './browser-chrome-focus.mjs'
 import { verifyBrowserDocumentExports } from './browser-document-exports.mjs'
 import {
@@ -39,6 +41,7 @@ import {
 import {
   ACTIVE_COMPOSER_SELECTOR,
   ACTIVE_SEND_BUTTON_SELECTOR,
+  CLOUD_ONLY,
   DEFAULT_MODEL_ID,
   DEFAULT_MODEL_LABEL,
   EMBEDDED_BROWSER_BRIDGE_COLLISION_COMPLETION_TEXT,
@@ -1981,6 +1984,7 @@ export function createDesktopScenario({
 
   return {
     electronLaunchArguments: ['--use-fake-device-for-media-stream'],
+    requiresNativeCloudAuthorization: CLOUD_ONLY,
     appEnvironment: {
       WEWORK_E2E_DOWNLOADS_DIR: downloadsPath,
     },
@@ -1990,6 +1994,7 @@ export function createDesktopScenario({
     async handleHttp(request, response, url) {
       if (await handleBrowserHistoryModelRequest(request, response, url)) return true
       if (await handleBrowserDownloadHttp(request, response, url)) return true
+      if (await handlePasswordFixture(request, response, url)) return true
       if (handleBrowserBoundaryHttp(request, response, url)) return true
       if (request.method === 'GET' && url.pathname === REDIRECT_PATH) {
         response.writeHead(302, { location: FIXTURE_PATH })
@@ -2038,6 +2043,14 @@ export function createDesktopScenario({
     },
 
     async verify(control) {
+      // Core needs its renderer-only cloud session for startup checks. Switch to
+      // the local vault afterwards, including when the runner reseeds on restart.
+      const prepareBrowserProfile = async () => {
+        if (CLOUD_ONLY) return
+        await disconnectDesktopCloud(control)
+        await control.command('clickWhenEnabled', '[data-testid="settings-back-button"]')
+      }
+      await prepareBrowserProfile()
       await ensureExperimentalFeaturesEnabled(control)
       await selectE2EModel(control, DEFAULT_MODEL_ID, DEFAULT_MODEL_LABEL)
       const fixtureUrl = `${control.url}${FIXTURE_PATH}`
@@ -2125,6 +2138,7 @@ export function createDesktopScenario({
       const restartBrowser = async url => {
         const previousPid = control.applicationProcessId
         await restartDesktopApp()
+        await prepareBrowserProfile()
         assert.notEqual(control.applicationProcessId, previousPid, 'The download host must restart')
         await control.command(
           'clickWhenEnabled',
@@ -3874,6 +3888,7 @@ export function createDesktopScenario({
 
       await verifyTaskSwitchDuringClick()
       await verifyChromeFocus()
+      await verifyBrowserPasswords({ control, bridgeCall, resume: BROWSER_AGENT_RESUME_SELECTOR })
       await verifyBrowserAnnotationWorkflow({
         control,
         bridgeCall,

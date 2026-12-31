@@ -357,6 +357,12 @@ describe('standard cloud board controller', () => {
       ['frontend', 'frontend'],
       ['', 'No tag'],
     ])
+    const tagColumns = createStandardCloudBoardColumns({
+      ...columnOptions,
+      tags: ['untagged'],
+      groupBy: 'tag',
+    })
+    expect(new Set(tagColumns.map(column => column.key)).size).toBe(tagColumns.length)
   })
 
   it('resolves every standard drop into one shared field mutation', () => {

@@ -64,6 +64,7 @@ import {
   cpuSnapshot,
   peakTenSecondCpuWindow,
   sampleInputThread,
+  summarizeInputScheduling,
 } from './profile-renderer-cpu.mjs'
 import { createRendererPhaseTrace } from './renderer-idle-gc-trace.mjs'
 import {
@@ -1493,7 +1494,6 @@ export function createDesktopScenario({
       singleModelRequest.resolve()
       if (markSingleTask) await markSingleTask('single-task-start')
       singleTaskStartMetrics = await readSingleTaskRendererMetrics?.()
-      inputThread?.stop?.()
       start = await sampleCpu()
       await emitStream(response, 'wework-benchmark-response', {
         beforeCompletion: singleStreamCompletion.promise,
@@ -2076,6 +2076,7 @@ export function createDesktopScenario({
               'The single-task renderer profile did not reach the isolated model service'
             )
             await observeText(client, target, prefix, uiTimeoutMs)
+            inputThread?.stop?.()
             assert.ok(!finished, 'The first response text must appear while streaming')
             await observeText(client, target, suffix, textTimeoutMs)
             // Keep terminal processing outside the streaming CPU window. The
@@ -2341,6 +2342,7 @@ export function createDesktopScenario({
             console.warn('[renderer-profile] Long turn update', {
               status,
               ...timing,
+              inputScheduling: summarizeInputScheduling(report.singleTaskWindow.inputThread, task),
               longestBefore: stall?.longestBefore,
               longestAfter: stall?.longestAfter,
               longestGc: stall?.longestGc,
@@ -2350,7 +2352,9 @@ export function createDesktopScenario({
         const idleCpuExceeded = measurements.idleCpuPercent >= limits.idleCpuPercent
         const singleCpuExceeded = measurements.singleTaskCpuPercent >= limits.singleTaskCpuPercent
         const concurrentCpuExceeded = measurements.tenTaskCpuPercent >= limits.tenTaskCpuPercent
-        if (enforceBudgets && (idleCpuExceeded || singleCpuExceeded || concurrentCpuExceeded)) {
+        const diagnoseCpu =
+          enforceBudgets && (idleCpuExceeded || singleCpuExceeded || concurrentCpuExceeded)
+        if (diagnoseCpu) {
           const log = await readFile(
             join(resultDir, 'electron-user-data', 'logs', 'runtime-launch.log'),
             'utf8'
@@ -2391,7 +2395,7 @@ export function createDesktopScenario({
         }
         await writeDiagnosticFile(join(resultDir, 'renderer-threshold-measurements.json'), report)
         reportWritten = true
-        if (concurrentCpuExceeded && report.concurrentLongFrames) {
+        if (diagnoseCpu) {
           try {
             await archiveRendererAssets(report, {
               appBinary: process.env.WEWORK_E2E_APP_BIN,
@@ -2399,7 +2403,7 @@ export function createDesktopScenario({
               directory: resultDir,
             })
           } catch (error) {
-            console.warn('[renderer-profile] Long-frame asset archive unavailable:', error.name)
+            console.warn('[renderer-profile] Renderer asset archive unavailable:', error.name)
           }
         }
         console.log('[renderer-profile]', JSON.stringify(measurements))

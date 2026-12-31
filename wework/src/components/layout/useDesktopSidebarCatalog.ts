@@ -18,6 +18,7 @@ import { getLocalRuntimeStateDeviceId } from '@/lib/runtime-project-state'
 
 import {
   getSidebarDeviceIndex,
+  isRuntimeWorkspaceOffline,
   groupSidebarProjects,
   type SidebarProject,
 } from './sidebarDeviceGroups'
@@ -25,17 +26,21 @@ import { useCollapsedReadConversations } from './useCollapsedReadConversations'
 
 import {
   getRuntimeChatSidebarTaskItems,
+  type RuntimeSidebarTaskItem,
+  isRuntimeSidebarTaskVisible,
+  groupSidebarTasksByPin,
+  regularSidebarTasks,
   getRuntimeSidebarTaskItems,
 } from './runtimeTaskSidebarHelpers'
 
 import type { LocalHarnessWorkbenchSession } from './localHarnessWorkbench'
+import type { RuntimeProjectWork, RuntimeTaskSummary } from '@/types/api'
 import type { DesktopSidebarProps } from './desktopSidebarTypes'
 import {
   standaloneRuntimeProjectWork,
   pruneProjectIdSet,
   getProjectDeviceId,
   getSidebarDeviceState,
-  isRuntimeWorkspaceOffline,
   filterOfflineRuntimeProjectWorkspaces,
   isRuntimeTaskWaiting,
 } from './desktopSidebarHelpers'
@@ -86,35 +91,38 @@ export function useDesktopSidebarCatalog({
     const items = runtimeWork?.projects ?? []
     return standaloneProjectWork ? [standaloneProjectWork, ...items] : items
   }, [runtimeWork?.projects, standaloneProjectWork])
-  const runtimeTaskPersistedPinStates = useMemo(() => {
-    const states = new Map<string, boolean>()
-    for (const projectWork of sidebarRuntimeProjectSource) {
-      for (const workspace of projectWork.deviceWorkspaces) {
+  const chatWorkspaces = useMemo(() => runtimeWork?.chats ?? [], [runtimeWork?.chats])
+  const readPinStates = useCallback(
+    (pending: ReadonlyMap<string, unknown>) => {
+      const states = new Map<string, boolean>()
+      for (const projectWork of sidebarRuntimeProjectSource) {
+        for (const workspace of projectWork.deviceWorkspaces) {
+          for (const task of workspace.tasks) {
+            const threadId = getRuntimeTaskThreadId(task)
+            if (!threadId) continue
+            const key = getRuntimeTaskPinOverrideKey(
+              projectWork.project.stateDeviceId ?? workspace.deviceId,
+              threadId
+            )
+            if (pending.has(key)) states.set(key, Boolean(task.pinned))
+          }
+        }
+      }
+      for (const workspace of chatWorkspaces) {
         for (const task of workspace.tasks) {
           const threadId = getRuntimeTaskThreadId(task)
           if (!threadId) continue
-          states.set(
-            getRuntimeTaskPinOverrideKey(
-              projectWork.project.stateDeviceId ?? workspace.deviceId,
-              threadId
-            ),
-            Boolean(task.pinned)
-          )
+          const key = getRuntimeTaskPinOverrideKey(workspace.deviceId, threadId)
+          if (pending.has(key)) states.set(key, Boolean(task.pinned))
         }
       }
-    }
-    for (const workspace of runtimeWork?.chats ?? []) {
-      for (const task of workspace.tasks) {
-        const threadId = getRuntimeTaskThreadId(task)
-        if (!threadId) continue
-        states.set(getRuntimeTaskPinOverrideKey(workspace.deviceId, threadId), Boolean(task.pinned))
-      }
-    }
-    return states
-  }, [runtimeWork?.chats, sidebarRuntimeProjectSource])
+      return states
+    },
+    [chatWorkspaces, sidebarRuntimeProjectSource]
+  )
   const subscribePins = useCallback(
-    (listener: () => void) => pinSource.subscribe(listener, runtimeTaskPersistedPinStates),
-    [pinSource, runtimeTaskPersistedPinStates]
+    (listener: () => void) => pinSource.subscribe(listener, readPinStates),
+    [pinSource, readPinStates]
   )
   const runtimeTaskPinOverrides = useSyncExternalStore(subscribePins, pinSource.getSnapshot)
   const visibleProjects = useMemo(
@@ -255,7 +263,6 @@ export function useDesktopSidebarCatalog({
     }
     return sessionsByProjectId
   }, [localHarnessSessions, sidebarProjectIds])
-  const chatWorkspaces = useMemo(() => runtimeWork?.chats ?? [], [runtimeWork?.chats])
   const chatTaskItems = useMemo(
     () => getRuntimeChatSidebarTaskItems(chatWorkspaces),
     [chatWorkspaces]
@@ -271,60 +278,47 @@ export function useDesktopSidebarCatalog({
   }, [chatTaskItems, chatWorkspaces, devices, showOfflineDeviceItems])
   const chatTaskItemsWithPinState = useMemo(
     () =>
-      visibleChatTaskItems.map(item => {
-        const threadId = getRuntimeTaskThreadId(item.task)
-        const persistedPinned = Boolean(item.task.pinned)
-        const override = threadId
-          ? runtimeTaskPinOverrides.get(
-              getRuntimeTaskPinOverrideKey(item.workspace.deviceId, threadId)
-            )
-          : undefined
-        const pinned = getRuntimeTaskPinnedValue(persistedPinned, override)
-        return pinned === persistedPinned ? item : { ...item, task: { ...item.task, pinned } }
-      }),
+      runtimeTaskPinOverrides.size === 0
+        ? visibleChatTaskItems
+        : visibleChatTaskItems.map(item => {
+            const threadId = getRuntimeTaskThreadId(item.task)
+            const persistedPinned = Boolean(item.task.pinned)
+            const override = threadId
+              ? runtimeTaskPinOverrides.get(
+                  getRuntimeTaskPinOverrideKey(item.workspace.deviceId, threadId)
+                )
+              : undefined
+            const pinned = getRuntimeTaskPinnedValue(persistedPinned, override)
+            return pinned === persistedPinned ? item : { ...item, task: { ...item.task, pinned } }
+          }),
     [runtimeTaskPinOverrides, visibleChatTaskItems]
   )
-  const { collapsibleTaskKeys, nativeWaitingTaskKeys } = useMemo(() => {
-    const collapsibleTaskKeys = new Set<string>()
-    const nativeWaitingTaskKeys = new Set<string>()
-    for (const { workspace, task } of [
-      ...allSidebarRuntimeProjects.flatMap(projectWork =>
-        getRuntimeSidebarTaskItems(projectWork.deviceWorkspaces)
-      ),
-      ...chatTaskItems,
-    ]) {
-      const key = getRuntimeTaskReminderItemKey(workspace, task)
-      collapsibleTaskKeys.add(key)
-      if (isRuntimeTaskWaiting(task)) nativeWaitingTaskKeys.add(key)
-    }
-    return { collapsibleTaskKeys, nativeWaitingTaskKeys }
-  }, [allSidebarRuntimeProjects, chatTaskItems])
+  const readCollapsibleKeys = useMemo(
+    () => createCollapseReader(allSidebarRuntimeProjects, chatTaskItems),
+    [allSidebarRuntimeProjects, chatTaskItems]
+  )
   const selectedTaskKey = currentRuntimeTask && getRuntimeTaskReminderKey(currentRuntimeTask)
-  const staticKeepVisibleTaskKeys = useMemo(() => {
-    const keys = new Set(visibleUnreadRuntimeTaskKeys)
-    if (selectedTaskKey) keys.add(selectedTaskKey)
-    for (const key of nativeWaitingTaskKeys) keys.add(key)
-    return keys
-  }, [visibleUnreadRuntimeTaskKeys, selectedTaskKey, nativeWaitingTaskKeys])
   const { collapsedReadTaskKeys, collapseReadConversations, expandReadConversations } =
-    useCollapsedReadConversations(storageScope, collapsibleTaskKeys, staticKeepVisibleTaskKeys)
+    useCollapsedReadConversations(
+      storageScope,
+      readCollapsibleKeys,
+      visibleUnreadRuntimeTaskKeys,
+      selectedTaskKey
+    )
   const regularChatTaskItems = useMemo(
-    () =>
-      chatTaskItemsWithPinState.filter(
-        ({ workspace, task }) =>
-          !task.pinned && !collapsedReadTaskKeys.has(getRuntimeTaskReminderItemKey(workspace, task))
-      ),
+    () => regularSidebarTasks(chatTaskItemsWithPinState, collapsedReadTaskKeys),
     [chatTaskItemsWithPinState, collapsedReadTaskKeys]
   )
   const pinnedTaskItems = useMemo(() => {
     const projectTasks = sidebarRuntimeProjects.flatMap(projectWork =>
-      getRuntimeSidebarTaskItems(projectWork.deviceWorkspaces)
-        .filter(({ task }) => task.pinned)
-        .map(item => ({ ...item, projectWork }))
+      groupSidebarTasksByPin(
+        getRuntimeSidebarTaskItems(projectWork.deviceWorkspaces)
+      ).pinnedItems.map(item => ({ ...item, projectWork }))
     )
-    const chatTasks = chatTaskItemsWithPinState
-      .filter(({ task }) => task.pinned)
-      .map(item => ({ ...item, projectWork: null }))
+    const chatTasks = groupSidebarTasksByPin(chatTaskItemsWithPinState).pinnedItems.map(item => ({
+      ...item,
+      projectWork: null,
+    }))
     return [...projectTasks, ...chatTasks].sort(
       (left, right) =>
         (left.task.pinnedOrder ?? Number.MAX_SAFE_INTEGER) -
@@ -333,10 +327,12 @@ export function useDesktopSidebarCatalog({
   }, [chatTaskItemsWithPinState, sidebarRuntimeProjects])
   const visiblePinnedTaskItems = useMemo(
     () =>
-      pinnedTaskItems.filter(
-        ({ workspace, task }) =>
-          !collapsedReadTaskKeys.has(getRuntimeTaskReminderItemKey(workspace, task))
-      ),
+      !collapsedReadTaskKeys.size
+        ? pinnedTaskItems
+        : pinnedTaskItems.filter(
+            ({ workspace, task }) =>
+              !collapsedReadTaskKeys.has(getRuntimeTaskReminderItemKey(workspace, task))
+          ),
     [collapsedReadTaskKeys, pinnedTaskItems]
   )
 
@@ -362,5 +358,31 @@ export function useDesktopSidebarCatalog({
     regularChatTaskItems,
     pinnedTaskItems,
     visiblePinnedTaskItems,
+  }
+}
+
+function createCollapseReader(projects: RuntimeProjectWork[], chats: RuntimeSidebarTaskItem[]) {
+  let cached: ReadonlySet<string> | undefined
+  return () => {
+    if (cached) return cached
+    const keys = new Set<string>()
+    const waiting = new Set<string>()
+    function collect(deviceId: string, task: RuntimeTaskSummary) {
+      const key = getRuntimeTaskReminderKey({ deviceId, taskId: task.taskId })
+      keys.add(key)
+      if (isRuntimeTaskWaiting(task)) waiting.add(key)
+    }
+    for (const project of projects) {
+      for (const workspace of project.deviceWorkspaces) {
+        for (const task of workspace.tasks) {
+          if (isRuntimeSidebarTaskVisible(task)) collect(workspace.deviceId, task)
+        }
+      }
+    }
+    for (const { workspace, task } of chats) collect(workspace.deviceId, task)
+    // A waiting occurrence keeps every copy of the conversation visible.
+    for (const key of waiting) keys.delete(key)
+    cached = keys
+    return keys
   }
 }

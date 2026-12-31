@@ -1,0 +1,356 @@
+<!doctype html>
+<meta charset="utf-8" />
+<meta
+  http-equiv="Content-Security-Policy"
+  content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+/>
+<style>
+  :root {
+    color-scheme: light dark;
+    --ink: light-dark(#353537, #f4f4f5);
+    --muted: light-dark(#58585c, #d1d1d4);
+    --surface: light-dark(#eeedec, #29292b);
+    --soft: color-mix(in srgb, currentColor 10%, transparent);
+    --accent: light-dark(#0053d8, #1667dc);
+    --tint: light-dark(#d2dded, #273e5f);
+    --line: color-mix(in srgb, var(--ink) 12%, transparent);
+    --tile: light-dark(#ffffffa8, #ffffff13);
+  }
+  * {
+    box-sizing: border-box;
+  }
+  body {
+    margin: 0;
+    height: 100vh;
+    display: grid;
+    place-items: center;
+    user-select: none;
+    color: var(--ink);
+    font:
+      400 var(--text-base)/1.25 system-ui,
+      sans-serif;
+  }
+  main {
+    position: relative;
+    width: 294px;
+    max-height: calc(100vh - 20px);
+    display: flex;
+    flex-direction: column;
+    background: var(--surface);
+    border-radius: 16px;
+    box-shadow:
+      0 0 0 1px var(--line),
+      0 5px 14px -4px rgb(0 0 0 / 18%);
+  }
+  main[data-edge='left'] {
+    margin-left: 26px;
+  }
+  main[data-edge='right'] {
+    margin-right: 26px;
+  }
+  main[data-edge='none'] {
+    width: calc(100vw - 16px);
+  }
+  header,
+  #app,
+  #application,
+  .step,
+  #review {
+    display: flex;
+    align-items: center;
+  }
+  header {
+    min-height: 52px;
+    padding: 8px 10px;
+    gap: 10px;
+    border-bottom: 1px solid var(--line);
+  }
+  h1 {
+    margin: 0;
+    flex: 1;
+    font:
+      600 var(--text-md)/1.18 system-ui,
+      sans-serif;
+    letter-spacing: -0.01em;
+  }
+  svg {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  button {
+    font: inherit;
+    color: inherit;
+    padding: 0;
+    background: none;
+    border: 0;
+    cursor: pointer;
+  }
+  button:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  #close,
+  #copy-path,
+  .step::before {
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    flex: none;
+    border-radius: 50%;
+    background: var(--soft);
+  }
+  #close {
+    width: 28px;
+    height: 28px;
+  }
+  #close:hover,
+  #copy-path:hover {
+    background: color-mix(in srgb, currentColor 17%, transparent);
+  }
+  #steps {
+    padding: 10px;
+    overflow: auto;
+    scrollbar-width: thin;
+  }
+  .row {
+    border-radius: 10px;
+    color: var(--muted);
+  }
+  .row + .row {
+    margin-top: 8px;
+  }
+  .row:hover {
+    background: var(--soft);
+  }
+  [data-granted='false'] .row:has([aria-current='step']) {
+    color: var(--ink);
+    background: var(--tint);
+  }
+  .step {
+    gap: 10px;
+    width: 100%;
+    text-align: start;
+    align-items: baseline;
+    border-radius: inherit;
+    padding: 8px;
+    min-height: 40px;
+  }
+  .step::before {
+    content: attr(data-step);
+    font:
+      600 var(--text-sm)/1 system-ui,
+      sans-serif;
+    align-self: flex-start;
+  }
+  [aria-current='step']::before {
+    color: white;
+    background: var(--accent);
+  }
+  #application {
+    position: relative;
+    margin: 2px 8px 0 42px;
+    background: var(--tile);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    gap: 4px;
+    padding-right: 5px;
+  }
+  #app {
+    min-width: 0;
+    flex: 1;
+    border-radius: inherit;
+    gap: 6px;
+    padding: 6px;
+    font:
+      450 var(--text-sm)/1.25 system-ui,
+      sans-serif;
+    cursor: grab;
+  }
+  #app:hover {
+    background: var(--soft);
+  }
+  #app:active {
+    cursor: grabbing;
+  }
+  #app > * {
+    pointer-events: none;
+  }
+  #name {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  #reveal {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  #copy-path {
+    background: transparent;
+    color: var(--muted);
+  }
+  #step {
+    padding-bottom: 8px;
+  }
+  #review {
+    color: var(--muted);
+    font:
+      450 var(--text-sm)/1.38 system-ui,
+      sans-serif;
+    padding: 8px 8px 0;
+  }
+  #instruction {
+    display: block;
+    min-height: 2lh;
+    text-wrap: balance;
+  }
+  #feedback {
+    display: grid;
+    align-items: center;
+    min-width: 0;
+    min-height: 2lh;
+  }
+  #hint:not(:empty) + :is(#label, #granted),
+  [data-granted='false'] #review,
+  [data-granted='true'] .row:not(#step),
+  [data-granted='true'] [data-step='3'],
+  [data-granted='false'] #step #granted-note,
+  [data-granted='true'] #direction,
+  [data-edge='none'] #direction {
+    display: none;
+  }
+  [data-granted='true'] #application {
+    margin: 12px 8px 0;
+  }
+  [data-granted='true'] #step {
+    padding-bottom: 0;
+  }
+  [data-granted='true'] #step:hover {
+    background: none;
+  }
+  #granted-note {
+    padding: 4px 8px 0;
+    line-height: 1.42;
+  }
+  #review {
+    justify-content: space-between;
+    padding-bottom: 4px;
+    gap: 10px;
+  }
+  #done {
+    flex: none;
+    background: var(--ink);
+    color: var(--surface);
+    padding: 6px 15px;
+    border-radius: 18px;
+  }
+  #direction {
+    position: absolute;
+    width: 40px;
+    height: 32px;
+    top: 54%;
+    overflow: visible;
+    pointer-events: none;
+  }
+  #direction path {
+    stroke-width: 2.8;
+  }
+  #direction path:first-child {
+    stroke: var(--surface);
+    stroke-width: 6;
+  }
+  [data-edge='left'] #direction {
+    left: -36px;
+  }
+  [data-edge='right'] #direction {
+    right: -36px;
+    scale: -1 1;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    #direction {
+      animation: hint 800ms ease-in-out infinite alternate;
+    }
+    @keyframes hint {
+      to {
+        transform: translate(-4px, 3px);
+      }
+    }
+    .row {
+      transition: background 140ms;
+    }
+  }
+</style>
+<main data-testid="computer-use-guide" aria-labelledby="heading">
+  <header>
+    <button id="close" type="button" data-testid="computer-use-guide-close">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 5-7 7 7 7" /></svg>
+    </button>
+    <h1 id="heading" data-testid="computer-use-guide-title"></h1>
+  </header>
+  <div id="steps">
+    <div class="row">
+      <button class="step" data-step="1" data-testid="computer-use-guide-step-1"></button>
+    </div>
+    <div class="row">
+      <button class="step" data-step="2" data-testid="computer-use-guide-step-2"></button>
+    </div>
+    <div class="row" id="step" data-testid="computer-use-guide-step">
+      <button class="step" data-step="3" data-testid="computer-use-guide-step-3">
+        <span id="instruction" data-testid="computer-use-guide-instruction">
+          <span id="hint" role="status" data-testid="computer-use-guide-hint"></span
+          ><span id="label"></span>
+        </span>
+      </button>
+      <div id="granted-note"></div>
+      <div id="application">
+        <button
+          id="app"
+          type="button"
+          draggable="true"
+          aria-describedby="instruction"
+          data-testid="computer-use-guide-drag"
+        >
+          <img
+            id="icon"
+            data-testid="computer-use-guide-icon"
+            draggable="false"
+            width="28"
+            height="28"
+            alt=""
+          />
+          <span id="name" dir="auto"></span>
+          <span id="reveal"></span>
+        </button>
+        <button type="button" id="copy-path" data-testid="computer-use-guide-copy-path">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="8" y="8" width="13" height="13" rx="3" />
+            <path d="M15 5a2 2 0 0 0-2-2H6a3 3 0 0 0-3 3v7a2 2 0 0 0 2 2" />
+          </svg>
+        </button>
+      </div>
+    </div>
+    <div class="row">
+      <button class="step" data-step="4" data-testid="computer-use-guide-step-4"></button>
+    </div>
+    <div class="row">
+      <button class="step" data-step="5" data-testid="computer-use-guide-step-5"></button>
+    </div>
+    <div id="review">
+      <span id="feedback"><span id="granted"></span></span>
+      <button id="done" type="button" data-testid="computer-use-guide-done"></button>
+    </div>
+  </div>
+  <svg id="direction" viewBox="0 0 46 36" aria-hidden="true">
+    <path d="M42 8C26 6 12 13 5 29M4 15 5 29 19 25" />
+    <path d="M42 8C26 6 12 13 5 29M4 15 5 29 19 25" />
+  </svg>
+</main>

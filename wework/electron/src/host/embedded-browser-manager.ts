@@ -276,6 +276,21 @@ export const EMBEDDED_BROWSER_ROUTE_PARTITION_PREFIX = 'persist:wework-browser-a
 export const EMBEDDED_BROWSER_ROUTE_HOST_SEPARATOR = ':host:'
 
 export class EmbeddedBrowserManager {
+  passwordGuard?: import('./browser-passwords.js').BrowserPasswords
+
+  passwordTarget(label: string, guest: WebContents) {
+    const entry = this.entries.get(label)
+    return entry?.contents === guest && entry.visible && !guest.isDestroyed()
+  }
+
+  resumeAgent(label: string) {
+    const entry = this.required(label)
+    const resume = () => this.setAgentControlPaused(label, false)
+    if (entry.handoff && this.passwordGuard)
+      return this.passwordGuard.resume(label, entry.contents, resume)
+    resume()
+  }
+
   private readonly entries = new Map<string, BrowserEntry>()
   private readonly attachedContents = new Map<string, WebContents>()
   private readonly attachmentWaiters = new Map<
@@ -1130,6 +1145,7 @@ export class EmbeddedBrowserManager {
 
   private updateVisibility(entry: BrowserEntry, visible: boolean) {
     entry.visible = visible
+    this.tabs.setVisible(entry, visible)
     let limit = 0
     try {
       limit = this.profile.display().memoryLimit
@@ -2358,7 +2374,10 @@ export class EmbeddedBrowserManager {
         entry.navigationRevision++
         this.emitPageState(entry)
         entry.privacyRevision = (entry.privacyRevision ?? 0) + 1
-      } else if (cancelHandoff) entry.handoff.status = 'cancelled'
+      } else if (cancelHandoff) {
+        this.passwordGuard?.release(entry.contents)
+        entry.handoff.status = 'cancelled'
+      }
     }
     if (paused) this.agentControlPaused.add(normalizedLabel)
     else this.agentControlPaused.delete(normalizedLabel)
@@ -2816,6 +2835,23 @@ export class EmbeddedBrowserManager {
     return this.history.remove(ids)
   }
 
+  smartAppCaptureLabel(
+    owner: string,
+    runtimeUrl: string,
+    windows: ReadonlySet<number>
+  ): string | null {
+    const tab = this.tabs.visibleSmartApp(owner)
+    if (!tab?.visible || tab.contents.isDestroyed() || this.entries.get(tab.label) !== tab)
+      return null
+    if (tab.label !== owner && !tab.label.startsWith('smart-app-view:')) return null
+    const host = tab.contents.hostWebContents
+    if (!host || host.isDestroyed() || !windows.has(host.id)) return null
+    const page = URL.parse(tab.contents.getURL())
+    const runtime = URL.parse(runtimeUrl)
+    if (!runtime || runtime.origin === 'null' || page?.origin !== runtime.origin) return null
+    return tab.label
+  }
+
   async capture(
     label: string,
     rect?: BrowserBounds,
@@ -2937,6 +2973,7 @@ export class EmbeddedBrowserManager {
   stop(): Promise<void> {
     const downloads = this.downloads.stop()
     this.extensions.stop()
+    this.passwordGuard?.reset()
     const profile = this.profile.close()
     for (const id of [...this.backgroundPages.keys()]) this.closeBackgroundPage(id)
     this.requestHeaderRules.clear()

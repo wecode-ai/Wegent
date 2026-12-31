@@ -95,6 +95,7 @@ const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
     "goal",
     "lastTurnId",
     "lastRequestTurnId",
+    "managerContinuation",
     "modelSelection",
     "model_selection",
     "origin",
@@ -1840,7 +1841,7 @@ pub(super) struct HandoffSessionCommit<'a> {
 }
 
 #[derive(Clone, Copy)]
-enum HandoffWrite<'a> {
+pub(super) enum HandoffWrite<'a> {
     Launch {
         segment: &'a str,
         token: &'a str,
@@ -5044,14 +5045,14 @@ impl RuntimeWorkStore {
         message: Value,
         timestamp: i64,
         terminal_status: Option<PortableTurnStatus>,
-        handoff: Option<HandoffSessionCommit<'_>>,
+        handoff: Option<HandoffWrite<'_>>,
         guard: impl Fn(&RuntimeTaskLink) -> bool,
         mut update_metadata: impl FnMut(&mut RuntimeTaskLink),
     ) -> io::Result<Option<()>> {
         self.write_task_rows_incrementally_result(
             task_id,
             PendingTurnWrite {
-                handoff: handoff.map(HandoffWrite::Bind),
+                handoff,
                 turn_id,
                 guard: &guard,
                 message: Some(message),

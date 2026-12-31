@@ -175,7 +175,7 @@ describe('desktop resource migration', () => {
       readFile(join(weworkRoot, 'electron/scripts/package-app.mjs'), 'utf8'),
       readFile(join(weworkRoot, 'electron/electron-builder.config.cjs'), 'utf8'),
       readFile(join(weworkRoot, 'electron/pnpm-workspace.yaml'), 'utf8'),
-      readFile(join(weworkRoot, 'electron/patches/@trycua__cua-driver@0.52.13.patch'), 'utf8'),
+      readFile(join(weworkRoot, 'electron/patches/@trycua__cua-driver@0.88.0.patch'), 'utf8'),
       readFile(join(weworkRoot, 'resources/licenses/cua-driver-LICENSE.md'), 'utf8'),
       readFile(join(weworkRoot, 'scripts/prepare-codex-binary.mjs'), 'utf8'),
       readFile(join(weworkRoot, 'third_party/codex/RATATUI-LICENSE.txt'), 'utf8'),
@@ -187,7 +187,7 @@ describe('desktop resource migration', () => {
     expect(builderConfig).toContain("asarUnpack: ['**/*.{node,dylib,so,dll}']")
     expect(builderConfig).toContain("{ from: '../resources/licenses', to: 'licenses' }")
     expect(builderConfig).toContain("{ from: '../../LICENSE', to: 'LICENSE' }")
-    expect(electronWorkspace).toContain("'@trycua/cua-driver@0.52.13':")
+    expect(electronWorkspace).toContain("'@trycua/cua-driver@0.88.0':")
     expect(asarPatch).toContain('app.asar.unpacked')
     expect(cuaLicense).toContain('Copyright (c) 2025 Cua AI, Inc.')
     expect(codexPreparation).toContain("join(repoRoot, 'LICENSES', 'Apache-2.0.txt')")

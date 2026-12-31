@@ -170,7 +170,7 @@ fn claude_continuation_requires_a_safe_session_for_the_current_bot() {
 }
 
 async fn recovery_fixture(task_json: Value) -> MysqlRows {
-    MysqlRows::start_results(move |sql| {
+    MysqlRows::start_results_with_text_updates(move |sql| {
         let status = task_json["status"]["status"].as_str().unwrap_or("PENDING");
         if sql.starts_with("UPDATE ") {
             return (vec![], vec![]);
@@ -182,9 +182,26 @@ async fn recovery_fixture(task_json: Value) -> MysqlRows {
             let row = vec![("id", SqlValue::I64(101))];
             return (row.clone(), vec![row]);
         }
-        let row: Row = if sql.contains("executor_deleted_at") {
+        let row: Row = if sql.starts_with("SELECT tasks.id AS tasks_id \nFROM tasks") {
+            vec![("tasks_id", SqlValue::I64(100))]
+        } else if sql.contains("FROM users") {
+            vec![("users_id", SqlValue::I32(7))]
+        } else if sql.contains("FROM kinds") {
+            vec![
+                ("kinds_id", SqlValue::I64(1)),
+                ("kinds_name", SqlValue::Text("local".into())),
+                (
+                    "kinds_json",
+                    SqlValue::Text(
+                        json!({"spec":{"deviceType":"local","deviceId":"local"}}).to_string(),
+                    ),
+                ),
+            ]
+        } else if sql.contains("executor_deleted_at") {
             let mut row = vec![("unused", SqlValue::Null); 23];
             for (column, value) in [
+                ("id", SqlValue::I64(101)),
+                ("user_id", SqlValue::I32(7)),
                 ("task_id", SqlValue::I64(100)),
                 ("role", SqlValue::Text("ASSISTANT".into())),
                 ("status", SqlValue::Text(status.into())),
@@ -551,32 +568,64 @@ async fn the_recovery_read_is_prepared_against_the_shard_first() {
 }
 
 #[tokio::test]
-async fn detached_device_chat_checks_only_the_assistant_binding() {
-    let fixture = recovery_fixture(json!({})).await;
-    let app = crate::app_test_support::app(fixture.mysql.clone());
-    let mut request = ExecutionRequest {
+async fn detached_device_chat_respects_writer_cancellation_when_replica_lacks_assistant() {
+    use brz_redis::Redis;
+
+    let writer = recovery_fixture(json!({"status":{"status":"CANCELLED"}})).await;
+    let replica = MysqlRows::start_results(|_| (vec![("id", SqlValue::I64(0))], vec![])).await;
+    let mysql = brz_mysql::MysqlService::connect_lazy_read_write_with_options(
+        &writer.url,
+        &replica.url,
+        Default::default(),
+    )
+    .unwrap();
+    let lease = crate::sql_test_support::redis_lease::RedisLease::start().await;
+    let redis = brz_redis::RedisService::single(&lease.address)
+        .await
+        .unwrap();
+    redis
+        .set(
+            crate::device_online_state::online_key(7, "local"),
+            r#"{"socket_id":"test"}"#,
+        )
+        .await
+        .unwrap();
+    let mut app = crate::app_test_support::app(mysql);
+    std::sync::Arc::get_mut(&mut app).unwrap().redis = Some(redis);
+    let request = ExecutionRequest {
         task_id: 100,
         subtask_id: 101,
+        user_id: 7,
+        user: json!({"id":7}),
         bot: json!([{"shell_type": "Codex"}]),
         ..ExecutionRequest::default()
     };
-    super::verify_device_chat_binding(&app.mysql, &app.task_store, &request)
-        .await
-        .unwrap();
-    let queries = fixture.queries();
-    assert_eq!(queries.len(), 1);
-    assert!(queries[0].contains("FROM subtasks"));
-    assert!(!queries[0].contains("subtask_contexts"));
-    request.task_id = 102;
+    let error = super::super::seam::dispatch_chat_turn(
+        app.dispatch_resources(),
+        request,
+        "test",
+        None,
+        Some("local"),
+        7,
+    )
+    .await
+    .expect_err("the cancelled turn cannot be dispatched");
     assert!(
-        super::verify_device_chat_binding(&app.mysql, &app.task_store, &request)
-            .await
-            .is_err()
+        wegent_responses_streaming::streaming_bridge::is_subtask_not_dispatchable(&error),
+        "{error:?} {:?}",
+        writer.queries()
     );
-    assert_eq!(fixture.queries().len(), 2);
-    request.fork_runtime = Some(json!({"workspaceArchive":{"storageKey":"archive"}}));
-    super::verify_device_chat_binding(&app.mysql, &app.task_store, &request)
-        .await
-        .unwrap();
-    assert_eq!(fixture.queries().len(), 2);
+    assert!(!replica.queries().iter().any(|sql| sql.contains("subtasks")));
+    assert!(
+        writer
+            .queries()
+            .iter()
+            .any(|sql| sql.contains("FROM subtasks") && sql.ends_with("FOR UPDATE"))
+    );
+    assert!(
+        !writer
+            .queries()
+            .iter()
+            .any(|sql| sql.starts_with("UPDATE "))
+    );
 }

@@ -1,4 +1,5 @@
 {
+  "backendMode": "cloud-flag",
   "resourceBudget": {
     "mode": "observe",
     "mysqlStatements": {
@@ -19,7 +20,11 @@
   "paths": [
     "wework/e2e/desktop/modules/cloud-attachment-flow.mjs",
     "wework/e2e/desktop/modules/temporary-chat-file-preview.mjs",
-    "wework/e2e/desktop/scenarios/temporary-chat.scenario.mjs"
+    "wework/e2e/desktop/scenarios/temporary-chat.scenario.mjs",
+    "wework/src/components/layout/workbenchPaneSubmissionCommands.ts",
+    "wework/src/features/workbench/useWorkbenchRuntimeMessaging.ts",
+    "wework/src/components/layout/workbenchCloudProjectContextSource.ts",
+    "wework/src/components/layout/workbenchCloudProjectPendingBindings.ts"
   ],
   "ci": {
     "core": {

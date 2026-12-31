@@ -2,7 +2,13 @@ import assert from 'node:assert/strict'
 import { withExecutorMcp } from './connector-mcp-client.mjs'
 
 /** Exercise the real Executor, host bridge, and sandbox over separate MCP calls. */
-export async function verifyComputerUseScriptState({ executorBinary, recordPath, pid, timeoutMs }) {
+export async function verifyComputerUseScriptState({
+  executorBinary,
+  recordPath,
+  target,
+  timeoutMs,
+}) {
+  const { pid, window_id: windowId } = target
   const withMcp = verify =>
     withExecutorMcp(
       {
@@ -33,16 +39,23 @@ export async function verifyComputerUseScriptState({ executorBinary, recordPath,
     const catalog = await request('tools/list')
     const script = catalog.tools.find(tool => tool.name === 'run_script')
     assert.deepEqual(script?.inputSchema.properties.state_mode.enum, ['reuse', 'reset'])
-    const target = await run(
+    // A transient window can share the host PID and precede the workbench in z-order.
+    const discovered = await run(
       request,
       `const result = await cua.listWindows({pid:${pid}});
        const windows = Array.isArray(result) ? result : result.windows;
-       const window = windows.find(candidate => candidate.bounds.height > 100);
+       const window = windows.find(candidate => candidate.pid === ${pid} &&
+         candidate.window_id === ${windowId} && candidate.bounds.height > 100);
+       if (!window) return null;
        state.target = {pid:window.pid, windowId:window.window_id};
-       return {pid:state.target.pid};`,
+       return state.target;`,
       'reset'
     )
-    assert.deepEqual(target, { pid })
+    assert.deepEqual(
+      discovered,
+      { pid, windowId },
+      'The script did not discover the workbench window'
+    )
     assert.equal(
       await run(
         request,

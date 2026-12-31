@@ -98,12 +98,12 @@ export function DesktopCollaborationList({
   children: ReactNode
 }) {
   return (
-    <SidebarScrollArea testIdPrefix="collaboration-projects">
+    <SidebarScrollArea testIdPrefix="collaboration-projects" className="px-1">
       <ScrollAreaViewport
         className="sidebar-worklists-viewport overscroll-contain"
         data-testid="collaboration-projects-scroll"
       >
-        <ScrollAreaContent className="sidebar-directory px-1">
+        <ScrollAreaContent className="sidebar-directory">
           {primary}
           {children}
         </ScrollAreaContent>

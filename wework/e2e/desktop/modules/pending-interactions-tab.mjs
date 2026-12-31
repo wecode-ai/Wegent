@@ -6,7 +6,7 @@ const TAB =
 export async function verifyPendingInteractionsTab(
   control,
   expectedQuestionCount,
-  { openFromMenu = false, requireProjectCountKnown = false, expectedProjectCount } = {}
+  { openFromMenu = false, requireProjectCountKnown = false, expectedProjectCount, timeoutMs } = {}
 ) {
   assert.ok(Number.isInteger(expectedQuestionCount) && expectedQuestionCount >= 0)
   const questions = `${TAB}[data-pending-question-count="${expectedQuestionCount}"]`
@@ -18,7 +18,8 @@ export async function verifyPendingInteractionsTab(
   const counter = '[data-testid="workspace-tab-pending-count-pending-interactions"]'
   const metrics = JSON.parse(
     await control.command('getElementMetrics', `${readyTab}, ${readyTab} ${counter}`, {
-      text: '待处理',
+      text: '待办',
+      timeoutMs,
       value: JSON.stringify({
         includeText: true,
         waitForMatch: true,
@@ -55,7 +56,7 @@ export async function verifyPendingInteractionsTab(
   )
   if (total === null || total === 0) {
     assert.equal(counters.length, 0)
-    assert.equal(tab.text, '待处理')
+    assert.equal(tab.text, '待办')
   } else {
     assert.equal(counters.length, 1)
     const counterMetrics = counters[0]
@@ -85,8 +86,18 @@ export async function verifyPendingInteractionsTab(
   if (openFromMenu) await openInteractionInbox(control)
 }
 
-// Archive checks keep browsing after the last item. The sidebar queue instead
-// returns to the originating conversation when the last item is handled.
+// History checks start a fresh visit after the original workspace has settled.
+export async function reopenClearedInbox(control) {
+  await control.command(
+    'waitFor',
+    TAB + '[aria-selected="false"][data-pending-question-count="0"]',
+    {
+      visible: true,
+      timeoutMs: 10000,
+    }
+  )
+  await openInteractionInbox(control, { showPending: true })
+}
 export async function openInteractionInbox(control, { showPending = false } = {}) {
   await control.command('click', '[data-testid="workspace-tab-add"]')
   await control.command('waitFor', '[data-testid="workspace-tab-add-pending-interactions"]', {

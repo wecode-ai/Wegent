@@ -5,7 +5,11 @@ import { mkdir, readFile, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createDesktopScenario as createCatalogScenario } from './stand-in-model-catalog.scenario.mjs'
 import { openStoryPrimary, STORY_CHAT as CHAT } from '../modules/stand-in-source-story-evidence.mjs'
-import { requestExecutor, writeCodexModelConfig } from '../modules/executor-rpc.mjs'
+import {
+  readCodexModelConfig,
+  requestExecutor,
+  writeCodexModelConfig,
+} from '../modules/executor-rpc.mjs'
 import { until } from '../modules/plugin-regression-fixture.mjs'
 import { waitForDeliveredCloudCatalog } from '../modules/stand-in-catalog-delivery.mjs'
 import { reloadMainWindow } from '../modules/workspace-flows.mjs'
@@ -310,12 +314,9 @@ export function createDesktopScenario(options) {
           model.supported_reasoning_efforts?.includes('high')
       )
       assert.ok(native, 'The isolated custom provider must have a selectable model supporting high')
-      const previousConfig = await rpc('runtime.codex.app_server.request', {
-        method: 'config/read',
-        params: { includeLayers: false, cwd: null },
-      })
-      assert.equal(typeof previousConfig.config.model, 'string')
-      const setCatalogProvider = (provider, model = previousConfig.config.model) =>
+      const { model: previousModel } = await readCodexModelConfig(control, options.uiTimeoutMs)
+      assert.equal(typeof previousModel, 'string')
+      const setCatalogProvider = (provider, model = previousModel) =>
         writeCodexModelConfig(control, { provider, model }, options.uiTimeoutMs)
       const selectedWorkspace = join(options.resultDir, 'assistant-task-workspace')
       await mkdir(selectedWorkspace, { recursive: true })

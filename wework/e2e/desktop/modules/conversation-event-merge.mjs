@@ -1,5 +1,6 @@
 // GitHub protocol integration. Only GitHub responses and model inference are simulated.
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { createMergeProtocol } from './github-merge-protocol.mjs'
 import { findEventFact, PREEXISTING_CHECKS_TOPIC } from './conversation-event-model.mjs'
 import { readConversationEventReceipt, readMergeReceipts } from './conversation-event-receipt.mjs'
@@ -127,6 +128,7 @@ export async function createMergeStory(options, marker) {
         modelResponseTimeoutMs
       )
       assert.equal(current.turns, round + 1)
+      assert.ok(current.previous.operationId)
       assert.equal(current.threadId, current.previous.sessionId)
       if (!conflict) assert.equal(current.threadId, current.next.sessionId)
       const { eventType, payload } = task.deliveries[round]
@@ -241,26 +243,46 @@ export async function createMergeStory(options, marker) {
     assert.equal(rows(first).failure.active, 1)
     assert.equal(first.requests, baseline)
 
+    // A background collection can deliver a one-shot wait as soon as the PR changes.
+    // Refresh the shared source through a lease that survives those deliveries.
+    const lease = { consumerKey: marker, generation: randomUUID(), source }
+    const observe = operation => call(`runtime.connections.observers.${operation}`, lease)
     async function change(expected) {
       const round = first.deliveries.length
+      assert.equal(receipt(first, round - 1).status, 'armed')
       if (expected.review) github.addReview()
       else github.setStatus(expected)
-      await refresh(first)
+      const { observation } = await observe('refresh')
+      assert.equal(observation.id, shared)
+      assert.equal(observation.errorCode, null)
       return delivered(first, round, expected)
     }
-    const changed = { ...initial, checkId: 'check-two' }
-    const next = { ...changed, head: 'b'.repeat(40) }
-    const checkDigest = await change(changed)
-    assert.notEqual(checkDigest, digest)
-    const headDigest = await change(next)
-    assert.notEqual(headDigest, checkDigest)
-    await change({ review: true })
-    await change({ ...next, state: 'PENDING' })
-    assert.equal(await change(next), headDigest)
-    await change({ ...next, state: 'SUCCESS' })
-    assert.equal(await change(next), headDigest)
-    await change({ ...next, conflict: true })
-    return tasks.map(task => task.deliveries.length - 1)
+    let failure
+    try {
+      const started = await observe('start')
+      assert.equal(started.observation.id, shared)
+      const changed = { ...initial, checkId: 'check-two' }
+      const next = { ...changed, head: 'b'.repeat(40) }
+      const checkDigest = await change(changed)
+      assert.notEqual(checkDigest, digest)
+      const headDigest = await change(next)
+      assert.notEqual(headDigest, checkDigest)
+      await change({ review: true })
+      await change({ ...next, state: 'PENDING' })
+      assert.equal(await change(next), headDigest)
+      await change({ ...next, state: 'SUCCESS' })
+      assert.equal(await change(next), headDigest)
+      await change({ ...next, conflict: true })
+      return tasks.map(task => task.deliveries.length - 1)
+    } catch (error) {
+      failure = error
+      throw error
+    } finally {
+      await observe('stop').catch(error => {
+        if (failure) throw new AggregateError([failure, error], 'PR observation and cleanup failed')
+        throw error
+      })
+    }
   }
 
   return { prepareApp: github.prepareApp, cleanup: github.cleanup, respond, verify }

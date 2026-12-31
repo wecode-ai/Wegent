@@ -30,8 +30,16 @@ import {
   handleDismissAllModel,
   verifyDismissAll,
 } from '../modules/human-interaction-dismiss-all.mjs'
-import { verifyPendingPreview, verifyTaskNavigation } from '../modules/workbench-navigation.mjs'
-import { verifyPendingInteractionsTab } from '../modules/pending-interactions-tab.mjs'
+import {
+  readReplyPresentation,
+  selectDesktopView,
+  verifyPendingPreview,
+  verifyTaskNavigation,
+} from '../modules/workbench-navigation.mjs'
+import {
+  reopenClearedInbox,
+  verifyPendingInteractionsTab,
+} from '../modules/pending-interactions-tab.mjs'
 import { writeIssueInteractionIdentities } from '../modules/human-interaction-identity-diagnostics.mjs'
 import { verifyInteractionTime } from '../modules/human-interaction-time.mjs'
 import {
@@ -175,7 +183,7 @@ export function createDesktopScenario({
         })
       }
       await verifyPendingInteractionsTab(control, 0, { openFromMenu: true })
-      await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
+      await selectDesktopView(control, 'task', uiTimeoutMs)
       await createSingleRootLocalProject(control, workspacePath, 'human-interactions')
       await selectE2EModel(control)
       if (checkpoint === 'human-interactions-issue') {
@@ -368,8 +376,9 @@ export function createDesktopScenario({
       )
       await captureScreenshot(control, '03-expanded-quick-reply-draft.png')
       await control.command('click', '[data-testid="interaction-notice-dismiss"]')
+      let previewPresentation
       if (checkpoint === 'human-interactions') {
-        await verifyPendingPreview(control, {
+        previewPresentation = await verifyPendingPreview(control, {
           question: QUESTION,
           context: CONTEXT,
           draft: ANSWER,
@@ -420,6 +429,13 @@ export function createDesktopScenario({
         await control.command('waitFor', `${page} [data-testid="interaction-reply"]`, {
           visible: true,
         })
+        if (previewPresentation) {
+          assert.deepEqual(
+            await readReplyPresentation(control, page, 'interaction-question'),
+            previewPresentation,
+            'Opening a question keeps its text, reply destination and typography'
+          )
+        }
         await captureScreenshot(control, '05-request-processing.png')
       }
       await openPendingContext()
@@ -442,6 +458,17 @@ export function createDesktopScenario({
       const readingOptions = {
         clipToViewport: true,
         ...(issueFixture ? { occluderSelector: `${page} .task-detail-comment-bar` } : {}),
+      }
+      const scrollToIssueDraft = async target => {
+        await waitForElementInsideScroller(
+          control,
+          contextParagraph,
+          readingViewport,
+          'Reopening the Issue must restore the original context before scrolling to the draft',
+          uiTimeoutMs,
+          readingOptions
+        )
+        await control.command('scrollIntoViewAsUser', target)
       }
       await control.command('waitFor', contextParagraph, { text: CONTEXT, visible: true })
       assert.equal(
@@ -620,17 +647,7 @@ export function createDesktopScenario({
         await verifyInteractionTime(control, page, { visible: 'list', expected: questionTime })
         await control.command('click', `${page} [data-testid="interaction-list-item"]`)
         await openPendingContext()
-        if (issueFixture) {
-          await waitForElementInsideScroller(
-            control,
-            contextParagraph,
-            readingViewport,
-            'Reopening the Issue must restore the original context before scrolling to the draft',
-            uiTimeoutMs,
-            readingOptions
-          )
-          await control.command('scrollIntoViewAsUser', input)
-        }
+        if (issueFixture) await scrollToIssueDraft(input)
         await control.command('waitFor', input, { visible: true })
         assert.equal(await control.command('getValue', input), ANSWER)
       } finally {
@@ -644,10 +661,22 @@ export function createDesktopScenario({
       if (issueFixture) {
         // The restored reading position can leave the Issue's in-flow composer below the viewport.
         await control.command('waitFor', `${submit}:not(:disabled)`)
-        await control.command('scrollIntoView', submit)
+        await scrollToIssueDraft(submit)
       }
       await control.command('waitFor', `${submit}:not(:disabled)`, { visible: true })
       assert.equal(await control.command('getValue', input), ANSWER)
+      const waitForOriginalTask = (taskId, message) =>
+        waitForSnapshot(
+          control,
+          value => {
+            const url = new URL(value.location)
+            return (
+              url.pathname.endsWith('/runtime-tasks') && url.searchParams.get('taskId') === taskId
+            )
+          },
+          message,
+          uiTimeoutMs
+        )
       await captureScreenshot(control, '06-draft-survives-reload.png')
       if (issueFixture) {
         const execution = issueDiagnostics.find(
@@ -659,17 +688,9 @@ export function createDesktopScenario({
         await control.command('scrollIntoView', executionAction)
         await control.command('waitFor', `${executionAction}:not(:disabled)`, { visible: true })
         await control.command('click', executionAction)
-        await waitForSnapshot(
-          control,
-          value => {
-            const url = new URL(value.location)
-            return (
-              url.pathname.endsWith('/runtime-tasks') &&
-              url.searchParams.get('taskId') === execution.runtimeAddress.taskId
-            )
-          },
-          'The execution action must navigate to its original task',
-          uiTimeoutMs
+        await waitForOriginalTask(
+          execution.runtimeAddress.taskId,
+          'The execution action must navigate to its original task'
         )
         await control.command('waitFor', `${ORIGINAL} [data-testid="message-assistant"]`, {
           text: CONTEXT,
@@ -695,7 +716,7 @@ export function createDesktopScenario({
         })
         await control.command('click', '[data-testid="wework-notifications-pending"]')
         await control.command('waitFor', `${submit}:not(:disabled)`)
-        await control.command('scrollIntoView', submit)
+        await scrollToIssueDraft(submit)
         await control.command('waitFor', `${submit}:not(:disabled)`, { visible: true })
         assert.equal(await control.command('getValue', input), ANSWER)
         await captureScreenshot(control, '06b-return-to-container-with-draft.png')
@@ -718,6 +739,11 @@ export function createDesktopScenario({
           ANSWER,
           modelResponseTimeoutMs
         )
+        await waitForOriginalTask(
+          canonical.runtime_task_id,
+          'Clearing the inbox must return to the original execution'
+        )
+        await reopenClearedInbox(control)
         await writeIssueInteractionIdentities({
           control,
           canonical,
@@ -856,17 +882,9 @@ export function createDesktopScenario({
         return
       }
       await control.command('click', `${page} [data-testid="interaction-open-original"]`)
-      await waitForSnapshot(
-        control,
-        value => {
-          const url = new URL(value.location)
-          return (
-            url.pathname.endsWith('/runtime-tasks') &&
-            url.searchParams.get('taskId') === originalTaskId
-          )
-        },
-        'The container must navigate to its original task before reading the transcript',
-        uiTimeoutMs
+      await waitForOriginalTask(
+        originalTaskId,
+        'The container must navigate to its original task before reading the transcript'
       )
       await control.command('waitFor', `${ORIGINAL} [data-testid="message-assistant"]`, {
         text: COMPLETION,

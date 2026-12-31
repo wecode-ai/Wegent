@@ -752,6 +752,7 @@ function modelTypeValue(value: unknown): ModelType | null {
 }
 
 function modelSelectionValue(value: unknown): ModelSelectionConfig | null {
+  if (value == null) return null
   const selection = recordValue(value)
   const modelName = stringValue(selection.modelName) ?? stringValue(selection.model_name)
   if (!modelName) return null
@@ -829,7 +830,7 @@ function workspaceLabel(workspacePath: string, label: unknown): string {
   return workspacePath.split('/').filter(Boolean).at(-1) || workspacePath
 }
 
-function localRuntimeProjectWorkspacePath(runtimeProjectKey?: string | null): string | null {
+function archiveWorkspacePathFromKey(runtimeProjectKey?: string | null): string | null {
   const key = runtimeProjectKey?.trim()
   if (!key) return null
   if (key.startsWith('local:')) return key.slice('local:'.length).trim() || null
@@ -840,7 +841,7 @@ function localRuntimeProjectWorkspacePath(runtimeProjectKey?: string | null): st
 function normalizeLocalArchiveProjectRequest(
   data: RuntimeArchiveProjectConversationsRequest
 ): RuntimeArchiveProjectConversationsRequest & { workspacePath?: string } {
-  const workspacePath = localRuntimeProjectWorkspacePath(data.runtimeProjectKey)
+  const workspacePath = archiveWorkspacePathFromKey(data.runtimeProjectKey)
   return workspacePath ? { ...data, workspacePath } : data
 }
 
@@ -867,15 +868,15 @@ function normalizeRuntimeTaskSummary(
   const updatedAt = timestampValue(taskRecord.updatedAt) ?? timestampValue(taskRecord.updated_at)
   const recencyAt = timestampValue(taskRecord.recencyAt) ?? timestampValue(taskRecord.recency_at)
   const gitInfo = taskRecord.gitInfo ?? taskRecord.git_info
-  const runtimeHandle = recordValue(taskRecord.runtimeHandle ?? taskRecord.runtime_handle)
+  const handle = taskRecord.runtimeHandle ?? taskRecord.runtime_handle
+  const runtimeHandle = handle == null ? null : recordValue(handle)
   const modelSelection =
     modelSelectionValue(taskRecord.modelSelection ?? taskRecord.model_selection) ??
-    modelSelectionValue(runtimeHandle.modelSelection ?? runtimeHandle.model_selection)
+    modelSelectionValue(runtimeHandle?.modelSelection ?? runtimeHandle?.model_selection)
   const rawGoalStatus = Object.hasOwn(taskRecord, 'goalStatus')
     ? taskRecord.goalStatus
     : taskRecord.goal_status
   const goalStatus = rawGoalStatus === null ? null : runtimeGoalStatusValue(rawGoalStatus)
-  const hasGoalStatus = rawGoalStatus === null || goalStatus !== undefined
   const goalExecutionStatus = runtimeGoalExecutionStatusValue(
     taskRecord.goalExecutionStatus ?? taskRecord.goal_execution_status
   )
@@ -889,11 +890,8 @@ function normalizeRuntimeTaskSummary(
           rawInteractionStatus === 'awaitingUserReply'
         ? rawInteractionStatus
         : undefined
-  const hasInteractionStatus = rawInteractionStatus === null || interactionStatus !== undefined
   const threadStatus = stringValue(taskRecord.threadStatus ?? taskRecord.thread_status)
   const turnStatus = stringValue(taskRecord.turnStatus ?? taskRecord.turn_status)
-  const continuableValue = taskRecord.continuable
-  const continuable = typeof continuableValue === 'boolean' ? continuableValue : undefined
   const rawProjectPluginIds = taskRecord.projectPluginIds ?? taskRecord.project_plugin_ids
   const projectPluginIds = Array.isArray(rawProjectPluginIds)
     ? rawProjectPluginIds
@@ -902,35 +900,36 @@ function normalizeRuntimeTaskSummary(
         .filter(Boolean)
     : []
 
+  // Keep wire fields on one copy. A missing status and an explicit clear are distinct.
   const normalized = {
     ...taskRecord,
     taskId,
     threadId: stringValue(taskRecord.threadId) ?? stringValue(taskRecord.thread_id) ?? undefined,
-    ...(taskId ? { taskId } : {}),
     workspacePath,
-    title: stringValue(taskRecord.title) ?? taskId ?? String(taskId),
+    title: stringValue(taskRecord.title) ?? taskId,
     runtime: stringValue(taskRecord.runtime) ?? getDefaultRuntimeProvider().id,
-    ...(workspaceKind ? { workspaceKind } : {}),
-    ...(worktreeId ? { worktreeId } : {}),
-    ...(createdAt ? { createdAt } : {}),
-    ...(updatedAt ? { updatedAt } : {}),
-    ...(recencyAt ? { recencyAt } : {}),
-    ...(gitInfo !== undefined ? { gitInfo } : {}),
-    ...(Object.keys(runtimeHandle).length > 0 ? { runtimeHandle } : {}),
-    ...(modelSelection ? { modelSelection } : {}),
-    ...(hasGoalStatus ? { goalStatus } : {}),
-    ...(taskRecord.executionState
-      ? { executionState: taskRecord.executionState as RuntimeTaskSummary['executionState'] }
-      : {}),
-    ...(goalExecutionStatus ? { goalExecutionStatus } : {}),
-    ...(hasInteractionStatus ? { interactionStatus } : {}),
-    ...(threadStatus ? { threadStatus } : {}),
-    ...(turnStatus ? { turnStatus } : {}),
-    ...(continuable !== undefined ? { continuable } : {}),
-    ...(projectPluginIds.length > 0 ? { projectPluginIds } : {}),
+  } as RuntimeTaskSummary
+  if (workspaceKind) normalized.workspaceKind = workspaceKind
+  if (worktreeId) normalized.worktreeId = worktreeId
+  if (createdAt) normalized.createdAt = createdAt
+  if (updatedAt) normalized.updatedAt = updatedAt
+  if (recencyAt) normalized.recencyAt = recencyAt
+  if (gitInfo !== undefined) normalized.gitInfo = gitInfo as RuntimeTaskSummary['gitInfo']
+  if (
+    runtimeHandle &&
+    normalized.runtimeHandle !== runtimeHandle &&
+    Object.keys(runtimeHandle).length > 0
+  ) {
+    normalized.runtimeHandle = runtimeHandle
   }
-
-  return normalized as RuntimeTaskSummary
+  if (modelSelection) normalized.modelSelection = modelSelection
+  if (goalStatus !== undefined) normalized.goalStatus = goalStatus
+  if (goalExecutionStatus) normalized.goalExecutionStatus = goalExecutionStatus
+  if (interactionStatus !== undefined) normalized.interactionStatus = interactionStatus
+  if (threadStatus) normalized.threadStatus = threadStatus
+  if (turnStatus) normalized.turnStatus = turnStatus as RuntimeTaskSummary['turnStatus']
+  if (projectPluginIds.length > 0) normalized.projectPluginIds = projectPluginIds
+  return normalized
 }
 
 function runtimeGoalStatusValue(value: unknown): RuntimeGoalStatus | undefined {
@@ -957,9 +956,11 @@ function normalizeRuntimeTaskSummaries(
   fallbackWorkspacePath: string
 ): RuntimeTaskSummary[] {
   if (!Array.isArray(tasks)) return []
-  const normalizedTasks = tasks
-    .map(task => normalizeRuntimeTaskSummary(task, fallbackWorkspacePath))
-    .filter((task): task is RuntimeTaskSummary => task !== null)
+  const normalizedTasks: RuntimeTaskSummary[] = []
+  for (const task of tasks) {
+    const normalized = normalizeRuntimeTaskSummary(task, fallbackWorkspacePath)
+    if (normalized) normalizedTasks.push(normalized)
+  }
   if (tasks.length > 0 && normalizedTasks.length === 0) {
     console.warn('[Wework] Dropped runtime tasks without taskId', {
       workspacePath: fallbackWorkspacePath,
@@ -985,11 +986,12 @@ function runtimeTaskTitle(data: RuntimeTaskCreateRequest): string {
 function runtimeWorkspacePath(data: RuntimeTaskCreateRequest): string | null {
   const explicitPath = stringValue(data.workspacePath)
   if (explicitPath) return explicitPath
-  const projectPath = localRuntimeProjectWorkspacePath(data.runtimeProjectKey)
-  if (projectPath) return projectPath
   const execution = recordValue(data.execution)
   const workspace = recordValue(execution.workspace)
-  return stringValue(workspace.path)
+  const executionPath = stringValue(workspace.path)
+  if (executionPath || data.workspaceSourceTask) return executionPath
+  // A device project can retain its original path as its key after a root change.
+  return data.runtimeProjectKey ? stringValue(data.runtimeWorkspaceRoots?.[0]) : null
 }
 
 type LocalRuntimeWorkspaceSource = 'local_path' | 'git_worktree'
@@ -1455,6 +1457,30 @@ function normalizeRuntimeProjectKeyForDevice(
     : { ...data, runtimeProjectKey: executorProjectKey }
 }
 
+async function readRuntimeTask(
+  requestWithLocalDevice: RequestWithLocalDevice,
+  address: RuntimeTaskAddress,
+  options?: DshExecutorRequestOptions
+): Promise<RuntimeTaskSummary | null> {
+  // Bound project conversations must keep their project-authorized read path.
+  if (address.projectSession) return null
+  const response = await requestWithLocalDevice<
+    {
+      success: boolean
+      task?: unknown
+      code?: string
+      error?: string
+    },
+    RuntimeTaskAddress
+  >('runtime.tasks.get', address, options)
+  if (!response.success && ['task_not_found', 'task_archived'].includes(response.code ?? ''))
+    return null
+  if (!response.success) throw new Error(response.error || 'Runtime task lookup failed')
+  const task = normalizeRuntimeTaskSummary(response.task, address.workspacePath ?? '')
+  if (!task) throw new Error('Runtime task lookup returned an invalid task')
+  return task
+}
+
 async function resolveLocalRuntimeTaskWorkspace(
   data: RuntimeTaskCreateRequest,
   localDeviceId: string,
@@ -1466,42 +1492,29 @@ async function resolveLocalRuntimeTaskWorkspace(
   if (usesBackendTeamWorkspace(resolvedData) || runtimeWorkspacePath(resolvedData))
     return resolvedData
 
-  const needsRuntimeWork =
-    resolvedData.projectId != null ||
-    resolvedData.deviceWorkspaceId != null ||
-    Boolean(resolvedData.runtimeProjectKey) ||
-    Boolean(resolvedData.workspaceSourceTask)
+  const source = resolvedData.workspaceSourceTask
+  if (source) {
+    if (source.deviceId !== localDeviceId) {
+      throw new Error('Inherited workflow workspace belongs to another device')
+    }
+    const task = await readRuntimeTask(requestWithLocalDevice, source, { priority: 'foreground' })
+    if (!task?.workspacePath || task.taskId !== source.taskId) {
+      throw new Error('Inherited workflow workspace is unavailable')
+    }
+    return { ...resolvedData, workspacePath: task.workspacePath }
+  }
+
+  const hasWorkspaceIds = resolvedData.projectId != null || resolvedData.deviceWorkspaceId != null
+  // The owner resolves a key-only project before Git worktree planning.
+  if (!hasWorkspaceIds && resolvedData.runtimeProjectKey) return resolvedData
   let runtimeWork: RuntimeWorkListResponse | null = null
-  if (needsRuntimeWork) {
-    // Workspace resolution is on the critical path of a user-initiated execution.
+  if (hasWorkspaceIds) {
     const response = await requestWithLocalDevice<unknown, Record<string, never>>(
       'runtime.tasks.list',
       {},
       { priority: 'foreground' }
     )
     runtimeWork = adaptListResponse(response, localDeviceId)
-  }
-
-  if (resolvedData.workspaceSourceTask) {
-    if (resolvedData.workspaceSourceTask.deviceId !== localDeviceId) {
-      throw new Error('Inherited workflow workspace belongs to another device')
-    }
-    const workspaces = [
-      ...(runtimeWork?.projects.flatMap(project => project.deviceWorkspaces) ?? []),
-      ...(runtimeWork?.chats ?? []),
-    ]
-    for (const workspace of workspaces) {
-      const sourceTask = workspace.tasks.find(
-        candidate => candidate.taskId === resolvedData.workspaceSourceTask?.taskId
-      )
-      if (sourceTask) {
-        return {
-          ...resolvedData,
-          workspacePath: sourceTask.workspacePath || workspace.workspacePath,
-        }
-      }
-    }
-    throw new Error('Inherited workflow workspace is unavailable')
   }
 
   const projects = runtimeWork?.projects ?? []
@@ -1750,7 +1763,8 @@ async function createLocalRuntimeTaskPayload(
         projectPlugins: normalizedData.projectPlugins,
         cloudProjectId: normalizedData.cloudProjectId,
         origin: normalizedData.origin,
-        workspaceSource: runtimeWorkspace?.workspaceSource ?? 'local_path',
+        workspaceSource:
+          runtimeWorkspace?.workspaceSource ?? runtimeWorkspaceSource(normalizedData),
         branch: runtimeWorkspace?.branch,
         newSession: true,
         clientUserMessageId: normalizedData.clientUserMessageId,
@@ -2145,8 +2159,9 @@ function adaptRuntimeWorkListResponse(
 
     const workspaceKindFromWorkspace =
       stringValue(workspace.workspaceKind) ?? stringValue(workspace.workspace_kind)
-    const hasChatTask = tasks.some(task => task.workspaceKind === 'chat')
-    const workspaceKind = workspaceKindFromWorkspace ?? (hasChatTask ? 'chat' : 'workspace')
+    const workspaceKind =
+      workspaceKindFromWorkspace ??
+      (tasks.some(task => task.workspaceKind === 'chat') ? 'chat' : 'workspace')
     const worktreeId = stringValue(workspace.worktreeId) ?? stringValue(workspace.worktree_id)
     const label = workspaceLabel(workspacePath, workspace.label)
     const workspaceSource =
@@ -2649,27 +2664,8 @@ export function createRuntimeWorkApiFromIpc(
 
   return {
     prepareRuntimeModel,
-    async getRuntimeTask(
-      address: RuntimeTaskAddress,
-      options?: { signal?: AbortSignal }
-    ): Promise<RuntimeTaskSummary | null> {
-      // Bound project conversations must keep their project-authorized read path.
-      if (address.projectSession) return null
-      const response = await requestWithLocalDevice<
-        {
-          success: boolean
-          task?: unknown
-          code?: string
-          error?: string
-        },
-        RuntimeTaskAddress
-      >('runtime.tasks.get', address, options)
-      if (!response.success && ['task_not_found', 'task_archived'].includes(response.code ?? ''))
-        return null
-      if (!response.success) throw new Error(response.error || 'Runtime task lookup failed')
-      const task = normalizeRuntimeTaskSummary(response.task, address.workspacePath ?? '')
-      if (!task) throw new Error('Runtime task lookup returned an invalid task')
-      return task
+    getRuntimeTask(address: RuntimeTaskAddress, options?: { signal?: AbortSignal }) {
+      return readRuntimeTask(requestWithLocalDevice, address, options)
     },
     async listRuntimeWork(
       requestOptions?: RuntimeWorkListRequestOptions
@@ -2693,7 +2689,8 @@ export function createRuntimeWorkApiFromIpc(
               ? { localIssueUserIds: options.localIssueUserIds }
               : {}),
           },
-          localDeviceId
+          localDeviceId,
+          ...(requestOptions?.signal ? [{ signal: requestOptions.signal }] : [])
         )
         const responseReceivedAt = nowMs()
         if (identity) {
@@ -2733,6 +2730,7 @@ export function createRuntimeWorkApiFromIpc(
         }
         return identity ? qualifyLocalRuntimeWork(runtimeWork, identity) : runtimeWork
       } catch (error) {
+        if (requestOptions?.signal?.aborted && error === requestOptions.signal.reason) throw error
         console.error(`[Wework] ${transportLabel} runtime IPC list failed`, {
           elapsedMs: Math.round(nowMs() - startedAt),
           error,
@@ -3994,9 +3992,9 @@ export function createLocalAppServices(
     }
   }
   const deviceApi: WorkbenchServices['deviceApi'] = {
-    async listDevices() {
+    async listDevices(options) {
       const device = await getLocalRuntimeDevice()
-      if (device.status === 'online') {
+      if (device.status === 'online' && options?.includeWorktreeCapabilities !== false) {
         try {
           const capabilities = await request<RuntimeWorktreeCapabilitiesResponse>(
             'runtime.worktrees.capabilities',
@@ -4999,7 +4997,11 @@ export function createLocalAppServices(
     },
     runtimeWorkApi,
     standInApi: createStandInExecutorApi(
-      (method, payload) => request(method, payload),
+      (method, payload) =>
+        // The open assistant waits for its models; slow background observers must not delay them.
+        method === 'runtime.runner.catalog'
+          ? request(method, payload, undefined, { priority: 'foreground' })
+          : request(method, payload),
       deps.connectionDependencyPlugins,
       {
         enableConnectionPlugin: async (_deviceId, _providerId, packageName) => {

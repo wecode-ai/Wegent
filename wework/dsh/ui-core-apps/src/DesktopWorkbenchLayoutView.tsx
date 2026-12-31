@@ -1,4 +1,6 @@
+import { BackdropHeaderContext } from '@/components/topnav/workspaceTabPortalOwnership'
 import {
+  Activity,
   useCallback,
   useMemo,
   useRef,
@@ -10,6 +12,7 @@ import {
 import { useFocusRequest } from '@wegent/collaboration/dom-events'
 import { navigateTo } from '@/lib/navigation'
 import { cn } from '@/lib/utils'
+import { useSidebarActivity } from '@/components/layout/useSidebarActivity'
 import { DesktopSidebar } from '@/components/layout/DesktopSidebar'
 import { ProjectCreateDialog } from '@/components/projects/ProjectCreateDialog'
 import {
@@ -21,6 +24,7 @@ import { DesktopWorkbenchMain } from '@/components/layout/DesktopWorkbenchMain'
 import { WorkbenchSearchDialog } from '@/components/layout/WorkbenchSearchDialog'
 import { ConnectionsSettingsPage } from '@/components/settings/ConnectionsSettingsPage'
 import { DesktopWindowControls } from '@/components/layout/DesktopWindowControls'
+import { primaryWorkspaceTab } from '@/features/workspace-tabs/workspaceDisplayTabs'
 import { useUnifiedWorkspace } from '@/features/workspace-tabs/useUnifiedWorkspace'
 import {
   CloudTodoWorkspace,
@@ -54,10 +58,8 @@ export function DesktopWorkbenchLayoutView({
   model: ReturnType<typeof useDesktopWorkbenchLayoutModel>
 }) {
   const {
-    setArchivedCleanupError,
     routeActive,
     t,
-    archivedCleanupError,
     onLogout,
     runtimeTaskLifecycle,
     state,
@@ -166,6 +168,15 @@ export function DesktopWorkbenchLayoutView({
   const focused = Boolean(workspaceTabs?.focusedWindow)
   const unified = useUnifiedWorkspace()
   const showSidebar = routeActive && !settingsOpen && !routeWorkItemsOpen && !focused
+  const retainSidebar =
+    unified &&
+    workspaceTabs != null &&
+    ownedWorkspaceTab != null &&
+    primaryWorkspaceTab(workspaceTabs.tabs, 'task')?.id === ownedWorkspaceTab.id &&
+    !settingsOpen &&
+    !routeWorkItemsOpen &&
+    !focused
+  const sidebarMode = useSidebarActivity(showSidebar, retainSidebar)
   const standInSurface = useRef<HTMLDivElement>(null)
   const [focusStandInEntry, setFocusStandInEntry] = useState<number>()
   useFocusRequest(standInSurface, focusStandInEntry, {
@@ -334,7 +345,7 @@ export function DesktopWorkbenchLayoutView({
       onLogout={onLogout}
     />
   )
-  return (
+  const layout = (
     <div className="relative flex h-full overflow-hidden bg-transparent text-text-primary">
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {!routeWorkItemsOpen && <WorkbenchBackground />}
@@ -345,10 +356,12 @@ export function DesktopWorkbenchLayoutView({
             style={{ width: sidebarWidth }}
           />
         )}
-        {showSidebar && (
-          <div className="absolute inset-y-0 left-0 z-popover bg-background shadow-md md:contents">
-            {renderDesktopSidebar({ collapsed: effectiveSidebarCollapsed })}
-          </div>
+        {sidebarMode && (
+          <Activity mode={sidebarMode}>
+            <div className="absolute inset-y-0 left-0 z-popover bg-background shadow-md md:contents">
+              {renderDesktopSidebar({ collapsed: effectiveSidebarCollapsed })}
+            </div>
+          </Activity>
         )}
         {showSidebar && effectiveSidebarCollapsed && (
           <>
@@ -446,7 +459,7 @@ export function DesktopWorkbenchLayoutView({
                   onOpenRuntimeTask={openProjectSpaceRuntimeTask}
                   onMarkRuntimeTaskRead={taskReminders.markRuntimeTaskRead}
                   onArchiveRuntimeTasks={onArchiveChatConversations}
-                  onOpenSettings={options => openSettings(options)}
+                  onOpenSettings={openSettings}
                   onLogout={onLogout}
                   activeProjectRef={
                     ownedWorkspaceTab?.kind === 'board'
@@ -497,7 +510,7 @@ export function DesktopWorkbenchLayoutView({
                   onArchiveRuntimeTasks={onArchiveChatConversations}
                   onCancelRuntimeTask={onCancelRuntimeTask}
                   sendRuntimePaneMessage={sendRuntimePaneMessage}
-                  onOpenSettings={options => openSettings(options)}
+                  onOpenSettings={openSettings}
                   onLogout={onLogout}
                   activeProjectRef={
                     ownedWorkspaceTab?.kind === 'board'
@@ -682,11 +695,6 @@ export function DesktopWorkbenchLayoutView({
         tone={notice?.tone}
         onClear={() => setNotice(null)}
       />
-      <TransientNotice
-        message={archivedCleanupError}
-        tone="error"
-        onClear={() => setArchivedCleanupError(null)}
-      />
       <WorkbenchSearchDialog
         open={searchOpen}
         suspended={!routeActive}
@@ -700,5 +708,14 @@ export function DesktopWorkbenchLayoutView({
         }}
       />
     </div>
+  )
+  const retained = ownedWorkspaceTab != null && ownedWorkspaceTab === workspaceTabs?.backdrop
+  const view = routeWorkItemsOpen ? 'board' : standInOpen ? 'assistant' : 'task'
+  return (
+    <BackdropHeaderContext.Provider
+      value={retained && !settingsOpen && !taskBoardOpen ? view : null}
+    >
+      {layout}
+    </BackdropHeaderContext.Provider>
   )
 }

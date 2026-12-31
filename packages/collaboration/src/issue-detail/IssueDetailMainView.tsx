@@ -1,3 +1,4 @@
+import { formatShortcut } from '@ui-sdk/core'
 import { leaveWorkbench } from '../project-workbench/leave'
 import { Button as ControlButton } from '../markdown/Button'
 import { DialogSurface } from '../controls/DialogSurface'
@@ -6,6 +7,7 @@ import { useDeadlineExpired } from '../clock'
 import { useRef, useState } from 'react'
 import { IssueWorkbenchLinks } from '../project-workbench/IssueWorkbenchLinks'
 import { useDetailViewObservation } from './useDetailViewObservation'
+import { IssueDetailPrompt } from './IssueDetailPrompt'
 import { IssueHeaderContext } from './IssueHeaderContext'
 import { PopoverClose } from '../controls/Popover'
 import {
@@ -298,7 +300,6 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
               )}
             </span>
           </IssueHeaderContext>
-          {workspacePanel && <span className="flex-1" />}
           {item?.cloud_project_id && item.can_view_detail !== false && !item.invited_only && (
             <IssueWorkbenchLinks issueId={item.id} projectId={String(item.cloud_project_id)} />
           )}
@@ -454,6 +455,7 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
           {twoColumn && !workspacePanel ? <IssueDetailExecutionRail model={viewModel} /> : null}
         </div>
 
+        <IssueDetailPrompt model={model} />
         {!twoColumn ? (
           <>
             {isCreate && extensions?.renderCreateOptions ? (
@@ -473,10 +475,13 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
               >
                 <span className="text-xs text-text-secondary">
                   {isCreate && !draftForm
-                    ? t('todo.create_shortcut_hint', 'ESC 关闭 · ⌘↵ 创建{{draft}}', {
+                    ? t('todo.create_shortcut_hint', 'ESC 关闭 · {{shortcut}} 创建{{draft}}', {
+                        shortcut: formatShortcut('mod+Enter'),
                         draft: hasDraftContent ? ` · ${t('todo.draft_saved', '草稿已保存')}` : '',
                       })
-                    : t('todo.save_shortcut_hint', 'ESC 关闭 · ⌘↵ 保存')}
+                    : t('todo.save_shortcut_hint', 'ESC 关闭 · {{shortcut}} 保存', {
+                        shortcut: formatShortcut('mod+Enter'),
+                      })}
                 </span>
                 <span className="flex-1" />
                 {draftForm?.cancelTestId ? (

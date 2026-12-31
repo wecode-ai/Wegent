@@ -48,6 +48,10 @@ Open **Collaboration** on the desktop. Select **My work** in the sidebar. Choose
 
 **Projects** lists local and cloud projects. Select **Browse workflows** in the header to preview and reuse team roles. From an open project, select **Projects** next to its name to return to the list. Open **Agents** to find or manage an agent, delegate work or view **Execution devices**.
 
+In **Collaboration**, workspaces start under **Collaboration groups**. Click **+** beside that heading to create a personal group at the same level. Open **… → Move to group** on a workspace and select a destination or **Create group and move here**. The workspace moves with its projects. You can undo the move. Use **…** beside a custom heading to rename or delete it. Deletion returns its workspaces to **Collaboration groups**.
+
+Click the gear beside a heading or choose **… → Manage groups** on a workspace to reorder peers, pin them or uncheck them to hide them. The default group remains available. **Reset layout** returns all workspaces to the default group and clears manual order, group pins and hiding. It keeps custom groups and project pins. Click a heading or workspace arrow to collapse it independently. Layout changes are saved automatically for your account on this device. They do not change team membership, permissions or project ownership.
+
 Open **… → Pin project** on a project row to move it to **Favorite projects** near the top of the sidebar. Choose **Unpin project** in the same menu to return it to its original group. You can pin local and cloud projects. Pins are saved for the current account on this device.
 
 Under **Collaboration groups**, select **Personal group → … → New project**. New collaboration projects are stored in the cloud. If prompted, sign in and select **New project** again. **Personal group → … → Group settings** opens the corresponding personal group for your account. Project storage and the device that runs tasks are independent choices.
@@ -752,7 +756,7 @@ Opening a conversation does not enable background project coordination. For work
 
 Creating one Issue in a personal conversation links it to the current task by default and keeps earlier Issue links. Say “Create it without linking this task” to opt out. Batch creation does not select an Issue automatically.
 
-Say “Link this task to DEV-42” to add an existing Issue. Select the title above the composer to open the current Issue. Say “Unlink this task from DEV-42” to remove only that link. The Issue and the task remain available.
+Say “Link this task to DEV-42” to add an existing Issue. Select the title above the composer to open the current Issue. If you then link DEV-43, say “Unlink this task from DEV-43” to remove only that link. The task and both Issues remain available. The conversation does not switch back to DEV-42 automatically. To select it, say “Link this task to DEV-42” again.
 
 In Issue details, expand **My tasks** and select **Link existing task**, search by title or ID, and select an existing task from your current task list. Saving the link adds it to the linked task list without starting it or changing the Issue status. A personal task can link to multiple Issues. Open the original conversation from **My tasks** on any of them. Read-only Issues hide this action. A failed link keeps the picker open for retry.
 

@@ -1,4 +1,5 @@
 import type { RuntimeTaskAddress } from '@/types/api'
+import { hasPendingIssueInput } from '@wegent/collaboration'
 import { useMemo } from 'react'
 import type { RuntimeInteractionsValue } from './RuntimeInteractionsContext'
 import {
@@ -8,7 +9,11 @@ import {
   type RuntimeInteraction,
 } from './runtimeInteractions'
 import { weworkIssueScheme } from './scheme'
-import { projectDismissalId, projectItemId } from './usePendingProjectIssues'
+import {
+  projectDismissalId,
+  projectItemId,
+  type PendingProjectIssueWithAge,
+} from './usePendingProjectIssues'
 
 export interface PendingWorkRow {
   id: string
@@ -20,7 +25,8 @@ export interface PendingWorkRow {
   originalUrl?: string
   sourceMessageIds?: string[]
   waitingSince?: string | null
-  projectItem?: boolean
+  projectAction?: 'reply' | 'review' | 'handle'
+  followUp?: PendingProjectIssueWithAge['followUp']
   dismissalId?: string
   dismissed?: boolean
   issueClosure?: RuntimeInteraction['issueClosure']
@@ -126,7 +132,12 @@ export function usePendingWorkRows(interactions: RuntimeInteractionsValue | null
         question: item.title,
         originalUrl: weworkIssueScheme(String(item.cloud_project_id), item.id, store),
         waitingSince,
-        projectItem: true,
+        followUp: project.followUp,
+        projectAction: hasPendingIssueInput(item)
+          ? 'reply'
+          : item.status === 'in_review'
+            ? 'review'
+            : 'handle',
       })
     }
     return groupWorkRows(rows, issues)

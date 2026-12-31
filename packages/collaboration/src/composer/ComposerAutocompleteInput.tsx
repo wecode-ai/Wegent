@@ -19,7 +19,7 @@ import type {
 } from './composerAutocompleteInputTypes'
 import type { ComposerMentionCandidate as Candidate } from './composerMentionCandidates'
 import { matchesMentionQuery } from './composerMentionCandidates'
-import { createComposerMentionRows } from './composerMentionRows'
+import { createComposerMentionRows, indexMentionRows, mentionRowKey } from './composerMentionRows'
 import { executionMentionOptions } from './composerExecutionMentions'
 import {
   createComposerActionCommands,
@@ -69,6 +69,7 @@ import {
 import { selectComposerMentionRow } from './selectComposerMentionRow'
 import { useScrollRequest } from '../dom-events'
 const EMPTY_EVENTS = {}
+const EMPTY_OPTIONS: never[] = []
 const noAppLogo = () => ({ url: null, contrastPad: false, source: 'none' })
 const defaultAppIcon = (command: SlashCommand) => (
   <ComposerPluginIcon
@@ -112,12 +113,12 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
   onOpenSkillFile,
   workspaceTarget,
   workspaceFileApi,
-  cloudMentionCandidates = [],
+  cloudMentionSource,
   getConversationMentionCandidates,
   getExecutionMentionCatalog,
-  externalMentionCandidates = [],
+  externalMentionCandidates = EMPTY_OPTIONS,
   mentionScope = 'all',
-  cloudProjectCandidates = [],
+  cloudProjectCandidates = EMPTY_OPTIONS,
   cloudSpaceEnabled = false,
   onSelectCloudProject,
   onSelectExternalMention,
@@ -129,6 +130,8 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
   selectedModelOptions = {},
   planModeActive = false,
   onSetPlanMode,
+  swarmModeActive = false,
+  onSetSwarmMode,
   onSetGoal,
   onSelectPersistentModel,
   onDraw,
@@ -152,7 +155,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
   onOpenMentionPlugin,
   onOpenMentionReference,
   onPickWorkspacePaths,
-  contributedMentionCandidates = [],
+  contributedMentionCandidates = EMPTY_OPTIONS,
   contributedSlashCommands = [],
   autocompleteState: hostAutocompleteState,
   onExecuteCommand,
@@ -172,7 +175,6 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
   const hasDraft = Boolean(menuState.editorValue.trim())
   const {
     activeMenu,
-    selectedIndex,
     modelMenu,
     modelQuery,
     modelSelectedIndex,
@@ -230,39 +232,65 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
       (active?.kind === 'skill' && Boolean(onListLocalSkills || onListLocalApps))
     )
   }, [autocompleteState, onListLocalSkills, onListLocalApps])
-  const { skills, apps, loading, loadError, appsLoading, appsLoadError, loadLocalMentions } =
-    useComposerCatalog({
-      onListLocalSkills,
-      onListLocalApps,
-      appsStore: hostAppsStore ?? ownAppsStore,
-      events: catalogEvents,
-      isMenuOpen: isCatalogMenuOpen,
-    })
+  const {
+    skills,
+    apps,
+    loading,
+    loadError,
+    appsLoading,
+    appsLoadError,
+    loadLocalMentions,
+    retryLocalMentions,
+  } = useComposerCatalog({
+    onListLocalSkills,
+    onListLocalApps,
+    appsStore: hostAppsStore ?? ownAppsStore,
+    events: catalogEvents,
+    isMenuOpen: isCatalogMenuOpen,
+  })
   const canPickNativeWorkspacePaths = Boolean(onPickWorkspacePaths && onPasteFiles)
 
-  const showConversationMentions = activeMenu?.kind === 'mention' && mentionScope === 'all'
-  const conversationMentionCandidates = useMemo(
-    () => (showConversationMentions ? getConversationMentionCandidates?.() : undefined),
-    [getConversationMentionCandidates, showConversationMentions]
+  // The `@项目空间:keyword` scope syntax drills straight into the cloud project
+  // list without clicking the menu entry, matching the other mention flows.
+  const cloudProjectScopeLabels = useMemo(
+    () => [
+      t('workbench.mention_cloud_project_space', '项目空间'),
+      '项目空间',
+      'project space',
+      'project-space',
+    ],
+    [t]
   )
-  const { appCandidates, skillCandidates, mentionCandidates, filteredMentionCandidates } =
-    useComposerMentionCandidates(
-      apps,
-      skills,
-      !executionMentionScope && (activeMenu?.kind === 'skill' || activeMenu?.kind === 'mention')
-        ? activeMenu.trigger.query
-        : '',
-      cloudMentionCandidates,
-      conversationMentionCandidates,
-      t,
-      compareApps
-    )
-  const filteredSkillCandidates = useMemo(
-    () =>
-      filteredMentionCandidates.filter(
-        candidate => candidate.kind === 'skill' || candidate.kind === 'app'
-      ),
-    [filteredMentionCandidates]
+  const cloudProjectScopeKeyword =
+    activeMenu?.kind === 'mention'
+      ? parseCloudProjectScopeQuery(activeMenu.trigger.query, cloudProjectScopeLabels)
+      : null
+  const cloudProjectScopeActive = cloudSpaceEnabled && cloudProjectScopeKeyword !== null
+  const showReferences = activeMenu?.kind === 'mention' && mentionScope === 'all'
+  const searchReferences =
+    showReferences && !executionMentionScope && !cloudProjectsOpen && !cloudProjectScopeActive
+  const conversationMentionCandidates = useMemo(
+    () => (showReferences ? getConversationMentionCandidates?.() : undefined),
+    [getConversationMentionCandidates, showReferences]
+  )
+  const {
+    appCandidates,
+    skillCandidates,
+    conversations,
+    cloudRows,
+    filteredSkillCandidates,
+    cloudLoading,
+    cloudFailed,
+  } = useComposerMentionCandidates(
+    apps,
+    skills,
+    !executionMentionScope && (activeMenu?.kind === 'skill' || activeMenu?.kind === 'mention')
+      ? activeMenu.trigger.query
+      : '',
+    searchReferences ? cloudMentionSource : undefined,
+    conversationMentionCandidates,
+    t,
+    compareApps
   )
 
   const filteredExternalMentionCandidates = useMemo(() => {
@@ -287,27 +315,11 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
   }, [activeMenu, externalMentionCandidates, mentionScope])
 
   const workspaceSearch = useWorkspaceMentionSearch(
-    activeMenu?.kind === 'mention' && !executionMentionScope ? activeMenu.trigger.query : '',
+    searchReferences ? activeMenu.trigger.query : '',
     workspaceTarget,
     workspaceFileApi
   )
 
-  // The `@项目空间:keyword` scope syntax drills straight into the cloud project
-  // list without clicking the menu entry, matching the other mention flows.
-  const cloudProjectScopeLabels = useMemo(
-    () => [
-      t('workbench.mention_cloud_project_space', '项目空间'),
-      '项目空间',
-      'project space',
-      'project-space',
-    ],
-    [t]
-  )
-  const cloudProjectScopeKeyword =
-    activeMenu?.kind === 'mention'
-      ? parseCloudProjectScopeQuery(activeMenu.trigger.query, cloudProjectScopeLabels)
-      : null
-  const cloudProjectScopeActive = cloudSpaceEnabled && cloudProjectScopeKeyword !== null
   const filteredCloudProjectCandidates = useMemo(
     () =>
       cloudProjectScopeActive
@@ -366,6 +378,8 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
         translate,
         planModeActive,
         onSetPlanMode,
+        swarmModeActive,
+        onSetSwarmMode,
         onSetGoal,
         onEnablePersistent: enablePersistent,
         onOpenModels: canOpenSlashModelMenu ? openSlashModelMenu : undefined,
@@ -383,6 +397,8 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
     t,
     planModeActive,
     onSetPlanMode,
+    swarmModeActive,
+    onSetSwarmMode,
     onSetGoal,
     enablePersistent,
     canOpenSlashModelMenu,
@@ -430,23 +446,23 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
       t,
     ]
   )
-  const mentionMenuRows = useMemo<MentionMenuRow[]>(() => {
-    if (executionMentionScope) return executionRows
+  // Late cloud responses only change the groups between the two local sections.
+  const [leadingRows, trailingRows] = useMemo<[MentionMenuRow[], MentionMenuRow[]?]>(() => {
+    if (executionMentionScope) return [executionRows]
     if (mentionScope === 'external') {
-      return filteredExternalMentionCandidates.map(candidate => ({
-        kind: 'external' as const,
-        candidate,
-      }))
+      return [
+        filteredExternalMentionCandidates.map(candidate => ({
+          kind: 'external' as const,
+          candidate,
+        })),
+      ]
     }
-    const rows = createComposerMentionRows<
-      ComposerMentionCandidate,
-      ComposerExternalMentionCandidate
-    >({
+    return createComposerMentionRows<ComposerMentionCandidate, ComposerExternalMentionCandidate>({
       open: showSkillMenu,
       mode: activeMenu?.kind,
       query: activeMenu?.trigger.query ?? '',
       skillCandidates: filteredSkillCandidates,
-      candidates: filteredMentionCandidates,
+      conversations,
       contributedCandidates: contributedMentionCandidates,
       externalCandidates: filteredExternalMentionCandidates,
       cloudProjectsOpen,
@@ -460,9 +476,6 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
       planModeActive,
       workspaceMatches: workspaceSearch.matches,
     })
-    return activeMenu?.trigger.query.trim()
-      ? [...rows, ...executionRows]
-      : [...executionRows, ...rows]
   }, [
     mentionScope,
     activeMenu,
@@ -475,7 +488,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
     contributedMentionCandidates,
     filteredCloudProjectCandidates,
     filteredExternalMentionCandidates,
-    filteredMentionCandidates,
+    conversations,
     filteredSkillCandidates,
     onSetGoal,
     onSetPlanMode,
@@ -484,15 +497,37 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
     showSkillMenu,
     workspaceSearch.matches,
   ])
+  const mentionMenuRows = useMemo(() => {
+    if (executionMentionScope || mentionScope === 'external') return indexMentionRows([leadingRows])
+    return indexMentionRows(
+      trailingRows
+        ? [leadingRows, ...cloudRows, trailingRows, executionRows]
+        : [executionRows, leadingRows]
+    )
+  }, [cloudRows, executionMentionScope, executionRows, leadingRows, mentionScope, trailingRows])
   const activeOptionCount = showSkillMenu
     ? mentionMenuRows.length
     : showSlashMenu
       ? filteredSlashCommands.length
       : 0
-  const highlightedIndex = Math.min(selectedIndex, Math.max(activeOptionCount - 1, 0))
-  const hasMentionCandidates = mentionCandidates.length > 0
-  const hasMentionLoadError = !hasMentionCandidates && (loadError || appsLoadError)
-  const isMentionLoading = !hasMentionCandidates && (loading || appsLoading)
+  const scope = cloudMentionSource?.scope
+  const readHighlight = useCallback(() => {
+    const { selectedIndex, selectedKey, selectedScope } = autocompleteState.getSnapshot()
+    if (showSkillMenu && selectedKey)
+      return selectedScope === scope ? (mentionMenuRows.position(selectedKey) ?? 0) : 0
+    return Math.min(selectedIndex, Math.max(activeOptionCount - 1, 0))
+  }, [activeOptionCount, autocompleteState, mentionMenuRows, scope, showSkillMenu])
+  const highlight = useCallback(
+    (index: number) => {
+      const row = showSkillMenu ? mentionMenuRows.at(index) : undefined
+      setSelectedIndex(index, row && mentionRowKey(row), scope)
+    },
+    [mentionMenuRows, scope, setSelectedIndex, showSkillMenu]
+  )
+  const highlightedIndex = readHighlight()
+  const showCatalog = searchReferences || activeMenu?.kind === 'skill'
+  const hasMentionLoadError = showCatalog && (loadError || appsLoadError)
+  const isMentionLoading = showCatalog && (loading || appsLoading)
   const hasMentionSlashCommands = skillCandidates.length + appCandidates.length > 0
   const hasSlashMentionLoadError =
     !hasMentionSlashCommands && ((Boolean(onListLocalSkills) && loadError) || appsLoadError)
@@ -544,15 +579,10 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
   const moveHighlightedIndex = useCallback(
     (delta: number) => {
       if (activeOptionCount <= 0) return false
-      setSelectedIndex(currentIndex =>
-        Math.max(
-          0,
-          Math.min(Math.min(currentIndex, activeOptionCount - 1) + delta, activeOptionCount - 1)
-        )
-      )
+      highlight(Math.max(0, Math.min(readHighlight() + delta, activeOptionCount - 1)))
       return true
     },
-    [activeOptionCount, setSelectedIndex]
+    [activeOptionCount, highlight, readHighlight]
   )
 
   const updateAutocompleteTrigger = useCallback(
@@ -791,7 +821,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
                 view: action.view,
                 previous: scope,
                 previousQuery: trigger.query,
-                previousIndex: current.selectedIndex,
+                previousIndex: readHighlight(),
                 page: 0,
               },
           current.executionCatalog ?? getExecutionMentionCatalog?.()
@@ -828,6 +858,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
       cloudSpaceDirectReference,
       commitEditorValue,
       getExecutionMentionCatalog,
+      readHighlight,
       onSelectCloudProject,
       onSelectExternalMention,
       onSetGoal,
@@ -845,7 +876,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
   )
   const dismissMentionMenu = useCallback(
     (back: boolean) => {
-      const first = mentionMenuRows[0]
+      const first = mentionMenuRows.at(0)
       if (
         back &&
         autocompleteState.getSnapshot().executionMentionScope &&
@@ -860,16 +891,13 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
   )
 
   const selectHighlightedMention = useCallback(() => {
-    const row =
-      mentionMenuRows[
-        Math.min(autocompleteState.getSnapshot().selectedIndex, Math.max(activeOptionCount - 1, 0))
-      ]
+    const row = mentionMenuRows.at(readHighlight())
     return row ? selectMentionMenuRow(row) : false
-  }, [mentionMenuRows, selectMentionMenuRow, activeOptionCount, autocompleteState])
+  }, [mentionMenuRows, selectMentionMenuRow, readHighlight])
 
   const handleMentionRowClick = useCallback(
     (index: number) => {
-      const row = mentionMenuRows[index]
+      const row = mentionMenuRows.at(index)
       if (!row) return
       setSelectedIndex(index)
       selectMentionMenuRow(row, activeMenu?.trigger)
@@ -969,10 +997,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
       debugDetails: () => ({
         showSkillMenu: showSkillMenu,
         showSlashMenu: showSlashMenu,
-        highlightedIndex: Math.min(
-          autocompleteState.getSnapshot().selectedIndex,
-          Math.max(activeOptionCount - 1, 0)
-        ),
+        highlightedIndex: readHighlight(),
         activeOptionCount: activeOptionCount,
       }),
     },
@@ -1119,14 +1144,15 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
                   row => row.kind === 'execution' && ['back', 'use-device'].includes(row.option.id)
                 )
               }
-              loading={isMentionLoading || workspaceSearch.loading}
-              error={hasMentionLoadError || workspaceSearch.error}
+              loading={isMentionLoading || workspaceSearch.loading || cloudLoading}
+              error={hasMentionLoadError || workspaceSearch.error || cloudFailed}
               canBrowseFiles={canPickNativeWorkspacePaths}
               onRetry={() => {
-                workspaceSearch.retry()
-                loadLocalMentions({ force: true })
+                if (cloudFailed) cloudMentionSource?.retryFailed()
+                if (workspaceSearch.error) workspaceSearch.retry()
+                if (hasMentionLoadError) retryLocalMentions()
               }}
-              onHighlight={setSelectedIndex}
+              onHighlight={highlight}
               onSelect={handleMentionRowClick}
             />
           )}
@@ -1147,7 +1173,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
                 skillRetryLabel={t('workbench.retry_local_skills')}
                 onSelectCommand={command => selectSlashCommand(command, activeMenu?.trigger)}
                 onHighlightCommand={setSelectedIndex}
-                onRetrySkills={() => loadLocalMentions({ force: true })}
+                onRetrySkills={retryLocalMentions}
               />
             </div>
           )}

@@ -61,6 +61,38 @@ function setup() {
 }
 afterEach(() => vi.unstubAllGlobals())
 describe('mobile collaboration transport and ownership', () => {
+  it.each(['local', 'backend'] as const)(
+    'reuses the %s project list until that source disconnects',
+    async store => {
+      const load = vi.fn(async () => (store === 'local' ? [] : { items: [] }))
+      const service = createCollaboration(
+        { get: load } as unknown as Parameters<typeof createCollaboration>[0],
+        { request: load } as unknown as Parameters<typeof createCollaboration>[1],
+        7,
+        'me'
+      )
+      async function open() {
+        const catalog = store === 'local' ? service.localProjects : service.cloudProjects
+        const done = Promise.withResolvers<void>()
+        const check = () => {
+          if (catalog.getSnapshot().settled) done.resolve()
+        }
+        const stop = catalog.subscribe(check)
+        check()
+        await done.promise
+        expect(catalog.getSnapshot().status).toBe('ready')
+        stop()
+      }
+      await open()
+      service.invalidateProjects(store === 'local' ? 'backend' : 'local')
+      await open()
+      expect(load).toHaveBeenCalledOnce()
+      service.invalidateProjects(store)
+      await open()
+      expect(load).toHaveBeenCalledTimes(2)
+    }
+  )
+
   it('respects discussion-only receipts and invitation scope and resolves explicit project agents on demand', async () => {
     const { api, service, fetcher } = setup()
     const executeTaskComment = vi.fn().mockResolvedValue([])
@@ -269,7 +301,7 @@ describe('mobile collaboration transport and ownership', () => {
     const { service, api, fetcher } = setup()
     expect(fetcher).not.toHaveBeenCalled()
     fetcher.mockResolvedValueOnce(Response.json({ items: [issue], next_cursor: 'next' }))
-    const result = await service.sources[0].myWork!.page!({
+    const result = await service.backendSources[0].myWork!.page!({
       scope: 'assigned',
       includeCompleted: false,
       limit: 30,
@@ -392,7 +424,8 @@ describe('mobile collaboration transport and ownership', () => {
       0,
       ''
     )
-    const page = await service.sources[0].myWork!.page!({
+    expect(service.backendSources).toEqual([])
+    const page = await service.phoneSources[0].myWork!.page!({
       scope: 'assigned',
       viewerIds: [0],
       limit: 30,

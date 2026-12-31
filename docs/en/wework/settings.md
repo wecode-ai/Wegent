@@ -8,7 +8,7 @@ Open **bottom-left account menu → Settings**, then select a page from the grou
 
 Settings cover language and startup behavior, the top-level tab activated when the main workspace opens, appearance, local Codex and compatible models, cloud models configured in Wegent and synchronized to Wework, proxies, local coding harnesses, context and default principles for the personal supervisor, quick phrases, keybindings, worktrees, browser data, and archived conversations.
 
-The startup choice in Fixed tabs applies only when the main workspace starts at its home route. After opening an explicit address or restoring the pending interactions page, choosing **New task** opens the task composer without reapplying that startup preference.
+**Open on startup** applies only when the main workspace starts at its home route. After opening an explicit address or restoring the pending interactions page, choosing **New task** opens the task composer without reapplying that startup preference.
 
 The context indicator beside the task composer shows the current model's context usage. The ratio
 is measured against the context available to the input, which is the model's maximum context minus
@@ -108,7 +108,8 @@ The workbench remains open when the settings file is damaged or unreadable, and 
 | Interface language                         | Select system language, Chinese or English                                                                   | Changes this device's UI, not task content                                                                                                          |
 | Message send shortcut                      | Select Enter or Command/Ctrl+Enter                                                                           | Check the option's newline behavior; composition input should not submit prematurely                                                                |
 | Follow-up behavior                         | Select queue or guide                                                                                        | Queue waits for the current turn; guide sends instructions to it. See [Task controls](./tasks.md#task-controls)                                     |
-| Fixed tabs                                 | Select **+ Add fixed tab** to add Tasks, Collaboration, Wegent or a local workbench. Reorder tabs, choose a startup item or remove a fixed tab | Explicit page links override startup; this replaces the older Default page dropdown                                                                 |
+| Open on startup | Choose Tasks, Collaboration, Wegent, pending interactions or an extra pinned tab in the main window | Saves automatically for the next launch. Direct links take precedence |
+| Fixed tabs | Choose **+ Add fixed tab** to add a local workbench or right-click an extra tab and choose **Pin tab** | Use the arrows to reorder or × to unpin. Unpinned tabs do not reopen on restart |
 | Show main window after launch              | Toggle whether startup displays the main window                                                              | Separate from closing the window to the background                                                                                                  |
 | Experimental features                      | Enable, then look for experiment-marked entries                                                              | Does not authorize external accounts or remove OS restrictions                                                                                      |
 | Import work from other AI apps             | Open import, select a supported source and content, then confirm                                             | Sign in to Codex in model settings                                                                                           |
@@ -563,6 +564,8 @@ To record Git changes, import `executor/examples/hooks/turn-diff-logger`. Logs d
 
 The script owns all Git capture. Its initial snapshot is an internal comparison baseline and never produces a full repository log. Asynchronous snapshot boundaries can miss early writes or combine adjacent turns. Child agents and Shell writes in the same workspace are included. Non-Git directories produce no capture logs.
 
+<a id="computer-use-controls"></a>
+
 ## Appshots and computer use
 
 <!-- ui-source: dsh/ui-core-settings/src/AppshotsSettingsPage.tsx -->
@@ -574,11 +577,40 @@ The script owns all Git capture. Its initial snapshot is an internal comparison 
 | Appshots → Screen recording access / Accessibility access     | Inspect status, open OS settings, grant access and return                           | Users complete OS authorization; accessibility reads window information |
 | Appshots → Appshot destination                                | Inspect the automatic destination: the current Wework composer                      | A status display, not an arbitrary folder picker                        |
 | Appshots → Play sound                                         | Toggle the successful-capture sound                                                 | Disabled while unsupported, loading or saving                           |
-| Settings → Integrations → Computer use → Enable computer use  | Enable and prepare the OS permissions requested by the page                         | Support depends on the platform status shown                            |
-| Computer use → Accessibility access / Screen recording access | Open the matching OS settings, authorize and return                                 | Changing chat permission mode cannot replace OS authorization           |
-| Computer use → Action approval                                | Read the confirmation policy for write operations                                   | A policy display, not a bypass switch                                   |
+| Settings → Integrations → Computer use → Enable computer use | Allow local Codex conversations to control desktop apps | Mac requires macOS 13 or later |
+| Computer use → Action approval | See which actions need your approval | Ordinary clicks and typing follow the Codex task’s review settings. On Mac and Windows, you also confirm each detected sensitive action |
+| Computer use → Allowed apps → Revoke | Remove an Always allow grant. WeWork asks again on next access | Mac and Windows. Revoking access stops the current action. Completed changes remain in place |
+| Computer use → Background only | Enabled by default. Input stops if the window cannot accept it in the background | Turn off between actions to allow explicit foreground requests. Write approval still applies |
+| Computer use → Picture-in-picture preview | A floating preview follows the target window. Drag the header to move it or collapse it to stop capturing | Enabled by default. Only status is shown if isolated pixels are unavailable. Restarting or re-enabling computer use resets both switches to on |
+| Computer use → Set up permissions | Click Allow to open the corresponding macOS pane and guide. Use Copy Path in the setup dialog to copy the app path using the keyboard | Mac only. You can also click Request permissions in the Permission guide. To review an existing grant, use Open System Settings |
+| Computer use → Window capture → Test preview | Check foreground and background capture of the current WeWork window | Mac only. Enable preview, grant both permissions and wait until computer use is idle. macOS may ask for separate direct capture consent |
+| Computer use → Windows capabilities → Run check | Check the driver’s reported background input modes and capture the current WeWork window | Windows only. Enable preview and wait until computer use is idle. Both platforms discard test images without saving them or sending them to the model |
+| Main window or picture-in-picture → Take over | Pause desktop control for all local conversations and wait for the current action to settle | Choose Resume computer use in the main window or Computer use settings. Check for effects of dispatched actions. Resuming never retries them |
 
-After enabling computer use and granting OS permissions, continue the original conversation. Computer tools load when a conversation starts or resumes, without waiting for other tasks to finish or restarting the shared Codex process. Disabling the feature stops the bridge and revokes access immediately; after re-enabling, existing computer tools use the new bridge authorization on their next call. An active turn does not acquire new tools midway through execution.
+### Mac system permissions
+
+1. Enable computer use. If access is missing, click **Set up permissions**, check the app name, and click **Allow** beside the permission you want to set up. To use the macOS prompts, choose **Request permissions** in the **Permission guide**.
+2. If access is already granted, click **Done** to close the guide. No need to add the app again. Development builds may appear as Electron. If you have several copies, click **Show in Finder** in the guide to identify the running copy.
+3. On macOS 27.3 and later, open **System & App Protection Override** and click ⓘ next to the app to change which apps it can control. To add it, click **+** below the list and select the running copy under **Recently Requested**. If it's missing, click **+ → Choose App…**. On macOS 13 through 26, turn on the switch in **Accessibility**. On 27.0 through 27.2, follow the **Device Control and Data Access** prompt.
+4. Enable **Screen recording access** for the same copy of WeWork. Reopen the app if prompted. WeWork checks permissions when you return. Click **Test preview**. If only foreground capture succeeds, check Screen Recording for this copy of the app and look for a separate macOS direct capture prompt.
+
+**Can't find the running app?** Click **+** below the list and authenticate in macOS if prompted. When the file picker opens, drag the app from step 3 into the file list and click **Add**. If the drop fails, click the **Copy Path** icon beside the app. In the file picker, press ⇧⌘G, paste the app path with ⌘V, press Return and confirm. Use the back arrow to return to WeWork.
+
+### Windows capabilities
+
+1. Enable computer use, keep the main WeWork window in front and click **Run check**. The check captures only this window and checks whether the driver lists background clicks, typing and key presses. It sends no input. Individual apps, especially elevated or protected windows, may still reject background actions.
+2. To use the foreground, wait until the current action finishes, turn off **Background only** and click **Allow foreground control**. WeWork may switch windows, move the pointer or use your keyboard. Keep the target window visible on the current desktop and avoid using the mouse and keyboard during actions. **Cancel** keeps background-only mode on.
+
+### App access on Mac and Windows
+
+1. Enable computer use and grant any required system permissions. Continue the original conversation. Computer tools load when a conversation starts or resumes. An active turn does not acquire new tools midway through execution.
+2. The first time a task uses an app, return to the main WeWork window. Check the app name, path and action on the card at the top center. Choose **Cancel** to stop, **Allow once** for this tool call or **Always allow** to let future local tasks use the same copy of the app. Listing apps or windows requires no individual grants. Scripts and batches require separate access for each app.
+3. Click **Revoke** under **Settings → Integrations → Computer use → Allowed apps** to require approval on the next access. Moving or updating an app also triggers a new prompt if its identity changes. Disabling computer use immediately stops the bridge and keeps saved app grants. After re-enabling, existing tools use the new bridge authorization on their next call.
+
+**Why am I still asked after choosing Always allow?**
+
+- **How the app opens.** On Mac, WeWork can reuse your approval when it identifies the same app by name, bundle ID or full path. For example, an approved copy of Safari can open ordinary HTTP or HTTPS links. Windows requires a direct launch by full `.exe` path. Launches with extra arguments, other URL schemes or files require one-time approval, as do full desktop and clipboard access.
+- **What the task does.** Ordinary clicks and typing follow the Codex task’s AI or manual review setting. On Mac and Windows, WeWork also asks you to confirm when it detects a send, deletion or payment, or when the consequences are unclear. Review the target and consequences yourself, as WeWork may miss some risks.
 
 ## Narrow-window settings
 

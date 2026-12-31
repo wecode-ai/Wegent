@@ -14,7 +14,12 @@ import {
   streamingTranscript,
   singleTaskWork,
 } from './runtimeWork.fixtures'
-import { useScopedDraft, type ScopedDraftStore } from '@/features/workbench/scopedDraftStore'
+import { useDesktopPaneMessageSequence } from '@/components/layout/useDesktopPaneMessageSequence'
+import {
+  createScopedDraftStore,
+  useScopedDraft,
+  type ScopedDraftStore,
+} from '@/features/workbench/scopedDraftStore'
 import {
   ActiveTaskNavigationContext,
   type TaskNavigation,
@@ -57,6 +62,7 @@ import {
   type CloudConnectionContextValue,
 } from '@/features/cloud-connection/CloudConnectionContext'
 import { importDshUiModule } from '@/features/dsh-runtime/dshUiModules'
+import { openPendingSmartAppDevelopmentPreview } from '@/features/harness-apps/smartAppDevelopmentPreview'
 import { writePluginInventory } from '@/features/plugins/pluginInventory'
 import {
   clearPluginMarketplaceCache,
@@ -67,6 +73,7 @@ import {
 import {
   LOCAL_PLUGIN_SKILLS_CHANGED_EVENT,
   PLUGIN_TRIAL_QUEUED_EVENT,
+  queuePluginReferenceTrial,
 } from '@/features/plugins/pluginTrial'
 import { emptyPluginComponents } from '@/features/plugins/slimPluginComponents'
 import {
@@ -90,7 +97,11 @@ import {
   appendRuntimeTerminalContext,
   resetRuntimeTerminalContextForTests,
 } from '@/lib/runtime-terminal-context'
-import { requestWorkbenchNewChat } from '@/lib/workbenchComposerFocus'
+import {
+  WORKBENCH_NEW_CHAT_FOCUS_EVENT,
+  requestWorkbenchNewChat,
+} from '@/lib/workbenchComposerFocus'
+import type { RuntimeMessageSequenceBatch } from '@/api/runtimeMessageSequence'
 import type { ChatStreamHandlers } from '@/stream/chatStream'
 import type {
   Attachment,
@@ -115,7 +126,7 @@ import type {
   UnifiedModel,
   User,
 } from '@/types/api'
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import {
   createContext,
@@ -158,6 +169,7 @@ import {
   useRuntimeTaskLifecycleStore,
   useRuntimeTaskLifecycleStoreSnapshot,
 } from './runtimeTaskLifecycle'
+import { admitSequence, readSequenceAdmission } from './runtimeMessageSequenceAdmission'
 import { createRuntimeUserMessage } from './runtimeUserMessage'
 import { useWorkbench } from './useWorkbench'
 import { useWorkbenchTaskReminders, useWorkbenchSidebarReminders } from './runtimeTaskReminders'
@@ -1307,9 +1319,13 @@ function PluginTrialInputProbe({ testId }: { testId: string }) {
 function ProjectSendProbe({
   prepareRuntimeTask,
   onPreparedEnvironmentOptimisticOpen,
+  onSubmissionRestored,
+  prepareSequence,
 }: {
+  prepareSequence?: (batch: RuntimeMessageSequenceBatch) => Promise<RuntimeMessageSequenceBatch>
   prepareRuntimeTask?: SendCurrentInputOptions['prepareRuntimeTask']
   onPreparedEnvironmentOptimisticOpen?: (address: RuntimeTaskAddress) => void
+  onSubmissionRestored?: () => void
 } = {}) {
   const { workbench, paneSession, currentRuntimeTask } = useWorkbenchProbeSession()
   const taskLifecycle = useRuntimeTaskLifecycle(currentRuntimeTask)
@@ -1575,6 +1591,93 @@ function ProjectSendProbe({
       >
         open local workspace over cloud path
       </button>
+      <button type="button" onClick={() => paneSession.setInput('稍后补充')}>
+        set newer input
+      </button>
+      <span data-testid="code-comment-ids">
+        {paneSession.codeCommentContexts.map(context => context.id).join('|') || 'none'}
+      </span>
+      <button
+        type="button"
+        onClick={() =>
+          paneSession.addCodeComment({
+            id: currentRuntimeTask ? 'comment-queued' : 'comment-first',
+            filePath: '/workspace/project-alpha/src/main.ts',
+            fileName: 'main.ts',
+            startLine: 3,
+            endLine: 4,
+            selectedText: 'const value = 1',
+            comment: '这里要改',
+            createdAt: '2026-12-29T00:00:00.000Z',
+          })
+        }
+      >
+        add code comment
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          void paneSession.send(undefined, {
+            onRuntimeTaskSubmissionRestored: onSubmissionRestored,
+            onParallelTasksReady: () => {},
+            parallelModels: [
+              {
+                label: 'Second model',
+                selection: { modelName: 'override-model', modelType: 'user', options: {} },
+              },
+            ],
+          })
+        }
+      >
+        send to parallel models
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          const batch = {
+            id: 'sequence-1',
+            steps: [
+              { id: 'step-1', content: '修复 CI', mode: 'normal' as const },
+              { id: 'step-2', content: '再跑一遍', mode: 'normal' as const },
+            ],
+          }
+          admitSequence(
+            paneSession.draftStore,
+            paneSession.scopeKey,
+            batch.steps.map(step => ({ ...step, createdAt: '', status: 'sending' as const })),
+            async (bind, send = paneSession.send) => {
+              let address: RuntimeTaskAddress | undefined
+              await send('修复 CI', {
+                initialMessageSequence: batch,
+                initialSequenceCodeComments: paneSession.codeCommentContexts,
+                prepareInitialMessageSequence: () => prepareSequence!(batch),
+                sequenceDraftScope: paneSession.scopeKey,
+                standaloneAttachments: [],
+                onRuntimeTaskSubmissionRestored: onSubmissionRestored,
+                onRuntimeTaskCreated: bind,
+                onRuntimeTaskReady: ready => {
+                  address = ready
+                },
+              })
+              if (!address) throw new Error('sequence failed')
+              return address
+            },
+            'sequence failed'
+          )?.()
+        }}
+      >
+        send message sequence
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          readSequenceAdmission(paneSession.draftStore, paneSession.scopeKey)?.retry(
+            paneSession.send
+          )
+        }
+      >
+        retry message sequence
+      </button>
       <button type="button" onClick={() => paneSession.setInput('修复 CI')}>
         set input
       </button>
@@ -1626,7 +1729,27 @@ function ProjectSendProbe({
       >
         add local image attachment
       </button>
-      <button type="button" onClick={() => void paneSession.send()}>
+      <button
+        type="button"
+        onClick={() =>
+          workbench.projectChat.addExistingAttachment({
+            ...localImageAttachment,
+            id: localImageAttachment.id - 1,
+            filename: 'second.png',
+            local_path: '/tmp/second.png',
+          })
+        }
+      >
+        add second local image attachment
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          void paneSession.send(undefined, {
+            onRuntimeTaskSubmissionRestored: onSubmissionRestored,
+          })
+        }
+      >
         send
       </button>
       <button
@@ -7475,6 +7598,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       openTab: vi.fn(),
       selectTab: vi.fn(),
       closeTab: vi.fn(),
+      closeTabs: vi.fn(),
       closeOtherTabs: vi.fn(),
       restoreClosedTab: vi.fn(),
       moveTab: vi.fn(),
@@ -8043,6 +8167,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         deviceId: 'device-1',
         runtimeProjectKey: 'product',
         runtimeProjectName: 'Product',
+        workspacePath: '/workspace/web',
         runtimeWorkspaceRoots: ['/workspace/web', '/workspace/api'],
       })
     )
@@ -9416,9 +9541,14 @@ describe('WorkbenchProvider runtime tasks', () => {
     clearRuntimeConversationCacheForTests()
   })
 
-  test.each([true, false])(
-    'opens the runtime route and shows thinking while runtime task creation is pending (sync=%s)',
-    async syncRuntimeTaskLifecycle => {
+  test.each([
+    { sync: true, reassigned: false },
+    { sync: false, reassigned: false },
+    { sync: true, reassigned: true },
+    { sync: false, reassigned: true, queued: true },
+  ])(
+    'keeps the pending send when creation settles in the background (sync=$sync, reassigned=$reassigned)',
+    async ({ sync, reassigned, queued }) => {
       const createRuntimeTask =
         deferred<
           Awaited<ReturnType<NonNullable<WorkbenchServices['runtimeWorkApi']>['createRuntimeTask']>>
@@ -9443,7 +9573,7 @@ describe('WorkbenchProvider runtime tasks', () => {
           </WorkbenchProbeSessionProvider>
         </WorkbenchProvider>
       )
-      const { rerender } = render(view(syncRuntimeTaskLifecycle))
+      const { rerender } = render(view(sync))
 
       await waitFor(() => expect(screen.getByText('select project')).toBeInTheDocument())
       await userEvent.click(screen.getByText('select project'))
@@ -9466,20 +9596,32 @@ describe('WorkbenchProvider runtime tasks', () => {
       expect(
         lifecycleStore.getTask({ deviceId: 'device-1', taskId: request.taskId })?.turn.phase
       ).toBe('submitting')
+      const taskId = reassigned ? 'runtime-assigned' : request.taskId
+      const address = { deviceId: 'device-1', taskId }
+      const phases: string[] = []
+      const unsubscribe = lifecycleStore.subscribeTask(address, () => {
+        const task = lifecycleStore.getTask(address)
+        if (task) phases.push(task.execution.phase === 'queued' ? 'queued' : task.turn.phase)
+      })
       await act(async () => {
         createRuntimeTask.resolve({
           accepted: true,
           deviceId: 'device-1',
-          taskId: request.taskId,
+          taskId,
           workspacePath: '/workspace/project-alpha',
           runtime: 'claude_code',
+          ...(queued ? { status: 'queued' as const, queuePosition: 2 } : {}),
         })
       })
-      expect(
-        lifecycleStore.getTask({ deviceId: 'device-1', taskId: request.taskId })?.turn.phase
-      ).toBe('awaiting')
+      unsubscribe()
+      expect(phases).toEqual([queued ? 'queued' : 'awaiting'])
       await waitFor(() => expect(screen.getByTestId('sending-state')).toHaveTextContent('idle'))
-      expect(screen.getByTestId('thinking-indicator')).toHaveTextContent('正在思考')
+      if (queued) {
+        expect(lifecycleStore.getTask(address)?.task?.queuePosition).toBe(2)
+      } else {
+        expect(lifecycleStore.getTask(address)?.turn.phase).toBe('awaiting')
+        expect(screen.getByTestId('thinking-indicator')).toHaveTextContent('正在思考')
+      }
     }
   )
 
@@ -9657,6 +9799,516 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(screen.getByTestId('pane-session-error')).toHaveTextContent(
       i18n.t('workbench.project_chat_send_failed')
     )
+  })
+
+  test.each(['message', 'goal'])(
+    'creates a new task when retrying a project %s after its attachment upload fails',
+    async kind => {
+      const onSubmissionRestored = vi.fn()
+      const runtimeWorkApi = createRuntimeWorkApiMock({
+        createRuntimeTask: vi.fn(async request => ({
+          accepted: true,
+          deviceId: request.deviceId,
+          taskId: request.taskId,
+          workspacePath: request.workspacePath,
+          runtime: 'claude_code',
+        })),
+      })
+      const uploadLocalAttachmentToCloud = vi
+        .fn()
+        .mockRejectedValueOnce(new Error('Upload failed'))
+        .mockResolvedValue(createImageAttachment({ id: 46 }))
+      const services = createWorkbenchServices({
+        runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
+        attachmentApi: {
+          uploadAttachment: vi.fn(),
+          uploadLocalAttachmentToCloud,
+        },
+      })
+
+      renderWorkbench(<ProjectSendProbe onSubmissionRestored={onSubmissionRestored} />, services)
+
+      await userEvent.click(await screen.findByText('select project'))
+      if (kind === 'goal') await userEvent.click(screen.getByText('set goal'))
+      await userEvent.click(screen.getByText('set input'))
+      await userEvent.click(screen.getByText('add local image attachment'))
+      await userEvent.click(screen.getByText('send'))
+
+      await waitFor(() =>
+        expect(screen.getByTestId('pane-session-error')).toHaveTextContent(
+          i18n.t('workbench.project_chat_send_failed')
+        )
+      )
+      expect(runtimeWorkApi.createRuntimeTask).not.toHaveBeenCalled()
+      expect(screen.getByTestId('current-runtime-task-address')).toHaveTextContent('none')
+      expect(screen.getByTestId('composer-input')).toHaveTextContent('修复 CI')
+      expect(screen.getByTestId('project-attachment-count')).toHaveTextContent('1')
+      expect(onSubmissionRestored).toHaveBeenCalledOnce()
+
+      await userEvent.click(screen.getByText('send'))
+
+      await waitFor(() => expect(runtimeWorkApi.createRuntimeTask).toHaveBeenCalledTimes(1))
+      expect(runtimeWorkApi.createRuntimeTask.mock.calls[0][0].attachmentIds).toEqual([46])
+      expect(runtimeWorkApi.sendRuntimeMessage).not.toHaveBeenCalled()
+    }
+  )
+
+  test('creates one task with every attachment after one of several uploads loses connection', async () => {
+    const runtimeWorkApi = createRuntimeWorkApiMock({
+      createRuntimeTask: vi.fn(async request => ({
+        accepted: true,
+        deviceId: request.deviceId,
+        taskId: request.taskId,
+        workspacePath: request.workspacePath,
+        runtime: 'claude_code',
+      })),
+    })
+    let online = false
+    const services = createWorkbenchServices({
+      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
+      attachmentApi: {
+        uploadAttachment: vi.fn(),
+        uploadLocalAttachmentToCloud: vi.fn(async (attachment: Attachment) => {
+          if (attachment.filename !== 'second.png') return createImageAttachment({ id: 46 })
+          if (!online) throw new Error('Network error during upload')
+          return createImageAttachment({ id: 47 })
+        }),
+      },
+    })
+
+    renderWorkbench(<ProjectSendProbe />, services)
+
+    await userEvent.click(await screen.findByText('select project'))
+    await userEvent.click(screen.getByText('set input'))
+    await userEvent.click(screen.getByText('add local image attachment'))
+    await userEvent.click(screen.getByText('add second local image attachment'))
+    // Every failed attempt starts over from the blank composer without creating a task.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await userEvent.click(screen.getByText('send'))
+      await waitFor(() =>
+        expect(screen.getByTestId('pane-session-error')).toHaveTextContent(
+          i18n.t('workbench.project_chat_send_failed')
+        )
+      )
+      expect(screen.getByTestId('current-runtime-task-address')).toHaveTextContent('none')
+      expect(screen.getByTestId('composer-input').textContent).toBe('修复 CI')
+      expect(screen.getByTestId('project-attachment-count')).toHaveTextContent('2')
+      expect(runtimeWorkApi.createRuntimeTask).not.toHaveBeenCalled()
+    }
+
+    online = true
+    await userEvent.click(screen.getByText('send'))
+
+    await waitFor(() => expect(runtimeWorkApi.createRuntimeTask).toHaveBeenCalledTimes(1))
+    expect(runtimeWorkApi.createRuntimeTask.mock.calls[0][0].attachmentIds).toEqual([46, 47])
+    expect(runtimeWorkApi.sendRuntimeMessage).not.toHaveBeenCalled()
+  })
+
+  test('keeps input added while a failing project attachment upload is pending', async () => {
+    const runtimeWorkApi = createRuntimeWorkApiMock()
+    let failUpload!: (error: Error) => void
+    const services = createWorkbenchServices({
+      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
+      attachmentApi: {
+        uploadAttachment: vi.fn(),
+        uploadLocalAttachmentToCloud: vi.fn(
+          () =>
+            new Promise<Attachment>((_resolve, reject) => {
+              failUpload = reject
+            })
+        ),
+      },
+    })
+
+    renderWorkbench(<ProjectSendProbe />, services)
+
+    await userEvent.click(await screen.findByText('select project'))
+    await userEvent.click(screen.getByText('set input'))
+    await userEvent.click(screen.getByText('add local image attachment'))
+    await userEvent.click(screen.getByText('send'))
+    await waitFor(() =>
+      expect(screen.getByTestId('current-runtime-task-address')).not.toHaveTextContent('none')
+    )
+    // One follow-up is queued on the pending task and another is still being typed.
+    await userEvent.click(screen.getByText('set input'))
+    await userEvent.click(screen.getByText('send'))
+    await waitFor(() => expect(screen.getByTestId('composer-input')).toBeEmptyDOMElement())
+    await userEvent.click(screen.getByText('set input'))
+    act(() => failUpload(new Error('Upload failed')))
+
+    await waitFor(() =>
+      expect(screen.getByTestId('current-runtime-task-address')).toHaveTextContent('none')
+    )
+    await waitFor(() =>
+      expect(screen.getByTestId('composer-input').textContent).toBe('修复 CI\n修复 CI\n修复 CI')
+    )
+    expect(screen.getByTestId('project-attachment-count')).toHaveTextContent('1')
+    expect(runtimeWorkApi.createRuntimeTask).not.toHaveBeenCalled()
+    expect(runtimeWorkApi.sendRuntimeMessage).not.toHaveBeenCalled()
+  })
+
+  test('prepares fresh sequence attachments after a later step fails', async () => {
+    const uploadAttachment = vi
+      .fn()
+      .mockResolvedValueOnce(createImageAttachment({ id: 1 }))
+      .mockRejectedValueOnce(new Error('Second file failed'))
+      .mockResolvedValueOnce(createImageAttachment({ id: 2 }))
+      .mockResolvedValueOnce(createImageAttachment({ id: 3 }))
+    const services = createWorkbenchServices({ attachmentApi: { uploadAttachment } })
+    const draftOwner = createScopedDraftStore()
+    const { result } = renderHook(() =>
+      useDesktopPaneMessageSequence({
+        scope: 'blank',
+        draftOwner,
+        normalOnly: false,
+        devices: [],
+        services,
+        create: vi.fn(),
+      })
+    )
+    const steps = ['a', 'b'].map(id => ({ id, mode: 'normal' as const, content: id }))
+    const drafts = steps.map(step => ({ ...step, files: [new File([step.id], step.id)] }))
+    const prepare = () => result.current!.prepare!({ id: 'batch', steps }, drafts)
+    await expect(prepare()).rejects.toThrow('Second file failed')
+    const retry = await prepare()
+    expect(retry.steps.map(step => step.attachments?.[0]?.id)).toEqual([2, 3])
+  })
+
+  test('shares cloud uploads across sequence steps only for the same local file and attempt', async () => {
+    const image = createLocalImageAttachment({ id: 0 })
+    const other = { ...image, local_path: '/other/photo.png' }
+    let failOther = true
+    let uploadId = 0
+    const uploadLocalAttachmentToCloud = vi.fn(async (attachment: Attachment) => {
+      if (failOther && attachment.local_path === other.local_path) throw new Error('Upload failed')
+      return createImageAttachment({ id: ++uploadId })
+    })
+    const services = createWorkbenchServices({
+      attachmentApi: { uploadAttachment: vi.fn(), uploadLocalAttachmentToCloud },
+    })
+    const draftOwner = createScopedDraftStore()
+    const { result } = renderHook(() =>
+      useDesktopPaneMessageSequence({
+        scope: 'blank',
+        draftOwner,
+        normalOnly: false,
+        devices: [createDevice()],
+        services,
+        create: vi.fn(),
+      })
+    )
+    const steps = [image, { ...image }, other].map((attachment, index) => ({
+      id: String(index),
+      mode: 'normal' as const,
+      content: String(index),
+      attachments: [attachment],
+    }))
+    const prepare = () => result.current!.prepare!({ id: 'batch', steps }, steps, 'device-1')
+    await act(async () => {
+      await expect(prepare()).rejects.toThrow('Upload failed')
+    })
+    failOther = false
+    const retry = await act(prepare)
+
+    expect(uploadLocalAttachmentToCloud).toHaveBeenCalledTimes(4)
+    expect(retry.steps.map(step => step.attachmentIds)).toEqual([[2], [2], [3]])
+  })
+
+  test.each(['task', 'new conversation'])(
+    'repeats the same create request when retrying a message sequence from the %s',
+    async view => {
+      const accept = acceptTaskCreation('claude_code')
+      const createRuntimeTask = vi
+        .fn(accept)
+        .mockRejectedValueOnce(new Error('Connection lost after sending'))
+      const runtimeWorkApi = createRuntimeWorkApiMock({ createRuntimeTask })
+      const prepareSequence = vi.fn(async (batch: RuntimeMessageSequenceBatch) => batch)
+
+      renderWorkbench(
+        <ProjectSendProbe prepareSequence={prepareSequence} />,
+        createWorkbenchServices({
+          runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
+          modelApi: {
+            listModels: vi.fn().mockResolvedValue({
+              data: ['first-model', 'override-model'].map(name => ({ name, type: 'user' })),
+            }),
+          },
+        })
+      )
+
+      await userEvent.click(await screen.findByText('select project'))
+      await userEvent.click(screen.getByText('add code comment'))
+      await userEvent.click(screen.getByText('send message sequence'))
+      await waitFor(() => expect(createRuntimeTask).toHaveBeenCalledTimes(1))
+      const address = screen.getByTestId('current-runtime-task-address').textContent
+      expect(address).not.toBe('none')
+
+      if (view === 'new conversation') {
+        await userEvent.click(screen.getByText('select project'))
+        await waitFor(() =>
+          expect(screen.getByTestId('current-runtime-task-address')).toHaveTextContent('none')
+        )
+        await userEvent.click(screen.getByText('select override model'))
+        await waitFor(() =>
+          expect(screen.getByTestId('project-selected-model')).toHaveTextContent('override-model')
+        )
+      }
+      await waitFor(async () => {
+        await userEvent.click(screen.getByText('retry message sequence'))
+        expect(createRuntimeTask).toHaveBeenCalledTimes(2)
+      })
+
+      // The device recognises a repeated request only when its task and content are unchanged.
+      expect(createRuntimeTask.mock.calls[1][0]).toEqual(createRuntimeTask.mock.calls[0][0])
+      await waitFor(() =>
+        expect(screen.getByTestId('current-runtime-task-address')).not.toHaveTextContent('none')
+      )
+      expect(screen.getByTestId('current-runtime-task-address').textContent).toBe(address)
+      expect(runtimeWorkApi.sendRuntimeMessage).not.toHaveBeenCalled()
+    }
+  )
+
+  test('creates a new task when retrying a message sequence whose attachment upload failed', async () => {
+    const onSubmissionRestored = vi.fn()
+    const runtimeWorkApi = createRuntimeWorkApiMock({
+      createRuntimeTask: acceptTaskCreation('claude_code'),
+    })
+    const uploads: Array<PromiseWithResolvers<void>> = []
+    const prepareSequence = vi.fn(async (batch: RuntimeMessageSequenceBatch) => {
+      const upload = Promise.withResolvers<void>()
+      uploads.push(upload)
+      await upload.promise
+      return batch
+    })
+    const services = runtimeServices(runtimeWorkApi)
+
+    renderWorkbench(
+      <ProjectSendProbe
+        onSubmissionRestored={onSubmissionRestored}
+        prepareSequence={prepareSequence}
+      />,
+      services
+    )
+
+    await userEvent.click(await screen.findByText('select project'))
+    await userEvent.click(screen.getByText('add code comment'))
+    await userEvent.click(screen.getByText('send message sequence'))
+    await waitFor(() =>
+      expect(screen.getByTestId('current-runtime-task-address')).not.toHaveTextContent('none')
+    )
+    await userEvent.click(screen.getByText('set newer input'))
+    await act(async () => uploads[0].reject(new Error('Upload failed')))
+
+    await waitFor(() =>
+      expect(screen.getByTestId('current-runtime-task-address')).toHaveTextContent('none')
+    )
+    expect(screen.getByTestId('composer-input').textContent).toBe('稍后补充')
+    expect(screen.getByTestId('code-comment-ids').textContent).toBe('comment-first')
+    expect(onSubmissionRestored).toHaveBeenCalledOnce()
+    expect(runtimeWorkApi.createRuntimeTask).not.toHaveBeenCalled()
+
+    await userEvent.click(screen.getByText('retry message sequence'))
+    await waitFor(() => expect(uploads).toHaveLength(2))
+    await act(async () => uploads[1].resolve())
+
+    await waitFor(() => expect(runtimeWorkApi.createRuntimeTask).toHaveBeenCalledTimes(1))
+    const request = runtimeWorkApi.createRuntimeTask.mock.calls[0][0]
+    expect(request.initialMessageSequence.steps).toHaveLength(2)
+    expect(runtimeWorkApi.sendRuntimeMessage).not.toHaveBeenCalled()
+  })
+
+  test.each(['queued', 'typed'])(
+    'keeps goal mode of a %s follow-up when the attachment upload fails',
+    async kind => {
+      let failUpload!: (error: Error) => void
+      const services = createWorkbenchServices({
+        runtimeWorkApi: createRuntimeWorkApiMock() as WorkbenchServices['runtimeWorkApi'],
+        attachmentApi: {
+          uploadAttachment: vi.fn(),
+          uploadLocalAttachmentToCloud: vi.fn(
+            () =>
+              new Promise<Attachment>((_resolve, reject) => {
+                failUpload = reject
+              })
+          ),
+        },
+      })
+
+      renderWorkbench(<ProjectSendProbe />, services)
+
+      await userEvent.click(await screen.findByText('select project'))
+      await userEvent.click(screen.getByText('set input'))
+      await userEvent.click(screen.getByText('add local image attachment'))
+      await userEvent.click(screen.getByText('send'))
+      await waitFor(() =>
+        expect(screen.getByTestId('current-runtime-task-address')).not.toHaveTextContent('none')
+      )
+      await userEvent.click(screen.getByText('set goal'))
+      await userEvent.click(screen.getByText('set newer input'))
+      if (kind === 'queued') {
+        await userEvent.click(screen.getByText('send'))
+        await waitFor(() =>
+          expect(screen.getByTestId('goal-draft-active')).toHaveTextContent('inactive')
+        )
+      }
+      await act(async () => failUpload(new Error('Upload failed')))
+
+      await waitFor(() =>
+        expect(screen.getByTestId('composer-input').textContent).toBe('修复 CI\n稍后补充')
+      )
+      expect(screen.getByTestId('current-runtime-task-address')).toHaveTextContent('none')
+      expect(screen.getByTestId('goal-draft-active').textContent).toBe('active')
+    }
+  )
+
+  test.each(['queued', 'unsent'])(
+    'keeps code comments of the message and its %s follow-up when the upload fails',
+    async kind => {
+      let failUpload!: (error: Error) => void
+      const services = createWorkbenchServices({
+        runtimeWorkApi: createRuntimeWorkApiMock() as WorkbenchServices['runtimeWorkApi'],
+        attachmentApi: {
+          uploadAttachment: vi.fn(),
+          uploadLocalAttachmentToCloud: vi.fn(
+            () =>
+              new Promise<Attachment>((_resolve, reject) => {
+                failUpload = reject
+              })
+          ),
+        },
+      })
+
+      renderWorkbench(<ProjectSendProbe />, services)
+
+      await userEvent.click(await screen.findByText('select project'))
+      await userEvent.click(screen.getByText('set input'))
+      await userEvent.click(screen.getByText('add code comment'))
+      await userEvent.click(screen.getByText('add local image attachment'))
+      await userEvent.click(screen.getByText('send'))
+      await waitFor(() =>
+        expect(screen.getByTestId('current-runtime-task-address')).not.toHaveTextContent('none')
+      )
+      await userEvent.click(screen.getByText('add code comment'))
+      await userEvent.click(screen.getByText('set newer input'))
+      if (kind === 'queued') {
+        await userEvent.click(screen.getByText('send'))
+        await waitFor(() => expect(screen.getByTestId('composer-input')).toBeEmptyDOMElement())
+        expect(screen.getByTestId('code-comment-ids')).toHaveTextContent('none')
+      }
+      await act(async () => failUpload(new Error('Upload failed')))
+
+      await waitFor(() =>
+        expect(screen.getByTestId('composer-input').textContent).toBe('修复 CI\n稍后补充')
+      )
+      expect(screen.getByTestId('code-comment-ids').textContent).toBe(
+        'comment-first|comment-queued'
+      )
+      expect(screen.getByTestId('goal-draft-active').textContent).toBe('inactive')
+    }
+  )
+
+  test('restores the project selection with a newer draft when only the primary parallel task fails', async () => {
+    const onSubmissionRestored = vi.fn()
+    const primary = Promise.withResolvers<never>()
+    const accept = acceptTaskCreation('claude_code')
+    const runtimeWorkApi = createRuntimeWorkApiMock({
+      createRuntimeTask: vi.fn(accept).mockImplementationOnce(() => primary.promise),
+    })
+
+    renderWorkbench(
+      <ProjectSendProbe onSubmissionRestored={onSubmissionRestored} />,
+      createWorkbenchServices({
+        runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
+        deviceApi: {
+          listDevices: vi.fn().mockResolvedValue([createDevice({ device_type: 'local' })]),
+        } as Partial<WorkbenchServices['deviceApi']> as WorkbenchServices['deviceApi'],
+      })
+    )
+
+    await userEvent.click(await screen.findByText('start standalone chat'))
+    await userEvent.click(screen.getByText('select standalone device'))
+    await waitFor(() =>
+      expect(screen.getByTestId('standalone-device-id')).toHaveTextContent('device-1')
+    )
+    await userEvent.click(screen.getByText('set input'))
+    await userEvent.click(screen.getByText('send to parallel models'))
+    await waitFor(() => expect(runtimeWorkApi.createRuntimeTask).toHaveBeenCalledTimes(2))
+    await waitFor(() =>
+      expect(screen.getByTestId('current-runtime-task-address')).not.toHaveTextContent('none')
+    )
+    await userEvent.click(screen.getByText('set newer input'))
+    await act(async () => primary.reject(new Error('Model unavailable')))
+
+    await waitFor(() =>
+      expect(screen.getByTestId('current-runtime-task-address')).toHaveTextContent('none')
+    )
+    await waitFor(() => expect(screen.getByTestId('composer-input').textContent).toBe('稍后补充'))
+    expect(onSubmissionRestored).toHaveBeenCalledOnce()
+  })
+
+  test('keeps the submitted message when the blank draft changed before the task opened', async () => {
+    const runtimeWorkApi = createRuntimeWorkApiMock()
+    let finishPreparation!: (prepared: boolean) => void
+    const preparation = new Promise<boolean>(resolve => {
+      finishPreparation = resolve
+    })
+    const services = createWorkbenchServices({
+      runtimeWorkApi: {
+        ...runtimeWorkApi,
+        prepareRuntimeModel: vi.fn(() => preparation),
+      } as WorkbenchServices['runtimeWorkApi'],
+      attachmentApi: {
+        uploadAttachment: vi.fn(),
+        uploadLocalAttachmentToCloud: vi.fn().mockRejectedValue(new Error('Upload failed')),
+      },
+    })
+
+    renderWorkbench(<ProjectSendProbe />, services)
+
+    await userEvent.click(await screen.findByText('select project'))
+    await userEvent.click(screen.getByText('set input'))
+    await userEvent.click(screen.getByText('add local image attachment'))
+    await userEvent.click(screen.getByText('send'))
+    await waitFor(() => expect(screen.getByTestId('composer-input')).toBeEmptyDOMElement())
+    await userEvent.click(screen.getByText('set newer input'))
+    await act(async () => finishPreparation(true))
+
+    await waitFor(() =>
+      expect(screen.getByTestId('pane-session-error')).toHaveTextContent(
+        i18n.t('workbench.project_chat_send_failed')
+      )
+    )
+    expect(screen.getByTestId('composer-input').textContent).toBe('修复 CI\n稍后补充')
+    expect(screen.getByTestId('project-attachment-count')).toHaveTextContent('1')
+  })
+
+  test('keeps the failed project task when the create request itself fails', async () => {
+    const onSubmissionRestored = vi.fn()
+    const runtimeWorkApi = createRuntimeWorkApiMock({
+      createRuntimeTask: vi.fn().mockRejectedValue(new Error('request timed out')),
+    })
+    const services = runtimeServices(runtimeWorkApi)
+
+    renderWorkbench(<ProjectSendProbe onSubmissionRestored={onSubmissionRestored} />, services)
+
+    await userEvent.click(await screen.findByText('select project'))
+    await userEvent.click(screen.getByText('set input'))
+    await userEvent.click(screen.getByText('send'))
+
+    await waitFor(() =>
+      expect(screen.getByTestId('pane-session-error')).toHaveTextContent(
+        i18n.t('workbench.project_chat_send_failed')
+      )
+    )
+    expect(runtimeWorkApi.createRuntimeTask).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('current-runtime-task-address')).not.toHaveTextContent('none')
+
+    expect(onSubmissionRestored).not.toHaveBeenCalled()
+    // The device may have received the first request, so a retry must not create a second task.
+    await userEvent.click(screen.getByText('set input'))
+    await userEvent.click(screen.getByText('send'))
+    await waitFor(() => expect(runtimeWorkApi.sendRuntimeMessage).toHaveBeenCalledTimes(1))
+    expect(runtimeWorkApi.createRuntimeTask).toHaveBeenCalledTimes(1)
   })
 
   test('uploads local image attachments before creating a cloud runtime task', async () => {
@@ -14147,6 +14799,86 @@ describe('WorkbenchProvider runtime tasks', () => {
     )
     expect(screen.getByTestId('inactive-plugin-trial-input')).toBeEmptyDOMElement()
     expect(sessionStorage.getItem('wework:pending-plugin-trial')).toBeNull()
+  })
+
+  test('keeps rapid builder launches with their committed panes across task tab switches', async () => {
+    const services = createWorkbenchServices()
+    const user = { id: 1, user_name: 'sample', email: 'sample@example.test' }
+    const opened: string[] = []
+    const reset = vi.fn()
+    let gate = Promise.withResolvers<void>()
+    function Preview({ tab }: { tab: string }) {
+      const {
+        projectChat: { draftStore, scopeKey },
+      } = useWorkbench()
+      useLayoutEffect(() => {
+        openPendingSmartAppDevelopmentPreview(draftStore, scopeKey, async preview => {
+          const { installationId } = preview
+          expect(draftStore.read(scopeKey).value).toContain('Canvas ' + installationId)
+          opened.push(`${tab}:${scopeKey}:${installationId}`)
+          if (installationId === 'first') await gate.promise
+        })
+      }, [draftStore, scopeKey, tab])
+      return null
+    }
+    const tabs = (active: string | null) => (
+      <>
+        {['a', 'b'].map(id => (
+          <WorkbenchProvider
+            key={id}
+            taskRouteActive={id === active}
+            consumePluginTrials={id === active}
+            workspaceTabId={id}
+            user={user}
+            services={services}
+          >
+            <Preview tab={id} />
+          </WorkbenchProvider>
+        ))}
+      </>
+    )
+    const launch = (installationId: string) =>
+      queuePluginReferenceTrial({
+        pluginName: 'builder',
+        marketplaceName: 'examples',
+        displayName: 'Builder',
+        prompt: 'Canvas ' + installationId,
+        openInNewChat: true,
+        developmentPreview: { installationId, displayName: 'Canvas' },
+      })
+    const view = render(tabs(null))
+    window.addEventListener(WORKBENCH_NEW_CHAT_FOCUS_EVENT, reset)
+    try {
+      for (const round of [0, 1]) {
+        if (round) gate = Promise.withResolvers<void>()
+        act(() => {
+          launch('first')
+          launch('second')
+        })
+        // The first pair arrives before activation, the next pair while already active.
+        if (!round) view.rerender(tabs('a'))
+        const first = `a:blank:${2 * round + 1}:first`
+        const other = `b:blank:${round + 1}:other`
+        const current = () => opened.slice(3 * round)
+        await waitFor(() => expect(current()).toEqual([first]))
+        await act(async () => view.rerender(tabs('b')))
+        act(() => {
+          launch('other')
+        })
+        await waitFor(() => expect(current()).toEqual([first, other]))
+        await act(async () => gate.resolve())
+        expect(current()).toEqual([first, other])
+        view.rerender(tabs('a'))
+        await waitFor(() =>
+          expect(current()).toEqual([first, other, `a:blank:${2 * round + 2}:second`])
+        )
+      }
+      await new Promise(resolve => window.requestAnimationFrame(resolve))
+      expect(reset).not.toHaveBeenCalled()
+    } finally {
+      gate.resolve()
+      window.removeEventListener(WORKBENCH_NEW_CHAT_FOCUS_EVENT, reset)
+    }
   })
 
   test('preserves a queued plugin trial until the workspace tab becomes active', async () => {

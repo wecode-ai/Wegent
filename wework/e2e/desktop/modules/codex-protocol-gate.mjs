@@ -18,18 +18,21 @@ export function createCodexProtocolGate({ resultDir, kind = 'model-list' }) {
     await rename(join(directory, 'armed.tmp'), join(directory, 'armed'))
   }
   const release = () => writeFile(join(directory, 'released'), '')
-  const wait = async () => {
+  const waitForRecord = async (filename, message) => {
+    const path = join(directory, filename)
     const deadline = Date.now() + DEFAULT_STEP_TIMEOUT_MS
     while (Date.now() < deadline) {
       try {
-        return JSON.parse(await readFile(join(directory, 'held.json'), 'utf8'))
+        return JSON.parse(await readFile(path, 'utf8'))
       } catch (error) {
         if (error.code !== 'ENOENT') throw error
       }
       await new Promise(resolve => setTimeout(resolve, 25))
     }
-    assert.fail(`Real Codex never reached the ${kind} protocol barrier`)
+    assert.fail(message)
   }
+  const wait = () =>
+    waitForRecord('held.json', `Real Codex never reached the ${kind} protocol barrier`)
   return {
     arm,
     wait,
@@ -38,8 +41,15 @@ export function createCodexProtocolGate({ resultDir, kind = 'model-list' }) {
       return writeFile(join(directory, 'track-pid'), '')
     },
     async appServerPid(turnId) {
-      await rm(join(directory, 'track-pid'))
-      return Number(await readFile(join(directory, encodeURIComponent(turnId) + '.pid'), 'utf8'))
+      // The model request and turn/start response can precede the turn/started notification.
+      try {
+        return await waitForRecord(
+          encodeURIComponent(turnId) + '.pid',
+          `Codex did not publish the app-server PID for turn ${turnId}`
+        )
+      } finally {
+        await rm(join(directory, 'track-pid'))
+      }
     },
     async prepareApp({ appEnvironment }) {
       await mkdir(directory, { recursive: true })

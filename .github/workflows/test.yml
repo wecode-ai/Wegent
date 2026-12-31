@@ -448,6 +448,8 @@ jobs:
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/assistant-participation-mysql.log
           bash ../.github/scripts/run-rust-ignored-test.sh wegent-capabilities skills_unified::group_members::tests::batched_skill_grants_use_the_namespace_column_collation \
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/shared-skill-grants-mysql.log
+          bash ../.github/scripts/run-rust-ignored-test.sh wegent-capabilities task_skills::resolver::tests::named_skills_decode_request_keys_with_column_collation \
+            2>&1 | tee ../.ci-artifacts/backend-rs-tests/task-skill-names-mysql.log
           cargo test --locked --lib milestones::tests::mutation_response_reads_the_uncommitted_writer_row -- --ignored \
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/milestone-mysql.log
           cargo test --locked --lib loop_tasks::assignment_receipts::tests -- --ignored \
@@ -596,6 +598,13 @@ jobs:
       - name: Install dependencies
         working-directory: backend
         run: uv sync --dev
+      - name: Verify embedded Celery recovery with Redis
+        working-directory: backend
+        env:
+          REDIS_URL: redis://127.0.0.1:6379/14
+          EMBEDDED_CELERY_ENABLED: "true"
+          SCHEDULED_TASKS_ENABLED: "false"
+        run: uv run python -m e2e_checks.check_embedded_celery
       - name: Verify populated legacy MySQL collaboration permission compatibility
         working-directory: backend
         env:

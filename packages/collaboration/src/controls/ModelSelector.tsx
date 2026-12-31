@@ -320,19 +320,21 @@ export function ModelSelector({
     [t],
   )
   const getFieldLabel = field?.getLabel
-  const selectedModelName = selectedModel
-    ? (getFieldLabel?.(selectedModel) ??
-      getModelDisplayLabel(selectedModel, {}, resolveControlLabel))
-    : unselectedLabel
+  function selectedModelName() {
+    if (!selectedModel) return unselectedLabel
+    if (getFieldLabel) return getFieldLabel(selectedModel)
+    if (field && showModelNameOnly) return getModelUiMetadata(selectedModel).modelLabel
+    return getModelDisplayLabel(selectedModel, {}, resolveControlLabel)
+  }
   const selectedModelLabel =
     selectedModel && !field
       ? getSelectedModelDisplayLabel(
           selectedModel,
           selectedModelOptions,
-          (key, fallback) => t(key, fallback),
-          !hideProvider && !executionToolLabel,
+          resolveControlLabel,
+          !showModelNameOnly && !hideProvider && !executionToolLabel,
         )
-      : selectedModelName
+      : selectedModelName()
   const {
     controlsAboveFamilies,
     controlsBelowModels,
@@ -380,23 +382,17 @@ export function ModelSelector({
           count: parallelCount + 1,
         })
       : undefined
-  const compactLabel =
-    showModelNameOnly && selectedModel
-      ? highlightedLabel?.persistent
-        ? `${getModelUiMetadata(selectedModel).modelLabel} ${highlightedLabel.text}`
-        : getModelUiMetadata(selectedModel).modelLabel
-      : selectedModelLabel
   const buttonLabel =
     parallelLabel ??
     (nextTurn
       ? t('workbench.next_turn_model', 'Next · {{model}}', {
-          model: compactLabel,
+          model: selectedModelLabel,
         })
-      : compactLabel)
+      : selectedModelLabel)
   const tooltipLabel = [
     buttonLabelOverride ?? t('workbench.model_selector', 'Model selector'),
     executionToolLabel,
-    selectedModel ? (showModelNameOnly && !nextTurn && !parallelLabel ? selectedModelLabel : buttonLabel) : null,
+    selectedModel ? buttonLabel : null,
     fastModeState.enabled ? t('workbench.speed_fast', '快速') : null,
   ]
     .filter(Boolean)
@@ -795,7 +791,7 @@ export function ModelSelector({
                         panelRef={attachSimplePanel}
                         maxHeight={desktopMenuMaxHeight}
                         sourceLabel={selectedModelSourceLabel}
-                        modelName={selectedModelName}
+                        modelName={selectedModelName()}
                         reasoningLabel={selectedReasoningLabel}
                         preset={activePowerPreset}
                         presetSelected={defaultModelSelected}
@@ -833,6 +829,15 @@ export function ModelSelector({
                       ref={advancedPanelRef}
                       data-model-picker-panel="advanced"
                       className={styles.advancedPanel}
+                      onFocusCapture={(event) => {
+                        // Restoring popover focus prevents native scrolling. Only
+                        // reveal the choice that actually received focus.
+                        if (
+                          event.target.matches('[role="radio"], [role="checkbox"], [role="option"]')
+                        ) {
+                          event.target.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+                        }
+                      }}
                       style={
                         renderMenu
                           ? { maxHeight: 'none', overflowY: 'visible' }
@@ -984,11 +989,7 @@ export function ModelSelector({
               />
             ) : undefined
           }
-          highlightedLabel={
-            isMobile || (showModelNameOnly && !highlightedLabel?.persistent)
-              ? undefined
-              : highlightedLabel
-          }
+          highlightedLabel={isMobile ? undefined : highlightedLabel}
           fieldValue={field?.value}
           shortcut={field ? undefined : modelSelectorShortcut}
           ariaLabel={buttonAriaLabel}

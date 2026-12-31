@@ -1,5 +1,4 @@
 import { Button } from '@/components/ui/button'
-import { cn } from '@/lib/utils'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { RequestUserInputOption } from '@wegent/chat-core/runtime'
 import { isImeEnterEvent } from '@wegent/chat-core/ime'
@@ -50,13 +49,11 @@ export function RuntimeInteractionReply({
   const showInput = !options.length || custom || Boolean(draft)
   const otherAnswer = !showInput && (question?.is_other || question?.isOther) && (
     <Button
-      variant="unstyled"
+      variant="ghost"
+      size="sm"
       type="button"
       data-testid="interaction-other-answer"
-      className={cn(
-        'inline-flex min-h-11 items-center gap-1.5 rounded-lg text-sm font-normal text-text-secondary hover:text-text-primary',
-        detail ? 'md:min-h-8' : 'px-2 hover:bg-muted md:min-h-9'
-      )}
+      className="gap-1 px-2 font-normal text-text-secondary"
       onClick={() => setCustom(true)}
     >
       {detail && <PencilLine aria-hidden="true" className="h-4 w-4" />}
@@ -155,7 +152,13 @@ const ReplyOptions = memo(function ReplyOptions({
   const { t } = useTranslation('common')
   const hint = detail ? t('interactions.quick_reply_hint') : undefined
   return (
-    <div className={detail ? 'grid min-w-0 grid-cols-1 gap-2' : 'flex flex-wrap gap-2'}>
+    <div
+      className={
+        detail
+          ? 'grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,14rem),1fr))] gap-2'
+          : 'flex flex-wrap gap-2'
+      }
+    >
       {options.map((option, index) => (
         <Button
           key={`${index}:${option.value ?? option.label}`}
@@ -164,7 +167,7 @@ const ReplyOptions = memo(function ReplyOptions({
           aria-description={hint}
           className={
             detail
-              ? 'min-w-0 w-full justify-start whitespace-normal rounded-lg px-3 py-2 text-left text-base font-normal hover:border-text-secondary/40 hover:bg-muted'
+              ? 'min-w-0 w-full justify-start whitespace-normal rounded-lg px-3 py-2 text-left text-base font-normal'
               : undefined
           }
           autoFocus={autoFocus && index === 0}

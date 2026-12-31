@@ -347,8 +347,13 @@ async function verifyUncertainRecovery({ request, invoke, apiProxy, journal, clo
 }
 
 // Hold only the fixture row. Do not release it until both real writes overlap.
-async function revokeDuringWrite(cloud, id, userId, write, revoke, waitForOverlap) {
-  const row = await holdInstalledPluginRow(cloud, id, userId)
+async function revokeDuringWrite(
+  { cloud, id, userId, sharedPluginId },
+  write,
+  revoke,
+  waitForOverlap
+) {
+  const row = await holdInstalledPluginRow(cloud, id, userId, sharedPluginId)
   const editor = async () => {
     const blocked = await row.waitFor('blocked')
     const [access] = await Promise.all([revoke(), waitForOverlap(blocked).finally(row.release)])
@@ -418,9 +423,7 @@ async function verifyReceiptRevocation({ cloud, apiProxy, userId, id, invoke, sl
     const start = apiProxy.requests.length
     let offset
     const receipt = await revokeDuringWrite(
-      cloud,
-      id,
-      userId,
+      { cloud, id, userId },
       () => invoke({ installedPluginId: id }),
       async () => {
         await observer.waitFor('lease-set', 2000)
@@ -489,26 +492,29 @@ async function verifyInstallRevocation(
   const originalRule = apiProxy.rule
   // Lose the committed install response, then let Native recover that exact
   // operation after revocation and reauthorization. A fresh install is still allowed.
+  assert.match(String(pluginId), /^[1-9]\d*$/, 'Expected a marketplace plugin ID')
   const installPath = `/api/plugins/marketplace/${pluginId}/install`
   const matches = entry => entry.method === 'POST' && entry.path === installPath
-  const offset = apiProxy.requests.length
-  let drop = true
+  let dropped
   apiProxy.rule = entry => {
     if (!matches(entry)) return originalRule(entry)
-    if (!drop) return 'disconnect'
-    drop = false
+    if (dropped) return 'disconnect'
+    dropped = entry
     return 'drop-before-headers'
   }
   const lost = await revokeDuringWrite(
-    cloud,
-    id,
-    userId,
+    { cloud, id, userId, sharedPluginId: pluginId },
     () => request(install),
-    revoke,
+    () => {
+      assert.ok(
+        dropped?.forwarded && !dropped.status && !dropped.cancelled,
+        'The installation request must be in flight when its row write blocks'
+      )
+      return revoke()
+    },
     blocked => waitForSharingEdit(cloud, blocked.requestingTransactionId)
   )
   assert.equal(lost.payload.error?.code, 'plugin_local_http_unavailable')
-  const dropped = apiProxy.requests.slice(offset).find(matches)
   assert.equal(dropped.status, 200)
   assert.equal(dropped.committedResponseDropped, true)
   const old = pending(await journal(), 'install', pluginId)

@@ -4,6 +4,7 @@ import {
 } from '@wegent/chat-core/runtime-task-lookup'
 import { getDefaultRuntimeProvider, taskAddressRuntimeField } from '@/providers'
 import { dequal } from 'dequal'
+import { reuseListedIssueIndex } from '@/features/notifications/projectIssueMembership'
 import type {
   DeviceWorkspaceResponse,
   DeviceInfo,
@@ -219,17 +220,36 @@ class WorkspaceMerge {
     return next.map(workspace => {
       const previous = this.find(current, workspace)
       if (!previous) return workspace
-      let index = this.tasks.get(previous)
-      if (index?.isPending !== isPending) {
-        index = indexTasks(previous, isPending)
-        this.tasks.set(previous, index)
-      }
       const merged = {
         ...workspace,
-        tasks: mergeRuntimeTasks(previous.tasks, workspace.tasks, index),
+        tasks: this.mergeTasks(previous, workspace.tasks, isPending),
       }
       return sameRuntimeSource(previous, workspace) ? reuseSnapshot(previous, merged) : merged
     })
+  }
+
+  private mergeTasks(
+    previous: RuntimeDeviceWorkspace,
+    next: RuntimeTaskSummary[],
+    isPending: PendingTaskFilter
+  ) {
+    const current = previous.tasks
+    const nextById = new Map<string, RuntimeTaskSummary>()
+    let aligned = current.length === next.length
+    next.forEach((task, index) => {
+      if (aligned && current[index].taskId !== task.taskId) aligned = false
+      nextById.set(task.taskId, task)
+    })
+    // Duplicate ids require the list merge's last-write and ordering semantics.
+    if (aligned && nextById.size === next.length) {
+      return mapChanged(current, (task, index) => mergeTask(task, next[index]))
+    }
+    let index = this.tasks.get(previous)
+    if (index?.isPending !== isPending) {
+      index = indexTasks(previous, isPending)
+      this.tasks.set(previous, index)
+    }
+    return mergeRuntimeTasks(current, nextById, index)
   }
 
   preserveOptimistic(
@@ -245,10 +265,10 @@ class WorkspaceMerge {
   }
 }
 
-function mapChanged<T>(items: T[], update: (item: T) => T): T[] {
+function mapChanged<T>(items: T[], update: (item: T, index: number) => T): T[] {
   let result = items
   items.forEach((item, index) => {
-    const updated = update(item)
+    const updated = update(item, index)
     if (item === updated) return
     if (result === items) result = items.slice()
     result[index] = updated
@@ -287,11 +307,9 @@ function indexTasks(workspace: RuntimeDeviceWorkspace, isPending: PendingTaskFil
 
 function mergeRuntimeTasks(
   current: RuntimeTaskSummary[],
-  next: RuntimeTaskSummary[],
+  nextById: Map<string, RuntimeTaskSummary>,
   { byId, pending }: ReturnType<typeof indexTasks>
 ) {
-  const nextById = new Map<string, RuntimeTaskSummary>()
-  for (const task of next) nextById.set(task.taskId, task)
   const retained = pending.filter(index => !nextById.has(current[index].taskId))
   const appended: RuntimeTaskSummary[] = []
   for (const [id, task] of nextById) {
@@ -305,15 +323,19 @@ function mergeRuntimeTasks(
     .map(index => {
       const task = current[index]
       const nextTask = nextById.get(task.taskId)
-      if (!nextTask) return task
-      return reuseSnapshot(
-        task,
-        shouldReplaceRuntimeTaskProjection(task, nextTask)
-          ? mergeRuntimeTaskSnapshotMetadata(nextTask, task)
-          : mergeRuntimeTaskListState(task, nextTask)
-      )
+      return nextTask ? mergeTask(task, nextTask) : task
     })
   return ordered.concat(appended)
+}
+
+function mergeTask(task: RuntimeTaskSummary, nextTask: RuntimeTaskSummary) {
+  if (dequal(task, nextTask)) return task
+  return reuseSnapshot(
+    task,
+    shouldReplaceRuntimeTaskProjection(task, nextTask)
+      ? mergeRuntimeTaskSnapshotMetadata(nextTask, task)
+      : mergeRuntimeTaskListState(task, nextTask)
+  )
 }
 
 function mergeRuntimeTaskListState(
@@ -323,9 +345,18 @@ function mergeRuntimeTaskListState(
   const merged = mergeRuntimeTaskSnapshotMetadata(current, next)
   // An older list can still carry the native thread from before the handoff.
   const sameSegment = !merged.activeSegmentId || merged.activeSegmentId === next.activeSegmentId
+  const threadId = sameSegment && next.threadId
+  if (
+    (!threadId || threadId === merged.threadId) &&
+    (next.pinned === undefined || next.pinned === merged.pinned) &&
+    (next.pinnedOrder === undefined || next.pinnedOrder === merged.pinnedOrder) &&
+    (next.sidebarOrder === undefined || next.sidebarOrder === merged.sidebarOrder)
+  ) {
+    return merged
+  }
   return {
     ...merged,
-    ...(sameSegment && next.threadId ? { threadId: next.threadId } : {}),
+    ...(threadId ? { threadId } : {}),
     ...(next.pinned === undefined ? {} : { pinned: next.pinned }),
     ...(next.pinnedOrder === undefined ? {} : { pinnedOrder: next.pinnedOrder }),
     ...(next.sidebarOrder === undefined ? {} : { sidebarOrder: next.sidebarOrder }),
@@ -378,6 +409,10 @@ function optimisticWorkspaceOnly(
   return tasks.length > 0 ? { ...workspace, tasks } : null
 }
 
+// An immutable workspace with an optimistic head can drop it without rescanning
+// history. Keep only its remaining rows, never a chain of old workspace objects.
+const optimisticTails = new WeakMap<RuntimeDeviceWorkspace, RuntimeTaskSummary[]>()
+
 function upsertRuntimeWorkspace(
   workspaces: RuntimeDeviceWorkspace[],
   workspace: RuntimeDeviceWorkspace,
@@ -398,6 +433,7 @@ function upsertRuntimeWorkspace(
     const tasks = found ? item.tasks.filter(row => row.taskId !== task.taskId) : item.tasks
     if (!placed && runtimeWorkspaceMatches(item, workspace)) {
       next[index] = { ...item, ...workspace, tasks: [task, ...tasks] }
+      if (isOptimisticRuntimeTask(task)) optimisticTails.set(next[index], tasks)
       placed = true
     } else if (found) {
       next[index] = { ...item, tasks }
@@ -431,14 +467,15 @@ export function upsertOptimisticRuntimeTask(
     chats: [],
     totalTasks: 0,
   }
+  const publish = (next: RuntimeWorkListResponse) => {
+    next.totalTasks = countRuntimeWorkTasks(next)
+    reuseListedIssueIndex(currentRuntimeWork, next, [runtimeTaskKey(workspace.deviceId, task)])
+    return next
+  }
   if (!project) {
     const chats = upsertRuntimeWorkspace(currentRuntimeWork.chats, workspace, task)
     if (chats === currentRuntimeWork.chats) return currentRuntimeWork
-    const nextRuntimeWork = { ...currentRuntimeWork, chats }
-    return {
-      ...nextRuntimeWork,
-      totalTasks: countRuntimeWorkTasks(nextRuntimeWork),
-    }
+    return publish({ ...currentRuntimeWork, chats })
   }
 
   let matchedProject = false
@@ -471,14 +508,7 @@ export function upsertOptimisticRuntimeTask(
     })
   }
 
-  const nextRuntimeWork = {
-    ...currentRuntimeWork,
-    projects,
-  }
-  return {
-    ...nextRuntimeWork,
-    totalTasks: countRuntimeWorkTasks(nextRuntimeWork),
-  }
+  return publish({ ...currentRuntimeWork, projects })
 }
 
 export function removeOptimisticRuntimeTask(
@@ -487,33 +517,40 @@ export function removeOptimisticRuntimeTask(
 ): RuntimeWorkListResponse | null {
   if (!current) return null
 
-  const removeFromWorkspace = (workspace: RuntimeDeviceWorkspace): RuntimeDeviceWorkspace => ({
-    ...workspace,
-    tasks: workspace.tasks.filter(
-      task =>
-        task.taskId !== address.taskId ||
-        !isOptimisticRuntimeTask(task) ||
-        workspace.deviceId !== address.deviceId
-    ),
-  })
-  const projects = current.projects.map(project => {
-    const deviceWorkspaces = project.deviceWorkspaces.map(removeFromWorkspace)
-    return {
-      ...project,
-      deviceWorkspaces,
-      totalTasks: countRuntimeTasks(deviceWorkspaces),
+  let totalTasks = 0
+  const removeFromWorkspace = (workspace: RuntimeDeviceWorkspace): RuntimeDeviceWorkspace => {
+    const { tasks } = workspace
+    totalTasks += tasks.length
+    if (workspace.deviceId !== address.deviceId) return workspace
+    const tail = optimisticTails.get(workspace)
+    if (tail && tasks[0].taskId === address.taskId) {
+      totalTasks--
+      return { ...workspace, tasks: tail }
     }
+
+    let retained: RuntimeTaskSummary[] | undefined
+    for (let index = 0; index < tasks.length; index++) {
+      const task = tasks[index]
+      if (task.taskId === address.taskId && isOptimisticRuntimeTask(task)) {
+        retained ??= tasks.slice(0, index)
+        totalTasks--
+      } else {
+        retained?.push(task)
+      }
+    }
+    return retained ? { ...workspace, tasks: retained } : workspace
+  }
+  const projects = mapChanged(current.projects, project => {
+    const before = totalTasks
+    const deviceWorkspaces = mapChanged(project.deviceWorkspaces, removeFromWorkspace)
+    if (deviceWorkspaces === project.deviceWorkspaces) return project
+    return { ...project, deviceWorkspaces, totalTasks: totalTasks - before }
   })
-  const chats = current.chats.map(removeFromWorkspace)
-  const nextRuntimeWork = {
-    ...current,
-    projects,
-    chats,
-  }
-  return {
-    ...nextRuntimeWork,
-    totalTasks: countRuntimeWorkTasks(nextRuntimeWork),
-  }
+  const chats = mapChanged(current.chats, removeFromWorkspace)
+  if (projects === current.projects && chats === current.chats) return current
+  const next = { ...current, projects, chats, totalTasks }
+  reuseListedIssueIndex(current, next, [runtimeTaskKey(address.deviceId, address)])
+  return next
 }
 
 export function reconcileCurrentRuntimeTaskAddress(

@@ -1,23 +1,41 @@
 //! Expand common Git waits once; delivery evaluates the same durable predicate on every host.
 use super::*;
+use git_target::GitTarget;
+use workbench_control::event_arguments::Step::Subscribe;
 
 pub(super) fn resolve(args: &Value) -> Result<Value, AppIpcError> {
     let Some(preset) = args.get("git_wait") else {
         if args.get("head_sha").is_some() || args.get("settled_ci_sha").is_some() {
-            return Err(invalid(
-                "SHA options require git_wait; use a pointer in custom match",
-            ));
+            return Err(
+                Subscribe.error("git_wait", "specify merge, checks or run with SHA options")
+            );
         }
         return Ok(args.get("match").cloned().unwrap_or(json!({})));
     };
     if args.get("match").is_some() {
-        return Err(invalid("Choose git_wait or match, not both"));
+        return Err(Subscribe.error("match", "omit match with git_wait"));
     }
     let preset = preset
         .as_str()
         .filter(|s| matches!(*s, "merge" | "checks" | "run"))
-        .ok_or_else(|| invalid("Choose git_wait: merge, checks or run"))?;
-    let (topic, number, github) = selection(&args["source"], preset)?;
+        .ok_or_else(|| Subscribe.error("git_wait", "expected merge, checks or run"))?;
+    let GitTarget {
+        topic,
+        number,
+        github,
+        run,
+        ..
+    } = GitTarget::source(&args["source"], false)?;
+    if (preset == "run") != run {
+        return Err(Subscribe.error(
+            "git_wait",
+            if run {
+                "use run for source.monitoredObjects[0].entityKind workflow_run or pipeline"
+            } else {
+                "use checks or merge for source.monitoredObjects[0].entityKind change_request"
+            },
+        ));
+    }
     let settled_ci_sha = args
         .get("settled_ci_sha")
         .map(|sha| {
@@ -27,7 +45,10 @@ pub(super) fn resolve(args: &Value) -> Result<Value, AppIpcError> {
                 })
                 .map(str::to_ascii_lowercase)
                 .ok_or_else(|| {
-                    invalid("settled_ci_sha requires a merge wait and exact 40-character SHA")
+                    Subscribe.error(
+                        "settled_ci_sha",
+                        "use a full 40-character hexadecimal SHA only with git_wait merge",
+                    )
                 })
         })
         .transpose()?;
@@ -41,7 +62,7 @@ pub(super) fn resolve(args: &Value) -> Result<Value, AppIpcError> {
         let sha = args["head_sha"]
             .as_str()
             .filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-            .ok_or_else(|| invalid("git_wait requires the exact 40-character head_sha"))?;
+            .ok_or_else(|| Subscribe.error("head_sha", "expected a full 40-character hexadecimal SHA for checks or run, optional for merge"))?;
         if preset != "merge" {
             filter[if preset == "run" && github {
                 "/external/payload/head_sha"
@@ -275,69 +296,6 @@ pub(super) fn valid_repository(repo: &str, github: bool) -> bool {
         })
 }
 
-pub(super) fn selection(source: &Value, preset: &str) -> Result<(String, u64, bool), AppIpcError> {
-    let github = match source["providerId"].as_str() {
-        Some("@wegent/dsh-connection-git/github") => true,
-        Some("@wegent/dsh-connection-git/gitlab") => false,
-        _ => {
-            return Err(invalid(
-                "git_wait requires a discovered GitHub or GitLab resource",
-            ))
-        }
-    };
-    let selected = source["monitoredObjects"]
-        .as_array()
-        .filter(|rows| rows.len() == 1)
-        .ok_or_else(|| invalid("Discover exactly one PR, MR or CI run for git_wait"))?;
-    let kind = if preset == "run" {
-        if github {
-            "workflow_run"
-        } else {
-            "pipeline"
-        }
-    } else {
-        "change_request"
-    };
-    if source["kind"] != "repository" || selected[0]["entityKind"] != kind {
-        return Err(invalid(
-            "git_wait does not match the discovered resource kind",
-        ));
-    }
-    let number = selected[0]["number"]
-        .as_u64()
-        .filter(|n| *n > 0)
-        .ok_or_else(|| invalid("Invalid selected Git resource number"))?;
-    let profile: Value = serde_json::from_str(source["profile"].as_str().unwrap_or_default())
-        .map_err(|_| invalid("Invalid Git profile"))?;
-    let instance = reqwest::Url::parse(profile[0].as_str().unwrap_or_default())
-        .map_err(|_| invalid("Invalid Git instance"))?;
-    if !matches!(instance.scheme(), "http" | "https")
-        || instance.host_str().is_none()
-        || !instance.username().is_empty()
-        || instance.password().is_some()
-        || instance.query().is_some()
-        || instance.fragment().is_some()
-        || instance.path() != "/"
-    {
-        return Err(invalid("Invalid Git instance"));
-    }
-    let repo = source["name"].as_str().unwrap_or_default();
-    if !valid_repository(repo, github) {
-        return Err(invalid("Invalid Git repository"));
-    }
-    let route = match (github, preset == "run") {
-        (true, true) => "actions/runs",
-        (true, false) => "pull",
-        (false, true) => "-/pipelines",
-        (false, false) => "-/merge_requests",
-    };
-    Ok((
-        format!("{}{repo}/{route}/{number}", instance.as_str()),
-        number,
-        github,
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -403,6 +361,23 @@ mod tests {
         assert!(matches_event(&filter, &review));
         assert!(!matches_event(&resolve(&input("checks")).unwrap(), &review));
     }
+    #[test]
+    fn run_requires_the_full_head_before_retrying_subscription() {
+        for (provider, kind) in [("github", "workflow_run"), ("gitlab", "pipeline")] {
+            let mut args = input("run");
+            args["source"]["providerId"] = json!(format!("@wegent/dsh-connection-git/{provider}"));
+            args["source"]["monitoredObjects"][0]["entityKind"] = json!(kind);
+            args.as_object_mut().unwrap().remove("head_sha");
+            let error = resolve(&args).unwrap_err();
+            assert_eq!(error.code, "invalid_event_subscription");
+            for expected in ["head_sha", "40", "Retry subscribe_connection_events"] {
+                assert!(error.message.contains(expected));
+            }
+            args["head_sha"] = json!("b".repeat(40));
+            assert!(resolve(&args).is_ok());
+        }
+    }
+
     #[test]
     fn workflow_wait_covers_every_terminal_conclusion() {
         let mut args = input("run");

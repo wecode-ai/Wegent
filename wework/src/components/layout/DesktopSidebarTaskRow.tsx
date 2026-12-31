@@ -1,6 +1,6 @@
-import { isRuntimeTaskExecutionRunning } from '@/features/workbench/runtimeTaskLifecycle/projection'
-import { connectionEventSubscriptions } from '@/lib/runtime-connection-events'
-import { preferredEventSubscription } from '@/lib/sidebar-event-state'
+import { recordComponentRenderDiagnostic } from '@wegent/collaboration/conversation/conversationDiagnostics'
+import { observeRowProximity } from '@wegent/collaboration/dom-events'
+import { SidebarRuntimeTaskStatus } from './SidebarRuntimeTaskStatus'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import {
   dismissPendingRuntimeTaskArchiveNotice,
@@ -11,23 +11,17 @@ import {
   subscribePendingRuntimeTaskArchive,
   undoPendingRuntimeTaskArchive,
 } from './pendingRuntimeTaskArchives'
-import { SidebarConnectionEventStatus } from './SidebarConnectionEventStatus'
-
-import { SteppedDotSpinner } from '@/components/common/SteppedDotSpinner'
 import { SidebarTaskRenameContext } from './sidebarTaskRenameContext'
 import {
   AppWindow,
   Archive,
   ArrowDown,
   ArrowUp,
-  CirclePause,
   Columns2,
   Edit3,
   FolderOpen,
-  Hourglass,
   Laptop,
   type LucideIcon,
-  MessageCircleQuestionMark,
   Pin,
   RotateCw,
   Sparkles,
@@ -53,16 +47,9 @@ import { DshContributionSlotSurface } from '@/features/dsh-runtime/DshContributi
 import { WEWORK_DSH_SLOTS } from '@/features/dsh-runtime/dshUiSlots'
 
 import {
-  getRuntimeConversationQueuePaused,
-  subscribeRuntimeConversation,
-} from '@/features/workbench/runtimeConversationCache'
-import {
   getRuntimeTaskLifecycleKey,
-  useRuntimeTaskLifecycleSelection,
   useRuntimeTaskLifecycleStore,
-  type RuntimeTaskLifecycleSnapshot,
 } from '@/features/workbench/runtimeTaskLifecycle'
-import { useRuntimeTaskRateLimitWait } from '@/features/workbench/useRuntimeTaskRateLimitWait'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
 import { WorkbenchQueueActionsContext } from '@/features/workbench/workbenchContexts'
 import { getRuntimeTaskThreadId } from '@/features/workbench/workbenchRuntimeHelpers'
@@ -94,7 +81,6 @@ import { TaskSidebarHoverCardContent } from './TaskSidebarHoverCardContent'
 
 import {
   getRuntimeTaskAddress,
-  getRuntimeTaskTime,
   getRuntimeTaskWorkspaceTitle,
   isRuntimeTaskQueued,
   isRuntimeWorktreeTask,
@@ -110,7 +96,7 @@ import {
   hasRuntimeTaskBranchWarning,
 } from './desktopSidebarHelpers'
 import type { ProjectCreateMenuPosition, RuntimeTaskPriorityReason } from './desktopSidebarTypes'
-import { ArchiveConversationsConfirmDialog, SidebarQueuedTaskStatus } from './DesktopSidebarWidgets'
+import { ArchiveConversationsConfirmDialog } from './DesktopSidebarWidgets'
 import type { WorkbenchSplitGroupMembership } from './workbenchSplitGroups'
 
 interface TaskActionButtonProps {
@@ -169,32 +155,8 @@ const TaskActionControl = memo(function TaskActionControl({
   )
 })
 
-function sameRowStatus(
-  previous: ReturnType<typeof rowStatus>,
-  next: ReturnType<typeof rowStatus>
-): boolean {
-  return (
-    previous.running === next.running &&
-    previous.waiting === next.waiting &&
-    previous.hasActiveGoal === next.hasActiveGoal &&
-    previous.eventRunning === next.eventRunning &&
-    previous.eventSubscriptions === next.eventSubscriptions
-  )
-}
-
-function rowStatus(snapshot: RuntimeTaskLifecycleSnapshot | null, task: RuntimeTaskSummary) {
-  const eventTask = snapshot?.task ?? task
-  const eventSubscriptions = eventTask.runtimeHandle?.connectionEventSubscriptions
-  return {
-    running: snapshot?.derived.shouldShowSidebarRunning === true,
-    waiting: snapshot?.derived.shouldShowSidebarWaiting === true,
-    hasActiveGoal: snapshot?.goalStatus === 'active',
-    eventRunning: !!eventSubscriptions && isRuntimeTaskExecutionRunning(eventTask),
-    eventSubscriptions,
-  }
-}
-
 interface RuntimeTaskRowProps {
+  deferDetails?: boolean
   nowMs?: number
   workspace: RuntimeDeviceWorkspace
   devices: DeviceInfo[]
@@ -244,6 +206,7 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
   workspace,
   ...props
 }: RuntimeTaskRowProps) {
+  recordComponentRenderDiagnostic('sidebar-task-row')
   const { deviceId, deviceName, workspacePath, available, remoteHostId, repoUrl } = workspace
   const rowWorkspace = useMemo(
     () => ({ deviceId, deviceName, workspacePath, available, remoteHostId, repoUrl }),
@@ -256,7 +219,54 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
   )
 })
 
+type RuntimeTaskRowContentProps = Omit<RuntimeTaskRowProps, 'workspace'> & {
+  workspace: Pick<
+    RuntimeDeviceWorkspace,
+    'deviceId' | 'deviceName' | 'workspacePath' | 'available' | 'remoteHostId' | 'repoUrl'
+  >
+}
+
+function RuntimeTaskHoverDetails({
+  task,
+  workspace,
+  devices,
+  projectName,
+  nowMs,
+  worktreeTask,
+}: Pick<RuntimeTaskRowContentProps, 'task' | 'workspace' | 'devices' | 'projectName' | 'nowMs'> & {
+  worktreeTask: boolean
+}) {
+  const { t } = useTranslation('common')
+  const repositoryLabel = getRuntimeTaskRepositoryLabel(workspace, task)
+  const branchLabel = getRuntimeTaskBranch(task)
+  const taskWorkspacePath = task.workspacePath || workspace.workspacePath
+  const taskDevice = getSidebarDeviceState(workspace.deviceId, devices)?.device
+  const hostLabel =
+    taskDevice?.device_type === 'local'
+      ? t('todo.workflow_execution_local_device', '本机')
+      : taskDevice?.name?.trim() || workspace.deviceName?.trim() || null
+  const hostId =
+    workspace.remoteHostId?.trim() || taskDevice?.device_id?.trim() || workspace.deviceId.trim()
+
+  return (
+    <TaskSidebarHoverCardContent
+      taskId={task.taskId}
+      title={task.title}
+      projectLabel={projectName?.trim()}
+      repositoryLabel={repositoryLabel}
+      branchLabel={branchLabel}
+      workspacePath={taskWorkspacePath}
+      hostLabel={hostLabel}
+      hostId={hostId && hostId !== hostLabel ? hostId : null}
+      updatedLabel={task.updatedAt ? formatRelativeSidebarTime(task.updatedAt, nowMs) : null}
+      branchWarning={hasRuntimeTaskBranchWarning(task)}
+      worktree={worktreeTask}
+    />
+  )
+}
+
 const RuntimeTaskRowContent = memo(function RuntimeTaskRowContent({
+  deferDetails = false,
   nowMs,
   workspace,
   devices,
@@ -281,12 +291,8 @@ const RuntimeTaskRowContent = memo(function RuntimeTaskRowContent({
   onAfterOpen,
   delegatedChild = false,
   delegatedParentTaskId,
-}: Omit<RuntimeTaskRowProps, 'workspace'> & {
-  workspace: Pick<
-    RuntimeDeviceWorkspace,
-    'deviceId' | 'deviceName' | 'workspacePath' | 'available' | 'remoteHostId' | 'repoUrl'
-  >
-}) {
+}: RuntimeTaskRowContentProps) {
+  recordComponentRenderDiagnostic('sidebar-task-row-content')
   const { t } = useTranslation('common')
   const [optimisticMarked, setOptimisticMarked] = useState<{
     base: boolean
@@ -299,19 +305,17 @@ const RuntimeTaskRowContent = memo(function RuntimeTaskRowContent({
   const movePendingRef = useRef(false)
   const workbench = useContext(WorkbenchQueueActionsContext)
   const [taskMenuPosition, setTaskMenuPosition] = useState<ProjectCreateMenuPosition | null>(null)
+  const [nearViewport, setNearViewport] = useState(false)
+  const [rowFocused, setRowFocused] = useState(false)
+  const observeRow = useCallback(
+    (node: HTMLDivElement) =>
+      observeRowProximity(node, node.closest('[data-sidebar-worklists-viewport]'), setNearViewport),
+    []
+  )
+  const showDetails = !deferDetails || nearViewport || selected || rowFocused || !!taskMenuPosition
   const worktreeTask = isRuntimeWorktreeTask(task)
-  const workspaceTitle = getRuntimeTaskWorkspaceTitle(workspace)
-  const repositoryLabel = getRuntimeTaskRepositoryLabel(workspace, task)
-  const branchLabel = getRuntimeTaskBranch(task)
-  const taskWorkspacePath = task.workspacePath || workspace.workspacePath
-  const taskDevice = getSidebarDeviceState(workspace.deviceId, devices)?.device
-  const hostLabel =
-    taskDevice?.device_type === 'local'
-      ? t('todo.workflow_execution_local_device', '本机')
-      : taskDevice?.name?.trim() || workspace.deviceName?.trim() || null
-  const hostId =
-    workspace.remoteHostId?.trim() || taskDevice?.device_id?.trim() || workspace.deviceId.trim()
-  const deviceColor = getRuntimeWorkspaceDeviceColor(workspace)
+  const workspaceTitle = showDeviceMarker ? getRuntimeTaskWorkspaceTitle(workspace) : undefined
+  const deviceColor = showDeviceMarker ? getRuntimeWorkspaceDeviceColor(workspace) : undefined
   const disabled = !workspace.available || !onOpenRuntimeTask
   const splitGroupLabel = splitGroup
     ? t('workbench.split_group_badge', '分屏 {{number}}', {
@@ -356,32 +360,11 @@ const RuntimeTaskRowContent = memo(function RuntimeTaskRowContent({
   const archiveNoticeOpen = pendingArchive?.noticeOpen === true
   const archiveDisabled =
     !workspace.available || !onArchiveRuntimeTask || archiving || archivePending
-  const selectStatus = useCallback(
-    (snapshot: RuntimeTaskLifecycleSnapshot | null) => rowStatus(snapshot, task),
-    [task]
-  )
-  const { running, waiting, hasActiveGoal, eventRunning, eventSubscriptions } =
-    useRuntimeTaskLifecycleSelection(taskAddress, selectStatus, sameRowStatus)
-  const eventSubscription = useMemo(() => {
-    const subscriptions = connectionEventSubscriptions(eventSubscriptions)
-    return preferredEventSubscription(
-      eventRunning
-        ? subscriptions.filter(item => item.status === 'pending' || item.status === 'resuming_goal')
-        : subscriptions
-    )
-  }, [eventRunning, eventSubscriptions])
-  const rateLimitWaiting = useRuntimeTaskRateLimitWait(taskAddress)
-  const queuePaused = useRuntimeTaskQueuePaused(taskAddress)
   const queued = isRuntimeTaskQueued(task)
-  const showQueuePausedStatus = queuePaused && !(queued && running)
-  const showQueuedStatus = queued && !running
-  const showWaitingStatus =
-    !showQueuedStatus && !showQueuePausedStatus && (waiting || priorityReason === 'waiting')
   const queuePosition =
     queued && Number.isInteger(task.queuePosition) && Number(task.queuePosition) > 0
       ? Number(task.queuePosition)
       : null
-  const queuedLabel = showQueuedStatus ? t('workbench.runtime_task_queued') : ''
   const threadId = getRuntimeTaskThreadId(task)
   const persistedMarked = controlledMarked ?? task.pinned ?? false
   const marked =
@@ -511,23 +494,27 @@ const RuntimeTaskRowContent = memo(function RuntimeTaskRowContent({
         interactive
         openOnFocus
         content={
-          <TaskSidebarHoverCardContent
-            taskId={task.taskId}
-            title={task.title}
-            projectLabel={projectName?.trim()}
-            repositoryLabel={repositoryLabel}
-            branchLabel={branchLabel}
-            workspacePath={taskWorkspacePath}
-            hostLabel={hostLabel}
-            hostId={hostId && hostId !== hostLabel ? hostId : null}
-            updatedLabel={task.updatedAt ? formatRelativeSidebarTime(task.updatedAt, nowMs) : null}
-            branchWarning={hasRuntimeTaskBranchWarning(task)}
-            worktree={worktreeTask}
+          <RuntimeTaskHoverDetails
+            task={task}
+            workspace={workspace}
+            devices={devices}
+            projectName={projectName}
+            nowMs={nowMs}
+            worktreeTask={worktreeTask}
           />
         }
       >
         <div
           data-testid={`runtime-local-task-row-${task.taskId}`}
+          ref={deferDetails ? observeRow : undefined}
+          onFocus={deferDetails ? () => setRowFocused(true) : undefined}
+          onBlur={
+            deferDetails
+              ? event => {
+                  if (!event.currentTarget.contains(event.relatedTarget)) setRowFocused(false)
+                }
+              : undefined
+          }
           data-sidebar-task-row
           data-marked={marked ? 'true' : undefined}
           data-delegated-child={delegatedChild ? 'true' : undefined}
@@ -579,11 +566,13 @@ const RuntimeTaskRowContent = memo(function RuntimeTaskRowContent({
           )}
         >
           {leadingAccessory}
-          <TaskStatusSlot
-            priorityLayout={priorityLayout}
-            statusInIndent={leadingAccessory || delegatedChild ? false : statusInIndent}
-            task={task}
-          />
+          {showDetails && (
+            <TaskStatusSlot
+              priorityLayout={priorityLayout}
+              statusInIndent={leadingAccessory || delegatedChild ? false : statusInIndent}
+              task={task}
+            />
+          )}
           <ControlButton
             variant="unstyled"
             type="button"
@@ -597,7 +586,20 @@ const RuntimeTaskRowContent = memo(function RuntimeTaskRowContent({
             }}
             className="flex h-full min-h-0 min-w-0 flex-1 items-center rounded-lg bg-transparent p-0 text-left text-inherit disabled:opacity-100"
           >
-            {priorityLayout ? (
+            {!showDetails ? (
+              <span
+                className="runtime-task-title relative min-w-0 flex-1"
+                data-sidebar-drag-activator=""
+                data-testid={`runtime-local-task-title-${task.taskId}`}
+              >
+                <span
+                  className="sidebar-task-title-text"
+                  data-testid={`runtime-local-task-drag-activator-${task.taskId}`}
+                >
+                  {task.title}
+                </span>
+              </span>
+            ) : priorityLayout ? (
               <span className="flex min-w-0 flex-1 flex-col justify-center gap-1">
                 <SidebarTaskTitle
                   text={task.title}
@@ -629,190 +631,97 @@ const RuntimeTaskRowContent = memo(function RuntimeTaskRowContent({
               />
             )}
           </ControlButton>
-          {splitGroup && splitGroupLabel ? (
-            <Tooltip label={splitGroupLabel}>
-              <span
-                data-testid={`runtime-local-task-split-group-${task.taskId}`}
-                data-split-group={splitGroup.groupId}
-                data-split-group-active={splitGroup.active ? 'true' : undefined}
-                aria-label={splitGroupLabel}
-                className="runtime-task-row-metadata ml-1 inline-flex h-5 shrink-0 items-center gap-1 rounded-md bg-[rgb(var(--color-sidebar-hover))] px-1 text-xs font-medium leading-none text-[rgb(var(--color-sidebar-text-secondary))]"
-              >
-                <Columns2 className="h-3 w-3" aria-hidden="true" />
-                <span>{splitGroup.displayNumber}</span>
-              </span>
-            </Tooltip>
-          ) : null}
-          <span
-            data-testid={`runtime-local-task-trailing-${task.taskId}`}
-            className="relative ml-1 flex min-w-8 shrink-0 items-center justify-end self-stretch"
-          >
-            <span
-              data-testid={`runtime-local-task-time-${task.taskId}`}
-              className="runtime-task-row-metadata flex items-center gap-1 text-xs text-[rgb(var(--color-sidebar-text-muted))]"
-            >
-              {trailingAccessory}
-              <span className="flex size-8 items-center justify-center">
-                {showQueuedStatus ? (
-                  <SidebarQueuedTaskStatus
-                    taskId={task.taskId}
-                    position={queuePosition}
-                    label={
-                      queuePosition
-                        ? `${queuedLabel} · ${t('workbench.runtime_task_queue_position', 'Position {{position}}', { position: queuePosition })}`
-                        : queuedLabel
-                    }
-                  />
-                ) : showQueuePausedStatus ? (
-                  <Tooltip label={t('workbench.runtime_task_queue_paused')}>
-                    <span
-                      data-testid={`runtime-local-task-queue-paused-${task.taskId}`}
-                      role="status"
-                      aria-label={t('workbench.runtime_task_queue_paused')}
-                      className="flex size-8 items-center justify-center"
-                    >
-                      <CirclePause
-                        className="h-4 w-4 text-[rgb(var(--color-sidebar-text-muted))]"
-                        aria-hidden="true"
-                      />
-                    </span>
-                  </Tooltip>
-                ) : showWaitingStatus ? (
-                  <Tooltip
-                    label={t('workbench.priority_filter_waiting')}
-                    testId={`runtime-local-task-waiting-tooltip-${task.taskId}`}
-                  >
-                    <span
-                      data-testid={`runtime-local-task-waiting-${task.taskId}`}
-                      role="status"
-                      aria-label={t('workbench.priority_filter_waiting')}
-                      className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-[rgb(var(--color-sidebar-attention))]"
-                    >
-                      <MessageCircleQuestionMark className="h-4 w-4" aria-hidden="true" />
-                    </span>
-                  </Tooltip>
-                ) : eventSubscription ? (
-                  <SidebarConnectionEventStatus
-                    subscription={eventSubscription}
-                    taskId={task.taskId}
-                  />
-                ) : running && rateLimitWaiting ? (
-                  <Tooltip label={t('workbench.runtime_task_rate_limit_wait')}>
-                    <span
-                      data-testid={`runtime-local-task-rate-limit-wait-${task.taskId}`}
-                      role="status"
-                      aria-label={t('workbench.runtime_task_rate_limit_wait')}
-                      className="flex size-8 items-center justify-center"
-                    >
-                      <Hourglass
-                        className="h-4 w-4 text-[rgb(var(--color-sidebar-text-muted))]"
-                        aria-hidden="true"
-                      />
-                    </span>
-                  </Tooltip>
-                ) : running ? (
-                  <Tooltip
-                    label={
-                      hasActiveGoal
-                        ? t('workbench.runtime_task_running_with_goal')
-                        : t('workbench.runtime_task_running')
-                    }
-                  >
-                    <span
-                      data-testid={`runtime-local-task-running-${task.taskId}`}
-                      role="status"
-                      aria-label={
-                        hasActiveGoal
-                          ? t('workbench.runtime_task_running_with_goal')
-                          : t('workbench.runtime_task_running')
-                      }
-                      className="flex size-8 items-center justify-center"
-                    >
-                      <span
-                        data-testid={
-                          hasActiveGoal ? `runtime-local-task-goal-dot-${task.taskId}` : undefined
-                        }
-                        className="relative inline-flex h-4 w-4 items-center justify-center text-[rgb(var(--color-sidebar-text-muted))]"
-                        aria-hidden="true"
-                      >
-                        <SteppedDotSpinner
-                          className="h-full w-full"
-                          goalCenterTestId={
-                            hasActiveGoal
-                              ? `runtime-local-task-goal-center-${task.taskId}`
-                              : undefined
-                          }
-                        />
-                      </span>
-                    </span>
-                  </Tooltip>
-                ) : unread ? (
-                  <Tooltip label={t('workbench.runtime_task_unread', '未读')}>
-                    <span
-                      data-testid={`runtime-local-task-unread-dot-${task.taskId}`}
-                      aria-label={t('workbench.runtime_task_unread', '未读')}
-                      className="h-1.5 w-1.5 rounded-full bg-primary"
-                    />
-                  </Tooltip>
-                ) : (
-                  formatRelativeSidebarTime(getRuntimeTaskTime(task), nowMs)
-                )}
-              </span>
-              {showDeviceMarker && (
-                <Tooltip label={workspaceTitle ?? ''}>
+          {showDetails && (
+            <>
+              {splitGroup && splitGroupLabel ? (
+                <Tooltip label={splitGroupLabel}>
                   <span
-                    data-testid={`runtime-local-task-device-marker-${task.taskId}`}
-                    aria-label={workspaceTitle}
-                    className="h-3.5 w-0.5 shrink-0 rounded-full"
-                    style={{ backgroundColor: deviceColor }}
-                  />
+                    data-testid={`runtime-local-task-split-group-${task.taskId}`}
+                    data-split-group={splitGroup.groupId}
+                    data-split-group-active={splitGroup.active ? 'true' : undefined}
+                    aria-label={splitGroupLabel}
+                    className="runtime-task-row-metadata ml-1 inline-flex h-5 shrink-0 items-center gap-1 rounded-md bg-[rgb(var(--color-sidebar-hover))] px-1 text-xs font-medium leading-none text-[rgb(var(--color-sidebar-text-secondary))]"
+                  >
+                    <Columns2 className="h-3 w-3" aria-hidden="true" />
+                    <span>{splitGroup.displayNumber}</span>
+                  </span>
                 </Tooltip>
-              )}
-            </span>
-            <span
-              data-testid={`runtime-local-task-hover-actions-${task.taskId}`}
-              data-sidebar-title-actions
-              className="pointer-events-none absolute right-0 top-1/2 z-[70] flex w-max -translate-y-1/2 items-center opacity-0 transition-opacity"
-            >
-              <TaskActionButton
-                {...renameAction}
-                testId={`runtime-local-task-rename-${task.taskId}`}
-              />
-              {queueActions ? (
-                <>
-                  <TaskActionButton
-                    {...queueActions.up}
-                    testId={`runtime-local-task-queue-up-${task.taskId}`}
+              ) : null}
+              <span
+                data-testid={`runtime-local-task-trailing-${task.taskId}`}
+                className="relative ml-1 flex min-w-8 shrink-0 items-center justify-end self-stretch"
+              >
+                <span
+                  data-testid={`runtime-local-task-time-${task.taskId}`}
+                  className="runtime-task-row-metadata flex items-center gap-1 text-xs text-[rgb(var(--color-sidebar-text-muted))]"
+                >
+                  {trailingAccessory}
+                  <SidebarRuntimeTaskStatus
+                    taskAddress={taskAddress}
+                    task={task}
+                    queued={queued}
+                    queuePosition={queuePosition}
+                    priorityReason={priorityReason}
+                    unread={unread}
+                    nowMs={nowMs}
                   />
+                  {showDeviceMarker && (
+                    <Tooltip label={workspaceTitle ?? ''}>
+                      <span
+                        data-testid={`runtime-local-task-device-marker-${task.taskId}`}
+                        aria-label={workspaceTitle}
+                        className="h-3.5 w-0.5 shrink-0 rounded-full"
+                        style={{ backgroundColor: deviceColor }}
+                      />
+                    </Tooltip>
+                  )}
+                </span>
+                <span
+                  data-testid={`runtime-local-task-hover-actions-${task.taskId}`}
+                  data-sidebar-title-actions
+                  className="pointer-events-none absolute right-0 top-1/2 z-[70] flex w-max -translate-y-1/2 items-center opacity-0 transition-opacity"
+                >
                   <TaskActionButton
-                    {...queueActions.down}
-                    testId={`runtime-local-task-queue-down-${task.taskId}`}
+                    {...renameAction}
+                    testId={`runtime-local-task-rename-${task.taskId}`}
                   />
+                  {queueActions ? (
+                    <>
+                      <TaskActionButton
+                        {...queueActions.up}
+                        testId={`runtime-local-task-queue-up-${task.taskId}`}
+                      />
+                      <TaskActionButton
+                        {...queueActions.down}
+                        testId={`runtime-local-task-queue-down-${task.taskId}`}
+                      />
+                      <TaskActionButton
+                        {...queueActions.start}
+                        busy={forceStarting}
+                        testId={`runtime-local-task-force-start-${task.taskId}`}
+                      />
+                    </>
+                  ) : (
+                    <TaskActionButton
+                      {...pinAction}
+                      testId={`runtime-local-task-mark-${task.taskId}`}
+                      iconTestId={`runtime-local-task-pin-icon-${task.taskId}`}
+                      className={marked ? 'text-[rgb(var(--color-sidebar-marked-accent))]' : ''}
+                      iconClassName={marked ? 'fill-current' : undefined}
+                      blurOnClick
+                    />
+                  )}
                   <TaskActionButton
-                    {...queueActions.start}
-                    busy={forceStarting}
-                    testId={`runtime-local-task-force-start-${task.taskId}`}
+                    {...archiveAction}
+                    testId={`runtime-local-task-archive-${task.taskId}`}
+                    iconTestId={`runtime-local-task-archive-icon-${task.taskId}`}
+                    busy={archiving}
+                    blurOnClick
                   />
-                </>
-              ) : (
-                <TaskActionButton
-                  {...pinAction}
-                  testId={`runtime-local-task-mark-${task.taskId}`}
-                  iconTestId={`runtime-local-task-pin-icon-${task.taskId}`}
-                  className={marked ? 'text-[rgb(var(--color-sidebar-marked-accent))]' : ''}
-                  iconClassName={marked ? 'fill-current' : undefined}
-                  blurOnClick
-                />
-              )}
-              <TaskActionButton
-                {...archiveAction}
-                testId={`runtime-local-task-archive-${task.taskId}`}
-                iconTestId={`runtime-local-task-archive-icon-${task.taskId}`}
-                busy={archiving}
-                blurOnClick
-              />
-            </span>
-          </span>
+                </span>
+              </span>
+            </>
+          )}
         </div>
       </SidebarHoverCard>
       {taskMenuPosition && (
@@ -920,23 +829,3 @@ const RuntimeTaskRowContent = memo(function RuntimeTaskRowContent({
     </>
   )
 })
-
-function useRuntimeTaskQueuePaused(address: RuntimeTaskAddress): boolean {
-  const stableAddress = useMemo<RuntimeTaskAddress>(
-    () => ({
-      deviceId: address.deviceId,
-      taskId: address.taskId,
-    }),
-    [address.deviceId, address.taskId]
-  )
-  const subscribe = useCallback(
-    (listener: () => void) => subscribeRuntimeConversation(stableAddress, listener),
-    [stableAddress]
-  )
-  const getSnapshot = useCallback(
-    () => getRuntimeConversationQueuePaused(stableAddress),
-    [stableAddress]
-  )
-
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
-}

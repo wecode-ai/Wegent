@@ -335,6 +335,23 @@ describe('RuntimeTaskLifecycleStore', () => {
     )
   })
 
+  test('reconciles a repeated inventory after an address or local admission changes', () => {
+    const store = new RuntimeTaskLifecycleStore('inventory-replay')
+    const work = runtimeWork(task({ running: true, status: 'running', workspacePath: '' }))
+    const workspace = work.projects[0].deviceWorkspaces[0]
+    store.syncRuntimeWork(work)
+    store.syncRuntimeWork(work)
+    store.syncRuntimeWorkspaces([{ ...workspace, workspacePath: '/moved' }])
+    expect(store.getTask(address)?.address.workspacePath).toBe('/moved')
+
+    store.syncRuntimeWork(work)
+    store.syncRuntimeWork(work)
+    store.sendRequested(address)
+    expect(store.getTask(address)?.execution.phase).toBe('starting')
+    store.syncRuntimeWork(work)
+    expect(store.getTask(address)?.execution.phase).toBe('running')
+  })
+
   test('publishes the task snapshot and start transition together', () => {
     const store = new RuntimeTaskLifecycleStore('batched-turn')
     store.syncRuntimeWork(runtimeWork(task()))
@@ -2790,6 +2807,24 @@ describe('RuntimeTaskLifecycleStore', () => {
     expect(store.getTask(resolved)?.execution.running).toBe(true)
     expect(store.getTask(resolved)?.turn.phase).toBe('awaiting')
     expect(store.getTask(resolved)?.workspaceCreationKind).toBe('worktree')
+
+    // A managed workspace can resolve its first task summary after the address changes.
+    const queued = { ...address, taskId: 'queued-task' }
+    store.sendRequested(address, { workspaceCreationKind: 'worktree' })
+    store.rename(address, queued)
+    const summary = task({
+      taskId: queued.taskId,
+      title: 'Queued task',
+      status: 'queued',
+      optimistic: true,
+      queuePosition: 2,
+    })
+    store.syncRuntimeTask(queued, summary)
+    expect(store.getTask(queued)).toMatchObject({
+      task: summary,
+      execution: { phase: 'queued' },
+      turn: { phase: 'idle' },
+    })
   })
 
   test('migrates Goal status when the executor resolves a new task identity', () => {
@@ -2800,6 +2835,7 @@ describe('RuntimeTaskLifecycleStore', () => {
     store.rename(address, resolved)
 
     expect(store.getTask(address)).toBeNull()
+    expect(store.getTask(resolved)?.task?.taskId).toBe(resolved.taskId)
     expect(store.getTask(resolved)?.goalStatus).toBe('active')
     expect(store.getTask(resolved)?.execution.running).toBe(true)
   })

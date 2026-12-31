@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { requestExecutor, writeCodexModelConfig } from './executor-rpc.mjs'
+import { readCodexModelConfig, requestExecutor, writeCodexModelConfig } from './executor-rpc.mjs'
 import { readMcpToolOutput } from './mcp-tool-results.mjs'
 import { isCollaborationSubagentRequest } from './subagent-request.mjs'
-import { DEFAULT_MODEL_ID, MODEL_PROVIDER_ID } from './shared.mjs'
+import { DEFAULT_MODEL_ID, MODEL_PROVIDER_ID, WORKBENCH_READY_TIMEOUT_MS } from './shared.mjs'
 import { waitForValue } from './workspace-agent-setup.mjs'
 import {
   assistantMessage,
@@ -156,6 +156,7 @@ export function createWorkbenchControlCollaboration({
     async verify(control, workspacePath) {
       active = true
       const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
+      await readCodexModelConfig(control, WORKBENCH_READY_TIMEOUT_MS)
       await writeCodexModelConfig(
         control,
         { provider: MODEL_PROVIDER_ID, model: DEFAULT_MODEL_ID },

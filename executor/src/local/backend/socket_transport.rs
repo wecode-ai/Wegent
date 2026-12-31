@@ -23,6 +23,7 @@ use wegent_execution_contracts::ipc::SocketCommit;
 
 use crate::logging::{format_executor_log, write_executor_log_line};
 
+use super::runtime_rpc_encoding::TaskListTransfers;
 use super::{
     ConnectionClosedHandler, EventHandler, LocalBackendConfig, LocalBackendTransport,
     TransportFuture, DEVICE_SYNC_CAPABILITIES_EVENT, RUNTIME_RPC_EVENT,
@@ -93,11 +94,19 @@ where
 }
 
 tokio::task_local! {
-    static INBOUND_SOCKET_BINDING: SocketCommit;
+    static INBOUND_SOCKET_BINDING: (SocketCommit, TaskListTransfers);
 }
 
 pub(super) fn inbound_socket_binding() -> Option<SocketCommit> {
-    INBOUND_SOCKET_BINDING.try_with(Arc::clone).ok()
+    INBOUND_SOCKET_BINDING
+        .try_with(|(commit, _)| Arc::clone(commit))
+        .ok()
+}
+
+pub(super) fn inbound_task_lists() -> Option<TaskListTransfers> {
+    INBOUND_SOCKET_BINDING
+        .try_with(|(_, lists)| lists.clone())
+        .ok()
 }
 
 fn socket_binding(generation: u64, active: Arc<Mutex<u64>>) -> SocketCommit {
@@ -249,7 +258,10 @@ impl SocketIoTransport {
                 .boxed()
             });
 
+        // Handlers outlive reconnects. Only this socket generation may resume its snapshots.
+        let task_lists = TaskListTransfers::default();
         for (event, handler) in handlers {
+            let task_lists = task_lists.clone();
             let run_in_background = event == DEVICE_SYNC_CAPABILITIES_EVENT;
             let handler_event = event.clone();
             let ack_transport = self.clone();
@@ -258,7 +270,7 @@ impl SocketIoTransport {
                 let handler = Arc::clone(&handler);
                 let handler_event = handler_event.clone();
                 let ack_transport = ack_transport.clone();
-                let binding = Arc::clone(&binding);
+                let binding = (Arc::clone(&binding), task_lists.clone());
                 async move {
                     dispatch_handler(run_in_background, async move {
                         let ack_id = payload.ack_id();

@@ -43,7 +43,13 @@ export async function verifyIndependentConcurrencySettings(control, timeoutMs, c
     }
     const capacity = await requestExecutor(control, 'runtime.capacity.get', {}, timeoutMs)
     assertIndependentConcurrencyLimits(await read(), capacity)
-    await control.command('scrollIntoView', '[data-testid="general-settings-runtime-section"]')
+    const section = '[data-testid="general-settings-runtime-section"]'
+    await control.command('scrollIntoView', section)
+    assert.doesNotMatch(
+      await control.command('getText', section),
+      /workbench\.general_settings_/,
+      'Runtime settings must display translated labels and descriptions'
+    )
     await captureScreenshot(control, 'runtime-concurrency-settings-three-owners.png', 'body')
   } finally {
     await setLimit(standIn, original.maxConcurrentStandInTasks)

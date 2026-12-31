@@ -1,5 +1,5 @@
 import { openWorkspaceTool } from '@/features/workspace-tabs/workspaceTools'
-import { type ReactNode, useCallback, useContext, useState } from 'react'
+import { memo, type ReactNode, useCallback, useContext, useState } from 'react'
 import { Ellipsis } from 'lucide-react'
 import { Popover, PopoverContent, PopoverTrigger } from '@wegent/collaboration/controls/Popover'
 import { controlPopup } from '@wegent/collaboration/controls/recipes'
@@ -9,7 +9,6 @@ import { useWorkspaceTabsReader } from '@/features/workspace-tabs/workspaceTabsC
 import { useTranslation } from '@/hooks/useTranslation'
 import { navigateTo } from '@/lib/navigation'
 import { cn } from '@/lib/utils'
-import { DesktopSidebarAccount } from './DesktopSidebarAccount'
 import { DesktopSidebarNavItem } from './DesktopSidebarPrimitives'
 import { SIDEBAR_HEADER_ICON_BUTTON_CLASS } from './paneHeaderStyles'
 import { DshIcon } from '@/features/dsh-runtime/DshIcon'
@@ -145,9 +144,7 @@ export function SidebarTools({
   menuActions?: (close: () => void) => ReactNode
 }) {
   const { sidebarNavigation } = useSidebarServices()
-  const { t } = useTranslation('common')
   const [open, setOpen] = useState(false)
-  const theme = useCollaborationPortalTheme()
   const entries = sidebarNavigation.entries(placement, view)
   const menu = placement === 'menu'
   const close = useCallback(() => setOpen(false), [])
@@ -164,9 +161,32 @@ export function SidebarTools({
     ))
   if (!menu) return placement === 'list' ? <nav>{actions}</nav> : actions
   if (!entries.length && !menuActions) return null
+  return (
+    <SidebarToolsMenu
+      open={open}
+      onOpenChange={setOpen}
+      menuActions={open && menuActions?.(close)}
+      actions={actions}
+    />
+  )
+}
+
+const SidebarToolsMenu = memo(function SidebarToolsMenu({
+  open,
+  onOpenChange,
+  menuActions,
+  actions,
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  menuActions: ReactNode
+  actions: ReactNode
+}) {
+  const { t } = useTranslation('common')
+  const theme = useCollaborationPortalTheme()
   const label = t('workbench.more_tools')
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={onOpenChange}>
       <PopoverTrigger
         render={
           <Button
@@ -190,23 +210,11 @@ export function SidebarTools({
         collisionPadding={8}
         className={cn(theme.className, controlPopup, 'w-56 p-1')}
       >
-        <nav>
-          {open && menuActions?.(close)}
+        <nav className="[--color-sidebar-hover:var(--color-muted)]">
+          {menuActions}
           {actions}
         </nav>
       </PopoverContent>
     </Popover>
   )
-}
-
-export function WorkspaceSidebarAccount() {
-  const { user, onOpenSettings, onLogout } = useSidebarServices()
-  return (
-    <DesktopSidebarAccount
-      user={user}
-      onOpenSettings={onOpenSettings}
-      onLogout={onLogout}
-      trailingActions={<SidebarTools placement="account" />}
-    />
-  )
-}
+})

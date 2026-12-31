@@ -722,6 +722,11 @@ async function verifyClearBrowserData(
   await control.command('click', '[data-testid="settings-nav-browser"]')
   await control.command('clickWhenEnabled', '[data-testid="browser-clear-data-button"]', visible)
 
+  await control.command(
+    'waitFor',
+    '[data-testid="browser-clear-kind-passwords"][aria-checked="false"]',
+    visible
+  )
   let failedMessage
   db.exec('BEGIN EXCLUSIVE')
   try {
@@ -747,6 +752,21 @@ async function verifyClearBrowserData(
   assert.deepEqual(await history(), [])
   assert.equal(downloadCount(), 0)
   assert.equal(await readFile(join(downloadsPath, CLEAR_HISTORY_FILE), 'utf8'), 'KEEP_THIS_FILE')
+  await control.command('clickWhenEnabled', '[data-testid="browser-password-settings"]', visible)
+  await control.command('waitFor', '[data-testid="browser-password-save-toggle"]', visible)
+  await control.command('clickWhenEnabled', '[data-testid="browser-password-add"]', visible)
+  await control.command(
+    'waitFor',
+    '[data-testid="browser-password-value"][type="password"]',
+    visible
+  )
+  await control.command(
+    'clickWhenEnabled',
+    '[data-testid="browser-password-editor-close"]',
+    visible
+  )
+  await control.command('clickWhenEnabled', '[data-testid="browser-password-back"]', visible)
+  await control.command('waitFor', '[data-testid="browser-settings-page"]', visible)
   await verifyPersistedBookmarksAndExtensions({
     control,
     extensionKey,
@@ -1031,8 +1051,9 @@ export async function verifyBrowserDownloadPolicy({
         }),
       { action: 'cancel', resultDir, stepName: 'link-save-as-cancel', timeoutMs: uiTimeoutMs }
     )
-    assert.equal(existsSync(join(downloadsPath, 'saved-link.mp4')), false)
-    await settleDownloadNotifications(control, ['saved-link.mp4'], '下载失败')
+    const linkName = 'saved-link.mp4'
+    assert.equal(existsSync(join(downloadsPath, linkName)), false)
+    await settleDownloadNotifications(control, [linkName], '下载失败')
 
     const chosenLinkPath = join(chosenDir, 'chosen-link.mp4')
     await withNativeSaveDialog(
@@ -1050,6 +1071,7 @@ export async function verifyBrowserDownloadPolicy({
         }),
       {
         action: 'save',
+        suggestedName: linkName,
         savePath: chosenLinkPath,
         resultDir,
         stepName: 'link-save-as-choose',
@@ -1062,7 +1084,7 @@ export async function verifyBrowserDownloadPolicy({
       uiTimeoutMs,
       'Save Link As file written to user-chosen location'
     )
-    assert.equal(existsSync(join(downloadsPath, 'saved-link.mp4')), false)
+    assert.equal(existsSync(join(downloadsPath, linkName)), false)
 
     await clickDownloadLink(bridgeCall, '#download-after-link-save-as')
     await waitForFileContent(
@@ -1091,8 +1113,9 @@ export async function verifyBrowserDownloadPolicy({
         }),
       { action: 'cancel', resultDir, stepName: 'image-save-as-cancel', timeoutMs: uiTimeoutMs }
     )
-    assert.equal(existsSync(join(downloadsPath, 'embedded-browser-download-image.png')), false)
-    await settleDownloadNotifications(control, ['embedded-browser-download-image.png'], '下载失败')
+    const imageName = 'embedded-browser-download-image.png'
+    assert.equal(existsSync(join(downloadsPath, imageName)), false)
+    await settleDownloadNotifications(control, [imageName], '下载失败')
 
     const chosenImagePath = join(chosenDir, 'chosen-image.png')
     await withNativeSaveDialog(
@@ -1110,6 +1133,7 @@ export async function verifyBrowserDownloadPolicy({
         }),
       {
         action: 'save',
+        suggestedName: imageName,
         savePath: chosenImagePath,
         resultDir,
         stepName: 'image-save-as-choose',
@@ -1122,7 +1146,7 @@ export async function verifyBrowserDownloadPolicy({
       uiTimeoutMs,
       'Save Image As file written to user-chosen location'
     )
-    assert.equal(existsSync(join(downloadsPath, 'embedded-browser-download-image.png')), false)
+    assert.equal(existsSync(join(downloadsPath, imageName)), false)
 
     await clickDownloadLink(bridgeCall, '#download-after-image-save-as')
     await waitForFileContent(
@@ -1156,7 +1180,8 @@ export async function verifyBrowserDownloadPolicy({
       () => clickDownloadLink(bridgeCall, '#download-after-missing-dir'),
       { action: 'cancel', resultDir, stepName: 'missing-dir-cancel', timeoutMs: uiTimeoutMs }
     )
-    assert.equal(existsSync(join(downloadsPath, 'after-missing-dir.mp4')), false)
+    const missingDirName = 'after-missing-dir.mp4'
+    assert.equal(existsSync(join(downloadsPath, missingDirName)), false)
     assert.equal(existsSync(customDownloadsDir), false)
 
     const chosenAfterMissingPath = join(chosenDir, 'after-missing-dir-chosen.mp4')
@@ -1165,6 +1190,7 @@ export async function verifyBrowserDownloadPolicy({
       () => clickDownloadLink(bridgeCall, '#download-after-missing-dir'),
       {
         action: 'save',
+        suggestedName: missingDirName,
         savePath: chosenAfterMissingPath,
         resultDir,
         stepName: 'missing-dir-choose',
@@ -1177,7 +1203,7 @@ export async function verifyBrowserDownloadPolicy({
       uiTimeoutMs,
       'download saved to chosen location after custom directory was removed'
     )
-    assert.equal(existsSync(join(downloadsPath, 'after-missing-dir.mp4')), false)
+    assert.equal(existsSync(join(downloadsPath, missingDirName)), false)
     assert.equal(existsSync(customDownloadsDir), false)
 
     // 7. Unwritable custom directory opens real Save As (cancel + choose), then recovers when reset to default.
@@ -1193,7 +1219,8 @@ export async function verifyBrowserDownloadPolicy({
       () => clickDownloadLink(bridgeCall, '#download-after-unwritable'),
       { action: 'cancel', resultDir, stepName: 'unwritable-dir-cancel', timeoutMs: uiTimeoutMs }
     )
-    assert.equal(existsSync(join(downloadsPath, 'after-unwritable.mp4')), false)
+    const unwritableName = 'after-unwritable.mp4'
+    assert.equal(existsSync(join(downloadsPath, unwritableName)), false)
 
     const chosenUnwritablePath = join(chosenDir, 'unwritable-dir-chosen.mp4')
     await withNativeSaveDialog(
@@ -1201,6 +1228,7 @@ export async function verifyBrowserDownloadPolicy({
       () => clickDownloadLink(bridgeCall, '#download-after-unwritable'),
       {
         action: 'save',
+        suggestedName: unwritableName,
         savePath: chosenUnwritablePath,
         resultDir,
         stepName: 'unwritable-dir-choose',
@@ -1213,7 +1241,7 @@ export async function verifyBrowserDownloadPolicy({
       uiTimeoutMs,
       'download saved to chosen location when custom directory is unwritable'
     )
-    assert.equal(existsSync(join(downloadsPath, 'after-unwritable.mp4')), false)
+    assert.equal(existsSync(join(downloadsPath, unwritableName)), false)
 
     await control.command('setAppPreferences', 'body', {
       value: JSON.stringify({
@@ -1243,11 +1271,13 @@ export async function verifyBrowserDownloadPolicy({
       stepName: 'ask-mode-cancel',
       timeoutMs: uiTimeoutMs,
     })
-    assert.equal(existsSync(join(downloadsPath, 'ask-mode.mp4')), false)
+    const askModeName = 'ask-mode.mp4'
+    assert.equal(existsSync(join(downloadsPath, askModeName)), false)
 
     const chosenAskModePath = join(chosenDir, 'ask-mode-chosen.mp4')
     await withNativeSaveDialog(control, () => clickDownloadLink(bridgeCall, '#download-ask-mode'), {
       action: 'save',
+      suggestedName: askModeName,
       savePath: chosenAskModePath,
       resultDir,
       stepName: 'ask-mode-choose',
@@ -1259,7 +1289,7 @@ export async function verifyBrowserDownloadPolicy({
       uiTimeoutMs,
       'download saved to chosen location when browserAskBeforeDownload is enabled'
     )
-    assert.equal(existsSync(join(downloadsPath, 'ask-mode.mp4')), false)
+    assert.equal(existsSync(join(downloadsPath, askModeName)), false)
 
     await control.command('setAppPreferences', 'body', {
       value: JSON.stringify({

@@ -1,4 +1,4 @@
-import { findTurnItem, replaceTurnItem } from './runtime-turn-item-index'
+import { replaceTurnItem, turnBlockIndexes } from './runtime-turn-item-index'
 import { completeRuntimeTurnTiming } from "./runtime-turn-helpers";
 import { commandExecutionPayload } from "./command-execution";
 import type { RuntimePaneMessageAction } from "./runtime-conversation";
@@ -615,10 +615,9 @@ export function reduceRuntimeConversationTurns(
     }
     case "assistant_done":
       return updateTurn(turns, action.subtaskId, (turn, edits) => {
-        const settled = settleRuntimeReconnectingBlocks(turn.items)
         const blocks = action.blocks?.length
-          ? upsertBlocks(settled, action.blocks, edits)
-          : settled
+          ? upsertBlocks(turn.items, action.blocks, edits)
+          : turn.items
         const items = applyCompletedAssistantContent(
           settleProcessingBlocks(blocks),
           turn.id,
@@ -643,7 +642,7 @@ export function reduceRuntimeConversationTurns(
       return updateTurn(turns, action.subtaskId, (turn) => {
         return {
           ...turn,
-          items: settleRuntimeReconnectingBlocks(turn.items),
+          items: settleProcessingBlocks(turn.items),
           status: "cancelled",
           streamingThinkingContent: undefined,
           ...completeRuntimeTurnTiming(turn, action),
@@ -654,7 +653,7 @@ export function reduceRuntimeConversationTurns(
       return updateFailedTurn(turns, action.subtaskId, (turn) => {
         return {
           ...turn,
-          items: settleRuntimeReconnectingBlocks(turn.items),
+          items: settleProcessingBlocks(turn.items, 'error'),
           status: "failed",
           streamingThinkingContent: undefined,
           ...completeRuntimeTurnTiming(turn, action),
@@ -678,7 +677,8 @@ export function reduceRuntimeConversationTurns(
         const snapshot =
           previous.status === "cancelled" ? undefined : action.snapshotBlock;
         const turn = snapshot ? applyRuntimeBlockSnapshot(previous, snapshot, edits) : previous
-        const blockIndex = findTurnItem(turn.items, action.blockId, true);
+        const blockIndexes = turnBlockIndexes(turn.items, action.blockId)
+        const blockIndex = blockIndexes[0] ?? -1
         const previousBlock = turn.items[blockIndex];
         const command =
           previousBlock?.type === "block" &&
@@ -697,11 +697,10 @@ export function reduceRuntimeConversationTurns(
             ? turn.items
             : settleRuntimeReconnectingBlocks(turn.items);
         let items = currentItems;
-        // Settlement preserves positions. Start at the block already found for
-        // the state transition, including any duplicate IDs in loaded history.
-        for (let index = blockIndex; index >= 0 && index < items.length; index++) {
+        // Settlement preserves all matching positions, including duplicate native IDs.
+        for (const index of blockIndexes) {
           const item = items[index];
-          if (item.type !== "block" || item.id !== action.blockId) continue;
+          if (item.type !== 'block') continue
           const nextItem = mergeRuntimeConversationItem(
             item,
             {
@@ -710,11 +709,7 @@ export function reduceRuntimeConversationTurns(
             },
             false,
           );
-          if (items === currentItems) {
-            items = replaceTurnItem(items, index, nextItem)
-          } else {
-            items[index] = nextItem
-          }
+          items = replaceTurnItem(items, index, nextItem)
           edits.record(item, nextItem);
         }
         const next: RuntimeConversationTurn = {

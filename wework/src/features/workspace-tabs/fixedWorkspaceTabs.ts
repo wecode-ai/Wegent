@@ -4,26 +4,25 @@ import {
   type FixedWorkspaceTabPreference,
 } from '@/desktop/appPreferences'
 import type { WorkspaceTab } from './workspaceTabs'
+import { harnessAppInstallationIdFromPath } from '../../../electron/src/shared/smart-app-route'
+import { namedWorkspaceTab } from './workspaceTabTitles'
 
-function harnessAppInstallationId(contentRoute: string): string | null {
-  const pathname = contentRoute.split('?', 1)[0]
-  const prefix = '/app/harness-'
-  if (!pathname.startsWith(prefix)) return null
-  try {
-    return decodeURIComponent(pathname.slice(prefix.length)) || null
-  } catch {
-    return null
-  }
-}
-
-export function fixedWorkspaceTabPreference(tab: WorkspaceTab): FixedWorkspaceTabPreference {
-  const installationId = harnessAppInstallationId(tab.contentRoute)
+export function fixedWorkspaceTabPreference(
+  tab: WorkspaceTab,
+  pinned?: FixedWorkspaceTabPreference
+): FixedWorkspaceTabPreference {
+  const installationId = harnessAppInstallationIdFromPath(tab.contentRoute.split(/[?#]/, 1)[0])
   if (installationId) {
+    // Moving a pin changes its window, not the name to restore at startup.
+    const movingPin =
+      pinned?.kind === 'smart_app' &&
+      pinned.id === tab.id &&
+      pinned.installationId === installationId
     return {
       id: tab.id,
       kind: 'smart_app',
       installationId,
-      title: tab.title,
+      title: movingPin ? pinned.title : namedWorkspaceTab(tab).title,
     }
   }
   return {

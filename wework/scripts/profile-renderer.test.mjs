@@ -15,6 +15,7 @@ import {
   parseCpuCounters,
   peakTenSecondCpu,
   peakTenSecondCpuWindow,
+  summarizeInputScheduling,
 } from './profile-renderer-cpu.mjs'
 import { createRendererPhaseTrace } from './renderer-idle-gc-trace.mjs'
 import {
@@ -719,6 +720,45 @@ test('retains CPU counters and only packaged renderer asset locations', () => {
   })
   expect(JSON.stringify(result)).not.toContain('private')
   expect(JSON.stringify(result)).not.toContain('127.0.0.1')
+})
+
+test('correlates only in-task input samples and keeps missing host data distinct from idle', () => {
+  const task = { pid: 5, tid: 12, ts: 10000, dur: 30000 }
+  const input = {
+    pid: 5,
+    tid: 12,
+    columns: [
+      'startUs',
+      'endUs',
+      'machRunState',
+      'processRunnableThreads',
+      'processContextSwitches',
+      'threadCpuNs',
+      'processCpuNs',
+      'hostBusyTicks',
+      'hostIdleTicks',
+    ],
+    samples: [
+      [9999, 10001, 3, 0, 5, 0, 0, 1, 1],
+      [12000, 12005, 1, 2, 9, 1000, 2000, 20, 10],
+      [32000, 32005, 1, 1, 9, 1000, 2000, 23, 11],
+      [39999, 40001, 3, 0, 11, 3000, 6000, 25, 11],
+    ],
+  }
+  expect(summarizeInputScheduling(input, task)).toEqual({
+    samples: 2,
+    spanMs: 20,
+    runnableSamples: 2,
+    processRunnableRange: [1, 2],
+    processContextSwitches: 0,
+    threadCpuMs: 0,
+    processCpuMs: 0,
+    hostBusyPercent: 75,
+  })
+  expect(summarizeInputScheduling(input, { ...task, tid: 13 })).toBeNull()
+  expect(summarizeInputScheduling(input, { ...task, dur: 20000 })).toBeNull()
+  input.samples[1].splice(-2, 2, -1, -1)
+  expect(summarizeInputScheduling(input, task).hostBusyPercent).toBeNull()
 })
 
 test('separates executor CPU from multiple renderers regardless of sample order', () => {

@@ -9,7 +9,8 @@ export function useFocusedComment(
   messages: readonly unknown[],
   commentId: string | null,
   requestKey: string | null,
-  ready = true
+  ready = true,
+  leadingContext?: RefObject<HTMLElement | null>
 ): string | null {
   const request = JSON.stringify([commentId, requestKey])
   const selector = commentId ? `[data-message-id="${CSS.escape(commentId)}"]` : '[data-message-id]'
@@ -17,6 +18,7 @@ export function useFocusedComment(
     enabled: Boolean(commentId),
     ready,
     contentVersion: messages,
+    leadingContext,
     occlusionSelector: '.task-detail-comment-bar',
   })
   const deadline = receipt?.request === request ? receipt.locatedAt + COMMENT_FLASH_MS : undefined

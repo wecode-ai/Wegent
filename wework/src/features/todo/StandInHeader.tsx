@@ -1,3 +1,4 @@
+import { useWorkbenchHeaderVisible } from '@/components/topnav/workspaceTabPortalOwnership'
 import { WorkbenchMainHeaderPortal } from '@/components/topnav/TitlebarActionsPortal'
 import { useTranslation } from '@/hooks/useTranslation'
 import { CalendarDays, MessageSquare } from 'lucide-react'
@@ -16,7 +17,7 @@ export function StandInCalendarAction({ active, onToggle }: { active: boolean; o
     <StandInToolbarAction
       icon={active ? MessageSquare : CalendarDays}
       label={t(active ? 'workbench.chats' : 'standIn.workspace.time_connection')}
-      showLabel
+      showLabel="responsive"
       data-testid="stand-in-calendar-open"
       aria-pressed={active}
       onClick={onToggle}
@@ -25,7 +26,8 @@ export function StandInCalendarAction({ active, onToggle }: { active: boolean; o
 }
 
 export function StandInHeader({ unified, active, children }: StandInHeaderProps) {
-  if (unified && !active) return null
+  const visible = useWorkbenchHeaderVisible('assistant', active)
+  if (unified && !visible) return null
   const header = (
     <header
       className={

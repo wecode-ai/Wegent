@@ -7,6 +7,10 @@ import {
 import { SIDEBAR_HEADER_ICON_BUTTON_CLASS } from '@/components/layout/paneHeaderStyles'
 import { useUnifiedWorkspace } from '@/features/workspace-tabs/useUnifiedWorkspace'
 import { useWorkspaceDisplayTabs } from '@/features/workspace-tabs/workspaceTabsContextValue'
+import {
+  showUnifiedTabStrip,
+  workspaceContentTab,
+} from '@/features/workspace-tabs/workspaceDisplayTabs'
 import { WorkbenchLauncher } from '@/features/workspace-tabs/WorkbenchLauncher'
 import { PendingPreview } from '@/features/notifications/PendingPreview'
 import { INTERACTIONS_TAB_ID } from '@/features/notifications/RuntimeInteractionsContext'
@@ -42,6 +46,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { Button } from '@wegent/collaboration/markdown/Button'
 import { PanelsTopLeft } from 'lucide-react'
 import type { WorkspaceTab, WorkspaceTabKind } from '@/features/workspace-tabs/workspaceTabs'
+import { useNamedWorkspaceTab } from '@/features/workspace-tabs/workspaceTabTitles'
 
 interface ChromeTitlebarProps {
   beforeTabs?: ReactNode
@@ -63,7 +68,7 @@ export function ChromeTitlebar(props: ChromeTitlebarProps) {
   const isDesktop = isDesktopRuntime()
   const platform = getPlatform()
   const frameControls = isElectron && (platform === 'win' || platform === 'linux') && (
-    <WindowFrameControls className="relative z-chrome h-full justify-end" />
+    <WindowFrameControls className="relative z-chrome col-start-2 row-start-1 h-full justify-end" />
   )
   const nativeControls = (
     <>
@@ -94,15 +99,21 @@ export function ChromeTitlebar(props: ChromeTitlebarProps) {
     <div
       data-testid="chrome-titlebar"
       className={cn(
-        'relative z-titlebar flex h-12 shrink-0 items-center bg-[rgb(var(--color-titlebar))] pr-2 select-none sm:max-md:h-11 md:h-[38px]',
+        'relative z-titlebar flex h-12 shrink-0 items-center select-none',
+        unified
+          ? 'workspace-split-header bg-background'
+          : 'bg-[rgb(var(--color-titlebar))] pr-2 sm:max-md:h-11 md:h-[38px]',
         !unified && isDesktop && platform !== 'mac' && 'max-sm:h-24 max-sm:pb-12',
-        unified && 'workspace-split-header bg-background pr-0 sm:max-md:h-12 md:h-12',
         props.className
       )}
     >
       {unified ? <WorkspaceRailHeader>{nativeControls}</WorkspaceRailHeader> : nativeControls}
 
-      <div className={unified ? 'relative flex h-full min-w-0 flex-1 items-center' : 'contents'}>
+      <div
+        className={
+          unified ? 'relative flex h-full min-w-0 flex-1 items-center max-md:contents' : 'contents'
+        }
+      >
         {focusedWindow ? (
           <>
             <FocusedTitlebar tab={focusedWindow.tab} onExpand={focusedWindow.expand} />
@@ -116,7 +127,8 @@ export function ChromeTitlebar(props: ChromeTitlebarProps) {
   )
 }
 
-function FocusedTitlebar({ tab, onExpand }: { tab: WorkspaceTab; onExpand(): void }) {
+function FocusedTitlebar({ tab: sourceTab, onExpand }: { tab: WorkspaceTab; onExpand(): void }) {
+  const tab = useNamedWorkspaceTab(sourceTab)
   const { t } = useTranslation('common')
   const id = getWorkspaceTabPortalTargetId(WORKBENCH_MAIN_HEADER_PORTAL_ID, tab.id)
   const headerRef = usePortalTargetRef(id)
@@ -205,17 +217,23 @@ function WorkspaceTitlebar({
         </div>
       )}
       {/* Measure everything after the content header, including frame controls and edge padding. */}
-      <div ref={actionsRef} className={cn('flex h-full shrink-0 items-center', unified && 'pr-2')}>
+      <div
+        ref={actionsRef}
+        className={cn(
+          'flex h-full shrink-0 items-center',
+          unified && 'workspace-window-actions pr-2'
+        )}
+      >
         <div
           ref={afterTabsPortalRef}
           id="titlebar-after-tabs-portal"
           data-testid="chrome-titlebar-after-tabs"
-          className="electron-titlebar-interactive-region flex shrink-0 items-center"
+          className="electron-titlebar-interactive-region flex shrink-0 items-center empty:hidden"
         />
         {showWorkspacePortals && isDesktop && <TitlebarExtensionSlot />}
         <div
           data-testid="titlebar-fixed-actions"
-          className="relative z-chrome flex h-full shrink-0 items-center md:gap-1"
+          className="workspace-global-actions relative z-chrome flex h-full shrink-0 items-center md:gap-1"
         >
           {showWorkspacePortals && (
             <div
@@ -254,9 +272,9 @@ function WorkspaceTitlebar({
 
 function WorkspaceRailHeader({ children }: { children: ReactNode }) {
   const width = useSidebarWidth()
-  const multiple = useWorkspaceDisplayTabs().length > 1
+  const showTabs = showUnifiedTabStrip(useWorkspaceDisplayTabs())
   const actions = usePortalTargetRef(WORKSPACE_RAIL_ACTIONS_PORTAL_ID)
-  const { activeTabId } = useWorkspaceTabs()
+  const { activeTab, activeTabId } = useWorkspaceTabs()
   const launcherTarget = usePortalTarget(
     getWorkspaceTabPortalTargetId(WORKBENCH_LAUNCHER_PORTAL_ID, activeTabId),
     false
@@ -269,18 +287,34 @@ function WorkspaceRailHeader({ children }: { children: ReactNode }) {
     )
   )
   // Keep the tab strip anchored to the split even when the selected view hides its sidebar.
-  const reserveRail = multiple || !sidebarCollapsed
+  const reserveRail = showTabs || !sidebarCollapsed
+  // A Smart app starts full width. Its panel can mount after the tab is selected.
+  const splitHeader =
+    !sidebarCollapsed &&
+    (!activeTab.contentRoute.startsWith('/app/harness-') || launcherTarget !== null)
   return (
     <div
       className={cn(
-        'flex h-full shrink-0 items-center gap-1 pr-1',
-        // Below md, reserve room for the window controls and four 44px targets in either state.
-        multiple && 'max-md:min-w-[18.75rem]',
-        !sidebarCollapsed && 'workspace-rail-expanded bg-[rgb(var(--color-sidebar))]'
+        'workspace-rail-header flex h-full min-w-0 shrink-0 items-center gap-1 pr-1 md:w-[var(--rail-width)]',
+        splitHeader && 'max-md:bg-[rgb(var(--color-sidebar))]'
       )}
       data-testid="workspace-rail-header"
-      style={{ width: reserveRail ? width : 'auto' }}
+      data-sidebar-collapsed={!splitHeader || undefined}
+      style={{ '--rail-width': reserveRail ? `${width}px` : 'auto' } as CSSProperties}
     >
+      {/* Animate the split independently of the space reserved for tabs and window controls. */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-y-0 left-0 -z-10 max-md:hidden"
+        style={{ width }}
+      >
+        <div
+          className={cn(
+            'workspace-rail-surface sidebar-slide relative h-full bg-[rgb(var(--color-sidebar))]',
+            splitHeader ? 'w-full' : 'invisible w-0'
+          )}
+        />
+      </div>
       {children}
       <DesktopWindowControls
         sidebarCollapsed={sidebarCollapsed}
@@ -291,13 +325,13 @@ function WorkspaceRailHeader({ children }: { children: ReactNode }) {
       />
       <WorkbenchLauncher
         triggerTarget={sidebarCollapsed ? null : launcherTarget}
-        compact={multiple && (sidebarCollapsed || !launcherTarget)}
+        compact={showTabs && (sidebarCollapsed || !launcherTarget)}
       />
       <MacOSTitleBarDragRegion className="h-full min-w-2 flex-1" />
       {reserveRail && activeTabId !== INTERACTIONS_TAB_ID && (
         <PendingPreview>
           {sidebarCollapsed && (
-            <div ref={actions} className="mr-1 flex min-w-0 items-center gap-1" />
+            <div ref={actions} className="flex shrink-0 items-center min-[420px]:gap-1" />
           )}
         </PendingPreview>
       )}
@@ -316,57 +350,65 @@ function WorkspaceContentHeader({
   availableKinds?: readonly WorkspaceTabKind[]
   endInset: string
 }) {
-  const multiple = useWorkspaceDisplayTabs().length > 1
+  const showTabs = showUnifiedTabStrip(useWorkspaceDisplayTabs())
   return (
     <div
       className={unified ? 'flex h-full min-w-0 flex-1 items-center' : 'contents'}
-      data-unified-header={unified ? (multiple ? 'tabs' : 'title') : undefined}
-      style={unified ? ({ '--titlebar-end-inset': endInset } as CSSProperties) : undefined}
+      data-unified-header={unified ? (showTabs ? 'tabs' : 'title') : undefined}
+      style={unified ? ({ '--window-actions-width': endInset } as CSSProperties) : undefined}
     >
       <WorkspaceTabStrip
         unified={unified}
         availableKinds={availableKinds}
-        className={unified ? (multiple ? 'min-w-24' : 'flex-none pr-0') : tabRowClassName()}
+        className={
+          unified
+            ? cn('col-start-1 row-start-2', showTabs ? 'min-w-24' : 'flex-none pr-0')
+            : tabRowClassName()
+        }
       />
-      {unified && <WorkspaceTitle multiple={multiple} />}
+      {unified && <WorkspaceTitle showTabs={showTabs} />}
     </div>
   )
 }
 
-function WorkspaceTitle({ multiple }: { multiple: boolean }) {
-  const { activeTab } = useWorkspaceTabs()
+function WorkspaceTitle({ showTabs }: { showTabs: boolean }) {
+  const tabs = useWorkspaceTabs()
+  const content = workspaceContentTab(tabs)
   const { t } = useTranslation('common')
-  const id = getWorkspaceTabPortalTargetId(WORKBENCH_MAIN_HEADER_PORTAL_ID, activeTab.id)
+  const title = useNamedWorkspaceTab(content).title
+  const id = getWorkspaceTabPortalTargetId(WORKBENCH_MAIN_HEADER_PORTAL_ID, content.id)
   const headerRef = usePortalTargetRef(id)
-  const sideId = getWorkspaceTabPortalTargetId(WORKBENCH_SIDE_HEADER_PORTAL_ID, activeTab.id)
+  const sideId = getWorkspaceTabPortalTargetId(WORKBENCH_SIDE_HEADER_PORTAL_ID, content.id)
   const sideHeaderRef = usePortalTargetRef(sideId)
   return (
     <>
       <div
         ref={headerRef}
+        inert={Boolean(tabs.backdrop)}
         id={id}
         data-testid="workbench-main-header"
         className={cn(
-          'peer flex h-full min-w-0 items-center empty:hidden',
-          multiple ? 'flex-initial' : 'flex-1'
+          'workspace-pane-header peer col-span-full flex h-full min-w-0 items-center empty:hidden',
+          showTabs ? 'flex-initial' : 'flex-1'
         )}
       />
-      {!multiple && (
-        <div className="electron-titlebar-drag-region hidden min-w-0 flex-1 items-center self-stretch px-1 text-base font-medium peer-empty:flex sm:px-3">
-          {activeTab.kind !== 'board' && (
+      {!showTabs && (
+        <div className="electron-titlebar-drag-region col-span-full hidden min-w-0 flex-1 items-center self-stretch px-1 text-base font-medium peer-empty:flex max-[560px]:peer-empty:empty:hidden sm:px-3">
+          {content.kind !== 'board' && (
             <span className="truncate">
-              {activeTab.contentRoute.split('?')[0] === '/stand-in'
+              {content.contentRoute.split('?')[0] === '/stand-in'
                 ? t('workbench.assistant_view')
-                : activeTab.title}
+                : title}
             </span>
           )}
         </div>
       )}
       <div
         ref={sideHeaderRef}
+        inert={Boolean(tabs.backdrop)}
         id={sideId}
         data-testid="workbench-side-header"
-        className="electron-titlebar-drag-region flex h-full min-w-0 shrink-0 items-center overflow-hidden border-l border-border empty:hidden"
+        className="workspace-pane-header electron-titlebar-drag-region col-span-full flex h-full min-w-0 shrink-0 items-center overflow-hidden border-l border-border empty:hidden"
         style={{ width: rightPanelTitlebarWidth('var(--titlebar-side-panel-width, 0px)') }}
       />
     </>

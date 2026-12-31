@@ -93,6 +93,12 @@ Wework 启动后会管理本机执行环境。本地项目、会话、Codex 和�
 
 <a id="cloud-device-upgrade-reminder"></a>
 
+### 收藏云设备 IDE
+
+如果部署已启用 IDE 代理，等 IDE 加载完成后再收藏地址栏中的 `/ide/` 或 `/ide/project/<id>/` 地址。不要保存或分享带有 `token` 的启动链接。会话过期后重新打开书签，按提示登录 Wegent。设备入口保留工作目录，项目入口使用当前绑定的设备和目录。设备需要在线，浏览器需要允许代理站点写入 Cookie。
+
+管理员需将 Executor 的 `DEVICE_IDE_PROXY_ORIGIN` 和 Web 的 `RUNTIME_DEVICE_IDE_PROXY_ORIGIN` 设为 Backend 生成启动链接所用的 HTTPS 代理源，将 Executor 的 `DEVICE_IDE_WEB_ORIGIN` 设为 Wegent Web 的 HTTPS 源。代理要去掉设备路径前缀，设置 `X-Forwarded-Host`、`X-Forwarded-Proto` 和 `X-Forwarded-Prefix`，返回时为站内重定向和 Cookie 路径补回设备前缀。
+
 ### 云设备升级提醒
 
 部署方通过 `CLOUD_DEVICE_UPGRADE_THRESHOLD` 设置一个版本作为提醒上限。例如设置为 `2.0.4` 后，云设备版本低于或等于 `2.0.4`，且当前环境已发布更新版本时，桌面端会在主动向该设备发送任务、向在该设备运行的助理发送消息、打开云端终端或访问云端工作区时提醒。单纯打开 Wework、恢复项目、浏览历史或使用本机不弹窗。同一账号的同一云设备，在此桌面客户端每天最多自动提醒一次。自动提醒只在当前窗口可见、没有待确认的重启弹窗、且该设备没有正在进行的重启时显示。发送助理消息无需等待弹窗选择。
@@ -119,6 +125,10 @@ Wework 启动后会管理本机执行环境。本地项目、会话、Codex 和�
 在 **设置 → 连接 → 添加设备** 中选择远程 Docker 设备，复制生成的启动命令并在目标机器执行。设备上线后可为其选择项目目录并运行任务。
 
 启动命令包含设备凭证，应通过安全渠道保存和使用。
+
+新建空项目和 Git 克隆默认使用 `/home/wegent/.wegent/workspace/projects`。生成的 Docker 命令会挂载 `/home/wegent/.wegent` 和 `/home/wegent/.wecode/wegent-executor`。重建容器时请复用原来的卷。选择这两个目录以外的位置时，Wework 会提醒你检查自定义挂载，仍可继续创建或打开项目。
+
+如果项目终端提示目录不存在，请从设备详情打开终端，核对挂载和项目路径。先从原卷、旧容器或备份恢复文件，也可以重新克隆仓库并打开恢复后的项目。重新创建空目录无法恢复未提交的改动。
 
 ### 设备侧 Backend 地址解析
 

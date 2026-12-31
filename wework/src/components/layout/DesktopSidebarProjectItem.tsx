@@ -15,6 +15,7 @@ import {
 import { useCallback, useContext, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 
 import { ActionMenu, type ActionMenuItem } from '@/components/common/ActionMenu'
+import { SidebarUnreadBadge } from '@/features/workspace-tabs/SidebarUnreadBadge'
 import { SteppedDotSpinner } from '@/components/common/SteppedDotSpinner'
 
 import { TextInputDialog } from '@/components/common/TextInputDialog'
@@ -52,6 +53,7 @@ import { ProjectSidebarHoverCardContent } from './ProjectSidebarHoverCardContent
 import {
   RUNTIME_PROJECT_TASK_PREVIEW_LIMIT,
   getNextRuntimeSidebarTaskVisibleLimit,
+  regularSidebarTasks,
   getRuntimeSidebarTaskItems,
   hasExpandedRuntimeSidebarTaskItems,
   hasHiddenRuntimeSidebarTaskItems,
@@ -189,11 +191,7 @@ export function ProjectItem({
     [runtimeWorkspaces]
   )
   const runtimeTaskItems = useMemo(
-    () =>
-      allRuntimeTaskItems.filter(
-        ({ workspace, task }) =>
-          !task.pinned && !collapsedReadTaskKeys.has(getRuntimeTaskReminderItemKey(workspace, task))
-      ),
+    () => regularSidebarTasks(allRuntimeTaskItems, collapsedReadTaskKeys),
     [allRuntimeTaskItems, collapsedReadTaskKeys]
   )
   const [runtimeTaskVisibleLimit, setRuntimeTaskVisibleLimit] = useState(
@@ -543,6 +541,13 @@ export function ProjectItem({
                 <span data-testid={`project-title-${project.id}`} className="min-w-0 truncate">
                   {project.name}
                 </span>
+                {!expanded && projectUnreadTaskCount > 0 && (
+                  <SidebarUnreadBadge
+                    count={projectUnreadTaskCount}
+                    unit="tasks"
+                    testId={`project-unread-count-${project.id}`}
+                  />
+                )}
                 {!expanded && projectActiveTaskCount > 0 && (
                   <Tooltip label={projectRunningLabel ?? ''} onlyWhenTruncated="not-full">
                     <span

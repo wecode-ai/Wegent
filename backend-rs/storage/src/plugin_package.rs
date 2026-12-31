@@ -89,6 +89,22 @@ impl Storage {
             .await
             .map_err(|_| anyhow::anyhow!("Plugin package rollback could not be completed"))
     }
+    /// Ticketed uploads can replace staging objects, unlike published snapshots.
+    pub async fn put_staging(&self, key: &str, bytes: &[u8]) -> Result<()> {
+        minio_client::ensure_or_create_bucket(&self.http, &self.config)
+            .await
+            .map_err(|_| anyhow::anyhow!("Plugin bucket unavailable"))?;
+        minio_client::put_object_with_content_type(
+            &self.http,
+            &self.config,
+            key,
+            bytes,
+            "application/zip",
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("Plugin package upload failed"))
+    }
+
     pub async fn put(&self, key: &str, bytes: &[u8]) -> Result<bool> {
         self.put_immutable(key, bytes, "application/zip").await
     }

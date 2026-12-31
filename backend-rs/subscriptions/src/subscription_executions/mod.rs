@@ -17,10 +17,8 @@
 //!    `subscription_follows` (`invitation_status = 'accepted'`).
 //! 3. Count the matching `background_executions` rows (own user_id OR
 //!    followed subscription_id), excluding `COMPLETED_SILENT` unless
-//!    `include_silent` is true. The count wraps the full select projection
-//!    in a subquery, matching SQLAlchemy's `query.count()` rendering.
-//! 4. Fetch the paginated `background_executions` rows ordered by
-//!    `created_at DESC`, offset/limit.
+//!    `include_silent` is true. Use disjoint scopes to avoid index merges.
+//! 4. Page by creation time and id, then fetch the selected executions.
 //! 5. Batch-load the distinct subscription `kinds` rows (kind='Subscription')
 //!    for the executions returned.
 //! 6. Batch-load the team `kinds` rows (kind='Team') referenced by the
@@ -420,18 +418,22 @@ async fn executions(
         _ => None,
     };
 
-    // Build the WHERE clause fragment and the count/select queries. The
-    // source renders `(user_id = N OR subscription_id IN (...))` when
-    // follows exist, otherwise `user_id = N`; for a public subscription it
-    // renders `subscription_id = N` alone.
-    let where_clause = build_where_clause(user_id, &followed_ids, &params, public_subscription_id);
-    let total = count_executions(&state.mysql, &where_clause, &params)
+    let scopes = execution_scopes(user_id, &followed_ids, &params, public_subscription_id);
+    let CountRow { count: total } = state
+        .mysql
+        .fetch_one(scopes.count_sql(), ())
         .await
         .map_err(internal_error)?;
-    let skip = (params.page - 1) * params.limit;
-    let executions = fetch_executions(&state.mysql, &where_clause, &params, skip)
-        .await
-        .map_err(internal_error)?;
+    let skip = (params.page - 1).saturating_mul(params.limit);
+    let executions: Vec<ExecutionRow> = if skip >= total {
+        Vec::new()
+    } else {
+        state
+            .mysql
+            .fetch_all(scopes.page_sql(skip, params.limit), ())
+            .await
+            .map_err(internal_error)?
+    };
 
     if executions.is_empty() {
         return Ok(ExecutionListResponse {
@@ -620,41 +622,47 @@ fn distinct_subscription_ids(executions: &[ExecutionRow]) -> Vec<i32> {
     seen.order().into_iter().map(|v| v as i32).collect()
 }
 
-/// Build the WHERE clause fragment for the execution queries. The source
-/// renders `(user_id = N OR subscription_id IN (...))` when followed ids
-/// exist, otherwise `user_id = N`; a `public_subscription_id` selects the
-/// source's public branch, which filters by that subscription id alone.
-/// When a non-public `subscription_id` filter is set, it adds
-/// `AND subscription_id = N`.
-fn build_where_clause(
+struct ExecutionScopes {
+    primary: String,
+    followed: Option<String>,
+}
+
+/// Split the cross-index OR into disjoint predicates. Both subscription_id
+/// and the accepted follow ids are non-null, so NOT IN excludes overlaps.
+fn execution_scopes(
     user_id: i32,
     followed_ids: &[i32],
     params: &ExecutionsParams,
     public_subscription_id: Option<i32>,
-) -> String {
-    let mut clause = match public_subscription_id {
-        Some(subscription_id) => {
-            format!("background_executions.subscription_id = {subscription_id}")
-        }
-        None if !followed_ids.is_empty() => {
-            let list = followed_ids
-                .iter()
-                .map(i32::to_string)
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!(
-                "(background_executions.user_id = {user_id} OR background_executions.subscription_id IN ({list}))"
-            )
-        }
-        None => format!("background_executions.user_id = {user_id}"),
-    };
-    if public_subscription_id.is_none()
-        && let Some(sub_id) = params.subscription_id
-    {
-        clause.push_str(&format!(
-            " AND background_executions.subscription_id = {sub_id}"
+) -> ExecutionScopes {
+    let filters = execution_filters(params);
+    let mut primary = format!("background_executions.user_id = {user_id}");
+    let mut followed = None;
+    if let Some(id) = public_subscription_id {
+        primary = format!("background_executions.subscription_id = {id}");
+    } else if let Some(id) = params.subscription_id {
+        primary.push_str(&format!(
+            " AND background_executions.subscription_id = {id}"
+        ));
+    } else if !followed_ids.is_empty() {
+        let list = followed_ids
+            .iter()
+            .map(i32::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        primary.push_str(&format!(
+            " AND background_executions.subscription_id NOT IN ({list})"
+        ));
+        followed = Some(format!(
+            "background_executions.subscription_id IN ({list}){filters}"
         ));
     }
+    primary.push_str(&filters);
+    ExecutionScopes { primary, followed }
+}
+
+fn execution_filters(params: &ExecutionsParams) -> String {
+    let mut clause = String::new();
     // Exclude COMPLETED_SILENT unless explicitly included.
     let silent_in_status = params.status.iter().any(|s| s == "COMPLETED_SILENT");
     if !params.include_silent && !silent_in_status {
@@ -730,38 +738,42 @@ fn is_public_visibility(crd: &SubscriptionCrd) -> bool {
         == Some("public")
 }
 
-/// Count matching executions. The source wraps the full select projection
-/// in a subquery (`SELECT count(*) FROM (SELECT ... FROM ... WHERE ...) AS anon_1`).
-async fn count_executions<M: Mysql>(
-    mysql: &M,
-    where_clause: &str,
-    _params: &ExecutionsParams,
-) -> Result<i64, brz_mysql::MysqlError> {
-    let sql = format!(
-        "SELECT count(*) AS count_1 \n\
-         FROM (SELECT {EXECUTION_COLUMNS} \n\
-         FROM background_executions \n\
-         WHERE {where_clause}) AS anon_1"
-    );
-    let row: CountRow = mysql.fetch_one(sql, ()).await?;
-    Ok(row.count)
-}
+impl ExecutionScopes {
+    fn count_sql(&self) -> String {
+        let count = |predicate: &str| {
+            format!("SELECT count(*) AS count_1 FROM background_executions WHERE {predicate}")
+        };
+        let primary = count(&self.primary);
+        match &self.followed {
+            Some(followed) => format!("SELECT ({primary}) + ({}) AS count_1", count(followed)),
+            None => primary,
+        }
+    }
 
-/// Fetch the paginated execution rows ordered by `created_at DESC`.
-async fn fetch_executions<M: Mysql>(
-    mysql: &M,
-    where_clause: &str,
-    params: &ExecutionsParams,
-    skip: i64,
-) -> Result<Vec<ExecutionRow>, brz_mysql::MysqlError> {
-    let sql = format!(
-        "SELECT {EXECUTION_COLUMNS} \n\
-         FROM background_executions \n\
-         WHERE {where_clause} ORDER BY background_executions.created_at DESC \n\
-         LIMIT {skip}, {limit}",
-        limit = params.limit
-    );
-    mysql.fetch_all(sql, ()).await
+    fn page_sql(&self, skip: i64, limit: i64) -> String {
+        let Some(followed) = &self.followed else {
+            return format!(
+                "SELECT {EXECUTION_COLUMNS} FROM background_executions WHERE {} \
+                 ORDER BY background_executions.created_at DESC, background_executions.id DESC LIMIT {skip}, {limit}",
+                self.primary
+            );
+        };
+
+        // Apply ordering and limits only after combining keys. A branch-local
+        // limit can trigger a long reverse time scan for inactive subscriptions.
+        let keys = |predicate: &str| {
+            format!("SELECT id, created_at FROM background_executions WHERE {predicate}")
+        };
+        format!(
+            "SELECT {EXECUTION_COLUMNS} FROM (\
+                 {} UNION ALL {} \
+                 ORDER BY created_at DESC, id DESC LIMIT {skip}, {limit}\
+             ) AS page_keys JOIN background_executions ON background_executions.id = page_keys.id \
+             ORDER BY page_keys.created_at DESC, page_keys.id DESC",
+            keys(&self.primary),
+            keys(followed)
+        )
+    }
 }
 
 /// Batch-load subscription `kinds` rows for the given ids.

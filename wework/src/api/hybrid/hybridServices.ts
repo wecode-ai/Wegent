@@ -600,10 +600,24 @@ export function createHybridWorkbenchServices(
     revision: number
   ) => {
     if (revision < rememberedCloudDevicesRevision) return
+    const previous = runtimeDevices
     rememberedCloudDevices = devices
     rememberedAppDeviceRegistrations = appDeviceRegistrations
     rememberedCloudDevicesRevision = revision
     refreshRuntimeDevices()
+    for (const id of remoteDeviceCatalogs.deviceIds()) {
+      const catalog = remoteDeviceCatalogs.get(id)
+      if (!catalog?.hasListeners()) continue
+      try {
+        const current = runtimeDevices.resolve(id)
+        if (!current || !isRemoteTaskDevice(current) || !isUsableDevice(current)) continue
+        const before = previous.resolve(id)
+        // Discovering an already online device for the initial read is not a reconnect.
+        if (before ? !isUsableDevice(before) : catalog.getState().error) catalog.reconnect()
+      } catch (error) {
+        if (!(error instanceof AmbiguousExecutorIdentityError)) throw error
+      }
+    }
     automations.observe(devices)
   }
   const rememberLocalRuntimeWorkDevices = (work: RuntimeWorkListResponse) => {
@@ -698,6 +712,15 @@ export function createHybridWorkbenchServices(
     }
     const api = createRuntimeWorkApiFromIpc(
       (method, params, _deviceId, requestOptions) => {
+        if (method === 'runtime.tasks.list' && requestOptions?.signal) {
+          return cloudRuntimeIpc.request(
+            method,
+            params,
+            logicalDeviceId,
+            undefined,
+            requestOptions.signal
+          )
+        }
         const handle = params?.runtimeHandle as { wegentTeam?: { id?: number } } | undefined
         if (method === 'runtime.tasks.create' && handle?.wegentTeam?.id) {
           // The Backend caps execution at 600 seconds and allows five more for its ACK.
@@ -873,6 +896,7 @@ export function createHybridWorkbenchServices(
       return runtime === localServices.runtimeWorkApi ? local : remote
     }
     const api: ProjectDevicePluginApi = {
+      getCacheScope: () => `${local.getCacheScope()}:${remote.getCacheScope()}`,
       observeDevice: device => remote.observeDevice?.(device),
       invalidate() {
         local.invalidate?.()
@@ -1882,6 +1906,7 @@ export function createHybridWorkbenchServices(
           selection => materializeCodexTaskModelConfig(selection, { cloudModelGateway }, false)
         ).predict(data)
       },
+      learning: localServices.replyPredictionApi?.learning,
     },
     aitableApi: localServices.aitableApi,
     dwsApi: localServices.dwsApi,

@@ -11,6 +11,11 @@ import { useCallback, useId, useState, useSyncExternalStore } from 'react'
 import { createConnectionEventStatusSource } from './connectionEventStatusSource'
 import { Tooltip } from '@/components/ui/tooltip'
 
+function revealExpandedSubscription(row: HTMLDivElement | null) {
+  const options = { block: 'nearest', container: 'nearest' } as const
+  row?.scrollIntoView?.(options)
+}
+
 export function ConnectionEventStatus({
   subscriptions,
   interactionStatus,
@@ -89,7 +94,7 @@ export function ConnectionEventStatus({
         if (!event.currentTarget.contains(event.relatedTarget)) source.clearAnnouncement()
       }}
       data-testid="connection-event-status"
-      className="col-span-full w-full min-w-0 basis-full px-2.5 text-xs text-text-secondary"
+      className="col-span-full max-h-[clamp(4rem,20cqh,8rem)] w-full min-w-0 basis-full overflow-y-auto overscroll-y-contain px-2.5 text-xs text-text-secondary keyboard:[&_button:focus-visible]:ring-inset"
     >
       {announcement && (
         <Tooltip label={announcement ?? ''} onlyWhenTruncated="not-full">
@@ -156,10 +161,14 @@ export function ConnectionEventStatus({
                   ? t('workbench.connection_event_related_pr_unavailable')
                   : t('workbench.connection_event_waiting', '等待事件，到达后自动继续')
         return (
-          <div key={item.subscription_key} className="min-w-0">
-            <div className="flex min-h-8 min-w-0 items-center gap-1.5">
+          <div
+            key={item.subscription_key}
+            ref={conditionOpen ? revealExpandedSubscription : undefined}
+            className="min-w-0"
+          >
+            <div className="flex min-h-8 min-w-0 flex-wrap items-center gap-1.5">
               <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <div role="status" className="min-w-0 flex-1 truncate">
+              <div role="status" className="min-w-0 grow basis-32 truncate">
                 {autoRetry ||
                 (retryVisible &&
                   (item.refresh_pending ||

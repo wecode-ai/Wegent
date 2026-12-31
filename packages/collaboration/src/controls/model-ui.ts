@@ -216,6 +216,19 @@ export function isCodexOfficialModel(model: UnifiedModel | null): boolean {
   return Boolean(model && getWeworkModelKind(model) === "codex-official");
 }
 
+export function isAntigravityProviderId(provider: unknown): boolean {
+  return provider === "antigravity" || provider === "antigravity_app";
+}
+
+export function isAntigravityModel(
+  model: UnifiedModel | null | undefined,
+): boolean {
+  if (!model || model.runtime?.family !== "acp") return false;
+  return isAntigravityProviderId(
+    model.config?.providerInstanceId ?? model.runtime?.provider,
+  );
+}
+
 export function supportsPersistentMode(model: UnifiedModel | null): boolean {
   return model?.type === 'runtime' && getConfigUi(model).supportsPersistentMode === true
 }
@@ -736,18 +749,19 @@ function presetReasoning(options: ModelOptions): string | undefined {
 export function getSelectedReasoningOption(
   model: UnifiedModel | null,
   options: ModelOptions,
+  controls?: ModelControlConfig[],
 ): ModelControlOption | undefined {
   if (options.reasoning === 'persistent' && supportsPersistentMode(model)) {
     return reasoningOption('persistent')
   }
   const preset = presetReasoning(options);
   if (preset) return reasoningOption(preset);
-  const control = getControlsForModel(model).find(
-    (candidate) => candidate.id === "reasoning",
-  );
-  return control?.options.find(
-    (option) => option.value === selectedControlValue(control, options),
-  );
+  const control = (controls ?? getControlsForModel(model)).find(
+    candidate => candidate.id === 'reasoning'
+  )
+  if (!control) return
+  const selected = selectedControlValue(control, options)
+  return control.options.find(option => option.value === selected)
 }
 
 export function getSelectedModelDisplayLabel(
@@ -759,10 +773,9 @@ export function getSelectedModelDisplayLabel(
   if (!model) return "";
 
   const metadata = getModelUiMetadata(model);
-  const controls = getControlsForModel(model).filter(
-    (control) => control.id !== "reasoning",
-  );
+  const controls = getControlsForModel(model)
   const controlLabels = controls
+    .filter(control => control.id !== 'reasoning')
     .map((control) => {
       const selected = selectedControlValue(control, options);
       if (
@@ -788,7 +801,7 @@ export function getSelectedModelDisplayLabel(
   return [
     providerLabel ? `${providerLabel} · ${modelLabel}` : modelLabel,
     resolveOptionSummaryLabel(
-      getSelectedReasoningOption(model, options),
+      getSelectedReasoningOption(model, options, controls),
       resolveLabel,
     ),
     ...controlLabels,

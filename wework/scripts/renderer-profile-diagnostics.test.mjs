@@ -5,6 +5,7 @@ import { link, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
+import { summarizeRendererGcMetadata } from './renderer-idle-gc-trace.mjs'
 import {
   resolveRendererSingleTaskHotspots,
   summarizeTurnStalls,
@@ -17,7 +18,6 @@ import {
   readRendererCatalogActivity,
   summarizeIdleIpcMethods,
   summarizeRendererPhaseTrace,
-  summarizeRendererGcMetadata,
 } from './renderer-profile-diagnostics.mjs'
 import {
   createConcurrentMarkerClock,
@@ -52,6 +52,8 @@ test('retains bounded native GC reasons and heap sizes without exporting private
   const result = summarizeRendererGcMetadata(trace, [10])
   expect(result).toEqual({
     events: 2,
+    cycles: [],
+    omittedCycles: 0,
     reasons: { 'memory reducer': 1, other: 1 },
     flags: { 32: 1 },
     forcedEvents: 1,
@@ -61,6 +63,29 @@ test('retains bounded native GC reasons and heap sizes without exporting private
   expect(JSON.stringify(result)).not.toMatch(/private-canary|authorization|args/)
   const idle = { traceEvents: [{ ...event, ts: 1, dur: 5 }, ...trace.traceEvents] }
   expect(summarizeRendererGcMetadata(idle, [10], { start: 10, end: 20 })).toEqual(result)
+  const cycle = { ...event, ph: 'X', dur: 3 }
+  const samples = summarizeRendererGcMetadata(
+    {
+      traceEvents: [
+        ...Array(33).fill(cycle),
+        { ...cycle, name: 'V8.GCMark' },
+        { ...cycle, ts: 21 },
+      ],
+    },
+    [10],
+    { start: 10, end: 20 }
+  )
+  expect(samples.cycles).toHaveLength(32)
+  expect(samples.omittedCycles).toBe(1)
+  expect(samples.cycles[0]).toEqual({
+    type: 'MajorGC',
+    offsetUs: 2,
+    durationUs: 3,
+    reason: 'memory reducer',
+    beforeBytes: 100,
+    afterBytes: 60,
+  })
+  expect(JSON.stringify(samples)).not.toContain('private-canary')
 })
 
 test('bounds existing concurrent marker calls and isolates a diagnostic marker failure', async () => {
@@ -626,6 +651,7 @@ test('archives only sampled regular build assets with matching hashes and existi
     await writeFile(join(assets, 'main-A1b2C3d4.js.map'), map)
     await writeFile(join(assets, 'secondary-A1b2C3d4.js'), javascript)
     await writeFile(join(assets, 'long-frame-A1b2C3d4.js'), javascript)
+    await writeFile(join(assets, 'stream-A1b2C3d4.js'), javascript)
     await writeFile(join(assets, '.env'), 'private-environment')
     const privateFile = join(root, 'private.js')
     await writeFile(privateFile, 'private-user-script')
@@ -643,6 +669,7 @@ test('archives only sampled regular build assets with matching hashes and existi
         cpuProfile: { nodes: names.map(asset => ({ callFrame: { asset } })) },
         allocations: { nodes: [{ callFrame: { asset: 'secondary-A1b2C3d4.js' } }] },
         traceEvents: [{ bundle: 'main-A1b2C3d4.js' }],
+        singleTaskHotspots: [{ bundle: 'stream-A1b2C3d4.js' }, { bundle: '../private.js' }],
         concurrentLongFrames: {
           pending: [
             { scripts: [{ source: 'long-frame-A1b2C3d4.js' }, { source: '../private.js' }] },
@@ -660,11 +687,12 @@ test('archives only sampled regular build assets with matching hashes and existi
     expect(manifest).toEqual({
       schemaVersion: 1,
       complete: false,
-      files: [javascript, map, javascript, javascript].map((content, index) => ({
+      files: [javascript, map, javascript, javascript, javascript].map((content, index) => ({
         name: [
           'assets/main-A1b2C3d4.js',
           'assets/main-A1b2C3d4.js.map',
           'assets/secondary-A1b2C3d4.js',
+          'assets/stream-A1b2C3d4.js',
           'assets/long-frame-A1b2C3d4.js',
         ][index],
         bytes: Buffer.byteLength(content),
@@ -677,14 +705,15 @@ test('archives only sampled regular build assets with matching hashes and existi
     })
     expect(result).toMatchObject({
       complete: false,
-      files: 4,
-      bytes: Buffer.byteLength(javascript + map + javascript + javascript),
+      files: 5,
+      bytes: Buffer.byteLength(javascript) * 4 + Buffer.byteLength(map),
     })
     expect(await readdir(join(archived, 'assets'))).toEqual([
       'long-frame-A1b2C3d4.js',
       'main-A1b2C3d4.js',
       'main-A1b2C3d4.js.map',
       'secondary-A1b2C3d4.js',
+      'stream-A1b2C3d4.js',
     ])
     expect(await readFile(join(archived, 'assets/main-A1b2C3d4.js'), 'utf8')).toBe(javascript)
     expect(JSON.stringify(manifest)).not.toContain(root)

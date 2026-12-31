@@ -357,17 +357,63 @@ export function replaceHistoryRow<T>(previous: T[], index: number, row: T) {
     next[index] = row
     return next
   }
-  if (index === previous.length - 1 && pages?.suffix[0]?.size === 1) {
+  // A non-tail edit invalidates the shared prefix even when the last chunk
+  // still has one row. Rebuild it once below before reusing the live tail.
+  const prior = index === previous.length - 1 ? appends.get(previous) : undefined
+  if (pages && prior?.tail.length === 1) {
     const suffix = pages.suffix.slice()
     suffix[0] = { rows: [row], start: 0, size: 1, level: 0 }
     const view = historyView({ front: pages.front, suffix }, previous.length)
-    const prior = appends.get(previous)
-    if (prior) appends.set(view, { base: prior.base, tail: suffix[0].rows })
+    appends.set(view, { base: prior.base, tail: suffix[0].rows })
     return view
   }
   const rows = previous.slice(index)
   rows[0] = row
   return appendHistory(historyPrefix(previous, index), rows)
+}
+
+// An open processing block can precede thousands of finished items. Copy only
+// its path, splitting a dense transcript page lazily on its first edit.
+function replaceChunkItem<T>(chunk: Chunk<T>, index: number, item: T): Chunk<T> {
+  const { size, level } = chunk
+  if ('rows' in chunk) {
+    if (size <= MAX_DENSE_ROWS) {
+      const rows = chunk.rows.slice(chunk.start, chunk.start + size)
+      rows[index] = item
+      return { rows, start: 0, size, level }
+    }
+    const middle = Math.floor(size / 2)
+    chunk = {
+      size,
+      level,
+      left: { ...chunk, size: middle },
+      right: { ...chunk, start: chunk.start + middle, size: size - middle },
+    }
+  }
+  return index < chunk.left.size
+    ? { ...chunk, left: replaceChunkItem(chunk.left, index, item) }
+    : { ...chunk, right: replaceChunkItem(chunk.right, index - chunk.left.size, item) }
+}
+
+export function replaceProcessingItem<T>(items: T[], index: number, item: T): T[] {
+  if (index === items.length - 1) return replaceHistoryRow(items, index, item)
+  const pages = snapshots.get(items) as Pages<T> | undefined
+  let front = pages?.front ?? items
+  const suffix = pages?.suffix.slice() ?? []
+  if (index < front.length) {
+    suffix.push({ rows: front, start: 0, size: front.length, level: 0 })
+    front = []
+  }
+  let offset = index - front.length
+  for (let i = suffix.length - 1; i >= 0; i--) {
+    const chunk = suffix[i]
+    if (offset < chunk.size) {
+      suffix[i] = replaceChunkItem(chunk, offset, item)
+      return historyView({ front, suffix }, items.length)
+    }
+    offset -= chunk.size
+  }
+  throw new RangeError('Processing item index out of bounds')
 }
 
 function historyView<T>(pages: Pages<T>, length: number): T[] {
@@ -465,7 +511,8 @@ export function createHistoryFold<T, I>(
     else index = cached.index
     if (!cached || cached.pending) pages.set(base, { index })
     const snapshot = snapshots.get(rows)
-    if (tail.length && snapshot && !pages.has(snapshot)) pages.set(snapshot, { index, pending: tail })
+    if (tail.length && snapshot && !pages.has(snapshot))
+      pages.set(snapshot, { index, pending: tail })
     return { index, history, tail }
   }
 }

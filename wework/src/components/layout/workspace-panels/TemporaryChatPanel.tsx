@@ -36,7 +36,9 @@ import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { conversationOutcomePresentation } from './conversationOutcomePresentation'
 import { selectPrivateHistory } from '@/lib/privateConversationHistory'
+import { OpenPendingInteractionButton } from '@/features/notifications/OpenPendingInteractionButton'
 import { useRuntimeInteractionInputHost } from '@/features/notifications/useRuntimeInteractionInputHost'
+import { PENDING_INPUT_ERROR, pendingInputBlocksSend } from './pendingInputSendGuard'
 
 import { RUNTIME_COMMAND_APPROVAL_OPTION } from '@wegent/chat-core/runtime-permission'
 import { modelSelectionKey } from '@wegent/collaboration/controls/model-ui'
@@ -93,7 +95,10 @@ import {
   DESKTOP_ASSISTANT_CONTENT_WIDTH_CLASS,
   DESKTOP_MESSAGE_LIST_CLASS,
 } from '@/components/layout/desktopChatLayout'
-import { DESKTOP_SCROLL_TO_BOTTOM_BUTTON_CLASS } from '@/components/layout/desktopWorkbenchMainHelpers'
+import {
+  DESKTOP_MESSAGE_LIST_SCROLL_BUTTON_CLASS,
+  DESKTOP_SCROLL_TO_BOTTOM_BUTTON_CLASS,
+} from '@/components/layout/desktopWorkbenchMainHelpers'
 import { useWorkbenchPaneContext } from '@/features/workbench/useWorkbench'
 import { TemporaryConnectionApprovals } from '@/components/plugins/TemporaryConnectionApprovals'
 import { useWorkbenchAttachments } from '@/features/workbench/useWorkbenchAttachments'
@@ -979,6 +984,16 @@ export function TemporaryChatPanel({
   const showComposerWhilePending =
     allowMessagesDuringApproval &&
     (pendingRequest?.interactionKind ?? pendingRequest?.interaction_kind) === 'approval'
+  const sendBlockedByPendingInput =
+    nativeConversation &&
+    !showComposerWhilePending &&
+    pendingInputBlocksSend(
+      taskLifecycle?.interactionStatus,
+      pendingRequest,
+      hiddenRequestUserInputIds
+    )
+  // This is what stops the message, so an unrelated model catalog failure must not cover it.
+  const showsPendingInputNotice = sendBlockedByPendingInput && error === PENDING_INPUT_ERROR
   const externalDelivery = useStandInExternalDelivery(
     services.projectSpaceDetailServices?.cloud,
     externalProjects,
@@ -997,8 +1012,8 @@ export function TemporaryChatPanel({
       setError(t('workbench.harness_model_required'))
       return false
     }
-    if (nativeConversation && taskLifecycle?.interactionStatus && !showComposerWhilePending) {
-      setError(t('standIn.native_input_pending'))
+    if (sendBlockedByPendingInput) {
+      setError(PENDING_INPUT_ERROR)
       return false
     }
     if (requiresConversationToolSelection) {
@@ -1468,6 +1483,9 @@ export function TemporaryChatPanel({
   const messageListWidthClass = isAssistantView
     ? DESKTOP_ASSISTANT_CONTENT_WIDTH_CLASS
     : DESKTOP_MESSAGE_LIST_CLASS
+  const scrollButtonClass = isAssistantView
+    ? DESKTOP_SCROLL_TO_BOTTOM_BUTTON_CLASS
+    : DESKTOP_MESSAGE_LIST_SCROLL_BUTTON_CLASS
   const toolbarLeading =
     renderComposerToolbarLeading?.(showStarter) ??
     (!showProjectWorkBar || !projectWork ? conversationToolSelector : undefined)
@@ -1696,7 +1714,16 @@ export function TemporaryChatPanel({
                       goalDraftActive,
                       sideChatProjectChat.attachments
                     )}
-                    error={modelError ?? error}
+                    error={
+                      showsPendingInputNotice
+                        ? t(PENDING_INPUT_ERROR)
+                        : (modelError ?? (error === PENDING_INPUT_ERROR ? null : error))
+                    }
+                    errorAction={
+                      showsPendingInputNotice ? (
+                        <OpenPendingInteractionButton address={address} request={pendingRequest} />
+                      ) : undefined
+                    }
                     placeholder={placeholder}
                     variant="desktop"
                     collapseWhenIdle={collapseComposerWhenIdle}
@@ -1771,7 +1798,7 @@ export function TemporaryChatPanel({
         messageListClassName={`${messageListWidthClass} ${
           hasExpandedComposerOverlay ? 'pb-2' : 'pb-4'
         } pt-5 ${isAssistantView ? 'assistant-chat-transcript' : ''}`}
-        scrollButtonClassName={expanded ? DESKTOP_SCROLL_TO_BOTTOM_BUTTON_CLASS : undefined}
+        scrollButtonClassName={expanded ? scrollButtonClass : undefined}
         renderActivityResult={renderActivityResult}
         renderGapAfterMessage={messageGaps && (message => messageGaps.get(message.id))}
         timelineItem={timelineItem}

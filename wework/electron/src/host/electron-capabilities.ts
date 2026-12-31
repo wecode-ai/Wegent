@@ -438,6 +438,7 @@ export interface ElectronE2EHost {
   hideMainWindow: () => Promise<void>
   openProcessExplorer: () => void | Promise<void>
   setProcessExplorerAlwaysOnTop: (alwaysOnTop: boolean) => { alwaysOnTop: boolean }
+  computerUsePanelWindow: (kind: 'guide' | 'preview') => BrowserWindow | null
   processExplorerWindowSnapshot: () => Promise<ProcessExplorerWindowSnapshot>
   setProcessExplorerWindowSize: (width: number, height: number) => void
   closeProcessExplorerWindow: () => void
@@ -525,6 +526,7 @@ export function createElectronCapabilityRouter(
     openProcessExplorer: () =>
       Promise.reject(new Error('The process explorer window is unavailable')),
     setProcessExplorerAlwaysOnTop: () => ({ alwaysOnTop: false }),
+    computerUsePanelWindow: () => null,
     processExplorerWindowSnapshot: async () => ({
       exists: false,
       visible: false,
@@ -894,13 +896,11 @@ export function createElectronCapabilityRouter(
       params.foreground === true
     )
   )
-  router.register('browser.setAgentControlPaused', params =>
-    browser.setAgentControlPaused(
-      stringParam(params, 'label'),
-      booleanParam(params, 'paused') ?? false,
-      booleanParam(params, 'cancelHandoff') === true
-    )
-  )
+  router.register('browser.setAgentControlPaused', params => {
+    const label = stringParam(params, 'label')
+    if (!booleanParam(params, 'paused')) return browser.resumeAgent(label)
+    browser.setAgentControlPaused(label, true, booleanParam(params, 'cancelHandoff') === true)
+  })
   router.register('browser.resolveAgentApproval', params =>
     browser.resolveAgentApproval(
       stringParam(params, 'label'),
@@ -1068,13 +1068,52 @@ export function createElectronCapabilityRouter(
     }
     return requireAppshots().openPermissionSettings(permission)
   })
+  router.register('computerUse.listApps', params =>
+    computerUse.listApps(params.after === undefined ? undefined : stringParam(params, 'after'))
+  )
+  router.register('computerUse.resolveApp', params => {
+    const decision = enumParam(params, 'decision', ['deny', 'once', 'always'])
+    if (!decision || Object.keys(params).length !== 2) invalidParam('decision')
+    return computerUse.resolveApp(
+      requiredWindow(window),
+      stringParam(params, 'requestId'),
+      decision
+    )
+  })
+  router.register('computerUse.revokeApp', params =>
+    computerUse.revokeApp(requiredWindow(window), stringParam(params, 'id'))
+  )
   router.register('computerUse.status', () => computerUse.status())
+  router.register('computerUse.requestPermissions', () =>
+    computerUse.requestPermissions(requiredWindow(window))
+  )
+  router.register('computerUse.copyPermissionAppPath', params => {
+    if (Object.keys(params).length) invalidParam('computerUse.copyPermissionAppPath')
+    return computerUse.copyPermissionAppPath(requiredWindow(window))
+  })
+  router.register('computerUse.takeOver', () => computerUse.pauseCurrentAction())
+  router.register('computerUse.revealPermissionApp', params => {
+    if (Object.keys(params).length) invalidParam('computerUse.revealPermissionApp')
+    return computerUse.revealPermissionApp(requiredWindow(window))
+  })
+  router.register('computerUse.setBackgroundOnly', params =>
+    computerUse.setBackgroundOnly(requiredBooleanParam(params, 'enabled'))
+  )
+  router.register('computerUse.setPreviewEnabled', params =>
+    computerUse.setPreviewEnabled(requiredBooleanParam(params, 'enabled'))
+  )
+  router.register('computerUse.verifyPreview', () =>
+    computerUse.verifyPreview(requiredWindow(window))
+  )
+  router.register('computerUse.resume', () => computerUse.resume())
   router.register('computerUse.setEnabled', async params => {
     const enabled = booleanParam(params, 'enabled') ?? false
     await preferences.update({ computerUseEnabled: enabled })
     return computerUse.setEnabled(enabled)
   })
-  router.register('computerUse.requestPermissions', () => computerUse.requestPermissions())
+  router.register('computerUse.openAccessibilitySettings', () =>
+    computerUse.openAccessibilitySettings()
+  )
   router.register('computerUse.openScreenRecordingSettings', () =>
     computerUse.openScreenRecordingSettings()
   )
@@ -1250,6 +1289,20 @@ export function createElectronCapabilityRouter(
     )
   })
   router.register('e2e.getProcessSnapshot', () => getElectronProcessSnapshot())
+  router.register('e2e.computerUsePanel', async params => {
+    assertE2EEnabled('Computer use panel controls')
+    const { verifyComputerUsePanel } = await import('./computer-use-panel-verification.js')
+    const action = stringParam(params, 'action')
+    return verifyComputerUsePanel(
+      requiredWindow(window),
+      e2eHost.computerUsePanelWindow(
+        action === 'inspect-guide' || action === 'close-guide' || action === 'select-guide-step'
+          ? 'guide'
+          : 'preview'
+      ),
+      action
+    )
+  })
   router.register('e2e.getProcessExplorerWindowSnapshot', () => {
     assertE2EEnabled('Process Explorer test controls')
     return e2eHost.processExplorerWindowSnapshot()
@@ -1971,6 +2024,10 @@ export function createElectronCapabilityRouter(
   router.register('smartApps.start', params =>
     requiredSmartApps(smartApps).start({
       installationId: stringParam(params, 'installationId'),
+      startupId: optionalStringParam(params, 'startupId'),
+      proxyToken: nullableStringParam(params, 'proxyToken'),
+      additionalProxyTokens: stringArrayParam(params, 'additionalProxyTokens'),
+      decisionToken: nullableStringParam(params, 'decisionToken'),
       modelBaseUrl: nullableStringParam(params, 'modelBaseUrl'),
       additionalModels: additionalModelRoutesParam(params, 'additionalModels'),
       contextBaseUrl: nullableStringParam(params, 'contextBaseUrl'),
@@ -1979,9 +2036,24 @@ export function createElectronCapabilityRouter(
       decisionProtocolVersion: nullableNumberParam(params, 'decisionProtocolVersion'),
     })
   )
-  router.register('smartApps.stop', params =>
-    requiredSmartApps(smartApps).stop(stringParam(params, 'installationId'))
+  router.register('smartApps.startResult', params =>
+    requiredSmartApps(smartApps).startResult(
+      stringParam(params, 'installationId'),
+      stringParam(params, 'startupId')
+    )
   )
+  router.register('smartApps.stop', params => {
+    const mode = params.mode
+    if (
+      mode !== undefined &&
+      mode !== 'explicit' &&
+      mode !== 'unused' &&
+      mode !== 'restart' &&
+      mode !== 'edit'
+    )
+      invalidParam('mode')
+    return requiredSmartApps(smartApps).stop(stringParam(params, 'installationId'), mode)
+  })
   router.register('smartApps.update', params =>
     requiredSmartApps(smartApps).update(stringParam(params, 'installationId'), {
       modelKey: optionalStringParam(params, 'modelKey'),
@@ -2033,15 +2105,28 @@ export function createElectronCapabilityRouter(
   )
   router.register('systemDrag.getContext', () => e2eHost.getSystemDragContext())
   router.register('systemDrag.panelVisible', () => e2eHost.systemDragPanelVisible())
-  router.register('systemDrag.setContext', params =>
+  let lastContextRequest = 0
+  router.register('systemDrag.setContext', params => {
+    // Compare the original selection times across windows, regardless of delivery order.
+    const requestedAt = numberParam(params, 'requestedAt')
+    if (
+      requestedAt < lastContextRequest ||
+      (requestedAt === lastContextRequest && booleanParam(params, 'recovery'))
+    )
+      return
     e2eHost.setSystemDragContext({
       conversationTitle: nullableStringParam(params, 'conversationTitle') ?? null,
     })
-  )
+    lastContextRequest = requestedAt
+  })
   router.register('systemDrag.showPanel', () => e2eHost.showSystemDragPanel())
-  router.register('systemDrag.takePending', params =>
-    e2eHost.takePendingSystemDrops(stringParam(params, 'windowLabel'))
-  )
+  router.register('systemDrag.takePending', async (params, { principal }) => {
+    const windowLabel = stringParam(params, 'windowLabel')
+    // Activation publishes the target and drains its queue in one host call.
+    if (params.conversationTitle !== undefined)
+      await router.invoke(principal, 'systemDrag.setContext', params)
+    return e2eHost.takePendingSystemDrops(windowLabel)
+  })
   router.register('systemSleep.setTaskActivity', async params => {
     const preferencesSnapshot = await preferences.read()
     e2eHost.setSystemSleepEnabled(preferencesSnapshot.preventSleepWhileTasksRunning !== false)
@@ -2050,42 +2135,6 @@ export function createElectronCapabilityRouter(
       booleanParam(params, 'active') ?? false
     )
   })
-  router.register('smartApps.storeProxyToken', params =>
-    requiredSmartApps(smartApps).storeProxyToken(
-      stringParam(params, 'installationId'),
-      stringParam(params, 'token')
-    )
-  )
-  router.register('smartApps.takeProxyToken', params =>
-    requiredSmartApps(smartApps).takeProxyToken(stringParam(params, 'installationId'))
-  )
-  router.register('smartApps.storeAdditionalProxyTokens', params =>
-    requiredSmartApps(smartApps).storeAdditionalProxyTokens(
-      stringParam(params, 'installationId'),
-      stringArrayParam(params, 'tokens') ?? []
-    )
-  )
-  router.register('smartApps.takeAdditionalProxyTokens', params =>
-    requiredSmartApps(smartApps).takeAdditionalProxyTokens(stringParam(params, 'installationId'))
-  )
-  router.register('smartApps.storeContextToken', params =>
-    requiredSmartApps(smartApps).storeContextToken(
-      stringParam(params, 'installationId'),
-      stringParam(params, 'token')
-    )
-  )
-  router.register('smartApps.takeContextToken', params =>
-    requiredSmartApps(smartApps).takeContextToken(stringParam(params, 'installationId'))
-  )
-  router.register('smartApps.storeDecisionToken', params =>
-    requiredSmartApps(smartApps).storeDecisionToken(
-      stringParam(params, 'installationId'),
-      stringParam(params, 'token')
-    )
-  )
-  router.register('smartApps.takeDecisionToken', params =>
-    requiredSmartApps(smartApps).takeDecisionToken(stringParam(params, 'installationId'))
-  )
   return router
 }
 
@@ -2292,31 +2341,35 @@ export function registerBrowserAnnotationCapabilities(
 
 export function createWorkbenchCapabilityRouter(
   browser: Pick<EmbeddedBrowserManager, 'capture' | 'has' | 'state'> | null,
-  ownerLabel: string | null
+  owner: string | null | (() => string | null)
 ): HostCapabilityRouter {
   const router = new HostCapabilityRouter()
-  router.register('dshCapture.capabilities', () => ({
-    available: Boolean(
-      browser && ownerLabel && browser.has(ownerLabel) && browser.state(ownerLabel).visible
-    ),
-  }))
-  router.register('dshCapture.ownerRect', async params => {
-    if (!browser || !ownerLabel || !browser.has(ownerLabel)) {
-      throw unavailableOwnerCapture()
+  const resolveOwner = () => (typeof owner === 'function' ? owner() : owner)
+  router.register('dshCapture.capabilities', () => {
+    const label = resolveOwner()
+    return {
+      available: Boolean(browser && label && browser.has(label) && browser.state(label).visible),
     }
-    if (!browser.state(ownerLabel).visible) {
+  })
+  router.register('dshCapture.ownerRect', async params => {
+    const label = resolveOwner()
+    if (!browser || !owner || (label && !browser.has(label))) throw unavailableOwnerCapture()
+    const before = label && browser.state(label)
+    if (!label || !before || !before.visible) {
       throw new HostCapabilityError(
         'owner_view_hidden',
         'The Smart App view is not visible for capture'
       )
     }
     const rect = ownerCaptureRectParam(params)
-    return {
-      dataUrl: await browser.capture(ownerLabel, rect, {
-        preferDebugger: true,
-        debuggerFromSurface: true,
-      }),
-    }
+    const dataUrl = await browser.capture(label, rect, {
+      preferDebugger: true,
+      debuggerFromSurface: true,
+    })
+    if (resolveOwner() !== label || !browser.has(label)) throw unavailableOwnerCapture()
+    const after = browser.state(label)
+    if (!after.visible || before.documentId !== after.documentId) throw unavailableOwnerCapture()
+    return { dataUrl }
   })
   registerMicrophoneDiagnostics(router, readMacosMicrophoneChecks)
   router.grant(WEWORK_WORKBENCH_PRINCIPAL, [

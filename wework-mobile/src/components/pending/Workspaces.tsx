@@ -30,8 +30,11 @@ export default function Workspaces({
   openTask,
   onLogin,
 }: Props) {
-  const { api, devices, cloudModels } = runtime
-  const summary = useMemo(() => ({ api, devices, cloudModels }), [api, devices, cloudModels])
+  const { api, devices, cloudModels, cloudConnected } = runtime
+  const summary = useMemo(
+    () => ({ api, devices, cloudModels, cloudConnected }),
+    [api, devices, cloudModels, cloudConnected]
+  )
   const service = useCollaborationService()
   const queue = useMemo(
     () =>
@@ -43,6 +46,7 @@ export default function Workspaces({
       }),
     [service, phone, backendScope]
   )
+  const phoneState = phone?.status.state
   const focused = useIsFocused()
   const active = useWorkspace()?.active === 'pending' && focused
   const previous = useRef<{ queue: typeof queue; opened: number } | undefined>(undefined)
@@ -60,7 +64,7 @@ export default function Workspaces({
       previous.current?.queue !== queue || previous.current.opened !== opened
     )
     previous.current = { queue, opened }
-  }, [queue, runtime, active, opened])
+  }, [queue, runtime, active, opened, phoneState])
   const count = useSyncExternalStore(queue.subscribe, () => {
     const { pending, loading, errors } = queue.getSnapshot()
     return pending.length ? String(pending.length) + (loading || errors.length ? '+' : '') : ''

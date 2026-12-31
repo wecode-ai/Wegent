@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   decodeBrowserGzipJson,
   PackedTranscriptJson,
+  readRuntimeTaskList,
   readRuntimeTranscript,
   TRANSCRIPT_CHUNK_BYTES as chunkSize,
 } from './runtime-transcript-transport'
@@ -281,4 +282,31 @@ describe('lossless transcript transfer', () => {
       await readRuntimeTranscript(address, vi.fn().mockResolvedValue(valid.packets[0]))
     ).toEqual(JSON.parse('{"__proto__":"value"}'))
   })
+})
+
+it('stops reading a task list when cancelled as the second chunk arrives', async () => {
+  const controller = new AbortController()
+  const payload = gzipSync(Buffer.alloc(3 * chunkSize), { level: 0 }).subarray(0, chunkSize).toString('base64')
+  let offset = 0
+  const request = async () => {
+    const start = offset
+    offset += chunkSize
+    if (start === chunkSize) controller.abort()
+    return {
+      taskListProtocolVersion: 1,
+      transfer: {
+        snapshotId: 'a'.repeat(32),
+        offset: start,
+        totalBytes: 3 * chunkSize,
+        encoding: 'gzip+base64+json',
+        nextOffset: offset < 3 * chunkSize ? offset : null,
+        payload,
+      },
+    }
+  }
+
+  await expect(readRuntimeTaskList({}, request, controller.signal)).rejects.toMatchObject({
+    name: 'AbortError',
+  })
+  expect(offset).toBe(2 * chunkSize)
 })

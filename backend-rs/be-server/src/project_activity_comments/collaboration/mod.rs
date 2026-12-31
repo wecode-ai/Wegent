@@ -7,7 +7,7 @@ pub(crate) use author::{manager_session, next_manager};
 use brz_redis::RedisService;
 mod authority;
 mod manager_reply;
-pub(crate) use manager_reply::{manager_resume_id, manager_round_turn};
+pub(crate) use manager_reply::{investigation_matches, manager_resume_id, manager_round_turn};
 mod member_reply;
 mod reply;
 pub(crate) use reply::{MANAGER_TURN_LIMIT, ReplyRoute};
@@ -324,7 +324,7 @@ async fn write_on(
         let id = publication.settle_turn(tx, start).await?;
         return Ok((Saved::Existing { id }, Vec::new()));
     }
-    let mirror = publication.mirror(tx, &runs).await?;
+    let (mirror, reply_execution) = publication.mirror(tx, &runs).await?;
     let mut reply_meta = publication.metadata(mirror);
     let question = if who.wait_for_reply {
         reply_meta["wait_for_reply"] = Value::Bool(true);
@@ -363,7 +363,10 @@ async fn write_on(
         None => publication.key(&who.message_id),
     };
     let reply = publication.reply(tx).await?;
-    if let Some(id) = publication.previous(tx, &key, &reply).await? {
+    if let Some(id) = publication
+        .previous(tx, &key, &reply, reply_execution)
+        .await?
+    {
         return Ok((Saved::Existing { id }, Vec::new()));
     }
     let message_id = crate::wework_auth_tokens::uuid4_hex()?;

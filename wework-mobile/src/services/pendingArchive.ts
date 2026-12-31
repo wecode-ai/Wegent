@@ -172,6 +172,9 @@ export class PendingArchive {
   readonly handled = new Set<string>()
   readonly drafts = new Map<string, Draft>()
   cache: PendingEntry[] = []
+  // A missing inventory entry is not a revocation. Retain only read-only
+  // summaries until this account discovers the exact device again.
+  private unseen = new Map<string, PendingEntry[]>()
   private path?: string
   private timer?: ReturnType<typeof setTimeout>
   private dirty = new Set<'archive' | 'drafts'>()
@@ -229,6 +232,32 @@ export class PendingArchive {
     }
   }
 
+  stageDevices(owns: (row: PendingEntry) => boolean, revoked: ReadonlySet<string>) {
+    this.unseen.clear()
+    for (const row of this.cache) {
+      const id = row.conversation?.address.deviceId
+      if (!id || revoked.has(id) || !owns(row)) continue
+      const rows = this.unseen.get(id)
+      if (rows) rows.push(row)
+      else this.unseen.set(id, [row])
+    }
+  }
+
+  hideDevice(id: string, rows: PendingEntry[]) {
+    const hidden = rows.filter(r => !r.sharedRequest && r.conversation && !r.answeredAt)
+    if (hidden.length)
+      this.unseen.set(
+        id,
+        hidden.map(row => ({ ...summary(row), cached: true }))
+      )
+  }
+
+  takeDevice(id: string) {
+    const rows = this.unseen.get(id)
+    this.unseen.delete(id)
+    return rows
+  }
+
   getDraft(row: PendingEntry) {
     const draft = this.drafts.get(row.id)
     if (!draft || row.cached) return ''
@@ -281,6 +310,7 @@ export class PendingArchive {
 
   // Only a complete, authoritative discovery can retire an out-of-window marker.
   prune(live: Set<string>) {
+    for (const rows of this.unseen.values()) for (const row of rows) live.add(reminderKey(row))
     const retained = new Set(this.history.map(reminderKey))
     let changed = false
     for (const draft of this.drafts.values()) {
@@ -296,6 +326,7 @@ export class PendingArchive {
     for (const key of this.handled)
       if (!live.has(key) && !retained.has(key)) this.handled.delete(key)
     if (count !== this.handled.size) this.schedule('archive')
+    return changed || count !== this.handled.size
   }
 
   archive(rows: PendingEntry[], dismissed = false) {
@@ -325,6 +356,7 @@ export class PendingArchive {
   }
 
   updateCache(rows: PendingEntry[]) {
+    if (this.unseen.size) rows = rows.concat(...this.unseen.values())
     const next = rows.filter(
       row =>
         !row.sharedRequest &&

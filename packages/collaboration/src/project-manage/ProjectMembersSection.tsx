@@ -149,7 +149,7 @@ export function ProjectMembersSection<
               </h2>
               {!loading && !loadError && (
                 <span
-                  className="rounded-md bg-muted px-2 py-0.5 text-xs text-text-secondary"
+                  className="text-xs text-text-secondary"
                   data-testid="cloud-project-member-count"
                 >
                   {members.length}
@@ -381,7 +381,7 @@ export function ProjectMembersSection<
                   key={member.user_id}
                   role="row"
                   data-testid={`cloud-project-member-${member.user_id}`}
-                  className={`${grid} items-center px-2 py-3 transition-colors hover:bg-muted/20`}
+                  className={`${grid} items-center px-2 py-3`}
                 >
                   <div role="rowheader" className="flex min-w-0 items-center gap-3">
                     <span
@@ -452,10 +452,10 @@ export function ProjectMembersSection<
                       </p>
                     )}
                   </div>
-                  <div role="cell" className="min-w-0 space-y-1">
+                  <div role="cell" className="memberRole min-w-0">
                     {roleReadOnly || member.inherited_role ? (
                       <span
-                        className="inline-flex items-center gap-1.5 rounded-md bg-muted px-2 py-1 text-xs font-medium text-text-secondary"
+                        className="inline-flex items-center gap-1.5 py-1 text-xs font-medium text-text-secondary"
                         data-testid={`cloud-project-member-effective-role-${member.user_id}`}
                       >
                         {inheritedAdminOnly && <LockKeyhole className="h-3 w-3" />}
@@ -465,7 +465,7 @@ export function ProjectMembersSection<
                     {!roleReadOnly && (
                       <label className="flex flex-col items-start gap-1">
                         {member.inherited_role && (
-                          <span className="shrink-0 text-xs text-text-muted">
+                          <span className="collaboration-project-member-field-label shrink-0 text-xs text-text-muted">
                             {host.translate('todo.project_member_project_role', '项目角色')}
                           </span>
                         )}
@@ -483,7 +483,7 @@ export function ProjectMembersSection<
                           <SelectTrigger
                             density="compact"
                             data-testid={`cloud-project-member-role-${member.user_id}`}
-                            className="w-full min-w-0 disabled:opacity-40 keyboard:focus-visible:ring-offset-2"
+                            className="w-full min-w-0 border-transparent bg-transparent disabled:opacity-40 keyboard:focus-visible:ring-offset-2"
                             aria-label={host.translate(
                               'todo.project_member_role_label',
                               '{{name}} 的项目角色',

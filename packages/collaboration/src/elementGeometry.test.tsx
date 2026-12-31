@@ -125,9 +125,9 @@ test('size-only geometry ignores visual translation and still publishes size cha
   })
 })
 
-test('width-only consumers measure the border box and ignore descendant scrolling', () => {
+test.each([false, true])('tracks border width only (ignoreZero=%s)', ignoreZero => {
   function WidthProbe() {
-    const [width, attach] = useElementWidth<HTMLDivElement>()
+    const [width, attach] = useElementWidth<HTMLDivElement>(true, { ignoreZero })
     return (
       <div ref={attach}>
         <span>{width}</span>
@@ -141,12 +141,16 @@ test('width-only consumers measure the border box and ignore descendant scrollin
   measure.mockClear()
   act(() => child.dispatchEvent(new Event('scroll')))
   expect(measure).not.toHaveBeenCalled()
-  act(() =>
-    observers[0].callback(
-      [{ borderBoxSize: [{ inlineSize: 120 }] }] as ResizeObserverEntry[],
-      observers[0] as unknown as ResizeObserver
+  const resize = (inlineSize: number) =>
+    act(() =>
+      observers[0].callback(
+        [{ borderBoxSize: [{ inlineSize }] }] as ResizeObserverEntry[],
+        observers[0] as unknown as ResizeObserver
+      )
     )
-  )
+  resize(0)
+  expect(child.textContent).toBe(ignoreZero ? '80' : '0')
+  resize(120)
   expect(child.textContent).toBe('120')
   act(() => root.render(null))
   expect(observers[0].disconnect).toHaveBeenCalledOnce()

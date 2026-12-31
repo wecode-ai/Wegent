@@ -1,3 +1,4 @@
+import { resolveRuntimeTaskWorkspacePath } from '@wegent/chat-core/runtime-task-lookup'
 import { supportsRuntimeCapability } from '@/providers'
 import type { DesktopWorkbenchPaneProps } from './desktopWorkbenchMainHelpers'
 import { createMcpAppConversationServices } from '@/features/mcp-apps/conversationServices'
@@ -5,7 +6,7 @@ import {
   createDesktopPaneContextSource,
   readDesktopPaneRuntimeTaskSummary,
 } from './desktopPaneContextSource'
-import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
+import { useCallback, useMemo, useSyncExternalStore } from 'react'
 import type { ProjectChatControls } from '@/components/chat/ChatInput'
 import { useExperimentalFeaturesEnabled } from '@/features/experimental-features/useExperimentalFeaturesEnabled'
 import { useAppPreferencesState } from '@/features/app-preferences/useAppPreferencesState'
@@ -472,7 +473,7 @@ export function useDesktopPaneContext({
     projectSpaceContextRetryAction,
     taskBoardAssociation,
     todoBindingError,
-    visibleCloudMentionCandidates,
+    cloudMentionSource,
   } = useWorkbenchCloudProjectContext({
     active: ownsConversation && paneActive && workbenchVisible,
     currentRuntimeTask: currentProjectSpaceRuntimeTask,
@@ -488,29 +489,18 @@ export function useDesktopPaneContext({
   })
   const runtimeApi = services.runtimeWorkApi
   const taskApi = services.standInApi
-  const [contextOwner, setContextOwner] = useState(() => ({
-    lifecycleStore,
-    runtimeApi,
-    taskApi,
-    userId: state.user?.id,
-    paneKey,
-    source: createDesktopPaneContextSource(lifecycleStore),
-  }))
-  if (
-    contextOwner.lifecycleStore !== lifecycleStore ||
-    contextOwner.runtimeApi !== runtimeApi ||
-    contextOwner.taskApi !== taskApi ||
-    contextOwner.userId !== state.user?.id ||
-    contextOwner.paneKey !== paneKey
-  )
-    setContextOwner({
-      lifecycleStore,
+  // Switch the observation with its owner without rendering the entire pane first
+  // against the previous task's subscription.
+  const contextOwner = useMemo(
+    () => ({
       runtimeApi,
       taskApi,
       userId: state.user?.id,
       paneKey,
       source: createDesktopPaneContextSource(lifecycleStore),
-    })
+    }),
+    [lifecycleStore, runtimeApi, taskApi, state.user?.id, paneKey]
+  )
   const contextView = useMemo(
     () =>
       contextOwner.source.observe({
@@ -522,7 +512,7 @@ export function useDesktopPaneContext({
         openTask: openRuntimeTask,
       }),
     [
-      contextOwner.source,
+      contextOwner,
       paneActive,
       paneVisible,
       workbenchVisible,
@@ -643,20 +633,6 @@ export function useDesktopPaneContext({
   useActivePaneDiagnostics(workbenchVisible && paneActive, paneDiagnostics)
   const isBootstrapping = state.isBootstrapping
   const devices = state.devices
-  const runtimeTaskWorkspacePath = useMemo(() => {
-    if (!runtimeWork || !currentRuntimeTask) return null
-    const workspaces = [
-      ...runtimeWork.chats,
-      ...runtimeWork.projects.flatMap(project => project.deviceWorkspaces),
-    ]
-    const matches = workspaces.filter(workspace =>
-      workspace.tasks.some(task => task.taskId === currentRuntimeTask.taskId)
-    )
-    return (
-      matches.find(workspace => workspace.deviceId === currentRuntimeTask.deviceId)
-        ?.workspacePath ?? (matches.length === 1 ? matches[0].workspacePath : null)
-    )
-  }, [currentRuntimeTask, runtimeWork])
   return {
     ownsConversation,
     paneActive,
@@ -744,7 +720,7 @@ export function useDesktopPaneContext({
     projectSpaceContextRetryAction,
     taskBoardAssociation,
     todoBindingError,
-    visibleCloudMentionCandidates,
+    cloudMentionSource,
     workItemContextAvailable,
     issueExecutionReadOnly,
     mcpAppConversationServices,
@@ -770,6 +746,6 @@ export function useDesktopPaneContext({
     createEnvironmentBranch,
     isBootstrapping,
     devices,
-    runtimeTaskWorkspacePath,
+    runtimeTaskWorkspacePath: resolveRuntimeTaskWorkspacePath(runtimeWork, currentRuntimeTask),
   }
 }
