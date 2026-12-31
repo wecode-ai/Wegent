@@ -4,6 +4,7 @@ import {
   moveLinuxWindowPointer,
 } from '../modules/native-download-dialogs.mjs'
 import { withProjectRenderer } from '../modules/project-create-test-utils.mjs'
+import { DEFAULT_STEP_TIMEOUT_MS } from '../modules/shared.mjs'
 import { waitForValue } from '../modules/wait.mjs'
 
 const path = '/embedded-browser-passwords'
@@ -61,9 +62,9 @@ export async function verifyBrowserPasswords({ control, bridgeCall, resume }) {
       assert.ok(!reply.exceptionDetails, 'Could not inspect the synthetic sign-in fixture')
       return reply.result.value
     }
-    const wait = (target, expression, reason) =>
-      waitForValue(() => read(target, expression), Boolean, reason, timeout)
-    const click = async (target, selector) => {
+    const wait = (target, expression, reason, timeoutMs = timeout) =>
+      waitForValue(() => read(target, expression), Boolean, reason, timeoutMs)
+    const click = async (target, selector, timeoutMs = timeout) => {
       let previous
       // Chromium can discard native input between navigation and the first
       // contentful paint, even when layout already resolves the hit target.
@@ -102,7 +103,7 @@ export async function verifyBrowserPasswords({ control, bridgeCall, resume }) {
           return stable
         },
         'Cannot click ' + selector,
-        timeout
+        timeoutMs
       )
       // Host popovers overlap the guest. Use the compositor's hit testing on X11.
       if (target === host && linuxWindow) return moveLinuxWindowPointer(linuxWindow, point, 1)
@@ -115,8 +116,14 @@ export async function verifyBrowserPasswords({ control, bridgeCall, resume }) {
         })
     }
     const focusField = async id => {
-      await click(target, '#' + id)
-      await wait(target, `document.activeElement.id === "${id}"`, 'Missing focus on ' + id)
+      const deadline = Date.now() + DEFAULT_STEP_TIMEOUT_MS
+      await click(target, '#' + id, DEFAULT_STEP_TIMEOUT_MS)
+      await wait(
+        target,
+        `document.activeElement.id === "${id}"`,
+        'Missing focus on ' + id,
+        deadline - Date.now()
+      )
     }
     const submit = async () => {
       await click(target, '#submit')
