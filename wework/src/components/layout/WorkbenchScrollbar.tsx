@@ -61,7 +61,8 @@ export const WorkbenchScrollbar = forwardRef<HTMLDivElement, WorkbenchScrollbarP
             : undefined
         }
         className={cn(
-          'workbench-scrollbar z-10 flex touch-none select-none bg-transparent',
+          // The track is sized by its insets and thickness. Keep thumb resizes local.
+          'workbench-scrollbar z-10 flex touch-none select-none bg-transparent [contain:size_layout]',
           orientation === 'vertical' ? 'w-2' : 'h-2 flex-col',
           keyboard &&
             'outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus',

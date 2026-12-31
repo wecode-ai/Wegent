@@ -112,8 +112,18 @@
   }
 }
 
-.electron-titlebar-drag-region {
-  -webkit-app-region: drag;
+/* Docked toolbars share the free space with their title. Stretch only the
+   title and its flex row so sibling controls stay outside native drag bounds. */
+.workspace-pane-header > header > div:has(> :is(h1, h2)),
+.workspace-pane-header > header :is(h1, h2) {
+  flex-grow: 1;
+  align-self: stretch;
+  align-content: center;
+}
+
+.electron-titlebar-drag-region,
+.workspace-pane-header > header :is(h1, h2) {
+  -webkit-app-region: var(--titlebar-drag, drag);
 }
 
 .electron-titlebar-interactive-region {
@@ -129,11 +139,11 @@ input.content-find-input:focus-visible {
 }
 
 /* Native drag regions intercept clicks even beneath renderer overlays. */
-body[data-wework-anchor-popover-open] .electron-titlebar-drag-region,
-body[data-wework-file-preview-open] .electron-titlebar-drag-region,
-body[data-wework-debug-panel-expanded] .electron-titlebar-drag-region,
-body[data-collaboration-modal-open] .electron-titlebar-drag-region {
-  -webkit-app-region: no-drag;
+body[data-wework-anchor-popover-open],
+body[data-wework-file-preview-open],
+body[data-wework-debug-panel-expanded],
+body[data-collaboration-modal-open] {
+  --titlebar-drag: no-drag;
 }
 
 /* Match task and collaboration navigation text in every appearance. */
@@ -308,12 +318,12 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   box-shadow: inset 0 -1px rgb(var(--color-sidebar-text-primary) / 0.1);
 }
 
-.workspace-view-tab > svg {
-  @apply hidden size-4 shrink-0;
+.workspace-view-strip > .workspace-view-tab {
+  flex: 1 1 auto;
 }
 
 .workspace-view-tab > .sidebar-count-badge {
-  @apply min-w-0 px-1 leading-[18px];
+  @apply min-w-0 px-0.5 leading-[18px];
 }
 
 /* The route host owns the moving line across panel changes. */
@@ -327,7 +337,7 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
 
 .workspace-view-indicator::after,
 .workspace-view-tab[aria-selected='true']::after {
-  @apply h-0.5 w-8 bg-sidebar-text-primary;
+  @apply h-0.5 w-8 shrink-0 bg-sidebar-text-primary;
   content: '';
 }
 
@@ -344,25 +354,9 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   content: '';
 }
 
-/* Four equal columns must each fit a label and the widest count (99+). */
-@container sidebar-tabs (width < 20em) {
-  .workspace-view-label {
-    @apply sr-only;
-  }
-
-  .workspace-view-tab > svg {
-    @apply block;
-  }
-}
-
-@container sidebar-tabs (width < 32em) {
-  .workspace-view-label:lang(en) {
-    @apply sr-only;
-  }
-
-  .workspace-view-tab:lang(en) > svg {
-    @apply block;
-  }
+.workspace-view-strip[data-compact-counts] .workspace-view-tab > .sidebar-count-badge {
+  @apply size-1.5 overflow-hidden bg-red-500 text-transparent;
+  transform: translateY(-0.4em);
 }
 
 .workspace-tab-strip-scrollbar {

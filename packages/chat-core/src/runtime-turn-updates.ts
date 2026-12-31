@@ -9,6 +9,7 @@ import {
   replaceTurnItem,
 } from './runtime-turn-item-index'
 import {
+  isRuntimeRateLimitWaitBlock,
   isRuntimeRetryWaitBlock,
   RUNTIME_RECONNECTING_TOOL_NAME,
   MAX_VISIBLE_RUNTIME_PROCESSING_BLOCKS,
@@ -22,6 +23,7 @@ import type { RuntimePaneMessageAction } from "./runtime-conversation";
 import { retainLivePrefix } from './runtime-turn-projection'
 import {
   appendHistory,
+  createLastHistoryIndex,
   copyHistory,
   lastHistoryIndex as findLastIndex,
   historyPrefix,
@@ -478,6 +480,23 @@ export function hasVisibleAssistantText(item: RuntimeConversationItem): boolean 
 
 const withoutActiveReconnect = new WeakSet<RuntimeConversationItem[]>();
 
+// Both turns and their items share immutable history. Cache negative lookups
+// at both levels, but always check the live tail for a newly settled wait.
+const lastRateLimitBlock = createLastHistoryIndex<RuntimeConversationItem>(
+  item => item.type === 'block' && isRuntimeRateLimitWaitBlock(item.block)
+)
+
+const lastRateLimitTurn = createLastHistoryIndex<RuntimeConversationTurn>(
+  turn =>
+    (turn.status === 'streaming' || turn.status === 'pending') &&
+    !withoutActiveReconnect.has(turn.items) &&
+    lastRateLimitBlock(turn.items) >= 0
+)
+
+export function hasRuntimeRateLimitWait(turns: RuntimeConversationTurn[]) {
+  return lastRateLimitTurn(turns) >= 0
+}
+
 function retainSettledReconnects(
   before: RuntimeConversationItem[],
   after: RuntimeConversationItem[],
@@ -523,10 +542,11 @@ export function upsertAssistantText(
         }
       : existing;
   if (current.type !== "assistant_text") return items;
+  const append = offset === undefined || offset >= current.content.length
   const mergedContent =
     contentMode === "snapshot"
       ? content
-      : offset === undefined
+      : append
         ? `${current.content}${content}`
         : `${current.content.slice(0, offset)}${content}${current.content.slice(
             offset + content.length,
@@ -537,13 +557,12 @@ export function upsertAssistantText(
     streamTextOffset,
   });
   if (existing.type === 'block') edits.record(existing, next[index])
-  const appending = offset === undefined || offset >= current.content.length
-  if (appending && contentMode !== 'snapshot' && existing.type === 'assistant_text')
+  if (append && contentMode !== 'snapshot' && existing.type === 'assistant_text')
     recordTextAppend(existing, next[index])
   const visible = assistantTextVisibility.get(existing)
   if (visible !== undefined && contentMode !== 'snapshot') {
     // An overwrite can erase the only visible character. Recheck on demand.
-    if (!visible || appending)
+    if (!visible || append)
       assistantTextVisibility.set(next[index], visible || /\S/.test(content))
   }
   assistantTextItemIndexes.set(next, cached?.id === itemId ? cached : { id: itemId, index });

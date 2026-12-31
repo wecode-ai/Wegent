@@ -239,13 +239,6 @@ impl<'a> RuntimeIdentity<'a> {
         self.payload["conversationContext"] == "private_discussion"
     }
 
-    // A manager's successful planning turn leaves its dispatch active for member work.
-    // Stopping that same conversation during planning ends the dispatch.
-    fn cancels_initial_manager(&self) -> bool {
-        self.runtime_task_id.ends_with("-manager-initial")
-            && terminal_status(self.event_name, self.payload) == Some("cancelled")
-    }
-
     pub fn parse(envelope: &'a Value) -> Option<Self> {
         let event_name = envelope.get("event").and_then(Value::as_str)?;
         let payload = envelope.get("payload")?;
@@ -826,22 +819,23 @@ async fn project_in_transaction<T: MysqlTransaction>(
     let non_binding = non_binding_runtime_event(&event_name);
     // Thread, Goal and turn metadata cannot advance the execution aggregate
     // or acknowledge a human answer. Leave their chat recovery path intact.
+    let manager_stop = identity.manager_stop_execution_id();
     let (ids, execution, can_reuse) = if non_binding {
         (Vec::new(), None, false)
     } else {
         let ids = owned_identity_ids(transaction, user_id, device_id).await?;
         let execution =
-            execution_lookup::event_execution(transaction, &ids, user_id, identity).await?;
-        // A manager's plan cannot finish its parent dispatch. Check the same
-        // parent for revocation before reaching any chat-only projection.
+            execution_lookup::event_execution(transaction, &ids, user_id, identity, manager_stop)
+                .await?;
         let manager_plan = execution.as_ref().is_some_and(|row| {
             row.runtime_task_id.as_deref() != Some(task_id.as_str())
                 && !identity.cancels_initial_manager()
         });
-        if manager_plan
-            && execution
-                .as_ref()
-                .is_some_and(ExecutionRow::authorization_revoked)
+        if manager_stop.is_some() && execution.is_none()
+            || manager_plan
+                && execution
+                    .as_ref()
+                    .is_some_and(ExecutionRow::authorization_revoked)
         {
             return Ok((None, lifecycle::Effects::default()));
         }
@@ -900,13 +894,14 @@ async fn project_in_transaction<T: MysqlTransaction>(
         }
         None => None,
     };
-    if matched
-        .as_ref()
-        .or(execution.as_ref())
-        .is_some_and(ExecutionRow::authorization_revoked)
+    // A targeted stop already closed its linked activity. A session-wide
+    // streaming lookup could close another execution's card on the same task.
+    if manager_stop.is_some()
+        || matched
+            .as_ref()
+            .or(execution.as_ref())
+            .is_some_and(ExecutionRow::authorization_revoked)
     {
-        // The Runtime result remains private to the Runtime. Deliver only
-        // the cancelled execution and the closed activity, never its output.
         let effects =
             lifecycle_effects(transaction, matched, previous_version, identity, messages).await?;
         return Ok((None, effects));

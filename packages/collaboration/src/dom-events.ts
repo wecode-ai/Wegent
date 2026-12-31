@@ -27,36 +27,37 @@ import {
 } from "./editorFocus";
 import { isolateModalBackground } from "./controls/dialogAccessibility";
 import { isImeComposingEvent } from "@wegent/chat-core/ime";
+import { SCROLLBAR_DRAG_POSITION_EVENT } from './conversation/conversationScrollWrite'
 import { onLayoutResizingSettled } from "./layoutResizing";
 export { focusEditorTarget } from "./editorFocus";
 export type { EditorFocusTarget, EditorFocusGuard } from "./editorFocus";
 export { createBodyFlagRef, createScopedFlagRef } from "./domFlagRefs";
 
-/** Schedule a one-shot callback when a host clears `data-layout-resizing="true"`, retargeting safely to the latest callback. */
-export function useLayoutResizingSettle(onSettle: () => void) {
-  const latestOnSettle = useRef(onSettle);
-  const pendingRef = useRef<{ host: HTMLElement; cancel: () => void } | null>(
-    null,
-  );
-  useLayoutEffect(() => {
-    latestOnSettle.current = onSettle;
-  }, [onSettle]);
-  useLayoutEffect(
-    () => () => {
-      pendingRef.current?.cancel();
-      pendingRef.current = null;
-    },
-    [],
-  );
-  return useCallback((host: HTMLElement) => {
-    if (pendingRef.current?.host === host) return;
-    pendingRef.current?.cancel();
-    const cancel = onLayoutResizingSettled(host, () => {
-      if (pendingRef.current?.cancel === cancel) pendingRef.current = null;
-      latestOnSettle.current();
-    });
-    pendingRef.current = { host, cancel };
-  }, []);
+/** Share native scroll and synchronous thumb drag updates while a viewport has deferred content. */
+export function observeViewportScroll(
+  scrollElementRef: RefObject<HTMLElement | null>,
+  onViewportChange: () => void
+) {
+  let pending: { host: HTMLElement; cancel: () => void } | undefined
+  const onScroll = (event: Event) => {
+    const scroller = scrollElementRef.current
+    if (!scroller || event.target !== scroller) return
+    if (scroller.dataset.layoutResizing !== 'true') return onViewportChange()
+    if (pending?.host === scroller) return
+    pending?.cancel()
+    const cancel = onLayoutResizingSettled(scroller, () => {
+      pending = undefined
+      onViewportChange()
+    })
+    pending = { host: scroller, cancel }
+  }
+  window.addEventListener('scroll', onScroll, { capture: true, passive: true })
+  window.addEventListener(SCROLLBAR_DRAG_POSITION_EVENT, onScroll, true)
+  return () => {
+    pending?.cancel()
+    window.removeEventListener('scroll', onScroll, true)
+    window.removeEventListener(SCROLLBAR_DRAG_POSITION_EVENT, onScroll, true)
+  }
 }
 
 export interface DomEventOptions extends AddEventListenerOptions {

@@ -9,45 +9,14 @@ import {
   responseFailed,
 } from './response-protocol.mjs'
 import { MODEL_API_KEY } from './shared.mjs'
-import { openStandInSettings } from './stand-in-profile-navigation.mjs'
+import { configureAssistantModel, verifyAssistantComposer } from './stand-in-profile-navigation.mjs'
 import { reloadMainWindow } from './workspace-flows.mjs'
 
 const BOARD_CONTENT = '[data-workspace-tab-content="fixed-board"]'
 const TASK_CONTENT = '[data-workspace-tab-content="fixed-task"]'
-const PRIMARY_PROFILE_PANEL = '[data-testid="stand-in-primary-profile"]'
 const COLLAB_CHAT = `${BOARD_CONTENT} [data-testid="personal-home-general-chat"]`
 const COLLAB_EDITOR = `${COLLAB_CHAT} [data-testid="chat-message-input"][contenteditable="true"]`
 const COLLAB_SEND = `${COLLAB_CHAT} [data-testid="send-message-button"]`
-const COLLAB_MODEL_TRIGGER = `${COLLAB_CHAT} [data-testid="model-selector-button"]`
-const selector = id => `[data-testid=${JSON.stringify(id)}]`
-
-async function savePrimaryModelThroughSettings(
-  control,
-  { openExplicitModelMenu, provider, modelId, uiTimeoutMs }
-) {
-  await openStandInSettings(control)
-  await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-execution-toggle"]')
-  await control.command('waitFor', PRIMARY_PROFILE_PANEL, { timeoutMs: uiTimeoutMs })
-  await openExplicitModelMenu(
-    control,
-    `${PRIMARY_PROFILE_PANEL} [data-testid="model-selector-button"]`
-  )
-  const option = selector(`model-option-${JSON.stringify(['codex', provider, modelId])}`)
-  await control.command('waitFor', option, { timeoutMs: uiTimeoutMs })
-  await control.command('scrollIntoView', option)
-  await control.command('clickWhenEnabled', option)
-  await control.command('press', 'body', { key: 'Escape' })
-  await control.command('waitFor', '[data-testid="model-selector-menu"]', {
-    visible: false,
-    timeoutMs: uiTimeoutMs,
-  })
-  await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-save"]')
-  await control.command('waitFor', PRIMARY_PROFILE_PANEL, {
-    visible: false,
-    timeoutMs: uiTimeoutMs,
-  })
-}
-
 function latestUserText(body) {
   const latestUser = (body.input ?? []).filter(item => item.role === 'user').at(-1)
   return JSON.stringify(latestUser?.content ?? '')
@@ -77,11 +46,9 @@ async function openCollaborationAssistantChat(control, uiTimeoutMs) {
 export function createCollaborationUnavailableModelSwitchRegression({
   marker,
   subscription,
-  openExplicitModelMenu,
   officialModel = 'gpt-6.1-sol',
   cloudModel = 'catalog-kimi-public',
   cloudUpstream = 'kimi-k3',
-  cloudLabel = '公网:Kimi-K3',
 }) {
   const initPrompt = `${marker}_COLLAB_INIT`
   const initReply = `${marker}_COLLAB_INIT_DONE`
@@ -169,11 +136,9 @@ export function createCollaborationUnavailableModelSwitchRegression({
       // Save through the real assistant settings UI so both the local Executor
       // and the cloud personal-assistant account definition persist the official
       // provider model before opening the collaboration chat.
-      await savePrimaryModelThroughSettings(control, {
-        openExplicitModelMenu,
-        provider: 'openai',
-        modelId: officialModel,
-        uiTimeoutMs,
+      await configureAssistantModel(control, {
+        key: ['codex', 'openai', officialModel],
+        timeoutMs: uiTimeoutMs,
       })
       const saved = await rpc('runtime.stand_in.personal.get', { userId })
       assert.equal(saved.primary?.model?.provider, 'openai')
@@ -263,60 +228,15 @@ export function createCollaborationUnavailableModelSwitchRegression({
       await control.command('waitFor', `${BOARD_CONTENT}[aria-hidden="false"]`, {
         timeoutMs: uiTimeoutMs,
       })
-      await control.command('waitFor', COLLAB_MODEL_TRIGGER, {
-        visible: true,
+      await configureAssistantModel(control, {
+        chat: COLLAB_CHAT,
+        key: ['codex', 'cloud', 'public', 'default', 0, cloudModel],
         timeoutMs: uiTimeoutMs,
       })
-
-      await openExplicitModelMenu(control, COLLAB_MODEL_TRIGGER)
-      const cloudOption = selector(`model-option-${cloudModel}`)
-      await control.command('waitFor', cloudOption, { timeoutMs: uiTimeoutMs })
-      await control.command('scrollIntoView', cloudOption)
-      await control.command('clickWhenEnabled', cloudOption)
-      const confirmSwitch = '[data-testid="model-switch-warning-confirm-button"]'
-      const simpleSelectedName =
-        '[data-testid="model-selector-menu"] [data-testid="model-simple-name"]'
-      await until(
-        async () => {
-          if (Number(await control.command('getElementCount', confirmSwitch, { visible: true }))) {
-            await control.command('clickWhenEnabled', confirmSwitch)
-            await control.command('waitFor', '[data-testid="model-switch-warning-dialog"]', {
-              visible: false,
-              timeoutMs: uiTimeoutMs,
-            })
-            return true
-          }
-          if (
-            Number(await control.command('getElementCount', simpleSelectedName, { visible: true }))
-          ) {
-            const selectedName = await control.command('getText', simpleSelectedName)
-            if (selectedName.includes(cloudLabel)) return true
-          }
-          const triggerText = await control.command('getText', COLLAB_MODEL_TRIGGER)
-          return triggerText.includes(cloudLabel)
-        },
-        switched => switched,
-        'Switching the collaboration conversation to the public cloud model did not complete',
-        uiTimeoutMs
-      )
-      if (
-        Number(
-          await control.command('getElementCount', '[data-testid="model-selector-menu"]', {
-            visible: true,
-          })
-        ) > 0
-      ) {
-        await control.command('press', 'body', { key: 'Escape' })
-        await control.command('waitFor', '[data-testid="model-selector-menu"]', {
-          visible: false,
-          timeoutMs: uiTimeoutMs,
-        })
-      }
-      await control.command('waitFor', COLLAB_MODEL_TRIGGER, {
-        text: cloudLabel,
-        timeoutMs: uiTimeoutMs,
-      })
-
+      const updated = await rpc('runtime.stand_in.personal.get', { userId })
+      assert.equal(updated.primary.model.cloud_model.name, cloudModel)
+      await openCollaborationAssistantChat(control, uiTimeoutMs)
+      await verifyAssistantComposer(control, COLLAB_CHAT, uiTimeoutMs)
       await control.command('fill', COLLAB_EDITOR, { value: cloudPrompt })
       await control.command('waitFor', COLLAB_SEND, { enabled: true, timeoutMs: uiTimeoutMs })
       await control.command('clickWhenEnabled', COLLAB_SEND)

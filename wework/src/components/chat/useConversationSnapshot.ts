@@ -31,7 +31,7 @@ function sameListPresentation(previous: Snapshot, current: Snapshot) {
     turn &&
     turn.id === after.turnId &&
     runtimeTurnTailRevisionKey(previousTurn) === runtimeTurnTailRevisionKey(turn) &&
-    hasStableAssistantPreview(before.content, after.content)
+    hasStableAssistantPreview(before, after.content)
   )
 }
 

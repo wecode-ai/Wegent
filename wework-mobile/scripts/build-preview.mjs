@@ -22,6 +22,7 @@ const sources = [
   ...filesIn(path.join(repository, 'packages/chat-core/src')),
   path.join(repository, 'packages/collaboration/package.json'),
   path.join(repository, 'packages/collaboration/tailwind-preset.js'),
+  path.join(repository, 'wework/electron/src/shared/preview-encoding.ts'),
   path.join(repository, 'wework/tailwind.config.js'),
   path.join(repository, 'wework/package.json'),
   path.join(repository, 'pnpm-lock.yaml'),

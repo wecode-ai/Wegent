@@ -174,8 +174,6 @@ pub async fn reconcile_after_register<F, Fut>(
         // A manager conversation is reused. Its previous terminal status can still
         // be visible while the next queued comment is starting.
         if let Some(turn) = &reference.manager_turn_id
-            && !reference.revoked
-            && !reference.cancel_requested
             && !running
             && let Some(status) = terminal_status(
                 &runtime_status.trim().to_ascii_lowercase(),
@@ -239,6 +237,11 @@ impl ReconcileExecution {
     }
 
     fn matches(&self, row: &ExecutionRow) -> bool {
+        // Cancellation can win after requesting a snapshot. The shared
+        // manager's previous turn is not a receipt for this execution.
+        if self.manager_turn_id.is_some() && row.status_or_empty() == "cancel_requested" {
+            return false;
+        }
         let (manager, member) = runtime_projection::collaboration_turns(row);
         row.loop_item_id == self.issue_id
             && row.runtime_task_id.as_deref() == Some(self.task_id.as_str())
@@ -253,9 +256,12 @@ impl ReconcileExecution {
 fn reconcile_execution_refs(executions: &[ExecutionRow]) -> Vec<ReconcileExecution> {
     executions
         .iter()
-        .map(|row| {
+        .filter_map(|row| {
             let (manager_turn_id, member_turn_id) = runtime_projection::collaboration_turns(row);
-            ReconcileExecution {
+            if manager_turn_id.is_some() && row.status_or_empty() == "cancel_requested" {
+                return None;
+            }
+            Some(ReconcileExecution {
                 id: row.id,
                 issue_id: row.loop_item_id.clone(),
                 cancel_requested: row.status_or_empty() == "cancel_requested",
@@ -266,7 +272,7 @@ fn reconcile_execution_refs(executions: &[ExecutionRow]) -> Vec<ReconcileExecuti
                 attempt_no: row.attempt_no,
                 manager_turn_id,
                 member_turn_id,
-            }
+            })
         })
         .collect()
 }

@@ -19,6 +19,39 @@ pub(super) fn summary_from(
     checks: &[CheckRow],
     end: NaiveDateTime,
 ) -> PluginPublicationRequestSummary {
+    let labels = Labels {
+        plugin_name: plugin
+            .map(|plugin| {
+                if plugin.display_name.is_empty() {
+                    plugin.name.clone()
+                } else {
+                    plugin.display_name.clone()
+                }
+            })
+            .unwrap_or_default(),
+        plugin_slug: plugin.map(|plugin| plugin.slug.clone()).unwrap_or_default(),
+        user_name: submitter
+            .map(|user| user.user_name.clone())
+            .unwrap_or_default(),
+        email: submitter.and_then(|user| user.email.clone()),
+    };
+    project(request, labels, revision, checks, end)
+}
+
+pub(super) struct Labels {
+    pub(super) plugin_name: String,
+    pub(super) plugin_slug: String,
+    pub(super) user_name: String,
+    pub(super) email: Option<String>,
+}
+
+pub(super) fn project(
+    request: &RequestRow,
+    labels: Labels,
+    revision: Option<&RevisionRow>,
+    checks: &[CheckRow],
+    end: NaiveDateTime,
+) -> PluginPublicationRequestSummary {
     let submitted_at = if unset_datetime(request.submitted_at) {
         request.created_at
     } else {
@@ -37,25 +70,15 @@ pub(super) fn summary_from(
     PluginPublicationRequestSummary {
         id: request.id,
         plugin_id: request.source_plugin_id,
-        plugin_name: plugin
-            .map(|plugin| {
-                if plugin.display_name.is_empty() {
-                    plugin.name.clone()
-                } else {
-                    plugin.display_name.clone()
-                }
-            })
-            .unwrap_or_default(),
-        plugin_slug: plugin.map(|plugin| plugin.slug.clone()).unwrap_or_default(),
+        plugin_name: labels.plugin_name,
+        plugin_slug: labels.plugin_slug,
         requested_version: revision
             .map(|revision| revision.requested_version.clone())
             .unwrap_or_default(),
         submitter: PluginPublicationSubmitter {
             id: request.submitter_user_id,
-            user_name: submitter
-                .map(|user| user.user_name.clone())
-                .unwrap_or_default(),
-            email: submitter.and_then(|user| user.email.clone()),
+            user_name: labels.user_name,
+            email: labels.email,
         },
         current_revision: request.current_revision,
         stage: stage(&request.aggregate_status).to_string(),

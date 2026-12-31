@@ -219,6 +219,7 @@ export function createStandInCloudPeerClient({
         await peerControl.start({ modelPort: 0, controlPort: 0 })
         const peerEnv = {
           ...preparedApp.appEnvironment,
+          WEWORK_LIVE_LOGS: '1',
           WEWORK_E2E_CONTROL_URL: peerControl.controlUrl,
         }
         peerApp = spawn(preparedApp.appBinary, resolveElectronLaunchArguments(), {

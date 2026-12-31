@@ -14,6 +14,8 @@ use super::*;
 mod changes;
 mod ci_removals;
 mod collaboration_rounds;
+mod manager_replies;
+pub(super) use manager_replies::ManagerReplies;
 pub(in crate::runtime_work::store) mod handoff_segments;
 mod native_restore;
 mod presentation_eligibility;
@@ -364,6 +366,7 @@ impl TaskDatabase {
                 }
             })?;
         tx.execute_batch(SCHEMA).map_err(io::Error::other)?;
+        manager_replies::ensure(&tx)?;
         tx.execute_batch(ci_removals::SCHEMA)
             .map_err(io::Error::other)?;
         tx.execute_batch(WORKSPACE_UNLINKS)
@@ -470,6 +473,7 @@ impl TaskDatabase {
                 "Runtime work SQLite migration is incomplete or incompatible",
             ));
         }
+        manager_replies::ensure(&database.connection)?;
         if !table_exists(&database.connection, "runtime_work_workspace_unlinks")? {
             database
                 .connection
@@ -1549,6 +1553,7 @@ impl TaskDatabase {
         read_export_rows(&tx, &mut index, true, &mut BTreeSet::new())?;
         ci_removals::restore(&tx, &mut index, false)?;
         export_role_receipts(&tx, &mut index)?;
+        index.manager_replies = manager_replies::export(&tx)?;
         for (key, time) in read_workspace_unlinks(&tx)? {
             let known = index.workspace_last_unlinked.entry(key).or_default();
             *known = (*known).max(time);
@@ -2754,6 +2759,9 @@ fn import_legacy_bytes(db: &Connection, bytes: Option<&[u8]>) -> io::Result<()> 
             .execute(params![id, serde_json::to_vec(&task)?, messages.is_some()])
             .map_err(io::Error::other)?;
         import_role_receipts(db, &id, receipts)?;
+        if let Some(replies) = index.manager_replies.remove(&id) {
+            manager_replies::import(db, &id, replies)?;
+        }
         if let Some(messages) = messages {
             write_messages(db, &id, None, &messages)?;
         }

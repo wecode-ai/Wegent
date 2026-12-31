@@ -265,7 +265,7 @@ export function PersonalIssuesView({
               {HeaderSlot ? (
                 <HeaderSlot>
                   <CollaborationSectionHeader
-                    className={`${toolbar.header} ${toolbar.docked} electron-titlebar-drag-region`}
+                    className={`${toolbar.header} ${toolbar.docked}`}
                     icon={Inbox}
                     title={heading}
                     actions={createAction}

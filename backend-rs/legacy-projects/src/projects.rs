@@ -690,6 +690,12 @@ async fn projects_list(
     })
 }
 
+/// Project creation stores an unset color as an empty string. Other rows
+/// use SQL NULL. Both represent the same optional color on the wire.
+fn project_color(color: Option<String>) -> Option<String> {
+    color.filter(|value| !value.is_empty())
+}
+
 fn project_item(
     project: ProjectRow,
     tasks: Vec<ProjectTaskItem>,
@@ -698,7 +704,7 @@ fn project_item(
     ProjectItem {
         name: project.projects_name,
         description: project.projects_description.unwrap_or_default(),
-        color: project.projects_color,
+        color: project_color(project.projects_color),
         client_origin: project.projects_client_origin,
         config: project.projects_config.map(|config| config.0),
         id: project.projects_id,

@@ -242,14 +242,31 @@ export function historyParts<T>(rows: T[]): { history: T[]; tail: T[] } {
 
 /** Keep both hits and misses for an immutable prefix, including assistant-only pages. */
 export function createLastHistoryIndex<T>(matches: (row: T) => boolean) {
+  // Multiple subscribers can inspect the same batch before it becomes history.
+  const batches = new WeakMap<T[], number>()
+  function latestIn(rows: T[]) {
+    if (rows.length <= 1) return rows.length && matches(rows[0]) ? 0 : -1
+    const cached = batches.get(rows)
+    if (cached !== undefined) return cached
+    const index = appends.has(rows) ? lookup(rows) : lastHistoryIndex(rows, matches)
+    batches.set(rows, index)
+    return index
+  }
   const indices = createHistoryFold<T, number>((rows, previous, history) => {
-    const latest = lastHistoryIndex(rows, matches)
+    const latest = latestIn(rows)
     return latest < 0 ? (previous ?? -1) : history.length - rows.length + latest
   })
-  return (rows: T[]) => {
-    const { index, tail } = indices(rows)
-    const latest = lastHistoryIndex(tail, matches)
-    return latest < 0 ? index : rows.length - tail.length + latest
+  return lookup
+
+  function lookup(rows: T[]): number {
+    if (rows.length <= 1) return latestIn(rows)
+    // A live hit supersedes every older match, even on a cold snapshot.
+    const tail = appends.get(rows)?.tail as T[] | undefined
+    if (tail) {
+      const latest = latestIn(tail)
+      if (latest >= 0) return rows.length - tail.length + latest
+    }
+    return indices(rows).index
   }
 }
 
@@ -302,7 +319,10 @@ export function createHistoryProjection<T extends object>(
       else live.set(index - history.length, edit)
     }
     const prefix = prefixFor(history, stable, visible, visibility?.context)
-    const suffix = project(tail, live, visible)
+    // Only a context-independent filter can reuse a nested turn's prefix.
+    const suffix = !visibility && appends.has(tail)
+      ? apply(tail, live)
+      : project(tail, live, visible)
     const result = prefix === history && suffix === tail ? rows : appendHistory(prefix, suffix)
     // The next append seals this exact projection, including the tail's context.
     // Store only the identity needed to validate it, never the filter closure.
@@ -351,15 +371,17 @@ export function historyPrefix<T>(rows: T[], count: number, firstTurn?: T[]): T[]
 }
 
 export function replaceHistoryRow<T>(previous: T[], index: number, row: T) {
+  if (index === 0 && previous.length === 1) return [row]
   const pages = snapshots.get(previous) as Pages<T> | undefined
   if (!pages && previous.length <= MAX_DENSE_ROWS) {
     const next = previous.slice()
     next[index] = row
     return next
   }
-  // A non-tail edit invalidates the shared prefix even when the last chunk
-  // still has one row. Rebuild it once below before reusing the live tail.
-  const prior = index === previous.length - 1 ? appends.get(previous) : undefined
+  // Edits before the live tail invalidate the shared prefix. Copy only the
+  // affected path and leave the new snapshot without an append boundary.
+  if (index !== previous.length - 1) return replaceEarlierRow(previous, index, row, pages)
+  const prior = appends.get(previous)
   if (pages && prior?.tail.length === 1) {
     const suffix = pages.suffix.slice()
     suffix[0] = { rows: [row], start: 0, size: 1, level: 0 }
@@ -367,9 +389,7 @@ export function replaceHistoryRow<T>(previous: T[], index: number, row: T) {
     appends.set(view, { base: prior.base, tail: suffix[0].rows })
     return view
   }
-  const rows = previous.slice(index)
-  rows[0] = row
-  return appendHistory(historyPrefix(previous, index), rows)
+  return appendHistory(historyPrefix(previous, index), [row])
 }
 
 // An open processing block can precede thousands of finished items. Copy only
@@ -395,9 +415,7 @@ function replaceChunkItem<T>(chunk: Chunk<T>, index: number, item: T): Chunk<T> 
     : { ...chunk, right: replaceChunkItem(chunk.right, index - chunk.left.size, item) }
 }
 
-export function replaceProcessingItem<T>(items: T[], index: number, item: T): T[] {
-  if (index === items.length - 1) return replaceHistoryRow(items, index, item)
-  const pages = snapshots.get(items) as Pages<T> | undefined
+function replaceEarlierRow<T>(items: T[], index: number, item: T, pages?: Pages<T>): T[] {
   let front = pages?.front ?? items
   const suffix = pages?.suffix.slice() ?? []
   if (index < front.length) {
@@ -413,16 +431,27 @@ export function replaceProcessingItem<T>(items: T[], index: number, item: T): T[
     }
     offset -= chunk.size
   }
-  throw new RangeError('Processing item index out of bounds')
+  throw new RangeError('History row index out of bounds')
 }
 
 function historyView<T>(pages: Pages<T>, length: number): T[] {
+  // Most streaming revisions only expose the tail. Allocate bound traversal
+  // methods once, and only for views that need a full read.
+  let methods: ReturnType<typeof readers<T>> | undefined
   const view: T[] = new Proxy<T[]>([], {
     get(target, key, receiver) {
       if (key === 'length') return length
-      if (Object.hasOwn(methods, key)) return methods[key as keyof typeof methods]
+      if (key === 'at') return Array.prototype.at
       const index = indexOfKey(key)
-      return index >= 0 ? readRow(pages, index) : Reflect.get(target, key, receiver)
+      if (index >= 0) {
+        const tail = pages.suffix[0]
+        if (index === length - 1 && tail && 'rows' in tail)
+          return tail.rows[tail.start + tail.size - 1]
+        return readRow(pages, index)
+      }
+      methods ??= readers(pages, view)
+      if (Object.hasOwn(methods, key)) return methods[key as keyof typeof methods]
+      return Reflect.get(target, key, receiver)
     },
     has(target, key) {
       const index = indexOfKey(key)
@@ -442,7 +471,6 @@ function historyView<T>(pages: Pages<T>, length: number): T[] {
     defineProperty: () => false,
     deleteProperty: () => false,
   })
-  const methods = readers(pages, view)
   snapshots.set(view, pages)
   return view
 }
@@ -464,15 +492,29 @@ export function createHistorySelection<T>(matches: (row: T) => boolean) {
   }
 
   return function visit<U extends T>(rows: U[], callback: (row: U, index: number) => void) {
-    const pages = snapshots.get(rows) as Pages<U> | undefined
-    const front = pages?.front ?? rows
-    for (const index of indices(front)) callback(front[index], index)
-    if (!pages) return
+    function visitRows(source: U[], offset: number): boolean {
+      const pages = snapshots.get(source) as Pages<U> | undefined
+      const front = pages?.front ?? source
+      const hits = indices(front)
+      for (const index of hits) callback(front[index], offset + index)
+      let found = hits.length > 0
+      if (!pages) return found
+      offset += front.length
+      for (let i = pages.suffix.length - 1; i >= 0; i--) {
+        const chunk = pages.suffix[i]
+        if (visitChunk(chunk, offset)) found = true
+        offset += chunk.size
+      }
+      return found
+    }
 
     function visitChunk(chunk: Chunk<U>, offset: number): boolean {
       if (empty.has(chunk)) return false
       let found = false
-      if ('rows' in chunk) {
+      // A complete turn may itself share pages across live updates.
+      if ('rows' in chunk && chunk.start === 0 && chunk.size === chunk.rows.length) {
+        found = visitRows(chunk.rows, offset)
+      } else if ('rows' in chunk) {
         for (const index of indices(chunk.rows)) {
           if (index < chunk.start || index >= chunk.start + chunk.size) continue
           callback(chunk.rows[index], offset + index - chunk.start)
@@ -486,11 +528,7 @@ export function createHistorySelection<T>(matches: (row: T) => boolean) {
       return found
     }
 
-    let offset = front.length
-    for (let i = pages.suffix.length - 1; i >= 0; i--) {
-      visitChunk(pages.suffix[i], offset)
-      offset += pages.suffix[i].size
-    }
+    visitRows(rows, 0)
   }
 }
 

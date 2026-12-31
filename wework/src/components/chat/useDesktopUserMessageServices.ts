@@ -1,13 +1,12 @@
 import { getCodeCommentPreviewRightBoundary } from './conversationViewportBoundary'
-import { useContext, useMemo, useSyncExternalStore } from 'react'
-import {
-  createAsyncResource,
-  getIdleResourceSnapshot,
-  subscribeIdleResource,
-} from '@wegent/chat-core/async-resource'
+import { useContext, useMemo } from 'react'
+import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import { useDOMEvent } from '@wegent/collaboration/dom-events'
 import { isElectronRuntime } from '@/lib/runtime-environment'
-import type { UserMessageServices } from '@wegent/collaboration/conversation'
+import {
+  createMessageSkillIndex,
+  type UserMessageServices,
+} from '@wegent/collaboration/conversation'
 import { useAttachmentImageServices } from './useAttachmentImageServices'
 import {
   getDesktopComposerEditorServices,
@@ -25,10 +24,8 @@ import { resolveHomeRelativeWorkspacePath } from '@/lib/workspace-paths'
 import { CloudIssueLinkContext } from './CloudIssueLinkContext'
 import { useReferenceNavigation } from './useReferenceNavigation'
 
-const EMPTY_SKILLS: LocalDeviceSkill[] = []
-
 /** Builds the desktop services used to render and activate user-message references. */
-export function useDesktopUserMessageServices(hasSkillReferences = false): UserMessageServices {
+export function useDesktopUserMessageServices(): UserMessageServices {
   const images = useAttachmentImageServices()
   const openAttachment = useAttachmentPreview()
   const electron = isElectronRuntime()
@@ -39,58 +36,61 @@ export function useDesktopUserMessageServices(hasSkillReferences = false): UserM
   const listSkills = catalog.listSkills ?? pane?.projectChat.listLocalSkills
   const getHomeDirectory = pane?.getDeviceHomeDirectory
   const catalogEvent = catalog.catalogEvents.catalogChanged
-  const localDeviceId = resolveLocalWorkbenchDeviceId(
-    pane?.state.devices.filter(device => device.device_type === 'local') ?? [],
-    LOCAL_WORKBENCH_DEVICE_ALIAS
-  )!
+  const devices = pane?.state.devices
+  const localDeviceId = useMemo(
+    () =>
+      resolveLocalWorkbenchDeviceId(
+        devices?.filter(device => device.device_type === 'local') ?? [],
+        LOCAL_WORKBENCH_DEVICE_ALIAS
+      )!,
+    [devices]
+  )
   const skillsResource = useMemo(
     () =>
       createAsyncResource<LocalDeviceSkill[]>(
         `message-skills/${localDeviceId}/${catalogEvent ?? ''}`,
-        () => (listSkills ? listSkills() : Promise.resolve([])),
-        { refreshOnSubscribe: true }
+        () => (listSkills ? listSkills() : Promise.resolve([]))
       ),
     [listSkills, localDeviceId, catalogEvent]
   )
   const homeResource = useMemo(
     () =>
-      createAsyncResource(
-        `message-skill-home/${localDeviceId}`,
-        () =>
-          getHomeDirectory
-            ? resolveHomeRelativeWorkspacePath('~/', localDeviceId, getHomeDirectory)
-            : Promise.resolve(undefined),
-        { refreshOnSubscribe: true }
+      createAsyncResource(`message-skill-home/${localDeviceId}`, () =>
+        getHomeDirectory
+          ? resolveHomeRelativeWorkspacePath('~/', localDeviceId, getHomeDirectory)
+          : Promise.resolve(undefined)
       ),
     [getHomeDirectory, localDeviceId]
   )
-  const active = hasSkillReferences && !!listSkills
-  const skillsQuery = useSyncExternalStore(
-    active ? skillsResource.subscribe : subscribeIdleResource,
-    skillsResource.getSnapshot,
-    getIdleResourceSnapshot
-  )
-  const homeQuery = useSyncExternalStore(
-    active && getHomeDirectory ? homeResource.subscribe : subscribeIdleResource,
-    homeResource.getSnapshot,
-    getIdleResourceSnapshot
-  )
+  const skillCatalog = useMemo(() => {
+    if (!listSkills) return undefined
+    const lookup = createMessageSkillIndex()
+    return {
+      subscribe(notify: () => void) {
+        const stopSkills = skillsResource.subscribe(notify)
+        const stopHome = getHomeDirectory && homeResource.subscribe(notify)
+        return () => {
+          stopSkills()
+          stopHome?.()
+        }
+      },
+      getSkill: (path: string) =>
+        lookup(path, skillsResource.getSnapshot().data, homeResource.getSnapshot().data),
+    }
+  }, [listSkills, skillsResource, homeResource, getHomeDirectory])
   useDOMEvent(
     'window',
     catalogEvent ?? '',
     () => {
+      // Detached resources mark the snapshot stale and wait for a subscriber.
       void skillsResource.reload()
       if (getHomeDirectory) void homeResource.reload()
     },
-    { enabled: active && !!catalogEvent }
+    { enabled: !!skillCatalog && !!catalogEvent }
   )
-  const localSkills =
-    skillsQuery.data ?? (skillsQuery.status === 'error' ? EMPTY_SKILLS : undefined)
-  const localSkillHomeDirectory = homeQuery.data
   return useMemo(
     () => ({
-      localSkills,
-      localSkillHomeDirectory,
+      skillCatalog,
       images,
       editor: { ...getDesktopComposerEditorServices(), preserveNativeEmptyCaret: !electron },
       transfers: desktopComposerTransferServices,
@@ -102,15 +102,6 @@ export function useDesktopUserMessageServices(hasSkillReferences = false): UserM
       openAttachment: openAttachment ?? undefined,
       getCommentPreviewRightBoundary: getCodeCommentPreviewRightBoundary,
     }),
-    [
-      images,
-      electron,
-      localSkills,
-      localSkillHomeDirectory,
-      openAttachment,
-      openConversation,
-      openIssue,
-      onOpenCloudIssue,
-    ]
+    [images, electron, skillCatalog, openAttachment, openConversation, openIssue, onOpenCloudIssue]
   )
 }

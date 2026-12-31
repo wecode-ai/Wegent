@@ -73,7 +73,6 @@
 .header.docked > :last-child {
   flex: none;
   flex-wrap: nowrap;
-  -webkit-app-region: no-drag;
 }
 
 /* The list owns scrolling on desktop. Keep both rows in flow so that pinning

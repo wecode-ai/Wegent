@@ -13,7 +13,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<(), String> {
         let task_id = &command.manager_runtime_task_id;
         let legacy_task_id = fresh_cloud_manager_task_id(command);
-        let turn_id = cloud_manager_round_turn_id(command);
+        let turn_id = cloud_manager_round_turn_id(&command.dispatch_id, &command.round_id);
         let mut failures = 0;
         loop {
             self.ensure_current_round(command)?;
@@ -42,8 +42,7 @@ impl RuntimeWorkRpcHandler {
                 .await?;
             apply_fresh_cloud_manager_profiles(&mut payload, profiles)?;
 
-            self.ensure_current_round(command)?;
-            match self.send_message(payload).await {
+            match self.send_cloud_manager_message(payload, command).await {
                 Ok(value)
                     if value.get("success").and_then(Value::as_bool) == Some(true)
                         && value.get("accepted").and_then(Value::as_bool) == Some(true) =>
@@ -67,6 +66,7 @@ impl RuntimeWorkRpcHandler {
                         ],
                     );
                 }
+                Err(error) if error.code == "cancelled" => return Err(error.message),
                 Err(error) => {
                     log_executor_event(
                         "cloud collaboration manager continuation failed",
@@ -174,7 +174,11 @@ impl RuntimeWorkRpcHandler {
                             ("error", error.message.clone()),
                         ],
                     );
-                    if !error.retryable {
+                    if error.status == Some(reqwest::StatusCode::GONE) {
+                        // The continuation is obsolete. This says nothing about a running turn.
+                        self.clear_cloud_collaboration_round(command);
+                    }
+                    if !error.retryable() {
                         return Err(error.message);
                     }
                 }
@@ -292,8 +296,11 @@ pub(super) fn fresh_cloud_manager_task_id(command: &CloudCollaborationRoundComma
     resumed_manager_task_id(&command.manager_runtime_task_id, &command.round_id)
 }
 
-fn cloud_manager_round_turn_id(command: &CloudCollaborationRoundCommand) -> String {
-    let identity = json!([command.dispatch_id, command.round_id]).to_string();
+pub(in crate::runtime_work::handler) fn cloud_manager_round_turn_id(
+    dispatch: &str,
+    round: &str,
+) -> String {
+    let identity = json!([dispatch, round]).to_string();
     format!("{:x}", Sha256::digest(identity.as_bytes()))
 }
 
@@ -325,7 +332,7 @@ pub(super) fn fresh_cloud_manager_payload(
     outcomes: &[Value],
 ) -> Result<(ExecutionRequest, Value), String> {
     let task_id = command.manager_runtime_task_id.clone();
-    let turn_id = cloud_manager_round_turn_id(command);
+    let turn_id = cloud_manager_round_turn_id(&command.dispatch_id, &command.round_id);
     let manager_context = source_link
         .runtime_handle
         .get(COLLABORATION_MANAGER_CONTEXT_KEY)

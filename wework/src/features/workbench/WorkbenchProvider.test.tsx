@@ -14207,6 +14207,61 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(messages).toHaveTextContent('finished in another tab')
   })
 
+  test('displays pending foreground text before notifying subscribers once at cache publication', async () => {
+    const address = runtimeTaskAddress()
+    const runtimeWorkApi = createRuntimeWorkApiMock()
+    let transcript!: ReturnType<typeof useWorkbenchPaneSession>['transcript']
+    function Probe() {
+      const session = useWorkbenchPaneSession({
+        currentRuntimeTask: address,
+        separateTranscript: true,
+      })
+      useLayoutEffect(() => {
+        transcript = session.transcript
+      }, [session.transcript])
+      return null
+    }
+    renderWorkbench(<Probe />, createWorkbenchServices({ runtimeWorkApi }))
+    await waitFor(() => expect(runtimeWorkApi.getRuntimeTranscript).toHaveBeenCalled())
+    const subtaskId = 'foreground-turn'
+    const append = (content: string) =>
+      applyRuntimeConversationAction(address, {
+        type: 'assistant_chunk',
+        subtaskId,
+        itemId: 'reply',
+        content,
+      })
+    const text = () => transcript.readDisplaySnapshot().messages.at(-1)?.content
+    vi.useFakeTimers()
+    try {
+      act(() => {
+        applyRuntimeConversationAction(address, {
+          type: 'assistant_started',
+          taskId: address.taskId,
+          subtaskId,
+        })
+        append('First')
+        vi.advanceTimersByTime(100)
+      })
+      const published: ReturnType<typeof text>[] = []
+      const unsubscribe = transcript.subscribe(() => published.push(text()))
+      act(() => {
+        append(' second')
+      })
+      expect(text()).toBe('First')
+      expect(transcript.readDisplaySnapshot(true).messages.at(-1)?.content).toBe('First second')
+      expect(text()).toBe('First second')
+      expect(published).toEqual([])
+      act(() => {
+        vi.advanceTimersByTime(100)
+      })
+      expect(published).toEqual(['First second'])
+      unsubscribe()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   test('defers hidden stream text while publishing interaction requests and completed turns', async () => {
     const address = runtimeTaskAddress()
     let notifyWindowActivity: (activity: unknown) => void = () => undefined

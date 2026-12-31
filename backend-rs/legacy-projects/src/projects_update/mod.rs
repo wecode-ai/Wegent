@@ -45,7 +45,7 @@ use crate::http_compat::FastApiError;
 
 use super::{
     NullableConfig, ProjectRow, StoredProjectConfig, find_active_project, parse_client_origin,
-    parse_include_flag, pydantic_datetime,
+    parse_include_flag, project_color, pydantic_datetime,
 };
 use config::dump_config;
 use request::{Field, ProjectUpdateRequest};
@@ -116,8 +116,8 @@ struct ProjectResponseBody {
 /// `WHERE projects.id = ?` binding.
 enum UpdateColumn {
     Name(Option<String>),
-    Description(Option<String>),
-    Color(Option<String>),
+    Description(String),
+    Color(String),
     Config(Option<Value>),
     SortOrder(i64),
     IsExpanded(bool),
@@ -141,6 +141,16 @@ impl MysqlValue for BoundColumn {
     }
 }
 
+/// Match the create path's empty strings on clear, including on NOT NULL
+/// schemas. Omitted fields and already-cleared values need no write.
+fn changed_text(field: &Field<Option<String>>, stored: Option<&str>) -> Option<String> {
+    let Field::Set(value) = field else {
+        return None;
+    };
+    let value = value.as_deref().unwrap_or_default();
+    (value != stored.unwrap_or_default()).then(|| value.to_owned())
+}
+
 /// The flushed columns of the `exclude_unset` update: SQLAlchemy drops an
 /// assigned column when it equals the loaded value, while `config` is
 /// `flag_modified`-ed, so a present config always flushes. Table order.
@@ -151,15 +161,13 @@ fn update_columns(project: &ProjectRow, update: &ProjectUpdateRequest) -> Vec<Up
     {
         columns.push(UpdateColumn::Name(Some(name.clone())));
     }
-    if let Field::Set(description) = &update.description
-        && *description != project.projects_description
+    if let Some(description) =
+        changed_text(&update.description, project.projects_description.as_deref())
     {
-        columns.push(UpdateColumn::Description(description.clone()));
+        columns.push(UpdateColumn::Description(description));
     }
-    if let Field::Set(color) = &update.color
-        && *color != project.projects_color
-    {
-        columns.push(UpdateColumn::Color(color.clone()));
+    if let Some(color) = changed_text(&update.color, project.projects_color.as_deref()) {
+        columns.push(UpdateColumn::Color(color));
     }
     if let Field::Set(config) = &update.config {
         columns.push(UpdateColumn::Config(config.as_ref().map(dump_config)));
@@ -238,7 +246,7 @@ fn response(
     let body = ProjectResponseBody {
         name: refreshed.name,
         description: refreshed.description.unwrap_or_default(),
-        color: refreshed.color,
+        color: project_color(refreshed.color),
         client_origin: refreshed.client_origin,
         config: refreshed
             .config
@@ -472,6 +480,14 @@ mod tests {
         assert_eq!(columns.len(), 1);
         assert!(matches!(columns[0], UpdateColumn::IsExpanded(false)));
 
+        // Empty strings and SQL NULL both represent cleared fields.
+        let clear = decode(json!({"color": null, "description": null}));
+        let mut project = project_row(0);
+        assert!(update_columns(&project, &clear).is_empty());
+        project.projects_color = None;
+        project.projects_description = None;
+        assert!(update_columns(&project, &clear).is_empty());
+
         // A present `config` always flushes, even when it equals the stored
         // value (`flag_modified`).
         let update = decode(json!({"config": null}));
@@ -482,12 +498,17 @@ mod tests {
 
     #[test]
     fn update_columns_keep_table_order() {
-        let update = decode(json!({"name": "new", "sort_order": 3, "color": null}));
-        let columns = update_columns(&project_row(0), &update);
-        assert_eq!(columns.len(), 3);
+        let mut project = project_row(0);
+        project.projects_color = Some("#FF5733".into());
+        project.projects_description = Some("old".into());
+        let update =
+            decode(json!({"name": "new", "sort_order": 3, "color": null, "description": null}));
+        let columns = update_columns(&project, &update);
+        assert_eq!(columns.len(), 4);
         assert!(matches!(&columns[0], UpdateColumn::Name(Some(name)) if name == "new"));
-        assert!(matches!(&columns[1], UpdateColumn::Color(None)));
-        assert!(matches!(columns[2], UpdateColumn::SortOrder(3)));
+        assert!(matches!(&columns[1], UpdateColumn::Description(text) if text.is_empty()));
+        assert!(matches!(&columns[2], UpdateColumn::Color(color) if color.is_empty()));
+        assert!(matches!(columns[3], UpdateColumn::SortOrder(3)));
     }
 
     #[test]
@@ -576,7 +597,7 @@ mod tests {
         let body = ProjectResponseBody {
             name: project.projects_name.clone(),
             description: project.projects_description.clone().unwrap_or_default(),
-            color: project.projects_color.clone(),
+            color: project_color(project.projects_color.clone()),
             client_origin: project.projects_client_origin.clone(),
             config: None,
             id: project.projects_id,
@@ -588,13 +609,13 @@ mod tests {
             updated_at: pydantic_datetime(project.projects_updated_at),
         };
         let rendered = serde_json::to_value(&body).unwrap();
-        // The recorded response body: field order and values.
+        // Preserve the model field order with an unset color.
         assert_eq!(
             rendered,
             json!({
                 "name": "k8s",
                 "description": "",
-                "color": "",
+                "color": null,
                 "client_origin": "frontend",
                 "config": null,
                 "id": 2554,

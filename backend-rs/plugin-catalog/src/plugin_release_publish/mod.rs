@@ -17,12 +17,14 @@
 //! not multipart. The handler therefore reads the raw body itself and parses
 //! it only after authentication succeeds.
 
-mod artifact;
+pub(crate) mod artifact;
+pub(crate) use service::uuid4;
 mod gitlab;
 mod marketplace;
 mod webhook;
 pub(crate) use marketplace::{
-    analyze_package, emit_release, scan_report, valid_slug, valid_version,
+    analyze_package, emit_release, inspect_package, personal, scan_report, valid_slug,
+    valid_version,
 };
 pub(crate) use package::UploadInfo;
 mod metadata;

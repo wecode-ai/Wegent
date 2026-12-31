@@ -4,19 +4,34 @@ import type { Plugin } from 'unified'
 // This subset has no inline constructs, indentation, or container continuations.
 const plainLine = /^[\p{L}\p{N}][\p{L}\p{N} ,!?。！？、]*$/u
 
+// The initial letter or number has already been validated on an append.
+export function isPlainContinuation(value: string) {
+  return /^[\p{L}\p{N} ,!?。！？、]*$/u.test(value)
+}
+
 function paragraph(value: string): Paragraph {
   return { type: 'paragraph', children: [{ type: 'text', value }] }
 }
 
-export function plainProseLines(source: string): string[] | undefined {
+function isPlainListLine(line: string) {
+  return !line || (line.startsWith('- ') && plainLine.test(line.slice(2)))
+}
+
+export function plainListContinuation(delta: string) {
+  if (!delta.includes('\n') || delta.endsWith('\n')) return
+  const lines = delta.split('\n')
+  if (lines.every((line, i) => (i === 0 ? isPlainContinuation(line) : isPlainListLine(line))))
+    return lines
+}
+
+function plainProseLines(source: string): string[] | undefined {
   const text = source.trimEnd()
   if (/[^ \n]/.test(source.slice(text.length))) return
   if (plainLine.test(text)) return [text]
   if (!text.startsWith('- ')) return
 
   const lines = text.split('\n')
-  if (lines.every(line => line === '' || (line.startsWith('- ') && plainLine.test(line.slice(2)))))
-    return lines
+  if (lines.every(isPlainListLine)) return lines
 }
 
 export function isPlainMarkdownProse(source: string): boolean {
@@ -30,7 +45,12 @@ export function isPlainLine(value: string) {
 function parsePlainProse(source: string): Root | undefined {
   const lines = plainProseLines(source)
   if (!lines) return undefined
-  if (!lines[0].startsWith('- ')) return { type: 'root', children: [paragraph(lines[0])] }
+  const marker = { hProperties: { dataPlainProseTail: true } }
+  if (!lines[0].startsWith('- ')) {
+    const text = paragraph(lines[0])
+    text.data = marker
+    return { type: 'root', children: [text] }
+  }
 
   const items: ListItem[] = []
   let spread = false
@@ -48,7 +68,6 @@ function parsePlainProse(source: string): Root | undefined {
   }
   // Tight lists render their text in the item itself, loose lists in a paragraph.
   const last = items.at(-1)!
-  const marker = { hProperties: { dataPlainListTail: true } }
   last.data = marker
   if (spread) last.children[0].data = marker
   const list: List = { type: 'list', ordered: false, start: null, spread, children: items }

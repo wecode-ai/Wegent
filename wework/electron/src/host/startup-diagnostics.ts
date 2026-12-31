@@ -2,7 +2,7 @@ import { open, readdir, stat, type FileHandle } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 
-import { redactLog } from '../runtime/rotating-log.js'
+import { redactLog, RotatingLog } from '../runtime/rotating-log.js'
 import type { StartupProgressUpdate } from './startup-progress.js'
 
 export interface StartupFailureSnapshot {
@@ -63,6 +63,7 @@ const ERROR_LINE_PATTERN =
 
 export async function buildStartupDiagnostics(options: StartupDiagnosticsOptions): Promise<string> {
   const now = options.now ?? Date.now
+  await RotatingLog.flushForDiagnostics()
   const logFiles = await collectLogFiles(
     options.logDirectories,
     options.extraLogPaths ?? [],

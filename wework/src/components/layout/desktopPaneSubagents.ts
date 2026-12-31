@@ -30,15 +30,17 @@ export function createDesktopPaneSubagents(state: DesktopPaneWorkspaceState) {
     matchesScope(next: DesktopPaneSubagentInput) {
       return (
         previousLoader === next.loadRuntimeTranscriptForPane &&
-        (input?.currentRuntimeTask === next.currentRuntimeTask ||
+        (scope === null ||
+          input?.currentRuntimeTask === next.currentRuntimeTask ||
           scope === JSON.stringify(next.currentRuntimeTask))
       )
     },
     reconcile(next: DesktopPaneSubagentInput) {
       input = next
-      const nextScope = JSON.stringify(next.currentRuntimeTask)
+      // No address comparison is needed until a child owns history or a pending read.
+      const nextScope = scope === null ? null : JSON.stringify(next.currentRuntimeTask)
       if (scope !== nextScope || previousLoader !== next.loadRuntimeTranscriptForPane) {
-        scope = nextScope
+        scope = null
         previousLoader = next.loadRuntimeTranscriptForPane
         generation += 1
         requested.clear()
@@ -70,6 +72,7 @@ export function createDesktopPaneSubagents(state: DesktopPaneWorkspaceState) {
         loader: next.loadRuntimeTranscriptForPane,
         tChat: next.tChat,
       }
+      scope ??= nextScope ?? JSON.stringify(next.currentRuntimeTask)
       requested.add(threadId)
       const version = generation
       state.setSubagentTranscript(threadId, { loading: true, messages: [], error: null })

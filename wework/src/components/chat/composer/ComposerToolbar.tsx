@@ -77,7 +77,7 @@ interface ComposerToolbarProps extends Pick<
   goalDraftActive?: boolean
   onCancelGoalDraft?: () => void
   showWorkspaceMenu?: boolean
-  projectWorkMenuContext?: Omit<ComponentProps<typeof PopoutWorkspaceMenu>, 'disabled'>
+  projectWorkMenuContext?: ComponentProps<typeof PopoutWorkspaceMenu>['projectWork']
   projectPhrases?: QuickPhrase[]
   sequenceMenu?: MessageSequenceMenu
   onQuickPhraseSelect: (phrase: QuickPhrase) => void
@@ -153,7 +153,7 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
         }
         workspaceMenu={
           props.showWorkspaceMenu && props.projectWorkMenuContext ? (
-            <PopoutWorkspaceMenu {...props.projectWorkMenuContext} disabled={disabled} />
+            <PopoutWorkspaceMenu projectWork={props.projectWorkMenuContext} disabled={disabled} />
           ) : null
         }
         renderFeatureMenus={(compact, permissionSelector) => (

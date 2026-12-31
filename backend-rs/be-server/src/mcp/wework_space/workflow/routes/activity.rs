@@ -30,6 +30,18 @@ struct Report<'a> {
     body: &'a Value,
 }
 impl<'a> Report<'a> {
+    fn check_dispatch(&self, status: &str) -> Result<(), Error> {
+        // Both session and device refresh publish a manager activity first.
+        // Members can still report their final outcome during cancellation.
+        if self.manager && !matches!(status, "claimed" | "running") {
+            return Err(Error::detail(
+                StatusCode::GONE,
+                "Collaboration dispatch is no longer active",
+            ));
+        }
+        Ok(())
+    }
+
     fn activity_key(&self, message_id: &str) -> Result<String, Error> {
         if self.manager {
             // The initial execution already owns the session key. Each resumed
@@ -70,6 +82,34 @@ impl<'a> Report<'a> {
             body,
         })
     }
+}
+
+#[test]
+fn inactive_dispatch_stops_manager_publication_but_accepts_member_outcomes() {
+    let mut body = json!({
+        "loop_item_id":"issue", "role":"manager", "dispatch_id":"d",
+        "round_id":"r1", "runtime_device_id":"device", "runtime_task_id":"session"
+    });
+    for refresh in [true, false] {
+        body["refresh_runtime_profiles"] = json!(refresh);
+        let report = Report::parse(&body).unwrap();
+        for status in ["claimed", "running"] {
+            report.check_dispatch(status).unwrap();
+        }
+        for status in ["cancel_requested", "cancelled", "completed", "failed"] {
+            assert_eq!(
+                report.check_dispatch(status).unwrap_err().status(),
+                StatusCode::GONE
+            );
+        }
+    }
+    body["role"] = json!("member");
+    body["assignment_id"] = json!("a");
+    body["status"] = json!("cancelled");
+    Report::parse(&body)
+        .unwrap()
+        .check_dispatch("cancel_requested")
+        .unwrap();
 }
 
 #[test]
@@ -144,21 +184,14 @@ async fn assignment_status(
     }
     let mut result = json!({"message":view,"changed":changed});
     if let Some(run) = dispatch {
-        result["runtime_profiles"] = resume_profiles(
-            lookup,
-            auth_config,
-            erp.as_ref(),
-            run.id,
-            run.executor_owner_user_id,
-            &run.runtime_device_id,
-        )
-        .await
-        .map_err(|_| {
-            Error::detail(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Collaboration Runtime profiles are unavailable",
-            )
-        })?;
+        result["runtime_profiles"] = resume_profiles(lookup, auth_config, erp.as_ref(), &run)
+            .await
+            .map_err(|_| {
+                Error::detail(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Collaboration Runtime profiles are unavailable",
+                )
+            })?;
     }
     HttpResponse::new(result)
         .header("cache-control", "no-store")
@@ -196,6 +229,7 @@ async fn apply(
         .await
         .map_err(internal)?
         .ok_or_else(denied)?;
+    r.check_dispatch(&run.status)?;
     let batch = coordination_key(
         "manager_assignment",
         &[&project, r.issue, r.dispatch, r.round],

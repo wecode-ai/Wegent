@@ -1,5 +1,5 @@
 import { renderHook } from '@testing-library/react'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import { summarizeNotifications } from './notificationCenterSummary'
 import { assignment, runtimeItem } from './standInNotifications.fixtures'
 import {
@@ -8,6 +8,59 @@ import {
   standInOrigin,
 } from './standInNotifications'
 import { useStandInNotifications } from './useStandInNotifications'
+import { createUnlistedStandInTasksSource } from './unlistedStandInTasksSource'
+
+test('hidden task discovery bounds bursts and retries while retaining the latest queued identity', async () => {
+  vi.useFakeTimers()
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const pending = Array.from({ length: 400 }, (_, index) => ({
+    key: String(index),
+    signature: 'initial',
+    address: { deviceId: 'device', taskId: String(index) },
+    directIdentity: true,
+  }))
+  let release!: () => void
+  const blocked = new Promise<void>(resolve => {
+    release = resolve
+  })
+  const reads: string[] = []
+  const source = createUnlistedStandInTasksSource({
+    async readTask(_deviceId, taskId) {
+      reads.push(taskId)
+      if (reads.length === 1) throw new Error('temporary transport failure')
+      await blocked
+      return { success: true, task: { ...runtimeItem.task, taskId } }
+    },
+  })
+  let stop = source.subscribe(() => {}, pending)
+  try {
+    expect(reads).toHaveLength(8)
+    source.remove('398')
+    source.discover([
+      { ...pending[399], signature: 'updated', live: true },
+      { ...pending[397], signature: 'updated', live: true },
+    ])
+    stop()
+    stop = source.subscribe(() => {}, [])
+    await vi.advanceTimersByTimeAsync(500)
+    // The first failure frees one slot. Its retry must still wait for capacity.
+    expect(reads).toHaveLength(9)
+    expect(reads[8]).toBe('399')
+    expect([...source.getSnapshot().pendingIdentityKeys.keys()]).toHaveLength(399)
+    release()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(reads).toHaveLength(400)
+    expect(reads.slice(9, 11)).toEqual(['8', '397'])
+    expect(reads.filter(key => key === '0')).toHaveLength(2)
+    expect(reads).not.toContain('398')
+    expect(source.getSnapshot().loaded.size).toBe(399)
+    expect([...source.getSnapshot().pendingIdentityKeys.keys()]).toEqual([])
+  } finally {
+    stop()
+    warn.mockRestore()
+    vi.useRealTimers()
+  }
+})
 
 test('independent assistant issues are recognized without a project id', () => {
   const origin = {

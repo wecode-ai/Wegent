@@ -6,6 +6,7 @@ use super::*;
 use brz_json::OpaqueJson;
 use brz_mysql::Json;
 use brz_mysql::{FromMysqlRow, MysqlArgs, MysqlExecution};
+use sha2::{Digest, Sha256};
 
 #[derive(Default)]
 struct BatchTransaction {

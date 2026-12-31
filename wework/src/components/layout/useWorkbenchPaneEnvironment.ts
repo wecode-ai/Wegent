@@ -15,8 +15,6 @@ import type { ProjectWithTasks } from '@/types/api'
 import type { EnvironmentDiffMode } from '@/api/environment'
 import type { EnvironmentInfo } from '@/types/environment'
 import type { WorkspaceTarget } from '@/types/workspace-files'
-import { normalizeRuntimeWorkspacePath } from '@/lib/runtime-project'
-import { normalizedRuntimeWorkspaceRoots } from '@/lib/runtime-task-workspace-binding'
 import { configuredWorkspacePath, executionDeviceId } from '@/lib/project-workspace'
 import { findWorkbenchDevice } from '@/lib/workbench-device'
 import { environmentErrorMessage } from '@/lib/environment-read-error'
@@ -31,6 +29,7 @@ import {
 import {
   findRuntimeWorkProject,
   getRuntimeWorkProjectPositionIndex,
+  getRuntimeWorkProjectRoots,
   resolveProjectRuntimeWorkspaceTarget,
   resolveRuntimeTaskSource,
   resolveRuntimeWorkspaceContext,
@@ -141,24 +140,24 @@ export function useWorkbenchPaneEnvironment({
         currentProject: projectWork.currentProject,
         currentProjectId: projectWork.currentProjectId,
         projects: projectWork.projects,
-        workspaceProjects: state.projects,
+        fallbackProjects: state.projects,
       }),
     [projectWork.currentProject, projectWork.currentProjectId, projectWork.projects, state.projects]
   )
   const selectedProjectId = selectedWorkspaceProject?.id
-  const workspaces = findRuntimeWorkProject(state.runtimeWork, selectedProjectId)?.deviceWorkspaces
-  const selectedWorkspaceId = projectWork.selectedDeviceWorkspaceId
-  const workspaceIndex =
-    selectedWorkspaceId == null
-      ? workspaces?.length === 1
-        ? 0
-        : undefined
-      : getRuntimeWorkProjectPositionIndex(
-          state.runtimeWork,
-          selectedProjectId
-        )?.workspaceIndexById.get(selectedWorkspaceId)
-  const selectedProjectDeviceWorkspace =
-    workspaceIndex === undefined ? null : (workspaces?.[workspaceIndex] ?? null)
+  const selectedProjectDeviceWorkspace = useMemo(() => {
+    const workspaces = findRuntimeWorkProject(
+      state.runtimeWork,
+      selectedProjectId
+    )?.deviceWorkspaces
+    if (!workspaces?.length) return null
+    const id = projectWork.selectedDeviceWorkspaceId
+    if (id == null) return workspaces.length === 1 ? workspaces[0] : null
+    // Keep the selected workspace visible even while its device is unavailable.
+    const index = getRuntimeWorkProjectPositionIndex(state.runtimeWork, selectedProjectId)
+    const position = index?.workspaceIndexById.get(id)
+    return position === undefined ? null : workspaces[position]
+  }, [projectWork.selectedDeviceWorkspaceId, selectedProjectId, state.runtimeWork])
   const workspaceProject = useMemo(() => {
     if (currentRuntimeTask) {
       return runtimeWorkspaceContext?.project ?? null
@@ -176,23 +175,7 @@ export function useWorkbenchPaneEnvironment({
     selectedWorkspaceProject,
     state.projects,
   ])
-  const runtimeProject = findRuntimeWorkProject(state.runtimeWork, workspaceProject?.id)
-  const configuredRoots = runtimeProject?.project.roots
-  const projectRoots = useMemo(
-    () => normalizedRuntimeWorkspaceRoots(configuredRoots),
-    [configuredRoots]
-  )
-  const deviceWorkspaces = projectRoots.length ? undefined : runtimeProject?.deviceWorkspaces
-  const workspaceRoots = useMemo(() => {
-    if (!deviceWorkspaces) return projectRoots
-    return [
-      ...new Set(
-        deviceWorkspaces
-          .map(workspace => normalizeRuntimeWorkspacePath(workspace.workspacePath))
-          .filter(Boolean)
-      ),
-    ]
-  }, [projectRoots, deviceWorkspaces])
+  const workspaceRoots = getRuntimeWorkProjectRoots(state.runtimeWork, workspaceProject?.id)
   const runtimeWorkspaceTarget = runtimeWorkspaceContext?.workspaceTarget ?? null
   const projectRuntimeWorkspaceTarget = useMemo(
     () =>
@@ -216,7 +199,7 @@ export function useWorkbenchPaneEnvironment({
     currentRuntimeTask?.deviceId
   const ownerDevice = findWorkbenchDevice(state.devices, ownerDeviceId)
   const deviceSource = ownerDevice ? getLocalRuntimeSourceIdentity(ownerDevice) : undefined
-  const ownerKey = JSON.stringify([
+  const ownerKey = [
     state.user?.id,
     connection?.isConnected,
     connection?.apiBaseUrl ?? getRuntimeConfig().apiBaseUrl,
@@ -237,7 +220,7 @@ export function useWorkbenchPaneEnvironment({
     ownerDevice?.execution_target_id,
     deviceSource?.deviceId,
     deviceSource?.runtimeInstanceId,
-  ])
+  ]
   const sourceInput = useMemo(
     () => ({
       workspaceProject,
@@ -269,7 +252,7 @@ export function useWorkbenchPaneEnvironment({
     key: ownerKey,
     source: createWorkbenchPaneEnvironmentSource(sourceInput),
   }))
-  if (scope.key !== ownerKey) {
+  if (ownerKey.some((field, index) => (field ?? null) !== (scope.key[index] ?? null))) {
     setScope({ key: ownerKey, source: createWorkbenchPaneEnvironmentSource(sourceInput) })
   }
   const source = scope.source

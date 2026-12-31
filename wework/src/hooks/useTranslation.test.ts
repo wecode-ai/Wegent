@@ -53,6 +53,7 @@ test('remounted labels stay scoped to the current resources and namespace', asyn
     initialProps: 'common',
   })
   switching.rerender('chat')
+  expect(switching.result.current).toBe('Chat')
   switching.unmount()
   const first = renderHook(() => useTranslation('common'), { wrapper })
   expect(first.result.current.t('title')).toBe('Tasks')
@@ -66,6 +67,12 @@ test('remounted labels stay scoped to the current resources and namespace', asyn
   expect(next.result.current.t('page.title')).toBe('Page')
   expect(next.result.current.t('page.title')).toBe('Page')
   expect(translate).toHaveBeenCalledTimes(1)
+  for (let n = 0; n < 550; n++) next.result.current.t(`label${n}`, 'Default')
+  translate.mockClear()
+  expect(next.result.current.t('late', 'First')).toBe('First')
+  expect(next.result.current.t('late', 'First')).toBe('First')
+  expect(translate).toHaveBeenCalledTimes(1)
+  expect(next.result.current.t('late', 'Second')).toBe('Second')
   translate.mockRestore()
   next.unmount()
   const { result, unmount } = renderHook(

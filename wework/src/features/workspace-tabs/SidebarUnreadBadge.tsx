@@ -7,21 +7,25 @@ export const SidebarUnreadBadge = memo(function SidebarUnreadBadge({
   selected = false,
   unit = 'messages',
   testId,
+  showTitle = false,
 }: {
   count: number
   selected?: boolean
   unit?: 'tasks' | 'messages'
   testId: string
+  showTitle?: boolean
 }) {
   const { t } = useTranslation('common')
+  const label = t(
+    unit === 'tasks' ? 'workbench.project_hover_unread_count' : 'notifications.total_unread',
+    { count }
+  )
   return (
     <SidebarCountBadge
       count={count}
       data-testid={testId}
-      aria-label={t(
-        unit === 'tasks' ? 'workbench.project_hover_unread_count' : 'notifications.total_unread',
-        { count }
-      )}
+      aria-label={label}
+      title={showTitle ? label : undefined}
       inverted={selected}
     />
   )

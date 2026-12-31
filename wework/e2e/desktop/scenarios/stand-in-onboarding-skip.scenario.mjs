@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { openStoryPrimary } from '../modules/stand-in-source-story-evidence.mjs'
 import { createLocalCollaborationProject } from '../modules/workspace-flows.mjs'
-import { openExplicitModelMenu } from './stand-in-model-execution.scenario.mjs'
+import { openExplicitModelMenu } from '../modules/stand-in-profile-navigation.mjs'
 
 const USER_ID = 9001
 const selector = id => `[data-testid=${JSON.stringify(id)}]`

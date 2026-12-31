@@ -732,7 +732,15 @@ function DesktopWorkbenchConversationSurface({
                 externalScrollInteractionRef={workbenchScrollbarRef}
                 turnNavigationPortalTarget={turnNavigationPortalTarget}
                 scrollerClassName="h-auto flex-1 overflow-visible"
-                contentClassName={rightPanelExpanded ? 'invisible' : undefined}
+                contentClassName={cn(
+                  rightPanelExpanded && 'invisible',
+                  // Isolate the changing reply without promoting the entire scroll history.
+                  paneIsBusy &&
+                    paneVisible &&
+                    workbenchVisible &&
+                    !rightPanelExpanded &&
+                    '[&_[data-live-reply]]:will-change-[opacity]'
+                )}
                 messageListClassName={cn(DESKTOP_MESSAGE_LIST_CLASS, 'transition-none')}
                 layoutRevision={`${chatViewportLockedWidth ?? chatColumnWidth}:${chatColumnMaxWidth}:${environmentInfoPanelSpacerActive}`}
                 renderGapAfterMessage={renderHandoffGapAfterMessage}
@@ -770,6 +778,9 @@ function DesktopWorkbenchConversationSurface({
                 contentFooterClassName={DESKTOP_MESSAGE_LIST_WIDTH_CLASS}
                 stickyFooterClassName={cn(
                   DESKTOP_STICKY_COMPOSER_FOOTER_CLASS,
+                  // Reuse the sticky composer and its gradients while the transcript
+                  // repaints below it. Release the layer hint when the pane is idle.
+                  paneIsBusy && paneVisible && workbenchVisible && 'will-change-[opacity]',
                   hasMainBackground
                     ? 'from-transparent via-transparent'
                     : 'from-background via-background',

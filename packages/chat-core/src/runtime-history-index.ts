@@ -85,6 +85,11 @@ function assistantScope(turn: Turn) {
     : `a:${offset}:`
 }
 
+function sameAssistantScope(before: Turn, after: Turn) {
+  const offset = before.sessionOffset ?? 0
+  return offset === (after.sessionOffset ?? 0) && (offset >= 0 || before.id === after.id)
+}
+
 function aliases(turn: Turn): Aliases {
   const cached = identities.get(turn)
   if (cached) return cached
@@ -192,12 +197,14 @@ export class TurnAliasChanges {
   processingStart = Infinity
   private deltas?: Map<string, number>
   private userChanged = false
-  private readonly scope: string
+  private scope?: string
   private guidanceDeltas?: Map<string, number>
   private sleepUpdates?: Map<string, ToolBlock | null>
 
+  private readonly source: Turn
+
   constructor(turn: Turn) {
-    this.scope = assistantScope(turn)
+    this.source = turn
   }
 
   get unchanged() {
@@ -248,6 +255,7 @@ export class TurnAliasChanges {
     const removed = before && hasAssistantAlias(before) ? before.id : undefined
     const added = after && hasAssistantAlias(after) ? after.id : undefined
     if (removed === added) return
+    this.scope ??= assistantScope(this.source)
     if (removed !== undefined) this.change(this.scope + removed, -1)
     if (added !== undefined) this.change(this.scope + added, 1)
   }
@@ -312,7 +320,7 @@ export class TurnAliasChanges {
     if (
       edits && !edits.userChanged &&
       before.clientUserMessageId === after.clientUserMessageId &&
-      edits.scope === assistantScope(after)
+      sameAssistantScope(edits.source, after)
     ) return edits.deltas
     const a = aliases(before)
     const b = aliases(after)
@@ -632,7 +640,7 @@ export function retainHistoryForReplacement(
   // The first turn and unpositioned histories still cache aliases for hydration.
   const unchanged =
     old.clientUserMessageId === turn.clientUserMessageId &&
-    assistantScope(old) === assistantScope(turn) &&
+    sameAssistantScope(old, turn) &&
     (old.items === turn.items || edits?.unchanged)
   if (unchanged) retainTurnAliases(old, turn)
   if (old.items === turn.items) {

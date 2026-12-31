@@ -53,6 +53,20 @@ fn maps_codex_process_text_deltas_to_one_block_stream() {
         "inspect."
     );
     assert_eq!(updated["payload"]["data"]["updates"]["content_offset"], 7);
+
+    for delta in ["a", "中文🙂", "next"] {
+        send(json!({
+            "method": "item/agentMessage/delta",
+            "params": { "itemId": "msg-commentary", "delta": delta }
+        }));
+    }
+    let buffered = event_rx.try_recv().unwrap();
+    assert_eq!(
+        buffered["payload"]["data"]["updates"]["content_delta"],
+        "a中文🙂"
+    );
+    let next = event_rx.try_recv().unwrap();
+    assert_eq!(next["payload"]["data"]["updates"]["content_offset"], 19);
 }
 
 #[test]
