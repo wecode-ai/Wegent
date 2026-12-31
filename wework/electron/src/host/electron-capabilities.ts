@@ -633,11 +633,20 @@ export function createElectronCapabilityRouter(
   router.register('app.relaunch', (_params, context) => {
     context.deferUntilResponseSent(desktopServices.relaunchApplication)
   })
-  router.register('desktop.events', params =>
-    params.wait === true
+  router.register('desktop.events', params => {
+    // A read-only baseline lets a fresh renderer start after history without
+    // marking events as read or replaying the broker's retained buffer.
+    if (params.baseline === true) {
+      return {
+        events: [],
+        latestSequence: desktopServices.events.latestSequence(),
+        historyLost: false,
+      }
+    }
+    return params.wait === true
       ? desktopServices.events.wait(integerParam(params, 'after') ?? 0)
       : desktopServices.events.read(integerParam(params, 'after') ?? 0)
-  )
+  })
   router.register('renderer.startupReady', params => {
     const source = optionalStringParam(params, 'source')
     return e2eHost.rendererStartupReady(

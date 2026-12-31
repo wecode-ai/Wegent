@@ -14,6 +14,14 @@ const EDITING_FILE_NAME = 'workspace-file-editing.txt'
 const EDITING_FILE_CONTENT = 'Workspace file editing target'
 const DRAFT_TEXT = 'Draft written before adding a project'
 const DRAFT_FILE_NAME = 'draft-before-project.txt'
+const APP_BASE_PATH = '/wework/app'
+const ISOLATED_SURFACE_PROBE_POLICY = {
+  path: '/settings/coding/openers',
+  partitionPrefix: 'wework-e2e-isolated-probe:',
+  identityParameter: 'deviceId',
+  modeParameter: 'vncSurface',
+  modeValue: 'isolated',
+}
 const MISSING_TARGET_FRAGMENTS = [
   'The file or folder no longer exists. Refresh the workspace and try again.',
   '文件或文件夹已不存在。请刷新工作区后重试。',
@@ -226,13 +234,135 @@ async function countInSection(control, section, id) {
   )
 }
 
+async function verifyIsolatedSurfaceWebview(control, timeoutMs) {
+  const initialLocation = new URL(JSON.parse(await control.command('snapshot', 'body')).location)
+  const initialAppPath = initialLocation.pathname.startsWith(APP_BASE_PATH + '/')
+    ? initialLocation.pathname.slice(APP_BASE_PATH.length)
+    : initialLocation.pathname
+  const restoreMainPath = (initialAppPath || '/') + initialLocation.search
+  try {
+    const expectedHref = await control.command('mountIsolatedSurfaceProbe', 'body', {
+      value: JSON.stringify({ ...ISOLATED_SURFACE_PROBE_POLICY, identity: 'e2e-isolated-device' }),
+      timeoutMs,
+    })
+    // desktopWindowLabel is rendered by runtime-config from x-wework-window-label,
+    // so 'isolated-surface' proves the guest label was registered for its first fetch.
+    await waitForIsolatedProbeState(control, expectedHref, timeoutMs, 'initial isolated load')
+
+    // Real main-window navigation must never mount nested workbench chrome in the guest.
+    assert.equal(
+      await control.command('navigate', 'body', { value: SETTINGS_PATH, timeoutMs }),
+      SETTINGS_PATH
+    )
+    await control.command('waitFor', '[data-testid="workspace-openers-settings-page"]', {
+      timeoutMs,
+    })
+    await waitForIsolatedProbeState(control, expectedHref, timeoutMs, 'main-window navigation')
+    assert.equal(
+      Number(await control.command('getElementCount', '.workspace-shell')),
+      1,
+      'Main window keeps exactly one workbench shell of its own'
+    )
+
+    // Guest history drift must converge back to the pinned target without workbench chrome.
+    await control.command('driftIsolatedSurfaceProbe', 'body', {
+      value: '/settings/browser',
+      timeoutMs,
+    })
+    await waitForIsolatedProbeState(control, expectedHref, timeoutMs, 'guest route drift')
+
+    // Regression: without a pinned target, an OIDC callback URL on the unavailable
+    // page must show only its pathname and never expose query secrets in the DOM.
+    const oidcQuery =
+      '?code=e2e-sensitive-code-9f8e7d6c&state=e2e-oidc-state-55&access_token=e2e-sensitive-token-1a2b3c4d'
+    await control.command('openIsolatedSurfaceProbeWithoutPin', 'body', {
+      value: '/login/oidc' + oidcQuery,
+      timeoutMs,
+    })
+    await waitForIsolatedUnavailablePath(control, '/login/oidc', timeoutMs, [
+      'e2e-sensitive-code-9f8e7d6c',
+      'e2e-sensitive-token-1a2b3c4d',
+      'e2e-oidc-state-55',
+      'access_token=',
+    ])
+  } finally {
+    await control.command('unmountIsolatedSurfaceProbe', 'body', { timeoutMs })
+    await control.command('navigate', 'body', { value: restoreMainPath, timeoutMs })
+  }
+}
+
+async function waitForIsolatedProbeState(control, expectedHref, timeoutMs, step) {
+  const deadline = Date.now() + timeoutMs
+  let last = null
+  while (Date.now() < deadline) {
+    last = JSON.parse(await control.command('inspectIsolatedSurfaceProbe', 'body', { timeoutMs }))
+    if (
+      last.connected === true &&
+      last.label === 'isolated-surface' &&
+      last.href === expectedHref &&
+      last.hasIsolatedRoute === true &&
+      last.shellCount === 0 &&
+      last.tabAddCount === 0
+    ) {
+      return last
+    }
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  assert.fail(
+    step +
+      ': isolated guest did not reach the pinned surface state within ' +
+      timeoutMs +
+      'ms; expectedHref=' +
+      expectedHref +
+      '; last=' +
+      JSON.stringify(last)
+  )
+}
+
+async function waitForIsolatedUnavailablePath(
+  control,
+  expectedPath,
+  timeoutMs,
+  forbiddenFragments
+) {
+  const deadline = Date.now() + timeoutMs
+  let last = null
+  while (Date.now() < deadline) {
+    last = JSON.parse(await control.command('inspectIsolatedSurfaceProbe', 'body', { timeoutMs }))
+    if (
+      last.connected === true &&
+      last.label === 'isolated-surface' &&
+      last.hasUnavailableRoute === true &&
+      last.unavailableCode === expectedPath &&
+      forbiddenFragments.every(fragment => !String(last.unavailableText).includes(fragment))
+    ) {
+      return last
+    }
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  assert.fail(
+    'isolated unavailable route did not render pathname-only text within ' +
+      timeoutMs +
+      'ms; expectedPath=' +
+      expectedPath +
+      '; last=' +
+      JSON.stringify(last)
+  )
+}
+
 export function createDesktopScenario(options) {
   let restartDesktopApp
   return {
     setRestartDesktopApp(value) {
       restartDesktopApp = value
     },
+    prepareApp({ appEnvironment }) {
+      appEnvironment.WEWORK_E2E_ISOLATED_SURFACE_POLICIES_JSON = JSON.stringify([
+        ISOLATED_SURFACE_PROBE_POLICY,
+      ])
+    },
     async verify(control) {
+      await verifyIsolatedSurfaceWebview(control, options.uiTimeoutMs ?? DEFAULT_STEP_TIMEOUT_MS)
       assert.equal(
         typeof restartDesktopApp,
         'function',

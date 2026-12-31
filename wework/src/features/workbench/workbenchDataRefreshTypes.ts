@@ -13,4 +13,6 @@ export interface WorkbenchDataRefreshOptions {
   executorClient: ExecutorClient
   services: WorkbenchServices
   canNavigate?: () => boolean
+  /** Only read the device inventory; a read-only surface never loads runtime work. */
+  devicesOnly?: boolean
 }

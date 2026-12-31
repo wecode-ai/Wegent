@@ -169,6 +169,11 @@ import {
 const backgroundRequestProbe = new Map<number, string>()
 let backgroundRequestProbePending: Promise<unknown>[] = []
 
+interface IsolatedSurfaceProbeWebview extends HTMLElement {
+  executeJavaScript(code: string): Promise<unknown>
+}
+let isolatedSurfaceProbeWebview: IsolatedSurfaceProbeWebview | null = null
+
 const DEFAULT_WAIT_TIMEOUT_MS = 5000
 const LOCAL_MODEL_SEND_CIRCUIT_BREAKER_ERROR = 'WEWORK_E2E_LOCAL_MODEL_SEND_CIRCUIT_OPEN'
 
@@ -2482,6 +2487,108 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
           label: command.value || undefined,
         })
       )
+    case 'mountIsolatedSurfaceProbe': {
+      isolatedSurfaceProbeWebview?.remove()
+      const input = JSON.parse(command.value ?? '{}') as {
+        path?: string
+        partitionPrefix?: string
+        identityParameter?: string
+        modeParameter?: string
+        modeValue?: string
+        identity?: string
+      }
+      if (
+        !input.path?.startsWith('/') ||
+        !input.partitionPrefix ||
+        !input.identityParameter ||
+        !input.modeParameter ||
+        !input.modeValue ||
+        !input.identity
+      ) {
+        throw new Error('mountIsolatedSurfaceProbe requires a complete policy and identity')
+      }
+      const target = new URL(
+        joinAppPath(getRuntimeConfig().appBasePath, input.path),
+        window.location.origin
+      )
+      target.searchParams.set(input.identityParameter, input.identity)
+      target.searchParams.set(input.modeParameter, input.modeValue)
+      const view = document.createElement('webview') as IsolatedSurfaceProbeWebview
+      view.setAttribute('partition', input.partitionPrefix + crypto.randomUUID())
+      view.setAttribute('src', target.toString())
+      view.style.cssText =
+        'position:fixed;left:0;top:0;width:960px;height:640px;z-index:2147483000;background:#fff'
+      document.body.appendChild(view)
+      isolatedSurfaceProbeWebview = view
+      return target.pathname + target.search
+    }
+    case 'inspectIsolatedSurfaceProbe': {
+      const view = isolatedSurfaceProbeWebview
+      if (!view?.isConnected) return JSON.stringify({ connected: false, label: null, href: null })
+      try {
+        const result = await view.executeJavaScript(
+          [
+            'JSON.stringify({',
+            'connected:true,',
+            'label:window.__WEWORK_RUNTIME_CONFIG__?.desktopWindowLabel??null,',
+            'href:window.location.pathname+window.location.search,',
+            "hasIsolatedRoute:Boolean(document.querySelector('[data-testid=isolated-surface-route]')),",
+            "shellCount:document.querySelectorAll('.workspace-shell').length,",
+            "tabAddCount:document.querySelectorAll('[data-testid=workspace-tab-add]').length,",
+            "hasUnavailableRoute:Boolean(document.querySelector('[data-testid=workspace-route-unavailable]')),",
+            "unavailableCode:document.querySelector('[data-testid=workspace-route-unavailable] code')?.textContent??null,",
+            "unavailableText:document.querySelector('[data-testid=workspace-route-unavailable]')?.textContent??''",
+            '})',
+          ].join('')
+        )
+        return typeof result === 'string' ? result : JSON.stringify({ connected: false })
+      } catch (error) {
+        return JSON.stringify({ connected: true, label: null, href: null, error: String(error) })
+      }
+    }
+    case 'driftIsolatedSurfaceProbe': {
+      const view = isolatedSurfaceProbeWebview
+      if (!view?.isConnected) throw new Error('Isolated surface probe webview is not mounted')
+      const target = new URL(
+        joinAppPath(getRuntimeConfig().appBasePath, normalizeAppPath(command.value || '/settings')),
+        window.location.origin
+      )
+      const script = [
+        '(() => {',
+        "window.history.pushState({}, '', ",
+        JSON.stringify(target.pathname + target.search),
+        ');',
+        "window.dispatchEvent(new PopStateEvent('popstate'));",
+        'return window.location.pathname + window.location.search',
+        '})()',
+      ].join('')
+      return String(await view.executeJavaScript(script))
+    }
+    case 'openIsolatedSurfaceProbeWithoutPin': {
+      const view = isolatedSurfaceProbeWebview
+      if (!view?.isConnected) throw new Error('Isolated surface probe webview is not mounted')
+      const target = new URL(
+        joinAppPath(getRuntimeConfig().appBasePath, normalizeAppPath(command.value || '/login')),
+        window.location.origin
+      )
+      const script = [
+        "window.sessionStorage.removeItem('wework.isolatedSurfacePinnedTarget');",
+        'window.location.replace(',
+        JSON.stringify(target.pathname + target.search),
+        ');',
+        "'navigating'",
+      ].join('')
+      try {
+        await view.executeJavaScript(script)
+      } catch {
+        // Navigation can destroy the guest context before executeJavaScript resolves.
+      }
+      return ''
+    }
+    case 'unmountIsolatedSurfaceProbe':
+      isolatedSurfaceProbeWebview?.remove()
+      isolatedSurfaceProbeWebview = null
+      return ''
     case 'triggerBlobDownload': {
       const input = JSON.parse(command.value ?? '{}') as { content?: string; filename?: string }
       if (!input.filename?.trim()) throw new Error('triggerBlobDownload requires filename')
