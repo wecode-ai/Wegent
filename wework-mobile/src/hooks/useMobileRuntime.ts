@@ -122,9 +122,11 @@ export function useMobileRuntime(
   const [workspaceSource, setWorkspaceSelection] = useState<WorkspaceSelection | null>(null)
   const verifiedSnapshots = useRef(new Map<string, number>())
   const [waitingFor, setWaitingFor] = useState<number>()
-  const openRead = useRef<{ source: { conversation: ConversationItem }; checked: boolean } | null>(
-    null
-  )
+  const openRead = useRef<{
+    source: { conversation: ConversationItem }
+    checked: boolean
+    directoryReads?: WeakMap<ConversationItem, () => void>
+  } | null>(null)
   const opened =
     workspaceSource && 'conversation' in workspaceSource ? workspaceSource.conversation : null
   // A matching task and project key alone cannot validate the project's current roots.
@@ -496,27 +498,28 @@ export function useMobileRuntime(
       setWaitingFor(current => (current && current <= snapshot ? undefined : current))
   }, [])
 
-  const { commitDeviceWork, reloadWork, reloadAllWork, loadMissingWork } = useRuntimeWorkLists({
-    local,
-    stream,
-    workByDeviceRef,
-    workRef,
-    allDevicesSelectedRef,
-    selectedDeviceIdRef,
-    devicesRef,
-    cloudConnectedRef,
-    workRequestRevisionRef,
-    observeRead,
-    confirmRead,
-    lifecycle,
-    setWork,
-    setLoading,
-    persistCache,
-    publishTaskLifecycle,
-    reportFailure,
-    clearFailure,
-    emptyWork: EMPTY_WORK,
-  })
+  const { commitDeviceWork, captureDeviceWork, reloadWork, reloadAllWork, loadMissingWork } =
+    useRuntimeWorkLists({
+      local,
+      stream,
+      workByDeviceRef,
+      workRef,
+      allDevicesSelectedRef,
+      selectedDeviceIdRef,
+      devicesRef,
+      cloudConnectedRef,
+      workRequestRevisionRef,
+      observeRead,
+      confirmRead,
+      lifecycle,
+      setWork,
+      setLoading,
+      persistCache,
+      publishTaskLifecycle,
+      reportFailure,
+      clearFailure,
+      emptyWork: EMPTY_WORK,
+    })
 
   const subscribe = useCallback(
     (address: RuntimeTaskAddress, waitForConnection = true, owner: SubscriptionOwner = {}) => {
@@ -838,6 +841,33 @@ export function useMobileRuntime(
     setWorkspaceSelection(source)
   }, [])
 
+  const captureAssistantWork = useCallback<MobileRuntimeState['captureAssistantWork']>(
+    deviceId => {
+      const read = openRead.current
+      const address = read?.source.conversation.address
+      if (
+        !read ||
+        !address ||
+        address.deviceId !== deviceId ||
+        !sameRuntimeAddress(currentAddressRef.current, address)
+      )
+        return
+      const publish = captureDeviceWork(deviceId)
+      if (!publish) return
+      return {
+        taskId: address.taskId,
+        record(item, work) {
+          const snapshot = item.inventorySnapshot
+          if (!snapshot || read !== openRead.current || !sameRuntimeAddress(address, item.address))
+            return
+          read.directoryReads ??= new WeakMap()
+          read.directoryReads.set(item, () => publish(work, snapshot))
+        },
+      }
+    },
+    [captureDeviceWork]
+  )
+
   // A new assistant directory observation can refer to the already subscribed task.
   const refreshActiveWorkspace = useCallback(
     (item: ConversationItem) => {
@@ -850,6 +880,7 @@ export function useMobileRuntime(
         (current.inventorySnapshot ?? 0) >= item.inventorySnapshot
       )
         return
+      openRead.current?.directoryReads?.get(item)?.()
       selectConversationWorkspace(item)
     },
     [selectConversationWorkspace]
@@ -1354,6 +1385,7 @@ export function useMobileRuntime(
     selectedProject,
     workspacePending: needsSnapshot,
     refreshActiveWorkspace,
+    captureAssistantWork,
     selectedDeviceId,
     allDevicesSelected,
     models,

@@ -122,7 +122,7 @@ it('refreshes the selected assistant project from the directory without restarti
       }),
       assistantWork: async () => ({ work, inbox: { items: [], sourceErrors: [] } }),
     })
-    return loadAssistants(api, 7, runtime.devices)
+    return loadAssistants(api, 7, runtime.devices, undefined, runtime.captureAssistantWork)
   }
   const publish = (directory: AssistantDirectory) =>
     act(async () => session.update(old => ({ ...old, directory })))
@@ -156,7 +156,16 @@ it('refreshes the selected assistant project from the directory without restarti
     expect(session.chat?.draft).toBe(chat.draft)
     expect(runtime.currentAddress?.taskId).toBe('task')
     expect(runtime.selectedProject?.roots?.[1]?.path).toBe('/updated')
-    expect(mocks.listWork).toHaveBeenCalledTimes(4)
+    expect(mocks.listWork).not.toHaveBeenCalled()
+    // A newer sidebar read must win even if the older directory publishes last.
+    const delayed = await inventory('next', { extraRoot: '/stale' })
+    await inventory('next', { extraRoot: '/fresh' })
+    await act(async () => {
+      await runtime.refreshWork(deviceId)
+    })
+    await publish(delayed)
+    expect(runtime.selectedProject?.roots?.[1]?.path).toBe('/fresh')
+    expect(mocks.listWork).toHaveBeenCalledTimes(2)
     expect(mocks.conversationSubscribe).toHaveBeenCalledOnce()
     expect(mocks.transcript).toHaveBeenCalledOnce()
   } finally {

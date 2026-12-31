@@ -16,7 +16,7 @@ import {
 import { nextInventorySnapshot, indexConversations, withInboxWorkspace } from '@/domain/work'
 import type { RuntimeApi } from './runtimeApi'
 import { isPhoneLocalDeviceId } from './localRuntime'
-import type { ConversationItem, DeviceInfo } from '@/types/runtime'
+import type { ConversationItem, DeviceInfo, RuntimeWorkListResponse } from '@/types/runtime'
 
 type AssistantConversation = { roleId: string; item: ConversationItem }
 
@@ -29,11 +29,19 @@ export interface AssistantDirectory {
   failures: unknown[]
 }
 
+export type CaptureAssistantWork = (deviceId: string) =>
+  | {
+      taskId: string
+      record(item: ConversationItem, work: RuntimeWorkListResponse): void
+    }
+  | undefined
+
 export async function loadAssistants(
   api: RuntimeApi,
   userId: number,
   devices: DeviceInfo[],
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  captureWork?: CaptureAssistantWork
 ): Promise<AssistantDirectory> {
   const directory: AssistantDirectory = {
     account: null,
@@ -120,10 +128,12 @@ export async function loadAssistants(
   const conversations = await Promise.allSettled(
     [...hosts].map(async ([deviceId, ownerId]) => {
       const device = findAssistantDevice(devices, deviceId)!
+      // The shared device read cannot verify observations made while its inbox is in flight.
+      const inventorySnapshot = nextInventorySnapshot()
+      const active = captureWork?.(deviceId)
       const { work, inbox } = await api.assistantWork(ownerId, deviceId, device.name ?? deviceId)
       const items = new Map<string, AssistantConversation>()
       const inventory = indexConversations(work)
-      const inventorySnapshot = nextInventorySnapshot()
       for (const item of inventory.items) {
         if (item.address.deviceId !== deviceId) continue
         const roleId = assistantConversationRole(item.address, ownerId)
@@ -168,6 +178,10 @@ export async function loadAssistants(
             updatedAt: Date.parse(row.updatedAt) || 0,
           },
         })
+      }
+      if (active && !signal?.aborted) {
+        const entry = items.get(active.taskId)
+        if (entry && !entry.item.unlistedInboxTask) active.record(entry.item, work)
       }
       return { deviceId, ownerId, tasks: items }
     })

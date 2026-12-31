@@ -53,6 +53,7 @@ export interface MobileRuntimeState {
   selectedWorkspace: RuntimeDeviceWorkspace | null
   selectedProject: RuntimeProjectRef | null
   workspacePending: boolean
+  captureAssistantWork: import('@/services/mobileAssistant').CaptureAssistantWork
   refreshActiveWorkspace: (item: ConversationItem) => void
   selectedDeviceId: string | null
   allDevicesSelected: boolean

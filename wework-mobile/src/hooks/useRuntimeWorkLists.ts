@@ -89,6 +89,40 @@ export function useRuntimeWorkLists({
     [lifecycle, persistCache, publishTaskLifecycle]
   )
 
+  // Assistant discovery reads the same runtime.tasks.list payload. Only share a read
+  // that did not race a sidebar request, local mutation or device change.
+  const captureDeviceWork = useCallback(
+    (deviceId: string) => {
+      if (pendingReads.current.has(deviceId)) return
+      const revision = workRequestRevisionRef.current.get(deviceId)
+      const previous = workByDeviceRef.current[deviceId]
+      const devices = devicesRef.current
+      const connection = local?.ownsDevice(deviceId) ? null : stream.getCloudConnection()
+      return (work: RuntimeWorkListResponse, snapshot: number) => {
+        if (
+          devices !== devicesRef.current ||
+          revision !== workRequestRevisionRef.current.get(deviceId) ||
+          previous !== workByDeviceRef.current[deviceId] ||
+          (connection && (!connection.connected || connection !== stream.getCloudConnection()))
+        )
+          return
+        confirmRead(deviceId, snapshot)
+        void commitDeviceWork(deviceId, work)
+        clearFailure(`work:${deviceId}`)
+      }
+    },
+    [
+      clearFailure,
+      commitDeviceWork,
+      confirmRead,
+      devicesRef,
+      local,
+      stream,
+      workByDeviceRef,
+      workRequestRevisionRef,
+    ]
+  )
+
   const reloadWork = useCallback(
     async function loadWork(
       requestedDeviceId?: string | null,
@@ -203,7 +237,7 @@ export function useRuntimeWorkLists({
     [reloadWork, workByDeviceRef, workRequestRevisionRef]
   )
 
-  return { commitDeviceWork, reloadWork, reloadAllWork, loadMissingWork }
+  return { commitDeviceWork, captureDeviceWork, reloadWork, reloadAllWork, loadMissingWork }
 }
 
 export function useListDiagnostics(state: {
