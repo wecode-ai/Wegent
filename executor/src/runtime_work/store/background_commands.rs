@@ -10,13 +10,18 @@ use super::{
     transcript_cache::{
         compact_pinned_completed_message, message_has_running_command,
         preserve_evicted_messages_metadata, preserve_evicted_messages_metadata_if_absent,
-        record_evicted_history_metadata, COMPLETED_BG_COUNT_KEY,
+        record_compacted_history_metadata, COMPLETED_BG_COUNT_KEY,
         COMPLETED_MESSAGES_KEY as MESSAGES, COMPLETED_THREAD_KEY as THREAD,
         MAX_COMPLETED_CACHE_BYTES_PER_TASK, MAX_COMPLETED_CACHE_MESSAGES_PER_TASK,
     },
     RuntimeTaskLink,
 };
 use crate::json_size::{encoded_len, encoded_len_within};
+
+// Compact tombstones only after at least this many non-contiguous evictions AND
+// at least as many tombstones as live entries, giving O(log n) amortized eviction
+// with strictly bounded array slack.
+const TOMBSTONE_COMPACT_MIN: usize = 64;
 
 /// Indexes the in-memory completed transcript cache, whose commands can outlive a turn.
 #[derive(Clone, Default)]
@@ -33,6 +38,8 @@ pub(in crate::runtime_work) struct CompletedMessages {
     // Logical offset of `messages[0]` so contiguous prefix evictions advance
     // in O(k log n) without shifting or rebuilding any maps/sets.
     base_offset: usize,
+    // Count of `Value::Null` tombstone slots left by O(1) non-contiguous evictions.
+    tombstones: usize,
     // Highest logical index whose assistant tail was written to `runtime_handle`.
     tail_recorded_logical: Option<usize>,
     messages: BTreeMap<String, usize>,
@@ -185,6 +192,20 @@ impl CompletedMessages {
     }
 
     fn index_message(&mut self, vec_index: usize, message: &Value) {
+        if !message.is_object() {
+            if vec_index == self.message_bytes.len() {
+                self.message_bytes.push(0);
+            } else if vec_index < self.message_bytes.len() {
+                self.total_bytes = self
+                    .total_bytes
+                    .saturating_sub(self.message_bytes[vec_index]);
+                self.message_bytes[vec_index] = 0;
+            } else {
+                self.message_bytes.resize(vec_index + 1, 0);
+            }
+            self.tombstones += 1;
+            return;
+        }
         let logical = self.base_offset + vec_index;
         let bytes = encoded_len(message);
         if vec_index == self.message_bytes.len() {
@@ -260,11 +281,30 @@ impl CompletedMessages {
         }
     }
 
-    fn shift_sparse_indices(&mut self, evicted_logical: &[usize]) {
+    fn compact_tombstones(&mut self, existing: &mut Vec<Value>) {
         let base = self.base_offset;
-        let remap = |logical: usize| {
-            let vec_idx = logical - base;
-            vec_idx - evicted_logical.partition_point(|&e| e < logical)
+        let mut new_pos_by_old: Vec<Option<usize>> = vec![None; existing.len()];
+        let mut write = 0;
+        for read in 0..existing.len() {
+            if existing[read].is_null() {
+                continue;
+            }
+            new_pos_by_old[read] = Some(write);
+            if write != read {
+                existing.swap(write, read);
+                if read < self.message_bytes.len() && write < self.message_bytes.len() {
+                    self.message_bytes[write] = self.message_bytes[read];
+                }
+            }
+            write += 1;
+        }
+        existing.truncate(write);
+        self.message_bytes.truncate(write);
+        let remap = |logical: usize| -> usize {
+            logical
+                .checked_sub(base)
+                .and_then(|vec_idx| new_pos_by_old.get(vec_idx).copied().flatten())
+                .unwrap_or(0)
         };
         for idx in self.messages.values_mut() {
             *idx = remap(*idx);
@@ -283,23 +323,18 @@ impl CompletedMessages {
         }
         self.running.remap_messages(&remap);
         self.unpinned = self.unpinned.iter().map(|&idx| remap(idx)).collect();
-        let mut evict_pos = 0;
-        let mut write = 0;
-        for read in 0..self.message_bytes.len() {
-            let logical = base + read;
-            if evicted_logical.get(evict_pos) == Some(&logical) {
-                evict_pos += 1;
-            } else {
-                self.message_bytes[write] = self.message_bytes[read];
-                write += 1;
-            }
-        }
-        self.message_bytes.truncate(write);
-        self.tail_recorded_logical = self
-            .tail_recorded_logical
-            .and_then(|logical| (logical >= base).then(|| remap(logical)));
+        self.tail_recorded_logical = self.tail_recorded_logical.and_then(|logical| {
+            let vec_idx = logical.checked_sub(base)?;
+            let before = new_pos_by_old
+                .iter()
+                .take(vec_idx)
+                .filter(|slot| slot.is_some())
+                .count();
+            Some(before)
+        });
         self.base_offset = 0;
-        self.indexed = self.message_bytes.len();
+        self.tombstones = 0;
+        self.indexed = existing.len();
     }
 }
 
@@ -405,34 +440,35 @@ impl BackgroundCommands {
             return;
         };
         let mut evicted = Vec::with_capacity(evicted_logical.len());
-        let is_contiguous_prefix = evicted_logical.first() == Some(&base)
-            && evicted_logical.last() == Some(&(base + evicted_logical.len() - 1));
-        if is_contiguous_prefix {
-            let drain_end = evicted_logical.len().min(existing.len());
-            for (offset, message) in existing.drain(..drain_end).enumerate() {
-                state.evict_message_entry(base + offset, &message);
-                evicted.push(message);
+        // Evict each victim in O(log n) using in-place `Value::Null` tombstones
+        // without scanning surviving entries or rebuilding any index structures.
+        for &logical in &evicted_logical {
+            let Some(vec_idx) = logical.checked_sub(base) else {
+                continue;
+            };
+            let Some(slot) = existing.get_mut(vec_idx) else {
+                continue;
+            };
+            let message = std::mem::replace(slot, Value::Null);
+            state.evict_message_entry(logical, &message);
+            if let Some(bytes) = state.message_bytes.get_mut(vec_idx) {
+                *bytes = 0;
             }
-        } else {
-            let mut evict_pos = 0;
-            let mut write = 0;
-            for read in 0..existing.len() {
-                let logical = base + read;
-                if evicted_logical.get(evict_pos) == Some(&logical) {
-                    evict_pos += 1;
-                    let message = std::mem::replace(&mut existing[read], Value::Null);
-                    state.evict_message_entry(logical, &message);
-                    evicted.push(message);
-                } else {
-                    if write != read {
-                        existing.swap(write, read);
-                    }
-                    write += 1;
-                }
-            }
-            existing.truncate(write);
+            state.tombstones += 1;
+            evicted.push(message);
         }
-        let emptied = existing.is_empty();
+        // Reclaim any leading tombstones in O(1) index maintenance by advancing `base_offset`.
+        let leading_nulls = existing.iter().take_while(|value| value.is_null()).count();
+        if leading_nulls > 0 {
+            existing.drain(..leading_nulls);
+            let bytes_drain = leading_nulls.min(state.message_bytes.len());
+            state.message_bytes.drain(..bytes_drain);
+            state.base_offset = base + leading_nulls;
+            state.tombstones = state.tombstones.saturating_sub(leading_nulls);
+            state.indexed = existing.len();
+        }
+        let live_count = existing.len().saturating_sub(state.tombstones);
+        let emptied = live_count == 0;
         let max_evicted = evicted_logical.last().copied().unwrap_or(0);
         if !thread_id.is_empty() && task.thread_id.as_deref() == Some(thread_id.as_str()) {
             if emptied
@@ -453,13 +489,10 @@ impl BackgroundCommands {
             handle.remove(THREAD);
             handle.remove(COMPLETED_BG_COUNT_KEY);
             self.forget(&task_id);
-        } else if is_contiguous_prefix {
-            let drain_end = evicted_logical.len().min(state.message_bytes.len());
-            state.message_bytes.drain(..drain_end);
-            state.base_offset = base + drain_end;
-            state.indexed = state.message_bytes.len();
-        } else {
-            state.shift_sparse_indices(&evicted_logical);
+        } else if state.tombstones >= TOMBSTONE_COMPACT_MIN && state.tombstones >= live_count {
+            if let Some(existing) = handle.get_mut(MESSAGES).and_then(Value::as_array_mut) {
+                state.compact_tombstones(existing);
+            }
         }
     }
 
@@ -547,7 +580,7 @@ impl BackgroundCommands {
             .tasks
             .get_mut(&task.local_task_id)
             .expect("completed transcript is indexed");
-        let mut compacted_tail: Option<(usize, String)> = None;
+        let mut compacted_tail: Option<(usize, Option<String>, String)> = None;
         for mut message in messages {
             let logical = message["id"]
                 .as_str()
@@ -561,11 +594,17 @@ impl BackgroundCommands {
                     && message_has_running_command(&message)
                     && encoded_len_within(&message, MAX_COMPLETED_CACHE_BYTES_PER_TASK).is_none()
                 {
+                    let msg_id = message["id"].as_str().map(str::to_owned);
                     if let Some(tail) = compact_pinned_completed_message(
                         &mut message,
                         MAX_COMPLETED_CACHE_BYTES_PER_TASK,
                     ) {
-                        compacted_tail = Some((logical, tail));
+                        if compacted_tail
+                            .as_ref()
+                            .is_none_or(|(prev, _, _)| logical >= *prev)
+                        {
+                            compacted_tail = Some((logical, msg_id, tail));
+                        }
                     }
                 }
                 state.index_message(vec_index, &message);
@@ -577,11 +616,17 @@ impl BackgroundCommands {
                     && message_has_running_command(&message)
                     && encoded_len_within(&message, MAX_COMPLETED_CACHE_BYTES_PER_TASK).is_none()
                 {
+                    let msg_id = message["id"].as_str().map(str::to_owned);
                     if let Some(tail) = compact_pinned_completed_message(
                         &mut message,
                         MAX_COMPLETED_CACHE_BYTES_PER_TASK,
                     ) {
-                        compacted_tail = Some((next_logical, tail));
+                        if compacted_tail
+                            .as_ref()
+                            .is_none_or(|(prev, _, _)| next_logical >= *prev)
+                        {
+                            compacted_tail = Some((next_logical, msg_id, tail));
+                        }
                     }
                 }
                 state.index_message(next_index, &message);
@@ -595,7 +640,7 @@ impl BackgroundCommands {
         {
             state.needs_trim = true;
         }
-        if let Some((compacted_logical, tail)) = compacted_tail {
+        if let Some((compacted_logical, compacted_id, tail)) = compacted_tail {
             if state
                 .tail_recorded_logical
                 .is_none_or(|recorded| compacted_logical >= recorded)
@@ -603,7 +648,7 @@ impl BackgroundCommands {
                 state.tail_recorded_logical = Some(compacted_logical);
                 if let Some(handle) = task.runtime_handle.as_object_mut() {
                     if task.thread_id.as_deref() == Some(thread) {
-                        record_evicted_history_metadata(handle, thread, Some(tail));
+                        record_compacted_history_metadata(handle, thread, Some(tail), compacted_id);
                     }
                 }
             }

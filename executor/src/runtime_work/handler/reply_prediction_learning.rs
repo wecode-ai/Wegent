@@ -252,17 +252,64 @@ fn copy_tail_from_messages(messages: &[Value]) -> Option<String> {
     None
 }
 
+fn copy_tail_from_completed_messages(
+    messages: &[Value],
+    compacted_message_id: Option<&str>,
+    recorded_tail: Option<&str>,
+) -> Option<String> {
+    for message in messages.iter().rev() {
+        if let Some(text) = extract_assistant_message_text(message) {
+            return Some(truncate_tail_chars(text, RAW_ASSISTANT_TAIL_WINDOW_CHARS));
+        }
+        // When the latest assistant message had its oversized text removed by
+        // pinned-message compaction, use its saved tail instead of falling back
+        // to an older assistant message earlier in `completedTranscriptMessages`.
+        if compacted_message_id.is_some()
+            && message.get("id").and_then(Value::as_str) == compacted_message_id
+        {
+            if let Some(tail) = recorded_tail {
+                return Some(truncate_tail_chars(tail, RAW_ASSISTANT_TAIL_WINDOW_CHARS));
+            }
+        }
+    }
+    None
+}
+
 /// Copies only a bounded suffix window in O(window) while holding the index lock;
 /// regex redaction runs later outside the lock.
 /// Checks settled native `completedTranscriptMessages` first (normal Codex turns clear `messages`),
 /// then platform-history `messages`, then matching `transcriptSnapshotMessages`.
 pub(super) fn copy_raw_assistant_tail_window(source: &RuntimeTaskLink) -> String {
+    use crate::runtime_work::runtime_handle_messages::{
+        COMPLETED_TRANSCRIPT_ASSISTANT_TAIL, COMPLETED_TRANSCRIPT_ASSISTANT_TAIL_MESSAGE_ID,
+        PROVIDER_HISTORY_THREAD_ID,
+    };
+
     let thread_id = source.thread_id.as_deref();
+    let matching_history_thread =
+        thread_id.is_some_and(|tid| source.runtime_handle[PROVIDER_HISTORY_THREAD_ID] == tid);
+    let recorded_tail = matching_history_thread
+        .then(|| {
+            source.runtime_handle[COMPLETED_TRANSCRIPT_ASSISTANT_TAIL]
+                .as_str()
+                .filter(|tail| !tail.is_empty())
+        })
+        .flatten();
+    let compacted_message_id = matching_history_thread
+        .then(|| {
+            source.runtime_handle[COMPLETED_TRANSCRIPT_ASSISTANT_TAIL_MESSAGE_ID]
+                .as_str()
+                .filter(|id| !id.is_empty())
+        })
+        .flatten();
+
     if let Some(tid) = thread_id {
         if source.runtime_handle["completedTranscriptThreadId"].as_str() == Some(tid) {
             if let Some(messages) = source.runtime_handle["completedTranscriptMessages"].as_array()
             {
-                if let Some(tail) = copy_tail_from_messages(messages) {
+                if let Some(tail) =
+                    copy_tail_from_completed_messages(messages, compacted_message_id, recorded_tail)
+                {
                     return tail;
                 }
             }
@@ -281,18 +328,8 @@ pub(super) fn copy_raw_assistant_tail_window(source: &RuntimeTaskLink) -> String
                 }
             }
         }
-        if source.runtime_handle
-            [crate::runtime_work::runtime_handle_messages::PROVIDER_HISTORY_THREAD_ID]
-            .as_str()
-            == Some(tid)
-        {
-            if let Some(tail) = source.runtime_handle
-                [crate::runtime_work::runtime_handle_messages::COMPLETED_TRANSCRIPT_ASSISTANT_TAIL]
-                .as_str()
-                .filter(|tail| !tail.is_empty())
-            {
-                return truncate_tail_chars(tail, RAW_ASSISTANT_TAIL_WINDOW_CHARS);
-            }
+        if let Some(tail) = recorded_tail {
+            return truncate_tail_chars(tail, RAW_ASSISTANT_TAIL_WINDOW_CHARS);
         }
     }
     String::new()
@@ -851,6 +888,27 @@ mod tests {
             }),
         );
         assert_eq!(copy_raw_assistant_tail_window(&mismatched), "");
+
+        // When the latest assistant message was compacted (its oversized text removed
+        // and its tail stored in `completedTranscriptAssistantTail`), reply prediction
+        // must return that saved tail instead of falling back to an earlier reply.
+        let compacted_latest = test_link(
+            Some("thread-compacted"),
+            json!({
+                "completedTranscriptThreadId": "thread-compacted",
+                "providerHistoryThreadId": "thread-compacted",
+                "completedTranscriptAssistantTail": "最新长回复的尾部摘要",
+                "completedTranscriptAssistantTailMessageId": "assistant-latest",
+                "completedTranscriptMessages": [
+                    {"id": "assistant-older", "role": "assistant", "content": "更早的旧回复"},
+                    {"id": "assistant-latest", "role": "assistant", "blocks": []}
+                ]
+            }),
+        );
+        assert_eq!(
+            copy_raw_assistant_tail_window(&compacted_latest),
+            "最新长回复的尾部摘要"
+        );
 
         // Falls back to platform `messages` and `transcriptSnapshotMessages` when present.
         let snapshot = test_link(

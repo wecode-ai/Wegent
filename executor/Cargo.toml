@@ -73,7 +73,7 @@ chrono-tz = "0.10"
 cron = "0.15"
 ctrlc = { version = "3.4", features = ["termination"], optional = true }
 dirs = "5"
-reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls-native-roots", "rustls-tls-webpki-roots", "stream"] }
+reqwest = { version = "0.12", default-features = false, features = ["charset", "http2", "json", "multipart", "rustls-tls-native-roots", "rustls-tls-webpki-roots", "stream", "system-proxy"] }
 regex = "1.11"
 ring = "0.17"
 futures-util = "0.3"

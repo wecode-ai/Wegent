@@ -899,6 +899,7 @@ impl RuntimeWorkIndex {
                             "transcriptSnapshotMessages",
                             "providerHistoryThreadId",
                             "completedTranscriptAssistantTail",
+                            "completedTranscriptAssistantTailMessageId",
                         ] {
                             retired.values.extend(handle.remove(field));
                         }
@@ -962,6 +963,7 @@ impl RuntimeWorkIndex {
                                 "transcriptSnapshotMessages",
                                 "providerHistoryThreadId",
                                 "completedTranscriptAssistantTail",
+                                "completedTranscriptAssistantTailMessageId",
                             ] {
                                 retired.values.extend(handle.remove(field));
                             }
@@ -5648,6 +5650,7 @@ impl RuntimeWorkStore {
         let mut completed_transcript = handle.remove("completedTranscriptMessages");
         let mut history_evidence_thread = handle.remove("providerHistoryThreadId");
         let mut assistant_tail = handle.remove("completedTranscriptAssistantTail");
+        let assistant_tail_message_id = handle.remove("completedTranscriptAssistantTailMessageId");
         let presentation_count = presentations
             .as_ref()
             .and_then(Value::as_array)
@@ -5809,6 +5812,10 @@ impl RuntimeWorkStore {
                     if let Some(tail) = assistant_tail {
                         next.runtime_handle["completedTranscriptAssistantTail"] = tail;
                     }
+                    if let Some(message_id) = assistant_tail_message_id {
+                        next.runtime_handle["completedTranscriptAssistantTailMessageId"] =
+                            message_id;
+                    }
                 }
                 // A message-only write keeps the subscription keys in place.
                 // Never carry the cached public response across a task replacement.
@@ -5941,6 +5948,10 @@ impl RuntimeWorkStore {
                     }
                     if let Some(tail) = assistant_tail {
                         task.runtime_handle["completedTranscriptAssistantTail"] = tail;
+                    }
+                    if let Some(message_id) = assistant_tail_message_id {
+                        task.runtime_handle["completedTranscriptAssistantTailMessageId"] =
+                            message_id;
                     }
                     if let Some(presentations) = presentations {
                         task.runtime_handle["userMessagePresentations"] = presentations;

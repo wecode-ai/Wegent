@@ -13,7 +13,8 @@ use super::{background_commands::BackgroundCommands, RuntimeTaskLink};
 use crate::{
     json_size::{encoded_len, encoded_len_within},
     runtime_work::runtime_handle_messages::{
-        extract_assistant_tail_from_messages, COMPLETED_TRANSCRIPT_ASSISTANT_TAIL,
+        extract_assistant_message_text, extract_assistant_tail_from_messages, truncate_tail_chars,
+        COMPLETED_TRANSCRIPT_ASSISTANT_TAIL, COMPLETED_TRANSCRIPT_ASSISTANT_TAIL_MESSAGE_ID,
         PROVIDER_HISTORY_THREAD_ID,
     },
 };
@@ -79,7 +80,16 @@ pub(in crate::runtime_work) fn record_evicted_history_metadata(
     thread_id: &str,
     assistant_tail: Option<String>,
 ) {
-    record_evicted_history_metadata_with_mode(handle, thread_id, assistant_tail, true);
+    record_evicted_history_metadata_with_mode(handle, thread_id, assistant_tail, None, true);
+}
+
+pub(in crate::runtime_work) fn record_compacted_history_metadata(
+    handle: &mut Map<String, Value>,
+    thread_id: &str,
+    assistant_tail: Option<String>,
+    message_id: Option<String>,
+) {
+    record_evicted_history_metadata_with_mode(handle, thread_id, assistant_tail, message_id, true);
 }
 
 pub(in crate::runtime_work) fn record_evicted_history_metadata_if_absent(
@@ -87,13 +97,14 @@ pub(in crate::runtime_work) fn record_evicted_history_metadata_if_absent(
     thread_id: &str,
     assistant_tail: Option<String>,
 ) {
-    record_evicted_history_metadata_with_mode(handle, thread_id, assistant_tail, false);
+    record_evicted_history_metadata_with_mode(handle, thread_id, assistant_tail, None, false);
 }
 
 fn record_evicted_history_metadata_with_mode(
     handle: &mut Map<String, Value>,
     thread_id: &str,
     assistant_tail: Option<String>,
+    compacted_message_id: Option<String>,
     overwrite_same_thread_tail: bool,
 ) {
     let thread_id = thread_id.trim();
@@ -110,6 +121,7 @@ fn record_evicted_history_metadata_with_mode(
             Value::String(thread_id.to_owned()),
         );
         handle.remove(COMPLETED_TRANSCRIPT_ASSISTANT_TAIL);
+        handle.remove(COMPLETED_TRANSCRIPT_ASSISTANT_TAIL_MESSAGE_ID);
     }
     let should_write_tail = !same_thread
         || overwrite_same_thread_tail
@@ -123,8 +135,45 @@ fn record_evicted_history_metadata_with_mode(
                 COMPLETED_TRANSCRIPT_ASSISTANT_TAIL.to_owned(),
                 Value::String(tail),
             );
+            if let Some(id) = compacted_message_id.filter(|id| !id.is_empty()) {
+                handle.insert(
+                    COMPLETED_TRANSCRIPT_ASSISTANT_TAIL_MESSAGE_ID.to_owned(),
+                    Value::String(id),
+                );
+            } else {
+                handle.remove(COMPLETED_TRANSCRIPT_ASSISTANT_TAIL_MESSAGE_ID);
+            }
         }
     }
+}
+
+fn extract_evicted_assistant_tail(
+    handle: &Map<String, Value>,
+    thread_id: &str,
+    evicted: &[Value],
+) -> Option<String> {
+    let compacted_id = (handle
+        .get(PROVIDER_HISTORY_THREAD_ID)
+        .and_then(Value::as_str)
+        == Some(thread_id.trim()))
+    .then(|| {
+        handle
+            .get(COMPLETED_TRANSCRIPT_ASSISTANT_TAIL_MESSAGE_ID)
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+    })
+    .flatten();
+    for message in evicted.iter().rev() {
+        if let Some(text) = extract_assistant_message_text(message) {
+            return Some(truncate_tail_chars(text, ASSISTANT_TAIL_WINDOW_CHARS));
+        }
+        // Stop at the compacted message whose tail is already saved so an
+        // earlier uncompacted message in `evicted` cannot overwrite it.
+        if compacted_id.is_some() && message.get("id").and_then(Value::as_str) == compacted_id {
+            return None;
+        }
+    }
+    None
 }
 
 pub(in crate::runtime_work) fn preserve_evicted_messages_metadata_if_absent(
@@ -135,7 +184,7 @@ pub(in crate::runtime_work) fn preserve_evicted_messages_metadata_if_absent(
     if evicted.is_empty() {
         return;
     }
-    let tail = extract_assistant_tail_from_messages(evicted);
+    let tail = extract_evicted_assistant_tail(handle, thread_id, evicted);
     record_evicted_history_metadata_if_absent(handle, thread_id, tail);
 }
 
@@ -147,7 +196,7 @@ pub(in crate::runtime_work) fn preserve_evicted_messages_metadata(
     if evicted.is_empty() {
         return;
     }
-    let tail = extract_assistant_tail_from_messages(evicted);
+    let tail = extract_evicted_assistant_tail(handle, thread_id, evicted);
     record_evicted_history_metadata(handle, thread_id, tail);
 }
 

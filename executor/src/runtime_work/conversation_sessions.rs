@@ -238,6 +238,7 @@ pub(crate) fn history_link_for_home(
             "transcriptSnapshotPagination",
             "providerHistoryThreadId",
             "completedTranscriptAssistantTail",
+            "completedTranscriptAssistantTailMessageId",
         ] {
             handle.remove(key);
         }

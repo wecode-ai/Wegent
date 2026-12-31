@@ -878,6 +878,7 @@ impl RuntimeTaskLink {
                                 | "transcriptSnapshotMessages"
                                 | "providerHistoryThreadId"
                                 | "completedTranscriptAssistantTail"
+                                | "completedTranscriptAssistantTailMessageId"
                                 | "userMessagePresentations"
                         )
                 })
@@ -1811,6 +1812,7 @@ fn runtime_handle_list_payload_key(key: &str) -> bool {
             | "transcriptSnapshotPagination"
             | "providerHistoryThreadId"
             | "completedTranscriptAssistantTail"
+            | "completedTranscriptAssistantTailMessageId"
     )
 }
 

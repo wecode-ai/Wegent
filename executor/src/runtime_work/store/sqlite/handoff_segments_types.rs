@@ -157,6 +157,7 @@ pub(crate) fn clear_session_scoped_handle_keys(
         "transcriptSnapshotPagination",
         "providerHistoryThreadId",
         "completedTranscriptAssistantTail",
+        "completedTranscriptAssistantTailMessageId",
     ]
     .into_iter()
     .filter_map(|key| handle.remove(key))

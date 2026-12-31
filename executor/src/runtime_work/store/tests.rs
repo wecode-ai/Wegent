@@ -3511,6 +3511,47 @@ fn transcript_cache_protects_non_provider_tasks_preserves_merged_items_and_trims
             ["blocks"][0]["tool_output"],
         "start+more"
     );
+    // Repeated non-contiguous evictions behind the pinned command stay bounded via
+    // tombstones + amortized compaction while keeping command updates aligned.
+    for i in
+        (MAX_COMPLETED_CACHE_MESSAGES_PER_TASK + 3)..(MAX_COMPLETED_CACHE_MESSAGES_PER_TASK + 90)
+    {
+        store.record_completed_codex_output(
+            "mixed-task",
+            i as i64,
+            "mixed-thread",
+            vec![json!({
+                "id": format!("u-{i}"),
+                "role": "assistant",
+                "content": format!("msg {i}"),
+                "blocks": [],
+                "runtimeItems": []
+            })],
+            |_, _| {},
+        );
+    }
+    let mixed_after_many = store.get_task("mixed-task").unwrap();
+    let live_mixed = crate::runtime_work::runtime_handle_messages::completed_transcript_messages(
+        &mixed_after_many,
+    );
+    assert_eq!(live_mixed.len(), MAX_COMPLETED_CACHE_MESSAGES_PER_TASK + 1);
+    assert_eq!(live_mixed[0]["id"], "p-1");
+    assert!(
+        mixed_after_many.runtime_handle["completedTranscriptMessages"]
+            .as_array()
+            .unwrap()
+            .len()
+            <= 2 * (MAX_COMPLETED_CACHE_MESSAGES_PER_TASK + 1) + 64
+    );
+    store.update_completed_codex_command("mixed-task", "pinned-cmd", |block| {
+        block.insert("tool_output".into(), json!("after-many-evictions"));
+        0
+    });
+    assert_eq!(
+        store.get_task("mixed-task").unwrap().runtime_handle["completedTranscriptMessages"][0]
+            ["blocks"][0]["tool_output"],
+        "after-many-evictions"
+    );
 
     // 6. Evicting an older unpinned prefix must not overwrite a fresher tail
     //    recorded by a newer compacted pinned message on the same thread.
@@ -3576,4 +3617,18 @@ fn transcript_cache_protects_non_provider_tasks_preserves_merged_items_and_trims
             .runtime_handle["completedTranscriptMessages"][0]["blocks"][0]["tool_output"],
         "after-prefix-evict"
     );
+    // Finishing the compacted pinned command and evicting the whole task via idle TTL
+    // must preserve its newer compacted tail rather than falling back to older text.
+    store.update_completed_codex_command("compacted-tail-task", "big-cmd", |block| {
+        block.insert("status".into(), json!("done"));
+        block["render_payload"]["status"] = json!("completed");
+        0
+    });
+    store.evict_transcript_caches_at(Instant::now() + IDLE_CACHE_TTL + Duration::from_secs(1));
+    assert!(store
+        .get_task("compacted-tail-task")
+        .unwrap()
+        .runtime_handle["completedTranscriptAssistantTail"]
+        .as_str()
+        .is_some_and(|tail| tail.ends_with("NEWER-COMPACTED-TAIL")));
 }
