@@ -930,10 +930,9 @@ pub(crate) async fn resume_profiles(
     .await?;
     let manager = &payload["managerRuntimeRequest"];
     let request = &manager["executionRequest"];
+    // compile_request owns runtime eligibility, including tokenless feedback managers.
     anyhow::ensure!(
-        request["auth_token"].is_string()
-            && request["runtime_auth_token"].is_string()
-            && request["user_id"] == actor,
+        request["auth_token"].is_string() && request["user_id"] == actor,
         "Manager profile unavailable"
     );
     Ok(

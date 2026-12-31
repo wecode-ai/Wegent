@@ -278,10 +278,17 @@ pub(super) fn apply_fresh_cloud_manager_profiles(
         manager_model_selection: Option<serde_json::Map<String, Value>>,
         member_runtime_profiles: Option<Vec<Value>>,
     }
+    let clear_runtime = profiles
+        .get("manager_runtime_auth_token")
+        .is_some_and(Value::is_null);
     let profiles: RuntimeProfiles = serde_json::from_value(profiles)
         .map_err(|_| "Backend did not return collaboration Runtime profiles".to_owned())?;
     if let Some(token) = profiles.manager_runtime_auth_token {
         payload["executionRequest"]["runtime_auth_token"] = Value::String(token);
+    } else if clear_runtime {
+        if let Some(request) = payload["executionRequest"].as_object_mut() {
+            request.remove("runtime_auth_token");
+        }
     }
     if let Some(token) = profiles.manager_callback_token {
         payload["executionRequest"]["auth_token"] = Value::String(token);

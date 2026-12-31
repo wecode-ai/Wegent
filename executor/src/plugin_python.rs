@@ -19,7 +19,7 @@ pub fn instructions() -> &'static str {
     if crate::python_runtime::managed_python_bridge_configured() {
         INSTRUCTIONS
     } else {
-        r#"For dependency-free Python 3.10+ plugin scripts use "$WEGENT_EXECUTOR_BINARY" plugin-python /absolute/plugin/path/scripts/example.py [script arguments]. This injects the current task identity using the device's installed interpreter. Never install Python or dependencies."#
+        r#"For plugin scripts declaring runtimeRequirements.python.systemFallback with an exact Python 3.x minor version and dependencies: [] (or the verified wegent-knowledge 0.2.2 script), use "$WEGENT_EXECUTOR_BINARY" plugin-python /absolute/plugin/path/scripts/example.py [script arguments]. This injects the current task identity using the device's installed interpreter. Never install Python or dependencies."#
     }
 }
 pub fn is_plugin_python_command() -> bool {
@@ -229,7 +229,7 @@ fn standalone_args(command: &mut Command, version: &str, digest: &str) {
             " code=pathlib.Path(sys.argv[0]).read_bytes()\n",
             " if hashlib.sha256(code).hexdigest()!=digest: sys.exit('Unverified legacy knowledge script')\n",
             " exec(compile(code,sys.argv[0],'exec'),{'__name__':'__main__','__file__':sys.argv[0]})\n",
-            "else: runpy.run_path(sys.argv[0],run_name='__main__')"
+            "else: import os; sys.path.insert(0,os.path.dirname(sys.argv[0])); runpy.run_path(sys.argv[0],run_name='__main__')"
         )]).arg(version).arg(digest);
 }
 

@@ -877,6 +877,14 @@ fn fresh_cloud_manager_replaces_expired_credentials_for_manager_and_members() {
         members
     );
     assert!(source.runtime_handle["executionRequest"]["model_config"].is_null());
+    apply_fresh_cloud_manager_profiles(
+        &mut payload,
+        json!({"manager_model_config":model_config,"manager_runtime_auth_token":null}),
+    )
+    .unwrap();
+    assert!(payload["executionRequest"]
+        .get("runtime_auth_token")
+        .is_none());
 }
 
 #[test]
