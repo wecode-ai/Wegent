@@ -6,34 +6,13 @@ import {
   type MouseEvent as ReactMouseEvent,
   type TransitionEvent as ReactTransitionEvent,
 } from 'react'
-import { Check, CircleAlert, Copy, CornerDownLeft, Pencil, Quote } from 'lucide-react'
+import { Check, CircleAlert, Copy, CornerDownLeft, Pencil, Quote, Split } from 'lucide-react'
 import type { WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
 import { Tooltip } from '../controls/Tooltip'
 import { useMarkdownServices } from '../markdown/MarkdownServices'
 import { useConversationTranslation } from './ConversationTranslation'
 import { useToolInteractionServices } from './ToolInteractionServices'
 import { composerActionFor, MainComposerActionContext } from './mainComposerAction'
-
-function ForkTurnIcon() {
-  return (
-    <svg
-      data-testid="fork-message-icon"
-      aria-hidden="true"
-      className="h-4 w-4"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <path d="M3 12h4c4 0 4-6 8-6h6" />
-      <path d="M7 12c4 0 4 6 8 6h6" />
-      <path d="m18 3 3 3-3 3" />
-      <path d="m18 15 3 3-3 3" />
-    </svg>
-  )
-}
 
 const RECENT_MESSAGE_TIME_RANGE_MS = 7 * 24 * 60 * 60 * 1000
 const ACTION_CLASS =
@@ -265,7 +244,7 @@ export function MessageHoverActions({
       aria-label={t('continue_in_new_task')}
       className="flex h-6 w-6 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-muted hover:text-text-secondary disabled:pointer-events-none disabled:opacity-50"
     >
-      <ForkTurnIcon />
+      <Split data-testid="fork-message-icon" aria-hidden="true" className="h-4 w-4" strokeWidth={1.8} />
     </ControlButton>
   ) : null
 

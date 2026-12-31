@@ -14,6 +14,7 @@ impl AutomationStore {
             path,
             state,
             scope: ScheduleScope::Runtime,
+            opened_at: Utc::now(),
         }
     }
 

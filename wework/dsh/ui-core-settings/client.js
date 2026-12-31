@@ -54,7 +54,7 @@ window.__ModuleLoader__.load({
         order: 104,
         path: '/settings/personal/models',
         aliases: ['/settings/personal'],
-        icon: 'user-round',
+        icon: 'model',
         labelKey: 'settings_nav_model_settings',
         label: '模型',
         ...personal,

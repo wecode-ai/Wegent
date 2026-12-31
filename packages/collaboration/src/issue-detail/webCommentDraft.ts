@@ -15,16 +15,20 @@ interface CommentSubmission {
   resetAttachments(): void
 }
 
-/** One Issue owner controls the draft and every receipt from its sends. */
-export function createWebCommentDraft() {
+/**
+ * One Issue owner controls the draft and every receipt from its sends. A retained owner outlives
+ * its composer, so a send that settles after leaving still clears or keeps the right draft.
+ */
+export function createWebCommentDraft({ retained = false } = {}) {
   let snapshot: CommentDraftSnapshot = { draft: '', sending: false, failure: null }
   const listeners = new Set<() => void>()
   let revision = 0
+  let visit = 0
   const publish = (next: CommentDraftSnapshot) => {
     snapshot = next
     listeners.forEach(listener => listener())
   }
-  const active = (request: number) => revision === request && listeners.size > 0
+  const active = (request: number) => revision === request && (retained || listeners.size > 0)
   return {
     getSnapshot: () => snapshot,
     subscribe(listener: () => void) {
@@ -32,6 +36,8 @@ export function createWebCommentDraft() {
       return () => {
         listeners.delete(listener)
         if (listeners.size) return
+        visit++
+        if (retained) return
         revision++
         snapshot = { ...snapshot, sending: false }
       }
@@ -42,6 +48,9 @@ export function createWebCommentDraft() {
     async submit(command: CommentSubmission): Promise<boolean> {
       if (snapshot.sending || !listeners.size) return false
       const request = ++revision
+      const submittedVisit = visit
+      // Only the composer that submitted may run follow-up actions.
+      const attached = () => visit === submittedVisit && listeners.size > 0
       publish({ ...snapshot, sending: true, failure: null })
       try {
         const comment = await command.send(
@@ -49,15 +58,15 @@ export function createWebCommentDraft() {
           ...(command.mentions === undefined ? [] : [command.mentions])
         )
         if (!active(request)) return false
-        if (comment) command.onSent(comment)
+        if (comment && attached()) command.onSent(comment)
         if (!active(request)) return false
         publish({ ...snapshot, draft: '' })
         command.resetAttachments()
-        return true
+        return attached()
       } catch (cause) {
         if (!active(request)) return false
         publish({ ...snapshot, failure: { cause } })
-        command.onError()
+        if (attached()) command.onError()
         return false
       } finally {
         if (active(request)) publish({ ...snapshot, sending: false })

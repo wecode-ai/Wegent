@@ -1,5 +1,6 @@
 import { useIssueMentionCandidates } from './useIssueMentionCandidates'
 import { createWebCommentDraft } from './webCommentDraft'
+import { retainedIssueComment } from './retainedIssueComments'
 import { useState, useSyncExternalStore, type ComponentProps } from 'react'
 import type { CollaborationTranslate } from '../i18n'
 import type { ProjectChatMention } from '@wegent/chat-core'
@@ -37,6 +38,7 @@ export function IssueWebCommentComposer({
   issueActions,
   assignment,
   issueId,
+  draftScope,
   attachmentApi,
   canComment,
   canAttach,
@@ -54,6 +56,8 @@ export function IssueWebCommentComposer({
   issueActions?: import('./issueCommentActions').CommentIssueActions
   assignment?: import('./useCommentAssignment').CommentAssignment
   issueId: string
+  /** Keeps the unsent comment for this app session. Must identify the account and the Issue. */
+  draftScope?: string
   attachmentApi?: SharedWorkspaceAttachmentsApi
   canComment: boolean
   canAttach: boolean
@@ -68,14 +72,22 @@ export function IssueWebCommentComposer({
   testIds?: IssueMainCommentTestIds
   sendKey?: ComponentProps<typeof IssueMainCommentComposer>['sendKey']
 }) {
-  const [owner, setOwner] = useState(() => ({
+  const createOwner = (version: number) => ({
     issueId,
+    draftScope,
     attachmentApi,
-    draft: createWebCommentDraft(),
-    version: 0,
-  }))
-  if (owner.issueId !== issueId || owner.attachmentApi !== attachmentApi)
-    setOwner({ issueId, attachmentApi, draft: createWebCommentDraft(), version: owner.version + 1 })
+    version,
+    ...(draftScope === undefined
+      ? { draft: createWebCommentDraft(), selection: undefined }
+      : retainedIssueComment(draftScope)),
+  })
+  const [owner, setOwner] = useState(() => createOwner(0))
+  if (
+    owner.issueId !== issueId ||
+    owner.draftScope !== draftScope ||
+    (draftScope === undefined && owner.attachmentApi !== attachmentApi)
+  )
+    setOwner(createOwner(owner.version + 1))
   const state = useSyncExternalStore(
     owner.draft.subscribe,
     owner.draft.getSnapshot,
@@ -90,7 +102,8 @@ export function IssueWebCommentComposer({
   const selection = useIssueCommentAttachments(
     canAttach && attachmentApi ? file => attachmentApi.upload(issueId, file) : undefined,
     attachmentApi ? id => attachmentApi.remove(id) : undefined,
-    owner.draft
+    owner.draft,
+    owner.selection
   )
   const mentionCandidates = useIssueMentionCandidates(members, agents, translate)
 

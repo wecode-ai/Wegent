@@ -74,18 +74,24 @@ async fn declare_artifact(
     let is_subscription = subtask.is_subscription;
     let token = extract_authorization_token(authorization);
     let mut source = subtask.source(format!("{:x}", Sha256::digest(token.as_bytes())))?;
-    let (workspace_root, cloud_base) =
-        source::workspace_root(state, user.id, &source, task_id, subtask_id).await?;
-    source.workspace_root = workspace_root;
-    source::validate_declared_root(&source.workspace_root, &request.workspace_root)?;
-    let snapshot = if let Some(base) = cloud_base.as_deref().filter(|_| is_subscription) {
-        Some(
-            files::subscription_snapshot(state, base, &source, task_id, subtask_id, &request)
-                .await?,
-        )
-    } else {
+    let snapshot = if let Some(device) = source.executor_name.strip_prefix("device-") {
+        let query = models::ArtifactQuery::new(&source, task_id, subtask_id);
+        let root = source::device_workspace_root(state, user.id, device, &query).await?;
+        source::validate_declared_root(&root, &request.workspace_root)?;
         None
+    } else {
+        source::cloud_declaration(
+            state,
+            &source::manager_url(),
+            &source,
+            task_id,
+            subtask_id,
+            &request,
+            is_subscription,
+        )
+        .await?
     };
+    source.workspace_root.clone_from(&request.workspace_root);
     repository::declare(
         &state.mysql,
         subtask_id,

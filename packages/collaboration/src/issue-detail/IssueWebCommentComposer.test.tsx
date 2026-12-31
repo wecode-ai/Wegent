@@ -54,7 +54,7 @@ describe('Web adapter for the desktop main composer', () => {
     options: Partial<
       Pick<
         Parameters<typeof IssueWebCommentComposer>[0],
-        'issueId' | 'attachmentApi' | 'onSent' | 'onError'
+        'issueId' | 'draftScope' | 'attachmentApi' | 'onSent' | 'onError'
       >
     > = {}
   ) {
@@ -69,6 +69,7 @@ describe('Web adapter for the desktop main composer', () => {
         <IssueWebCommentComposer
           assignment={assignment}
           issueId={options.issueId ?? 'issue'}
+          draftScope={options.draftScope}
           canComment
           canAttach
           loading={false}
@@ -217,6 +218,48 @@ describe('Web adapter for the desktop main composer', () => {
       'Review this\n\n[brief.pdf](wegent://attachments/a1)',
     )
     expect(input.value).toBe('')
+    expect(container.querySelector('[data-testid=attachment-badge]')).toBeNull()
+  })
+
+  it('restores an unsent comment and its attachment per scope and clears both once sent', async () => {
+    const attachment = {
+      id: 'kept',
+      display_name: 'brief.pdf',
+      content_type: 'application/pdf',
+      markdown: '[brief.pdf](wegent://attachments/kept)',
+    } as CollaborationAttachment
+    let finishUpload!: (value: CollaborationAttachment) => void
+    const upload = vi.fn(
+      () => new Promise<CollaborationAttachment>(resolve => (finishUpload = resolve))
+    )
+    const send = vi.fn().mockResolvedValue(undefined)
+    const first = { issueId: 'first', draftScope: 'account:first' }
+    const second = { issueId: 'second', draftScope: 'account:second' }
+    await render(upload, send, undefined, first)
+    write('Half written')
+    await select(new File(['pdf'], 'brief.pdf', { type: 'application/pdf' }))
+    await render(upload, send, undefined, second)
+    expect(editor().value).toBe('')
+    expect(container.querySelector('[data-testid=attachment-badge]')).toBeNull()
+    act(() => root.unmount())
+    await act(async () => finishUpload(attachment))
+
+    root = createRoot(container)
+    await render(upload, send, undefined, first)
+    expect(editor().value).toBe('Half written')
+    expect(container.querySelector('[data-testid=attachment-badge]')).not.toBeNull()
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="collaboration-issue-comment-submit"]')!
+        .click()
+    )
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      'Half written\n\n[brief.pdf](wegent://attachments/kept)'
+    )
+    act(() => root.unmount())
+    root = createRoot(container)
+    await render(upload, send, undefined, first)
+    expect(editor().value).toBe('')
     expect(container.querySelector('[data-testid=attachment-badge]')).toBeNull()
   })
 
