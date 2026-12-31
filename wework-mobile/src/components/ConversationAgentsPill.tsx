@@ -9,6 +9,7 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
+  useWindowDimensions,
   View,
 } from 'react-native'
 import { Text, useTheme } from 'react-native-paper'
@@ -122,6 +123,8 @@ function AgentMenu({
   summary: ReturnType<typeof mobileSubagentSummary>
 }) {
   const theme = useTheme()
+  const { width, fontScale } = useWindowDimensions()
+  const compact = width < 380 || fontScale > 1.1
   const labelColor = conversationMetaColor(theme)
   const tokens = mobileTokens(theme.dark)
   const [open, setOpen] = useState(false)
@@ -153,8 +156,8 @@ function AgentMenu({
           }}
         >
           <Ionicons name="people-outline" size={14} color={labelColor} />
-          <Text variant="bodySmall" style={{ color: labelColor, flexShrink: 1 }}>
-            {owners.size} 个智能体
+          <Text variant="bodySmall" numberOfLines={1} style={{ color: labelColor }}>
+            {compact ? owners.size : `${owners.size} 个智能体`}
           </Text>
           {active ? <View style={styles.activeDot} /> : null}
         </LiquidGlassButton>
