@@ -129,12 +129,17 @@ describe('isolated desktop scripts', () => {
         returned_element_count: elements.length,
       }
     }
-    const run = async (before: ReturnType<typeof sheet>, after?: ReturnType<typeof sheet>) => {
+    const run = async (
+      before: ReturnType<typeof sheet>,
+      after?: ReturnType<typeof sheet>,
+      degradedAt = -1
+    ) => {
       const keys: unknown[] = []
       const output = await runDesktopScript(
         { script },
         async (name, args) => {
-          if (name === 'get_window_state') return result(keys.length ? after : before)
+          if (name === 'get_window_state')
+            return { ...result(keys.length ? after : before), degraded: keys.length === degradedAt }
           expect(name).toBe('press_key')
           expect(args).toMatchObject({ ...target, ui_tree_revision: 9 })
           keys.push(args.key)
@@ -148,6 +153,9 @@ describe('isolated desktop scripts', () => {
     const fresh = sheet(false, false, [row('cover.png', false)])
     expect(await run(sheet(true, false))).toEqual(['reopen', []])
     expect(await run(ready)).toEqual(['ready', []])
+    expect(await run(fresh, ready, 0)).toEqual(['unverified', []])
+    expect(await run(fresh, ready, 1)).toEqual(['unverified', ['i']])
+    expect(await run(fresh, sheet(true, false))).toEqual(['reopen', ['i']])
     expect(await run(fresh, ready)).toEqual(['ready', ['i']])
     expect(await run(fresh, sheet(false, true, [row('cover.png', true)]))).toEqual([
       'unverified',

@@ -168,6 +168,8 @@ program => {
     // Column view exposes file rows as AXTextField even though clicking one
     // tries to focus an editor. Only navigate the list, never accept the sheet.
     const selectOpenPanelFile = async ({folder, name}) => {
+      if (typeof folder !== 'string' || !folder || typeof name !== 'string' || !name) return 'unverified'
+      const initial = lower(name[0])
       const inspect = async () => {
         const s = await getState({tree_format:'elements', max_depth:5, max_elements:2048, timeout_ms:6000})
         const rows = s.elements
@@ -175,40 +177,52 @@ program => {
             s.degraded || s.truncated !== false || s.elements_complete !== true ||
             !Array.isArray(rows) || rows.length !== s.total_element_count ||
             rows.length !== s.returned_element_count || rows.length > 2048 ||
-            rows[0]?.role !== 'AXSheet' || rows[0].automation_id !== 'open-panel' ||
-            rows.some((r,i) => r.element_index !== i || r.in_web_content ||
-              (i && r.role === 'AXSheet') || (r.role === 'AXTextField' && r.focused))) return
-        const one = predicate => {
-          const hits = rows.filter(predicate)
-          if (hits.length === 1) return hits[0]
+            rows[0]?.role !== 'AXSheet' || rows[0].automation_id !== 'open-panel') return
+        let where, ok, browser, list
+        for (let i = 0; i < rows.length; i++) {
+          const r = rows[i]
+          if (r.element_index !== i || r.in_web_content || (i && r.role === 'AXSheet') ||
+              (r.role === 'AXTextField' && r.focused)) return
+          if (r.automation_id === 'where popup') {
+            if (where) return
+            where = r
+          } else if (r.automation_id === 'OKButton') {
+            if (ok) return
+            ok = r
+          } else if (r.automation_id === 'ColumnView') {
+            if (browser) return
+            browser = r
+          } else if (browser && r.parent_index === browser.element_index && r.role === 'AXList') {
+            list = r
+          }
         }
-        const where = one(r => r.automation_id === 'where popup')
-        const ok = one(r => r.automation_id === 'OKButton')
-        const browser = one(r => r.automation_id === 'ColumnView')
         if (where?.role !== 'AXPopUpButton' || where.value !== folder ||
             ok?.role !== 'AXButton' || typeof ok.enabled !== 'boolean' ||
-            browser?.role !== 'AXBrowser') return
-        const list = rows.filter(r => r.parent_index === browser.element_index && r.role === 'AXList').at(-1)
-        if (!list) return
-        const files = rows.filter(r => r.parent_index === list.element_index)
-        const file = one(r => r.parent_index === list.element_index && r.label === name)
+            browser?.role !== 'AXBrowser' || !list) return
+        let first, file, unique = /^[a-z0-9]$/.test(initial)
+        for (const r of rows) {
+          if (r.parent_index !== list.element_index) continue
+          first ??= r
+          if (r.label === name) {
+            if (file) return
+            file = r
+          } else {
+            if (r.selected !== false) return
+            if (lower(r.label).startsWith(initial)) unique = false
+          }
+        }
         if (file?.role !== 'AXTextField' || file.value !== name || file.enabled !== true ||
-            !file.actions?.includes('AXOpen') || typeof file.selected !== 'boolean' ||
-            files.some(r => r !== file && r.selected !== false)) return
-        return {files, file, enabled:ok.enabled, revision:s.ui_tree_revision}
+            !Array.isArray(file.actions) || !file.actions.includes('AXOpen')) return
+        if (file.selected === true) return {status:ok.enabled ? 'ready' : 'reopen'}
+        if (file.selected !== false || ok.enabled) return
+        return {key:unique ? initial : first === file ? 'right' : null, revision:s.ui_tree_revision}
       }
       const before = await inspect()
-      if (!before) return 'unverified'
-      if (before.file.selected) return before.enabled ? 'ready' : 'reopen'
-      if (before.enabled) return 'unverified'
-      const initial = lower(name[0])
-      const unique = /^[a-z0-9]$/.test(initial) &&
-        before.files.every(r => r === before.file || !lower(r.label).startsWith(initial))
-      const key = unique ? initial : before.files[0] === before.file ? 'right' : null
+      if (before?.status) return before.status
+      const key = before?.key
       if (!key) return 'unverified'
       await pressKey(key, null, {ui_tree_revision:before.revision})
-      const after = await inspect()
-      return after?.file.selected && after.enabled ? 'ready' : 'unverified'
+      return (await inspect())?.status ?? 'unverified'
     }
     return {
       selectOpenPanelFile, pid, windowId, name: appName, title, getState, query, pressKey, hotkey: pressKey,
@@ -229,11 +243,13 @@ program => {
     value => { result = { ok: true, value: value ?? null } },
     () => { result = { ok: false } }
   )
-  return reply => {
+  return (reply, degraded) => {
     if (reply !== undefined) {
       const request = pending
       pending = undefined
-      request.resolve(JSON.parse(reply))
+      const data = JSON.parse(reply)
+      if (degraded && data && typeof data === 'object') data.degraded = true
+      request.resolve(data)
       return
     }
     if (concurrent || (pending && result)) throw Error('Await calls one at a time')
@@ -370,6 +386,7 @@ async function run(
     if (budget <= 0 || performance.now() >= deadline) throw new ScriptError(TIME_LIMIT)
     signal.throwIfAborted()
     let reply = 'null'
+    let degraded = false
     if (name === 'sleep') {
       await delay(integer(args.ms, 0, deadline - performance.now()), undefined, { signal })
     } else {
@@ -377,6 +394,7 @@ async function run(
       const result = await call(name, args, signal)
       signal.throwIfAborted()
       if (result.isError) return result
+      degraded = name === 'get_window_state' && result.degraded
       reply = result.structuredJson ?? JSON.stringify(result.text)
       for (const image of result.images) {
         images.push(image)
@@ -388,7 +406,7 @@ async function run(
       throw new ScriptError('Desktop response too large')
     start = performance.now()
     using response = vm.newString(reply)
-    take(vm.callFunction(bridge, vm.undefined, response)).dispose()
+    take(vm.callFunction(bridge, vm.undefined, response, degraded ? vm.true : vm.false)).dispose()
   }
 }
 
