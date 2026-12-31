@@ -2,10 +2,14 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+import ssl
 from contextlib import asynccontextmanager, contextmanager
 from functools import lru_cache
 from typing import AsyncGenerator, Generator, Optional
 
+from pymysql.connections import Connection
+from pymysql.constants import CLIENT, CR
+from pymysql.err import OperationalError
 from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
@@ -92,11 +96,74 @@ def _create_engine(database_url: str, *, replica: bool = False) -> Engine:
 engine = _create_engine(SQLALCHEMY_DATABASE_URL)
 
 
+class _TLSRequiredConnection(Connection):
+    def _request_authentication(self) -> None:
+        # PyMySQL otherwise continues in plaintext if the server omits CLIENT.SSL.
+        if not self.ssl or not self.server_capabilities & CLIENT.SSL:
+            raise OperationalError(CR.CR_SSL_CONNECTION_ERROR, "Replica requires TLS")
+        super()._request_authentication()
+
+
+def _replica_ssl_context(mode: str, options: dict[str, str]) -> ssl.SSLContext:
+    if mode in {"verify_ca", "verify_identity"}:
+        context = ssl.create_default_context(
+            cafile=options.get("ca"), capath=options.get("capath")
+        )
+        context.check_hostname = mode == "verify_identity"
+    elif mode in {"preferred", "required"}:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+    else:
+        raise ValueError("Invalid MySQL replica ssl-mode")
+    if "cert" in options:
+        context.load_cert_chain(
+            options["cert"], options.get("key"), options.get("key_password")
+        )
+    if "cipher" in options:
+        context.set_ciphers(options["cipher"])
+    return context
+
+
 @lru_cache(maxsize=1)
 def _replica_engine(url: str) -> Engine:
     if url.startswith("mysql://"):
         url = "mysql+pymysql://" + url.removeprefix("mysql://")
-    return _create_engine(url, replica=True)
+    parsed = make_url(url)
+    if (
+        parsed.drivername != "mysql+pymysql"
+        or not {"ssl-mode", "sslmode"} & parsed.query.keys()
+    ):
+        return _create_engine(url, replica=True)
+
+    # Translate shared SQLx URL options without forwarding unsupported keys to PyMySQL.
+    allowed = {"mode", "ca", "capath", "cert", "key", "key_password", "cipher"}
+    options: dict[str, str] = {}
+    keys = [key for key in parsed.query if key.startswith("ssl")]
+    for key in keys:
+        name = key.removeprefix("ssl").lstrip("-_")
+        value = parsed.query[key]
+        if name not in allowed or name in options or not isinstance(value, str):
+            raise ValueError("Conflicting or unsupported MySQL replica SSL option")
+        options[name] = value
+    mode = options["mode"].lower().replace("-", "_")
+    context = None if mode == "disabled" else _replica_ssl_context(mode, options)
+    clean_url = parsed.difference_update_query(keys).render_as_string(
+        hide_password=False
+    )
+    replica = _create_engine(clean_url, replica=True)
+
+    @event.listens_for(replica, "do_connect")
+    def connect(_dialect, _record, args, params) -> Optional[Connection]:
+        if context is None:
+            params["ssl_disabled"] = True
+        else:
+            params["ssl"] = context
+            if mode != "preferred":
+                return _TLSRequiredConnection(*args, **params)
+        return None
+
+    return replica
 
 
 @contextmanager

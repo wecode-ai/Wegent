@@ -4,6 +4,7 @@
 
 """Regression tests for subscription_tasks with legacy invalid trigger config."""
 
+import ssl
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -438,6 +439,52 @@ def test_wiki_pages_stop_on_short_page(
     ]
     assert ids == list(range(1, count + 1))
     assert len(statements) == queries
+
+
+@pytest.mark.parametrize(
+    "mode, verify_mode, check_hostname",
+    [
+        ("disabled", None, False),
+        ("preferred", ssl.CERT_NONE, False),
+        ("required", ssl.CERT_NONE, False),
+        ("verify_ca", ssl.CERT_REQUIRED, False),
+        ("verify_identity", ssl.CERT_REQUIRED, True),
+    ],
+)
+def test_wiki_replica_ssl_mode(monkeypatch, mode, verify_mode, check_hostname):
+    from pymysql.connections import Connection
+
+    from app.db.session import _replica_engine
+
+    class BeforeNetwork(Exception):
+        pass
+
+    def inspect_connection(connection, *args, **kwargs):
+        assert connection.db == "wiki"
+        assert connection.port == 3307
+        assert connection.ssl is (verify_mode is not None)
+        if connection.ssl:
+            assert connection.ctx.verify_mode == verify_mode
+            assert connection.ctx.check_hostname is check_hostname
+        if mode in {"required", "verify_ca", "verify_identity"}:
+            from pymysql.err import OperationalError
+
+            connection.server_capabilities = 0
+            with pytest.raises(OperationalError) as failure:
+                connection._request_authentication()
+            assert failure.value.args[0] == 2026
+        raise BeforeNetwork
+
+    monkeypatch.setattr(Connection, "connect", inspect_connection)
+    engine = _replica_engine(
+        f"mysql://reader@localhost:3307/wiki?charset=utf8mb4&ssl-mode={mode}"
+    )
+    try:
+        with pytest.raises(BeforeNetwork):
+            engine.connect()
+    finally:
+        engine.dispose()
+        _replica_engine.cache_clear()
 
 
 def test_wiki_replica_candidates_are_rechecked_together(
