@@ -1,3 +1,4 @@
+import { requestExecutor } from './executor-rpc.mjs'
 import { until } from './plugin-regression-fixture.mjs'
 import { selectDesktopView } from './workbench-navigation.mjs'
 import assert from 'node:assert/strict'
@@ -227,6 +228,18 @@ export async function verifyAssistantComposer(control, chat, timeoutMs) {
   )
 }
 
+async function defaultAssistantModelKey(control, timeoutMs) {
+  const catalog = await requestExecutor(
+    control,
+    'runtime.runner.catalog',
+    { includeCodex: true },
+    timeoutMs
+  )
+  const model = catalog.models.find(row => row.runtime === 'codex' && row.is_default)
+  assert.ok(model, 'The assistant fixture requires a default Codex model on the execution device')
+  return [model.runtime, model.provider, model.model_id]
+}
+
 export async function configureAssistantModel(control, { chat, key, timeoutMs, role = false }) {
   if (chat) {
     await verifyAssistantComposer(control, chat, timeoutMs)
@@ -238,6 +251,15 @@ export async function configureAssistantModel(control, { chat, key, timeoutMs, r
   } else {
     await openStandInSettings(control)
   }
+  await saveAssistantModel(control, {
+    key: key ?? (await defaultAssistantModelKey(control, timeoutMs)),
+    timeoutMs,
+    role,
+  })
+}
+
+/** Save the model alongside any other changes in the open assistant profile. */
+export async function saveAssistantModel(control, { key, timeoutMs, role = false }) {
   const panel = byId(role ? 'stand-in-settings' : 'stand-in-primary-profile')
   await control.command(
     'clickWhenEnabled',

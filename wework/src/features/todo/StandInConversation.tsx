@@ -302,7 +302,8 @@ export function StandInConversation({
       : modelControls.unavailable
         ? {
             unavailableReason: undefined,
-            error: t('standIn.errors.conversation_profile_model_unavailable'),
+            error:
+              modelControls.error ?? t('standIn.errors.conversation_profile_model_unavailable'),
           }
         : {}),
   }

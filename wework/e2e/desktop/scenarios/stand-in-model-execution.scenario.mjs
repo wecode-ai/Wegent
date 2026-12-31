@@ -932,9 +932,14 @@ async function verifyCloudModelRecovery({
     await control.command('waitFor', PANEL, { visible: false })
     await control.command('waitFor', `${submit}:disabled`)
     await control.command('waitFor', CHAT, {
-      text: '助理详情 → 管理助理 → 运行环境',
+      text: '已配置的模型不可用',
     })
-    await openPrimaryExecutionSettings(control)
+    await control.command(
+      'clickWhenEnabled',
+      CHAT + ' [data-testid="stand-in-conversation-configure-model"]'
+    )
+    await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-execution-toggle"]')
+    await control.command('waitFor', PROFILE_MODEL)
     await update(true)
     catalogProxy.rule = entry => {
       const previousFault = previousRule(entry)

@@ -977,6 +977,11 @@ export function createDesktopScenario({
         0,
         'Obsolete routine issue delegation whitelist UI must not render'
       )
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-profile-close"]')
+      await control.command('waitFor', '[data-testid="stand-in-primary-profile"]', {
+        visible: false,
+        timeoutMs: uiTimeoutMs,
+      })
       await until(
         () => rpc('runtime.tasks.running_count', {}),
         value => value.runningCount === 0,

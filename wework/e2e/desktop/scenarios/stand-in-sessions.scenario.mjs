@@ -629,6 +629,7 @@ export function createDesktopScenario({
               prompt: '',
               preferences: '',
               ...settings.primary,
+              model: { runtime: model.runtime, provider: model.provider, model_id: model.model_id },
               enabled: true,
               connections: [],
             },
