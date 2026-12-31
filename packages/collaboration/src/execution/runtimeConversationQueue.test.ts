@@ -82,6 +82,26 @@ describe('shared PC and Web conversation queue', () => {
     expect(queue.take(item.id)?.content).toBe(item.content)
   })
 
+  it('keeps failed drafts editable without sending them when a side chat opens', async () => {
+    const draft = new RuntimeConversationQueue<number>()
+    const { queue, port } = setup()
+    const failed = { ...message('first'), status: 'failed' as const, error: 'Offline' }
+    draft.enqueue(failed)
+    draft.beginPreparation(message('quote'), 'Preparing')({
+      ...message('quote'),
+      status: 'failed',
+      error: 'Unavailable',
+    })
+    draft.enqueue(message('next'))
+    draft.moveDraftsTo(queue)
+    expect(draft.getSnapshot()).toEqual([])
+    await queue.pump(port, false)
+    expect(port.send).toHaveBeenCalledExactlyOnceWith(message('next'))
+    expect(queue.take('first')).toEqual(failed)
+    expect(queue.canDeliver('quote')).toBe(false)
+    expect(queue.take('quote')?.content).toBe('Message quote')
+  })
+
   it.each(['before', 'after'])(
     'drains successive replies when each turn returns to the same idle state (%s send acknowledgement)',
     async acknowledgement => {

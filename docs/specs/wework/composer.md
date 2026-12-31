@@ -106,8 +106,13 @@ sequenceDiagram
         Chat->>Runtime: Send or guide with attachments (peer App HTTP sends require a message label when text is empty)
     end
     Runtime-->>Chat: Report acceptance, queue state or failure
-    opt Rejected assistant reply
-        Chat->>Composer: Restore the submitted quote and reply only if their drafts are unchanged
+    opt Rejected side chat reply
+        alt Draft unchanged
+            Chat->>Composer: Restore submitted text, quote and attachments together
+        else User started another draft
+            Chat->>Chat: Keep the failed reply editable without automatically sending it
+            Note over Chat: Carry failed drafts into the chat when a later submission opens it
+        end
     end
 ```
 

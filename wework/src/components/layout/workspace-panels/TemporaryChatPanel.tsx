@@ -1160,9 +1160,8 @@ export function TemporaryChatPanel({
         input,
         busy,
         conversationQueue,
-        sideChatProjectChat,
+        attachmentSelection,
         queuePort,
-        captureAttachmentsForScope: attachmentSelection.captureAttachmentsForScope,
         instanceId,
         selectedModelFields,
         temporaryExecutionModel:
@@ -1215,8 +1214,9 @@ export function TemporaryChatPanel({
     quoteDraft?.replace(quote?.source)
     setInput(message.imageMarkupDraftText ?? quote?.reply ?? content)
     setReplaceDraftKey(current => current + 1)
-    sideChatProjectChat.resetAttachments()
-    message.attachments?.forEach(sideChatProjectChat.addExistingAttachment)
+    attachmentSelection.resetAttachments()
+    if (message.attachments)
+      attachmentSelection.mergeAttachmentsForScope(instanceId, message.attachments)
   }
 
   const guideQueuedMessage = (id: string) => {

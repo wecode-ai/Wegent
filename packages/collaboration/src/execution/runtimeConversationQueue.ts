@@ -56,6 +56,7 @@ export class RuntimeConversationQueue<Lifecycle = unknown> {
   }
   private put(message: RuntimePaneQueuedMessage) {
     const { id, status } = message
+    if (status === 'sending' || this.incomplete.has(message)) this.draftsOnly = false
     this.messages.set(id, message)
     if (status === 'failed') this.waiting.delete(id)
     else this.waiting.add(id)
@@ -67,8 +68,10 @@ export class RuntimeConversationQueue<Lifecycle = unknown> {
     blockedLifecycle?: { value: Lifecycle },
   ) {
     if (this.messages.has(message.id)) return;
-    if (message.status !== "queued" || blockedLifecycle) this.draftsOnly = false;
-    if (blockedLifecycle) this.blocked.set(message.id, blockedLifecycle.value);
+    if (blockedLifecycle) {
+      this.draftsOnly = false
+      this.blocked.set(message.id, blockedLifecycle.value)
+    }
     this.put(message)
     this.changed();
   }
@@ -91,7 +94,8 @@ export class RuntimeConversationQueue<Lifecycle = unknown> {
     const message = this.messages.get(id)
     return !!message && !this.incomplete.has(message)
   }
-  moveQueuedTo(target: RuntimeConversationQueue<Lifecycle>) {
+  // Bind unsent drafts to the opened chat. Failed drafts stay editable and out of the pump.
+  moveDraftsTo(target: RuntimeConversationQueue<Lifecycle>) {
     if (this === target || !this.messages.size) return;
     if (this.draftsOnly && !target.messages.size) {
       target.messages = this.messages;
@@ -103,12 +107,13 @@ export class RuntimeConversationQueue<Lifecycle = unknown> {
       let moved = false;
       let added = false;
       for (const [id, message] of this.messages) {
-        if (message.status !== "queued") continue;
+        if (message.status === 'sending') continue
         this.messages.delete(id);
         this.waiting.delete(id)
         this.blocked.delete(id);
         moved = true;
         if (target.messages.has(id)) continue;
+        if (this.incomplete.has(message)) target.incomplete.add(message)
         target.put(message)
         added = true;
       }
