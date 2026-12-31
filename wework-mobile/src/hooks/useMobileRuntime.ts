@@ -1332,10 +1332,14 @@ export function useMobileRuntime(
     () => (turn && currentAddress ? predictions(currentAddress, turn) : null),
     [turn, currentAddress, predictions]
   )
-  const listSnapshotReady = allDevicesSelected
-    ? onlineDevices.length > 0 &&
-      onlineDevices.every(device => Boolean(workByDeviceRef.current[device.device_id]))
-    : Boolean(selectedDeviceId && workByDeviceRef.current[selectedDeviceId])
+  const workByDevice = workByDeviceRef.current
+  const listSnapshotReady = useMemo(() => {
+    if (!allDevicesSelected) return Boolean(selectedDeviceId && workByDevice[selectedDeviceId])
+    return (
+      onlineDevices.length > 0 &&
+      onlineDevices.every(device => Boolean(workByDevice[device.device_id]))
+    )
+  }, [allDevicesSelected, selectedDeviceId, onlineDevices, workByDevice])
   useListDiagnostics({
     cacheReady: hydratedCache === cache,
     phoneState: local?.status.state ?? 'unavailable',

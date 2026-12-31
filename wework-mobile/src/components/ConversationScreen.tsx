@@ -4,7 +4,7 @@ import { useKeyboardChatComposerInset } from '@legendapp/list/keyboard'
 import type { LegendListRef } from '@legendapp/list/react-native'
 import { useFocusEffect, useIsFocused, useNavigation } from '@react-navigation/native'
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
-import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import {
   BackHandler,
   Keyboard,
@@ -19,7 +19,11 @@ import { KeyboardGestureArea, KeyboardStickyView } from 'react-native-keyboard-c
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import { reduceModelControlLayer } from '@/domain/modelControlPresentation'
-import { mobileConfigurationDevice, mobileCreatableDevices } from '@/domain/deviceOrdering'
+import {
+  mobileConfigurationDevice,
+  mobileCreatableDevices,
+  runtimeDeviceIndex,
+} from '@/domain/deviceOrdering'
 import {
   mobileCommandApproval,
   modelLabel,
@@ -220,11 +224,13 @@ export function ConversationScreen(props: ConversationScreenProps) {
   const [bottomControlHeight, setBottomControlHeight] = useState(0)
   const [headerHeight, setHeaderHeight] = useState(CONVERSATION_HEADER_HEIGHT)
 
-  const onlineDevices = mobileCreatableDevices(props.devices)
-  const configurationDevice =
-    mobileConfigurationDevice(onlineDevices, branchDeviceId, props.selectedDeviceId) ?? null
+  const onlineDevices = useMemo(() => mobileCreatableDevices(props.devices), [props.devices])
+  const configurationDevice = useMemo(
+    () => mobileConfigurationDevice(onlineDevices, branchDeviceId, props.selectedDeviceId) ?? null,
+    [onlineDevices, branchDeviceId, props.selectedDeviceId]
+  )
   const permissionDevice = props.currentAddress
-    ? props.devices.find(device => device.device_id === props.currentAddress?.deviceId)
+    ? runtimeDeviceIndex(props.devices).byId.get(props.currentAddress.deviceId)
     : configurationDevice
   const canEditPermissions = Boolean(permissionDevice && permissionDevice.status !== 'offline')
   const permissionDeviceId =
