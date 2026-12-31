@@ -31,7 +31,7 @@ pub(super) async fn run_command_output(
     timeout_seconds: u64,
     environment: &dyn ChildEnvironment,
 ) -> CommandOutcome {
-    let mut command = command_from_spec(&spec, environment);
+    let (mut command, _) = command_from_spec(&spec, environment);
     hide_windows_console(&mut command);
     if let Some(cwd) = spec.current_dir() {
         if let Err(error) = fs::create_dir_all(cwd) {
@@ -96,7 +96,7 @@ where
     } else {
         None
     };
-    let mut command = command_from_spec(&spec, environment);
+    let (mut command, report_account_usage) = command_from_spec(&spec, environment);
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -144,7 +144,7 @@ where
             StreamingOutputOptions {
                 debug_stdout_path,
                 output_text,
-                report_account_usage: uses_local_account(&spec),
+                report_account_usage,
             },
             (session, approval),
         ),
@@ -168,21 +168,26 @@ where
     outcome
 }
 
-pub(super) fn command_from_spec(spec: &CommandSpec, environment: &dyn ChildEnvironment) -> Command {
+pub(super) fn command_from_spec(
+    spec: &CommandSpec,
+    environment: &dyn ChildEnvironment,
+) -> (Command, bool) {
     let extra_env = spec
         .envs()
         .iter()
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect::<Vec<_>>();
+    let child_env = environment.environment(&extra_env);
+    let report_account_usage = uses_local_account(spec, &child_env);
     let (program, prefix_args) = spawn_program_parts(spec.program());
     let mut command = Command::new(program);
     command
         .args(prefix_args)
         .args(spec.args())
         .env_clear()
-        .envs(environment.environment(&extra_env))
+        .envs(child_env)
         .kill_on_drop(true);
-    command
+    (command, report_account_usage)
 }
 
 #[derive(Default)]
@@ -192,10 +197,10 @@ pub(super) struct StreamingOutputOptions {
     pub(super) report_account_usage: bool,
 }
 
-fn uses_local_account(spec: &CommandSpec) -> bool {
-    let env = spec.envs();
-    env.get("CLAUDE_CONFIG_DIR").is_some_and(|home| {
-        std::path::Path::new(home) == crate::claude_code::default_claude_config_dir()
+fn uses_local_account(spec: &CommandSpec, child_env: &HashMap<String, String>) -> bool {
+    spec.envs().get("CLAUDE_CONFIG_DIR").is_some_and(|home| {
+        child_env.get("CLAUDE_CONFIG_DIR") == Some(home)
+            && Path::new(home) == crate::claude_code::default_claude_config_dir()
     }) && ![
         "ANTHROPIC_BASE_URL",
         "ANTHROPIC_API_KEY",
@@ -203,7 +208,7 @@ fn uses_local_account(spec: &CommandSpec) -> bool {
         "CLAUDE_CODE_OAUTH_TOKEN",
     ]
     .iter()
-    .any(|key| env.contains_key(*key))
+    .any(|key| child_env.contains_key(*key) || spec.envs().contains_key(*key))
 }
 
 struct OutputTextLease {

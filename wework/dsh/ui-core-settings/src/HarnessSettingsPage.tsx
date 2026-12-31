@@ -1,4 +1,4 @@
-import { findHarnessLaunchPolicy } from '@/providers'
+import { findHarnessLaunchPolicy, supportsRuntimeCapability } from '@/providers'
 import { useAppPreferencesState } from '@/features/app-preferences/useAppPreferencesState'
 import { useTranslation } from '@/hooks/useTranslation'
 import {
@@ -176,10 +176,12 @@ export function HarnessSettingsPage() {
                 <div className="flex min-h-14 shrink-0 items-center px-4">
                   <SettingsSwitch
                     data-testid={`harness-enabled-${id}`}
-                    aria-label={t('workbench.harness_enabled_tool', {
-                      name: label,
-                      defaultValue: `启用 ${label}`,
-                    })}
+                    aria-label={t(
+                      supportsRuntimeCapability(id, 'supportsNativeCliFallback')
+                        ? 'workbench.harness_enabled_tool_with_chat'
+                        : 'workbench.harness_enabled_tool',
+                      { name: label }
+                    )}
                     checked={draft.preference.enabled}
                     onCheckedChange={enabled =>
                       updateDraft(id, current => ({

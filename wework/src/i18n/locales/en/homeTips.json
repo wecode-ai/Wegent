@@ -1440,7 +1440,7 @@
     {
       "id": "connectLocalTool",
       "module": "composer",
-      "text": "In a local task, click Add execution tool in the model picker to connect an installed tool such as Kimi Code. Once connected, you can select a model and keep your draft."
+      "text": "In a local task’s model picker, click Add execution tool or, if the list is empty, Add your first execution tool. Connect an installed tool such as Kimi Code to select a model and keep your draft."
     },
     {
       "id": "workspaceCodingChat",

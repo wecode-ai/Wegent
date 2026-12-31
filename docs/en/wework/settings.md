@@ -387,7 +387,7 @@ Under **Settings → Coding → Coding tools → Previous terminal sessions**, e
 
 - **Executable** uses automatic detection by default. Select **Choose…** to specify a local executable or **Restore automatic detection** to clear that path.
 - Enter one argument per line under **Default arguments** and one `NAME=VALUE` pair per line under **Environment**. These settings apply only when resuming previous terminal sessions.
-- Claude Code chats using local configuration also use its executable path and **Permission mode**. Choose **Bypass confirmations (dangerous)** only in a controlled environment where you understand the risks.
+- The Claude Code switch also makes its local configuration available in the model picker. Chats using that configuration use the executable path and **Permission mode** set here. Choose **Bypass confirmations (dangerous)** only in a controlled environment where you understand the risks.
 
 When a previous session uses a selected Wework model, the executor forwards requests through a local model proxy. The tool receives a local model alias and placeholder credentials. Provider credentials, cloud sign-in details, and proxy configuration stay in the executor. The proxy route closes when the tool exits. Abandoned routes expire after an idle timeout.
 

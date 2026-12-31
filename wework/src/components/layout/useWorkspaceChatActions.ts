@@ -6,13 +6,13 @@ import type { WorkspaceAddMenuItem } from './workspace-panels/WorkspaceAddMenu'
 
 export function useWorkspaceChatActions({
   paneContext: { startNewChat, paneId, currentRuntimeTask, ownsConversation, t },
-  workspaceTargets: { chatDeviceId, chatWorkspacePath },
+  workspaceTargets: { chatWorkspace },
   paneLayout: { effectiveRightPanelView },
   panelActions: { toggleRightPanel },
 }: ReturnType<typeof useDesktopWorkbenchPaneModel>) {
   const split = useContext(PaneSplitActionsContext)
   const actions = (side: 'right' | 'bottom'): WorkspaceAddMenuItem[] => {
-    if (!ownsConversation || !chatDeviceId || !chatWorkspacePath) return []
+    if (!ownsConversation || !chatWorkspace) return []
     return [
       {
         id: 'coding-session',
@@ -25,7 +25,7 @@ export function useWorkspaceChatActions({
             if (effectiveRightPanelView === 'launcher') toggleRightPanel()
             if (currentRuntimeTask) split?.onSplit(paneId, 'right')
           }
-          startNewChat({ workspace: { deviceId: chatDeviceId, path: chatWorkspacePath } })
+          startNewChat({ workspace: chatWorkspace })
         },
       },
     ]

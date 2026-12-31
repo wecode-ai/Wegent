@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { subscribeDshExecutorEvents } from '@/api/dsh/executorTransport'
+import { observeLocalQuotaCapability } from '@/api/local/localQuotaAvailability'
 import { requestLocalExecutor } from '@/desktop/localExecutor'
 import { claudeUsageService } from '@/providers/claudecode/usage'
 import { createReportedQuota } from './reportedQuota'
@@ -15,8 +16,29 @@ function emit(event: string, runtime = 'claude_code') {
 }
 
 afterEach(() => {
+  observeLocalQuotaCapability('claude_code')(null)
   vi.clearAllMocks()
   vi.useRealTimers()
+})
+
+it('restores a retained report once even if catalog availability changes after a turn', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(1000)
+  const read = vi.mocked(requestLocalExecutor).mockResolvedValue({
+    '5h': { remainingFraction: 0.25, resetsAt: 10 },
+  })
+  const publish = () => observeLocalQuotaCapability('claude_code')({ available: true, scope: null })
+  publish()
+  const quota = createReportedQuota('claude_code', 'account', claudeUsageService)
+  const release = quota.observe(vi.fn(), false)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(quota.getSnapshot().data?.windows[0]?.percent).toBe(25)
+  observeLocalQuotaCapability('claude_code')(null)
+  emit('response.completed')
+  await vi.advanceTimersByTimeAsync(0)
+  publish()
+  expect(read).toHaveBeenCalledTimes(2)
+  release()
 })
 
 it('expires each reported window after reattaching without polling or reading per delta', async () => {
@@ -42,6 +64,28 @@ it('expires each reported window after reattaching without polling or reading pe
   expect(quota.getSnapshot().data?.status).toBe('none')
   expect(read).toHaveBeenCalledTimes(2)
   detach()
+})
+
+it('expires retained windows while a refresh is pending and accepts its new report', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(1000)
+  const refresh = Promise.withResolvers<unknown>()
+  const read = vi
+    .mocked(requestLocalExecutor)
+    .mockResolvedValueOnce({ '5h': { remainingFraction: 0.75, resetsAt: 2 } })
+    .mockReturnValueOnce(refresh.promise)
+  const quota = createReportedQuota('claude_code', 'account', claudeUsageService)
+  const release = quota.observe(vi.fn(), true)
+  await vi.advanceTimersByTimeAsync(500)
+  emit('response.completed')
+  expect(quota.getSnapshot().data?.windows[0]?.percent).toBe(75)
+  await vi.advanceTimersByTimeAsync(500)
+  expect(quota.getSnapshot()).toMatchObject({ status: 'loading', data: { status: 'none' } })
+  refresh.resolve({ '5h': { remainingFraction: 0.5, resetsAt: 4 } })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(quota.getSnapshot().data?.windows[0]?.percent).toBe(50)
+  expect(read).toHaveBeenCalledTimes(2)
+  release()
 })
 
 it('discards a pending account report when the local executor changes', async () => {

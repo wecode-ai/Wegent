@@ -67,7 +67,7 @@ fn connection_candidates(preset: Option<&'static AcpPreset>) -> Result<Vec<Value
         return Ok(Vec::new());
     };
     if !provider.matches_identity(preset.id) {
-        return Err(invalid_provider("Invalid ACP provider identity"));
+        return Ok(vec![invalid_descriptor(preset.id)]);
     }
     let Some(summary) = inventory::lookup(&tx, preset.id)? else {
         return Ok(Vec::new());
@@ -77,6 +77,23 @@ fn connection_candidates(preset: Option<&'static AcpPreset>) -> Result<Vec<Value
         false,
         &mut Installations::default(),
     )])
+}
+
+// The row ID is the only trusted identity for a damaged connection. Both
+// pickers can offer to reconnect it without exposing the saved command.
+fn invalid_descriptor(id: &str) -> Value {
+    let (kind, label, error) = match id {
+        ANTIGRAVITY_ID => (ANTIGRAVITY_ID, "Antigravity", "invalid_provider_snapshot"),
+        app_key::ID => (app_key::ID, app_key::LABEL, "invalid_billing"),
+        _ => {
+            let (kind, label) = AcpPreset::by_id(id)
+                .map(|preset| (preset.kind, preset.label))
+                .unwrap_or(("acp", id));
+            (kind, label, "invalid_provider_snapshot")
+        }
+    };
+    json!({"id":id,"kind":kind,"label":label,"runtime":"acp",
+        "available":false,"error":error,"capabilities":null})
 }
 
 // A single catalog read can include multiple accounts for one command.
@@ -193,21 +210,7 @@ pub(in crate::runtime_work::handler) fn read_catalog(
         Ok(())
     })?;
     for id in invalid {
-        let (kind, label, error) = match id.as_str() {
-            ANTIGRAVITY_ID => (ANTIGRAVITY_ID, "Antigravity", "invalid_provider_snapshot"),
-            app_key::ID => (app_key::ID, app_key::LABEL, "invalid_billing"),
-            _ => {
-                let (kind, label) = AcpPreset::by_id(&id)
-                    .map(|preset| (preset.kind, preset.label))
-                    .unwrap_or(("acp", id.as_str()));
-                (kind, label, "invalid_provider_snapshot")
-            }
-        };
-        add_descriptor(
-            &id,
-            json!({"id":id,"kind":kind,"label":label,"runtime":"acp",
-            "available":false,"error":error,"capabilities":null}),
-        );
+        add_descriptor(&id, invalid_descriptor(&id));
     }
     fill_missing(&mut descriptors, &mut installations);
     if include_config && cfg!(target_os = "macos") {
@@ -241,6 +244,37 @@ pub(super) fn unconfigured_provider(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn damaged_preset_can_be_reconnected_but_not_launched() {
+        crate::test_env::run_with_executor_home(async {
+            let provider = AcpProvider::opencode();
+            persist_provider(&provider, &Discovery::available_for_test(), None).unwrap();
+            let mut damaged = provider.clone();
+            damaged.id = "acp-other".into();
+            damaged.executable = "other-command".into();
+            provider_db()
+                .unwrap()
+                .execute(
+                    "UPDATE providers SET config=?1 WHERE id=?2",
+                    params![serde_json::to_string(&damaged).unwrap(), provider.id],
+                )
+                .unwrap();
+            let handler = RuntimeWorkRpcHandler::new("device", "unused");
+            assert!(handler
+                .resolve_acp_provider_with_generation(&provider.id, None)
+                .is_err());
+            let result = handler
+                .list_acp_providers(json!({"connectKind":provider.kind}))
+                .await
+                .unwrap();
+            let candidate = &result["provider_instances"][0];
+            assert_eq!(candidate["id"], provider.id);
+            assert_eq!(candidate["kind"], provider.kind);
+            assert_eq!(candidate["available"], false);
+            assert!(candidate.get("executable").is_none());
+        });
+    }
 
     #[test]
     fn installed_presets_have_reserved_identities_and_fixed_commands() {

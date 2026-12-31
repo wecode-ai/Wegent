@@ -105,33 +105,49 @@ fn runtime_rpc_dispatch_retains_control_creation_routes() {
     });
 }
 
-#[tokio::test]
-async fn claude_usage_requires_local_app_scope_and_current_connection() {
-    let (handler, _root) = isolated_runtime_work_handler("desktop-usage-scope");
-    let request = json!({"method":"runtime.claude.rate_limits.read"});
-    let now = chrono::Utc::now().timestamp();
-    handler.claude_usage.begin(1, None);
-    handler.claude_usage.observe(
-        1,
-        &json!({
-            "rateLimitType":"five_hour", "utilization":0.75, "resetsAt":now + 300
-        }),
-    );
-    assert_eq!(
-        handler
-            .handle_runtime_rpc(request.clone())
-            .await
-            .unwrap_err()
-            .code,
-        "permission_denied"
-    );
-    let read = || handler.handle_app_runtime_rpc(request.clone(), LocalEndpointRole::Client);
-    assert_eq!(read().await.unwrap()["5h"]["remainingFraction"], 0.25);
-    *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
-        authenticated_user_id: Some(7),
-        ..Default::default()
+#[test]
+fn claude_usage_requires_local_app_scope_and_current_connection() {
+    crate::test_env::run_with_executor_home(async {
+        let (handler, _root) = isolated_runtime_work_handler("desktop-usage-scope");
+        let request = json!({"method":"runtime.claude.rate_limits.read"});
+        let now = chrono::Utc::now().timestamp();
+        handler.claude_usage.begin(1, None);
+        handler.claude_usage.observe(
+            1,
+            &json!({
+                "rateLimitType":"five_hour", "utilization":0.75, "resetsAt":now + 300
+            }),
+        );
+        assert_eq!(
+            handler
+                .handle_runtime_rpc(request.clone())
+                .await
+                .unwrap_err()
+                .code,
+            "permission_denied"
+        );
+        let read = || handler.handle_app_runtime_rpc(request.clone(), LocalEndpointRole::Client);
+        assert_eq!(read().await.unwrap()["5h"]["remainingFraction"], 0.25);
+        let catalog = json!({"method":"runtime.runner.catalog","payload":{"inventoryOnly":true}});
+        let hint = |catalog: Value| {
+            catalog["provider_instances"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["id"] == "claude_code")
+                .unwrap()["quota_available"]
+                .clone()
+        };
+        let local = || handler.handle_app_runtime_rpc(catalog.clone(), LocalEndpointRole::Client);
+        assert_eq!(hint(local().await.unwrap()), true);
+        assert!(hint(handler.handle_runtime_rpc(catalog.clone()).await.unwrap()).is_null());
+        *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+            authenticated_user_id: Some(7),
+            ..Default::default()
+        });
+        assert!(read().await.unwrap().is_null());
+        assert_eq!(hint(local().await.unwrap()), false);
     });
-    assert!(read().await.unwrap().is_null());
 }
 
 #[tokio::test]

@@ -1006,9 +1006,14 @@ impl RuntimeWorkRpcHandler {
             } else {
                 RpcControl::Unscoped
             };
-            let result = self
+            let mut result = self
                 .dispatch_with_personal_control(&method, payload, control, submitted_send)
                 .await;
+            if app_role.is_some() && method == "runtime.runner.catalog" {
+                if let Ok(catalog) = &mut result {
+                    self.mark_reported_quota(catalog);
+                }
+            }
             super::submitted_model::retain_accepted_binding(pending_binding, &result);
             result
         })

@@ -3,6 +3,7 @@ import {
   type RunnerSelectionRequest,
 } from '@wegent/collaboration/runner-selection'
 import { createAssignmentRouting } from './assignmentRouting'
+import { localQuotaAvailability } from './localQuotaAvailability'
 import { createDefaultLocalModelCatalogEntry } from '@/features/model-settings/localModelCatalog'
 import {
   clearLocalModelConfigs,
@@ -287,8 +288,12 @@ describe('local transcript startup ordering', () => {
   test('uses real runner inventory and preserves authoritative live runtime changes', async () => {
     const request = vi
       .fn()
-      .mockResolvedValueOnce({ models: [], runtimes: ['acp'] })
-      .mockResolvedValueOnce({ models: [], runtimes: [] })
+      .mockResolvedValueOnce({
+        models: [],
+        runtimes: ['acp'],
+        provider_instances: [{ id: 'claude_code', quota_available: true }],
+      })
+      .mockResolvedValueOnce({ models: [], runtimes: [], provider_instances: [] })
       .mockResolvedValueOnce({ runtimes: ['acp'] })
       .mockResolvedValueOnce({ runtimes: [] })
     const services = createLocalAppServices({
@@ -300,11 +305,13 @@ describe('local transcript startup ordering', () => {
     const agents = services.localProjectChatAgentApi!
     const [environment] = await agents.listEnvironments()
     expect(environment).toMatchObject({ id: status.deviceId, models: [], runtimes: ['acp'] })
+    expect(localQuotaAvailability.getSnapshot().claude_code?.available).toBe(true)
     await expect(agents.listNativeModels(environment)).resolves.toEqual({
       models: [],
       runtimes: [],
       catalog_error: null,
     })
+    expect(localQuotaAvailability.getSnapshot().claude_code).toBeNull()
     await expect(agents.listAvailableRuntimes()).resolves.toEqual(['acp'])
     await expect(agents.listAvailableRuntimes()).resolves.toEqual([])
     expect(request.mock.calls).toEqual([

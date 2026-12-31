@@ -169,7 +169,7 @@ else
         case "$line" in *'"configId":"choice"'*'"value":"b"'*) ;; *) exit 13 ;; esac
     else
         echo '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s"}}'
-        read_request x.ai/models/list
+        read_request _x.ai/models/list
         echo '{"jsonrpc":"2.0","id":2,"result":{"result":{"currentModelId":"a","availableModels":[{"modelId":"b","name":"B"}]}}}'
         read_request session/set_model
         case "$line" in *'"modelId":"b"'*) ;; *) exit 14 ;; esac
@@ -184,8 +184,8 @@ fi
     for (scenario, method) in [
         ("config", "cursor/list_available_models"),
         ("turn", "cursor/list_available_models"),
-        ("resume", "x.ai/models/list"),
-        ("legacy", "x.ai/models/list"),
+        ("resume", "_x.ai/models/list"),
+        ("legacy", "_x.ai/models/list"),
     ] {
         let mut launch = Launch::stdio(
             "/bin/sh".into(),

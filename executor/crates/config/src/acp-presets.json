@@ -55,6 +55,6 @@
     "command": "grok",
     "args": ["agent", "stdio"],
     "home_dirs": [".grok/bin"],
-    "model_list_method": "x.ai/models/list"
+    "model_list_method": "_x.ai/models/list"
   }
 ]

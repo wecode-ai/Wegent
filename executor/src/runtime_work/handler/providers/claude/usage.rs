@@ -22,16 +22,22 @@ struct Window {
 }
 
 impl Window {
-    fn parse(info: &Value, period: &str) -> Option<Self> {
-        let data = info["unifiedWindows"]
+    fn update(window: &mut Option<Self>, info: &Value, period: &str) {
+        let Some(data) = info["unifiedWindows"]
             .get(period)
-            .or_else(|| (info["rateLimitType"] == period).then_some(info))?;
-        let utilization = data["utilization"].as_f64()?;
-        let resets_at = data["resetsAt"].as_i64()?;
-        (0.0..=1.0).contains(&utilization).then_some(Self {
-            utilization,
-            resets_at,
-        })
+            .or_else(|| (info["rateLimitType"] == period).then_some(info))
+        else {
+            return;
+        };
+        // A status-only frame says nothing about the remaining quota.
+        if let (Some(utilization), Some(resets_at)) =
+            (data["utilization"].as_f64(), data["resetsAt"].as_i64())
+        {
+            *window = (0.0..=1.0).contains(&utilization).then_some(Self {
+                utilization,
+                resets_at,
+            });
+        }
     }
 
     fn display(self, now: i64, period_seconds: i64) -> Option<Value> {
@@ -61,8 +67,8 @@ impl ReportedQuota {
     pub(super) fn observe(&self, execution_id: u64, info: &Value) {
         let Ok(mut slot) = self.0.lock() else { return };
         if let Some(report) = slot.as_mut().filter(|r| r.execution_id == execution_id) {
-            report.five_hour = Window::parse(info, "five_hour");
-            report.seven_day = Window::parse(info, "seven_day");
+            Window::update(&mut report.five_hour, info, "five_hour");
+            Window::update(&mut report.seven_day, info, "seven_day");
         }
     }
 
@@ -81,6 +87,27 @@ impl ReportedQuota {
 }
 
 impl RuntimeWorkRpcHandler {
+    // Only the local app needs a hint to restore the status bar after a reload.
+    // Keep the readings themselves out of the catalog and conversation events.
+    pub(super) fn mark_reported_quota(&self, catalog: &mut Value) {
+        let Some(instances) = catalog
+            .get_mut("provider_instances")
+            .and_then(Value::as_array_mut)
+        else {
+            return;
+        };
+        let Some(provider) = instances
+            .iter_mut()
+            .find(|entry| entry["id"] == "claude_code")
+        else {
+            return;
+        };
+        let available = self
+            .read_claude_rate_limits()
+            .is_ok_and(|limits| !limits["5h"].is_null() || !limits["7d"].is_null());
+        provider["quota_available"] = Value::Bool(available);
+    }
+
     pub(super) fn read_claude_rate_limits(&self) -> Result<Value, AppIpcError> {
         let owner = self
             .backend_connection_snapshot()?
@@ -134,8 +161,16 @@ mod tests {
         assert!(quota.read(owner, 1400)["7d"].is_null());
         quota.observe(
             2,
+            &json!({"rateLimitType":"seven_day","utilization":0.25,"resetsAt":2600}),
+        );
+        quota.observe(2, &json!({"rateLimitType":"five_hour","status":"allowed"}));
+        assert_eq!(quota.read(owner, 1400)["5h"]["remainingFraction"], 0.5);
+        assert_eq!(quota.read(owner, 1400)["7d"]["remainingFraction"], 0.75);
+        quota.observe(
+            2,
             &json!({"rateLimitType":"five_hour","utilization":12,"resetsAt":1500}),
         );
         assert!(quota.read(owner, 1400)["5h"].is_null());
+        assert_eq!(quota.read(owner, 1400)["7d"]["remainingFraction"], 0.75);
     }
 }

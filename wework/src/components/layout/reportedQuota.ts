@@ -1,5 +1,6 @@
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import { subscribeDshExecutorEvents } from '@/api/dsh/executorTransport'
+import { localQuotaAvailability } from '@/api/local/localQuotaAvailability'
 import type { RuntimeProviderId, RuntimeProviderUsageService } from '@/providers'
 
 // A turn-reported limit needs no discovery request. The only data source is the
@@ -12,6 +13,7 @@ export function createReportedQuota(
   const resource = createAsyncResource(scope, () => service.getUsageDisplay({ readOnly: true }), {
     refreshOnSubscribe: true,
   })
+  let snapshot = resource.getSnapshot()
   const observe = (listener: () => void, inspect: boolean) => {
     let release: (() => void) | undefined
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -23,28 +25,27 @@ export function createReportedQuota(
     }
     function update() {
       clearTimeout(timer)
-      listener()
-      const { data, status } = resource.getSnapshot()
-      if (status === 'loading') return
-      if (pending) {
+      snapshot = resource.getSnapshot()
+      const { data, status } = snapshot
+      if (pending && status !== 'loading') {
         pending = false
         refresh()
         return
       }
-      if (!data) return
-      const reset = Math.min(...data.windows.map(window => window.resetsAt ?? Infinity))
-      if (!Number.isFinite(reset)) return
-      timer = setTimeout(
-        () => {
-          const windows = data.windows.filter(
-            window => (window.resetsAt ?? Infinity) * 1000 > Date.now()
-          )
-          resource.update(() =>
-            windows.length ? { ...data, windows } : service.getEmptyUsageDisplay()
-          )
-        },
-        Math.max(0, reset * 1000 - Date.now())
-      )
+      // Expiry changes the visible snapshot only. Updating the resource would cancel a refresh.
+      if (data?.windows.length) {
+        const now = Date.now()
+        const windows = data.windows.filter(window => (window.resetsAt ?? Infinity) * 1000 > now)
+        if (windows.length !== data.windows.length) {
+          snapshot = {
+            ...snapshot,
+            data: windows.length ? { ...data, windows } : service.getEmptyUsageDisplay(),
+          }
+        }
+        const reset = Math.min(...windows.map(window => window.resetsAt ?? Infinity))
+        if (Number.isFinite(reset)) timer = setTimeout(update, reset * 1000 - now)
+      }
+      listener()
     }
     const stop = subscribeDshExecutorEvents(({ event, payload }) => {
       if (event === 'executor.runtime_replaced') {
@@ -60,12 +61,20 @@ export function createReportedQuota(
       )
         refresh()
     })
+    // A retained report can predate this renderer. After the first read, only
+    // turn events and explicit refreshes need to reload it.
+    const restore = () => {
+      if (!release && localQuotaAvailability.getSnapshot()[runtime]?.available) refresh()
+    }
+    const stopCatalog = localQuotaAvailability.subscribe(restore)
     if (inspect || resource.getSnapshot().settled) refresh()
+    else restore()
     return () => {
+      stopCatalog()
       stop()
       release?.()
       clearTimeout(timer)
     }
   }
-  return { ...resource, observe }
+  return { ...resource, observe, getSnapshot: () => snapshot }
 }

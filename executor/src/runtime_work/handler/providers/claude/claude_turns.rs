@@ -316,6 +316,7 @@ impl EventSink for ShellRuntimeEventSink {
         if !active.get(&self.local_task_id).is_some_and(|control| {
             control.execution_id == self.execution_id
                 && (!control.stop_requested
+                    || event.event_type == "thread/tokenUsage/updated"
                     || (event.event_type == "response.incomplete"
                         && event.data["response"]["status"] == "cancelled"))
         }) {

@@ -1,4 +1,6 @@
 import { useMemo } from 'react'
+import { getKnownLocalExecutorDeviceId } from '@/desktop/localExecutor'
+import { findWorkbenchDevice } from '@/lib/workbench-device'
 import { resolveProjectRuntimeWorkspaceTargets } from '@/lib/workspace-target'
 import { isRemoteTaskDevice } from '@/lib/device-capabilities'
 import type { WorkspaceFileOpenRequest, WorkspaceTarget } from '@/types/workspace-files'
@@ -154,28 +156,30 @@ export function useDesktopPaneWorkspaceTargets({
           isDirectory: selectedWorkspaceFile.isDirectory,
         }
       : null
-  const devWorkspacePath = getWeworkDevInstanceInfo()?.worktree?.trim() ?? ''
-  const targetDevice = composerWorkspaceTarget?.deviceId
-    ? devices.find(device => device.device_id === composerWorkspaceTarget.deviceId)
-    : undefined
-  const workspaceUsesRemoteDevice = Boolean(targetDevice && isRemoteTaskDevice(targetDevice))
-  const workspaceUsesRemoteSource = composerWorkspaceTarget?.workspaceSource === 'remote'
-  const workspacePath = composerWorkspaceTarget?.path?.trim() || devWorkspacePath
-  const preferLocalWorkspaceTerminal =
-    Boolean(workspacePath) && !workspaceUsesRemoteDevice && !workspaceUsesRemoteSource
-  const workspacePanelTarget = useMemo<WorkspaceTarget | null>(() => {
-    if (!activeLocalHarnessSession) return effectiveWorkspaceTarget
+  const localDeviceId = activeLocalHarnessSession && getKnownLocalExecutorDeviceId()
+  const localSessionTarget = useMemo<WorkspaceTarget | null>(() => {
+    if (!activeLocalHarnessSession) return null
 
     return {
-      deviceId: effectiveWorkspaceTarget?.deviceId ?? composerWorkspaceTarget?.deviceId ?? 'local',
+      // A saved local terminal can reopen before its executor identity is known.
+      deviceId: localDeviceId ?? '',
       path: activeLocalHarnessSession.cwd,
       source: 'project',
       workspaceSource: 'local',
     }
-  }, [activeLocalHarnessSession, composerWorkspaceTarget?.deviceId, effectiveWorkspaceTarget])
-  const workspacePanelPrefersLocalTerminal = activeLocalHarnessSession
-    ? true
-    : preferLocalWorkspaceTerminal
+  }, [activeLocalHarnessSession, localDeviceId])
+  const workspacePanelTarget = localSessionTarget ?? effectiveWorkspaceTarget
+  const chatTarget = localSessionTarget ?? composerWorkspaceTarget
+  const deviceId = chatTarget?.deviceId ?? activeDeviceId
+  const workspacePath =
+    localSessionTarget?.path ??
+    (composerWorkspaceTarget?.path?.trim() || getWeworkDevInstanceInfo()?.worktree?.trim())
+  const targetDevice = findWorkbenchDevice(devices, deviceId)
+  const preferLocalWorkspaceTerminal =
+    Boolean(localSessionTarget) ||
+    (Boolean(workspacePath) &&
+      !(targetDevice && isRemoteTaskDevice(targetDevice)) &&
+      chatTarget?.workspaceSource !== 'remote')
   const bottomPanelWorkspaceKey = activeLocalHarnessSession
     ? `harness:${activeLocalHarnessSession.sessionId}`
     : createBottomPanelWorkspaceKey({
@@ -194,7 +198,7 @@ export function useDesktopPaneWorkspaceTargets({
       currentProject: workspaceProject,
       devices,
       workspaceTarget: workspacePanelTarget,
-      preferLocalTerminal: workspacePanelPrefersLocalTerminal,
+      preferLocalTerminal: preferLocalWorkspaceTerminal,
       terminalContextTitle: workbenchTitle,
     }),
     [
@@ -203,7 +207,7 @@ export function useDesktopPaneWorkspaceTargets({
       workspaceProject,
       devices,
       workspacePanelTarget,
-      workspacePanelPrefersLocalTerminal,
+      preferLocalWorkspaceTerminal,
       workbenchTitle,
     ]
   )
@@ -219,9 +223,10 @@ export function useDesktopPaneWorkspaceTargets({
     conversationImageTarget,
     fileWorkspaceTarget,
     initialFileWorkspaceSelection,
-    chatDeviceId: composerWorkspaceTarget?.deviceId ?? activeDeviceId,
-    chatWorkspacePath:
-      activeLocalHarnessSession?.cwd ?? (preferLocalWorkspaceTerminal ? workspacePath : null),
+    chatWorkspace:
+      preferLocalWorkspaceTerminal && deviceId && workspacePath
+        ? { deviceId, path: workspacePath }
+        : null,
     workspacePanelTarget,
     bottomPanelWorkspaceKey,
     bottomPanelOpen,

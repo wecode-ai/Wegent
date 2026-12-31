@@ -1,13 +1,13 @@
-import type { RuntimeUsageAvailability } from '@/providers'
+import type { RuntimeProviderId, RuntimeUsageAvailability } from '@/providers'
 
-type Source = 'codex' | 'antigravity'
+type Source = RuntimeProviderId | 'antigravity'
 type Capabilities = Partial<Record<Source, RuntimeUsageAvailability | null>> & {
   discoverMissing?: boolean
 }
 
 const listeners = new Set<() => void>()
 let nextRevision = 0
-const published = { codex: 0, antigravity: 0 }
+const published: Partial<Record<Source, number>> = {}
 let snapshot: Capabilities = {}
 
 function publish(next: Capabilities) {
@@ -26,7 +26,7 @@ export function discoverMissingLocalQuotas() {
 export function observeLocalQuotaCapability(source: Source, signal?: AbortSignal) {
   const revision = ++nextRevision
   return (next: RuntimeUsageAvailability | null) => {
-    if (signal?.aborted || revision < published[source]) return
+    if (signal?.aborted || revision < (published[source] ?? 0)) return
     published[source] = revision
     const previous = snapshot[source]
     if (
