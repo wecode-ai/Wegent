@@ -5,9 +5,8 @@
 //! `POST /api/model-runtime/responses`
 //! (`app/api/endpoints/adapter/model_runtime.create_stateless_response`).
 //!
-//! `get_runtime_account` shares the request transaction with the optional
-//! Model CRD read and the chat-shell call. [`run_until_response`] rolls it
-//! back after the response is released.
+//! Account and model reads share a transaction. Roll it back before calling
+//! chat-shell so its response never consumes the database deadline.
 
 use crate::permissions::EntityResolvers;
 use crate::permissions::ResourceLookup;
@@ -28,9 +27,7 @@ use crate::auth::AppAuthenticator;
 use crate::filters::source_cors;
 use crate::http_compat::FastApiError;
 
-use crate::transaction_outcome::{
-    Completion as TransactionCompletion, ResponseBodyLease, run_until_response,
-};
+use crate::transaction_outcome::{self, Completion as TransactionCompletion};
 
 use super::chat_shell::{self, Completion};
 use super::request::{self, CreateRequest, ModelReference};
@@ -82,7 +79,7 @@ async fn create_stateless_response(
     #[auth] account: StatelessAccount,
     body: Value,
 ) -> Response {
-    let (result, lease) = run(
+    let result = run(
         ResourceLookup {
             mysql,
             redis: redis.as_ref(),
@@ -92,108 +89,74 @@ async fn create_stateless_response(
         body,
     )
     .await;
-    match result {
-        Ok(Outcome::Json(bytes)) => source_cors(
-            Response::owned_bytes(StatusCode::OK, lease.hold(bytes))
-                .content_type("application/json"),
-            origin,
-        ),
-        Ok(Outcome::Stream(upstream)) => {
-            let body = chat_shell::reemit(upstream, lease);
-            source_cors(
-                Response::stream(StatusCode::OK, ResponseStream::new(body))
-                    .content_type(wegent_responses_streaming::streaming::SSE_CONTENT_TYPE),
-                origin,
-            )
-        }
-        Err(error) => source_cors(
-            error.into_owned_http_error(&EphemeralBytesArena::new(1024), |bytes| lease.hold(bytes)),
-            origin,
-        ),
-    }
+    source_cors(
+        result.unwrap_or_else(|error| {
+            error.into_owned_http_error(&EphemeralBytesArena::new(1024), Into::into)
+        }),
+        origin,
+    )
 }
 
-/// The rendered outcome held until the response body is released.
-enum Outcome {
-    Json(Vec<u8>),
-    Stream(brz_http::Response),
-}
-
-/// Run the source endpoint body on the request-scoped transaction.
 async fn run(
     lookup: ResourceLookup<'_>,
     account: StatelessAccount,
     body: Value,
-) -> (Result<Outcome, FastApiError>, ResponseBodyLease) {
-    let mysql = lookup.mysql.clone();
-    let redis = lookup.redis.cloned();
-    let entity_resolvers = lookup.entity_resolvers.clone();
-    run_until_response(
+) -> Result<Response, FastApiError> {
+    let request = transaction_outcome::run(
         lookup.mysql,
-        move |transaction| {
-            Box::pin(async move {
-                let (user, _, _) =
-                    runtime_model_user_in_transaction(transaction, account.0).await?;
-                let request = request::parse(body)?;
-                let (model, model_config) = resolve_model(
-                    transaction,
-                    &mysql,
-                    redis.as_ref(),
-                    &entity_resolvers,
-                    &user,
-                    &request,
-                )
-                .await?;
-                let completion = Completion {
-                    model: &model,
-                    input: &request.input,
-                    instructions: request.instructions.as_ref(),
-                    model_config: model_config.as_ref(),
-                    metadata: request.metadata.as_ref(),
-                    tools: request.tools.as_ref(),
-                };
-                let outcome = if request.stream {
-                    Outcome::Stream(chat_shell::send(&completion, true).await?)
-                } else {
-                    let output_text = chat_shell::complete_text(&completion).await?;
-                    let created_at = pydantic_utc_datetime(Utc::now());
-                    Outcome::Json(render_result(&output_text, &model, &created_at)?)
-                };
-                Ok(TransactionCompletion::Rollback(outcome))
-            })
+        async |transaction| {
+            let (user, _, _) = runtime_model_user_in_transaction(transaction, account.0).await?;
+            let mut request = request::parse(body)?;
+            if let Some(reference) = &request.model_ref {
+                let (model, config) = resolve_model(transaction, &lookup, &user, reference).await?;
+                request.model = model;
+                request.model_config = Some(config);
+            }
+            Ok(TransactionCompletion::Rollback(request))
         },
         FastApiError::unhandled,
     )
-    .await
+    .await?;
+    complete(&request).await
 }
 
-/// `resolve_llm_proxy_model_config` when `model_ref` is present, else the
-/// caller's `model`/`model_config` passthrough.
+async fn complete(request: &CreateRequest) -> Result<Response, FastApiError> {
+    let completion = Completion {
+        model: &request.model,
+        input: &request.input,
+        instructions: request.instructions.as_ref(),
+        model_config: request.model_config.as_ref(),
+        metadata: request.metadata.as_ref(),
+        tools: request.tools.as_ref(),
+    };
+    if request.stream {
+        let upstream = chat_shell::send(&completion, true).await?;
+        let body = chat_shell::reemit(upstream);
+        return Ok(Response::stream(StatusCode::OK, ResponseStream::new(body))
+            .content_type(wegent_responses_streaming::streaming::SSE_CONTENT_TYPE));
+    }
+    let output_text = chat_shell::complete_text(&completion).await?;
+    let created_at = pydantic_utc_datetime(Utc::now());
+    let bytes = render_result(&output_text, &request.model, &created_at)?;
+    Ok(Response::owned_bytes(StatusCode::OK, bytes).content_type("application/json"))
+}
+
+/// `resolve_llm_proxy_model_config` when `model_ref` is present.
 async fn resolve_model(
     transaction: &mut brz_mysql::MysqlTransactionService,
-    mysql: &MysqlService,
-    redis: Option<&RedisService>,
-    entity_resolvers: &EntityResolvers,
+    lookup: &ResourceLookup<'_>,
     user: &crate::auth::UserRow,
-    request: &CreateRequest,
-) -> Result<(String, Option<Value>), FastApiError> {
-    let Some(reference) = &request.model_ref else {
-        return Ok((request.model.clone(), request.model_config.clone()));
-    };
+    reference: &ModelReference,
+) -> Result<(String, Value), FastApiError> {
     let ModelReference {
         name,
         model_type,
         namespace,
         resource_user_id,
     } = reference;
-    let lookup = crate::llm_proxy::ModelLookup {
-        mysql,
-        redis,
-        entity_resolvers,
-    };
     let spec = crate::llm_proxy::resolve_model_spec_in_transaction(
         transaction,
-        &lookup,
+        lookup,
         user,
         name,
         model_type,
@@ -218,7 +181,7 @@ async fn resolve_model(
             "Resolved model configuration has no model_id",
         ));
     }
-    Ok((model, Some(config)))
+    Ok((model, config))
 }
 
 /// `StatelessResponseCreateResult` in pydantic field order.
