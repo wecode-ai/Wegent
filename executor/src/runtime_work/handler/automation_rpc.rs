@@ -330,6 +330,13 @@ impl RuntimeWorkRpcHandler {
         }))
     }
 
+    pub(super) async fn list_missed_schedules(&self, payload: Value) -> Result<Value, AppIpcError> {
+        let since = string_field(&payload, "since")
+            .and_then(|value| value.parse::<chrono::DateTime<Utc>>().ok())
+            .ok_or_else(|| AppIpcError::new("bad_request", "since is required"))?;
+        Ok(json!({ "items": self.automation_store.missed_since(since) }))
+    }
+
     pub(super) fn start_automation_scheduler(&self) {
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             return;
@@ -340,6 +347,7 @@ impl RuntimeWorkRpcHandler {
             let mut interval =
                 tokio::time::interval_at(tokio::time::Instant::now() + period, period);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut checked_at = Utc::now();
             loop {
                 interval.tick().await;
                 if let Err(error) = handler.ensure_memory_review_arrangements() {
@@ -351,13 +359,18 @@ impl RuntimeWorkRpcHandler {
                 handler
                     .maybe_run_scheduled_reply_prediction_learning()
                     .await;
-                let due = match handler.automation_store.due(Utc::now()) {
+                let now = Utc::now();
+                let due = match handler.automation_store.due(now) {
                     Ok(due) => due,
                     Err(error) => {
                         log_executor_event("automation scheduler store error", &[("error", error)]);
                         continue;
                     }
                 };
+                if !handler.automation_store.missed_since(checked_at).is_empty() {
+                    handler.emit_missed_schedules();
+                }
+                checked_at = now;
                 for (automation, run) in due {
                     let run_handler = handler.clone();
                     tokio::spawn(async move {
@@ -556,6 +569,20 @@ impl RuntimeWorkRpcHandler {
                 "event_type": "runtime.automations.changed",
                 "automationId": automation_id,
                 "action": action,
+                "deviceId": self.device_id,
+            }
+        }));
+    }
+
+    fn emit_missed_schedules(&self) {
+        let Some(sender) = &self.event_tx else {
+            return;
+        };
+        let _ = sender.send(json!({
+            "type": "event",
+            "event": "runtime.automation_runs.missed",
+            "payload": {
+                "event_type": "runtime.automation_runs.missed",
                 "deviceId": self.device_id,
             }
         }));

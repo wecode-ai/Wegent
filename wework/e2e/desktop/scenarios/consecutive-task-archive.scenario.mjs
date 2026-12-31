@@ -7,6 +7,7 @@ import { createAssistantStandaloneSchedule } from '../modules/assistant-standalo
 import { createCodexProtocolGate } from '../modules/codex-protocol-gate.mjs'
 import { createDelegatedArchive } from '../modules/delegated-task-archive.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
+import { createMissedScheduleNotice } from '../modules/missed-schedule-notice.mjs'
 import { testId } from '../modules/plugin-regression-fixture.mjs'
 import {
   assistantMessage,
@@ -511,12 +512,18 @@ export function createDesktopScenario({
   const streams = new Map()
   const unexpectedFollowups = []
   const gate = createCodexProtocolGate({ resultDir, kind: 'archive-terminal' })
+  const missedSchedules = createMissedScheduleNotice({
+    executorHome,
+    restartDesktopApp,
+    uiTimeoutMs,
+  })
   const delegated = createDelegatedArchive({
     gate,
     uiTimeoutMs,
     modelResponseTimeoutMs,
     resultDir,
-    restartDesktopApp,
+    // Both checks need a restart, so they share this one.
+    restartDesktopApp: missedSchedules.restartAfterMissingBoth,
   })
   const standaloneSchedule = createAssistantStandaloneSchedule({
     executorHome,
@@ -686,6 +693,7 @@ export function createDesktopScenario({
         modelResponseTimeoutMs,
         streams
       )
+      await missedSchedules.createSchedules(control)
       try {
         await delegated.verify(control, streams, {
           projectKey,
@@ -696,6 +704,7 @@ export function createDesktopScenario({
         for (const prompt of delegated.prompts) destroyHeldStreams(streams, prompt)
       }
       await standaloneSchedule.verify(control)
+      await missedSchedules.verify(control)
     },
   }
 }
