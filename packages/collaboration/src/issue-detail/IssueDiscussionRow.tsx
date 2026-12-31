@@ -38,7 +38,7 @@ export function IssueDiscussionActions({
           {returning ? (
             <Undo2 aria-hidden="true" className="size-4" />
           ) : (
-            <MessageCircle aria-hidden="true" className="size-4" />
+            <MessageCircle aria-hidden="true" className="size-3.5" />
           )}
           {t(returning ? 'activity.issue_discussion_return' : 'activity.issue_discussion_open')}
         </Button>
@@ -64,8 +64,8 @@ export function IssueDiscussionQuote({
         onClick={() => navigation.quote(id, quote.targetId)}
       >
         <span className="sr-only">{t('activity.issue_discussion_quote')} </span>
-        <CornerDownRight className="size-4 shrink-0" aria-hidden="true" />
-        <span className="max-w-[45%] shrink-0 truncate font-medium">{quote.author}</span>
+        <CornerDownRight className="size-3.5 shrink-0" aria-hidden="true" />
+        <span className="max-w-[45%] shrink-0 truncate">{quote.author}</span>
         <span className="truncate">{quote.text}</span>
       </Button>
     </blockquote>

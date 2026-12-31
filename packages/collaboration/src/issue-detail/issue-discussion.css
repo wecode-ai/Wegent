@@ -41,14 +41,15 @@
 .desktop-issue-detail .is-timeline [data-discussion-row] .task-detail-thread-message-identity {
   flex-direction: row;
   justify-content: flex-start;
-  align-items: baseline;
+  align-items: center;
   gap: 6px;
   max-width: min(48%, 20rem);
 }
 
-[data-discussion-row] .task-detail-thread-message-time {
+.desktop-issue-detail [data-discussion-row] .task-detail-thread-message-time {
   color: rgb(var(--color-text-muted));
   font-variant-numeric: tabular-nums;
+  font-size: var(--text-xs);
 }
 
 .desktop-issue-detail
@@ -98,33 +99,32 @@
   margin-inline-start: auto;
 }
 
-.issue-discussion-link,
-.issue-discussion-quote > button {
+[data-discussion-row] .issue-discussion-link,
+[data-discussion-row] .issue-discussion-quote > button {
   min-height: 28px;
   font-size: var(--text-xs);
+  font-weight: 400;
+  line-height: 1.5;
   border-radius: 6px;
   cursor: pointer;
+  color: rgb(var(--color-text-muted));
 }
 
 .issue-discussion-link {
   padding-inline: 6px;
-  color: rgb(var(--color-focus));
 }
 
-.issue-discussion-link:hover {
+[data-discussion-row] .issue-discussion-link:hover {
+  color: rgb(var(--color-focus));
   background: rgb(var(--color-bg-muted));
 }
 
-.issue-discussion-quote {
-  margin-block: 0 2px;
-}
-
-.issue-discussion-quote > button {
-  color: rgb(var(--color-text-secondary));
+[data-discussion-row] .issue-discussion-quote > button {
+  min-height: 24px;
   text-align: start;
 }
 
-.issue-discussion-quote > button:hover {
+[data-discussion-row] .issue-discussion-quote > button:hover {
   color: rgb(var(--color-focus));
 }
 
@@ -142,6 +142,12 @@
   .task-detail-thread-actions
   > button {
   min-height: 28px;
+  min-width: 28px;
+  justify-content: center;
+}
+
+.desktop-issue-detail .issue-discussion-actions .task-detail-thread-actions > button:hover {
+  background: rgb(var(--color-bg-muted));
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -164,8 +170,8 @@
 }
 
 @media (max-width: 767px), (pointer: coarse) {
-  .issue-discussion-link,
-  .issue-discussion-quote > button,
+  [data-discussion-row] .issue-discussion-link,
+  [data-discussion-row] .issue-discussion-quote > button,
   .desktop-issue-detail
     .task-detail-workspace-panel
     .issue-discussion-actions
