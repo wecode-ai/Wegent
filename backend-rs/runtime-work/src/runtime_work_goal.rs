@@ -57,10 +57,13 @@ fn cancellation(address: NormalizedAddress, reply: &Value) -> CancelResponse {
     }
 }
 
+const CANCEL: &str = "runtime.tasks.cancel";
+
 #[brz_http_server::post("/api/runtime-work/cancel")]
 async fn cancel_task(
     #[inject(state)] state: &RuntimeWorkState,
     #[auth] user: SessionUser,
+    #[header("x-request-id")] request_id: Option<crate::http_compat::LogRequestId<'_>>,
     body: Value,
 ) -> Result<CancelResponse, FastApiError> {
     let address = decode_request::<TaskControlAddress>(body)?.normalize()?;
@@ -68,9 +71,9 @@ async fn cancel_task(
         state,
         user.id,
         &address,
-        "runtime.tasks.cancel",
+        CANCEL,
         address.payload(),
-        None,
+        request_id.and_then(|id| id.0),
     )
     .await?;
     Ok(cancellation(address, &reply))
@@ -316,6 +319,21 @@ fn task_control_result(
         }
         Ok(reply) => Ok(reply),
         Err(CallFailure::Rpc(error)) => {
+            if method == CANCEL {
+                tracing::warn!(
+                    request_id,
+                    code = %error.code,
+                    retryable = error.retryable,
+                    "runtime cancel RPC failed"
+                );
+                // Route resolution failed before dispatch. No executor acknowledged cancellation.
+                if error.code == "device_offline" {
+                    return Err(FastApiError::json_body(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        json!({"error_code":503, "detail":error.message}),
+                    ));
+                }
+            }
             if sequence {
                 tracing::warn!(
                     method,
@@ -615,6 +633,30 @@ mod tests {
         assert_eq!(payload["taskId"], "task-1");
         assert_eq!(payload["revision"], 3);
         assert!(!payload.contains_key("method"));
+    }
+
+    #[test]
+    fn offline_cancel_reports_unavailability_without_claiming_acceptance() {
+        let failure = |method| {
+            task_control_result(
+                method,
+                None,
+                Err(CallFailure::Rpc(crate::RuntimeRpcError {
+                    code: "device_offline".into(),
+                    message: "Device 'd' is offline".into(),
+                    retryable: Some(true),
+                    details: Some(json!({"deviceId":"d"})),
+                })),
+            )
+            .unwrap_err()
+        };
+        let error = failure(CANCEL);
+        assert_eq!(error.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            error.body_json(),
+            json!({"error_code":503, "detail":"Device 'd' is offline"})
+        );
+        assert_eq!(failure(GOAL_GET).status(), StatusCode::BAD_GATEWAY);
     }
 
     #[test]
