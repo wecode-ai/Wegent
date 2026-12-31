@@ -341,6 +341,8 @@ In a wide window, the right pane shows one scrolling list of models grouped by e
 
 ### Connect a local execution tool
 
+If Codex is installed on this computer but has no available models, **Set up models** appears next to **Codex** under **All tools**. Click the row to open [Model settings](./user-guide/model-settings.md#model-controls) and sign in to Codex or add a custom model. You can also sign in to Wegent to sync cloud models. Opening settings keeps your current tool selected. Once a model is available, you can select Codex or add it to a parallel task list.
+
 Choose this computer as the execution device. Open the model picker at the bottom right of the composer and click **Add execution tool** at the bottom of the tool list. Available actions depend on which tools are installed and signed in.
 
 - If OpenCode is installed, click **Connect OpenCode**. For another ACP tool, click **Add ACP tool** and enter the instance name, executable, and required arguments. In either form, click **Connect and use** at the bottom. Once Wework connects and finds an available model, it selects the tool and keeps your draft.

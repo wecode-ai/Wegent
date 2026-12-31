@@ -17,9 +17,11 @@ import { ArrowLeft, Bot, Check, ChevronDown, Plus, RefreshCw } from 'lucide-reac
 import type { HarnessModelSelection } from './WorkbenchHarnessModelSelector'
 import { ActionMenu } from '@/components/common/ActionMenu'
 import { useTranslation } from '@/hooks/useTranslation'
+import { navigateTo } from '@/lib/navigation'
 import {
   useToolMenuItems,
   useAvailableTools,
+  toolForModelSetup,
   isDisconnectedTool,
   useToolTriggerRef,
   type WorkbenchHarnessSelectorProps,
@@ -113,6 +115,7 @@ function WorkbenchToolPicker(props: PickerProps & { closeParent: () => void }) {
   } = props
   const { parallelTasks, showPrimarySettings } = props
   const [edit, setEdit] = useState<{ index: number; toolId?: string }>()
+  const modelSetup = parallelTasks ? undefined : toolForModelSetup(props)
   const tools = useAvailableTools(
     parallelTasks
       ? {
@@ -120,7 +123,8 @@ function WorkbenchToolPicker(props: PickerProps & { closeParent: () => void }) {
           nativeFallbackRuntimes: undefined,
           conversationTools: edit ? props.conversationTools : noChoices,
         }
-      : props
+      : props,
+    modelSetup
   )
   const preview = edit?.toolId ? parallelTasks?.tools.get(edit.toolId) : undefined
   const activeId = edit?.toolId ?? selectedToolId
@@ -161,6 +165,11 @@ function WorkbenchToolPicker(props: PickerProps & { closeParent: () => void }) {
     [measure, onOpenChange]
   )
   const choose = (tool: ConversationExecutionTool) => {
+    if (tool === modelSetup) {
+      props.closeParent()
+      navigateTo('/settings/personal/models')
+      return
+    }
     setBrowsing(undefined)
     if (tool.id === activeId) revealActiveRef.current?.()
     if (edit) setEdit({ ...edit, toolId: tool.id })
@@ -261,6 +270,7 @@ function WorkbenchToolPicker(props: PickerProps & { closeParent: () => void }) {
                   key={props.ownershipKey}
                   ownershipKey={props.ownershipKey}
                   tools={tools}
+                  modelSetup={modelSetup}
                   selectedToolId={activeId}
                   browsingToolId={grouped ? browsing : undefined}
                   mobile={mobile || !desktop}
@@ -336,13 +346,17 @@ function WorkbenchToolPicker(props: PickerProps & { closeParent: () => void }) {
                   ) : edit || disconnected || (props.requiresSelection && tools.length > 0) ? (
                     <WorkbenchModelDirectory
                       empty={
-                        <p className="m-auto px-4 py-2 text-sm text-text-secondary">
-                          {t(
-                            disconnected
-                              ? 'workbench.conversation_tool_model_required'
-                              : 'workbench.tool_choose'
-                          )}
-                        </p>
+                        modelSetup && !disconnected ? (
+                          props.children
+                        ) : (
+                          <p className="m-auto px-4 py-2 text-sm text-text-secondary">
+                            {t(
+                              disconnected
+                                ? 'workbench.conversation_tool_model_required'
+                                : 'workbench.tool_choose'
+                            )}
+                          </p>
+                        )
                       }
                     />
                   ) : (

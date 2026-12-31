@@ -43,6 +43,9 @@ Each edit, upload and submission belongs to a specific conversation editor. Desk
 - Keep local setup scoped to the selected device. After connecting OpenCode
   or adding an ACP tool, select the new tool only when its models are ready.
   Preserve the draft and leave the prior selection intact on failure.
+- Keep the installed local default tool discoverable when it lacks a usable
+  model. Its setup action opens model settings without selecting a launch
+  target. A native CLI entry must not hide model setup guidance.
 - Choosing a tool keeps the picker open. Choosing a single model closes it.
   Reasoning and speed adjustments keep it open for consecutive changes.
 - Start each regular new task in single-task mode. Place a small icon to the

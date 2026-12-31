@@ -103,6 +103,7 @@ test('only usable agents appear as the inventory changes, including managed acce
   const picker = (managed: boolean, selectedToolId = 'codex') => {
     const tools = conversationExecutionTools(
       [
+        { name: 'gpt-5.5', type: 'runtime', runtime: { family: 'codex' } },
         {
           name: 'managed',
           type: 'runtime',
@@ -128,7 +129,6 @@ test('only usable agents appear as the inventory changes, including managed acce
         toolIndex={tools}
         conversationTools={[...tools.values()]}
         setup={conversationToolSetup(tools)}
-        nativeFallbackRuntimes={new Set(['codex'])}
         selectedToolId={selectedToolId}
         onConversationToolChange={select}
         closeParent={vi.fn()}

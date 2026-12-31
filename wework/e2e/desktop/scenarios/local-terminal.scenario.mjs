@@ -497,9 +497,18 @@ async function startClaudeConversation({
   expectedAssistantText,
   responseTimeoutMs = timeoutMs,
 }) {
-  await chooseTaskHarness(control, ACTIVE_WORKBENCH_SELECTOR, harnessId, timeoutMs, () =>
-    capturePage(control, runtimeMenuScreenshot)
-  )
+  await chooseTaskHarness(control, ACTIVE_WORKBENCH_SELECTOR, harnessId, timeoutMs, async () => {
+    await control.command('waitFor', testId('workbench-harness-option-codex'), {
+      visible: true,
+      timeoutMs,
+    })
+    assert.equal(
+      Number(await control.command('getElementCount', testId('workbench-harness-setup-codex'))),
+      0,
+      'Configured Codex must appear only as a runnable tool alongside Claude Code'
+    )
+    await capturePage(control, runtimeMenuScreenshot)
+  })
   await control.command(
     'waitFor',
     `[data-testid^="workbench-harness-model-option-${harnessId}-"]`,

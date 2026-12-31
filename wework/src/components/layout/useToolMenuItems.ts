@@ -10,7 +10,12 @@ import type { ActionMenuItem } from '@/components/common/ActionMenu'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { UnifiedModel } from '@/types/api'
 import type { ModelSelectorProps } from '@wegent/collaboration/controls/model-selector-types'
-import { getRuntimeProvider, OPENCODE_ACP_PROVIDER_ID, type RuntimeProviderId } from '@/providers'
+import {
+  getDefaultRuntimeProvider,
+  getRuntimeProvider,
+  OPENCODE_ACP_PROVIDER_ID,
+  type RuntimeProviderId,
+} from '@/providers'
 import {
   isAntigravityTool,
   type ConversationExecutionTool,
@@ -57,19 +62,32 @@ const fallbackTools = new WeakMap<
   {
     runtimes?: ReadonlySet<RuntimeProviderId>
     bound?: ConversationExecutionTool
+    setup?: ConversationExecutionTool
     tools: ConversationExecutionTool[]
   }
 >()
 
 const modelTools = new WeakMap<ConversationExecutionTool[], ConversationExecutionTool[]>()
 
-export function useAvailableTools({
-  conversationTools,
-  nativeFallbackRuntimes,
-  boundAgentTab,
-}: WorkbenchHarnessSelectorProps) {
+// Only a confirmed installation on the local device can offer model setup.
+// Keep this action out of the launch catalog and parallel task targets.
+export function toolForModelSetup(menu: WorkbenchHarnessSelectorProps) {
+  if (!menu.setup || menu.loadingModels || menu.catalogError) return
+  const tool = menu.toolIndex?.get(getDefaultRuntimeProvider().id)
+  if (
+    tool?.providerAvailable &&
+    !tool.preferredModel &&
+    !menu.nativeFallbackRuntimes?.has(tool.runtime)
+  )
+    return tool
+}
+
+export function useAvailableTools(
+  { conversationTools, nativeFallbackRuntimes, boundAgentTab }: WorkbenchHarnessSelectorProps,
+  setup?: ConversationExecutionTool
+) {
   return useMemo(() => {
-    if (!nativeFallbackRuntimes && !boundAgentTab) {
+    if (!nativeFallbackRuntimes && !boundAgentTab && !setup) {
       let choices = modelTools.get(conversationTools)
       if (!choices) {
         choices = conversationTools.filter(tool => tool.preferredModel)
@@ -78,19 +96,26 @@ export function useAvailableTools({
       return choices
     }
     const cached = fallbackTools.get(conversationTools)
-    if (cached && cached.runtimes === nativeFallbackRuntimes && cached.bound === boundAgentTab)
+    if (
+      cached &&
+      cached.runtimes === nativeFallbackRuntimes &&
+      cached.bound === boundAgentTab &&
+      cached.setup === setup
+    )
       return cached.tools
     const tools = conversationTools.filter(
-      tool => tool.preferredModel || Boolean(nativeFallbackRuntimes?.has(tool.runtime))
+      tool =>
+        tool === setup || tool.preferredModel || Boolean(nativeFallbackRuntimes?.has(tool.runtime))
     )
     if (boundAgentTab) tools.push(boundAgentTab)
     fallbackTools.set(conversationTools, {
       runtimes: nativeFallbackRuntimes,
       bound: boundAgentTab,
+      setup,
       tools,
     })
     return tools
-  }, [conversationTools, nativeFallbackRuntimes, boundAgentTab])
+  }, [conversationTools, nativeFallbackRuntimes, boundAgentTab, setup])
 }
 
 export function isDisconnectedTool({ setup, selectedToolId }: WorkbenchHarnessSelectorProps) {

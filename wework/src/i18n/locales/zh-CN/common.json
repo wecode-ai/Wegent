@@ -561,6 +561,7 @@
     "apps": "应用",
     "new_chat": "新对话",
     "tool_choose": "选择执行器",
+    "tool_configure_models": "配置模型",
     "tool_search": "搜索执行器或模型",
     "tool_pin": "置顶 {{name}}",
     "tool_unpin": "取消置顶 {{name}}",

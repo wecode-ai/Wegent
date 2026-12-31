@@ -561,6 +561,7 @@
     "apps": "Apps",
     "new_chat": "New chat",
     "tool_choose": "Choose an execution tool",
+    "tool_configure_models": "Set up models",
     "tool_search": "Search tools or models",
     "tool_pin": "Pin {{name}}",
     "tool_unpin": "Unpin {{name}}",

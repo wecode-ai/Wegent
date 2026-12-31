@@ -31,11 +31,15 @@ vi.mock('@/features/cloud-connection/modelExecution', () => modelExecutionMock)
 
 vi.mock('@/hooks/useTranslation', () => ({
   useTranslation: () => ({
-    t: (key: string, fallback?: string) => fallback ?? key,
+    t: (key: string, fallback?: unknown) => (typeof fallback === 'string' ? fallback : key),
   }),
 }))
 
 import { useWorkbenchModels } from '@/features/workbench/useWorkbenchModels'
+import {
+  conversationExecutionTools,
+  conversationToolSetup,
+} from '@/features/workbench/runtimeModelSelection'
 import { conversationRunnerModels } from '@wegent/collaboration'
 import { getDesktopModelSelectorCollisionPadding } from '@wegent/collaboration/controls/model-selector-layout'
 import { ModelSelector } from './ModelSelector'
@@ -350,6 +354,67 @@ describe('ModelSelector desktop layout', () => {
       'data-model-picker-switchable',
       'false'
     )
+  })
+
+  test('a native CLI does not hide local model setup or make the unconfigured tool runnable', async () => {
+    createShellElement({ hidden: true })
+    const choose = vi.fn()
+    const picker = (local: boolean, installed: boolean, models: UnifiedModel[] = []) => {
+      const tools = conversationExecutionTools(
+        models,
+        [
+          { id: 'codex', label: 'Codex', runtime: 'codex', available: installed },
+          { id: 'claude_code', label: 'Claude Code', runtime: 'claude_code', available: true },
+        ],
+        true
+      )
+      return (
+        <ModelSelector
+          models={models}
+          selectedModel={null}
+          selectedModelOptions={{}}
+          disabled={false}
+          onSelectModel={choose}
+          workbenchPicker={{
+            toolMenu: {
+              toolIndex: tools,
+              conversationTools: [...tools.values()],
+              setup: local ? conversationToolSetup(tools) : undefined,
+              requiresSelection: true,
+              nativeFallbackRuntimes: new Set(['claude_code']),
+              onConversationToolChange: choose,
+              onChooseToolModel: choose,
+            },
+          }}
+        />
+      )
+    }
+    const { rerender } = render(picker(true, true))
+    const open = () => fireEvent.click(screen.getByTestId('model-selector-button'))
+    const setupId = 'workbench-harness-setup-codex'
+    open()
+    expect(await screen.findByTestId('workbench-harness-option-claude_code')).toBeEnabled()
+    expect(screen.getByTestId('model-selector-empty-state')).toBeVisible()
+    expect(screen.queryByTestId('workbench-harness-option-codex')).toBeNull()
+    fireEvent.click(screen.getByTestId(setupId))
+    expect(navigateToMock).toHaveBeenCalledWith('/settings/personal/models')
+    expect(screen.queryByTestId('model-selector-menu')).toBeNull()
+    open()
+    fireEvent.click(await screen.findByTestId('workbench-tool-add'))
+    expect(screen.getByTestId('workbench-tool-model-settings')).toHaveTextContent('Codex')
+    fireEvent.click(screen.getByTestId('workbench-tool-setup-back'))
+    rerender(picker(false, true))
+    expect(screen.queryByTestId(setupId)).toBeNull()
+    rerender(picker(true, false))
+    expect(screen.queryByTestId(setupId)).toBeNull()
+    rerender(
+      picker(true, true, [
+        { ...SAMPLE_MODEL, runtime: { family: 'openai.openai-responses', provider: 'local' } },
+      ])
+    )
+    expect(screen.queryByTestId(setupId)).toBeNull()
+    expect(screen.getByTestId('workbench-harness-option-codex')).toBeEnabled()
+    expect(choose).not.toHaveBeenCalled()
   })
 
   test('opens setup destinations from the empty model menu', async () => {

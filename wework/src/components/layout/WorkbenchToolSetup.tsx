@@ -18,7 +18,11 @@ import {
   type ConversationExecutionTool,
   type ManagedProviderSaveInput,
 } from '@/providers'
-import { useToolSetupItems, type WorkbenchHarnessSelectorProps } from './useToolMenuItems'
+import {
+  toolForModelSetup,
+  useToolSetupItems,
+  type WorkbenchHarnessSelectorProps,
+} from './useToolMenuItems'
 
 type SetupPage = 'directory' | 'opencode' | 'custom'
 
@@ -75,6 +79,7 @@ export function WorkbenchToolSetup({ menu, onChoose, onBack }: SetupProps) {
   const [args, setArgs] = useState('')
   const formId = useId()
   const actions = useToolSetupItems(menu, () => setPage('opencode'), menu.closeParent)
+  const modelSetup = toolForModelSetup(menu)
   const custom = page === 'custom'
   const destination = connected ? menu.toolIndex?.get(connected) : undefined
   const applied = useRef(false)
@@ -202,6 +207,7 @@ export function WorkbenchToolSetup({ menu, onChoose, onBack }: SetupProps) {
               onClick={() => openSettings('/settings/personal/models')}
             >
               <Settings2 className="size-4" aria-hidden />
+              {modelSetup && modelSetup.label + ' · '}
               {t('workbench.no_models_add_custom')}
             </Button>
             <Button

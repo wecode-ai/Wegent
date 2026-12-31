@@ -673,6 +673,11 @@ export async function createDesktopScenario({
           0,
           'A cached model must not make Codex selectable when its executable is absent'
         )
+        assert.equal(
+          Number(await control.command('getElementCount', testId('workbench-harness-setup-codex'))),
+          0,
+          'A missing executable cannot be fixed by configuring Codex models'
+        )
       }
       await capture('acp-conversation-03-execution-tools.png')
       await control.command('clickWhenEnabled', testId('workbench-tool-add'))

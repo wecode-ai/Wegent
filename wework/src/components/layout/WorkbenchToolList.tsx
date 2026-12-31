@@ -17,6 +17,7 @@ type Tool = ConversationExecutionTool
 
 interface WorkbenchToolListProps {
   tools: readonly Tool[]
+  modelSetup?: Tool
   selectedToolId?: string
   browsingToolId?: string
   onChoose(tool: Tool): void
@@ -30,6 +31,7 @@ const overscan = 3
 
 function ToolRow({
   tool,
+  needsSetup,
   position,
   selected,
   browsing,
@@ -40,6 +42,7 @@ function ToolRow({
   togglePin,
 }: {
   tool: Tool
+  needsSetup: boolean
   position: number
   selected: boolean
   browsing?: boolean
@@ -55,17 +58,22 @@ function ToolRow({
     : showModel && tool.preferredModel
       ? getModelBaseLabel(tool.preferredModel)
       : undefined
-  const name = detail ? tool.label + ' · ' + detail : tool.label
+  const action = needsSetup ? t('workbench.tool_configure_models') : undefined
+  const name = action || detail ? tool.label + ' · ' + (action ?? detail) : tool.label
   const PinIcon = pinned ? PinOff : Pin
   return (
     <div className="group/tool flex h-full items-center gap-0.5" data-tool-row={position}>
       <Button
         type="button"
         variant="unstyled"
-        data-testid={getRuntimeProvider(tool.runtime).modelPolicy.toolOptionTestId(tool.id)}
+        data-testid={
+          needsSetup
+            ? 'workbench-harness-setup-' + tool.id
+            : getRuntimeProvider(tool.runtime).modelPolicy.toolOptionTestId(tool.id)
+        }
         data-tool-position={position}
         aria-label={name}
-        aria-pressed={selected}
+        aria-pressed={needsSetup ? undefined : selected}
         aria-current={browsing ? 'location' : undefined}
         data-selected={selected || undefined}
         data-highlighted={(browsing ?? selected) || undefined}
@@ -77,6 +85,7 @@ function ToolRow({
           <span className="block truncate">{tool.label}</span>
           {detail && <span className="block truncate text-xs text-text-secondary">{detail}</span>}
         </span>
+        {action && <span className="shrink-0 text-xs text-text-secondary">{action}</span>}
         {selected && <Check aria-hidden className="size-4 shrink-0 text-link" />}
       </Button>
       <div className="flex shrink-0 text-text-secondary md:pointer-fine:opacity-0 md:group-hover/tool:opacity-100 md:group-focus-within/tool:opacity-100">
@@ -96,6 +105,7 @@ function ToolRow({
 
 export function WorkbenchToolList({
   tools,
+  modelSetup,
   onChoose,
   selectedToolId,
   browsingToolId,
@@ -307,7 +317,8 @@ export function WorkbenchToolList({
                 >
                   <ToolRow
                     tool={tool}
-                    selected={selectedToolId === tool.id}
+                    needsSetup={tool === modelSetup}
+                    selected={tool !== modelSetup && selectedToolId === tool.id}
                     browsing={browsingPosition >= 0 ? browsingToolId === tool.id : undefined}
                     pinned={directory.isPinned(tool.id)}
                     duplicate={directory.duplicates.has(tool.label)}
