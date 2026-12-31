@@ -20,8 +20,7 @@
 //! 5. When the sandbox is running: POST
 //!    `{sandbox_base_url}/filesystem.Filesystem/ListDir` with
 //!    `{"path": ..., "depth": 1}` and map entries to the tree response;
-//!    otherwise `_ensure_sandbox_available` then the executor-manager
-//!    workspace/tree endpoint.
+//!    otherwise list on the same executor that resolved the workspace root.
 //!
 //! Re-verified on 2026-10-11 against recording run `20261010055652` (attempt 2).
 //! Every nonpassing case takes the running-sandbox branch: the recorded
@@ -37,6 +36,8 @@
 //! Re-opened on 2026-10-11 after the traffic-e2e engine upgrade; this note
 //! exists only to change the target fingerprint and force a fresh focused
 //! replay of `GET /api/tasks/*/remote-workspace/tree`. No behaviour change.
+mod executor_directory;
+
 use std::sync::Arc;
 
 use crate::remote_workspace_payload::ExecutorPayload;
@@ -157,16 +158,6 @@ struct SandboxEntry {
     modified_time: Option<JsonScalar>,
 }
 
-#[derive(Default, serde::Deserialize)]
-#[serde(default)]
-struct ManagerEntry {
-    name: Option<String>,
-    path: Option<String>,
-    is_directory: Option<bool>,
-    size: Option<JsonScalar>,
-    modified_at: Option<JsonScalar>,
-}
-
 /// A scalar JSON field whose non-string/non-number forms remain observable
 /// when the legacy endpoint stringifies them.
 #[derive(Clone, Deserialize)]
@@ -201,30 +192,14 @@ impl JsonScalar {
         }
     }
 
-    fn modified_at(&self) -> Option<String> {
+    fn modified_at(self) -> Option<String> {
         match self {
-            Self::String(value) => Some(value.clone()),
-            Self::Integer(value) => normalize_timestamp(*value as f64),
-            Self::Unsigned(value) => normalize_timestamp(*value as f64),
-            Self::Float(value) => normalize_timestamp(*value),
+            Self::String(value) => Some(value),
+            Self::Integer(value) => normalize_timestamp(value as f64),
+            Self::Unsigned(value) => normalize_timestamp(value as f64),
+            Self::Float(value) => normalize_timestamp(value),
             Self::Other(value) if value.is_null() => None,
-            Self::Other(value) => serde_json::to_string(value).ok(),
-        }
-    }
-}
-
-trait DirectoryEntryInput {
-    fn into_tree_entry(self, default_path: &str) -> TreeEntry;
-}
-
-impl DirectoryEntryInput for ManagerEntry {
-    fn into_tree_entry(self, default_path: &str) -> TreeEntry {
-        TreeEntry {
-            name: self.name.unwrap_or_default(),
-            path: self.path.unwrap_or_else(|| default_path.to_owned()),
-            is_directory: self.is_directory.unwrap_or(false),
-            size: self.size.as_ref().map_or(0, JsonScalar::size),
-            modified_at: self.modified_at.as_ref().and_then(JsonScalar::modified_at),
+            Self::Other(value) => serde_json::to_string(&value).ok(),
         }
     }
 }
@@ -263,7 +238,7 @@ async fn tree(
     .await?;
     let sandbox_payload = get_sandbox_payload(&deps.http, &deps.config, task_id).await;
 
-    let (normalized_path, entries_payload) = if is_sandbox_available(&sandbox_payload) {
+    let (normalized_path, entries) = if is_sandbox_available(&sandbox_payload) {
         let normalized_path = normalize_and_validate_workspace_path(path, SANDBOX_HOME_ROOT)?;
         let sandbox_base_url = sandbox_payload
             .as_ref()
@@ -302,26 +277,8 @@ async fn tree(
             }
         }
         .ok_or_else(|| ApiError::conflict("Remote workspace is unavailable"))?;
-        let root_path = resolve_executor_workspace_root(&deps.http, &base_url, task_id)
-            .await
-            .map_err(workspace_root_api_error)?;
-        let normalized_path = normalize_and_validate_workspace_path(path, &root_path)?;
-        let executor_name = binding.as_ref().map(|(name, _)| name.clone());
-        let entries = list_directory_via_manager(
-            &deps.http,
-            &deps.config,
-            task_id,
-            executor_name.as_deref(),
-            &normalized_path,
-        )
-        .await?;
-        (normalized_path, entries)
+        executor_directory::tree(&deps.http, &base_url, task_id, path).await?
     };
-
-    let entries = entries_payload
-        .into_iter()
-        .map(|item| item.into_tree_entry(&normalized_path))
-        .collect();
 
     Ok(TreeResponse {
         path: normalized_path,
@@ -486,7 +443,7 @@ async fn list_directory_via_sandbox(
     http: &HttpClient,
     base_url: &str,
     path: &str,
-) -> Result<Vec<ManagerEntry>, ApiError> {
+) -> Result<Vec<TreeEntry>, ApiError> {
     let url = format!("{base_url}/filesystem.Filesystem/ListDir");
     let response = http
         .post(&url)
@@ -528,7 +485,7 @@ async fn list_directory_via_sandbox(
 fn sandbox_entries(
     payload: brz_json::JsonProjection<SandboxListResponse>,
     path: &str,
-) -> Vec<ManagerEntry> {
+) -> Vec<TreeEntry> {
     let Some(raw_entries) = payload.value.and_then(|payload| payload.entries) else {
         return Vec::new();
     };
@@ -539,12 +496,12 @@ fn sandbox_entries(
             .name
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| basename(&entry_path));
-        entries.push(ManagerEntry {
-            name: Some(name),
-            path: Some(entry_path),
-            is_directory: Some(item.entry_type.as_deref() == Some("FILE_TYPE_DIRECTORY")),
-            size: item.size,
-            modified_at: item.modified_time,
+        entries.push(TreeEntry {
+            name,
+            path: entry_path,
+            is_directory: item.entry_type.as_deref() == Some("FILE_TYPE_DIRECTORY"),
+            size: item.size.as_ref().map_or(0, JsonScalar::size),
+            modified_at: item.modified_time.and_then(JsonScalar::modified_at),
         });
     }
     entries
@@ -557,58 +514,6 @@ fn basename(path: &str) -> String {
         .next()
         .unwrap_or_default()
         .to_owned()
-}
-
-/// `_list_directory` via the executor manager (sandbox-unavailable branch).
-async fn list_directory_via_manager(
-    http: &HttpClient,
-    config: &Config,
-    task_id: u64,
-    executor_name: Option<&str>,
-    path: &str,
-) -> Result<Vec<ManagerEntry>, ApiError> {
-    let url = format!(
-        "{}/executor-manager/executor/workspace/tree",
-        config.executor_manager_url
-    );
-    let builder = http
-        .get(&url)
-        .map_err(|error| {
-            tracing::warn!(%error, url = %url, "[remote_workspace] list_dir build failed");
-            error
-        })
-        .ok()
-        .ok_or_else(|| ApiError::service_unavailable("Failed to query remote workspace"))?;
-    let mut query: Vec<(&str, String)> =
-        vec![("task_id", task_id.to_string()), ("path", path.to_owned())];
-    if let Some(name) = executor_name {
-        query.push(("executor_name", name.to_owned()));
-    }
-    let response = builder.query(&query).send().await.map_err(|error| {
-        tracing::warn!(%error, url = %url, "[remote_workspace] list_dir request failed");
-        ApiError::service_unavailable("Failed to query remote workspace")
-    })?;
-    let status = response.status().as_u16();
-    if status == 404 {
-        return Err(ApiError::not_found("Path not found"));
-    }
-    if status >= 400 {
-        return Err(ApiError::bad_gateway("Remote workspace list failed"));
-    }
-    let bytes = response.bytes().await.map_err(|error| {
-        tracing::warn!(%error, url = %url, "[remote_workspace] list_dir body read failed");
-        ApiError::bad_gateway("Remote workspace list failed")
-    })?;
-    serde_json::from_slice::<brz_json::JsonProjection<Vec<Option<ManagerEntry>>>>(&bytes)
-        .map(|payload| {
-            payload
-                .value
-                .unwrap_or_default()
-                .into_iter()
-                .flatten()
-                .collect()
-        })
-        .map_err(|_| ApiError::bad_gateway("Invalid remote workspace response"))
 }
 
 fn normalize_timestamp(timestamp: f64) -> Option<String> {

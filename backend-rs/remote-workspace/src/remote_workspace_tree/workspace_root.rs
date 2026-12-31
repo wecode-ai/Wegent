@@ -126,68 +126,78 @@ fn normalize_absolute_path(path: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::{Arc, Mutex};
+pub(super) mod test_support {
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
     };
 
-    async fn server(
-        status: u16,
-        body: &'static str,
-    ) -> (String, Arc<Mutex<Vec<u8>>>, tokio::task::JoinHandle<()>) {
+    pub(crate) async fn server<const N: usize>(
+        responses: [(u16, &'static str); N],
+    ) -> (String, tokio::task::JoinHandle<Vec<String>>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base_url = format!("http://{}", listener.local_addr().unwrap());
-        let captured = Arc::new(Mutex::new(Vec::new()));
-        let request = Arc::clone(&captured);
         let task = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut bytes = Vec::new();
-            let mut buffer = [0; 4096];
-            loop {
-                let size = stream.read(&mut buffer).await.unwrap();
-                if size == 0 {
-                    break;
+            let mut requests = Vec::new();
+            for (status, body) in responses {
+                let (mut stream, _) =
+                    tokio::time::timeout(std::time::Duration::from_secs(5), listener.accept())
+                        .await
+                        .expect("executor request did not arrive")
+                        .unwrap();
+                let mut bytes = Vec::new();
+                let mut buffer = [0; 4096];
+                loop {
+                    let size = stream.read(&mut buffer).await.unwrap();
+                    if size == 0 {
+                        break;
+                    }
+                    bytes.extend_from_slice(&buffer[..size]);
+                    let Some(header_end) = bytes.windows(4).position(|part| part == b"\r\n\r\n")
+                    else {
+                        continue;
+                    };
+                    let headers = String::from_utf8_lossy(&bytes[..header_end]).to_lowercase();
+                    let length = headers
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length:"))
+                        .and_then(|value| value.trim().parse::<usize>().ok())
+                        .unwrap_or_default();
+                    if bytes.len() >= header_end + 4 + length {
+                        break;
+                    }
                 }
-                bytes.extend_from_slice(&buffer[..size]);
-                let Some(header_end) = bytes.windows(4).position(|part| part == b"\r\n\r\n") else {
-                    continue;
-                };
-                let headers = String::from_utf8_lossy(&bytes[..header_end]).to_lowercase();
-                let length = headers
-                    .lines()
-                    .find_map(|line| line.strip_prefix("content-length:"))
-                    .and_then(|value| value.trim().parse::<usize>().ok())
-                    .unwrap_or_default();
-                if bytes.len() >= header_end + 4 + length {
-                    break;
-                }
+                requests.push(String::from_utf8(bytes).unwrap());
+                let response = format!(
+                    "HTTP/1.1 {status} Test\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
             }
-            *request.lock().unwrap() = bytes;
-            let response = format!(
-                "HTTP/1.1 {status} Test\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            stream.write_all(response.as_bytes()).await.unwrap();
+            requests
         });
-        (base_url, captured, task)
+        (base_url, task)
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::server;
+    use super::*;
 
     #[tokio::test]
     async fn resolves_logical_task_path_to_physical_repository_root() {
         let body = r#"{"entry":{"path":"/root/.wegent/workspace/feed-rpc-d02d49b6","type":"FILE_TYPE_DIRECTORY"}}"#;
-        let (base_url, captured, task) = server(200, body).await;
+        let (base_url, task) = server([(200, body)]).await;
         let client = HttpClient::builder().build().unwrap();
 
         let root = resolve_executor_workspace_root(&client, &base_url, 21852793754611_i64)
             .await
             .unwrap();
 
-        task.await.unwrap();
+        let requests = task.await.unwrap();
         assert_eq!(root, "/root/.wegent/workspace/feed-rpc-d02d49b6");
-        let request = String::from_utf8(captured.lock().unwrap().clone()).unwrap();
+        let request = &requests[0];
         assert!(request.starts_with("POST /filesystem.Filesystem/Stat HTTP/1.1"));
         assert!(
             request
@@ -199,7 +209,7 @@ mod tests {
 
     #[tokio::test]
     async fn maps_missing_workspace_to_not_found() {
-        let (base_url, _, task) = server(404, r#"{"detail":"not found"}"#).await;
+        let (base_url, task) = server([(404, r#"{"detail":"not found"}"#)]).await;
         let client = HttpClient::builder().build().unwrap();
 
         let error = resolve_executor_workspace_root(&client, &base_url, 42)
