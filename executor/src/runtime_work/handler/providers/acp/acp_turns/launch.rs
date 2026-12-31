@@ -19,8 +19,8 @@ pub(super) struct Resolved {
 impl RuntimeWorkRpcHandler {
     pub(super) fn resolve_turn_launch(
         &self,
-        instance: &str,
-        revision: &str,
+        (instance, revision): (&str, &str),
+        model: Option<&str>,
         workspace: PathBuf,
         protected: Option<protected::ProtectedTurn>,
         managed: bool,
@@ -33,7 +33,7 @@ impl RuntimeWorkRpcHandler {
             app_key::turn::resolve(instance, revision)
                 .map(|(provider, generation, billing)| (provider, Some(generation), Some(billing)))
         } else {
-            self.resolve_acp_provider_with_generation(instance)
+            self.resolve_acp_provider_with_generation(instance, model)
                 .map(|(provider, generation)| (provider, Some(generation), None))
         };
         if resolved.as_ref().is_err_and(|error| {

@@ -343,8 +343,16 @@ On desktop, choose **Tasks → New task** or open a conversation. Click the mode
 In a wide window, the right pane shows one scrolling list of models grouped by execution tool. For example, while using Codex, click a model under **Claude Code** to switch both the tool and the model in one click. As you scroll, the left pane highlights the group in view. Your selected tool and model stay the same. Choosing a single model closes the picker. Reopen it to adjust reasoning effort if the model supports it.
 
 - You can also click a tool on the left to jump to its group. Search by tool or model name. Click the pin next to a tool to keep it at the top, or click again to unpin it. When you switch back to a tool in a new task, Wework restores the last model you used with it if available.
-- In a narrow window, choose a tool first to see its models. You can still open native CLI tools without selectable models from the tool list.
+- In a narrow window, choose a tool first to see its models. If Claude Code offers **Don't specify a model**, select that option to chat using its local configuration.
 - New regular tasks start in single-task mode. To send the same message to several tools or models, click the **Multi-select** icon to the right of **All tools** in the left pane. Click **Add task** in the **Parallel tasks** list and click a model under the tool you want. The next time you open the list on the same account and device, Wework restores your selections. See [Run multiple models in split view](./user-guide/model-settings.md#parallel-models).
+
+<a id="workspace-coding-chat"></a>
+
+### Start a coding session
+
+1. In a desktop task, choose a local workspace. Open the bottom panel or right workspace and click **+ → New coding session**. The new chat uses your current working directory. If you start from an existing task’s right workspace and the window supports split panes, the chat opens alongside the task on the right.
+2. Open the model picker at the bottom right of the composer and select a tool and model. You can [add a tool](#add-local-tool) here if needed.
+3. Type a request such as “Summarize how to start this project” and send it. The reply appears in the conversation. Reopen the task from the sidebar to follow up.
 
 <a id="add-local-tool"></a>
 
@@ -354,9 +362,11 @@ Wework automatically detects local execution tools. After installing or removing
 
 If Codex is installed on this computer but has no available models, **Set up models** appears next to **Codex** under **All tools**. Click the row to open [Model settings](./user-guide/model-settings.md#model-controls) and sign in to Codex or add a custom model. You can also sign in to Wegent to sync cloud models. Opening settings keeps your current tool selected. Once a model is available, you can select Codex or add it to a parallel task list.
 
-Choose this computer as the execution device. Open the model picker at the bottom right of the composer and click **Add execution tool** at the bottom of the tool list. Available actions depend on which tools are installed and signed in.
+Choose this computer as the execution device. Open the model picker at the bottom right of the composer and click **Add execution tool** at the bottom of the tool list. If you’re using another device, connect the tool in [Coding tools settings](./settings.md#local-coding-harnesses) on that device, then return to the composer and reopen the list.
 
-- If OpenCode is installed, click **Connect OpenCode**. For another ACP tool, click **Add ACP tool** and enter the instance name, executable, and required arguments. In either form, click **Connect and use** at the bottom. Once Wework connects and finds an available model, it selects the tool and keeps your draft.
+- If you installed an ACP-compatible version of OpenCode, Kimi Code, Gemini CLI, GitHub Copilot, Qwen Code, Cursor, or Grok, choose the corresponding action, such as **Connect Kimi Code**. Sign in to the tool first if required.
+- For another compatible tool, click **Add ACP tool** and enter the instance name, executable, and required arguments.
+- In either form, click **Connect and use** at the bottom. Once Wework finds an available model, it selects the tool automatically. Your draft stays in the composer until you confirm the model and click Send. If no models appear, check the tool configuration and click **Retry**.
 - For Antigravity, choose **Sign in to Antigravity** or **Antigravity · App Key** and finish setup in [Coding tools settings](./settings.md#local-coding-harnesses). If Wework cannot find Claude Code, click **View Claude Code installation guide** for the official instructions. Return to the composer to choose the tool after setup.
 
 ### Choose a tool for a collaboration task

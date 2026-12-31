@@ -146,8 +146,9 @@ describe('runtimeModelSelection', () => {
   })
 
   test('distinguishes missing presets from incomplete inventory and managed model access', () => {
-    const noSetup = { antigravity: false, openCode: false, claudeCode: false }
-    expect(conversationToolSetup(new Map())).toEqual(noSetup)
+    const noSetup = { antigravity: false, presets: new Map(), claudeCode: false }
+    expect(conversationToolSetup(new Map(), undefined, false)).toEqual(noSetup)
+    expect(conversationToolSetup(new Map()).presets.has('acp:acp-kimi-code')).toBe(true)
     const tools = conversationExecutionTools(
       [
         {
@@ -169,20 +170,23 @@ describe('runtimeModelSelection', () => {
       ]
     )
     expect(tools.get('acp:antigravity')?.preferredModel?.name).toBe('managed')
-    expect(conversationToolSetup(tools)).toEqual({
-      antigravity: true,
-      openCode: true,
-      claudeCode: true,
-    })
+    const missing = conversationToolSetup(tools)
+    expect(missing).toMatchObject({ antigravity: true, claudeCode: true })
+    expect(missing.presets.get('acp:acp-opencode')?.kind).toBe('opencode')
+    expect(missing.presets.get('acp:acp-kimi-code')?.kind).toBe('kimi_code')
     const connected = conversationExecutionTools(
       [],
       [
         { id: 'antigravity', label: 'Antigravity', runtime: 'acp', available: true },
         { id: 'acp-opencode', label: 'OpenCode', runtime: 'acp', available: true },
+        { id: 'acp-kimi-code', label: 'Kimi Code', runtime: 'acp', available: false },
         { id: 'claude_code', label: 'Claude Code', runtime: 'claude_code', available: true },
       ]
     )
-    expect(conversationToolSetup(connected)).toEqual(noSetup)
+    const setup = conversationToolSetup(connected)
+    expect(setup).toMatchObject({ antigravity: false, claudeCode: false })
+    expect(setup.presets.has('acp:acp-opencode')).toBe(false)
+    expect(setup.presets.has('acp:acp-kimi-code')).toBe(true)
   })
 
   test('groups every Antigravity model by its stable instance without including other tools', () => {
@@ -260,7 +264,9 @@ describe('runtimeModelSelection', () => {
     expect(models).toHaveLength(2)
     const tools = conversationExecutionTools(models, [sub, app], true)
     expect([...tools.keys()]).toEqual(['acp:antigravity_app'])
-    expect(conversationToolSetup(tools)).toMatchObject({ antigravity: false, openCode: true })
+    const setup = conversationToolSetup(tools)
+    expect(setup.antigravity).toBe(false)
+    expect(setup.presets.has('acp:acp-opencode')).toBe(true)
     const selected = tools.get('acp:antigravity_app')!
     expect(selected.label).toBe('Antigravity')
     expect(selected.preferredModel?.config?.ui).toMatchObject({

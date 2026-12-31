@@ -148,6 +148,8 @@ mod background_terminals;
 mod bounded_history;
 #[path = "handler/providers/claude/claude_turns.rs"]
 mod claude_turns;
+#[path = "handler/providers/claude/usage.rs"]
+mod claude_usage;
 #[path = "handler/providers/codex/codex_accounts.rs"]
 mod codex_accounts;
 pub(crate) use codex_accounts::read_codex_auth_status;
@@ -640,6 +642,7 @@ pub struct RuntimeWorkRpcHandler {
     device_id: String,
     codex_app_server: CodexAppServerClient,
     claude_process_engine: AgentProcessEngine,
+    claude_usage: Arc<claude_usage::ReportedQuota>,
     codex_runtime_proxy_config: Arc<AsyncMutex<CodexRuntimeProxyConfig>>,
     startup_recovery_deferred: Arc<AtomicBool>,
     native_child_recovery_started: Arc<AtomicBool>,
@@ -1405,6 +1408,7 @@ impl RuntimeWorkRpcHandler {
             connectors: ConnectorRuntime::new(codex_app_server.clone()),
             codex_app_server,
             claude_process_engine: AgentProcessEngine::new(AgentCommandPlanner::from_env()),
+            claude_usage: Arc::default(),
             codex_runtime_proxy_config: Arc::new(AsyncMutex::new(
                 CodexRuntimeProxyConfig::default(),
             )),

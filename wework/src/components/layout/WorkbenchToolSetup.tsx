@@ -1,5 +1,5 @@
 import { useId, useRef, useState } from 'react'
-import { ArrowLeft, ChevronRight, Settings2, SquareTerminal } from 'lucide-react'
+import { ArrowLeft, ChevronRight, MessageSquarePlus, Settings2 } from 'lucide-react'
 import { TextField } from '@wegent/collaboration/controls/TextField'
 import { Textarea } from '@wegent/collaboration/controls/Textarea'
 import { controlOption } from '@wegent/collaboration/controls/recipes'
@@ -13,8 +13,10 @@ import {
 import { navigateTo } from '@/lib/navigation'
 import {
   getRuntimeProvider,
+  providerConnectionIssue,
   resolveRuntimeProviderExtension,
   type ConversationExecutionTool,
+  type ManagedProviderPreset,
   type ManagedProviderSaveInput,
 } from '@/providers'
 import {
@@ -23,7 +25,7 @@ import {
   type WorkbenchHarnessSelectorProps,
 } from './useToolMenuItems'
 
-type SetupPage = 'directory' | 'opencode' | 'custom'
+type SetupPage = 'directory' | ManagedProviderPreset | 'custom'
 
 interface SetupProps {
   menu: WorkbenchHarnessSelectorProps & { closeParent(): void }
@@ -33,12 +35,13 @@ interface SetupProps {
 
 async function connectTool(deviceId: string | null | undefined, input: ManagedProviderSaveInput) {
   const manager = resolveRuntimeProviderExtension('instanceManagement')
-  const inventory = await manager.listInstances()
+  const inventory = await manager.listInstances(input.kind)
   const local = inventory.device_id
   if (!local || (deviceId && !matchesProviderDevice(deviceId, local))) {
     return { error: 'workbench.tool_device_changed' } as const
   }
-  const existing = manager.capabilities(input.kind).connectInstalled
+  const capabilities = manager.capabilities(input.kind)
+  const existing = capabilities.connectInstalled
     ? inventory.provider_instances?.find(tool => tool.kind === input.kind)
     : undefined
   const tool = existing?.available
@@ -48,9 +51,10 @@ async function connectTool(deviceId: string | null | undefined, input: ManagedPr
         id: existing?.error === 'not_configured' ? undefined : existing?.id,
       })
   if (!tool.available) {
-    if (tool.error === 'executable_not_found') {
-      return { error: manager.missingExecutableKey(input.kind) } as const
-    }
+    const issue = providerConnectionIssue(tool.error, capabilities)
+    if (issue) return { error: issue }
+    if (tool.error === 'executable_not_found')
+      return { error: 'workbench.conversation_provider_executable_not_found' } as const
     return {
       error:
         tool.error === 'connection_timed_out'
@@ -72,7 +76,7 @@ export function WorkbenchToolSetup({ menu, onChoose, onBack }: SetupProps) {
   const [executable, setExecutable] = useState('')
   const [args, setArgs] = useState('')
   const formId = useId()
-  const actions = useToolSetupItems(menu, () => setPage('opencode'), menu.closeParent)
+  const actions = useToolSetupItems(menu, setPage, menu.closeParent)
   const modelSetup = toolForModelSetup(menu)
   const custom = page === 'custom'
   const destination = connected ? menu.toolIndex?.get(connected) : undefined
@@ -87,7 +91,7 @@ export function WorkbenchToolSetup({ menu, onChoose, onBack }: SetupProps) {
     setPage('directory')
   }
   async function connect() {
-    if (saving || connected || !menu.setup) return
+    if (saving || connected || !menu.setup || page === 'directory') return
     setSaving(true)
     setFailure(undefined)
     try {
@@ -100,10 +104,10 @@ export function WorkbenchToolSetup({ menu, onChoose, onBack }: SetupProps) {
               executable,
               args: providerArguments(args),
             }
-          : { kind: 'opencode' }
+          : { kind: page.kind }
       )
       if (result.id !== undefined) setConnected(result.id)
-      else setFailure(t(result.error))
+      else setFailure(t(result.error, { name: custom ? label.trim() : page.label }))
     } catch {
       setFailure(t('workbench.conversation_provider_save_failed'))
     } finally {
@@ -125,13 +129,9 @@ export function WorkbenchToolSetup({ menu, onChoose, onBack }: SetupProps) {
           <ArrowLeft className="size-4" aria-hidden />
         </Button>
         <h3 className="text-base font-medium">
-          {t(
-            custom
-              ? 'workbench.conversation_provider_add_acp'
-              : page === 'opencode'
-                ? 'workbench.harness_setup_opencode'
-                : 'workbench.tool_add'
-          )}
+          {typeof page === 'object'
+            ? t('workbench.harness_setup_preset', { name: page.label })
+            : t(custom ? 'workbench.conversation_provider_add_acp' : 'workbench.tool_add')}
         </h3>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3">
@@ -166,8 +166,10 @@ export function WorkbenchToolSetup({ menu, onChoose, onBack }: SetupProps) {
             )}
           </div>
         ) : page === 'directory' ? (
-          <>
-            <p className="px-2 pb-2 text-sm text-text-secondary">{t('workbench.tool_add_hint')}</p>
+          <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,16rem),1fr))] gap-x-2">
+            <p className="col-span-full px-2 pb-2 text-sm text-text-secondary">
+              {t('workbench.tool_add_hint')}
+            </p>
             {actions.map(action => (
               <Button
                 key={action.testId}
@@ -189,7 +191,7 @@ export function WorkbenchToolSetup({ menu, onChoose, onBack }: SetupProps) {
               data-testid="workbench-tool-add-acp"
               onClick={() => setPage('custom')}
             >
-              <SquareTerminal className="size-4" aria-hidden />
+              <MessageSquarePlus className="size-4" aria-hidden />
               {t('workbench.conversation_provider_add_acp')}
               <ChevronRight className="ml-auto size-4 text-text-secondary" aria-hidden />
             </Button>
@@ -214,7 +216,7 @@ export function WorkbenchToolSetup({ menu, onChoose, onBack }: SetupProps) {
               <Settings2 className="size-4" aria-hidden />
               {t('workbench.harness_setup_settings')}
             </Button>
-          </>
+          </div>
         ) : (
           <form
             id={formId}
@@ -261,7 +263,7 @@ export function WorkbenchToolSetup({ menu, onChoose, onBack }: SetupProps) {
                 </label>
               </>
             ) : (
-              <p>{t('workbench.tool_opencode_hint')}</p>
+              <p>{t('workbench.tool_preset_hint', { name: page.label })}</p>
             )}
             {failure && (
               <p role="alert" className="text-destructive">

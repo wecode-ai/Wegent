@@ -1,7 +1,7 @@
 //! Native harness discovery shared by conversation runners and terminal tools.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     env,
     path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex, OnceLock, Weak},
@@ -55,8 +55,46 @@ pub const CODEX: Harness = Harness {
 pub const CLAUDE: Harness =
     Harness::new("claude_code", "claude", &[".claude/local", ".claude/bin"]);
 pub const ANTIGRAVITY: Harness = Harness::new("antigravity", "agy", &[]);
-pub const OPENCODE: Harness = Harness::new("opencode", "opencode", &[".opencode/bin"]);
-pub const KIMI: Harness = Harness::new("kimi_code", "kimi", &[".kimi-code/bin"]);
+
+/// Shared with the desktop picker. Only built-in commands and flags can be
+/// registered here. A custom ACP entry has its own device-scoped identity.
+#[derive(serde::Deserialize)]
+pub struct AcpPreset {
+    pub id: &'static str,
+    pub kind: &'static str,
+    pub label: &'static str,
+    pub command: &'static str,
+    pub args: Vec<String>,
+    pub model_list_method: Option<&'static str>,
+    pub client_meta: Option<serde_json::Value>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    home_dirs: Vec<&'static str>,
+}
+
+pub static ACP_PRESETS: LazyLock<Vec<AcpPreset>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("acp-presets.json")).expect("Invalid built-in ACP presets")
+});
+
+impl AcpPreset {
+    pub fn by_id(id: &str) -> Option<&'static Self> {
+        ACP_PRESETS.iter().find(|preset| preset.id == id)
+    }
+
+    pub fn by_kind(kind: &str) -> Option<&'static Self> {
+        ACP_PRESETS.iter().find(|preset| preset.kind == kind)
+    }
+
+    pub fn harness(&'static self) -> Harness {
+        Harness::new(self.kind, self.command, &self.home_dirs)
+    }
+}
+
+pub static OPENCODE: LazyLock<Harness> =
+    LazyLock::new(|| AcpPreset::by_kind("opencode").unwrap().harness());
+pub static KIMI: LazyLock<Harness> =
+    LazyLock::new(|| AcpPreset::by_kind("kimi_code").unwrap().harness());
 
 impl Harness {
     const fn new(

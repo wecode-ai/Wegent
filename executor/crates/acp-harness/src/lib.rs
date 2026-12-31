@@ -21,7 +21,10 @@ use std::{collections::BTreeMap, fs::File, io, path::PathBuf, sync::Arc, time::D
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use thiserror::Error;
-use tokio::{sync::mpsc, time::timeout};
+use tokio::{
+    sync::mpsc,
+    time::{timeout, timeout_at, Instant},
+};
 
 use models::{config_options, Models};
 pub use models::{SessionModel, SessionModelEffort, SessionModelFamily};
@@ -37,6 +40,9 @@ pub struct Launch {
     pub args: Vec<String>,
     pub cwd: PathBuf,
     pub env: BTreeMap<String, String>,
+    /// Host-owned ACP extensions for servers with out-of-session model catalogs.
+    pub model_list_method: Option<&'static str>,
+    pub client_meta: Option<Value>,
     profile: SessionProfile,
     gemini_proxy: bool,
     mcp_servers: Arc<Vec<ConfiguredMcpServer>>,
@@ -62,6 +68,8 @@ impl Launch {
             args,
             cwd,
             env: BTreeMap::new(),
+            model_list_method: None,
+            client_meta: None,
             profile: SessionProfile::Standard,
             gemini_proxy: false,
             mcp_servers: Arc::default(),
@@ -335,6 +343,22 @@ impl AcpSession {
         .await
     }
 
+    /// Only discovery needs the full account catalog. Opening a turn uses the
+    /// session's native selector and the model pinned by the executor.
+    pub async fn discover(launch: &Launch) -> Result<Self, AcpError> {
+        let mut session = Self::open(launch, SessionStart::New).await?;
+        if let Some(method) = launch
+            .model_list_method
+            .filter(|_| session.models().is_empty())
+        {
+            session
+                .models
+                .load_catalog(&mut session.transport, &session.initialization, method)
+                .await?;
+        }
+        Ok(session)
+    }
+
     pub async fn open(launch: &Launch, start: SessionStart<'_>) -> Result<Self, AcpError> {
         let (mut transport, initialization) = initialize(launch).await?;
         if launch.gemini_proxy {
@@ -539,10 +563,25 @@ impl AcpSession {
     }
 
     pub async fn select_model(&mut self, model_id: &str) -> Result<(), AcpError> {
+        self.apply_model(model_id, false).await
+    }
+
+    /// For an ID verified against this provider's account catalog. An explicit
+    /// list of choices returned by the live session always takes precedence.
+    pub async fn select_pinned_model(&mut self, model_id: &str) -> Result<(), AcpError> {
+        self.apply_model(model_id, true).await
+    }
+
+    async fn apply_model(&mut self, model_id: &str, catalog_pin: bool) -> Result<(), AcpError> {
         if !self.ready {
             return Err(AcpError::Closed);
         }
-        let Some((method, mut params)) = self.models.select(model_id)? else {
+        let selection = if catalog_pin && self.models().is_empty() {
+            self.models.advertised.change_request(model_id)
+        } else {
+            self.models.select(model_id)?
+        };
+        let Some((method, mut params)) = selection else {
             return Ok(());
         };
         params["sessionId"] = json!(self.session_id);
@@ -590,6 +629,40 @@ impl AcpSession {
     pub fn close(&mut self) {
         self.ready = false;
         self.transport.close();
+    }
+
+    /// Let a resumable server flush its transcript before dropping its process.
+    /// Context usage can arrive between the prompt response and the close receipt.
+    pub async fn close_for_resume(
+        &mut self,
+        deadline: Instant,
+        mut on_usage: impl FnMut(&Value),
+    ) -> Result<(), AcpError> {
+        if !self.can_resume()
+            || !self.agent_capabilities()["sessionCapabilities"]["close"].is_object()
+        {
+            return Ok(());
+        }
+        let session_id = &self.session_id;
+        let receipt = timeout_at(
+            deadline,
+            complete_request(
+                &mut self.transport,
+                "session/close",
+                json!({"sessionId": session_id}),
+                |params| {
+                    if params["sessionId"] == *session_id
+                        && params["update"]["sessionUpdate"] == "usage_update"
+                    {
+                        on_usage(&params["update"]);
+                    }
+                },
+            ),
+        )
+        .await;
+        self.close();
+        receipt.map_err(|_| AcpError::Timeout("session/close"))??;
+        Ok(())
     }
 
     fn refresh_config_options(&mut self, options: Value) {
@@ -645,13 +718,18 @@ async fn initialize(launch: &Launch) -> Result<(Transport, Value), AcpError> {
         return Err(AcpError::InvalidResponse("workspace path must be absolute"));
     }
     let mut transport = Transport::spawn(launch)?;
+    let mut capabilities =
+        json!({"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false});
+    if let Some(metadata) = &launch.client_meta {
+        capabilities["_meta"] = metadata.clone();
+    }
     let result = complete_request(
         &mut transport,
         "initialize",
         json!({
             "protocolVersion":1,
             "clientInfo":{"name":"wework","title":"Wework","version":env!("CARGO_PKG_VERSION")},
-            "clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}
+            "clientCapabilities":capabilities
         }),
         |_| {},
     )

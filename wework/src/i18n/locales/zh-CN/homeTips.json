@@ -1290,7 +1290,7 @@
     {
       "id": "modelQuota",
       "module": "workbench",
-      "text": "在窗口右下角，点咖啡杯左边的额度摘要或图标，查看各周期的剩余额度和重置时间。点「刷新」获取最新数据。"
+      "text": "在窗口右下角，点咖啡杯左边的额度摘要或图标，查看各周期的剩余额度和重置时间。点「刷新」查看可用的最新读数。"
     },
     {
       "id": "directWorkbenchSettings",
@@ -1441,6 +1441,16 @@
       "id": "assistantTaskUpdates",
       "module": "assistants",
       "text": "在「助理」对话里，展开任务卡片下方的历史更新，就能回看连续进展。中间隔着其他消息时，点原位置的摘要就能展开那次回复。"
+    },
+    {
+      "id": "connectLocalTool",
+      "module": "composer",
+      "text": "在本机任务的模型选择器中点「添加执行器」，列表为空时点「添加第一个执行器」。连接已安装的 Kimi Code 等工具后即可选择模型，草稿会保留。"
+    },
+    {
+      "id": "workspaceCodingChat",
+      "module": "workbench",
+      "text": "在本机工作区的底部面板或右侧工作区点「+ → 新建编码会话」，就能在当前工作目录开始新对话。"
     }
   ]
 }
