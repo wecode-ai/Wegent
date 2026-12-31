@@ -396,7 +396,15 @@ impl GlobalCapabilityStore {
         }
 
         let marketplace_json_path = marketplace_dir.join(".agents/plugins/marketplace.json");
-        let mut marketplace = read_json_or_default(&marketplace_json_path, || json!({}))?;
+        let mut marketplace = read_json_or_default(&marketplace_json_path, || json!({})).map_err(
+            |error| match error {
+                CapabilitySyncError::Json(source) => CapabilitySyncError::MetadataJson {
+                    document: "Codex marketplace",
+                    source,
+                },
+                other => other,
+            },
+        )?;
         let root = ensure_root_object(&mut marketplace);
         root.insert("name".to_owned(), json!(spec.marketplace));
         root.insert("interface".to_owned(), json!({"displayName": "Wegent"}));
