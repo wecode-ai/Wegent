@@ -8,6 +8,12 @@ const path = require('path')
 const fs = require('fs')
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const PdfJsExportsPlugin = require('./scripts/pdfjs-exports-plugin.cjs')
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { iconModule, revision } = require('@wegent/collaboration/icons/lucide')
+const iconLoader = {
+  loader: require.resolve('./scripts/lucide-artwork-loader.cjs'),
+  options: { revision },
+}
 const extensionsDir = fs.existsSync(path.resolve(__dirname, 'wecode/extensions'))
   ? path.resolve(__dirname, 'wecode/extensions')
   : path.resolve(__dirname, 'src/extensions')
@@ -22,6 +28,10 @@ const nextConfig = {
   outputFileTracingRoot: path.join(__dirname, '..'),
   turbopack: {
     root: path.join(__dirname, '..'),
+    rules: {
+      '**/lucide-react/dist/esm/icons/*.js': { loaders: [iconLoader] },
+      '**/lucide-react/dist/esm/icons/*.mjs': { loaders: [iconLoader] },
+    },
   },
   // Allow cross-origin requests in development mode
   // This prevents "Cross origin request detected" warning
@@ -51,6 +61,10 @@ const nextConfig = {
     ? {}
     : {
         webpack: (config, { isServer, dev }) => {
+          config.module ??= {}
+          config.module.rules ??= []
+          config.module.rules.push({ test: iconModule, enforce: 'pre', ...iconLoader })
+
           // Force replace remark-gfm with our iOS 16 compatible version
           // This is needed because @uiw/react-md-editor depends on remark-gfm
           // which uses lookbehind regex not supported by iOS 16

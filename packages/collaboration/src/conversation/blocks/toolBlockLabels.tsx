@@ -1,5 +1,15 @@
-import { Clock3, Image as ImageIcon, Search, Wrench } from "lucide-react";
+import { Clock3, File, Image as ImageIcon, Pencil, Search, SquareTerminal, Wrench } from "lucide-react";
 import type { CollaborationTranslate } from "../../i18n";
+
+// Hoist constant icon elements so streaming tool-block renders avoid per-call allocations.
+const TERMINAL_ICON = <SquareTerminal className="h-4 w-4" strokeWidth={1.5} />;
+const FILE_ICON = <File className="h-4 w-4" strokeWidth={1.5} />;
+const PENCIL_ICON = <Pencil className="h-4 w-4" strokeWidth={1.5} />;
+const SEARCH_ICON = <Search className="h-4 w-4" strokeWidth={1.7} />;
+const IMAGE_ICON = <ImageIcon className="h-4 w-4" strokeWidth={1.7} />;
+const WRENCH_GUIDANCE_ICON = <Wrench className="h-4 w-4" strokeWidth={1.5} />;
+const WRENCH_GENERIC_ICON = <Wrench className="h-4 w-4" strokeWidth={1.7} />;
+const CLOCK_ICON = <Clock3 className="h-4 w-4" strokeWidth={1.7} />;
 import type { ToolBlock } from "./types";
 import {
   getToolActivityFilePaths,
@@ -45,7 +55,7 @@ export function getBlockLabel(
   const state = toolState(block);
   if (isNodeReplToolName(name)) {
     return {
-      icon: <TerminalIcon />,
+      icon: TERMINAL_ICON,
       label: toolLabel(translate, `javascript_${state}`),
     };
   }
@@ -60,13 +70,13 @@ export function getBlockLabel(
             ? toolLabel(translate, "file_count", { count: paths.length })
             : toolLabel(translate, "file_fallback");
       return {
-        icon: <FileIcon />,
+        icon: FILE_ICON,
         label: toolLabel(translate, `read_${state}`, { name: target }),
       };
     }
     if (activityKind === "search") {
       return {
-        icon: <Search className="h-4 w-4" strokeWidth={1.7} />,
+        icon: SEARCH_ICON,
         label: toolLabel(translate, `search_${state}`),
       };
     }
@@ -75,38 +85,38 @@ export function getBlockLabel(
       ? truncate(unwrapShellCommand(command).split("\n")[0], 40)
       : block.toolName;
     return {
-      icon: <TerminalIcon />,
+      icon: TERMINAL_ICON,
       label: toolLabel(translate, `command_${state}`, { name: shortCmd }),
     };
   }
   if (isFileCreateToolName(name)) {
     return {
-      icon: <FileIcon />,
+      icon: FILE_ICON,
       label: getFileToolLabel(block, "create", translate),
     };
   }
   if (isFileEditToolName(name)) {
     return {
-      icon: <EditIcon />,
+      icon: PENCIL_ICON,
       label: getFileToolLabel(block, "edit", translate),
     };
   }
   if (isFileReadToolName(name)) {
     return {
-      icon: <FileIcon />,
+      icon: FILE_ICON,
       label: getFileToolLabel(block, "read", translate),
     };
   }
   if (isWebSearchToolName(name)) {
     return {
-      icon: <Search className="h-4 w-4" strokeWidth={1.7} />,
+      icon: SEARCH_ICON,
       label: toolLabel(translate, `web_search_${state}`),
     };
   }
   if (isImageViewToolName(name)) {
     const path = getInputField(block, "path", "file_path", "filePath");
     return {
-      icon: <FileIcon />,
+      icon: FILE_ICON,
       label: path
         ? toolLabel(translate, "image_view", { filename: basename(path) })
         : toolLabel(translate, "image_view_fallback"),
@@ -114,13 +124,13 @@ export function getBlockLabel(
   }
   if (isImageGenerationToolName(name)) {
     return {
-      icon: <ImageIcon className="h-4 w-4" strokeWidth={1.7} />,
+      icon: IMAGE_ICON,
       label: toolLabel(translate, `image_generation_${state}`),
     };
   }
   if (isGuidanceToolName(name)) {
     return {
-      icon: <ToolIcon />,
+      icon: WRENCH_GUIDANCE_ICON,
       label: toolLabel(translate, `guidance_${state}`),
     };
   }
@@ -135,12 +145,12 @@ function getGenericToolLabel(
   const state = toolState(block);
   if (name.toLowerCase().includes("wait")) {
     return {
-      icon: <Clock3 className="h-4 w-4" strokeWidth={1.7} />,
+      icon: CLOCK_ICON,
       label: toolLabel(translate, `wait_${state}`),
     };
   }
   return {
-    icon: <Wrench className="h-4 w-4" strokeWidth={1.7} />,
+    icon: WRENCH_GENERIC_ICON,
     label: toolLabel(translate, `call_${state}`, { name }),
   };
 }
@@ -165,76 +175,4 @@ function getFileToolLabel(
       ? basename(paths[0])
       : toolLabel(translate, "file_count", { count: paths.length });
   return toolLabel(translate, `${action}_${state}`, { name });
-}
-
-function TerminalIcon() {
-  return (
-    <svg
-      className="h-4 w-4"
-      fill="none"
-      viewBox="0 0 24 24"
-      stroke="currentColor"
-      strokeWidth={1.5}
-    >
-      <path
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        d="M6.75 7.5l3 2.25-3 2.25m4.5 0h3M4.5 19.5h15a1.5 1.5 0 001.5-1.5V6a1.5 1.5 0 00-1.5-1.5h-15A1.5 1.5 0 003 6v12a1.5 1.5 0 001.5 1.5z"
-      />
-    </svg>
-  );
-}
-
-function FileIcon() {
-  return (
-    <svg
-      className="h-4 w-4"
-      fill="none"
-      viewBox="0 0 24 24"
-      stroke="currentColor"
-      strokeWidth={1.5}
-    >
-      <path
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        d="M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m2.25 0H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z"
-      />
-    </svg>
-  );
-}
-
-function EditIcon() {
-  return (
-    <svg
-      className="h-4 w-4"
-      fill="none"
-      viewBox="0 0 24 24"
-      stroke="currentColor"
-      strokeWidth={1.5}
-    >
-      <path
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931z"
-      />
-    </svg>
-  );
-}
-
-function ToolIcon() {
-  return (
-    <svg
-      className="h-4 w-4"
-      fill="none"
-      viewBox="0 0 24 24"
-      stroke="currentColor"
-      strokeWidth={1.5}
-    >
-      <path
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        d="M11.42 15.17l-5.1 5.1a2.121 2.121 0 11-3-3l5.1-5.1m0 0L15.17 4.83a2.121 2.121 0 113 3l-7.75 7.34z"
-      />
-    </svg>
-  );
 }
