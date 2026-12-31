@@ -2,9 +2,15 @@ Source: https://crates.io/crates/tf-rust-socketio/0.9.2
 Repository: https://github.com/A2C-SMCP/tf-rust-socketio
 License: MIT (see LICENSE)
 
-The published source is retained with a shared monotonic acknowledgement ID
-allocator replacing random IDs in both clients. IDs are never reused by cloned
-clients; exhaustion fails closed.
+This private Executor dependency ships only the asynchronous client, enabled
+by default. The synchronous Client, RawClient, socket and their examples and
+integration tests are omitted. TransportType moved to the crate root, preserving
+the public import and all four asynchronous connection modes. Shared packet,
+payload and ACK tests remain in place. The unused direct dependencies adler32
+and rand and the cargo-tarpaulin development dependency are omitted.
+
+A shared monotonic acknowledgement ID allocator replaces random IDs.
+Cloned clients never reuse IDs and exhaustion fails closed.
 The Executor library test concurrent_calls_keep_unique_ack_ids_and_receive_their_own_response
 checks 1,000 outstanding requests and reverse-order replies in GitHub CI.
 
@@ -12,10 +18,8 @@ Cargo.toml omits upstream example targets, whose files are not vendored.
 No registry credentials, generated outputs, or local configuration are included.
 
 Original crates.io SHA-256: a0ea53b568f32be34b573db31e16afad8b2613b2d3134ebdec505776fde5b59e
-One upstream documentation line also has trailing whitespace removed.
 
-ACKs are released after failed sends. The synchronous client prunes expired
-callbacks at registration. The asynchronous client indexes pending callbacks by
+ACKs are released after failed sends. The client indexes pending callbacks by
 ACK ID and expires each callback at its deadline, including on idle connections.
 The asynchronous binary reader returns IncompletePacket at EOF.
 Executor transport tests cover captured-state release and transport-close delivery.

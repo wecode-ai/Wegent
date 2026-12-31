@@ -76,7 +76,6 @@ version = "1.1.0"
 version = "0.12.4"
 default-features = false
 features = [
-    "blocking",
     "rustls-tls-native-roots",
     "rustls-tls-webpki-roots",
     "stream",
@@ -110,13 +109,6 @@ version = "0.21.0"
 
 [dependencies.url]
 version = "2.5.4"
-
-[dev-dependencies.criterion]
-version = "0.5.1"
-features = ["async_tokio"]
-
-[dev-dependencies.lazy_static]
-version = "1.4.0"
 
 [dev-dependencies.tokio]
 version = "1.40.0"
