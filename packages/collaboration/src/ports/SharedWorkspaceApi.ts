@@ -399,23 +399,10 @@ export interface WorkspaceBinaryAccess {
   expiresInSeconds: number;
 }
 
-export interface WorkspaceAutomationRule {
+export interface WorkspaceAutomationRule extends WorkspaceAutomationInput {
   id: string;
   projectId: string;
-  name: string;
-  prompt: string;
-  triggerType: "manual" | "schedule" | "event" | "workflow";
-  eventType: import("../automation/types").AutomationEventType | null;
-  eventConfig: Record<string, unknown>;
-  cronExpression: string | null;
-  workdayOnly?: boolean;
-  timezone: string;
-  runnerSelection?: import("../agent-form/runnerRouting").RunnerSelection;
-  executionDeviceId: string | null;
-  targetKind: import("../automation/types").AutomationTargetKind;
-  targetId: string;
   targetName: string;
-  enabled: boolean;
   nextRunAt: string | null;
   lastRunAt: string | null;
   lastRunStatus: import("../automation/types").AutomationRunStatus | null;

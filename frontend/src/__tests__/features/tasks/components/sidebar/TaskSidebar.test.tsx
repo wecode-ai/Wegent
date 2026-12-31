@@ -126,12 +126,6 @@ jest.mock('@/features/common/UserContext', () => ({
 jest.mock('@/apis/tasks', () => ({ taskApis: { searchTasks: jest.fn() } }))
 jest.mock('@/apis/projects', () => ({ projectApis: { getProjectTasks: jest.fn() } }))
 
-jest.mock('@/features/inbox', () => ({
-  useInboxUnreadCount: () => ({
-    unreadCount: 0,
-  }),
-}))
-
 jest.mock('@/hooks/useTranslation')
 
 jest.mock('@/features/layout/MobileSidebar', () => ({
