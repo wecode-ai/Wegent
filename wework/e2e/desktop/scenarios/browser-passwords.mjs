@@ -65,15 +65,20 @@ export async function verifyBrowserPasswords({ control, bridgeCall, resume }) {
       waitForValue(() => read(target, expression), Boolean, reason, timeout)
     const click = async (target, selector) => {
       let previous
+      // Chromium can discard native input between navigation and the first
+      // contentful paint, even when layout already resolves the hit target.
       const point = await waitForValue(
         () =>
           read(
             target,
             `(() => {
+        if (${target !== host} && !performance.getEntriesByName('first-contentful-paint', 'paint').length)
+          return {unpainted:true}
         const el = document.querySelector(${JSON.stringify(selector)})
         if (!el) return {
           missing: true,
           key: !!document.querySelector('[data-testid="browser-password-key"]'),
+          anchor: !!document.querySelector('[data-testid="browser-password-field-anchor"]'),
           alert: !!document.querySelector('[data-testid="browser-password-prompt"] [role="alert"]'),
           handoff: !!document.querySelector('[data-testid="workspace-browser-handoff-cancel"]')
         }
@@ -85,6 +90,10 @@ export async function verifyBrowserPasswords({ control, bridgeCall, resume }) {
       })()`
           ),
         value => {
+          if (value?.unpainted && !previous)
+            console.info(
+              '[browser-passwords] Waiting for first contentful paint before ' + selector
+            )
           const stable =
             Number.isFinite(value?.x) &&
             Number.isFinite(value?.y) &&
@@ -104,6 +113,10 @@ export async function verifyBrowserPasswords({ control, bridgeCall, resume }) {
           button: 'left',
           clickCount: 1,
         })
+    }
+    const focusField = async id => {
+      await click(target, '#' + id)
+      await wait(target, `document.activeElement.id === "${id}"`, 'Missing focus on ' + id)
     }
     const submit = async () => {
       await click(target, '#submit')
@@ -127,8 +140,7 @@ export async function verifyBrowserPasswords({ control, bridgeCall, resume }) {
         ['name', username],
         ['password', password],
       ]) {
-        await click(target, '#' + id)
-        await wait(target, `document.activeElement.id === "${id}"`, 'Missing focus on ' + id)
+        await focusField(id)
         await send(target, 'Input.insertText', { text })
       }
       await submit()
@@ -158,7 +170,7 @@ export async function verifyBrowserPasswords({ control, bridgeCall, resume }) {
         'Sign-out did not return to the form',
         timeout
       )
-      await click(target, '#name')
+      await focusField('name')
       const account = '[data-testid^="browser-password-fill-"]'
       await click(host, account)
       await wait(
