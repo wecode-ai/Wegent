@@ -15,6 +15,8 @@ async fn marketplace_missing_device_has_constant_reads() {
                 mysql.execute("UPDATE plugins SET name=?,slug=?,catalog_namespace='enterprise',status='published',visibility='public',owner_user_id=7,latest_release_id=? WHERE id=?", (format!("plugin-{id}"),format!("plugin-{id}"),100+id,id)).await.unwrap();
                 mysql.execute("INSERT INTO plugin_releases (id,plugin_id,version,status,scan_status) VALUES (?,?,?,'ready','passed')", (100+id,id,format!("1.0.{id}"))).await.unwrap();
             }
+            mysql.execute("UPDATE plugins SET interface_json=JSON_OBJECT('logo','plugin')", ()).await.unwrap();
+            mysql.execute("UPDATE plugin_releases SET interface_json=JSON_OBJECT('logo','release') WHERE id=101", ()).await.unwrap();
             let observed = ObservedMysql::new(mysql.clone());
             let user = UserRepository::find_by_username(&observed, "list-fixture").await.unwrap().unwrap();
             let resolvers = EntityResolvers::<brz_redis::RedisService>::public(mysql.clone());
@@ -22,12 +24,14 @@ async fn marketplace_missing_device_has_constant_reads() {
             for device in [None, Some(""), Some("host-1"), Some("unknown"), Some("   ")] {
                 let response = list_plugins(&observed, None, &resolvers, Some(&user), &MarketplaceQuery { device_id:device.map(str::to_string), ..Default::default() }).await.unwrap();
                 let reads = observed.take_reads();
-                assert_eq!(reads.len(), if device.is_some_and(|id| !id.is_empty()) { 8 } else { 6 }, "count={count} device={device:?}");
+                assert_eq!(reads.len(), if device.is_some_and(|id| !id.is_empty()) { 6 } else { 4 }, "count={count} device={device:?}");
                 assert_eq!(response.items.len(), count as usize);
                 let body=serde_json::to_value(response).unwrap();
                 for item in body["items"].as_array().unwrap() {
                     let id=item["id"].as_i64().unwrap();
                     assert_eq!(item["version"],format!("1.0.{id}"));
+                    assert_eq!(item["ownerDisplayName"], "list-fixture");
+                    assert_eq!(item["interface"]["logo"], if id == 1 { "release" } else { "plugin" });
                     if matches!(device, Some("unknown" | "   ")) {
                         assert_eq!(item["installed"],false);
                         assert_eq!(item["currentDeviceInstallation"],json!(null));
@@ -47,7 +51,7 @@ async fn marketplace_missing_device_has_constant_reads() {
             let selected = UserRepository::installed_kinds(&mysql,7,Some(1)).await.unwrap();
             assert_eq!(selected.len(), 1, "count={count}");
             assert_eq!(selected[0].id, 1);
-            assert_eq!(observed.take_reads().len(), 5);
+            assert_eq!(observed.take_reads().len(), 3);
             mysql.execute("UPDATE plugins SET visibility='personal',owner_user_id=8 WHERE id=1",()).await.unwrap();
             assert!(list_plugins(&observed, None, &resolvers, Some(&user), &owned).await.unwrap().items.is_empty());
             assert_eq!(observed.take_reads().len(), 1);
