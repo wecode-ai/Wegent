@@ -1,5 +1,4 @@
 import { useWorkbenchHeaderVisible } from '@/components/topnav/workspaceTabPortalOwnership'
-import { ActiveIssuePage } from './DesktopCollaborationShell'
 import { IndependentIssueDialog } from './IssueEditorViews'
 import { RightPanelResizeHandle } from '@/components/layout/workspace-panels/RightPanelResizeHandle'
 import {
@@ -432,13 +431,6 @@ export function WeworkPersonalHome({
   }
   return (
     <IssueDetailDraftProvider key={userId} scope={draftScope}>
-      {activeIssueTab && (
-        <ActiveIssuePage
-          active={active && sidebarVisible}
-          issueId={activeIssueTab.issue.id}
-          project={activeIssueTab.project}
-        />
-      )}
       <div
         ref={setViewportRef}
         onScroll={handleViewportScroll}

@@ -61,6 +61,45 @@ export async function closeWorkspaceOpenerMenu(control, target) {
   await control.command('waitFor', trigger, closed)
 }
 
+const views = `${ACTIVE_WORKSPACE} [data-testid="desktop-views"]`
+const viewMenu = '[data-testid="sidebar-view-context-menu"]'
+
+async function openReadMenu(control, view) {
+  const kind = view === 'pending' ? 'auxiliary' : view
+  const action = `${viewMenu} [data-testid="sidebar-${view}-mark-all-read"]`
+  await control.command('contextMenu', `${views} [data-tab-kind="${kind}"]`)
+  await control.command('waitFor', action, { visible: true })
+  assert.equal(
+    await control.command('getElementCount', `${viewMenu} [role="menuitem"]`),
+    '1',
+    `Only Mark all read belongs in the ${view} sidebar tab menu`
+  )
+  return action
+}
+
+export async function markSidebarTabRead(control, view, badge, activeView) {
+  const active = `${views} [data-tab-kind="${activeView}"][aria-selected="true"]`
+  await control.command('waitFor', active, { visible: true })
+  await control.command('waitFor', badge, { visible: true })
+  const action = await openReadMenu(control, view)
+  await control.command('clickWhenEnabled', action, { visible: true })
+  await control.command('waitFor', viewMenu, { visible: false })
+  await control.command('waitFor', badge, { visible: false })
+  assert.equal(await control.command('getElementCount', badge), '0')
+  assert.equal(
+    await control.command('getElementCount', active),
+    '1',
+    'Reading must not switch views'
+  )
+}
+
+export async function expectReadDisabled(control, view) {
+  const action = await openReadMenu(control, view)
+  await control.command('waitFor', `${action}[aria-disabled="true"]`, { visible: true })
+  await control.command('press', viewMenu, { key: 'Escape' })
+  await control.command('waitFor', viewMenu, { visible: false })
+}
+
 const centerY = item => item.top + item.height / 2
 
 export function assertWorkbenchLauncher(launcher, before, after) {

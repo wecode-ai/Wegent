@@ -1,6 +1,6 @@
 import { useMemo, useSyncExternalStore } from 'react'
-import { EmptyBTree } from 'sorted-btree'
-import type BTree from 'sorted-btree'
+import { OrderedItemList } from '@wegent/collaboration/platform'
+import { countAfter } from './sidebarReadTime'
 import { EMPTY_ISSUE_KEYS, issueKey, type ProjectIssueKeys } from './projectIssueMembership'
 import {
   hasPendingIssueInput,
@@ -34,7 +34,8 @@ function createIssueFilter(candidates: PendingProjectIssueWithAge[]) {
   let previousQuestions: ProjectIssueKeys | undefined
   let previousRunning: ProjectIssueKeys | undefined
   const positions = new Map<string, number>()
-  let visible: BTree<number, PendingProjectIssueWithAge> = EmptyBTree.clone()
+  const positionsByRank = new OrderedItemList<number>((a, b) => a - b)
+  let visible = positionsByRank.snapshot()
   candidates.forEach((row, index) => {
     positions.set(issueKey(row.store, row.item.cloud_project_id, row.item.id), index)
   })
@@ -42,24 +43,28 @@ function createIssueFilter(candidates: PendingProjectIssueWithAge[]) {
     // A sibling can still be running while a member waits for this viewer.
     const isHidden = (key: string, index: number) =>
       questions.has(key) || (running.has(key) && !hasPendingIssueInput(candidates[index].item))
+    let changed = false
     const update = (key: string) => {
       const index = positions.get(key)
       if (index === undefined) return
       const hidden = isHidden(key, index)
-      if (hidden === visible.has(index))
-        visible = hidden ? visible.without(index) : visible.with(index, candidates[index])
+      if (hidden) {
+        if (positionsByRank.remove(index)) changed = true
+      } else if (positionsByRank.indexOf(index) < 0) {
+        positionsByRank.insert(index)
+        changed = true
+      }
     }
     if (!previousQuestions || !previousRunning) {
       // A new work page supplies whole rows. Seed from those rows only.
-      for (const [key, index] of positions) {
-        if (!isHidden(key, index)) visible.set(index, candidates[index])
-      }
+      for (const key of positions.keys()) update(key)
     } else if (positions.size) {
       if (questions !== previousQuestions) previousQuestions.diffAgainst(questions, update, update)
       if (running !== previousRunning) previousRunning.diffAgainst(running, update, update)
     }
     previousQuestions = questions
     previousRunning = running
+    if (changed) visible = positionsByRank.snapshot()
     return visible
   }
 }
@@ -131,17 +136,16 @@ export function usePendingProjectIssues(
   )
   const items = useMemo(() => {
     let rows: PendingProjectIssueWithAge[] | undefined
-    return () => (rows ??= Array.from(visible.values()))
-  }, [visible])
-  const count =
-    (snapshot.errors.local ? 0 : snapshot.assigned.local) +
-    (snapshot.errors.backend ? 0 : snapshot.assigned.backend)
+    return () => (rows ??= Array.from(visible, index => candidates[index]))
+  }, [visible, candidates])
+  const firstIndex = visible.getAt(0)
+  const first = firstIndex == null ? undefined : candidates[firstIndex]
   const complete =
     snapshot.ready.local &&
     snapshot.ready.backend &&
     !snapshot.errors.local &&
     !snapshot.errors.backend
-  const assignmentCount = useMemo(() => ({ count, complete }), [count, complete])
+  const { assignments, errors } = snapshot
   const loading = snapshot.loading.local || snapshot.loading.backend
   const ready =
     (Boolean(local) && snapshot.ready.local) ||
@@ -149,17 +153,39 @@ export function usePendingProjectIssues(
   return useMemo(
     () => ({
       count: visible.size,
-      first: visible.getPairOrNextHigher(0)?.[1],
-      assignmentCount,
+      first,
+      unreadCount: (readAt?: number) =>
+        readAt == null
+          ? visible.size
+          : visible.lowerBoundIndex(countAfter(candidates, readAt, row => row.timestamp)),
+      assignmentCount: (readAt: Partial<Record<PendingProjectIssue['store'], number>> = {}) => ({
+        count:
+          (errors.local ? 0 : assignments.local.countAfter(readAt.local)) +
+          (errors.backend ? 0 : assignments.backend.countAfter(readAt.backend)),
+        complete,
+      }),
+      latestAssignment: { local: assignments.local.latest, backend: assignments.backend.latest },
       get items() {
         return items()
       },
-      errors: snapshot.errors,
+      errors,
       loading,
       ready,
       supported,
       refresh: store.refresh,
     }),
-    [visible, items, assignmentCount, snapshot.errors, loading, ready, supported, store]
+    [
+      visible,
+      items,
+      first,
+      candidates,
+      assignments,
+      complete,
+      errors,
+      loading,
+      ready,
+      supported,
+      store,
+    ]
   )
 }

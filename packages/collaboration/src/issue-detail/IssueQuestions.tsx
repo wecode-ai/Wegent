@@ -133,7 +133,7 @@ export function IssueQuestions(props: Props) {
                   <div
                     key={'question-' + request.id}
                     ref={request.id === focusedId ? focusedRef : undefined}
-                    className="task-detail-human-request min-w-0 overflow-hidden rounded-xl border border-border text-sm text-text-primary"
+                    className="task-detail-human-request flex min-w-0 flex-col overflow-y-auto rounded-xl border border-border text-sm text-text-primary"
                     data-testid={`issue-human-request-${request.id}`}
                   >
                     <Button
@@ -144,7 +144,7 @@ export function IssueQuestions(props: Props) {
                       onClick={() =>
                         setSelection({ focus: focusedId, id: open ? null : request.id })
                       }
-                      className="flex w-full items-center gap-2 bg-muted/50 px-4 py-3 text-left hover:bg-muted"
+                      className="flex w-full shrink-0 items-center gap-2 bg-muted/50 px-4 py-3 text-left hover:bg-muted"
                     >
                       <span className="min-w-0 flex-1 truncate font-medium">
                         {request.questions?.[0]?.header ||
@@ -156,18 +156,16 @@ export function IssueQuestions(props: Props) {
                       </span>
                       {open ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
                     </Button>
-                    <div hidden={!open}>
-                      {open && props.renderAssignment && !('coordination' in request) && (
-                        <div className="px-4 pt-4">{props.renderAssignment(request)}</div>
-                      )}
-                      <QuestionBody
-                        key={String(request.recipient_user_id)}
-                        {...props}
-                        open={open}
-                        request={request}
-                        t={t}
-                      />
-                    </div>
+                    {open && props.renderAssignment && !('coordination' in request) && (
+                      <div className="shrink-0 px-4 pt-4">{props.renderAssignment(request)}</div>
+                    )}
+                    <QuestionBody
+                      key={String(request.recipient_user_id)}
+                      {...props}
+                      open={open}
+                      request={request}
+                      t={t}
+                    />
                   </div>
                 )
               }),
@@ -251,8 +249,8 @@ function QuestionBody({
     }
   }
 
-  return (
-    <div data-testid="request-user-input-card" className="space-y-3 p-4 [overflow-wrap:anywhere]">
+  const fields = (
+    <div className="min-h-16 space-y-3 overflow-y-auto p-4">
       {questions.map(({ id, question, options }, i) => {
         const selected = new Set(choices[id])
         const raw = request.questions?.[i]
@@ -264,7 +262,7 @@ function QuestionBody({
             className="min-w-0 space-y-2"
             data-testid={`request-user-input-question-${id}`}
           >
-            <legend className="mb-2 max-h-48 w-full overflow-y-auto whitespace-pre-wrap font-medium">
+            <legend className="mb-2 w-full whitespace-pre-wrap font-medium">
               {question}{' '}
               {multiple && <span className="text-xs text-text-secondary">{t.multiple}</span>}
             </legend>
@@ -332,7 +330,7 @@ function QuestionBody({
                 >
                   {t.context}
                 </CollapsibleTrigger>
-                <CollapsiblePanel className="max-h-64 overflow-y-auto whitespace-pre-wrap py-2">
+                <CollapsiblePanel className="whitespace-pre-wrap py-2">
                   {raw.question_context}
                 </CollapsiblePanel>
               </CollapsibleRoot>
@@ -354,15 +352,23 @@ function QuestionBody({
           </fieldset>
         )
       })}
+    </div>
+  )
+  return (
+    <div
+      data-testid="request-user-input-card"
+      className="flex min-h-0 flex-col [overflow-wrap:anywhere]"
+    >
+      {fields}
       {error && (
-        <p role="alert" className="text-error">
+        <p role="alert" className="shrink-0 px-4 pb-3 text-error">
           {error}
         </p>
       )}
-      <p role="status" className="text-xs text-text-secondary">
+      <p role="status" className="shrink-0 px-4 pb-3 text-xs text-text-secondary empty:pb-0">
         {request.delivery_error ? t[request.delivery_error] : waiting ? t.waiting : null}
       </p>
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-4 pb-4">
         <Button
           type="button"
           size="sm"

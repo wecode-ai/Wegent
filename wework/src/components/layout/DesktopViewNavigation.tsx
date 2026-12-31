@@ -1,5 +1,5 @@
-import { memo, useCallback, useContext, useRef, type ReactNode } from 'react'
-import { SidebarUnreadReaderContext } from '@/features/workbench/workbenchContexts'
+import { memo, useCallback, useContext, useRef, useState, type ReactNode } from 'react'
+import { ActionMenu, type MenuPosition } from '@wegent/collaboration/controls/ActionMenu'
 import { MailOpen } from 'lucide-react'
 import { observeChildLayout, useMutationEvent } from '@wegent/collaboration/dom-events'
 import { SIDEBAR_VIEWS, type SidebarView } from '@/features/dsh-runtime/dshSidebarNavigation'
@@ -13,12 +13,12 @@ import { defaultContentRoute } from '@/features/workspace-tabs/workspaceTabs'
 import {
   isWorkspaceMenuKey,
   useOpenSidebarPage,
+  workspaceMenuPosition,
   type SidebarDestination,
 } from '@/features/workspace-tabs/useOpenSidebarPage'
 import {
   primaryWorkspaceTab,
   primaryWorkspacePage,
-  workspaceTabForId,
   openPrimaryWorkspaceView,
 } from '@/features/workspace-tabs/workspaceDisplayTabs'
 import { switchWorkspaceView } from '@/features/workspace-tabs/switchWorkspaceView'
@@ -30,17 +30,13 @@ import {
 import { WorkspaceTabText } from '@/features/workspace-tabs/CollaborationTabExposure'
 import { SidebarCountBadge } from '@/features/workspace-tabs/SidebarCountBadge'
 import { SidebarUnreadBadge } from '@/features/workspace-tabs/SidebarUnreadBadge'
-import {
-  useWorkbenchSidebarReminders,
-  type SidebarUnread,
-} from '@/features/workbench/runtimeTaskReminders'
+import { useWorkbenchSidebarReminders } from '@/features/workbench/runtimeTaskReminders'
 import { useTranslation } from '@/hooks/useTranslation'
 import { WORKBENCH_LAUNCHER_PORTAL_ID } from '@/components/topnav/TitlebarActionsPortal'
 import {
   usePortalTargetRef,
   useWorkspaceTabPortalTargetId,
 } from '@/components/topnav/workspaceTabPortalOwnership'
-import { DesktopSidebarNavItem } from './DesktopSidebarPrimitives'
 import { SidebarTools } from './SidebarTools'
 
 interface Props {
@@ -50,34 +46,30 @@ interface Props {
   menuActions?: (close: () => void) => ReactNode
 }
 
-type UnreadView = keyof SidebarUnread
+type ViewMenu = MenuPosition & { view: SidebarView; label: string }
 
-function supportsRead(view: SidebarView | null): view is UnreadView {
-  return view === 'task' || view === 'assistant'
-}
-
-function readAction(view: UnreadView, unread: SidebarUnread, label: string) {
-  const { count, markAllRead } = unread[view]
-  return {
-    label,
-    testId: `sidebar-${view}-mark-all-read`,
-    icon: MailOpen,
-    disabled: count === 0,
-    onSelect: markAllRead,
-  }
-}
-
-function SidebarReadAction({ view, close }: { view: UnreadView; close: () => void }) {
+function SidebarViewMenu({ menu, close }: { menu: ViewMenu; close: () => void }) {
   const { t } = useTranslation('common')
   const { unreadByView } = useWorkbenchSidebarReminders()
-  const { onSelect, ...item } = readAction(view, unreadByView, t('notifications.read_all'))
+  const board = useContext(AssignmentCountContext)
+  const pending = usePendingSummary()?.unread
+  const unread = { ...unreadByView, board, pending }[menu.view]
   return (
-    <DesktopSidebarNavItem
-      {...item}
-      onClick={() => {
-        close()
-        onSelect()
-      }}
+    <ActionMenu
+      hideTrigger
+      ariaLabel={menu.label}
+      menuTestId="sidebar-view-context-menu"
+      contextMenuPosition={menu}
+      onContextMenuClose={close}
+      items={[
+        {
+          label: t('notifications.read_all'),
+          testId: 'sidebar-' + menu.view + '-mark-all-read',
+          icon: MailOpen,
+          disabled: !unread?.count,
+          onSelect: () => void unread?.markAllRead(),
+        },
+      ]}
     />
   )
 }
@@ -102,7 +94,7 @@ export function AssistantNavigationBadge() {
 }
 
 const CollaborationTabLabel = memo(function CollaborationTabLabel({ label }: { label: string }) {
-  const count = useContext(AssignmentCountContext)
+  const count = useContext(AssignmentCountContext)?.count ?? null
   const { t } = useTranslation('common')
   const title = count
     ? t('workbench.collaboration_assignment_count', { title: label, count })
@@ -127,17 +119,13 @@ const CollaborationTabLabel = memo(function CollaborationTabLabel({ label }: { l
   )
 })
 
-function useViewPage() {
+function useViewPage(setMenu: (menu: ViewMenu) => void) {
   const openPage = useOpenSidebarPage()
-  const readUnread = useContext(SidebarUnreadReaderContext)
-  const { t } = useTranslation('common')
-  return (destination: SidebarDestination, view?: SidebarView) => {
+  return (view: SidebarView, label: string, destination: SidebarDestination) => {
     const showMenu = (event: React.MouseEvent | React.KeyboardEvent) => {
-      const items =
-        readUnread && view && supportsRead(view)
-          ? [readAction(view, readUnread(), t('notifications.read_all'))]
-          : undefined
-      openPage(event, destination, items)
+      event.preventDefault()
+      event.stopPropagation()
+      setMenu({ view, label, ...workspaceMenuPosition(event.nativeEvent, event.currentTarget) })
     }
     return {
       onClickCapture: (event: React.MouseEvent) => openPage(event, destination),
@@ -149,20 +137,24 @@ function useViewPage() {
   }
 }
 
-const PendingViewTab = memo(function PendingViewTab({ tabId }: { tabId?: string }) {
+const PendingViewTab = memo(function PendingViewTab({
+  setMenu,
+}: {
+  setMenu: (menu: ViewMenu) => void
+}) {
   const { t } = useTranslation('common')
-  const viewPage = useViewPage()
+  const viewPage = useViewPage(setMenu)
   const interactions = usePendingSummary()
   const projects = interactions?.projectsSupported
   const label = t('workbench.pending_view')
   const count =
-    interactions && (!projects || interactions.projectCount != null) ? interactions.count : null
+    projects && interactions.projectCount == null ? null : (interactions?.unread.count ?? null)
   const title = count ? t('interactions.tab_title_with_count', { count }) : t('interactions.title')
   return (
     <TabsTab
       appearance="surface"
       value="pending"
-      {...viewPage(() => ({
+      {...viewPage('pending', label, () => ({
         kind: 'auxiliary',
         contentRoute: INTERACTIONS_PATH,
         title: t('interactions.title'),
@@ -172,7 +164,6 @@ const PendingViewTab = memo(function PendingViewTab({ tabId }: { tabId?: string 
       type="button"
       data-testid={`workspace-tab-select-${INTERACTIONS_TAB_ID}`}
       data-tab-kind="auxiliary"
-      data-workspace-tab-menu={tabId}
       data-pending-question-count={interactions?.questionCount}
       data-project-pending-count={projects ? (interactions?.projectCount ?? undefined) : 0}
       data-project-count-state={
@@ -251,7 +242,8 @@ export function DesktopViewNavigation({ view, action, searchAction, menuActions 
     { childList: true, characterData: true, subtree: true }
   )
   const openQueue = useOpenPendingQueue()
-  const viewPage = useViewPage()
+  const [menu, setMenu] = useState<ViewMenu | null>(null)
+  const viewPage = useViewPage(setMenu)
   const task = primaryWorkspaceTab(workspace.tabs, 'task')
   const board = primaryWorkspaceTab(workspace.tabs, 'board')
   const select = (next: string) => {
@@ -299,20 +291,7 @@ export function DesktopViewNavigation({ view, action, searchAction, menuActions 
           data-testid="desktop-sidebar-header-actions"
         >
           {searchAction}
-          <SidebarTools
-            placement="menu"
-            view={view ?? 'task'}
-            menuActions={
-              supportsRead(view)
-                ? close => (
-                    <>
-                      <SidebarReadAction view={view} close={close} />
-                      {menuActions?.(close)}
-                    </>
-                  )
-                : menuActions
-            }
-          />
+          <SidebarTools placement="menu" view={view ?? 'task'} menuActions={menuActions} />
         </div>
       </div>
       <TabsRoot
@@ -335,7 +314,7 @@ export function DesktopViewNavigation({ view, action, searchAction, menuActions 
               appearance="surface"
               key={value}
               value={value}
-              {...viewPage(() => {
+              {...viewPage(value, label, () => {
                 const kind = value === 'assistant' ? 'task' : value
                 return (
                   primaryWorkspacePage(workspace, value) ?? {
@@ -344,20 +323,12 @@ export function DesktopViewNavigation({ view, action, searchAction, menuActions 
                     title: label,
                   }
                 )
-              }, value)}
+              })}
               onPointerEnter={() => preloadWorkspaceView(value)}
               onFocus={() => preloadWorkspaceView(value)}
               type="button"
               data-testid={
                 value === 'assistant' ? 'personal-stand-in-button' : `workspace-tab-select-${id}`
-              }
-              data-workspace-tab-menu={
-                value === 'board'
-                  ? board?.id
-                  : (task?.contentRoute.split('?')[0] === '/stand-in' ? 'assistant' : 'task') ===
-                      value
-                    ? task?.id
-                    : undefined
               }
               data-tab-kind={value}
               data-tab-id={id}
@@ -373,9 +344,10 @@ export function DesktopViewNavigation({ view, action, searchAction, menuActions 
               {value === 'assistant' && <AssistantNavigationBadge />}
             </TabsTab>
           ))}
-          <PendingViewTab tabId={workspaceTabForId(workspace.tabs, INTERACTIONS_TAB_ID)?.id} />
+          <PendingViewTab setMenu={setMenu} />
         </TabsList>
       </TabsRoot>
+      {menu && <SidebarViewMenu menu={menu} close={() => setMenu(null)} />}
       {action && <div className="sidebar-action-row">{action}</div>}
     </div>
   )

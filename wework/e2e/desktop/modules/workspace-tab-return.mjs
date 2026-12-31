@@ -84,7 +84,7 @@ export async function verifyWorkspaceTabReturn(control, detached, tabId, waitFor
   await control.command('click', '[data-testid="workspace-tab-unpin"]')
 }
 
-async function pinTab(control, id) {
+export async function pinTab(control, id) {
   await control.command('contextMenu', `[data-testid="workspace-tab-select-${id}"]`)
   await control.command('clickWhenEnabled', '[data-testid="workspace-tab-pin"]', {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
