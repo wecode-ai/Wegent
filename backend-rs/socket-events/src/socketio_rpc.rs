@@ -89,12 +89,13 @@ impl ClosedRoutes {
         }
     }
 
-    fn rejects(&mut self, sid: &str, namespace: &str, now: Instant) -> bool {
-        self.prune(now);
-        self.reject_until.is_some()
+    fn rejects(&self, sid: &str, namespace: &str, now: Instant) -> bool {
+        // Prune on insertion only. Registration holds the shared waiter lock.
+        self.reject_until.is_some_and(|expires| expires > now)
             || self
                 .peers
-                .contains_key(&(sid.to_owned(), namespace.to_owned()))
+                .get(&(sid.to_owned(), namespace.to_owned()))
+                .is_some_and(|expires| *expires > now)
     }
 }
 
