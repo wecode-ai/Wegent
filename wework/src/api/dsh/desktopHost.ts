@@ -295,6 +295,7 @@ function desktopHostEventBaseline(): Promise<number> {
         throw new Error('Invalid desktop host event baseline')
       }
       desktopHostEventAfter = sequence as number
+      notifyDesktopHostEventBaselineReady()
       return desktopHostEventAfter
     })
     .catch(error => {
@@ -361,7 +362,6 @@ function connectDesktopHostEvents(): () => void {
         if (closed) return
         retryMs = 500
         openSocket(sequence)
-        notifyDesktopHostEventBaselineReady()
       })
       .catch(error => {
         if (closed) return

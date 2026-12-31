@@ -1,10 +1,8 @@
-import { beforeEach, describe, expect, test, vi } from 'vitest'
+import { describe, expect, test } from 'vitest'
 import {
-  ISOLATED_SURFACE_PINNED_TARGET_KEY,
-  readPinnedIsolatedSurfaceTarget,
-  resetIsolatedSurfacePinnedTargetForTests,
+  isIsolatedSurfaceTarget,
+  parseIsolatedSurfacePinnedTarget,
   resolveIsolatedSurfaceRouteState,
-  writePinnedIsolatedSurfaceTarget,
   type IsolatedSurfaceTargetPredicate,
 } from './isolatedSurfaceRouteState'
 
@@ -18,27 +16,8 @@ const isDeviceSurface: IsolatedSurfaceTargetPredicate = (pathname, search) => {
 }
 const pinned = { pathname: '/device-desktop', search: '?deviceId=device-1&vncSurface=isolated' }
 
-function memoryStorage(): Storage {
-  const values = new Map<string, string>()
-  return {
-    get length() {
-      return values.size
-    },
-    clear: () => values.clear(),
-    getItem: key => values.get(key) ?? null,
-    key: index => [...values.keys()][index] ?? null,
-    removeItem: key => void values.delete(key),
-    setItem: (key, value) => void values.set(key, value),
-  }
-}
-
-describe('isolated surface route state', () => {
-  beforeEach(() => {
-    resetIsolatedSurfacePinnedTargetForTests()
-  })
-
-  test('pins the first valid target to sessionStorage and ignores later drift', () => {
-    const storage = memoryStorage()
+describe('isolated surface pure route state', () => {
+  test('pins the first valid target and ignores later drift', () => {
     const first = resolveIsolatedSurfaceRouteState({
       location: pinned,
       pinnedTarget: null,
@@ -50,9 +29,6 @@ describe('isolated surface route state', () => {
       shouldPersistTarget: true,
       shouldRestoreLocation: false,
     })
-    writePinnedIsolatedSurfaceTarget(pinned, storage)
-    expect(readPinnedIsolatedSurfaceTarget(isDeviceSurface, storage)).toEqual(pinned)
-    expect(JSON.parse(storage.getItem(ISOLATED_SURFACE_PINNED_TARGET_KEY) ?? '{}')).toEqual(pinned)
 
     for (const drifted of [
       { pathname: '/settings/about', search: '' },
@@ -61,98 +37,53 @@ describe('isolated surface route state', () => {
     ]) {
       const resolution = resolveIsolatedSurfaceRouteState({
         location: drifted,
-        pinnedTarget: readPinnedIsolatedSurfaceTarget(isDeviceSurface, storage),
+        pinnedTarget: first.pinnedTarget,
         isValidTarget: isDeviceSurface,
       })
       expect(resolution).toMatchObject({
         state: { kind: 'surface-ready', target: pinned },
-        pinnedTarget: pinned,
         shouldPersistTarget: false,
         shouldRestoreLocation: true,
       })
     }
   })
 
-  test('survives a full reload and restores the pinned target after an OIDC round trip', () => {
-    const storage = memoryStorage()
-    writePinnedIsolatedSurfaceTarget(pinned, storage)
+  test('enters auth recovery on every allowed auth path with a pinned target', () => {
     for (const authPath of ['/login', '/login/oidc', '/auth/wework/authorize']) {
       const resolution = resolveIsolatedSurfaceRouteState({
         location: { pathname: authPath, search: '?code=abc&state=xyz' },
-        pinnedTarget: readPinnedIsolatedSurfaceTarget(isDeviceSurface, storage),
+        pinnedTarget: pinned,
         isValidTarget: isDeviceSurface,
       })
       expect(resolution.state).toEqual({ kind: 'auth-recovery', target: pinned })
       expect(resolution.shouldRestoreLocation).toBe(false)
       expect(resolution.shouldPersistTarget).toBe(false)
     }
-    // The login page must not overwrite the stored target with the drifted URL.
-    expect(readPinnedIsolatedSurfaceTarget(isDeviceSurface, storage)).toEqual(pinned)
   })
 
-  test('keeps the pin in memory when guest storage rejects writes', () => {
-    const broken = {
-      get length() {
-        return 0
-      },
-      clear: () => {},
-      getItem: () => null,
-      key: () => null,
-      removeItem: () => {},
-      setItem: () => {
-        throw new Error('quota')
-      },
-    } as unknown as Storage
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    try {
-      writePinnedIsolatedSurfaceTarget(pinned, broken)
-      expect(readPinnedIsolatedSurfaceTarget(isDeviceSurface, broken)).toEqual(pinned)
-      const resolution = resolveIsolatedSurfaceRouteState({
-        location: { pathname: '/settings/about', search: '' },
-        pinnedTarget: readPinnedIsolatedSurfaceTarget(isDeviceSurface, broken),
-        isValidTarget: isDeviceSurface,
-      })
-      expect(resolution.state).toEqual({ kind: 'surface-ready', target: pinned })
-    } finally {
-      warn.mockRestore()
-    }
+  test('parses only well-formed stored targets and rejects auth targets', () => {
+    expect(parseIsolatedSurfacePinnedTarget(JSON.stringify(pinned))).toEqual(pinned)
+    expect(parseIsolatedSurfacePinnedTarget('not-json')).toBeNull()
+    expect(parseIsolatedSurfacePinnedTarget(JSON.stringify({ pathname: 'relative' }))).toBeNull()
+    expect(isIsolatedSurfaceTarget('/login')).toBe(false)
+    expect(isIsolatedSurfaceTarget('/')).toBe(false)
+    expect(isIsolatedSurfaceTarget('/isolated-fixture')).toBe(true)
   })
 
-  test('keeps storage failures local instead of throwing at the route hook', () => {
-    const broken = {
-      get length() {
-        return 0
-      },
-      clear: () => {
-        throw new Error('denied')
-      },
-      getItem: () => {
-        throw new Error('denied')
-      },
-      key: () => null,
-      removeItem: () => {
-        throw new Error('denied')
-      },
-      setItem: () => {
-        throw new Error('quota')
-      },
-    } as unknown as Storage
-    expect(readPinnedIsolatedSurfaceTarget(isDeviceSurface, broken)).toBeNull()
-    expect(() => writePinnedIsolatedSurfaceTarget(pinned, broken)).not.toThrow()
-  })
-
-  test('shows the unavailable state instead of a workbench when no valid target exists', () => {
-    const storage = memoryStorage()
-    storage.setItem(
-      ISOLATED_SURFACE_PINNED_TARGET_KEY,
-      JSON.stringify({ pathname: '/login', search: '' })
-    )
+  test('returns surface-unavailable instead of a workbench when target is missing or invalid', () => {
     const resolution = resolveIsolatedSurfaceRouteState({
       location: { pathname: '/settings/about', search: '' },
-      pinnedTarget: readPinnedIsolatedSurfaceTarget(isDeviceSurface, storage),
+      pinnedTarget: null,
       isValidTarget: isDeviceSurface,
     })
     expect(resolution.state).toEqual({ kind: 'surface-unavailable' })
     expect(resolution.pinnedTarget).toBeNull()
+
+    const authWithoutPin = resolveIsolatedSurfaceRouteState({
+      location: { pathname: '/login', search: '' },
+      pinnedTarget: null,
+      isValidTarget: isDeviceSurface,
+    })
+    expect(authWithoutPin.state).toEqual({ kind: 'surface-unavailable' })
   })
 })

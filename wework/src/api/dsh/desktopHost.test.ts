@@ -468,6 +468,64 @@ describe('desktop host events', () => {
     }
   })
 
+  test('notifies baseline listeners when another caller fixes the baseline after an initial failure, once only', async () => {
+    vi.useFakeTimers()
+    const runtimeConfig = window.__WEWORK_RUNTIME_CONFIG__
+    window.__WEWORK_RUNTIME_CONFIG__ = {
+      ...runtimeConfig,
+      desktopHost: 'electron',
+      desktopWindowLabel: 'isolated-surface',
+    }
+    const sockets: FakeSocket[] = []
+    vi.stubGlobal(
+      'WebSocket',
+      class extends FakeSocket {
+        constructor(url: URL) {
+          super(url)
+          sockets.push(this)
+        }
+      }
+    )
+    const fetchMock = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('first baseline unavailable'))
+      .mockResolvedValue(
+        Response.json({ ok: true, result: { events: [], latestSequence: 55, historyLost: false } })
+      )
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const {
+        subscribeDesktopHostEvents,
+        waitForDesktopHostEventBaseline,
+        onDesktopHostEventBaselineReady,
+      } = await import('./desktopHost')
+      const ready = vi.fn()
+      const off = onDesktopHostEventBaselineReady(ready)
+      const unsubscribe = subscribeDesktopHostEvents(vi.fn())
+      await vi.advanceTimersByTimeAsync(0)
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(ready).not.toHaveBeenCalled()
+
+      // Another caller resolves the shared baseline before the socket retry timer fires.
+      await expect(waitForDesktopHostEventBaseline()).resolves.toBe(55)
+      expect(ready).toHaveBeenCalledTimes(1)
+      await waitForDesktopHostEventBaseline()
+      expect(ready).toHaveBeenCalledTimes(1)
+
+      // The scheduled socket retry now sees the cached cursor and opens without re-notifying.
+      await vi.advanceTimersByTimeAsync(500)
+      expect(sockets).toHaveLength(1)
+      expect(sockets[0].url.searchParams.get('after')).toBe('55')
+      expect(ready).toHaveBeenCalledTimes(1)
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+
+      off()
+      unsubscribe()
+    } finally {
+      window.__WEWORK_RUNTIME_CONFIG__ = runtimeConfig
+    }
+  })
+
   test('an isolated guest with a stored cursor resumes from it without a baseline read', async () => {
     vi.useFakeTimers()
     const runtimeConfig = window.__WEWORK_RUNTIME_CONFIG__

@@ -3,9 +3,6 @@ export const ISOLATED_SURFACE_AUTH_PATHS = new Set([
   '/login/oidc',
   '/auth/wework/authorize',
 ])
-// Guest sessionStorage is isolated per WebContents and survives full-page OIDC
-// navigations, so the pinned surface target outlives React state.
-export const ISOLATED_SURFACE_PINNED_TARGET_KEY = 'wework.isolatedSurfacePinnedTarget'
 
 export interface IsolatedSurfaceLocation {
   pathname: string
@@ -63,57 +60,6 @@ export function parseIsolatedSurfacePinnedTarget(
     return { pathname: parsed.pathname, search: parsed.search }
   } catch {
     return null
-  }
-}
-
-// Guest storage can be unavailable or quota-limited. Keep the validated pin in
-// memory for this JS context so a failed write never drops the surface state.
-let inMemoryPinnedTarget: IsolatedSurfaceLocation | null = null
-
-/** Clear the in-memory pin between tests; a real guest owns one JS lifetime. */
-export function resetIsolatedSurfacePinnedTargetForTests(): void {
-  inMemoryPinnedTarget = null
-}
-
-export function readPinnedIsolatedSurfaceTarget(
-  isValidTarget: IsolatedSurfaceTargetPredicate,
-  storage: Storage | undefined = typeof window === 'undefined' ? undefined : window.sessionStorage
-): IsolatedSurfaceLocation | null {
-  let stored: string | null = null
-  if (storage) {
-    try {
-      stored = storage.getItem(ISOLATED_SURFACE_PINNED_TARGET_KEY)
-    } catch (error) {
-      console.warn('[Wework] Failed to read the isolated surface target', error)
-    }
-  }
-  const persisted = parseIsolatedSurfacePinnedTarget(stored)
-  if (persisted && isValidTarget(persisted.pathname, persisted.search)) return persisted
-  if (
-    inMemoryPinnedTarget &&
-    isValidTarget(inMemoryPinnedTarget.pathname, inMemoryPinnedTarget.search)
-  )
-    return inMemoryPinnedTarget
-  return null
-}
-
-export function writePinnedIsolatedSurfaceTarget(
-  target: IsolatedSurfaceLocation,
-  storage: Storage | undefined = typeof window === 'undefined' ? undefined : window.sessionStorage
-): void {
-  if (!isIsolatedSurfaceTarget(target.pathname)) return
-  inMemoryPinnedTarget = target
-  if (!storage) return
-  try {
-    const existing = parseIsolatedSurfacePinnedTarget(
-      storage.getItem(ISOLATED_SURFACE_PINNED_TARGET_KEY)
-    )
-    if (existing?.pathname === target.pathname && existing.search === target.search) return
-    storage.setItem(ISOLATED_SURFACE_PINNED_TARGET_KEY, JSON.stringify(target))
-  } catch (error) {
-    // Persistence is best effort; the in-memory pin still drives this guest,
-    // and a full reload with unavailable storage falls back to unavailable.
-    console.warn('[Wework] Failed to persist the isolated surface target', error)
   }
 }
 

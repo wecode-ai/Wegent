@@ -40,6 +40,7 @@ import {
 } from 'react'
 import { IssueDetailDraftProvider } from '@wegent/collaboration'
 import { PlugZap } from 'lucide-react'
+import { Button } from '@/components/ui/button'
 import { useAuth } from '@/features/auth/useAuth'
 import type { WorkbenchProviderProps } from '@/features/workbench/workbenchContextTypes'
 import { WorkbenchProvider } from '@/features/workbench/WorkbenchProvider'
@@ -201,7 +202,11 @@ function workspaceTabDshApp(
   )
 }
 
-function UnavailableWorkspaceRoute({ path }: { path: string }) {
+function reloadIsolatedSurface(): void {
+  window.location.reload()
+}
+
+function UnavailableWorkspaceRoute({ path, onRetry }: { path: string; onRetry?: () => void }) {
   const { t } = useTranslation('common')
   return (
     <div
@@ -224,6 +229,17 @@ function UnavailableWorkspaceRoute({ path }: { path: string }) {
         <code className="mt-3 rounded-md bg-muted px-2 py-1 text-code text-text-secondary">
           {path}
         </code>
+        {onRetry ? (
+          <Button
+            type="button"
+            size="sm"
+            className="mt-4"
+            onClick={onRetry}
+            data-testid="isolated-surface-retry-button"
+          >
+            {t('workbench.retry', '重试')}
+          </Button>
+        ) : null}
       </div>
     </div>
   )
@@ -668,6 +684,7 @@ function IsolatedSurfaceRoute({
   services,
   user,
   pinNavigation,
+  retryOnUnavailable,
 }: {
   routeState: IsolatedSurfaceRouteState
   registeredRoutes: ReturnType<typeof useAvailableDshRoutes>
@@ -675,6 +692,7 @@ function IsolatedSurfaceRoute({
   services: WorkbenchServices
   user: User
   pinNavigation: boolean
+  retryOnUnavailable?: () => void
 }) {
   if (routeState.kind !== 'surface-ready') {
     return (
@@ -682,7 +700,7 @@ function IsolatedSurfaceRoute({
         className="h-dvh min-h-0 overflow-hidden bg-background"
         data-testid="isolated-surface-route"
       >
-        <UnavailableWorkspaceRoute path="isolated-surface" />
+        <UnavailableWorkspaceRoute path="isolated-surface" onRetry={retryOnUnavailable} />
       </div>
     )
   }
@@ -716,7 +734,10 @@ function IsolatedSurfaceRoute({
             onNavigate={onNavigate}
           />
         ) : (
-          <UnavailableWorkspaceRoute path={routeState.target.pathname} />
+          <UnavailableWorkspaceRoute
+            path={routeState.target.pathname}
+            onRetry={retryOnUnavailable}
+          />
         )}
       </div>
     </WorkbenchProvider>
@@ -733,7 +754,7 @@ export function AppRoutes({
   const isPopoutWindow = isPopoutWindowRuntime()
   const isolatedWindow = isIsolatedSurfaceWindow()
   const isIsolatedSurface = isolatedWindow || deviceSurfaceExtension.isIsolatedSurface(path, search)
-  const isolatedRouteState = useIsolatedSurfaceRouteState(isolatedWindow, isolatedWindow)
+  const isolatedRouteState = useIsolatedSurfaceRouteState(isolatedWindow)
   // A main-window URL that matches the public predicate is resolved from the
   // current location; only the isolated guest owns a pinned target.
   const effectiveIsolatedRouteState: IsolatedSurfaceRouteState =
@@ -889,7 +910,10 @@ export function AppRoutes({
         className="h-dvh min-h-0 overflow-hidden bg-background"
         data-testid="isolated-surface-route"
       >
-        <UnavailableWorkspaceRoute path={formatIsolatedSurfaceTarget({ pathname: path, search })} />
+        <UnavailableWorkspaceRoute
+          path={formatIsolatedSurfaceTarget({ pathname: path, search })}
+          onRetry={reloadIsolatedSurface}
+        />
       </div>
     )
   }
@@ -938,6 +962,7 @@ export function AppRoutes({
         services={services}
         user={user}
         pinNavigation={isolatedWindow}
+        retryOnUnavailable={isolatedWindow ? reloadIsolatedSurface : undefined}
       />
     )
   }

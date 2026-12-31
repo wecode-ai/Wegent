@@ -8,7 +8,11 @@ import {
   getReadableAppPreferences,
   mergeAppPreferences,
 } from '@/desktop/appPreferences'
-import { subscribeDesktopHostEvents, waitForDesktopHostEventBaseline } from '@/api/dsh/desktopHost'
+import {
+  onDesktopHostEventBaselineReady,
+  subscribeDesktopHostEvents,
+  waitForDesktopHostEventBaseline,
+} from '@/api/dsh/desktopHost'
 import { getRuntimeConfig } from '@/config/runtime'
 import { deliverRuntimeTransport } from '@/e2e/runtime-transport-gates'
 import { isElectronRuntime } from '@/lib/runtime-environment'
@@ -140,6 +144,13 @@ export function createAppPreferencesStore({
       else apply()
     }
     window.addEventListener(APP_PREFERENCES_CHANGED_EVENT, handlePreferencesChanged)
+    const runtime = getRuntimeConfig()
+    const unsubscribeBaselineReady =
+      runtime.desktopHost === 'electron' && runtime.desktopWindowLabel === 'isolated-surface'
+        ? onDesktopHostEventBaselineReady(() => {
+            if (listeners.size && snapshot.loadStatus === 'error') void readPreferences()
+          })
+        : undefined
     const unsubscribe = isElectronRuntime()
       ? subscribeDesktopHostEvents(event => {
           if (event.type === 'keybindings.changed')
@@ -152,6 +163,7 @@ export function createAppPreferencesStore({
     return () => {
       generation++
       window.removeEventListener(APP_PREFERENCES_CHANGED_EVENT, handlePreferencesChanged)
+      unsubscribeBaselineReady?.()
       stopPhrases?.()
       unsubscribe?.()
     }

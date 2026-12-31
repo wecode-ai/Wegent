@@ -1,58 +1,25 @@
-import { useLayoutEffect, useMemo } from 'react'
-import { useCurrentLocation } from '@/appLocation'
-import { replaceTo } from '@/lib/navigation'
+import { useCallback, useSyncExternalStore } from 'react'
 import {
-  formatIsolatedSurfaceTarget,
-  isIsolatedSurfaceTarget,
-  readPinnedIsolatedSurfaceTarget,
-  resolveIsolatedSurfaceRouteState,
-  writePinnedIsolatedSurfaceTarget,
-  type IsolatedSurfaceResolution,
-  type IsolatedSurfaceRouteState,
-  type IsolatedSurfaceTargetPredicate,
-} from '@/lib/isolatedSurfaceRouteState'
+  isolatedSurfaceRouteService,
+  type IsolatedSurfaceRouteService,
+} from '@/desktop/isolatedSurfaceRouteService'
+import type { IsolatedSurfaceRouteState } from '@/lib/isolatedSurfaceRouteState'
 
-const EMPTY_RESOLUTION: IsolatedSurfaceResolution = {
-  state: { kind: 'surface-unavailable' },
-  pinnedTarget: null,
-  shouldPersistTarget: false,
-  shouldRestoreLocation: false,
-}
+const DISABLED_STATE: IsolatedSurfaceRouteState = { kind: 'surface-unavailable' }
+const NOOP_SUBSCRIBE = () => () => {}
 
-/**
- * Resolve the isolated surface state, persist its pinned target, and converge URL drift.
- * The pinned target lives in the guest's own sessionStorage so it survives full-page
- * auth round trips; reading it during resolution keeps render free of derived state.
- */
+/** Subscribe to the isolated route domain service without owning effects. */
 export function useIsolatedSurfaceRouteState(
   enabled: boolean,
-  ownsPinnedTarget = enabled,
-  isValidTarget: IsolatedSurfaceTargetPredicate = isIsolatedSurfaceTarget
+  service: IsolatedSurfaceRouteService = isolatedSurfaceRouteService
 ): IsolatedSurfaceRouteState {
-  const location = useCurrentLocation()
-  const resolution: IsolatedSurfaceResolution = useMemo(
-    () =>
-      enabled
-        ? resolveIsolatedSurfaceRouteState({
-            location,
-            pinnedTarget: ownsPinnedTarget ? readPinnedIsolatedSurfaceTarget(isValidTarget) : null,
-            isValidTarget,
-          })
-        : EMPTY_RESOLUTION,
-    [enabled, ownsPinnedTarget, location, isValidTarget]
+  const subscribe = useCallback(
+    (listener: () => void) => (enabled ? service.subscribe(listener) : NOOP_SUBSCRIBE()),
+    [enabled, service]
   )
-  // Layout effects run before child passive effects (network work), and the write
-  // is idempotent, so a quick 401 still finds the pinned target after a reload.
-  useLayoutEffect(() => {
-    if (!ownsPinnedTarget || !resolution.shouldPersistTarget || !resolution.pinnedTarget) return
-    writePinnedIsolatedSurfaceTarget(resolution.pinnedTarget)
-  }, [ownsPinnedTarget, resolution])
-  useLayoutEffect(() => {
-    if (!enabled || resolution.state.kind !== 'surface-ready') return
-    if (!resolution.shouldRestoreLocation) return
-    const target = formatIsolatedSurfaceTarget(resolution.state.target)
-    if (`${location.pathname}${location.search}` === target) return
-    replaceTo(target)
-  }, [enabled, location, resolution])
-  return resolution.state
+  const getSnapshot = useCallback(
+    () => (enabled ? service.getSnapshot() : DISABLED_STATE),
+    [enabled, service]
+  )
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 }
