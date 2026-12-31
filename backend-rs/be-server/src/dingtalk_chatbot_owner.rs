@@ -201,7 +201,7 @@ impl<M: ChatbotUserMapper, D: LegacyDingTalkDelivery> DingTalkChatbotOwner<'_, M
             )
             .await;
         let options = TurnOptions {
-            candidate: snapshot.candidate,
+            snapshot: &snapshot,
             now,
             image_turn: media.is_image_turn(),
             task_mode: device.is_some(),
@@ -267,7 +267,7 @@ impl<M: ChatbotUserMapper, D: LegacyDingTalkDelivery> DingTalkChatbotOwner<'_, M
     ) -> Result<Option<(i64, bool, i64)>> {
         let now = options.now;
         let timestamp = now.format("%Y-%m-%d %H:%M:%S%.6f").to_string();
-        let candidate = options.candidate;
+        let candidate = options.snapshot.candidate;
         transaction_outcome::run(
             &self.state.requests.mysql,
             async |tx| {
@@ -282,7 +282,9 @@ impl<M: ChatbotUserMapper, D: LegacyDingTalkDelivery> DingTalkChatbotOwner<'_, M
                 )
                 .await?;
                 if let Some(old_task_id) = resumed.stale_mapping {
-                    let lease = conversation.claim_recovery(self.redis, candidate).await?;
+                    let lease = conversation
+                        .claim_recovery(self.redis, options.snapshot)
+                        .await?;
                     if let Some(replacement) = lease.committed_task(tx, conversation).await? {
                         resumed = conversation::resume(
                             self.state.requests.task_store.as_ref(),
@@ -364,7 +366,7 @@ impl<M: ChatbotUserMapper, D: LegacyDingTalkDelivery> DingTalkChatbotOwner<'_, M
                     // A concurrent delivery already committed. Discard this entire turn.
                     return Ok(Completion::Rollback(None));
                 };
-                if let Some(lease) = recovery.as_ref()
+                if let Some(lease) = recovery.as_mut()
                     && creating
                 {
                     lease.stage(delivery_id).await?;
@@ -382,7 +384,7 @@ impl<M: ChatbotUserMapper, D: LegacyDingTalkDelivery> DingTalkChatbotOwner<'_, M
 }
 
 struct TurnOptions<'a> {
-    candidate: conversation::Candidate,
+    snapshot: &'a conversation::Snapshot,
     now: chrono::NaiveDateTime,
     image_turn: bool,
     task_mode: bool,

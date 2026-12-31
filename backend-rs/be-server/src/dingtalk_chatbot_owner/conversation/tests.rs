@@ -61,7 +61,16 @@ async fn mirrors_private_chat_without_changing_mode_or_rounding_task_ids() -> Re
 
     // A primary that disappears after the snapshot can still be restored while
     // the conversation generation is unchanged.
+    let key = conversation.conversation_key(conversation.conversation_id.unwrap());
+    let state_key = format!("{key}:state");
+    let mut expire = brz_redis::cmd("EXPIRE");
+    expire.arg(&state_key).arg(60);
+    assert_eq!(redis.command::<i64>(expire).await?, 1);
     let cached = conversation.snapshot(&redis).await?;
+    let mut ttl = brz_redis::cmd("TTL");
+    ttl.arg(&state_key);
+    let remaining: i64 = redis.command(ttl).await?;
+    assert!(remaining > 60);
     assert!(matches!(cached.candidate, Candidate::Cached(id) if id == task_id));
     redis
         .del(conversation.conversation_key("offline-dingtalk-conversation"))
@@ -81,10 +90,7 @@ async fn mirrors_private_chat_without_changing_mode_or_rounding_task_ids() -> Re
         .await?;
     let replacement = conversation.snapshot(&redis).await?;
     assert!(matches!(replacement.candidate, Candidate::Mirrored(id) if id == task_id + 2));
-    let superseded = conversation
-        .claim_recovery(&redis, replacement.candidate)
-        .await?;
-    superseded.stage(122).await?;
+    let superseded = conversation.claim_recovery(&redis, &replacement).await?;
     conversation
         .remember(&redis, task_id, now, &replacement, None)
         .await?;
@@ -104,14 +110,16 @@ async fn mirrors_private_chat_without_changing_mode_or_rounding_task_ids() -> Re
     assert!(
         matches!(conversation.snapshot(&redis).await?.candidate, Candidate::Mirrored(id) if id == task_id)
     );
-    let mirrored = Candidate::Mirrored(task_id);
-    let lease = conversation.claim_recovery(&redis, mirrored).await?;
+    let mirrored = conversation.snapshot(&redis).await?;
+    let mut lease = conversation.claim_recovery(&redis, &mirrored).await?;
     lease.stage(123).await?;
-    assert_eq!(
-        redis.get::<_, i64>(lease.pending_key.as_str()).await?,
-        Some(123)
-    );
-    assert!(conversation.claim_recovery(&redis, mirrored).await.is_err());
+    let staged = conversation.snapshot(&redis).await?;
+    conversation
+        .remember(&redis, task_id + 3, now, &mirrored, None)
+        .await?;
+    assert_eq!(conversation.snapshot(&redis).await?.state, staged.state);
+    assert!(matches!(staged.candidate, Candidate::Pending(id, 123) if id == task_id));
+    assert!(conversation.claim_recovery(&redis, &staged).await.is_err());
     conversation.forget(&redis).await?;
     assert!(lease.stage(124).await.is_err());
     conversation
@@ -144,7 +152,9 @@ async fn mirrors_private_chat_without_changing_mode_or_rounding_task_ids() -> Re
         .del(conversation.conversation_key("offline-dingtalk-conversation"))
         .await?;
     let before_recovery = conversation.snapshot(&redis).await?;
-    let lease = conversation.claim_recovery(&redis, mirrored).await?;
+    let mut lease = conversation
+        .claim_recovery(&redis, &before_recovery)
+        .await?;
     lease.stage(125).await?;
     conversation
         .remember(
@@ -155,7 +165,9 @@ async fn mirrors_private_chat_without_changing_mode_or_rounding_task_ids() -> Re
             Some(&lease),
         )
         .await?;
-    assert_eq!(redis.get::<_, i64>(lease.pending_key.as_str()).await?, None);
+    let state = cache_value(&redis, &format!("{}:state", lease.key)).await?;
+    assert!(state.get("delivery_id").is_none());
+    assert_ne!(state["generation"], before_recovery.generation);
     lease.release().await;
     assert!(
         matches!(conversation.snapshot(&redis).await?.candidate, Candidate::Cached(id) if id == task_id + 1)
@@ -184,7 +196,7 @@ async fn mirrors_private_chat_without_changing_mode_or_rounding_task_ids() -> Re
         )
         .await?;
     let recovery = conversation
-        .claim_recovery(&redis, Candidate::Cached(task_id))
+        .claim_recovery(&redis, &conversation.snapshot(&redis).await?)
         .await?;
     let replacement = task_id + 1;
     conversation
@@ -343,19 +355,29 @@ async fn reset_invalidates_inflight_group_and_private_turns() -> Result<()> {
         let cached = chat.snapshot(&redis).await?;
         assert!(matches!(cached.candidate, Candidate::Cached(101)));
         if is_group {
-            let lease = chat.claim_recovery(&redis, cached.candidate).await?;
+            let mut lease = chat.claim_recovery(&redis, &cached).await?;
             lease.stage(123).await?;
             redis.del(chat.conversation_key(id)).await?;
-            assert!(!lease.write(REPLACE_MAPPING, 102).await?);
+            chat.remember(&redis, 102, now, &cached, Some(&lease))
+                .await?;
             lease.release().await;
             let pending = chat.snapshot(&redis).await?;
-            assert!(matches!(pending.candidate, Candidate::Pending(101)));
-            let retry = chat.claim_recovery(&redis, pending.candidate).await?;
-            assert_eq!(
-                redis.get::<_, i64>(retry.pending_key.as_str()).await?,
-                Some(123)
-            );
+            assert!(matches!(pending.candidate, Candidate::Pending(101, 123)));
+            let mut retry = chat.claim_recovery(&redis, &pending).await?;
+            assert_eq!(retry.receipt, Some(123));
+            let lock = format!("{}:recovery-lease", chat.conversation_key(id));
+            redis.del(lock.as_str()).await?;
+            let mut new_owner = chat.claim_recovery(&redis, &pending).await?;
+            new_owner.stage(9_007_199_254_740_993).await?;
+            assert!(retry.stage(456).await.is_err());
+            chat.remember(&redis, 103, now, &pending, Some(&retry))
+                .await?;
             retry.release().await;
+            assert!(matches!(
+                chat.snapshot(&redis).await?.candidate,
+                Candidate::Pending(101, 9_007_199_254_740_993)
+            ));
+            new_owner.release().await;
         }
         redis.del(chat.conversation_key(id)).await?;
         let mirrored = chat.snapshot(&redis).await?;
@@ -368,7 +390,11 @@ async fn reset_invalidates_inflight_group_and_private_turns() -> Result<()> {
             Candidate::New
         ));
         for stale in [&empty, &cached, &mirrored] {
-            chat.remember(&redis, 101, now, stale, None).await?;
+            if matches!(stale.candidate, Candidate::Pending(..)) {
+                assert!(chat.claim_recovery(&redis, stale).await.is_err());
+            } else {
+                chat.remember(&redis, 101, now, stale, None).await?;
+            }
             assert!(matches!(
                 chat.snapshot(&redis).await?.candidate,
                 Candidate::New

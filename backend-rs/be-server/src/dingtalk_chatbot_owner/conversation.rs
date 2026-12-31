@@ -22,59 +22,87 @@ use crate::request_sql::RequestSql;
 const CONVERSATION_TTL: u64 = 7 * 24 * 60 * 60;
 const UPDATE_LEASE_TTL: u64 = 60;
 
-// A missing primary is also a valid snapshot. Give it an identity so a
-// reset between two empty reads still invalidates the earlier writer.
+// Compare the complete state bytes. Staging a receipt invalidates earlier
+// writers even when the primary and the generation have not changed.
 const READ_MAPPING: &str = "
-local generation = redis.call('get', KEYS[2])
-if not generation then
-    generation = ARGV[1]
-    redis.call('set', KEYS[2], generation, 'EX', ARGV[2])
+local state = redis.call('get', KEYS[2])
+if not state then
+    state = ARGV[1]
+    redis.call('set', KEYS[2], state, 'EX', ARGV[2])
 else
     redis.call('expire', KEYS[2], ARGV[2])
 end
-local primary = redis.call('get', KEYS[1])
-local source = not primary and KEYS[3] and redis.call('get', KEYS[3])
-return {generation, primary or '', source or ''}
+return {state, redis.call('get', KEYS[1]) or ''}
+";
+
+// A newer primary supersedes a stale receipt. Never clear a concurrent reset
+// or a replacement staged since the snapshot.
+const DISCARD_STALE_RECEIPT: &str = "
+if redis.call('get', KEYS[1]) ~= ARGV[1] then return 0 end
+if redis.call('get', KEYS[2]) ~= ARGV[2] then return 0 end
+redis.call('set', KEYS[2], ARGV[3], 'EX', ARGV[4])
+redis.call('del', KEYS[3])
+return 1
 ";
 
 const RESET_MAPPING: &str = "
-if KEYS[5] then redis.call('set', KEYS[5], ARGV[1]) end
-return redis.call('del', KEYS[1], KEYS[2], KEYS[3], KEYS[4])
+redis.call('set', KEYS[2], ARGV[1], 'EX', ARGV[2])
+if KEYS[4] then redis.call('set', KEYS[4], ARGV[3]) end
+return redis.call('del', KEYS[1], KEYS[3])
 ";
 
-// Losing the primary alone does not invalidate a snapshot. Changing tasks
-// must invalidate it even if the replacement is subsequently evicted.
 const PUBLISH_MAPPING: &str = "
 if redis.call('get', KEYS[2]) ~= ARGV[1] then return 0 end
 local current = redis.call('get', KEYS[1])
-if current and current ~= ARGV[2] then return 0 end
+if ARGV[6] ~= '' then
+    if redis.call('get', KEYS[3]) ~= ARGV[6] then return 0 end
+    if (current or '') ~= ARGV[2] then return 0 end
+elseif current and current ~= ARGV[2] then return 0 end
 redis.call('set', KEYS[1], ARGV[3], 'EX', ARGV[4])
-if ARGV[2] ~= ARGV[3] then redis.call('del', KEYS[2], KEYS[3], KEYS[4]) end
-if KEYS[5] then redis.call('set', KEYS[5], ARGV[3]) end
+if ARGV[5] ~= '' then
+    redis.call('set', KEYS[2], ARGV[5], 'EX', ARGV[4])
+    redis.call('del', KEYS[3])
+else
+    redis.call('expire', KEYS[2], ARGV[4])
+end
+if KEYS[4] then redis.call('set', KEYS[4], ARGV[3]) end
 return 1
 ";
 
 const STAGE_RECOVERY: &str = "
-if redis.call('get', KEYS[2]) ~= ARGV[1] then return 0 end
+if redis.call('get', KEYS[3]) ~= ARGV[1] then return 0 end
 if (redis.call('get', KEYS[1]) or '') ~= ARGV[2] then return 0 end
-redis.call('set', KEYS[3], ARGV[3], 'EX', ARGV[4])
--- Groups have no private mirror. Keep the lookup address for exactly as
--- long as the staged receipt, independently of the old primary's TTL.
-if not KEYS[6] then
-    redis.call('set', KEYS[5], ARGV[5], 'EX', ARGV[4])
-    redis.call('del', KEYS[4])
-end
+if redis.call('get', KEYS[2]) ~= ARGV[3] then return 0 end
+redis.call('set', KEYS[2], ARGV[4], 'EX', ARGV[5])
 return 1
 ";
 
-const REPLACE_MAPPING: &str = "
-if redis.call('get', KEYS[2]) ~= ARGV[1] then return 0 end
-if (redis.call('get', KEYS[1]) or '') ~= ARGV[2] then return 0 end
-redis.call('set', KEYS[1], ARGV[3], 'EX', ARGV[4])
-if KEYS[6] then redis.call('set', KEYS[6], ARGV[3]) end
-redis.call('del', KEYS[3], KEYS[4], KEYS[5])
-return 1
-";
+fn fresh_state() -> String {
+    json!({"generation": lock_token()}).to_string()
+}
+
+#[derive(serde::Deserialize)]
+struct ConversationState {
+    generation: String,
+    previous_task_id: Option<String>,
+    delivery_id: Option<String>,
+}
+
+impl ConversationState {
+    fn receipt(&self) -> Result<Option<(i64, i64)>> {
+        ensure!(!self.generation.is_empty(), "Missing DingTalk generation");
+        match (&self.previous_task_id, &self.delivery_id) {
+            (None, None) => Ok(None),
+            (Some(old), Some(delivery)) => {
+                let prior = old.parse::<i64>()?;
+                let receipt = delivery.parse::<i64>()?;
+                ensure!(prior > 0 && receipt > 0, "Invalid DingTalk recovery IDs");
+                Ok(Some((prior, receipt)))
+            }
+            _ => bail!("Incomplete DingTalk recovery state"),
+        }
+    }
+}
 
 // A Python-locked session must finish its read/modify/write first. Compare the
 // stored bytes to preserve concurrent updates and keep integer IDs out of Lua's
@@ -114,11 +142,12 @@ pub(super) enum Candidate {
     New,
     Cached(i64),
     Mirrored(i64),
-    Pending(i64),
+    Pending(i64, i64),
 }
 
 pub(super) struct Snapshot {
     pub candidate: Candidate,
+    state: String,
     generation: String,
     previous: String,
 }
@@ -152,29 +181,51 @@ impl<'a> Conversation<'a> {
         let Some(id) = self.conversation_id else {
             return Ok(Snapshot {
                 candidate: Candidate::New,
+                state: String::new(),
                 generation: String::new(),
                 previous: String::new(),
             });
         };
         let key = self.conversation_key(id);
-        let mut keys = vec![key.clone(), format!("{key}:generation")];
-        if self.is_group {
-            keys.push(format!("{key}:recovery-source"));
-        }
         let values: Vec<String> = redis
-            .eval(READ_MAPPING, keys, (lock_token(), CONVERSATION_TTL))
+            .eval(
+                READ_MAPPING,
+                [&key, &format!("{key}:state")],
+                (fresh_state(), CONVERSATION_TTL),
+            )
             .await?;
-        let [generation, previous, source] = <[String; 3]>::try_from(values)
+        let [mut state, previous] = <[String; 2]>::try_from(values)
             .map_err(|_| anyhow::anyhow!("Invalid DingTalk mapping snapshot"))?;
+        let mut parsed: ConversationState = serde_json::from_str(&state)?;
         let cached = if previous.is_empty() {
             Value::Null
         } else {
             serde_json::from_str(&previous)?
         };
-        let candidate = if !cached.is_null() {
+        let candidate = if let Some((prior, receipt)) = parsed.receipt()? {
+            if cached.is_null() || task_id(&cached) == Some(prior) {
+                Candidate::Pending(prior, receipt)
+            } else {
+                let current = task_id(&cached).context("Invalid cached DingTalk task")?;
+                let next = fresh_state();
+                let cleared: i64 = redis
+                    .eval(
+                        DISCARD_STALE_RECEIPT,
+                        [
+                            &key,
+                            &format!("{key}:state"),
+                            &format!("{key}:recovery-lease"),
+                        ],
+                        (&previous, &state, &next, CONVERSATION_TTL),
+                    )
+                    .await?;
+                ensure!(cleared == 1, "DingTalk recovery mapping changed");
+                state = next;
+                parsed = serde_json::from_str(&state)?;
+                Candidate::Cached(current)
+            }
+        } else if !cached.is_null() {
             Candidate::Cached(task_id(&cached).context("Invalid cached DingTalk task")?)
-        } else if !source.is_empty() {
-            Candidate::Pending(source.parse().context("Invalid DingTalk recovery source")?)
         } else if let Some(session_key) = self.session_key()
             && !python_truthy(&cache_value(redis, &self.no_restore_key(id)).await?)
         {
@@ -185,7 +236,8 @@ impl<'a> Conversation<'a> {
         };
         Ok(Snapshot {
             candidate,
-            generation,
+            state,
+            generation: parsed.generation,
             previous,
         })
     }
@@ -202,42 +254,48 @@ impl<'a> Conversation<'a> {
             return Ok(());
         };
         let key = self.conversation_key(conversation_id);
-        let published = if let Some(recovery) = recovery {
-            recovery.write(REPLACE_MAPPING, task_id).await?
+        let (state, previous, token) = if let Some(lease) = recovery {
+            (
+                lease.state.as_str(),
+                lease.previous.as_str(),
+                lease.token()?,
+            )
         } else {
-            let mut keys = vec![
-                key.clone(),
-                format!("{key}:generation"),
-                format!("{key}:recovery-lease"),
-                format!("{key}:recovery-source"),
-            ];
-            if !self.is_group {
-                keys.push(self.no_restore_key(conversation_id));
-            }
-            let saved: i64 = redis
-                .eval(
-                    PUBLISH_MAPPING,
-                    keys,
-                    (
-                        &snapshot.generation,
-                        &snapshot.previous,
-                        task_id.to_string(),
-                        CONVERSATION_TTL,
-                    ),
-                )
-                .await?;
-            if saved == 0 {
-                tracing::warn!(
-                    channel_id = self.channel_id,
-                    user_id = self.user_id,
-                    conversation_id,
-                    task_id,
-                    "DingTalk conversation mapping publication was rejected"
-                );
-            }
-            saved == 1
+            ensure!(
+                !matches!(snapshot.candidate, Candidate::Pending(..)),
+                "Missing DingTalk recovery lease"
+            );
+            (snapshot.state.as_str(), snapshot.previous.as_str(), "")
         };
-        if published && let Some(session_key) = self.session_key() {
+        let task = task_id.to_string();
+        let next = if recovery.is_some() || previous != task {
+            fresh_state()
+        } else {
+            String::new()
+        };
+        let keys = self.mapping_keys(&key, conversation_id);
+        let saved: i64 = redis
+            .eval(
+                PUBLISH_MAPPING,
+                keys,
+                [
+                    state,
+                    previous,
+                    &task,
+                    &CONVERSATION_TTL.to_string(),
+                    &next,
+                    token,
+                ],
+            )
+            .await?;
+        if saved == 0 {
+            tracing::warn!(
+                task_id,
+                "DingTalk conversation mapping publication was rejected"
+            );
+            return Ok(());
+        }
+        if let Some(session_key) = self.session_key() {
             self.save_session(
                 redis,
                 conversation_id,
@@ -255,15 +313,16 @@ impl<'a> Conversation<'a> {
     pub(super) async fn claim_recovery(
         &self,
         redis: &RedisService,
-        candidate: Candidate,
+        snapshot: &Snapshot,
     ) -> Result<RecoveryLease> {
         let conversation = self
             .conversation_id
             .context("Missing DingTalk conversation")?;
         let key = self.conversation_key(conversation);
-        let prior = match candidate {
+        let (prior, receipt) = match snapshot.candidate {
             Candidate::New => bail!("Missing DingTalk recovery task"),
-            Candidate::Cached(id) | Candidate::Mirrored(id) | Candidate::Pending(id) => id,
+            Candidate::Cached(id) | Candidate::Mirrored(id) => (id, None),
+            Candidate::Pending(id, receipt) => (id, Some(receipt)),
         };
         let lease_key = format!("{key}:recovery-lease");
         let token = lock_token();
@@ -272,28 +331,25 @@ impl<'a> Conversation<'a> {
             .if_absent();
         let mut lease = RecoveryLease {
             redis: redis.clone(),
-            fence: (!self.is_group).then(|| self.no_restore_key(conversation)),
-            pending_key: format!("{key}:recovery:{prior}"),
             prior,
-            key: key.clone(),
+            receipt,
+            key,
+            state: snapshot.state.clone(),
+            generation: snapshot.generation.clone(),
             ownership: Some((lease_key.clone(), token.clone())),
-            previous: None,
+            previous: snapshot.previous.clone(),
         };
         if !redis.set_with(lease_key, token, options).await? {
             lease.ownership = None;
             bail!("DingTalk conversation recovery is in progress");
         }
-        let unchanged = if let Candidate::Cached(id) = candidate {
-            lease.previous = primary_value(redis, &key).await?;
-            match &lease.previous {
-                Some(raw) => task_id(&serde_json::from_slice(raw.as_ref())?) == Some(id),
-                None => false,
-            }
-        } else {
-            let current = self.snapshot(redis).await?;
-            current.previous.is_empty() && current.candidate == candidate
-        };
-        ensure!(unchanged, "DingTalk conversation changed during recovery");
+        let current = self.snapshot(redis).await?;
+        ensure!(
+            current.state == snapshot.state
+                && current.previous == snapshot.previous
+                && current.candidate == snapshot.candidate,
+            "DingTalk conversation changed during recovery"
+        );
         Ok(lease)
     }
 
@@ -335,18 +391,14 @@ impl<'a> Conversation<'a> {
             return Ok(());
         };
         let key = self.conversation_key(conversation);
-        let lease = format!("{key}:recovery-lease");
         let token = serde_json::to_string(&lock_token())?;
-        let mut keys = vec![
-            key.clone(),
-            lease,
-            format!("{key}:generation"),
-            format!("{key}:recovery-source"),
-        ];
-        if !self.is_group {
-            keys.push(self.no_restore_key(conversation));
-        }
-        let _: i64 = redis.eval(RESET_MAPPING, keys, [&token]).await?;
+        let _: i64 = redis
+            .eval(
+                RESET_MAPPING,
+                self.mapping_keys(&key, conversation),
+                (fresh_state(), CONVERSATION_TTL, &token),
+            )
+            .await?;
         if let Some(session) = self.session_key()
             && let Err(error) = self
                 .save_session(
@@ -465,6 +517,18 @@ impl<'a> Conversation<'a> {
         }
     }
 
+    fn mapping_keys(&self, key: &str, conversation: &str) -> Vec<String> {
+        let mut keys = vec![
+            key.to_owned(),
+            format!("{key}:state"),
+            format!("{key}:recovery-lease"),
+        ];
+        if !self.is_group {
+            keys.push(self.no_restore_key(conversation));
+        }
+        keys
+    }
+
     fn conversation_key(&self, conversation_id: &str) -> String {
         format!(
             "channel:conv_task:dingtalk:{conversation_id}:{}",
@@ -483,50 +547,55 @@ impl<'a> Conversation<'a> {
 pub(super) struct RecoveryLease {
     redis: RedisService,
     key: String,
-    pending_key: String,
     prior: i64,
-    fence: Option<String>,
+    receipt: Option<i64>,
+    generation: String,
+    state: String,
     ownership: Option<(String, String)>,
-    previous: Option<RedisBytes>,
+    previous: String,
 }
 
 impl RecoveryLease {
-    async fn write(&self, script: &str, id: i64) -> Result<bool> {
-        let (lock, token) = self.ownership.as_ref().context("Inactive recovery lease")?;
-        let previous = self.previous.as_ref().map_or(&[][..], |raw| raw.as_ref());
-        let generation = format!("{}:generation", self.key);
-        let source = format!("{}:recovery-source", self.key);
-        let mut keys = vec![&self.key, lock, &self.pending_key, &generation, &source];
-        keys.extend(self.fence.iter());
-        let changed: i64 = self
-            .redis
-            .eval(
-                script,
-                keys,
-                [
-                    token.as_str(),
-                    std::str::from_utf8(previous)?,
-                    &id.to_string(),
-                    &CONVERSATION_TTL.to_string(),
-                    &self.prior.to_string(),
-                ],
-            )
-            .await?;
-        Ok(changed == 1)
+    fn token(&self) -> Result<&str> {
+        Ok(self
+            .ownership
+            .as_ref()
+            .context("Inactive recovery lease")?
+            .1
+            .as_str())
     }
 
-    // Publish the receipt ID before commit. If the subsequent mapping write
-    // fails, the next lease holder can distinguish a commit from a rollback.
-    pub(super) async fn stage(&self, delivery_id: i64) -> Result<()> {
-        // The channel row is locked until commit. Bound only this Redis write,
-        // so a timeout can still roll back the entire submission.
-        let staged = tokio::time::timeout(
+    // Stage before commit. A later holder verifies the receipt in MySQL,
+    // including when the primary expired or the committing process stopped.
+    pub(super) async fn stage(&mut self, delivery_id: i64) -> Result<()> {
+        let (lock, token) = self.ownership.as_ref().context("Inactive recovery lease")?;
+        let pending = json!({
+            "generation": self.generation,
+            "previous_task_id": self.prior.to_string(),
+            "delivery_id": delivery_id.to_string(),
+        })
+        .to_string();
+        let staged: i64 = tokio::time::timeout(
             Duration::from_secs(1),
-            self.write(STAGE_RECOVERY, delivery_id),
+            self.redis.eval(
+                STAGE_RECOVERY,
+                [&self.key, &format!("{}:state", self.key), lock],
+                [
+                    token.as_str(),
+                    &self.previous,
+                    &self.state,
+                    &pending,
+                    &CONVERSATION_TTL.to_string(),
+                ],
+            ),
         )
         .await
         .context("DingTalk recovery staging timed out")??;
-        ensure!(staged, "DingTalk recovery lost ownership before commit");
+        ensure!(
+            staged == 1,
+            "DingTalk recovery lost ownership before commit"
+        );
+        self.state = pending;
         Ok(())
     }
 
@@ -535,7 +604,7 @@ impl RecoveryLease {
         tx: &mut MysqlTransactionService,
         conversation: &Conversation<'_>,
     ) -> Result<Option<i64>> {
-        let Some(receipt) = task_id(&cache_value(&self.redis, &self.pending_key).await?) else {
+        let Some(receipt) = self.receipt else {
             return Ok(None);
         };
         // A locking read waits for a previous writer. Settled receipts are
@@ -685,7 +754,7 @@ pub(super) async fn resume(
     };
     let task_id = match candidate {
         Candidate::New => return Ok(resumed),
-        Candidate::Pending(id) => {
+        Candidate::Pending(id, _) => {
             // The source only locates a receipt. Never resume it as a task.
             resumed.stale_mapping = Some(id);
             return Ok(resumed);

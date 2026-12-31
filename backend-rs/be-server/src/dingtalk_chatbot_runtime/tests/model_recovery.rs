@@ -10,6 +10,30 @@ use brz_redis::Redis;
 
 const CHANNEL: i64 = 920_622;
 
+async fn stage_receipt(redis: &RedisService, key: &str, prior: i64, receipt: i64) -> Result<()> {
+    let state = json!({
+        "generation":"before-recovery",
+        "previous_task_id":prior.to_string(),
+        "delivery_id":receipt.to_string(),
+    });
+    redis
+        .set_ex(format!("{key}:state"), 600, state.to_string())
+        .await?;
+    Ok(())
+}
+
+async fn assert_published(redis: &RedisService, key: &str) -> Result<()> {
+    let raw: String = redis
+        .get(format!("{key}:state"))
+        .await?
+        .context("missing state")?;
+    let state: serde_json::Value = serde_json::from_str(&raw)?;
+    let generation = state["generation"].as_str().context("missing generation")?;
+    assert!(!generation.is_empty() && generation != "before-recovery");
+    assert_eq!(state, json!({"generation":generation}));
+    Ok(())
+}
+
 // The Redis inbox outlives the isolated MySQL schema. Keep the randomized
 // channel and subsequent auto-increment IDs within the signed INTEGER range.
 fn channel_for(conversation: &str) -> Result<i64> {
@@ -64,9 +88,11 @@ async fn group_and_private_turns_after_new_resolve_the_team_owners_shell() -> Re
                 Ok(runtime.handle_callback(channel, &inbox, event).await)
             };
             redis.set_ex(key.as_str(), 600, "8101").await?;
+            stage_receipt(&redis, &key, 8101, 999).await?;
             // No external webhook: /new clears the mapping before attempting its reply.
             assert!(matches!(callback("/new").await?, CallbackOutcome::Acknowledge(ack) if ack.code == 500));
             assert_eq!(redis.get::<_, i64>(key.as_str()).await?, None);
+            assert_published(&redis, &key).await?;
             let CallbackOutcome::DeliveryEnqueued { id, response } = callback("hello").await? else {
                 anyhow::bail!("expected an accepted turn for conversation type {chat}");
             };
@@ -87,6 +113,16 @@ async fn group_and_private_turns_after_new_resolve_the_team_owners_shell() -> Re
             assert_eq!(native_delivery_id(&receipts[0])?, Some(id));
             runtime.run_card_action(channel, &inbox, &receipts[0]).await?;
             assert_state(mysql, id, task, "failed", "FAILED").await?;
+            // A pending receipt must win over a stale primary in either chat mode.
+            redis.set_ex(key.as_str(), 600, "8101").await?;
+            stage_receipt(&redis, &key, 8101, id).await?;
+            assert!(matches!(callback("recover").await?, CallbackOutcome::DeliveryEnqueued { response, .. } if response.code == 200));
+            assert_eq!(redis.get::<_, i64>(key.as_str()).await?, Some(task));
+            assert_published(&redis, &key).await?;
+            assert!(matches!(callback("recover").await?, CallbackOutcome::Acknowledge(ack) if ack.code == 200 && ack.response == "OK (duplicate)"));
+            let receipts = inbox.outstanding().await?;
+            assert_eq!(receipts.len(), 1);
+            runtime.run_card_action(channel, &inbox, &receipts[0]).await?;
             // An invalid alias must not silently become Chat. Explicit shellType wins.
             let invalid = if owner == 0 {
                 json!({"runtime":"Unsupported"})
@@ -96,7 +132,7 @@ async fn group_and_private_turns_after_new_resolve_the_team_owners_shell() -> Re
             mysql.execute("UPDATE kinds SET json=? WHERE id=7104", (Json(json!({"spec":invalid})),)).await?;
             // The configuration reply also has no external webhook.
             assert!(matches!(callback("blocked").await?, CallbackOutcome::Acknowledge(ack) if ack.code == 500));
-            assert_user_turns(mysql, task, &["hello"]).await?;
+            assert_user_turns(mysql, task, &["hello", "recover"]).await?;
             assert!(inbox.outstanding().await?.is_empty());
             Ok(())
         }).await?;
@@ -167,15 +203,14 @@ async fn group_callback_replaces_an_unavailable_conversation_task() -> Result<()
         assert_eq!(redis.get::<_, i64>(cache_key.as_str()).await?, Some(stale_task));
 
         // A pre-commit index left by a rollback cannot authorize a continuation.
-        let pending = format!("{cache_key}:recovery:{stale_task}");
-        redis.set_ex(pending.as_str(), 600, "999").await?;
+        stage_receipt(&redis, &cache_key, stale_task, 999).await?;
         let CallbackOutcome::DeliveryEnqueued { id, response } = callback(&first, "first message").await? else {
             anyhow::bail!("the message that found the deleted task must be enqueued");
         };
         assert_eq!(response.code, 200);
         let task: i64 = redis.get(cache_key.as_str()).await?.context("replacement task mapping")?;
         assert_ne!(task, stale_task);
-        assert_eq!(redis.get::<_, i64>(pending.as_str()).await?, None);
+        assert_published(&redis, &cache_key).await?;
         assert!(matches!(callback(&first, "first message").await?,
             CallbackOutcome::Acknowledge(ack) if ack.code == 200 && ack.response == "OK (duplicate)"));
         assert_user_turns(mysql, task, &["first message"]).await?;
@@ -189,28 +224,25 @@ async fn group_callback_replaces_an_unavailable_conversation_task() -> Result<()
         assert!(inbox.outstanding().await?.is_empty());
         // Recreate a committed receipt whose post-commit mapping write was lost.
         redis.set_ex(cache_key.as_str(), 600, stale_task.to_string()).await?;
-        redis.set_ex(pending.as_str(), 600, id.to_string()).await?;
+        stage_receipt(&redis, &cache_key, stale_task, id).await?;
         let next = format!("{group}-next");
         assert!(matches!(callback(&next, "continued message").await?,
             CallbackOutcome::DeliveryEnqueued { response, .. } if response.code == 200));
         assert_eq!(redis.get::<_, i64>(cache_key.as_str()).await?, Some(task));
         assert_user_turns(mysql, task, &["first message", "continued message"]).await?;
-        assert_eq!(redis.get::<_, i64>(pending.as_str()).await?, None);
+        assert_published(&redis, &cache_key).await?;
         let receipts = inbox.outstanding().await?;
         assert_eq!(receipts.len(), 1);
         runtime.run_card_action(group_channel, &inbox, &receipts[0]).await?;
         // The expired primary cannot supply the old ID after a failed publication.
         // Only the conversation-scoped address and the settled receipt remain.
-        let source = format!("{cache_key}:recovery-source");
-        redis.set_ex(source.as_str(), 600, stale_task.to_string()).await?;
-        redis.set_ex(pending.as_str(), 600, id.to_string()).await?;
+        stage_receipt(&redis, &cache_key, stale_task, id).await?;
         redis.del(cache_key.as_str()).await?;
         let expired = format!("{group}-expired");
         assert!(matches!(callback(&expired, "after expiry").await?,
             CallbackOutcome::DeliveryEnqueued { response, .. } if response.code == 200));
         assert_eq!(redis.get::<_, i64>(cache_key.as_str()).await?, Some(task));
-        assert_eq!(redis.get::<_, i64>(source.as_str()).await?, None);
-        assert_eq!(redis.get::<_, i64>(pending.as_str()).await?, None);
+        assert_published(&redis, &cache_key).await?;
         assert_user_turns(mysql, task, &["first message", "continued message", "after expiry"]).await?;
         assert!(matches!(callback(&expired, "after expiry").await?,
             CallbackOutcome::Acknowledge(ack) if ack.code == 200 && ack.response == "OK (duplicate)"));
@@ -218,8 +250,11 @@ async fn group_callback_replaces_an_unavailable_conversation_task() -> Result<()
         assert_eq!(receipts.len(), 1);
         runtime.run_card_action(group_channel, &inbox, &receipts[0]).await?;
         let normal = format!("{group}-normal");
+        // A receipt left behind for a different primary must not hijack this task.
+        stage_receipt(&redis, &cache_key, stale_task, 999).await?;
         assert!(matches!(callback(&normal, "normal continuation").await?,
             CallbackOutcome::DeliveryEnqueued { response, .. } if response.code == 200));
+        assert_published(&redis, &cache_key).await?;
         assert_user_turns(mysql, task, &["first message", "continued message", "after expiry", "normal continuation"]).await?;
 
         redis.set_ex(cache_key.as_str(), 600, "8102").await?;
