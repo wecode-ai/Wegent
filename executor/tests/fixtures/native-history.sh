@@ -1,7 +1,13 @@
 #!/bin/sh
 directory=${0%/*}
+# Both catalog and RPC replies are compact JSON, usually without a trailing newline.
+read_result() {
+  result=
+  IFS= read -r result < "$directory/$1.json" || [ -n "$result" ] || exit 1
+}
 if [ "$1" = debug ]; then
-  cat "$directory/bundled_models.json"
+  read_result bundled_models
+  printf '%s' "$result"
   exit $?
 fi
 cd / || exit 1
@@ -46,7 +52,6 @@ while IFS= read -r line; do
     printf '{"id":%s,"error":{"code":-32601,"message":"missing fixture %s.json"}}\n' "$id" "$method"
     continue
   fi
-  # Fixture replies are single-line JSON, usually without a trailing newline.
-  IFS= read -r result < "$directory/$method.json" || [ -n "$result" ] || exit 1
+  read_result "$method"
   printf '{"id":%s,"result":%s}\n' "$id" "$result"
 done

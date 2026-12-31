@@ -1,8 +1,7 @@
 // @vitest-environment jsdom
 
 import type { ProjectChatMessage } from '@wegent/chat-core'
-import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
+import { setupTestRoot } from '../test/setupTestRoot'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createCollaborationTranslator } from '../i18n'
 import { IssueActivityMarkdown } from './IssueActivityMarkdown'
@@ -23,27 +22,21 @@ describe('issueCommentMentionHighlight', () => {
     { type: 'user', id: '4', label: 'a|b' },
   ]
 
-  let container: HTMLDivElement
-  let root: Root
   const originalResizeObserver = globalThis.ResizeObserver
 
   beforeEach(() => {
-    globalThis.IS_REACT_ACT_ENVIRONMENT = true
     globalThis.ResizeObserver = class {
       observe() {}
       unobserve() {}
       disconnect() {}
     }
-    container = document.createElement('div')
-    document.body.append(container)
-    root = createRoot(container)
   })
 
-  afterEach(async () => {
-    await act(async () => root.unmount())
-    container.remove()
+  afterEach(() => {
     globalThis.ResizeObserver = originalResizeObserver
   })
+
+  const view = setupTestRoot()
 
   it('splits plain text mentions while skipping bare URLs, emails, and partial identifiers', () => {
     expect(
@@ -85,11 +78,9 @@ describe('issueCommentMentionHighlight', () => {
       '```',
     ].join('\n')
 
-    await act(async () => {
-      root.render(<IssueActivityMarkdown content={content} mentions={mentions} />)
-    })
+    await view.render(<IssueActivityMarkdown content={content} mentions={mentions} />)
 
-    const chips = Array.from(container.querySelectorAll('.issue-comment-mention'))
+    const chips = Array.from(view.container.querySelectorAll('.issue-comment-mention'))
     expect(chips.map(chip => chip.textContent)).toEqual([
       '@alex',
       '@alex_chen',
@@ -105,23 +96,23 @@ describe('issueCommentMentionHighlight', () => {
       'user',
     ])
     // `!@alex` must stay text + mention span, never an `<img>`
-    expect(container.querySelector('img')).toBeNull()
+    expect(view.container.querySelector('img')).toBeNull()
     // Underscores in `@alex_chen` must not become italics
-    expect(container.querySelector('em')).toBeNull()
+    expect(view.container.querySelector('em')).toBeNull()
     // `id)evil` must not leak `evil)` into rendered text
-    expect(container.textContent).not.toContain('evil)')
+    expect(view.container.textContent).not.toContain('evil)')
     // Inline code and fenced code stay untouched
-    expect(Array.from(container.querySelectorAll('code')).map(el => el.textContent)).toEqual(
+    expect(Array.from(view.container.querySelectorAll('code')).map(el => el.textContent)).toEqual(
       expect.arrayContaining(['@alex', expect.stringContaining('const mention = "@alex"')])
     )
     // Existing markdown link and GFM autolinks remain intact
-    const links = Array.from(container.querySelectorAll('a'))
+    const links = Array.from(view.container.querySelectorAll('a'))
     expect(links.some(link => link.getAttribute('href') === 'https://example.com')).toBe(true)
     expect(links.some(link => link.getAttribute('href') === 'http://www.example.com/@alex/pr')).toBe(
       true
     )
     // Table retains 2 columns in body row (pipe in label did not split or corrupt)
-    expect(container.querySelectorAll('tbody tr td')).toHaveLength(2)
+    expect(view.container.querySelectorAll('tbody tr td')).toHaveLength(2)
   })
 
   it('maintains stable hook order in IssueChatMessage when a manager message transitions from running to completed output', async () => {
@@ -140,41 +131,37 @@ describe('issueCommentMentionHighlight', () => {
       },
     }
 
-    await act(async () => {
-      root.render(
-        <IssueChatMessage
-          message={baseMessage}
-          mine={false}
-          compact
-          plain
-          agentRole="manager"
-          executionStatus="running"
-          translate={translate}
-          onOpenUrl={vi.fn()}
-        />
-      )
-    })
+    await view.render(
+      <IssueChatMessage
+        message={baseMessage}
+        mine={false}
+        compact
+        plain
+        agentRole="manager"
+        executionStatus="running"
+        translate={translate}
+        onOpenUrl={vi.fn()}
+      />
+    )
 
-    await act(async () => {
-      root.render(
-        <IssueChatMessage
-          message={{
-            ...baseMessage,
-            content: '@alex 已完成本轮协调',
-            status: 'completed',
-          }}
-          mine={false}
-          compact
-          plain
-          agentRole="manager"
-          executionStatus="succeeded"
-          translate={translate}
-          onOpenUrl={vi.fn()}
-        />
-      )
-    })
+    await view.render(
+      <IssueChatMessage
+        message={{
+          ...baseMessage,
+          content: '@alex 已完成本轮协调',
+          status: 'completed',
+        }}
+        mine={false}
+        compact
+        plain
+        agentRole="manager"
+        executionStatus="succeeded"
+        translate={translate}
+        onOpenUrl={vi.fn()}
+      />
+    )
 
-    expect(container.querySelector('.issue-comment-mention')?.textContent).toBe('@alex')
+    expect(view.container.querySelector('.issue-comment-mention')?.textContent).toBe('@alex')
   })
 
   it('requires type and id parity when reusing a shared mention target list and applies overlay mentions', () => {

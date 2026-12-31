@@ -55,7 +55,7 @@ impl AsyncWebsocketGeneralTransport {
     /// the connection during the probe (e.g. with close code 4900), the close
     /// frame fails the pong-probe comparison and is reported as
     /// `Error::InvalidPacket` — the numeric close code is NOT surfaced here.
-    /// The close code is preserved on the read paths (`poll_next` / `Stream`);
+    /// The close code is preserved in `Stream::poll_next`;
     /// closing the upgrade gap is tracked as a follow-up.
     pub(crate) async fn upgrade(&self) -> Result<()> {
         let mut receiver = self.receiver.lock().await;
@@ -97,33 +97,6 @@ impl AsyncWebsocketGeneralTransport {
         sender.send(message).await?;
 
         Ok(())
-    }
-
-    pub(crate) async fn poll_next(&self) -> Result<Option<Bytes>> {
-        loop {
-            let mut receiver = self.receiver.lock().await;
-            let next = receiver.next().await;
-            match next {
-                Some(Ok(Message::Text(str))) => return Ok(Some(Bytes::from(str))),
-                Some(Ok(Message::Binary(data))) => {
-                    let mut msg = BytesMut::with_capacity(data.len() + 1);
-                    msg.put_u8(PacketId::Message as u8);
-                    msg.put(data.as_ref());
-
-                    return Ok(Some(msg.freeze()));
-                }
-                // capture websocket close frames so the numeric close code
-                // (incl. the RFC6455 private range 4000-4999) is surfaced to
-                // consumers instead of being silently dropped
-                Some(Ok(Message::Close(close_frame))) => {
-                    return Err(close_frame_to_error(close_frame))
-                }
-                // ignore packets other than text, binary and close (e.g. ping/pong)
-                Some(Ok(_)) => (),
-                Some(Err(err)) => return Err(err.into()),
-                None => return Ok(None),
-            }
-        }
     }
 }
 

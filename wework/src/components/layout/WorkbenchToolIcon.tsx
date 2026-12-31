@@ -1,4 +1,4 @@
-import { SquareTerminal } from 'lucide-react'
+import { MessageSquare } from 'lucide-react'
 import { providerExecutionToolId } from '@wegent/chat-core/runtime-model-selection'
 import { isAntigravityTool } from '@/features/workbench/runtimeModelSelection'
 import { OPENCODE_ACP_PROVIDER_ID } from '@/providers'
@@ -54,7 +54,7 @@ export function WorkbenchToolIcon({
   className?: string
 }) {
   const icon = mark(toolId)
-  if (!icon) return <SquareTerminal aria-hidden className={className} />
+  if (!icon) return <MessageSquare aria-hidden className={className} />
   return (
     <svg
       aria-hidden

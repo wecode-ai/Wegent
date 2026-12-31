@@ -241,12 +241,7 @@ jest.mock('@/components/ui/dropdown', () => ({
   DropdownMenuTrigger: ({ children }: { children: ReactNode }) => <>{children}</>,
 }))
 
-jest.mock('@/components/ui/tooltip', () => ({
-  Tooltip: ({ children }: { children: ReactNode }) => <>{children}</>,
-  TooltipContent: ({ children }: { children: ReactNode }) => <>{children}</>,
-  TooltipProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
-  TooltipTrigger: ({ children }: { children: ReactNode }) => <>{children}</>,
-}))
+jest.mock('@/components/ui/tooltip')
 
 function makeTeam(id: number, name: string, bindMode: Team['bind_mode']): Team {
   return {

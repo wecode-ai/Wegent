@@ -16,7 +16,7 @@ const t = createCollaborationTranslator('en')
 
 describe('shared autocomplete menus without desktop imports', () => {
   const view = setupTestRoot()
-  const element = (id: string) => view.container.querySelector<HTMLElement>(`[data-testid="${id}"]`)!
+  const element = (id: string) => view.queryByTestId(id)!
   async function click(id: string) {
     await act(async () => element(id).click())
   }
@@ -41,26 +41,24 @@ describe('shared autocomplete menus without desktop imports', () => {
     ]
     const select = vi.fn()
     const retry = vi.fn()
-    await act(async () =>
-      view.root.render(
-        <SlashCommandMenu
-          commands={commands}
-          selectedIndex={0}
-          className=""
-          title="Commands"
-          noResultsLabel="No results"
-          loadingSkills={false}
-          skillLoadError
-          skillGroupLabel="Skills"
-          skillLoadingLabel="Loading"
-          skillLoadErrorLabel="Cannot load skills"
-          skillRetryLabel="Retry"
-          onSelectCommand={select}
-          onHighlightCommand={vi.fn()}
-          onRetrySkills={retry}
-          renderAppIcon={command => <span data-testid="host-plugin-icon">{command.app!.name}</span>}
-        />
-      )
+    await view.render(
+      <SlashCommandMenu
+        commands={commands}
+        selectedIndex={0}
+        className=""
+        title="Commands"
+        noResultsLabel="No results"
+        loadingSkills={false}
+        skillLoadError
+        skillGroupLabel="Skills"
+        skillLoadingLabel="Loading"
+        skillLoadErrorLabel="Cannot load skills"
+        skillRetryLabel="Retry"
+        onSelectCommand={select}
+        onHighlightCommand={vi.fn()}
+        onRetrySkills={retry}
+        renderAppIcon={command => <span data-testid="host-plugin-icon">{command.app!.name}</span>}
+      />
     )
     expect(element('host-plugin-icon').textContent).toBe('Plugin')
     const editor = document.createElement('div')
@@ -99,23 +97,21 @@ describe('shared autocomplete menus without desktop imports', () => {
       },
     ]
     const select = vi.fn()
-    await act(async () =>
-      view.root.render(
-        <ComposerMentionMenu
-          translate={t}
-          menuRef={createRef()}
-          rows={indexMentionRows([rows])}
-          selectedIndex={0}
-          className=""
-          mentionMode
-          loading={false}
-          error={false}
-          canBrowseFiles={false}
-          onRetry={vi.fn()}
-          onHighlight={vi.fn()}
-          onSelect={select}
-        />
-      )
+    await view.render(
+      <ComposerMentionMenu
+        translate={t}
+        menuRef={createRef()}
+        rows={indexMentionRows([rows])}
+        selectedIndex={0}
+        className=""
+        mentionMode
+        loading={false}
+        error={false}
+        canBrowseFiles={false}
+        onRetry={vi.fn()}
+        onHighlight={vi.fn()}
+        onSelect={select}
+      />
     )
     expect(element('mention-files-action').getAttribute('disabled')).not.toBeNull()
     await click('mention-files-action')
@@ -142,34 +138,32 @@ describe('shared autocomplete menus without desktop imports', () => {
     ]
     const select = vi.fn()
     const blocked = vi.fn()
-    await act(async () =>
-      view.root.render(
-        <ComposerAutocompletePopup
-          anchor={view.container}
-          editorRef={{ current: null }}
-          label="Models"
+    await view.render(
+      <ComposerAutocompletePopup
+        anchor={view.container}
+        editorRef={{ current: null }}
+        label="Models"
+        className=""
+        onClose={vi.fn()}
+      >
+        <SlashModelMenu
+          translate={t}
+          models={models}
+          selectedModel={null}
+          selectedModelOptions={{}}
+          query=""
+          selectedIndex={0}
           className=""
+          searchPlaceholder="Search models"
+          noResultsLabel="No models"
+          onQueryChange={vi.fn()}
+          onSelectedIndexChange={vi.fn()}
+          onSelectModel={select}
+          onBlockedModelSelect={blocked}
           onClose={vi.fn()}
-        >
-          <SlashModelMenu
-            translate={t}
-            models={models}
-            selectedModel={null}
-            selectedModelOptions={{}}
-            query=""
-            selectedIndex={0}
-            className=""
-            searchPlaceholder="Search models"
-            noResultsLabel="No models"
-            onQueryChange={vi.fn()}
-            onSelectedIndexChange={vi.fn()}
-            onSelectModel={select}
-            onBlockedModelSelect={blocked}
-            onClose={vi.fn()}
-            getCompatibilityDisabledMessage={() => 'Unavailable here'}
-          />
-        </ComposerAutocompletePopup>
-      )
+          getCompatibilityDisabledMessage={() => 'Unavailable here'}
+        />
+      </ComposerAutocompletePopup>
     )
     expect(document.activeElement).toBe(element('slash-model-search-input'))
     await act(async () =>
@@ -208,33 +202,31 @@ describe('shared autocomplete menus without desktop imports', () => {
       config: { codexProviderId: 'provider-b' },
     }
     const select = vi.fn()
-    await act(async () =>
-      view.root.render(
-        <ComposerAutocompletePopup
-          anchor={view.container}
-          editorRef={{ current: null }}
-          label="Models"
+    await view.render(
+      <ComposerAutocompletePopup
+        anchor={view.container}
+        editorRef={{ current: null }}
+        label="Models"
+        className=""
+        onClose={vi.fn()}
+      >
+        <SlashModelMenu
+          translate={t}
+          models={[providerA, providerB]}
+          selectedModel={providerA}
+          selectedModelOptions={{}}
+          query=""
+          selectedIndex={0}
           className=""
+          searchPlaceholder="Search models"
+          noResultsLabel="No models"
+          onQueryChange={vi.fn()}
+          onSelectedIndexChange={vi.fn()}
+          onSelectModel={select}
           onClose={vi.fn()}
-        >
-          <SlashModelMenu
-            translate={t}
-            models={[providerA, providerB]}
-            selectedModel={providerA}
-            selectedModelOptions={{}}
-            query=""
-            selectedIndex={0}
-            className=""
-            searchPlaceholder="Search models"
-            noResultsLabel="No models"
-            onQueryChange={vi.fn()}
-            onSelectedIndexChange={vi.fn()}
-            onSelectModel={select}
-            onClose={vi.fn()}
-            getCompatibilityDisabledMessage={() => undefined}
-          />
-        </ComposerAutocompletePopup>
-      )
+          getCompatibilityDisabledMessage={() => undefined}
+        />
+      </ComposerAutocompletePopup>
     )
     const optionA = document.querySelector<HTMLElement>('[data-model-provider-id="provider-a"]')!
     const optionB = document.querySelector<HTMLElement>('[data-model-provider-id="provider-b"]')!
@@ -259,18 +251,16 @@ describe('shared autocomplete menus without desktop imports', () => {
     window.getSelection()!.addRange(range)
     const close = vi.fn()
     try {
-      await act(async () =>
-        view.root.render(
-          <ComposerAutocompletePopup
-            anchor={editor}
-            editorRef={{ current: editor }}
-            label="Candidates"
-            className=""
-            onClose={close}
-          >
-            <button data-testid="candidate">Candidate</button>
-          </ComposerAutocompletePopup>
-        )
+      await view.render(
+        <ComposerAutocompletePopup
+          anchor={editor}
+          editorRef={{ current: editor }}
+          label="Candidates"
+          className=""
+          onClose={close}
+        >
+          <button data-testid="candidate">Candidate</button>
+        </ComposerAutocompletePopup>
       )
       expect(document.activeElement).toBe(editor)
       expect(window.getSelection()!.anchorOffset).toBe(3)

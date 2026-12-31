@@ -8,7 +8,7 @@ import { runnerModelKey, type RunnerModel } from '../agent-form/runnerRouting'
 import { ProjectAgentPages } from '../platform/ProjectAgentPages'
 import type { CollaborationPlatformHostAdapter } from '../platform/types'
 import { act } from "react";
-import { setupTestRoot } from "../test/setupTestRoot";
+import { setupTestRoot, queryByTestId } from '../test/setupTestRoot'
 import { describe, expect, it, vi } from "vitest";
 
 import type {
@@ -131,7 +131,7 @@ function createApi(options?: {
 }
 
 function element(testId: string): HTMLElement {
-  const found = document.querySelector(`[data-testid="${testId}"]`);
+  const found = queryByTestId(testId);
   if (!(found instanceof HTMLElement)) {
     throw new Error(`Missing ${testId}`);
   }
@@ -222,7 +222,6 @@ const hostedCreationHost: ProjectAgentConfigurationHost = {
 };
 
 describe("ProjectAgentConfiguration", () => {
-
   const view = setupTestRoot("sync");
 
   async function render(api: SharedWorkspaceApi, target = project) {
@@ -362,12 +361,8 @@ describe("ProjectAgentConfiguration", () => {
         )
       await renderRoster(false)
       expect(element('project-agent-row-project-agent-1').textContent).toContain(expectedDevice)
-      expect(
-        view.container.querySelector('[data-testid="project-agent-model-project-agent-1"]')
-      ).toBeNull()
-      expect(
-        view.container.querySelector('[data-testid="project-agent-device-project-agent-1"]')
-      ).toBeNull()
+      expect(view.queryByTestId('project-agent-model-project-agent-1')).toBeNull()
+      expect(view.queryByTestId('project-agent-device-project-agent-1')).toBeNull()
       await renderRoster(true)
       const trigger = 'project-agent-model-project-agent-1'
       const option = 'project-model-' + encodeURIComponent(runnerModelKey(model))
@@ -397,11 +392,7 @@ describe("ProjectAgentConfiguration", () => {
     await click("project-agent-delete-project-agent-1");
     await click("project-agent-delete-confirm");
     expect(remove).toHaveBeenCalledWith(project.id, "project-agent-1", 1);
-    expect(
-      view.container.querySelector(
-        '[data-testid="project-agent-delete-project-agent-1"]',
-      ),
-    ).toBeNull();
+    expect(view.queryByTestId('project-agent-delete-project-agent-1')).toBeNull();
   });
 
   it("keeps a referenced Agent and explains how to remove its group dependency", async () => {
@@ -411,18 +402,10 @@ describe("ProjectAgentConfiguration", () => {
     await click("project-agent-delete-project-agent-1");
     await click("project-agent-delete-confirm");
     expect(view.container.textContent).toContain("请先在对应智能体下替换或移除该协作成员");
-    expect(
-      view.container.querySelector(
-        '[data-testid="project-agent-delete-project-agent-1"]',
-      ),
-    ).not.toBeNull();
+    expect(view.queryByTestId('project-agent-delete-project-agent-1')).not.toBeNull();
     await click("project-agent-delete-confirm");
     expect(remove).toHaveBeenCalledTimes(2);
-    expect(
-      view.container.querySelector(
-        '[data-testid="project-agent-delete-project-agent-1"]',
-      ),
-    ).toBeNull();
+    expect(view.queryByTestId('project-agent-delete-project-agent-1')).toBeNull();
   });
 
   it("reports a refresh failure separately after successful deletion and retries only the list", async () => {
@@ -432,23 +415,14 @@ describe("ProjectAgentConfiguration", () => {
     await click("project-agent-delete-project-agent-1");
     await click("project-agent-delete-confirm");
     expect(remove).toHaveBeenCalledTimes(1);
-    expect(
-      view.container.querySelector('[data-testid="project-agent-delete-dialog"]'),
-    ).toBeNull();
-    expect(
-      view.container.querySelector('[data-testid="project-agent-config-error"]')
-        ?.textContent,
-    ).toContain("Refresh unavailable");
+    expect(view.queryByTestId('project-agent-delete-dialog')).toBeNull();
+    expect(view.queryByTestId('project-agent-config-error')?.textContent).toContain(
+      'Refresh unavailable'
+    );
     await click("project-agent-config-retry");
     expect(remove).toHaveBeenCalledTimes(1);
-    expect(
-      view.container.querySelector('[data-testid="project-agent-config-error"]'),
-    ).toBeNull();
-    expect(
-      view.container.querySelector(
-        '[data-testid="project-agent-delete-project-agent-1"]',
-      ),
-    ).toBeNull();
+    expect(view.queryByTestId('project-agent-config-error')).toBeNull();
+    expect(view.queryByTestId('project-agent-delete-project-agent-1')).toBeNull();
   });
 
   it("shows a retryable list failure without claiming the catalog is empty", async () => {
@@ -456,30 +430,14 @@ describe("ProjectAgentConfiguration", () => {
     list.mockRejectedValueOnce(new Error("Agent service unavailable"));
     await render(api);
     expect(view.container.textContent).toContain("Agent service unavailable");
-    expect(
-      view.container.querySelector('[data-testid="project-agent-list"]'),
-    ).toBeNull();
-    expect(
-      view.container.querySelector('[data-testid="project-agent-list-empty"]'),
-    ).toBeNull();
-    expect(
-      view.container.querySelector<HTMLButtonElement>(
-        '[data-testid="project-agent-add"]',
-      )!.disabled,
-    ).toBe(true);
+    expect(view.queryByTestId('project-agent-list')).toBeNull();
+    expect(view.queryByTestId('project-agent-list-empty')).toBeNull();
+    expect(view.queryByTestId<HTMLButtonElement>('project-agent-add')!.disabled).toBe(true);
     await click("project-agent-config-retry");
-    expect(
-      view.container.querySelector('[data-testid="project-agent-list"]'),
-    ).not.toBeNull();
-    expect(
-      view.container.querySelector('[data-testid="project-agent-config-error"]'),
-    ).toBeNull();
+    expect(view.queryByTestId('project-agent-list')).not.toBeNull();
+    expect(view.queryByTestId('project-agent-config-error')).toBeNull();
     expect(api.resources!.list).not.toHaveBeenCalled();
-    expect(
-      view.container.querySelector<HTMLButtonElement>(
-        '[data-testid="project-agent-add"]',
-      )!.disabled,
-    ).toBe(false);
+    expect(view.queryByTestId<HTMLButtonElement>('project-agent-add')!.disabled).toBe(false);
   });
 
   async function renderHosted(
@@ -525,9 +483,7 @@ describe("ProjectAgentConfiguration", () => {
       .fn()
       .mockResolvedValue({ agents: [], execution_environments: [] });
     await click("project-agent-candidates-retry");
-    expect(
-      document.querySelector('[data-testid="project-agent-candidates-error"]'),
-    ).toBeNull();
+    expect(queryByTestId('project-agent-candidates-error')).toBeNull();
   });
 
   it("separates a shared Agent source from its executor type", async () => {
@@ -550,9 +506,7 @@ describe("ProjectAgentConfiguration", () => {
     );
     expect(api.workspaces!.listAgents).not.toHaveBeenCalled();
     expect(api.resources!.list).not.toHaveBeenCalled();
-    expect(
-      document.querySelector('[data-testid="project-agent-add"]'),
-    ).toBeNull();
+    expect(queryByTestId('project-agent-add')).toBeNull();
   });
 
   it('limits project managers with Viewer workspace access to already shared agents', async () => {
@@ -567,7 +521,7 @@ describe("ProjectAgentConfiguration", () => {
     await click('project-agent-add')
     expect(element('project-agent-wegent-team').textContent).toContain(workspaceAgent.name)
     expect(view.container.textContent).not.toContain('私人助手')
-    expect(view.container.querySelector('[data-testid="project-agent-mode-create"]')).toBeNull()
+    expect(view.queryByTestId('project-agent-mode-create')).toBeNull()
   })
 
   it("checks actual space membership when v1 project responses omit permission sources", async () => {
@@ -606,7 +560,7 @@ describe("ProjectAgentConfiguration", () => {
     await render(api);
 
     await click("project-agent-add");
-    expect(document.querySelector('[data-testid="project-agent-option-13"]')).toBeNull()
+    expect(queryByTestId('project-agent-option-13')).toBeNull()
     await click("project-agent-option-12");
     await click("project-agent-wegent-create");
     expect(create).toHaveBeenNthCalledWith(1, project.id, {
@@ -619,14 +573,8 @@ describe("ProjectAgentConfiguration", () => {
     expect(element("project-agent-row-created-wegent")).toBeTruthy();
 
     await click("project-agent-add");
-    expect(
-      document.querySelector('[data-testid="project-agent-mode-create"]'),
-    ).toBeNull();
-    expect(
-      document.querySelector(
-        '[data-testid="project-agent-standard-create-form"]',
-      ),
-    ).toBeNull();
+    expect(queryByTestId('project-agent-mode-create')).toBeNull();
+    expect(queryByTestId('project-agent-standard-create-form')).toBeNull();
     expect(create).toHaveBeenCalledTimes(1);
   });
 
@@ -688,9 +636,7 @@ describe("ProjectAgentConfiguration", () => {
       if (result === "allowed") {
         expect(element("project-agent-dialog")).toBeTruthy();
       } else {
-        expect(
-          view.container.querySelector('[data-testid="project-agent-dialog"]'),
-        ).toBeNull();
+        expect(view.queryByTestId('project-agent-dialog')).toBeNull();
         expect(api.resources!.list).not.toHaveBeenCalled();
         expect(api.workspaces!.listAgents).not.toHaveBeenCalled();
         expect(onError).toHaveBeenCalledTimes(result === "failed" ? 1 : 0);
@@ -720,9 +666,7 @@ describe("ProjectAgentConfiguration", () => {
     );
 
     await click("project-agent-add");
-    expect(
-      view.container.querySelector('[data-testid="project-agent-wegent-team"]'),
-    ).toBeNull();
+    expect(view.queryByTestId('project-agent-wegent-team')).toBeNull();
   });
 
   it.each([
@@ -770,7 +714,7 @@ describe("ProjectAgentConfiguration", () => {
     );
 
     await click("project-agent-add");
-    expect(document.querySelector('[data-testid="project-agent-option-existing"]')).toBeNull()
+    expect(queryByTestId('project-agent-option-existing')).toBeNull()
     await click("project-agent-option-current-device-resource");
     await click("project-agent-wegent-create");
 
@@ -795,7 +739,7 @@ describe("ProjectAgentConfiguration", () => {
       "project-agent-wegent-team",
       "project-agent-wegent-create",
     ]) {
-      expect(document.querySelector(`[data-testid="${testId}"]`)).toBeNull();
+      expect(queryByTestId(testId)).toBeNull();
     }
     expect(element("hosted-agent-create").dataset.namespace).toBe(
       "engineering",
@@ -826,12 +770,12 @@ describe("ProjectAgentConfiguration", () => {
     create.mockRejectedValueOnce(new Error('Project unavailable'))
     await click('hosted-agent-create')
     expect(element('project-agent-dialog-error').textContent).toContain('智能体已创建')
-    expect(view.container.querySelector('[data-testid="hosted-agent-create"]')).toBeNull()
+    expect(view.queryByTestId('hosted-agent-create')).toBeNull()
     const selected = element('project-agent-wegent-team').querySelector('[aria-checked="true"]')
     expect(selected?.getAttribute('aria-label')).toBe('空间新智能体')
     await click('project-agent-wegent-create')
     expect(element('project-agent-row-created-wegent').textContent).toContain('空间新智能体')
-    expect(view.container.querySelector('[data-testid="project-agent-dialog"]')).toBeNull()
+    expect(view.queryByTestId('project-agent-dialog')).toBeNull()
   })
 
   it("reuses the root local-Agent creator in local workspace settings", async () => {
@@ -853,18 +797,14 @@ describe("ProjectAgentConfiguration", () => {
     expect(
       element("hosted-local-agent-create").dataset.projectId,
     ).toBeUndefined();
-    expect(
-      document.querySelector('[data-testid="hosted-agent-create"]'),
-    ).toBeNull();
+    expect(queryByTestId('hosted-agent-create')).toBeNull();
 
     await click("hosted-local-agent-create");
 
     expect(create).not.toHaveBeenCalled();
     expect(list).toHaveBeenCalledTimes(2);
     expect(onAgentsChange).toHaveBeenCalledOnce();
-    expect(
-      document.querySelector('[data-testid="hosted-local-agent-create"]'),
-    ).toBeNull();
+    expect(queryByTestId('hosted-local-agent-create')).toBeNull();
   });
 
   it("creates a local project Agent in the current project", async () => {
@@ -883,9 +823,7 @@ describe("ProjectAgentConfiguration", () => {
     expect(element("hosted-local-agent-create").dataset.projectId).toBe(
       project.id,
     );
-    expect(
-      document.querySelector('[data-testid="hosted-agent-create"]'),
-    ).toBeNull();
+    expect(queryByTestId('hosted-agent-create')).toBeNull();
 
     await click("hosted-local-agent-create");
 
@@ -915,9 +853,7 @@ describe("ProjectAgentConfiguration", () => {
     expect(element("project-agent-row-project-agent-1").textContent).toContain(
       "重命名智能体",
     );
-    expect(
-      document.querySelector('[data-testid="hosted-agent-editor"]'),
-    ).toBeNull();
+    expect(queryByTestId('hosted-agent-editor')).toBeNull();
     expect(onAgentsChange).toHaveBeenCalled();
   });
 
@@ -934,9 +870,7 @@ describe("ProjectAgentConfiguration", () => {
     // The workspace binding update removes the Agent, so it must stay unused.
     expect(update).not.toHaveBeenCalled();
     expect(list).toHaveBeenCalledTimes(2);
-    expect(
-      document.querySelector('[data-testid="hosted-agent-editor"]'),
-    ).toBeNull();
+    expect(queryByTestId('hosted-agent-editor')).toBeNull();
   });
 
   it.each(["local", "backend"] as const)(
@@ -956,9 +890,7 @@ describe("ProjectAgentConfiguration", () => {
       expect(element("hosted-local-agent-editor").dataset.resourceId).toBe(
         "project-agent-1",
       );
-      expect(
-        document.querySelector('[data-testid="hosted-agent-editor"]'),
-      ).toBeNull();
+      expect(queryByTestId('hosted-agent-editor')).toBeNull();
     },
   );
 
@@ -975,9 +907,7 @@ describe("ProjectAgentConfiguration", () => {
       await click("project-agent-edit-project-agent-1");
       list.mockRejectedValueOnce(new Error("List refresh unavailable"));
       await click("hosted-local-agent-save");
-      expect(
-        document.querySelector('[data-testid="hosted-local-agent-editor"]'),
-      ).toBeNull();
+      expect(queryByTestId('hosted-local-agent-editor')).toBeNull();
       expect(element("project-agent-config-error").textContent).toContain(
         "List refresh unavailable",
       );
@@ -1013,9 +943,7 @@ describe("ProjectAgentConfiguration", () => {
       { ...row, name: "Latest saved name", version: 3 },
     ]);
     await click("hosted-local-agent-save");
-    expect(
-      document.querySelector('[data-testid="project-agent-config-error"]'),
-    ).toBeNull();
+    expect(queryByTestId('project-agent-config-error')).toBeNull();
     expect(element("project-agent-row-project-agent-1").textContent).toContain(
       "Latest saved name",
     );
@@ -1041,12 +969,7 @@ describe("ProjectAgentConfiguration", () => {
       });
       const { api, list } = createApi({ agents: [first] });
       await renderHosted(api);
-      let resolve!: (rows: WorkspaceProjectAgent[]) => void;
-      let reject!: (cause: Error) => void;
-      const pending = new Promise<WorkspaceProjectAgent[]>((done, fail) => {
-        resolve = done;
-        reject = fail;
-      });
+      const { promise: pending, resolve, reject } = Promise.withResolvers<WorkspaceProjectAgent[]>()
       await click("project-agent-edit-project-agent-1");
       list.mockImplementationOnce(() => pending);
       await click("hosted-local-agent-save");
@@ -1058,18 +981,12 @@ describe("ProjectAgentConfiguration", () => {
           resolve([{ ...first, name: "Obsolete project Agent" }]);
         else reject(new Error("Obsolete project unavailable"));
       });
-      expect(
-        document.querySelector(
-          '[data-testid="project-agent-row-project-agent-1"]',
-        ),
-      ).toBeNull();
+      expect(queryByTestId('project-agent-row-project-agent-1')).toBeNull();
       if (newResult === "success") {
         expect(element("project-agent-row-next-agent").textContent).toContain(
           next.name,
         );
-        expect(
-          document.querySelector('[data-testid="project-agent-config-error"]'),
-        ).toBeNull();
+        expect(queryByTestId('project-agent-config-error')).toBeNull();
       } else {
         expect(element("project-agent-config-error").textContent).toContain(
           "Next project unavailable",
@@ -1087,12 +1004,7 @@ describe("ProjectAgentConfiguration", () => {
       const row = projectAgent({ runtime: "codex", wegent_team_id: null });
       const { api, list } = createApi({ agents: [row] });
       await renderHosted(api);
-      let resolve!: (rows: WorkspaceProjectAgent[]) => void;
-      let reject!: (cause: Error) => void;
-      const pending = new Promise<WorkspaceProjectAgent[]>((done, fail) => {
-        resolve = done;
-        reject = fail;
-      });
+      const { promise: pending, resolve, reject } = Promise.withResolvers<WorkspaceProjectAgent[]>()
       await click("project-agent-edit-project-agent-1");
       list.mockImplementationOnce(() => pending);
       await click("hosted-local-agent-save");
@@ -1109,9 +1021,7 @@ describe("ProjectAgentConfiguration", () => {
       expect(
         element("project-agent-row-project-agent-1").textContent,
       ).toContain("Latest saved name");
-      expect(
-        document.querySelector('[data-testid="project-agent-config-error"]'),
-      ).toBeNull();
+      expect(queryByTestId('project-agent-config-error')).toBeNull();
       expect((element("project-agent-add") as HTMLButtonElement).disabled).toBe(
         false,
       );
@@ -1127,11 +1037,7 @@ describe("ProjectAgentConfiguration", () => {
       await renderHosted(api);
 
       expect(element("project-agent-row-project-agent-1")).toBeTruthy();
-      expect(
-        document.querySelector(
-          '[data-testid="project-agent-edit-project-agent-1"]',
-        ),
-      ).toBeNull();
+      expect(queryByTestId('project-agent-edit-project-agent-1')).toBeNull();
     },
   );
 
@@ -1148,11 +1054,7 @@ describe("ProjectAgentConfiguration", () => {
       version: 1,
       status: "archived",
     });
-    expect(
-      document.querySelector(
-        '[data-testid="project-agent-unavailable-project-agent-1"]',
-      ),
-    ).not.toBeNull();
+    expect(queryByTestId('project-agent-unavailable-project-agent-1')).not.toBeNull();
   });
 
   it("does not expose archive for a protected project agent", async () => {
@@ -1161,11 +1063,7 @@ describe("ProjectAgentConfiguration", () => {
     });
     await render(api);
 
-    expect(
-      document.querySelector(
-        '[data-testid="project-agent-archive-project-agent-1"]',
-      ),
-    ).toBeNull();
+    expect(queryByTestId('project-agent-archive-project-agent-1')).toBeNull();
     expect(update).not.toHaveBeenCalled();
   });
 
@@ -1177,14 +1075,8 @@ describe("ProjectAgentConfiguration", () => {
       "智能体",
     );
 
-    expect(
-      document.querySelector('[data-testid="project-agent-mode-create"]'),
-    ).toBeNull();
-    expect(
-      document.querySelector(
-        '[data-testid="project-agent-standard-create-form"]',
-      ),
-    ).toBeNull();
+    expect(queryByTestId('project-agent-mode-create')).toBeNull();
+    expect(queryByTestId('project-agent-standard-create-form')).toBeNull();
 
     await render(api, { ...project, workspace_id: null });
     expect(element("project-agent-config")).toBeTruthy();
@@ -1198,9 +1090,7 @@ describe("ProjectAgentConfiguration", () => {
 
     await click("project-agent-add");
 
-    expect(
-      document.querySelector('[data-testid="project-agent-wegent-team"]'),
-    ).toBeNull();
+    expect(queryByTestId('project-agent-wegent-team')).toBeNull();
     expect(element("project-agent-wegent-empty").textContent).toContain(
       "智能体",
     );
@@ -1267,18 +1157,14 @@ describe("ProjectAgentConfiguration", () => {
     const { api } = createApi();
     await render(api);
 
-    expect(
-      document.querySelector('[data-testid="project-agent-dialog"]'),
-    ).toBeNull();
+    expect(queryByTestId('project-agent-dialog')).toBeNull();
     expect(element("project-agent-list")).toBeTruthy();
 
     await click("project-agent-add");
     expect(element("project-agent-dialog")).toBeTruthy();
 
     await click("project-agent-dialog-close");
-    expect(
-      document.querySelector('[data-testid="project-agent-dialog"]'),
-    ).toBeNull();
+    expect(queryByTestId('project-agent-dialog')).toBeNull();
     expect(element("project-agent-list")).toBeTruthy();
   });
   it("only renews the project grant when reactivating a project-scoped Agent", async () => {

@@ -44,11 +44,11 @@ it('loads only on activation and recovers from a failed request without remounti
     .fn()
     .mockRejectedValueOnce(new Error('Model service unavailable'))
     .mockResolvedValueOnce(catalog)
-  await act(async () => view.root.render(<Harness active={false} loader={loader} />))
+  await view.render(<Harness active={false} loader={loader} />)
   const draft = view.container.querySelector('input')!
   draft.value = 'Keep this name'
   expect(loader).not.toHaveBeenCalled()
-  await act(async () => view.root.render(<Harness active loader={loader} />))
+  await view.render(<Harness active loader={loader} />)
   expect(loader).toHaveBeenCalledWith()
   expect(result.current!.error).toBe(modelLoadFailure)
   expect(result.current!.loading).toBe(false)
@@ -65,7 +65,7 @@ it('loads only on activation and recovers from a failed request without remounti
 it('distinguishes a successful empty catalog and reloads it', async () => {
   const emptyCatalog: ProjectCreateGenerationModelCatalog = { models: [], defaultSelection: null }
   const loader = vi.fn().mockResolvedValueOnce(emptyCatalog).mockResolvedValueOnce(catalog)
-  await act(async () => view.root.render(<Harness active loader={loader} />))
+  await view.render(<Harness active loader={loader} />)
   expect(result.current!.error).toBeNull()
   expect(result.current!.models).toEqual([])
   await act(async () => {
@@ -85,7 +85,7 @@ it('merges saved options over defaults only when the saved model is available', 
     },
   }
   const loader = vi.fn().mockResolvedValue(saved)
-  await act(async () => view.root.render(<Harness active loader={loader} />))
+  await view.render(<Harness active loader={loader} />)
   expect(result.current!.key).toBe(generationModelKey(first))
   expect(result.current!.options).toEqual({
     reasoning: 'low',
@@ -104,7 +104,7 @@ it('does not apply saved options to a different fallback model', async () => {
     },
   }
   const loader = vi.fn().mockResolvedValue(missing)
-  await act(async () => view.root.render(<Harness active loader={loader} />))
+  await view.render(<Harness active loader={loader} />)
   expect(result.current!.key).toBe(generationModelKey(first))
   expect(result.current!.options).toEqual(first.options)
 })
@@ -115,7 +115,7 @@ it('retains the selected model and its options when refresh fails or succeeds', 
     .mockResolvedValueOnce(catalog)
     .mockRejectedValueOnce(new Error('Offline'))
     .mockResolvedValueOnce(catalog)
-  await act(async () => view.root.render(<Harness active loader={loader} />))
+  await view.render(<Harness active loader={loader} />)
   await act(async () => {
     result.current!.selectModel(second, { reasoning: 'low' })
   })
@@ -136,7 +136,7 @@ it('retains the selected model and its options when refresh fails or succeeds', 
 
 it('rejects selections outside the current catalog without changing the current model', async () => {
   const loader = vi.fn(async () => catalog)
-  await act(async () => view.root.render(<Harness active loader={loader} />))
+  await view.render(<Harness active loader={loader} />)
   const initialKey = result.current!.key
   const initialOptions = result.current!.options
   await act(async () => {
@@ -160,8 +160,8 @@ it('isolates a replaced loader from an older pending catalog', async () => {
       })
   )
   const newLoader = vi.fn().mockResolvedValue({ models: [second], defaultSelection: second })
-  await act(async () => view.root.render(<Harness active loader={oldLoader} />))
-  await act(async () => view.root.render(<Harness active loader={newLoader} />))
+  await view.render(<Harness active loader={oldLoader} />)
+  await view.render(<Harness active loader={newLoader} />)
   expect(result.current!.models).toEqual([second])
   expect(result.current!.key).toBe(generationModelKey(second))
   await act(async () => finish(catalog))
@@ -171,12 +171,12 @@ it('isolates a replaced loader from an older pending catalog', async () => {
 
 it('retains a successful catalog and edited options when the picker is closed and reopened', async () => {
   const loader = vi.fn().mockResolvedValue(catalog)
-  await act(async () => view.root.render(<Harness active loader={loader} />))
+  await view.render(<Harness active loader={loader} />)
   await act(async () => {
     result.current!.selectModel(second, { reasoning: 'low' })
   })
-  await act(async () => view.root.render(<Harness active={false} loader={loader} />))
-  await act(async () => view.root.render(<Harness active loader={loader} />))
+  await view.render(<Harness active={false} loader={loader} />)
+  await view.render(<Harness active loader={loader} />)
   expect(loader).toHaveBeenCalledOnce()
   expect(result.current!.key).toBe(generationModelKey(second))
   expect(result.current!.options).toEqual({ reasoning: 'low' })
@@ -187,9 +187,9 @@ it('updates error formatting without restarting model discovery', async () => {
   const loader = vi.fn().mockRejectedValue(cause)
   const firstError = vi.fn(() => 'Models unavailable')
   const secondError = vi.fn(() => '模型暂不可用')
-  await act(async () => view.root.render(<Harness active loader={loader} formatError={firstError} />))
+  await view.render(<Harness active loader={loader} formatError={firstError} />)
   expect(result.current!.error).toBe('Models unavailable')
-  await act(async () => view.root.render(<Harness active loader={loader} formatError={secondError} />))
+  await view.render(<Harness active loader={loader} formatError={secondError} />)
   expect(result.current!.error).toBe('模型暂不可用')
   expect(secondError).toHaveBeenCalledWith(cause, modelLoadFailure)
   expect(loader).toHaveBeenCalledOnce()
@@ -207,7 +207,7 @@ it('keeps the latest reload result when an earlier refresh completes later', asy
         })
     )
     .mockResolvedValueOnce({ models: [second], defaultSelection: second })
-  await act(async () => view.root.render(<Harness active loader={loader} />))
+  await view.render(<Harness active loader={loader} />)
   let previous!: Promise<void>
   await act(async () => {
     previous = result.current!.reload()
@@ -230,9 +230,9 @@ it('keeps an in-flight catalog request when closing and reopening the picker', a
         finish = resolve
       })
   )
-  await act(async () => view.root.render(<Harness active loader={loader} />))
-  await act(async () => view.root.render(<Harness active={false} loader={loader} />))
-  await act(async () => view.root.render(<Harness active loader={loader} />))
+  await view.render(<Harness active loader={loader} />)
+  await view.render(<Harness active={false} loader={loader} />)
+  await view.render(<Harness active loader={loader} />)
   expect(loader).toHaveBeenCalledOnce()
   await act(async () => finish(catalog))
   expect(result.current!.models).toEqual(catalog.models)
@@ -243,8 +243,8 @@ it('allows explicit refresh after the picker closes once it has been activated',
     .fn()
     .mockResolvedValueOnce(catalog)
     .mockResolvedValueOnce({ models: [second], defaultSelection: second })
-  await act(async () => view.root.render(<Harness active loader={loader} />))
-  await act(async () => view.root.render(<Harness active={false} loader={loader} />))
+  await view.render(<Harness active loader={loader} />)
+  await view.render(<Harness active={false} loader={loader} />)
   await act(async () => result.current!.reload())
   expect(loader).toHaveBeenCalledTimes(2)
   expect(result.current!.models).toEqual([second])

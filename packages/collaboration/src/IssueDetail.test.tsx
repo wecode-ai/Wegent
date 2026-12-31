@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import { issueFixture } from './test/issueFixture'
 import { Children, type ReactElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -32,7 +33,7 @@ import { SharedIssueDetailEditor } from "./SharedIssueDetailEditor";
 import { IssueActivityPanel } from "./issue-detail/IssueActivityPanel";
 import { collaborationMessages } from "./i18n";
 import type { SharedWorkspaceApi } from "./ports/SharedWorkspaceApi";
-import type { CollaborationIssue, CollaborationProject } from "./types";
+import type { CollaborationProject } from "./types";
 
 const project = {
   id: "project-1",
@@ -50,25 +51,13 @@ const project = {
   updated_at: "2026-09-11T00:00:00Z",
 } satisfies CollaborationProject;
 
-const issue = {
-  id: "issue-1",
+const issue = issueFixture({
   cloud_project_id: project.id,
-  sequence_number: 1,
-  parent_id: null,
-  created_by_user_id: 1,
-  assignee_user_id: null,
-  title: "Issue",
-  description: "",
-  status: "inbox",
-  priority: "none",
-  due_at: "2026-09-12T02:30:00Z",
-  tags: [],
-  sort_order: 0,
-  version: 1,
-  created_at: "2026-09-11T00:00:00Z",
-  updated_at: "2026-09-11T00:00:00Z",
-  completed_at: null,
-} satisfies CollaborationIssue;
+  status: 'inbox',
+  due_at: '2026-09-12T02:30:00Z',
+  created_at: '2026-09-11T00:00:00Z',
+  updated_at: '2026-09-11T00:00:00Z',
+});
 
 function descendants(node: ReactNode): ReactElement[] {
   if (!node || typeof node !== "object" || !("props" in node)) return [];

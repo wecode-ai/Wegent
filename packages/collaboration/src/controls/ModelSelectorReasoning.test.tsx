@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, useState } from "react";
-import { setupTestRoot } from "../test/setupTestRoot";
+import { setupTestRoot, queryByTestId, getByTestId as element } from '../test/setupTestRoot'
 import { describe, expect, it, vi } from "vitest";
 import type { ModelOptions, UnifiedModel } from "@wegent/chat-core/models";
 import { localCodexModelSource } from '@wegent/chat-core/runtime-model-catalog'
@@ -49,11 +49,6 @@ function modelNamed(name: string, reasoningEfforts = efforts): UnifiedModel {
   };
 }
 
-function element(id: string) {
-  const target = document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
-  if (!target) throw new Error(`Missing control ${id}`);
-  return target;
-}
 
 function FixedModelHarness({
   models,
@@ -146,7 +141,7 @@ function renderSelector(
       </>
     );
   }
-  act(() => view.root.render(<Harness />));
+  view.renderSync(<Harness />);
   act(() => element("model-selector-button").click());
 }
 
@@ -170,7 +165,7 @@ describe("Catalog reasoning and independent recommended presets", () => {
       reasoningBeforePersistent: 'ultra',
       modelSelection: 'model',
     })
-    expect(document.querySelector('[data-testid="model-persistent-mode-toggle"]')).toBeNull()
+    expect(queryByTestId('model-persistent-mode-toggle')).toBeNull()
     expect(element('model-control-reasoning-track').getAttribute('aria-valuetext')).toBe('Ultra')
     expect(element('model-selector-button').textContent).toContain('Ultra')
   })
@@ -188,7 +183,7 @@ describe("Catalog reasoning and independent recommended presets", () => {
     act(() => toggle.click())
     expect(toggle.getAttribute('aria-pressed')).toBe('true')
     expect(element('model-selector-button').textContent).toContain('持续')
-    expect(document.querySelector('[data-testid="model-control-reasoning-track"]')).toBeNull()
+    expect(queryByTestId('model-control-reasoning-track')).toBeNull()
     act(() => element('remount').click())
     act(() => element('model-selector-button').click())
     act(() => element('model-persistent-mode-toggle').click())
@@ -200,22 +195,20 @@ describe("Catalog reasoning and independent recommended presets", () => {
     ['ultra', 'Ultra'],
     ['persistent', '持续'],
   ])('shows %s on compact model triggers', (reasoning, label) => {
-    act(() =>
-      view.root.render(
-        <ModelSelector
-          translate={createCollaborationTranslator('zh-CN')}
-          isMobile={false}
-          models={[astra]}
-          selectedModel={astra}
-          selectedModelOptions={{ reasoning, modelSelection: 'model' }}
-          disabled={false}
-          persistentModeEnabled
-          showModelNameOnly
-          onSelectModel={vi.fn()}
-          onSelectModelOption={vi.fn()}
-          onOpenModelSettings={vi.fn()}
-        />
-      )
+    view.renderSync(
+      <ModelSelector
+        translate={createCollaborationTranslator('zh-CN')}
+        isMobile={false}
+        models={[astra]}
+        selectedModel={astra}
+        selectedModelOptions={{ reasoning, modelSelection: 'model' }}
+        disabled={false}
+        persistentModeEnabled
+        showModelNameOnly
+        onSelectModel={vi.fn()}
+        onSelectModelOption={vi.fn()}
+        onOpenModelSettings={vi.fn()}
+      />
     )
     expect(element('model-selector-button').textContent).toBe(`gpt-6.3-astra ${label}`)
   })
@@ -322,7 +315,7 @@ describe("Catalog reasoning and independent recommended presets", () => {
         />
       )
     }
-    act(() => view.root.render(<Harness />))
+    view.renderSync(<Harness />)
     act(() => element('model-selector-button').click())
     const thumb = element('model-control-reasoning-thumb')
     const track = thumb.closest('[data-slot="slider-track"]')!
@@ -402,7 +395,7 @@ describe("Catalog reasoning and independent recommended presets", () => {
         />
       )
     }
-    act(() => view.root.render(<Harness />))
+    view.renderSync(<Harness />)
     act(() => element('model-selector-button').click())
     const thumb = element('model-control-reasoning-thumb')
     const track = thumb.closest('[data-slot="slider-track"]')!
@@ -451,7 +444,7 @@ describe("Catalog reasoning and independent recommended presets", () => {
     expect(options.reasoningBeforePersistent).toBeUndefined()
     expect(options.permissionMode).toBe('read-only')
     renderSelector(model(), 'en', options, true)
-    expect(document.querySelector('[data-testid="model-persistent-mode-toggle"]')).toBeNull()
+    expect(queryByTestId('model-persistent-mode-toggle')).toBeNull()
 
     const persistentOnly = {
       ...modelNamed('gpt-6.3-persistent-only', []),
@@ -498,7 +491,7 @@ describe("Catalog reasoning and independent recommended presets", () => {
         />
       )
     }
-    act(() => view.root.render(<MobilePersistentOnlyHarness />))
+    view.renderSync(<MobilePersistentOnlyHarness />)
     act(() => element('model-selector-button').click())
     expect(element('model-persistent-mode-toggle').getAttribute('aria-pressed')).toBe('true')
     act(() => element('model-persistent-mode-toggle').click())
@@ -560,7 +553,7 @@ describe("Catalog reasoning and independent recommended presets", () => {
       )
     }
 
-    act(() => view.root.render(<FallbackHarness />))
+    view.renderSync(<FallbackHarness />)
     act(() => element('model-selector-button').click())
     const toggle = element('model-persistent-mode-toggle') as HTMLButtonElement
     toggle.setPointerCapture = vi.fn()
@@ -649,16 +642,14 @@ describe("Catalog reasoning and independent recommended presets", () => {
       )
     }
 
-    act(() =>
-      view.root.render(
-        <Harness
-          initialOptions={{
-            reasoning: 'persistent',
-            reasoningBeforePersistent: 'high',
-            modelSelection: presetKey,
-          }}
-        />
-      )
+    view.renderSync(
+      <Harness
+        initialOptions={{
+          reasoning: 'persistent',
+          reasoningBeforePersistent: 'high',
+          modelSelection: presetKey,
+        }}
+      />
     )
     act(() => element('model-selector-button').click())
     expect(element('model-simple-header').getAttribute('data-explicit-model')).toBe('false')
@@ -702,13 +693,11 @@ describe("Catalog reasoning and independent recommended presets", () => {
 
     // Restored persistent state without reasoningBeforePersistent still stays in the preset.
     onSelectModelAndOptions.mockClear()
-    act(() =>
-      view.root.render(
-        <Harness
-          key="restored"
-          initialOptions={{ reasoning: 'persistent', modelSelection: presetKey }}
-        />
-      )
+    view.renderSync(
+      <Harness
+        key="restored"
+        initialOptions={{ reasoning: 'persistent', modelSelection: presetKey }}
+      />
     )
     act(() => element('model-selector-button').click())
     expect(element('model-simple-header').getAttribute('data-explicit-model')).toBe('false')
@@ -769,18 +758,16 @@ describe("Catalog reasoning and independent recommended presets", () => {
     const control = getControlsForModel(model()).find(
       ({ id }) => id === "reasoning",
     )!;
-    act(() =>
-      view.root.render(
-        <ReasoningSlider
-          translate={createCollaborationTranslator("en")}
-          control={{
-            ...control,
-            options: control.options.filter(({ value }) => value === "high"),
-          }}
-          selectedModelOptions={{ reasoning: "high" }}
-          onSelectOption={vi.fn()}
-        />,
-      ),
+    view.renderSync(
+      <ReasoningSlider
+        translate={createCollaborationTranslator('en')}
+        control={{
+          ...control,
+          options: control.options.filter(({ value }) => value === 'high'),
+        }}
+        selectedModelOptions={{ reasoning: 'high' }}
+        onSelectOption={vi.fn()}
+      />
     );
     const track = element("model-control-reasoning-track") as HTMLInputElement;
     const thumb = element("model-control-reasoning-thumb");
@@ -806,9 +793,7 @@ describe("Catalog reasoning and independent recommended presets", () => {
     expect(element("model-control-reasoning-none").textContent).toBe("None");
     expect(element("model-control-reasoning-low").textContent).toBe("");
     expect(element("model-control-reasoning-ultra").textContent).toBe("");
-    expect(
-      document.querySelector('[data-testid="reasoning-ultra-burst"]'),
-    ).toBeNull();
+    expect(queryByTestId('reasoning-ultra-burst')).toBeNull();
   });
 
   it("keeps the leading endpoint label visible on a 6-stop zh-CN slider when selecting medium", () => {
@@ -856,9 +841,7 @@ describe("Catalog reasoning and independent recommended presets", () => {
       expect(element("model-control-reasoning-xhigh").textContent).toBe(
         locale === "en" ? "Extra High" : "极高",
       );
-      expect(
-        document.querySelector('[data-testid="reasoning-ultra-burst"]'),
-      ).toBeNull();
+      expect(queryByTestId('reasoning-ultra-burst')).toBeNull();
     },
   );
 
@@ -868,12 +851,8 @@ describe("Catalog reasoning and independent recommended presets", () => {
       reasoning: "high",
       modelSelection: "model",
     });
-    expect(
-      document.querySelector('[data-testid="model-control-reasoning-max"]'),
-    ).toBeNull();
-    expect(
-      document.querySelector('[data-testid="model-control-reasoning-ultra"]'),
-    ).toBeNull();
+    expect(queryByTestId('model-control-reasoning-max')).toBeNull();
+    expect(queryByTestId('model-control-reasoning-ultra')).toBeNull();
     expect(
       getControlsForModel(model([])).find(
         (control) => control.id === "reasoning",
@@ -962,17 +941,15 @@ describe("Catalog reasoning and independent recommended presets", () => {
       };
       const targetModel = models.find((model) => model.name === targetName)!;
 
-      act(() =>
-        view.root.render(
-          <FixedModelHarness
-            models={models}
-            initialModel={presetModel}
-            initialOptions={{
-              reasoning: "ultra",
-              modelSelection: presetKey,
-            }}
-          />,
-        ),
+      view.renderSync(
+        <FixedModelHarness
+          models={models}
+          initialModel={presetModel}
+          initialOptions={{
+            reasoning: 'ultra',
+            modelSelection: presetKey,
+          }}
+        />
       );
       act(() => element("model-selector-button").click());
       expect(element("model-simple-reasoning").textContent).toBe("Ultra");

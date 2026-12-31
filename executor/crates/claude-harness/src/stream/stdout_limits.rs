@@ -50,10 +50,28 @@ fn parse_buffer_bytes(value: Option<&OsStr>) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::ClaudeStdoutJsonBuffer;
     use super::{
         parse_buffer_bytes, CLAUDE_STDOUT_MAX_RAW_MESSAGE_BYTES, DEFAULT_MAX_BUFFER_BYTES,
     };
     use std::ffi::OsStr;
+
+    #[test]
+    fn rejected_frames_keep_diagnostics_without_exposing_account_data() {
+        let frame = r#"{"rate_limit_info":{"rateLimitType":"five_hour","utilization":0.25},"type":"rate_limit_event"}"#;
+        let (incomplete, _) = frame.split_once(",\"type\"").unwrap();
+        for (line, raw_limit, category) in [(frame, 128, "buffer"), (incomplete, 64, "raw")] {
+            let error = ClaudeStdoutJsonBuffer::default()
+                .push_line_with_limits(line, 7, 64, raw_limit)
+                .unwrap_err();
+            assert_eq!(error.line_number, 7);
+            assert_eq!(error.preview, format!("<{} bytes omitted>", line.len()));
+            let failure = error.failure_message();
+            assert!(failure.contains("line 7"));
+            assert!(failure.contains(&format!("maximum {category} size of 64 bytes")));
+            assert!(!failure.contains("five_hour"));
+        }
+    }
 
     #[test]
     fn accepts_positive_limits_and_surrounding_whitespace() {

@@ -12,15 +12,11 @@ import OAuthClientManagement from '@/features/settings/components/OAuthClientMan
 let mockUser: { id: number } | null = { id: 12 }
 jest.mock('@/features/common/UserContext', () => ({ useUser: () => ({ user: mockUser }) }))
 const mockToast = jest.fn()
-const mockTranslate = (key: string) => key
-
 jest.mock('@/hooks/use-toast', () => ({
   useToast: () => ({ toast: mockToast }),
 }))
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: mockTranslate }),
-}))
+jest.mock('@/hooks/useTranslation', () => jest.requireActual('@/test/translations').stableKeys)
 
 jest.mock('@/apis/oauthProvider', () => ({
   modelDelegationApis: {

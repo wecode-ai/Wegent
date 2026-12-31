@@ -39,6 +39,7 @@ import {
 import { createPaneSessionView, isSamePaneSessionView } from './workbenchPaneSessionView'
 import {
   deferHiddenConversationText,
+  hasPlainTextTail,
   isTranscriptOnlyCommandUpdate,
   isTranscriptOnlyStreamingUpdate,
   type PaneTranscript,
@@ -512,20 +513,9 @@ export function createWorkbenchPaneSessionSource(
   let transcriptSnapshot = { messages: snapshot.messages, turns: snapshot.turns }
   let displaySnapshot = transcriptSnapshot
   let terminalMessages = snapshot.messages
-  function hasPlainTextTails(next: typeof transcriptSnapshot) {
-    const before = transcriptSnapshot.messages.at(-1)
-    const after = next.messages.at(-1)
-    return (
-      !before?.blocks?.length &&
-      !after?.blocks?.length &&
-      !before?.error &&
-      !after?.error &&
-      !before?.connectorAuth &&
-      !after?.connectorAuth
-    )
-  }
+  const hasPlainTextTails = (next: Conversation) =>
+    hasPlainTextTail(transcriptSnapshot) && (next === transcriptSnapshot || hasPlainTextTail(next))
   function canReuseDisplayCheck(next: typeof transcriptSnapshot) {
-    // Tool output and authorization objects can change without a new snapshot.
     return next === displaySnapshot && hasPlainTextTails(next)
   }
   const transcript: PaneTranscript = {
@@ -538,12 +528,8 @@ export function createWorkbenchPaneSessionSource(
         isActive() &&
         presentationActivity() === 'foreground'
       ) {
-        const next = liveTranscriptCandidate()
-        if (
-          next &&
-          !canReuseDisplayCheck(next) &&
-          isTranscriptOnlyStreamingUpdate(transcriptSnapshot, next, 'deadline')
-        )
+        const next = liveTranscriptCandidate(true)
+        if (next && isTranscriptOnlyStreamingUpdate(transcriptSnapshot, next, 'deadline'))
           displaySnapshot = next
       }
       return displaySnapshot
@@ -558,7 +544,7 @@ export function createWorkbenchPaneSessionSource(
   }
   const differs = (previous: readonly unknown[] | undefined, next: readonly unknown[]) =>
     !previous || next.some((value, index) => !Object.is(value, previous[index]))
-  function liveTranscriptCandidate() {
+  function liveTranscriptCandidate(atDeadline = false) {
     const current = lastFrame.runtimeTaskLoadTarget
     if (
       !current ||
@@ -567,11 +553,15 @@ export function createWorkbenchPaneSessionSource(
       isRuntimeConversationArchived(current.address) ||
       // Goal projection and its seed reconciliation depend on the current transcript.
       lastFrame.goal ||
-      lastFrame.threadGoal ||
-      lifecycleStore.getTask(lastFrame.lifecycleAddress) !== lastFrame.taskLifecycle
+      lastFrame.threadGoal
     ) {
       return null
     }
+    // A deadline only looks for unpublished text. Reuse the same read when
+    // the stream has advanced and the pane still needs validation.
+    const next = readPresentedConversation(current.address)
+    if (atDeadline && canReuseDisplayCheck(next)) return null
+    if (lifecycleStore.getTask(lastFrame.lifecycleAddress) !== lastFrame.taskLifecycle) return null
     const metadata = getRuntimeConversationMetadata(current.address)
     if (
       metadata.goal !== lastFrame.threadGoal ||
@@ -580,7 +570,6 @@ export function createWorkbenchPaneSessionSource(
     ) {
       return null
     }
-    const next = readPresentedConversation(current.address)
     const before = transcriptSnapshot.messages.at(-1)
     const after = next.messages.at(-1)
     if (next.messages === transcriptSnapshot.messages && next.turns === transcriptSnapshot.turns) {

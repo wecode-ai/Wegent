@@ -6,15 +6,6 @@ import { createIssueReplyActivityResource, replyActivityKey } from './issueReply
 
 const first: RuntimeTaskAddress = { deviceId: 'device-1', taskId: 'task-1' }
 const second: RuntimeTaskAddress = { deviceId: 'device-2', taskId: 'task-2' }
-function deferred<T>() {
-  let resolve!: (value: T) => void
-  let reject!: (cause: unknown) => void
-  const promise = new Promise<T>((accept, refuse) => {
-    resolve = accept
-    reject = refuse
-  })
-  return { promise, resolve, reject }
-}
 function fixture(addresses = [first]) {
   const connections: {
     address: RuntimeTaskAddress
@@ -56,7 +47,7 @@ test('shares one connection group and releases it only after the final subscribe
 
 test('keeps the scheduler gate closed until every requested subscription is established', async () => {
   const f = fixture([first, second]),
-    pending = deferred<() => void>()
+    pending = Promise.withResolvers<() => void>()
   f.subscribe.mockReturnValueOnce(pending.promise)
   const stop = f.resource.subscribe(vi.fn())
   await vi.waitFor(() => expect(f.connections).toHaveLength(1))
@@ -77,7 +68,7 @@ test('keeps the scheduler gate closed until every requested subscription is esta
 test('closes both established and late-arriving subscriptions when one connection fails', async () => {
   const third = { deviceId: 'device-3', taskId: 'task-3' }
   const f = fixture([first, second, third]),
-    pending = deferred<() => void>()
+    pending = Promise.withResolvers<() => void>()
   f.subscribe
     .mockImplementationOnce(async (address, handlers) => {
       const stop = vi.fn()
@@ -141,7 +132,7 @@ test('closes the scheduler gate immediately and coalesces history invalidations 
 
 test('disposes a connection that completes after its owner has detached', async () => {
   const f = fixture(),
-    pending = deferred<() => void>(),
+    pending = Promise.withResolvers<() => void>(),
     delayedStop = vi.fn()
   f.subscribe.mockReturnValueOnce(pending.promise)
   const stop = f.resource.subscribe(vi.fn())

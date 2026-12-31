@@ -79,7 +79,7 @@ describe("shared Issue threads", () => {
     )
     const click = (id: string) => act(() =>
       view.container.querySelector<HTMLButtonElement>('[data-testid="' + id + '"]')!.click())
-    const context = view.container.querySelector('[data-testid="issue-question-context-q"]')!
+    const context = view.queryByTestId('issue-question-context-q')!
     expect(context.getAttribute('aria-expanded')).toBe('false')
     expect(view.container.querySelector('legend')!.textContent).toContain('What to test?')
     click('issue-question-context-q')
@@ -94,7 +94,7 @@ describe("shared Issue threads", () => {
     })
     click('issue-question-toggle-q')
     click('issue-question-toggle-q')
-    const submit = view.container.querySelector<HTMLButtonElement>('[data-testid="request-user-input-submit-button"]')!
+    const submit = view.queryByTestId<HTMLButtonElement>('request-user-input-submit-button')!
     await act(async () => {
       submit.click()
       submit.click()
@@ -128,13 +128,9 @@ describe("shared Issue threads", () => {
       expect(view.container.textContent).toContain(label);
       expect(view.container.textContent).not.toContain("正在规划任务");
       expect(view.container.querySelector(".animate-spin")).toBeNull();
-      expect(
-        Boolean(
-          view.container.querySelector(
-            '[data-testid="cloud-task-manager-cancel-root"]',
-          ),
-        ),
-      ).toBe(status !== "cancelled");
+      expect(Boolean(view.queryByTestId('cloud-task-manager-cancel-root'))).toBe(
+        status !== 'cancelled'
+      );
     },
   );
 
@@ -161,8 +157,8 @@ describe("shared Issue threads", () => {
         />,
       );
       expect(view.container.textContent).toContain("Published Issue result");
-      const badge = view.container.querySelector<HTMLButtonElement>(
-        '[data-testid="cloud-task-activity-execution-badge-root"]',
+      const badge = view.queryByTestId<HTMLButtonElement>(
+        'cloud-task-activity-execution-badge-root'
       )!;
       expect(badge.disabled).toBe(traceState === "restricted");
       act(() => badge.click());
@@ -193,9 +189,11 @@ describe("shared Issue threads", () => {
         </>,
       )
     render([reply, parent])
-    const response = () => view.container.querySelector('[data-testid="cloud-task-activity-card-reply"]')
+    const response = () => view.queryByTestId('cloud-task-activity-card-reply')
     expect(response()?.querySelector('blockquote')?.textContent).toContain('Original comment')
-    expect(view.container.querySelector('[data-testid="cloud-task-activity-card-root"]')?.textContent).not.toContain('Response')
+    expect(view.queryByTestId('cloud-task-activity-card-root')?.textContent).not.toContain(
+      'Response'
+    )
     render([reply])
     expect(response()?.textContent).toBe('Response')
     expect(response()?.querySelector('blockquote')).toBeNull()
@@ -309,20 +307,14 @@ describe("shared Issue threads", () => {
         ))}
       </>,
     );
-    const discussionCard = view.container.querySelector(
-      '[data-testid="collaboration-chat-card-discussion"]',
-    )!;
+    const discussionCard = view.queryByTestId('collaboration-chat-card-discussion')!;
     expect(
       discussionCard.querySelector(
         '[data-testid="collaboration-chat-message-execution"]',
       ),
     ).toBeNull();
     expect(discussionCard.querySelector(".task-detail-run-events")).toBeNull();
-    expect(
-      view.container.querySelectorAll(
-        '[data-testid="collaboration-chat-message-execution"]',
-      ),
-    ).toHaveLength(1);
+    expect(view.queryAllByTestId('collaboration-chat-message-execution')).toHaveLength(1);
   });
 
   it.each([
@@ -431,8 +423,8 @@ describe("shared Issue threads", () => {
     show([result, start, execution])
     expect(view.container.textContent).toContain('已完成')
     expect(view.container.textContent).not.toContain('状态待核实')
-    const badge = view.container.querySelector<HTMLButtonElement>(
-      '[data-testid="cloud-task-activity-execution-badge-start"]',
+    const badge = view.queryByTestId<HTMLButtonElement>(
+      'cloud-task-activity-execution-badge-start'
     )!;
     expect(view.container.textContent).not.toContain("开始处理");
     expect(badge.disabled).toBe(false);
@@ -587,20 +579,12 @@ describe("shared Issue threads", () => {
       card.querySelector(".task-detail-comment-inline-composer"),
     ).not.toBeNull();
     expect(card.querySelector(".task-detail-run-events")).toBeNull();
+    expect(view.queryAllByTestId('cloud-task-activity-execution-badge-root')).toHaveLength(1);
     expect(
-      view.container.querySelectorAll(
-        '[data-testid="cloud-task-activity-execution-badge-root"]',
-      ),
-    ).toHaveLength(1);
-    expect(
-      view.container.querySelector(
-        '[data-testid="cloud-task-activity-execution-badge-root"]',
-      )?.textContent,
+      view.queryByTestId('cloud-task-activity-execution-badge-root')?.textContent,
     ).toContain("已完成");
     expect(
-      view.container.querySelector(
-        '[data-testid="task-activity-run-execution-badge-root"]',
-      )?.textContent,
+      view.queryByTestId('task-activity-run-execution-badge-root')?.textContent,
     ).toContain("已完成");
   });
 
@@ -692,21 +676,15 @@ describe("shared Issue threads", () => {
       />,
     );
 
-    const event = view.container.querySelector(
-      '[data-testid="collaboration-chat-message-root"]',
-    );
+    const event = view.queryByTestId('collaboration-chat-message-root');
     expect(event?.textContent).toContain(
       "Codex 将「采集运行证据」分配给诊断智能体",
     );
     expect(event?.textContent).not.toContain("Codex 负责人");
     expect(event?.textContent).toContain("将「独立复核结论」分配给复核成员");
     expect(view.container.querySelector(".task-detail-ai-run-card")).toBeNull();
-    expect(
-      view.container.querySelector('[data-testid="collaboration-chat-card-root"]'),
-    ).not.toBeNull();
-    const activity = view.container.querySelector(
-      '[data-testid="cloud-task-activity-card-root"]',
-    );
+    expect(view.queryByTestId('collaboration-chat-card-root')).not.toBeNull();
+    const activity = view.queryByTestId('cloud-task-activity-card-root');
     expect(activity).not.toBeNull();
     expect(activity?.contains(event)).toBe(true);
     expect(
@@ -751,15 +729,10 @@ describe("shared Issue threads", () => {
         executionsById={new Map()}
       />,
     );
-    expect(
-      view.container.querySelector('[data-testid="collaboration-chat-replies-root"]')
-        ?.textContent,
-    ).toContain(answer.content);
-    expect(
-      view.container.querySelectorAll(
-        '[data-testid="collaboration-chat-card-root"]',
-      ),
-    ).toHaveLength(1);
+    expect(view.queryByTestId('collaboration-chat-replies-root')?.textContent).toContain(
+      answer.content
+    );
+    expect(view.queryAllByTestId('collaboration-chat-card-root')).toHaveLength(1);
   });
 
   it("renders completed manager output as an Issue comment", () => {
@@ -784,9 +757,7 @@ describe("shared Issue threads", () => {
       />,
     );
 
-    const comment = view.container.querySelector(
-      '[data-testid="collaboration-chat-message-root"]',
-    );
+    const comment = view.queryByTestId('collaboration-chat-message-root');
     expect(comment?.textContent).toContain(
       "The manager reviewed the implementation.",
     );
@@ -816,9 +787,7 @@ describe("shared Issue threads", () => {
       />,
     );
 
-    const comment = view.container.querySelector(
-      '[data-testid="collaboration-chat-message-root"]',
-    );
+    const comment = view.queryByTestId('collaboration-chat-message-root');
     expect(comment?.textContent).toContain(
       "负责人已综合证据，将 Issue 提交待确认。",
     );
@@ -843,9 +812,7 @@ describe("shared Issue threads", () => {
         executionsById={new Map()}
       />,
     );
-    const input = view.container.querySelector<HTMLElement>(
-      '[data-testid="collaboration-chat-reply-input-root"]',
-    )!;
+    const input = view.queryByTestId('collaboration-chat-reply-input-root')!;
     act(() => {
       (input as HTMLElement & { value: string }).value = "Please check";
       input.dispatchEvent(
@@ -880,22 +847,10 @@ describe("shared Issue threads", () => {
         executionsById={new Map()}
       />,
     );
-    expect(
-      view.container.querySelector(
-        '[data-testid="collaboration-chat-reply-input-root"]',
-      ),
-    ).toBeNull();
-    expect(
-      view.container.querySelector('[data-testid="cloud-task-activity-card-root"]'),
-    ).not.toBeNull();
-    expect(
-      view.container.querySelector('[data-testid="collaboration-chat-card-root"]'),
-    ).not.toBeNull();
-    expect(
-      view.container.querySelector(
-        '[data-testid="cloud-task-activity-execution-badge-root"]',
-      ),
-    ).not.toBeNull();
+    expect(view.queryByTestId('collaboration-chat-reply-input-root')).toBeNull();
+    expect(view.queryByTestId('cloud-task-activity-card-root')).not.toBeNull();
+    expect(view.queryByTestId('collaboration-chat-card-root')).not.toBeNull();
+    expect(view.queryByTestId('cloud-task-activity-execution-badge-root')).not.toBeNull();
   });
 
   it.each([
@@ -970,8 +925,8 @@ describe("shared Issue threads", () => {
         onOpenExecution={open}
       />,
     );
-    const badge = view.container.querySelector<HTMLButtonElement>(
-      '[data-testid="cloud-task-activity-execution-badge-root"]',
+    const badge = view.queryByTestId<HTMLButtonElement>(
+      'cloud-task-activity-execution-badge-root'
     )!;
     expect(badge.dataset.status).toBe("succeeded");
     expect(badge.textContent).toContain("已完成");
@@ -1043,11 +998,7 @@ describe("shared Issue threads", () => {
     );
     expect(view.container.querySelector('a[href^="wework://platform-tasks/"]')).toBeNull();
     act(() =>
-      view.container
-        .querySelector<HTMLButtonElement>(
-          '[data-testid="cloud-task-activity-open-backend-task-root"]',
-        )!
-        .click(),
+      view.queryByTestId<HTMLButtonElement>('cloud-task-activity-open-backend-task-root')!.click()
     );
     expect(open).toHaveBeenCalledWith(url);
   });

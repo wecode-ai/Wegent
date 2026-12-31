@@ -1,3 +1,5 @@
+import type { RuntimeProjectPluginRef } from "@wegent/chat-core/runtime-task-api-types";
+
 export type AutomationRunStatus =
   | "pending"
   | "queued"
@@ -38,7 +40,7 @@ export interface WorkflowExecutionConfig {
   additional_skills?: unknown[] | null;
   attachment_ids?: number[] | null;
   attachments?: unknown[] | null;
-  project_plugins?: WorkflowProjectPluginRef[] | null;
+  project_plugins?: RuntimeProjectPluginRef[] | null;
   additional_context?: unknown;
   ephemeral?: boolean | null;
 }
@@ -59,15 +61,6 @@ export type WorkflowWorkspaceBindingInput =
       type: "standalone";
     };
 
-export interface WorkflowProjectPluginRef {
-  id: string;
-  pluginName: string;
-  marketplaceId: string;
-  displayName: string;
-  description?: string;
-  catalogSource?: "cloud" | "local" | "local_cloud";
-}
-
 export interface WorkflowDeliverableRequirement {
   id: string;
   name: string;
@@ -86,7 +79,9 @@ export interface WorkflowDeliverableRequirement {
   } | null;
 }
 
-export interface WorkflowNodeDefinition {
+export interface WorkflowNodeDefinition<
+  Config extends WorkflowExecutionConfig = WorkflowExecutionConfig,
+> {
   id: string;
   name: string;
   prompt?: string;
@@ -127,17 +122,19 @@ export interface WorkflowNodeDefinition {
   automation_rule_id?: string | null;
   required_assignee_type?: "user" | "agent" | "team" | null;
   required_assignee_id?: string | null;
-  execution_config?: WorkflowExecutionConfig | null;
+  execution_config?: Config | null;
   execution_config_override?: boolean;
 }
 
-export interface ProjectWorkflowDefinition {
+export interface ProjectWorkflowDefinition<
+  Config extends WorkflowExecutionConfig = WorkflowExecutionConfig,
+> {
   version: number;
   stage_mode?: "none" | "dag";
   advancement_policy?: "manual" | "ai";
   coordinator_prompt?: string;
   approval_policy?: "required" | "automatic";
   ai_automation_rule_id?: string | null;
-  execution_config?: WorkflowExecutionConfig | null;
-  nodes: WorkflowNodeDefinition[];
+  execution_config?: Config | null;
+  nodes: WorkflowNodeDefinition<Config>[];
 }

@@ -9,7 +9,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { Workbench } from '@/features/tasks/components/workbench'
+import Workbench from '@/features/tasks/components/workbench/Workbench'
 import { taskApis, type BranchDiffResponse } from '@/apis/tasks'
 import { selectTaskFileChanges } from '@/features/tasks/components/workbench/taskFileChanges'
 import type { TaskFileChanges } from '@/types/api'

@@ -23,6 +23,12 @@ export interface PaneTranscript {
   subscribe: (listener: (textOnly?: boolean) => void) => () => void
 }
 
+// Tool output and authorization can change without a new conversation snapshot.
+export function hasPlainTextTail(snapshot: Conversation) {
+  const tail = snapshot.messages.at(-1)
+  return !tail?.blocks?.length && !tail?.error && !tail?.connectorAuth
+}
+
 export function equalExcept<T extends object>(before: T, after: T, ...omitted: (keyof T)[]) {
   if (before === after) return true
   for (const key of Object.keys(before) as (keyof T)[]) {

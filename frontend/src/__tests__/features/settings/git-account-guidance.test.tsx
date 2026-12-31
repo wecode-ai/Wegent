@@ -10,16 +10,13 @@ const mockContext = {
 }
 const mockRefresh = jest.fn()
 const mockToast = jest.fn()
-const mockTranslate = (key: string) => key
 jest.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams('gitDomain=git.example%3A8443'),
 }))
 jest.mock('@/features/common/UserContext', () => ({
   useUser: () => ({ ...mockContext, refresh: mockRefresh }),
 }))
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: mockTranslate }),
-}))
+jest.mock('@/hooks/useTranslation', () => jest.requireActual('@/test/translations').stableKeys)
 jest.mock('@/hooks/use-toast', () => ({
   useToast: () => ({ toast: mockToast }),
 }))

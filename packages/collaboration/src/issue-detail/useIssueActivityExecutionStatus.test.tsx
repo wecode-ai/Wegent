@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, StrictMode } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setupTestRoot } from '../test/setupTestRoot'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ProjectChatMessage } from '@wegent/chat-core'
 import type {
   RuntimeConversationClient,
@@ -66,17 +66,11 @@ function transcript({
 }
 
 describe('shared Issue execution facts', () => {
-  let root: Root
-  let container: HTMLDivElement
   let handlers: RuntimeConversationHandlers
   let runtime: RuntimeConversationClient
   let unsubscribe: ReturnType<typeof vi.fn>
   let viewer: ReturnType<typeof useRuntimeConversationSession> | undefined
   beforeEach(() => {
-    globalThis.IS_REACT_ACT_ENVIRONMENT = true
-    container = document.createElement('div')
-    document.body.append(container)
-    root = createRoot(container)
     unsubscribe = vi.fn()
     runtime = {
       subscribe: vi.fn(async (_address, incoming) => {
@@ -88,10 +82,7 @@ describe('shared Issue execution facts', () => {
       dispose: vi.fn(),
     }
   })
-  afterEach(async () => {
-    await act(async () => root.unmount())
-    container.remove()
-  })
+  const testView = setupTestRoot()
   function Activity({
     selected = message,
     single = true,
@@ -137,9 +128,9 @@ describe('shared Issue execution facts', () => {
         {open && <Viewer selected={selected} single={single} />}
       </RuntimeConversationScope>
     )
-    await act(async () => root.render(strict ? <StrictMode>{view}</StrictMode> : view))
+    await testView.render(strict ? <StrictMode>{view}</StrictMode> : view)
   }
-  const status = (id = 'activity') => container.querySelector(`[data-testid="${id}"]`)?.textContent
+  const status = (id = 'activity') => testView.queryByTestId(id)?.textContent
 
   it('keeps a durable terminal execution authoritative over stale streaming metadata', async () => {
     await render({ persistedStatus: 'cancelled' })

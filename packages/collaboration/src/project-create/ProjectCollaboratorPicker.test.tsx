@@ -55,12 +55,7 @@ const click = async (id: string) => {
 }
 
 function deferredUsers() {
-  let resolve!: (users: (typeof person)[]) => void
-  let reject!: (error: Error) => void
-  const promise = new Promise<(typeof person)[]>((success, failure) => {
-    resolve = success
-    reject = failure
-  })
+  const { promise, resolve, reject } = Promise.withResolvers<(typeof person)[]>()
   return { promise, resolve, reject }
 }
 

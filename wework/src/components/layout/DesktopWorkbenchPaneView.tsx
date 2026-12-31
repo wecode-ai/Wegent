@@ -50,7 +50,7 @@ import { TaskForkDialog } from './TaskForkDialog'
 import { TransientNotice } from '@/components/common/TransientNotice'
 import { type WorkspacePanelRenderContext } from './desktopWorkbenchPaneTypes'
 import { TaskSupervisorControl } from './TaskSupervisorControl'
-import { HarnessSessionPickerDialog } from './HarnessSessionPickerDialog'
+import { useWorkspaceChatActions } from './useWorkspaceChatActions'
 import type { WorkspaceAddMenuItem } from './workspace-panels/WorkspaceAddMenu'
 import type { useDesktopWorkbenchPaneModel } from './useDesktopWorkbenchPaneModel'
 const MemoizedBottomWorkspacePanel = memo(function MemoizedBottomWorkspacePanel({
@@ -138,6 +138,7 @@ export function DesktopWorkbenchPaneView({
     releaseDraftAttachment: model.paneContext.projectChat.releaseAttachmentForScope,
     getDraftAttachment: model.getDraftAttachment,
   })
+  const chatActions = useWorkspaceChatActions(model)
   const {
     workbenchVisible,
     sidebarCollapsed,
@@ -147,13 +148,9 @@ export function DesktopWorkbenchPaneView({
     localHarnessSessions,
     onLocalHarnessSessionExit,
     paneDeviceModels,
-    harnessSessionPickerTarget,
-    setHarnessSessionPickerTarget,
     setTurnNavigationPortalTarget,
     fileOpenError,
     setFileOpenError,
-    additionalHarnessError,
-    setAdditionalHarnessError,
     pendingSupervisorConfig,
     supervisorDialogScopeKey,
     setSupervisorDialogTaskKey,
@@ -292,12 +289,6 @@ export function DesktopWorkbenchPaneView({
       activePanelContext,
       bottomPanelWorkspaceKey,
       bottomPanelContextsToRender,
-    },
-    harnessActions: {
-      startAdditionalHarnessSession,
-      harnessSessionPickerOptions,
-      rightHarnessWorkspaceActions,
-      bottomHarnessWorkspaceActions,
     },
     panelActions: {
       backgroundTerminals,
@@ -569,7 +560,7 @@ export function DesktopWorkbenchPaneView({
                 projectChatOverride={model.paneContext.paneProjectChat}
                 fileWorkspaceTarget={fileWorkspaceTarget}
                 fileWorkspaceTargets={fileWorkspaceTargets}
-                workspaceActions={rightHarnessWorkspaceActions}
+                workspaceActions={chatActions.right}
                 harnessSessions={localHarnessSessions}
                 workspaceSessionApi={workspaceSessionApi}
                 workspaceFileApi={workspaceFileApi}
@@ -731,22 +722,13 @@ export function DesktopWorkbenchPaneView({
               context={context}
               workspaceSessionApi={workspaceSessionApi}
               showWorkbenchBackground={hasMainBackground}
-              workspaceActions={bottomHarnessWorkspaceActions}
+              workspaceActions={chatActions.bottom}
               onRequestClose={closeBottomPanelContext}
               onTerminalTabsEmpty={handleTerminalTabsEmpty}
             />
           )
         })}
       <>
-        {harnessSessionPickerTarget !== null && (
-          <HarnessSessionPickerDialog
-            options={harnessSessionPickerOptions}
-            onClose={() => setHarnessSessionPickerTarget(null)}
-            onSelect={(harnessId, model) =>
-              startAdditionalHarnessSession(harnessId, harnessSessionPickerTarget, model)
-            }
-          />
-        )}
         {forkDialogOpen && currentRuntimeTask && (
           <TaskForkDialog
             key={currentRuntimeTask.taskId}
@@ -786,11 +768,6 @@ export function DesktopWorkbenchPaneView({
           onSet={setTaskSupervisor}
           onClear={clearTaskSupervisor}
           onRunNow={currentRuntimeTask ? runTaskSupervisorNow : undefined}
-        />
-        <TransientNotice
-          message={additionalHarnessError}
-          tone="error"
-          onClear={() => setAdditionalHarnessError(null)}
         />
         <TransientNotice
           message={fileOpenError}

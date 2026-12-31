@@ -12,32 +12,26 @@ import TeamEditDialog from '@/features/settings/components/TeamEditDialog'
 const mockRefreshTeams = jest.fn()
 const mockTeamModeEditor = jest.fn((_props: Record<string, unknown>) => null)
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => {
-      const translations: Record<string, string> = {
-        'common:actions.cancel': 'Cancel',
-        'common:actions.save': 'Save',
-        'common:actions.saving': 'Saving...',
-        'common:team.name': 'Name',
-        'common:team.name_placeholder': 'Team name',
-        'common:team.display_name': 'Display name',
-        'common:team.display_name_placeholder': 'Agent display name',
-        'common:team.description': 'Description',
-        'common:team.description_placeholder': 'Description',
-        'common:team.bind_mode': 'Bind mode',
-        'common:teams.edit_title': 'Edit agent',
-        'team.bind_mode_chat': 'Chat',
-        'team.bind_mode_code': 'Code',
-        'team.bind_mode_task': 'Task',
-        'team.bind_mode_video': 'Video',
-        'team.bind_mode_image': 'Image',
-      }
-
-      return translations[key] || key
-    },
-  }),
-}))
+jest.mock('@/hooks/useTranslation', () =>
+  jest.requireActual('@/test/translations').translatedLabels({
+    'common:actions.cancel': 'Cancel',
+    'common:actions.save': 'Save',
+    'common:actions.saving': 'Saving...',
+    'common:team.name': 'Name',
+    'common:team.name_placeholder': 'Team name',
+    'common:team.display_name': 'Display name',
+    'common:team.display_name_placeholder': 'Agent display name',
+    'common:team.description': 'Description',
+    'common:team.description_placeholder': 'Description',
+    'common:team.bind_mode': 'Bind mode',
+    'common:teams.edit_title': 'Edit agent',
+    'team.bind_mode_chat': 'Chat',
+    'team.bind_mode_code': 'Code',
+    'team.bind_mode_task': 'Task',
+    'team.bind_mode_video': 'Video',
+    'team.bind_mode_image': 'Image',
+  })
+)
 
 jest.mock('@/features/settings/services/teams', () => ({
   createTeam: jest.fn(),
@@ -85,12 +79,7 @@ jest.mock('@/components/ui/dialog', () => ({
   DialogFooter: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
 }))
 
-jest.mock('@/components/ui/tooltip', () => ({
-  TooltipProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  TooltipTrigger: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  TooltipContent: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}))
+jest.mock('@/components/ui/tooltip')
 
 jest.mock('@/features/settings/components/teams/TeamIconPicker', () => ({
   TeamIconPicker: () => null,
@@ -152,6 +141,21 @@ const makeTeam = (): Team => ({
   bind_mode: ['chat'],
 })
 
+function renderTeam(team: Team) {
+  render(
+    <TeamEditDialog
+      open
+      onClose={jest.fn()}
+      teams={[team]}
+      setTeams={jest.fn()}
+      editingTeamId={team.id}
+      bots={[makeBot()]}
+      setBots={jest.fn()}
+      toast={jest.fn()}
+    />
+  )
+}
+
 describe('TeamEditDialog display name', () => {
   beforeEach(() => {
     jest.clearAllMocks()
@@ -163,18 +167,7 @@ describe('TeamEditDialog display name', () => {
     const team = makeTeam()
     mockedUpdateTeam.mockResolvedValue({ ...team, displayName: 'Spec Dev Team' })
 
-    render(
-      <TeamEditDialog
-        open
-        onClose={jest.fn()}
-        teams={[team]}
-        setTeams={jest.fn()}
-        editingTeamId={team.id}
-        bots={[makeBot()]}
-        setBots={jest.fn()}
-        toast={jest.fn()}
-      />
-    )
+    renderTeam(team)
 
     const displayNameInput = await screen.findByLabelText('Display name')
     expect(displayNameInput).toHaveValue('Original Display')
@@ -197,18 +190,7 @@ describe('TeamEditDialog display name', () => {
     const team = makeTeam()
     team.bind_mode = ['code']
 
-    render(
-      <TeamEditDialog
-        open
-        onClose={jest.fn()}
-        teams={[team]}
-        setTeams={jest.fn()}
-        editingTeamId={team.id}
-        bots={[makeBot()]}
-        setBots={jest.fn()}
-        toast={jest.fn()}
-      />
-    )
+    renderTeam(team)
 
     // 'code' alone is enough to restrict to coding agents
     await screen.findByRole('button', { name: 'Task' })
@@ -235,18 +217,7 @@ describe('TeamEditDialog display name', () => {
     team.bind_mode = ['knowledge']
     mockedUpdateTeam.mockResolvedValue(team)
 
-    render(
-      <TeamEditDialog
-        open
-        onClose={jest.fn()}
-        teams={[team]}
-        setTeams={jest.fn()}
-        editingTeamId={team.id}
-        bots={[makeBot()]}
-        setBots={jest.fn()}
-        toast={jest.fn()}
-      />
-    )
+    renderTeam(team)
 
     fireEvent.click(await screen.findByRole('button', { name: 'Save' }))
 

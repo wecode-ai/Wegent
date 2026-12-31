@@ -99,22 +99,20 @@ describe('Project member settings presentation', () => {
       renderActionMenu: () => null,
     }
     const onMembershipModeChange = vi.fn()
-    await act(async () =>
-      view.root.render(
-        <ProjectMembersSection
-          project={options.project ?? project}
-          host={host}
-          controller={controller}
-          canManage={options.canManage ?? true}
-          membershipModeBusy={false}
-          onMembershipModeChange={onMembershipModeChange}
-        />
-      )
+    await view.render(
+      <ProjectMembersSection
+        project={options.project ?? project}
+        host={host}
+        controller={controller}
+        canManage={options.canManage ?? true}
+        membershipModeBusy={false}
+        onMembershipModeChange={onMembershipModeChange}
+      />
     )
     return { controller, onMembershipModeChange }
   }
   function find<T extends HTMLElement = HTMLElement>(id: string) {
-    return view.container.querySelector<T>(`[data-testid="${id}"]`)!
+    return view.queryByTestId<T>(id)!
   }
 
   it('keeps each member in five cells, with a separate localized role and named source', async () => {

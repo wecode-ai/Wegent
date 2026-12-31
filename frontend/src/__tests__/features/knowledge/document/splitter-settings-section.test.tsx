@@ -9,39 +9,32 @@ import { useState } from 'react'
 import { SplitterSettingsSection } from '@/features/knowledge/document/components/SplitterSettingsSection'
 import { normalizeSplitterConfigForDisplay, type SplitterConfig } from '@/types/knowledge'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => {
-      const translations: Record<string, string> = {
-        'knowledge:document.splitter.type': 'Chunking Type',
-        'knowledge:document.splitter.flat': 'Flat',
-        'knowledge:document.splitter.hierarchical': 'Hierarchical',
-        'knowledge:document.splitter.semantic': 'Semantic',
-        'knowledge:document.splitter.fileAware': 'File-aware',
-        'knowledge:document.splitter.titleEnhancement': 'Title enhancement',
-        'knowledge:document.splitter.separator': 'Separator',
-        'knowledge:document.splitter.separatorHint': 'Character(s) used to split document',
-        'knowledge:document.splitter.chunkSize': 'Max Chunk Size',
-        'knowledge:document.splitter.chunkSizeHint': 'Maximum characters per chunk (128-8192)',
-        'knowledge:document.splitter.chunkOverlap': 'Chunk Overlap',
-        'knowledge:document.splitter.chunkOverlapHint': 'Overlap characters between chunks',
-        'knowledge:document.splitter.parentChunkSize': 'Parent chunk size',
-        'knowledge:document.splitter.childChunkSize': 'Child chunk size',
-        'knowledge:document.splitter.childChunkOverlap': 'Child chunk overlap',
-        'knowledge:document.splitter.parentSeparator': 'Parent separator',
-        'knowledge:document.splitter.parentSeparatorHint':
-          'Character(s) used to split parent chunks',
-        'knowledge:document.splitter.childSeparator': 'Child separator',
-        'knowledge:document.splitter.childSeparatorHint': 'Character(s) used to split child chunks',
-        'knowledge:document.splitter.characters': 'characters',
-        'knowledge:document.splitter.bufferSize': 'Buffer size',
-        'knowledge:document.splitter.breakpointThreshold': 'Breakpoint threshold',
-      }
-
-      return translations[key] ?? key
-    },
-  }),
-}))
+jest.mock('@/hooks/useTranslation', () =>
+  jest.requireActual('@/test/translations').translatedLabels({
+    'knowledge:document.splitter.type': 'Chunking Type',
+    'knowledge:document.splitter.flat': 'Flat',
+    'knowledge:document.splitter.hierarchical': 'Hierarchical',
+    'knowledge:document.splitter.semantic': 'Semantic',
+    'knowledge:document.splitter.fileAware': 'File-aware',
+    'knowledge:document.splitter.titleEnhancement': 'Title enhancement',
+    'knowledge:document.splitter.separator': 'Separator',
+    'knowledge:document.splitter.separatorHint': 'Character(s) used to split document',
+    'knowledge:document.splitter.chunkSize': 'Max Chunk Size',
+    'knowledge:document.splitter.chunkSizeHint': 'Maximum characters per chunk (128-8192)',
+    'knowledge:document.splitter.chunkOverlap': 'Chunk Overlap',
+    'knowledge:document.splitter.chunkOverlapHint': 'Overlap characters between chunks',
+    'knowledge:document.splitter.parentChunkSize': 'Parent chunk size',
+    'knowledge:document.splitter.childChunkSize': 'Child chunk size',
+    'knowledge:document.splitter.childChunkOverlap': 'Child chunk overlap',
+    'knowledge:document.splitter.parentSeparator': 'Parent separator',
+    'knowledge:document.splitter.parentSeparatorHint': 'Character(s) used to split parent chunks',
+    'knowledge:document.splitter.childSeparator': 'Child separator',
+    'knowledge:document.splitter.childSeparatorHint': 'Character(s) used to split child chunks',
+    'knowledge:document.splitter.characters': 'characters',
+    'knowledge:document.splitter.bufferSize': 'Buffer size',
+    'knowledge:document.splitter.breakpointThreshold': 'Breakpoint threshold',
+  })
+)
 
 jest.mock('@/components/ui/searchable-select', () => ({
   SearchableSelect: ({

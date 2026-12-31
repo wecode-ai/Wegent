@@ -14,6 +14,14 @@ function edgeTabStop(container: HTMLElement, first = false) {
   return first ? candidates.find(isFocusable) : candidates.findLast(isFocusable)
 }
 
+function canOpenPreview(trigger: HTMLElement | null) {
+  if (!trigger || trigger.closest('[inert]')) return false
+  // A delayed hover can fire after the modal takes focus but before the SDK
+  // marks the background inert on the next paint.
+  const modal = trigger.ownerDocument.activeElement?.closest('[aria-modal="true"]')
+  return !modal || modal.contains(trigger)
+}
+
 interface HoverCardProps {
   children: ReactNode
   content: ReactNode
@@ -80,11 +88,9 @@ export function HoverCard({
       delay={450}
       closeDelay={120}
       onOpenChange={(next, details) => {
-        // A modal can make the trigger inert during the hover delay.
         if (
           next &&
-          (trigger.current?.closest('[inert]') ||
-            (details.reason === 'trigger-focus' && !openOnFocus))
+          (!canOpenPreview(trigger.current) || (details.reason === 'trigger-focus' && !openOnFocus))
         ) {
           details.cancel()
           return

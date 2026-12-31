@@ -1,18 +1,15 @@
 // @vitest-environment jsdom
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
+import { setupTestRoot, queryByTestId, getByTestId as element } from '../test/setupTestRoot'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { createCollaborationTranslator } from '../i18n'
 import { ProjectWorkBar, type ProjectWorkBarProps } from './ProjectWorkBar'
 
 describe('project chooser positioning', () => {
-  let root: Root
-  let container: HTMLDivElement
   let anchorRects: WeakMap<Element, DOMRect>
 
   beforeEach(() => {
-    globalThis.IS_REACT_ACT_ENVIRONMENT = true
     vi.stubGlobal('innerHeight', 800)
     vi.stubGlobal('innerWidth', 1200)
     vi.spyOn(document.documentElement, 'clientHeight', 'get').mockImplementation(
@@ -42,37 +39,27 @@ describe('project chooser positioning', () => {
     vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function () {
       return this.dataset.testid === 'project-work-menu' ? 260 : 0
     })
-    container = document.createElement('div')
-    document.body.append(container)
-    root = createRoot(container)
   })
 
   afterEach(() => {
-    act(() => root.unmount())
-    container.remove()
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
   })
 
-  function element(testId: string) {
-    const found = document.querySelector<HTMLElement>(`[data-testid="${testId}"]`)
-    if (!found) throw new Error(`Missing ${testId}`)
-    return found
-  }
+  const view = setupTestRoot('sync')
+
 
   function render(overrides: Partial<ProjectWorkBarProps> = {}) {
-    act(() =>
-      root.render(
-        <ProjectWorkBar
-          translate={createCollaborationTranslator('zh-CN')}
-          isMobile={false}
-          projects={[{ id: 1, name: 'Wegent', tasks: [] }]}
-          devices={[]}
-          onSelectProject={vi.fn()}
-          onSelectStandaloneDevice={vi.fn()}
-          {...overrides}
-        />
-      )
+    view.renderSync(
+      <ProjectWorkBar
+        translate={createCollaborationTranslator('zh-CN')}
+        isMobile={false}
+        projects={[{ id: 1, name: 'Wegent', tasks: [] }]}
+        devices={[]}
+        onSelectProject={vi.fn()}
+        onSelectStandaloneDevice={vi.fn()}
+        {...overrides}
+      />
     )
   }
 
@@ -176,12 +163,12 @@ describe('project chooser positioning', () => {
     expect(element('project-search-input')).toBe(document.activeElement)
     close()
     render({ projectMenuOpenSignal: 1 })
-    expect(document.querySelector('[data-testid="project-work-menu"]')).toBeNull()
+    expect(queryByTestId('project-work-menu')).toBeNull()
     render({ projectMenuOpenSignal: 1, externalMenuOpenSignal: 1 })
     expect(element('project-search-input')).toBe(document.activeElement)
     close()
     render({ projectMenuOpenSignal: 1, externalMenuOpenSignal: 1 })
-    expect(document.querySelector('[data-testid="project-work-menu"]')).toBeNull()
+    expect(queryByTestId('project-work-menu')).toBeNull()
     render({ projectMenuOpenSignal: 2, externalMenuOpenSignal: 1 })
     expect(element('project-work-menu')).not.toBeNull()
   })

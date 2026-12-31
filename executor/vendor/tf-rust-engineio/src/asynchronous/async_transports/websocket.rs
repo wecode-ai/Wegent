@@ -53,10 +53,6 @@ impl WebsocketTransport {
     pub(crate) async fn upgrade(&self) -> Result<()> {
         self.inner.upgrade().await
     }
-
-    pub(crate) async fn poll_next(&self) -> Result<Option<Bytes>> {
-        self.inner.poll_next().await
-    }
 }
 
 #[async_trait]
@@ -205,9 +201,9 @@ mod test {
     async fn websocket_close_code_surfaced_via_poll_next() -> Result<()> {
         let addr = spawn_close_4900_server().await;
         let url = Url::parse(&format!("ws://{}/engine.io/", addr))?;
-        let transport = WebsocketTransport::new(url, None).await?;
+        let mut transport = WebsocketTransport::new(url, None).await?;
 
-        match transport.poll_next().await {
+        match transport.inner.next().await.transpose() {
             Err(crate::error::Error::WebsocketClosed { code, reason }) => {
                 assert_eq!(code, 4900);
                 assert_eq!(reason, "version handshake rejected");
@@ -240,10 +236,7 @@ mod test {
         Ok(())
     }
 
-    /// The production async path drives the transport through its `Stream` impl
-    /// (`StreamExt::next`), not the inherent `poll_next`. Cover that branch
-    /// directly so the shared close-capture logic in
-    /// `AsyncWebsocketGeneralTransport` (reused by both ws and wss) is guarded.
+    /// The public transport must preserve the error from the shared WS/WSS reader.
     #[tokio::test]
     async fn websocket_close_code_surfaced_via_stream_impl() -> Result<()> {
         let addr = spawn_close_4900_server().await;

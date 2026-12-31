@@ -7,26 +7,9 @@ import React from 'react'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { ArtifactCreateDialog } from '@/features/knowledge/artifact/components/ArtifactCreateDialog'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string, params?: { count?: number }) =>
-      params?.count === undefined ? key : `${key}:${params.count}`,
-  }),
-}))
+jest.mock('@/hooks/useTranslation', () => jest.requireActual('@/test/translations').countKeys)
 
-jest.mock('@/components/ui/dialog', () => ({
-  Dialog: ({ open, children }: { open: boolean; children: React.ReactNode }) =>
-    open ? <div>{children}</div> : null,
-  DialogContent: ({ children, ...props }: React.HTMLAttributes<HTMLDivElement>) => (
-    <div role="dialog" {...props}>
-      {children}
-    </div>
-  ),
-  DialogHeader: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-  DialogTitle: ({ children }: { children: React.ReactNode }) => <h2>{children}</h2>,
-  DialogDescription: ({ children }: { children: React.ReactNode }) => <p>{children}</p>,
-  DialogFooter: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-}))
+jest.mock('@/components/ui/dialog', () => jest.requireActual('@/test/dialog'))
 
 describe('ArtifactCreateDialog', () => {
   it('makes the whole knowledge base an explicit source and submits an empty document filter', async () => {

@@ -463,47 +463,12 @@ async fn cloud_connector_sync_wires_real_runtime_handler_and_preserves_skills_on
     let fixture_dir = root.path().join("codex-fixture");
     std::fs::create_dir_all(&fixture_dir).unwrap();
     std::fs::write(
-        fixture_dir.join("bundled_models.json"),
-        crate::test_env::CODEX_BUNDLED_CATALOG,
-    )
-    .unwrap();
-    std::fs::write(
         fixture_dir.join("initialize.json"),
         json!({"userAgent": "test"}).to_string(),
     )
     .unwrap();
     std::fs::write(fixture_dir.join("config_batchWrite.json"), "{}").unwrap();
-    #[cfg(unix)]
-    let codex_binary = {
-        let link = fixture_dir.join("native-history.sh");
-        let source = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/native-history.sh");
-        std::os::unix::fs::symlink(source, &link).unwrap();
-        link
-    };
-    #[cfg(windows)]
-    let codex_binary = {
-        let script = fixture_dir.join("native-history.ps1");
-        std::fs::write(
-            &script,
-            r#"while ($null -ne ($line = [Console]::ReadLine())) {
-  $request = ConvertFrom-Json $line
-  if ($null -eq $request.id) { continue }
-  $method = $request.method.Replace('/', '_')
-  $resultFile = Join-Path $PSScriptRoot ($method + '.json')
-  $result = ConvertFrom-Json ([IO.File]::ReadAllText($resultFile))
-  [Console]::WriteLine((@{id=$request.id;result=$result} | ConvertTo-Json -Depth 100 -Compress))
-}"#,
-        )
-        .unwrap();
-        let cmd = fixture_dir.join("native-history.cmd");
-        std::fs::write(
-            &cmd,
-            "@echo off\r\nif \"%~1\"==\"debug\" (\r\n  type \"%~dp0bundled_models.json\"\r\n  exit /b 0\r\n)\r\npowershell.exe -NoProfile -ExecutionPolicy Bypass -File \"%~dp0native-history.ps1\"\r\n",
-        )
-        .unwrap();
-        cmd
-    };
+    let codex_binary = crate::native_history_fixture::install(&fixture_dir);
 
     let (origin, server_state, server) = spawn_mock_backend(900, false).await;
     let handler: Arc<dyn RuntimeWorkHandler> =

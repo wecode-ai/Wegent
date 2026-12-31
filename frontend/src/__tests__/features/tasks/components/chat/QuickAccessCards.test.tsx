@@ -48,37 +48,27 @@ jest.mock('@/apis/user', () => ({
   },
 }))
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => {
-      const translations: Record<string, string> = {
-        'common:teams.no_description': 'No description',
-        'common:teams.more': 'More',
-        'common:teams.select_team': 'Select team',
-        'common:teams.search_team': 'Search team',
-        'common:teams.search_all_agents': 'Search all agents...',
-        'common:teams.no_match': 'No match',
-        'common:teams.reorder_quick_access': 'Drag to reorder',
-        'teams.create_first_team': 'Create Agent',
-        'teams.no_teams_title': 'No teams',
-        'teams.no_teams_description': 'Create a team first',
-        'teams.loading': 'Loading teams...',
-        'teams.load_failed_title': 'Failed to load agents',
-        'teams.load_failed_description': 'Something went wrong. Please try again.',
-        'teams.retry': 'Retry',
-        'teams.refresh_page': 'Refresh page',
-      }
+jest.mock('@/hooks/useTranslation', () =>
+  jest.requireActual('@/test/translations').translatedLabels({
+    'common:teams.no_description': 'No description',
+    'common:teams.more': 'More',
+    'common:teams.select_team': 'Select team',
+    'common:teams.search_team': 'Search team',
+    'common:teams.search_all_agents': 'Search all agents...',
+    'common:teams.no_match': 'No match',
+    'common:teams.reorder_quick_access': 'Drag to reorder',
+    'teams.create_first_team': 'Create Agent',
+    'teams.no_teams_title': 'No teams',
+    'teams.no_teams_description': 'Create a team first',
+    'teams.loading': 'Loading teams...',
+    'teams.load_failed_title': 'Failed to load agents',
+    'teams.load_failed_description': 'Something went wrong. Please try again.',
+    'teams.retry': 'Retry',
+    'teams.refresh_page': 'Refresh page',
+  })
+)
 
-      return translations[key] || key
-    },
-  }),
-}))
-
-jest.mock('@/hooks/use-toast', () => ({
-  useToast: () => ({
-    toast: jest.fn(),
-  }),
-}))
+jest.mock('@/hooks/use-toast')
 
 jest.mock('@/features/settings/components/TeamEditDialog', () => ({
   __esModule: true,

@@ -8,19 +8,16 @@ import { IssuePropertiesPopover } from './IssuePropertiesPopover'
 import { ScheduleDateRangePicker } from './ScheduleDateRangePicker'
 
 describe('IssuePropertiesPopover', () => {
-
   const view = setupTestRoot()
 
   async function renderPopover(onClose = vi.fn(), uiFontSize = 14) {
-    await act(async () => {
-      view.root.render(
-        <CollaborationTheme mode="dark" appearance={{ ...defaultThemeAppearance, uiFontSize }}>
-          <IssuePropertiesPopover label="更多信息" onClose={onClose}>
-            <input aria-label="添加标签" />
-          </IssuePropertiesPopover>
-        </CollaborationTheme>
-      )
-    })
+    await view.render(
+      <CollaborationTheme mode="dark" appearance={{ ...defaultThemeAppearance, uiFontSize }}>
+        <IssuePropertiesPopover label="更多信息" onClose={onClose}>
+          <input aria-label="添加标签" />
+        </IssuePropertiesPopover>
+      </CollaborationTheme>
+    )
     const trigger = view.container.querySelector<HTMLButtonElement>('button')!
     await act(async () => trigger.click())
     return trigger
@@ -67,22 +64,20 @@ describe('IssuePropertiesPopover', () => {
   it('does not save an empty date mid-edit and only clears on explicit clear action', async () => {
     const onStartDateChange = vi.fn()
     const onDueDateChange = vi.fn()
-    await act(async () => {
-      view.root.render(
-        <ScheduleDateRangePicker
-          startDate="2026-12-01"
-          dueDate="2026-12-10"
-          inputType="date"
-          invalid={false}
-          startTestId="start-date"
-          dueTestId="due-date"
-          onStartDateChange={onStartDateChange}
-          onDueDateChange={onDueDateChange}
-          translate={(_key, fallback) => fallback ?? ''}
-        />
-      )
-    })
-    const dueInput = view.container.querySelector<HTMLInputElement>('[data-testid="due-date"]')!
+    await view.render(
+      <ScheduleDateRangePicker
+        startDate="2026-12-01"
+        dueDate="2026-12-10"
+        inputType="date"
+        invalid={false}
+        startTestId="start-date"
+        dueTestId="due-date"
+        onStartDateChange={onStartDateChange}
+        onDueDateChange={onDueDateChange}
+        translate={(_key, fallback) => fallback ?? ''}
+      />
+    )
+    const dueInput = view.queryByTestId<HTMLInputElement>('due-date')!
     const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
     await act(async () => {
       dueInput.focus()
@@ -98,9 +93,7 @@ describe('IssuePropertiesPopover', () => {
     expect(onDueDateChange).not.toHaveBeenCalled()
     expect(dueInput.value).toBe('2026-12-10')
 
-    const clearFieldButton = view.container.querySelector<HTMLButtonElement>(
-      '[data-testid="due-date-field-clear"]'
-    )!
+    const clearFieldButton = view.queryByTestId<HTMLButtonElement>('due-date-field-clear')!
     await act(async () => {
       clearFieldButton.click()
     })

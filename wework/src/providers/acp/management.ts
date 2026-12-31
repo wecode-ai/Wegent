@@ -1,3 +1,4 @@
+import { providerExecutionToolId } from '@wegent/chat-core/runtime-model-selection'
 import { requestLocalExecutor } from '@/desktop/localExecutor'
 import type {
   ManagedProviderCapabilities,
@@ -9,18 +10,23 @@ import type {
   RuntimeProviderInstanceManagementService,
 } from '../contracts'
 import { findAcpSubAdapter, listAcpSubAdapters } from './adapters/registry'
+import { installedAcpPresets } from './adapters/descriptors'
 
 const DEFAULT_STATUS_KEY = 'workbench.conversation_provider_ready'
-const DEFAULT_MISSING_EXECUTABLE_KEY = 'workbench.conversation_provider_executable_not_found'
 
 export const acpInstanceManagementService: RuntimeProviderInstanceManagementService = {
   customKind: 'acp',
+  installedPresets: installedAcpPresets.map(({ id, instanceId, label }) => ({
+    kind: id,
+    label,
+    toolId: providerExecutionToolId(instanceId),
+  })),
 
-  listInstances() {
+  listInstances(connectKind) {
     return requestLocalExecutor<{
       device_id?: string
       provider_instances?: ManagedProviderInstance[]
-    }>('runtime.runner.acp_provider.list')
+    }>('runtime.runner.acp_provider.list', { connectKind })
   },
 
   saveInstance(input: ManagedProviderSaveInput) {
@@ -70,15 +76,6 @@ export const acpInstanceManagementService: RuntimeProviderInstanceManagementServ
     const capabilities = findAcpSubAdapter(kind)?.managedCapabilities
     return (
       capabilities?.account?.connectedStatus ?? capabilities?.connectedStatus ?? DEFAULT_STATUS_KEY
-    )
-  },
-
-  missingExecutableKey(kind: ManagedProviderKind | undefined): string {
-    return (
-      findAcpSubAdapter(kind)?.managedCapabilities.missingExecutableKey ??
-      listAcpSubAdapters().find(adapter => adapter.managedCapabilities.missingExecutableKey)
-        ?.managedCapabilities.missingExecutableKey ??
-      DEFAULT_MISSING_EXECUTABLE_KEY
     )
   },
 

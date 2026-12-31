@@ -16,10 +16,18 @@ static ENV_LOCK: Mutex<()> = Mutex::new(());
 // list narrow: variables like WEGENT_EXTRA_PATHS configure the runner and
 // must survive.
 const HOST_STATE_VARS: &[&str] = &[
+    // Test sidecars own their IPC transport and lifecycle, independent of the host.
+    "WEGENT_APP_IPC_DEVICE_ID",
+    "WEGENT_APP_IPC_ENDPOINT",
+    "WEGENT_APP_IPC_OWNER_TOKEN",
+    "WEGENT_APP_IPC_TOKEN",
+    "WEGENT_APP_LIFECYCLE_FD",
     "WEGENT_BUNDLED_HOOKS_DIR",
     "WEGENT_BUNDLED_PLUGIN_MARKETPLACE_DIR",
     "WEGENT_MANAGED_HOOKS_DIR",
     "WEGENT_EXECUTOR_HOME",
+    "WEGENT_CAPABILITIES_HOME",
+    "WEGENT_PLUGIN_RUNTIME_TARGET",
     "WORKSPACE_ROOT",
     "WEGENT_WORKSPACE_ROOT",
     "LOCAL_WORKSPACE_ROOT",

@@ -110,9 +110,7 @@ it('reports a delivery table copy only after a recipient writes it to the clipbo
         <IssueDetailDeliveryView model={model} />
       </MarkdownServicesProvider>
     )
-    const button = view.container.querySelector<HTMLButtonElement>(
-      '[data-testid="markdown-table-copy-button"]'
-    )
+    const button = view.queryByTestId<HTMLButtonElement>('markdown-table-copy-button')
     expect(button).toBeTruthy()
     await act(async () => button!.click())
   }
@@ -258,14 +256,10 @@ it('loads a preview only when an untitled delivery becomes visible', async () =>
   expect(getDelivery).not.toHaveBeenCalled()
 
   await act(async () =>
-    view.container
-      .querySelector<HTMLButtonElement>('[data-testid="todo-detail-toggle-deliveries-show-all"]')!
-      .click()
+    view.queryByTestId<HTMLButtonElement>('todo-detail-toggle-deliveries-show-all')!.click()
   )
   expect(getDelivery).not.toHaveBeenCalled()
   await act(async () => reveal())
   expect(getDelivery).toHaveBeenCalledExactlyOnceWith('batch-3')
-  expect(
-    view.container.querySelector('[data-testid="todo-detail-open-delivery-batch-3"]')?.textContent
-  ).toContain('分析报告')
+  expect(view.queryByTestId('todo-detail-open-delivery-batch-3')?.textContent).toContain('分析报告')
 })

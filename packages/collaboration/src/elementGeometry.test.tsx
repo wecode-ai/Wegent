@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, useRef } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
+import { setupTestRoot } from './test/setupTestRoot'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import {
   createBodyFlagRef,
@@ -11,8 +11,6 @@ import {
   type GeometrySnapshot,
 } from './dom-events'
 
-let root: Root
-let container: HTMLDivElement
 let left = 10
 let observers: {
   callback: ResizeObserverCallback
@@ -32,12 +30,11 @@ function Probe({ enabled = true, replace = false, label = '', sizeOnly = false }
   )
 }
 function snapshot(): GeometrySnapshot | null {
-  return JSON.parse(container.querySelector('output')!.textContent!)
+  return JSON.parse(view.container.querySelector('output')!.textContent!)
 }
 const notify = (index = observers.length - 1) =>
   act(() => observers[index].callback([], observers[index] as unknown as ResizeObserver))
 beforeEach(() => {
-  globalThis.IS_REACT_ACT_ENVIRONMENT = true
   left = 10
   observers = []
   vi.stubGlobal(
@@ -55,19 +52,16 @@ beforeEach(() => {
   ) {
     return new DOMRect(left + (this.dataset.anchor === 'next' ? 30 : 0), 20, 80, 40)
   })
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
 })
 afterEach(() => {
-  act(() => root.unmount())
-  container.remove()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
+const view = setupTestRoot('sync')
+
 test('measures attached refs before display and retains native subscriptions across rerenders', () => {
-  act(() => root.render(<Probe />))
+  view.renderSync(<Probe />)
   expect(snapshot()?.elements[0]).toMatchObject({
     left: 10,
     right: 90,
@@ -78,37 +72,37 @@ test('measures attached refs before display and retains native subscriptions acr
     scrollHeight: 0,
   })
   expect(observers).toHaveLength(1)
-  act(() => root.render(<Probe label="changed content" />))
+  view.renderSync(<Probe label="changed content" />)
   expect(observers).toHaveLength(1)
   expect(observers[0].observe).toHaveBeenCalledExactlyOnceWith(
-    container.querySelector('[data-anchor]')
+    view.container.querySelector('[data-anchor]')
   )
 })
 
 test('retains the body flag until every overlapping surface unmounts', () => {
   const ref = createBodyFlagRef('data-test-overlay')
-  act(() => root.render([<div key="first" ref={ref} />, <div key="second" ref={ref} />]))
+  view.renderSync([<div key="first" ref={ref} />, <div key="second" ref={ref} />])
   expect(document.body.hasAttribute('data-test-overlay')).toBe(true)
-  act(() => root.render([<div key="second" ref={ref} />]))
+  view.renderSync([<div key="second" ref={ref} />])
   expect(document.body.hasAttribute('data-test-overlay')).toBe(true)
-  act(() => root.render(null))
+  view.renderSync(null)
   expect(document.body.hasAttribute('data-test-overlay')).toBe(false)
 })
 
 test('updates from observed geometry changes and captured descendant scrolls', () => {
-  act(() => root.render(<Probe />))
+  view.renderSync(<Probe />)
   left = 30
   notify()
   expect(snapshot()?.elements[0]?.left).toBe(30)
   left = 50
   act(() =>
-    container.querySelector('[data-anchor]')!.dispatchEvent(new Event('scroll', { bubbles: false }))
+    view.container.querySelector('[data-anchor]')!.dispatchEvent(new Event('scroll', { bubbles: false }))
   )
   expect(snapshot()?.elements[0]?.left).toBe(50)
 })
 
 test('size-only geometry ignores visual translation and still publishes size changes', () => {
-  act(() => root.render(<Probe sizeOnly />))
+  view.renderSync(<Probe sizeOnly />)
   const initial = snapshot()
   left = 150
   notify()
@@ -134,8 +128,8 @@ test.each([false, true])('tracks border width only (ignoreZero=%s)', ignoreZero 
       </div>
     )
   }
-  act(() => root.render(<WidthProbe />))
-  const child = container.querySelector('span')!
+  view.renderSync(<WidthProbe />)
+  const child = view.container.querySelector('span')!
   expect(child.textContent).toBe('80')
   const measure = vi.mocked(HTMLElement.prototype.getBoundingClientRect)
   measure.mockClear()
@@ -152,13 +146,13 @@ test.each([false, true])('tracks border width only (ignoreZero=%s)', ignoreZero 
   expect(child.textContent).toBe(ignoreZero ? '80' : '0')
   resize(120)
   expect(child.textContent).toBe('120')
-  act(() => root.render(null))
+  view.renderSync(null)
   expect(observers[0].disconnect).toHaveBeenCalledOnce()
 })
 
 test('rebinds a replacement element even when the RefObject remains unchanged', () => {
-  act(() => root.render(<Probe />))
-  act(() => root.render(<Probe replace />))
+  view.renderSync(<Probe />)
+  view.renderSync(<Probe replace />)
   expect(observers).toHaveLength(2)
   expect(observers[0].disconnect).toHaveBeenCalledOnce()
   expect(snapshot()?.elements[0]?.left).toBe(40)
@@ -185,40 +179,40 @@ test('coalesces repeated commits without synchronously flushing layout', () => {
       frames.clear()
       pending.forEach(callback => callback(0))
     })
-  act(() => root.render(<Probe />))
+  view.renderSync(<Probe />)
   flush()
   const measure = vi.mocked(HTMLElement.prototype.getBoundingClientRect)
   measure.mockClear()
   left = 80
   for (const label of ['first', 'second', 'third']) {
-    act(() => root.render(<Probe label={label} />))
+    view.renderSync(<Probe label={label} />)
   }
   expect(measure).not.toHaveBeenCalled()
   expect(frames.size).toBe(1)
   flush()
   expect(measure).toHaveBeenCalledOnce()
   expect(snapshot()?.elements[0]?.left).toBe(80)
-  act(() => root.render(<Probe enabled={false} />))
+  view.renderSync(<Probe enabled={false} />)
   expect(frames.size).toBe(0)
 })
 
 test('disconnects when disabled and reads current geometry when reenabled', () => {
-  act(() => root.render(<Probe />))
-  act(() => root.render(<Probe enabled={false} />))
+  view.renderSync(<Probe />)
+  view.renderSync(<Probe enabled={false} />)
   expect(snapshot()).toBeNull()
   expect(observers[0].disconnect).toHaveBeenCalledOnce()
   left = 90
   notify(0)
   act(() => window.dispatchEvent(new Event('resize')))
   expect(snapshot()).toBeNull()
-  act(() => root.render(<Probe />))
+  view.renderSync(<Probe />)
   expect(snapshot()?.elements[0]?.left).toBe(90)
   expect(observers).toHaveLength(2)
 })
 
 test('supports native resize and scroll without ResizeObserver', () => {
   vi.stubGlobal('ResizeObserver', undefined)
-  act(() => root.render(<Probe />))
+  view.renderSync(<Probe />)
   left = 60
   act(() => window.dispatchEvent(new Event('resize')))
   expect(snapshot()?.elements[0]?.left).toBe(60)
@@ -227,8 +221,8 @@ test('supports native resize and scroll without ResizeObserver', () => {
 
 test('detaches native listeners when the owner unmounts', () => {
   const remove = vi.spyOn(window, 'removeEventListener')
-  act(() => root.render(<Probe />))
-  act(() => root.render(null))
+  view.renderSync(<Probe />)
+  view.renderSync(null)
   expect(observers[0].disconnect).toHaveBeenCalledOnce()
   expect(remove).toHaveBeenCalledWith('resize', expect.any(Function))
   expect(remove).toHaveBeenCalledWith('scroll', expect.any(Function), true)
@@ -259,16 +253,16 @@ test('measures typography on layout changes without reading it on content-only c
     )
   }
 
-  act(() => root.render(<TypographyProbe theme="light" text="partial" />))
-  expect(container.querySelector('output')?.textContent).toBe('400')
+  view.renderSync(<TypographyProbe theme="light" text="partial" />)
+  expect(view.container.querySelector('output')?.textContent).toBe('400')
   readWidth.mockClear()
   readStyle.mockClear()
-  act(() => root.render(<TypographyProbe theme="light" text="complete" />))
+  view.renderSync(<TypographyProbe theme="light" text="complete" />)
   expect(readWidth).not.toHaveBeenCalled()
   expect(readStyle).not.toHaveBeenCalled()
 
   const observer = observers[0]
-  const element = container.querySelector('.collaboration-theme > div')!
+  const element = view.container.querySelector('.collaboration-theme > div')!
   const observeWidth = (observedWidth: number, height: number) =>
     act(() =>
       observer.callback(
@@ -284,22 +278,20 @@ test('measures typography on layout changes without reading it on content-only c
   observeWidth(400, 800)
   expect(readStyle).not.toHaveBeenCalled()
   observeWidth(320, 800)
-  expect(container.querySelector('output')?.textContent).toBe('320')
+  expect(view.container.querySelector('output')?.textContent).toBe('320')
   expect(readWidth).not.toHaveBeenCalled()
   readStyle.mockClear()
   width = 560
-  act(() => root.render(<TypographyProbe theme="light" text="complete" layoutRevision="split" />))
+  view.renderSync(<TypographyProbe theme="light" text="complete" layoutRevision="split" />)
   // The committed layout publishes its real width without waiting for ResizeObserver.
-  expect(container.querySelector('output')?.textContent).toBe('560')
+  expect(view.container.querySelector('output')?.textContent).toBe('560')
   expect(readWidth).toHaveBeenCalledOnce()
   expect(readStyle).not.toHaveBeenCalled()
   readWidth.mockClear()
   observeWidth(560, 1200)
   expect(readWidth).not.toHaveBeenCalled()
   expect(readStyle).not.toHaveBeenCalled()
-  await act(async () =>
-    root.render(<TypographyProbe theme="dark" text="complete" layoutRevision="split" />)
-  )
+  await view.render(<TypographyProbe theme="dark" text="complete" layoutRevision="split" />)
   expect(readWidth).toHaveBeenCalledOnce()
   expect(readStyle).toHaveBeenCalled()
 })

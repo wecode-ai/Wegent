@@ -630,22 +630,20 @@ async fn onboarding_preserves_a_paused_primary_and_does_not_initialize_on_opt_ou
 
 #[test]
 fn dingtalk_review_links_owner_rework_to_the_sent_versions_only_after_verified_coverage() {
-    verify_provider_rework(
+    crate::test_env::run_with_executor_home(review_actual_replies(
         crate::task_runtime::personal_stand_in::DINGTALK_PROVIDER,
         "direct",
         false,
-    );
+    ));
 }
 
 #[test]
 fn declared_provider_reviews_its_own_native_replies_and_preserves_role_scope() {
-    verify_provider_rework("example/support", "ticket", true);
-}
-
-fn verify_provider_rework(provider_id: &'static str, kind: &'static str, declared: bool) {
-    // The provider callback is process-global, as in the other protocol integration tests.
-    let _guard = crate::test_env::lock();
-    crate::test_env::runtime().block_on(review_actual_replies(provider_id, kind, declared));
+    crate::test_env::run_with_executor_home(review_actual_replies(
+        "example/support",
+        "ticket",
+        true,
+    ));
 }
 
 async fn review_actual_replies(provider_id: &'static str, kind: &'static str, declared: bool) {

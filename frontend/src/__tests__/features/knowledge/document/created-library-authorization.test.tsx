@@ -6,21 +6,11 @@ import userEvent from '@testing-library/user-event'
 import { KnowledgeAccessDialog } from '@/features/knowledge/document/components/KnowledgeAccessDialog'
 import { registerAuthSection } from '@/features/knowledge/document/auth-section-registry'
 import { knowledgePermissionApi } from '@/apis/knowledge-permission'
-const mockT = (key: string) => key
-jest.mock('@/hooks/useTranslation', () => ({ useTranslation: () => ({ t: mockT }) }))
+jest.mock('@/hooks/useTranslation', () => jest.requireActual('@/test/translations').stableKeys)
 jest.mock('@/features/common/UserContext', () => ({ useUser: () => ({ user: { id: 1 } }) }))
-jest.mock('@/apis/client', () => ({
-  __esModule: true,
-  ApiError: class extends Error {
-    constructor(
-      message: string,
-      public status: number
-    ) {
-      super(message)
-    }
-  },
-  default: { getCacheScope: () => 'backend:session-1' },
-}))
+jest.mock('@/apis/client', () =>
+  jest.requireActual('@/test/apiClient').scopedClient(() => 'backend:session-1')
+)
 jest.mock('@/apis/groups', () => ({ searchGroups: jest.fn(async () => ({ items: [] })) }))
 jest.mock('@/apis/knowledge-permission', () => ({
   knowledgePermissionApi: {

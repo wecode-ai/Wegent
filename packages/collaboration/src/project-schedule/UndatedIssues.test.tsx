@@ -5,7 +5,7 @@
 // @vitest-environment jsdom
 
 import { act } from 'react'
-import { createRoot } from 'react-dom/client'
+import { setupTestRoot, queryByTestId } from '../test/setupTestRoot'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CollaborationIssue } from '../types'
 import { addLocalDays, defaultScheduleViewOptions, localDateKey } from './model'
@@ -24,8 +24,6 @@ const issue = {
 } as unknown as CollaborationIssue
 
 let hit: Element | null = null
-let container: HTMLDivElement
-let root: ReturnType<typeof createRoot>
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -52,34 +50,29 @@ beforeEach(() => {
     new DOMRect(10, 300, 180, 32),
   )
   hit = null
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
 })
 
 afterEach(() => {
-  act(() => root.unmount())
-  container.remove()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
   Reflect.deleteProperty(document, 'elementsFromPoint')
 })
 
+const view = setupTestRoot('sync')
+
 function render(issues = [issue], onSchedule = vi.fn()) {
-  act(() => {
-    root.render(
-      <CollaborationTheme mode="dark">
-        <ProjectGanttView
-          issues={issues}
-          statuses={[{ id: 'pending', name: 'Pending', color: 'orange' }]}
-          locale="en"
-          viewOptions={defaultScheduleViewOptions}
-          onOpen={vi.fn()}
-          onSchedule={onSchedule}
-        />
-      </CollaborationTheme>,
-    )
-  })
+  view.renderSync(
+    <CollaborationTheme mode="dark">
+      <ProjectGanttView
+        issues={issues}
+        statuses={[{ id: 'pending', name: 'Pending', color: 'orange' }]}
+        locale="en"
+        viewOptions={defaultScheduleViewOptions}
+        onOpen={vi.fn()}
+        onSchedule={onSchedule}
+      />
+    </CollaborationTheme>
+  )
   return onSchedule
 }
 
@@ -101,7 +94,7 @@ function pointer(target: EventTarget, type: string, x: number, y: number) {
 async function startDrag(
   selector = '[data-testid="collaboration-schedule-undated-undated-issue"]',
 ) {
-  const source = container.querySelector<HTMLElement>(selector)
+  const source = view.container.querySelector<HTMLElement>(selector)
   if (!source) throw new Error('Missing undated task')
   await act(async () => {
     pointer(source, 'pointerdown', 20, 310)
@@ -113,10 +106,7 @@ function release() {
   act(() => pointer(document, 'pointerup', 70, 10))
 }
 
-const overlay = () =>
-  document.querySelector(
-    '[data-testid="collaboration-schedule-undated-drag-overlay"]',
-  )
+const overlay = () => queryByTestId('collaboration-schedule-undated-drag-overlay')
 
 describe('undated schedule dragging', () => {
   it('keeps the dragged task outside the clipping scroll container and restores it on cancel', async () => {
@@ -127,10 +117,8 @@ describe('undated schedule dragging', () => {
     expect(overlay()?.textContent).toContain(issue.title)
     expect(overlay()?.parentElement).toBe(document.body)
     expect(overlay()?.getAttribute('data-theme')).toBe('dark')
-    expect(container.contains(overlay())).toBe(false)
-    const source = container.querySelector<HTMLElement>(
-      '[data-testid="collaboration-schedule-undated-undated-issue"]',
-    )!
+    expect(view.container.contains(overlay())).toBe(false)
+    const source = view.queryByTestId('collaboration-schedule-undated-undated-issue')!
     expect(source.closest('section')?.className).toContain('overflow-auto')
     expect(source.style.transform).toBe('')
 
@@ -151,7 +139,7 @@ describe('undated schedule dragging', () => {
     const onSchedule = render()
     await startDrag()
     const date = localDateKey(new Date())
-    hit = container.querySelector(
+    hit = view.container.querySelector(
       '[data-testid="collaboration-gantt-header-day-' + date + '"]',
     )
     release()
@@ -161,16 +149,8 @@ describe('undated schedule dragging', () => {
     })
     expect(overlay()).toBeNull()
     render([{ ...issue, start_at: date, due_at: date }], onSchedule)
-    expect(
-      container.querySelector(
-        '[data-testid="collaboration-gantt-issue-undated-issue"]',
-      ),
-    ).not.toBeNull()
-    expect(
-      container.querySelector(
-        '[data-testid="collaboration-schedule-undated-undated-issue"]',
-      ),
-    ).toBeNull()
+    expect(view.queryByTestId('collaboration-gantt-issue-undated-issue')).not.toBeNull()
+    expect(view.queryByTestId('collaboration-schedule-undated-undated-issue')).toBeNull()
   })
 
   it('keeps the task unscheduled when released outside a date target', async () => {
@@ -180,7 +160,7 @@ describe('undated schedule dragging', () => {
     release()
     expect(onSchedule).not.toHaveBeenCalled()
     expect(overlay()).toBeNull()
-    expect(container.textContent).toContain(issue.title)
+    expect(view.container.textContent).toContain(issue.title)
   })
 })
 
@@ -192,9 +172,7 @@ it.each(['start', 'end'] as const)(
     const date = localDateKey(addLocalDays(new Date(), 1))
     const scheduled = { ...issue, start_at: start, due_at: due }
     const onSchedule = render([scheduled])
-    hit = container.querySelector(
-      `[data-testid="collaboration-gantt-header-day-${date}"]`,
-    )
+    hit = view.queryByTestId(`collaboration-gantt-header-day-${date}`)
     await startDrag(
       `[data-testid="collaboration-gantt-issue-undated-issue-${mode}-handle"]`,
     )
@@ -210,12 +188,10 @@ it('revoked edit permission cancels an active schedule gesture without persistin
   const onSchedule = render()
   await startDrag()
   const date = localDateKey(new Date())
-  hit = container.querySelector(
-    `[data-testid="collaboration-gantt-header-day-${date}"]`,
-  )
+  hit = view.queryByTestId(`collaboration-gantt-header-day-${date}`)
   render([{ ...issue, can_edit: false }], onSchedule)
   release()
   expect(onSchedule).not.toHaveBeenCalled()
   expect(overlay()).toBeNull()
-  expect(container.textContent).toContain(issue.title)
+  expect(view.container.textContent).toContain(issue.title)
 })

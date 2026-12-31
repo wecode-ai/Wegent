@@ -81,10 +81,7 @@ const model: FeedModel = {
 
 function fixture(race = false) {
   const account = new AbortController()
-  let ready!: () => void
-  const bothRead = new Promise<void>(resolve => {
-    ready = resolve
-  })
+  const { promise: bothRead, resolve: ready } = Promise.withResolvers<void>()
   let readers = 0
   const saved = new Map<string, { revision: number; value: unknown }>()
   const context = {
@@ -227,10 +224,7 @@ describe('project device feed', () => {
     const schedule = createFeedQueue()
     const controllers = Array.from({ length: 5 }, () => new AbortController())
     const admitted: number[] = []
-    let release!: () => void
-    const blocked = new Promise<void>(resolve => {
-      release = resolve
-    })
+    const { promise: blocked, resolve: release } = Promise.withResolvers<void>()
     const jobs = controllers.map((item, i) =>
       schedule(item.signal, async () => {
         admitted.push(i)
@@ -313,12 +307,7 @@ describe('project device feed', () => {
     try {
       const test = fixture()
       const feed = projectFeed(test.target)
-      let done!: () => void
-      let fail!: (reason: Error) => void
-      const first = new Promise<void>((resolve, reject) => {
-        done = resolve
-        fail = reject
-      })
+      const { promise: first, resolve: done, reject: fail } = Promise.withResolvers<void>()
       const unsub = feed.subscribe(() => {
         const status = feed.read()
         if (status.failed) fail(new Error(status.failed))

@@ -295,6 +295,14 @@ impl EventSink for ShellRuntimeEventSink {
         }
     }
 
+    fn claude_process_started(&self) {
+        self.handler.claude_usage.reset_launch(self.execution_id);
+    }
+
+    fn claude_rate_limits_observed(&self, info: &Value) {
+        self.handler.claude_usage.observe(self.execution_id, info);
+    }
+
     fn claude_journal_observed(&self, observation: ClaudeJournalObservation) {
         if let Ok(mut transcript) = self.transcript.lock() {
             if !transcript.closed {
@@ -312,6 +320,7 @@ impl EventSink for ShellRuntimeEventSink {
         if !active.get(&self.local_task_id).is_some_and(|control| {
             control.execution_id == self.execution_id
                 && (!control.stop_requested
+                    || event.event_type == "thread/tokenUsage/updated"
                     || (event.event_type == "response.incomplete"
                         && event.data["response"]["status"] == "cancelled"))
         }) {
@@ -564,6 +573,14 @@ impl RuntimeWorkRpcHandler {
         }
         .map_err(invalid_model)?;
         let model_proxy = prepare_claude_model_proxy(request).map_err(invalid_model)?;
+        let quota_owner = (!protected
+            && model_proxy.is_none()
+            && wegent_native_home::instance_home::request_home(request).is_none())
+        .then(|| {
+            backend_connection
+                .as_ref()
+                .map(runtime_owner::connection_owner_key)
+        });
         let mut request = std::mem::take(request);
         let local_task_id = std::mem::take(&mut turn.local_task_id);
         let edit = turn.claude_edit.take();
@@ -793,6 +810,9 @@ impl RuntimeWorkRpcHandler {
                             },
                         },
                         Ok(()) => {
+                            if let Some(owner) = quota_owner {
+                                handler.claude_usage.begin(execution_id, owner);
+                            }
                             let shell = crate::runner::EngineTurn {
                                 engine: handler.claude_process_engine.clone(),
                                 request: request.clone(),
