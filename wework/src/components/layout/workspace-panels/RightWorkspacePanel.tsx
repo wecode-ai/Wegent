@@ -112,16 +112,12 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
   allowTemporaryChat = true,
   activeView,
   openTabs,
-  currentProject,
+  panelContext,
   canBrowseFiles,
   currentRuntimeTask,
   projectChatOverride,
-  devices,
-  workspaceTarget,
-  fileWorkspaceTarget = workspaceTarget,
+  fileWorkspaceTarget = panelContext.workspaceTarget,
   fileWorkspaceTargets,
-  preferLocalTerminal = false,
-  terminalContextTitle,
   workspaceActions = [],
   harnessSessions = [],
   workspaceSessionApi,
@@ -586,7 +582,7 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
               value={visible && activeView === tab ? mainComposerAction : null}
             >
               <TemporaryChatPanel
-                currentProject={currentProject}
+                currentProject={panelContext.currentProject}
                 source={currentRuntimeTask}
                 projectChatOverride={projectChatOverride}
                 instanceId={tab}
@@ -615,14 +611,10 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
           >
             <WorkspacePanelCards
               showWorkbenchBackground={showWorkbenchBackground}
-              currentProject={currentProject}
-              devices={devices}
-              workspaceTarget={workspaceTarget}
-              defaultOpenTool="terminal"
-              hideTerminalChrome
-              preferLocalTerminal={preferLocalTerminal}
-              terminalContextTitle={terminalContextTitle}
+              key={panelContext.key}
+              panelContext={panelContext}
               workspaceSessionApi={workspaceSessionApi}
+              panelVisible={visible && activeView === tab}
               panelActive={visible && activeView === tab}
             />
           </div>
