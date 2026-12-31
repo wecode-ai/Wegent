@@ -413,6 +413,16 @@
       "text": "在桌面端「助理」左侧列表里，右键点击助理并选择「助理详情」，就能查看该助理的状态和工作记录。"
     },
     {
+      "id": "assistantTemplates",
+      "module": "assistants",
+      "text": "在「助理」里手动添加助理时，点「从智能体导入」，可直接选择自己维护的智能体，也可以按项目查找。"
+    },
+    {
+      "id": "importAssistant",
+      "module": "assistants",
+      "text": "在「协作」里新建智能体时，点右上角「从助理导入」，即可复用助理的职责和可用能力。"
+    },
+    {
       "id": "assistantDevice",
       "module": "assistants",
       "text": "在「管理助理 → 运行环境」关闭「事项允许跨设备执行」并保存，事项任务就只在助理当前的执行设备上运行。"

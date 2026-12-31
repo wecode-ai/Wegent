@@ -4,8 +4,9 @@ import { WorkspaceTabPortalOwnerContext } from '@/components/topnav/workspaceTab
 import { WorkspaceTabsSessionContext } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { createWorkspaceTabsSession } from '@/features/workspace-tabs/workspaceTabsSession'
 import type { HttpClient } from '@/api/http'
+import { createAgentResourceApi } from '@/api/agentResources'
 import { captureActivePaneDiagnostics } from '@/components/layout/activePaneDiagnostics'
-import { act, render, renderHook, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { type ReactNode, useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
@@ -1358,9 +1359,17 @@ it('opens a settings link once across an Executor remount and accepts a new link
 })
 
 describe('StandInOverviewPage create entry onboarding bypass', () => {
-  it('keeps onboarding suppressed after selecting a create template when onboarding is incomplete', async () => {
-    const user = userEvent.setup()
+  function renderUnconfiguredCreateEntry(entryRoute?: string) {
     const { props } = standInOverviewFixture([])
+    if (entryRoute) {
+      const get = vi.fn().mockResolvedValue({
+        id: 9,
+        user_id: props.userId,
+        name: 'Reviewer',
+        bots: [{ role: 'leader', bot: { id: 1, shell_name: 'Codex', system_prompt: 'Review' } }],
+      })
+      props.services.agentResourceApi = createAgentResourceApi({ get } as unknown as HttpClient)
+    }
     const onboarding = vi.fn(async () => ({ state: { version: 1, completed: false } }))
     props.services.standInApi!.onboarding = onboarding
     props.services.standInApi!.readTask = vi.fn(async (_deviceId: string, taskId: string) => ({
@@ -1375,10 +1384,35 @@ describe('StandInOverviewPage create entry onboarding bypass', () => {
           initialDeviceId="device"
           primaryDeviceId="device"
           initialWorkView="create"
+          entryRoute={entryRoute}
         />
       </RuntimeTaskLifecycleProvider>
     )
 
+    return onboarding
+  }
+
+  it('opens the imported assistant conversation before the primary assistant has been set up', async () => {
+    renderUnconfiguredCreateEntry('/stand-in?view=create&copyAgent=9&copyOwner=7')
+    expect(await screen.findByTestId('stand-in-role-name')).toHaveValue('Reviewer')
+    fireEvent.click(screen.getByTestId('stand-in-save'))
+
+    const selected = await screen.findByRole('button', { name: /Reviewer/, current: 'page' })
+    const id = selected.getAttribute('data-testid')!.replace('stand-in-overview-role-', '')
+    expect(await screen.findByTestId('stand-in-conversation')).toHaveAttribute(
+      'data-instance-id',
+      expect.stringContaining(id)
+    )
+    expect(screen.queryByTestId('stand-in-onboarding')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('stand-in-primary-open'))
+    fireEvent.click(await screen.findByTestId('stand-in-onboarding-close'))
+    fireEvent.click(await screen.findByTestId('stand-in-onboarding-resume'))
+    expect(await screen.findByTestId('stand-in-onboarding')).toBeVisible()
+  })
+
+  it('keeps onboarding suppressed after selecting a create template when onboarding is incomplete', async () => {
+    const user = userEvent.setup()
+    const onboarding = renderUnconfiguredCreateEntry()
     const createBlank = await screen.findByTestId('stand-in-welcome-create-blank')
     expect(onboarding).not.toHaveBeenCalled()
     expect(screen.queryByTestId('stand-in-onboarding')).not.toBeInTheDocument()

@@ -633,6 +633,7 @@ function CollaborationPlatformAppContent({
               : undefined
           }
           onInviteAgent={host.projectAgentConfiguration ? setInvitedAgent : undefined}
+          copyToAssistant={host.projectAgentConfiguration?.copyToAssistant}
           onCreateAgent={
             host.projectAgentConfiguration?.renderAgentCreator
               ? () => setRootAgentForm(createRootAgent(messages))
