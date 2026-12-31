@@ -165,7 +165,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 检查助理后台评估的账号连接 | 我的助理 → 助理详情 → 待处理事项的详情 → 检查云端连接 | 后台评估因账号不匹配被拒绝时显示，打开连接设置。见[助理详情](./personal-stand-in.md)。 |
 | 恢复已归档的助理来源工作        | 我的助理 → 助理详情 → 近期活动 → 查看全部活动 → 对应工作 → 取消归档                                 | 仅在工作已归档时显示；恢复不自动执行，见[来源会话策略](./personal-stand-in.md#stand-in-source-session-policy)                                                                                                                                                   |
 | 修改默认助理模型 | 我的助理 → 右上角助理详情 → 管理助理 → 运行环境 | 默认助理配置执行设备后可用。打开运行环境行，选择模型后保存。见[模型选择](./personal-stand-in.md#stand-in-model-selection)。 |
-| 配置助理聊天模型 | 助理对话 → 去配置模型 → 运行环境 | 未保存模型时显示。团队使用负责人的模型。见[模型选择](./personal-stand-in.md#stand-in-model-selection)。 |
+| 配置助理聊天模型 | 助理对话 → 去配置模型 → 运行环境 | 未保存模型或已保存的模型不可用时显示。团队使用负责人的模型。见[模型选择](./personal-stand-in.md#stand-in-model-selection)。 |
 | 选择后台复盘模型 | 我的助理 → 默认助理 → 助理详情 → 管理助理 → 运行环境 → 复盘模型 | 选择 Codex 模型后保存，下一次后台记忆整理，以及未单独指定学习模型的默认助理学习评估生效。见[助理自主学习](./personal-stand-in.md#assistant-learning)。 |
 | 配置助理任务权限 | 我的助理 → 选择助理 → 助理详情 → 管理助理 → 运行环境 → 任务默认权限；单条任务在其对话底部调整 | 适用于你主动交办后由助理创建的 Codex 任务。见[助理任务权限](./personal-stand-in.md#stand-in-task-permissions)。 |
 | 配置助理工具审核 | 我的助理 → 选择助理 → 助理详情 → 管理助理 → 运行环境 → 任务默认权限 | 选择人工确认或 AI 审核。完整访问还支持自动执行高危命令。见[助理任务权限](./personal-stand-in.md#stand-in-task-permissions)。 |

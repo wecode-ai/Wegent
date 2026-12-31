@@ -266,7 +266,6 @@ export function StandInConversation({
     selectActiveModel,
     sameConversationActiveModelState
   )
-  const persistedModelSelection = confirmedActiveModel?.selection ?? null
   // Only the primary assistant can switch tools; the Executor rejects other tools' models here.
   const boundRuntime =
     roleId || scope?.startsWith('team:')
@@ -284,8 +283,7 @@ export function StandInConversation({
     },
     {
       active: active && !readOnly && !needsModel,
-      boundProvider:
-        persistedModelSelection?.options?.providerInstanceId ?? settings?.model?.provider,
+      boundProvider: settings?.model?.provider,
       boundRuntime,
     }
   )
