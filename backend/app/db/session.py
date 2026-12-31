@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from contextlib import asynccontextmanager, contextmanager
+from functools import lru_cache
 from typing import AsyncGenerator, Generator, Optional
 
 from sqlalchemy import create_engine, event
@@ -41,19 +42,19 @@ def _configure_sqlite_engine(sqlite_engine: Engine) -> Engine:
     return sqlite_engine
 
 
-def _create_engine():
+def _create_engine(database_url: str, *, replica: bool = False) -> Engine:
     """
     Create database engine based on DATABASE_URL prefix.
 
     Automatically selects appropriate configuration for SQLite or MySQL.
     """
-    if SQLALCHEMY_DATABASE_URL.startswith("sqlite"):
+    if database_url.startswith("sqlite"):
         # SQLite configuration
         # - check_same_thread=False: Required for SQLite to work with multiple threads
         # - SQLite doesn't support connection pooling parameters like pool_size
         return _configure_sqlite_engine(
             create_engine(
-                SQLALCHEMY_DATABASE_URL,
+                database_url,
                 connect_args={"check_same_thread": False, "timeout": 30},
                 pool_pre_ping=True,
             )
@@ -61,13 +62,15 @@ def _create_engine():
     else:
         # Pool limits are per process. Production capacity planning must account
         # for every Backend and Celery process that imports this engine.
+        pool_size = 1 if replica else settings.DB_POOL_SIZE
+        max_overflow = 1 if replica else settings.DB_MAX_OVERFLOW
         mysql_engine = create_engine(
-            SQLALCHEMY_DATABASE_URL,
+            database_url,
             isolation_level=MYSQL_TRANSACTION_ISOLATION,
             pool_pre_ping=True,
             poolclass=ObservedQueuePool,
-            pool_size=settings.DB_POOL_SIZE,
-            max_overflow=settings.DB_MAX_OVERFLOW,
+            pool_size=pool_size,
+            max_overflow=max_overflow,
             pool_timeout=settings.DB_POOL_TIMEOUT,
             pool_recycle=settings.DB_POOL_RECYCLE,
             connect_args={
@@ -77,16 +80,35 @@ def _create_engine():
         )
         register_pool(
             mysql_engine.pool,
-            engine_role="sync",
-            pool_size=settings.DB_POOL_SIZE,
-            max_overflow=settings.DB_MAX_OVERFLOW,
+            engine_role="sync_replica" if replica else "sync",
+            pool_size=pool_size,
+            max_overflow=max_overflow,
             pool_timeout=settings.DB_POOL_TIMEOUT,
             pool_recycle=settings.DB_POOL_RECYCLE,
         )
         return mysql_engine
 
 
-engine = _create_engine()
+engine = _create_engine(SQLALCHEMY_DATABASE_URL)
+
+
+@lru_cache(maxsize=1)
+def _replica_engine(url: str) -> Engine:
+    if url.startswith("mysql://"):
+        url = "mysql+pymysql://" + url.removeprefix("mysql://")
+    return _create_engine(url, replica=True)
+
+
+@contextmanager
+def scan_session(writer: Session) -> Generator[Session, None, None]:
+    """Use the configured reader for a page of hints, releasing it before writes."""
+    url = (settings.DATABASE_SLAVE_URL or "").strip()
+    if not url:
+        yield writer
+        return
+    with Session(_replica_engine(url)) as reader:
+        yield reader
+
 
 # Sync session factory
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
