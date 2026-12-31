@@ -18,7 +18,7 @@
 //!    and the acknowledgement;
 //! 6. the configured post-processor and `DeviceCommandResponse` validation.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use brz_http_server::StatusCode;
 use brz_mysql::{MysqlError, MysqlService};
@@ -105,6 +105,7 @@ impl DeviceType {
 async fn execute_device_command(
     #[inject(state)] state: &DevicesState,
     device_id: String,
+    #[header("x-request-id")] request_id: Option<crate::http_compat::LogRequestId<'_>>,
     body: Value,
     #[auth] user: SessionUser,
 ) -> Result<DeviceCommandResponse, FastApiError> {
@@ -126,7 +127,7 @@ async fn execute_device_command(
         i64::from(user.0.id),
         &device_id,
         request,
-        CommandOrigin::Public,
+        CommandOrigin::Public(request_id.and_then(|id| id.0)),
     )
     .await
     .and_then(response_from_result)
@@ -186,8 +187,8 @@ pub async fn workspace_command(
 }
 
 #[derive(Clone, Copy)]
-enum CommandOrigin {
-    Public,
+enum CommandOrigin<'a> {
+    Public(Option<&'a str>),
     Artifact,
     Workspace,
     GitSync,
@@ -318,11 +319,17 @@ async fn execute_owned_command(
     user_id: i64,
     device_id: &str,
     request: DeviceCommandRequest,
-    origin: CommandOrigin,
+    origin: CommandOrigin<'_>,
 ) -> Result<Map<String, Value>, FastApiError> {
+    let directory_timing = match origin {
+        CommandOrigin::Public(request_id) if request.command_key == "ls_dirs" => {
+            Some((Instant::now(), request_id))
+        }
+        _ => None,
+    };
     let allow_app = match origin {
         CommandOrigin::Environment => true,
-        CommandOrigin::Public | CommandOrigin::GitSync => false,
+        CommandOrigin::Public(_) | CommandOrigin::GitSync => false,
         CommandOrigin::Artifact => app_artifact_read_allowed(true, &request.command_key),
         CommandOrigin::Workspace if workspace_operation(&request.command_key) => true,
         CommandOrigin::Workspace => return Err(unhandled()),
@@ -424,10 +431,11 @@ async fn execute_owned_command(
         &socket_id,
         payload,
         timeout_seconds,
+        directory_timing,
     )
     .await?;
 
-    let Value::Object(mut result) = ack_argument(ack) else {
+    let Value::Object(mut result) = ack else {
         return Err(device_command_error(
             "Command RPC returned an invalid response",
         ));
@@ -515,6 +523,7 @@ async fn call_device(
     socket_id: &str,
     payload: Value,
     timeout_seconds: i64,
+    directory_timing: Option<(Instant, Option<&str>)>,
 ) -> Result<Value, FastApiError> {
     let Some(rpc) = state.socketio_rpc else {
         tracing::error!(user_id, "device command: no Socket.IO RPC subscriber");
@@ -539,16 +548,47 @@ async fn call_device(
         socket_id,
         Some((socket_id, call.id())),
     );
+    let publish_started = directory_timing.map(|_| Instant::now());
     if let Err(error) = redis.publish(SOCKETIO_CHANNEL, message).await {
         tracing::error!(%error, user_id, "device command: RPC publish failed");
         return Err(device_command_error(format!("Command RPC failed: {error}")));
     }
 
     let acknowledgement_seconds = timeout_seconds.saturating_add(SOCKET_ACK_GRACE_SECONDS);
-    match call
+    let published = directory_timing.map(|_| Instant::now());
+    let ack = call
         .wait(Duration::from_secs(acknowledgement_seconds.max(0) as u64))
         .await
+        .map(ack_argument);
+    if let (Some((started, request_id)), Some(publishing), Some(published)) =
+        (directory_timing, publish_started, published)
     {
+        let finished = Instant::now();
+        if finished - started >= Duration::from_secs(3) || matches!(ack, Err(RpcError::Timeout)) {
+            let outcome = match &ack {
+                Ok(_) => "acknowledged",
+                Err(RpcError::Timeout) => "timeout",
+                Err(RpcError::Closed) => "closed",
+                Err(RpcError::Unavailable(_)) => "unavailable",
+            };
+            // Executor time overlaps the RPC wait and is unknown without an acknowledgement.
+            let result = ack.as_ref().ok();
+            tracing::warn!(
+                request_id,
+                user_id,
+                device_id = dispatch_device_id,
+                outcome,
+                before_publish_ms = (publishing - started).as_millis() as u64,
+                publish_ms = (published - publishing).as_millis() as u64,
+                ack_wait_ms = (finished - published).as_millis() as u64,
+                ack_timeout_seconds = acknowledgement_seconds,
+                executor_seconds = result.and_then(|v| v.get("duration")?.as_f64()),
+                executor_timed_out = result.and_then(|v| v.get("timed_out")?.as_bool()),
+                "slow ls_dirs device command"
+            );
+        }
+    }
+    match ack {
         Ok(args) => {
             tracing::info!(
                 user_id,
