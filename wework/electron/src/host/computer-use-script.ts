@@ -171,7 +171,9 @@ program => {
       if (typeof folder !== 'string' || !folder || typeof name !== 'string' || !name) return 'unverified'
       const initial = lower(name[0])
       const inspect = async () => {
-        const s = await getState({tree_format:'elements', max_depth:5, max_elements:2048, timeout_ms:6000})
+        // The native walk also counts nodes omitted from the result. Leave
+        // traversal headroom for ancestor columns, still cap accepted rows below.
+        const s = await getState({tree_format:'elements', max_depth:5, max_elements:4096, timeout_ms:6000})
         const rows = s.elements
         if (s.pid !== pid || s.window_id !== windowId || !Number.isSafeInteger(s.ui_tree_revision) ||
             s.degraded || s.truncated !== false || s.elements_complete !== true ||
