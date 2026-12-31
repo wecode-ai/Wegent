@@ -413,7 +413,7 @@ mod runtime_account_auth_tests {
             .unwrap();
         assert_eq!(refresh_response.status().as_u16(), 401);
         let refresh_body: serde_json::Value = refresh_response.json().await.unwrap();
-        assert_eq!(refresh_body["detail"], INVALID_CREDENTIALS);
+        assert_eq!(refresh_body["detail"], "Could not validate credentials");
 
         // Invalid wg- key must be rejected by GET /api/apps/installed.
         accept_key.store(false, Ordering::Release);
