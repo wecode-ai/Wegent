@@ -490,6 +490,23 @@ CI reliability depends on these invariants:
   can proceed. Style, splash status and read-only element queries preserve the
   input interval. Measurements that click or pass unknown options still wait
   for that interval.
+- `streaming-conversation-switching` reads the composer work bar, track and
+  controls in one `getElementMetrics` call. A resize trace showed the bar's left
+  edge moving from 246.92 px to 179.55 px in consecutive frames. The branch
+  button started at 191.55 px in the second frame, 12 px inside the bar.
+  Comparing it with the previous frame would falsely report clipping.
+- In `collaboration-shared-core`, both responsibility fields grew from about
+  281.28 px to 293 px after keeping a draft. Wait for each rendered width to
+  round to its positive `clientWidth` before checking width and overflow.
+  After resizing the sidebar, wait for its exact target width before checking
+  the toolbar's 10 px right inset.
+- `task-share-as-issue` waits for the preview and Issue dialog flags on `body`
+  before checking the title bar style. A local macOS check confirmed `no-drag`
+  with the preview open and again after closing just the preview. Closing
+  the underlying Issue dialog restored `drag`. The earlier Core timeout occurred
+  while waiting for a badge to show zero. At `63d66068`, Linux Core shard 8
+  recorded resource usage for this checkpoint, but only macOS enabled the
+  drag assertions.
 - After routing control commands back from another window, explicitly restore
   native window focus before checking virtualized content. Control routing does
   not bring a native window to the foreground.

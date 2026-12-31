@@ -12,6 +12,7 @@ import {
 } from '../modules/local-harness-cli.mjs'
 import { reloadMainWindow } from '../modules/workspace-flows.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
+import { waitForValue } from '../modules/wait.mjs'
 import { verifyHandoffArchive } from '../modules/handoff-archive.mjs'
 import { createDeepSupervisorReview } from '../modules/supervisor-deep-runtime.mjs'
 import { createSharedSkillRuntime } from '../modules/shared-skill-runtime.mjs'
@@ -466,6 +467,38 @@ async function sendNewClaudeTask(control, prompt, completion, runtimeTimeoutMs) 
   const taskRow = await waitForNewTaskRow(control, knownRows, runtimeTimeoutMs)
   await waitForCompletedReply(control, taskRow, completion, runtimeTimeoutMs)
   return taskRow
+}
+
+async function pinOutgoingCodexThread(control, row, threadId, timeoutMs) {
+  const taskId = row.slice('runtime-local-task-row-'.length)
+  const task = `[data-testid="${row}"]`
+  const pinned = `[data-testid="sidebar-pinned-section"] ${task}`
+  const regular = `${task}:not([data-marked])`
+  const button = `[data-testid="runtime-local-task-mark-${taskId}"]`
+  const checkUnpinned = async ({ detached = false } = {}) => {
+    await control.command('waitFor', regular, { visible: true, timeoutMs })
+    if (detached) await control.command('waitFor', `${regular} ${button}[disabled]`, { timeoutMs })
+    assert.equal(Number(await control.command('getElementCount', pinned)), 0, 'Stale Codex pin')
+  }
+  for (const pin of [true, false, true]) {
+    const source = pin ? regular : pinned
+    await control.command('hover', source)
+    await control.command('clickWhenEnabled', `${source} ${button}`, { timeoutMs })
+    // The sidebar is optimistic. Confirm each write on the owning thread before continuing.
+    await waitForValue(
+      async () => {
+        const result = await requestExecutor(control, 'runtime.tasks.get', { taskId }, timeoutMs)
+        assert.equal(result.task.threadId, threadId)
+        return result.task.pinned
+      },
+      value => value === pin,
+      `The outgoing Codex thread did not persist pinned=${pin}`,
+      timeoutMs
+    )
+    if (pin) await control.command('waitFor', pinned, { visible: true, timeoutMs })
+    else await checkUnpinned()
+  }
+  return checkUnpinned
 }
 
 async function verifyHandoffEdit(control, row, timeoutMs, runtimeTimeoutMs) {
@@ -1012,6 +1045,12 @@ export async function createDesktopScenario(
           visible: false,
         })
         assert.equal(await control.command('getText', TASK_MODEL_BUTTON), boundModel)
+        const checkUnpinned = await pinOutgoingCodexThread(
+          control,
+          localTaskRow,
+          codex.client_metadata.thread_id,
+          uiTimeoutMs
+        )
         await selectClaudeHandoff(control, uiTimeoutMs, 'click')
         await control.command('waitFor', goalDraft, { visible: true })
         const markers = '[data-testid="message-turn-navigation-marker"]'
@@ -1034,6 +1073,7 @@ export async function createDesktopScenario(
             })
             await control.command('waitFor', errors, { visible: true, timeoutMs: uiTimeoutMs })
             assert.equal(await count(errors), initialErrors + 1, 'Missing handoff failure card')
+            await checkUnpinned({ detached: true })
             assert.equal(returnAttempts, 1)
             retryRequested = true
             await control.command('click', retry)
@@ -1050,6 +1090,7 @@ export async function createDesktopScenario(
             assert.equal(goal?.objective, message)
             assert.equal(goal.status, 'complete', 'The retried handoff must finish in Goal mode')
             const checkRetry = async () => {
+              await checkUnpinned()
               // Claude's native /goal echoes the objective in the assistant's "Goal set" output.
               const history = `${ACTIVE_WORKSPACE_WORKBENCH_SELECTOR} [data-testid="desktop-chat-scroll"]`
               const occurrences = async (role, value) => {

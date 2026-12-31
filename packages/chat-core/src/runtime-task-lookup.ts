@@ -199,7 +199,9 @@ export function replaceRuntimeTaskSummaries(
   onChanged?: (
     previous: RuntimeDeviceWorkspace,
     next: RuntimeDeviceWorkspace,
-    positions: readonly number[]
+    positions: readonly number[],
+    projectIndex: number | null,
+    workspaceIndex: number
   ) => void
 ): RuntimeWorkListResponse {
   const locations = findTaskLocations(runtimeWork, address)
@@ -221,7 +223,7 @@ export function replaceRuntimeTaskSummaries(
     }
     if (tasks === workspace.tasks) continue
     const updated = { ...workspace, tasks }
-    onChanged?.(workspace, updated, taskIndexes)
+    onChanged?.(workspace, updated, taskIndexes, projectIndex, workspaceIndex)
     if (projectIndex === null) {
       if (chats === runtimeWork.chats) chats = chats.slice()
       chats[workspaceIndex] = updated

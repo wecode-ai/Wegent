@@ -117,6 +117,7 @@ import type {
   RuntimeTaskAddress,
   RuntimeTaskCreateRequest,
   RuntimeTaskCreateResponse,
+  RuntimeTaskPinRequest,
   RuntimeTranscriptRequest,
   RuntimeTranscriptResponse,
   RuntimeTranscriptTurn,
@@ -16984,13 +16985,16 @@ describe('WorkbenchProvider runtime tasks', () => {
     { threadId: 'thread-a', unpin: false },
     { threadId: 'thread-b', unpin: false },
     { threadId: 'thread-a', unpin: true },
+    { threadId: 'thread-b', unpin: true, activeSegmentId: 'next', handoffCount: 1 },
   ])(
     'reconciles the sidebar pin when a native turn settles on $threadId (pending unpin=$unpin)',
-    async ({ threadId, unpin }) => {
+    async ({ threadId, unpin, ...segment }) => {
       const stream = captureStream(hasRuntimeStreamHandler)
       const work = automationTargetWork()
       const workspace = work.projects[0].deviceWorkspaces[0]
       const task = workspace.tasks[0]
+      const originalThreadId = 'thread-a'
+      const sameThread = threadId === originalThreadId
       workspace.tasks = [
         { ...task, snapshotRevision: '1', pinned: true, pinnedOrder: 2, sidebarOrder: 8 },
       ]
@@ -16998,6 +17002,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       const settled = {
         ...task,
         threadId,
+        ...segment,
         snapshotRevision: '4',
         executionState: {
           revision: '4',
@@ -17008,11 +17013,13 @@ describe('WorkbenchProvider runtime tasks', () => {
         },
       }
       const getRuntimeTask = vi.fn().mockResolvedValue(settled)
-      const gate = deferred<void>()
+      const unpinGate = deferred<void>()
+      const pinGate = deferred<void>()
       const api = createRuntimeWorkApiMock({
         listRuntimeWork: vi.fn().mockResolvedValue(work),
         getRuntimeTask,
-        setRuntimeTaskPinned: () => gate.promise,
+        setRuntimeTaskPinned: ({ pinned }: RuntimeTaskPinRequest) =>
+          pinned ? pinGate.promise : unpinGate.promise,
       })
       let workbench!: ReturnType<typeof useWorkbench>
       function PinProbe() {
@@ -17027,16 +17034,22 @@ describe('WorkbenchProvider runtime tasks', () => {
         runtimeServices(api, stream.subscribe)
       )
       const current = () => workbench.state.runtimeWork?.projects[0]?.deviceWorkspaces[0]?.tasks[0]
-      await waitFor(() => expect(current()?.pinnedOrder).toBe(2))
+      await waitFor(() =>
+        expect(current()).toMatchObject({ threadId: originalThreadId, pinned: true, pinnedOrder: 2 })
+      )
       const mutation = unpin
-        ? workbench.setRuntimeTaskPinned({ deviceId: workspace.deviceId, threadId, pinned: false })
+        ? workbench.setRuntimeTaskPinned({
+            deviceId: workspace.deviceId,
+            threadId: originalThreadId,
+            pinned: false,
+          })
         : null
       if (mutation) await waitFor(() => expect(current()?.pinned).toBe(false))
       act(() => {
         stream.handlers.onChatDone?.({ ...done, task: settled })
       })
       await waitFor(() => expect(current()?.snapshotRevision).toBe('4'))
-      const sameThread = threadId === task.threadId
+      expect(current()?.threadId).toBe(threadId)
       expect(current()?.pinned).toBe(sameThread && !unpin)
       expect(current()?.pinnedOrder).toBe(sameThread && !unpin ? 2 : undefined)
       expect(current()?.sidebarOrder).toBe(sameThread ? 8 : undefined)
@@ -17057,17 +17070,19 @@ describe('WorkbenchProvider runtime tasks', () => {
         })
         await waitFor(() => expect(current()?.pinned).toBe(true))
         await act(async () => {
-          gate.reject(new Error('pin failed'))
+          pinGate.reject(new Error('pin failed'))
           await expect(edit).rejects.toThrow('pin failed')
         })
         expect(current()).toMatchObject({ threadId, pinned: false })
       }
       if (mutation) {
         await act(async () => {
-          gate.reject(new Error('unpin failed'))
+          unpinGate.reject(new Error('unpin failed'))
           await expect(mutation).rejects.toThrow('unpin failed')
         })
-        expect(current()).toMatchObject({ pinned: true, pinnedOrder: 2, snapshotRevision: '4' })
+        expect(current()).toMatchObject({ threadId, pinned: sameThread, snapshotRevision: '4' })
+        expect(current()?.pinnedOrder).toBe(sameThread ? 2 : undefined)
+        expect(current()?.sidebarOrder).toBe(sameThread ? 8 : undefined)
       }
       view.unmount()
     }

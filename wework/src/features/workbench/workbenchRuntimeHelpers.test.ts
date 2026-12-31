@@ -16,6 +16,8 @@ import {
   hydrateRuntimeTaskAddress,
   MAX_RUNTIME_TASK_TITLE_LENGTH,
   projectTaskAddresses,
+  projectSidebarPin,
+  readSidebarPins,
   readLastProjectId,
   removeRuntimeTasks,
   resolveComposerProjectPluginNames,
@@ -347,6 +349,64 @@ describe('workbenchRuntimeHelpers', () => {
       threadId: 'development-thread',
       runtimeHandle: { threadId: 'development-thread' },
     })
+  })
+
+  test('keeps sidebar pins scoped to the owner and retains earlier snapshots across a handoff', () => {
+    const task = { taskId: 'task', threadId: 't', runtime: 'codex', title: 'Task' }
+    const workspace = {
+      deviceId: 'device',
+      remoteHostId: 'host',
+      workspacePath: '/project',
+      available: true,
+      tasks: [task, { ...task, taskId: 'alias' }],
+    }
+    const work: RuntimeWorkListResponse = {
+      projects: [
+        {
+          project: { key: 'project', name: 'Project', stateDeviceId: 'owner' },
+          deviceWorkspaces: [workspace],
+          totalTasks: 2,
+        },
+      ],
+      chats: [{ ...workspace, tasks: [{ ...task, pinned: true }] }],
+      totalTasks: 3,
+    }
+    Object.freeze(workspace.tasks)
+    const owner = { deviceId: 'owner', threadId: 't' }
+    const host = { ...owner, deviceId: 'host' }
+    const device = { ...owner, deviceId: 'device' }
+    const requests = new Map([
+      ['owner', owner],
+      ['host', host],
+      ['device', device],
+    ])
+    expect(readSidebarPins(work, requests)).toEqual(
+      new Map([
+        ['owner', false],
+        ['device', true],
+      ])
+    )
+    expect(projectSidebarPin(work, host, true)).toBe(work)
+    const first = projectSidebarPin(work, owner, true)
+    expect(first.chats).toBe(work.chats)
+    expect(projectSidebarPin(first, owner, true)).toBe(first)
+    const second = updateRuntimeWorkTask(
+      first,
+      { deviceId: 'device', taskId: 'alias' },
+      { threadId: 'next' }
+    )
+    const third = projectSidebarPin(second, owner, false)
+    const last = projectSidebarPin(third, { ...owner, threadId: 'next' }, true)
+    const rows = (snapshot: RuntimeWorkListResponse) =>
+      snapshot.projects[0].deviceWorkspaces[0].tasks
+    expect(rows(last).map(row => row.pinned)).toEqual([false, true])
+    expect(Array.from(rows(first), row => row.pinned)).toEqual([true, true])
+    expect(rows(work)[0].pinned).toBeUndefined()
+    expect(JSON.parse(JSON.stringify(first))).toEqual(first)
+    expect(Reflect.set(rows(first), 0, task)).toBe(false)
+    expect(Reflect.deleteProperty(rows(first), '0')).toBe(false)
+    expect(readSidebarPins(last, requests).get('owner')).toBe(false)
+    expect(readSidebarPins(first, requests).get('owner')).toBe(true)
   })
 
   test('updates a project task pin through the project state device identity', () => {

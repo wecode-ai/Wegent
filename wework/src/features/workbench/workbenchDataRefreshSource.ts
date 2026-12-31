@@ -68,7 +68,7 @@ import {
   getRuntimeTaskThreadId,
   isSameRuntimeTaskAddress,
   removeRuntimeTasks,
-  reuseRuntimeTaskPositions,
+  trackPinLocations,
   runtimeTaskPinPatch,
   runtimeWorkContainsTask,
   updateRuntimeWorkTask,
@@ -183,29 +183,31 @@ function createLocalRuntimeWorkProjection() {
 
   const get = () => {
     if (!projected || changes.size === 0) return projected
-    const projectWorkspace = (workspace: RuntimeDeviceWorkspace) => {
+    const pins = trackPinLocations(projected)
+    const projectWorkspace = (workspace: RuntimeDeviceWorkspace, w: number, p: number | null) => {
       const entries = byWorkspace.get(workspace)!
       const indexes = changes.get(entries)
       if (!indexes) return workspace
       const tasks = workspace.tasks.slice()
       for (const index of indexes) tasks[index] = entries[index].current
       const next = { ...workspace, tasks }
-      reuseRuntimeTaskPositions(workspace, next, [...indexes])
+      pins.changed(workspace, next, [...indexes], p, w)
       byWorkspace.set(next, entries)
       return next
     }
     projected = {
       ...projected,
-      projects: projected.projects.map(project => {
-        const deviceWorkspaces = project.deviceWorkspaces.map(projectWorkspace)
+      projects: projected.projects.map((project, p) => {
+        const deviceWorkspaces = project.deviceWorkspaces.map((ws, w) => projectWorkspace(ws, w, p))
         return deviceWorkspaces.every(
           (workspace, index) => workspace === project.deviceWorkspaces[index]
         )
           ? project
           : { ...project, deviceWorkspaces }
       }),
-      chats: projected.chats.map(projectWorkspace),
+      chats: projected.chats.map((ws, w) => projectWorkspace(ws, w, null)),
     }
+    pins.publish(projected)
     changes.clear()
     return projected
   }
@@ -590,8 +592,9 @@ export function createWorkbenchDataRefreshSource(
       next = updateRuntimeWorkTaskTitle(next, override.address, override.title) ?? next
     })
     runtimeTaskPinOverrides.forEach((override, key) => {
-      const task = findRuntimeTaskForPinRequest(runtimeWork, override.request)
-      if (confirmExecutorState && task && Boolean(task.pinned) === override.request.pinned) {
+      const task =
+        confirmExecutorState && findRuntimeTaskForPinRequest(runtimeWork, override.request)
+      if (task && Boolean(task.pinned) === override.request.pinned) {
         runtimeTaskPinOverrides.delete(key)
         return
       }
