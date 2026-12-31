@@ -479,8 +479,10 @@ impl RuntimeWorkRpcHandler {
                 let response_task_id = string_field(&response, "taskId").unwrap_or(task_id);
                 let _ = self
                     .automation_store
-                    .mark_running(&run.id, response_task_id);
+                    .mark_running(&run.id, response_task_id.clone());
                 self.emit_automation_runs_changed(&automation.id, &run.id);
+                // No client started this task, so clients must be told to list it.
+                emit_runtime_work_changed(&self.event_tx, &self.device_id, &response_task_id);
             }
             Ok(response) => {
                 let error = string_field(&response, "error")
