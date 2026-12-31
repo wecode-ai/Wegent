@@ -12,6 +12,7 @@ import {
   WORKBENCH_READY_TIMEOUT_MS,
 } from './shared.mjs'
 import { waitForWorkbenchDebugState } from './workspace-flows.mjs'
+import { waitForValue } from './wait.mjs'
 import assert from 'node:assert/strict'
 
 export { sse, writeSseEvents } from './model-sse.mjs'
@@ -410,15 +411,17 @@ export function requestContainsToolOutputForCall(body, callId) {
 }
 
 export async function waitForRuntimePaneReadyToSend(control, timeoutMs) {
-  const startedAt = Date.now()
-  let lastStatus = null
-  while (Date.now() - startedAt < timeoutMs) {
-    const snapshot = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
-    lastStatus = snapshot.pane?.status ?? null
-    if (lastStatus?.isBusy === false && lastStatus.canSendQueuedMessage === true) return
-    await new Promise(resolve => setTimeout(resolve, 100))
-  }
-  throw new Error(`The runtime turn did not settle before follow-up: ${JSON.stringify(lastStatus)}`)
+  await waitForValue(
+    async () => {
+      const snapshot = await control.command('getWorkbenchDebugSnapshot', 'body', {
+        value: 'state-only',
+      })
+      return JSON.parse(snapshot).pane?.status ?? null
+    },
+    status => status?.isBusy === false && status.canSendQueuedMessage === true,
+    'The runtime turn did not settle before follow-up',
+    timeoutMs
+  )
 }
 
 export async function waitForRuntimeAssistantText(control, address, expectedText, timeoutMs) {
