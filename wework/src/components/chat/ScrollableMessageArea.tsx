@@ -134,10 +134,7 @@ export function ScrollableMessageArea({
     // The hook preserves the page and exposes a retryable load error.
     void onLoadSearchContext?.(direction).catch(() => {})
   }
-  // Pane messages retain the user references when only assistant text or tools change.
-  const presentation = useDesktopConversationPresentation(
-    visibleSearchPage?.messages ?? props.messages
-  )
+  const presentation = useDesktopConversationPresentation()
   // While find is open it owns the subscription and shares the same revision with the list.
   const selected = visibleSearchPage ?? find.liveSnapshot
   const historyError = useMemo(

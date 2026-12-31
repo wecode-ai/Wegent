@@ -92,13 +92,27 @@ it.each([
   if (content.includes('\n\n')) expect(container.querySelectorAll('p')).toHaveLength(2)
 })
 
-it('keeps streamed list rows mounted when inline Markdown arrives', async () => {
+it('retains plain paragraphs and list rows until inline Markdown arrives', async () => {
   const render = (content: string, sourceLineAnchors = false) =>
     act(async () =>
       root.render(
         <AssistantMarkdown content={content} isStreaming sourceLineAnchors={sourceLineAnchors} />
       )
     )
+
+  await render('First paragraph')
+  const original = container.querySelector('p')
+  const paragraphParses = parses.length
+  await render('First paragraph 中文追加')
+  expect(container.querySelector('p')?.textContent).toBe('First paragraph 中文追加')
+  expect(parses).toHaveLength(paragraphParses)
+  await render('First paragraph 中文追加  ')
+  expect(parses).toHaveLength(paragraphParses)
+  await render('First paragraph 中文追加  \nnext')
+  expect(container.querySelectorAll('p br')).toHaveLength(1)
+  await render('First paragraph 中文追加 **continued**')
+  expect(container.querySelector('p')).toBe(original)
+  expect(container.querySelector('strong')?.textContent).toBe('continued')
 
   await render('- First item\n\n- Second item')
   const [first, second] = container.querySelectorAll('li')
@@ -138,16 +152,18 @@ it.each(['\n', '\n\n'])('retains appended rows when a plain list gains markup (%
   await render(initial)
   const count = parses.length
   const extended = `${initial} line${gap}- Third${gap}- Fourth`
-  await render(extended)
+  await render(extended + ' ')
   const rows = () => container.querySelectorAll('li')
   const third = rows()[2]
   const fourth = rows()[3]
-  await render(extended + ' extended')
+  await render(extended + '  ')
+  expect(fourth.textContent?.trim()).toBe('Fourth')
+  await render(extended + '  extended')
   expect(Array.from(rows(), item => item.textContent?.trim())).toEqual([
     'First',
     'Second line',
     'Third',
-    'Fourth extended',
+    'Fourth  extended',
   ])
   expect(parses).toHaveLength(count)
   const rich = extended + ' **bold** [link](https://example.com) [unsafe](javascript%3Abad)'
@@ -164,6 +180,20 @@ it.each(['\n', '\n\n'])('retains appended rows when a plain list gains markup (%
   await render(initial)
   await render(extended)
   const retained = rows()[2]
+  const finished = extended + ' final'
+  const beforeFinish = parses.length
+  await render(finished + '\n\nDone.', false)
+  expect(rows()[2]).toBe(retained)
+  expect(rows()[3].textContent?.trim()).toBe('Fourth final')
+  expect(container.querySelector('ul + p')?.textContent).toBe('Done.')
+  expect(parses.slice(beforeFinish)).not.toContain(finished)
+
+  const nextList = finished + '\n\nDone.\n\n- Next'
+  await render(nextList)
+  await render(nextList + ' update')
+  expect(rows()[3].textContent?.trim()).toBe('Fourth final')
+  expect(rows()[4].textContent?.trim()).toBe('Next update')
+
   await render(initial + gap + '- Third **revised**', false)
   expect(rows()[2]).toBe(retained)
   expect(retained.querySelector('strong')?.textContent).toBe('revised')
@@ -455,7 +485,16 @@ it('coalesces streamed Markdown appends with a desktop flush interval', async ()
     windowMarkdown: true,
     streamingTextFlushIntervalMs: 125,
   }
-  const render = (content: string, isStreaming = true, batched = false) =>
+  const changes = new EventTarget()
+  let live = 'Live answer'
+  const prose = {
+    getSnapshot: () => live,
+    subscribe(notify: () => void) {
+      changes.addEventListener('change', notify)
+      return () => changes.removeEventListener('change', notify)
+    },
+  }
+  const render = (content: string, isStreaming = true, batched = false, source?: typeof prose) =>
     act(async () =>
       root.render(
         <MarkdownServicesProvider value={services}>
@@ -463,6 +502,7 @@ it('coalesces streamed Markdown appends with a desktop flush interval', async ()
             content={content}
             isStreaming={isStreaming}
             textBatched={batched}
+            prose={source}
             renderVisualization={() => null}
           />
         </MarkdownServicesProvider>
@@ -472,22 +512,23 @@ it('coalesces streamed Markdown appends with a desktop flush interval', async ()
     act(async () => vi.advanceTimersByTimeAsync(milliseconds))
 
   await render('')
-  await render('First text')
-  expect(container.textContent).toBe('First text')
+  // Include punctuation outside the plain grammar to exercise parser batching.
+  await render('First: text')
+  expect(container.textContent).toBe('First: text')
   const initialParseCount = parses.length
 
   await advance(100)
-  await render('First text with')
+  await render('First: text with')
   await advance(100)
-  await render('First text with two deltas')
-  expect(container.textContent).toBe('First text')
+  await render('First: text with two deltas')
+  expect(container.textContent).toBe('First: text')
   expect(parses).toHaveLength(initialParseCount)
 
   await advance(50)
-  expect(container.textContent).toBe('First text with two deltas')
-  expect(parses.slice(initialParseCount)).toEqual(['First text with two deltas'])
+  expect(container.textContent).toBe('First: text with two deltas')
+  expect(parses.slice(initialParseCount)).toEqual(['First: text with two deltas'])
 
-  await render('First text with two deltas and a pending tail')
+  await render('First: text with two deltas and a pending tail')
   await render('Rewritten text')
   expect(container.textContent).toBe('Rewritten text')
   const paragraph = container.querySelector('p')
@@ -508,6 +549,39 @@ it('coalesces streamed Markdown appends with a desktop flush interval', async ()
     expect(container.textContent).toBe(published)
     expect(container.querySelector('p')).toBe(paragraph)
   }
+
+  // Local buffering must resume from the last published batch, even when
+  // the parent still holds the first text of the reply.
+  await render(live, true, true, prose)
+  await act(async () => {
+    live += ' updated'
+    changes.dispatchEvent(new Event('change'))
+  })
+  const publish = (text: string) =>
+    act(async () => {
+      live = text
+      changes.dispatchEvent(new Event('change'))
+    })
+  await publish(live + '  ')
+  await publish(live + 'again')
+  expect(container.textContent).toBe(live)
+  expect(container.querySelector('p')).toBe(paragraph)
+  await render(live + ' pending')
+  expect(container.textContent).toBe(live)
+  await advance(250)
+  expect(container.textContent).toBe(live + ' pending')
+  expect(container.querySelector('p')).toBe(paragraph)
+
+  await render(live, true, true, prose)
+  await publish('- First')
+  await publish('- First item')
+  await publish('- First item\n- Second')
+  const item = container.querySelector('li:last-child')
+  await publish(live + ' item')
+  expect(item?.textContent).toBe('Second item')
+  expect(container.querySelector('li:last-child')).toBe(item)
+  await publish(live + ' **done**')
+  expect(container.querySelector('strong')?.textContent).toBe('done')
 })
 
 it('renders tables and following paragraphs in completed desktop Markdown', async () => {

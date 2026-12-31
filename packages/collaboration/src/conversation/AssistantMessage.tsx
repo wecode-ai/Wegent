@@ -15,6 +15,8 @@ import type {
 import { subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { getRuntimeMessageActiveThinking } from '@wegent/chat-core/runtime-thinking'
 import {
+  appendHistory,
+  historyParts,
   isKnownTextAppend,
   runtimeTurnTailRevisionKey,
 } from '@wegent/chat-core/runtime-conversation-turns'
@@ -28,6 +30,7 @@ import {
   useMemo,
   useState,
   useSyncExternalStore,
+  type ContextType,
   type ReactNode,
 } from 'react'
 import type { AttachmentImageServices } from '../issue-detail/AttachmentImageView'
@@ -177,6 +180,7 @@ function projectProcessingSegments(
 }
 
 function createAssistantMessageProjector() {
+  let prefix: { source: RuntimeDisplaySegment[]; retained: RuntimeDisplaySegment[] } | undefined
   let previousMessage: WorkbenchMessage | undefined
   let previousProjection: ReturnType<typeof getAssistantRenderProjection> | undefined
   let processingSegments: ReturnType<typeof splitProcessingBlocks> = []
@@ -199,10 +203,23 @@ function createAssistantMessageProjector() {
         ? processingSegments
         : projectProcessingSegments(result.blocks, processingSegments)
     previousMessage = message
-    previousProjection =
-      result.interleaved && previous
-        ? { ...result, segments: retainProcessingSegments(result.segments, previous.segments) }
-        : result
+    previousProjection = result
+    if (result.interleaved && previous) {
+      const { history, tail } = historyParts(result.segments)
+      // Only the trailing prose changed. Reconcile the immutable tool history
+      // once and preserve its row identities until the prefix changes.
+      if (tail.length === 1 && tail[0].kind === 'content') {
+        if (prefix?.source !== history)
+          prefix = { source: history, retained: retainProcessingSegments(history, previous.segments) }
+        previousProjection = { ...result, segments: appendHistory(prefix.retained, tail) }
+      } else {
+        prefix = undefined
+        previousProjection = {
+          ...result,
+          segments: retainProcessingSegments(result.segments, previous.segments),
+        }
+      }
+    } else prefix = undefined
     return { result: previousProjection, processingSegments }
   }
 }
@@ -216,8 +233,11 @@ export const BatchedAssistantMessageContext = createContext<{
 } | null>(null)
 
 const emptyBatch = () => null
-const RowReplyText = createContext<string | null>(null)
-const ProjectedReplyText = createContext<string | null>(null)
+const emptyProse = () => undefined
+type Batch = NonNullable<ContextType<typeof BatchedAssistantMessageContext>>
+type Prose = AssistantMarkdownProps['prose']
+const RowReplyText = createContext<Prose>(undefined)
+const ProjectedReplyText = createContext<Prose>(undefined)
 const MemoAssistantMessage = memo(AssistantMessage)
 
 // A row with no processing history can validate a text append before entering
@@ -227,7 +247,7 @@ export function AssistantRow(props: AssistantMessageProps) {
   const plain = !props.message.blocks?.length
   const reply = useBatchedReply(props, plain)
   return (
-    <RowReplyText value={reply.text}>
+    <RowReplyText value={reply.prose}>
       <MemoAssistantMessage
         {...props}
         message={reply.message}
@@ -245,8 +265,46 @@ function isPlainReply(message: WorkbenchMessage) {
 
 function ReplyMarkdown(props: AssistantMarkdownProps) {
   recordComponentRenderDiagnostic('reply-markdown')
-  const text = props.textBatched ? (use(RowReplyText) ?? use(ProjectedReplyText)) : null
-  return <AssistantMarkdown {...props} content={text ?? props.content} />
+  const prose = props.textBatched ? (use(RowReplyText) ?? use(ProjectedReplyText)) : undefined
+  // Buffered Markdown already owns a subscription. Direct renderers read here.
+  const { streamingTextFlushIntervalMs = 0 } = useMarkdownServices()
+  const direct = streamingTextFlushIntervalMs > 0 ? undefined : prose
+  const read = direct?.getSnapshot ?? emptyProse
+  const text = useSyncExternalStore(direct?.subscribe ?? subscribeIdleResource, read, read)
+  return <AssistantMarkdown {...props} prose={prose} content={text ?? props.content} />
+}
+
+// Share the append check across row and Markdown subscriptions. Structural
+// changes return the full snapshot so the row resumes normal rendering.
+function selectReply(batch: Batch, row: WorkbenchMessage, rowTurn?: RuntimeConversationTurn) {
+  let previous: ReturnType<Batch['getSnapshot']> | undefined
+  let content: string | null = null
+  const read = () => {
+    const snapshot = batch.getSnapshot()
+    if (previous !== snapshot) {
+      const latest = snapshot.messages.at(-1)
+      const turn = snapshot.turns.at(-1)
+      const liveTurn = rowTurn && turn?.id === rowTurn.id ? turn : undefined
+      content =
+        latest === row && liveTurn === rowTurn
+          ? visibleReplyText(row)
+          : latest?.id === row.id
+            ? streamingReplyText(row, latest, rowTurn, liveTurn)
+            : null
+      previous = snapshot
+    }
+    return content === null ? snapshot : null
+  }
+  return {
+    read,
+    prose: {
+      subscribe: batch.subscribe,
+      getSnapshot: () => {
+        read()
+        return content ?? undefined
+      },
+    },
+  }
 }
 
 function useBatchedReply(
@@ -256,7 +314,14 @@ function useBatchedReply(
 ) {
   const { message: row, runtimeTurn: rowTurn } = props
   const batch = subscribe && props.isActiveTurn ? use(BatchedAssistantMessageContext) : null
-  const read = batch?.getSnapshot ?? emptyBatch
+  const selection = useMemo(
+    () =>
+      batch && !props.isHistoricalTurn && canStreamReply(row, projection)
+        ? selectReply(batch, row, rowTurn)
+        : undefined,
+    [batch, props.isHistoricalTurn, row, rowTurn, projection]
+  )
+  const read = selection?.read ?? batch?.getSnapshot ?? emptyBatch
   const snapshot = useSyncExternalStore(batch?.subscribe ?? subscribeIdleResource, read, read)
   const tail = snapshot?.messages.at(-1)
   const batched = tail?.id === row.id
@@ -265,17 +330,12 @@ function useBatchedReply(
   const message = latest.blocks === row.blocks ? latest : { ...latest, blocks: row.blocks }
   const turn = batched ? snapshot?.turns.at(-1) : undefined
   const liveTurn = rowTurn && turn?.id === rowTurn.id ? turn : undefined
-  const stableRow = useMemo(
-    () => batched && !props.isHistoricalTurn && canStreamReply(row, projection),
-    [batched, props.isHistoricalTurn, row, projection]
-  )
-  const text =
-    stableRow && message !== row ? streamingReplyText(row, message, rowTurn, liveTurn) : null
+  const prose = snapshot ? undefined : selection?.prose
   return {
-    text,
-    message: text === null ? message : row,
-    runtimeTurn: text === null ? (liveTurn ?? rowTurn) : rowTurn,
-    textBatched: batched || Boolean(props.textBatched),
+    prose,
+    message,
+    runtimeTurn: liveTurn ?? rowTurn,
+    textBatched: batched || Boolean(prose || props.textBatched),
   }
 }
 
@@ -286,7 +346,7 @@ export function AssistantMessage(props: AssistantMessageProps) {
   const projectMessage = useMemo(createAssistantMessageProjector, [])
   const baseline = useMemo(() => projectMessage(row), [projectMessage, row])
   const {
-    text,
+    prose,
     message: displayedMessage,
     runtimeTurn: displayedTurn,
     textBatched,
@@ -310,7 +370,7 @@ export function AssistantMessage(props: AssistantMessageProps) {
     ),
     [props, displayedMessage, displayedTurn, textBatched, display]
   )
-  return <ProjectedReplyText value={text}>{body}</ProjectedReplyText>
+  return <ProjectedReplyText value={prose}>{body}</ProjectedReplyText>
 }
 
 function canStreamReply(

@@ -1,18 +1,4 @@
-import { runtimeProjectToProject } from '@/lib/runtime-project'
-import type { ProjectExecutionMode, ProjectWithTasks, RuntimeWorkListResponse } from '@/types/api'
-
-export function mergePopoutWorkspaceProjects(
-  projects: ProjectWithTasks[],
-  runtimeWork: RuntimeWorkListResponse | null | undefined
-): ProjectWithTasks[] {
-  const projectsById = new Map(
-    [...projects, ...(runtimeWork?.projects ?? []).map(runtimeProjectToProject)].map(project => [
-      project.id,
-      project,
-    ])
-  )
-  return Array.from(projectsById.values())
-}
+import type { ProjectExecutionMode } from '@/types/api'
 
 export function getPopoutComposerPlaceholder(
   projectName: string | null | undefined,

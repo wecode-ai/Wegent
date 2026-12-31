@@ -2,7 +2,7 @@ import { expect, test } from 'vitest'
 import {
   appendHistory,
   createLastHistoryIndex,
-  replaceProcessingItem,
+  replaceHistoryRow,
 } from './runtime-history-pages'
 import type { RuntimeConversationTurn } from './runtime-conversation'
 import {
@@ -15,6 +15,26 @@ import {
 
 const content = 'The complete answer'
 const nativeId = 'wework-e2e-response-2-message'
+
+test('recognizes batched text growth without confusing branches or corrections', () => {
+  const append = (turns: RuntimeConversationTurn[], content: string, offset?: number) =>
+    reduceRuntimeConversationTurns(turns, {
+      type: 'assistant_chunk', subtaskId: 'turn', itemId: nativeId, content, offset,
+    })
+  const text = (turns: RuntimeConversationTurn[]) => {
+    const item = turns[0].items[0]
+    if (item.type !== 'assistant_text') throw new Error('Expected assistant text')
+    return item
+  }
+  const first = append([{ id: 'turn', status: 'streaming', items: [] }], 'a')
+  const base = append(first, 'b', 1)
+  const left = append(base, 'c')
+  const end = append(left, 'd')
+  const right = append(base, 'xyz')
+  expect(isKnownTextAppend(text(base), text(end))).toBe(true)
+  expect(isKnownTextAppend(text(left), text(right))).toBe(false)
+  expect(isKnownTextAppend(text(end), text(append(end, 'XYZ', 2)))).toBe(false)
+})
 
 test('tracks visible text across batched appends, offset corrections and replacement snapshots', () => {
   let turns: RuntimeConversationTurn[] = [{ id: 'turn', status: 'streaming', items: [] }]
@@ -401,11 +421,11 @@ test('streaming after an earlier tool update reuses the corrected history index'
     [64]
   )
   expect(lastWait(original)).toBe(1)
-  const completed = replaceProcessingItem(original, 1, 0)
-  const first = replaceProcessingItem(completed, 64, 65)
+  const completed = replaceHistoryRow(original, 1, 0)
+  const first = replaceHistoryRow(completed, 64, 65)
   expect(lastWait(first)).toBe(-1)
   reads = 0
-  expect(lastWait(replaceProcessingItem(first, 64, 66))).toBe(-1)
+  expect(lastWait(replaceHistoryRow(first, 64, 66))).toBe(-1)
   expect(reads).toBe(1)
   expect(lastWait(original)).toBe(1)
 })

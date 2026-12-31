@@ -10,7 +10,7 @@ import type {
   UnifiedModel,
 } from '@/types/api'
 import type { CodeCommentContext, WorkspaceFileApi, WorkspaceTarget } from '@/types/workspace-files'
-import { forwardRef, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from 'react'
+import { forwardRef, useImperativeHandle, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from '@/hooks/useTranslation'
 
 import type { ProjectWorkControls } from '../ChatInput'
@@ -26,7 +26,6 @@ import type { QuickPhrase } from '@/desktop/appPreferences'
 import type { MessageSequenceMenu } from '@wegent/collaboration/composer/QuickPhraseMenu'
 import type { CloudProject } from '@/api/deliveries'
 import { resolveStoredWorkspacePaths } from '@/lib/workspace-path-transfer'
-import { mergePopoutWorkspaceProjects } from '@/features/workbench/popoutWorkspaceContext'
 import type {
   ComposerCloudMentionCandidate,
   ComposerCloudMentionSource,
@@ -292,13 +291,6 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
     )
     const getLiveValue = () => composerRef.current?.getValue() ?? value
     const [phraseError, setPhraseError] = useState<string | null>(null)
-    const workspaceMenuProjects = useMemo(
-      () =>
-        projectWork
-          ? mergePopoutWorkspaceProjects(projectWork.projects, projectWork.runtimeWork)
-          : [],
-      [projectWork]
-    )
     const handleQuickPhraseSelect = useStableEvent((phrase: QuickPhrase) => {
       if (!composerRef.current) return
       setPhraseError(null)
@@ -531,17 +523,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
               showPauseButton={showPauseButton}
               onPause={onPause}
               showWorkspaceMenu={showWorkspaceMenu}
-              projectWorkMenuContext={
-                showWorkspaceMenu && projectWork
-                  ? {
-                      currentProjectId: projectWork.currentProjectId,
-                      extensionContext: projectWork,
-                      projectName: projectWork.currentProject?.name,
-                      projects: workspaceMenuProjects,
-                      onSelectProject: projectWork.onSelectProject,
-                    }
-                  : undefined
-              }
+              projectWorkMenuContext={projectWork}
               onQuickPhraseSelect={handleQuickPhraseSelect}
               sequenceMenu={sequenceMenu}
               projectPhrases={projectPhrases}

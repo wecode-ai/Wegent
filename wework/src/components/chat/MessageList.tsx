@@ -14,7 +14,7 @@ export function MessageList({
 }: Omit<MessageListProps, DesktopConversationPresentationProp> & {
   imageTarget?: { deviceId: string; workspacePath: string } | null
 }) {
-  const presentation = useDesktopConversationPresentation(props.messages)
+  const presentation = useDesktopConversationPresentation()
   return (
     <DesktopToolServices imageTarget={imageTarget}>
       <SharedMessageList {...props} {...presentation} />
