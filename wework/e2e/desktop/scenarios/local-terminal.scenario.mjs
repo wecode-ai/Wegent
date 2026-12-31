@@ -9,6 +9,7 @@ import { localHarnessCliPath, localHarnessCliVersion } from '../modules/local-ha
 import { verifyRuntimeRequestSecurity } from '../modules/runtime-security.mjs'
 import { waitForLogPattern } from '../modules/shared.mjs'
 import { chooseTaskHarness } from '../modules/composer-picker.mjs'
+import { testId, until } from '../modules/plugin-regression-fixture.mjs'
 import { readHarnessToolResultOrder } from '../modules/harness-tool-result-order.mjs'
 import {
   responseCompleted,
@@ -456,6 +457,32 @@ async function startTerminalHarness({
   await control.command('waitFor', CENTRAL_HARNESS_SELECTOR, { timeoutMs: startupTimeoutMs })
 }
 
+async function approveClaudeTools(control, calls, timeoutMs) {
+  const allow = testId('request-user-input-option-__mcp_approval-0') + ':enabled'
+  const card = `${ACTIVE_WORKBENCH_SELECTOR} ${testId('request-user-input-card')}:has(${allow})`
+  const question = card + ' ' + testId('request-user-input-question-__mcp_approval')
+  // Concurrent requests can surface in any order. Bind each click to the
+  // exact fixture command, even if another approval becomes active meanwhile.
+  const pending = new Set(
+    calls.map(({ command, description }) => `Bash\n${command}\ndescription: ${description}`)
+  )
+  while (pending.size) {
+    const text = await until(
+      () => control.command('getText', question, { visible: true }),
+      value => pending.has(value),
+      `Missing Claude tool approval for ${[...pending].join(', ')}`,
+      timeoutMs
+    )
+    await control.command('clickDescendantInElementWithText', card, {
+      text,
+      target: allow,
+      visible: true,
+      timeoutMs,
+    })
+    pending.delete(text)
+  }
+}
+
 async function startClaudeConversation({
   control,
   harnessId,
@@ -466,6 +493,7 @@ async function startClaudeConversation({
   runtimeMenuScreenshot,
   modelMenuScreenshot,
   readyScreenshot,
+  toolCalls,
   expectedAssistantText,
   responseTimeoutMs = timeoutMs,
 }) {
@@ -509,6 +537,7 @@ async function startClaudeConversation({
     `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`,
     { timeoutMs }
   )
+  await approveClaudeTools(control, toolCalls, timeoutMs)
   await control.command(
     'waitFor',
     `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
@@ -691,7 +720,11 @@ export async function createDesktopScenario({
     captureScreenshot(control, name, ACTIVE_WORKBENCH_SELECTOR)
 
   return {
-    appEnvironment: { WEGENT_HARNESS_PROTOCOL_DIAGNOSTICS: '1' },
+    appEnvironment: {
+      // The native panel shortcut needs an active macOS window with terminal focus.
+      WEWORK_E2E_BACKGROUND_WINDOW: '0',
+      WEGENT_HARNESS_PROTOCOL_DIAGNOSTICS: '1',
+    },
     async handleHttp(request, response, url) {
       if (request.method !== 'POST') return false
       if (!['/v1/chat/completions', '/v1/responses'].includes(url.pathname)) return false
@@ -899,6 +932,7 @@ export async function createDesktopScenario({
         runtimeMenuScreenshot: 'local-harness-15-claude-code-runtime-menu.png',
         modelMenuScreenshot: 'local-harness-16-claude-code-model-menu.png',
         readyScreenshot: 'local-harness-17-claude-code-ready.png',
+        toolCalls: CLAUDE_PARALLEL_TOOL_CALLS,
         expectedAssistantText: CLAUDE_PARALLEL_TOOL_COMPLETION,
         responseTimeoutMs: Math.max(uiTimeoutMs, 30_000),
       })
