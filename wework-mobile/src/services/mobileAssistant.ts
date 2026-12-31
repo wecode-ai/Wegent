@@ -18,11 +18,14 @@ import type { RuntimeApi } from './runtimeApi'
 import { isPhoneLocalDeviceId } from './localRuntime'
 import type { ConversationItem, DeviceInfo } from '@/types/runtime'
 
+type AssistantConversation = { roleId: string; item: ConversationItem }
+
 export interface AssistantDirectory {
   account: PersonalAssistantAccount | null
   assistants: MobileAssistant[]
   latest: Map<string, ConversationItem>
-  conversations: Array<{ roleId: string; item: ConversationItem }>
+  conversations: AssistantConversation[]
+  byDevice: Map<string, { ownerId: number; tasks: ReadonlyMap<string, AssistantConversation> }>
   failures: unknown[]
 }
 
@@ -36,6 +39,7 @@ export async function loadAssistants(
     account: null,
     assistants: [],
     conversations: [],
+    byDevice: new Map(),
     latest: new Map(),
     failures: [],
   }
@@ -117,7 +121,7 @@ export async function loadAssistants(
     [...hosts].map(async ([deviceId, ownerId]) => {
       const device = findAssistantDevice(devices, deviceId)!
       const { work, inbox } = await api.assistantWork(ownerId, deviceId, device.name ?? deviceId)
-      const items = new Map<string, { roleId: string; item: ConversationItem }>()
+      const items = new Map<string, AssistantConversation>()
       const inventory = indexConversations(work)
       const inventorySnapshot = nextInventorySnapshot()
       for (const item of inventory.items) {
@@ -165,19 +169,22 @@ export async function loadAssistants(
           },
         })
       }
-      return [...items.values()]
+      return { deviceId, ownerId, tasks: items }
     })
   )
   for (const read of conversations) {
     if (read.status === 'rejected') directory.failures.push(read.reason)
-    else
-      for (const entry of read.value) {
+    else {
+      const { deviceId, ownerId, tasks } = read.value
+      directory.byDevice.set(deviceId, { ownerId, tasks })
+      for (const entry of tasks.values()) {
         directory.conversations.push(entry)
         const { item, roleId } = entry
         const key = assistantRoleKey(item.address.deviceId, roleId)
         const previous = directory.latest.get(key)
         if (!previous || item.updatedAt > previous.updatedAt) directory.latest.set(key, item)
       }
+    }
   }
   directory.conversations.sort((a, b) => b.item.updatedAt - a.item.updatedAt)
   return directory

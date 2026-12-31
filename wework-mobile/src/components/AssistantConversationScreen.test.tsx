@@ -3,9 +3,12 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { expect, it, vi } from 'vitest'
 import { config, mocks, resetMobileRuntimeMocks, workFor } from '@/hooks/mobileRuntimeTestFixtures'
 import { useMobileRuntime, type MobileRuntimeState } from '@/hooks/useMobileRuntime'
-import { projectAssistantWork } from '@/services/assistantWorkOverview'
-import type { ConversationItem } from '@/types/runtime'
-import { createAssistantChat } from './AssistantSession'
+import { loadAssistants, type AssistantDirectory } from '@/services/mobileAssistant'
+import {
+  AssistantSessionProvider,
+  createAssistantChat,
+  useAssistantSession,
+} from './AssistantSession'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -25,74 +28,135 @@ vi.mock('./ChatComposer', () => ({ ChatComposer: 'Composer' }))
 vi.mock('./ConversationEdgeMask', () => ({ ConversationEdgeMask: 'EdgeMask' }))
 vi.mock('./MessageList', () => ({ MessageList: 'Messages' }))
 
-it('updates the active assistant project without restarting its transcript subscription', async () => {
+it('refreshes the selected assistant project from the directory without restarting the transcript', async () => {
   resetMobileRuntimeMocks()
   // The runtime fixture supplies AppState. Only the screen needs native layout primitives.
   vi.doMock('react-native', () => ({
     View: 'View',
     StyleSheet: { create: (styles: unknown) => styles },
   }))
-  const { AssistantConversationScreen } = await import('./AssistantConversationScreen')
+  let focused = true
+  vi.doMock('@react-navigation/native', () => ({ useIsFocused: () => focused }))
+  vi.doMock('./AssistantOverviewScreen', () => ({ AssistantOverviewScreen: 'Overview' }))
+  vi.doMock('./AssistantProfilePage', () => ({ AssistantProfilePage: 'Profile' }))
+  const { AssistantConversationRoute } = await import('./AssistantConversationRoute')
   const deviceId = 'app-record-11'
-  const assistant = { id: '@primary', ownerId: 7, deviceId, name: 'Assistant' }
-  const { draft } = createAssistantChat('chat', assistant)
-  function inventory(key: string) {
-    const workspace = workFor(deviceId).chats[0]!
-    workspace.tasks[0]!.runtimeHandle = { origin: { initiatedBy: 'stand_in', userId: 7 } }
-    const project = { key, name: key, stateDeviceId: deviceId }
-    const work = {
-      projects: [{ project, deviceWorkspaces: [workspace] }],
-      chats: [],
-      totalTasks: 1,
-    }
-    const item = projectAssistantWork([assistant], { work }, deviceId)[0]!.item
-    return { item, work }
-  }
   let runtime!: MobileRuntimeState
-  function Screen(props: { item?: ConversationItem; active?: boolean; deviceAvailable?: boolean }) {
+  let session!: ReturnType<typeof useAssistantSession>
+  function Route({ online }: { online: boolean }) {
     runtime = useMobileRuntime(config, 7)
+    session = useAssistantSession()
     return (
-      <AssistantConversationScreen
-        assistant={assistant}
-        avatar={1}
-        draft={draft}
-        active
-        deviceAvailable
-        runtime={runtime}
-        {...props}
-        onBack={vi.fn()}
-        onProfile={vi.fn()}
-        onReport={vi.fn()}
-        onSettings={vi.fn()}
-        onModelPicker={vi.fn()}
-        onAccepted={vi.fn()}
+      <AssistantConversationRoute
+        entry="chat"
+        userId={7}
+        runtime={online ? runtime : { ...runtime, devices: [] }}
+        navigation={{ setOptions: vi.fn(), goBack: vi.fn(), navigate: vi.fn() }}
+        onOpenTask={vi.fn()}
+        onOpenIssue={vi.fn()}
       />
     )
   }
+  const screen = (online = true) => (
+    <AssistantSessionProvider scope="account" directoryVisible>
+      <Route online={online} />
+    </AssistantSessionProvider>
+  )
   let renderer!: ReactTestRenderer
-  const render = (screen: React.ReactElement) => act(async () => renderer.update(screen))
   await act(async () => {
-    renderer = create(<Screen />)
+    renderer = create(screen())
   })
+
+  async function inventory(
+    key: string,
+    { extraRoot = '/extra', role = 'reviewer', includeSelected = true } = {}
+  ) {
+    const workspace = workFor(deviceId).chats[0]!
+    const task = workspace.tasks[0]!
+    task.runtimeHandle = {
+      origin: {
+        type: 'stand_in_task',
+        initiatedBy: 'stand_in',
+        userId: 7,
+        deviceId,
+        standInId: role,
+        sourceTaskId: `stand-in-chat-7-role-${role}`,
+      },
+    }
+    // The latest conversation for the same assistant is not the selected one.
+    const other = { ...task, taskId: 'other', updatedAt: 100 }
+    workspace.tasks = includeSelected ? [other, task] : [other]
+    const project = {
+      key,
+      name: key,
+      stateDeviceId: deviceId,
+      source: 'local_project' as const,
+      roots: [workspace.workspacePath, extraRoot].map(path => ({ kind: 'local' as const, path })),
+    }
+    const work = {
+      projects: [{ project, deviceWorkspaces: [workspace] }],
+      chats: [],
+      totalTasks: workspace.tasks.length,
+    }
+    mocks.listWork.mockResolvedValue(work)
+    const api = Object.assign(runtime.api, {
+      assistantAccount: async () => ({
+        definitions: [
+          {
+            roleId: 'reviewer',
+            bot: {
+              metadata: { displayName: 'Assistant' },
+              spec: { execution_policy: { environment_id: deviceId } },
+            },
+            ghost: { spec: { systemPrompt: '' } },
+          },
+        ],
+        revision: '1',
+        retiredRoleIds: [],
+      }),
+      assistantSettings: async () => ({
+        userId: 7,
+        executionDeviceId: deviceId,
+        version: 1,
+        roles: [],
+      }),
+      assistantWork: async () => ({ work, inbox: { items: [], sourceErrors: [] } }),
+    })
+    return loadAssistants(api, 7, runtime.devices)
+  }
+  const publish = (directory: AssistantDirectory) =>
+    act(async () => session.update(old => ({ ...old, directory })))
   try {
-    const first = inventory('first')
-    mocks.listWork.mockResolvedValue(first.work)
-    await render(<Screen item={first.item} />)
+    const first = await inventory('first')
+    const chat = createAssistantChat('chat', first.assistants[0]!, first.conversations[1]!.item)
+    await act(async () => session.update(old => ({ ...old, directory: first, chat })))
+    expect(runtime.currentAddress?.taskId).toBe('task')
     expect(runtime.selectedProject?.key).toBe('first')
-    const next = inventory('next')
-    mocks.listWork.mockClear().mockResolvedValue(next.work)
-    await render(<Screen item={next.item} active={false} />)
-    await render(<Screen item={next.item} deviceAvailable={false} />)
+    mocks.listWork.mockClear()
+    focused = false
+    const next = await inventory('next')
+    await publish(next)
+    focused = true
+    await act(async () => renderer.update(screen(false)))
     expect(mocks.listWork).not.toHaveBeenCalled()
-    await render(<Screen item={next.item} />)
+    await act(async () => renderer.update(screen()))
     expect(runtime.selectedProject?.key).toBe('next')
-    const latest = inventory('latest')
-    mocks.listWork.mockResolvedValue(latest.work)
-    await render(<Screen item={latest.item} />)
-    expect(runtime.selectedProject?.key).toBe('latest')
-    await render(<Screen item={first.item} />)
-    expect(runtime.selectedProject?.key).toBe('latest')
-    expect(mocks.listWork).toHaveBeenCalledTimes(2)
+    for (const key of ['first', 'next']) {
+      await publish(await inventory(key))
+      expect(runtime.selectedProject?.key).toBe(key)
+    }
+    const latest = await inventory('next', { extraRoot: '/updated' })
+    await publish(latest)
+    expect(runtime.selectedProject?.roots?.[1]?.path).toBe('/updated')
+    await publish(first)
+    await publish(next)
+    await publish(await inventory('other-role', { role: 'other' }))
+    await publish(await inventory('unrelated', { includeSelected: false }))
+    expect(session.chat?.item).toBe(latest.conversations[1]!.item)
+    expect(session.chat?.draft).toBe(chat.draft)
+    expect(runtime.currentAddress?.taskId).toBe('task')
+    expect(runtime.selectedProject?.roots?.[1]?.path).toBe('/updated')
+    expect(mocks.listWork).toHaveBeenCalledTimes(4)
     expect(mocks.conversationSubscribe).toHaveBeenCalledOnce()
     expect(mocks.transcript).toHaveBeenCalledOnce()
   } finally {
