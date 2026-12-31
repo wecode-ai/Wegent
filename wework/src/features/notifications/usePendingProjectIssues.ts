@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useSyncExternalStore } from 'react'
+import { useMemo, useSyncExternalStore } from 'react'
 import { OrderedItemList } from '@wegent/collaboration/platform'
 import { countAfter } from './sidebarReadTime'
 import { EMPTY_ISSUE_KEYS, issueKey, type ProjectIssueKeys } from './projectIssueMembership'
@@ -73,8 +73,7 @@ function createIssueFilter(candidates: PendingProjectIssueWithAge[]) {
 export function usePendingProjectIssues(
   interactions: Pick<RuntimeInteractionsValue, 'isDismissed' | 'history'>,
   questionIssues: ProjectIssueKeys,
-  source: TaskSource | null,
-  readAssignmentTime: (store: PendingProjectIssue['store']) => number | undefined
+  source: TaskSource | null
 ) {
   const local = source?.services?.projectSpaceApis?.local
   const cloud = source?.services?.projectSpaceApis?.cloud
@@ -91,9 +90,8 @@ export function usePendingProjectIssues(
         localViewer,
         localClient,
         cloudClient,
-        readAssignmentTime,
       }),
-    [local, cloud, userId, localViewer, localClient, cloudClient, readAssignmentTime]
+    [local, cloud, userId, localViewer, localClient, cloudClient]
   )
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
   const supported = Boolean(local || (cloud && userId != null))
@@ -147,17 +145,7 @@ export function usePendingProjectIssues(
     snapshot.ready.backend &&
     !snapshot.errors.local &&
     !snapshot.errors.backend
-  const { assigned, latestAssignment, errors } = snapshot
-  const assignmentCount = useCallback(
-    (readAt: typeof latestAssignment = {}) => {
-      const count = (store: 'local' | 'backend') =>
-        errors[store] || (latestAssignment[store] ?? -1) <= (readAt[store] ?? -1)
-          ? 0
-          : assigned[store]
-      return { count: count('local') + count('backend'), complete }
-    },
-    [assigned, latestAssignment, errors, complete]
-  )
+  const { assignments, errors } = snapshot
   const loading = snapshot.loading.local || snapshot.loading.backend
   const ready =
     (Boolean(local) && snapshot.ready.local) ||
@@ -170,12 +158,17 @@ export function usePendingProjectIssues(
         readAt == null
           ? visible.size
           : visible.lowerBoundIndex(countAfter(candidates, readAt, row => row.timestamp)),
-      assignmentCount,
-      latestAssignment,
+      assignmentCount: (readAt: Partial<Record<PendingProjectIssue['store'], number>> = {}) => ({
+        count:
+          (errors.local ? 0 : assignments.local.countAfter(readAt.local)) +
+          (errors.backend ? 0 : assignments.backend.countAfter(readAt.backend)),
+        complete,
+      }),
+      latestAssignment: { local: assignments.local.latest, backend: assignments.backend.latest },
       get items() {
         return items()
       },
-      errors: snapshot.errors,
+      errors,
       loading,
       ready,
       supported,
@@ -186,9 +179,9 @@ export function usePendingProjectIssues(
       items,
       first,
       candidates,
-      assignmentCount,
-      latestAssignment,
-      snapshot.errors,
+      assignments,
+      complete,
+      errors,
       loading,
       ready,
       supported,

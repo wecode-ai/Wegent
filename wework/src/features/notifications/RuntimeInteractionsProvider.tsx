@@ -16,7 +16,6 @@ import { NOTIFICATION_PREFERENCES_CHANGED_EVENT } from './notificationPreference
 import { QuestionDiscussionProvider } from './QuestionDiscussionProvider'
 import { useInteractionDrafts } from './useInteractionDrafts'
 import { readPendingInteractionCache } from './interactionStorage'
-import { useStableEvent } from '@/features/workbench/useStableEvent'
 import { countAfter, useSidebarReadTime } from './sidebarReadTime'
 import { usePendingProjectIssues } from './usePendingProjectIssues'
 import { createRuntimeInteractionsSource } from './runtimeInteractionsSource'
@@ -76,15 +75,10 @@ export function RuntimeInteractionsProvider({
   )
   const boardRead = useSidebarReadTime(accountKey, 'board')
   const pendingRead = useSidebarReadTime(accountKey, 'pending')
-  const readAssignmentTime = useStableEvent(
-    (store: 'local' | 'backend') => boardRead.readAt[store],
-    accountKey
-  )
   const projectIssues = usePendingProjectIssues(
     snapshot.value,
     snapshot.questionIssues,
-    tabs.focusedWindow ? null : source,
-    readAssignmentTime
+    tabs.focusedWindow ? null : source
   )
   const { count: assigned, complete } = projectIssues.assignmentCount(boardRead.readAt)
   const { local, backend } = projectIssues.latestAssignment

@@ -267,6 +267,7 @@ describe('unified human response', () => {
               cloud_project_id: 'project',
               assignee_user_id: 0,
               status: 'inbox',
+              created_at: id === 'one' ? '2026-10-31T00:00:00Z' : '2026-10-30T00:00:00Z',
               updated_at: id === 'one' ? '2026-10-31T00:00:00Z' : '2026-10-30T00:00:00Z',
             })),
           }),
@@ -310,6 +311,9 @@ describe('unified human response', () => {
     const readAt = Date.parse('2026-10-30T00:00:00Z')
     expect(visible?.unreadCount(readAt)).toBe(0)
     expect(visible?.assignmentCount()).toEqual({ count: 2, complete: true })
+    // Another window can acknowledge an older snapshot without a new work page.
+    expect(visible?.assignmentCount({ local: readAt }).count).toBe(1)
+    expect(visible?.assignmentCount({ local: Date.parse('2026-10-31T00:00:00Z') }).count).toBe(0)
     expect(screen.getByTestId('interaction-list-item')).toHaveTextContent('two')
     update('one', 'other')
     expect(context?.projectIssues).toBe(visible)
