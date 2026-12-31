@@ -118,8 +118,9 @@ impl RuntimeWorkRpcHandler {
         } else {
             ControlOperationAuthority::Personal
         };
-        if let Err(error) = workbench_control::validate_arguments(operation, &args)
-            .and_then(|_| self.validate_control_authority(context, required_authority))
+        if let Err(error) = self
+            .validate_control_authority(context, required_authority)
+            .and_then(|_| workbench_control::validate_arguments(operation, &args))
         {
             return boxed_rpc(move || async move { Err(error) });
         }

@@ -10,6 +10,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::mcp_response::{error_response, result_response, McpResponse};
 use base64::{engine::general_purpose, Engine as _};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -47,7 +48,7 @@ pub async fn run() -> Result<(), String> {
         }
         let response = match serde_json::from_str::<Value>(&line) {
             Ok(request) => handle_request(&request).await,
-            Err(error) => Some(error_response(Value::Null, -32700, error.to_string())),
+            Err(error) => Some(error_response(Value::Null, -32700, &error.to_string())),
         };
         if let Some(response) = response {
             let mut encoded = serde_json::to_vec(&response).map_err(|error| error.to_string())?;
@@ -62,7 +63,7 @@ pub async fn run() -> Result<(), String> {
     Ok(())
 }
 
-async fn handle_request(request: &Value) -> Option<Value> {
+async fn handle_request(request: &Value) -> Option<McpResponse> {
     let id = request.get("id").cloned();
     let method = request
         .get("method")
@@ -89,23 +90,16 @@ async fn handle_request(request: &Value) -> Option<Value> {
             Some(
                 match connector_gateway_request(reqwest::Method::GET, "tools", None).await {
                     Ok(value) => result_response(id, json!({ "tools": mcp_tools(&value) })),
-                    Err(error) => error_response(id, -32001, error.message),
+                    Err(error) => error_response(id, -32001, &error.message),
                 },
             )
         }
         "tools/call" => {
             let id = id?;
-            let Some(name) = request.pointer("/params/name").and_then(Value::as_str) else {
-                return Some(error_response(
-                    id,
-                    -32602,
-                    "tools/call requires params.name",
-                ));
+            let (name, arguments) = match crate::tool_schema::call_params(request) {
+                Ok(params) => params,
+                Err(message) => return Some(error_response(id, -32602, message)),
             };
-            let arguments = request
-                .pointer("/params/arguments")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
             if name.starts_with(DISCOVER_PREFIX) || name.starts_with(CALL_PREFIX) {
                 return Some(result_response(
                     id,
@@ -129,7 +123,7 @@ async fn handle_request(request: &Value) -> Option<Value> {
                 },
             )
         }
-        _ => id.map(|id| error_response(id, -32601, format!("Unknown method: {method}"))),
+        _ => id.map(|id| error_response(id, -32601, &format!("Unknown method: {method}"))),
     }
 }
 
@@ -636,14 +630,6 @@ async fn connector_gateway_request(
         .map_err(|message| ConnectorGatewayError::new("connector_gateway_unavailable", message))?
         .request(method, path, body)
         .await
-}
-
-fn result_response(id: Value, result: Value) -> Value {
-    json!({ "jsonrpc": "2.0", "id": id, "result": result })
-}
-
-fn error_response(id: Value, code: i64, message: impl Into<String>) -> Value {
-    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message.into() } })
 }
 
 #[cfg(test)]

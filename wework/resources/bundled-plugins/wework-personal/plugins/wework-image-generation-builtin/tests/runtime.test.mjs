@@ -981,14 +981,24 @@ test(
   async t => {
     const f = await fixture(t)
     const keyFile = path.join(f.root, 'provider-secret.txt')
-    await writeFile(keyFile, FIXTURE_KEY, { mode: 0o600 })
     f.config.providers.test.api_key_file = keyFile
     await f.saveConfig()
+    const unavailable = await f.client.call('image_generation_config')
+    assert.equal(unavailable.providers[0].configured, false)
+    assert.equal(unavailable.providers[0].error.reason, 'credential_file_unavailable')
+    assert.match(unavailable.providers[0].error.message, /locally/)
+    assert.equal(JSON.stringify(unavailable).includes(keyFile), false)
+    await writeFile(keyFile, FIXTURE_KEY, { mode: 0o600 })
     const status = await f.client.call('image_generation_config')
     assert.equal(status.default_provider, 'test')
     assert.equal(status.providers[0].configured, true)
     assert.equal(JSON.stringify(status).includes(FIXTURE_KEY), false)
     assert.equal(JSON.stringify(status).includes(keyFile), false)
+    const misplaced = await f.client.call('generate_image', f.args({ size: FIXTURE_KEY }))
+    assert.equal(misplaced.generation_state, 'not_started')
+    assert.equal(misplaced.error.code, 'invalid_request')
+    assert.match(misplaced.error.message, /"options":\{"size":/)
+    assert.equal(JSON.stringify(misplaced).includes(FIXTURE_KEY), false)
     assert.equal(f.requests.length, 0)
     f.config.providers.test.model = 'reloaded-image-model'
     f.config.providers.test.defaults = { size: '1024x1024' }

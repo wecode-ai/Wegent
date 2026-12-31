@@ -28,8 +28,8 @@ node scripts/settings.mjs start
 
 ## MCP 工具
 
-- `get_search_configuration` 不接受参数，返回 `default_provider` 和各服务的 `configured` 状态。只检查本机配置与凭据可用性，不发起真实搜索，不返回凭据，也不证明服务权限、配额或结果质量。
-- `web_search` 接受必填 `query`，可选 `provider` 和 `max_results`。省略 `provider` 时使用默认服务；明确选择的服务不会因另一个默认服务尚未配置而被替换。服务配置的 `max_results` 既是默认值，也是单次返回上限（最多 100）；工具可请求更少，超过时按配置上限截取，不自动翻页。返回 `provider`、`query`、`retrieved_at` 和 `results`；每项包含 `title`、`url`、`snippet`，供应商提供时可包含 `content`、`published_at`。
+- `get_search_configuration` 不接受参数，返回 `default_provider` 和各服务的 `id`、`configured`。已就绪的服务返回 `max_results`，未就绪的服务返回 `error`。只检查本机配置与凭据可用性，不发起真实搜索，不返回凭据，也不证明服务权限、配额或结果质量。
+- `web_search` 接受必填 `query`，可选 `provider` 和 `max_results`。省略 `provider` 时使用默认服务。明确选择的服务不会因另一个默认服务尚未配置而被替换。服务配置的 `max_results` 既是默认值，也是单次返回上限（最多 100）。可以请求更少，超过时按配置上限截取，不自动翻页。返回 `provider`、`query`、`retrieved_at`、本次生效的上限 `effective_max_results` 和 `results`。结果数可能少于上限。每项包含 `title`、`url`、`snippet`，供应商提供时可包含 `content`、`published_at`。
 
 例如调用 `web_search`：
 

@@ -1,11 +1,8 @@
-import { readFile } from 'node:fs/promises'
 import readline from 'node:readline'
-import { configStatus, ImageError } from './config.mjs'
-import { runImage } from './engine.mjs'
+import { configStatus, ImageError, imageErrorDetails } from './config.mjs'
+import { discovery, runImage } from './engine.mjs'
 
-const { serverInfo, tools } = JSON.parse(
-  await readFile(new URL('./discovery.json', import.meta.url), 'utf8')
-)
+const { serverInfo, tools } = discovery
 
 const active = new Map()
 function write(value) {
@@ -71,11 +68,7 @@ async function handle(message) {
       result: textResult({
         status: 'failed',
         images: [],
-        error: {
-          code: error instanceof ImageError ? error.code : 'configuration_error',
-          message:
-            error instanceof ImageError ? error.message : 'Cannot inspect image configuration.',
-        },
+        error: imageErrorDetails(error),
       }),
     })
   } finally {

@@ -29,6 +29,14 @@ export class SearchError extends Error {
   }
 }
 
+export function searchErrorDetails(error) {
+  if (error instanceof SearchError) {
+    const { code, message, field, reason } = error
+    return { code, message, field, reason }
+  }
+  return { code: 'search_failed', message: 'Check local search plugin settings.' }
+}
+
 export const configPath = () =>
   path.resolve(
     process.env.WEWORK_SEARCH_CONFIG ||
@@ -290,10 +298,11 @@ async function providerHeaders(auth, filename) {
 
 async function resolveSnapshot(config, providerId) {
   if (typeof providerId !== 'string' || !Object.hasOwn(config.providers, providerId)) {
-    throw new SearchError('invalid_provider', 'Select a configured search provider.', {
-      field: 'provider',
-      reason: 'provider_missing',
-    })
+    throw new SearchError(
+      'invalid_provider',
+      'Check get_search_configuration for a configured providers[].id or set up the selected profile in plugin settings.',
+      { field: 'provider', reason: 'provider_missing' }
+    )
   }
   const provider = config.providers[providerId]
   if (!record(provider) || !ADAPTERS.has(provider.adapter))
@@ -357,7 +366,7 @@ export async function configStatus(options = {}) {
     return {
       default_provider: null,
       providers: [],
-      error: { code: error.code, message: error.message },
+      error: searchErrorDetails(error),
     }
   }
   const providers = await Promise.all(
@@ -369,15 +378,11 @@ export async function configStatus(options = {}) {
         configured: false,
       }
       try {
-        await resolveProvider(config, id)
+        const resolved = await resolveProvider(config, id)
         result.configured = true
+        result.max_results = resolved.maxResults
       } catch (error) {
-        result.error = {
-          code: error.code,
-          message: error.message,
-          ...(error.field ? { field: error.field } : {}),
-          ...(error.reason ? { reason: error.reason } : {}),
-        }
+        result.error = searchErrorDetails(error)
       }
       return result
     })

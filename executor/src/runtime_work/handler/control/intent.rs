@@ -668,8 +668,22 @@ mod tests {
             exact[0]["selection"]["options"]["runnerModelProvider"],
             "openai"
         );
+        let resolved = model_resolution("device", "gpt-6.2-sol", exact, false);
+        workbench_control::assert_output_contract("resolve_model", &resolved);
+        workbench_control::validate_arguments(
+            "create_conversation",
+            &json!({"message":"Review the changes","options":{
+                "deviceId":resolved["device_id"],
+                "runtime":resolved["model"]["runtime"],
+                "modelSelection":resolved["model"]["selection"]
+            }}),
+        )
+        .unwrap();
         let ambiguous = match_model_candidates(&candidates, "GPT");
         assert_eq!(ambiguous.len(), 2);
+        let result = model_resolution("device", "GPT", ambiguous, false);
+        workbench_control::assert_output_contract("resolve_model", &result);
+        assert!(result["model"].is_null());
     }
 
     #[test]
