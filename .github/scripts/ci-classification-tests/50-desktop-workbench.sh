@@ -191,8 +191,14 @@ for path in \
   executor/src/agents/runtime_capabilities.rs \
   executor/src/task_runtime/mcp.rs \
   executor/src/task_runtime/mcp/context.rs; do
+  executor_expected="$full_desktop_expected"
+  case "$path" in
+    executor/src/agents/codex.rs|executor/src/agents/claude_code.rs)
+      executor_expected=$'runtime_renewal=true\n'"$full_desktop_expected"
+      ;;
+  esac
   assert_desktop_case "Executor path retains full coverage including deferred discovery: $path" \
-    "$full_desktop_expected" "$path"
+    "$executor_expected" "$path"
 done
 
 for path in \

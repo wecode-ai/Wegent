@@ -45,6 +45,7 @@ const DISCONNECT_GRACE: Duration = Duration::from_secs(2);
 /// with that third field.
 #[derive(Serialize)]
 struct RegisterAck<'a> {
+    server_time_ms: i64,
     success: bool,
     device_id: &'a str,
     device_route_id: &'a str,
@@ -349,6 +350,7 @@ async fn register_session(
     )
     .await;
     let ack = serde_json::to_value(RegisterAck {
+        server_time_ms: chrono::Utc::now().timestamp_millis(),
         success: true,
         device_id: &payload.device_id,
         // `_register_device_session` returns the canonical record-scoped route

@@ -350,6 +350,9 @@ for segment in "${macos_segments[@]}"; do
 done
 
 output_file="${GITHUB_OUTPUT:-/dev/stdout}"
+if [[ "${runtime_renewal:-false}" == true ]]; then
+  echo 'runtime_renewal=true' >> "$output_file"
+fi
 {
   printf 'wework_desktop_e2e=%s\n' "$run_desktop"
   printf 'wework_desktop_core_e2e=%s\n' "$run_core"

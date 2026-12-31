@@ -796,6 +796,9 @@ export function StandInOverviewPage({
     () => new Map(saved?.roles.map((role, index) => [role.id, { role, index }])),
     [saved?.roles]
   )
+  const conversationRoleSettings = activeConversationRole
+    ? savedRoles.get(activeConversationRole)?.role
+    : undefined
   const savedEntry = roleId ? savedRoles.get(roleId) : undefined
   const savedRole = savedEntry?.role
   const shortcuts: StandInSettingsShortcut[] = []
@@ -1493,7 +1496,11 @@ export function StandInOverviewPage({
                     : undefined
                 }
                 definition={activeConversationScope ? undefined : conversationDefinition}
-                shellType={conversationDefinition?.bot.spec?.shellRef?.name}
+                shellType={
+                  conversationRoleSettings?.teamRef
+                    ? undefined
+                    : conversationDefinition?.bot.spec?.shellRef?.name
+                }
                 onConfigureModel={trigger =>
                   leavePanel(() => {
                     setOpenDetailsScope(null)
@@ -1502,11 +1509,7 @@ export function StandInOverviewPage({
                     openProfile(activeConversationRole ? 'role' : 'primary', trigger)
                   })
                 }
-                settings={
-                  activeConversationRole
-                    ? savedRoles.get(activeConversationRole)?.role
-                    : saved?.primary
-                }
+                settings={activeConversationRole ? conversationRoleSettings : saved?.primary}
                 services={props.services}
                 onOpenTask={onOpenTask}
               />

@@ -5155,11 +5155,7 @@ fn codex_thread_developer_instructions(
         runtime_capabilities::mcp_environment::AVAILABILITY_INSTRUCTIONS,
         "Do not give unsolicited updates about connector startup or availability. If an unavailable connector limited the requested work, explain the impact in the final reply. Answer direct questions about connector status.",
         host_skills::INSTRUCTIONS,
-        if crate::python_runtime::managed_python_bridge_configured() {
-            crate::plugin_python::INSTRUCTIONS
-        } else {
-            ""
-        },
+        crate::plugin_python::instructions(),
         external_work::SOURCE_CONTENT_INSTRUCTIONS,
     ]
     .into_iter()

@@ -204,7 +204,20 @@ impl LocalBackendConnectionController {
             if unchanged && state.profile == profile {
                 return false;
             }
-            *snapshot = profile.as_ref().map(|value| value.connection.clone());
+            let next = profile.as_ref().map(|value| &value.connection);
+            let changed = match (snapshot.as_ref(), next) {
+                (Some(old), Some(new)) => {
+                    old.runtime_auth_token != new.runtime_auth_token
+                        || old.authenticated_user_id != new.authenticated_user_id
+                        || old.backend_url != new.backend_url
+                }
+                (old, next) => old.is_some() != next.is_some(),
+            };
+            *snapshot = next.cloned();
+            drop(snapshot);
+            if changed {
+                crate::plugin_account_auth::broker::runtime::local_updated();
+            }
         } else if unchanged && state.profile == profile {
             return false;
         }
