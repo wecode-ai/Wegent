@@ -27,6 +27,7 @@ const ROOT_TEXT = [
 ].join('\n')
 const REPLY_TEXT = 'Reply keeps both image attachments\nThe reply also preserves its line break'
 const RECOVERY_TEXT = 'Keep this image draft when its staged file is unavailable'
+const FILTERED_TEXT = 'A new comment outside the current selection'
 const PNG = Buffer.from(IMAGE_ARTIFACT_BASE64, 'base64')
 const IMAGE_NAMES = ['comment-root.png', 'comment-reply-one.png', 'comment-reply-two.png']
 const RECOVERY_IMAGE = 'comment-recovery.png'
@@ -83,14 +84,7 @@ async function verifyDiscussionReading(
     )
   }
   const expectReadable = (selector, description) =>
-    waitForElementInsideScroller(
-      control,
-      selector,
-      `${CONTENT} [data-testid="cloud-todo-detail-scroll"]`,
-      description,
-      timeoutMs,
-      { clipToViewport: true, occluderSelector: `${CONTENT} .task-detail-comment-bar` }
-    )
+    expectDiscussionTarget(control, selector, description, timeoutMs)
   const feed = [unrelated, reply, root]
   await checkOrder(feed, 'Reopened discussion should show the latest comment first')
   const quote = `${list} [data-testid="issue-discussion-quote-${reply.id}"]`
@@ -131,6 +125,17 @@ async function verifyDiscussionReading(
   await expectReadable(quote, 'Leaving the thread should return to the originating reply')
   await waitForNavigationFocus(control, thread)
   await expectAuthor()
+}
+
+function expectDiscussionTarget(control, selector, description, timeoutMs) {
+  return waitForElementInsideScroller(
+    control,
+    selector,
+    `${CONTENT} [data-testid="cloud-todo-detail-scroll"]`,
+    description,
+    timeoutMs,
+    { clipToViewport: true, occluderSelector: `${CONTENT} .task-detail-comment-bar` }
+  )
 }
 
 /**
@@ -247,6 +252,7 @@ export function createDesktopScenario({
       expectedBreaks,
       'Persisted comment line breaks must remain visible before and after reopening'
     )
+    if (!filenames.length) return comment
     const stored = await json(attachmentsPath())
     for (const filename of filenames) {
       const files = stored.filter(attachment => attachment.display_name === filename)
@@ -345,6 +351,14 @@ export function createDesktopScenario({
       )
       await assertComposerCleared(control)
 
+      // Reading a conversation does not turn a new comment into a reply.
+      const back = `${CONTENT} [data-testid="issue-discussion-back"]`
+      await control.command(
+        'clickWhenEnabled',
+        `${CONTENT} [data-testid="issue-discussion-view-thread-${reply.id}"]`
+      )
+      await waitForNavigationFocus(control, back)
+
       // A missing staged file fails before the comment is persisted.
       await control.command('fill', COMPOSER, { value: RECOVERY_TEXT })
       await attach(control, RECOVERY_IMAGE, 1)
@@ -359,6 +373,7 @@ export function createDesktopScenario({
       try {
         await control.command('clickWhenEnabled', SEND)
         await control.command('waitFor', `${FORM} [role="alert"]`, { visible: true })
+        await control.command('waitFor', back, { visible: true })
         assert.equal(await control.command('getValue', COMPOSER), RECOVERY_TEXT)
         assert.equal(Number(await control.command('getElementCount', BADGE)), 1)
         assert.equal(
@@ -376,6 +391,18 @@ export function createDesktopScenario({
       }
       await control.command('clickWhenEnabled', SEND)
       const recovered = await persistedComment(control, RECOVERY_TEXT, [RECOVERY_IMAGE])
+      assert.equal(
+        recovered.reply_to_comment_id,
+        null,
+        'Only Reply can attach a comment to a thread'
+      )
+      await control.command('waitFor', back, { visible: false })
+      await expectDiscussionTarget(
+        control,
+        `${CONTENT} [data-testid="cloud-task-activity-message-${recovered.id}"]`,
+        'Sending without Reply should reveal the new comment in the discussion',
+        uiTimeoutMs
+      )
       await assertComposerCleared(control)
 
       await reloadMainWindow(control, 'The desktop did not reconnect after image comment reload')
@@ -391,6 +418,27 @@ export function createDesktopScenario({
       assert.equal((await json(commentsPath())).length, 3)
       await verifyDiscussionReading(control, root, reply, recovered, uiTimeoutMs, captureScreenshot)
 
+      // Posting outside the saved filters must leave a way back to that selection.
+      const mentions = `${CONTENT} [data-testid="issue-discussion-mentions"]`
+      const author = `${CONTENT} [data-testid="issue-discussion-author"]`
+      const savedAuthor = await control.command('getText', author)
+      await control.command('clickWhenEnabled', mentions)
+      await control.command('waitFor', `${mentions}[data-checked]`)
+      await control.command('fill', COMPOSER, { value: FILTERED_TEXT })
+      await control.command('clickWhenEnabled', SEND)
+      const sent = await persistedComment(control, FILTERED_TEXT, [])
+      await control.command(
+        'clickWhenEnabled',
+        `${CONTENT} [data-testid="issue-discussion-return-${sent.id}"]`
+      )
+      await control.command('waitFor', `${mentions}[data-checked]`)
+      await control.command('waitFor', author, { text: savedAuthor })
+      await control.command(
+        'waitFor',
+        `${CONTENT} [data-testid="cloud-task-activity-message-${sent.id}"]`,
+        { visible: false }
+      )
+
       await openIssue(control, otherIssue)
       const activity = `${CONTENT} [data-testid="cloud-task-activity-${otherIssue.id}"]`
       const activityText = await control.command('getText', activity)
@@ -398,12 +446,13 @@ export function createDesktopScenario({
         ROOT_TEXT,
         REPLY_TEXT,
         RECOVERY_TEXT,
+        FILTERED_TEXT,
         ...IMAGE_NAMES,
         RECOVERY_IMAGE,
       ].flatMap(text => text.split('\n'))) {
         assert.equal(activityText.includes(text), false, `Other Issue leaked ${text}`)
       }
-      for (const comment of [root, reply, recovered]) {
+      for (const comment of [root, reply, recovered, sent]) {
         assert.equal(
           Number(
             await control.command(

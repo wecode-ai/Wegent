@@ -25,13 +25,13 @@ Comment editors expose accessible names. Property labels, input hints, and times
 The scroll viewport reserves the composer's measured footprint so keyboard focus and automatic positioning remain visible. Description Save and Cancel wait for an in-flight write; cancelling a failed edit also discards that description's retry operation.
 While a pending human question is visible in the reading viewport, the comment composer follows document flow so the question and submission controls remain readable. After scrolling past the question, the composer resumes sticking when space permits. When the composer plus bottom inset exceeds half the reading viewport, it also follows document flow: readers can scroll up through the full discussion and return to editing. Reducing its content or enlarging the window restores sticky positioning. Retries apply only to the latest submission for that field and cannot restore values superseded by later edits.
 
-Open an Issue on the Collaboration board and go to **Discussion**. Comments and replies appear newest first. Use **By author**, **@Me** or **Unread** to filter messages.
+In the desktop app, open an Issue on the Collaboration board and go to **Discussion**. Comments and replies appear newest first. Use **By author**, **@Me** or **Unread** to filter messages.
 
 - Select the one-line quote in a reply to jump to the original message. You can then return to the reply.
 - Choose **View conversation** to read that exchange from oldest to newest, then return to the discussion list.
-- Choose **Reply** to continue in the same bottom composer. Non-timeline layouts use the inline composer on the card.
+- Choose **Reply** to continue in the same bottom composer. Without a reply target, sending posts a separate comment. The discussion list scrolls to the new comment once it is saved.
 
-An execution belongs to the comment that started it. The comment shows the run status, and its task entry opens the linked transcript, workspace, Terminal, and files. The execution page is read-only. Return to the source Issue and reply in the corresponding discussion to add instructions.
+On desktop, the run status appears below the related comment or reply. On the web, open **Activity** to see the status and reply on the comment card. The task entry opens the linked transcript, workspace, Terminal, and files. The execution page is read-only. Return to the source Issue and reply in the corresponding discussion to add instructions.
 
 Replies remain available while an execution is active. Later instructions enter the same execution's message queue, do not start a concurrent run, and do not expose a low-level "task is already running" error. Completed runs display their persisted terminal status instead of an unverified status.
 

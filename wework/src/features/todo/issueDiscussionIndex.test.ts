@@ -108,6 +108,22 @@ test('resolves out-of-order reply chains independently of filters and missing pa
   expect(orphan.contains('reply')).toBe(false)
 })
 
+test('a late comment acknowledgement cannot override navigation during upload', () => {
+  const parent = card('original', 0, [[1, 'other']])
+  const reply = card('reply', 1, [[2, 'other']])
+  reply.card.root.replyToMessageId = 'original'
+  const sent = card('sent', 2, [[3, 'me']])
+  const index = indexIssueDiscussion([parent, reply, sent], new Set(['me']))
+  const { result } = renderHook(() => useIssueDiscussionNavigation('issue', index))
+  act(() => result.current.open('reply'))
+  const acknowledge = result.current.revealNewComment
+  act(() => result.current.threadBack!.onClick())
+  act(() => result.current.selectMode('unread'))
+  act(() => acknowledge(sent.card.root))
+  expect(result.current.mode).toBe('unread')
+  expect(result.current.jump).toBeNull()
+})
+
 test('returning to a deep reply preserves expansion only inside its conversation', () => {
   const comments = Array.from({ length: 4096 }, (_, i) => {
     const comment = card(String(i), i, [[i + 1, 'other']])

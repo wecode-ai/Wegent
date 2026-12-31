@@ -1126,6 +1126,8 @@ class RealCloudEnvironment {
       'WEGENT_WORKTREE_PERSISTENT_STORAGE_VERIFIED',
       'WEGENT_WORKBENCH_HOME',
       'WEGENT_CAPABILITIES_HOME',
+      // Standalone peers do not inherit the launching desktop's storage migration policy.
+      'WEWORK_DESKTOP_DATA_SCHEMA',
       'WEGENT_CLAUDE_HOME',
       'CLAUDE_CONFIG_DIR',
       'CLAUDE_SECURESTORAGE_CONFIG_DIR',

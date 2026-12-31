@@ -440,11 +440,17 @@ export function useTaskActivityController({
     ),
     selector: '[contenteditable="true"], textarea',
   })
-  const humanUserIds =
-    projectLocation === 'local'
-      ? [currentUserId, chatCurrentUserId].filter((id): id is string | number => id != null)
-      : (chatCurrentUserId ?? currentUserId)
-  const currentHumanDispatch = humanDispatchAssignment(threadMessages, humanUserIds)
+  const humanUserIds = useMemo(
+    () =>
+      projectLocation === 'local'
+        ? [currentUserId, chatCurrentUserId].filter((id): id is string | number => id != null)
+        : (chatCurrentUserId ?? currentUserId),
+    [projectLocation, currentUserId, chatCurrentUserId]
+  )
+  const currentHumanDispatch = useMemo(
+    () => humanDispatchAssignment(threadMessages, humanUserIds),
+    [threadMessages, humanUserIds]
+  )
   function humanDispatchForCard(card: TaskReplyCard) {
     if (!currentHumanDispatch) return null
     const assignment = humanDispatchAssignment([card.root, ...card.replies], humanUserIds)
@@ -712,9 +718,13 @@ export function useTaskActivityController({
   )
   const activeUserId = currentUserId ?? chatCurrentUserId
   const approvalUserId = projectLocation === 'local' ? LOCAL_USER.id : activeUserId
+  const approvalCreator = useMemo(
+    () => issueExecutionApprovalCreator(task, threadMessages, projectChatAgents),
+    [task, threadMessages, projectChatAgents]
+  )
   const canApproveCurrentRun = canApproveIssueExecution(
     task.can_approve,
-    issueExecutionApprovalCreator(task, threadMessages, projectChatAgents),
+    approvalCreator,
     approvalUserId
   )
   const notificationReply = useNotificationCommentReply({
@@ -1191,11 +1201,13 @@ export function useTaskActivityController({
       persisted = true
       onCommentPersisted?.()
       if (!isCurrent()) return true
-      followCard(message.messageId)
+      // An explicit discussion jump replaces any previous reply follow.
+      followCard(separateHistory ? null : message.messageId)
+      if (separateHistory) navigation.revealNewComment(message)
       activity.receiveMessages([message])
       setNewCommentDraft('')
       attachmentSelection.resetAttachments()
-      scrollToLatestActivity()
+      if (!separateHistory) scrollToLatestActivity()
       void persistConversationAttachments(attachments)
       if (submission?.commentOnly || isCommentOnly(message)) return true
       if (client.executeTaskComment) {

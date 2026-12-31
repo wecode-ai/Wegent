@@ -41,7 +41,13 @@ export function IssueDiscussionActions({
           ) : (
             <MessageCircle aria-hidden="true" className="size-3.5" />
           )}
-          {t(returning ? 'activity.issue_discussion_return' : 'activity.issue_discussion_open')}
+          {returning
+            ? t(
+                navigation.returnToList
+                  ? 'activity.issue_discussion_back'
+                  : 'activity.issue_discussion_return'
+              )
+            : t('activity.issue_discussion_open')}
         </Button>
       ) : null}
     </div>

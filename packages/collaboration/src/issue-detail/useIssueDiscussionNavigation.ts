@@ -1,12 +1,14 @@
+import type { ProjectChatMessage } from '@wegent/chat-core'
 import { useRef, useState } from 'react'
 import { useCommitFocusRequest } from '../dom-events'
+import { issueActivitySender } from './activityMessageUtils'
 import type { DiscussionMode, indexIssueDiscussion } from './issueDiscussionIndex'
 
 type Selection = {
   mode: DiscussionMode
   author: string
   conversation?: { from: string; expanded: boolean }
-  quoteFrom?: string
+  origin?: { id: string; focus: 'quote' | 'action' } | 'list'
 }
 
 type Location = Selection & {
@@ -24,11 +26,12 @@ export function useIssueDiscussionNavigation(
   index: ReturnType<typeof indexIssueDiscussion> | null
 ) {
   const [location, setLocation] = useState<Location>({ scope, revision: 0, ...all })
-  const { mode, author, conversation, quoteFrom, target, revision, focus }: Location =
+  const { mode, author, conversation, origin, target, revision, focus }: Location =
     location.scope === scope ? location : { ...all, scope, revision: 0 }
   const thread = conversation ? index?.threadFor(conversation.from) : undefined
-  const quoting = Boolean(quoteFrom && target && index?.contains(target))
-  const readingContext = Boolean(thread || quoting)
+  const visiting = Boolean(origin && target && index?.contains(target))
+  const readingContext = Boolean(thread || visiting)
+  const source = origin && origin !== 'list' && index?.contains(origin.id) ? origin : undefined
   const navigate = (selection: Selection, target?: string, focus?: Location['focus']) =>
     setLocation({ ...selection, scope, target, focus, revision: revision + 1 })
 
@@ -44,6 +47,16 @@ export function useIssueDiscussionNavigation(
     selectMode: (mode: DiscussionMode) => navigate({ mode, author }),
     selectAuthor: (author: string) => navigate({ mode, author }),
     locate: (id: string) => navigate(all, id),
+    revealNewComment: (message: ProjectChatMessage) => {
+      // An independent comment belongs in the list. Preserve a way back if filters hide it.
+      const matches = mode === 'all' && (!author || author === issueActivitySender(message, '').key)
+      const next: Location = { mode, author, scope, revision: revision + 1, target: message.messageId }
+      if (!matches) {
+        next.origin = conversation ? { id: conversation.from, focus: 'action' } : 'list'
+      }
+      // A slow upload must not undo navigation performed after Send.
+      setLocation(current => (current === location ? next : current))
+    },
     jump: target ? { id: target, revision } : null,
     actionRef: (id: string) => (focus === 'action' && target === id ? button : undefined),
     quoteRef: (id: string) => (focus === 'quote' && target === id ? button : undefined),
@@ -70,8 +83,9 @@ export function useIssueDiscussionNavigation(
         }
       : undefined,
     quote: (from: string, to: string) =>
-      navigate({ mode, author, conversation, quoteFrom: from }, to, 'action'),
-    returnAt: quoting && quoteFrom && index?.contains(quoteFrom) ? target : undefined,
-    returnToSource: () => navigate({ mode, author, conversation }, quoteFrom, 'quote'),
+      navigate({ mode, author, conversation, origin: { id: from, focus: 'quote' } }, to, 'action'),
+    returnAt: visiting ? target : undefined,
+    returnToList: !source,
+    returnToSource: () => navigate({ mode, author, conversation }, source?.id, source?.focus),
   }
 }
