@@ -7,6 +7,7 @@ import {
   SnapshotMap,
 } from '@wegent/chat-core/runtime-conversation-turns'
 import { isRequestUserInputBlock } from '@wegent/chat-core/runtime-user-input'
+import { getAssistantContentPresentation } from './assistantMessagePresentation'
 import { indexMessageRows } from './messageRowIndex'
 
 export interface ActivityResultGroup {
@@ -30,6 +31,21 @@ type Page = {
   latest: SnapshotMap<string>
 }
 type Boundary = (before: WorkbenchMessage, after: WorkbenchMessage) => boolean
+
+// Only replace a settled, user-visible reply. When presentation consumes a
+// protocol record, the original message owns its content and interactions.
+function canSummarize(message: WorkbenchMessage) {
+  return (
+    message.status === 'done' &&
+    (!message.runtimeStatus || message.runtimeStatus === 'done') &&
+    !message.error &&
+    !message.stoppedNotice &&
+    !message.connectorAuth &&
+    !message.blocks?.some(isRequestUserInputBlock) &&
+    Boolean(message.content.trim()) &&
+    getAssistantContentPresentation(message).content === message.content
+  )
+}
 
 // Keep the last row open at the page boundary. An adjacent receipt replaces it
 // without copying the transcript or adding empty rows to virtual scrolling.
@@ -81,11 +97,10 @@ export function createActivityResults(separates: Boundary) {
     const { lastAssistant } = indexMessageRows(visible, false)
     function resultFor(message: WorkbenchMessage) {
       const { turnId } = message
-      if (!turnId || message.role !== 'assistant' || message.status !== 'done') return
+      if (!turnId || message.role !== 'assistant') return
       const trigger = activities.get(turnId)
       if (!trigger || lastAssistant(turnId) !== message.id) return
-      if (message.blocks?.some(isRequestUserInputBlock)) return
-      return trigger
+      return canSummarize(message) ? trigger : undefined
     }
     const { history, tail } = historyParts(source)
     const key = historyIdentity(history)

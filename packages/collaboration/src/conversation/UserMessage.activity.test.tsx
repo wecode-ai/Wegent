@@ -361,6 +361,17 @@ it('preserves the native history origin through transcript projection while hidi
       node.getAttribute('data-message-id')
     )
   const first = update('draft')
+  const [prompt, response] = update('interruption')
+  const interruptions: Partial<WorkbenchMessage>[] = [
+    { content: '', runtimeStatus: 'cancelled' },
+    { content: 'connector_auth_required\nconnectorSlug=docs\nSign in to continue.' },
+  ]
+  for (const interruption of interruptions) {
+    render(list(appendHistory(first, [prompt, { ...response, ...interruption }])))
+    expect(cards()).toEqual([['draft', 0, true]])
+    expect(articles()).toEqual(['draft', 'interruption'])
+    expect(container.textContent).not.toContain('connector_auth_required')
+  }
   const consecutive = appendHistory(first, update('revised'))
   render(list(consecutive))
   expect(cards()).toEqual([['revised', 1, true]])
