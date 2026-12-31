@@ -244,7 +244,7 @@ export function DesktopViewNavigation({ view, action, searchAction, menuActions 
           render={<div ref={observeNavigation} />}
           data-testid="desktop-views"
           aria-label={t('workbench.workspace_tabs')}
-          className="workspace-view-strip -mx-1 isolate flex gap-0 text-base"
+          className="workspace-view-strip mx-1 isolate flex gap-0 text-base"
         >
           {destinations.map(({ value, label, id }) => (
             <TabsTab
