@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { runtimeTransportGates } from './runtime-transport-gates.mjs'
-import { selectE2EModel } from './shared.mjs'
+import { configureAssistantModel, verifyAssistantComposer } from './stand-in-profile-navigation.mjs'
 import { openStoryPrimary, STORY_CHAT } from './stand-in-source-story-evidence.mjs'
 import { selectDesktopView } from './workbench-navigation.mjs'
 
@@ -35,13 +35,23 @@ export async function verifyStandInCatalogRecovery(control, uiTimeoutMs) {
   const leave = () => selectDesktopView(control, 'task', uiTimeoutMs)
   const timeoutErrors = async () =>
     (await control.command('getText', STORY_CHAT)).includes(TIMEOUT_TEXT)
-  // An account with cloud models defaults to one, so only a local option proves that the
-  // device catalog has loaded.
-  const chooseLocalModel = async () => {
-    await selectE2EModel(control, undefined, undefined, STORY_CHAT)
+  const verifyLocalModelReady = async () => {
+    await verifyAssistantComposer(control, STORY_CHAT, uiTimeoutMs)
+    const editor = STORY_CHAT + ' [data-testid="chat-message-input"]'
+    await control.command('fill', editor, { value: 'Verify model readiness' })
+    await control.command('waitFor', STORY_CHAT + ' [data-testid="send-message-button"]', {
+      enabled: true,
+      timeoutMs: uiTimeoutMs,
+    })
+    await control.command('fill', editor, { value: '' })
     assert.equal(await timeoutErrors(), false, 'The assistant must not report a model timeout')
   }
 
+  // Bind a local model before measuring catalog reads, so cloud availability cannot satisfy the check.
+  await leave()
+  await openStoryPrimary(control, uiTimeoutMs)
+  await configureAssistantModel(control, { chat: STORY_CHAT, timeoutMs: uiTimeoutMs })
+  await verifyLocalModelReady()
   await leave()
   try {
     // Both background slots are held: the catalog must still complete.
@@ -69,7 +79,7 @@ export async function verifyStandInCatalogRecovery(control, uiTimeoutMs) {
     // One page can own several catalogs; each of them reads and retries separately.
     const reads = (await captured('foreground', 6)).length
     assert.ok(reads > 0 && reads < 6)
-    await chooseLocalModel()
+    await verifyLocalModelReady()
     const { locks } = JSON.parse(await control.command('readBackgroundRequestProbe', 'body'))
     assert.equal(
       locks.held.filter(lock => lock.name.startsWith('wework.dsh.background.')).length,
@@ -91,7 +101,7 @@ export async function verifyStandInCatalogRecovery(control, uiTimeoutMs) {
     assert.equal(retries.length, reads, 'Each catalog must retry exactly once')
     assert.ok(retries[0].capturedAt - stalled[0].capturedAt >= CATALOG_TIMEOUT_MS - 100)
     await gates.reset()
-    await chooseLocalModel()
+    await verifyLocalModelReady()
     await leave()
 
     // Both reads stall. The assistant stops after the retry and reports the timeout.

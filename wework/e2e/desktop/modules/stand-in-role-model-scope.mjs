@@ -1,3 +1,4 @@
+import { configureAssistantModel, verifyAssistantComposer } from './stand-in-profile-navigation.mjs'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { requestExecutor } from './executor-rpc.mjs'
@@ -11,7 +12,6 @@ import {
   fetchJson,
   DEFAULT_MODEL_ID,
   MODEL_PROVIDER_ID,
-  selectE2EModel,
 } from './shared.mjs'
 import { standInRoleFixture } from './stand-in-role-fixture.mjs'
 import { STORY_CHAT } from './stand-in-source-story-evidence.mjs'
@@ -29,7 +29,6 @@ export const REMOTE_TURN = {
 // because the scenario hides it on the other one.
 const CHOSEN_MODEL = {
   id: 'gpt-5.6-terra',
-  labels: ['GPT-5.6-Terra', 'GPT-5.6 Terra', 'GPT 5.6 Terra'],
 }
 export const REMOTE_MODEL_OVERRIDES = [{ slug: CHOSEN_MODEL.id, fields: { visibility: 'hide' } }]
 const testId = value => `[data-testid=${JSON.stringify(value)}]`
@@ -37,7 +36,7 @@ const MENU = testId('model-selector-menu')
 const modelOption = id =>
   `${MENU} ${testId(`model-option-${id}`)}[data-model-provider-id="${MODEL_PROVIDER_ID}"]`
 
-/** Replies to the role only when its turn runs on the model chosen in its conversation. */
+/** Replies to the role only when its turn runs on the model saved in its profile. */
 export function localRoleReply(body) {
   if (body.model !== CHOSEN_MODEL.id) return null
   const input = JSON.stringify(body.input ?? [])
@@ -199,31 +198,24 @@ export function createLocalRoleModelScope({
     /** Starts on the assistant overview. */
     async chooseModelAndSend() {
       await openRole()
-      await selectE2EModel(
-        control,
-        CHOSEN_MODEL.id,
-        CHOSEN_MODEL.labels,
-        STORY_CHAT,
-        MODEL_PROVIDER_ID
-      )
-      const closeMenu = await openModelMenu(control, STORY_CHAT, uiTimeoutMs)
-      // The menu lists this device, which also has the other tool.
-      await control.command('waitFor', modelOption(CHOSEN_MODEL.id), { timeoutMs: uiTimeoutMs })
-      assert.equal(
-        await control.command(
-          'getElementCount',
-          `${MENU} [data-model-provider-id="${PEER_PROVIDER_ID}"]`
-        ),
-        '0',
-        'The role must not offer models of a tool that it cannot use'
-      )
-      await closeMenu()
+      await configureAssistantModel(control, {
+        chat: STORY_CHAT,
+        role: true,
+        key: ['codex', MODEL_PROVIDER_ID, CHOSEN_MODEL.id],
+        timeoutMs: uiTimeoutMs,
+      })
+      const saved = await rpc('runtime.stand_in.personal.get', { userId: 1 })
+      const model = saved.roles.find(item => item.id === role.roleId)?.model
+      assert.equal(model?.runtime, 'codex')
+      assert.equal(model.provider, MODEL_PROVIDER_ID)
+      assert.equal(model.model_id, CHOSEN_MODEL.id)
       await send(first)
     },
 
     /** Starts on another assistant, so that the model comes from what the role remembers. */
     async reopenAndSend() {
       await openRole()
+      await verifyAssistantComposer(control, STORY_CHAT, uiTimeoutMs)
       await send(followUp)
       await rpc('runtime.runner.acp_provider.remove', { id: PEER_PROVIDER_ID })
     },

@@ -1,3 +1,5 @@
+import { requestExecutor } from './executor-rpc.mjs'
+import { until } from './plugin-regression-fixture.mjs'
 import { selectDesktopView } from './workbench-navigation.mjs'
 import assert from 'node:assert/strict'
 import { clickDrawerWithNativeMouse } from './project-create-test-utils.mjs'
@@ -184,4 +186,101 @@ export async function startTaskFromStandIn(control, timeoutMs) {
     '[data-workspace-tab-content][aria-hidden="false"] [data-testid="new-chat-button"]',
     { visible: true, timeoutMs }
   )
+}
+
+export async function openExplicitModelMenu(control, trigger, { requireSelection = false } = {}) {
+  const menu = '[data-testid="model-selector-menu"]'
+  await control.command('clickWhenEnabled', trigger)
+  await control.command('waitFor', menu)
+  await until(
+    async () => {
+      if ((await control.command('getAttribute', menu, { value: 'data-panel' })) === 'simple') {
+        await control.command('clickWhenEnabled', `${menu} [data-testid="model-advanced-toggle"]`)
+        return false
+      }
+      // Catalog initialization can briefly expose advanced view before resolving a selection.
+      return (
+        Number(
+          await control.command(
+            'getElementCount',
+            `${menu}[data-panel="advanced"]${requireSelection ? ' [role="radio"][aria-checked="true"]' : ''}`,
+            { visible: true }
+          )
+        ) > 0
+      )
+    },
+    ready => ready,
+    'The explicit model menu did not become ready'
+  )
+}
+
+const byId = id => `[data-testid=${JSON.stringify(id)}]`
+
+export async function verifyAssistantComposer(control, chat, timeoutMs) {
+  await control.command('waitFor', chat + ' ' + byId('chat-message-input'), {
+    visible: true,
+    timeoutMs,
+  })
+  assert.equal(
+    await control.command('getElementCount', chat + ' ' + byId('model-selector-button')),
+    '0',
+    'Assistant chats must use the saved profile model'
+  )
+}
+
+async function defaultAssistantModelKey(control, timeoutMs) {
+  const catalog = await requestExecutor(
+    control,
+    'runtime.runner.catalog',
+    { includeCodex: true },
+    timeoutMs
+  )
+  const model = catalog.models.find(row => row.runtime === 'codex' && row.is_default)
+  assert.ok(model, 'The assistant fixture requires a default Codex model on the execution device')
+  return [model.runtime, model.provider, model.model_id]
+}
+
+export async function configureAssistantModel(control, { chat, key, timeoutMs, role = false }) {
+  if (chat) {
+    await verifyAssistantComposer(control, chat, timeoutMs)
+    await control.command(
+      'clickWhenEnabled',
+      chat + ' ' + byId('stand-in-conversation-configure-model'),
+      { timeoutMs }
+    )
+  } else {
+    await openStandInSettings(control)
+  }
+  await saveAssistantModel(control, {
+    key: key ?? (await defaultAssistantModelKey(control, timeoutMs)),
+    timeoutMs,
+    role,
+  })
+}
+
+/** Save the model alongside any other changes in the open assistant profile. */
+export async function saveAssistantModel(control, { key, timeoutMs, role = false }) {
+  const panel = byId(role ? 'stand-in-settings' : 'stand-in-primary-profile')
+  await control.command(
+    'clickWhenEnabled',
+    byId(role ? 'stand-in-advanced-open' : 'stand-in-primary-execution-toggle'),
+    { timeoutMs }
+  )
+  await openExplicitModelMenu(control, panel + ' ' + byId('model-selector-button'))
+  const option = byId('model-option-' + JSON.stringify(key))
+  await control.command('waitFor', option, { timeoutMs })
+  await control.command('scrollIntoView', option)
+  await control.command('clickWhenEnabled', option, { timeoutMs })
+  await control.command('press', 'body', { key: 'Escape' })
+  await control.command('waitFor', byId('model-selector-menu'), { visible: false, timeoutMs })
+  await control.command(
+    'clickWhenEnabled',
+    byId(role ? 'stand-in-save' : 'stand-in-primary-save'),
+    { timeoutMs }
+  )
+  if (role) {
+    await control.command('waitFor', byId('stand-in-saved'), { timeoutMs })
+    await control.command('clickWhenEnabled', byId('stand-in-close'), { timeoutMs })
+  }
+  await control.command('waitFor', panel, { visible: false, timeoutMs })
 }

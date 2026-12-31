@@ -436,7 +436,7 @@ test('executor browser failures retain only a bounded Chromium diagnostic', () =
           child.emit('spawn')
           return child
         }
-        const child = makeChild(504)
+        let child = makeChild(504)
         const write = text => child.stderr.emit('data', Buffer.from(text))
         write('[516:516:1230/090048.1:FATAL:other.cc:1] secret\n')
         write('[504:510:1230/090048.1:INFO:CONSOLE:4] FATAL:secret.cc:9] secret\n')
@@ -458,6 +458,14 @@ test('executor browser failures retain only a bounded Chromium diagnostic', () =
         child.emit('close', null, 'SIGTRAP')
         makeChild(505).emit('close', null, 'SIGTRAP')
         makeChild(506).emit('close', 0, null)
+        child = makeChild(504)
+        write('[505:510:1230/090048.1:ERROR:secret.cc:7] secret\n')
+        for (let i = 1; i <= 5; i++) write('[504:510:1230/090048.1:WARNING:base/file.cc(' + i + ')] secret\n')
+        write('Received sig')
+        write('nal 5 secret\n')
+        for (let i = 0; i < 6; i++) write('#' + i + ' 0xabcdef (/private/chrome-headless-shell+0x1234)\n')
+        write('[end of stack trace]')
+        child.emit('close', null, 'SIGTRAP')
       `,
     ],
     { encoding: 'utf8' }
@@ -469,5 +477,12 @@ test('executor browser failures retain only a bounded Chromium diagnostic', () =
   assert.match(probe.stderr, /"lines":17,"truncated":2,"v8Fatal":1,"signals":1/)
   assert.deepEqual([...probe.stderr.matchAll(/gpu_process_host\.cc:(\d+)/g)].map(m => m[1]), ['4', '5', '6'])
   assert.match(probe.stderr, /505 no-fatal-marker error-marker none \{"bytes":0,"lines":0/)
+  const diagnostic = JSON.parse(probe.stderr.match(/504 no-fatal-marker .*({.*})/)[1])
+  assert.equal(diagnostic.lines, 14)
+  assert.ok(diagnostic.bytes > 0)
+  assert.ok(diagnostic.signalSeen && diagnostic.stackEnded)
+  assert.deepEqual(diagnostic.frames, ['0', '1', '2', '3', '4'].map(index => [index, '1234']))
+  assert.deepEqual(diagnostic.sources, ['file.cc:2', 'file.cc:3', 'file.cc:4', 'file.cc:5'])
+  assert.doesNotMatch(probe.stderr, /abcdef/)
   assert.doesNotMatch(probe.stderr, /private|secret|https:|other\.cc|506 no-fatal-marker/)
 })

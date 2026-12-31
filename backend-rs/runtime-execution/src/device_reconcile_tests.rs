@@ -134,7 +134,7 @@ fn unconfirmed_start_requires_the_whole_source_predicate() {
 fn manager_completion_requires_the_exact_execution_turn() {
     let mut active = row("running", "running", None);
     active.execution_payload=Some(json!({"origin_context":{"dispatch_role":"manager","comment_continue_task_id":"codex-queue-7"}}).to_string());
-    let refs = reconcile_execution_refs(&[active]);
+    let refs = reconcile_execution_refs(std::slice::from_ref(&active));
     let turn = "codex-queue-7-execution-7";
     assert_eq!(refs[0].requested_outcome(), Some(turn));
     for (reported, valid) in [("codex-queue-7-execution-6", false), (turn, true)] {
@@ -144,6 +144,9 @@ fn manager_completion_requires_the_exact_execution_turn() {
         assert_eq!(snapshots[&7].confirms_turn(turn, "completed"), valid);
         assert!(snapshots[&7].member_result(&refs[0]).is_none());
     }
+    active.status = Some("cancel_requested".into());
+    assert!(!refs[0].matches(&active));
+    assert!(reconcile_execution_refs(&[active]).is_empty());
 }
 
 #[test]

@@ -32,6 +32,7 @@ import { selectedToolCall } from '../modules/model-tool-calls.mjs'
 import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
 import {
   openStandInDetails,
+  configureAssistantModel,
   openStandInManualCreate,
 } from '../modules/stand-in-profile-navigation.mjs'
 import {
@@ -618,24 +619,10 @@ export function createDesktopScenario({
         modelType: 'runtime',
         modelOptions: { runnerModelProvider: model.provider },
       }
-      await requestExecutor(
-        control,
-        'runtime.stand_in.personal.save',
-        {
-          userId: USER,
-          settings: {
-            ...settings,
-            primary: {
-              prompt: '',
-              preferences: '',
-              ...settings.primary,
-              enabled: true,
-              connections: [],
-            },
-          },
-        },
-        uiTimeoutMs
-      )
+      await configureAssistantModel(control, {
+        key: [model.runtime, model.provider, model.model_id],
+        timeoutMs: uiTimeoutMs,
+      })
       const send = (message, extra = {}) =>
         requestExecutor(
           control,
@@ -1490,6 +1477,7 @@ export function createDesktopScenario({
       assert.ok(roleId, 'The added assistant must be saved on the execution device')
       await openStoryPrimary(control, workbenchReadyTimeoutMs)
       await control.command('clickWhenEnabled', `[data-testid="stand-in-overview-role-${roleId}"]`)
+      await configureAssistantModel(control, { chat: CHAT, role: true, timeoutMs: uiTimeoutMs })
       await send(ROLE_SEGMENT_SEED, '专用助理的初始记录')
       const roleTaskId = `stand-in-chat-${USER}-role-${roleId}`
       const roleTask = async () => (await rpc('runtime.tasks.get', { taskId: roleTaskId })).task

@@ -7,9 +7,8 @@ import { requestExecutor } from './executor-rpc.mjs'
 import { testId } from './plugin-regression-fixture.mjs'
 import { readMcpToolOutput } from './mcp-tool-results.mjs'
 import { isNativeApprovalReviewRequest } from './native-approval-model.mjs'
-import { openStandInSettings } from './stand-in-profile-navigation.mjs'
+import { configureAssistantModel, openStandInSettings } from './stand-in-profile-navigation.mjs'
 import { prepareStandInOnboardingFixture } from './stand-in-onboarding-fixture.mjs'
-import { selectE2EModel } from './shared.mjs'
 import {
   assistantMessage,
   createSse,
@@ -86,10 +85,10 @@ function marketplaceControls(control, uiTimeoutMs, capture) {
   return { openConnections, install, click, wait, fill }
 }
 
-async function askAssistant(control, modelResponseTimeoutMs, capture) {
+async function askAssistant(control, uiTimeoutMs, modelResponseTimeoutMs, capture) {
   const chat =
     '[data-workspace-tab-content][aria-hidden="false"] [data-testid="stand-in-conversation"]'
-  await selectE2EModel(control, undefined, undefined, chat)
+  await configureAssistantModel(control, { chat, timeoutMs: uiTimeoutMs })
   await control.command('fill', chat + ' ' + testId('chat-message-input'), { value: prompt })
   await control.command('clickWhenEnabled', chat + ' ' + testId('send-message-button'))
   await control.command('waitFor', chat, { text: answer(42), timeoutMs: modelResponseTimeoutMs })
@@ -214,7 +213,7 @@ export async function verifyAssistantConnectors({
   await capture('watch')
   await click('assistant-watch-cancel-github')
   await click('stand-in-primary-profile-close')
-  await askAssistant(control, modelResponseTimeoutMs, capture)
+  await askAssistant(control, uiTimeoutMs, modelResponseTimeoutMs, capture)
   await openConnections()
   await wait('assistant-market-summary')
   await wait('assistant-market-app-math-helper')

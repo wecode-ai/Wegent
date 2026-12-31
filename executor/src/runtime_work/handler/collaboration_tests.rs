@@ -310,7 +310,11 @@ async fn persisted_round_retries_unacknowledged_terminal_report_after_restart() 
     tokio::time::timeout(Duration::from_secs(5), async {
         while restarted
             .store
-            .is_pending_collaboration_round(&command.manager_runtime_task_id, &command.round_id)
+            .is_pending_collaboration_round(
+                &command.manager_runtime_task_id,
+                &command.dispatch_id,
+                &command.round_id,
+            )
             .unwrap()
         {
             tokio::task::yield_now().await;
@@ -429,7 +433,7 @@ async fn terminal_report_classifies_http_rejections_and_recoverable_failures() {
             .await
             .unwrap_err();
 
-        assert_eq!(error.retryable, retryable, "{status}");
+        assert_eq!(error.retryable(), retryable, "{status}");
         server.abort();
     }
 }

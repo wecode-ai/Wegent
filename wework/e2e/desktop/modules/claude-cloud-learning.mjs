@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { requestExecutor } from './executor-rpc.mjs'
 import { testId, until } from './plugin-regression-fixture.mjs'
 import { openStandInSettings } from './stand-in-profile-navigation.mjs'
-import { openExplicitModelMenu } from '../scenarios/stand-in-model-execution.scenario.mjs'
+import { openExplicitModelMenu } from './stand-in-profile-navigation.mjs'
 
 function seedDemonstrations(executorHome, userId, roleId) {
   const database = new DatabaseSync(join(executorHome, 'data', 'tasks.sqlite'))

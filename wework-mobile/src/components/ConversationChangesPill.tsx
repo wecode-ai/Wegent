@@ -98,7 +98,11 @@ export function ConversationChangesPill({ revision }: { revision: string }) {
         style={styles.pill}
         testID="conversation-changes"
       >
-        <Text variant="bodySmall" style={{ color: conversationMetaColor(theme) }}>
+        <Text
+          variant="bodySmall"
+          numberOfLines={1}
+          style={[styles.summary, { color: conversationMetaColor(theme) }]}
+        >
           {current?.status === 'ready'
             ? `分支 ${current.changes.fileCount} 个文件`
             : current?.status === 'error'
@@ -107,10 +111,10 @@ export function ConversationChangesPill({ revision }: { revision: string }) {
         </Text>
         {current?.status === 'ready' ? (
           <>
-            <Text variant="bodySmall" style={{ color: tokens.additions }}>
+            <Text variant="bodySmall" numberOfLines={1} style={{ color: tokens.additions }}>
               +{current.changes.additions}
             </Text>
-            <Text variant="bodySmall" style={{ color: tokens.deletions }}>
+            <Text variant="bodySmall" numberOfLines={1} style={{ color: tokens.deletions }}>
               −{current.changes.deletions}
             </Text>
           </>
@@ -121,15 +125,15 @@ export function ConversationChangesPill({ revision }: { revision: string }) {
 }
 
 const styles = StyleSheet.create({
-  touchArea: { maxWidth: '100%', minHeight: 44, justifyContent: 'center' },
+  touchArea: { flexShrink: 1, minHeight: 44, justifyContent: 'center' },
   pill: { borderRadius: 15, overflow: 'hidden' },
+  summary: { flexShrink: 1 },
   content: {
-    flexWrap: 'wrap',
-    alignContent: 'center',
+    flexWrap: 'nowrap',
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 12,
+    gap: 4,
+    paddingHorizontal: 8,
     minHeight: 30,
   },
 })
