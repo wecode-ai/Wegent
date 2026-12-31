@@ -19,22 +19,25 @@ To use your own DeepSeek API key, open **Settings → Personal → Models → Ad
 
 If the initial privacy prompt appears, read the collection notice and choose **Allow sharing** or **Don't share**. Change this later under **Settings → General → Privacy**. Declining sharing does not prevent ordinary local tasks; enabling it is not a prerequisite for work.
 
+<a id="task-quick-start"></a>
+
+## Run your first task
+
+1. Select **Task → New task** in the sidebar. If the task list finishes loading with no tasks and you haven’t started a draft, **Quick start** opens once above the composer for your account on this device. You can also open it manually with existing tasks or a draft.
+2. Use a standalone workspace for questions. For existing files, select **View projects and devices** to check the folder and execution device. Select **Add local project** if the folder is missing. If the project has multiple locations and none is selected, choose a workspace first. The guide shows the selected device, folder path summary and launch mode. With **New worktree**, the folder shown is the source. The task runs in a separate worktree.
+3. If you see **Choose execution tool**, select an available tool. Use **Choose model** or the model name in the composer to see models on the current device. Follow the prompts to finish setup or retry. If you chose multiple models, uncheck any that are no longer available. Click in the composer to check permissions on the toolbar. Select the permissions icon or mode name to change modes.
+4. With an empty composer, select **Use meeting example** to draft a request for a 15-minute meeting agenda. With a project and workspace selected, **Use README example** drafts a request to summarize the project README and startup steps. The request asks the AI to read files and leaves permissions unchanged. Edit either example before sending. The AI only receives the request when you send it. If you already have text, attachments, code comments, skills or a goal, **Keep editing** returns to your draft.
+5. Review the draft and wait for uploads to finish. Failed files won’t be sent. Select **Send message**, the up arrow at the bottom right of the composer. Read the reply in the conversation. To follow up, reopen a standalone conversation under **Tasks** in the sidebar. For a project conversation, expand its project under **Project spaces**.
+
+Select **Quick start** to collapse the guide and browse tips. Select it again to reopen it. If you already have a draft, choosing a home suggestion appends it to your text. Neither action sends a message. The guide is hidden in pop-out windows and existing conversations.
+
 <a id="home-tips"></a>
 
 ## Home tips
 
-Select **Task → New task** in the sidebar to see a tip above the main composer. Each time you return to the new task page, the next tip appears automatically. Each tip starts with the area it applies to. For example, the **Task sidebar** shows tasks waiting to run, while the **Task composer** shows messages waiting to be sent.
+Select **Task → New task** in the sidebar. When **Quick start** is collapsed, a tip appears above the main composer. Each time you return to the new task page, the next tip appears automatically. Each tip starts with the area it applies to. For example, the **Task sidebar** shows tasks waiting to run, while the **Task composer** shows messages waiting to be sent.
 
 Select **Next tip** to cycle through tips without losing your draft. In narrow panes, the button shows only a right arrow. New tips ship with app updates. Tips are hidden in pop-out windows and existing conversations.
-
-## Run your first task
-
-1. Select **Task → New task** in the sidebar.
-2. Choose an available model in the composer.
-3. Enter “Reply with exactly Hello, world!”
-4. Send the message and check that the reply is `Hello, world!`.
-
-A conversation without a project uses a standalone workspace. Create a project first when AI needs to work on existing code.
 
 ## Schedule a task for an assistant
 

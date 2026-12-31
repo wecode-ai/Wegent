@@ -60,12 +60,14 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 配置热搜数据源与模型 | 协作 → 云端项目 → 工作台 → 热搜选题台 → 设备同步 | 开启实验性功能并安装相应版本的项目管理员可用，见[热搜选题与设备同步](./projects.md#project-trends-sync)。 |
 | 打开 Issue 关联对象 | 协作 → 云端项目 → Issue 详情 → 关联业务对象 | 选择可用的工作台入口，见[项目工作台](./projects.md#project-workbenches)。 |
 | 创建项目并选择协作者 | 协作 → 个人分组或业务分组 → … → 新建项目 → 项目协作者 → 添加协作者 | 可选人员或智能体。见[项目与工作区](./projects.md#workspace-resource-controls) |
+| 试用或重看入门引导 | 左侧栏 → 任务 → 新建任务 → 输入框上方的快速入门 | [试用第一个任务](./getting-started.md#task-quick-start) |
 | 查看使用技巧 | 左侧栏 → 任务 → 新建任务 → 下一条技巧（窄栏中为向右箭头） | [首页使用技巧](./getting-started.md#home-tips) |
 | 新建任务 / 新对话               | 左侧栏 → 任务 → 新建任务                                                                          | [快速开始](./getting-started.md)                                                                                                                                                                                                                                |
 | 收起侧栏后搜索或新建任务 | 主窗口左上角 → 工作台右侧的搜索对话或新建任务 | 打开多个标签页、没有待办且不在待办视图时可用。见[工作区标签页](./workbench.md#workspace-top-tabs)。 |
 | 搜索历史任务和会话 | 任务、助理或待办 → 左侧栏 WeWork 标题右侧的放大镜 | 见[搜索会话](./workbench.md#conversation-search) |
 | 打开更多工具 | 左侧栏 → WeWork 标题行 → 放大镜右侧的 … | 四个视图入口相同，菜单选项随视图切换。见[切换视图与打开工具](./workbench.md#workspace-top-tabs) |
 | 切换任务视图 | 任务 → 新建任务右侧的按钮 | 左侧图标执行当前操作，右侧箭头打开菜单。三条横线表示按优先级筛选。 |
+| 在新标签页或新窗口打开目标 | 按住 `⌘`（Windows、Linux 用 `Ctrl`）点击侧栏页面或事项，或右键选择 **在新标签页中打开** 或 **在新窗口中打开** | [保留原页面并打开目标](./workbench.md#workspace-top-tabs) |
 | 单独保留当前页面 | 任务、助理或协作 → 更多工具 → 在新标签页中打开 | 点顶栏标签回到该页。切换左侧四个主视图会恢复各自上次选中的页面，顶栏标签数量不变。 |
 | 当前对话内查找 | 任务、临时聊天或助理对话 → 按 `⌘F`（Windows / Linux 为 `Ctrl+F`）；内置浏览器 → 工具栏 … → 查找 | 焦点决定查找目标，但内置浏览器全宽展开时，即使焦点不在浏览器内也会由 `⌘F` / `Ctrl+F` 打开页内查找；浏览器内 macOS 用 `⌘G` / `Shift+⌘G`，Windows / Linux 用 `Ctrl+G` / `Shift+Ctrl+G` 或 `F3` / `Shift+F3` 切换匹配项，按 `Esc` 关闭。见[工作台](./workbench.md)、[内置浏览器](./browser.md)和[个人助理](./personal-stand-in.md)。 |
 | 编辑最近发送的消息 | 会话 → 悬停最后一条可编辑的普通用户消息 → 铅笔 → 修改后点向上箭头发送 | 按 Esc 取消，见[消息操作](./workbench.md#message-actions)。 |

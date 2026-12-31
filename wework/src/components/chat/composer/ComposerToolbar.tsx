@@ -1,7 +1,15 @@
 import type { WorkbenchModelPicker } from '@/components/layout/WorkbenchHarnessSelector'
 import { ComposerToolbar as SharedComposerToolbar } from '@wegent/collaboration/composer'
 
-import { useCallback, useState, type ComponentProps, type ReactNode } from 'react'
+import { ComposerAvailabilityContext } from './composerAvailability'
+import {
+  useCallback,
+  useContext,
+  useImperativeHandle,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from 'react'
 
 import type { ComposerSubmitOptions } from './ComposerTextarea'
 import type { ComposerFollowUpBehavior } from './composerTextareaTypes'
@@ -96,6 +104,9 @@ interface ComposerToolbarProps extends Pick<
 }
 
 export function ComposerToolbar(props: ComposerToolbarProps) {
+  const availability = useContext(ComposerAvailabilityContext)
+  const canSend = props.canSend && props.showSubmitButton !== false
+  useImperativeHandle(availability?.canSend.report, () => canSend, [canSend])
   const { t } = useTranslation('common')
   const appPreferences = useAppPreferencesState()
   const [voiceActivity, setVoiceActivity] = useState({

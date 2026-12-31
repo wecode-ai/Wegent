@@ -6,7 +6,7 @@ import {
 } from '@/components/layout/WorkbenchHarnessSelector'
 import { getModelUiMetadata } from '@/lib/model-ui'
 import { Button } from '@wegent/collaboration/markdown/Button'
-import { memo, useCallback, type ReactNode } from 'react'
+import { memo, useCallback, useContext, type ReactNode } from 'react'
 import { ModelSelector as SharedModelSelector } from '@wegent/collaboration/controls/ModelSelector'
 import type { ModelSelectorProps } from '@wegent/collaboration/controls/model-selector-types'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -17,6 +17,8 @@ import { useIsMobile } from '@/hooks/useIsMobile'
 import { navigateTo } from '@/lib/navigation'
 import { TOGGLE_MODEL_SELECTOR_COMMAND } from '@/lib/keybindings'
 import { findPanelSlideTransition } from '@/components/layout/workspace-panels/rightWorkspacePanelGeometry'
+
+import { ComposerAvailabilityContext, useMenuRequest } from './composerAvailability'
 
 const EMPTY_MODELS: ModelSelectorProps['models'] = []
 
@@ -79,6 +81,8 @@ export const ModelSelector = memo(function ModelSelector({
   hasConversationContext?: boolean
 }) {
   recordComponentRenderDiagnostic('model-selector')
+  const availability = useContext(ComposerAvailabilityContext)
+  const request = useMenuRequest<void>(props.disabled ? undefined : availability?.models)
   const model = props.selectedModel
   const provider = model?.config?.providerInstanceId ?? model?.runtime?.provider
   const compactAntigravity =
@@ -110,6 +114,7 @@ export const ModelSelector = memo(function ModelSelector({
   return (
     <SharedModelSelector
       {...props}
+      openSignal={request ? (props.openSignal ?? 0) + request.signal : props.openSignal}
       {...(harness || native
         ? {
             models: EMPTY_MODELS,

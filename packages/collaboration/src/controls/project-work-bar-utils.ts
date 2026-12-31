@@ -5,6 +5,16 @@ import { isLocalStandaloneDevice } from '@wegent/chat-core/device-selection'
 export const PROJECT_MENU_ACTION_BUTTON_CLASS =
   'flex min-h-11 w-full items-center justify-start gap-3 rounded-lg px-3 text-left text-sm font-medium leading-[18px] text-text-secondary hover:bg-muted md:h-8 md:min-h-8'
 
+export function workspacePathSummary(path: string): string {
+  const parts = path
+    .trim()
+    .replace(/[\\/]+$/, '')
+    .split(/[\\/]/)
+    .filter(Boolean)
+  if (parts.length <= 2) return path
+  return `…/${parts.slice(-2).join('/')}`
+}
+
 function extractNetworkHost(value?: string | null): string | null {
   if (!value) return null
   const trimmedValue = value.trim()

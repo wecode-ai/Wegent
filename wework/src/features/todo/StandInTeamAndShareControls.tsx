@@ -13,6 +13,7 @@ export function StandInTeamAndShareControls({
   settings,
   active,
   roles,
+  deviceRoleId,
   selected,
   beforeOpen,
   onOpenTeam,
@@ -22,6 +23,7 @@ export function StandInTeamAndShareControls({
   settings: PersonalStandInSettings
   active: boolean
   roles: StandInRole[]
+  deviceRoleId: string
   selected?: StandInTeam
   beforeOpen(open: () => void): void
   onOpenTeam(team: StandInTeam): void
@@ -34,6 +36,7 @@ export function StandInTeamAndShareControls({
         settings={settings}
         active={active}
         roles={roles}
+        deviceRoleId={deviceRoleId}
         selected={selected}
         beforeOpen={beforeOpen}
         onOpenTeam={onOpenTeam}

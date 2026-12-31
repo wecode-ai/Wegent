@@ -325,7 +325,6 @@ export function WeworkSharedProject({
                   agentTeamProjectId: currentProject.id,
                   issueId: null,
                 }))
-                if (focusedItemId) onFocusedItemHandled?.()
               }}
             />
           )}
@@ -367,7 +366,8 @@ export function WeworkSharedProject({
               next.view === 'manage' ? (next.projectSettingsSection ?? null) : null,
             issueId: next.issueId,
           }))
-          if (!next.issueId && focusedItemId) onFocusedItemHandled?.()
+          if (!next.issueId && focusedItemId && next.projectId === project.id)
+            onFocusedItemHandled?.()
         }),
       notify,
       ...(onOpenSettings

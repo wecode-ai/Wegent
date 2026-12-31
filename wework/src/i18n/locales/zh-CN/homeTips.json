@@ -1320,7 +1320,7 @@
     {
       "id": "openCurrentWorkspaceTab",
       "module": "workbench",
-      "text": "想保留当前页面？在任务、助理或协作中选「更多工具 → 在新标签页中打开」，之后点顶栏标签就能回到该页。"
+      "text": "按住 ⌘（Windows、Linux 用 Ctrl）点击侧栏的任务、助理或「协作」中的项目和事项，即可在新标签页打开。右键还可以选择在新窗口中打开。"
     },
     {
       "id": "openPendingPreview",
@@ -1406,6 +1406,11 @@
       "id": "inlineWebPreview",
       "module": "chat",
       "text": "在 AI 回复的网页预览右上角，点「放大预览」查看细节，或点「在右侧浏览器中打开」边看网页边继续对话。"
+    },
+    {
+      "id": "taskQuickStart",
+      "module": "workbench",
+      "text": "在「任务 → 新建任务」的输入框上方打开「快速入门」，点「填入周会示例」或「填入 README 示例」试写第一个任务。检查草稿后，点发送才会交给 AI。"
     }
   ]
 }
