@@ -1,5 +1,5 @@
 import { renderHook } from '@testing-library/react'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import { summarizeNotifications } from './notificationCenterSummary'
 import { assignment, runtimeItem } from './standInNotifications.fixtures'
 import {
@@ -8,6 +8,53 @@ import {
   standInOrigin,
 } from './standInNotifications'
 import { useStandInNotifications } from './useStandInNotifications'
+import { createUnlistedStandInTasksSource } from './unlistedStandInTasksSource'
+
+test('hidden task discovery shares capacity fairly across live changes, backlog and retries', async () => {
+  vi.useFakeTimers()
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const requests = Array.from({ length: 6 }, () => Promise.withResolvers<{ success: boolean }>())
+  const started: string[] = []
+  const source = createUnlistedStandInTasksSource({
+    readTask: (_device, taskId) => requests[started.push(taskId) - 1].promise,
+  })
+  const candidates = ['a', 'b', 'c', 'd', 'e', 'f'].map(key => ({
+    key,
+    address: { deviceId: 'device', taskId: key },
+    signature: 'initial',
+    directIdentity: true,
+  }))
+  let stop = source.subscribe(() => {}, candidates)
+  try {
+    expect(started).toEqual(['a', 'b'])
+    source.discover([
+      { ...candidates[4], live: true, signature: 'updated' },
+      { ...candidates[5], live: true },
+    ])
+    source.remove('d')
+    stop()
+    stop = source.subscribe(() => {}, [])
+    requests[0].reject(new Error('offline'))
+    await vi.advanceTimersByTimeAsync(500)
+    expect(started).toEqual(['a', 'b', 'e'])
+    requests[1].resolve({ success: false })
+    requests[2].resolve({ success: false })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(started).toEqual(['a', 'b', 'e', 'c', 'f'])
+    expect([...source.getSnapshot().pendingIdentityKeys.keys()]).toEqual(['a', 'c', 'f'])
+    requests[3].resolve({ success: false })
+    requests[4].resolve({ success: false })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(started).toEqual(['a', 'b', 'e', 'c', 'f', 'a'])
+    requests[5].resolve({ success: false })
+    await vi.advanceTimersByTimeAsync(0)
+    expect([...source.getSnapshot().pendingIdentityKeys.keys()]).toEqual([])
+  } finally {
+    stop()
+    warn.mockRestore()
+    vi.useRealTimers()
+  }
+})
 
 test('independent assistant issues are recognized without a project id', () => {
   const origin = {

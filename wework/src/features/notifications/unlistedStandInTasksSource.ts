@@ -1,3 +1,4 @@
+import { DSH_BACKGROUND_CONCURRENCY } from '@/api/dsh/backgroundRequests'
 import { RuntimeTaskSnapshotIndex } from '@/features/workbench/runtimeTaskLifecycle/RuntimeTaskSnapshotIndex'
 import { isPersonalStandInTask } from '@/features/workbench/runtimeTaskNotificationContent'
 import { isStandInIdentityTask } from '@/lib/runtime-task-visibility'
@@ -8,6 +9,7 @@ export interface UnlistedTaskCandidate {
   key: string
   address: RuntimeTaskReminderItem['address']
   signature: string
+  live?: boolean
   directIdentity?: boolean
 }
 
@@ -46,6 +48,10 @@ export function createUnlistedStandInTasksSource(
   }
   let snapshot = { loaded, pendingIdentityKeys }
   const attempted = new Map<string, UnlistedTaskCandidate>()
+  const active = new Set<string>()
+  let backlog = new RuntimeTaskSnapshotIndex<number>()
+  let changes = new RuntimeTaskSnapshotIndex<number>()
+  let preferChanges = true
   const ordinary = new Set<string>()
   const listeners = new Set<() => void>()
   const retries = new Set<Retry>()
@@ -74,7 +80,7 @@ export function createUnlistedStandInTasksSource(
       timer: setTimeout(
         () => {
           retries.delete(retry)
-          if (current(candidate, owner)) void read(candidate, attempt, owner)
+          if (current(candidate, owner)) enqueue(candidate, attempt)
         },
         Math.max(0, dueAt - Date.now())
       ),
@@ -125,17 +131,54 @@ export function createUnlistedStandInTasksSource(
       } else schedule(candidate, attempt + 1, Date.now() + 500 * (attempt + 1))
     }
   }
+  const queue = (candidate: UnlistedTaskCandidate, attempt: number) => {
+    const { key } = candidate
+    if (active.has(key)) return
+    if (candidate.live || changes.has(key)) {
+      backlog = backlog.remove(key)
+      changes = changes.set(key, attempt)
+    } else backlog = backlog.set(key, attempt)
+  }
+  // Serve live changes first, then alternate with initial discovery so that
+  // neither stream can starve the other. Retries share the same read budget.
+  const drain = () => {
+    while (listeners.size && active.size < DSH_BACKGROUND_CONCURRENCY) {
+      const takeChange = changes.size > 0 && (preferChanges || !backlog.size)
+      const next = (takeChange ? changes : backlog).entries().next().value
+      if (!next) return
+      const [key, attempt] = next
+      if (takeChange) changes = changes.remove(key)
+      else backlog = backlog.remove(key)
+      preferChanges = !takeChange || !backlog.size
+      const candidate = attempted.get(key)
+      if (!candidate) continue
+      const owner = generation
+      active.add(key)
+      void read(candidate, attempt, owner).finally(() => {
+        active.delete(key)
+        // A revision received during the read needs exactly one fresh lookup.
+        const latest = attempted.get(key)
+        if (latest && (latest !== candidate || owner !== generation)) queue(latest, 0)
+        drain()
+      })
+    }
+  }
+  const enqueue = (candidate: UnlistedTaskCandidate, attempt: number) => {
+    queue(candidate, attempt)
+    drain()
+  }
   const discover = (candidates: Iterable<UnlistedTaskCandidate>) => {
     if (reader) {
       for (const candidate of candidates) {
-        if (
-          ordinary.has(candidate.key) ||
-          attempted.get(candidate.key)?.signature === candidate.signature
-        )
+        if (ordinary.has(candidate.key)) continue
+        if (attempted.get(candidate.key)?.signature === candidate.signature) {
+          const queued = candidate.live ? backlog.get(candidate.key) : undefined
+          if (queued !== undefined) enqueue(candidate, queued)
           continue
+        }
         attempted.set(candidate.key, candidate)
         if (candidate.directIdentity && !loaded.has(candidate.key)) lookingUp.add(candidate.key)
-        void read(candidate, 0, generation)
+        enqueue(candidate, 0)
       }
     }
   }
@@ -144,6 +187,8 @@ export function createUnlistedStandInTasksSource(
     discover,
     remove(key: string) {
       attempted.delete(key)
+      backlog = backlog.remove(key)
+      changes = changes.remove(key)
       ordinary.delete(key)
       publish(loaded.remove(key), key)
     },
@@ -155,6 +200,7 @@ export function createUnlistedStandInTasksSource(
       }
       suspended = []
       discover(pending)
+      drain()
       return () => {
         listeners.delete(listener)
         if (listeners.size) return
@@ -166,6 +212,9 @@ export function createUnlistedStandInTasksSource(
           if (listeners.size) return
           generation++
           attempted.clear()
+          backlog = new RuntimeTaskSnapshotIndex()
+          changes = new RuntimeTaskSnapshotIndex()
+          preferChanges = true
           lookingUp.clear()
           suspended = []
         })
