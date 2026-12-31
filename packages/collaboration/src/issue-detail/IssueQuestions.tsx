@@ -119,53 +119,59 @@ export function IssueQuestions(props: Props) {
       : (groups.mine[0] ?? groups.unassigned[0] ?? groups.others[0])?.id
   return (
     <>
-      {(['mine', 'unassigned', 'others'] as const).map(
-        key =>
-          groups[key].length > 0 && (
-            <section key={key} className="min-w-0 space-y-3 text-sm text-text-primary">
-              <h3 className="text-base font-semibold">
+      {(['mine', 'unassigned', 'others'] as const).flatMap(key =>
+        groups[key].length === 0
+          ? []
+          : [
+              <h3 key={'heading-' + key} className="text-base font-semibold text-text-primary">
                 {t[key]}{' '}
                 <span className="rounded-md bg-muted px-2 text-sm">{groups[key].length}</span>
-              </h3>
-              <div className="divide-y divide-border overflow-hidden rounded-xl border border-border">
-                {groups[key].map(request => {
-                  const open = active === request.id
-                  return (
-                    <div
-                      key={request.id + ':' + request.recipient_user_id}
-                      ref={request.id === focusedId ? focusedRef : undefined}
-                      className="task-detail-human-request min-w-0"
-                      data-testid={`issue-human-request-${request.id}`}
+              </h3>,
+              ...groups[key].map(request => {
+                const open = active === request.id
+                return (
+                  <div
+                    key={'question-' + request.id}
+                    ref={request.id === focusedId ? focusedRef : undefined}
+                    className="task-detail-human-request min-w-0 overflow-hidden rounded-xl border border-border text-sm text-text-primary"
+                    data-testid={`issue-human-request-${request.id}`}
+                  >
+                    <Button
+                      type="button"
+                      variant="unstyled"
+                      aria-expanded={open}
+                      data-testid={`issue-question-toggle-${request.id}`}
+                      onClick={() =>
+                        setSelection({ focus: focusedId, id: open ? null : request.id })
+                      }
+                      className="flex w-full items-center gap-2 bg-muted/50 px-4 py-3 text-left hover:bg-muted"
                     >
-                      <Button
-                        type="button"
-                        variant="unstyled"
-                        aria-expanded={open}
-                        data-testid={`issue-question-toggle-${request.id}`}
-                        onClick={() =>
-                          setSelection({ focus: focusedId, id: open ? null : request.id })
-                        }
-                        className="flex w-full items-center gap-2 bg-muted/50 px-4 py-3 text-left hover:bg-muted"
-                      >
-                        <span className="min-w-0 flex-1 truncate font-medium">
-                          {request.questions?.[0]?.header ||
-                            request.question ||
-                            request.questions?.[0]?.question}
-                        </span>
-                        <span className="text-xs text-text-secondary">
-                          {request.blocks_progress ? t.blocked : t.later}
-                        </span>
-                        {open ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-                      </Button>
-                      <div hidden={!open}>
-                        <QuestionBody {...props} open={open} request={request} t={t} />
-                      </div>
+                      <span className="min-w-0 flex-1 truncate font-medium">
+                        {request.questions?.[0]?.header ||
+                          request.question ||
+                          request.questions?.[0]?.question}
+                      </span>
+                      <span className="text-xs text-text-secondary">
+                        {request.blocks_progress ? t.blocked : t.later}
+                      </span>
+                      {open ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+                    </Button>
+                    <div hidden={!open}>
+                      {open && props.renderAssignment && !('coordination' in request) && (
+                        <div className="px-4 pt-4">{props.renderAssignment(request)}</div>
+                      )}
+                      <QuestionBody
+                        key={String(request.recipient_user_id)}
+                        {...props}
+                        open={open}
+                        request={request}
+                        t={t}
+                      />
                     </div>
-                  )
-                })}
-              </div>
-            </section>
-          )
+                  </div>
+                )
+              }),
+            ]
       )}
     </>
   )
@@ -189,7 +195,6 @@ function QuestionBody({
   getDraft,
   onDraftChange,
   onAnswer,
-  renderAssignment,
   onLocate,
   disabled,
 }: Props & { open: boolean; request: IssueQuestion; t: typeof messages.en }) {
@@ -248,7 +253,6 @@ function QuestionBody({
 
   return (
     <div data-testid="request-user-input-card" className="space-y-3 p-4 [overflow-wrap:anywhere]">
-      {renderAssignment?.(request)}
       {questions.map(({ id, question, options }, i) => {
         const selected = new Set(choices[id])
         const raw = request.questions?.[i]

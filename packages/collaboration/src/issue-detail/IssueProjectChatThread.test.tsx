@@ -72,6 +72,28 @@ describe("shared Issue threads", () => {
     vi.unstubAllGlobals();
   });
 
+  it('preserves focus on the assignment control when a question changes groups', () => {
+    const render = (recipient: number | null) => act(() => root.render(
+      <IssueQuestions locale="en" viewerId={7} onAnswer={vi.fn()} onLocate={vi.fn()}
+        renderAssignment={() => <button>Assign</button>}
+        requests={[{
+          id: 'q', project_id: 'project', issue_id: 'issue', root_comment_id: 'root',
+          runtime_device_id: 'device', runtime_task_id: 'task', item_id: 'native',
+          question: 'Choose a scope', recipient_user_id: recipient, recipient_name: null,
+          blocks_progress: true, status: 'pending', version: 1,
+          created_at: message.createdAt, updated_at: message.createdAt,
+        }]} />
+    ))
+    render(null)
+    const control = Array.from(container.querySelectorAll('button')).find(el => el.textContent === 'Assign')!
+    control.focus()
+    render(7)
+    expect(container.textContent).toContain('Needs my input')
+    expect(document.activeElement).toBe(control)
+    render(9)
+    expect(document.activeElement).toBe(control)
+  })
+
   it('retains choices and notes through collapse and submits them once to the owning thread', async () => {
     const question: IssueQuestion = {
       coordination: true, id: 'q', root_comment_id: 'root', question: 'What to test?',
