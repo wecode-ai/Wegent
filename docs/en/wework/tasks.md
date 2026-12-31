@@ -153,6 +153,15 @@ The same capability applies to finding conversations, restoring archived items a
 
 The interface height follows its content, and saved interaction state is restored when you reopen the conversation. You can scroll the conversation with the pointer over a card. Scrollable controls consume wheel movement first, then pass remaining movement to the conversation at their boundary. Use **Expand** for more space and return to the message afterwards. This capability requires personal control access in a Codex conversation and does not grant extra authority to delegated executions.
 
+<a id="inline-web-preview"></a>
+
+### View a web page in a conversation
+
+In a desktop task conversation, two buttons appear at the top right when a local HTML preview in an AI reply loads.
+
+- Choose **Expand preview** and use **−** and **+** to adjust the zoom. Select the percentage to reset to 100%. Choose **Collapse preview** or press Esc to return to the message with your input intact.
+- Select the globe icon, **Open in the browser on the right**, to open the original HTML file in a new tab in the task’s built-in browser. This also works from the expanded view and closes it. The tab loads independently, so temporary input stays in the conversation and styles that depend on the conversation theme may look different.
+
 <a id="connection-event-waits"></a>
 
 To resume this conversation later, ask “Check this task again in 5 minutes.” The built-in timer connector (`wework/timer`) starts when the subscription is armed. It accepts fractional minutes and rounds up to whole seconds. The original conversation receives one `timer.elapsed` event when the delay elapses. Delivery requires the executor to be running. If a question is pending, work resumes after you answer.
