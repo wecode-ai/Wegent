@@ -12,8 +12,8 @@ mod llm_proxy_deadlines;
 mod llm_proxy_timeouts;
 #[path = "support/responses_marketplace.rs"]
 mod marketplace;
-#[path = "support/model_runtime_deadlines.rs"]
-mod model_runtime_deadlines;
+#[path = "support/model_runtime.rs"]
+mod model_runtime;
 #[path = "support/pipeline_receipts.rs"]
 mod pipeline_receipts;
 #[path = "support/streaming_block_index_http.rs"]

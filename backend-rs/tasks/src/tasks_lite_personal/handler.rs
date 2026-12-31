@@ -18,8 +18,7 @@
 //! 3. `build_lite_task_list` —
 //!    `list_api_workspaces_by_refs` (one `(user, namespace, name) IN` probe
 //!    through the configured workspace repository), `_batch_query_teams` (one
-//!    `kinds` `(name, namespace, user_id) IN` probe), and
-//!    `userReader.get_by_id` direct SQL lookup;
+//!    `kinds` `(name, namespace, user_id) IN` probe), and device display names;
 //! 4. the cursor response `{"items", "next_cursor", "has_more"}` with the
 //!    cursor retaining the last returned task's `(created_at, id)` payload.
 //!    Only its ID determines pagination. The store limits history to the
@@ -395,10 +394,6 @@ async fn build_lite_task_list(
     let workspace_data =
         batch_query_workspaces(&*state.task_store, i64::from(user_id), &workspace_refs).await?;
     let team_data = batch_query_teams(&state.mysql, &team_refs, i64::from(user_id)).await?;
-    // `userReader.get_by_id` result only feeds `user_name`, which the lite
-    // projection does not return; the registered reader (public direct SQL,
-    // or a deployment's cached reader) keeps the source dependency topology.
-    let _ = state.user_reader.get_by_id(i64::from(user_id)).await;
     let device_data = device_display_names(&state.mysql, i64::from(user_id), &device_ids)
         .await
         .unwrap_or_default();

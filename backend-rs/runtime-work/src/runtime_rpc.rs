@@ -76,8 +76,8 @@ const COMPRESSION_THRESHOLD_BYTES: usize = 512 * 1024;
 /// `RUNTIME_RPC_MAX_ENCODED_BYTES`.
 const MAX_ENCODED_BYTES: usize = 980_000;
 /// `RUNTIME_MODEL_CONFIG_METHODS`' task-create member.
-const CREATE_FROM_INTENT: &str = "runtime.tasks.create_from_intent";
-const RUNTIME_TASK_CREATE_METHOD: &str = "runtime.tasks.create";
+pub(crate) const CREATE_FROM_INTENT: &str = "runtime.tasks.create_from_intent";
+pub(crate) const RUNTIME_TASK_CREATE_METHOD: &str = "runtime.tasks.create";
 /// `__runtimeRpcEncoding`'s browser-visible proxy path.
 const MODEL_GATEWAY_PATH: &str = "/api/runtime-work/llm-responses-proxy";
 

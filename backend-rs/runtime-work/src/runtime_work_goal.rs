@@ -94,15 +94,6 @@ fn cancel_reports_failure_and_preserves_original_task() {
 
 pub(crate) const GOAL_GET: &str = "runtime.tasks.goal.get";
 
-// Keep HTTP correlation local to this read, outside the device protocol.
-tokio::task_local! {
-    static GOAL_WAIT: Cell<Option<(Duration, Duration)>>;
-}
-
-pub(crate) fn record_goal_wait(publish: Duration, callback: Duration) {
-    let _ = GOAL_WAIT.try_with(|wait| wait.set(Some((publish, callback))));
-}
-
 #[brz_http_server::post("/api/runtime-work/goal/get")]
 async fn get_goal(
     #[inject(state)] state: &RuntimeWorkState,
@@ -112,7 +103,7 @@ async fn get_goal(
 ) -> Result<GoalResponse, FastApiError> {
     let request: GoalRequest = decode_request(body)?;
     let address = request.address.normalize()?;
-    let result = GOAL_WAIT
+    let result = crate::runtime_work::RPC_WAIT
         .scope(
             Cell::new(None),
             call_task_control(
@@ -278,7 +269,10 @@ async fn call_task_control(
     if let (Some(start), Some(owned), Some(mapped)) = (started, owned, mapped) {
         let finished = Instant::now();
         if finished - start >= Duration::from_secs(3) || result.is_err() {
-            let wait = GOAL_WAIT.try_with(Cell::get).ok().flatten();
+            let wait = crate::runtime_work::RPC_WAIT
+                .try_with(Cell::take)
+                .ok()
+                .flatten();
             let code = match &result {
                 Ok(_) => "ok",
                 Err(CallFailure::Rpc(error)) => error.code.as_str(),
@@ -290,8 +284,8 @@ async fn call_task_control(
                 ownership_ms = (owned - start).as_millis() as u64,
                 mapping_ms = (mapped - owned).as_millis() as u64,
                 rpc_ms = (finished - mapped).as_millis() as u64,
-                publish_ms = wait.map(|(p, _)| p.as_millis() as u64),
-                callback_wait_ms = wait.map(|(_, c)| c.as_millis() as u64),
+                publish_ms = wait.as_ref().map(|w| w.publish.as_millis() as u64),
+                callback_wait_ms = wait.as_ref().map(|w| w.callback.as_millis() as u64),
                 "slow or failed runtime goal read"
             );
         }

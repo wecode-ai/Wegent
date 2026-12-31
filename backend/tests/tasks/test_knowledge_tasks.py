@@ -5,7 +5,7 @@
 """Tests for knowledge Celery tasks."""
 
 from contextlib import ExitStack, contextmanager, nullcontext
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from celery.exceptions import Retry
@@ -13,10 +13,32 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.models.knowledge import DocumentIndexStatus, KnowledgeDocument
+from app.schemas.background_task import BackgroundTaskResult
 from app.tasks.knowledge_tasks import (
     _build_stale_processing_error,
+    generate_document_summary_task,
     index_document_task,
 )
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        BackgroundTaskResult(False, 0, 0, "", error="Summary execution failed"),
+        BackgroundTaskResult(True, 1, 2, "invalid JSON"),
+    ],
+)
+def test_document_summary_failure_is_terminal(result: BackgroundTaskResult) -> None:
+    with (
+        patch.object(settings, "SUMMARY_ENABLED", True),
+        patch("app.tasks.knowledge_tasks.SessionLocal"),
+        patch("app.services.knowledge.get_summary_service") as service,
+        patch.object(generate_document_summary_task, "retry") as retry,
+    ):
+        service.return_value.trigger_document_summary = AsyncMock(return_value=result)
+        with pytest.raises(RuntimeError, match="Summary generation failed"):
+            generate_document_summary_task.run(4, 3, "tester")
+        retry.assert_not_called()
 
 
 @contextmanager

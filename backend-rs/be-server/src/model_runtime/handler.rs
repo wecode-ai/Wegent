@@ -5,8 +5,8 @@
 //! `POST /api/model-runtime/responses`
 //! (`app/api/endpoints/adapter/model_runtime.create_stateless_response`).
 //!
-//! Account and model reads share a transaction. Roll it back before calling
-//! chat-shell so its response never consumes the database deadline.
+//! Resolve the account and optional Model CRD in one transaction. Roll it
+//! back before waiting for Chat Shell or writing any response bytes.
 
 use crate::permissions::EntityResolvers;
 use crate::permissions::ResourceLookup;
@@ -30,7 +30,7 @@ use crate::http_compat::FastApiError;
 use crate::transaction_outcome::{self, Completion as TransactionCompletion};
 
 use super::chat_shell::{self, Completion};
-use super::request::{self, CreateRequest, ModelReference};
+use super::request::{self, ModelReference};
 
 /// Only account credentials can select a model here. Scoped grants require
 /// the proxy's binding checks and must be rejected before reading the body.
@@ -89,12 +89,10 @@ async fn create_stateless_response(
         body,
     )
     .await;
-    source_cors(
-        result.unwrap_or_else(|error| {
-            error.into_owned_http_error(&EphemeralBytesArena::new(1024), Into::into)
-        }),
-        origin,
-    )
+    let response = result.unwrap_or_else(|error| {
+        error.into_owned_http_error(&EphemeralBytesArena::new(1024), Into::into)
+    });
+    source_cors(response, origin)
 }
 
 async fn run(
@@ -102,12 +100,13 @@ async fn run(
     account: StatelessAccount,
     body: Value,
 ) -> Result<Response, FastApiError> {
+    let context = brz_http_server::Context::current();
     let request = transaction_outcome::run(
-        lookup.mysql,
-        async |transaction| {
+        &lookup.mysql.with_ctx(&context),
+        async move |transaction| {
             let (user, _, _) = runtime_model_user_in_transaction(transaction, account.0).await?;
             let mut request = request::parse(body)?;
-            if let Some(reference) = &request.model_ref {
+            if let Some(reference) = request.model_ref.take() {
                 let (model, config) = resolve_model(transaction, &lookup, &user, reference).await?;
                 request.model = model;
                 request.model_config = Some(config);
@@ -117,10 +116,7 @@ async fn run(
         FastApiError::unhandled,
     )
     .await?;
-    complete(&request).await
-}
 
-async fn complete(request: &CreateRequest) -> Result<Response, FastApiError> {
     let completion = Completion {
         model: &request.model,
         input: &request.input,
@@ -131,22 +127,24 @@ async fn complete(request: &CreateRequest) -> Result<Response, FastApiError> {
     };
     if request.stream {
         let upstream = chat_shell::send(&completion, true).await?;
-        let body = chat_shell::reemit(upstream);
-        return Ok(Response::stream(StatusCode::OK, ResponseStream::new(body))
-            .content_type(wegent_responses_streaming::streaming::SSE_CONTENT_TYPE));
+        Ok(Response::stream(
+            StatusCode::OK,
+            ResponseStream::new(chat_shell::reemit(upstream)),
+        )
+        .content_type(wegent_responses_streaming::streaming::SSE_CONTENT_TYPE))
+    } else {
+        let output_text = chat_shell::complete_text(&completion).await?;
+        let created_at = pydantic_utc_datetime(Utc::now());
+        let bytes = render_result(&output_text, &request.model, &created_at)?;
+        Ok(Response::owned_bytes(StatusCode::OK, bytes).content_type("application/json"))
     }
-    let output_text = chat_shell::complete_text(&completion).await?;
-    let created_at = pydantic_utc_datetime(Utc::now());
-    let bytes = render_result(&output_text, &request.model, &created_at)?;
-    Ok(Response::owned_bytes(StatusCode::OK, bytes).content_type("application/json"))
 }
 
-/// `resolve_llm_proxy_model_config` when `model_ref` is present.
 async fn resolve_model(
     transaction: &mut brz_mysql::MysqlTransactionService,
     lookup: &ResourceLookup<'_>,
     user: &crate::auth::UserRow,
-    reference: &ModelReference,
+    reference: ModelReference,
 ) -> Result<(String, Value), FastApiError> {
     let ModelReference {
         name,
@@ -158,10 +156,10 @@ async fn resolve_model(
         transaction,
         lookup,
         user,
-        name,
-        model_type,
-        namespace,
-        *resource_user_id,
+        &name,
+        &model_type,
+        &namespace,
+        resource_user_id,
     )
     .await?;
     let config = crate::llm_proxy::model_config::processed_model_config(
