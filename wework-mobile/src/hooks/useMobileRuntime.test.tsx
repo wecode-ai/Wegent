@@ -2539,6 +2539,52 @@ describe('creating a conversation on the only computer', () => {
     expect(state.refreshing).toBe(false)
   })
 
+  it.each([true, false])(
+    'keeps the latest task status across idle list and history (status first=%s)',
+    async statusFirst => {
+      const work = workFor('app-record-11')
+      work.chats[0]!.tasks[0]!.running = true
+      mocks.listWork.mockResolvedValue(work)
+      await mount()
+      const item = state.conversations[0]!
+      const transcript = deferred<{ taskId: string; running: boolean; messages: [] }>()
+      const pending = deferred<RuntimeWorkListResponse>()
+      mocks.transcript.mockReturnValueOnce(transcript.promise)
+      mocks.listWork.mockReturnValueOnce(pending.promise)
+      const status = deferred<{ taskId: string; running: boolean }>()
+      mocks.collaborationTask.mockReturnValueOnce(status.promise)
+      let open!: Promise<void>
+      let refresh!: Promise<unknown>
+      await act(() => {
+        open = state.openConversation(item)
+      })
+      await act(() => {
+        refresh = state.refreshWork(item.address.deviceId)
+      })
+      await act(async () => {
+        mocks.lifecycleSubscribe.mock.lastCall![0](item.address, {
+          name: 'runtime.work.changed',
+          payload: {},
+        })
+      })
+      const confirm = () => act(async () => status.resolve({ taskId: 'task', running: true }))
+      if (statusFirst) await confirm()
+      const idle = workFor(item.address.deviceId)
+      idle.chats[0]!.tasks[0]!.running = false
+      await act(async () => {
+        pending.resolve(idle)
+        await refresh
+      })
+      if (statusFirst) expect(state.running).toBe(true)
+      await act(async () => {
+        transcript.resolve({ taskId: 'task', running: false, messages: [] })
+        await open
+      })
+      if (!statusFirst) await confirm()
+      expect(state.running).toBe(true)
+    }
+  )
+
   it('shares one causal observation when reads overlap a newer running event', async () => {
     mocks.listWork.mockResolvedValue(workFor('app-record-11'))
     const transcript = deferred<{ taskId: string; running: boolean; messages: [] }>()

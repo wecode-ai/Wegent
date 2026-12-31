@@ -114,13 +114,27 @@ export function useMobileRuntime(
   const lifecycle = useMemo(() => new RuntimeTaskLifecycleProjection(), [api])
   const [work, setWork] = useState(EMPTY_WORK)
   const workRef = useRef<RuntimeWorkListResponse>(EMPTY_WORK)
-  const [taskRunningByKey, setTaskRunningByKey] = useState<ReadonlyMap<string, boolean>>(
-    () => new Map()
+  const readRunning = useCallback(
+    () => ({
+      lifecycle,
+      version: lifecycle.runningVersionFor(),
+      byKey: lifecycle.snapshot(),
+    }),
+    [lifecycle]
   )
+  const [published, setPublished] = useState(readRunning)
+  const running = published.lifecycle === lifecycle ? published : readRunning()
+  const taskRunningByKey = running.byKey
   const [devices, setDevices] = useState<DeviceInfo[]>([])
   const [currentAddress, setCurrentAddress] = useState<RuntimeTaskAddress | null>(null)
   const [currentTitle, setCurrentTitle] = useState('新会话')
-  const { tasks, items, issueTasks, runningKeys } = indexConversations(work)
+  const {
+    tasks,
+    items,
+    issueTasks,
+    runningKeys,
+    deviceId: inventoryDeviceId,
+  } = indexConversations(work)
   const [workspaceSource, setWorkspaceSelection] = useState<WorkspaceSelection | null>(null)
   const verifiedSnapshots = useRef(new Map<string, number>())
   const [waitingFor, setWaitingFor] = useState<number>()
@@ -185,17 +199,18 @@ export function useMobileRuntime(
   const permissionPreference = useRuntimePermissionPreference(permissionScope)
   const pendingSignals = useMemo(() => createPendingSignals(lifecycle), [cache, lifecycle])
   // A disconnect can temporarily switch from the preferred device to local work.
-  const projectList = useMemo(() => {
-    const lists = new WeakMap<ConversationItem[], ConversationItem[]>()
-    return (rows: ConversationItem[]) => {
-      const cached = lists.get(rows)
-      if (cached) return cached
-      const projected = projectConversationStatus(rows, taskRunningByKey)
-      lists.set(rows, projected)
-      return projected
-    }
-  }, [taskRunningByKey])
-  const conversations = projectList(items)
+  const projectedLists = useMemo(
+    () => new WeakMap<ConversationItem[], { version: number; rows: ConversationItem[] }>(),
+    [lifecycle]
+  )
+  const conversations = useMemo(() => {
+    const version = lifecycle.runningVersionFor(inventoryDeviceId)
+    const cached = projectedLists.get(items)
+    if (cached && cached.version >= version && cached.version <= running.version) return cached.rows
+    const rows = projectConversationStatus(items, taskRunningByKey)
+    if (running.version >= version) projectedLists.set(items, { version: running.version, rows })
+    return rows
+  }, [projectedLists, lifecycle, inventoryDeviceId, items, taskRunningByKey, running.version])
   const currentEntry = currentAddress ? tasks.get(runtimeTaskKey(currentAddress)) : undefined
   const currentTask = currentEntry?.task
   const deviceModels = useMobileModels(
@@ -301,8 +316,8 @@ export function useMobileRuntime(
     : false
 
   const publishTaskLifecycle = useCallback(() => {
-    setTaskRunningByKey(lifecycle.snapshot())
-  }, [lifecycle])
+    setPublished(readRunning())
+  }, [readRunning])
 
   const clearStoppingTask = useCallback((address: RuntimeTaskAddress) => {
     const key = runtimeTaskKey(address)
@@ -339,10 +354,7 @@ export function useMobileRuntime(
           publishTaskLifecycle()
           if (becameIdle) retryCatalog(address)
         }
-        if (
-          transcript.running === false &&
-          lifecycle.snapshot().get(runtimeTaskKey(address)) === false
-        )
+        if (transcript.running === false && lifecycle.runningOverride(observation.key) === false)
           clearStoppingTask(address)
         const current = currentAddressRef.current
         if (transcript.title && current && runtimeTranscriptKey(current) === key)
@@ -737,9 +749,7 @@ export function useMobileRuntime(
     reloadAllWork,
   })
 
-  useEffect(() => {
-    setTaskRunningByKey(lifecycle.snapshot())
-  }, [lifecycle])
+  useEffect(publishTaskLifecycle, [publishTaskLifecycle])
 
   const { followUp, onIdle, revoke } = useMobileFollowUp({
     confirmIdle,
@@ -781,6 +791,7 @@ export function useMobileRuntime(
   )
 
   const recovery = useTaskStatusRecovery({
+    inventoryDeviceId,
     runningKeys,
     lastActivity,
     watching:

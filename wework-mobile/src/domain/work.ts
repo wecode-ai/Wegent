@@ -61,6 +61,7 @@ export interface IndexedConversation {
 const conversationIndexes = new WeakMap<
   RuntimeWorkListResponse,
   {
+    deviceId?: string
     runningKeys: ReadonlySet<string>
     tasks: ReadonlyMap<string, IndexedConversation>
     issueTasks: ReadonlyMap<string, RuntimeTaskSummary>
@@ -74,10 +75,13 @@ export function indexConversations(work: RuntimeWorkListResponse) {
   const tasks = new Map<string, IndexedConversation>()
   const issueTasks = new Map<string, RuntimeTaskSummary>()
   const runningKeys = new Set<string>()
-  const items = collectConversations(work, tasks, issueTasks, (key, task) => {
+  let deviceId: string | null | undefined
+  const items = collectConversations(work, tasks, issueTasks, (key, task, device) => {
+    if (deviceId === undefined) deviceId = device
+    else if (deviceId !== device) deviceId = null
     if (task.running === true) runningKeys.add(key)
   })
-  const index = { tasks, issueTasks, items, runningKeys }
+  const index = { tasks, issueTasks, items, runningKeys, deviceId: deviceId ?? undefined }
   conversationIndexes.set(work, index)
   return index
 }
@@ -243,7 +247,7 @@ function collectConversations(
   work: RuntimeWorkListResponse,
   taskIndex?: Map<string, IndexedConversation>,
   issueTasks?: Map<string, RuntimeTaskSummary>,
-  onIndex?: (key: string, task: RuntimeTaskSummary) => void
+  onIndex?: (key: string, task: RuntimeTaskSummary, deviceId: string) => void
 ): ConversationItem[] {
   const items: ConversationItem[] = []
   for (const project of work.projects) {
@@ -401,7 +405,7 @@ export function workspaceConversations(
   project: RuntimeProjectRef | null,
   taskIndex?: Map<string, IndexedConversation>,
   issueTasks?: Map<string, RuntimeTaskSummary>,
-  onIndex?: (key: string, task: RuntimeTaskSummary) => void
+  onIndex?: (key: string, task: RuntimeTaskSummary, deviceId: string) => void
 ): ConversationItem[] {
   const selection = { workspace, project: project ?? undefined }
   const binding = conversationWorkspace(workspace, project)
@@ -424,7 +428,7 @@ export function workspaceConversations(
       const key = runtimeTaskKey(address)
       if (!taskIndex.has(key)) {
         taskIndex.set(key, { task, item, selection })
-        onIndex?.(key, task)
+        onIndex?.(key, task, workspace.deviceId)
         const origin = task.runtimeHandle?.origin
         if (origin && typeof origin === 'object' && 'loopItemId' in origin)
           issueTasks?.set(key, task)
