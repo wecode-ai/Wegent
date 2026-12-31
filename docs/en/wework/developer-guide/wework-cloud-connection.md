@@ -56,7 +56,7 @@ Plugin account authentication processes disable Python bytecode writes so import
 
 ## Interaction Entry
 
-In the full desktop workspace, the bottom status bar shows separate alerts only when cloud or local services need attention. Being signed out does not trigger an alert. The workspace fetches [model quota](../settings.md#account-menu-quota-details) automatically once ready. If you’re signed in to the cloud, the summary just to the left of the bell includes your cloud balance. Click the summary or icon to see details and refresh.
+In the full desktop workspace, the bottom status bar shows separate alerts only when cloud or local services need attention. Being signed out does not trigger an alert. The workspace fetches [model quota](../settings.md#account-menu-quota-details) automatically once ready. If you’re signed in to the cloud, the quota summary on the right includes your cloud balance. Click the summary or icon to see details and refresh.
 
 - The workspace entry shows cloud connection status. It says "Connect cloud" while disconnected and "Cloud connection expired" after login expiry; clicking it allows the user to reconnect or select "Disconnect" to clear a failed or expired state and return to the disconnected state.
 - The gear on the left of the status bar opens Settings directly. To open "Account and settings", click your username or email when signed in, the arrow beside "Sign in to Wegent" when signed out, or the profile icon with a local-only account.

@@ -32,7 +32,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 输入区     | 对话区下方       | 输入任务、添加附件、选择模型与权限、选择插件或 Skill                    |
 | 右侧工作区 | 任务和助理的右侧，可收起 | 文件、审核、内置浏览器等。[切换或关闭面板标签](./workbench.md#panel-tabs) |
 | 底部面板   | 对话下方，可收起 | 终端等辅助会话。[关闭终端标签](./workbench.md#panel-tabs) |
-| 状态栏 | 桌面版完整工作台的窗口底部 | 左侧可登录、打开[插件中心](./plugins-and-skills.md)、[我的设备](./devices.md)和[账户与设置](./workbench.md#workspace-status-bar)。单击齿轮直接打开[设置](./settings.md)，有可用更新时还显示更新按钮。右侧依次为[模型额度](./settings.md#account-menu-quota-details)、[通知](./workbench.md#notification-controls)和[反馈问题](./troubleshooting.md#getting-help)。 |
+| 状态栏 | 桌面版完整工作台的窗口底部 | 左侧可登录、打开[插件中心](./plugins-and-skills.md)、[我的设备](./devices.md)和[账户与设置](./workbench.md#workspace-status-bar)。单击齿轮直接打开[设置](./settings.md)，有可用更新时还显示更新按钮。右侧依次为[模型额度](./settings.md#account-menu-quota-details)、[离开模式](./workbench.md#away-mode)、[通知](./workbench.md#notification-controls)和[反馈问题](./troubleshooting.md#getting-help)。 |
 | 设置导航   | 打开设置后的左边 | 按个人、集成、编码、已归档分组选择设置页                                |
 
 在 macOS 上，默认用 `Command+B` 切换左侧栏，`Option+Command+B` 切换右侧工作区，`Command+J` 切换底部面板。其他系统及修改过的切换快捷键以 **设置 → 快捷键** 为准。要[逐层关闭标签、返回新建对话或关闭窗口](./workbench.md#workspace-top-tabs)，macOS 用 `Command+W`，Windows 用 `Ctrl+W`。
@@ -218,7 +218,8 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 使用机器人账号或其他云端身份 | 账户与设置 → 切换身份 | 可切换到自己拥有或维护的机器人账号。所有者和管理员可点 **管理** 转让账号或增删维护者。见[切换身份](./settings.md#cloud-impersonation)。 |
 | 我的设备 | 底部状态栏左侧 → 插件旁的云朵。只有本机时，选账户与设置 → 我的设备 | [查看设备状态或添加设备](./devices.md)。云朵旁的数字是其他在线设备数。 |
 | 查看版本 / 检查更新             | 账户与设置 → 关于 / 检查更新                                                           | 检查更新与关于是不同操作，见[设置与数据](./settings.md)                                                                                                                                                                                                         |
-| 查看剩余额度 | 底部状态栏右侧 → 铃铛左边的模型额度 | 点击摘要或图标[查看各周期的详情和重置时间](./settings.md#account-menu-quota-details)，或手动刷新。 |
+| 查看剩余额度 | 底部状态栏右侧 → 咖啡杯左边的模型额度 | 点击摘要或图标[查看各周期的详情和重置时间](./settings.md#account-menu-quota-details)，或手动刷新。 |
+| 离开模式 | 完整桌面工作台 → 底部状态栏右侧 → 铃铛左边的咖啡杯 | [防止本机空闲休眠，暂停 AI 提问](./workbench.md#away-mode)。 |
 | 按顺序发送消息 | 个人任务输入区 → 快捷短语 → 按顺序发送… | 编辑并确认一组消息，可用模式取决于会话工具。见[按顺序发送消息](./tasks.md#sequential-messages)。 |
 | 诊断窗口意外获得焦点 | 按 Cmd+Option+Shift+P / Ctrl+Alt+Shift+P → 开启窗口激活日志 | 隐藏的 Developer Commands 菜单；仅桌面客户端。默认关闭，按安装持久化；记录是哪条代码路径呈现了窗口。见[窗口激活日志](./developer-guide/wework-performance-diagnostics.md#window-activation-logs)。 |
 

@@ -17,6 +17,41 @@ use super::diagnostics::raw_log_preview;
 /// Receives user or MCP interaction answers destined for Codex requests.
 pub type CodexRequestUserInputReceiver = mpsc::Receiver<Value>;
 
+/// A response already in flight when the user leaves can still contain a
+/// question. Skip it before either notification stream sees a pending request.
+pub(super) fn suppress_user_question(message: &mut Value) -> Option<Value> {
+    match message["method"].as_str()? {
+        "item/started" | "item/completed" => {
+            if message["params"]["item"]["type"] == "agentMessage" {
+                message["params"]["item"]
+                    .as_object_mut()?
+                    .remove("questions");
+            }
+            None
+        }
+        "item/tool/requestUserInput" => {
+            let request_id = super::json_rpc_request_id(message)?;
+            let mut answers = serde_json::Map::new();
+            for question in message["params"]["questions"].as_array()? {
+                let id = question["id"].as_str()?;
+                if id.starts_with(super::MCP_TOOL_CALL_APPROVAL_QUESTION_ID_PREFIX)
+                    || matches!(
+                        id,
+                        super::CODEX_APPROVAL_QUESTION_ID
+                            | super::MCP_ELICITATION_APPROVAL_QUESTION_ID
+                            | "implement"
+                    )
+                {
+                    return None;
+                }
+                answers.insert(id.to_owned(), serde_json::json!({"answers":[]}));
+            }
+            Some(serde_json::json!({"id":request_id,"result":{"answers":answers}}))
+        }
+        _ => None,
+    }
+}
+
 #[derive(Default)]
 pub(super) struct InteractionAnswerRouterState {
     pending: HashMap<String, oneshot::Sender<Result<Value, String>>>,
@@ -128,6 +163,37 @@ pub(super) fn interaction_value_key(value: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn away_mode_skips_business_questions_without_deciding_approvals() {
+        use serde_json::json;
+
+        let mut message = json!({"id":7, "method":"item/tool/requestUserInput",
+            "params":{"questions":[{"id":"scope"}]}});
+        assert_eq!(
+            suppress_user_question(&mut message),
+            Some(json!({
+                "id":7, "result":{"answers":{"scope":{"answers":[]}}}
+            }))
+        );
+        for id in [
+            "__mcp_approval",
+            "__codex_approval",
+            "mcp_tool_call_approval_12",
+            "implement",
+        ] {
+            message["params"]["questions"][0]["id"] = json!(id);
+            assert!(suppress_user_question(&mut message).is_none());
+        }
+        let mut notification = json!({"method":"item/completed", "params":{"item":{
+            "type":"agentMessage", "text":"Progress", "questions":[{"title":"Which scope?"}]
+        }}});
+        assert!(suppress_user_question(&mut notification).is_none());
+        assert_eq!(
+            notification["params"]["item"],
+            json!({"type":"agentMessage","text":"Progress"})
+        );
+    }
 
     #[tokio::test]
     async fn duplicate_receive_is_ignored_and_preserves_original_waiter() {

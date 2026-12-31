@@ -421,16 +421,22 @@ flowchart TD
 
 ## Notification inbox and unread count
 
-完整桌面工作台的状态栏固定在窗口底部。云端或本机服务需要关注时才显示提示。中间留空，右侧依次显示模型额度、铃铛与反馈问题。工作台就绪后自动显示各模型或共享额度组的剩余百分比和云端余额。短条表示该组各周期中最低的剩余百分比。空间不足时先隐藏短条，仍放不下时保留额度图标。点击可查看所有额度和重置时间，也可手动刷新。
+完整桌面工作台的状态栏固定在窗口底部。云端或本机服务需要关注时才显示提示。中间留空，右侧依次显示模型额度、离开模式、铃铛与反馈问题。工作台就绪后自动显示各模型或共享额度组的剩余百分比和云端余额。短条表示该组各周期中最低的剩余百分比。空间不足时先隐藏短条，仍放不下时保留额度图标。点击可查看所有额度和重置时间，也可手动刷新。
+咖啡杯上的勾选标记表示离开模式已开启。本机所有窗口共享此状态，最小化到托盘时保持，退出应用时关闭。开启期间独立阻止空闲休眠，本机后续模型请求暂停向用户提问，保留已有问题和原有审批要求。
 切换页面时保留同一组入口，通知面板在铃铛上方打开。精简会话窗口进入完整版后才显示状态栏。
 
 The full desktop workspace shows cloud and local service warnings when action is
-needed. Keep the middle clear. Model quota, the bell and feedback stay on the
+needed. Keep the middle clear. Model quota, Away mode, the bell and feedback stay on the
 right across pages. Once ready, the workspace shows the cloud balance and
 remaining percentages by model or shared group. Each bar shows the lowest
 remaining percentage across the group's periods. Hide bars first as space
 narrows, then show only a quota icon. Open it for the full list, reset
 times and manual refresh.
+A checkmark on the coffee cup indicates Away mode. All windows on this computer
+share the mode. It stays on in the tray and turns off when the app quits.
+While active, it prevents idle system sleep independently of task activity and
+suppresses user questions on subsequent local model requests. Preserve pending
+questions and all approval requirements.
 The inbox opens above the bell. A focused conversation gains the status bar
 when expanded to the full workspace.
 

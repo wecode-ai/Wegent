@@ -30,6 +30,8 @@ export const HOST_CAPABILITIES = [
   'attachment.append',
   'attachment.begin',
   'attachment.finish',
+  'awayMode.get',
+  'awayMode.set',
   'browser.profile',
   'browser.searchDownloads',
   'browser.takeDraftImage',

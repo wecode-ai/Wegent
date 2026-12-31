@@ -28,6 +28,7 @@ use crate::{
 pub struct ClaudeLaunchContext<'a> {
     pub task_identity_environment: BTreeMap<String, String>,
     pub additional_instructions: Option<&'a str>,
+    pub away_instructions: Option<&'a str>,
     pub artifact_instructions: &'a str,
     pub control_instructions: Option<&'a str>,
 }
@@ -98,7 +99,11 @@ pub fn build_claude_command(
         .arg("--verbose")
         .arg("--include-partial-messages")
         .arg("--disallowedTools")
-        .arg("EnterWorktree")
+        .arg(if launch.away_instructions.is_some() {
+            "EnterWorktree,AskUserQuestion"
+        } else {
+            "EnterWorktree"
+        })
         .arg("--permission-mode")
         .arg(if approval {
             "default"
@@ -290,6 +295,7 @@ pub fn execution_system_prompt(
             Some(launch.artifact_instructions),
             launch.control_instructions,
             Some(wegent_mcp_runtime::mcp_environment::AVAILABILITY_INSTRUCTIONS),
+            launch.away_instructions,
         ]
         .into_iter()
         .flatten()
@@ -308,6 +314,7 @@ mod instruction_tests {
             let launch = ClaudeLaunchContext {
                 task_identity_environment: BTreeMap::new(),
                 additional_instructions,
+                away_instructions: None,
                 artifact_instructions: "Artifact routing",
                 control_instructions: Some("Personal control routing"),
             };
@@ -358,6 +365,7 @@ mod instruction_tests {
         let launch = ClaudeLaunchContext {
             task_identity_environment: BTreeMap::new(),
             additional_instructions: None,
+            away_instructions: None,
             artifact_instructions: "Artifact routing",
             control_instructions: None,
         };
