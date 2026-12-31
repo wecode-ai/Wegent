@@ -74,6 +74,7 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
   let retryScheduled = false
   let needsConnectorResync = false
   let needsRuntimeConfigResync = false
+  let writingRuntimeConfig = false
   let refreshingPluginAuthorization = false
   const isCurrentConnectionAttempt = () => !cancelled
 
@@ -131,10 +132,10 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
   }
 
   const resyncRuntimeConfig = async () => {
-    if (!needsRuntimeConfigResync || !isCurrentConnectionAttempt()) return
-    // Claim this restart before yielding. A concurrent renewal cannot repeat
-    // the write, and a later restart can request another one.
+    if (!needsRuntimeConfigResync || writingRuntimeConfig || !isCurrentConnectionAttempt()) return
+    // A new restart can request another sync while the current write is pending.
     needsRuntimeConfigResync = false
+    writingRuntimeConfig = true
     try {
       await reconfigureLocalExecutor()
     } catch (error) {
@@ -145,6 +146,8 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
           error
         )
       }
+    } finally {
+      writingRuntimeConfig = false
     }
   }
 
@@ -168,7 +171,11 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
     if (!status) return CONNECTION_STATUS_RETRY_INTERVAL_MS
     if (status.explicitly_disconnected) return CONNECTION_STATUS_POLL_INTERVAL_MS
     if (status.configured === true) await resyncRuntimeConfig()
-    return !status.connected || status.configured === false || needsRuntimeConfigResync
+    // A concurrent renewal may still fail after this status read completes.
+    return !status.connected ||
+      status.configured === false ||
+      needsRuntimeConfigResync ||
+      writingRuntimeConfig
       ? CONNECTION_STATUS_RETRY_INTERVAL_MS
       : CONNECTION_STATUS_POLL_INTERVAL_MS
   })

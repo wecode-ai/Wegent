@@ -345,6 +345,36 @@ describe('localExecutorCloudService restart recovery', () => {
     }
   })
 
+  test('retries a failed restart write promptly when renewal overlaps the status read', async () => {
+    const status = Promise.withResolvers<{ configured: boolean; connected: boolean }>()
+    const writing = Promise.withResolvers<never>()
+    mocks.applyLocalExecutorCloudConnection.mockResolvedValueOnce({
+      connected: true,
+      runtimeAuthTokenExpiresIn: 5,
+    })
+    mocks.reconfigureLocalExecutor.mockReturnValueOnce(writing.promise)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const service = createLocalExecutorCloudService()
+    try {
+      service.observe(CONNECTED_INPUT)
+      await vi.advanceTimersByTimeAsync(3_900)
+      mocks.refreshLocalExecutorCloudConnectionStatus.mockReturnValueOnce(status.promise)
+      service.handleExecutorRestarted()
+      await vi.advanceTimersByTimeAsync(100)
+      status.resolve({ configured: true, connected: true })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(mocks.reconfigureLocalExecutor).toHaveBeenCalledOnce()
+      writing.reject(new Error('transient configuration failure'))
+      await vi.advanceTimersByTimeAsync(4_999)
+      expect(mocks.reconfigureLocalExecutor).toHaveBeenCalledOnce()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(mocks.reconfigureLocalExecutor).toHaveBeenCalledTimes(2)
+    } finally {
+      service.dispose()
+      warn.mockRestore()
+    }
+  })
+
   test('keeps disconnect notifications and status polling live during credential renewal', async () => {
     const renewal = Promise.withResolvers<{ connected: boolean }>()
     mocks.applyLocalExecutorCloudConnection
