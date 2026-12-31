@@ -1,6 +1,27 @@
 import type { IssueHumanRequest } from '@wegent/collaboration'
-import type { HttpClient } from './http'
+import { ApiError, type HttpClient } from './http'
 import type { LocalParticipationIdentity } from '@/features/workbench/workbenchServices'
+
+/** A hidden or missing Issue may become readable again. Only defer background reads. */
+export function issueHumanRequestRetryAt(store: 'backend' | 'local', error: unknown) {
+  return store === 'backend' && error instanceof ApiError && error.status === 404
+    ? Date.now() + 5 * 60_000
+    : 0
+}
+
+export function createIssueHumanRequestPolling(store: 'backend' | 'local') {
+  let retryAt = 0
+  return {
+    refreshIntervalMs: 5000,
+    refreshEnabled: () => Date.now() >= retryAt,
+    failure(error: unknown) {
+      retryAt = issueHumanRequestRetryAt(store, error)
+    },
+    success() {
+      retryAt = 0
+    },
+  }
+}
 
 export interface IssueHumanRequestList {
   items: IssueHumanRequest[]
