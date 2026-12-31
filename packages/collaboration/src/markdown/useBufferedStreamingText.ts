@@ -15,12 +15,14 @@ export function splitStreamingProse(prose: StreamingProseSource) {
   let previous: string | undefined
   let textStart = 0
   let text: string | undefined
-  function read() {
-    const current = prose.getSnapshot()
+  let paint: ((text: string) => void) | undefined
+  function read(current = prose.getSnapshot()) {
     if (current !== previous) {
       const validated = text !== undefined ? previous : base
-      text = undefined
+      // A rollback to the attached snapshot does not invalidate React.
+      text = current && current === base ? current.slice(textStart).trimEnd() : undefined
       if (
+        current !== base &&
         base && validated && current &&
         !isOversizedAtomicMarkdownChunk(current) &&
         current.startsWith(validated) &&
@@ -34,17 +36,25 @@ export function splitStreamingProse(prose: StreamingProseSource) {
     return text !== undefined ? base : current
   }
   return {
-    subscribe: prose.subscribe,
     getSnapshot: read,
-    readText() {
-      read()
-      return text
+    publish(current: string | undefined) {
+      read(current)
+      if (text !== undefined) paint?.(text)
+    },
+    bindText(listener: (value: string) => void, initial: string) {
+      paint = listener
+      listener(text ?? initial)
+      return () => {
+        if (paint === listener) paint = undefined
+      }
     },
     attach(source: string, visible: string) {
       textStart = source.trimEnd().length - visible.length
       base = source
       previous = undefined
       text = undefined
+      read()
+      paint?.(text ?? visible)
       return () => {
         base = undefined
         previous = undefined
@@ -70,14 +80,18 @@ export function useBufferedStreamingText(
 
       // Published text needs no local timer. Keep the baseline current even
       // when React coalesces notifications or switches back to local buffering.
-      const sync = () => store.commit(prose.getSnapshot() ?? content)
+      const sync = () => {
+        const current = prose.getSnapshot()
+        store.commit(current ?? content)
+        structure?.publish(current)
+      }
       sync()
       return prose.subscribe(() => {
         sync()
         notify()
       })
     },
-    [store, prose, content, isStreaming, flushIntervalMs]
+    [store, prose, structure, content, isStreaming, flushIntervalMs]
   )
   const read = structure?.getSnapshot ?? prose?.getSnapshot ?? (isStreaming ? store.getSnapshot : idleSnapshot)
   const snapshot = useSyncExternalStore(subscribe, read, read)
