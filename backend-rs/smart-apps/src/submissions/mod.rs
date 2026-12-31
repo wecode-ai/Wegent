@@ -15,6 +15,7 @@ use wegent_identity::marketplace_upload::{self, Marketplace};
 use wegent_storage::{minio_client, plugin_package::plugin_storage_config};
 mod access;
 mod assets;
+mod cancel;
 mod complete;
 mod init;
 mod targets;
@@ -47,21 +48,53 @@ struct Artifact {
     size_bytes: i64,
 }
 
+fn staging_keys(uid: i64, key: &str, meta: &Value) -> Vec<String> {
+    let Some((prefix, _)) = key.rsplit_once('/') else {
+        return vec![];
+    };
+    if !prefix.starts_with(&format!("smart-apps/staging/{uid}/"))
+        || key.split('/').any(|part| matches!(part, "." | ".."))
+    {
+        return vec![];
+    }
+    let mut keys = vec![key.to_owned()];
+    for asset in meta
+        .get("icon")
+        .into_iter()
+        .chain(meta["screenshots"].as_array().into_iter().flatten())
+    {
+        if let Some(key) = asset["key"].as_str().filter(|k| {
+            !k.contains("..") && k.rsplit_once('/').is_some_and(|(dir, _)| dir == prefix)
+        }) {
+            keys.push(key.to_owned());
+        }
+    }
+    keys
+}
+
+async fn lock_owned_submission(
+    tx: &mut impl MysqlTransaction,
+    id: i64,
+    uid: i64,
+    fields: &'static str,
+) -> Result<MysqlRow, FastApiError> {
+    let sql = format!(
+        "SELECT status, {fields} FROM smart_app_submissions \
+         WHERE id = ? AND owner_user_id = ? FOR UPDATE"
+    );
+    tx.fetch_optional(sql, (id, uid))
+        .await
+        .map_err(db)?
+        .ok_or_else(|| FastApiError::not_found("Smart app submission not found"))
+}
+
 async fn lock_submission<T: FromMysqlRow>(
     tx: &mut impl MysqlTransaction,
     id: i64,
     uid: i64,
     fields: &'static str,
 ) -> Result<T, FastApiError> {
-    let sql = format!(
-        "SELECT status, {fields} FROM smart_app_submissions \
-         WHERE id = ? AND owner_user_id = ? FOR UPDATE"
-    );
-    let row: MysqlRow = tx
-        .fetch_optional(sql, (id, uid))
-        .await
-        .map_err(db)?
-        .ok_or_else(|| FastApiError::not_found("Smart app submission not found"))?;
+    let row = lock_owned_submission(tx, id, uid, fields).await?;
     if row.get_required::<String>("status").map_err(db)? != "uploading" {
         return Err(conflict("Submission is not uploading"));
     }

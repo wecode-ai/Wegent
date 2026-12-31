@@ -130,3 +130,41 @@ async fn public_gateway_closes_incomplete_request_head_after_fifteen_seconds() {
     gateway.abort();
     origin_server.abort();
 }
+
+#[tokio::test]
+async fn group_delete_keeps_unported_member_removals_on_the_legacy_origin() -> anyhow::Result<()> {
+    let (origin, origin_server) = start_origin().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let config = super::HybridConfig::new(
+        address,
+        format!("http://{origin}").parse()?,
+        RouteTable::all(),
+    );
+    // Distinguish the Rust service (501) from the fixture origin (200).
+    let gateway = config.gateway(crate::NoRustApi, None).unwrap();
+    let server = tokio::spawn(serve(
+        listener,
+        gateway,
+        std::future::pending(),
+        Duration::from_secs(1),
+    ));
+    let client = crate::app_test_support::auth_http_client_builder().build()?;
+    for (path, expected) in [
+        ("a/b/members/1", 200),
+        ("a/entity-members/user/2", 200),
+        ("a/b/entity-members/team/3", 200),
+        ("a/b/c/d/e", 501),
+        ("a/members/2", 501),
+        ("a/members", 501),
+    ] {
+        let response = client
+            .delete(format!("http://{address}/api/groups/{path}"))?
+            .send()
+            .await?;
+        assert_eq!(response.status().as_u16(), expected, "{path}");
+    }
+    server.abort();
+    origin_server.abort();
+    Ok(())
+}

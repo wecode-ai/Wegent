@@ -27,7 +27,7 @@ use crate::plugins_installed::{
 };
 use crate::plugins_marketplace::db::{DEVICE_COLUMNS, InstalledKindRow, KIND_COLUMNS};
 
-pub(super) async fn finish(
+pub(in crate::plugins_installed) async fn finish(
     state: &PluginState,
     user: i64,
     plugin: Value,
@@ -39,16 +39,35 @@ pub(super) async fn finish(
         .or_else(|| label.as_str()?.parse().ok())
         .ok_or_else(FastApiError::unhandled)?;
     let release_id = plugin["spec"]["releaseId"].as_i64();
-    let sync = sync_current_after_commit(
-        state,
-        user,
-        installed_id,
-        release_id,
-        device_id.as_deref(),
-        false,
-        false,
-    )
-    .await?;
+    // Legacy Kind installations require a direct acknowledgment from the target.
+    let sync = if let Some(device) = device_id.as_deref()
+        && plugin["spec"]["source"]["providerKey"] == "wegent-marketplace"
+    {
+        match sync_one_plugin(state, user, installed_id, device).await {
+            Ok(Some(result)) => result.response("merge"),
+            Ok(None) => Value::Null,
+            Err(error) => match error.detail_message() {
+                Some(
+                    code @ ("plugin_write_busy"
+                    | "plugin_write_unavailable"
+                    | "plugin_write_lease_lost"
+                    | "plugin_write_conflict"),
+                ) => deferred(Some(device), code, "snapshot"),
+                _ => return Err(error),
+            },
+        }
+    } else {
+        sync_current_after_commit(
+            state,
+            user,
+            installed_id,
+            release_id,
+            device_id.as_deref(),
+            false,
+            false,
+        )
+        .await?
+    };
     let mut plugin = plugin;
     enrich_after_install(
         &state.mysql,

@@ -268,14 +268,14 @@ fn install_slot_uses_persisted_revision_before_public_projection() {
     };
     row.json["spec"]["revision"] = json!(7);
     let mut state = json!({"spec":{}});
-    let item = remember_install(&mut state, &row, "device", "op", 3, "hash").unwrap();
+    let item = remember_install(&mut state, &row, "device", "op", 3, "hash", "install").unwrap();
     assert!(item["spec"].get("revision").is_none());
     assert_eq!(
         state["spec"]["localIntents"]["device"]["85"]["installedRevision"],
         7
     );
     assert_eq!(state["spec"]["localIntentOrders"]["device"]["85"], 3);
-    assert!(remember_install(&mut state, &row, "device", "older", 2, "hash").is_err());
+    assert!(remember_install(&mut state, &row, "device", "older", 2, "hash", "install").is_err());
 }
 
 #[test]

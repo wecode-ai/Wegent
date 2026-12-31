@@ -28,7 +28,7 @@ const VIEW_ROLE: &str = "RestrictedAnalyst";
 /// order follows the pydantic declaration; `member_count` defaults to `None`
 /// and is serialized as `null` like the source response model.
 #[derive(Debug, serde::Serialize)]
-struct GroupDetail {
+pub(super) struct GroupDetail {
     name: String,
     display_name: Option<String>,
     visibility: String,
@@ -152,7 +152,11 @@ async fn group_detail(
     let my_role = view_role(resolved, user_role, group.namespace_level.as_deref())
         .ok_or_else(|| FastApiError::forbidden("You are not a member of this group"))?;
 
-    Ok(GroupDetail {
+    Ok(render(group, Some(my_role.to_owned())))
+}
+
+pub(super) fn render(group: NamespaceFullRow, my_role: Option<String>) -> GroupDetail {
+    GroupDetail {
         name: group.namespace_name,
         display_name: group.namespace_display_name,
         visibility: group.namespace_visibility,
@@ -163,9 +167,9 @@ async fn group_detail(
         is_active: group.namespace_is_active != 0,
         created_at: pydantic_datetime(group.namespace_created_at),
         updated_at: pydantic_datetime(group.namespace_updated_at),
-        my_role: Some(my_role.to_owned()),
+        my_role,
         member_count: None,
-    })
+    }
 }
 
 /// `get_view_role_in_group`: an effective role must be a recognized group role
