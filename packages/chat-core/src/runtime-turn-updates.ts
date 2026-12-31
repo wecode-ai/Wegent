@@ -44,6 +44,7 @@ import {
 
 import type { TurnFileChangesSummary } from "./runtime";
 import {
+  appendThinkingDelta,
   limitWorkbenchProcessingBlock,
   mergeProcessingBlockUpdate as mergeWorkbenchProcessingBlockUpdate,
   resolveStreamingThinkingContent,
@@ -658,17 +659,9 @@ export function upsertReasoningChunk(
   const current = items[index];
   if (current.type !== "block" || current.block.type !== "thinking")
     return items;
-  const content = `${current.block.content}${reasoningChunk}`;
   return retainSettledReconnects(items, replaceTurnItem(items, index, {
     ...current,
-    block: limitWorkbenchProcessingBlock({
-      ...current.block,
-      content,
-      contentOriginalChars:
-        (current.block.contentOriginalChars ?? current.block.content.length) +
-        reasoningChunk.length,
-      status: "streaming",
-    }),
+    block: limitWorkbenchProcessingBlock(appendThinkingDelta(current.block, reasoningChunk)),
   }));
 }
 
