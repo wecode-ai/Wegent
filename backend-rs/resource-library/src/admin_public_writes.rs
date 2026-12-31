@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Admin updates for public resources shared by all accounts.
 pub(crate) mod model;
+#[cfg(test)]
+mod tests;
 use crate::skills::invalidate_kind;
 use crate::{
     ResourceLibraryState, admin_public_ghosts, admin_public_models, auth::AdminUser,
@@ -178,7 +180,7 @@ async fn create_public_model(
     let input = parse(Resource::Model, &body, true)?;
     let name = input.name.unwrap();
     let ns = input.namespace.unwrap_or("default");
-    let id = transaction_outcome::run(
+    let (id, row) = transaction_outcome::run(
         &state.mysql,
         async |tx| {
             unique(tx, Resource::Model, name, ns).await?;
@@ -191,13 +193,15 @@ async fn create_public_model(
                 )
                 .await
                 .map_err(db)?;
-            invalidate_kind(state, "Model", result.last_insert_id as i64, 0, ns, name).await;
-            Ok(Completion::Commit(result.last_insert_id as i64))
+            let id = result.last_insert_id as i64;
+            let model = admin_public_models::refresh_in_transaction(tx, id).await?;
+            Ok(Completion::Commit((id, model)))
         },
         FastApiError::internal,
     )
     .await?;
-    let result = admin_public_models::refresh(state, id).await?;
+    invalidate_kind(state, "Model", id, 0, ns, name).await;
+    let result = admin_public_models::saved_model_response(row)?;
     Ok(Response::owned_bytes(
         StatusCode::CREATED,
         serde_json::to_vec(&result).map_err(|_| FastApiError::internal())?,
@@ -211,7 +215,7 @@ async fn update(
     body: Value,
 ) -> Result<Value, FastApiError> {
     let input = parse(r, &body, false)?;
-    transaction_outcome::run(
+    let (model, cache_identity) = transaction_outcome::run(
         &state.mysql,
         async |tx| {
             let row = load(tx, r, id).await?;
@@ -264,17 +268,22 @@ async fn update(
                 .await
                 .map_err(db)?;
             }
-            if assigned {
-                invalidate_kind(state, r.kind(), id, 0, ns, name).await;
-            }
-            Ok(Completion::Commit(()))
+            let model = match r {
+                Resource::Model => Some(admin_public_models::refresh_in_transaction(tx, id).await?),
+                Resource::Ghost => None,
+            };
+            let cache_identity = assigned.then(|| (ns.to_owned(), name.to_owned()));
+            Ok(Completion::Commit((model, cache_identity)))
         },
         FastApiError::internal,
     )
     .await?;
-    match r {
-        Resource::Ghost => admin_public_ghosts::refresh(state, id).await,
-        Resource::Model => admin_public_models::refresh(state, id).await,
+    if let Some((ns, name)) = cache_identity {
+        invalidate_kind(state, r.kind(), id, 0, &ns, &name).await;
+    }
+    match model {
+        Some(model) => admin_public_models::saved_model_response(model),
+        None => admin_public_ghosts::refresh(state, id).await,
     }
 }
 fn references(doc: &Value, r: Resource, name: &str, ns: &str) -> bool {
@@ -389,16 +398,19 @@ fn guard_uses_exact_resource_and_only_defaults_absent_namespaces() {
     ));
 }
 
+pub(super) fn refresh_statement(id: i64) -> String {
+    format!(
+        "SELECT kinds.id, kinds.user_id, kinds.kind, kinds.name, kinds.namespace, kinds.json, kinds.is_active, kinds.created_at, kinds.updated_at FROM kinds WHERE kinds.id = {id}"
+    )
+}
+
 pub(super) async fn refresh_row(
     state: &ResourceLibraryState,
     id: i64,
 ) -> Result<brz_mysql::MysqlRow, FastApiError> {
     let raw: brz_mysql::MysqlRow = state
         .mysql
-        .fetch_one(
-            format!("SELECT kinds.id, kinds.user_id, kinds.kind, kinds.name, kinds.namespace, kinds.json, kinds.is_active, kinds.created_at, kinds.updated_at FROM kinds WHERE kinds.id = {id}"),
-            (),
-        )
+        .fetch_one(refresh_statement(id), ())
         .await
         .map_err(|_| FastApiError::internal())?;
     Ok(raw)
