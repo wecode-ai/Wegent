@@ -4,6 +4,8 @@ import { testId } from '../modules/plugin-regression-fixture.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { fetchJson } from '../modules/shared.mjs'
 import { fixtureAssistantRequest } from '../modules/stand-in-onboarding-fixture.mjs'
+import { createPlanningAssessment } from '../modules/stand-in-planning-story.mjs'
+import { handleAssistantReviewRequest } from '../modules/verify-assistant-team.mjs'
 import { reloadMainWindow } from '../modules/workspace-flows.mjs'
 
 const LOCAL_PROJECT = 'default-work-items'
@@ -188,11 +190,19 @@ export async function verifyAgentTemplates(control, { cloud, uiTimeoutMs, captur
   await captureScreenshot(control, 'template-08-source-removed.png')
 }
 
+// Saving a definition can trigger a background review before the next UI action.
+export function templateModelHandler() {
+  const assess = createPlanningAssessment()
+  return (request, response, url) => handleAssistantReviewRequest(request, response, url, assess)
+}
+
 export function createDesktopScenario(options) {
   let cloud
   return {
     requiresCloudEnvironment: true,
     requiresRemoteExecutor: false,
+    preparesBundledRuntime: true,
+    handleHttp: templateModelHandler(),
     setCloudEnvironment(environment) {
       cloud = environment
     },
