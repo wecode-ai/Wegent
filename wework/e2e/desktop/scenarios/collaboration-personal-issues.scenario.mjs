@@ -35,7 +35,11 @@ import {
   verifyPersonalHomeStickyToolbar,
 } from '../modules/collaboration-personal-home.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
-import { verifyIssueChildMode, verifyIssueSendModes } from '../modules/issue-comment-workflow.mjs'
+import {
+  verifyIssueChildMode,
+  verifyIssueSendModes,
+  verifyUnsentCommentRetention,
+} from '../modules/issue-comment-workflow.mjs'
 import {
   inCollaborationSidebar,
   revealCollaborationSidebarElement,
@@ -367,6 +371,31 @@ export function createDesktopScenario({
         visible: true,
       })
       await captureScreenshot(control, 'independent-issue-child-returned.png')
+      const expectHomeDetail = text =>
+        wait(control, `${activeHome} [data-testid="cloud-todo-detail-content"]`, {
+          text,
+          visible: true,
+        })
+      await verifyUnsentCommentRetention(control, {
+        scope: activeHome,
+        capture: captureScreenshot,
+        comments: () => request(`/api/v1/personal-issues/${homeIssue.id}/comments`),
+        openOther: async () => {
+          await openIssueSection(control, childrenToggle)
+          await click(control, `cloud-todo-open-child-task-${child.id}`)
+          await expectHomeDetail(child.title)
+        },
+        openIssue: async () => {
+          await click(control, 'issue-parent-link')
+          await expectHomeDetail(homeIssue.title)
+        },
+        reopenIssue: async () => {
+          await click(control, 'independent-issue-close')
+          await wait(control, '[data-testid="independent-issue-dialog"]', { visible: false })
+          await click(control, `independent-issue-${homeIssue.id}`)
+          await expectHomeDetail(homeIssue.title)
+        },
+      })
       await verifySendModes(
         homeIssue,
         `/api/v1/personal-issues/${homeIssue.id}/comments`,
