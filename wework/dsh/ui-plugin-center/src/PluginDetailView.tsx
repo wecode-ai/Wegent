@@ -617,7 +617,6 @@ function PluginDetailContent({
       <DesktopTopBar
         testId="plugin-detail-topbar"
         className="sticky top-0 z-40 border-b border-border/30 bg-background/95 pl-5 pr-5 backdrop-blur-xl md:h-[52px] md:pl-7 md:pr-7"
-        dragRegionClassName="hidden md:block"
         left={
           <ControlButton
             variant="unstyled"
