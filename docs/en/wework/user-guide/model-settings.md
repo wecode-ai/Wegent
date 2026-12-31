@@ -14,8 +14,8 @@ New regular tasks on desktop send to one model by default. To compare responses,
 
 1. Choose **Tasks → New task**. Open the model picker at the bottom right of the composer. In a wide window, click the primary model under the execution tool you want. In a narrow window, choose the tool first, then the model.
 2. Reopen the picker and hover over the icon to the right of **All tools** in the left pane. When you see **Multi-select**, click the icon to open the **Parallel tasks** list and see each task’s tool and model.
-3. Click **Add task**, scroll to any tool in the same model list, and click a model to add the task. Repeat for up to four tasks in total, including the primary task.
-4. Click a task you added, then click a model under any tool to replace it. You can also remove that task. Click the row marked **Primary** to change the primary model or its reasoning effort. Replace or remove any unavailable entries before sending.
+3. Click **Add task**. In a wide window, scroll to any tool in the list and click a model. In a narrow window, choose the tool first, then the model. Repeat for up to four tasks in total, including the primary task.
+4. Click a task you added and choose a replacement model as in step 3. You can also remove that task. Click the row marked **Primary** to change the primary model or its reasoning effort. Replace or remove any unavailable entries before sending.
 5. Check that the selected tools support the current permissions, then send. Wework never raises permissions automatically. Each row creates a separate task with the same first message and attachments. Four tasks open in a 2×2 grid with the primary task in the upper left.
 
 Switching tools preserves the draft's permissions. Claude Code requires **Full access**. For a read-only or workspace-only draft, choose a tool that supports that restriction or explicitly switch to full access if you need it. Claude Code asks you to confirm risky commands when the draft requests AI review. It keeps **Run risky commands automatically** if you explicitly selected it.

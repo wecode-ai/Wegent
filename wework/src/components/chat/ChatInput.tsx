@@ -759,16 +759,21 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
       controls.listLocalApps,
     ]
   )
-  const permissionModel = controls.selectedModel ?? controls.activeModel
   const targetRuntime = controls.pendingHandoffRuntime ?? workbenchPicker?.harness?.harnessId
-  const newTaskPolicy =
-    !controls.hasConversationContext && controls.permissionControls === undefined
+  const boundRuntime = controls.hasConversationContext
+    ? (currentRuntimeTaskSummary?.runtime ?? projectWork?.currentRuntimeTask?.runtime)
+    : undefined
+  const useRuntimeLimits = Boolean(
+    targetRuntime ||
+    (controls.permissionControls === undefined &&
+      (!controls.hasConversationContext || boundRuntime))
+  )
   const limits = useMemo(
     () =>
-      targetRuntime || newTaskPolicy
-        ? composerPermissionLimits(permissionModel, targetRuntime)
-        : { supportedModes: restrictedRuntimePermissionModes(permissionModel) },
-    [permissionModel, targetRuntime, newTaskPolicy]
+      useRuntimeLimits
+        ? composerPermissionLimits(effectiveModel, { target: targetRuntime, bound: boundRuntime })
+        : { supportedModes: restrictedRuntimePermissionModes(effectiveModel) },
+    [effectiveModel, targetRuntime, boundRuntime, useRuntimeLimits]
   )
   const permissionMode =
     controls.permissionControls?.value ?? runtimePermissionMode(controls.selectedModelOptions)
@@ -1003,11 +1008,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     setSelectedModelOption: controlSetSelectedModelOption,
   } = controls
   const effectivePermissionControls = useMemo<ComposerPermissionControls | null | undefined>(() => {
-    if (
-      (!targetRuntime && !newTaskPolicy) ||
-      !limits.supportedModes ||
-      controlPermissionControls === null
-    ) {
+    if (!useRuntimeLimits || !limits.supportedModes || controlPermissionControls === null) {
       return controlPermissionControls
     }
     const base: ComposerPermissionControls = controlPermissionControls ?? {
@@ -1026,8 +1027,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     }
   }, [
     limits,
-    newTaskPolicy,
-    targetRuntime,
+    useRuntimeLimits,
     controlPermissionControls,
     controlSelectedModelOptions,
     controlSetSelectedModelOption,

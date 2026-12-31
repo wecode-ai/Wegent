@@ -81,6 +81,25 @@ export async function createDesktopScenario(context) {
     async verify(control) {
       if (CLOUD_ONLY) return verifyCloudQueue()
       await verifyLocalQueue(control)
+      await control.command(
+        'clickWhenEnabled',
+        `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="permission-mode-menu-button"]`
+      )
+      for (const mode of ['read-only', 'workspace-write']) {
+        const option = `[data-testid="permission-mode-${mode}"]`
+        await control.command('waitFor', option, { visible: true })
+        assert.equal(
+          await control.command('getAttribute', option, { value: 'aria-disabled' }),
+          'true',
+          `The bound Claude composer offered unsupported ${mode} access`
+        )
+      }
+      assert.equal(
+        Number(await control.command('getElementCount', '[data-testid="command-approval-ai"]')),
+        0,
+        'Claude Code cannot provide AI command review'
+      )
+      await control.command('clickWhenEnabled', '[data-testid="command-approval-manual"]')
       await mixed.verify(control)
     },
   }

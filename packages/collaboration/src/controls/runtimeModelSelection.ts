@@ -265,14 +265,15 @@ const claudePermissions = {
 // draft modes intact so switching tools cannot silently widen access.
 export function composerPermissionLimits(
   model: UnifiedModel | null | undefined,
-  target?: string | null,
+  { target, bound }: { target?: string | null; bound?: string | null } = {},
 ): {
   supportedModes?: readonly RuntimePermissionMode[];
   supportedCommandApprovals?: readonly RuntimeCommandApprovalMode[];
 } {
-  const runtime = target ?? (model && inferRuntimeName(model));
+  const runtime = target ?? bound ?? (model && inferRuntimeName(model));
   if (runtime === "claude_code") return claudePermissions;
   if (runtime !== "acp") return {};
+  // An existing ACP session retains the modes advertised by its provider.
   return {
     supportedModes: target
       ? ["full-access"]
@@ -287,7 +288,7 @@ export function composerLaunchOptions(
   target?: string,
 ): ModelOptions | undefined {
   const { supportedModes, supportedCommandApprovals: approvals } =
-    composerPermissionLimits(model, target);
+    composerPermissionLimits(model, { target });
   if (supportedModes && !supportedModes.includes(runtimePermissionMode(options)))
     return;
   const requested = runtimeCommandApprovalMode(options);

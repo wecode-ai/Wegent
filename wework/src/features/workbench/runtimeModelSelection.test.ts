@@ -9,6 +9,7 @@ import { projectAntigravityCatalogModel } from './antigravityCatalogModels'
 import { antigravityMenuToolId, withAntigravityBilling } from './antigravityBillingPicker'
 import {
   composerLaunchOptions,
+  composerPermissionLimits,
   conversationExecutionTool,
   conversationExecutionToolLabel,
   conversationExecutionTools,
@@ -37,6 +38,22 @@ describe('runtimeModelSelection', () => {
       const automatic = { ...full, commandApproval: 'automatic' }
       expect(composerLaunchOptions(selection, automatic, 'claude_code')).toEqual(automatic)
     }
+  })
+
+  test('resolves permission limits across a handoff before the model catalog catches up', () => {
+    const model: UnifiedModel = {
+      name: 'proxy',
+      type: 'runtime',
+      runtime: { family: 'acp' },
+      config: { supportedPermissionModes: ['read-only', 'full-access'] },
+    }
+    expect(composerPermissionLimits(model, { bound: 'acp' }).supportedModes).toContain('read-only')
+    expect(composerPermissionLimits(model, { bound: 'claude_code' }).supportedModes).toEqual([
+      'full-access',
+    ])
+    expect(
+      composerPermissionLimits(model, { bound: 'claude_code', target: 'codex' }).supportedModes
+    ).toBeUndefined()
   })
 
   test('restores session restrictions despite conflicting saved launcher and model options', () => {
