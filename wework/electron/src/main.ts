@@ -256,6 +256,7 @@ import { redactLog, runtimeLogFlushIntervalMs } from './runtime/rotating-log.js'
 import { GlobalShortcutController } from './host/global-shortcut-controller.js'
 import {
   isTrustedIsolatedSurfaceAttachment,
+  loadE2eIsolatedSurfacePolicies,
   loadTrustedIsolatedSurfacePolicies,
 } from './host/isolated-surface-security.js'
 import { resolveDshAppRoute } from './host/dsh-app-route.js'
@@ -351,9 +352,10 @@ function workbenchWebPreferences(): Electron.WebPreferences {
 const startupSplashPreloadPath = resolve(packageRoot, 'dist/startup-splash-preload.cjs')
 const browserAnnotationPreloadPath = resolve(packageRoot, 'dist/browser-annotation-preload.cjs')
 const isolatedSurfacePreloadPath = resolve(packageRoot, 'dist/isolated-surface-preload.cjs')
-const isolatedSurfacePolicies = loadTrustedIsolatedSurfacePolicies(
-  resolve(packageRoot, 'dist/isolated-surfaces.json')
-)
+const isolatedSurfacePolicies = [
+  ...loadTrustedIsolatedSurfacePolicies(resolve(packageRoot, 'dist/isolated-surfaces.json')),
+  ...loadE2eIsolatedSurfacePolicies(process.env),
+]
 const developmentResourcesRoot = resolve(packageRoot, '..', 'resources')
 const execFileAsync = promisify(execFile)
 const keepE2EWindowInBackground = keepDesktopE2EInBackground(process.env, process.platform)
