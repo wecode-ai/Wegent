@@ -6,6 +6,7 @@ import { actionRisk, indexControls } from './computer-use-risk.js'
 type Args = Record<string, unknown>
 type Control = {
   tool: 'click' | 'set_value'
+  revision?: number
   value?: string
   index: number
   signature: string
@@ -158,7 +159,8 @@ const batch = new Set([
 /** A candidate is never authority to write. Re-read and match before each dispatch. */
 export class ControlSnapshot {
   private readonly fields = new Map<string, Control>()
-  private readonly revision: unknown
+  private readonly revision?: number
+  readonly baseline?: string
   private readonly controls = new Map<string, Control>()
   private pixels?: { bounds: Frame; width: number; height: number; areas: Frame[] }
   private readonly byIndex = new Map<number, Control>()
@@ -173,6 +175,7 @@ export class ControlSnapshot {
     if (!complete(state, target) || args.query != null || args.region != null || args.since != null)
       return
     this.revision = state.ui_tree_revision
+    this.baseline = state.snapshot_id
     const bounds = boundsOf(state)
     const width = state.screenshot_width
     const height = state.screenshot_height
@@ -280,7 +283,11 @@ export class ControlSnapshot {
           return
         const field = this.fields.get(token)
         if (!field) return
-        candidates.push({ ...field, value })
+        candidates.push({
+          ...field,
+          value,
+          revision: step.ui_tree_revision === undefined ? undefined : this.revision,
+        })
         continue
       }
       if (tool !== 'click') return
@@ -301,6 +308,7 @@ function revalidate(
 ) {
   const { target, session } = snapshot
   if (!objectArgs(state) || !complete(state, target, filtered)) return
+  if (expected.revision !== undefined && expected.revision !== state.ui_tree_revision) return
   const point = expected.point
   if (point) {
     const b = boundsOf(state)
@@ -356,6 +364,13 @@ export async function dispatchVerified(
   const first: unknown = JSON.parse(initial.structuredJson)
   let state = first
   let filtered = false
+  // Intermediate observations move the native "latest" cursor. Pin the caller's
+  // baseline so the final diff covers the entire batch, including earlier writes.
+  const observe =
+    objectArgs(args.observe) &&
+    (args.observe.since === undefined || args.observe.since === 'latest')
+      ? { ...args.observe, since: snapshot.baseline }
+      : args.observe
   const steps: Args[] = []
   for (const [index, expected] of candidates.entries()) {
     signal.throwIfAborted()
@@ -374,9 +389,10 @@ export async function dispatchVerified(
         ? first.elements[next.index]
         : undefined
     const query =
-      next?.tool === 'click' &&
       objectArgs(row) &&
       typeof row.label === 'string' &&
+      row.label.trim() &&
+      (next?.tool === 'click' || row.label !== row.value) &&
       !row.label.includes('|')
         ? row.label
         : undefined
@@ -387,7 +403,7 @@ export async function dispatchVerified(
         ...args,
         steps: [{ [expected.tool]: current }],
         // Native observations default to a diff that omits unchanged controls.
-        observe: last ? args.observe : { ...observation, query, since: null },
+        observe: last ? observe : { ...observation, query, since: null },
       })
     )
     const report: unknown = result.structuredJson && JSON.parse(result.structuredJson)

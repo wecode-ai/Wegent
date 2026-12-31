@@ -758,6 +758,7 @@ test('rechecks text and checkbox tokens before every background form step', asyn
   const writes: string[] = []
   let revision = 0
   let change = false
+  const observations: unknown[] = []
   let checked = false
   let label = 'Category'
   function state() {
@@ -788,6 +789,7 @@ test('rechecks text and checkbox tokens before every background form step', asyn
     const args = JSON.parse(json)
     if (name === 'get_window_state')
       return { isError: false, structuredJson: JSON.stringify(state()) }
+    observations.push(args.observe)
     const { click, set_value: field } = args.steps[0]
     const current = click ?? field
     expect(current.ui_tree_revision).toBe(revision)
@@ -809,14 +811,15 @@ test('rechecks text and checkbox tokens before every background form step', asyn
     }
   }
   const rpc = await startTargetWorker(native, target, 'form', prompts)
-  const batch = async (value: string) => {
+  const batch = async (value: string, pin = false) => {
     await rpc('get_window_state')
     const token = (i: number) => ({
       element_token: 's' + revision.toString(16).padStart(8, '0') + ':' + i,
     })
     return rpc('run_steps', {
+      observe: {},
       steps: [
-        { set_value: { ...token(0), value } },
+        { set_value: { ...token(0), value, ...(pin ? { ui_tree_revision: revision } : {}) } },
         { set_value: { ...token(1), value: 'Details' } },
         ...Array.from({ length: 4 }, () => ({ click: token(2) })),
       ],
@@ -825,6 +828,13 @@ test('rechecks text and checkbox tokens before every background form step', asyn
   expect(await batch('Demo')).toMatchObject({ ok: true })
   expect(writes).toEqual(['Demo', 'Details', 'toggle', 'toggle', 'toggle', 'toggle'])
   expect(prompts).toEqual([])
+  expect(observations[0]).toMatchObject({ query: 'Description', since: null })
+  expect(observations.at(-1)).toEqual({ since: 's00000001' })
+  expect(await batch('Pinned', true)).toMatchObject({
+    ok: false,
+    error: expect.stringContaining('after 0 completed'),
+  })
+  expect(writes).toHaveLength(6)
   expect(await batch('line\nbreak')).toMatchObject({ ok: false })
   expect(prompts).toHaveLength(1)
   change = true
