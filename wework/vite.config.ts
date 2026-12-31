@@ -9,6 +9,7 @@ import { fileViewerRenderers } from '@file-viewer/vite-plugin'
 import { excalidrawAssets } from './vite/excalidrawAssets'
 import { translationNamespaces } from './vite/translationNamespaces'
 import { lucideIconChunks } from './vite/lucideIconChunks'
+import { workbenchIcons } from './vite/workbenchIcons'
 import { verificationSourceMaps } from './vite/verificationSourceMaps'
 import {
   parseTelemetryIdentity,
@@ -139,6 +140,7 @@ export default defineConfig({
     },
     react(),
     excalidrawAssets(),
+    workbenchIcons(),
     lucideIconChunks(),
     translationNamespaces,
     ...internalVitePlugins,
@@ -156,6 +158,7 @@ export default defineConfig({
     __WEWORK_COMMIT_SHA__: JSON.stringify(sourceSha.toLowerCase()),
   },
   optimizeDeps: {
+    rolldownOptions: { plugins: [workbenchIcons()] },
     // Test artifacts may contain standalone plugin apps with dependencies that
     // are intentionally absent from Wework. Only crawl the desktop app entry.
     entries: ['index.html'],

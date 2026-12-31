@@ -78,6 +78,8 @@ export type IndependentIssueDialogProps = {
   attachments?: SharedWorkspaceAttachmentsApi
   issueObserver?(viewer: number, creator: number): IssueObserver | undefined
   commentSendKey?: 'enter' | 'cmd_enter'
+  /** Separates unsent comments between hosts that can reach several servers or tabs. */
+  commentDraftScope?: string
   api: PersonalIssuesApi<CollaborationProject>
   userId: number
   issueId: string | null
@@ -142,6 +144,7 @@ function IndependentIssueDialogContent({
   attachments,
   issueObserver,
   commentSendKey,
+  commentDraftScope,
   userId,
   issueId,
   shareDraft,
@@ -738,6 +741,7 @@ function IndependentIssueDialogContent({
                       composer={
                         <IssueWebCommentComposer
                           issueId={issue.id}
+                          draftScope={JSON.stringify([commentDraftScope, userId, issue.id])}
                           issueActions={
                             commentActions && {
                               ...commentActions,
@@ -762,12 +766,13 @@ function IndependentIssueDialogContent({
                             const users = (mentions ?? [])
                               .filter(mention => mention.type === 'user')
                               .map(mention => Number(mention.id))
-                            const sent = await state.sendComment(
-                              message,
-                              users,
-                              observer?.onCommentPersisted
-                            )
-                            if (!sent) {
+                            let persisted = false
+                            const sent = await state.sendComment(message, users, () => {
+                              persisted = true
+                              observer?.onCommentPersisted()
+                            })
+                            // Leaving or a failed refresh must not offer a saved comment for resending.
+                            if (!sent && !persisted) {
                               throw new Error(
                                 state.getSnapshot().error || translateDetail('todo.send_failed')
                               )

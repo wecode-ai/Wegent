@@ -484,7 +484,7 @@ export function ProjectItem({
             event.stopPropagation()
             setProjectMenuPosition({ left: event.clientX, top: event.clientY })
           }}
-          className="sidebar-row group/project relative flex min-w-0 items-center gap-1 rounded-[10px] pl-2 pr-1 text-base leading-5 text-[rgb(var(--color-sidebar-text-primary))] hover:bg-[rgb(var(--color-sidebar-hover))]"
+          className="sidebar-row group/project relative flex min-h-[calc(1.25em+0.5rem)] min-w-0 items-center gap-1 rounded-[10px] pl-2 pr-1 text-base leading-[max(1.25rem,1.25em)] text-[rgb(var(--color-sidebar-text-primary))] hover:bg-[rgb(var(--color-sidebar-hover))]"
         >
           <ControlButton
             variant="unstyled"
