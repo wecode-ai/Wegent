@@ -13,39 +13,42 @@ export interface StreamingProseSource {
 export function splitStreamingProse(prose: StreamingProseSource) {
   let base: string | undefined
   let previous: string | undefined
-  let suffix = ''
+  let textStart = 0
+  let text: string | undefined
   function read() {
     const current = prose.getSnapshot()
     if (current !== previous) {
-      const validated = suffix && previous ? previous : base
-      suffix = ''
+      const validated = text !== undefined ? previous : base
+      text = undefined
       if (
         base && validated && current &&
         !isOversizedAtomicMarkdownChunk(current) &&
         current.startsWith(validated) &&
         isPlainContinuation(current.slice(validated.length))
       ) {
-        suffix = current.slice(base.length)
+        // Include spaces hidden at the old boundary when the next word arrives.
+        text = current.slice(textStart).trimEnd()
       }
       previous = current
     }
-    return suffix ? base : current
+    return text !== undefined ? base : current
   }
   return {
     subscribe: prose.subscribe,
     getSnapshot: read,
-    readSuffix() {
+    readText() {
       read()
-      return suffix
+      return text
     },
-    attach(source: string) {
+    attach(source: string, visible: string) {
+      textStart = source.trimEnd().length - visible.length
       base = source
       previous = undefined
-      suffix = ''
+      text = undefined
       return () => {
         base = undefined
         previous = undefined
-        suffix = ''
+        text = undefined
       }
     },
   }
