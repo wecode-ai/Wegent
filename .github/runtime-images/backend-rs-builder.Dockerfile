@@ -41,6 +41,7 @@ RUN mkdir -p be-server/src be-server/examples \
       --example attachment_s3_e2e --example attachment_hosting_e2e
 
 FROM ${DEPS_IMAGE} AS build
+ENV WEGENT_DESKTOP_E2E_BUILD=1
 # Preserve mtimes of identical inputs so Cargo can reuse unchanged local crates.
 COPY shared/rust /source/shared/rust
 COPY shared/assets/calendars /source/shared/assets/calendars

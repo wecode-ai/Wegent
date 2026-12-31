@@ -15,6 +15,7 @@ type Ack = {
   success?: boolean
   device_id?: string
   device_route_id?: string
+  server_time_ms?: number
   device_record_id?: number
   device_type?: string
   error?: string
@@ -116,6 +117,7 @@ test('keeps app identity unique across concurrent registration and reconnect wit
     replies.forEach(reply =>
       expect(reply).toEqual({
         success: true,
+        server_time_ms: expect.any(Number),
         device_id: routeId,
         device_route_id: `app-record-${recordId}`,
         device_record_id: recordId,
@@ -147,6 +149,7 @@ test('keeps app identity unique across concurrent registration and reconnect wit
       if (!other) throw new Error('Missing independent app device record')
       expect(acknowledgement).toEqual({
         success: true,
+        server_time_ms: expect.any(Number),
         device_id: routeId,
         device_route_id: `app-record-${other.id}`,
         device_record_id: other.id,
@@ -169,6 +172,7 @@ test('keeps app identity unique across concurrent registration and reconnect wit
         .toBe('offline')
       expect(await register(await connect(), routeId, runId)).toEqual({
         success: true,
+        server_time_ms: expect.any(Number),
         device_id: routeId,
         device_route_id: `app-record-${recordId}`,
         device_record_id: recordId,
@@ -201,6 +205,7 @@ test('keeps app identity unique across concurrent registration and reconnect wit
       if (!second) throw new Error('Missing second app device record')
       expect(acknowledgement).toEqual({
         success: true,
+        server_time_ms: expect.any(Number),
         device_id: secondId,
         device_route_id: `app-record-${second.id}`,
         device_record_id: second.id,
@@ -313,6 +318,7 @@ test('keeps app identity unique across concurrent registration and reconnect wit
       const original = await connect()
       expect(await register(original, routeId, runId)).toEqual({
         success: true,
+        server_time_ms: expect.any(Number),
         device_id: routeId,
         device_route_id: `app-record-${recordId}`,
         device_record_id: recordId,
@@ -339,6 +345,7 @@ test('keeps app identity unique across concurrent registration and reconnect wit
       const other = await connect()
       expect(await register(other, routeId, `legacy-${runId}`)).toEqual({
         success: true,
+        server_time_ms: expect.any(Number),
         device_id: routeId,
         device_route_id: `app-record-${seeded.other_id}`,
         device_record_id: seeded.other_id,
@@ -376,6 +383,7 @@ test('keeps app identity unique across concurrent registration and reconnect wit
       expect((await api.delete(`/api/devices/records/${seeded.other_id}`)).status).toBe(200)
       expect(await register(await connect(), routeId, `legacy-${runId}`)).toEqual({
         success: true,
+        server_time_ms: expect.any(Number),
         device_id: routeId,
         device_route_id: `app-record-${seeded.other_id}`,
         device_record_id: seeded.other_id,

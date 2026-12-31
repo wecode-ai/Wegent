@@ -855,15 +855,21 @@ fn fresh_cloud_manager_replaces_expired_credentials_for_manager_and_members() {
         "executionRequest":{"model_config":{"api_key":"fresh-member-secret"}}
     }}]);
     assert!(apply_fresh_cloud_manager_profiles(&mut payload, Value::Null).is_err());
+    payload["executionRequest"]["runtime_auth_token"] = json!("expired-runtime");
     apply_fresh_cloud_manager_profiles(
         &mut payload,
         json!({"manager_model_config":model_config, "manager_callback_token":"group-callback",
+            "manager_runtime_auth_token":"fresh-runtime",
             "manager_model_selection":{"modelName":"cloud-model","modelType":"group"},
             "member_runtime_profiles":members}),
     )
     .unwrap();
 
     assert_eq!(payload["executionRequest"]["auth_token"], "group-callback");
+    assert_eq!(
+        payload["executionRequest"]["runtime_auth_token"],
+        "fresh-runtime"
+    );
     assert_eq!(payload["executionRequest"]["model_config"], model_config);
     assert_eq!(payload["modelSelection"]["modelName"], "cloud-model");
     assert_eq!(
@@ -871,6 +877,14 @@ fn fresh_cloud_manager_replaces_expired_credentials_for_manager_and_members() {
         members
     );
     assert!(source.runtime_handle["executionRequest"]["model_config"].is_null());
+    apply_fresh_cloud_manager_profiles(
+        &mut payload,
+        json!({"manager_model_config":model_config,"manager_runtime_auth_token":null}),
+    )
+    .unwrap();
+    assert!(payload["executionRequest"]
+        .get("runtime_auth_token")
+        .is_none());
 }
 
 #[test]

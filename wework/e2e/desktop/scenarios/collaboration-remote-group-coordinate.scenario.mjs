@@ -1569,3 +1569,10 @@ export async function createDesktopScenario({
     },
   }
 }
+
+// Shared real project setup and model protocol for credential renewal checks.
+export {
+  CONTENT, LEADER, COLLECTOR, REVIEWER, MARKER, FIRST_TASK, SECOND_TASK, CALLS,
+  scoped, createWorkspaceAndProject, addAgent, createCoordinateGroup,
+  collaborationRequestRole, managerToolEvents, writeEvents,
+}

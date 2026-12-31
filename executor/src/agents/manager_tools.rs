@@ -119,7 +119,9 @@ impl wegent_claude_harness::process::ManagerOperations for ManagerTools {
 pub(super) fn shell_request(request: &ExecutionRequest) -> ExecutionRequest {
     let mut member = request.clone();
     member.auth_token = None;
-    member.runtime_auth_token = None;
+    if !request.project_group_execution() {
+        member.runtime_auth_token = None;
+    }
     member.skill_identity_token = None;
     member.extra.remove("task_token");
     member
