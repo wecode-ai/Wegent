@@ -8,6 +8,13 @@ sidebar_position: 7
 <!-- ui-source: dsh/ui-cloud-work/src/ConnectionsDeviceSettingsPage.tsx -->
 <!-- ui-source: dsh/ui-cloud-work/src/CloudWorkPage.tsx -->
 
+从完整桌面工作台的[底部状态栏](./workbench.md#workspace-status-bar)打开 **我的设备**，可查看每台设备的状态或点 **添加设备**。
+
+- 只有本机时，点左侧齿轮，在 **账户与设置** 菜单中选择 **我的设备**。
+- 有其他电脑、远程设备或云端设备时，点左侧 **插件** 旁的云朵。数字表示其他在线设备数，包括忙碌设备，不含本机和离线设备。其他设备都离线时显示 **0**，仍可打开列表。
+
+连接云端后，还可在列表底部选择 **云端工作** 管理设备。
+
 设备列表读取失败时会显示错误和“重试”入口；刷新失败会保留当前连接已读取的设备，切换云端账号后不会沿用上一账号的列表。
 
 ## 筛选和管理设备

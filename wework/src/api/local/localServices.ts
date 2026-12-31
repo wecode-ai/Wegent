@@ -45,6 +45,7 @@ import type { InstalledPlugin } from '@wegent/chat-core/installed-plugin-types'
 import { codexRuntimeModels } from '@wegent/chat-core/runtime-model-catalog'
 import { providerExecutionToolId } from '@wegent/chat-core/runtime-model-selection'
 import { conversationRunnerModels } from '@wegent/collaboration'
+import { observeLocalQuotaCapability } from './localQuotaAvailability'
 import {
   buildLocalRuntimeExecutionRequest as buildRuntimeExecutionRequest,
   createRuntimeExecutionIdsFromSeed,
@@ -235,6 +236,8 @@ import {
   resolveRuntimeProviderExtension,
   resolveRuntimeProvider,
   supportsRuntimeCapability,
+  type ManagedProviderInstance,
+  type RuntimeUsageAvailability,
   type ProjectDevicePluginApi,
   type RuntimeOfficialModel as CodexOfficialModel,
   type RuntimeOfficialModelList as CodexOfficialModelList,
@@ -1376,9 +1379,9 @@ async function executeLocalDeviceCommand(
   return response
 }
 
-async function loadLocalCodexAuthConfigured(
+async function loadLocalCodexAuthAvailability(
   request: LocalAppServicesDeps['request']
-): Promise<boolean | null> {
+): Promise<RuntimeUsageAvailability | null> {
   if (!request) return null
   try {
     const response = await request<DeviceCommandResponse>('device.execute_command', {
@@ -1387,7 +1390,12 @@ async function loadLocalCodexAuthConfigured(
       max_output_bytes: 4096,
     })
     if (response.success !== true) return null
-    return recordValue(response.stdout).exists === true
+    const status = recordValue(response.stdout)
+    if (status.error || typeof status.exists !== 'boolean') return null
+    return {
+      available: status.exists,
+      scope: typeof status.catalog_scope === 'string' ? status.catalog_scope : null,
+    }
   } catch {
     return null
   }
@@ -4155,15 +4163,36 @@ export function createLocalAppServices(
       resolveRunDeviceId: getLocalDeviceId,
     }
   )
+  // Model discovery and inventory-only reads carry the same provider descriptors.
+  const requestRunnerCatalog = async <T>(
+    options?: Record<string, unknown>,
+    signal?: AbortSignal,
+    transport?: DshExecutorRequestOptions
+  ): Promise<T> => {
+    const publish = observeLocalQuotaCapability('antigravity', signal)
+    type Catalog = T & { provider_instances?: ManagedProviderInstance[] }
+    const catalog = transport
+      ? await request<Catalog>('runtime.runner.catalog', options, undefined, transport)
+      : await request<Catalog>('runtime.runner.catalog', options)
+    if (catalog.provider_instances) {
+      const provider = catalog.provider_instances.find(instance => instance.id === 'antigravity')
+      publish(
+        typeof provider?.quota_available === 'boolean'
+          ? { available: provider.quota_available, scope: null }
+          : null
+      )
+    }
+    return catalog
+  }
   // Local project-space identity is the local session user, not the connected
   // cloud account. The approval/creator checks compare against LOCAL_USER, so
   // robots created with the cloud user id would never be approvable locally.
   const readRunnerCatalog = async (inventoryOnly = false) => {
-    const catalog = await request<{
+    const catalog = await requestRunnerCatalog<{
       models: RunnerModel[]
       runtimes: RunnerEnvironment['runtimes']
       errors?: string[]
-    }>('runtime.runner.catalog', inventoryOnly ? { inventoryOnly } : undefined)
+    }>(inventoryOnly ? { inventoryOnly } : undefined)
     return {
       models: inventoryOnly ? [] : catalog.models,
       ...(catalog.runtimes === undefined ? {} : { runtimes: catalog.runtimes }),
@@ -4622,8 +4651,9 @@ export function createLocalAppServices(
   let rememberedCodexModels: CodexOfficialModel[] = []
   let rememberedCodexAuthConfigured: boolean | null = null
   const modelApi = {
-    listModels: async (options?: { cloudOnly?: boolean }) => {
+    listModels: async (options?: { cloudOnly?: boolean; signal?: AbortSignal }) => {
       if (options?.cloudOnly) return { data: [] }
+      const publishAuth = observeLocalQuotaCapability('codex', options?.signal)
       const traceId = createModelLoadingTrace()
       const started = performance.now()
       logModelLoading(traceId, 'catalog.started')
@@ -4641,12 +4671,14 @@ export function createLocalAppServices(
             status.runtimeFeatures
           ) && (await getAppPreferences()).localCodexSubscriptionEnabled
       } catch (error) {
+        publishAuth(null)
         console.warn('[Wework] Failed to read the local model environment', error)
         return { data: localRuntimeModels([], null, false) }
       }
-      const nativeModels = request<{ models: RunnerModel[] }>('runtime.runner.catalog', {
-        includeCodex: false,
-      }).then(
+      const nativeModels = requestRunnerCatalog<{ models: RunnerModel[] }>(
+        { includeCodex: false },
+        options?.signal
+      ).then(
         catalog => conversationRunnerModels(catalog.models ?? []),
         error => {
           console.warn('[Wework] Failed to read native provider models', error)
@@ -4654,6 +4686,7 @@ export function createLocalAppServices(
         }
       )
       if (!localCodexSubscriptionEnabled) {
+        publishAuth({ available: false, scope: null })
         return { data: [...localRuntimeModels([], null, false), ...(await nativeModels)] }
       }
       let codexOfficialModels: CodexOfficialModel[]
@@ -4670,7 +4703,12 @@ export function createLocalAppServices(
               error: error instanceof Error ? error.message : String(error),
             })
           ),
-          traceModelLoading(traceId, 'catalog.auth', () => loadLocalCodexAuthConfigured(request)),
+          traceModelLoading(traceId, 'catalog.auth', () =>
+            loadLocalCodexAuthAvailability(request)
+          ).then(status => {
+            publishAuth(status)
+            return status?.available ?? null
+          }),
         ])
         const listedModels = codexOfficialResult.value
         const catalogError = listedModels ? codexModelCatalogError(listedModels) : null
@@ -5000,7 +5038,7 @@ export function createLocalAppServices(
       (method, payload) =>
         // The open assistant waits for its models; slow background observers must not delay them.
         method === 'runtime.runner.catalog'
-          ? request(method, payload, undefined, { priority: 'foreground' })
+          ? requestRunnerCatalog(payload, undefined, { priority: 'foreground' })
           : request(method, payload),
       deps.connectionDependencyPlugins,
       {

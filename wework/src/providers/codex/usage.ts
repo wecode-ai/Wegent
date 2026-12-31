@@ -1,8 +1,11 @@
 import { ensureLocalExecutorStarted, requestLocalExecutor } from '@/desktop/localExecutor'
 import { DshExecutorTransportError } from '@/api/dsh/executorTransport'
+import { localQuotaAvailability } from '@/api/local/localQuotaAvailability'
 import type {
   RuntimeProviderUsageService,
+  RuntimeUsageAvailability,
   RuntimeUsageDisplay,
+  RuntimeUsageGroupDisplay,
   RuntimeUsageWindowDisplay,
 } from '../contracts'
 import { getLocalCodexAuthStatus } from './auth'
@@ -21,8 +24,8 @@ export interface CodexRateLimitSnapshot {
 }
 
 export interface CodexRateLimitsResponse {
-  rateLimits: CodexRateLimitSnapshot
-  rateLimitsByLimitId: Record<string, CodexRateLimitSnapshot | undefined> | null
+  rateLimits?: CodexRateLimitSnapshot | null
+  rateLimitsByLimitId?: Record<string, CodexRateLimitSnapshot | undefined> | null
 }
 
 const EMPTY_VALUE = '无'
@@ -30,14 +33,9 @@ const FIVE_HOUR_MINUTES = 5 * 60
 const SEVEN_DAY_MINUTES = 7 * 24 * 60
 const MILLISECONDS_PER_SECOND = 1000
 
-function clampPercent(value: number): number {
-  if (!Number.isFinite(value)) return 0
-  return Math.min(100, Math.max(0, Math.round(value)))
-}
-
 function remainingPercent(window: CodexRateLimitWindow | null | undefined): number | null {
-  if (!window || typeof window.usedPercent !== 'number') return null
-  return clampPercent(100 - window.usedPercent)
+  if (!window || !Number.isFinite(window.usedPercent)) return null
+  return Math.min(100, Math.max(0, Math.round(100 - window.usedPercent)))
 }
 
 function emptyWindow(label: '5h' | '7d'): RuntimeUsageWindowDisplay {
@@ -72,10 +70,37 @@ function formatWindow(
 }
 
 function windowsFromSnapshot(snapshot: CodexRateLimitSnapshot | null | undefined) {
-  const windows = [snapshot?.primary, snapshot?.secondary].filter(Boolean) as CodexRateLimitWindow[]
+  const windows = [snapshot?.primary, snapshot?.secondary]
+  const fiveHour = formatWindow(
+    '5h',
+    windows.find(window => window?.windowDurationMins === FIVE_HOUR_MINUTES)
+  )
+  const sevenDay = formatWindow(
+    '7d',
+    windows.find(window => window?.windowDurationMins === SEVEN_DAY_MINUTES)
+  )
+  const display = [fiveHour, sevenDay]
+  // Model-specific limits may omit the window length. Never assign a period by position.
+  for (const key of ['primary', 'secondary'] as const) {
+    const window = snapshot?.[key]
+    const minutes = window?.windowDurationMins
+    if (minutes === FIVE_HOUR_MINUTES || minutes === SEVEN_DAY_MINUTES) continue
+    const percent = remainingPercent(window)
+    if (percent === null) continue
+    const label = minutes && minutes > 0 ? `${minutes}m` : key
+    display.push({
+      id: key,
+      label,
+      title: label,
+      percent,
+      value: `${percent}%`,
+      resetsAt: window?.resetsAt ?? null,
+    })
+  }
   return {
-    fiveHour: windows.find(window => window.windowDurationMins === FIVE_HOUR_MINUTES) ?? null,
-    sevenDay: windows.find(window => window.windowDurationMins === SEVEN_DAY_MINUTES) ?? null,
+    fiveHour,
+    sevenDay,
+    display: display.length > 2 ? display.filter(window => window.percent !== null) : display,
   }
 }
 
@@ -144,24 +169,48 @@ function formatTooltipLine(window: RuntimeUsageWindowDisplay): string {
   return `${window.title} ${window.value}${resetText}`
 }
 
-function codexSnapshot(response: CodexRateLimitsResponse): CodexRateLimitSnapshot | null {
-  return response.rateLimitsByLimitId?.codex ?? response.rateLimits ?? null
+function formatLimitGroups(
+  response: CodexRateLimitsResponse,
+  summaryWindows: readonly RuntimeUsageWindowDisplay[]
+): RuntimeUsageGroupDisplay[] | undefined {
+  const byId = response.rateLimitsByLimitId
+  const summary = byId?.codex ?? response.rateLimits
+  const limits = new Map<string, CodexRateLimitSnapshot>()
+  if (byId?.codex) limits.set('codex', byId.codex)
+  if (response.rateLimits) {
+    const id = response.rateLimits.limitId?.trim() || 'codex'
+    if (!limits.has(id)) limits.set(id, response.rateLimits)
+  }
+  for (const [key, limit] of Object.entries(byId ?? {})) {
+    if (limit && key.trim()) limits.set(key.trim(), limit)
+  }
+  if (limits.size === 1 && limits.has('codex')) return undefined
+
+  const groups: RuntimeUsageGroupDisplay[] = []
+  for (const [id, limit] of limits) {
+    const formatted = limit === summary ? summaryWindows : windowsFromSnapshot(limit).display
+    const windows = formatted.filter(window => window.percent !== null)
+    if (!windows.length) continue
+    const title = limit.limitName?.trim() || (id === 'codex' ? 'Codex' : id)
+    groups.push({ id, title, windows })
+  }
+  return groups.some(group => group.id !== 'codex') ? groups : undefined
 }
 
 export function formatCodexUsageDisplay(
   response: CodexRateLimitsResponse | null | undefined
 ): RuntimeUsageDisplay {
-  const snapshot = response ? codexSnapshot(response) : null
-  const windows = windowsFromSnapshot(snapshot)
-  const fiveHour = formatWindow('5h', windows.fiveHour)
-  const sevenDay = formatWindow('7d', windows.sevenDay)
-  const status = fiveHour.percent === null && sevenDay.percent === null ? 'none' : 'available'
+  const snapshot = response?.rateLimitsByLimitId?.codex ?? response?.rateLimits
+  const { fiveHour, sevenDay, display: windows } = windowsFromSnapshot(snapshot)
+  const groups = response && formatLimitGroups(response, windows)
+  const status = groups || windows.some(window => window.percent !== null) ? 'available' : 'none'
   const trayFiveHourValue = fiveHour.percent === null ? '--' : fiveHour.value
   const traySevenDayValue = sevenDay.percent === null ? '--' : sevenDay.value
   const trayTitle = `5h ${trayFiveHourValue}\n7d ${traySevenDayValue}`
   return {
     status,
-    windows: [fiveHour, sevenDay],
+    windows,
+    ...(groups && { groups }),
     trayTitle,
     tooltip: `${isEnglishLocale() ? 'Codex quota' : 'Codex 额度'}\n${formatTooltipLine(fiveHour)}\n${formatTooltipLine(sevenDay)}`,
   }
@@ -171,18 +220,23 @@ export function emptyCodexUsageDisplay(): RuntimeUsageDisplay {
   return formatCodexUsageDisplay(null)
 }
 
-export async function getLocalCodexUsageDisplay(): Promise<RuntimeUsageDisplay> {
-  const authStatus = await getLocalCodexAuthStatus({ startCodex: false })
-  if (!authStatus.exists) {
-    return emptyCodexUsageDisplay()
-  }
+export async function getLocalCodexUsageDisplay(
+  availability?: RuntimeUsageAvailability | null
+): Promise<RuntimeUsageDisplay> {
+  if (availability === undefined) {
+    const status = await getLocalCodexAuthStatus({ startCodex: false })
+    if (!status.exists || status.error) return emptyCodexUsageDisplay()
+  } else if (!availability?.available) return emptyCodexUsageDisplay()
 
+  const changedAccount = () =>
+    availability !== undefined && availability !== localQuotaAvailability.getSnapshot().codex
   try {
     await ensureLocalExecutorStarted()
+    if (changedAccount()) return emptyCodexUsageDisplay()
     const response = await requestLocalExecutor<CodexRateLimitsResponse>(
       'runtime.codex.rate_limits.read'
     )
-    return formatCodexUsageDisplay(response)
+    return changedAccount() ? emptyCodexUsageDisplay() : formatCodexUsageDisplay(response)
   } catch (error) {
     if (error instanceof DshExecutorTransportError && error.code === 'codex_not_installed') {
       return emptyCodexUsageDisplay()

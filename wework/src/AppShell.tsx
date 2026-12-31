@@ -18,6 +18,7 @@ import {
 import { RuntimeTaskCloseGuard } from '@/features/workbench/RuntimeTaskCloseGuard'
 import { getWorkbenchBackground, useOptionalAppearance } from '@/features/appearance'
 import { ChromeTitlebar } from '@/components/topnav/ChromeTitlebar'
+import { WorkbenchStatusLayout } from '@/components/layout/WorkbenchStatusBar'
 import { useChromeTabs } from '@/components/topnav/useChromeTabs'
 import {
   getDesktopWindowLabel,
@@ -426,20 +427,22 @@ function AppShellContent() {
                 <RuntimeTaskCloseGuard />
               ) : null}
               <CloudModelCatalogSyncDialogHost />
-              <div
-                data-testid="app-route-host"
-                className={cn(
-                  'workspace-route-host relative min-h-0',
-                  isPopoutWindow ? 'overflow-visible' : 'overflow-hidden',
-                  titlebarOverlaysContent ? 'h-full' : 'flex-1'
-                )}
-              >
-                <span aria-hidden="true" className="workspace-view-indicator" />
-                <AppRoutes
-                  onWorkbenchStartupReadyChange={setWorkbenchStartupReady}
-                  onOpenWeworkForAppshot={isDesktop ? openWeworkForAppshot : undefined}
-                />
-              </div>
+              <WorkbenchStatusLayout enabled={showChromeTitlebar} ready={workbenchStartupReady}>
+                <div
+                  data-testid="app-route-host"
+                  className={cn(
+                    'workspace-route-host relative min-h-0',
+                    isPopoutWindow ? 'overflow-visible' : 'overflow-hidden',
+                    titlebarOverlaysContent ? 'h-full' : 'flex-1'
+                  )}
+                >
+                  <span aria-hidden="true" className="workspace-view-indicator" />
+                  <AppRoutes
+                    onWorkbenchStartupReadyChange={setWorkbenchStartupReady}
+                    onOpenWeworkForAppshot={isDesktop ? openWeworkForAppshot : undefined}
+                  />
+                </div>
+              </WorkbenchStatusLayout>
               {!isPopoutWindow && <WeworkDevInstanceBadge />}
               {!isPopoutWindow && !isWorkspaceWindow && <RuntimeInteractionNotice />}
               {isElectron && !isPopoutWindow && !isWorkspaceWindow && (

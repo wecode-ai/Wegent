@@ -160,7 +160,10 @@ export function ConversationProvidersSettings() {
     setConfirmRemove(false)
     setDraft(next)
   }
-  const notifyProviderChange = (change: Omit<ConversationProviderChange['detail'], 'deviceId'>) => {
+  const notifyProviderChange = (
+    change: Omit<ConversationProviderChange['detail'], 'deviceId'>,
+    providerKind?: ProviderKind
+  ) => {
     const deviceId = snapshot.data?.device_id
     if (!deviceId) return
     conversationProviderEvents.dispatchEvent(
@@ -168,10 +171,11 @@ export function ConversationProvidersSettings() {
     )
     providerInvalidations?.postMessage({
       deviceId,
+      providerKind,
       modelsChanged: !change.billingOnly && change.useAppKey === undefined,
     })
   }
-  const refreshCatalog = () => {
+  const refreshCatalog = (providerKind: ProviderKind) => {
     const inventory = catalog.reload().then(() => {
       const next = catalog.getSnapshot()
       if (next.status !== 'ready' || next.data?.device_id !== snapshot.data?.device_id)
@@ -187,15 +191,15 @@ export function ConversationProvidersSettings() {
           use_for_new_chats,
         }))
     })
-    notifyProviderChange({ inventory })
-    notifyProviderModelsChanged(snapshot.data?.device_id)
+    notifyProviderChange({ inventory }, providerKind)
+    notifyProviderModelsChanged(snapshot.data?.device_id, providerKind)
     return inventory
   }
   const refreshUnavailableApp = async (edited?: ProviderDraft) => {
     // Losing Keychain access rotates the generation. Only open a fresh
     // confirmation for the unavailable entry returned by the same device.
     setFailure('app_key_unavailable')
-    await refreshCatalog()
+    await refreshCatalog('antigravity_app')
     const current = catalog.getSnapshot()
     if (current.status !== 'ready' || current.data?.device_id !== snapshot.data?.device_id) return
     const unavailable = current.data?.provider_instances?.find(
@@ -210,9 +214,9 @@ export function ConversationProvidersSettings() {
     setConfirmRemove(false)
     setDraft(fresh)
   }
-  const saved = () => {
+  const saved = (providerKind: ProviderKind = 'antigravity') => {
     beginEdit(null)
-    refreshCatalog()
+    refreshCatalog(providerKind)
   }
   const startSignIn = (executable?: string) => {
     setFailure(null)
@@ -236,7 +240,7 @@ export function ConversationProvidersSettings() {
         .catch(() => 'save' as const)
       // An invalidation can arrive on either side of the commit, before its receipt.
       if (catalog.getSnapshot() !== snapshot) {
-        if (error === 'app_key_unavailable') refreshCatalog()
+        if (error === 'app_key_unavailable') refreshCatalog('antigravity_app')
         else {
           void catalog.reload()
           // A rejected save did not change billing. Other panes already
@@ -298,7 +302,7 @@ export function ConversationProvidersSettings() {
             result.error === 'authentication_required' &&
             providerCapabilities(draft.kind).account
           ) {
-            saved()
+            saved(draft.kind)
           } else if (
             result.error === 'executable_not_found' &&
             providerCapabilities(draft.kind).connectInstalled
@@ -308,7 +312,7 @@ export function ConversationProvidersSettings() {
             if (action === 'connect' && draft.id) setDraft(draft)
             if (draft.connected) {
               if (action === 'save') await refreshUnavailableApp(draft)
-              else refreshCatalog()
+              else refreshCatalog(draft.kind)
             }
             setFailure(result.error)
           } else if (result.error === 'app_key_pending') setFailure(result.error)
@@ -320,7 +324,7 @@ export function ConversationProvidersSettings() {
           return
         }
       }
-      saved()
+      saved(draft.kind)
     } catch {
       setFailure(action === 'connect' ? 'save' : action)
     } finally {

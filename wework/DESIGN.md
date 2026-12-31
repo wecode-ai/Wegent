@@ -406,7 +406,7 @@ centers stay `32px` apart across fixed and scrolling navigation, and that
 delegation branches meet their row centers. Fit the task action group to
 its contents. Center each `16px` icon in a `24px` target so adjacent glyph
 boxes stay `8px` apart even when queue actions appear. Preserve the two-line
-priority and account layouts and native window safe areas.
+priority layout and native window safe areas.
 
 #### Header and trailing action alignment
 
@@ -494,8 +494,8 @@ item details to reach the menu.
 Keep the header, navigation, tools and account controls fixed. In Collaboration,
 My work, Projects, Agents and groups share one scroll area. In narrow windows,
 manually opening the task sidebar floats it over the content. Keep pinned
-tools in More tools too. Group the device count, upright puzzle and settings
-controls beside the account. Align panel headers with their pane boundaries.
+tools in More tools too. Let the sidebar list reach the status bar without a
+separate footer. Align panel headers with their pane boundaries.
 
 - Center a `16px` icon in each `28px` square target. Leave `4px` between
   adjacent targets for a `16px` gap between SVG boxes and a `32px` center
@@ -527,7 +527,7 @@ for wording, icon order, proportions, narrow widths and drill-down.
 ### 5.5 Active conversation baseline
 
 - Use the shared title row for the active desktop conversation. Keep pane
-  actions adjacent to the title or tabs, with global actions at the end.
+  actions adjacent to the title or tabs. Keep notifications and feedback in the status bar.
   Split panes retain their own controls for pane-specific operations.
 - Use medium `text-base` (14px by default) for the desktop conversation
   title. Keep the folder in the same secondary color as the resting panel
@@ -1052,7 +1052,27 @@ Reserve visual approval for a review that assessed the actual composition.
 
 ## 14. Notification inbox and unread contract
 
-One title-bar bell aggregates unread items. The Dock mirrors the exact total.
+The full desktop workspace has one 24px bottom status bar. Continue the
+sidebar color below the rounded workspace without a divider. On the left,
+label Sign in to Wegent and Plugins. After sign-in, replace the sign-in
+action with the current account name. Place the device count and settings
+gear next to Plugins. The gear menu shows
+the signed-in account and provides My devices when only this computer is
+registered. Otherwise the cloud icon opens My devices and shows how many
+other devices are online, including busy devices. Keep zero visible when
+all other devices are offline. Reserve connection messages for problems.
+
+Keep the middle clear. Align model quota, the bell and feedback to the right.
+Show remaining amounts automatically by model or shared quota group, with
+the percentage next to its period. A neutral bar represents the lowest
+remaining percentage in that group. Hide the bars as space narrows. Keep a
+quota icon when the readings cannot fit or no values are available.
+Open the full list, reset times and refresh action above the bar.
+Use 14px icons in 28px × 24px targets and a 16px text line height.
+Below 768px, use a 44px row and touch targets.
+Keep focused conversation windows free of this bar until the workspace expands.
+
+One status bar bell aggregates unread items. The Dock mirrors the exact total.
 Tray visibility is independent. Reading, responding and approving are separate
 actions. Preserve local items and loaded cloud content on disconnection.
 Follow the [notification contract](../docs/specs/wework/workbench.md#notification-inbox-and-unread-count)

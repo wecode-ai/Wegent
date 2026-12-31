@@ -4,9 +4,9 @@ sidebar_position: 32
 
 # Local-First Cloud Connection
 
-Wework remains a complete local app by default. Local Codex, local model configs, the local executor, local workspaces, and local conversations do not require Backend login or cloud devices. Cloud connection is an optional capability layer: after the user enters a Backend URL from the sidebar and signs in with the WeWork login flow, server models, cloud devices, and cloud Codex auth sync join the same workbench.
+Wework remains a complete local app by default. Local Codex, local model configs, the local executor, local workspaces, and local conversations do not require Backend login or cloud devices. Users can enter a Backend URL in the Connect cloud dialog and sign in to WeWork to use server models, cloud devices and cloud Codex auth sync in the same workbench.
 
-Set `VITE_WEGENT_BACKEND_URL` at build time to provide the default Backend URL in Connect cloud. This value only prefills the field and remains editable; an existing local connection address takes precedence over the build default. When configured, users who are signed out can open the cloud authorization dialog directly from "Sign in to Wegent" at the bottom of the sidebar. The adjacent gear opens the account menu. After connection, the account area shows the cloud username and email; Log out in the account menu only disconnects the cloud connection.
+Set `VITE_WEGENT_BACKEND_URL` at build time to provide the default Backend URL in Connect cloud. This value only prefills the field and remains editable. An existing local connection address takes precedence over the build default. When configured, users who are signed out can open the cloud authorization dialog from "Sign in to Wegent" at the left end of the bottom status bar. Log out in the account menu only disconnects the cloud connection.
 
 Cloud connections support HTTP and HTTPS services, including private IP addresses and internal hostnames. The authorization page may use a different host or port from Backend; configure its reachable Web address through the server's WEWORK_AUTHORIZE_BASE_URL or FRONTEND_URL. HTTP traffic is unencrypted, so deployments should select a protocol appropriate for their network.
 
@@ -56,11 +56,11 @@ Plugin account authentication processes disable Python bytecode writes so import
 
 ## Interaction Entry
 
-The desktop sidebar provides two cloud entry points with distinct responsibilities:
+In the full desktop workspace, the bottom status bar shows separate alerts only when cloud or local services need attention. Being signed out does not trigger an alert. The workspace fetches [model quota](../settings.md#account-menu-quota-details) automatically once ready. If you’re signed in to the cloud, the summary just to the left of the bell includes your cloud balance. Click the summary or icon to see details and refresh.
 
 - The workspace entry shows cloud connection status. It says "Connect cloud" while disconnected and "Cloud connection expired" after login expiry; clicking it allows the user to reconnect or select "Disconnect" to clear a failed or expired state and return to the disconnected state.
-- While signed out, use the gear next to "Sign in to Wegent" to access Settings, Check for updates, and remaining usage. After signing in, select the account name to open the same menu.
-- After connection, the account area shows the cloud username and email, while the workspace entry shows the cloud host, cloud user, and online cloud device count.
+- After sign-in, the cloud username replaces "Sign in to Wegent" at the left end of the status bar. If the username is missing, the email appears there. Click the displayed name, email or gear to open "Account and settings" for account details, settings, updates and remaining usage.
+- The workspace entry shows the cloud host, cloud user and online cloud device count. The cloud beside Plugins opens "My devices" and counts other online devices. It includes busy devices, excludes this computer and offline devices, and shows 0 if all other devices are offline. If this computer is your only device, open "My devices" from the gear menu on the left.
 - Expired or failed cloud connections do not block local features.
 
 The Cloud Work status in the workspace entry comes from a complete background probe of teams, devices, and cloud runtime work, not from cached historical data. The first probe shows `Syncing`. After that probe completes, later refreshes keep showing the most recent `Available`, `No devices`, or `Unavailable` result until the full refresh finishes. If any cloud read fails, the latest result is `Unavailable`, even when the UI continues using the last successful snapshot to retain historical devices or task data. An overlapping refresh cancels the older request and replaces it with a new complete probe; it must not refresh only devices or fall back to a historical `Available` result.

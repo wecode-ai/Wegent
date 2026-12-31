@@ -1,4 +1,7 @@
-import { openWorkspaceTool } from '@/features/workspace-tabs/workspaceTools'
+import {
+  openWorkspaceTool,
+  type SidebarToolPlacement as Placement,
+} from '@/features/workspace-tabs/workspaceTools'
 import { memo, type ReactNode, useCallback, useContext, useState } from 'react'
 import { Ellipsis } from 'lucide-react'
 import { Popover, PopoverContent, PopoverTrigger } from '@wegent/collaboration/controls/Popover'
@@ -10,7 +13,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { navigateTo } from '@/lib/navigation'
 import { cn } from '@/lib/utils'
 import { DesktopSidebarNavItem } from './DesktopSidebarPrimitives'
-import { SIDEBAR_HEADER_ICON_BUTTON_CLASS } from './paneHeaderStyles'
+import { SIDEBAR_HEADER_ICON_BUTTON_CLASS, STATUS_BAR_TEXT_BUTTON_CLASS } from './paneHeaderStyles'
 import { DshIcon } from '@/features/dsh-runtime/DshIcon'
 import {
   prefetchDshSidebarNavigation,
@@ -21,8 +24,6 @@ import { DshSidebarNavigationSurface } from '@/features/dsh-runtime/DshSidebarNa
 import { rightWorkspaceDshSidebar } from './workspace-panels/rightWorkspaceDshSidebar'
 import { SidebarToolActionsContext, useSidebarServices } from './sidebarToolContext'
 import type { OpenSettingsOptions } from './desktopSidebarTypes'
-
-type Placement = 'list' | 'menu' | 'account' | 'shortcut'
 
 function SidebarTool({
   item,
@@ -57,10 +58,12 @@ function SidebarTool({
   }
 
   if (item.surface === 'module') {
+    // The module contract requires both a device inventory and an add-device action.
+    if (!devices || !onAddRemoteDevice) return null
     return (
       <DshSidebarNavigationSurface
         item={item}
-        presentation={placement === 'account' ? 'account' : 'menu'}
+        presentation={placement === 'account' || placement === 'account-menu' ? placement : 'menu'}
         devices={devices}
         cloudWorkStatus={cloudWorkStatus}
         selected={selected}
@@ -97,24 +100,27 @@ function SidebarTool({
     <DshIcon name={item.icon} aria-hidden="true" className="size-4 shrink-0 text-current" />
   )
   if (placement === 'shortcut' || placement === 'account') {
+    const labeled = placement === 'account' || showLabel
     return (
       <Button
         type="button"
         variant="unstyled"
         className={cn(
-          showLabel
-            ? 'inline-flex h-7 w-max shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-1.5 text-sm font-medium text-sidebar-text-secondary hover:bg-sidebar-hover hover:text-sidebar-text-primary focus-visible:outline-none keyboard:focus-visible:ring-1 keyboard:focus-visible:ring-focus max-md:h-11'
-            : SIDEBAR_HEADER_ICON_BUTTON_CLASS,
+          placement === 'account'
+            ? STATUS_BAR_TEXT_BUTTON_CLASS
+            : showLabel
+              ? 'inline-flex h-7 w-max shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-1.5 text-sm font-medium text-sidebar-text-secondary hover:bg-sidebar-hover hover:text-sidebar-text-primary focus-visible:outline-none keyboard:focus-visible:ring-1 keyboard:focus-visible:ring-focus max-md:h-11'
+              : SIDEBAR_HEADER_ICON_BUTTON_CLASS,
           placement === 'shortcut' && !showLabel && 'max-md:hidden'
         )}
         data-testid={item.testId ?? item.id}
         aria-label={title}
-        tooltip={showLabel ? undefined : title}
+        tooltip={labeled ? undefined : title}
         onClick={activate}
         onPointerEnter={prefetch}
       >
         {icon}
-        {showLabel && <span>{title}</span>}
+        {labeled && <span>{title}</span>}
       </Button>
     )
   }
@@ -137,10 +143,12 @@ export function SidebarTools({
   view,
   menuActions,
   showLabel,
+  onSelect,
 }: {
   placement: Placement
   view?: SidebarView
   showLabel?: boolean
+  onSelect?: () => void
   menuActions?: (close: () => void) => ReactNode
 }) {
   const { sidebarNavigation } = useSidebarServices()
@@ -156,7 +164,7 @@ export function SidebarTools({
         key={item.id}
         item={item}
         placement={placement}
-        close={menu ? close : undefined}
+        close={menu ? close : onSelect}
       />
     ))
   if (!menu) return placement === 'list' ? <nav>{actions}</nav> : actions

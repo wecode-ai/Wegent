@@ -1,5 +1,8 @@
 import { SidebarTools } from './SidebarTools'
-import { useSidebarServices } from './sidebarToolContext'
+import { useActivateWorkbenchQuotas } from './workbenchQuotas'
+import { STATUS_BAR_BUTTON_CLASS, STATUS_BAR_TEXT_BUTTON_CLASS } from './paneHeaderStyles'
+import { StatusBarVisibleContext, useSidebarServices } from './sidebarToolContext'
+import { LOCAL_USER } from '@/api/local/localSession'
 import { Tooltip } from '@/components/ui/tooltip'
 import { getRuntimeConfig } from '@/config/runtime'
 import { useOptionalAppUpdate } from '@/features/app-update/app-update-context'
@@ -12,6 +15,7 @@ import { isCloudConnectionUiAvailable } from '@/features/cloud-connection/cloudC
 import { CloudConnectionContext } from '@/features/cloud-connection/CloudConnectionContext'
 import { CloudConnectionDialog } from '@/features/cloud-connection/CloudConnectionDialog'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
+import { lazyWorkspaceView } from '@/features/workspace-tabs/lazyWorkspaceView'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
 import type { User as UserProfile } from '@/types/api'
@@ -22,7 +26,11 @@ import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { useCollaborationPortalTheme } from '@wegent/collaboration/theme'
 import { Download, Loader2, LogIn, Settings, UserRound } from 'lucide-react'
 import { memo, useContext, useRef, useState, type RefObject } from 'react'
-import { DesktopSettingsMenu } from './DesktopSettingsMenu'
+
+const DesktopSettingsMenu = lazyWorkspaceView(
+  'account-settings',
+  async () => (await import('./DesktopSettingsMenu')).DesktopSettingsMenu
+)
 
 export interface DesktopSidebarAccountSettingsOptions {
   autoOpenAddCloudDeviceDialog?: boolean
@@ -34,8 +42,6 @@ interface DesktopSidebarAccountProps {
   onOpenSettings: (options?: DesktopSidebarAccountSettingsOptions) => void
   onLogout: () => void
   containerRef?: RefObject<HTMLDivElement | null>
-  showTools?: boolean
-  compact?: boolean
 }
 
 function getSidebarAccountSummary(user: UserProfile | null, fallback: string) {
@@ -95,7 +101,7 @@ function SidebarAppUpdateButton({ onBeforeInstall }: { onBeforeInstall?: () => v
       }}
       aria-label={errorSummary ?? actionLabel}
       className={cn(
-        'group relative inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition-colors disabled:cursor-not-allowed disabled:opacity-60',
+        'group relative inline-flex h-[var(--workbench-status-height,1.75rem)] w-7 shrink-0 items-center justify-center rounded-md transition-colors disabled:cursor-not-allowed disabled:opacity-60',
         errorSummary
           ? 'text-destructive hover:bg-destructive/10 wework:text-red-500 wework:hover:bg-red-500/10'
           : 'text-[rgb(var(--color-sidebar-text-secondary))] hover:bg-[rgb(var(--color-sidebar-hover))] hover:text-[rgb(var(--color-sidebar-text-primary))]'
@@ -134,14 +140,18 @@ function SidebarAppUpdateButton({ onBeforeInstall }: { onBeforeInstall?: () => v
   )
 }
 
-export const DesktopSidebarAccount = memo(function DesktopSidebarAccount({
+export function DesktopSidebarAccount(props: DesktopSidebarAccountProps) {
+  const hasStatusBar = useContext(StatusBarVisibleContext)
+  return hasStatusBar ? null : <AccountMenu {...props} />
+}
+
+const AccountMenu = memo(function AccountMenu({
   user,
   onOpenSettings,
   onLogout,
   containerRef: containerRefProp,
-  showTools = false,
-  compact = false,
-}: DesktopSidebarAccountProps) {
+  inStatusBar = false,
+}: DesktopSidebarAccountProps & { inStatusBar?: boolean }) {
   const { t } = useTranslation('common')
   const portalTheme = useCollaborationPortalTheme()
   const cloudContext = useContext(CloudConnectionContext)
@@ -152,16 +162,15 @@ export const DesktopSidebarAccount = memo(function DesktopSidebarAccount({
     Boolean(cloudContext?.isConnected && cloudContext.backendUrl)
   const requiresCloudLogin = usesCloudAccount && !cloud.isConnected
   const hasAvailableAppUpdate = Boolean(appUpdate?.availableUpdate)
+  const accountUser = usesCloudAccount ? cloud.user : user
   const account = requiresCloudLogin
     ? {
         label: t('workbench.account_cloud_login', '登录 Wegent'),
         detail: t('workbench.account_cloud_login_description', '连接云端模型、设备和同步'),
       }
-    : getSidebarAccountSummary(
-        usesCloudAccount ? cloud.user : user,
-        t('workbench.account_fallback', '当前账号')
-      )
+    : getSidebarAccountSummary(accountUser, t('workbench.account_fallback', '当前账号'))
   const [menuOpen, setMenuOpen] = useState(false)
+  const activateQuotas = useActivateWorkbenchQuotas()
   const [updateFailure, setUpdateFailure] = useState<{
     error: AppUpdateError
     retry: () => Promise<void>
@@ -171,45 +180,71 @@ export const DesktopSidebarAccount = memo(function DesktopSidebarAccount({
   const containerRef = containerRefProp ?? internalContainerRef
   const AccountIcon = requiresCloudLogin ? LogIn : UserRound
   const settingsLabel = t('workbench.account_and_settings', '账户与设置')
-  const hasTools = !compact && showTools
-  const separateActions = requiresCloudLogin || hasTools
+  const separateActions = requiresCloudLogin || inStatusBar
+  const statusLogin = inStatusBar && requiresCloudLogin
+  const showSignedInAccount =
+    inStatusBar && !requiresCloudLogin && accountUser !== null && accountUser.id !== LOCAL_USER.id
   const openSettings = () => {
     setMenuOpen(false)
     onOpenSettings()
   }
-  const accountClassName = cn(
-    'flex min-w-0 flex-1 items-center text-left text-[rgb(var(--color-sidebar-text-primary))]',
-    compact ? 'h-7 w-7 justify-center rounded-lg' : 'gap-2 rounded-[10px] pl-2',
-    hasTools ? 'h-11 min-w-20 max-md:min-w-20' : !compact && 'h-full py-2',
-    separateActions
-      ? 'hover:bg-[rgb(var(--color-sidebar-hover))] keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus'
-      : !compact && (hasAvailableAppUpdate ? 'pr-[72px]' : 'pr-10')
-  )
+  const accountTooltip =
+    account.label === account.detail ? account.label : `${account.label} · ${account.detail}`
+  const accountClassName = inStatusBar
+    ? STATUS_BAR_TEXT_BUTTON_CLASS
+    : cn(
+        'flex h-full min-w-0 flex-1 items-center gap-2 rounded-[10px] py-2 pl-2 text-left text-sidebar-text-primary',
+        requiresCloudLogin
+          ? 'hover:bg-sidebar-hover keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus'
+          : hasAvailableAppUpdate
+            ? 'pr-[72px]'
+            : 'pr-10'
+      )
   const accountContent = (
     <>
       <span
         data-testid="sidebar-account-avatar"
         className={cn(
-          'flex shrink-0 items-center justify-center rounded-full',
-          compact || hasTools ? 'size-7' : 'size-8',
-          compact
-            ? 'bg-muted text-text-secondary'
-            : 'bg-text-primary/[0.07] text-[rgb(var(--color-sidebar-text-primary))]'
+          'flex shrink-0 items-center justify-center',
+          !statusLogin && 'size-8 rounded-full bg-text-primary/[0.07]'
         )}
       >
         <AccountIcon className="h-4 w-4" aria-hidden="true" />
       </span>
-      {!compact && (
+      {statusLogin ? (
+        <>
+          <span className="hidden md:inline">{account.label}</span>
+          <span className="md:hidden">{t('workbench.login_action')}</span>
+        </>
+      ) : (
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm font-semibold leading-[18px]">
             {account.label}
           </span>
-          <span className="block truncate text-xs font-normal leading-4 text-[rgb(var(--color-sidebar-text-secondary))]">
-            {account.detail}
-          </span>
+          {account.detail !== account.label && (
+            <span className="block truncate text-xs font-normal leading-4 text-sidebar-text-secondary">
+              {account.detail}
+            </span>
+          )}
         </span>
       )}
     </>
+  )
+  const loginButton = requiresCloudLogin && (
+    <ControlButton
+      variant="unstyled"
+      type="button"
+      data-testid="login-menu-button"
+      className={accountClassName}
+      aria-label={account.label}
+      tooltip={inStatusBar ? accountTooltip : undefined}
+      onClick={() => {
+        setMenuOpen(false)
+        setCloudDialogOpen(true)
+      }}
+    >
+      {accountContent}
+    </ControlButton>
   )
   const menuTrigger = (
     <PopoverTrigger
@@ -218,24 +253,72 @@ export const DesktopSidebarAccount = memo(function DesktopSidebarAccount({
           variant="unstyled"
           type="button"
           data-testid="settings-button"
-          className={requiresCloudLogin ? 'sidebar-icon-action' : accountClassName}
-          aria-label={settingsLabel}
-          showTooltip={hasTools && requiresCloudLogin ? true : undefined}
-          aria-expanded={menuOpen}
+          className={
+            inStatusBar
+              ? STATUS_BAR_BUTTON_CLASS
+              : separateActions
+                ? 'sidebar-icon-action'
+                : accountClassName
+          }
+          aria-label={showSignedInAccount ? undefined : settingsLabel}
+          tooltip={showSignedInAccount ? `${settingsLabel} · ${account.label}` : undefined}
+          showTooltip={separateActions}
         />
       }
     >
-      {requiresCloudLogin ? <Settings className="size-4" aria-hidden="true" /> : accountContent}
+      {separateActions ? (
+        <>
+          <Settings className="size-4" aria-hidden="true" />
+          {showSignedInAccount && (
+            <span className="sr-only">
+              {settingsLabel} · {account.label}
+            </span>
+          )}
+        </>
+      ) : (
+        accountContent
+      )}
     </PopoverTrigger>
   )
 
   return (
     <>
-      <Popover open={menuOpen} onOpenChange={setMenuOpen}>
+      <Popover
+        open={menuOpen}
+        onOpenChange={open => {
+          if (open) activateQuotas?.()
+          setMenuOpen(open)
+        }}
+      >
+        {inStatusBar && (
+          <>
+            {loginButton}
+            {showSignedInAccount && (
+              <PopoverTrigger
+                render={
+                  <ControlButton
+                    variant="unstyled"
+                    type="button"
+                    data-testid="workbench-account-button"
+                    className={STATUS_BAR_TEXT_BUTTON_CLASS}
+                    aria-label={`${account.label} · ${settingsLabel}`}
+                    tooltip={accountTooltip}
+                  />
+                }
+              >
+                <UserRound className="size-4 shrink-0" aria-hidden="true" />
+                <span className="relative -top-px max-w-16 truncate md:max-w-28 lg:max-w-36">
+                  {account.label}
+                </span>
+              </PopoverTrigger>
+            )}
+            <SidebarTools placement="account" />
+          </>
+        )}
         <div
           ref={containerRef}
           data-testid="desktop-sidebar-account"
-          className={cn('group/account relative shrink-0', hasTools && 'border-t border-border')}
+          className="group/account relative shrink-0"
         >
           <div
             className={cn(
@@ -243,76 +326,50 @@ export const DesktopSidebarAccount = memo(function DesktopSidebarAccount({
               separateActions
                 ? 'gap-1'
                 : 'group-hover/account:bg-[rgb(var(--color-sidebar-hover))] group-focus-within/account:bg-[rgb(var(--color-sidebar-hover))]',
-              hasTools && 'flex-wrap justify-end py-1 max-md:gap-0',
-              !hasTools && (compact ? 'h-7 rounded-lg' : 'h-[60px] rounded-[10px]'),
-              !compact && separateActions && 'pr-0.5'
+              inStatusBar ? 'max-md:gap-0' : 'h-[60px] rounded-[10px]',
+              !inStatusBar && separateActions && 'pr-0.5'
             )}
           >
-            {requiresCloudLogin && (
-              <ControlButton
-                variant="unstyled"
-                type="button"
-                data-testid="login-menu-button"
-                className={accountClassName}
-                aria-label={account.label}
-                onClick={() => {
-                  setMenuOpen(false)
-                  setCloudDialogOpen(true)
-                }}
-              >
-                {accountContent}
-              </ControlButton>
-            )}
-            {(!hasTools || !requiresCloudLogin) && menuTrigger}
-            {!compact && (hasAvailableAppUpdate || hasTools) ? (
+            {!inStatusBar && loginButton}
+            {menuTrigger}
+            {hasAvailableAppUpdate && (
               <div
+                data-testid="sidebar-app-update-action"
                 className={cn(
-                  'flex shrink-0 items-center gap-1',
-                  hasTools && 'max-md:gap-0',
+                  'flex shrink-0',
                   !separateActions && 'absolute right-0.5 top-1/2 -translate-y-1/2'
                 )}
               >
-                {hasAvailableAppUpdate && (
-                  <div data-testid="sidebar-app-update-action" className="flex">
-                    <SidebarAppUpdateButton onBeforeInstall={() => setMenuOpen(false)} />
-                  </div>
-                )}
-                {hasTools && <SidebarTools placement="account" />}
-                {hasTools &&
-                  (requiresCloudLogin ? (
-                    menuTrigger
-                  ) : (
-                    <ControlButton
-                      variant="unstyled"
-                      type="button"
-                      data-testid="sidebar-open-settings"
-                      className="sidebar-icon-action"
-                      aria-label={t('workbench.settings', '设置')}
-                      showTooltip
-                      onClick={openSettings}
-                    >
-                      <Settings className="size-4" aria-hidden="true" />
-                    </ControlButton>
-                  ))}
+                <SidebarAppUpdateButton onBeforeInstall={() => setMenuOpen(false)} />
               </div>
-            ) : null}
+            )}
             <PopoverContent
               {...portalTheme}
               aria-label={settingsLabel}
-              side={compact ? 'bottom' : 'top'}
-              align={compact || requiresCloudLogin ? 'end' : 'start'}
+              side="top"
+              align={separateActions && !inStatusBar ? 'end' : 'start'}
               sideOffset={8}
               collisionPadding={8}
               className={cn(portalTheme.className, controlPopup, 'w-72')}
             >
+              {showSignedInAccount && (
+                <div className="mb-1 flex items-center gap-2 border-b border-border px-2 py-2">
+                  {accountContent}
+                </div>
+              )}
               <DesktopSettingsMenu
-                user={user}
                 showLogout={usesCloudAccount ? cloud.isConnected : undefined}
                 onShowUpdateError={(error, retry) => {
                   setMenuOpen(false)
                   setUpdateFailure({ error, retry })
                 }}
                 onOpenSettings={openSettings}
+                accountTools={
+                  inStatusBar &&
+                  menuOpen && (
+                    <SidebarTools placement="account-menu" onSelect={() => setMenuOpen(false)} />
+                  )
+                }
                 onOpenAbout={() => {
                   setMenuOpen(false)
                   onOpenSettings({ settingsPage: 'about' })
@@ -360,12 +417,5 @@ export const DesktopSidebarAccount = memo(function DesktopSidebarAccount({
 
 export function WorkspaceSidebarAccount() {
   const { user, onOpenSettings, onLogout } = useSidebarServices()
-  return (
-    <DesktopSidebarAccount
-      user={user}
-      onOpenSettings={onOpenSettings}
-      onLogout={onLogout}
-      showTools
-    />
-  )
+  return <AccountMenu user={user} onOpenSettings={onOpenSettings} onLogout={onLogout} inStatusBar />
 }

@@ -6,10 +6,20 @@ import {
   type RuntimeProviderId,
 } from '@/providers'
 import { openExternalUrl } from '@/lib/external-links'
-import { LOCAL_MODEL_SETTINGS_CHANGED_EVENT } from '@/features/model-settings/localModelSettings'
+import { observeLocalQuotaCapability } from '@/api/local/localQuotaAvailability'
+import { notifyLocalCatalogChanged } from '@/features/model-settings/localModelSettings'
 import type { useTranslation } from '@/hooks/useTranslation'
 
 type Translate = ReturnType<typeof useTranslation>['t']
+
+function notifyCodexAccountChanged(status: LocalRuntimeAuthStatus) {
+  observeLocalQuotaCapability('codex')({
+    available: status.exists && !status.error,
+    scope: status.catalogScope ?? null,
+  })
+  notifyLocalCatalogChanged()
+}
+
 export interface LocalCodexAuthSnapshot {
   status: LocalRuntimeAuthStatus
   accounts: LocalCodexAccounts
@@ -99,6 +109,7 @@ export function createLocalCodexAccountSession(
           if (!current(version)) return
           if (next.exists && next.sha256 && next.sha256 !== initialHash) {
             if (next.catalogScope !== status?.catalogScope) authService.notifyCatalogScopeChanged()
+            notifyCodexAccountChanged(next)
             loginId = null
             publish({ loginState: 'idle' })
             await reload()
@@ -141,7 +152,7 @@ export function createLocalCodexAccountSession(
         const accounts = await authService.switchAccount(accountId)
         const status = await authService.getAuthStatus()
         if (listeners.size) accept({ status, accounts })
-        window.dispatchEvent(new CustomEvent(LOCAL_MODEL_SETTINGS_CHANGED_EVENT))
+        notifyCodexAccountChanged(status)
       } catch (error) {
         publish({
           loginError: errorMessage(

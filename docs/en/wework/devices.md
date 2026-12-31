@@ -8,6 +8,13 @@ sidebar_position: 7
 <!-- ui-source: dsh/ui-cloud-work/src/ConnectionsDeviceSettingsPage.tsx -->
 <!-- ui-source: dsh/ui-cloud-work/src/CloudWorkPage.tsx -->
 
+In the full desktop workspace, open **My devices** from the [bottom status bar](./workbench.md#workspace-status-bar) to check each device’s status or select **Add device**.
+
+- If this computer is your only device, click the gear on the left and choose **My devices** from **Account and settings**.
+- If you have another computer, a remote device or a cloud device, click the cloud beside **Plugins** on the left. It counts other online devices, including busy ones, and excludes this computer and offline devices. If all other devices are offline, the cloud shows **0** and still opens the list.
+
+Once connected to the cloud, select **Cloud work** at the bottom of the list to manage devices.
+
 If the device list fails to load, it shows the error and a **Retry** action. A failed refresh preserves devices already read for the current connection; switching cloud accounts never carries over the previous account’s list.
 
 ## Filter and manage devices

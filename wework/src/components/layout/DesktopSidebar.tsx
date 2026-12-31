@@ -979,7 +979,6 @@ const DesktopSidebarContent = memo(function DesktopSidebarContent({
           )}
 
           <DesktopSidebarAccount
-            showTools={unified}
             user={user}
             onOpenSettings={onOpenSettings}
             onLogout={onLogout}

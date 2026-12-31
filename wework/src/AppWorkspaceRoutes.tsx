@@ -9,11 +9,11 @@ import { createWorkspaceTabSurfaceBinding } from '@/features/workspace-tabs/work
 import { isPopoutWindowRuntime } from './appWindowIdentity'
 
 import { LOCAL_USER } from '@/api/local/localSession'
-import {
-  RuntimeInteractionsPage,
-  WorkspaceAppSidebarContent,
-} from '@/features/workspace-tabs/WorkspaceViews'
+import { InteractionWorkbench } from '@/features/workspace-tabs/InteractionWorkbench'
+import { WorkspacePanel, type WorkspaceRouteProps } from '@/features/workspace-tabs/WorkspacePanel'
+import { WorkspaceAppSidebarContent } from '@/features/workspace-tabs/WorkspaceViews'
 import { useSidebarWidth } from '@/components/layout/useResizableSidebar'
+import { WorkbenchStatusTools } from '@/components/layout/WorkbenchStatusBar'
 import {
   usePortalTargetRef,
   useWorkspaceTabPortalTargetId,
@@ -21,15 +21,11 @@ import {
 import { useUnifiedWorkspace } from '@/features/workspace-tabs/useUnifiedWorkspace'
 import { WorkspaceRailActions } from '@/features/workspace-tabs/WorkspaceRailActions'
 import { useDesktopSidebarToggleRequest } from '@/components/layout/useDesktopSidebarCollapsed'
-import {
-  INTERACTIONS_PATH,
-  useRuntimeInteractions,
-} from '@/features/notifications/RuntimeInteractionsContext'
+import { INTERACTIONS_PATH } from '@/features/notifications/RuntimeInteractionsContext'
 import { useAvailableDshRoutes } from '@/features/dsh-runtime/useAvailableDshRoutes'
 import {
   Activity,
   type ReactNode,
-  type Ref,
   useCallback,
   memo,
   useMemo,
@@ -42,7 +38,6 @@ import { IssueDetailDraftProvider } from '@wegent/collaboration'
 import { PlugZap } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useAuth } from '@/features/auth/useAuth'
-import type { WorkbenchProviderProps } from '@/features/workbench/workbenchContextTypes'
 import { WorkbenchProvider } from '@/features/workbench/WorkbenchProvider'
 import {
   ActiveTaskNavigationContext,
@@ -245,68 +240,6 @@ function UnavailableWorkspaceRoute({ path, onRetry }: { path: string; onRetry?: 
   )
 }
 
-// The search and queue shell need the workbench even without a conversation.
-// Only load composer catalogs when a pending or historical detail can use them.
-function InteractionWorkbench(props: WorkbenchProviderProps) {
-  const interactions = useRuntimeInteractions()
-  const loadCatalogs = Boolean(
-    props.loadTaskComposerCatalogs &&
-    (interactions?.pending.length ||
-      interactions?.projectIssues?.items.length ||
-      interactions?.history.length ||
-      interactions?.replyDrafts.length)
-  )
-  // Draft edits do not change the catalog requirement.
-  return useMemo(
-    () => <WorkbenchProvider {...props} loadTaskComposerCatalogs={loadCatalogs} />,
-    [props, loadCatalogs]
-  )
-}
-
-// Activity defers updates to hidden children. Commit panel identity and
-// accessibility with the selection, even when its contents are suspended.
-function WorkspacePanel({
-  tab,
-  active,
-  backdrop = false,
-  keepAlive = false,
-  appLayout = false,
-  panelRef,
-  children,
-}: {
-  tab: WorkspaceTab
-  active: boolean
-  backdrop?: boolean
-  keepAlive?: boolean
-  appLayout?: boolean
-  panelRef?: Ref<HTMLDivElement>
-  children: ReactNode
-}) {
-  return (
-    <div
-      ref={panelRef}
-      data-workspace-backdrop={backdrop || undefined}
-      className={cn(
-        'h-full min-h-0 min-w-0 overflow-hidden',
-        backdrop ? 'pointer-events-none absolute inset-0 isolate' : 'relative',
-        appLayout && 'flex',
-        !active && !backdrop && 'hidden',
-        active && tab.contentRoute.startsWith(INTERACTIONS_PATH) && 'z-chrome'
-      )}
-      data-testid={`workspace-tab-content-${tab.id}`}
-      data-workspace-tab-content={tab.id}
-      id={`workspace-tab-content-${tab.id}`}
-      role="tabpanel"
-      aria-label={tab.title}
-      tabIndex={active ? 0 : -1}
-      inert={!active}
-      aria-hidden={!active}
-    >
-      <Activity mode={active || backdrop || keepAlive ? 'visible' : 'hidden'}>{children}</Activity>
-    </div>
-  )
-}
-
 // Reserve the same width as the title bar while loading the task list on first expansion.
 function AppSidebarPanel({ children }: { children?: ReactNode }) {
   const width = useSidebarWidth()
@@ -342,19 +275,11 @@ function WorkspaceAppContent({
   )
 }
 
-interface WorkspaceTabSurfaceProps {
+interface WorkspaceTabSurfaceProps extends WorkspaceRouteProps {
   backdrop?: boolean
-  active: boolean
   cloudWebUrl: string | null | undefined
-  lifecycleStore: RuntimeTaskLifecycleStore
   nativeWorkbenchKind?: 'task' | 'board'
   harnessAppViews?: ReturnType<typeof createAppRouteSession>['harnessAppViews']
-  onOpenWeworkForAppshot?: () => void
-  onWorkbenchStartupReadyChange?: (ready: boolean) => void
-  services: WorkbenchServices
-  settingsRoute?: string
-  tab: WorkspaceTab
-  user: User
 }
 
 export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
@@ -578,6 +503,8 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
       >
         {/* Reserve the app's original width without activating a second task list. */}
         {backdrop && showAppSidebar && <AppSidebarPanel />}
+        {/* Embedded pages can use account and navigation tools without a task inventory. */}
+        {active && !providerActive && <WorkbenchStatusTools />}
         {renderProvider && (
           <Activity mode={providerActive ? 'visible' : 'hidden'}>
             <WorkbenchProvider
@@ -612,6 +539,7 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
               syncRemoteProjects={active && workbenchRequested}
               syncRuntimeTaskLifecycle={active}
             >
+              {active && providerActive && <WorkbenchStatusTools />}
               {workbenchContent}
             </WorkbenchProvider>
           </Activity>
@@ -980,6 +908,7 @@ export function AppRoutes({
   }
 
   if (!workspaceTabs) return null
+  const settingsRoute = isSettingsRoute(path) ? `${path}${search}` : undefined
   const backdropId = workspaceTabs.backdrop?.id
   const cloudWebUrl = cloudConnection.webUrl
     ? buildCloudAppUrl(cloudConnection.webUrl, cloudConnection.token)
@@ -1001,73 +930,35 @@ export function AppRoutes({
         services={services}
       >
         <ProjectControl ownershipKey={ownershipKey}>
-          {mountedWorkspaceTabs.map(tab =>
-            tab.contentRoute.startsWith(INTERACTIONS_PATH) ? (
-              <WorkspaceTabPortalOwner key={tab.id} ownerId={tab.id}>
-                <WorkspacePanel tab={tab} active={tab.id === workspaceTabs.activeTabId}>
-                  <InteractionWorkbench
-                    lifecycleStore={lifecycleStore}
-                    services={services}
-                    user={user}
-                    workspaceTabId={tab.id}
-                    appshotReceiver={
-                      tab.id === workspaceTabs.activeTabId && onOpenWeworkForAppshot
-                        ? { onOpenWework: onOpenWeworkForAppshot }
-                        : undefined
-                    }
-                    loadTaskComposerCatalogs={tab.id === workspaceTabs.activeTabId}
-                    composerAppsSourceActive={tab.id === workspaceTabs.activeTabId}
-                    debugSnapshotEnabled={false}
-                    publishDebugSnapshots={false}
-                    consumePluginTrials={false}
-                    syncCoreDshModels={false}
-                    syncRemoteProjects={tab.id === workspaceTabs.activeTabId}
-                    syncRuntimeTaskLifecycle={tab.id === workspaceTabs.activeTabId}
-                    onStartupReadyChange={
-                      tab.id === workspaceTabs.activeTabId
-                        ? onWorkbenchStartupReadyChange
-                        : undefined
-                    }
-                  >
-                    <IssueDetailDraftProvider scope={`${user.id}:${tab.id}`}>
-                      <RuntimeInteractionsPage
-                        previousTabId={
-                          tab.id === workspaceTabs.activeTabId
-                            ? workspaceTabs.previousTabId
-                            : undefined
-                        }
-                        active={tab.id === workspaceTabs.activeTabId}
-                        selectedId={new URL(
-                          tab.contentRoute,
-                          window.location.origin
-                        ).searchParams.get('interaction')}
-                      />
-                    </IssueDetailDraftProvider>
-                  </InteractionWorkbench>
-                </WorkspacePanel>
-              </WorkspaceTabPortalOwner>
+          {mountedWorkspaceTabs.map(tab => {
+            const active = tab.id === workspaceTabs.activeTabId
+            const routeProps = {
+              active,
+              lifecycleStore,
+              onOpenWeworkForAppshot,
+              onWorkbenchStartupReadyChange,
+              services,
+              settingsRoute: active ? settingsRoute : undefined,
+              tab,
+              user,
+            }
+            return tab.contentRoute.startsWith(INTERACTIONS_PATH) ? (
+              <InteractionWorkbench
+                key={tab.id}
+                {...routeProps}
+                previousTabId={workspaceTabs.previousTabId}
+              />
             ) : (
               <WorkspaceTabSurface
-                backdrop={tab.id === backdropId}
-                onOpenWeworkForAppshot={onOpenWeworkForAppshot}
                 key={tab.id}
-                active={tab.id === workspaceTabs.activeTabId}
-                lifecycleStore={lifecycleStore}
+                {...routeProps}
+                backdrop={tab.id === backdropId}
                 nativeWorkbenchKind={nextNativeWorkbenchKinds.get(tab.id)}
                 harnessAppViews={routeSession.harnessAppViews}
-                services={services}
                 cloudWebUrl={cloudWebUrl}
-                onWorkbenchStartupReadyChange={onWorkbenchStartupReadyChange}
-                tab={tab}
-                settingsRoute={
-                  tab.id === workspaceTabs.activeTabId && isSettingsRoute(path)
-                    ? `${path}${search}`
-                    : undefined
-                }
-                user={user}
               />
             )
-          )}
+          })}
         </ProjectControl>
       </WorkspaceDirectory>
     </ReplyPredictionCoordinator>
