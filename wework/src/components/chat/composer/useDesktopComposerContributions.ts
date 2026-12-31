@@ -4,7 +4,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { useDshComposerReferences } from '@/features/dsh-runtime/useDshComposerReferences'
 import { useDshMenuCommands } from '@/features/dsh-runtime/useDshMenuCommands'
 import type { ComposerMentionCandidate } from './composerMentionCandidates'
-import type { SlashCommand } from './composerAutocomplete'
+import type { ComposerCatalogCommand } from '@wegent/collaboration/composer/composerAutocompleteInputTypes'
 export function useDesktopComposerContributions(query: string) {
   const { t } = useTranslation('common')
   const contributedReferenceEntries = useDshComposerReferences(query)
@@ -25,7 +25,7 @@ export function useDesktopComposerContributions(query: string) {
   )
 
   const contributedSlashMenuCommands = useDshMenuCommands('composer.slash')
-  const contributedSlashCommands = useMemo<SlashCommand[]>(
+  const contributedSlashCommands = useMemo<ComposerCatalogCommand[]>(
     () =>
       contributedSlashMenuCommands.map(command => ({
         id: command.id,

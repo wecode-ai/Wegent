@@ -8,7 +8,7 @@ import {
   buildTrialTemplatePrompt,
 } from '@wegent/chat-core/composer-plugin-trial'
 import {
-  compareComposerPluginsByUsage,
+  createComposerPluginComparator,
   sortComposerPluginsByUsage,
   readRecentPluginAppIds,
   RECENT_PLUGIN_APPS_KEY,
@@ -362,7 +362,7 @@ export function BrowserTaskComposer({
             }
             appsStore={pluginCatalog?.store}
             resolveAppLogo={resolveAppLogo}
-            compareApps={compareComposerPluginsByUsage}
+            createAppComparator={createComposerPluginComparator}
             models={catalog ?? []}
             selectedModel={selectedModel}
             selectedModelOptions={options}
