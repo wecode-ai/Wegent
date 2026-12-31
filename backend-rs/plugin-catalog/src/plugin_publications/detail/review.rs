@@ -7,7 +7,7 @@ use serde::Serialize;
 use serde_json::Value;
 use std::sync::LazyLock;
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Revision {
     id: i64,
@@ -27,8 +27,8 @@ pub(super) struct Revision {
     package_entries_truncated: bool,
     capabilities: Vec<String>,
 }
-#[derive(Serialize)]
-struct Declaration {
+#[derive(Clone, Serialize)]
+pub(in crate::plugin_publications) struct Declaration {
     key: &'static str,
     label: &'static str,
     declared: bool,
@@ -36,7 +36,7 @@ struct Declaration {
     confirmed: Option<bool>,
     details: Vec<String>,
 }
-fn trim(s: &str, n: usize) -> String {
+pub(in crate::plugin_publications) fn trim(s: &str, n: usize) -> String {
     if s.chars().count() <= n {
         return s.to_owned();
     }
@@ -44,7 +44,11 @@ fn trim(s: &str, n: usize) -> String {
     result.push_str("...");
     result
 }
-fn safe_manifest(v: &Value, depth: usize, budget: &mut usize) -> Value {
+pub(in crate::plugin_publications) fn safe_manifest(
+    v: &Value,
+    depth: usize,
+    budget: &mut usize,
+) -> Value {
     static SENSITIVE: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new("(?i)password|passwd|secret|token|credential|private[-_ ]?key|api[-_ ]?key|cookie|authorization").unwrap()
     });
@@ -83,7 +87,7 @@ fn safe_manifest(v: &Value, depth: usize, budget: &mut usize) -> Value {
                 .map(|i| safe_manifest(i, depth + 1, budget))
                 .collect();
             if items.len() > 100 {
-                out.push(format!("{} items omitted", items.len() - 100).into());
+                out.push(format!("[{} items omitted]", items.len() - 100).into());
             }
             Value::Array(out)
         }
@@ -100,7 +104,7 @@ fn strings(v: &Value, n: usize) -> Vec<String> {
         .map(|s| trim(s, n))
         .collect()
 }
-fn declarations(d: &Value, cs: &[CheckRow]) -> Vec<Declaration> {
+pub(in crate::plugin_publications) fn declarations(d: &Value, cs: &[CheckRow]) -> Vec<Declaration> {
     let command = cs
         .iter()
         .rev()
@@ -142,10 +146,10 @@ fn declarations(d: &Value, cs: &[CheckRow]) -> Vec<Declaration> {
     .collect()
 }
 pub(super) fn revision(r: &RevisionRow, checks: &[CheckRow]) -> Revision {
-    let entries = serde_json::to_value(&r.package_entries_json.0).unwrap_or_default();
-    let manifest = serde_json::to_value(&r.manifest_snapshot.0).unwrap_or_default();
-    let decl = serde_json::to_value(&r.risk_declaration.0).unwrap_or_default();
-    let caps = serde_json::to_value(&r.capabilities_json.0).unwrap_or_default();
+    let entries = r.package_entries_json.0.to_value();
+    let manifest = r.manifest_snapshot.0.to_value();
+    let decl = r.risk_declaration.0.to_value();
+    let caps = r.capabilities_json.0.to_value();
     Revision {
         id: r.id,
         number: r.revision,
