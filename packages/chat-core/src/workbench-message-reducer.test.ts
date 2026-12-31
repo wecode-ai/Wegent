@@ -980,6 +980,35 @@ describe('reduceWorkbenchMessages', () => {
     })
   })
 
+  test('counts the visible Unicode suffix independently across replays and branches', () => {
+    const initial = reduceWorkbenchMessages([], {
+      type: 'block_created',
+      subtaskId: '9',
+      block: {
+        id: 'plan', subtaskId: '9', type: 'plan', status: 'streaming', createdAt: 1,
+        content: '文'.repeat(119_999)
+      }
+    })
+    const append = (state: typeof initial, contentDelta: string, contentOffset?: number) =>
+      reduceWorkbenchMessages(state, {
+        type: 'block_updated', subtaskId: '9', blockId: 'plan',
+        updates: { contentDelta, contentOffset }
+      })
+    const first = append(initial, '🙂')
+    const replay = append(first, '🙂完', 119_999)
+    expect(append(replay, '🙂完', 119_999)[0].blocks?.[0]).toMatchObject({
+      content: '文'.repeat(119_998) + '🙂完',
+      contentOriginalChars: 120_001
+    })
+    expect(append(first, '好')[0].blocks?.[0]).toMatchObject({
+      content: '文'.repeat(119_998) + '🙂好'
+    })
+    expect(append(append(initial, '\ud83d'), '\ude42')[0].blocks?.[0]).toMatchObject({
+      content: '文'.repeat(119_999) + '🙂',
+      contentTruncated: undefined
+    })
+  })
+
   test('positions a plan delta against the replacement after a truncated plan', () => {
     const initial = reduceWorkbenchMessages([], {
       type: 'block_created',
@@ -1049,6 +1078,7 @@ describe('reduceWorkbenchMessages', () => {
     ],
     ['看🙂结尾', '🙂结尾继续', 1, '看🙂结尾继续'],
     ['重复', '重复', 2, '重复重复'],
+    ['abc', 'cde', 1.5, 'abcde'],
   ] as const)(
     'merges positioned process text against history: %s',
     (content, delta, offset, expected) => {

@@ -165,7 +165,8 @@ const MAX_LIVE_TOOL_OUTPUT_CHARS = 64 * 1024
 const MAX_LIVE_SUBAGENT_CHILDREN = 256
 
 // The original size can include unloaded output. Cache only the visible
-// code points, keyed by the immutable block so replay can branch safely.
+// code points, keyed by the immutable snapshot so replay can branch safely.
+const visibleContentChars = new WeakMap<object, number>()
 const visibleToolOutputChars = new WeakMap<WorkbenchToolBlock, number>()
 
 interface WorkbenchAssistantIdentity {
@@ -354,15 +355,19 @@ export function reduceWorkbenchMessages<
             ? message
             : (() => {
                 const blocks = getChunkBlocks(message, action)
+                const merged = mergeWorkbenchChunkContent(
+                  message.content,
+                  message.streamTextOffset,
+                  message.contentOriginalChars,
+                  action.content,
+                  action.offset,
+                  visibleContentChars.get(message)
+                )
                 return limitWorkbenchMessage({
                   ...clearMessageError(message),
-                  ...mergeWorkbenchChunkContent(
-                    message.content,
-                    message.streamTextOffset,
-                    message.contentOriginalChars,
-                    action.content,
-                    action.offset
-                  ),
+                  content: merged.content,
+                  streamTextOffset: merged.streamTextOffset,
+                  contentOriginalChars: merged.contentOriginalChars,
                   status: 'streaming' as const,
                   blocks,
                   streamingThinkingContent: resolveStreamingThinkingContent({
@@ -372,7 +377,7 @@ export function reduceWorkbenchMessages<
                     incomingBlocks: action.blocks,
                     blocks
                   })
-                })
+                }, merged.visibleChars)
               })()
           : message
       )
@@ -567,7 +572,7 @@ export function reduceWorkbenchMessages<
               : previousBlock?.type === 'text' || previousBlock?.type === 'plan'
                 ? undefined
                 : message.streamingThinkingContent
-        })
+        }, visibleContentChars.get(message))
       })
     }
     default:
@@ -612,20 +617,23 @@ export function mergeProcessingBlockUpdate<TFileChanges>(
       nextBlock.type === 'text' ||
       nextBlock.type === 'plan')
   ) {
-    const previousContentChars =
-      nextBlock.contentOriginalChars ?? textCodePointLength(nextBlock.content)
+    const cached = directUpdates.content === undefined ? visibleContentChars.get(block) : undefined
+    const visible = cached ?? textCodePointLength(nextBlock.content)
+    const previousContentChars = nextBlock.contentOriginalChars ?? visible
     const merged = mergeWorkbenchChunkContent(
       nextBlock.content,
       previousContentChars,
       previousContentChars,
       contentDelta,
-      contentOffset
+      contentOffset,
+      visible
     )
     nextBlock = {
       ...nextBlock,
       content: merged.content,
       contentOriginalChars: merged.contentOriginalChars
     } as WorkbenchProcessingBlock<TFileChanges>
+    visibleContentChars.set(nextBlock, merged.visibleChars)
   }
 
   if (block.type !== 'tool' || nextBlock.type !== 'tool') return nextBlock
@@ -656,7 +664,8 @@ export function mergeProcessingBlockUpdate<TFileChanges>(
 }
 
 function limitWorkbenchMessage<TAttachment, TFileChanges>(
-  message: WorkbenchMessage<TAttachment, TFileChanges>
+  message: WorkbenchMessage<TAttachment, TFileChanges>,
+  visibleChars?: number
 ): WorkbenchMessage<TAttachment, TFileChanges> {
   if (message.role !== 'assistant') {
     return message
@@ -665,12 +674,13 @@ function limitWorkbenchMessage<TAttachment, TFileChanges>(
   const content = limitTextContent(
     message.content,
     MAX_LIVE_MESSAGE_CONTENT_CHARS,
-    message.contentOriginalChars
+    message.contentOriginalChars,
+    visibleChars ?? visibleContentChars.get(message)
   )
   const blocks = sortProcessingBlocksByCreatedAt(
     message.blocks?.map(limitWorkbenchProcessingBlock)
   )
-  return {
+  const limited = {
     ...message,
     content: content.text,
     contentTruncated: content.truncated || undefined,
@@ -680,6 +690,8 @@ function limitWorkbenchMessage<TAttachment, TFileChanges>(
       : undefined,
     blocks
   }
+  if (content.visibleChars !== undefined) visibleContentChars.set(limited, content.visibleChars)
+  return limited
 }
 
 export function limitWorkbenchProcessingBlock<TFileChanges>(
@@ -696,9 +708,10 @@ export function limitWorkbenchProcessingBlock<TFileChanges>(
     const content = limitTextContent(
       block.content,
       MAX_LIVE_BLOCK_CONTENT_CHARS,
-      block.contentOriginalChars
+      block.contentOriginalChars,
+      visibleContentChars.get(block)
     )
-    return {
+    const limited = {
       ...block,
       content: content.text,
       contentTruncated: content.truncated || undefined,
@@ -707,6 +720,8 @@ export function limitWorkbenchProcessingBlock<TFileChanges>(
         : undefined,
       contentLoadRef: content.truncated ? blockContentLoadRef(block) : undefined
     }
+    if (content.visibleChars !== undefined) visibleContentChars.set(limited, content.visibleChars)
+    return limited
   }
   if (block.type === 'subagent') {
     const title = limitOptionalBlockText(block.title)
@@ -1274,121 +1289,54 @@ function mergeWorkbenchChunkContent(
   streamTextOffset: number | undefined,
   contentOriginalChars: number | undefined,
   incomingContent: string,
-  incomingOffset: number | undefined
-): {
-  content: string
-  streamTextOffset?: number
-  contentOriginalChars?: number
-} {
-  if (!incomingContent) {
-    return { content, streamTextOffset, contentOriginalChars }
-  }
-
-  const currentOffset =
-    streamTextOffset ??
-    (content.length === 0 && incomingOffset === 0 ? 0 : undefined)
-  if (
-    incomingOffset === undefined ||
-    currentOffset === undefined ||
-    incomingOffset > currentOffset
-  ) {
-    const incomingLength = textCodePointLength(incomingContent)
-    return {
-      content: content + incomingContent,
-      streamTextOffset:
-        incomingOffset === undefined
-          ? undefined
-          : incomingOffset + incomingLength,
-      contentOriginalChars: nextMergedOriginalChars(
-        content,
-        contentOriginalChars,
-        incomingLength,
-        incomingOffset,
-        incomingLength
-      )
-    }
-  }
-
-  const incomingLength = textCodePointLength(incomingContent)
-  if (incomingOffset < currentOffset) {
-    const coveredLength = currentOffset - incomingOffset
-    if (coveredLength >= incomingLength) {
-      return {
-        content,
-        streamTextOffset: currentOffset,
-        contentOriginalChars: nextMergedOriginalChars(
-          content,
-          contentOriginalChars,
-          0,
-          incomingOffset,
-          incomingLength
-        )
-      }
-    }
-
-    const suffix = sliceTextCodePoints(incomingContent, coveredLength)
-    const suffixLength = textCodePointLength(suffix)
-    return {
-      content: content + suffix,
-      streamTextOffset: incomingOffset + incomingLength,
-      contentOriginalChars: nextMergedOriginalChars(
-        content,
-        contentOriginalChars,
-        suffixLength,
-        incomingOffset,
-        incomingLength
-      )
-    }
-  }
-
-  return {
-    content: content + incomingContent,
-    streamTextOffset: incomingOffset + incomingLength,
-    contentOriginalChars: nextMergedOriginalChars(
-      content,
-      contentOriginalChars,
-      incomingLength,
-      incomingOffset,
-      incomingLength
-    )
-  }
-}
-
-function nextMergedOriginalChars(
-  currentContent: string,
-  currentOriginalChars: number | undefined,
-  appendedChars: number,
   incomingOffset: number | undefined,
-  incomingLength: number
-): number {
-  // The stored count and the protocol offset are code points. Comparing them
-  // to UTF-16 length rescans the entire stream after the first non-BMP glyph.
-  const localOriginalChars =
-    (currentOriginalChars ?? textCodePointLength(currentContent)) + appendedChars
-  const offsetOriginalChars =
-    incomingOffset === undefined ? 0 : incomingOffset + incomingLength
-  return Math.max(localOriginalChars, offsetOriginalChars)
+  visibleChars = textCodePointLength(content)
+) {
+  if (!incomingContent) return { content, streamTextOffset, contentOriginalChars, visibleChars }
+
+  const length = textCodePointLength(incomingContent)
+  // Match slice's integer conversion even for a fractional protocol offset.
+  const covered =
+    incomingOffset === undefined || streamTextOffset === undefined
+      ? 0
+      : Math.trunc(streamTextOffset - incomingOffset)
+  const overlap = covered > 0 ? Math.min(length, covered) : 0
+  const suffix =
+    overlap === length ? '' : overlap ? dropCodePoints(incomingContent, overlap) : incomingContent
+  const end = incomingOffset === undefined ? undefined : incomingOffset + length
+  // A split UTF-16 pair becomes one visible character once its low surrogate arrives.
+  const joinedPair = /^[\uDC00-\uDFFF]/.test(suffix) && /[\uD800-\uDBFF]$/.test(content)
+  const appended = length - overlap - Number(joinedPair)
+  return {
+    content: content + suffix,
+    streamTextOffset: overlap === length ? streamTextOffset : end,
+    contentOriginalChars: Math.max((contentOriginalChars ?? visibleChars) + appended, end ?? 0),
+    visibleChars: visibleChars + appended
+  }
 }
 
 function textCodePointLength(value: string): number {
-  return /^[\x00-\x7F]*$/.test(value) ? value.length : Array.from(value).length
+  if (!/[\uD800-\uDBFF]/.test(value)) return value.length
+  let count = 0
+  for (let index = 0; index < value.length; count++) {
+    index += value.codePointAt(index)! > 0xffff ? 2 : 1
+  }
+  return count
 }
 
-function sliceTextCodePoints(value: string, start: number): string {
-  if (start <= 0) return value
-  if (/^[\x00-\x7F]*$/.test(value)) return value.slice(start)
-  return Array.from(value).slice(start).join('')
+function dropCodePoints(value: string, count: number): string {
+  let start = 0
+  for (let skip = count; skip > 0; skip--) {
+    start += value.codePointAt(start)! > 0xffff ? 2 : 1
+  }
+  return value.slice(start)
 }
 
 function tailTextCodePoints(value: string, maxChars: number, currentChars: number): string {
   if (maxChars <= 0) return ''
   if (currentChars === value.length) return value.slice(-maxChars)
   // A full preview drops only the newly appended number of code points.
-  let start = 0
-  for (let skip = currentChars - maxChars; skip > 0; skip--) {
-    start += value.codePointAt(start)! > 0xffff ? 2 : 1
-  }
-  return value.slice(start)
+  return dropCodePoints(value, currentChars - maxChars)
 }
 
 function appendThinkingChunk<TFileChanges>(
