@@ -83,7 +83,7 @@ export function AgentPromptEditor({
   )
 }
 
-function toComposerSkill(skill: AgentCapabilitySkill): LocalDeviceSkill {
+export function toComposerSkill(skill: AgentCapabilitySkill): LocalDeviceSkill {
   const namespace = skill.namespace || 'default'
   return {
     name: skill.name,
@@ -96,7 +96,7 @@ function toComposerSkill(skill: AgentCapabilitySkill): LocalDeviceSkill {
   }
 }
 
-function toComposerPlugin(plugin: UnifiedAgentPluginRef): LocalDeviceApp {
+export function toComposerPlugin(plugin: UnifiedAgentPluginRef): LocalDeviceApp {
   return {
     id: plugin.id,
     name: plugin.displayName || plugin.pluginName,

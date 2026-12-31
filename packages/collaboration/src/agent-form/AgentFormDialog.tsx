@@ -94,6 +94,10 @@ export function AgentFormDialog({
   ownerLabel,
   prompt,
   promptEditor,
+  headerAction,
+  beforeFields,
+  capabilityFeedback,
+  destination,
   capabilityMode,
   runtime,
   runtimeSettings,
@@ -129,6 +133,10 @@ export function AgentFormDialog({
   ownerLabel: string
   prompt: AgentFormField
   promptEditor?: ReactNode
+  headerAction?: ReactNode
+  beforeFields?: ReactNode
+  capabilityFeedback?: ReactNode
+  destination?: ReactNode
   capabilityMode?: ReactNode
   runtime?: AgentFormSelectField
   runtimeSettings?: AgentFormRuntimeSettings
@@ -198,6 +206,7 @@ export function AgentFormDialog({
           )}
         </ConfigurationDisclosure>
       ) : null}
+      {capabilityFeedback}
       {runtimeSettings ? (
         <section>
           <ConfigurationDisclosure
@@ -299,6 +308,8 @@ export function AgentFormDialog({
     return (
       <AgentManagementPage
         studio={studio}
+        headerAction={headerAction}
+        beforeFields={beforeFields}
         namespace={owner?.value ?? namespace}
         name={identityField?.value ?? ''}
         title={title}
@@ -319,7 +330,8 @@ export function AgentFormDialog({
         identity={identityField ? <TextInput busy={busy} field={identityField} /> : null}
         category={category ? <SelectInput busy={busy} field={category} /> : null}
         owner={
-          owner ? (
+          destination ??
+          (owner ? (
             <OwnerSelect
               busy={busy}
               {...owner}
@@ -328,7 +340,7 @@ export function AgentFormDialog({
                 owner.onChange(next)
               }}
             />
-          ) : null
+          ) : null)
         }
         about={introduction ? <TextareaInput busy={busy} field={introduction} /> : null}
         instructions={
@@ -386,6 +398,7 @@ export function AgentFormDialog({
             </h2>
             <p className="max-w-prose text-sm leading-5 text-text-secondary">{description}</p>
           </div>
+          {headerAction}
           <ControlButton
             variant="unstyled"
             aria-label={labels.close}
@@ -410,6 +423,7 @@ export function AgentFormDialog({
             }
           >
             <section className="min-w-0 space-y-4" data-testid={`${testIds.dialog}-panel-basic`}>
+              {beforeFields}
               {labels.profile ? (
                 <h3 className="text-base font-medium text-text-primary md:pt-3">
                   {labels.profile}
@@ -417,14 +431,15 @@ export function AgentFormDialog({
               ) : null}
               <div className={labels.profile && owner ? 'grid gap-3 md:grid-cols-2' : 'space-y-2'}>
                 {identityField ? <TextInput busy={busy} field={identityField} /> : null}
-                {owner ? (
-                  <OwnerSelect busy={busy} {...owner} />
-                ) : (
-                  <dl className="flex min-w-0 flex-wrap gap-x-2 text-sm text-text-secondary">
-                    <dt>{labels.owner}</dt>
-                    <dd className="min-w-0 break-words">{ownerLabel}</dd>
-                  </dl>
-                )}
+                {destination ??
+                  (owner ? (
+                    <OwnerSelect busy={busy} {...owner} />
+                  ) : (
+                    <dl className="flex min-w-0 flex-wrap gap-x-2 text-sm text-text-secondary">
+                      <dt>{labels.owner}</dt>
+                      <dd className="min-w-0 break-words">{ownerLabel}</dd>
+                    </dl>
+                  ))}
               </div>
               {introduction && category && (
                 <div className="grid min-w-0 gap-3 md:grid-cols-[minmax(0,1fr)_9rem]">

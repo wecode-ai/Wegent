@@ -2,6 +2,8 @@
 import { act, useState } from 'react'
 import { setupEditorTestRoot } from '../test/setupEditorTestRoot'
 import { expect, test, vi } from 'vitest'
+import { AgentResourceCreator } from './AgentResourceCreator'
+import { AgentStudioContext } from './AgentManagementPage'
 import { AgentPromptEditor } from './AgentPromptEditor'
 import type { AgentCapabilitySkill } from './AgentCapabilitiesSelector'
 import type { UnifiedAgentPluginRef } from './types'
@@ -73,4 +75,72 @@ test('opens the live reference picker at the prompt caret without losing the dra
   await vi.waitFor(() => expect(element('local-skill-option-review')).not.toBeNull())
   expect(editor.value).toBe('Review $')
   expect(document.activeElement).toBe(editor)
+})
+
+test('protects the imported draft when another assistant is selected and replacement is cancelled', async () => {
+  const created: string[] = []
+  let available = true
+  const load = vi.fn(async () =>
+    ['First', 'Second'].map(name => ({
+      name,
+      id: name,
+      read: async () => {
+        if (!available) throw Error('Access revoked')
+        return { name, prompt: name + ' instructions' }
+      },
+    }))
+  )
+  const listSkills = vi.fn(async () => [])
+  const click = async (id: string) => {
+    const button = document.querySelector<HTMLElement>('[data-testid="' + id + '"]')
+    expect(button, id).toBeTruthy()
+    await act(async () => button!.click())
+  }
+  await view.render(
+    <AgentStudioContext.Provider
+      value={{
+        locale: 'zh-CN',
+        tab: 'basics',
+        select: vi.fn(),
+        creating: true,
+        maintainer: 'User',
+        dirtyAccess: false,
+        savingAccess: false,
+      }}
+    >
+      <AgentResourceCreator
+        api={{
+          listSkills,
+          createAgent: async spec => {
+            created.push(spec.systemPrompt)
+            return { id: 1, name: spec.name }
+          },
+        }}
+        loadAssistants={load}
+        language="zh-CN"
+        translate={translate}
+        prefix="test"
+        formatError={String}
+        namespace="default"
+        workspaceName="User"
+        onClose={vi.fn()}
+        onCreated={vi.fn()}
+      />
+    </AgentStudioContext.Provider>
+  )
+  expect(load).not.toHaveBeenCalled()
+  await click('agent-template-open')
+  await click('agent-template-select-option-First')
+  expect((element('test-display-name') as HTMLInputElement).value).toBe('First')
+  await click('agent-template-open')
+  await click('agent-template-select-option-Second')
+  await click('agent-template-cancel')
+  available = false
+  await click('test-resource-create')
+  expect(created).toEqual([])
+  expect((element('test-display-name') as HTMLInputElement).value).toBe('First')
+  available = true
+  await click('test-resource-create')
+  expect(created).toEqual(['First instructions'])
+  expect(listSkills).not.toHaveBeenCalled()
 })

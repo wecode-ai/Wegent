@@ -200,6 +200,24 @@ Open **Assistants** in the sidebar to delegate work, ask follow-up questions, or
 
 The **default assistant** can coordinate and delegate work. Select **+** (Add assistant) next to **Personal assistants** to show creation templates for DingTalk support, development and personal knowledge, plus **Start from scratch**. Choose a template to fill the default assistant’s composer, edit and send the request, then confirm the configuration proposal in chat. Close the chooser to return to the conversation. To enter the name and **Responsibilities** yourself, select **Create manually** in the upper right of the template area to open the form in a drawer, then select **Add assistant** in the form to save. Each assistant has its own conversation. You can talk to it directly or ask the default assistant to delegate work to it. The details popover shows name, intake status, issues that need attention, device and recent activity, without an avatar or outputs section. **Recent activity** shows work threads and execution timestamps, newest first. The popover previews the three latest records with status icons. Choose **View all activity** to open the full list. Click **Schedule** in the right pane header to view or edit events. Work opens as a read-only preview with **Open conversation in workspace** at the bottom.
 
+<a id="assistant-from-agent"></a>
+
+## Add an assistant from an agent
+
+1. Open **Assistants** in the sidebar and select **+** beside **Personal assistants**. If you see templates, select **Create manually** in the upper right.
+2. Select **Import from agent → Choose an agent**. Under **I maintain**, search for a local or cloud agent and select it. You can do this even if you have no projects. To browse project members, select a project under **Browse by project**, then choose an agent or select **Back to all sources**.
+3. Review the name and **Responsibilities**. Expand **Skills and plugins** and clear any items you want to exclude. To pick a different agent, select **Change source**. If you have a draft, confirm **Replace name and instructions** to apply the new source.
+4. Select **Add assistant**. The sidebar selects the new assistant and its conversation opens. This private copy leaves the original agent unchanged and excludes conversations, memory, connections and permissions.
+
+Two shortcuts open the prefilled form so you can start at step 3.
+
+- Under **Collaboration → Agents → I maintain**, select **… → Copy to my assistants** on the card. If you can only delegate work or maintain a shared profile without reading its original definition, the card omits this action.
+- Open **Collaboration → Projects**, select a project, then open **Project settings → Project members**. Select **More → Copy to my assistants** on the agent row. This requires an active, non-external agent you can use and edit.
+
+An assistant can import a single-bot definition. If it fails to load, check your access and connection, then select **Check again** or **Change source**. The form lists and skips skills and plugins that are missing, unauthorized or unmatched in the target environment. Use **Manage plugins** to install plugins, obtain any necessary access and select **Check again**. If the available capabilities change when you switch devices, check again and reapply the template before saving.
+
+To reuse your assistant’s setup with colleagues, see [Create an agent from an assistant](./projects.md#agent-from-assistant).
+
 <a id="instance-binding-and-stopping"></a>
 
 ## Execution devices and legacy recovery
