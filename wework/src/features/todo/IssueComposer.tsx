@@ -24,7 +24,11 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { getPreferredStandaloneDeviceId } from '@/lib/device-selection'
 import { resolveRuntimeTaskProjects } from '@/lib/runtime-project'
 import { resolveRuntimeTaskWorkspaceSelection } from '@/lib/runtime-task-workspace-binding'
-import { findWorkbenchDevice, resolveLocalWorkbenchDeviceId } from '@/lib/workbench-device'
+import {
+  findWorkbenchDevice,
+  resolveLocalWorkbenchDeviceId,
+  resolveRemoteModelDeviceId,
+} from '@/lib/workbench-device'
 import { cn } from '@/lib/utils'
 import type { ProjectExecutionMode, ProjectWithTasks } from '@/types/api'
 import { issueDraftFromText } from '@wegent/collaboration'
@@ -252,6 +256,7 @@ export function IssueComposer({
   const toolSelection = useConversationToolSelection({
     enabled: canSwitchConversationTools,
     catalogEnabled: canSwitchConversationTools,
+    localDevice: !resolveRemoteModelDeviceId(workbench?.state.devices ?? [], toolDeviceId),
     canSwitchTools: canSwitchConversationTools,
     scopeKey: toolSelectionScopeKey,
     ownershipKey,

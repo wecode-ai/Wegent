@@ -1396,6 +1396,11 @@
       "id": "sidebarMarkAllRead",
       "module": "sidebar",
       "text": "右键点击侧栏的「任务」或「助理」标签，选择「全部已读」。不用切换页面，另一个标签的未读也会保留。"
+    },
+    {
+      "id": "inlineWebPreview",
+      "module": "chat",
+      "text": "在 AI 回复的网页预览右上角，点「放大预览」查看细节，或点「在右侧浏览器中打开」边看网页边继续对话。"
     }
   ]
 }

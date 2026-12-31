@@ -222,9 +222,9 @@ impl RuntimeWorkRpcHandler {
         archived: bool,
         limit: Option<usize>,
     ) -> (Vec<Value>, bool) {
-        if !self.codex_app_server.binary_available().await {
+        let Some(client) = self.codex_app_server.startup_client().await else {
             return (Vec::new(), true);
-        }
+        };
         let started_at = Instant::now();
         let mut threads = Vec::new();
         let mut cursor = None;
@@ -234,7 +234,7 @@ impl RuntimeWorkRpcHandler {
         let mut seen_cursors = HashSet::new();
         loop {
             let params = codex_thread_list_params(archived, cursor.as_deref());
-            let mut response = match self.codex_app_server.request("thread/list", params).await {
+            let mut response = match client.request("thread/list", params).await {
                 Ok(response) => response,
                 Err(error) => {
                     complete = false;
@@ -266,7 +266,7 @@ impl RuntimeWorkRpcHandler {
                 break;
             };
             if pages == 0 {
-                self.ensure_notification_router().await;
+                self.ensure_notification_router_for(&client).await;
                 if self.store.refresh_catalog_visibility().is_err() {
                     return (Vec::new(), false);
                 }

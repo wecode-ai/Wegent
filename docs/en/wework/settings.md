@@ -310,13 +310,29 @@ Common macOS shortcuts include:
 
 <!-- ui-source: dsh/ui-core-settings/src/HarnessSettingsPage.tsx -->
 
-Open **Settings → Coding → Coding tools → Conversation tools** to see whether Codex and Claude Code
-are available on this device. For Antigravity, select **Sign in to Antigravity**. If the tool is
-not on your PATH, select **Configure**, choose the installed executable, and sign in from
-the form. Wework opens your system browser. After you sign in, paste the displayed authorization
-code in Settings and select **Finish sign-in**. Once the tool is available, select it in the
-conversation model picker. Use **Cancel sign-in** to stop waiting. The first successful sign-in
-saves the configuration. For an already connected instance, use **Save** to apply configuration changes.
+Open **Settings → Coding → Coding tools → Conversation tools**. Wework automatically detects Codex,
+Claude Code, Antigravity, and OpenCode on this device. The desktop app uses its bundled Codex by default.
+For other tools, install them in a standard location or add them to the `PATH` available to Wework.
+
+If you see “Executable not detected,” check the buttons in the tool’s row. Reopening this page runs
+detection again and preserves any path you set manually.
+
+- If the saved Antigravity path no longer works, select **Edit**, then **Choose…** next to
+  **Executable**. Select the new executable and click **Save**. If the form requires sign-in,
+  select **Sign in to Antigravity** instead.
+- If you’re setting up an Antigravity subscription for the first time, select **Configure**,
+  choose the executable, and select **Sign in to Antigravity** in the form.
+- If the row has no path settings, check the installation location and `PATH`, then reopen this page.
+
+Hover over a detected tool’s connection status to see its executable path. Detection does not sign you
+in, grant access, or change your billing method. To use OpenCode in conversations, select **Connect**
+in its row to load the available models.
+
+If Wework detected Antigravity, select **Sign in to Antigravity** directly in its row to use
+subscription models. Wework opens your system browser. After you sign in, paste the displayed
+authorization code in Settings and select **Finish sign-in**. Wework saves the configuration
+when sign-in succeeds. Once the tool is available, select it in the conversation model picker.
+Use **Cancel sign-in** to stop waiting.
 
 On macOS, save a Gemini API key in the Antigravity App under **Settings → Models**. In Wework, choose **Subscription** or **App Key** under **Conversation tools → Antigravity**. App Key reads the key from Keychain and uses separate Gemini API billing. Check the requester if Keychain prompts for access.
 

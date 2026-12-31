@@ -1396,6 +1396,11 @@
       "id": "sidebarMarkAllRead",
       "module": "sidebar",
       "text": "Right-click Task or Assistants in the sidebar and choose Mark all read. You stay on the same page and keep the other tab’s unread items."
+    },
+    {
+      "id": "inlineWebPreview",
+      "module": "chat",
+      "text": "At the top right of a web preview in an AI reply, choose Expand preview for a closer look or Open in the browser on the right to keep the page beside your conversation."
     }
   ]
 }

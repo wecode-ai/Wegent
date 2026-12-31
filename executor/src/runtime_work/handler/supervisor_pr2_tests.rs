@@ -87,9 +87,9 @@ fn native_claude_supervisor_rejects_retargeting_after_save_and_restart() {
         "CODEX_HOME",
     ]
     .map(|key| crate::test_env::ScalarEnv::set(key, home.path().to_str().unwrap()));
-    // A regular file suffices for catalog discovery. It must never be executed.
-    let binary = home.path().join("claude");
-    std::fs::write(&binary, "").unwrap();
+    // Catalog discovery checks executable permissions without launching Claude.
+    let binary = home.path().join("claude.exe");
+    crate::test_env::install_executable(&binary, "");
     let _binary = crate::test_env::ScalarEnv::set("CLAUDE_BINARY_PATH", binary.to_str().unwrap());
     let configure =
         |tenant: &str| {

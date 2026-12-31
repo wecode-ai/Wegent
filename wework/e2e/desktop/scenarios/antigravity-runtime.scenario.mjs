@@ -2,7 +2,17 @@ import { desktopToolChecks } from '../modules/desktop-tool-checks.mjs'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { constants } from 'node:fs'
-import { access, mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import {
+  access,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import { delimiter, isAbsolute, join } from 'node:path'
 import {
   readStoredConversation,
@@ -52,6 +62,7 @@ import {
   initializeFixtureAssistant,
   prepareStandInOnboardingFixture,
 } from '../modules/stand-in-onboarding-fixture.mjs'
+import { configureAssistantModel } from '../modules/stand-in-profile-navigation.mjs'
 import {
   openStoryPrimary,
   STORY_CHAT,
@@ -85,6 +96,31 @@ export function antigravityPrerequisites(env = process.env) {
 
 function modelsFrom(catalog) {
   return catalog.models.filter(model => model.provider_instance_id === PROVIDER)
+}
+
+async function verifyToolRediscovery(control, alias) {
+  const trigger = testId('workbench-harness-selector')
+  const tool = testId('workbench-conversation-tool-acp:' + PROVIDER)
+  const setup = testId('workbench-harness-setup-antigravity')
+  const closeMenu = async () => {
+    await control.command('press', trigger, { key: 'Escape' })
+    await control.command('waitFor', setup, { visible: false })
+  }
+  await control.command('clickWhenEnabled', trigger)
+  await control.command('waitFor', tool, { visible: true })
+  await closeMenu()
+  // Move only the isolated CLI link. Keep the same draft, account and model catalog.
+  const removed = alias + '.removed'
+  await rename(alias, removed)
+  try {
+    await control.command('clickWhenEnabled', trigger)
+    await control.command('waitFor', setup, { visible: true })
+    await control.command('waitFor', tool, { visible: false })
+    await closeMenu()
+  } finally {
+    await rename(removed, alias)
+  }
+  // The caller reopens the same picker and sends a real managed-model turn.
 }
 
 async function readAntigravityProfileLogs(profileDir) {
@@ -403,6 +439,14 @@ export function createDesktopScenario({
       const capture = filename => captureScreenshot(control, filename)
       const rpc = (method, args = {}, timeout = uiTimeoutMs) =>
         requestExecutor(control, method, args, timeout)
+      const { provider_instances: initial } = await rpc('runtime.runner.acp_provider.list')
+      const detected = initial.find(instance => instance.id === PROVIDER)
+      assert.equal(detected?.installed, true, 'Antigravity must be detected before account setup')
+      assert.equal(detected.executable, 'agy', 'Signing in must not pin the discovered path')
+      assert.equal(await realpath(detected.resolved_executable), await realpath(executable))
+      assert.equal(detected.available, false, 'Discovery must not imply a signed-in account')
+      assert.equal(detected.error, 'not_configured')
+      assert.equal(detected.managed_model_available, true)
       const directory = join(
         executorHome,
         'runtime-work',
@@ -426,12 +470,17 @@ export function createDesktopScenario({
         uiTimeoutMs
       )
       const managedRow = testId('project-row-' + managedProjectId)
+      let verifiedDiscovery = false
       for (const [source, managed] of Object.entries(CATALOG_MODELS)) {
         await control.command('hover', managedRow)
         await control.command(
           'clickWhenEnabled',
           managedRow + ' ' + testId('project-new-conversation-button')
         )
+        if (!verifiedDiscovery) {
+          await verifyToolRediscovery(control, join(executorHome, 'antigravity-bin', 'agy'))
+          verifiedDiscovery = true
+        }
         await control.command('clickWhenEnabled', testId('workbench-harness-selector'))
         await control.command(
           'clickWhenEnabled',
@@ -667,8 +716,7 @@ export function createDesktopScenario({
           Array.isArray(commands) &&
           commands.some(
             command =>
-              typeof command?.name === 'string' &&
-              !['swarm', 'goal', 'plan'].includes(command.name)
+              typeof command?.name === 'string' && !['swarm', 'goal', 'plan'].includes(command.name)
           ),
         'Existing Antigravity session did not publish native slash commands before dedup checks',
         uiTimeoutMs
@@ -1104,7 +1152,11 @@ export function createDesktopScenario({
       await initializeFixtureAssistant(cloud.backendUrl, cloud.authToken, deviceId)
       await prepareStandInOnboardingFixture(control, cloud, uiTimeoutMs)
       await openStoryPrimary(control)
-      await selectModel(control, STORY_CHAT, model)
+      await configureAssistantModel(control, {
+        chat: STORY_CHAT,
+        key: [model.runtime, model.provider, model.model_id],
+        timeoutMs: uiTimeoutMs,
+      })
       const assistantReply = `ANTIGRAVITY_ASSISTANT_${nonce}`
       await send(
         control,
