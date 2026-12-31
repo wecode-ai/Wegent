@@ -9,15 +9,16 @@ import { isCloudModelType } from '@wegent/chat-core/local-runtime-model'
 import { inferRuntimeName } from '@wegent/collaboration/controls/runtimeModelSelection'
 import { isModelPickerDefault, modelSelectionKeyWithinTool } from '@/lib/model-ui'
 import {
-  OPENCODE_ACP_PROVIDER_ID,
   findRuntimeProvider,
   getDefaultRuntimeProvider,
   getRuntimeProvider,
   getRuntimeProviderForModel,
   getRuntimeProviderForToolId,
   listRuntimeProviders,
+  resolveRuntimeProviderExtension,
   type ConversationExecutionTool,
   type ConversationToolInstance,
+  type ManagedProviderPreset,
 } from '@/providers'
 import {
   RUNTIME_PERMISSION_MODE_OPTION,
@@ -252,19 +253,23 @@ export function conversationPickerIds(
 
 export function conversationToolSetup(
   tools: ReadonlyMap<string, ConversationExecutionTool>,
-  boundToolId?: string
+  boundToolId?: string,
+  inventoryReady = true
 ) {
   // Managed models can make Antigravity selectable without a signed-in account.
   const useAppKey = boundToolId === appKeyToolId || !tools.has(subscriptionToolId)
   const antigravity = tools.get(useAppKey ? appKeyToolId : subscriptionToolId)
-  // A successful ACP inventory always includes Antigravity, but omits unconfigured OpenCode.
-  const openCode = tools.get(providerExecutionToolId(OPENCODE_ACP_PROVIDER_ID))
+  // An absent preset means "not configured" only after its device inventory has loaded.
+  const presets = new Map<string, ManagedProviderPreset>()
+  if (inventoryReady) {
+    for (const preset of resolveRuntimeProviderExtension('instanceManagement').installedPresets) {
+      if (!tools.get(preset.toolId)?.providerAvailable) presets.set(preset.toolId, preset)
+    }
+  }
   return {
     antigravity: antigravity?.providerAvailable === false,
     ...(useAppKey && antigravity?.providerAvailable === false ? { antigravityAppKey: true } : {}),
-    openCode:
-      (antigravity?.providerAvailable !== undefined || tools.has(appKeyToolId)) &&
-      !openCode?.providerAvailable,
+    presets,
     claudeCode: tools.get('claude_code')?.providerAvailable === false,
   }
 }

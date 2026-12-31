@@ -1,0 +1,8 @@
+{
+  "resourceBudget": "local",
+  "order": 199020,
+  "scenario": "./scenarios/local-terminal.scenario.mjs",
+  "scenarioOnly": true,
+  "ciHost": "local-harness",
+  "paths": ["wework/e2e/desktop/modules/kimi-conversation.mjs"]
+}

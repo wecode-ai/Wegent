@@ -117,10 +117,29 @@ pub struct ClaudeStdoutJsonBuffer {
 }
 
 impl ClaudeStdoutJsonBuffer {
+    pub(crate) fn is_pending(&self) -> bool {
+        !self.buffer.is_empty()
+    }
+
     pub fn push_line(
         &mut self,
         line: &str,
         line_number: usize,
+    ) -> Result<Option<Value>, ClaudeStdoutJsonError> {
+        self.push_line_with_limits(
+            line,
+            line_number,
+            max_buffer_bytes(),
+            CLAUDE_STDOUT_MAX_RAW_MESSAGE_BYTES,
+        )
+    }
+
+    fn push_line_with_limits(
+        &mut self,
+        line: &str,
+        line_number: usize,
+        max_buffer_bytes: usize,
+        max_raw_bytes: usize,
     ) -> Result<Option<Value>, ClaudeStdoutJsonError> {
         let line = line.trim();
         if line.is_empty() {
@@ -131,19 +150,16 @@ impl ClaudeStdoutJsonBuffer {
         }
 
         self.buffer.push_str(line);
-        if self.buffer.len() > CLAUDE_STDOUT_MAX_RAW_MESSAGE_BYTES {
+        if self.buffer.len() > max_raw_bytes {
             let error = ClaudeStdoutJsonError {
                 line_number,
-                message: format!(
-                    "JSON message exceeded maximum raw size of {CLAUDE_STDOUT_MAX_RAW_MESSAGE_BYTES} bytes"
-                ),
+                message: format!("JSON message exceeded maximum raw size of {max_raw_bytes} bytes"),
                 preview: preview_stdout_line(&self.buffer),
             };
             self.buffer.clear();
             return Err(error);
         }
 
-        let max_buffer_bytes = max_buffer_bytes();
         match serde_json::from_str::<Value>(&self.buffer) {
             Ok(mut value) => {
                 omit_inline_image_data(&mut value);
@@ -1114,12 +1130,6 @@ fn extract_codex_agent_delta(value: &Value) -> Option<String> {
 }
 
 fn preview_stdout_line(value: &str) -> String {
-    let value = value.replace(['\r', '\n'], "\\n");
-    let mut chars = value.chars();
-    let preview: String = chars.by_ref().take(200).collect();
-    if chars.next().is_some() {
-        format!("{preview}...")
-    } else {
-        preview
-    }
+    // A rejected frame can contain account data before its type is known.
+    format!("<{} bytes omitted>", value.len())
 }

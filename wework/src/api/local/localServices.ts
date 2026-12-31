@@ -4146,18 +4146,23 @@ export function createLocalAppServices(
     signal?: AbortSignal,
     transport?: DshExecutorRequestOptions
   ): Promise<T> => {
-    const publish = observeLocalQuotaCapability('antigravity', signal)
+    const quotaSources = (['antigravity', 'claude_code'] as const).map(id => ({
+      id,
+      publish: observeLocalQuotaCapability(id, signal),
+    }))
     type Catalog = T & { provider_instances?: ManagedProviderInstance[] }
     const catalog = transport
       ? await request<Catalog>('runtime.runner.catalog', options, undefined, transport)
       : await request<Catalog>('runtime.runner.catalog', options)
     if (catalog.provider_instances) {
-      const provider = catalog.provider_instances.find(instance => instance.id === 'antigravity')
-      publish(
-        typeof provider?.quota_available === 'boolean'
-          ? { available: provider.quota_available, scope: null }
-          : null
-      )
+      for (const { id, publish } of quotaSources) {
+        const provider = catalog.provider_instances.find(instance => instance.id === id)
+        publish(
+          typeof provider?.quota_available === 'boolean'
+            ? { available: provider.quota_available, scope: null }
+            : null
+        )
+      }
     }
     return catalog
   }

@@ -1290,7 +1290,7 @@
     {
       "id": "modelQuota",
       "module": "workbench",
-      "text": "Click the quota summary or icon to the left of the coffee cup in the lower-right corner to see remaining quota and reset times by period. Select Refresh for the latest figures."
+      "text": "Click the quota summary or icon to the left of the coffee cup in the lower-right corner to see remaining quota and reset times by period. Select Refresh to see the latest available figures."
     },
     {
       "id": "directWorkbenchSettings",
@@ -1441,6 +1441,16 @@
       "id": "assistantTaskUpdates",
       "module": "assistants",
       "text": "In an assistant chat, select “View previous updates” on a task card to read consecutive updates. If other messages came in between, select an earlier summary where it appears in the chat."
+    },
+    {
+      "id": "connectLocalTool",
+      "module": "composer",
+      "text": "In a local task’s model picker, click Add execution tool or, if the list is empty, Add your first execution tool. Connect an installed tool such as Kimi Code to select a model and keep your draft."
+    },
+    {
+      "id": "workspaceCodingChat",
+      "module": "workbench",
+      "text": "In a local workspace, choose + → New coding session in the bottom panel or right workspace to start a chat in your current working directory."
     }
   ]
 }

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use wegent_acp_harness::{AcpError, AcpSession, Launch, SessionModel, SessionModelFamily};
 
-use wegent_runtime_config::executables::{ANTIGRAVITY, OPENCODE};
+use wegent_runtime_config::executables::{AcpPreset, ACP_PRESETS, ANTIGRAVITY};
 
 use super::*;
 
@@ -30,8 +30,8 @@ mod verification;
 
 pub(super) use super::providers::antigravity::{antigravity_profile_root, ANTIGRAVITY_ID};
 
+#[cfg(test)]
 const OPENCODE_ID: &str = "acp-opencode";
-const OPENCODE_KIND: &str = OPENCODE.id;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 pub(super) const DB_BUSY_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -112,6 +112,27 @@ struct SaveProvider {
 }
 
 impl AcpProvider {
+    fn for_catalog(id: &str, config: &[u8]) -> Option<Self> {
+        serde_json::from_slice::<Self>(config)
+            .ok()
+            .filter(|provider| provider.matches_identity(id))
+    }
+
+    fn matches_identity(&self, id: &str) -> bool {
+        if self.id != id || (id == app_key::ID) != (self.kind == app_key::ID) {
+            return false;
+        }
+        match AcpPreset::by_id(id) {
+            Some(preset) => {
+                self.kind == preset.kind
+                    && self.executable == preset.command
+                    && self.args == preset.args
+                    && self.profile_directory.is_none()
+            }
+            None => AcpPreset::by_kind(&self.kind).is_none(),
+        }
+    }
+
     pub(crate) fn launch(&self, cwd: PathBuf) -> Result<Launch, AppIpcError> {
         self.prepare_launch(cwd, &mut Installations::default())
             .ok_or_else(|| {
@@ -134,15 +155,23 @@ impl AcpProvider {
                 cwd,
             ));
         }
-        let program = if self.kind == OPENCODE_KIND {
-            paths
-                .find(OPENCODE, &self.executable)?
-                .to_string_lossy()
-                .into_owned()
-        } else {
-            self.executable.clone()
-        };
-        Some(Launch::stdio(program, self.args.clone(), cwd))
+        if let Some(preset) = AcpPreset::by_id(&self.id) {
+            let program = paths.find(preset.harness(), preset.command)?;
+            let mut launch = Launch::stdio(
+                program.to_string_lossy().into_owned(),
+                preset.args.clone(),
+                cwd,
+            );
+            launch.env.clone_from(&preset.env);
+            launch.model_list_method = preset.model_list_method;
+            launch.client_meta.clone_from(&preset.client_meta);
+            return Some(launch);
+        }
+        Some(Launch::stdio(
+            self.executable.clone(),
+            self.args.clone(),
+            cwd,
+        ))
     }
 
     pub(crate) fn revision(&self) -> String {
@@ -172,16 +201,21 @@ impl AcpProvider {
         }
     }
 
-    fn opencode() -> Self {
+    fn from_preset(preset: &AcpPreset) -> Self {
         Self {
-            id: OPENCODE_ID.into(),
-            kind: OPENCODE_KIND.into(),
-            label: "OpenCode".into(),
-            executable: OPENCODE.command.into(),
-            args: vec!["acp".into()],
+            id: preset.id.into(),
+            kind: preset.kind.into(),
+            label: preset.label.into(),
+            executable: preset.command.into(),
+            args: preset.args.clone(),
             profile_directory: None,
             billing_version: 0,
         }
+    }
+
+    #[cfg(test)]
+    fn opencode() -> Self {
+        Self::from_preset(AcpPreset::by_id(OPENCODE_ID).unwrap())
     }
 
     fn descriptor(
@@ -199,7 +233,7 @@ impl AcpProvider {
         let harness = match self.id.as_str() {
             ANTIGRAVITY_ID => Some(ANTIGRAVITY),
             app_key::ID if include_config => Some(ANTIGRAVITY),
-            OPENCODE_ID if include_config => Some(OPENCODE),
+            id if include_config => AcpPreset::by_id(id).map(AcpPreset::harness),
             _ => None,
         };
         let installed = harness.and_then(|tool| installations.find(tool, &self.executable));
@@ -330,15 +364,6 @@ impl RuntimeWorkRpcHandler {
         Ok(())
     }
 
-    pub(super) async fn list_acp_providers(&self) -> Result<Value, AppIpcError> {
-        let (mut providers, acp) = self
-            .read_runner_inventory(true, || read_catalog(true, false))
-            .await?;
-        let (configured, _) = acp?;
-        providers.extend(configured);
-        Ok(json!({"device_id": self.device_id, "provider_instances": providers}))
-    }
-
     pub(super) async fn write_acp_provider(&self, payload: Value) -> Result<Value, AppIpcError> {
         let mut input = serde_json::from_value::<SaveProvider>(payload)
             .map_err(|_| invalid_provider("Invalid ACP provider configuration"))?;
@@ -391,7 +416,7 @@ impl RuntimeWorkRpcHandler {
         let discovery = if provider.id == app_key::ID {
             app_key::discover_models(&mut launch, generation.as_deref()).await?
         } else {
-            discover(&launch).await
+            probe_models(&launch, provider.kind != "acp").await
         };
         let handler = self.clone();
         tokio::task::spawn_blocking(move || -> Result<Value, AppIpcError> {
@@ -562,18 +587,8 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) fn resolve_acp_provider(&self, id: &str) -> Result<AcpProvider, AppIpcError> {
-        self.resolve_acp_provider_with_generation(id)
+        self.resolve_acp_provider_with_generation(id, None)
             .map(|(provider, _)| provider)
-    }
-
-    pub(super) fn resolve_acp_provider_with_generation(
-        &self,
-        id: &str,
-    ) -> Result<(AcpProvider, String), AppIpcError> {
-        if !valid_id(id) {
-            return Err(invalid_provider("Invalid ACP provider id"));
-        }
-        provider_with_generation(&provider_db()?, id)
     }
 }
 
@@ -588,21 +603,25 @@ fn provider_with_generation(
     };
     let missing = || AppIpcError::new("provider_unavailable", "ACP provider is not configured");
     let provider = stored_provider(db, id)?.ok_or_else(missing)?;
-    if provider.id != id || (id == app_key::ID) != (provider.kind == app_key::ID) {
+    if !provider.matches_identity(id) {
         return Err(invalid_provider("Invalid ACP provider identity"));
     }
     let generation = generation_in(db, id)?.ok_or_else(missing)?;
     Ok((provider, generation))
 }
 
-fn stored_provider(db: &Connection, id: &str) -> Result<Option<AcpProvider>, AppIpcError> {
+fn stored_config(db: &Connection, id: &str) -> Result<Option<String>, AppIpcError> {
     db.query_row("SELECT config FROM providers WHERE id = ?1", [id], |row| {
         row.get::<_, String>(0)
     })
     .optional()
-    .map_err(store_error)?
-    .map(|data| serde_json::from_str(&data).map_err(store_error))
-    .transpose()
+    .map_err(store_error)
+}
+
+fn stored_provider(db: &Connection, id: &str) -> Result<Option<AcpProvider>, AppIpcError> {
+    stored_config(db, id)?
+        .map(|data| serde_json::from_str(&data).map_err(store_error))
+        .transpose()
 }
 
 pub(super) fn has_configured_provider() -> Result<bool, AppIpcError> {
@@ -633,11 +652,11 @@ fn app_key_connection_generation(db: &Connection) -> Result<Option<String>, AppI
 }
 
 fn provider_to_save(input: &SaveProvider) -> Result<AcpProvider, AppIpcError> {
-    if input.kind == OPENCODE_KIND {
-        if input.id.as_deref().is_some_and(|id| id != OPENCODE_ID) {
+    if let Some(preset) = AcpPreset::by_kind(&input.kind) {
+        if input.id.as_deref().is_some_and(|id| id != preset.id) {
             return Err(invalid_provider("Invalid ACP provider id"));
         }
-        return Ok(AcpProvider::opencode());
+        return Ok(AcpProvider::from_preset(preset));
     }
     let mut provider = match input.kind.as_str() {
         ANTIGRAVITY_ID => AcpProvider::antigravity(),
@@ -658,7 +677,7 @@ fn provider_to_save(input: &SaveProvider) -> Result<AcpProvider, AppIpcError> {
     };
     if !valid_id(&provider.id)
         || (provider.kind == "acp"
-            && (!provider.id.starts_with("acp-") || provider.id == OPENCODE_ID))
+            && (!provider.id.starts_with("acp-") || AcpPreset::by_id(&provider.id).is_some()))
         || input.id.as_ref().is_some_and(|id| id != &provider.id)
     {
         return Err(invalid_provider("Invalid ACP provider id"));
@@ -739,7 +758,9 @@ fn persist_provider(
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(store_error)?;
     let before = inventory::revision(&tx)?;
-    let previous = if previous_generation.is_some() {
+    // The previous command is only needed to invalidate sessions when it changes.
+    // Presets have a fixed command, so reconnect can replace even unreadable JSON.
+    let previous = if previous_generation.is_some() && AcpPreset::by_id(&provider.id).is_none() {
         stored_provider(&tx, &provider.id)?
     } else {
         None
@@ -829,7 +850,13 @@ pub(super) fn supported_command_approvals_for(
 }
 
 pub(super) async fn discover(launch: &Launch) -> Discovery {
-    match tokio::time::timeout(PROBE_TIMEOUT, AcpSession::launch(launch, None)).await {
+    probe_models(launch, launch.is_antigravity()).await
+}
+
+// Only known providers own an account flow. An arbitrary ACP command cannot
+// signal that a managed account has expired.
+async fn probe_models(launch: &Launch, report_authentication: bool) -> Discovery {
+    match tokio::time::timeout(PROBE_TIMEOUT, AcpSession::discover(launch)).await {
         Ok(Ok(session)) => Discovery {
             app_key_read: None,
             indexed_models: false,
@@ -854,7 +881,7 @@ pub(super) async fn discover(launch: &Launch) -> Discovery {
                 ..Discovery::default()
             }
         }
-        Ok(Err(AcpError::AuthenticationRequired)) if launch.is_antigravity() => {
+        Ok(Err(AcpError::AuthenticationRequired)) if report_authentication => {
             Discovery::authentication_required()
         }
         Ok(Err(_)) => Discovery {
@@ -891,26 +918,6 @@ fn discovered_models(models: &[SessionModel]) -> Vec<ProviderModel> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn opencode_preset_has_a_reserved_id_and_fixed_command() {
-        let requested = serde_json::from_value(json!({
-            "id": OPENCODE_ID, "kind": "opencode", "label": "Override",
-            "executable": "/opt/custom", "args": ["custom-command"],
-        }))
-        .unwrap();
-        let provider = provider_to_save(&requested).unwrap();
-        assert_eq!(provider.id, OPENCODE_ID);
-        assert_eq!(provider.label, "OpenCode");
-        assert_eq!(provider.executable, "opencode");
-        assert_eq!(provider.args, ["acp"]);
-
-        let custom = SaveProvider {
-            kind: "acp".into(),
-            ..requested
-        };
-        assert!(provider_to_save(&custom).is_err());
-    }
 
     #[test]
     fn public_directory_preserves_native_model_ids_and_labels() {
@@ -971,9 +978,7 @@ mod tests {
             supported_command_approvals("acp", &json!({"autoReview": true})),
             vec!["manual", "ai"]
         );
-        assert!(
-            supported_command_approvals(OPENCODE_KIND, &json!({"autoReview": false})).is_empty()
-        );
+        assert!(supported_command_approvals("opencode", &json!({"autoReview": false})).is_empty());
     }
 
     #[test]

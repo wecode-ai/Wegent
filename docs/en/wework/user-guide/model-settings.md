@@ -10,7 +10,7 @@ sidebar_position: 19
 
 ## Run multiple models in split view
 
-New regular tasks on desktop send to one model by default. To compare responses, send the same message to several models from one execution tool or to different tools such as Codex and Claude Code. Existing conversations and goal tasks do not show this action. Tools that only offer a native CLI without selectable conversation models cannot participate.
+New regular tasks on desktop send to one model by default. To compare responses, send the same message to several models from one execution tool or to different tools such as Codex and Claude Code. Existing conversations and goal tasks do not show this action. Tools without selectable conversation models cannot participate.
 
 1. Choose **Tasks → New task**. Open the model picker at the bottom right of the composer. In a wide window, click the primary model under the execution tool you want. In a narrow window, choose the tool first, then the model.
 2. Reopen the picker and hover over the icon to the right of **All tools** in the left pane. When you see **Multi-select**, click the icon to open the **Parallel tasks** list and see each task’s tool and model.

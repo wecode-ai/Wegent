@@ -38,6 +38,12 @@ pub trait EventSink: Clone + Send + Sync + 'static {
 
     fn claude_session_started(&self, _session_id: &str) {}
 
+    /// Retries and follow-ups can launch a new process for the same session and turn.
+    fn claude_process_started(&self) {}
+
+    /// Account data belongs to the local process owner, outside the conversation stream.
+    fn claude_rate_limits_observed(&self, _info: &serde_json::Value) {}
+
     fn claude_journal_observed(&self, _journal: ClaudeJournalObservation) {}
 }
 

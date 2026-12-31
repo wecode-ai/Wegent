@@ -1,13 +1,13 @@
-import type { RuntimeUsageAvailability } from '@/providers'
+import type { RuntimeProviderId, RuntimeUsageAvailability } from '@/providers'
 
-type Source = 'codex' | 'antigravity'
+type Source = RuntimeProviderId | 'antigravity'
 type Capabilities = Partial<Record<Source, RuntimeUsageAvailability | null>> & {
   discoverMissing?: boolean
 }
 
 const listeners = new Set<() => void>()
 let nextRevision = 0
-const published = { codex: 0, antigravity: 0 }
+const published: Partial<Record<Source, number>> = {}
 let snapshot: Capabilities = {}
 
 function publish(next: Capabilities) {
@@ -21,12 +21,19 @@ export function discoverMissingLocalQuotas() {
   if (!snapshot.discoverMissing) publish({ ...snapshot, discoverMissing: true })
 }
 
+export function shouldReadLocalQuota(
+  availability: RuntimeUsageAvailability | null | undefined,
+  discoverMissing?: boolean
+) {
+  return availability === undefined ? discoverMissing === true : availability?.available === true
+}
+
 // Only a published result supersedes earlier reads. An aborted picker must
 // not invalidate discovery owned by the status bar.
 export function observeLocalQuotaCapability(source: Source, signal?: AbortSignal) {
   const revision = ++nextRevision
   return (next: RuntimeUsageAvailability | null) => {
-    if (signal?.aborted || revision < published[source]) return
+    if (signal?.aborted || revision < (published[source] ?? 0)) return
     published[source] = revision
     const previous = snapshot[source]
     if (

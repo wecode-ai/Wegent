@@ -17,16 +17,17 @@ import { TextField } from '@wegent/collaboration/controls/TextField'
 import { Textarea } from '@wegent/collaboration/controls/Textarea'
 import { Tooltip } from '@wegent/collaboration/controls/Tooltip'
 import { Button } from '@wegent/collaboration/markdown/Button'
-import { useId, useState, useSyncExternalStore } from 'react'
+import { useId, useMemo, useState, useSyncExternalStore } from 'react'
 import {
   createProviderAccountSession,
   getProviderInstanceManager,
   ProviderAccountStatus,
   type ProviderKind,
 } from './providers'
-import type {
-  ManagedProviderCapabilities,
-  ManagedProviderInstance as ProviderInstance,
+import {
+  providerConnectionIssue,
+  type ManagedProviderCapabilities,
+  type ManagedProviderInstance as ProviderInstance,
 } from '@/providers'
 
 const providerManager = getProviderInstanceManager()
@@ -67,6 +68,26 @@ function toDraft(instance: ProviderInstance): ProviderDraft | null {
   }
 }
 
+function providerRows(inventory: ProviderInstance[] = []) {
+  const primary: ProviderInstance[] = []
+  const missing: ProviderInstance[] = []
+  let app: ProviderInstance | undefined
+  let subscription: ProviderInstance | undefined
+  for (const instance of inventory) {
+    // A damaged preference has no selected billing mode. Keep its own row for removal.
+    if (instance.id === 'antigravity_app' && instance.error !== 'invalid_billing') app = instance
+    if (instance.id === 'antigravity') subscription = instance
+    if (
+      instance.installed === false &&
+      instance.error === 'not_configured' &&
+      providerCapabilities(instance.kind).connectInstalled
+    )
+      missing.push(instance)
+    else primary.push(instance)
+  }
+  return { instances: primary.concat(missing), app, subscription }
+}
+
 export function ConversationProvidersSettings() {
   const { t } = useTranslation('common')
   const sourceId = useId()
@@ -91,7 +112,7 @@ export function ConversationProvidersSettings() {
     | 'remove'
     | 'picker'
     | 'executable'
-    | 'installed-executable'
+    | { key: string; name: string; id: string }
     | 'probe'
     | 'app_key_unavailable'
     | 'app_key_pending'
@@ -100,12 +121,10 @@ export function ConversationProvidersSettings() {
     | null
   >(null)
   const [confirmRemove, setConfirmRemove] = useState(false)
-  const instances = snapshot.data?.provider_instances ?? []
-  // A damaged preference has no selected billing mode. Keep its own row for removal.
-  const app = instances.find(
-    instance => instance.id === 'antigravity_app' && instance.error !== 'invalid_billing'
+  const { instances, app, subscription } = useMemo(
+    () => providerRows(snapshot.data?.provider_instances),
+    [snapshot.data?.provider_instances]
   )
-  const subscription = instances.find(instance => instance.id === 'antigravity')
   const useAppKey = app?.use_for_new_chats === true
   const controlsDisabled = saving || signingIn || snapshot.status !== 'ready'
   const draftCapabilities = providerCapabilities(draft?.kind)
@@ -117,30 +136,39 @@ export function ConversationProvidersSettings() {
     (draft.executable.trim() !== draft.original.executable ||
       providerArguments(draft.argsText).join('\n') !== draft.original.args.join('\n'))
   )
-  const failureMessage = failure
-    ? t(
-        {
-          save: 'workbench.conversation_provider_save_failed',
-          remove: 'workbench.conversation_provider_remove_failed',
-          picker: 'workbench.conversation_provider_picker_failed',
-          executable: draft?.id
-            ? 'workbench.conversation_provider_existing_executable_not_found'
-            : 'workbench.conversation_provider_executable_not_found',
-          'installed-executable': providerManager.missingExecutableKey(draft?.kind),
-          probe: 'workbench.conversation_provider_probe_failed',
-          app_key_unavailable: 'workbench.antigravity_app_key_unavailable',
-          app_key_pending: 'workbench.antigravity_app_key_pending',
-          timeout: 'workbench.conversation_provider_timed_out',
-          refresh: 'workbench.conversation_provider_refresh_failed',
-        }[failure]
-      )
-    : null
+  const failureMessage = !failure
+    ? null
+    : typeof failure === 'object'
+      ? t(failure.key, { name: failure.name })
+      : t(
+          {
+            save: 'workbench.conversation_provider_save_failed',
+            remove: 'workbench.conversation_provider_remove_failed',
+            picker: 'workbench.conversation_provider_picker_failed',
+            executable: draft?.id
+              ? 'workbench.conversation_provider_existing_executable_not_found'
+              : 'workbench.conversation_provider_executable_not_found',
+            probe: 'workbench.conversation_provider_probe_failed',
+            app_key_unavailable: 'workbench.antigravity_app_key_unavailable',
+            app_key_pending: 'workbench.antigravity_app_key_pending',
+            timeout: 'workbench.conversation_provider_timed_out',
+            refresh: 'workbench.conversation_provider_refresh_failed',
+          }[failure]
+        )
   const executableError = failure === 'executable' ? failureMessage : null
+  const failedInstance = !draft && failure && typeof failure === 'object' ? failure.id : null
 
   function providerStatus(instance: ProviderInstance, capabilities: ManagedProviderCapabilities) {
     if (instance.error === 'invalid_billing') return t('workbench.project_tool_unavailable')
-    if (instance.installed === false) return t('workbench.conversation_provider_not_detected')
+    if (instance.installed === false)
+      return t(
+        capabilities.connectInstalled
+          ? 'workbench.harness_status_not_installed'
+          : 'workbench.conversation_provider_not_detected'
+      )
     if (instance.available) return t(providerManager.connectedStatus(instance.kind))
+    const issue = providerConnectionIssue(instance.error, capabilities)
+    if (issue) return t(issue, { name: instance.label })
     const status = t(
       capabilities.account?.disconnectedStatus ??
         capabilities.disconnectedStatus ??
@@ -268,8 +296,9 @@ export function ConversationProvidersSettings() {
       if (action === 'remove') {
         if (draft.id) await providerManager.removeInstance(draft.id, draft.connectionGeneration)
       } else {
+        const capabilities = providerCapabilities(draft.kind)
         const result = await providerManager.saveInstance(
-          providerCapabilities(draft.kind).connectInstalled
+          capabilities.connectInstalled
             ? { id: draft.id, kind: draft.kind }
             : {
                 id: draft.id,
@@ -282,17 +311,15 @@ export function ConversationProvidersSettings() {
               }
         )
         if (!result.available) {
-          if (
+          const issue = providerConnectionIssue(result.error, capabilities)
+          if (issue) {
+            setFailure({ key: issue, name: draft.label, id: result.id })
+          } else if (
             action === 'refresh' &&
             result.error === 'authentication_required' &&
-            providerCapabilities(draft.kind).account
+            capabilities.account
           ) {
             saved(draft.kind)
-          } else if (
-            result.error === 'executable_not_found' &&
-            providerCapabilities(draft.kind).connectInstalled
-          ) {
-            setFailure('installed-executable')
           } else if (result.error === 'app_key_unavailable') {
             if (action === 'connect' && draft.id) setDraft(draft)
             if (draft.connected) {
@@ -346,6 +373,11 @@ export function ConversationProvidersSettings() {
                       {providerStatus(instance, capabilities)}
                     </span>
                   </Tooltip>
+                  {failedInstance === instance.id && (
+                    <p role="alert" className="text-destructive wework:text-red-500">
+                      {failureMessage}
+                    </p>
+                  )}
                   {account && !draftCapabilities.account ? (
                     <ProviderAccountStatus
                       kind={instance.kind}
@@ -399,21 +431,18 @@ export function ConversationProvidersSettings() {
                   )}
                 </Button>
               ) : null}
-              {capabilities.connectInstalled &&
-              capabilities.connectLabel &&
-              !instance.available &&
-              !draft ? (
+              {capabilities.connectInstalled && !instance.available && !draft ? (
                 <Button
                   type="button"
                   size="sm"
-                  data-testid={capabilities.connectTestId}
+                  data-testid={`conversation-provider-connect-${instance.kind}`}
                   disabled={controlsDisabled}
                   onClick={() => {
                     const configuration = toDraft(instance)
                     if (configuration) void apply(configuration)
                   }}
                 >
-                  {t(capabilities.connectLabel)}
+                  {t('workbench.conversation_provider_connect')}
                 </Button>
               ) : null}
               {account && instance.available && !draft ? (
@@ -479,7 +508,7 @@ export function ConversationProvidersSettings() {
           </SettingsRow>
         ) : null}
       </SettingsGroup>
-      {!draft && failureMessage ? (
+      {!draft && !failedInstance && failureMessage ? (
         <p role="alert" className="text-sm text-destructive wework:text-red-500">
           {failureMessage}
         </p>

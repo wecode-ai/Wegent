@@ -610,7 +610,7 @@ async fn claude_runtime_events_include_monotonic_event_sequence() {
 }
 
 #[tokio::test]
-async fn claude_event_sink_drops_events_after_cancellation_starts() {
+async fn shell_event_sink_keeps_only_current_usage_and_cancellation_after_stop() {
     let directory = tempfile::tempdir().expect("temporary runtime work directory");
     let (event_tx, mut event_rx) = tokio::sync::broadcast::channel(4);
     let mut handler = RuntimeWorkRpcHandler::with_event_sender("device-1", "/bin/false", event_tx);
@@ -655,6 +655,23 @@ async fn claude_event_sink_drops_events_after_cancellation_starts() {
         .await
         .expect("late event should be ignored without failing the runtime");
 
+    assert!(matches!(event_rx.try_recv(), Err(TryRecvError::Empty)));
+    let builder = ResponsesEventBuilder::new("task-1", "turn-1", "");
+    let usage = || {
+        builder.envelope(
+            "thread/tokenUsage/updated",
+            json!({"tokenUsage":{"totalTokens":42}}),
+        )
+    };
+    sink.send(usage()).await.unwrap();
+    assert_eq!(
+        event_rx.try_recv().unwrap()["payload"]["data"]["tokenUsage"]["totalTokens"],
+        42
+    );
+    let (cancel_tx, _) = oneshot::channel();
+    let (_, stopped_rx) = oneshot::channel();
+    handler.start_local_task_execution("task-1".to_owned(), cancel_tx, stopped_rx);
+    sink.send(usage()).await.unwrap();
     assert!(matches!(event_rx.try_recv(), Err(TryRecvError::Empty)));
     assert_eq!(
         transcript

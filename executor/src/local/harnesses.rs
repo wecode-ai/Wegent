@@ -19,8 +19,6 @@ use wegent_runtime_config::executables::{Harness, CLAUDE, KIMI, OPENCODE};
 
 const HARNESS_VERSION_TIMEOUT: Duration = Duration::from_secs(15);
 
-const LOCAL_HARNESSES: [Harness; 3] = [OPENCODE, CLAUDE, KIMI];
-
 #[derive(Debug, Default, Deserialize)]
 pub struct ListLocalHarnessesRequest {
     #[serde(default)]
@@ -60,7 +58,7 @@ pub async fn list_local_harnesses(
     request: ListLocalHarnessesRequest,
 ) -> Result<Vec<LocalHarnessDescriptor>, tokio::task::JoinError> {
     let paths = tokio::task::spawn_blocking(move || {
-        LOCAL_HARNESSES.map(|definition| {
+        [*OPENCODE, CLAUDE, *KIMI].map(|definition| {
             let executable = request
                 .executable_overrides
                 .get(definition.id)
