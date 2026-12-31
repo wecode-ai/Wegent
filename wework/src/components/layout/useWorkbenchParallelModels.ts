@@ -36,6 +36,7 @@ interface ParallelDraft {
 
 export interface ParallelTasks {
   items: readonly TaskTarget[]
+  models: readonly (UnifiedModel | undefined)[]
   tools: ToolIndex
   needsPrimary: boolean
   count: number
@@ -159,6 +160,10 @@ export function useWorkbenchParallelModels({
       },
       tools,
       items,
+      // Resolve only the selected rows. The list, guide and submit handler share this snapshot.
+      models: items.map((item, i) =>
+        i === 0 && needsPrimary ? undefined : resolveTarget(tools, item)
+      ),
       needsPrimary,
       setItem(index, target) {
         const model = resolveTarget(tools, target)
@@ -207,27 +212,29 @@ export function useWorkbenchParallelModels({
     setDraft({ scope, items: tasks.items, primaryChanged: true })
   }
 
+  const parallel = tasks && (tasks.count || tasks.needsPrimary) ? tasks : undefined
+  const unavailable = parallel?.items.find((_, i) => !parallel.models[i])
+  const selectionError = unavailable
+    ? t('workbench.parallel_model_unavailable', {
+        model: unavailable.toolLabel + ' · ' + unavailable.modelLabel,
+      })
+    : undefined
   const submitSelected = async (value?: string, options?: ChatSubmitOptions) => {
-    const items = tasks?.items
-    if (!items || (items.length === 1 && !tasks?.needsPrimary)) return submit(value, options)
+    if (!parallel) return submit(value, options)
+    if (selectionError) {
+      setError(selectionError)
+      return false
+    }
     const parallelModels: ParallelLaunches[number][] = []
-    for (const [i, target] of items.entries()) {
-      const model = resolveTarget(tools, target)
+    for (const [i, target] of parallel.items.entries()) {
+      const model = parallel.models[i]!
       const label = target.toolLabel + ' · ' + target.modelLabel
-      if (!model) {
-        setError(t('workbench.parallel_model_unavailable', { model: label }))
-        return false
-      }
       const launch = launchOptions(model, projectChat, !i)
       if (!launch) {
         setError(label + ' · ' + t('workbench.permission_mode_choose_supported'))
         return false
       }
-      if (!i) {
-        if (!tasks?.needsPrimary) continue
-        setError(t('workbench.parallel_model_unavailable', { model: label }))
-        return false
-      }
+      if (!i) continue
       parallelModels.push({
         label,
         runtime: inferRuntimeName(model),
@@ -239,5 +246,5 @@ export function useWorkbenchParallelModels({
     if (accepted) setDraft(current => (current === active ? undefined : current))
     return accepted
   }
-  return { submit: submitSelected, tasks }
+  return { submit: submitSelected, tasks, selectionError }
 }

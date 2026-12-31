@@ -15,13 +15,7 @@ import type { ConversationExecutionTool } from '@/providers'
 import { useTranslation } from '@/hooks/useTranslation'
 import { getModelDisplayLabel, groupModelsByFamily, previewModelGroups } from '@/lib/model-ui'
 import { WorkbenchToolIcon } from './WorkbenchToolIcon'
-import {
-  MAX_PARALLEL_TASKS,
-  resolveTarget,
-  sameTarget,
-  taskTarget,
-  type TaskTarget,
-} from './parallelTaskTargets'
+import { MAX_PARALLEL_TASKS, sameTarget, taskTarget, type TaskTarget } from './parallelTaskTargets'
 import type { ParallelTasks } from './useWorkbenchParallelModels'
 
 export function WorkbenchParallelList({
@@ -58,7 +52,7 @@ export function WorkbenchParallelList({
         <ol className="m-0 list-none p-0">
           {items.map((item, index) => {
             const main = index === 0
-            const model = main && tasks.needsPrimary ? undefined : resolveTarget(tools, item)
+            const model = tasks.models[index]
             const name = model
               ? getModelDisplayLabel(model)
               : t('workbench.parallel_model_unavailable', { model: item.modelLabel })

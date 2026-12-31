@@ -915,9 +915,6 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
 
   const [modelSelectorOpenSignal, setModelSelectorOpenSignal] = useState(0)
   const retryFailedMessage = paneContext.paneSession.retryFailedMessage
-  const [projectMenuOpenSignal, setProjectMenuOpenSignal] = useState(0)
-  const [projectMenuAnchorElement, setProjectMenuAnchorElement] =
-    useState<HTMLButtonElement | null>(null)
   const hasConversation = paneMessages.length > 0 || Boolean(paneContext.currentRuntimeTask)
   const isCreatingWorktree = isWorktreeCreationPending(
     paneContext.runtimeTaskSummary,
@@ -1322,19 +1319,9 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     },
     [branchNameApi, branchDeviceId, paneModelChat, preferences, translate]
   )
-  const emptyProjectWork = useMemo(
-    () => ({ ...paneContext.paneProjectWork, projectMenuOpenSignal, projectMenuAnchorElement }),
-    [paneContext.paneProjectWork, projectMenuOpenSignal, projectMenuAnchorElement]
-  )
   const popoutComposerPlaceholder = getPopoutComposerPlaceholder(
     paneContext.currentProject?.name,
     paneContext.paneProjectWork.executionMode
-  )
-  const selectTaskSuggestion = useCallback(
-    (prompt: string) => {
-      paneContext.paneSession.replaceInput(prompt)
-    },
-    [paneContext.paneSession]
   )
 
   const browserActions = useDesktopPaneBrowserActions({
@@ -1750,6 +1737,13 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     ]
   )
   const submitPaneInput = pendingHandoffTarget ? submitPaneInputWithHandoff : baseSubmitPaneInput
+  const canEditDraft =
+    !paneContext.issueExecutionReadOnly &&
+    !composerDisabled &&
+    !isCreatingWorktree &&
+    (hasConversation || !panelSnapshot.centralHarnessStarting) &&
+    !expandedSequenceOpen &&
+    (draftEditorOverride ?? !hasPendingQuestion)
 
   return {
     panelResources: panelSession.resources,
@@ -1762,15 +1756,8 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     paneLayout,
     panelActions,
     bindDraftEditor,
-    addSelectionToConversation:
-      !paneContext.issueExecutionReadOnly &&
-      !composerDisabled &&
-      !isCreatingWorktree &&
-      (hasConversation || !panelSnapshot.centralHarnessStarting) &&
-      !expandedSequenceOpen &&
-      (draftEditorOverride ?? !hasPendingQuestion)
-        ? panelActions.addSelectionToConversation
-        : undefined,
+    canEditDraft,
+    addSelectionToConversation: canEditDraft ? panelActions.addSelectionToConversation : undefined,
     closeRightPanelTab: closePanelTab,
     openCloudIssue,
     referencedCloudIssue,
@@ -1878,8 +1865,6 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     paneGuidanceMessages,
     paneIsBusy,
     setModelSelectorOpenSignal,
-    setProjectMenuOpenSignal,
-    setProjectMenuAnchorElement,
     hasConversation,
     isCreatingWorktree,
     hasMainBackground,
@@ -1893,9 +1878,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     inlineComposerDisabledReason,
     paneDeviceModels,
     projectChatWithModelSelectorSignal,
-    emptyProjectWork,
     popoutComposerPlaceholder,
-    selectTaskSuggestion,
     projectSpaceContext,
     canLaunchParallelTasks: Boolean(props.onParallelTasksReady),
     pauseCurrentResponse,
