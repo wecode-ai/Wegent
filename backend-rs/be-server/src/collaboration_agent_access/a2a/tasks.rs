@@ -31,6 +31,8 @@ struct Receipt {
     route: Option<Route>,
     scope: String,
     status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failure_reason: Option<String>,
     results: Option<Vec<Value>>,
 }
 
@@ -143,7 +145,16 @@ impl Receipt {
             task["artifacts"] = json!([{"artifactId":id,"parts":[{"data":{"results":results}}]}])
         }
         if self.status == FAILED {
-            task["status"]["message"] = json!({"messageId":id,"role":"ROLE_AGENT","parts":[{"text":"A2A execution failed, timed out or lost authorization."}]});
+            let text = self
+                .failure_reason
+                .as_deref()
+                .and_then(delivery::runtime_failure)
+                .map_or(
+                    "A2A execution failed, timed out or lost authorization.",
+                    |(_, message)| message,
+                );
+            task["status"]["message"] =
+                json!({"messageId":id,"role":"ROLE_AGENT","parts":[{"text":text}]});
         }
         task
     }
@@ -322,6 +333,7 @@ pub(super) async fn submit(
         route: None,
         digest: request,
         status: WORKING.into(),
+        failure_reason: None,
         results: None,
     };
     let pending = encode(&receipt)?;
@@ -383,6 +395,10 @@ pub(super) async fn submit(
         } else {
             let elapsed_ms = batch.started.elapsed().as_millis() as u64;
             if let Ok(Err(error)) = outcome {
+                receipt.failure_reason = error
+                    .detail_reason()
+                    .and_then(delivery::runtime_failure)
+                    .map(|(code, _)| code.to_owned());
                 tracing::warn!(task=%id, elapsed_ms, status=error.status().as_u16(), "A2A execution failed");
             } else {
                 tracing::warn!(task=%id, elapsed_ms, "A2A execution timed out");

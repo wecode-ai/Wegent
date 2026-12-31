@@ -15,17 +15,11 @@ use wegent_project_coordination::{
     project_execution::Execution,
 };
 
-struct Binding {
-    owner: i64,
-    route: String,
-    device: String,
-    task: String,
-}
 #[derive(Default)]
 pub(super) struct Effects {
     project: bool,
     assignee: Option<i32>,
-    bindings: Vec<Binding>,
+    bindings: BTreeMap<(i64, String, String), String>,
     terminal: Vec<CancellationPublication>,
     runtime: Vec<Execution>,
 }
@@ -47,19 +41,16 @@ impl Effects {
         if !self.runtime.is_empty() {
             scan.publish_runtime(&self.runtime).await;
         }
-        let mut seen = BTreeSet::new();
-        for binding in self.bindings {
-            if seen.insert((binding.owner, binding.route.clone(), binding.task.clone())) {
-                let _ = cancel_binding(
-                    &scan.attachment_http,
-                    &scan.internal_chat,
-                    binding.owner,
-                    &binding.route,
-                    &binding.device,
-                    &binding.task,
-                )
-                .await;
-            }
+        for ((owner, route, task), device) in self.bindings {
+            let _ = cancel_binding(
+                &scan.attachment_http,
+                &scan.internal_chat,
+                owner,
+                &route,
+                &device,
+                &task,
+            )
+            .await;
         }
     }
     async fn cancel(
@@ -102,19 +93,22 @@ impl Effects {
             } else {
                 &current.execution_device_id
             };
-            if let Some(resolved) = crate::device_identity::resolve_owned_device_alias_on(
-                &mut &mut *tx,
-                current.executor_owner_user_id,
-                device,
-            )
-            .await?
+            if !self.bindings.is_empty()
+                && let Some(resolved) = crate::device_identity::resolve_owned_device_alias_on(
+                    &mut &mut *tx,
+                    current.executor_owner_user_id,
+                    device,
+                )
+                .await?
             {
                 let route = crate::device_identity::runtime_device_id(&resolved);
-                self.bindings.retain(|b| {
-                    b.owner != current.executor_owner_user_id
-                        || b.route != route
-                        || b.task != current.runtime_task_id
-                });
+                let owner = current.executor_owner_user_id;
+                self.bindings
+                    .remove(&(owner, route.clone(), current.runtime_task_id.clone()));
+                if !self.bindings.is_empty() {
+                    self.bindings
+                        .remove(&(owner, route, current.conversation_id()));
+                }
             }
             self.runtime.push(current);
         }
@@ -125,7 +119,7 @@ impl Effects {
 use brz_collections::{BrzHashSet, CPythonHash};
 use brz_http_server::Response;
 use brz_mysql::{MysqlRow, MysqlTransaction};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use wegent_backend_persistence::{
     sql_support::quote_sql_literal as quote,
     transaction_outcome::{Completion, run},
@@ -468,12 +462,10 @@ async fn collect_bindings(
         };
         let route = crate::device_identity::runtime_device_id(&resolved);
         if !route.is_empty() && !task.is_empty() {
-            effects.bindings.push(Binding {
-                owner,
-                route,
-                device,
-                task,
-            });
+            effects
+                .bindings
+                .entry((owner, route, task))
+                .or_insert(device);
         }
     }
     Ok(())

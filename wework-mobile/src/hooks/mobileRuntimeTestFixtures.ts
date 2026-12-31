@@ -25,6 +25,7 @@ const mocks = vi.hoisted(() => ({
   conversationSubscribe: vi.fn(),
   subscribeReady: vi.fn(),
   randomUUID: vi.fn(() => 'user-message-id'),
+  collaborationTask: vi.fn(),
   guideTask: vi.fn(),
   sendMessage: vi.fn(),
   cachedDevices: [] as DeviceInfo[],
@@ -84,6 +85,7 @@ vi.mock('@/services/runtimeApi', () => ({
     createConversation = mocks.create
     getHomeDirectory = mocks.homeDirectory
     createDirectory = mocks.createDirectory
+    collaborationTask = mocks.collaborationTask
     guideTask = mocks.guideTask
     sendMessage = mocks.sendMessage
   },
@@ -211,6 +213,7 @@ export function resetMobileRuntimeMocks() {
   mocks.lifecycleSubscribe.mockClear()
   mocks.conversationSubscribe.mockClear()
   mocks.subscribeReady.mockReset().mockResolvedValue(undefined)
+  mocks.collaborationTask.mockReset()
   mocks.guideTask.mockReset().mockResolvedValue({ accepted: true })
   mocks.sendMessage.mockReset().mockResolvedValue({ accepted: true })
   mocks.homeDirectory.mockReset().mockImplementation(async () => {

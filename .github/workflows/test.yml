@@ -322,6 +322,8 @@ jobs:
           set -o pipefail
           cargo test --locked --lib migrations::mysql_tests -- --ignored --nocapture \
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/migrations-mysql.log
+          bash ../.github/scripts/run-rust-ignored-test.sh wegent-backend-rs background_jobs::robot::wake::cancellation_tests:: --nocapture \
+            2>&1 | tee ../.ci-artifacts/backend-rs-tests/manager-cancellation-mysql.log
           cargo test --locked --lib runtime_observations -- --ignored --nocapture \
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/runtime-observations-mysql.log
           bash ../.github/scripts/run-rust-ignored-test.sh wegent-task-store archive_preserves_concurrent_changes_and_rejects_invalid_status \

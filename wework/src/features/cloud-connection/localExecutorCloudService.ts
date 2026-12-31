@@ -1,3 +1,4 @@
+import { createPoller } from '@/lib/createPoller'
 import { DshExecutorTransportError } from '@/api/dsh/executorTransport'
 import {
   CONNECTOR_AUTHORIZATION_CHANGED_EVENT,
@@ -40,6 +41,10 @@ function runtimeAuthRefreshDelayMs(expiresInSeconds: number) {
   return Math.max(1_000, (expiresInSeconds - leadSeconds) * 1_000)
 }
 
+const CONNECTION_STATUS_POLL_INTERVAL_MS = 30_000
+const CONNECTION_STATUS_RETRY_INTERVAL_MS = 5_000
+const PLUGIN_AUTHORIZATION_RETRY_INTERVAL_MS = 30_000
+
 export type LocalExecutorCloudInput = LocalExecutorCloudConnection & { preferencesLoaded: boolean }
 function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () => void) {
   const {
@@ -62,14 +67,12 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
   let restoreRequested = false
   let cancelled = false
   let refreshTimer: ReturnType<typeof setTimeout> | null = null
-  let statusTimer: ReturnType<typeof setTimeout> | null = null
+  let pluginAuthorizationTimer: ReturnType<typeof setTimeout> | null = null
   let applyingConnection = false
-  let checkingStatus = false
   let recheckStatusRequested = false
   let retryScheduled = false
   let needsConnectorResync = false
   let needsRuntimeConfigResync = false
-  let pluginAuthorizationRefreshAt: number | null = null
   let refreshingPluginAuthorization = false
   const isCurrentConnectionAttempt = () => !cancelled
 
@@ -92,21 +95,33 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
     }, 30_000)
   }
 
+  const clearPluginAuthorizationTimer = () => {
+    if (pluginAuthorizationTimer) {
+      clearTimeout(pluginAuthorizationTimer)
+      pluginAuthorizationTimer = null
+    }
+  }
+
   const schedulePluginAuthorization = (
     auth: Awaited<ReturnType<typeof configurePluginNativeAuthorization>>
   ) => {
     if (!isCurrentConnectionAttempt()) return
-    pluginAuthorizationRefreshAt = !auth.ready
-      ? Date.now() + 30_000
+    clearPluginAuthorizationTimer()
+    const delay = !auth.ready
+      ? PLUGIN_AUTHORIZATION_RETRY_INTERVAL_MS
       : auth.expiresIn
-        ? Date.now() + runtimeAuthRefreshDelayMs(auth.expiresIn)
+        ? runtimeAuthRefreshDelayMs(auth.expiresIn)
         : null
+    if (delay === null) return
+    pluginAuthorizationTimer = setTimeout(() => {
+      pluginAuthorizationTimer = null
+      void refreshPluginAuthorization()
+    }, delay)
   }
 
-  const refreshPluginAuthorization = async () => {
+  async function refreshPluginAuthorization(): Promise<void> {
     if (!apiBaseUrl || !authToken || refreshingPluginAuthorization) return
     refreshingPluginAuthorization = true
-    pluginAuthorizationRefreshAt = null
     try {
       schedulePluginAuthorization(await configurePluginNativeAuthorization(apiBaseUrl, authToken))
     } finally {
@@ -130,50 +145,33 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
     }
   }
 
-  const refreshConnectionStatus = async () => {
+  const statusPoller = createPoller(async () => {
     if (!isCurrentConnectionAttempt() || !connected || !apiBaseUrl) return
-    if (checkingStatus) {
-      recheckStatusRequested = true
-      return
-    }
-    checkingStatus = true
-    if (statusTimer) {
-      clearTimeout(statusTimer)
-      statusTimer = null
-    }
-    try {
-      const status = await refreshLocalExecutorCloudConnectionStatus(apiBaseUrl)
+    let status = await refreshLocalExecutorCloudConnectionStatus(apiBaseUrl)
+    if (!isCurrentConnectionAttempt()) return
+    if (status?.configured === false && !status.explicitly_disconnected) {
+      // Restore Backend credentials before runtime config. Verify once per poll
+      // so a persistent configuration failure cannot trigger a tight loop.
+      needsConnectorResync = true
+      needsRuntimeConfigResync = true
+      if (!(await applyConnection())) {
+        return retryScheduled
+          ? CONNECTION_STATUS_POLL_INTERVAL_MS
+          : CONNECTION_STATUS_RETRY_INTERVAL_MS
+      }
       if (!isCurrentConnectionAttempt()) return
-      if (status?.configured === false && status.explicitly_disconnected !== true) {
-        // A restarted Executor has no in-memory Backend or Codex runtime
-        // configuration. Re-apply Backend auth first, then runtime config so
-        // resumed cloud turns have credentials before deferred recovery runs.
-        needsConnectorResync = true
-        needsRuntimeConfigResync = true
-        await applyConnection()
-      } else if (status?.configured === true && needsRuntimeConfigResync) {
-        await resyncRuntimeConfig()
-      }
-      // Reuse the existing health tick without reconfiguring the device,
-      // rotating unrelated Runtime tokens, or postponing their renewal.
-      if (pluginAuthorizationRefreshAt !== null && pluginAuthorizationRefreshAt <= Date.now()) {
-        void refreshPluginAuthorization()
-      }
-    } finally {
-      checkingStatus = false
-      if (isCurrentConnectionAttempt()) {
-        if (recheckStatusRequested) {
-          recheckStatusRequested = false
-          void refreshConnectionStatus()
-        } else {
-          statusTimer = setTimeout(() => void refreshConnectionStatus(), 1_000)
-        }
-      }
+      status = await refreshLocalExecutorCloudConnectionStatus(apiBaseUrl)
     }
-  }
+    if (!status) return CONNECTION_STATUS_RETRY_INTERVAL_MS
+    if (status.explicitly_disconnected) return CONNECTION_STATUS_POLL_INTERVAL_MS
+    if (status.configured === true) await resyncRuntimeConfig()
+    return !status.connected || status.configured === false || needsRuntimeConfigResync
+      ? CONNECTION_STATUS_RETRY_INTERVAL_MS
+      : CONNECTION_STATUS_POLL_INTERVAL_MS
+  })
 
-  const applyConnection = async () => {
-    if (applyingConnection || retryScheduled) return
+  const applyConnection = async (): Promise<boolean> => {
+    if (applyingConnection || retryScheduled) return false
     applyingConnection = true
     try {
       const result = await applyLocalExecutorCloudConnection(
@@ -188,7 +186,7 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
         },
         { isCurrent: isCurrentConnectionAttempt }
       )
-      if (!isCurrentConnectionAttempt()) return
+      if (!isCurrentConnectionAttempt()) return false
       retryScheduled = false
       if (
         result.connected &&
@@ -198,24 +196,25 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
         scheduleRefresh(result.runtimeAuthTokenExpiresIn)
       }
       // Provision in parallel: a slow plugin endpoint cannot delay unrelated
-      // cloud setup. Its lifetime is checked by the existing health tick.
+      // cloud setup. Its next refresh is scheduled from the credential deadline.
       if (result.connected && result.pluginAuthorization) {
         void result.pluginAuthorization.then(schedulePluginAuthorization)
       }
       if (!result.connected) {
         setLocalExecutorCloudConnectionStatus({ apiBaseUrl: apiBaseUrl || '', connected: false })
-      } else {
-        if (needsRuntimeConfigResync) {
-          await resyncRuntimeConfig()
-          if (!isCurrentConnectionAttempt()) return
-        }
-        if (needsConnectorResync) {
-          needsConnectorResync = false
-          refreshConnectors()
-        }
+        return false
       }
+      if (needsRuntimeConfigResync) {
+        await resyncRuntimeConfig()
+        if (!isCurrentConnectionAttempt()) return false
+      }
+      if (needsConnectorResync) {
+        needsConnectorResync = false
+        refreshConnectors()
+      }
+      return true
     } catch (error) {
-      if (!isCurrentConnectionAttempt()) return
+      if (!isCurrentConnectionAttempt()) return false
       setLocalExecutorCloudConnectionStatus({
         apiBaseUrl: apiBaseUrl || '',
         connected: false,
@@ -223,23 +222,24 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
       if (connected) {
         console.error('[CloudConnection] Failed to connect runtime task service to cloud', error)
         scheduleRetry()
-        return
+        return false
       }
       if (restoring) {
         console.warn('[CloudConnection] Failed to restore local plugin service', error)
         if (!restoreRequested) scheduleRetry()
-        return
+        return false
       }
       console.error('[CloudConnection] Failed to disconnect runtime task service from cloud', error)
+      return false
     } finally {
       applyingConnection = false
       if (restoreRequested && isCurrentConnectionAttempt()) {
         restoreRequested = false
         void applyConnection()
       }
-      if (recheckStatusRequested && !checkingStatus && isCurrentConnectionAttempt()) {
+      if (recheckStatusRequested && isCurrentConnectionAttempt()) {
         recheckStatusRequested = false
-        void refreshConnectionStatus()
+        void statusPoller.wake()
       }
     }
   }
@@ -265,7 +265,7 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
       recheckStatusRequested = true
       return true
     }
-    void refreshConnectionStatus()
+    void statusPoller.wake()
     return true
   }
 
@@ -273,12 +273,13 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
     apiBaseUrl: apiBaseUrl || '',
     connected: false,
   })
-  void applyConnection().then(() => refreshConnectionStatus())
+  void applyConnection().then(() => statusPoller.wake())
   return {
     stop: () => {
       cancelled = true
       if (refreshTimer) clearTimeout(refreshTimer)
-      if (statusTimer) clearTimeout(statusTimer)
+      statusPoller.stop()
+      clearPluginAuthorizationTimer()
       setLocalExecutorCloudConnectionStatus({ apiBaseUrl: apiBaseUrl || '', connected: false })
     },
     handleExecutorRestarted,

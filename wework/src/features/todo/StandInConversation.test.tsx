@@ -1,4 +1,4 @@
-import { act, render, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, expect, it, vi } from 'vitest'
 import type { ComponentProps } from 'react'
 import type { StandInExecutorApi } from '@/api/standIn'
@@ -31,11 +31,15 @@ const nativeModel = (modelId: string, runtime = 'codex', provider = 'openai') =>
 })
 
 /** The main workspace shows a task of another device, whose catalog has other models. */
-function renderRoleConversation(
+function renderConversation(
   remembered: string | null,
   deviceModels: Array<string | ReturnType<typeof nativeModel>>,
-  shellType = 'Codex'
+  runtime?: 'codex' | 'claude_code',
+  target: Pick<ComponentProps<typeof StandInConversation>, 'roleId' | 'scope'> = {
+    roleId: 'tester',
+  }
 ) {
+  const configure = vi.fn()
   const conversation = vi.fn(async () => ({ deviceId: 'local', taskId: 'role-chat' }))
   const task = remembered
     ? ({
@@ -74,14 +78,22 @@ function renderRoleConversation(
           services={services}
           userId={7}
           deviceId="local"
-          roleId="tester"
-          settings={{}}
-          shellType={shellType}
+          {...target}
+          settings={{
+            model: runtime
+              ? {
+                  runtime,
+                  provider: runtime === 'codex' ? 'openai' : 'anthropic',
+                  model_id: runtime === 'codex' ? 'gpt-own' : 'claude-own',
+                }
+              : undefined,
+          }}
+          onConfigureModel={configure}
         />
       </RuntimeTaskLifecycleProvider>
     </WorkbenchContext.Provider>
   )
-  return { conversation, catalog }
+  return { conversation, catalog, configure }
 }
 
 const sendFirstMessage = () =>
@@ -99,63 +111,82 @@ beforeEach(() => {
   panel.props = null
 })
 
-it('keeps a remembered model usable when it is available on the assistant device', async () => {
-  renderRoleConversation('gpt-remembered', ['gpt-remembered', 'gpt-other'])
+const targets = [
+  {},
+  { roleId: 'tester' },
+  { roleId: 'tester', scope: 'team:test' },
+  { scope: 'collaboration' },
+  { scope: 'shared:2:assistant:test' },
+] as const
 
-  await waitFor(() => {
-    const controls = panelProps().modelControls
-    expect(controls?.selectedModel?.modelId ?? controls?.selectedModel?.name).toBe('gpt-remembered')
-    expect(controls).toMatchObject({ loading: false, unavailable: false })
-  })
+it.each(targets)('requires a saved profile even with a remembered model for %j', async target => {
+  const { configure } = renderConversation('gpt-remembered', ['gpt-remembered'], undefined, target)
+  await waitFor(() => expect(panelProps().initialAddress).toBeTruthy())
+  expect(panelProps().showModelSelector).toBe(false)
+  expect(panelProps().modelControls).toMatchObject({ unavailable: true, selectedModel: null })
+  render(<>{panelProps().composerHeader}</>)
+  fireEvent.click(screen.getByTestId('stand-in-conversation-configure-model'))
+  expect(configure).toHaveBeenCalledOnce()
 })
 
-it('explains a missing remembered model and keeps the model selector available', async () => {
-  renderRoleConversation('gpt-removed', ['gpt-other'])
-
+it.each(targets)('leaves the saved profile in control of the first send for %j', async target => {
+  const { conversation } = renderConversation(null, ['gpt-own'], 'codex', target)
   await waitFor(() =>
-    expect(panelProps().modelControls).toMatchObject({
-      unavailable: true,
-      error: '所选模型不可用，请检查模型连接或重新选择模型。',
-    })
+    expect(panelProps().modelControls).toMatchObject({ loading: false, unavailable: false })
   )
-  expect(panelProps().showModelSelector).toBe(true)
-})
-
-it.each([
-  ['Codex', 'gpt-own'],
-  ['ClaudeCode', 'claude-own'],
-])('offers and sends only models of the %s tool that runs the role', async (shell, own) => {
-  const { conversation, catalog } = renderRoleConversation(
-    null,
-    [
-      nativeModel('gpt-own'),
-      nativeModel('claude-own', 'claude_code', 'anthropic'),
-      nativeModel('gemini-other', 'acp', 'antigravity'),
-    ],
-    shell
-  )
-  await waitFor(() =>
-    expect(panelProps().modelControls?.models.map(model => model.modelId)).toEqual([own])
-  )
-  expect(new Set(catalog.mock.calls.map(([deviceId]) => deviceId))).toEqual(new Set(['local']))
-
-  act(() => panelProps().modelControls!.setSelectedModel(panelProps().modelControls!.models[0]))
+  expect(panelProps().showModelSelector).toBe(false)
   await sendFirstMessage()
-
-  expect((conversation.mock.calls[0] as unknown[])[4]).toMatchObject({
-    runnerModel: { model_id: own },
-  })
-})
-
-it('leaves an untouched first message to the executor default', async () => {
-  const { conversation } = renderRoleConversation(null, [])
-  await waitFor(() => expect(panelProps().modelControls?.models).toEqual([]))
-  expect(panelProps().modelControls).toMatchObject({ loading: false, unavailable: false })
-
-  await sendFirstMessage()
-
   expect(conversation).toHaveBeenCalledOnce()
   const options = (conversation.mock.calls[0] as unknown[])[4]
   expect(options).not.toHaveProperty('modelId')
   expect(options).not.toHaveProperty('runnerModel')
+})
+
+it('keeps recovery available for a removed profile model', async () => {
+  renderConversation(null, ['gpt-other'], 'codex')
+  await waitFor(() =>
+    expect(panelProps().modelControls).toMatchObject({ loading: false, unavailable: true })
+  )
+  render(<>{panelProps().composerHeader}</>)
+  expect(screen.getByTestId('stand-in-conversation-model-retry')).toBeTruthy()
+})
+
+it.each([
+  ['codex', 'gpt-own'],
+  ['claude_code', 'claude-own'],
+] as const)(
+  'uses the saved %s model on the assistant device without a composer override',
+  async (runtime, own) => {
+    const { catalog } = renderConversation(
+      null,
+      [
+        nativeModel('gpt-own'),
+        nativeModel('claude-own', 'claude_code', 'anthropic'),
+        nativeModel('gemini-other', 'acp', 'antigravity'),
+      ],
+      runtime
+    )
+    await waitFor(() =>
+      expect(panelProps().modelControls).toMatchObject({ loading: false, unavailable: false })
+    )
+    const controls = panelProps().modelControls!
+    expect(controls.models.map(model => model.modelId)).toEqual([own])
+    expect(controls.selectedModel?.modelId).toBe(own)
+    expect(panelProps().showModelSelector).toBe(false)
+    expect(new Set(catalog.mock.calls.map(([deviceId]) => deviceId))).toEqual(new Set(['local']))
+  }
+)
+
+it('allows a reopened shared Codex chat to switch to the saved Claude profile', async () => {
+  renderConversation(
+    'gpt-own',
+    [nativeModel('gpt-own'), nativeModel('claude-own', 'claude_code', 'anthropic')],
+    'claude_code',
+    { scope: 'shared:2:assistant:test' }
+  )
+  await waitFor(() => {
+    expect(panelProps().initialAddress).toBeTruthy()
+    expect(panelProps().modelControls?.selectedModel?.modelId).toBe('claude-own')
+  })
+  expect(panelProps().allowExecutionToolSwitch).toBe(true)
 })

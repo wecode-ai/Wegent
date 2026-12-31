@@ -252,10 +252,11 @@ import {
   applyWorkbenchBackgroundPolicy,
   workbenchBackgroundThrottling,
 } from './host/window-background-policy.js'
-import { redactLog } from './runtime/rotating-log.js'
+import { redactLog, runtimeLogFlushIntervalMs } from './runtime/rotating-log.js'
 import { GlobalShortcutController } from './host/global-shortcut-controller.js'
 import {
   isTrustedIsolatedSurfaceAttachment,
+  loadE2eIsolatedSurfacePolicies,
   loadTrustedIsolatedSurfacePolicies,
 } from './host/isolated-surface-security.js'
 import { resolveDshAppRoute } from './host/dsh-app-route.js'
@@ -351,9 +352,10 @@ function workbenchWebPreferences(): Electron.WebPreferences {
 const startupSplashPreloadPath = resolve(packageRoot, 'dist/startup-splash-preload.cjs')
 const browserAnnotationPreloadPath = resolve(packageRoot, 'dist/browser-annotation-preload.cjs')
 const isolatedSurfacePreloadPath = resolve(packageRoot, 'dist/isolated-surface-preload.cjs')
-const isolatedSurfacePolicies = loadTrustedIsolatedSurfacePolicies(
-  resolve(packageRoot, 'dist/isolated-surfaces.json')
-)
+const isolatedSurfacePolicies = [
+  ...loadTrustedIsolatedSurfacePolicies(resolve(packageRoot, 'dist/isolated-surfaces.json')),
+  ...loadE2eIsolatedSurfacePolicies(process.env),
+]
 const developmentResourcesRoot = resolve(packageRoot, '..', 'resources')
 const execFileAsync = promisify(execFile)
 const keepE2EWindowInBackground = keepDesktopE2EInBackground(process.env, process.platform)
@@ -449,6 +451,7 @@ const mcpAppCleanups = new Set<() => Promise<void>>()
 let mcpAppRuntime: McpAppRuntime | null = null
 let cloudModelRuntime: CloudModelRuntime | null = null
 const dshWindowLabels = new Map<number, string>()
+const ISOLATED_SURFACE_WINDOW_LABEL = 'isolated-surface'
 let applicationMenu: ApplicationMenu | null = null
 let nativeDialogLanguage: string | undefined
 let lastFocusedWorkbenchWindow: BrowserWindow | null = null
@@ -675,7 +678,8 @@ const runtimeDiagnosticsLog = new RuntimeDiagnosticsLog(
 )
 const executorTransportDiagnosticsLog = new RuntimeDiagnosticsLog(
   join(app.getPath('logs'), 'executor-transport.log'),
-  '[Wework] Executor transport diagnostic '
+  '[Wework] Executor transport diagnostic ',
+  { flushIntervalMs: runtimeLogFlushIntervalMs() }
 )
 const electronHostDiagnosticsLog = new RuntimeDiagnosticsLog(
   join(app.getPath('logs'), 'electron-host-transport.log'),
@@ -793,33 +797,17 @@ app.on('web-contents-created', (_event, contents) => {
     // they are startup evidence the main process cannot observe itself.
     if (level >= 2 && startupSplash?.snapshot().state !== 'closed') {
       const source = URL.canParse(sourceId) ? redactLog(new URL(sourceId).pathname) : sourceId
-      void startupRendererLog
-        .record(
-          contents.id,
-          `[renderer:${level === 3 ? 'error' : 'warning'}] ${source}:${lineNumber} ${message}`
-        )
-        .catch(error => {
-          console.warn('[Wework] Failed to write startup renderer diagnostics', error)
-        })
+      startupRendererLog.record(
+        contents.id,
+        `[renderer:${level === 3 ? 'error' : 'warning'}] ${source}:${lineNumber} ${message}`
+      )
     }
-    void runtimeDiagnosticsLog.record(contents.id, message).catch(error => {
-      console.warn('[Wework] Failed to write runtime diagnostics', error)
-    })
-    void executorTransportDiagnosticsLog.record(contents.id, message).catch(error => {
-      console.warn('[Wework] Failed to write executor transport diagnostics', error)
-    })
-    void electronHostDiagnosticsLog.record(contents.id, message).catch(error => {
-      console.warn('[Wework] Failed to write Electron host diagnostics', error)
-    })
-    void smartAppDiagnosticsLog.record(contents.id, message).catch(error => {
-      console.warn('[Wework] Failed to write Smart app diagnostics', error)
-    })
-    void conversationSearchDiagnosticsLog.record(contents.id, message).catch(error => {
-      console.warn('[Wework] Failed to write conversation search diagnostics', error)
-    })
-    void localWorkspaceCatalogLog.record(contents.id, message).catch(() => {
-      console.warn('[Wework] Failed to write local workspace catalog diagnostics')
-    })
+    runtimeDiagnosticsLog.record(contents.id, message)
+    executorTransportDiagnosticsLog.record(contents.id, message)
+    electronHostDiagnosticsLog.record(contents.id, message)
+    smartAppDiagnosticsLog.record(contents.id, message)
+    conversationSearchDiagnosticsLog.record(contents.id, message)
+    localWorkspaceCatalogLog.record(contents.id, message)
   })
 })
 const executorHome = resolveWorkbenchExecutorHome({
@@ -1053,7 +1041,11 @@ function secureDshContents(contents: WebContents, dshUrl: string | (() => string
       console.log('[isolated-surface] isolated Chromium renderer attached', {
         guestId: guestContents.id,
         ownerId: contents.id,
+        label: ISOLATED_SURFACE_WINDOW_LABEL,
       })
+      // did-attach-webview fires before the guest's first main-frame request, so registering
+      // here covers the runtime-config.js fetch without guessing at creation time.
+      registerDshWindowLabel(guestContents, ISOLATED_SURFACE_WINDOW_LABEL)
       secureDshContents(guestContents, currentDshUrl)
       return
     }
@@ -1208,12 +1200,10 @@ function installDshWindowLabelHeaders(): void {
         diagnostic.path === '/wework/executor/v1/rpc' &&
         typeof details.webContentsId === 'number'
       ) {
-        void executorTransportDiagnosticsLog
-          .record(
-            details.webContentsId,
-            '[Wework] Executor transport diagnostic ' + JSON.stringify(diagnostic)
-          )
-          .catch(error => console.warn('[Wework] Failed to write network diagnostics', error))
+        executorTransportDiagnosticsLog.record(
+          details.webContentsId,
+          '[Wework] Executor transport diagnostic ' + JSON.stringify(diagnostic)
+        )
       }
       if (process.env.VITE_WEWORK_E2E === 'true') {
         console.error('[desktop-e2e-network-error]', diagnostic)
@@ -3092,6 +3082,11 @@ async function shutdown(): Promise<void> {
       console.warn('[Wework] Failed to flush local workspace catalog diagnostics')
     }
   )
+  await traceShutdownStep('executor-transport-log', () =>
+    executorTransportDiagnosticsLog.flush()
+  ).catch(() => {
+    console.warn('[Wework] Failed to flush executor transport diagnostics')
+  })
   const stopFailures = stoppedServices.filter(result => result.status === 'rejected')
   if (stopFailures.length)
     throw new AggregateError(

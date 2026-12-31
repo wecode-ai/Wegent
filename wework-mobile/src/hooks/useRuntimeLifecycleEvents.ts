@@ -14,6 +14,7 @@ import {
 } from '@/domain/runtimeTaskLifecycle'
 import { withRuntimeTaskModelSelection } from '@/domain/work'
 import type { RuntimeStream } from '@/services/runtimeStream'
+import { recordMobileDiagnostic } from '@/services/mobileDiagnostics'
 import { showErrorAlert } from '@/services/errorAlerts'
 import type {
   RuntimeTaskAddress,
@@ -28,6 +29,8 @@ const noListRefresh = () => {}
 const readFailureRecorded = () => {}
 
 interface RuntimeLifecycleEventsOptions {
+  recoverTask?: (key: string) => void
+  reconcile?: (local: boolean) => void
   pendingSignals?: import('@/domain/pendingSignals').PendingSignals
   onCommandExit?: (address: RuntimeTaskAddress) => void
   onIdle?: (address: RuntimeTaskAddress) => void
@@ -43,6 +46,8 @@ interface RuntimeLifecycleEventsOptions {
 }
 
 export function useRuntimeLifecycleEvents({
+  recoverTask,
+  reconcile,
   pendingSignals,
   onIdle,
   onCommandExit,
@@ -71,9 +76,17 @@ export function useRuntimeLifecycleEvents({
           // the same grant and thread before marking idle or draining a queue.
           const target = current && sameRuntimeAddress(current, address) ? current : address
           const identity = transcriptEventIdentity(event.payload)
-          if (transcriptEventRoute(identity, target, readEventScope?.(target)) !== 'current') return
+          const route = transcriptEventRoute(identity, target, readEventScope?.(target))
+          if (route !== 'current') {
+            if (terminal)
+              recordMobileDiagnostic('[MobileRuntime] Ignored terminal route', { route })
+            return
+          }
           turnId = identity?.subtaskId?.trim() || undefined
-          if (terminal && lifecycle.isOtherTurn(address, turnId)) return
+          if (terminal && lifecycle.isOtherTurn(address, turnId)) {
+            recordMobileDiagnostic('[MobileRuntime] Ignored terminal for another turn')
+            return
+          }
         }
         if (onCommandExit && event.name === 'response.block.updated') {
           const updates = asRecord(eventResult(event.payload).updates)
@@ -99,6 +112,7 @@ export function useRuntimeLifecycleEvents({
           }
         }
         if (event.name === 'runtime.work.changed') {
+          recoverTask?.(runtimeTaskKey(address))
           const data = event.payload.data as Record<string, unknown> | undefined
           const cleanup = data?.archiveCleanup as
             { workspacePath?: unknown; errors?: unknown } | undefined
@@ -163,8 +177,10 @@ export function useRuntimeLifecycleEvents({
             void reloadTranscript(current).catch(readFailureRecorded)
           if (changed) onIdle?.(address)
         }
-      }, noListRefresh),
+      }, reconcile ?? noListRefresh),
     [
+      recoverTask,
+      reconcile,
       pendingSignals,
       onIdle,
       onCommandExit,

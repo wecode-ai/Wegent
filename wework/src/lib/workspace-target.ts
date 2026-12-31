@@ -11,7 +11,11 @@ import {
   resolveProjectWorkspacePath,
   type ProjectWorkspaceRootApi,
 } from '@/lib/project-workspace'
-import { runtimeProjectToProject, runtimeProjectUiId } from '@/lib/runtime-project'
+import {
+  normalizeRuntimeWorkspacePath,
+  runtimeProjectToProject,
+  runtimeProjectUiId,
+} from '@/lib/runtime-project'
 import { isAbsoluteWorkspacePath } from '@/lib/workspace-paths'
 import {
   isAbsoluteWorkspacePath as isAbsoluteFilePath,
@@ -145,6 +149,7 @@ export interface RuntimeWorkProjectPositionIndex {
 }
 
 interface RuntimeWorkProjectIndexState {
+  rootsByProjectIndex?: Map<number, string[]>
   scannedProjects: number
   projectIndexById: Map<number, number>
   workspacesByProjectIndex: Map<number, RuntimeWorkProjectPositionIndex>
@@ -193,7 +198,7 @@ export function findRuntimeWorkProject(
   runtimeWork: RuntimeWorkListResponse | null | undefined,
   projectId: number | null | undefined
 ): RuntimeWorkListResponse['projects'][number] | null {
-  if (!runtimeWork || !projectId) return null
+  if (!runtimeWork || projectId == null) return null
   const projectIndex = findRuntimeWorkProjectIndex(runtimeWork, projectId)
   return projectIndex === null ? null : (runtimeWork.projects[projectIndex] ?? null)
 }
@@ -202,7 +207,7 @@ export function getRuntimeWorkProjectPositionIndex(
   runtimeWork: RuntimeWorkListResponse | null | undefined,
   projectId: number | null | undefined
 ): RuntimeWorkProjectPositionIndex | null {
-  if (!runtimeWork || !projectId) return null
+  if (!runtimeWork || projectId == null) return null
   const projectIndex = findRuntimeWorkProjectIndex(runtimeWork, projectId)
   if (projectIndex === null) return null
   const state = getOrCreateRuntimeWorkIndexState(runtimeWork)
@@ -236,6 +241,37 @@ export function getRuntimeWorkProjectPositionIndex(
     state.workspacesByProjectIndex.set(projectIndex, indexed)
   }
   return indexed
+}
+
+const emptyRoots: string[] = []
+
+// Task-only updates reuse project positions and paths, even when they replace
+// the workspace arrays. A new inventory gets a fresh index.
+export function getRuntimeWorkProjectRoots(
+  runtimeWork: RuntimeWorkListResponse | null | undefined,
+  projectId: number | null | undefined
+): string[] {
+  if (!runtimeWork || projectId == null) return emptyRoots
+  const index = findRuntimeWorkProjectIndex(runtimeWork, projectId)
+  if (index === null) return emptyRoots
+  const state = getOrCreateRuntimeWorkIndexState(runtimeWork)
+  const roots = (state.rootsByProjectIndex ??= new Map<number, string[]>())
+  const cached = roots.get(index)
+  if (cached) return cached
+
+  const { project, deviceWorkspaces } = runtimeWork.projects[index]
+  const paths = project.roots?.map(root => normalizeRuntimeWorkspacePath(root.path)).filter(Boolean)
+  const result = [
+    ...new Set(
+      paths?.length
+        ? paths
+        : deviceWorkspaces
+            .map(item => normalizeRuntimeWorkspacePath(item.workspacePath))
+            .filter(Boolean)
+    ),
+  ]
+  roots.set(index, result)
+  return result
 }
 
 export function reuseRuntimeWorkProjectIndex(

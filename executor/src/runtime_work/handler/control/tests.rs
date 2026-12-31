@@ -313,7 +313,9 @@ fn assistant_schedules_start_standalone_tasks_without_widening_the_assistant_per
     crate::test_env::runtime().block_on(async {
         let root = tempfile::tempdir().unwrap();
         let _env = EnvGuard::home(root.path().to_str().unwrap());
-        let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+        let mut handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+        let (events, mut receiver) = broadcast::channel(256);
+        handler.event_tx = Some(events);
         let source =
             stand_in_conversations::scoped_conversation_task_id(0, None, &Value::Null).unwrap();
         let mut link = seed(&handler, &source);
@@ -348,6 +350,16 @@ fn assistant_schedules_start_standalone_tasks_without_widening_the_assistant_per
         );
         let task = run["run"]["taskId"].as_str().unwrap();
         assert_ne!(task, source);
+        // Clients did not start this task, so they only list it after this event.
+        let mut listed = false;
+        while let Ok(event) = receiver.try_recv() {
+            listed |=
+                event["event"] == "runtime.work.changed" && event["payload"]["taskId"] == task;
+        }
+        assert!(
+            listed,
+            "a started schedule must tell clients to list its task"
+        );
         let started = handler
             .store
             .get_task(task)

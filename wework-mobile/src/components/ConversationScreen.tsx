@@ -974,7 +974,7 @@ const styles = StyleSheet.create({
   composerLayer: { width: '100%' },
   contextPills: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
+    flexWrap: 'nowrap',
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 24,

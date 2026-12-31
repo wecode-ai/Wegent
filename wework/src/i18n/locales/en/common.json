@@ -6981,6 +6981,12 @@
       "cancelled": "Some tasks cancelled",
       "completed": "Completed"
     },
+    "quote_preparing": "Preparing quote…",
+    "quote_failed": "Couldn’t prepare the quote. Try again.",
+    "quote_message": "Quote message",
+    "quote_no_text": "This message has no text to quote. Choose a different message.",
+    "remove_quote": "Remove quote",
+    "quote_selection": "Quote selection",
     "native_input_pending": "Resolve the current question or permission card before sending another message.",
     "native_input_pending_action": "Go to request",
     "desktop_notifications": {
@@ -7052,6 +7058,7 @@
       "leader_title": "{{group}} · {{leader}}"
     },
     "model_label": "Model",
+    "configure_chat_model": "Configure model",
     "model_unsaved": "No model has been set. This is the current default.",
     "device_label": "Device",
     "local_project": "Local project",
@@ -7779,7 +7786,8 @@
       "conversation_runtime_unsupported": "Stand-in chat does not yet support Claude Code. Choose an available model from the model menu.",
       "model_catalog_timeout": "Loading models timed out. Try again.",
       "app_catalog_timeout": "Loading apps timed out. Try again or connect apps later.",
-      "conversation_profile_model_unavailable": "The current model is unavailable. Open Assistant details in the top right, then choose an available Codex model under Manage assistant → Execution environment.",
+      "conversation_model_required": "Choose and save a chat model in the assistant’s execution environment before sending.",
+      "conversation_profile_model_unavailable": "The saved model is unavailable. Reload models or choose another model in the assistant’s execution environment.",
       "conversation_provider_unavailable": "Could not read this session’s model provider. Reopen the model menu to retry.",
       "conversation_provider_read_failed": "Could not read this session’s model provider.",
       "conversation_new_session_action": "Continue in a new session",

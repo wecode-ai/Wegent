@@ -14206,6 +14206,61 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(messages).toHaveTextContent('finished in another tab')
   })
 
+  test('displays pending foreground text before notifying subscribers once at cache publication', async () => {
+    const address = runtimeTaskAddress()
+    const runtimeWorkApi = createRuntimeWorkApiMock()
+    let transcript!: ReturnType<typeof useWorkbenchPaneSession>['transcript']
+    function Probe() {
+      const session = useWorkbenchPaneSession({
+        currentRuntimeTask: address,
+        separateTranscript: true,
+      })
+      useLayoutEffect(() => {
+        transcript = session.transcript
+      }, [session.transcript])
+      return null
+    }
+    renderWorkbench(<Probe />, createWorkbenchServices({ runtimeWorkApi }))
+    await waitFor(() => expect(runtimeWorkApi.getRuntimeTranscript).toHaveBeenCalled())
+    const subtaskId = 'foreground-turn'
+    const append = (content: string) =>
+      applyRuntimeConversationAction(address, {
+        type: 'assistant_chunk',
+        subtaskId,
+        itemId: 'reply',
+        content,
+      })
+    const text = () => transcript.readDisplaySnapshot().messages.at(-1)?.content
+    vi.useFakeTimers()
+    try {
+      act(() => {
+        applyRuntimeConversationAction(address, {
+          type: 'assistant_started',
+          taskId: address.taskId,
+          subtaskId,
+        })
+        append('First')
+        vi.advanceTimersByTime(100)
+      })
+      const published: ReturnType<typeof text>[] = []
+      const unsubscribe = transcript.subscribe(() => published.push(text()))
+      act(() => {
+        append(' second')
+      })
+      expect(text()).toBe('First')
+      expect(transcript.readDisplaySnapshot(true).messages.at(-1)?.content).toBe('First second')
+      expect(text()).toBe('First second')
+      expect(published).toEqual([])
+      act(() => {
+        vi.advanceTimersByTime(100)
+      })
+      expect(published).toEqual(['First second'])
+      unsubscribe()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   test('defers hidden stream text while publishing interaction requests and completed turns', async () => {
     const address = runtimeTaskAddress()
     let notifyWindowActivity: (activity: unknown) => void = () => undefined
@@ -20213,5 +20268,131 @@ describe('WorkbenchProvider runtime tasks', () => {
       )
     }
     expect(listDevices).toHaveBeenCalledTimes(11)
+  })
+})
+
+describe('device-only workbench surfaces', () => {
+  function DevicesOnlyProbe() {
+    const workbench = useWorkbench()
+    return (
+      <div>
+        <span data-testid="device-ids">
+          {workbench.state.devices.map(device => device.device_id).join('|')}
+        </span>
+        <span data-testid="runtime-phase">{workbench.state.runtimeWorkLoad.phase}</span>
+        <span data-testid="device-inventory-status">
+          {workbench.cloudWorkStatus.deviceInventory}
+        </span>
+        <button type="button" onClick={() => void workbench.refreshWorkLists()}>
+          Refresh work lists
+        </button>
+        <button type="button" onClick={() => void workbench.refreshDevices({ cloudOnly: true })}>
+          Refresh cloud devices
+        </button>
+      </div>
+    )
+  }
+
+  test('bootstrap and refreshWorkLists only touch devices and settle the work load phase', async () => {
+    const localListDevices = vi
+      .fn()
+      .mockResolvedValue([createDevice({ device_id: 'local-device', device_type: 'local' })])
+    const cloudListDevices = vi
+      .fn()
+      .mockResolvedValue([createDevice({ id: 2, device_id: 'cloud-device', device_type: 'cloud' })])
+    const listTeams = vi.fn().mockResolvedValue([])
+    const cloudListRuntimeWork = vi.fn().mockResolvedValue(createRuntimeWork())
+    const listRuntimeWork = vi.fn().mockResolvedValue(createRuntimeWork())
+    const services = createWorkbenchServices({
+      deviceApi: {
+        listDevices: localListDevices,
+      } as Partial<WorkbenchServices['deviceApi']> as WorkbenchServices['deviceApi'],
+      runtimeWorkApi: createRuntimeWorkApiMock({ listRuntimeWork }),
+      cloudBackgroundApi: {
+        listDevices: cloudListDevices,
+        listTeams,
+        listRuntimeWork: cloudListRuntimeWork,
+      },
+    })
+
+    render(
+      <WorkbenchProvider
+        taskRouteActive
+        user={{ id: 1, user_name: 'alice', email: 'a@b.c' }}
+        services={services}
+        devicesOnly
+        syncStreams={false}
+      >
+        <DevicesOnlyProbe />
+      </WorkbenchProvider>
+    )
+
+    await waitFor(() =>
+      expect(screen.getByTestId('device-ids')).toHaveTextContent('local-device|cloud-device')
+    )
+    expect(screen.getByTestId('runtime-phase')).toHaveTextContent('ready')
+    expect(listRuntimeWork).not.toHaveBeenCalled()
+    expect(listTeams).not.toHaveBeenCalled()
+    expect(cloudListRuntimeWork).not.toHaveBeenCalled()
+    expect(localListDevices).toHaveBeenCalledTimes(1)
+    expect(cloudListDevices).toHaveBeenCalledTimes(1)
+
+    await userEvent.click(screen.getByRole('button', { name: 'Refresh work lists' }))
+    await waitFor(() => expect(localListDevices).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(cloudListDevices).toHaveBeenCalledTimes(2))
+    expect(listRuntimeWork).not.toHaveBeenCalled()
+    expect(listTeams).not.toHaveBeenCalled()
+    expect(cloudListRuntimeWork).not.toHaveBeenCalled()
+    expect(screen.getByTestId('runtime-phase')).toHaveTextContent('ready')
+  })
+
+  test('device inventory recovery keeps the devices-only guard', async () => {
+    const localListDevices = vi
+      .fn()
+      .mockResolvedValue([createDevice({ device_id: 'local-device', device_type: 'local' })])
+    const cloudListDevices = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('gateway unavailable'))
+      .mockResolvedValue([createDevice({ id: 2, device_id: 'cloud-device', device_type: 'cloud' })])
+    const listTeams = vi.fn().mockResolvedValue([])
+    const cloudListRuntimeWork = vi.fn().mockResolvedValue(createRuntimeWork())
+    const services = createWorkbenchServices({
+      deviceApi: {
+        listDevices: localListDevices,
+      } as Partial<WorkbenchServices['deviceApi']> as WorkbenchServices['deviceApi'],
+      runtimeWorkApi: createRuntimeWorkApiMock(),
+      cloudBackgroundApi: {
+        listDevices: cloudListDevices,
+        listTeams,
+        listRuntimeWork: cloudListRuntimeWork,
+      },
+    })
+
+    render(
+      <WorkbenchProvider
+        taskRouteActive
+        user={{ id: 1, user_name: 'alice', email: 'a@b.c' }}
+        services={services}
+        devicesOnly
+        syncStreams={false}
+      >
+        <DevicesOnlyProbe />
+      </WorkbenchProvider>
+    )
+
+    await waitFor(() => expect(cloudListDevices).toHaveBeenCalledTimes(1))
+    await userEvent.click(screen.getByRole('button', { name: 'Refresh cloud devices' }))
+    await waitFor(() => expect(cloudListDevices).toHaveBeenCalledTimes(2))
+    // Wait for the recovered product state (cloud device visible and inventory
+    // available) so the post-recovery background refresh has actually settled.
+    await waitFor(() =>
+      expect(screen.getByTestId('device-ids')).toHaveTextContent('local-device|cloud-device')
+    )
+    await waitFor(() =>
+      expect(screen.getByTestId('device-inventory-status')).toHaveTextContent(/^available$/)
+    )
+    expect(screen.getByTestId('runtime-phase')).toHaveTextContent('ready')
+    expect(listTeams).not.toHaveBeenCalled()
+    expect(cloudListRuntimeWork).not.toHaveBeenCalled()
   })
 })

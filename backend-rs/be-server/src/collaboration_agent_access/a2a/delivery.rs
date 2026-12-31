@@ -17,23 +17,114 @@ pub(super) struct Batch<'a> {
 }
 
 pub(super) fn failed() -> FastApiError {
-    FastApiError::detail(StatusCode::BAD_GATEWAY, "A2A recipient execution failed")
+    delivery_error(None)
 }
 
-// Remote responses are untrusted. Never log arbitrary codes or error text.
+fn delivery_error(reason: Option<&'static str>) -> FastApiError {
+    FastApiError::detail_with_reason(
+        StatusCode::BAD_GATEWAY,
+        "A2A recipient execution failed",
+        reason,
+    )
+}
+
+// Only publish fixed guidance. Remote codes and messages may contain private
+// configuration or untrusted instructions, including on a replayed receipt.
+const RUNTIME_FAILURES: &[(&str, &str)] = &[
+    (
+        "cloud_model_unavailable",
+        "The recipient's selected cloud model is unavailable or no longer authorized. Ask the recipient to select an available cloud model in their assistant's runtime settings and save it.",
+    ),
+    (
+        "cloud_catalog_unavailable",
+        "The recipient could not load the cloud model catalog. Ask them to check their cloud connection and model access.",
+    ),
+    (
+        "RUNNER_MODEL_UNAVAILABLE",
+        "The recipient cannot use the configured model. Ask them to check their model selection and cloud connection.",
+    ),
+    (
+        "remote_control_disabled",
+        "The receiving computer does not allow this remote request. Ask its owner to check remote task access on the assistant's execution device.",
+    ),
+    (
+        "permission_denied",
+        "The receiving runtime denied this request. Check access to the recipient and execution device.",
+    ),
+    (
+        "model_unavailable",
+        "The recipient needs an available model that supports text generation.",
+    ),
+    (
+        "runtime_unavailable",
+        "The receiving runtime is unavailable. Ask its owner to check the execution device.",
+    ),
+    (
+        "invalid_model_output",
+        "The recipient's model returned an invalid A2A response.",
+    ),
+    (
+        "bad_request",
+        "The receiving runtime rejected the A2A request. Check the request format and the recipient's executor version.",
+    ),
+    ("busy", "The receiving runtime is busy. Try again later."),
+    (
+        "model_request_failed",
+        "The recipient's model request failed. Ask them to check model access and service availability.",
+    ),
+    (
+        "model_transport_failed",
+        "The receiving runtime could not reach its model service.",
+    ),
+    (
+        "model_request_timeout",
+        "The recipient's model request timed out.",
+    ),
+    (
+        "model_request_refused",
+        "The recipient's model declined the request.",
+    ),
+    (
+        "model_request_incomplete",
+        "The recipient's model response ended before completion.",
+    ),
+    (
+        "unsupported_model_protocol",
+        "The recipient's model does not support the required protocol.",
+    ),
+    (
+        "invalid_configuration",
+        "The recipient's model configuration or request is invalid.",
+    ),
+];
+
+pub(super) fn runtime_failure(code: &str) -> Option<(&'static str, &'static str)> {
+    RUNTIME_FAILURES
+        .iter()
+        .copied()
+        .find(|(key, _)| *key == code)
+}
+
 fn response_failure(response: &Value) -> &'static str {
     if response["success"] != false {
         return "task_id_mismatch";
     }
-    match response["code"].as_str() {
-        Some("permission_denied") => "permission_denied",
-        Some("model_unavailable") => "model_unavailable",
-        Some("runtime_unavailable") => "runtime_unavailable",
-        Some("invalid_model_output") => "invalid_model_output",
-        Some("bad_request") => "bad_request",
-        Some("busy") => "busy",
-        _ => "runtime_error",
+    let code = response["code"].as_str().unwrap_or_default();
+    // Executors use one code for several distinct cloud model failures.
+    if code == "RUNNER_MODEL_UNAVAILABLE" {
+        match response["error"].as_str() {
+            Some("The selected cloud model is unavailable or no longer authorized") => {
+                return "cloud_model_unavailable";
+            }
+            Some(
+                "Cannot load the authorized cloud model catalog"
+                | "Cloud model catalog response is invalid"
+                | "Cloud model access failed; check your connection and permissions",
+            ) => return "cloud_catalog_unavailable",
+            _ => {}
+        }
     }
+    runtime_failure(code).map_or("runtime_error", |(reason, _)| reason)
 }
 
 impl Batch<'_> {
@@ -190,9 +281,10 @@ impl Batch<'_> {
             self.warn("runtime_rpc", "dispatch_failed", Some(index));
             failed()
         })?;
-        if response["taskId"] != id {
-            self.warn("runtime_response", response_failure(&response), Some(index));
-            return Err(failed());
+        if response["success"] == false || response["taskId"] != id {
+            let reason = response_failure(&response);
+            self.warn("runtime_response", reason, Some(index));
+            return Err(delivery_error(Some(reason)));
         }
         Ok(response)
     }
@@ -318,6 +410,24 @@ mod tests {
     use super::*;
     #[test]
     fn response_diagnostics_exclude_untrusted_values() {
+        let cloud_failure = |message: &str| {
+            response_failure(&json!({
+                "success": false, "code": "RUNNER_MODEL_UNAVAILABLE", "error": message
+            }))
+        };
+        assert_eq!(
+            cloud_failure("The selected cloud model is unavailable or no longer authorized"),
+            "cloud_model_unavailable"
+        );
+        assert_eq!(
+            cloud_failure("Cannot load the authorized cloud model catalog"),
+            "cloud_catalog_unavailable"
+        );
+        assert_eq!(
+            cloud_failure("private configuration"),
+            "RUNNER_MODEL_UNAVAILABLE"
+        );
+        assert!(runtime_failure("private content").is_none());
         assert_eq!(
             response_failure(&json!({"success":false,"code":"private content"})),
             "runtime_error"

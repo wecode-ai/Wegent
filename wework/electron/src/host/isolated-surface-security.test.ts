@@ -2,6 +2,7 @@ import { describe, expect, test } from 'vitest'
 
 import {
   isTrustedIsolatedSurfaceAttachment,
+  loadE2eIsolatedSurfacePolicies,
   type TrustedIsolatedSurfacePolicy,
 } from './isolated-surface-security.js'
 
@@ -48,6 +49,34 @@ describe('isolated surface security', () => {
     },
   ])('rejects an untrusted attachment %#', params => {
     expect(isTrustedIsolatedSurfaceAttachment(params, `${ORIGIN}/`, [POLICY])).toBe(false)
+  })
+
+  test('loads E2E fixture policies only in E2E mode with the fixture environment variable', () => {
+    const serialized = JSON.stringify([POLICY])
+    expect(
+      loadE2eIsolatedSurfacePolicies({
+        VITE_WEWORK_E2E: 'false',
+        WEWORK_E2E_ISOLATED_SURFACE_POLICIES_JSON: serialized,
+      })
+    ).toEqual([])
+    expect(loadE2eIsolatedSurfacePolicies({ VITE_WEWORK_E2E: 'true' })).toEqual([])
+    expect(
+      loadE2eIsolatedSurfacePolicies({
+        VITE_WEWORK_E2E: 'true',
+        WEWORK_E2E_ISOLATED_SURFACE_POLICIES_JSON: serialized,
+      })
+    ).toEqual([POLICY])
+  })
+
+  test('rejects invalid E2E fixture policies through the shared policy validator', () => {
+    for (const value of [{}, [{ ...POLICY, path: 'preview' }], [{ ...POLICY, modeValue: '' }]]) {
+      expect(() =>
+        loadE2eIsolatedSurfacePolicies({
+          VITE_WEWORK_E2E: 'true',
+          WEWORK_E2E_ISOLATED_SURFACE_POLICIES_JSON: JSON.stringify(value),
+        })
+      ).toThrow()
+    }
   })
 
   test('rejects all isolated attachments without a bundled policy', () => {

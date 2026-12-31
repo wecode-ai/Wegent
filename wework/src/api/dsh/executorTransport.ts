@@ -21,8 +21,14 @@ import {
 
 const EXECUTOR_BASE_PATH = '/wework/executor/v1'
 const executorEventReconnectors = new Set<() => void>()
-const executorEventSubscribers = new Map<number, (event: DshExecutorEventEnvelope) => void>()
-const executorEventSubscriberSources = new Map<number, string[]>()
+const executorEventSubscribers = new Map<
+  number,
+  {
+    id: number
+    subscriber: (event: DshExecutorEventEnvelope) => void
+    sources?: string[]
+  }
+>()
 let lastExecutorEventSubscriber = 0
 let disconnectExecutorEventStream: (() => void) | null = null
 const INITIAL_RECONNECT_DELAY_MS = 500
@@ -65,7 +71,7 @@ interface DshExecutorEventEnvelope {
 }
 
 interface PendingExecutorEvents {
-  events: DshExecutorEventEnvelope[]
+  events: Array<DshExecutorEventEnvelope | undefined>
   throughSubscriber: number
   next?: PendingExecutorEvents
 }
@@ -329,14 +335,15 @@ export function subscribeDshExecutorEvents(
   listener: (event: DshExecutorEventEnvelope) => void
 ): () => void {
   const subscription = ++lastExecutorEventSubscriber
-  executorEventSubscribers.set(subscription, listener)
   const e2e = import.meta.env.MODE === 'e2e' || import.meta.env.VITE_WEWORK_E2E === 'true'
-  if (e2e) {
-    executorEventSubscriberSources.set(subscription, runtimeSubscriberSources(new Error()))
-  }
+  executorEventSubscribers.set(subscription, {
+    id: subscription,
+    subscriber: listener,
+    sources: e2e ? runtimeSubscriberSources(new Error()) : undefined,
+  })
   if (!disconnectExecutorEventStream) {
     disconnectExecutorEventStream = connectDshExecutorEventStream((event, throughSubscriber) => {
-      for (const [id, subscriber] of executorEventSubscribers) {
+      for (const { id, subscriber, sources } of executorEventSubscribers.values()) {
         if (id > throughSubscriber) break
         const startedAt = e2e ? performance.now() : 0
         try {
@@ -355,7 +362,7 @@ export function subscribeDshExecutorEvents(
               sequence: event.sequence,
               durationMs,
               subscriberCount: executorEventSubscribers.size,
-              sources: executorEventSubscriberSources.get(id),
+              sources,
             })
         }
       }
@@ -363,7 +370,6 @@ export function subscribeDshExecutorEvents(
   }
   return () => {
     executorEventSubscribers.delete(subscription)
-    executorEventSubscriberSources.delete(subscription)
     if (executorEventSubscribers.size === 0) {
       disconnectExecutorEventStream?.()
       disconnectExecutorEventStream = null
@@ -387,6 +393,9 @@ function connectDshExecutorEventStream(
   const delivery = new MessageChannel()
   let head: PendingExecutorEvents | undefined
   let tail: PendingExecutorEvents | undefined
+  // Reuse one bounded block across deliveries. Never retain a drained payload
+  // or link to the remaining queue while idle.
+  let spare: PendingExecutorEvents | undefined
   let headIndex = 0
   let deliveryScheduled = false
   function scheduleDelivery() {
@@ -404,8 +413,14 @@ function connectDshExecutorEventStream(
       | undefined
     while (head) {
       const { events, throughSubscriber, next } = head
-      const event = events[headIndex++]
+      // Only a detached spare can have an empty slot.
+      const event = events[headIndex++]!
       if (headIndex === events.length) {
+        if (events.length === 1) {
+          spare = head
+          spare.next = undefined
+          events[0] = undefined
+        }
         head = next
         headIndex = 0
         if (!head) tail = undefined
@@ -472,7 +487,12 @@ function connectDshExecutorEventStream(
       tail.events.push(event)
       return
     }
-    const block = { events: [event], throughSubscriber }
+    const block = spare ?? { events: [event], throughSubscriber }
+    if (spare) {
+      spare.throughSubscriber = throughSubscriber
+      spare.events[0] = event
+      spare = undefined
+    }
     if (tail) tail.next = block
     else head = block
     tail = block
@@ -520,11 +540,12 @@ function connectDshExecutorEventStream(
         reconnectSource()
         return
       }
-      const events = Array.isArray(frame) ? frame : [frame]
+      const eventCount = Array.isArray(frame) ? frame.length : 1
       let parseDurationMs =
         import.meta.env.VITE_WEWORK_E2E === 'true' ? performance.now() - parseStartedAt : 0
       const throughSubscriber = lastExecutorEventSubscriber
-      for (const event of events) {
+      for (let index = 0; index < eventCount; index++) {
+        const event = Array.isArray(frame) ? frame[index] : frame
         if (
           event?.protocolVersion !== 1 ||
           !Number.isSafeInteger(event.sequence) ||
@@ -589,7 +610,7 @@ function connectDshExecutorEventStream(
     source = null
     delivery.port1.close()
     delivery.port2.close()
-    head = tail = undefined
+    head = tail = spare = undefined
   }
 }
 

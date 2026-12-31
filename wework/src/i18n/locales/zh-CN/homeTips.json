@@ -1275,7 +1275,7 @@
     {
       "id": "issueTeamQuestion",
       "module": "collab",
-      "text": "云端事项里，组队智能体提到你并等待答复时，点问题下的「回复」并发送答案。智能体会在原任务里继续处理。"
+      "text": "在事项详情的「待我处理」里选择答案或直接输入，也可以给选项补充说明。点「查看原评论」可回到提问上下文。"
     },
     {
       "id": "directWorkbenchSettings",
@@ -1386,6 +1386,11 @@
       "id": "dockerProjectStorage",
       "module": "cloud",
       "text": "在远程 Docker 设备上新建或克隆项目时，保留默认目录。使用默认挂载并复用数据卷，重建容器后仍可打开项目。"
+    },
+    {
+      "id": "quoteAssistantMessage",
+      "module": "assistants",
+      "text": "在助理会话中选中一句话，点击「引用选中文字」。输入框上方会显示发言人和原话，方便你接着追问。"
     }
   ]
 }

@@ -40,6 +40,7 @@ import {
 } from 'react'
 import { IssueDetailDraftProvider } from '@wegent/collaboration'
 import { PlugZap } from 'lucide-react'
+import { Button } from '@/components/ui/button'
 import { useAuth } from '@/features/auth/useAuth'
 import type { WorkbenchProviderProps } from '@/features/workbench/workbenchContextTypes'
 import { WorkbenchProvider } from '@/features/workbench/WorkbenchProvider'
@@ -64,11 +65,20 @@ import {
   harnessAppInstallationIdFromPath,
   useHarnessAppTabState,
 } from '@/features/harness-apps/harnessAppLaunchState'
-import { getDesktopWindowLabel, isElectronRuntime } from '@/lib/runtime-environment'
+import {
+  getDesktopWindowLabel,
+  isElectronRuntime,
+  isIsolatedSurfaceWindow,
+} from '@/lib/runtime-environment'
 import { useCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 import { cn } from '@/lib/utils'
 import { isSettingsRoute } from '@/lib/navigation'
 import { useResolvedAppPreferences } from '@/features/app-preferences/useAppPreferencesState'
+import { useIsolatedSurfaceRouteState } from '@/hooks/useIsolatedSurfaceRoute'
+import {
+  formatIsolatedSurfaceTarget,
+  type IsolatedSurfaceRouteState,
+} from '@/lib/isolatedSurfaceRouteState'
 import { useTranslation } from '@/hooks/useTranslation'
 import { useOptionalWorkspaceTabs } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { inferWorkspaceTabKind, type WorkspaceTab } from '@/features/workspace-tabs/workspaceTabs'
@@ -192,7 +202,11 @@ function workspaceTabDshApp(
   )
 }
 
-function UnavailableWorkspaceRoute({ path }: { path: string }) {
+function reloadIsolatedSurface(): void {
+  window.location.reload()
+}
+
+function UnavailableWorkspaceRoute({ path, onRetry }: { path: string; onRetry?: () => void }) {
   const { t } = useTranslation('common')
   return (
     <div
@@ -215,6 +229,17 @@ function UnavailableWorkspaceRoute({ path }: { path: string }) {
         <code className="mt-3 rounded-md bg-muted px-2 py-1 text-code text-text-secondary">
           {path}
         </code>
+        {onRetry ? (
+          <Button
+            type="button"
+            size="sm"
+            className="mt-4"
+            onClick={onRetry}
+            data-testid="isolated-surface-retry-button"
+          >
+            {t('workbench.retry', '重试')}
+          </Button>
+        ) : null}
       </div>
     </div>
   )
@@ -652,6 +677,73 @@ function WorkspaceDirectory({
   )
 }
 
+function IsolatedSurfaceRoute({
+  routeState,
+  registeredRoutes,
+  lifecycleStore,
+  services,
+  user,
+  pinNavigation,
+  retryOnUnavailable,
+}: {
+  routeState: IsolatedSurfaceRouteState
+  registeredRoutes: ReturnType<typeof useAvailableDshRoutes>
+  lifecycleStore: RuntimeTaskLifecycleStore
+  services: WorkbenchServices
+  user: User
+  pinNavigation: boolean
+  retryOnUnavailable?: () => void
+}) {
+  if (routeState.kind !== 'surface-ready') {
+    return (
+      <div
+        className="h-dvh min-h-0 overflow-hidden bg-background"
+        data-testid="isolated-surface-route"
+      >
+        <UnavailableWorkspaceRoute path="isolated-surface" onRetry={retryOnUnavailable} />
+      </div>
+    )
+  }
+  const route = registeredRoutes.find(entry => entry.path === routeState.target.pathname)
+  // The isolated surface owns its pinned route; child components cannot drive navigation.
+  const onNavigate = pinNavigation ? () => {} : undefined
+  return (
+    <WorkbenchProvider
+      lifecycleStore={lifecycleStore}
+      services={services}
+      user={user}
+      debugSnapshotEnabled={false}
+      consumePluginTrials={false}
+      loadTaskComposerCatalogs={false}
+      publishDebugSnapshots={false}
+      syncCoreDshModels={false}
+      syncRemoteProjects={false}
+      syncRuntimeTaskLifecycle={false}
+      syncStreams={false}
+      devicesOnly
+    >
+      <div
+        className="h-dvh min-h-0 overflow-hidden bg-background"
+        data-testid="isolated-surface-route"
+      >
+        {route ? (
+          <DshRouteSurface
+            route={route}
+            search={routeState.target.search}
+            workspaceTabId="isolated-surface"
+            onNavigate={onNavigate}
+          />
+        ) : (
+          <UnavailableWorkspaceRoute
+            path={routeState.target.pathname}
+            onRetry={retryOnUnavailable}
+          />
+        )}
+      </div>
+    </WorkbenchProvider>
+  )
+}
+
 export function AppRoutes({
   onWorkbenchStartupReadyChange,
   onOpenWeworkForAppshot,
@@ -660,6 +752,17 @@ export function AppRoutes({
   const { pathname: path, search } = useCurrentLocation()
   const registeredRoutes = useAvailableDshRoutes()
   const isPopoutWindow = isPopoutWindowRuntime()
+  const isolatedWindow = isIsolatedSurfaceWindow()
+  const isIsolatedSurface = isolatedWindow || deviceSurfaceExtension.isIsolatedSurface(path, search)
+  const isolatedRouteState = useIsolatedSurfaceRouteState(isolatedWindow)
+  // A main-window URL that matches the public predicate is resolved from the
+  // current location; only the isolated guest owns a pinned target.
+  const effectiveIsolatedRouteState: IsolatedSurfaceRouteState =
+    isolatedWindow || isolatedRouteState.kind !== 'surface-unavailable'
+      ? isolatedRouteState
+      : isIsolatedSurface
+        ? { kind: 'surface-ready', target: { pathname: path, search } }
+        : isolatedRouteState
   const { user, isLoading } = useAuth()
   const cloudConnection = useCloudConnection()
   const { loaded: preferencesLoaded } = useResolvedAppPreferences()
@@ -682,7 +785,7 @@ export function AppRoutes({
     path !== '/login' &&
     path !== '/login/oidc' &&
     path !== '/auth/wework/authorize' &&
-    !deviceSurfaceExtension.isIsolatedSurface(path, search) &&
+    !isIsolatedSurface &&
     (isPopoutWindow || Boolean(workspaceTabs))
   const pluginUpdatesEnabled =
     isElectronRuntime() &&
@@ -692,7 +795,7 @@ export function AppRoutes({
     preferencesLoaded &&
     path !== '/login' &&
     path !== '/login/oidc' &&
-    !deviceSurfaceExtension.isIsolatedSurface(path, search)
+    !isIsolatedSurface
   const pluginUpdateProfile = useMemo(
     () => ({
       apiBaseUrl: cloudConnection.apiBaseUrl,
@@ -736,7 +839,7 @@ export function AppRoutes({
           (getDesktopWindowLabel() !== 'main' || preferencesLoaded) &&
           path !== '/login' &&
           path !== '/login/oidc' &&
-          !deviceSurfaceExtension.isIsolatedSurface(path, search)
+          !isIsolatedSurface
           ? { tabs: workspaceTabs, pathname: path }
           : undefined,
         workspaceTabs &&
@@ -745,7 +848,7 @@ export function AppRoutes({
           (getDesktopWindowLabel() !== 'main' || preferencesLoaded) &&
           path !== '/login' &&
           path !== '/login/oidc' &&
-          !deviceSurfaceExtension.isIsolatedSurface(path, search)
+          !isIsolatedSurface
           ? {
               tabs: workspaceTabs,
               connection: cloudConnection,
@@ -753,7 +856,8 @@ export function AppRoutes({
               t,
             }
           : undefined,
-        services
+        services,
+        !isIsolatedSurface
       ),
     [
       routeSession,
@@ -771,6 +875,7 @@ export function AppRoutes({
       preferencesLoaded,
       cloudConnection,
       t,
+      isIsolatedSurface,
     ]
   )
   const mountedTabs = useSyncExternalStore(
@@ -790,12 +895,32 @@ export function AppRoutes({
   )
   const nextNativeWorkbenchKinds = mountedTabs.nativeWorkbenchKinds
 
+  // Isolated guests keep their pinned target across auth recovery instead of
+  // letting a drifted URL or an auth redirect rewrite the post-login destination.
+  const isolatedAuthRedirectTarget =
+    effectiveIsolatedRouteState.kind === 'auth-recovery'
+      ? formatIsolatedSurfaceTarget(effectiveIsolatedRouteState.target)
+      : undefined
+
+  // An isolated guest without a valid pinned target never falls back to the
+  // workbench or a login loop; it stays inside the unavailable surface state.
+  if (isolatedWindow && effectiveIsolatedRouteState.kind === 'surface-unavailable') {
+    return (
+      <div
+        className="h-dvh min-h-0 overflow-hidden bg-background"
+        data-testid="isolated-surface-route"
+      >
+        <UnavailableWorkspaceRoute path={path} onRetry={reloadIsolatedSurface} />
+      </div>
+    )
+  }
+
   if (path === '/login') {
-    return <LoginPage />
+    return <LoginPage redirectTargetOverride={isolatedAuthRedirectTarget} />
   }
 
   if (path === '/login/oidc') {
-    return <OidcCallbackPage />
+    return <OidcCallbackPage redirectTargetOverride={isolatedAuthRedirectTarget} />
   }
 
   if (path === '/auth/wework/authorize') {
@@ -803,42 +928,39 @@ export function AppRoutes({
   }
 
   if (isLoading || !user) {
-    return null
+    if (!isolatedWindow) return null
+    return (
+      <div
+        className="h-dvh min-h-0 overflow-hidden bg-background"
+        data-testid="isolated-surface-loading"
+      />
+    )
   }
 
   // Route surfaces and their sidebars must read one resolved preference snapshot.
   // Mounting them before it is available makes experimental navigation items briefly
   // disappear when a route change creates a new sidebar instance.
   if (!preferencesLoaded) {
-    return null
+    if (!isolatedWindow) return null
+    return (
+      <div
+        className="h-dvh min-h-0 overflow-hidden bg-background"
+        data-testid="isolated-surface-loading"
+      />
+    )
   }
 
-  if (deviceSurfaceExtension.isIsolatedSurface(path, search)) {
-    const route = registeredRoutes.find(entry => entry.path === path)
+  if (isIsolatedSurface) {
     return (
-      <WorkbenchProvider
+      <IsolatedSurfaceRoute
+        routeState={effectiveIsolatedRouteState}
+        registeredRoutes={registeredRoutes}
         lifecycleStore={lifecycleStore}
         services={services}
         user={user}
-        debugSnapshotEnabled={false}
-        consumePluginTrials={false}
-        loadTaskComposerCatalogs={false}
-        publishDebugSnapshots={false}
-        syncCoreDshModels={false}
-        syncRemoteProjects={false}
-        syncRuntimeTaskLifecycle={false}
-      >
-        <div
-          className="h-dvh min-h-0 overflow-hidden bg-background"
-          data-testid="isolated-surface-route"
-        >
-          {route ? (
-            <DshRouteSurface route={route} search={search} workspaceTabId="isolated-surface" />
-          ) : (
-            <UnavailableWorkspaceRoute path={path} />
-          )}
-        </div>
-      </WorkbenchProvider>
+        pinNavigation={isolatedWindow}
+        retryOnUnavailable={isolatedWindow ? reloadIsolatedSurface : undefined}
+      />
     )
   }
 

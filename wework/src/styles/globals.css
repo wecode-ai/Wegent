@@ -112,8 +112,18 @@
   }
 }
 
-.electron-titlebar-drag-region {
-  -webkit-app-region: drag;
+/* Docked toolbars share the free space with their title. Stretch only the
+   title and its flex row so sibling controls stay outside native drag bounds. */
+.workspace-pane-header > header > div:has(> :is(h1, h2)),
+.workspace-pane-header > header :is(h1, h2) {
+  flex-grow: 1;
+  align-self: stretch;
+  align-content: center;
+}
+
+.electron-titlebar-drag-region,
+.workspace-pane-header > header :is(h1, h2) {
+  -webkit-app-region: var(--titlebar-drag, drag);
 }
 
 .electron-titlebar-interactive-region {
@@ -129,11 +139,11 @@ input.content-find-input:focus-visible {
 }
 
 /* Native drag regions intercept clicks even beneath renderer overlays. */
-body[data-wework-anchor-popover-open] .electron-titlebar-drag-region,
-body[data-wework-file-preview-open] .electron-titlebar-drag-region,
-body[data-wework-debug-panel-expanded] .electron-titlebar-drag-region,
-body[data-collaboration-modal-open] .electron-titlebar-drag-region {
-  -webkit-app-region: no-drag;
+body[data-wework-anchor-popover-open],
+body[data-wework-file-preview-open],
+body[data-wework-debug-panel-expanded],
+body[data-collaboration-modal-open] {
+  --titlebar-drag: no-drag;
 }
 
 /* Match task and collaboration navigation text in every appearance. */

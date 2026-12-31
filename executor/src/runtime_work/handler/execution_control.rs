@@ -265,6 +265,7 @@ impl RuntimeWorkRpcHandler {
     ) -> (u64, Option<RuntimeTaskLink>) {
         let execution_id = self.next_execution_id.fetch_add(1, Ordering::Relaxed);
         let control = ActiveLocalExecution {
+            provider_turn_id: provider_turn_id.clone(),
             delegation: None,
             platform_task,
             execution_id,

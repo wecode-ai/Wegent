@@ -7,6 +7,11 @@ import { isAdminPasswordSetupRequiredError } from './adminPasswordSetup'
 import { POST_LOGIN_REDIRECT_KEY, sanitizeRedirectPath } from './redirect'
 import { navigateTo } from '@/lib/navigation'
 
+/** An isolated guest's pinned target wins over any drifted URL or stored redirect. */
+export function resolveLoginRedirectTarget(override?: string): string {
+  return override || getLoginRedirectTarget()
+}
+
 export function getLoginRedirectTarget(): string {
   const search = new URLSearchParams(window.location.search)
   const queryRedirect = sanitizeRedirectPath(search.get('redirect'), ['/login', '/login/oidc'])
@@ -148,10 +153,12 @@ export function createLoginPageSource() {
     handleOidcLogin() {
       if (!input || !listeners.size) return
       const redirect =
+        sanitizeRedirectPath(input.redirectTarget, ['/login', '/login/oidc']) ||
         sanitizeRedirectPath(sessionStorage.getItem(POST_LOGIN_REDIRECT_KEY), [
           '/login',
           '/login/oidc',
-        ]) || input.redirectTarget
+        ]) ||
+        input.redirectTarget
       window.location.href = buildOidcLoginUrl(
         input.config.apiBaseUrl,
         redirect,

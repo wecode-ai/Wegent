@@ -1,10 +1,21 @@
 import { beforeEach, expect, test, vi } from 'vitest'
 import type { ModelConfigurationSnapshot } from './providerModelConfiguration'
 
-const host = vi.hoisted(() => ({ invoke: vi.fn(), subscribe: vi.fn() }))
+const host = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  subscribe: vi.fn(),
+  waitForBaseline: vi.fn(),
+  baselineListeners: new Set<() => void>(),
+  baselineReady: vi.fn((listener: () => void) => {
+    host.baselineListeners.add(listener)
+    return () => host.baselineListeners.delete(listener)
+  }),
+}))
 vi.mock('@/api/dsh/desktopHost', () => ({
   invokeDesktopHost: host.invoke,
   subscribeDesktopHostEvents: host.subscribe,
+  waitForDesktopHostEventBaseline: host.waitForBaseline,
+  onDesktopHostEventBaselineReady: host.baselineReady,
 }))
 vi.mock('@/lib/runtime-environment', () => ({ isElectronRuntime: () => true }))
 vi.mock('@/providers', () => ({ resolveRuntimeProviderExtension: vi.fn() }))
@@ -18,6 +29,9 @@ beforeEach(() => {
   localStorage.clear()
   host.invoke.mockReset()
   host.subscribe.mockReset().mockReturnValue(() => {})
+  host.waitForBaseline.mockReset().mockResolvedValue(null)
+  host.baselineListeners.clear()
+  host.baselineReady.mockClear()
 })
 
 test('observes a revision change while the initial read is pending and shares initialization', async () => {
@@ -76,4 +90,32 @@ test('isolates a failed read and recovers through the existing retry without ano
   })
   await configuration.initializeProviderModelConfiguration()
   expect(host.subscribe).toHaveBeenCalledTimes(1)
+})
+
+test('reloads model configuration after an isolated guest baseline retry succeeds', async () => {
+  const runtimeConfig = window.__WEWORK_RUNTIME_CONFIG__
+  window.__WEWORK_RUNTIME_CONFIG__ = {
+    ...runtimeConfig,
+    desktopHost: 'electron',
+    desktopWindowLabel: 'isolated-surface',
+  }
+  try {
+    const configuration = await import('./providerModelConfiguration')
+    let revision = 'old'
+    host.invoke.mockImplementation(async method => {
+      if (method === 'modelConfiguration.read') return snapshot(revision)
+      if (method === 'modelConfiguration.runtime') return { revision, models: [] }
+      throw new Error('Unexpected invocation: ' + String(method))
+    })
+    await configuration.initializeProviderModelConfiguration()
+    expect(configuration.getProviderConfigurationState().snapshot?.revision).toBe('old')
+    // The baseline success is delivered through the transport retry, not a timer.
+    revision = 'new'
+    for (const listener of host.baselineListeners) listener()
+    await vi.waitFor(() => {
+      expect(configuration.getProviderConfigurationState().snapshot?.revision).toBe('new')
+    })
+  } finally {
+    window.__WEWORK_RUNTIME_CONFIG__ = runtimeConfig
+  }
 })

@@ -3,14 +3,16 @@ import { useAuth } from '@/features/auth/useAuth'
 import { useTranslation } from '@/hooks/useTranslation'
 import { createOidcCallbackResource } from './oidcCallbackResource'
 
-export function OidcCallbackPage() {
+export function OidcCallbackPage({
+  redirectTargetOverride,
+}: { redirectTargetOverride?: string } = {}) {
   const { t } = useTranslation('common')
   const { loginWithOidcToken } = useAuth()
 
   const search = window.location.search
   const source = useMemo(
-    () => createOidcCallbackResource(search, loginWithOidcToken),
-    [search, loginWithOidcToken]
+    () => createOidcCallbackResource(search, loginWithOidcToken, redirectTargetOverride),
+    [search, loginWithOidcToken, redirectTargetOverride]
   )
   const state = useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot)
 

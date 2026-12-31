@@ -1,8 +1,16 @@
-import { mkdtemp, readFile, readdir } from 'node:fs/promises'
+import { appendFile, mkdtemp, readFile, readdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, test } from 'vitest'
-import { redactLog, RotatingLog } from './rotating-log.js'
+import { describe, expect, test, vi } from 'vitest'
+
+import {
+  HIGH_VOLUME_LOG_FLUSH_INTERVAL_MS,
+  redactLog,
+  RotatingLog,
+  runtimeLogFlushIntervalMs,
+} from './rotating-log.js'
+
+vi.mock('node:fs/promises', { spy: true })
 
 describe('RotatingLog', () => {
   test('redacts common credentials', () => {
@@ -92,6 +100,60 @@ describe('RotatingLog', () => {
     expect(content).toContain(
       'renderer warning {"Authorization":"[REDACTED]","requestId":"request-1","status":401}'
     )
+  })
+
+  test('allows live diagnostics to opt out of batching', () => {
+    expect(runtimeLogFlushIntervalMs({ WEWORK_LIVE_LOGS: '1' })).toBe(0)
+    expect(runtimeLogFlushIntervalMs({})).toBe(HIGH_VOLUME_LOG_FLUSH_INTERVAL_MS)
+  })
+
+  test('coalesces buffered entries into one append', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'wework-batched-log-'))
+    const path = join(directory, 'runtime.log')
+    const append = vi.mocked(appendFile)
+    append.mockClear()
+    const log = new RotatingLog({ path, flushIntervalMs: 10 })
+
+    const writes = Array.from({ length: 50 }, (_, index) =>
+      log.write('stdout', `buffered line ${index}`)
+    )
+    await Promise.all(writes)
+
+    expect(append).toHaveBeenCalledTimes(1)
+    const content = await readFile(path, 'utf8')
+    expect(content).toContain('buffered line 0')
+    expect(content).toContain('buffered line 49')
+  })
+
+  test('reports a failed batch and resumes writing the next batch', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'wework-log-recovery-'))
+    const path = join(directory, 'runtime.log')
+    const log = new RotatingLog({ path, flushIntervalMs: 60_000 })
+    vi.mocked(appendFile).mockRejectedValueOnce(new Error('disk full'))
+    const failed = log.write('stdout', 'first')
+    const flushed = log.flush()
+    const next = log.write('stdout', 'recovered', { immediate: true })
+    await expect(failed).rejects.toThrow('disk full')
+    await expect(flushed).rejects.toThrow('disk full')
+    await next
+    expect(await readFile(path, 'utf8')).toContain('recovered')
+  })
+
+  test('immediate entries flush previously buffered output', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'wework-immediate-log-'))
+    const path = join(directory, 'runtime.log')
+    const append = vi.mocked(appendFile)
+    append.mockClear()
+    const log = new RotatingLog({ path, flushIntervalMs: 60_000 })
+
+    const buffered = log.write('stdout', 'buffered output')
+    const immediate = log.write('supervisor', 'startup failed', { immediate: true })
+    await Promise.all([buffered, immediate])
+
+    expect(append).toHaveBeenCalledTimes(1)
+    const content = await readFile(path, 'utf8')
+    expect(content).toContain('buffered output')
+    expect(content).toContain('startup failed')
   })
 
   test('rotates bounded log files', async () => {

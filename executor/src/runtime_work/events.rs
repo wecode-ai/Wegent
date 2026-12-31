@@ -199,12 +199,12 @@ pub(super) fn broadcast_shell_response_event(
             "event_type": event,
             "taskId": local_task_id,
             "subtaskId": request.subtask_id.to_string(),
-            "data": data,
             "deviceId": device_id,
             "runtime": runtime,
             "eventSeq": next_runtime_event_sequence(),
         },
     });
+    payload["payload"]["data"] = data;
     apply_runtime_event_conversation_context(&mut payload["payload"], request);
     if let Some(client_user_message_id) = request
         .extra
@@ -255,10 +255,9 @@ pub(super) fn broadcast_shell_response_event(
             payload["payload"]["runtimeGeneratedUserMessage"] = message.clone();
         }
     }
-    let receiver_count = event_tx.receiver_count();
-    let delivery = event_tx.send(payload);
     if terminal {
-        match delivery {
+        let receiver_count = event_tx.receiver_count();
+        match event_tx.send(payload) {
             Ok(delivered_receivers) => log_terminal_response_delivery(
                 event,
                 local_task_id,
@@ -276,6 +275,8 @@ pub(super) fn broadcast_shell_response_event(
                 "no_receivers",
             ),
         }
+    } else {
+        let _ = event_tx.send(payload);
     }
 }
 
@@ -394,6 +395,7 @@ struct ProcessTextStream {
     item_id: Option<String>,
     content: String,
     emitted_content_len: usize,
+    emitted_content_chars: usize,
 }
 
 const PROCESS_TEXT_UPDATE_MIN_CHARS: usize = 16;
@@ -1254,7 +1256,9 @@ impl CodexNotificationEventMapper {
             if delta.len() == 1 && pending_content_len < PROCESS_TEXT_UPDATE_MIN_CHARS {
                 return;
             }
-            let pending_delta = process_text.content[process_text.emitted_content_len..].to_owned();
+            let pending_delta = &process_text.content[process_text.emitted_content_len..];
+            let emitted_chars = process_text.emitted_content_chars;
+            process_text.emitted_content_chars += pending_delta.chars().count();
             let content_offset = process_text.emitted_content_len;
             process_text.emitted_content_len = process_text.content.len();
             log_process_text_delta(
@@ -1262,7 +1266,7 @@ impl CodexNotificationEventMapper {
                 method,
                 &process_text.id,
                 process_text.item_id.as_deref(),
-                &pending_delta,
+                pending_delta,
                 content_offset,
                 process_text.content.len(),
             );
@@ -1276,7 +1280,7 @@ impl CodexNotificationEventMapper {
                     "block_id": process_text.id.clone(),
                     "updates": {
                         "content_delta": pending_delta,
-                        "content_offset": process_text.content[..content_offset].chars().count(),
+                        "content_offset": emitted_chars,
                         "status": "streaming",
                     }
                 }),
@@ -1304,6 +1308,7 @@ impl CodexNotificationEventMapper {
             item_id: item_id.clone(),
             content: delta.clone(),
             emitted_content_len: delta.len(),
+            emitted_content_chars: delta.chars().count(),
         });
         log_process_text_delta(
             emit_context.local_task_id,

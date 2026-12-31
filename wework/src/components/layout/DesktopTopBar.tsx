@@ -1,6 +1,5 @@
 import type { CSSProperties, ReactNode } from 'react'
 import { cn } from '@/lib/utils'
-import { getPlatform } from '@/lib/platform'
 import { MacOSTitleBarDragRegion } from './MacOSTitleBarDragRegion'
 
 export const DESKTOP_TOP_BAR_BUTTON_CLASS =
@@ -12,7 +11,6 @@ interface DesktopTopBarProps {
   className?: string
   leftClassName?: string
   rightClassName?: string
-  dragRegionClassName?: string
   testId?: string
   style?: CSSProperties
 }
@@ -23,13 +21,9 @@ export function DesktopTopBar({
   className,
   leftClassName,
   rightClassName,
-  dragRegionClassName,
   testId = 'desktop-topbar',
   style,
 }: DesktopTopBarProps) {
-  const platform = getPlatform()
-  const dragRegionHidden = platform === 'win'
-
   return (
     <header
       data-testid={testId}
@@ -50,14 +44,7 @@ export function DesktopTopBar({
           {left}
         </div>
       )}
-      <div
-        data-testid={`${testId}-drag-region`}
-        className={cn(
-          'min-w-4 flex-1 self-stretch',
-          dragRegionHidden && 'hidden',
-          dragRegionClassName
-        )}
-      >
+      <div data-testid={`${testId}-drag-region`} className="min-w-0 flex-1 self-stretch">
         <MacOSTitleBarDragRegion className="h-full w-full" />
       </div>
       {right && (

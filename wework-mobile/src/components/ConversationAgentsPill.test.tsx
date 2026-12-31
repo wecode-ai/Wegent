@@ -17,6 +17,7 @@ import { ProcessingTimeline } from './ProcessingTimeline'
 vi.mock('@expo/vector-icons/Ionicons', () => ({ default: 'Icon' }))
 vi.mock('react-native', () => ({
   ActivityIndicator: 'ActivityIndicator',
+  useWindowDimensions: () => ({ width: 360, fontScale: 1 }),
   FlatList: ({
     data,
     renderItem,

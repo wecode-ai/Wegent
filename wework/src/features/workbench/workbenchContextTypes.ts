@@ -639,4 +639,6 @@ export interface WorkbenchProviderProps {
   syncRemoteProjects?: boolean
   temporaryProjectSession?: boolean
   syncRuntimeTaskLifecycle?: boolean
+  syncStreams?: boolean
+  devicesOnly?: boolean
 }

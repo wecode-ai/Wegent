@@ -52,6 +52,8 @@ type Props = {
 
 /** Share the personal assistant identity while keeping collaboration history separate. */
 export function StandInHomeWorkspace(props: Props) {
+  const openPrimarySettings = () =>
+    navigateTo(`/stand-in?profileId=@primary&settingsRequest=${crypto.randomUUID()}`)
   const { services, userId, deviceId, active, settings, projects } = props
   const definition = props.account?.definitions.find(item => item.roleId === '@primary')
   const configured = definition?.bot.spec?.execution_policy?.environment_id
@@ -167,7 +169,7 @@ export function StandInHomeWorkspace(props: Props) {
             variant="unstyled"
             type="button"
             data-testid="personal-home-assistant-settings"
-            onClick={() => navigateTo('/stand-in?profileId=@primary')}
+            onClick={openPrimarySettings}
             className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-md px-2 text-sm hover:bg-muted md:min-h-8"
           >
             <Settings aria-hidden="true" className="h-4 w-4" />
@@ -188,7 +190,8 @@ export function StandInHomeWorkspace(props: Props) {
               services={services}
               userId={userId}
               deviceId={conversationDevice}
-              settings={conversationDevice === deviceId ? settings.primary : undefined}
+              settings={settings.primary}
+              onConfigureModel={openPrimarySettings}
               definition={definition}
               roleStopped={definition?.stopped || definition?.startPending}
               stoppedActions={definition && props.roleLifecycleActions?.(definition)}

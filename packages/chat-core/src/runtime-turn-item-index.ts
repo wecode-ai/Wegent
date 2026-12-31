@@ -1,7 +1,7 @@
 import { EmptyBTree } from 'sorted-btree'
 import type BTree from 'sorted-btree'
 import type { RuntimeConversationItem as Item } from './runtime-conversation'
-import { appendHistory, historyPrefix, replaceProcessingItem } from './runtime-history-pages'
+import { appendHistory, historyPrefix, replaceHistoryRow } from './runtime-history-pages'
 import { isTerminalProcessingBlockStatus } from './runtime-turn-merge'
 import {
   MAX_VISIBLE_RUNTIME_PROCESSING_BLOCKS as limit,
@@ -128,7 +128,7 @@ export function replaceTurnItem(items: Item[], index: number, item: Item) {
     next[index] = item
     return next
   }
-  const next = replaceProcessingItem(items, index, item)
+  const next = replaceHistoryRow(items, index, item)
   const prior = items[index]
   if (prior.id !== item.id || prior.type === 'user_message' || item.type === 'user_message')
     return next

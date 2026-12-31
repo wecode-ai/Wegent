@@ -1,5 +1,6 @@
 import {
   openStandInSettings,
+  saveAssistantModel,
   openStandInActivity,
   openStandInDetails,
 } from '../modules/stand-in-profile-navigation.mjs'
@@ -173,9 +174,10 @@ export function createDesktopScenario({
         value: '回复简洁；需要决策时先问我。',
       })
       await captureScreenshot(control, '02-primary-editable-preferences.png', ROOT)
-      await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-save"]')
-      await control.command('waitFor', '[data-testid="stand-in-primary-profile"]', {
-        visible: false,
+      const defaultCloudModel = CLOUD_MODEL_CASES.find(entry => entry.protocol === 'responses')
+      await saveAssistantModel(control, {
+        key: ['codex', 'cloud', 'public', 'default', 0, defaultCloudModel.optionIds[0]],
+        timeoutMs: uiTimeoutMs,
       })
       const saved = await requestExecutor(
         control,
@@ -183,6 +185,7 @@ export function createDesktopScenario({
         { userId: USER },
         uiTimeoutMs
       )
+      assert.equal(saved.primary.model.cloud_model.name, defaultCloudModel.optionIds[0])
       assert.equal(saved.primary.preferences, '回复简洁；需要决策时先问我。')
       assert.equal(saved.version, initial.version + 1)
       draft = {
@@ -291,7 +294,6 @@ export function createDesktopScenario({
       )
       assert.equal(identity.task.taskId, `stand-in-chat-${USER}-primary`)
       const selection = identity.task.runtimeHandle.modelSelection
-      const defaultCloudModel = CLOUD_MODEL_CASES.find(entry => entry.protocol === 'responses')
       assert.equal(selection.modelName, defaultCloudModel.optionIds[0])
       assert.equal(selection.modelType, 'public')
       assert.equal(selection.options.weworkCloudModelNamespace, 'default')

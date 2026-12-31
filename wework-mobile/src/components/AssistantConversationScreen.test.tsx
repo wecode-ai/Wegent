@@ -69,7 +69,7 @@ it('refreshes the selected assistant project from the directory without restarti
 
   async function inventory(
     key: string,
-    { extraRoot = '/extra', role = 'reviewer', includeSelected = true } = {}
+    { extraRoot = '/extra', role = 'reviewer', includeSelected = true, otherRunning = false } = {}
   ) {
     const workspace = workFor(deviceId).chats[0]!
     const task = workspace.tasks[0]!
@@ -84,7 +84,7 @@ it('refreshes the selected assistant project from the directory without restarti
       },
     }
     // The latest conversation for the same assistant is not the selected one.
-    const other = { ...task, taskId: 'other', updatedAt: 100 }
+    const other = { ...task, taskId: 'other', updatedAt: 100, running: otherRunning }
     workspace.tasks = includeSelected ? [other, task] : [other]
     const project = {
       key,
@@ -171,6 +171,31 @@ it('refreshes the selected assistant project from the directory without restarti
     expect(mocks.listWork).toHaveBeenCalledTimes(2)
     await publish(await inventory('recovered'))
     expect(runtime.selectedProject?.key).toBe('recovered')
+    expect(mocks.listWork).toHaveBeenCalledTimes(2)
+    // The directory indexes work before publication. A newer turn must survive that read.
+    const other = () => runtime.conversations.find(row => row.address.taskId === 'other')!
+    for (const subtaskId of ['one', 'two']) {
+      const delayed = await inventory('recovered')
+      const { address } = other()
+      const [event] = mocks.lifecycleSubscribe.mock.lastCall!
+      await act(async () =>
+        event(address, { name: 'response.created', payload: { ...address, subtaskId } })
+      )
+      await publish(delayed)
+      expect(other().running).toBe(true)
+      await publish(await inventory('recovered'))
+      expect(other().running).toBe(false)
+
+      await publish(await inventory('recovered', { otherRunning: true }))
+      expect(other().running).toBe(true)
+      mocks.collaborationTask.mockImplementation(async (_device, taskId) => ({
+        taskId,
+        running: false,
+      }))
+      const [, reconnect] = mocks.lifecycleSubscribe.mock.lastCall!
+      await act(async () => reconnect(false))
+      expect(other().running).toBe(false)
+    }
     expect(mocks.listWork).toHaveBeenCalledTimes(2)
     expect(mocks.conversationSubscribe).toHaveBeenCalledOnce()
     expect(mocks.transcript).toHaveBeenCalledOnce()
