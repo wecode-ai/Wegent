@@ -6,7 +6,7 @@ sidebar_position: 9
 
 Click the gear on the left of the status bar to open **Settings** directly, then select a page from the grouped navigation. See [Interface navigation and feature locations](./interface-navigation.md) for all entries, visibility conditions and missing-entry checks.
 
-Settings cover language and startup behavior, the top-level tab activated when the main workspace opens, appearance, local Codex and compatible models, cloud models configured in Wegent and synchronized to Wework, proxies, local coding harnesses, context and default principles for the personal supervisor, quick phrases, keybindings, worktrees, browser data, and archived conversations.
+Settings cover language and startup behavior, the top-level tab activated when the main workspace opens, appearance, local Codex and compatible models, cloud models configured in Wegent and synchronized to Wework, proxies, local coding tools, context and default principles for the personal supervisor, quick phrases, keybindings, worktrees, browser data, and archived conversations.
 
 **Open on startup** applies only when the main workspace starts at its home route. After opening an explicit address or restoring the pending interactions page, choosing **New task** opens the task composer without reapplying that startup preference.
 
@@ -268,17 +268,18 @@ Owners and administrators can select **Manage** next to a bot account. Enter the
 
 The full desktop workspace fetches quota automatically when it’s ready. Find **Model quota** just to the left of the bell in the lower-right corner. It shows periods and remaining percentages by model or model group, with short progress bars when space allows. If you’re signed in to the cloud, it also shows your cloud balance.
 
-If no figures are available, the icon remains visible. Hover over it for a hint. Click the summary or icon for details by period and any reset times the provider reports. Select **Refresh** for current figures. Missing percentages never appear as 0%.
+If no figures are available, the icon remains visible. Hover over it for a hint. Click the summary or icon for details by period and any reset times the provider reports. Select **Refresh** to update the figures. Wework only displays figures the tool reports. A missing percentage never appears as 0%.
 
 If a refresh fails, a warning icon appears next to the last confirmed figures for that account. Open the quota details to see the error and try again. Switching accounts clears the previous account’s figures.
 
 | Source | How to read the figures |
 | --- | --- |
 | Codex | Enable the local subscription and sign in with a ChatGPT account to see the remaining percentages for the account’s shared 5-hour and 7-day limits. If Codex reports independent limits for specific models, each group appears separately. Wework skips subscription quota requests when you use an API key. |
+| Claude Code | After you send a message using your local Claude Code subscription, you can see the remaining percentage for any 5-hour or 7-day period Claude Code reports during the turn. **Refresh** reads the latest figures on this device. Periods with missing or expired figures stay hidden. |
 | Antigravity | Check each period’s remaining percentage by model group, such as **Gemini** or **Claude / GPT**. Sign in to an official account under **Settings → Coding → Coding tools** and keep the custom gateway disabled. |
 | Wegent | Sign in to the cloud to see your balance. The details show the amount in yuan, and the status bar displays **¥** before the amount. |
 
-You can also open the [Account and settings](./workbench.md#workspace-status-bar) menu and expand **Codex quota remaining**, **Antigravity quota remaining** or the cloud quota row. If loading fails, check the error message and retry.
+You can also open the [Account and settings](./workbench.md#workspace-status-bar) menu and expand a quota row, such as **Codex quota remaining** or **Antigravity quota remaining**. If loading fails, check the error message and retry.
 
 <!-- ui-source: dsh/ui-core-settings/src/AboutSettingsPage.tsx -->
 
@@ -340,10 +341,10 @@ Common macOS shortcuts include:
 <!-- ui-source: dsh/ui-core-settings/src/HarnessSettingsPage.tsx -->
 
 Open **Settings → Coding → Coding tools → Conversation tools**. Wework automatically detects Codex,
-Claude Code, Antigravity, and OpenCode on this device. The desktop app uses its bundled Codex by default.
+Claude Code, Antigravity, OpenCode, Kimi Code, Gemini CLI, GitHub Copilot, Qwen Code, Cursor, and Grok on this device. The desktop app uses its bundled Codex by default.
 For other tools, install them in a standard location or add them to the `PATH` available to Wework.
 
-If you see “Executable not detected,” check the buttons in the tool’s row. Reopening this page runs
+If you see “Not detected” or “Executable not detected,” check the buttons in the tool’s row. Reopening this page runs
 detection again and preserves any path you set manually.
 
 - If the saved Antigravity path no longer works, select **Edit**, then **Choose…** next to
@@ -354,8 +355,9 @@ detection again and preserves any path you set manually.
 - If the row has no path settings, check the installation location and `PATH`, then reopen this page.
 
 Hover over a detected tool’s connection status to see its executable path. Detection does not sign you
-in, grant access, or change your billing method. To use OpenCode in conversations, select **Connect**
-in its row to load the available models.
+in, grant access, or change your billing method.
+
+For tools with a **Connect** button, install a version that supports the Agent Client Protocol (ACP) and sign in to the tool or configure its credentials locally if required. Click **Connect** to load the models that the tool reports. Return to the [task composer](./tasks.md#add-local-tool) to choose a tool and model. If the tool’s model list changes, click **Refresh models** in its row. If no models appear, check the tool version and your sign-in status, then try again. Before sending, check the permission menu in the composer to confirm the tool can enforce your chosen mode.
 
 If Wework detected Antigravity, select **Sign in to Antigravity** directly in its row to use
 subscription models. Wework opens your system browser. After you sign in, paste the displayed
@@ -377,83 +379,19 @@ requires sign-in, complete it with the tool and save the configuration again to 
 Use the model picker when starting a local conversation to choose the available instance and model. The permission menu shows which modes the tool can enforce.
 Select **Edit** to change an instance or choose **Remove** and confirm. Conversation history remains readable after removal.
 
-| Field             | Steps and effect                                                                                                  |
-| ----------------- | ----------------------------------------------------------------------------------------------------------------- |
-| Executable        | Leave blank for detection or select a local executable; restore automatic detection if needed                     |
-| Permission mode   | For Claude Code, choose default, plan or the explicit permission-bypass option only after understanding its risks |
-| Default arguments | Enter one argument per line; the application does not parse these through a shell                                 |
-| Environment       | Enter one NAME=VALUE per line; saved on this device, not in chat                                                  |
+### Resume a previous terminal session
 
-The desktop app can launch an installed OpenCode, Claude Code, or Kimi Code executable as a local coding
-harness. These switches apply to terminal sessions. For example, turning off Claude Code here
-still allows you to use a configured Claude Code instance in the conversation model picker.
-Under **Settings → Coding → Coding tools → Terminal coding tools**, you can:
+Open an existing OpenCode, Claude Code, or Kimi Code terminal session in the sidebar to resume it in its original workspace. Session records, model selections, and plugin sources stay on this device. Sessions remain in the sidebar after you restart Wework. Restore the original directory or temporary worktree first if it was removed. If the saved model is unavailable, restore its configuration. Closing the session stops its process.
 
-- Enable or hide each harness. Only enabled harnesses that are detected successfully appear in
-  the new-conversation runtime selector.
-- Leave the executable field empty to search the desktop process `PATH` and the tool's common
-  install locations, or provide an absolute path.
-- Enter default arguments one per line. Wework passes them without shell parsing and appends the
-  current prompt according to the selected harness protocol.
-- Enter launch environment variables as one `NAME=VALUE` per line. These settings remain on the
-  current device.
-- Choose Claude Code's default, plan, or bypass permission mode. Bypass mode passes
-  `--dangerously-skip-permissions` and should be used only in a controlled environment where its
-  risks are understood.
+Under **Settings → Coding → Coding tools → Previous terminal sessions**, enable the tool and click its name to expand the settings. Changes save automatically on this device. If detection or saving fails, check the configuration and click **Retry** beside the error. Your draft stays available if saving fails.
 
-Changes save automatically. Retry beside a detection error to detect again. If saving fails, the draft remains; use Retry beside the save error or edit again to save. Failed writes do not repeat automatically. Edits made during a write are retained when its earlier result arrives.
+- **Executable** uses automatic detection by default. Select **Choose…** to specify a local executable or **Restore automatic detection** to clear that path.
+- Enter one argument per line under **Default arguments** and one `NAME=VALUE` pair per line under **Environment**. These settings apply only when resuming previous terminal sessions.
+- Claude Code chats using local configuration also use its executable path and **Permission mode**. Choose **Bypass confirmations (dangerous)** only in a controlled environment where you understand the risks.
 
-After entering a task in a local project or development worktree, open the runtime selector in
-the composer to launch a harness. Wework passes the complete prompt according to the selected
-tool's CLI protocol and runs the process in the current workspace through a local PTY. The
-interactive terminal appears in the center while the title bar, right workspace, and bottom panel
-remain available. The right and bottom panels can create additional harness sessions for the same
-workspace through a picker instead of exposing every installed tool inline. The primary session
-can be switched but not closed from a panel; additional sessions can be closed explicitly. A
-session created from the right workspace opens directly as a right-side tab without replacing the
-central primary session. A session created from the bottom panel keeps the central additional-session
-behavior. The creation dialog selects both the harness and the model for that session and starts it
-only after **Create session** is confirmed.
+When a previous session uses a selected Wework model, the executor forwards requests through a local model proxy. The tool receives a local model alias and placeholder credentials. Provider credentials, cloud sign-in details, and proxy configuration stay in the executor. The proxy route closes when the tool exits. Abandoned routes expire after an idle timeout.
 
-Kimi Code starts as an interactive TUI. When the terminal attaches, Wework injects the first task
-through bracketed paste instead of using the one-shot `--prompt` mode, so the same terminal remains
-available for follow-up messages after the first turn completes.
-
-Session metadata, selected model, plugin sources, workspace, and native harness session identity
-remain on the current device. Reloading the main WebView or restarting Wework keeps sessions under
-their project. Reopening one uses the native continue or resume mechanism of OpenCode, Claude Code,
-or Kimi Code and restores bounded terminal scrollback. Explicitly closing a session terminates its
-process and removes the persisted record.
-
-Wework resumes a session only in the original workspace recorded when it was created. If that
-directory or temporary worktree has been removed, Wework reports that the original workspace is
-missing instead of launching the session in another directory. Restore the original workspace or
-create a new harness session in the current workspace.
-
-After selecting OpenCode, Claude Code, or Kimi Code, the ordinary Codex model picker is replaced by
-the harness model picker. Its default is **Don't specify a model**: Wework does not pass a
-`--model` argument, model proxy endpoint, or model credential, so the tool reads its own native
-configuration. You can instead explicitly select a local model interface from
-**Settings → Models** or a public, personal, or group model available through the connected Wegent
-account. That choice is persisted for the harness and replaces any `--model` or `-m` value from its
-default arguments. When an additional session is created from the right or bottom panel, the dialog
-starts with that persisted default, but changing the model there applies only to the new session and
-does not overwrite the harness default.
-
-Only an explicitly selected Wework model connects the harness to the Anthropic
-Messages-compatible loopback route exposed by the executor. The child process then receives a
-fixed local model alias and non-privileged placeholder credentials. Provider keys, cloud login
-tokens, model resource identity, and the configured local HTTP/SOCKS proxy remain inside the
-executor. The executor converts Messages requests as peer adapters to Anthropic Messages, OpenAI
-Responses, or OpenAI Chat Completions according to the selected model. Native Anthropic upstream
-requests and responses preserve their original fields. Closing or exiting a harness unregisters
-its route; abandoned routes expire after an idle timeout.
-
-OpenCode, Claude Code, and
-Kimi Code load Agent Plugins-standard Skills and MCP servers from the Wework plugins selected for
-the task. They also connect automatically to the `wework_browser` MCP server so they can operate
-the Wework built-in browser through controlled tools. Plugin data is isolated by plugin and reused
-when a session resumes. Codex-only side-conversation flows are not exposed in harness sessions.
+To start a new task in your current workspace, see [Start a coding session](./tasks.md#workspace-coding-chat). To type commands yourself, choose **+ → Terminal** in the bottom panel or right workspace.
 
 ## Model availability
 

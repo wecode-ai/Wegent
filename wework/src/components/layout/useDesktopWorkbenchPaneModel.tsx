@@ -157,10 +157,6 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     paneContext.paneVisible && props.workbenchVisible
   )
 
-  const [harnessSessionPickerTarget, setHarnessSessionPickerTarget] = useState<
-    'main' | 'right' | null
-  >(null)
-
   const [turnNavigationPortalTarget, setTurnNavigationPortalTarget] =
     useState<HTMLDivElement | null>(null)
 
@@ -207,7 +203,6 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     Partial<Record<LocalHarnessId, string | null>>
   >({})
   const [fileOpenError, setFileOpenError] = useState<string | null>(null)
-  const [additionalHarnessError, setAdditionalHarnessError] = useState<string | null>(null)
   const [pendingSupervisorConfig, setPendingSupervisorConfig] =
     useState<TaskSupervisorConfig | null>(null)
   const supervisorTaskKey = paneContext.currentRuntimeTask
@@ -513,7 +508,6 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const workspaceTargets = useDesktopPaneWorkspaceTargets({
     activeLocalHarnessSession: props.activeLocalHarnessSession,
     state: paneContext.state,
-    services: paneContext.services,
     currentRuntimeTask: paneContext.currentRuntimeTask,
     activeDeviceId,
     runtimeWork: paneContext.runtimeWork,
@@ -557,7 +551,6 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     preferences: localHarnessPreferences,
     detect:
       ((toolMenuOpen || hasArmedHandoffChoice) && Boolean(usesLocalDevice)) ||
-      harnessSessionPickerTarget !== null ||
       newChatLauncher !== 'conversation',
   })
   const configuredFallbackProviders = useMemo(() => {
@@ -823,34 +816,20 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     projectChat: paneContext.paneProjectChat,
     services: paneContext.services,
     t: paneContext.t,
-    pickerOpen: harnessSessionPickerTarget !== null,
-    setHarnessSessionPickerTarget,
     currentRuntimeTask: paneContext.currentRuntimeTask,
-    currentProject: paneContext.currentProject,
     paneModelChat: paneContext.paneModelChat,
     newChatLauncher: isNewChat ? newChatLauncher : handoffLauncher,
     handoffModelKey: activeHandoffDraft?.harnessModelKey,
     localHarnessModelKeys,
     enabledLocalHarnesses,
     localHarnesses,
-    centralHarnessStarting: panelSnapshot.centralHarnessStarting,
     setCentralHarnessStarting: panelState.setCentralHarnessStarting,
     centralHarnessError: panelSnapshot.centralHarnessError,
     setCentralHarnessError: panelState.setCentralHarnessError,
-    setAdditionalHarnessError,
     defaultEmbeddedBrowserLabel: paneContext.defaultEmbeddedBrowserLabel,
     submitPaneInput: conversationActions.submitPaneInput,
-    paneProjectWork: paneContext.paneProjectWork,
     centralHarnessRequestIdRef: panelSession.resources.centralHarnessRequestIdRef,
     ownershipKey,
-    setRightPanelOpen: panelState.setRightPanelOpen,
-    setRightPanelView: panelState.setRightPanelView,
-    setRightPanelTabs: panelState.setRightPanelTabs,
-    composerWorkspaceTarget: workspaceTargets.composerWorkspaceTarget,
-    centralHarnessTargetDevice: workspaceTargets.centralHarnessTargetDevice,
-    centralHarnessCwd: workspaceTargets.centralHarnessCwd,
-    preferLocalWorkspaceTerminal: workspaceTargets.preferLocalWorkspaceTerminal,
-    canPrepareHarnessWorktree: workspaceTargets.canPrepareHarnessWorktree,
   })
 
   useDOMEvent(
@@ -1658,12 +1637,13 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
           conversationToolCatalog.useAppKey
         )
       : boundToolId
+  const inventoryReady = providerInstances !== undefined && !conversationToolCatalog.failed
   const toolSetup = useMemo(
     () =>
       canSwitchTools && toolMenuOpen && hasLocalDeviceForTools
-        ? conversationToolSetup(toolIndex, menuToolId)
+        ? conversationToolSetup(toolIndex, menuToolId, inventoryReady)
         : undefined,
-    [menuToolId, canSwitchTools, hasLocalDeviceForTools, toolIndex, toolMenuOpen]
+    [menuToolId, canSwitchTools, hasLocalDeviceForTools, toolIndex, toolMenuOpen, inventoryReady]
   )
   const conversationTools = useMemo(
     () =>
@@ -1825,8 +1805,6 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     activeLocalHarnessSession: props.activeLocalHarnessSession,
     onLocalHarnessSessionClose: props.onLocalHarnessSessionClose,
     onLocalHarnessSessionExit: props.onLocalHarnessSessionExit,
-    harnessSessionPickerTarget,
-    setHarnessSessionPickerTarget,
     turnNavigationPortalTarget,
     setTurnNavigationPortalTarget,
     setLocalHarnessModelKeys,
@@ -1838,8 +1816,6 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     setCentralHarnessError: panelState.setCentralHarnessError,
     fileOpenError,
     setFileOpenError,
-    additionalHarnessError,
-    setAdditionalHarnessError,
     pendingSupervisorConfig,
     supervisorDialogScopeKey,
     setSupervisorDialogTaskKey,

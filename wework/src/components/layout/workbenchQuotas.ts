@@ -19,6 +19,7 @@ import { useLocalCodexSubscriptionEnabled } from '@/features/app-preferences/use
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 import { LocalRuntimeNoticeContext } from '@/features/local-runtime/localRuntimeNoticeContext'
 import { getKnownLocalExecutorDeviceId } from '@/desktop/localExecutor'
+import { isDesktopRuntime } from '@/lib/runtime-environment'
 import {
   LOCAL_MODEL_SETTINGS_CHANGED_EVENT,
   matchesProviderDevice,
@@ -26,9 +27,11 @@ import {
 } from '@/features/model-settings/localModelSettings'
 import {
   getRuntimeProviderExtension,
+  type RuntimeProviderId,
   type RuntimeProviderUsageService,
   type RuntimeUsageAvailability,
 } from '@/providers'
+import { createReportedQuota } from './reportedQuota'
 
 function useCloudQuota(start: boolean) {
   const { isConnected, apiBaseUrl, token, serviceKey } = useOptionalCloudConnection()
@@ -41,7 +44,35 @@ function useCloudQuota(start: boolean) {
     [isConnected, apiBaseUrl, token, serviceKey]
   )
   const cloudSnapshot = useSnapshot(cloud, start && connected)
-  return { connected, cloudSnapshot, reloadCloud: () => reload(cloud) }
+  return { connected, serviceKey, cloudSnapshot, reloadCloud: () => reload(cloud) }
+}
+
+function useReportedQuota(
+  runtime: RuntimeProviderId,
+  scope: string,
+  active: boolean,
+  inspect: boolean
+) {
+  const service = getRuntimeProviderExtension(runtime, 'usage')
+  const resource = useMemo(
+    () =>
+      active && service && isDesktopRuntime() ? createReportedQuota(runtime, scope, service) : null,
+    [active, runtime, scope, service]
+  )
+  const subscribe = useCallback(
+    (listener: () => void) => resource?.observe(listener, inspect) ?? subscribeIdleResource(),
+    [inspect, resource]
+  )
+  const read = resource?.getSnapshot ?? getIdleResourceSnapshot
+  const snapshot = useSyncExternalStore(subscribe, read, read)
+  const visible = snapshot.data?.status === 'available'
+  return {
+    service,
+    snapshot,
+    showInMenu: visible,
+    showInBar: visible,
+    reload: () => resource && reload(resource),
+  }
 }
 
 function createQuotaResource(
@@ -158,6 +189,7 @@ export function useQuotaResources(ready: boolean) {
   const cloud = useCloudQuota(active)
   const revisions = useLocalQuotaRevisions(active)
   const canReadLocal = !failure && active
+  const claude = useReportedQuota('claude_code', cloud.serviceKey, canReadLocal, inspect)
   const shouldRead = (
     availability: RuntimeUsageAvailability | null | undefined,
     revision: number
@@ -194,6 +226,12 @@ export function useQuotaResources(ready: boolean) {
       showInMenu: codexEnabled,
       showInBar: codexEnabled,
       reload: codex.refresh ?? revisions.refreshCodex,
+    },
+    {
+      id: 'claude_code',
+      name: 'Claude Code',
+      titleKey: 'workbench.claude_remaining_usage',
+      ...claude,
     },
     {
       id: 'antigravity',

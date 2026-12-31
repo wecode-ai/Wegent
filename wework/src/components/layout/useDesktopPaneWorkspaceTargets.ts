@@ -8,13 +8,11 @@ import { useWorkbenchPaneEnvironment } from './useWorkbenchPaneEnvironment'
 import type { RuntimeTaskAddress } from '@/types/api'
 import type { LocalHarnessWorkbenchSession } from './localHarnessWorkbench'
 import { createBottomPanelWorkspaceKey } from './desktopWorkbenchMainHelpers'
-import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { DesktopPaneWorkspaceSnapshot } from './desktopPaneWorkspaceState'
 import type { WorkbenchPaneContextValue } from '@/features/workbench/workbenchContextTypes'
 interface Input {
   activeLocalHarnessSession: LocalHarnessWorkbenchSession | null
   state: WorkbenchPaneContextValue['state']
-  services: WorkbenchServices
   currentRuntimeTask: RuntimeTaskAddress | null
   activeDeviceId: string | undefined
   runtimeWork: WorkbenchPaneContextValue['state']['runtimeWork']
@@ -33,7 +31,6 @@ interface Input {
 export function useDesktopPaneWorkspaceTargets({
   activeLocalHarnessSession,
   state,
-  services,
   currentRuntimeTask,
   activeDeviceId,
   runtimeWork,
@@ -158,41 +155,24 @@ export function useDesktopPaneWorkspaceTargets({
         }
       : null
   const devWorkspacePath = getWeworkDevInstanceInfo()?.worktree?.trim() ?? ''
-  const centralHarnessTargetDevice = composerWorkspaceTarget?.deviceId
+  const targetDevice = composerWorkspaceTarget?.deviceId
     ? devices.find(device => device.device_id === composerWorkspaceTarget.deviceId)
     : undefined
-  const centralHarnessUsesRemoteDevice = Boolean(
-    centralHarnessTargetDevice && isRemoteTaskDevice(centralHarnessTargetDevice)
-  )
-  const centralHarnessUsesRemoteSource = composerWorkspaceTarget?.workspaceSource === 'remote'
-  const centralHarnessCwd = composerWorkspaceTarget?.path?.trim() || devWorkspacePath
+  const workspaceUsesRemoteDevice = Boolean(targetDevice && isRemoteTaskDevice(targetDevice))
+  const workspaceUsesRemoteSource = composerWorkspaceTarget?.workspaceSource === 'remote'
+  const workspacePath = composerWorkspaceTarget?.path?.trim() || devWorkspacePath
   const preferLocalWorkspaceTerminal =
-    Boolean(centralHarnessCwd) && !centralHarnessUsesRemoteDevice && !centralHarnessUsesRemoteSource
-  const canPrepareHarnessWorktree = Boolean(
-    paneProjectWork.executionMode !== 'git_worktree' ||
-    (services?.runtimeWorkApi &&
-      centralHarnessCwd &&
-      (composerWorkspaceTarget?.deviceId || centralHarnessTargetDevice?.device_id))
-  )
+    Boolean(workspacePath) && !workspaceUsesRemoteDevice && !workspaceUsesRemoteSource
   const workspacePanelTarget = useMemo<WorkspaceTarget | null>(() => {
     if (!activeLocalHarnessSession) return effectiveWorkspaceTarget
 
     return {
-      deviceId:
-        effectiveWorkspaceTarget?.deviceId ??
-        composerWorkspaceTarget?.deviceId ??
-        centralHarnessTargetDevice?.device_id ??
-        'local',
+      deviceId: effectiveWorkspaceTarget?.deviceId ?? composerWorkspaceTarget?.deviceId ?? 'local',
       path: activeLocalHarnessSession.cwd,
       source: 'project',
       workspaceSource: 'local',
     }
-  }, [
-    activeLocalHarnessSession,
-    centralHarnessTargetDevice?.device_id,
-    composerWorkspaceTarget?.deviceId,
-    effectiveWorkspaceTarget,
-  ])
+  }, [activeLocalHarnessSession, composerWorkspaceTarget?.deviceId, effectiveWorkspaceTarget])
   const workspacePanelPrefersLocalTerminal = activeLocalHarnessSession
     ? true
     : preferLocalWorkspaceTerminal
@@ -239,10 +219,9 @@ export function useDesktopPaneWorkspaceTargets({
     conversationImageTarget,
     fileWorkspaceTarget,
     initialFileWorkspaceSelection,
-    centralHarnessTargetDevice,
-    centralHarnessCwd,
-    preferLocalWorkspaceTerminal,
-    canPrepareHarnessWorktree,
+    chatDeviceId: composerWorkspaceTarget?.deviceId ?? activeDeviceId,
+    chatWorkspacePath:
+      activeLocalHarnessSession?.cwd ?? (preferLocalWorkspaceTerminal ? workspacePath : null),
     workspacePanelTarget,
     bottomPanelWorkspaceKey,
     bottomPanelOpen,

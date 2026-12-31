@@ -679,6 +679,15 @@ impl RuntimeWorkRpcHandler {
         Box::pin(async move {
             let method = string_field(&data, "method")
                 .ok_or_else(|| AppIpcError::new("bad_request", "method is required"))?;
+            if method == "runtime.claude.rate_limits.read" {
+                if app_role.is_none() {
+                    return Err(AppIpcError::new(
+                        "permission_denied",
+                        "Account usage is available only through the local app connection",
+                    ));
+                }
+                return self.read_claude_rate_limits();
+            }
             let mut payload = data
                 .get_mut("payload")
                 .map(Value::take)

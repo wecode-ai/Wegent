@@ -196,7 +196,8 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 换模型 / 调推理等级 | 任务输入框右下角 → 模型选择器 → 模型或推理强度 | 宽窗口中，点其他执行器分组下的模型即可同时切换执行器。可调选项随模型变化。见[选择模型和设备](./tasks.md#task-execution-tool)。 |
 | 开关持续模式 | 先在 **设置 → 个人 → 通用 → AI 辅助** 中打开 **持续模式**（默认关闭）。再到任务输入区 → 模型选择器 → 点击推理滑杆右侧的 **∞**，或向右拉过最高档，等 **∞** 填满后松手。再次点击 **∞** 恢复原档位，或向左拖动选择档位 | 有可用模型时，打开总开关后也可选 `/persistent` 或 `/goal`。**＋ → 目标** 仍独立，见[输入区逐项操作](./tasks.md#task-controls) |
 | 选择或置顶执行器 | 新建任务或已有对话 → 输入框右下角 → 模型选择器 → 执行器列表 | 普通本机任务空闲时可[在同一对话中接力](./tasks.md#portable-handoff)。见[选择模型和设备](./tasks.md#task-execution-tool)。 |
-| 添加执行器 | 本机任务 → 输入框右下角 → 模型选择器 → 执行器列表底部的添加执行器 | 可连接 OpenCode 或添加 ACP 工具。见[接入本机执行器](./tasks.md#add-local-tool)。 |
+| 新建编码会话 | 本机工作区 → 底部面板或右侧工作区 → + → 新建编码会话 | 在当前工作目录打开[新对话](./tasks.md#workspace-coding-chat)。 |
+| 添加执行器 | 本机任务 → 输入框右下角 → 模型选择器 → 执行器列表底部的添加执行器 | 可连接已安装的执行器或添加自定义 ACP 工具。见[接入本机执行器](./tasks.md#add-local-tool)。 |
 | 为协作任务选择执行工具 | Issue 新建任务或协作输入框的任务模式 → 工具栏 → 选择执行工具或当前工具名 | 适用于未绑定固定运行配置的草稿。见[选择模型和设备](./tasks.md#task-execution-tool)。 |
 | 跨执行器分屏比较模型 | 桌面端 → 新建任务 → 输入框右下角的模型选择器 → 左栏 **全部执行器** 右侧的 **多选** 图标 → **并行任务** → **添加任务** | 仅新建普通任务时可用。每次添加一组执行器和模型，含主任务在内最多 4 个。下次进入多选可恢复清单。见[多模型分屏](./user-guide/model-settings.md#parallel-models)。 |
 | 添加附件、选择 Skill / 插件     | 任务输入区 → + 或能力选择入口                                                              | 见[与 AI 协作](./tasks.md)和[插件与 Skills](./plugins-and-skills.md)                                                                                                                                                                                            |
@@ -212,7 +213,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 管理网站密码 | 右侧工作区 → 内置浏览器 → … → 密码管理器，或设置 → 浏览器 → 密码管理器 → 管理 | 桌面端可搜索、添加、编辑和删除本机保存的账号。见[密码管理器](./browser.md#browser-passwords)。 |
 | 打开网页 / 预览网页             | 右侧工作区 → 新标签页菜单 → 浏览器                                                         | 不是外部 Chrome，见[内置浏览器](./browser.md)                                                                                                                                                                                                                   |
 | 确认浏览器敏感操作 / 浏览器权限 | 主窗口右上角悬浮确认卡 → 仅本次允许 / 取消 / 浏览器权限；或浏览器地址栏下方 → 继续 / 取消 / 浏览器权限 | AI 触发需要单次确认的操作时出现；对应浏览器不可见时在主窗口右上角弹出（可见时仅显示地址栏下方提示条），超时后提供超时提示与权限设置入口，见[敏感操作确认与浏览器权限入口](./browser.md#browser-agent-approvals) |
-| 打开终端                        | 底部面板 → + → Terminal                                                                    | 从当前任务工作目录启动；不会因展开面板而自动创建                                                                                                                                                                                                                |
+| 打开终端 | 底部面板或右侧工作区 → + → 终端 | 在当前任务工作目录输入命令。仅展开底部面板不会自动创建终端。见[工作台操作](./workbench.md#workspace-controls)。 |
 | 登录 Wegent | 底部状态栏左端 → 登录 Wegent | 已配置云端地址且未登录时显示。点击登录按钮打开授权窗口。 |
 | 账户与设置 | 状态栏左端 → 用户名或邮箱。未登录时点登录按钮旁的下拉箭头，仅使用本地账号时点人像图标 | [查看账户信息、关于、更新和额度](./workbench.md#workspace-status-bar)，登录后还可退出登录。 |
 | 使用机器人账号或其他云端身份 | 账户与设置 → 切换身份 | 可切换到自己拥有或维护的机器人账号。所有者和管理员可点 **管理** 转让账号或增删维护者。见[切换身份](./settings.md#cloud-impersonation)。 |
@@ -367,7 +368,7 @@ Issue 详情的 **参与者 → +** 支持搜索多选，负责人选择器也�
 | 集成 → 浏览器       | 链接目标、下载记录、浏览历史、权限、书签、导入、扩展与后台休眠                                                            | `/settings/browser`                     |
 | 编码 → 执行环境     | Node.js 等执行环境配置，见[设置与数据](./settings.md)                                 | `/settings/execution-environments`      |
 | 编码 → 打开方式     | 管理本机已检测应用的显示、隐藏、顺序和刷新；仅桌面，见[工作台操作](./workbench.md#文件树路径菜单与-ide) | `/settings/coding/openers`              |
-| 编码 → 编码工具     | 配置[会话执行工具与终端编码工具](./settings.md#local-coding-harnesses)，可在 macOS 上切换 Antigravity 计费方式 | `/settings/harnesses`                   |
+| 编码 → 编码工具     | 配置[会话执行工具与旧终端会话](./settings.md#local-coding-harnesses)，可在 macOS 上切换 Antigravity 计费方式 | `/settings/harnesses`                   |
 | 编码 → Hooks        | 配置工具与异步生命周期钩子；见[设置说明](./settings.md#hooks-controls)                | `/settings/hooks`                       |
 | 编码 → 代码托管     | GitHub / GitLab 等连接；开发者模式的 Git 插件入口，见[Git 连接](./git-connections.md) | `/settings/git-hosting`                 |
 | 编码 → 工作树       | Worktree 位置、保留与清理；开发者模式的 Git 插件入口                                  | `/settings/worktrees`                   |

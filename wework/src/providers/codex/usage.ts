@@ -1,3 +1,4 @@
+import { formatUsageResetTime, isEnglishLocale } from '../usageWindow'
 import { ensureLocalExecutorStarted, requestLocalExecutor } from '@/desktop/localExecutor'
 import { DshExecutorTransportError } from '@/api/dsh/executorTransport'
 import {
@@ -34,7 +35,6 @@ export interface CodexRateLimitsResponse {
 const EMPTY_VALUE = '无'
 const FIVE_HOUR_MINUTES = 5 * 60
 const SEVEN_DAY_MINUTES = 7 * 24 * 60
-const MILLISECONDS_PER_SECOND = 1000
 
 function remainingPercent(window: CodexRateLimitWindow | null | undefined): number | null {
   if (!window || !Number.isFinite(window.usedPercent)) return null
@@ -107,63 +107,8 @@ function windowsFromSnapshot(snapshot: CodexRateLimitSnapshot | null | undefined
   }
 }
 
-function isEnglishLocale(): boolean {
-  if (typeof navigator === 'undefined') {
-    return false
-  }
-  return navigator.language.toLowerCase().startsWith('en')
-}
-
-function isSameLocalDate(a: Date, b: Date): boolean {
-  return (
-    a.getFullYear() === b.getFullYear() &&
-    a.getMonth() === b.getMonth() &&
-    a.getDate() === b.getDate()
-  )
-}
-
-export function formatCodexUsageResetTime(
-  resetsAt: number | null,
-  now = new Date()
-): string | null {
-  if (typeof resetsAt !== 'number' || !Number.isFinite(resetsAt)) {
-    return null
-  }
-
-  const resetDate = new Date(resetsAt * MILLISECONDS_PER_SECOND)
-  if (Number.isNaN(resetDate.getTime())) {
-    return null
-  }
-
-  const english = isEnglishLocale()
-  if (english) {
-    const time = resetDate.toLocaleTimeString('en-US', {
-      hour: 'numeric',
-      minute: '2-digit',
-    })
-    if (isSameLocalDate(resetDate, now)) {
-      return time
-    }
-    const date = resetDate.toLocaleDateString('en-US', {
-      month: 'short',
-      day: 'numeric',
-    })
-    return `${date}, ${time}`
-  }
-
-  const time = resetDate.toLocaleTimeString('zh-CN', {
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  })
-  if (isSameLocalDate(resetDate, now)) {
-    return time
-  }
-  return `${resetDate.getMonth() + 1}月${resetDate.getDate()}日 ${time}`
-}
-
 function formatTooltipLine(window: RuntimeUsageWindowDisplay): string {
-  const resetTime = formatCodexUsageResetTime(window.resetsAt)
+  const resetTime = formatUsageResetTime(window.resetsAt)
   const resetText = resetTime
     ? isEnglishLocale()
       ? ` (resets ${resetTime})`
@@ -261,5 +206,5 @@ export const codexUsageService: RuntimeProviderUsageService = {
   getUsageAvailability: discoverCodexAccount,
   getUsageDisplay: getLocalCodexUsageDisplay,
   getEmptyUsageDisplay: emptyCodexUsageDisplay,
-  formatUsageResetTime: formatCodexUsageResetTime,
+  formatUsageResetTime,
 }

@@ -106,6 +106,35 @@ fn runtime_rpc_dispatch_retains_control_creation_routes() {
 }
 
 #[tokio::test]
+async fn claude_usage_requires_local_app_scope_and_current_connection() {
+    let (handler, _root) = isolated_runtime_work_handler("desktop-usage-scope");
+    let request = json!({"method":"runtime.claude.rate_limits.read"});
+    let now = chrono::Utc::now().timestamp();
+    handler.claude_usage.begin(1, None);
+    handler.claude_usage.observe(
+        1,
+        &json!({
+            "rateLimitType":"five_hour", "utilization":0.75, "resetsAt":now + 300
+        }),
+    );
+    assert_eq!(
+        handler
+            .handle_runtime_rpc(request.clone())
+            .await
+            .unwrap_err()
+            .code,
+        "permission_denied"
+    );
+    let read = || handler.handle_app_runtime_rpc(request.clone(), LocalEndpointRole::Client);
+    assert_eq!(read().await.unwrap()["5h"]["remainingFraction"], 0.25);
+    *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+        authenticated_user_id: Some(7),
+        ..Default::default()
+    });
+    assert!(read().await.unwrap().is_null());
+}
+
+#[tokio::test]
 async fn only_verified_local_app_chat_creation_persists_personal_control() {
     let (mut handler, root) = isolated_runtime_work_handler("desktop-create-scope");
     handler

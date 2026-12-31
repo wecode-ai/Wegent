@@ -117,6 +117,10 @@ pub struct ClaudeStdoutJsonBuffer {
 }
 
 impl ClaudeStdoutJsonBuffer {
+    pub(crate) fn is_pending(&self) -> bool {
+        !self.buffer.is_empty()
+    }
+
     pub fn push_line(
         &mut self,
         line: &str,

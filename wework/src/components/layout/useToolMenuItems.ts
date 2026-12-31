@@ -1,8 +1,5 @@
 import { useCallback, useMemo } from 'react'
-import {
-  providerExecutionToolId,
-  unqualifiedExecutionToolId,
-} from '@wegent/chat-core/runtime-model-selection'
+import { unqualifiedExecutionToolId } from '@wegent/chat-core/runtime-model-selection'
 import { ExternalLink, RefreshCw, Settings2 } from 'lucide-react'
 import { openExternalUrl } from '@/lib/external-links'
 import { navigateTo } from '@/lib/navigation'
@@ -13,7 +10,7 @@ import type { ModelSelectorProps } from '@wegent/collaboration/controls/model-se
 import {
   getDefaultRuntimeProvider,
   getRuntimeProvider,
-  OPENCODE_ACP_PROVIDER_ID,
+  type ManagedProviderPreset,
   type RuntimeProviderId,
 } from '@/providers'
 import {
@@ -123,37 +120,43 @@ export function isDisconnectedTool({ setup, selectedToolId }: WorkbenchHarnessSe
   return Boolean(
     (setup?.claudeCode && selectedToolId === 'claude_code') ||
     (setup?.antigravity && isAntigravityTool(selectedToolId)) ||
-    (setup?.openCode && selectedToolId === providerExecutionToolId(OPENCODE_ACP_PROVIDER_ID))
+    (selectedToolId && setup?.presets.has(selectedToolId))
   )
 }
 
 export function useToolSetupItems(
   { setup, onError }: WorkbenchHarnessSelectorProps,
-  connectOpenCode?: () => void,
+  connectPreset?: (preset: ManagedProviderPreset) => void,
   close?: () => void
 ) {
   const { t } = useTranslation('common')
   const items: ActionMenuItem[] = []
-  const addSetup = (id: 'antigravity' | 'opencode', label: string) =>
+  const openSettings = () => {
+    close?.()
+    navigateTo('/settings/harnesses')
+  }
+  const addSetup = (id: string, label: string, onSelect = openSettings) =>
     items.push({
       label,
       icon: Settings2,
       description: t('workbench.harness_setup_settings'),
       testId: 'workbench-harness-setup-' + id,
-      onSelect:
-        id === 'opencode' && connectOpenCode
-          ? connectOpenCode
-          : () => {
-              close?.()
-              navigateTo('/settings/harnesses')
-            },
+      onSelect,
     })
   if (setup?.antigravity)
     addSetup(
       'antigravity',
       setup.antigravityAppKey ? 'Antigravity · App Key' : t('workbench.antigravity_login')
     )
-  if (setup?.openCode) addSetup('opencode', t('workbench.harness_setup_opencode'))
+  if (setup) {
+    for (const preset of setup.presets.values()) {
+      addSetup(
+        preset.kind,
+        t('workbench.harness_setup_preset', { name: preset.label }),
+        connectPreset ? () => connectPreset(preset) : openSettings
+      )
+    }
+  }
   if (setup?.claudeCode)
     items.push({
       label: t('workbench.harness_setup_claude'),

@@ -1,0 +1,60 @@
+[
+  {
+    "id": "acp-opencode",
+    "kind": "opencode",
+    "label": "OpenCode",
+    "command": "opencode",
+    "args": ["acp"],
+    "home_dirs": [".opencode/bin"]
+  },
+  {
+    "id": "acp-kimi-code",
+    "kind": "kimi_code",
+    "label": "Kimi Code",
+    "command": "kimi",
+    "args": ["acp"],
+    "home_dirs": [".kimi-code/bin"],
+    "env": { "KIMI_CODE_NO_AUTO_UPDATE": "1" }
+  },
+  {
+    "id": "acp-gemini",
+    "kind": "gemini",
+    "label": "Gemini CLI",
+    "command": "gemini",
+    "args": ["--acp", "--approval-mode", "default"],
+    "env": { "NO_BROWSER": "true" }
+  },
+  {
+    "id": "acp-copilot",
+    "kind": "copilot",
+    "label": "GitHub Copilot",
+    "command": "copilot",
+    "args": ["--acp"]
+  },
+  {
+    "id": "acp-qwen",
+    "kind": "qwen",
+    "label": "Qwen Code",
+    "command": "qwen",
+    "args": ["--acp"],
+    "home_dirs": [".qwen/bin"]
+  },
+  {
+    "id": "acp-cursor",
+    "kind": "cursor",
+    "label": "Cursor",
+    "command": "cursor-agent",
+    "args": ["--disable-auto-update", "acp"],
+    "model_list_method": "cursor/list_available_models",
+    "client_meta": { "parameterizedModelPicker": true }
+  },
+  {
+    "id": "acp-grok",
+    "kind": "grok",
+    "label": "Grok",
+    "command": "grok",
+    "args": ["agent", "stdio"],
+    "home_dirs": [".grok/bin"],
+    "model_list_method": "x.ai/models/list"
+  }
+]

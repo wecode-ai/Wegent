@@ -191,7 +191,7 @@ test.each(['open', 'closed'])(
             deviceId="local"
             toolIndex={tools}
             conversationTools={[...tools.values()]}
-            setup={{ antigravity: false, openCode: true, claudeCode: false }}
+            setup={conversationToolSetup(tools)}
             onConversationToolChange={select}
             closeParent={close}
           />

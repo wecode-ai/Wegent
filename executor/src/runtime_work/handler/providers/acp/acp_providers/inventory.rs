@@ -470,11 +470,7 @@ fn read_provider(
         .as_bytes()
         .map_err(store_error)?;
     match serde_json::from_slice::<AcpProvider>(config) {
-        Ok(provider)
-            if id == provider.id && (id == app_key::ID) == (provider.kind == app_key::ID) =>
-        {
-            Ok(Some(provider))
-        }
+        Ok(provider) if provider.matches_identity(&id) => Ok(Some(provider)),
         _ => {
             invalid.push(id);
             Ok(None)

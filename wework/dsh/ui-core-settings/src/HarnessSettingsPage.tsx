@@ -109,10 +109,7 @@ export function HarnessSettingsPage() {
     <SettingsPage data-testid="harness-settings-page">
       <SettingsPageHeader
         title={t('workbench.harness_settings_title', '编码工具')}
-        description={t(
-          'workbench.harness_settings_description',
-          '配置本机的会话执行工具和终端编码工具。'
-        )}
+        description={t('workbench.harness_settings_description')}
       />
 
       <ConversationProvidersSettings />
@@ -286,10 +283,7 @@ export function HarnessSettingsPage() {
                   })()}
                   <SettingsRow
                     label={t('workbench.harness_default_args', '默认参数')}
-                    description={t(
-                      'workbench.harness_default_args_description',
-                      '每行一个参数，任务提示词会由 Wework 按工具协议追加。'
-                    )}
+                    description={t('workbench.harness_default_args_description')}
                     className="items-start"
                     children={
                       <ControlTextarea

@@ -38,6 +38,9 @@ pub trait EventSink: Clone + Send + Sync + 'static {
 
     fn claude_session_started(&self, _session_id: &str) {}
 
+    /// Account data belongs to the local process owner, outside the conversation stream.
+    fn claude_rate_limits_observed(&self, _info: &serde_json::Value) {}
+
     fn claude_journal_observed(&self, _journal: ClaudeJournalObservation) {}
 }
 

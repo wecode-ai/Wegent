@@ -1290,7 +1290,7 @@
     {
       "id": "modelQuota",
       "module": "workbench",
-      "text": "Click the quota summary or icon just to the left of the bell in the lower-right corner to see remaining quota and reset times by period. Select Refresh for the latest figures."
+      "text": "Click the quota summary or icon just to the left of the bell in the lower-right corner to see remaining quota and reset times by period. Select Refresh to see the latest available figures."
     },
     {
       "id": "directWorkbenchSettings",
@@ -1431,6 +1431,16 @@
       "id": "taskQuickStart",
       "module": "workbench",
       "text": "Go to Task → New task and open Quick start above the composer. Choose Use meeting example or Use README example to fill in a draft, then review it and select Send message to ask AI."
+    },
+    {
+      "id": "connectLocalTool",
+      "module": "composer",
+      "text": "In a local task, click Add execution tool in the model picker to connect an installed tool such as Kimi Code. Once connected, you can select a model and keep your draft."
+    },
+    {
+      "id": "workspaceCodingChat",
+      "module": "workbench",
+      "text": "In a local workspace, choose + → New coding session in the bottom panel or right workspace to start a chat in your current working directory."
     }
   ]
 }
