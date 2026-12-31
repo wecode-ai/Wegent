@@ -451,6 +451,9 @@ test('executor browser failures retain only a bounded Chromium diagnostic', () =
         child.stderr.emit('data', split.subarray(0, 512))
         child.stderr.emit('data', split.subarray(512))
         write('# Fatal error in secret\nReceived signal 5 secret\n')
+        for (let i = 1; i <= 6; i++) {
+          write('[504:504:1230/090048.5:ERROR:content/browser/gpu/gpu_process_host.cc(' + i + ')] secret\n')
+        }
         write('[504:504:1230/090048.4:ERROR:../../base/file.cc(17)] Too many open files: secret')
         child.emit('close', null, 'SIGTRAP')
         makeChild(505).emit('close', null, 'SIGTRAP')
@@ -471,7 +474,8 @@ test('executor browser failures retain only a bounded Chromium diagnostic', () =
   assert.match(probe.stderr, /exit=null signal=SIGTRAP/)
   assert.match(probe.stderr, /chrome-headless-shell.*platform_thread_posix\.cc:162.*check-failed/)
   assert.match(probe.stderr, /error-marker origin=browser reason=file-limit/)
-  assert.match(probe.stderr, /"lines":11,"truncated":2,"v8Fatal":1,"signals":1/)
+  assert.match(probe.stderr, /"lines":17,"truncated":2,"v8Fatal":1,"signals":1/)
+  assert.deepEqual([...probe.stderr.matchAll(/gpu_process_host\.cc:(\d+)/g)].map(m => m[1]), ['4', '5', '6'])
   assert.match(probe.stderr, /505 no-fatal-marker error-marker none \{"bytes":0,"lines":0/)
   const diagnostic = JSON.parse(probe.stderr.match(/504 no-fatal-marker .*({.*})/)[1])
   assert.equal(diagnostic.lines, 14)

@@ -199,12 +199,12 @@ pub(super) fn broadcast_shell_response_event(
             "event_type": event,
             "taskId": local_task_id,
             "subtaskId": request.subtask_id.to_string(),
-            "data": data,
             "deviceId": device_id,
             "runtime": runtime,
             "eventSeq": next_runtime_event_sequence(),
         },
     });
+    payload["payload"]["data"] = data;
     apply_runtime_event_conversation_context(&mut payload["payload"], request);
     if let Some(client_user_message_id) = request
         .extra
@@ -255,10 +255,9 @@ pub(super) fn broadcast_shell_response_event(
             payload["payload"]["runtimeGeneratedUserMessage"] = message.clone();
         }
     }
-    let receiver_count = event_tx.receiver_count();
-    let delivery = event_tx.send(payload);
     if terminal {
-        match delivery {
+        let receiver_count = event_tx.receiver_count();
+        match event_tx.send(payload) {
             Ok(delivered_receivers) => log_terminal_response_delivery(
                 event,
                 local_task_id,
@@ -276,6 +275,8 @@ pub(super) fn broadcast_shell_response_event(
                 "no_receivers",
             ),
         }
+    } else {
+        let _ = event_tx.send(payload);
     }
 }
 
