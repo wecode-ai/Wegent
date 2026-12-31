@@ -14,7 +14,8 @@ This host rule overrides python/python3/uv invocation examples in plugin skills.
 Use this runner only for scripts belonging to a plugin package. Ordinary project scripts and shell commands keep their existing Python environment. Do not export PATH, PYTHONHOME or PYTHONPATH for the task, install system Python, or install packages into the shared managed interpreter. Plugin-specific dependency environments remain the plugin's responsibility.
 "#;
 
-pub(crate) fn instructions() -> &'static str {
+/// Plugin runner guidance for the current execution environment.
+pub fn instructions() -> &'static str {
     if crate::python_runtime::managed_python_bridge_configured() {
         INSTRUCTIONS
     } else {
