@@ -21,7 +21,12 @@ import {
 
 const run = promisify(execFile)
 
-test.use({ launchOptions: { args: [ideResolver, '--no-proxy-server'] } })
+// Headless Shell exited with SIGTRAP during both device and project restores.
+// Run the same flow in full Chromium's headless mode.
+test.use({
+  channel: 'chromium',
+  launchOptions: { args: [ideResolver, '--no-proxy-server'] },
+})
 
 async function codeServerBinary(root: string): Promise<string> {
   if (process.env.E2E_CODE_SERVER_BINARY || !process.env.CI) {
@@ -267,7 +272,13 @@ async function restoreBookmark(page: Page, device: string, folder: string, proje
   } catch (error) {
     // The bookmark runs in a separate context from the traced device card.
     // Report only resource types and status codes, never session URLs or headers.
-    await reportBookmarkFailure(page, project).catch(() => {})
+    await reportBookmarkFailure(page, project).catch(() => {
+      console.error('[ide-bookmark]', {
+        scope: project ? 'project' : 'device',
+        pageClosed: page.isClosed(),
+        browserConnected: page.context().browser()?.isConnected(),
+      })
+    })
     throw error
   }
 }
