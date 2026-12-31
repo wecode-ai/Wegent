@@ -120,6 +120,31 @@ async function configureOpenCode(control, executablePath, resultDir, timeoutMs, 
   await control.command('clickWhenEnabled', testId('settings-menu-button'))
   await control.command('clickWhenEnabled', testId('settings-nav-harnesses'))
   await control.command('waitFor', testId('conversation-provider-setup-antigravity'))
+  const list = () => requestExecutor(control, 'runtime.runner.acp_provider.list', {}, timeoutMs)
+  const { provider_instances: initial } = await list()
+  const detected = initial.find(instance => instance.id === OPENCODE_PRESET)
+  assert.equal(detected?.available, false, 'Discovery must not connect OpenCode without consent')
+  assert.equal(detected.error, 'not_configured')
+  assert.equal(detected.executable, 'opencode')
+  assert.equal(await realpath(detected.resolved_executable), await realpath(executablePath))
+  const claude = initial.find(instance => instance.id === 'claude_code')
+  assert.equal(claude?.available, true, 'Missing Codex must not prevent Claude Code discovery')
+  assert.equal(
+    await realpath(claude.executable),
+    await realpath(localHarnessCliPath(CLI_DIR, 'claude'))
+  )
+  for (const [id, installed, expected] of [
+    ['codex', false, /Executable not detected|未检测到可执行文件/],
+    ['claude_code', true, /Ready to use|可用/],
+    [OPENCODE_PRESET, true, /Detected.*Not connected|已检测到.*未连接/],
+  ]) {
+    const status = await control.command(
+      'waitFor',
+      `${testId('conversation-provider-status-' + id)}[data-installed="${installed}"]`,
+      { visible: true }
+    )
+    assert.match(status, expected, `Unexpected installation status for ${id}`)
+  }
   await capture('acp-conversation-01-settings.png')
   await control.command('clickWhenEnabled', testId('conversation-provider-connect-opencode'))
   await control.command('waitFor', testId(`conversation-provider-refresh-${OPENCODE_PRESET}`), {
@@ -140,8 +165,15 @@ async function configureOpenCode(control, executablePath, resultDir, timeoutMs, 
   await control.command('fill', testId('conversation-provider-arguments'), { value: 'acp' })
   await control.command('clickWhenEnabled', save)
   await control.command('waitFor', form, { visible: false, timeoutMs: ACP_PROBE_SETTLE_MS })
-  const list = () => requestExecutor(control, 'runtime.runner.acp_provider.list', {}, timeoutMs)
   const { provider_instances: instances } = await list()
+  const connected = instances.find(instance => instance.id === OPENCODE_PRESET)
+  assert.equal(connected?.available, true)
+  assert.equal(connected.executable, 'opencode', 'Connecting must preserve automatic lookup')
+  assert.equal(
+    connected.resolved_executable,
+    detected.resolved_executable,
+    'OpenCode must use the detected CLI'
+  )
   const antigravity = instances.findIndex(instance => instance.id === 'antigravity')
   assert.deepEqual(
     instances.slice(antigravity, antigravity + 2).map(instance => instance.id),
@@ -529,6 +561,8 @@ export async function createDesktopScenario({
     },
 
     async prepareApp({ appEnvironment, control }) {
+      delete appEnvironment.CLAUDE_BINARY_PATH
+      delete appEnvironment.CLAUDE_BIN
       if (process.env.WEWORK_E2E_WITHOUT_CODEX !== '1') {
         const unavailableCodex = join(resultDir, 'codex-not-installed')
         appEnvironment.CODEX_BINARY_PATH = unavailableCodex

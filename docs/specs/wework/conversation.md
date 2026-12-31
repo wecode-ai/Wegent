@@ -358,6 +358,15 @@ on a ChatGPT widget bridge. Inline fragments are response content. An explicit
 export is a separate deliverable. Loading failures remain visible and retryable.
 The visualization host is transparent and unframed. The generated content owns
 its cards and borders so the conversation never adds a second enclosing panel.
+
+Expanding a loaded preview moves its live sandbox into a dialog and reserves
+the measured inline height in the transcript. The dialog owns zoom and scroll
+until the same frame returns to the message. When its pane is hidden, the
+dialog stays mounted but relinquishes visibility and focus. Opening the page in the right
+browser uses the owning pane's navigation guard and opens the original local
+HTML file in a new tab. The tab loads independently of the sandbox and its
+temporary input. Only a host control can request this navigation.
+
 The sandbox contains native scroll chaining at its document root. Wheel input
 stays native while an internal scroll region can consume it. At a boundary the
 bridge consumes the internal remainder and forwards only the remaining pixel

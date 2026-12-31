@@ -9,10 +9,16 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use wegent_acp_harness::{AcpError, AcpSession, Launch, SessionModel, SessionModelFamily};
 
+use wegent_runtime_config::executables::{ANTIGRAVITY, OPENCODE};
+
 use super::*;
 
 #[path = "../antigravity/app_key.rs"]
 pub(in crate::runtime_work::handler) mod app_key;
+#[path = "acp_providers/catalog.rs"]
+mod catalog;
+pub(super) use catalog::{add_managed_installation, read_catalog};
+use catalog::{unconfigured_provider, Installations};
 #[path = "acp_providers/inventory.rs"]
 mod inventory;
 #[path = "acp_providers/model_index.rs"]
@@ -25,7 +31,7 @@ mod verification;
 pub(super) use super::providers::antigravity::{antigravity_profile_root, ANTIGRAVITY_ID};
 
 const OPENCODE_ID: &str = "acp-opencode";
-const OPENCODE_KIND: &str = "opencode";
+const OPENCODE_KIND: &str = OPENCODE.id;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 pub(super) const DB_BUSY_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -106,18 +112,37 @@ struct SaveProvider {
 }
 
 impl AcpProvider {
-    pub(crate) fn launch(&self, cwd: PathBuf) -> Launch {
+    pub(crate) fn launch(&self, cwd: PathBuf) -> Result<Launch, AppIpcError> {
+        self.prepare_launch(cwd, &mut Installations::default())
+            .ok_or_else(|| {
+                AppIpcError::new("executable_not_found", "Execution tool is not installed")
+            })
+    }
+
+    fn prepare_launch(&self, cwd: PathBuf, paths: &mut Installations) -> Option<Launch> {
         if self.id == app_key::ID && self.kind == app_key::ID {
-            return super::providers::antigravity::launch(&self.executable, Some(app_key::ID), cwd);
+            return Some(super::providers::antigravity::launch(
+                &self.executable,
+                Some(app_key::ID),
+                cwd,
+            ));
         }
-        if self.kind != ANTIGRAVITY_ID {
-            return Launch::stdio(self.executable.clone(), self.args.clone(), cwd);
+        if self.kind == ANTIGRAVITY_ID {
+            return Some(super::providers::antigravity::launch(
+                &self.executable,
+                self.profile_directory.as_deref(),
+                cwd,
+            ));
         }
-        super::providers::antigravity::launch(
-            &self.executable,
-            self.profile_directory.as_deref(),
-            cwd,
-        )
+        let program = if self.kind == OPENCODE_KIND {
+            paths
+                .find(OPENCODE, &self.executable)?
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            self.executable.clone()
+        };
+        Some(Launch::stdio(program, self.args.clone(), cwd))
     }
 
     pub(crate) fn revision(&self) -> String {
@@ -140,7 +165,7 @@ impl AcpProvider {
             id: ANTIGRAVITY_ID.into(),
             kind: ANTIGRAVITY_ID.into(),
             label: "Antigravity".into(),
-            executable: super::providers::antigravity::antigravity_executable(),
+            executable: ANTIGRAVITY.command.into(),
             args: vec!["acp".into()],
             profile_directory: None,
             billing_version: 0,
@@ -152,23 +177,34 @@ impl AcpProvider {
             id: OPENCODE_ID.into(),
             kind: OPENCODE_KIND.into(),
             label: "OpenCode".into(),
-            executable: "opencode".into(),
+            executable: OPENCODE.command.into(),
             args: vec!["acp".into()],
             profile_directory: None,
             billing_version: 0,
         }
     }
 
-    fn descriptor(&self, discovery: &Discovery, include_config: bool) -> Value {
+    fn descriptor(
+        &self,
+        discovery: &Discovery,
+        include_config: bool,
+        installations: &mut Installations,
+    ) -> Value {
         let mut descriptor = json!({
             "id": self.id, "kind": self.kind, "runtime": "acp", "label": self.label,
             "available": discovery.error.is_none(), "error": discovery.error,
             "capabilities": discovery.capabilities,
         });
+        // Resolve built-ins only. Never probe arbitrary user commands while listing settings.
+        let harness = match self.id.as_str() {
+            ANTIGRAVITY_ID => Some(ANTIGRAVITY),
+            app_key::ID if include_config => Some(ANTIGRAVITY),
+            OPENCODE_ID if include_config => Some(OPENCODE),
+            _ => None,
+        };
+        let installed = harness.and_then(|tool| installations.find(tool, &self.executable));
         if self.id == ANTIGRAVITY_ID {
-            descriptor["managed_model_available"] = json!(
-                super::providers::antigravity::catalog::is_installed(&self.executable)
-            );
+            descriptor["managed_model_available"] = json!(installed.is_some());
             descriptor["quota_available"] = json!(
                 discovery.error.is_none()
                     && super::providers::antigravity::usage::supports_account_quota(
@@ -177,6 +213,11 @@ impl AcpProvider {
             );
         }
         if include_config {
+            if harness.is_some() {
+                descriptor["installed"] = json!(installed.is_some());
+                descriptor["resolved_executable"] = json!(installed);
+            }
+            // Editing or signing in must not turn a discovered path into an override.
             descriptor["executable"] = json!(self.executable);
             descriptor["args"] = json!(self.args);
         }
@@ -290,10 +331,10 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn list_acp_providers(&self) -> Result<Value, AppIpcError> {
-        let mut providers = self.local_runner_installation_descriptors();
-        let (configured, _) = tokio::task::spawn_blocking(|| read_catalog(true, false))
-            .await
-            .map_err(store_error)??;
+        let (mut providers, acp) = self
+            .read_runner_inventory(true, || read_catalog(true, false))
+            .await?;
+        let (configured, _) = acp?;
         providers.extend(configured);
         Ok(json!({"device_id": self.device_id, "provider_instances": providers}))
     }
@@ -306,62 +347,58 @@ impl RuntimeWorkRpcHandler {
         }
         let workspace_path = input.workspace_path.take();
         let handler = self.clone();
-        let (provider, generation, saved_antigravity) =
-            tokio::task::spawn_blocking(move || -> Result<_, AppIpcError> {
-                let mut provider = provider_to_save(&input)?;
-                let generation = app_key::prepare_save(&mut provider, &input)?;
-                if provider.kind == OPENCODE_KIND {
-                    let Some(executable) =
-                        crate::local::harnesses::resolve_installed_harness(OPENCODE_KIND)
-                    else {
-                        return Ok((provider, None, Err(())));
-                    };
-                    provider.executable = executable.to_string_lossy().into_owned();
-                }
-                let saved_antigravity = if provider.kind == ANTIGRAVITY_ID {
-                    let saved = handler.resolve_acp_provider(ANTIGRAVITY_ID).ok();
-                    provider.profile_directory = saved
-                        .as_ref()
-                        .and_then(|saved| saved.profile_directory.clone());
-                    saved
-                } else {
-                    None
-                };
-                if input.id.is_some() && provider.kind == "acp" && generation.is_none() {
-                    return Err(AppIpcError::new(
-                        "provider_unavailable",
-                        "ACP provider is not configured",
-                    ));
-                }
-                Ok((provider, generation, Ok(saved_antigravity)))
-            })
-            .await
-            .map_err(store_error)??;
-        let Ok(saved_antigravity) = saved_antigravity else {
-            return Ok(unconfigured_provider(
-                &provider,
-                "executable_not_found",
-                true,
-            ));
+        let prepared = tokio::task::spawn_blocking(move || -> Result<_, AppIpcError> {
+            let mut provider = provider_to_save(&input)?;
+            let generation = app_key::prepare_save(&mut provider, &input)?;
+            let saved_antigravity = if provider.kind == ANTIGRAVITY_ID {
+                let saved = handler.resolve_acp_provider(ANTIGRAVITY_ID).ok();
+                provider.profile_directory = saved
+                    .as_ref()
+                    .and_then(|saved| saved.profile_directory.clone());
+                saved
+            } else {
+                None
+            };
+            if input.id.is_some() && provider.kind == "acp" && generation.is_none() {
+                return Err(AppIpcError::new(
+                    "provider_unavailable",
+                    "ACP provider is not configured",
+                ));
+            }
+            let cwd = match workspace_path {
+                Some(path) if path.is_absolute() && path.is_dir() => path,
+                Some(_) => return Err(invalid_provider("ACP workspace path is unavailable")),
+                None => crate::config::paths::executor_home().join("runtime-work/acp-discovery"),
+            };
+            std::fs::create_dir_all(&cwd).map_err(store_error)?;
+            let mut paths = Installations::default();
+            let Some(launch) = provider.prepare_launch(cwd, &mut paths) else {
+                return Ok(Err(unconfigured_provider(
+                    &provider,
+                    "executable_not_found",
+                    true,
+                    &mut paths,
+                )));
+            };
+            Ok(Ok((provider, generation, saved_antigravity, launch, paths)))
+        })
+        .await
+        .map_err(store_error)??;
+        let (provider, generation, saved_antigravity, mut launch, mut paths) = match prepared {
+            Ok(prepared) => prepared,
+            Err(missing) => return Ok(missing),
         };
-        let cwd = match workspace_path {
-            Some(path) if path.is_absolute() && path.is_dir() => path,
-            Some(_) => return Err(invalid_provider("ACP workspace path is unavailable")),
-            None => crate::config::paths::executor_home().join("runtime-work/acp-discovery"),
-        };
-        tokio::fs::create_dir_all(&cwd).await.map_err(store_error)?;
-        let mut launch = provider.launch(cwd);
         let discovery = if provider.id == app_key::ID {
             app_key::discover_models(&mut launch, generation.as_deref()).await?
         } else {
             discover(&launch).await
         };
-        let mut descriptor = provider.descriptor(&discovery, true);
-        if provider.id == app_key::ID {
-            descriptor["use_for_new_chats"] = json!(discovery.error.is_none());
-        }
         let handler = self.clone();
-        tokio::task::spawn_blocking(move || -> Result<(), AppIpcError> {
+        tokio::task::spawn_blocking(move || -> Result<Value, AppIpcError> {
+            let mut descriptor = provider.descriptor(&discovery, true, &mut paths);
+            if provider.id == app_key::ID {
+                descriptor["use_for_new_chats"] = json!(discovery.error.is_none());
+            }
             if discovery.error.is_none() {
                 handler.persist_acp_provider(&provider, &discovery, generation.as_deref())?;
             } else if let Some(saved) = saved_antigravity.filter(|saved| {
@@ -369,11 +406,10 @@ impl RuntimeWorkRpcHandler {
             }) {
                 handler.persist_acp_provider(&saved, &discovery, generation.as_deref())?;
             }
-            Ok(())
+            Ok(descriptor)
         })
         .await
-        .map_err(store_error)??;
-        Ok(descriptor)
+        .map_err(store_error)?
     }
 
     pub(super) fn remove_acp_provider(&self, payload: Value) -> Result<Value, AppIpcError> {
@@ -594,115 +630,6 @@ fn app_key_connection_generation(db: &Connection) -> Result<Option<String>, AppI
     )
     .optional()
     .map_err(store_error)
-}
-
-pub(super) fn read_catalog(
-    include_config: bool,
-    include_models: bool,
-) -> Result<(Vec<Value>, Vec<Value>), AppIpcError> {
-    let mut descriptors = vec![unconfigured_provider(
-        &AcpProvider::antigravity(),
-        "not_configured",
-        include_config,
-    )];
-    if include_config {
-        descriptors.push(unconfigured_provider(
-            &AcpProvider::opencode(),
-            "not_configured",
-            true,
-        ));
-        if cfg!(target_os = "macos") {
-            descriptors.push(unconfigured_provider(
-                &AcpProvider::antigravity_app(),
-                "not_configured",
-                true,
-            ));
-        }
-    }
-    let path = provider_db_path();
-    if !path.try_exists().map_err(store_error)? {
-        return Ok((descriptors, Vec::new()));
-    }
-    let mut db = provider_db()?;
-    let stale_antigravity = if include_models {
-        stale_models::ensure_antigravity_clean(&mut db, &path)?
-    } else {
-        None
-    };
-    let tx = db.transaction().map_err(store_error)?;
-    let mut models = Vec::new();
-    let mut disconnected = false;
-    let mut add_descriptor = |id: &str, descriptor: Value| match id {
-        ANTIGRAVITY_ID => descriptors[0] = descriptor,
-        OPENCODE_ID if include_config => descriptors[1] = descriptor,
-        app_key::ID if include_config && cfg!(target_os = "macos") => descriptors[2] = descriptor,
-        _ => descriptors.push(descriptor),
-    };
-    let invalid = inventory::visit(&tx, include_models, |provider, discovery, generation| {
-        let mut descriptor = provider.descriptor(&discovery, include_config);
-        if provider.id == app_key::ID {
-            disconnected = discovery.error.is_some();
-            match app_key::billing(&tx) {
-                Ok((enabled, _)) => descriptor["use_for_new_chats"] = json!(enabled),
-                Err(error) if error.code == "invalid_billing" => {
-                    // Keep the configured entry editable. Send-time selection still fails closed.
-                    descriptor["available"] = json!(false);
-                    descriptor["error"] = json!(error.code);
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        if include_models && descriptor["available"] == true {
-            if provider.id == app_key::ID {
-                if discovery.indexed_models
-                    && !inventory::append_app_models(&tx, generation, &mut models)?
-                {
-                    descriptor["available"] = json!(false);
-                    descriptor["error"] = json!("invalid_provider_snapshot");
-                }
-            } else {
-                let overlay = stale_antigravity.as_deref().filter(|overlay| {
-                    provider.id == ANTIGRAVITY_ID && overlay.generation() == generation
-                });
-                models.extend(provider.public_models_with_overlay(&discovery, overlay));
-            }
-        }
-        add_descriptor(&provider.id, descriptor);
-        Ok(())
-    })?;
-    for id in invalid {
-        let (kind, label, error) = match id.as_str() {
-            ANTIGRAVITY_ID => (ANTIGRAVITY_ID, "Antigravity", "invalid_provider_snapshot"),
-            OPENCODE_ID => (OPENCODE_KIND, "OpenCode", "invalid_provider_snapshot"),
-            app_key::ID => (app_key::ID, app_key::LABEL, "invalid_billing"),
-            _ => ("acp", id.as_str(), "invalid_provider_snapshot"),
-        };
-        add_descriptor(
-            &id,
-            json!({"id":id,"kind":kind,"label":label,"runtime":"acp",
-            "available":false,"error":error,"capabilities":null}),
-        );
-    }
-    if include_config && cfg!(target_os = "macos") {
-        if let Some(generation) = app_key_connection_generation(&tx)? {
-            descriptors[2]["connection_generation"] = json!(generation);
-        }
-    }
-    drop(tx);
-    if disconnected {
-        app_key::resume_cleanup(db)?;
-    }
-    Ok((descriptors, models))
-}
-
-fn unconfigured_provider(provider: &AcpProvider, error: &str, include_config: bool) -> Value {
-    provider.descriptor(
-        &Discovery {
-            error: Some(error.into()),
-            ..Discovery::default()
-        },
-        include_config,
-    )
 }
 
 fn provider_to_save(input: &SaveProvider) -> Result<AcpProvider, AppIpcError> {
@@ -1055,11 +982,12 @@ mod tests {
         provider.executable = "/opt/test/agy".into();
         let discovery = Discovery::default();
 
-        let local = provider.descriptor(&discovery, true);
+        let local = provider.descriptor(&discovery, true, &mut Installations::default());
         assert_eq!(local["executable"], "/opt/test/agy");
         assert_eq!(local["args"], json!(["acp"]));
-        let public = provider.descriptor(&discovery, false);
+        let public = provider.descriptor(&discovery, false, &mut Installations::default());
         assert!(public.get("executable").is_none());
+        assert!(public.get("resolved_executable").is_none());
         assert!(public.get("args").is_none());
     }
 }

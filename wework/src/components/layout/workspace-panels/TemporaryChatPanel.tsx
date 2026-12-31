@@ -64,6 +64,7 @@ import {
   findWorkbenchDevice,
   getUnambiguousWorkbenchDeviceAliases,
   resolveLocalWorkbenchDeviceId,
+  resolveRemoteModelDeviceId,
 } from '@/lib/workbench-device'
 import {
   runtimeQueuedMessageRequest,
@@ -509,6 +510,7 @@ export function TemporaryChatPanel({
     )
   const toolSelection = useConversationToolSelection({
     enabled: filterByConversationTool,
+    localDevice: !resolveRemoteModelDeviceId(state.devices, catalogDeviceId),
     catalogEnabled: active && (toolSelectionSurfaceEnabled || searchActive),
     canSwitchTools: canSwitchConversationTools,
     scopeKey: `${instanceId}:${catalogDeviceId ?? ''}:${catalogWorkspace?.workspacePath ?? ''}`,

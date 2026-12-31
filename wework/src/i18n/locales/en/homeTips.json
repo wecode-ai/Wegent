@@ -1391,6 +1391,11 @@
       "id": "quoteAssistantMessage",
       "module": "assistants",
       "text": "In an assistant chat, select a sentence and choose Quote selection. The author and sentence appear above the composer so you can ask a follow-up."
+    },
+    {
+      "id": "inlineWebPreview",
+      "module": "chat",
+      "text": "At the top right of a web preview in an AI reply, choose Expand preview for a closer look or Open in the browser on the right to keep the page beside your conversation."
     }
   ]
 }
