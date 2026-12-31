@@ -187,6 +187,7 @@ function orderSidebarRows(workspaces: RuntimeDeviceWorkspace[], chatsOnly: boole
     if (item.task.pinned) pinned = setPinRank(pinned, sorted.length, rank, true)
     return item
   })
+  if (workspaces.length === 1) singleWorkspaceRows.add(items)
   orders.set(items, { rows: sorted, ranks, pinned, hasOrigin })
   return items
 }
@@ -260,8 +261,8 @@ function projectSidebarRows(
     const prior = resolved.get(rank)
     if (prior) return prior
     const { workspaceIndex, taskIndex } = rows[rank]
-    const workspace = workspaces[workspaceIndex]
-    if (workspace === base[rank].workspace) return base[rank]
+    const workspace = changes.edits.get(workspaceIndex)
+    if (!workspace) return base[rank]
     const item = { workspace, task: workspace.tasks[taskIndex] }
     resolved.set(rank, item)
     return item
@@ -311,6 +312,7 @@ export function groupSidebarTasksByPin(items: RuntimeSidebarTaskItem[]) {
   if (cached) return cached
   const groups = partitionRuntimeSidebarTaskItems(items, item => item.task.pinned)
   if (orders.get(items)?.hasOrigin === false) withoutOrigins.add(groups.unpinnedItems)
+  if (singleWorkspaceRows.has(items)) singleWorkspaceRows.add(groups.unpinnedItems)
   byTaskPin.set(items, groups)
   return groups
 }

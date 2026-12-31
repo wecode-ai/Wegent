@@ -32,6 +32,13 @@ export function indexedRows<T>(
   const result: T[] = new Proxy(target, {
     get(_, key, receiver) {
       if (key === 'length') return length
+      if (!source && key === 'map')
+        return <U>(visit: (value: T, index: number, rows: T[]) => U, context?: unknown) => {
+          const values: U[] = []
+          for (let index = 0; index < length; index++)
+            values.push(visit.call(context, read(index), index, result))
+          return values
+        }
       if (source && key === 'slice')
         return (...args: [number?, number?]) => {
           if (args.length) return Array.prototype.slice.apply(result, args)

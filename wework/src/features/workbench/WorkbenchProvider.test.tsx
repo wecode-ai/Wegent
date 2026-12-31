@@ -17035,7 +17035,11 @@ describe('WorkbenchProvider runtime tasks', () => {
       )
       const current = () => workbench.state.runtimeWork?.projects[0]?.deviceWorkspaces[0]?.tasks[0]
       await waitFor(() =>
-        expect(current()).toMatchObject({ threadId: originalThreadId, pinned: true, pinnedOrder: 2 })
+        expect(current()).toMatchObject({
+          threadId: originalThreadId,
+          pinned: true,
+          pinnedOrder: 2,
+        })
       )
       const mutation = unpin
         ? workbench.setRuntimeTaskPinned({

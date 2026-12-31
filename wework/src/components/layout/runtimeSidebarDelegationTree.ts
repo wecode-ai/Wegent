@@ -270,21 +270,25 @@ export function buildRuntimeSidebarDelegationGroups(
   // No row can become a child without an origin. Keep the common case lazy
   // and avoid allocating union-find state for every visible conversation.
   if (hasNoSidebarOrigins(items)) {
-    const resolved = new Map<number, RuntimeSidebarDelegationGroup>()
-    const groups = indexedRows(items.length, index => {
-      const cached = resolved.get(index)
-      if (cached) return cached
-      const parent = items[index]
-      const group = {
-        key: getRuntimeTaskSortableId(parent.workspace, parent.task),
-        parent,
-        children: [],
-        ...(containerKey !== undefined ? { containerKey } : {}),
-      }
-      resolved.set(index, group)
-      return group
+    const asGroup = (parent: RuntimeSidebarTaskItem): RuntimeSidebarDelegationGroup => ({
+      key: getRuntimeTaskSortableId(parent.workspace, parent.task),
+      parent,
+      children: [],
+      ...(containerKey !== undefined ? { containerKey } : {}),
     })
-    if (singleWorkspaceRows.has(items)) singleWorkspaceRows.add(groups)
+    const single = singleWorkspaceRows.has(items)
+    const resolved = new Map<number, RuntimeSidebarDelegationGroup>()
+    // Mixed devices need every row for device grouping and drop anchors.
+    const groups = single
+      ? indexedRows(items.length, index => {
+          const cached = resolved.get(index)
+          if (cached) return cached
+          const group = asGroup(items[index])
+          resolved.set(index, group)
+          return group
+        })
+      : items.map(asGroup)
+    if (single) singleWorkspaceRows.add(groups)
     nonEmptyDelegationGroupsCache.set(groups, EMPTY_DELEGATED_GROUPS)
     return groups
   }
