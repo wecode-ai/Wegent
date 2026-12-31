@@ -18,8 +18,14 @@ import {
   readPersistedRuntimeWorkTask,
   waitForCompletedRuntimeTaskThread,
 } from '../modules/runtime-task-evidence.mjs'
-import { fetchJson, selectE2EModel } from '../modules/shared.mjs'
 import {
+  fetchJson,
+  selectE2EModel,
+  DEFAULT_MODEL_ID,
+  MODEL_PROVIDER_ID,
+} from '../modules/shared.mjs'
+import {
+  configureAssistantModel,
   openStandInSettings,
   startTaskFromStandIn,
 } from '../modules/stand-in-profile-navigation.mjs'
@@ -224,7 +230,11 @@ export function createDesktopScenario({
       await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-open"]', {
         timeoutMs: uiTimeoutMs,
       })
-      await selectE2EModel(control, undefined, undefined, assistantConversation)
+      await configureAssistantModel(control, {
+        chat: assistantConversation,
+        key: ['codex', MODEL_PROVIDER_ID, DEFAULT_MODEL_ID],
+        timeoutMs: uiTimeoutMs,
+      })
       await control.command('fill', composer, {
         value: `${conversationPrompt} @${referenceSource}`,
       })

@@ -182,7 +182,6 @@ export function IssueRunComposer({
     services,
     route.settings,
     Boolean(!route.offers && route.settings.executionDeviceId),
-    undefined,
     route.boundProvider
   )
   const { error, action } = useRunFeedback(route, controls, run.reset)
