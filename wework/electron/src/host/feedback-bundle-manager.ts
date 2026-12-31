@@ -1,3 +1,4 @@
+import { RotatingLog } from '../runtime/rotating-log.js'
 import { acceptsBundle, type FeedbackChannel } from './feedback-channel.js'
 import type { FeedbackResult, FeedbackTarget } from './feedback-contract.js'
 import { ZipArchive } from 'archiver'
@@ -275,6 +276,7 @@ export class FeedbackBundleManager {
         warnings,
         archivePaths: new Set(entries.map(item => item.archivePath)),
       }
+      await RotatingLog.flushForDiagnostics()
       await collectRuntimeLogs(
         this.options.logDirectories,
         this.options.maxLogFamilyBytes,

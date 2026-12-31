@@ -165,7 +165,7 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
     if (!status) return CONNECTION_STATUS_RETRY_INTERVAL_MS
     if (status.explicitly_disconnected) return CONNECTION_STATUS_POLL_INTERVAL_MS
     if (status.configured === true) await resyncRuntimeConfig()
-    return status.configured === false || needsRuntimeConfigResync
+    return !status.connected || status.configured === false || needsRuntimeConfigResync
       ? CONNECTION_STATUS_RETRY_INTERVAL_MS
       : CONNECTION_STATUS_POLL_INTERVAL_MS
   })

@@ -292,28 +292,31 @@ describe('localExecutorCloudService restart recovery', () => {
     }
   })
 
-  test('retries a transient backend status failure quickly and resumes the idle cadence', async () => {
-    mocks.refreshLocalExecutorCloudConnectionStatus
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce({ configured: true, connected: true })
-    const service = createLocalExecutorCloudService()
-    try {
-      service.observe(CONNECTED_INPUT)
-      await vi.advanceTimersByTimeAsync(0)
-      expect(mocks.refreshLocalExecutorCloudConnectionStatus).toHaveBeenCalledTimes(1)
+  test.each([null, { configured: true, connected: false }])(
+    'retries unavailable status %j quickly and resumes the idle cadence',
+    async unavailable => {
+      mocks.refreshLocalExecutorCloudConnectionStatus
+        .mockResolvedValueOnce(unavailable)
+        .mockResolvedValueOnce({ configured: true, connected: true })
+      const service = createLocalExecutorCloudService()
+      try {
+        service.observe(CONNECTED_INPUT)
+        await vi.advanceTimersByTimeAsync(0)
+        expect(mocks.refreshLocalExecutorCloudConnectionStatus).toHaveBeenCalledTimes(1)
 
-      await vi.advanceTimersByTimeAsync(5_000)
-      expect(mocks.refreshLocalExecutorCloudConnectionStatus).toHaveBeenCalledTimes(2)
+        await vi.advanceTimersByTimeAsync(5_000)
+        expect(mocks.refreshLocalExecutorCloudConnectionStatus).toHaveBeenCalledTimes(2)
 
-      await vi.advanceTimersByTimeAsync(29_999)
-      expect(mocks.refreshLocalExecutorCloudConnectionStatus).toHaveBeenCalledTimes(2)
+        await vi.advanceTimersByTimeAsync(29_999)
+        expect(mocks.refreshLocalExecutorCloudConnectionStatus).toHaveBeenCalledTimes(2)
 
-      await vi.advanceTimersByTimeAsync(1)
-      expect(mocks.refreshLocalExecutorCloudConnectionStatus).toHaveBeenCalledTimes(3)
-    } finally {
-      service.dispose()
+        await vi.advanceTimersByTimeAsync(1)
+        expect(mocks.refreshLocalExecutorCloudConnectionStatus).toHaveBeenCalledTimes(3)
+      } finally {
+        service.dispose()
+      }
     }
-  })
+  )
 
   test('bounds immediate reapplication when the executor keeps reporting missing configuration', async () => {
     const service = createLocalExecutorCloudService()

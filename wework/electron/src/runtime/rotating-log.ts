@@ -29,6 +29,13 @@ interface LogBatch {
 }
 
 export class RotatingLog {
+  private static readonly active = new Set<RotatingLog>()
+
+  // Snapshot active writers only. A failed log must not block collection of the others.
+  static async flushForDiagnostics(): Promise<void> {
+    await Promise.allSettled(Array.from(this.active, log => log.flush()))
+  }
+
   private readonly maxBytes: number
   private readonly maxEntryBytes: number
   private readonly retainedFiles: number
@@ -117,6 +124,13 @@ export class RotatingLog {
         this.size += batch.bytes
       })
     const batch: LogBatch = { lines: [], bytes: 0, done, release }
+    if (this.flushIntervalMs > 0) {
+      RotatingLog.active.add(this)
+      const retire = () => {
+        if (this.queue === done) RotatingLog.active.delete(this)
+      }
+      void done.then(retire, retire)
+    }
     this.queue = done
     return batch
   }
