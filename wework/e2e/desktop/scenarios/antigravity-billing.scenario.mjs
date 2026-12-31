@@ -67,6 +67,7 @@ function billingModel() {
 
 export function createDesktopScenario({
   executorHome,
+  captureScreenshot,
   workspacePath,
   restartDesktopApp,
   uiTimeoutMs,
@@ -162,6 +163,7 @@ export function createDesktopScenario({
         testId('workbench-conversation-tool-acp:antigravity')
       )
       await control.command('waitFor', picker + '[data-model-provider-id="antigravity"]')
+      await captureScreenshot(control, 'antigravity-billing-picker.png', 'body')
       await control.command('setExpanded', picker, { value: 'false', visible: true })
       await control.command('waitFor', testId('model-selector-menu'), { visible: false })
       const submit = async prompt => {
@@ -240,6 +242,7 @@ export function createDesktopScenario({
         await switchTo(mode, true)
         await send(mode)
         assert.equal(readSession(), session)
+        await captureScreenshot(control, `antigravity-billing-${mode}.png`, 'body')
       }
       await switchTo('app', false)
       security('delete-generic-password', ...item)
@@ -261,6 +264,7 @@ export function createDesktopScenario({
         'Missing Keychain item must fail the turn'
       )
       assert.equal(model.requestCount, before)
+      await captureScreenshot(control, 'antigravity-billing-unavailable.png', 'body')
 
       await settings('app')
       await control.command(
@@ -277,6 +281,7 @@ export function createDesktopScenario({
       await reopenWithBilling('subscription')
       await send('subscription')
       assert.equal(readSession(), session)
+      await captureScreenshot(control, 'antigravity-billing-recovered.png', 'body')
     },
   }
 }

@@ -15,6 +15,7 @@ import {
   CLOUD_PUBLIC_MODEL_OPTIONS,
 } from '../modules/shared.mjs'
 import { chooseTaskHarness } from '../modules/composer-picker.mjs'
+import { mixedRuntimeTasks } from '../modules/mixed-runtime-tasks.mjs'
 import { waitForValue, withTimeout } from '../modules/wait.mjs'
 import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
 import { CLAUDE_BINARY, writeText } from './claude-runtime.scenario.mjs'
@@ -22,7 +23,9 @@ import { CLAUDE_BINARY, writeText } from './claude-runtime.scenario.mjs'
 const TIMEOUT_MS = 25_000
 const marker = (location, name) => `WEWORK_CLAUDE_SEQUENCE_${location}_${name}`
 
-export async function createDesktopScenario({ workspacePath }) {
+export async function createDesktopScenario(context) {
+  const { workspacePath } = context
+  const mixed = CLOUD_ONLY ? null : mixedRuntimeTasks(context)
   const claudeBinary = process.env.CLAUDE_BINARY_PATH || CLAUDE_BINARY
   await access(claudeBinary, constants.X_OK)
   const location = CLOUD_ONLY ? 'CLOUD' : 'LOCAL'
@@ -38,13 +41,14 @@ export async function createDesktopScenario({ workspacePath }) {
     claudeBinary,
     requiresCloudEnvironment: CLOUD_ONLY,
     requiresNativeCloudAuthorization: CLOUD_ONLY,
-    appEnvironment: { CLAUDE_BINARY_PATH: claudeBinary },
+    appEnvironment: { CLAUDE_BINARY_PATH: claudeBinary, ...mixed?.appEnvironment },
 
     setCloudEnvironment(value) {
       cloud = value
     },
 
     async handleHttp(request, response, url) {
+      if (await mixed?.handleHttp(request, response, url, writeText)) return true
       if (request.method !== 'POST' || !['/v1/responses', '/responses'].includes(url.pathname)) {
         return false
       }
@@ -73,8 +77,10 @@ export async function createDesktopScenario({ workspacePath }) {
       return true
     },
 
-    verify(control) {
-      return CLOUD_ONLY ? verifyCloudQueue() : verifyLocalQueue(control)
+    async verify(control) {
+      if (CLOUD_ONLY) return verifyCloudQueue()
+      await verifyLocalQueue(control)
+      await mixed.verify(control)
     },
   }
 

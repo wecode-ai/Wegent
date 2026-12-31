@@ -22,6 +22,7 @@ import {
   PARALLEL_REPLY,
   send,
   providerPicker,
+  isolatedOpenCode,
   prepareAcpHandoff,
   verifyRememberedProviders,
 } from '../modules/acp-provider-tasks.mjs'
@@ -617,7 +618,7 @@ export async function createDesktopScenario({
       await control.command('waitFor', testId('local-runtime-initializer'), { visible: false })
       const customProviderId = await configureOpenCode(
         control,
-        executablePath,
+        await isolatedOpenCode(executablePath, resultDir),
         resultDir,
         uiTimeoutMs,
         capture

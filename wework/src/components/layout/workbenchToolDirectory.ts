@@ -8,6 +8,19 @@ type Tool = ConversationExecutionTool
 const inventoryTools = new WeakMap<ReadonlyMap<string, Tool>, Tool[]>()
 const unboundTools = new WeakMap<ReadonlyMap<string, Tool>, Tool[]>()
 
+// A conversation keeps its original tool ID even if the active billing source changes.
+const boundTools = new WeakMap<Tool, Tool>()
+
+export function pickerToolForBinding(tool: Tool | undefined, id: string) {
+  if (!tool?.preferredModel) return
+  if (tool.id === id) return tool
+  const cached = boundTools.get(tool)
+  if (cached?.id === id) return cached
+  const bound = { ...tool, id }
+  boundTools.set(tool, bound)
+  return bound
+}
+
 export function pickerTools(index: ReadonlyMap<string, Tool>, boundAntigravity: boolean) {
   const catalog = boundAntigravity ? unboundTools : inventoryTools
   const cached = catalog.get(index)

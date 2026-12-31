@@ -14,7 +14,7 @@ const EMPTY_CONVERSATION_TOOLS: ConversationExecutionTool[] = []
 const EMPTY_MODEL_OPTIONS: Record<string, string> = {}
 import { unqualifiedExecutionToolId } from '@wegent/chat-core/runtime-model-selection'
 import { withDraftPolicy } from '@/features/workbench/workbenchModelSelection'
-import { pickerTools } from './workbenchToolDirectory'
+import { pickerToolForBinding, pickerTools } from './workbenchToolDirectory'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
 import {
   isAntigravityModel,
@@ -1639,13 +1639,10 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
         : EMPTY_CONVERSATION_TOOLS,
     [boundAntigravity, canSwitchTools, toolIndex, toolMenuOpen]
   )
-  // Keep the bound tool identity even when its billing source changes.
-  const boundAgentTab = useMemo(() => {
-    if (!boundAntigravity || !boundToolId || !menuToolId || !toolMenuOpen || !canSwitchTools)
-      return undefined
-    const active = toolIndex.get(menuToolId)
-    return active?.preferredModel ? { ...active, id: boundToolId } : undefined
-  }, [boundAntigravity, boundToolId, menuToolId, canSwitchTools, toolIndex, toolMenuOpen])
+  const boundAgentTab =
+    boundAntigravity && boundToolId && menuToolId && toolMenuOpen && canSwitchTools
+      ? pickerToolForBinding(toolIndex.get(menuToolId), boundToolId)
+      : undefined
   const setToolMenuOpen = useStableEvent((open: boolean) => {
     setMenuOpen(open)
     if (open && paneContext.currentRuntimeTask && !keepInventory) {

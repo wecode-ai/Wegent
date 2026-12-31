@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { readStoredConversation, storedConversationContains } from './acp-message-sequence.mjs'
 import { TASK_PICKER } from './composer-picker.mjs'
 import { testId, until } from './plugin-regression-fixture.mjs'
@@ -24,6 +26,18 @@ const preset = testId(`workbench-conversation-tool-acp:${OPENCODE_PRESET}`)
 const enterParallel =
   testId('workbench-tool-heading') + ' ' + testId('model-selector-parallel-toggle')
 const taskRow = index => `${testId('workbench-parallel-task-' + index)}[data-model-id="${MODEL}"]`
+
+// Both connections use the real CLI and model catalog. Give the custom instance
+// its own database so independent processes never race to migrate the same file.
+export async function isolatedOpenCode(executable, resultDir) {
+  const windows = process.platform === 'win32'
+  const launcher = join(resultDir, windows ? 'custom-opencode.cmd' : 'custom-opencode')
+  const script = windows
+    ? `@echo off\r\nset "XDG_DATA_HOME=%XDG_DATA_HOME%\\custom"\r\n"${executable.replaceAll('%', '%%')}" %*\r\n`
+    : `#!/bin/sh\nexport XDG_DATA_HOME="$XDG_DATA_HOME/custom"\nexec '${executable.replaceAll("'", "'\\''")}' "$@"\n`
+  await writeFile(launcher, script, { mode: 0o755 })
+  return launcher
+}
 
 async function waitForPair(control) {
   for (const index of [0, 1]) {
