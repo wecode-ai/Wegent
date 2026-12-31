@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 export * from './IssueDetailCore'
+export { coordinationQuestion } from './coordinationQuestion'
 export { formatIssueAttachmentSize } from './issueAttachmentSize'
 export { TagEditor } from './TagEditor'
 export * from './IssueActivityPanel'
@@ -69,3 +70,5 @@ export { createTagDraft, type TagDraftStore } from './tagDraft'
 export { AvatarMark } from './IssueEditorControls'
 
 export { issueDiscussionCards, isIssueExecutionRecord } from './issueDiscussionCards'
+
+export { IssueQuestions, type IssueQuestion } from './IssueQuestions'

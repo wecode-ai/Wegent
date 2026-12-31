@@ -74,7 +74,6 @@ export function IssueActivityFeed({
   error,
   tools,
   history,
-  executionDetails,
   discussion = false,
   discussionTotal = count,
   discussionUnread = 0,
@@ -97,7 +96,6 @@ export function IssueActivityFeed({
   error?: string | null;
   tools?: ReactNode;
   history?(readRef?: Ref<HTMLDivElement>): ReactNode;
-  executionDetails?: ReactNode
   discussion?: boolean;
   discussionTotal?: number;
   discussionUnread?: number;
@@ -131,7 +129,7 @@ export function IssueActivityFeed({
   const feed = (
       <section
         hidden={hideDiscussion}
-        data-testid={executionDetails ? undefined : testId}
+        data-testid={testId}
         className={cn(
           rail && "flex h-full min-h-0 flex-col max-md:block",
           linear && "task-detail-comments",
@@ -206,8 +204,8 @@ export function IssueActivityFeed({
           <div className="task-detail-activity-tools">{tools}</div>
         </header>
         <div
-          ref={hideDiscussion || executionDetails ? undefined : listRef}
-          data-testid={executionDetails ? undefined : listTestId}
+          ref={hideDiscussion ? undefined : listRef}
+          data-testid={listTestId}
           data-newest-first={discussion ? undefined : newestFirst}
           className={cn(
             rail && "min-h-0 flex-1 overflow-y-auto px-[18px] pb-4 pt-0.5",
@@ -258,20 +256,8 @@ export function IssueActivityFeed({
   )
   return (
     <>
-      {executionDetails ? (
-        <div data-testid={testId} className="min-w-0">
-          <div data-testid={listTestId} ref={listRef}>
-            <section className="task-detail-comments" data-testid="issue-execution-details">
-              <h3 className="task-detail-comments-head text-base font-semibold">
-                {t('activity.task_activity_execution_details')}
-              </h3>
-              <div className="task-detail-comments-list">{executionDetails}</div>
-            </section>
-            {feed}
-          </div>
-        </div>
-      ) : feed}
-      {history?.(hideDiscussion && !executionDetails ? listRef : undefined)}
+      {feed}
+      {history?.(hideDiscussion ? listRef : undefined)}
       {linear ? composerFooter : null}
     </>
   );

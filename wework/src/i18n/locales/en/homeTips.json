@@ -1275,7 +1275,7 @@
     {
       "id": "issueTeamQuestion",
       "module": "collab",
-      "text": "When an agent on a cloud issue mentions you with a question, click Reply under that question and send your answer. The original task resumes."
+      "text": "In Needs my input on an issue, select an option, add details or type your own answer. Click View comment to see the original discussion."
     },
     {
       "id": "directWorkbenchSettings",
