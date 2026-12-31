@@ -172,11 +172,6 @@ async fn begin_recovery(
     use crate::transaction_outcome::{self, Completion};
     use wegent_project_coordination::loop_item_executions::refresh_cancellations;
 
-    enum Phase {
-        Terminal(Vec<(String,)>),
-        Managers(super::manager_failures::Batch),
-    }
-
     if !revoked.is_empty() {
         let rows = mysql
             .with_transaction(async |tx| refresh_cancellations(tx, revoked).await)
@@ -186,36 +181,25 @@ async fn begin_recovery(
     if context.cancellation.is_cancelled() {
         anyhow::bail!("Robot queue scan cancelled");
     }
-    let mut probe_terminal = true;
-    loop {
-        let phase = transaction_outcome::run(
-            mysql,
-            async |tx| {
-                if probe_terminal {
-                    probe_terminal = false;
-                    let runs = tx.fetch_all(projection::terminal_runs(), ()).await?;
-                    if !runs.is_empty() {
-                        return Ok(Completion::Rollback(Phase::Terminal(runs)));
-                    }
-                }
-                let threshold = Utc::now().naive_utc() - chrono::Duration::seconds(60);
-                let batch = super::manager_failures::Batch::begin(tx, mysql, threshold).await?;
-                Ok(if batch.changed() {
-                    Completion::Commit(Phase::Managers(batch))
-                } else {
-                    Completion::Rollback(Phase::Managers(batch))
-                })
-            },
-            || anyhow::anyhow!("robot recovery transaction failed"),
-        )
-        .await?;
-        match phase {
-            Phase::Terminal(runs) => {
-                projection::repair_terminal(mysql, redis, issue_im_recipient, runs).await?;
-            }
-            Phase::Managers(batch) => return Ok(batch),
-        }
-    }
+    // Replica lag can defer a candidate until the next sweep. Repair locks
+    // and rechecks both the run and its latest owner on the primary.
+    let runs = mysql.fetch_all(projection::terminal_runs(), ()).await?;
+    projection::repair_terminal(mysql, redis, issue_im_recipient, runs).await?;
+
+    transaction_outcome::run(
+        mysql,
+        async |tx| {
+            let threshold = Utc::now().naive_utc() - chrono::Duration::seconds(60);
+            let batch = super::manager_failures::Batch::begin(tx, mysql, threshold).await?;
+            Ok(if batch.changed() {
+                Completion::Commit(batch)
+            } else {
+                Completion::Rollback(batch)
+            })
+        },
+        || anyhow::anyhow!("robot recovery transaction failed"),
+    )
+    .await
 }
 
 pub(super) async fn recover(
@@ -628,12 +612,13 @@ mod recovery_tests {
             .requests()
             .into_iter()
             .map(|q| q.sql)
-            .skip_while(|s| s != "BEGIN")
+            .skip_while(|s| s != "BEGIN" && !s.contains("automation_run_id"))
             // The pool can initialize a new physical connection after rollback.
             .filter(|s| !s.starts_with("SET sql_mode="))
             .collect();
         assert_eq!(commands.len(), 8, "{commands:?}");
-        assert!(commands[1].contains("automation_run_id"));
+        assert!(commands[0].contains("automation_run_id"));
+        assert_eq!(commands[1], "BEGIN");
         assert!(commands[2].contains("EXISTS (SELECT 1"));
         assert!(commands[3].contains("loop_items.id = 'issue'"));
         assert!(commands[4].ends_with("FOR UPDATE"));
