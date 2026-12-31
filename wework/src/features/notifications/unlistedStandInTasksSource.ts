@@ -9,6 +9,7 @@ export interface UnlistedTaskCandidate {
   address: RuntimeTaskReminderItem['address']
   signature: string
   directIdentity?: boolean
+  live?: boolean
 }
 
 export interface PendingIdentityKeys {
@@ -21,9 +22,15 @@ export function isStandInNotificationTask(task: RuntimeTaskReminderItem['task'])
   return origin?.initiatedBy === 'stand_in' || isPersonalStandInTask({ task })
 }
 
-interface Retry {
+// Share a small RPC budget across inventory seeding, live updates and retries.
+const MAX_CONCURRENT_READS = 8
+
+interface PendingRead {
   candidate: UnlistedTaskCandidate
   attempt: number
+}
+
+interface Retry extends PendingRead {
   dueAt: number
   timer: ReturnType<typeof setTimeout>
 }
@@ -48,6 +55,10 @@ export function createUnlistedStandInTasksSource(
   const attempted = new Map<string, UnlistedTaskCandidate>()
   const ordinary = new Set<string>()
   const listeners = new Set<() => void>()
+  let inventory = new RuntimeTaskSnapshotIndex<PendingRead>()
+  let updates = new RuntimeTaskSnapshotIndex<PendingRead>()
+  let inventoryDue = false
+  let active = 0
   const retries = new Set<Retry>()
   let suspended: Retry[] = []
   let generation = 0
@@ -74,7 +85,7 @@ export function createUnlistedStandInTasksSource(
       timer: setTimeout(
         () => {
           retries.delete(retry)
-          if (current(candidate, owner)) void read(candidate, attempt, owner)
+          if (current(candidate, owner)) enqueue(candidate, attempt)
         },
         Math.max(0, dueAt - Date.now())
       ),
@@ -125,6 +136,31 @@ export function createUnlistedStandInTasksSource(
       } else schedule(candidate, attempt + 1, Date.now() + 500 * (attempt + 1))
     }
   }
+  const drain = () => {
+    while (listeners.size && active < MAX_CONCURRENT_READS) {
+      // Give live changes the next slot, then alternate while both queues have work.
+      const takeUpdate = updates.size > 0 && (!inventoryDue || !inventory.size)
+      const next = (takeUpdate ? updates : inventory).values().next()
+      if (next.done) return
+      const { candidate, attempt } = next.value
+      if (takeUpdate) updates = updates.remove(candidate.key)
+      else inventory = inventory.remove(candidate.key)
+      inventoryDue = takeUpdate && inventory.size > 0
+      active++
+      void read(candidate, attempt, generation).finally(() => {
+        active--
+        drain()
+      })
+    }
+  }
+  const enqueue = (candidate: UnlistedTaskCandidate, attempt: number) => {
+    // Promote an inventory lookup on a live change, retaining one queued read per task.
+    if (candidate.live || updates.has(candidate.key)) {
+      inventory = inventory.remove(candidate.key)
+      updates = updates.set(candidate.key, { candidate, attempt })
+    } else inventory = inventory.set(candidate.key, { candidate, attempt })
+    drain()
+  }
   const discover = (candidates: Iterable<UnlistedTaskCandidate>) => {
     if (reader) {
       for (const candidate of candidates) {
@@ -135,7 +171,7 @@ export function createUnlistedStandInTasksSource(
           continue
         attempted.set(candidate.key, candidate)
         if (candidate.directIdentity && !loaded.has(candidate.key)) lookingUp.add(candidate.key)
-        void read(candidate, 0, generation)
+        enqueue(candidate, 0)
       }
     }
   }
@@ -143,6 +179,8 @@ export function createUnlistedStandInTasksSource(
     getSnapshot: () => snapshot,
     discover,
     remove(key: string) {
+      inventory = inventory.remove(key)
+      updates = updates.remove(key)
       attempted.delete(key)
       ordinary.delete(key)
       publish(loaded.remove(key), key)
@@ -155,6 +193,7 @@ export function createUnlistedStandInTasksSource(
       }
       suspended = []
       discover(pending)
+      drain()
       return () => {
         listeners.delete(listener)
         if (listeners.size) return
@@ -165,6 +204,9 @@ export function createUnlistedStandInTasksSource(
         queueMicrotask(() => {
           if (listeners.size) return
           generation++
+          inventory = new RuntimeTaskSnapshotIndex<PendingRead>()
+          updates = new RuntimeTaskSnapshotIndex<PendingRead>()
+          inventoryDue = false
           attempted.clear()
           lookingUp.clear()
           suspended = []
