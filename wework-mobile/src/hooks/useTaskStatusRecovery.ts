@@ -11,8 +11,9 @@ export function useTaskStatusRecovery(options: {
   watching: string | null
   lastActivity: React.RefObject<number>
   refreshGranted: (address: RuntimeTaskAddress) => Promise<unknown>
-  active: Set<string>
-  tasks: Map<string, IndexedConversation>
+  inventoryDeviceId?: string
+  runningKeys: ReadonlySet<string>
+  tasks: ReadonlyMap<string, IndexedConversation>
   lifecycle: RuntimeTaskLifecycleProjection
   api: RuntimeApi
   identity: string | null
@@ -25,7 +26,7 @@ export function useTaskStatusRecovery(options: {
   const { tasks, lifecycle, api, identity } = options
   const latest = useRef(options)
   latest.current = options
-  const { active } = options
+  const { runningKeys, inventoryDeviceId } = options
   const recovery = useMemo(() => {
     const waiting = new Set<string>()
     const reading = new Set<string>()
@@ -52,7 +53,7 @@ export function useTaskStatusRecovery(options: {
         if (visible) await latest.current.refreshGranted(selected)
         return
       }
-      const apply = lifecycle.observeStatus(key, token)
+      const apply = lifecycle.observeStatus(address, token)
       // Bound sessions must use their authorized transcript path, never the owner lookup.
       const task = granted
         ? await api.getTranscript(address, { limit: 1 })
@@ -65,8 +66,12 @@ export function useTaskStatusRecovery(options: {
         (!latest.current.tasks.has(key) && !(visible && selected === currentAddress.current))
       )
         return
-      const wasRunning = lifecycle.isRunning(key, latest.current.tasks.get(key)?.task)
-      if (task.running === wasRunning || !apply(task.running)) return
+      const wasRunning = lifecycle.isRunning(
+        key,
+        latest.current.tasks.get(key)?.task,
+        latest.current.currentAddress.current
+      )
+      if (!apply(task.running, wasRunning)) return
       applied()
       recordMobileDiagnostic('[MobileRuntime] Task status corrected', () => ({
         running: task.running,
@@ -106,7 +111,11 @@ export function useTaskStatusRecovery(options: {
             changed.delete(key) &&
             !controller.signal.aborted &&
             version === lifecycle.statusVersion(key) &&
-            lifecycle.isRunning(key, latest.current.tasks.get(key)?.task)
+            lifecycle.isRunning(
+              key,
+              latest.current.tasks.get(key)?.task,
+              latest.current.currentAddress.current
+            )
           ) {
             trailing.add(key)
             if (!repeated) waiting.add(key)
@@ -192,12 +201,8 @@ export function useTaskStatusRecovery(options: {
   }, [api, lifecycle, identity])
   useEffect(() => recovery.start(), [recovery])
   useEffect(
-    () =>
-      lifecycle.subscribeRunning((key, running) => {
-        if (running ?? tasks.get(key)?.task.running) active.add(key)
-        else active.delete(key)
-      }),
-    [active, lifecycle, tasks]
+    () => lifecycle.trackRunningKeys(runningKeys, tasks, inventoryDeviceId),
+    [lifecycle, inventoryDeviceId, runningKeys, tasks]
   )
   const reconcile = useMemo(
     () => (local?: boolean) => {
@@ -209,14 +214,14 @@ export function useTaskStatusRecovery(options: {
         (local === undefined || local === isPhoneLocalDeviceId(current.deviceId))
       )
         recovery.schedule(selected)
-      for (const key of active) {
+      for (const key of lifecycle.runningKeys(runningKeys, tasks, inventoryDeviceId)) {
         if (key === selected) continue
         const address = tasks.get(key)?.item.address
         if (address && (local === undefined || local === isPhoneLocalDeviceId(address.deviceId)))
           recovery.schedule(key)
       }
     },
-    [active, tasks, recovery]
+    [lifecycle, inventoryDeviceId, runningKeys, tasks, recovery]
   )
   useEffect(() => {
     let previous = AppState.currentState
@@ -246,7 +251,11 @@ export function useTaskStatusRecovery(options: {
         return
       }
       if (
-        lifecycle.isRunning(watching, latest.current.tasks.get(watching)?.task) &&
+        lifecycle.isRunning(
+          watching,
+          latest.current.tasks.get(watching)?.task,
+          latest.current.currentAddress.current
+        ) &&
         recovery.silent(watching, checkSilence)
       )
         return

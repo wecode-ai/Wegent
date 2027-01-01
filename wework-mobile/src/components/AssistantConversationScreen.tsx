@@ -63,8 +63,17 @@ export function AssistantConversationScreen(props: Props) {
     runtime.currentAddress?.deviceId === item.address.deviceId &&
     runtime.currentAddress.taskId === item.address.taskId
   useEffect(() => {
-    if (active && deviceAvailable && item && !activeTask) void runtime.openConversation(item)
-  }, [active, activeTask, deviceAvailable, item, runtime.openConversation])
+    if (!active || !deviceAvailable || !item) return
+    if (!activeTask) void runtime.openConversation(item)
+    else if (item.inventorySnapshot) runtime.refreshActiveWorkspace(item)
+  }, [
+    active,
+    activeTask,
+    deviceAvailable,
+    item,
+    runtime.openConversation,
+    runtime.refreshActiveWorkspace,
+  ])
 
   const send = async (message: string, options: ComposerSendOptions) => {
     if (!active || !deviceAvailable || starting.read().value || !assistant.deviceId) return false

@@ -258,6 +258,28 @@ describe('RuntimeApi file protocols', () => {
     expect(fetchMock.mock.calls[0]![0]).toContain('/devices/app-record-11/commands')
   })
 
+  it('requests filesystem navigation only for project browsing on the selected device', async () => {
+    const request = vi.fn().mockResolvedValueOnce({
+      homePath: '/home/dev',
+      path: '/Volumes',
+      rootPaths: ['/'],
+      parentPath: '/',
+      entries: [{ name: 'External', path: '/Volumes/External' }],
+      truncated: false,
+    })
+    const api = new RuntimeApi(config, undefined, undefined, { request, executeCommand: vi.fn() })
+    const listing = await api.browseProjectDirectories('desktop', '/Volumes', true)
+    expect(listing.rootPaths).toEqual(['/'])
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      'runtime.projects.browse_directories',
+      { deviceId: 'desktop', path: '/Volumes', scope: 'filesystem', showHidden: true },
+      'desktop'
+    )
+    request.mockRejectedValueOnce(new Error('remote_control_disabled'))
+    await expect(api.browseProjectDirectories('desktop')).rejects.toThrow('远程任务控制')
+    expect(request).toHaveBeenCalledTimes(2)
+  })
+
   it('reads an APP task worktree through the scoped Runtime protocol', async () => {
     const request = vi.fn().mockResolvedValue({
       success: true,

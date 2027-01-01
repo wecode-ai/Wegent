@@ -29,11 +29,16 @@ type Request<T> = (method: string, params: Record<string, unknown>, deviceId: st
 export function browseProjectDirectory(
   request: Request<RuntimeProjectDirectoryBrowseResponse>,
   deviceId: string,
-  path?: string
+  path?: string,
+  options?: { scope: 'filesystem'; showHidden: boolean }
 ) {
   return request(
     'runtime.projects.browse_directories',
-    { deviceId, ...(path ? { path } : {}) },
+    {
+      deviceId,
+      ...(path !== undefined && { path }),
+      ...(options && { scope: options.scope, showHidden: options.showHidden }),
+    },
     deviceId
   )
 }

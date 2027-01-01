@@ -454,7 +454,8 @@ where
 {
     use brz_mysql::MysqlTransaction as _;
 
-    let Some((user, key_id)) = resolve_api_key(mysql, api_key, update_last_used_at).await? else {
+    let key_hash = hex_sha256(api_key.as_bytes());
+    let Some((user, key_id)) = resolve_api_key(mysql, &key_hash, update_last_used_at).await? else {
         return Ok(None);
     };
     if !update_last_used_at {
@@ -462,21 +463,18 @@ where
     }
     let refreshed: Option<UserRow> = mysql
         .with_transaction(async |transaction| {
-            // Python reads api_key_record.name before user.user_name after commit.
-            let key: Option<ApiKeyEntityRow> = transaction
-                .fetch_optional(
-                    format!(
-                        "SELECT {API_KEY_COLUMNS} \nFROM api_keys \nWHERE api_keys.id = {key_id}"
-                    ),
-                    (),
-                )
-                .await?;
-            if key.is_none() {
-                return Ok(None);
-            }
-            transaction
-                .fetch_optional(reload_user_text_query(user.id), ())
-                .await
+            // A transaction pins this authorization check to the primary. The
+            // initial replica reads may predate a revocation or owner change.
+            let owner_id = user.id;
+            let sql = format!(
+                "SELECT {USER_LABELED_COLUMNS} FROM users \
+                 INNER JOIN api_keys ON api_keys.user_id = users.id \
+                 WHERE api_keys.id = {key_id} AND users.id = {owner_id} \
+                 AND api_keys.key_hash = '{key_hash}' AND api_keys.key_type = 'personal' \
+                 AND api_keys.is_active = true AND (api_keys.expires_at IS NULL \
+                 OR api_keys.expires_at >= UTC_TIMESTAMP(6))"
+            );
+            transaction.fetch_optional(sql, ()).await
         })
         .await?;
     Ok(refreshed.filter(|user| user.is_active != 0))
@@ -485,7 +483,7 @@ where
 /// Verify the active owner before optionally updating the key's last usage.
 async fn resolve_api_key<M>(
     mysql: &M,
-    api_key: &str,
+    key_hash: &str,
     update_last_used_at: bool,
 ) -> Result<Option<(UserRow, i32)>, brz_mysql::MysqlError>
 where
@@ -493,9 +491,8 @@ where
 {
     use brz_mysql::MysqlTransaction as _;
 
-    let key_hash = hex_sha256(api_key.as_bytes());
     let record: Option<ApiKeyEntityRow> = mysql
-        .fetch_optional(find_api_key_text_query(&key_hash), ())
+        .fetch_optional(find_api_key_text_query(key_hash), ())
         .await?;
     let Some(record) = unexpired_api_key(record) else {
         return Ok(None);
@@ -529,9 +526,11 @@ pub(crate) async fn verify_api_key_deferred<M>(
 where
     M: brz_mysql::Mysql,
 {
-    Ok(resolve_api_key(mysql, api_key, true)
-        .await?
-        .map(|(user, _)| user.id))
+    Ok(
+        resolve_api_key(mysql, &hex_sha256(api_key.as_bytes()), true)
+            .await?
+            .map(|(user, _)| user.id),
+    )
 }
 
 /// Complete a [`TransactionFlexibleUser`] on the handler's request
