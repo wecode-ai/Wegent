@@ -49,7 +49,7 @@ async function shareDevice(
   await apiData(owner.post(project + '/execution-environment/initialize', { ...data, version }))
 }
 
-async function bindMember(owner: ApiClient, project: string, id: string, device: ArtifactDevice) {
+async function bindMember(owner: ApiClient, project: string, id: string, deviceId: number) {
   const path = project + '/chat-agents'
   const agents = await apiData(owner.get<Array<{ id: string; version: number }>>(path))
   const member = agents.find(agent => agent.id === id)
@@ -57,7 +57,7 @@ async function bindMember(owner: ApiClient, project: string, id: string, device:
   await apiData(
     owner.patch(path + '/' + id, {
       version: member.version,
-      execution_policy: { mode: 'fixed', environment_id: String(device.recordId) },
+      execution_policy: { mode: 'fixed', environment_id: String(deviceId) },
       model_policy: { mode: 'user_select' },
     })
   )
@@ -107,7 +107,7 @@ export async function exerciseDispatchRecovery(
     await shareDevice(owner, member, workspace, project, second)
     const manager = await createProjectAgent(page, 'Logistics supervisor ' + suffix)
     const agent = await createProjectAgent(page, 'Warehouse inspector ' + suffix)
-    await bindMember(owner, project, agent.id, second)
+    await bindMember(owner, project, agent.id, primaryId)
     const group = await createCollaborationGroup(page, fixture.projectId, 'Logistics ' + suffix, {
       agents: [manager, agent],
       humanId: '',
@@ -158,7 +158,7 @@ export async function exerciseDispatchRecovery(
       await configureIssueDispatchModelScenario(request, task, [{ responseContent: proof }])
     )
     // Only the model is held. The receipt is absent from both initial prompts,
-    // so the gate opens only after the second device has actually delivered it.
+    // so the gate opens only after delivery from the inspector to the manager.
     cleanup.push(await configureHeldStreamResponse(request, proof, 'Reviewing the signed receipt.'))
     await page.goto(fixture.projectPath + '/issues/' + fixture.issueId)
     await page.getByTestId('cloud-todo-detail-assignee').click()
@@ -169,7 +169,7 @@ export async function exerciseDispatchRecovery(
         response.request().postDataJSON()?.runner_selection?.model
     )
     await page.getByTestId('cloud-todo-detail-assignee-option-group:' + group).click()
-    await confirmDispatchRunner(page, String(primaryId), model.modelName)
+    await confirmDispatchRunner(page, String(second.recordId), model.modelName)
     const initial = await assigned
     expect(initial.status(), await initial.text()).toBe(200)
     const selection = initial.request().postDataJSON().runner_selection
@@ -180,7 +180,7 @@ export async function exerciseDispatchRecovery(
     // Planning turns run on the child conversation. The parent stays claimed
     // after start acknowledgement until a decision or a confirmed stop.
     expect(leader).toMatchObject({
-      runtimeDeviceId: primaryRoute,
+      runtimeDeviceId: second.targetId,
       runtimeTaskId: 'codex-queue-' + leader!.id,
       status: 'claimed',
       observedState: 'accepted',
@@ -188,7 +188,7 @@ export async function exerciseDispatchRecovery(
     })
     expect(modelRequestText(await getScenarioModelBodies(request, title))).toContain(proof)
     const delivery = before.find(row => row.agentId === agent.id)
-    expect(delivery).toMatchObject({ runtimeDeviceId: second.targetId, status: 'completed' })
+    expect(delivery).toMatchObject({ runtimeDeviceId: primaryRoute, status: 'completed' })
     const checkpoint = await read()
     expect(checkpoint.coordination?.canResume).toBe(true)
     const resume = {
@@ -197,6 +197,17 @@ export async function exerciseDispatchRecovery(
       runner_selection: selection,
       resume_dispatch_id: checkpoint.coordination!.dispatchId,
     }
+    // Sharing the device does not grant remote task control. The manager is
+    // still working, so the Issue and its checkpoint must remain intact.
+    expect((await owner.patch(issue, resume)).status, 'Remote stop lacks local consent').toBe(423)
+    const blocked = await executions()
+    expect(blocked).toHaveLength(2)
+    expect(blocked.find(row => row.id === leader!.id)?.status).toBe('cancel_requested')
+    expect(await read()).toMatchObject({
+      version: checkpoint.version,
+      coordination: { canResume: true, dispatchId: resume.resume_dispatch_id },
+    })
+    await second.enableRemoteTaskAccess()
     const result = await owner.patch<Issue>(issue, resume)
     expect(result.status, 'Resume after the held manager confirms termination').toBe(200)
     expect((await executions()).find(row => row.id === leader!.id)?.status).toBe('cancelled')
@@ -222,8 +233,13 @@ export async function exerciseDispatchRecovery(
     const after = await executions()
     expect(after).toHaveLength(3)
     expect(after.filter(row => row.agentId === agent.id)).toMatchObject([
-      { id: delivery!.id, runtimeDeviceId: second.targetId, status: 'completed' },
+      { id: delivery!.id, runtimeDeviceId: primaryRoute, status: 'completed' },
     ])
+    expect(after.find(row => row.id !== leader!.id && row.id !== delivery!.id)).toMatchObject({
+      executorType: 'collaboration_group_dispatch',
+      runtimeDeviceId: second.targetId,
+      status: 'completed',
+    })
     const prompts = await getScenarioModelBodies(request, title)
     // Providers can discover deferred tools in separate requests.
     const resumed = prompts.findIndex(body =>
