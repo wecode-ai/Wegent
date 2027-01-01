@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import type { DriverResponse } from './computer-use-driver-protocol.js'
 import { tmpdir } from 'node:os'
@@ -5,12 +6,14 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
+  pathField: vi.fn(),
   create: vi.fn(),
   callTool: vi.fn(),
   listToolsJson: vi.fn(),
   shutdown: vi.fn(),
   destroy: vi.fn(),
 }))
+vi.mock('./computer-use-path-field.js', () => ({ changePathField: mocks.pathField }))
 vi.mock('@trycua/cua-driver', () => ({ CuaDriver: { create: mocks.create } }))
 
 const originalPlatform = process.platform
@@ -591,27 +594,31 @@ test('binds background path edits and Return to the current native Open panel on
     path = '/tmp/' + name + '/example.png'
     const args = await read()
     expect(await rpc('press_key', args)).toMatchObject({ ok: true })
-    expect(writes.at(-1)).toEqual({
-      ...target,
-      name: 'press_key',
-      key: 'return',
-      delivery_mode: 'background',
-      element_token: 's' + serial.toString(16).padStart(8, '0') + ':3',
-      ui_tree_revision: 48,
-    })
+    expect(mocks.pathField).toHaveBeenLastCalledWith(
+      target,
+      createHash('sha256').update(path).digest('hex'),
+      undefined,
+      expect.any(AbortSignal)
+    )
     expect(await rpc('press_key', args)).toMatchObject({ ok: false })
   }
   expect(prompts).toEqual(['unverified', 'unverified'])
   path = '/tmp/publish/previous.png'
   const edit = async () => ({ element_token: (await read()).element_token, value: '/tmp/photos' })
   expect(await rpc('set_value', await edit())).toMatchObject({ ok: true })
-  expect(writes.at(-1)).toEqual({
-    ...target,
-    name: 'set_value',
-    value: '/tmp/photos',
-    ui_tree_revision: 48,
-    element_token: 's' + serial.toString(16).padStart(8, '0') + ':3',
+  expect(mocks.pathField).toHaveBeenLastCalledWith(
+    target,
+    createHash('sha256').update(path).digest('hex'),
+    '/tmp/photos',
+    expect.any(AbortSignal)
+  )
+  path = '/tmp/ordinary'
+  mocks.pathField.mockRejectedValueOnce(new Error('Path field changed'))
+  expect(await rpc('set_value', await edit())).toMatchObject({
+    ok: false,
+    error: expect.stringContaining('Path field changed'),
   })
+  path = '/tmp/publish/previous.png'
   for (const extra of [
     { value: 'relative' },
     { value: '/tmp/photos\n' },
@@ -670,7 +677,8 @@ test('binds background path edits and Return to the current native Open panel on
       error: expect.stringContaining('file picker changed'),
     })
   }
-  expect(writes).toHaveLength(3)
+  expect(writes).toHaveLength(0)
+  expect(mocks.pathField).toHaveBeenCalledTimes(4)
 })
 
 test('refreshes only unambiguous native button clicks and stops the batch on a changed target', async () => {

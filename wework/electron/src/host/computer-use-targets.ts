@@ -217,23 +217,13 @@ export class ComputerUseTargets {
       if (sheet && matchesFolderShortcut(sheet, args, scope))
         return { args, pids: [target.pid], navigation: { target, path: sheet } }
     }
-    if (
-      name === 'set_value' &&
-      risk &&
-      controls?.path &&
-      matchesPathEdit(controls.path, args, scope)
-    )
+    if (name === 'set_value' && controls?.path && matchesPathEdit(controls.path, args, scope))
       return {
         args: { ...args, ...target },
         pids: [target.pid],
         navigation: { target, path: { ...controls.path, edit: args.value } },
       }
-    if (
-      name === 'press_key' &&
-      risk &&
-      controls?.path &&
-      matchesPathReturn(controls.path, args, scope)
-    )
+    if (name === 'press_key' && controls?.path && matchesPathReturn(controls.path, args, scope))
       return {
         args: { ...args, ...target },
         pids: [target.pid],
