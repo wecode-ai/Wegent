@@ -8,12 +8,12 @@
 use crate::config::AuthConfig;
 use crate::permissions::EntityResolvers;
 use crate::permissions::ResourceLookup;
-use brz_http_server::StatusCode;
 use brz_mysql::MysqlService;
 use brz_redis::RedisService;
 use serde_json::{Map, Value, json};
 pub(super) use wegent_execution_preparation::codex_catalog::catalog_model_id_from_spec;
 pub(super) use wegent_execution_preparation::codex_upstream::wework_model_config_options;
+use wegent_protocol::JsonFields;
 
 use crate::background_jobs::project::runtime_rpc;
 use crate::http_compat::FastApiError;
@@ -110,10 +110,7 @@ pub(super) async fn model_selection(
 
 /// The source's unavailable/ambiguous response for a named Wework model.
 fn unavailable() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "Model unavailable or ambiguous; use an id from GET /models",
-    )
+    FastApiError::unprocessable_entity("Model unavailable or ambiguous; use an id from GET /models")
 }
 
 /// Project one visible catalog entry into the runtime model selection.
@@ -359,13 +356,11 @@ pub(super) async fn base_cloud_model_config(
 ) -> Result<Value, FastApiError> {
     let namespace = selection
         .options
-        .get("weworkCloudModelNamespace")
-        .and_then(Value::as_str)
+        .get_str("weworkCloudModelNamespace")
         .unwrap_or("default");
     let owner = selection
         .options
-        .get("weworkCloudModelResourceUserId")
-        .and_then(Value::as_i64)
+        .get_i64("weworkCloudModelResourceUserId")
         .unwrap_or(0);
     let preferred = "openai-responses";
     let (config, spec, _) = crate::llm_proxy::resolve_model_config_with_spec(
@@ -387,7 +382,7 @@ pub(super) async fn base_cloud_model_config(
         crate::llm_proxy::model_config::resolve_llm_proxy_protocol(&selection.model_name, &config)
             .map_err(|error| {
                 tracing::error!(?error, "wework cloud model protocol is invalid");
-                FastApiError::detail(StatusCode::BAD_REQUEST, "Cloud model protocol is invalid")
+                FastApiError::bad_request("Cloud model protocol is invalid")
             })?;
     let upstream_api_format = match protocol {
         crate::llm_proxy::model_config::Protocol::OpenAiResponses => "openai-responses",
@@ -399,10 +394,7 @@ pub(super) async fn base_cloud_model_config(
     let base = Some(wegent_backend_config::public_base_url())
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| {
-            FastApiError::detail(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Cloud model gateway is not configured",
-            )
+            FastApiError::internal_server_error("Cloud model gateway is not configured")
         })?;
     let issued = chrono::Utc::now().timestamp();
     let claims = json!({"sub": user.user_name, "user_id": user.id, "exp": issued + 30 * 60});
@@ -454,9 +446,9 @@ pub(in crate::responses::create) fn merged_reasoning(
     model: &Value,
     options: &Map<String, Value>,
 ) -> Option<Value> {
-    let defaults = model.get("reasoning").and_then(Value::as_object);
+    let defaults = model.get_object("reasoning");
     let mut merged = defaults
-        .map(|d| d.get("reasoning").and_then(Value::as_object).unwrap_or(d))
+        .map(|d| d.get_object("reasoning").unwrap_or(d))
         .cloned()
         .unwrap_or_default();
     if let Some(selected) = reasoning_from_model_options(options) {
@@ -471,10 +463,7 @@ pub(crate) fn reasoning_from_model_options(
     options: &Map<String, Value>,
 ) -> Option<Map<String, Value>> {
     let reasoning = options.get("reasoning");
-    let mut summary = options
-        .get("summary")
-        .and_then(Value::as_str)
-        .map(str::to_string);
+    let mut summary = options.get_str("summary").map(str::to_string);
     let mut result = Map::new();
     let effort = match reasoning {
         Some(Value::Object(map)) => {
@@ -484,10 +473,7 @@ pub(crate) fn reasoning_from_model_options(
                 .and_then(Value::as_str)
                 .map(str::to_string);
             if summary.is_none() {
-                summary = map
-                    .get("summary")
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
+                summary = map.get_str("summary").map(str::to_string);
             }
             effort
         }

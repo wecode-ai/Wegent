@@ -57,17 +57,11 @@ fn safe_zip_parts(filename: &str) -> Result<Vec<&str>, FastApiError> {
 }
 
 fn unsafe_source_path() -> FastApiError {
-    FastApiError::detail(
-        brz_http_server::StatusCode::UNPROCESSABLE_ENTITY,
-        "Release artifact contains an unsafe source path",
-    )
+    FastApiError::unprocessable_entity("Release artifact contains an unsafe source path")
 }
 
 fn unprocessable(detail: impl Into<String>) -> FastApiError {
-    FastApiError::detail(
-        brz_http_server::StatusCode::UNPROCESSABLE_ENTITY,
-        detail.into(),
-    )
+    FastApiError::unprocessable_entity(detail.into())
 }
 
 /// `_plugin_root_parts`: the manifest-relative root shared by every file.

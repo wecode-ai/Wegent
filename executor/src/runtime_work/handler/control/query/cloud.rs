@@ -153,7 +153,7 @@ impl RuntimeWorkRpcHandler {
             .and_then(|id| id.strip_prefix("cloudconv_"))
             .and_then(|id| id.parse::<i64>().ok())
             .filter(|id| *id > 0)
-            .ok_or_else(|| AppIpcError::new("bad_request", "Invalid cloud conversation address"))?;
+            .ok_or_else(|| AppIpcError::bad_request("Invalid cloud conversation address"))?;
         // The same authorized detail request used by the frontend guards message reads.
         let task = self.cloud_task_detail(context, id).await?;
         if operation == "get_conversation" {
@@ -183,8 +183,7 @@ impl RuntimeWorkRpcHandler {
             .cloud_get(context, &format!("/tasks/{id}?client_origin=wework"))
             .await?;
         if task["client_origin"] != "wework" || task["is_group_chat"] == true {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "Cloud conversation is unavailable",
             ));
         }
@@ -356,7 +355,7 @@ impl CloudHistoryCursor {
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok())
             .filter(|cursor| cursor.task_id == task_id && cursor.offset <= i64::MAX as usize / 100)
-            .ok_or_else(|| AppIpcError::new("bad_request", "Invalid conversation history cursor"))
+            .ok_or_else(|| AppIpcError::bad_request("Invalid conversation history cursor"))
     }
 
     fn encode(self) -> String {

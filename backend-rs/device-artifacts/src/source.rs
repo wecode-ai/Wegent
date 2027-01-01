@@ -3,7 +3,6 @@
 
 use super::models::{ArtifactQuery, DeclareRequest, MAX_FILE_BYTES, Source, valid_workspace_root};
 use crate::DeviceArtifactState;
-use brz_http_server::StatusCode;
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 use wegent_http_compat::FastApiError;
@@ -210,8 +209,5 @@ fn upstream_unavailable(status: u16) -> FastApiError {
 }
 
 fn source_temporarily_unavailable() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "Artifact execution source is temporarily unavailable",
-    )
+    FastApiError::service_unavailable("Artifact execution source is temporarily unavailable")
 }

@@ -51,7 +51,7 @@ async fn pending_cloud_binding_is_finalized_without_replaying_an_accepted_task()
                 async { Json(json!({"id":"binding"})) }
             }),
         );
-    let (url, server) = crate::test_env::serve_http(router).await;
+    let (url, server) = crate::test_http::serve_http(router).await;
     let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
     handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
     handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
@@ -132,7 +132,7 @@ async fn automatic_intent_keeps_its_device_before_cloud_reservation_exists() {
         .route("/api/v1/loop-items/issue", get(move || { let issue = current_issue.clone(); async { Json(issue) } }))
         .route("/api/v1/loop-items/issue/assignments", get(|| async { Json(json!({"items":[{"id":"assignment","status":"active","created_at":"2099-01-01T00:00:00Z"}]})) }))
         .route("/api/v1/loop-items/issue/tasks", get(|| async { Json(json!([])) }));
-    let (url, server) = crate::test_env::serve_http(router).await;
+    let (url, server) = crate::test_http::serve_http(router).await;
     let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
     handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
     handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
@@ -195,7 +195,7 @@ async fn manual_wrong_device_rejection_cannot_be_recovered_as_accepted_work() {
             async { Json(json!([])) }
         }),
     );
-    let (url, server) = crate::test_env::serve_http(router).await;
+    let (url, server) = crate::test_http::serve_http(router).await;
     let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
     handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
     handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
@@ -356,7 +356,7 @@ async fn stand_in_dispatch_recovers_a_reservation_after_failure_and_restart() {
             }
         }))
         .route("/api/v1/loop-items/issue/tasks", get(|| async { Json(json!([{"human_assignment_id":"human","device_id":"mac","task_id":"stand-in-human-review"}])) }));
-    let (url, server) = crate::test_env::serve_http(router).await;
+    let (url, server) = crate::test_http::serve_http(router).await;
     let make_handler = || {
         let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
         handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
@@ -571,7 +571,7 @@ async fn manual_issue_startup_intent_survives_restart_without_assignment_or_inta
             count.fetch_add(1, Ordering::SeqCst);
             async { axum::http::StatusCode::SERVICE_UNAVAILABLE }
         }));
-    let (url, server) = crate::test_env::serve_http(router).await;
+    let (url, server) = crate::test_http::serve_http(router).await;
     let make_handler = || RuntimeWorkRpcHandler {
         store: RuntimeWorkStore::new(root.path().join("runtime.json")),
         task_store_path: Arc::new(root.path().join("tasks.sqlite")),

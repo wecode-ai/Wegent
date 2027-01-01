@@ -31,7 +31,7 @@ async fn tools_gateway(response: Value) -> ToolsGateway {
             }
         }),
     );
-    let (address, task) = crate::test_env::serve_socket(app).await;
+    let (address, task) = crate::test_http::serve_socket(app).await;
     ToolsGateway {
         api_base_url: format!("http://{address}"),
         response,

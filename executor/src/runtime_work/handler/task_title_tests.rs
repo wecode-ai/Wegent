@@ -75,7 +75,7 @@ async fn generated_cloud_title_after_concurrent_change(
             async move { (response.0, Json(response.1)) }
         }),
     );
-    let (backend_url, server) = crate::test_env::serve_http(router).await;
+    let (backend_url, server) = crate::test_http::serve_http(router).await;
     let root = tempfile::tempdir().unwrap();
     let handler = RuntimeWorkRpcHandler {
         store: RuntimeWorkStore::new(root.path().join("runtime-index.json")),

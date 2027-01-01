@@ -2,8 +2,8 @@
 //! Copy an administrator-selected READY attachment without re-parsing it.
 //! Each copy has its own commit, matching the source's partial-failure behavior.
 use super::{
-    ExternalAttachmentUploadRequest, FastApiError, StatusCode, StoreObjectRequest, UploadServices,
-    Value, build_type_data,
+    ExternalAttachmentUploadRequest, FastApiError, StoreObjectRequest, UploadServices, Value,
+    build_type_data,
     context_store::{self, SubtaskContextRow},
     encryption_enabled, generate_storage_key, refresh_context, statements, store, type_data_json,
 };
@@ -54,10 +54,7 @@ fn db(_: brz_mysql::MysqlError) -> FastApiError {
     FastApiError::unhandled()
 }
 fn unavailable() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::CONFLICT,
-        "Quick launch preset attachment is unavailable",
-    )
+    FastApiError::conflict("Quick launch preset attachment is unavailable")
 }
 fn refreshed(row: store::SubtaskContextRefreshRow) -> SubtaskContextRow {
     SubtaskContextRow {

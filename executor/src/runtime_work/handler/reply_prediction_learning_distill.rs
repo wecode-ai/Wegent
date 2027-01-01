@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 use wegent_local_task_store::store::reply_prediction_learning::{
     ReplyPredictionLearningStateToken, REPLY_PREDICTION_PROFILE_MAX_CHARS,
 };
+use wegent_protocol::JsonFields;
 
 /// At least 6 samples are required so balanced splitting always retains a >=2 holdout set.
 pub(super) const MANUAL_MIN_SAMPLES: usize = 6;
@@ -245,13 +246,11 @@ impl RuntimeWorkRpcHandler {
         };
 
         let model_name = model_obj
-            .get("modelName")
-            .and_then(Value::as_str)
+            .get_str("modelName")
             .map(str::trim)
             .unwrap_or_default();
         let execution_id = model_obj
-            .get("executionModelId")
-            .and_then(Value::as_str)
+            .get_str("executionModelId")
             .map(str::trim)
             .filter(|id| !id.is_empty())
             .unwrap_or(model_name);
@@ -262,9 +261,8 @@ impl RuntimeWorkRpcHandler {
             ));
         }
         let effective_type = model_obj
-            .get("executionModelType")
-            .and_then(Value::as_str)
-            .or_else(|| model_obj.get("modelType").and_then(Value::as_str));
+            .get_str("executionModelType")
+            .or_else(|| model_obj.get_str("modelType"));
         let options = model_obj.get("options").unwrap_or(&Value::Null);
 
         if let Some(cloud_type @ ("public" | "user" | "group")) = effective_type {
@@ -449,7 +447,7 @@ impl RuntimeWorkRpcHandler {
             .run_learning_store_blocking(|store| {
                 let (settings, profile) = store
                     .reply_prediction_learning_cache_snapshot()
-                    .map_err(|e| AppIpcError::new("storage_error", e.to_string()))?;
+                    .map_err(|e| AppIpcError::storage_error(e.to_string()))?;
                 if settings["enabled"].as_bool() != Some(true) {
                     return Ok(None);
                 }
@@ -457,7 +455,7 @@ impl RuntimeWorkRpcHandler {
                     ReplyPredictionLearningStateToken::from_snapshot(&settings, &profile);
                 let samples = store
                     .list_reply_prediction_samples(120)
-                    .map_err(|e| AppIpcError::new("storage_error", e.to_string()))?;
+                    .map_err(|e| AppIpcError::storage_error(e.to_string()))?;
                 Ok(Some((settings, profile, samples, state_token)))
             })
             .await?;

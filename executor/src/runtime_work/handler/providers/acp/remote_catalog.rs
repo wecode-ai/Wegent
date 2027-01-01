@@ -128,7 +128,7 @@ pub(super) fn legacy_model_page(
     cursor: Option<&str>,
 ) -> Result<ModelPage, AppIpcError> {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-    let invalid = || AppIpcError::new("bad_request", "Invalid ACP model cursor for this search");
+    let invalid = || AppIpcError::bad_request("Invalid ACP model cursor for this search");
     use sha2::{Digest, Sha256};
     let query = format!(
         "{:x}",

@@ -235,7 +235,7 @@ async fn update_project_inner(
         })
         .await
         .map_err(|error| update_project_error("transaction", error))?
-        .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Project not found"))
+        .ok_or_else(|| FastApiError::not_found("Project not found"))
 }
 
 fn response(
@@ -331,10 +331,7 @@ fn decode_stored_config(cell: Option<Json<NullableConfig>>) -> Option<StoredProj
 /// exception as `500 {"detail": "Failed to update project: <error>"}`.
 fn update_project_error(phase: &'static str, error: brz_mysql::MysqlError) -> FastApiError {
     tracing::error!(phase, %error, "update project dependency failure");
-    FastApiError::detail(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        format!("Failed to update project: {error}"),
-    )
+    FastApiError::internal_server_error(format!("Failed to update project: {error}"))
 }
 
 #[cfg(test)]

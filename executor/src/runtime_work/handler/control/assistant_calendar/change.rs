@@ -78,8 +78,7 @@ impl RuntimeWorkRpcHandler {
                 Self::edited_calendar_arrangement(existing, args)?
             }
             _ => {
-                return Err(AppIpcError::new(
-                    "not_found",
+                return Err(AppIpcError::not_found(
                     "Unknown assistant calendar operation",
                 ))
             }
@@ -94,14 +93,12 @@ impl RuntimeWorkRpcHandler {
                 .iter()
                 .any(|(key, _)| args.get(*key).is_some())
         {
-            return Err(AppIpcError::new(
-                "bad_request",
+            return Err(AppIpcError::bad_request(
                 "Review classification, language and automation require an approved project",
             ));
         }
         if args.get("review_project_id").is_some() && args.get("history_window_hours").is_none() {
-            return Err(AppIpcError::new(
-                "bad_request",
+            return Err(AppIpcError::bad_request(
                 "review_project_id requires an explicit personal review window",
             ));
         }
@@ -121,8 +118,7 @@ impl RuntimeWorkRpcHandler {
                         }
                     }
                     if PersonalReviewGrant::from_calendar(&review).is_none() {
-                        return Err(AppIpcError::new(
-                            "bad_request",
+                        return Err(AppIpcError::bad_request(
                             "Invalid review destination settings",
                         ));
                     }
@@ -144,8 +140,7 @@ impl RuntimeWorkRpcHandler {
                 }
                 Ok(json!({"historyTaskIds":selected}))
             }
-            _ => Err(AppIpcError::new(
-                "bad_request",
+            _ => Err(AppIpcError::bad_request(
                 "Select either exact personal conversations or a bounded personal review window",
             )),
         }
@@ -181,7 +176,7 @@ impl RuntimeWorkRpcHandler {
             entry
                 .timezone
                 .parse::<chrono_tz::Tz>()
-                .map_err(|_| AppIpcError::new("bad_request", "Invalid IANA timezone"))?;
+                .map_err(|_| AppIpcError::bad_request("Invalid IANA timezone"))?;
             wegent_automation::next_run_after_checked(
                 &entry.schedule,
                 &entry.timezone,
@@ -189,7 +184,7 @@ impl RuntimeWorkRpcHandler {
             )
             .map_err(automation_store_error)?
             .ok_or_else(|| {
-                AppIpcError::new("bad_request", "Choose a schedule with a future occurrence")
+                AppIpcError::bad_request("Choose a schedule with a future occurrence")
             })?;
         }
         let mut bindings = Vec::new();

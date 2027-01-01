@@ -4,7 +4,6 @@
 //! A cloud upgrade restarts all devices sharing the sandbox.
 use super::{DeviceKindRow, DevicesState, FastApiError, KINDS_DEVICE_QUERY, unhandled};
 use crate::{device_identity::device_connection_route_id, device_online_state::online_key};
-use brz_http_server::StatusCode;
 use brz_redis::Redis as _;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -16,8 +15,7 @@ pub trait CapacityProbe: Send + Sync {
 }
 
 fn busy() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::BAD_REQUEST,
+    FastApiError::bad_request(
         "Cloud device has running tasks. Use force_stop_tasks=true to proceed.",
     )
 }
@@ -32,10 +30,7 @@ fn active(result: Option<Value>) -> Result<bool, FastApiError> {
         .and_then(|v| v["active"].as_u64())
         .map(|n| n > 0)
         .ok_or_else(|| {
-            FastApiError::detail(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Could not check cloud device running tasks",
-            )
+            FastApiError::service_unavailable("Could not check cloud device running tasks")
         })
 }
 
@@ -107,6 +102,7 @@ pub(super) async fn guard(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
     use serde_json::json;
     #[test]
     fn cloud_restart_checks_heartbeat_and_validated_slots() {

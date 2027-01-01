@@ -8,6 +8,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock, Weak},
 };
+use wegent_protocol::JsonFields;
 
 mod connection_subscriptions;
 pub(crate) use connection_subscriptions::task_connection_subscriptions;
@@ -1315,10 +1316,7 @@ fn local_task_json_with_location(
         crate::runtime_work::lifecycle::project_native_execution(&mut link, state);
     }
     let supervisor_completion_pending = link.supervisor_completion_pending();
-    let queue_position = link
-        .runtime_handle
-        .get("queuePosition")
-        .and_then(Value::as_u64);
+    let queue_position = link.runtime_handle.get_u64("queuePosition");
     let permissions = super::stand_in_task_permissions::task_permissions(&link);
     let fields = runtime_handle_list_summary_fields(&link.runtime_handle, true, None);
     let mut runtime_handle = match std::mem::take(&mut link.runtime_handle) {
@@ -1591,10 +1589,7 @@ fn apply_runtime_handle_identity(
     // Expose the effective session permission without mutating the launch
     // profile used by a failed first-turn retry.
     if link.runtime == "claude_code"
-        && runtime_handle
-            .get("claudePermissionMode")
-            .and_then(Value::as_str)
-            == Some("plan")
+        && runtime_handle.get_str("claudePermissionMode") == Some("plan")
     {
         runtime_handle.insert(
             "runtimePermissionProfile".into(),
@@ -1863,8 +1858,7 @@ fn task_turn_status(thread: &Value, running: bool) -> Option<String> {
         return Some("inProgress".to_owned());
     }
     thread
-        .get("turns")
-        .and_then(Value::as_array)
+        .get_array("turns")
         .and_then(|turns| turns.last())
         .and_then(|turn| string_field(turn, "status"))
         .map(normalize_codex_turn_status)
@@ -1879,8 +1873,7 @@ fn codex_thread_has_in_progress_turn_after(
     local_completed_at: Option<i64>,
 ) -> bool {
     thread
-        .get("turns")
-        .and_then(Value::as_array)
+        .get_array("turns")
         .into_iter()
         .flatten()
         .filter(|turn| {
@@ -1898,8 +1891,7 @@ fn codex_thread_has_in_progress_turn_after(
 
 pub(super) fn codex_thread_in_progress_turn_id(thread: &Value) -> Option<String> {
     thread
-        .get("turns")
-        .and_then(Value::as_array)
+        .get_array("turns")
         .into_iter()
         .flatten()
         .rev()
@@ -1911,8 +1903,7 @@ pub(super) fn codex_thread_in_progress_turn_id(thread: &Value) -> Option<String>
 
 pub(super) fn codex_thread_terminal_task_status(thread: &Value) -> Option<&'static str> {
     let status = thread
-        .get("turns")
-        .and_then(Value::as_array)
+        .get_array("turns")
         .and_then(|turns| turns.last())
         .and_then(|turn| string_field(turn, "status"))?;
     match status.replace(['_', '-'], "").to_ascii_lowercase().as_str() {
@@ -1942,12 +1933,10 @@ pub(super) fn runtime_status_is_running(status: &str) -> bool {
 
 pub(super) fn codex_thread_status_type(thread: &Value) -> Option<String> {
     let status = thread.get("status")?;
-    status.as_str().map(str::to_owned).or_else(|| {
-        status
-            .get("type")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-    })
+    status
+        .as_str()
+        .map(str::to_owned)
+        .or_else(|| status.get_str("type").map(str::to_owned))
 }
 
 #[cfg(test)]

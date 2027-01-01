@@ -10,7 +10,6 @@ use super::{
     parse_project_id, role_for_priority,
 };
 use crate::{ProjectState, auth::RuntimeAccount, http_compat::FastApiError};
-use brz_http_server::StatusCode;
 use brz_mysql::{Mysql, MysqlTransaction};
 use serde_json::Value;
 use wegent_backend_persistence::transaction_outcome::{self, Completion};
@@ -33,12 +32,7 @@ fn decode(body: Value) -> Result<Input, FastApiError> {
                     .as_ref()
                     .is_none_or(|id| !id.trim().is_empty() && id.trim() == id)
         })
-        .ok_or_else(|| {
-            FastApiError::detail(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "Invalid project leader or version",
-            )
-        })
+        .ok_or_else(|| FastApiError::unprocessable_entity("Invalid project leader or version"))
 }
 
 #[brz_http_server::put("/api/v1/cloud-projects/:project_id/leader-agent", group = project_coordination)]
@@ -78,7 +72,7 @@ pub(super) async fn save<M: Mysql>(
             (id.as_str(),),
         ).await.map_err(internal_error)?;
         if locked != Some((input.version,)) {
-            return Err(FastApiError::detail(StatusCode::CONFLICT, "Project changed; refresh and try again"));
+            return Err(FastApiError::conflict("Project changed; refresh and try again"));
         }
         if let Some(agent) = &input.leader_agent_id {
             let active: Option<(String,)> = tx.fetch_optional(
@@ -88,7 +82,7 @@ pub(super) async fn save<M: Mysql>(
                 (agent.as_str(), id.as_str()),
             ).await.map_err(internal_error)?;
             if active.as_ref().map(|row| &row.0) != Some(agent) {
-                return Err(FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, "An active shared project Agent is required"));
+                return Err(FastApiError::unprocessable_entity("An active shared project Agent is required"));
             }
         }
         tx.execute("UPDATE loop_items SET metadata=IF(? IS NULL,

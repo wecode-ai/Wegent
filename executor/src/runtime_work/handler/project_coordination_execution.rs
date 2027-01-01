@@ -196,7 +196,7 @@ mod tests {
                 ),
             )
             .with_state(seen.clone());
-        let (backend, server) = crate::test_env::serve_http(router).await;
+        let (backend, server) = crate::test_http::serve_http(router).await;
         let mut request = ExecutionRequest {
             auth_token: Some("enabling-member-task-token".into()),
             ..Default::default()

@@ -467,19 +467,13 @@ fn desktop_login_no_longer_valid() -> FastApiError {
 /// `400 {"detail":"Invalid device public key"}` — a `x`/`y` that fails to
 /// decode or is not 32 bytes.
 fn invalid_device_public_key() -> FastApiError {
-    FastApiError::detail(
-        brz_http_server::StatusCode::BAD_REQUEST,
-        "Invalid device public key",
-    )
+    FastApiError::bad_request("Invalid device public key")
 }
 
 /// `400 {"detail":"Device public key must use EC P-256"}` — `kty`/`crv` are
 /// not `EC`/`P-256` (including a missing key).
 fn ec_p256_required() -> FastApiError {
-    FastApiError::detail(
-        brz_http_server::StatusCode::BAD_REQUEST,
-        "Device public key must use EC P-256",
-    )
+    FastApiError::bad_request("Device public key must use EC P-256")
 }
 
 #[cfg(test)]

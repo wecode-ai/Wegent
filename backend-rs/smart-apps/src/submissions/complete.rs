@@ -28,7 +28,7 @@ struct Submission {
 }
 
 fn bad(msg: &str) -> FastApiError {
-    FastApiError::detail(StatusCode::BAD_REQUEST, msg.to_owned())
+    FastApiError::bad_request(msg.to_owned())
 }
 
 fn parse(bytes: &[u8]) -> Result<(Value, Value), FastApiError> {

@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::time::Duration;
+use wegent_protocol::JsonFields;
 
 use serde_json::{json, Value};
 use tokio::sync::oneshot;
@@ -68,24 +69,20 @@ impl TurnRecovery {
         {
             return RecoveryAction::Forward;
         }
-        match message.get("method").and_then(Value::as_str) {
+        match message.get_str("method") {
             Some("turn/started") => self.recovery_exit = None,
             Some("thread/goal/updated") => {
                 self.goal_invalidated |= self.stopped_goal.is_some();
                 // Only a turn-owned stop can belong to this error. User mutations
                 // have no turn ID and must invalidate any pending restoration.
                 self.stopped_goal = params.get("goal").and_then(|goal| {
-                    matches!(
-                        goal.get("status").and_then(Value::as_str),
-                        Some("blocked" | "usageLimited")
-                    )
-                    .then(|| {
-                        params
-                            .get("turnId")
-                            .and_then(Value::as_str)
-                            .map(|turn_id| (turn_id.to_owned(), goal.clone()))
-                    })
-                    .flatten()
+                    matches!(goal.get_str("status"), Some("blocked" | "usageLimited"))
+                        .then(|| {
+                            params
+                                .get_str("turnId")
+                                .map(|turn_id| (turn_id.to_owned(), goal.clone()))
+                        })
+                        .flatten()
                 });
             }
             Some("thread/goal/cleared") => {
@@ -94,7 +91,7 @@ impl TurnRecovery {
             }
             _ => {}
         }
-        match message.get("method").and_then(Value::as_str) {
+        match message.get_str("method") {
             Some("error") if self.can_recover(params) => {
                 // A native error precedes turn/completed. Do not start another turn
                 // until Codex has settled the failed turn and saved its tool history.
@@ -117,7 +114,7 @@ impl TurnRecovery {
                     self.stopped_goal = None;
                     return RecoveryAction::Forward;
                 }
-                if turn.get("status").and_then(Value::as_str) != Some("failed") {
+                if turn.get_str("status") != Some("failed") {
                     self.pending_error = None;
                     self.retries = 0;
                     return RecoveryAction::Forward;
@@ -172,11 +169,7 @@ impl TurnRecovery {
                     &[
                         (
                             "thread_id",
-                            params
-                                .get("threadId")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default()
-                                .to_owned(),
+                            params.get_str("threadId").unwrap_or_default().to_owned(),
                         ),
                         ("retry", self.retries.to_string()),
                         ("max_retries", RETRY_DELAYS.len().to_string()),
@@ -187,8 +180,7 @@ impl TurnRecovery {
                     delay,
                     notification,
                     goal: self.stopped_goal.take().and_then(|(turn_id, goal)| {
-                        (turn.get("id").and_then(Value::as_str) == Some(turn_id.as_str()))
-                            .then_some(goal)
+                        (turn.get_str("id") == Some(turn_id.as_str())).then_some(goal)
                     }),
                 }
             }

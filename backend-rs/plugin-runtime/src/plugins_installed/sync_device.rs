@@ -183,10 +183,7 @@ async fn sync_device(
     device_id: &str,
 ) -> Result<Value, FastApiError> {
     if device_id.trim().is_empty() {
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::BAD_REQUEST,
-            "device_id is required",
-        ));
+        return Err(FastApiError::bad_request("device_id is required"));
     }
     let prepare_deadline = Instant::now() + WRITE_BUDGET;
     let pending_count =

@@ -330,9 +330,7 @@ impl RuntimeWorkRpcHandler {
                 link.snapshot_revision.as_deref(),
                 still_pending,
             )
-            .map_err(|_| {
-                AppIpcError::new("storage_error", "Could not settle the pending Codex stop")
-            })?
+            .map_err(|_| AppIpcError::storage_error("Could not settle the pending Codex stop"))?
             .map(Some)
             .ok_or_else(|| {
                 AppIpcError::new("segment_conflict", "Conversation changed during cleanup")

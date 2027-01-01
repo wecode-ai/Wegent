@@ -4,6 +4,7 @@
 
 use super::*;
 use ignore::WalkBuilder;
+use wegent_protocol::JsonFields;
 
 use crate::server::local_decision_proxy::DECISION_PROXY_PROTOCOL_VERSION;
 
@@ -159,7 +160,7 @@ impl RuntimeWorkRpcHandler {
         payload: Value,
     ) -> Result<Value, AppIpcError> {
         let request = harness_context::parse_registration_payload(payload)
-            .map_err(|error| AppIpcError::new("invalid_request", error))?;
+            .map_err(AppIpcError::invalid_request)?;
         let loopback = executor_loopback_base_url().ok_or_else(|| {
             AppIpcError::new(
                 "runtime_unavailable",
@@ -180,7 +181,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         let token = string_field(&payload, "token")
             .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| AppIpcError::new("invalid_request", "token is required"))?;
+            .ok_or_else(|| AppIpcError::invalid_request("token is required"))?;
         harness_context::unregister_harness_context(&token);
         Ok(json!({"unregistered": true}))
     }
@@ -247,14 +248,13 @@ impl RuntimeWorkRpcHandler {
         ] {
             if let Some(value) = payload.get(camel).or_else(|| payload.get(snake)) {
                 let limit = value.as_u64().filter(|limit| (MIN_MAX_CONCURRENT_TASKS as u64..=MAX_MAX_CONCURRENT_TASKS as u64).contains(limit))
-                    .ok_or_else(|| AppIpcError::new("bad_request", format!("{camel} must be between {MIN_MAX_CONCURRENT_TASKS} and {MAX_MAX_CONCURRENT_TASKS}")))?;
+                    .ok_or_else(|| AppIpcError::bad_request(format!("{camel} must be between {MIN_MAX_CONCURRENT_TASKS} and {MAX_MAX_CONCURRENT_TASKS}")))?;
                 *target = limit as usize;
                 changed = true;
             }
         }
         if !changed {
-            return Err(AppIpcError::new(
-                "bad_request",
+            return Err(AppIpcError::bad_request(
                 "At least one concurrency setting is required",
             ));
         }
@@ -266,7 +266,7 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) async fn search_workspace(&self, payload: Value) -> Result<Value, AppIpcError> {
         let root = string_field(&payload, "root")
-            .ok_or_else(|| AppIpcError::new("bad_request", "root is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("root is required"))?;
         let query = string_field(&payload, "query").unwrap_or_default();
         if query.trim().is_empty() {
             return Ok(json!({ "files": [] }));
@@ -315,8 +315,7 @@ impl RuntimeWorkRpcHandler {
             .await
             .map_err(|error| AppIpcError::new("workspace_search_failed", error))?;
         let mut files = response
-            .get("files")
-            .and_then(Value::as_array)
+            .get_array("files")
             .map(|items| {
                 items
                     .iter()
@@ -393,12 +392,11 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn preflight_worktree(&self, payload: Value) -> Result<Value, AppIpcError> {
         let source_path = string_field(&payload, "sourcePath")
             .or_else(|| string_field(&payload, "source_path"))
-            .ok_or_else(|| AppIpcError::new("bad_request", "sourcePath is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("sourcePath is required"))?;
         let git_ref = string_field(&payload, "ref")
             .or_else(|| string_field(&payload, "gitRef"))
             .or_else(|| string_field(&payload, "git_ref"));
-        let include_branches =
-            payload.get("includeBranches").and_then(Value::as_bool) == Some(true);
+        let include_branches = payload.get_bool("includeBranches") == Some(true);
         let worktrees = self.worktrees.clone();
         let (preflight, branches, current_branch) = tokio::task::spawn_blocking(move || {
             let source = Path::new(&source_path);
@@ -481,15 +479,12 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn prepare_worktree(&self, payload: Value) -> Result<Value, AppIpcError> {
         let source_path = string_field(&payload, "sourcePath")
             .or_else(|| string_field(&payload, "source_path"))
-            .ok_or_else(|| AppIpcError::new("bad_request", "sourcePath is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("sourcePath is required"))?;
         let worktree_id = string_field(&payload, "worktreeId")
             .or_else(|| string_field(&payload, "worktree_id"))
-            .ok_or_else(|| AppIpcError::new("bad_request", "worktreeId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("worktreeId is required"))?;
         let git_ref = string_field(&payload, "ref");
-        let permanent = payload
-            .get("permanent")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        let permanent = payload.get_bool("permanent").unwrap_or(false);
         let worktrees = self.worktrees.clone();
         let record = tokio::task::spawn_blocking(move || {
             worktrees.prepare(
@@ -649,7 +644,7 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) async fn delete_worktree(&self, payload: Value) -> Result<Value, AppIpcError> {
         let path = string_field(&payload, "path")
-            .ok_or_else(|| AppIpcError::new("bad_request", "path is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("path is required"))?;
         let preserve_snapshot = bool_field(&payload, "preserveSnapshot")
             .or_else(|| bool_field(&payload, "preserve_snapshot"))
             .unwrap_or(true);
@@ -677,8 +672,7 @@ impl RuntimeWorkRpcHandler {
                 return Err(AppIpcError::new(
                     "worktree_archive_failed",
                     result
-                        .get("error")
-                        .and_then(Value::as_str)
+                        .get_str("error")
                         .unwrap_or("Failed to archive linked task"),
                 ));
             }
@@ -711,8 +705,7 @@ impl RuntimeWorkRpcHandler {
             return Ok(json!({"success": true, "released": []}));
         }
         let task_ids = payload
-            .get("runtime_task_ids")
-            .and_then(Value::as_array)
+            .get_array("runtime_task_ids")
             .map(|values| {
                 values
                     .iter()
@@ -843,7 +836,7 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn restore_worktree(&self, payload: Value) -> Result<Value, AppIpcError> {
         let path = string_field(&payload, "path")
             .or_else(|| workspace_path(&payload))
-            .ok_or_else(|| AppIpcError::new("bad_request", "path is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("path is required"))?;
         let worktrees = self.worktrees.clone();
         let restore_path = PathBuf::from(path);
         let record = tokio::task::spawn_blocking(move || worktrees.restore(&restore_path))
@@ -884,18 +877,17 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         let scope = string_field(&payload, "scope")
             .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| AppIpcError::new("invalid_request", "scope is required"))?;
+            .ok_or_else(|| AppIpcError::invalid_request("scope is required"))?;
         let upstream = payload
             .get("upstream")
             .cloned()
-            .ok_or_else(|| AppIpcError::new("invalid_request", "upstream is required"))
+            .ok_or_else(|| AppIpcError::invalid_request("upstream is required"))
             .and_then(|value| {
                 serde_json::from_value::<local_model_proxy::LocalModelProxyUpstream>(value).map_err(
                     |error| {
-                        AppIpcError::new(
-                            "invalid_request",
-                            format!("Invalid harness proxy upstream: {error}"),
-                        )
+                        AppIpcError::invalid_request(format!(
+                            "Invalid harness proxy upstream: {error}"
+                        ))
                     },
                 )
             })?;
@@ -918,7 +910,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         let token = string_field(&payload, "token")
             .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| AppIpcError::new("invalid_request", "token is required"))?;
+            .ok_or_else(|| AppIpcError::invalid_request("token is required"))?;
         local_model_proxy::unregister_harness(&token);
         Ok(json!({"unregistered": true}))
     }
@@ -952,15 +944,14 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         for forbidden in DECISION_PROXY_REGISTER_FORBIDDEN_FIELDS {
             if payload.get(*forbidden).is_some() {
-                return Err(AppIpcError::new(
-                    "invalid_request",
-                    format!("{forbidden} must not be provided by the caller"),
-                ));
+                return Err(AppIpcError::invalid_request(format!(
+                    "{forbidden} must not be provided by the caller"
+                )));
             }
         }
         let scope = string_field(&payload, "scope")
             .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| AppIpcError::new("invalid_request", "scope is required"))?;
+            .ok_or_else(|| AppIpcError::invalid_request("scope is required"))?;
         let Some(loopback) = loopback else {
             return Err(AppIpcError::new(
                 "runtime_unavailable",
@@ -982,7 +973,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         let token = string_field(&payload, "token")
             .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| AppIpcError::new("invalid_request", "token is required"))?;
+            .ok_or_else(|| AppIpcError::invalid_request("token is required"))?;
         local_decision_proxy::unregister(&token);
         Ok(json!({"unregistered": true}))
     }
@@ -992,9 +983,8 @@ impl RuntimeWorkRpcHandler {
         payload: Value,
     ) -> Result<Value, AppIpcError> {
         let entries = payload
-            .get("models")
-            .and_then(Value::as_array)
-            .ok_or_else(|| AppIpcError::new("invalid_request", "models must be an array"))?;
+            .get_array("models")
+            .ok_or_else(|| AppIpcError::invalid_request("models must be an array"))?;
         let models = crate::server::codex_model_catalog::write_custom_models(entries)
             .map_err(|error| AppIpcError::new("invalid_model_catalog", error))?;
         let already_loaded = if payload["checkLoaded"] == true {
@@ -1085,8 +1075,7 @@ impl RuntimeWorkRpcHandler {
                     .await
                     .map_err(|error| AppIpcError::new("codex_restart_failed", error))?;
                 let available = response
-                    .get("data")
-                    .and_then(Value::as_array)
+                    .get_array("data")
                     .map(|models| {
                         let known_ids: HashSet<_> = models
                             .iter()
@@ -1123,10 +1112,7 @@ impl RuntimeWorkRpcHandler {
         payload: Value,
     ) -> Result<Value, AppIpcError> {
         let Some(enabled) = bool_field(&payload, "enabled") else {
-            return Err(AppIpcError::new(
-                "invalid_request",
-                "enabled must be a boolean",
-            ));
+            return Err(AppIpcError::invalid_request("enabled must be a boolean"));
         };
         set_codex_stream_debug_enabled(enabled);
         Ok(json!({ "enabled": codex_stream_debug_enabled() }))

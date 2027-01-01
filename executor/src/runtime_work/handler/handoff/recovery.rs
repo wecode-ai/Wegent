@@ -14,7 +14,7 @@ impl RuntimeWorkRpcHandler {
     // Acquire before publishing any token. The OS releases this lease even if
     // the owner crashes. Clones of one handler share it for their full lifetime.
     pub(super) fn new_handoff_launch_token(&self) -> Result<String, AppIpcError> {
-        let storage = |e: io::Error| AppIpcError::new("storage_error", e.to_string());
+        let storage = |e: io::Error| AppIpcError::storage_error(e.to_string());
         let mut owner = self
             .handoff_owner
             .lock()
@@ -81,7 +81,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         task: &str,
     ) -> Result<bool, AppIpcError> {
-        let storage = |error: io::Error| AppIpcError::new("storage_error", error.to_string());
+        let storage = |error: io::Error| AppIpcError::storage_error(error.to_string());
         let Some(attempt) = self
             .store
             .unfinished_handoff_for_task(task)

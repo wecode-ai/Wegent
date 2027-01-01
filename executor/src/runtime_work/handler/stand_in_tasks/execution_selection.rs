@@ -320,8 +320,7 @@ impl RuntimeWorkRpcHandler {
             "models" => json!({}),
             "projects" => json!({"codeProjects":{"query":args["query"]}}),
             _ => {
-                return Err(AppIpcError::new(
-                    "bad_request",
+                return Err(AppIpcError::bad_request(
                     "Unknown task execution option kind",
                 ));
             }
@@ -486,7 +485,7 @@ async fn stand_in_model_catalog_is_account_bound_at_each_delegation_level() {
                 }]}))
             }),
         );
-    let (backend, server) = crate::test_env::serve_http(router).await;
+    let (backend, server) = crate::test_http::serve_http(router).await;
     let root = tempfile::tempdir().unwrap();
     let mut handler = RuntimeWorkRpcHandler::new("worker-device", "/nonexistent");
     *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
@@ -713,7 +712,7 @@ async fn start_execution_options_server(
                 })
             }),
         );
-    let (address, server) = crate::test_env::serve_socket(router).await;
+    let (address, server) = crate::test_http::serve_socket(router).await;
     let connection = ConnectionConfig {
         backend_url: format!("http://{address}"),
         socket_url: format!("ws://{address}/socket.io/"),

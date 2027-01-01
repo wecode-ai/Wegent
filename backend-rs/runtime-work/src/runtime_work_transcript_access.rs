@@ -79,10 +79,7 @@ pub struct ResolvedTranscript {
 /// Keep full native history scoped to the account owning the resolved task.
 pub(crate) fn require_transcript_owner(caller: i64, owner: i64) -> Result<(), FastApiError> {
     if caller != owner {
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::NOT_FOUND,
-            "Project session binding not found",
-        ));
+        return Err(FastApiError::not_found("Project session binding not found"));
     }
     Ok(())
 }
@@ -173,14 +170,10 @@ async fn resolve_project_session<M: Mysql>(
             .await?;
     }
     if owners.is_empty() || owners.contains(&0) {
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::NOT_FOUND,
-            "Project session binding not found",
-        ));
+        return Err(FastApiError::not_found("Project session binding not found"));
     }
     if owners.len() != 1 {
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::CONFLICT,
+        return Err(FastApiError::conflict(
             "Project session has conflicting execution owners",
         ));
     }
@@ -189,8 +182,7 @@ async fn resolve_project_session<M: Mysql>(
         .map(ExecutionRow::conversation_task_id)
         .collect();
     if task_ids.len() > 1 {
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::CONFLICT,
+        return Err(FastApiError::conflict(
             "Project session has conflicting Runtime task identities",
         ));
     }
@@ -388,10 +380,7 @@ async fn member_session_owners<M: Mysql>(
             .await
             .map_err(mysql_failure)?;
         if item.is_none() {
-            return Err(FastApiError::detail(
-                brz_http_server::StatusCode::NOT_FOUND,
-                "Issue not found",
-            ));
+            return Err(FastApiError::not_found("Issue not found"));
         }
         if !same_owned_device(mysql, &dispatch, &activity, device_id).await? {
             continue;
@@ -563,8 +552,7 @@ async fn collaboration_member_assignment<M: Mysql>(
     )
     .await?
     else {
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::CONFLICT,
+        return Err(FastApiError::conflict(
             "The collaboration member assignment is unavailable",
         ));
     };
@@ -719,24 +707,15 @@ fn metadata_string(metadata: &Value, key: &str) -> Option<String> {
 }
 
 fn incomplete_member_identity() -> FastApiError {
-    FastApiError::detail(
-        brz_http_server::StatusCode::CONFLICT,
-        "The collaboration member session identity is incomplete",
-    )
+    FastApiError::conflict("The collaboration member session identity is incomplete")
 }
 
 fn no_execution_binding() -> FastApiError {
-    FastApiError::detail(
-        brz_http_server::StatusCode::CONFLICT,
-        "The collaboration activity has no execution binding",
-    )
+    FastApiError::conflict("The collaboration activity has no execution binding")
 }
 
 fn member_assignment_mismatch() -> FastApiError {
-    FastApiError::detail(
-        brz_http_server::StatusCode::CONFLICT,
-        "The collaboration member session does not match its assignment",
-    )
+    FastApiError::conflict("The collaboration member session does not match its assignment")
 }
 
 /// `candidate_task_ids = {local_task_id}`, plus the un-suffixed manager task id.

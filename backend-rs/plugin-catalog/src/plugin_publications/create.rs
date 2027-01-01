@@ -18,7 +18,6 @@ use crate::{
     plugin_release_publish::{uuid4, valid_slug, valid_version},
     transaction_outcome::{self, Completion},
 };
-use brz_http_server::StatusCode;
 use brz_mysql::{Json, MysqlTransaction};
 use chrono::{NaiveDateTime, Utc};
 use serde_json::{Value, json};
@@ -72,11 +71,11 @@ fn db_error(e: brz_mysql::MysqlError) -> FastApiError {
 }
 
 fn conflict(detail: &'static str) -> FastApiError {
-    FastApiError::detail(StatusCode::CONFLICT, detail)
+    FastApiError::conflict(detail)
 }
 
 fn invalid(detail: &'static str) -> FastApiError {
-    FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, detail)
+    FastApiError::unprocessable_entity(detail)
 }
 
 pub(super) fn event_id() -> String {
@@ -111,8 +110,7 @@ async fn lock_active(
         .await
         .map_err(db_error)?;
     if active.len() >= capacity {
-        return Err(FastApiError::detail(
-            StatusCode::TOO_MANY_REQUESTS,
+        return Err(FastApiError::too_many_requests(
             "Too many active plugin publication requests",
         ));
     }

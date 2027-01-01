@@ -16,6 +16,7 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
+use wegent_protocol::JsonFields;
 
 use flate2::read::GzDecoder;
 use serde_json::{json, Value};
@@ -74,16 +75,12 @@ pub async fn turn_file_changes(
         },
         Err(_) => return fail_result("invalid artifact metadata", started_at),
     };
-    if metadata.get("task_id").and_then(Value::as_str) != Some(task_id)
-        || metadata.get("subtask_id").and_then(Value::as_str) != Some(subtask_id)
+    if metadata.get_str("task_id") != Some(task_id)
+        || metadata.get_str("subtask_id") != Some(subtask_id)
     {
         return fail_result("artifact metadata id mismatch", started_at);
     }
-    let Some(metadata_workspace) = metadata
-        .get("workspace_path")
-        .and_then(Value::as_str)
-        .map(resolve_path)
-    else {
+    let Some(metadata_workspace) = metadata.get_str("workspace_path").map(resolve_path) else {
         return fail_result("invalid artifact workspace", started_at);
     };
     let Some(workspace_path) = workspace.map(resolve_path) else {
@@ -97,10 +94,7 @@ pub async fn turn_file_changes(
         Ok(patch) => patch,
         Err(message) => return fail_result(&message, started_at),
     };
-    let checksum = metadata
-        .get("checksum")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+    let checksum = metadata.get_str("checksum").unwrap_or_default();
     let digest = hex_sha256(&patch);
     if digest != checksum {
         return fail_result("artifact patch checksum mismatch", started_at);

@@ -28,7 +28,6 @@
 //! `uptime_seconds = null`, and `extra_info = null`. That is exactly the
 //! recorded source response for the same channel.
 
-use brz_http_server::StatusCode;
 use brz_mysql::Json;
 
 use crate::AdminState;
@@ -135,10 +134,9 @@ async fn channel_status(
         .map_err(database_error)?;
 
     let Some(row) = row else {
-        return Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            format!("IM channel with id {channel_id} not found"),
-        ));
+        return Err(FastApiError::not_found(format!(
+            "IM channel with id {channel_id} not found"
+        )));
     };
 
     Ok(status_response(&row))
@@ -185,6 +183,7 @@ fn database_error(error: brz_mysql::MysqlError) -> FastApiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
     use serde_json::json;
 
     fn row(spec: serde_json::Value) -> MessagerKindRow {

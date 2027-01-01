@@ -624,7 +624,7 @@ async fn prebound_cloud_template_reuses_the_catalog_and_surfaces_write_conflicts
             })
             .post(|| async { StatusCode::CONFLICT }),
         );
-    let (url, server) = crate::test_env::serve_http(app).await;
+    let (url, server) = crate::test_http::serve_http(app).await;
     let url = format!("{url}/api/v1");
     let project = Project::Backend(BackendToolContext {
         backend_url: &url,

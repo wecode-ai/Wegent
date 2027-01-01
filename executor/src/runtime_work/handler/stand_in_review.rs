@@ -68,10 +68,9 @@ fn review_binding_denied(
             ),
         ],
     );
-    AppIpcError::new(
-        "permission_denied",
-        format!("The review run binding is no longer valid: {reason}"),
-    )
+    AppIpcError::permission_denied(format!(
+        "The review run binding is no longer valid: {reason}"
+    ))
 }
 
 impl RuntimeWorkRpcHandler {
@@ -144,12 +143,12 @@ impl RuntimeWorkRpcHandler {
         let user = payload["userId"]
             .as_i64()
             .filter(|id| *id >= 0)
-            .ok_or_else(|| AppIpcError::new("bad_request", "userId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("userId is required"))?;
         let timezone = match payload.get("timezone") {
             None => "UTC",
-            Some(value) => value.as_str().ok_or_else(|| {
-                AppIpcError::new("bad_request", "timezone must be an IANA timezone")
-            })?,
+            Some(value) => value
+                .as_str()
+                .ok_or_else(|| AppIpcError::bad_request("timezone must be an IANA timezone"))?,
         };
         let template = weekly_review(
             user,
@@ -162,11 +161,11 @@ impl RuntimeWorkRpcHandler {
             timezone,
             payload["language"].as_str().unwrap_or("zh-CN"),
         )
-        .map_err(|error| AppIpcError::new("bad_request", error))?;
+        .map_err(AppIpcError::bad_request)?;
         let state = if method == "runtime.stand_in.onboarding.complete" {
             let selected = payload["weeklyReview"]
                 .as_bool()
-                .ok_or_else(|| AppIpcError::new("bad_request", "weeklyReview is required"))?;
+                .ok_or_else(|| AppIpcError::bad_request("weeklyReview is required"))?;
             let gate = self.task_send_gate(&format!("stand-in-processing:{user}"));
             let _guard = gate.lock().await;
             let mut initialized = None;

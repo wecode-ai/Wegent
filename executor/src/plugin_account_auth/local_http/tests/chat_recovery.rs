@@ -64,7 +64,7 @@ async fn native_refusal_routes_only_the_server_marker_to_the_executing_turn() {
     let home = tempfile::tempdir().unwrap();
     let path = home.path().join("capabilities/manifest-v2.json");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let (base, server) = crate::test_env::serve_http(Router::new().route(
+    let (base, server) = crate::test_http::serve_http(Router::new().route(
         "/",
         post(|Json(input): Json<Value>| async move {
             let mut refusal =

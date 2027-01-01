@@ -272,8 +272,7 @@ async fn list_runtime_work_targets(
                 }
             }
             Err(_) if mode == ListMode::Pending => {
-                return Err(FastApiError::detail(
-                    brz_http_server::StatusCode::BAD_GATEWAY,
+                return Err(FastApiError::bad_gateway(
                     "Failed to read pending runtime work",
                 ));
             }
@@ -285,8 +284,7 @@ async fn list_runtime_work_targets(
                     "runtime work device listing failed"
                 );
                 if mode == ListMode::Selected {
-                    return Err(FastApiError::detail(
-                        brz_http_server::StatusCode::BAD_GATEWAY,
+                    return Err(FastApiError::bad_gateway(
                         "Failed to read device runtime work",
                     ));
                 }

@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::{TaskViewsState, internal};
-use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, MysqlTransaction, MysqlTransactionService};
 use chrono::Utc;
 use serde_json::json;
 use wegent_http_compat::FastApiError;
 
 pub(super) fn bad_request(detail: &'static str) -> FastApiError {
-    FastApiError::detail(StatusCode::BAD_REQUEST, detail)
+    FastApiError::bad_request(detail)
 }
 
 #[derive(FromMysqlRow)]

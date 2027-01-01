@@ -13,10 +13,10 @@ fn db(error: brz_mysql::MysqlError) -> FastApiError {
     listing_error("runtime profile write", error)
 }
 fn invalid(message: impl Into<String>) -> FastApiError {
-    FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, message)
+    FastApiError::unprocessable_entity(message)
 }
 fn conflict(message: &str) -> FastApiError {
-    FastApiError::detail(StatusCode::CONFLICT, message)
+    FastApiError::conflict(message)
 }
 
 #[brz_http_server::post("/api/v1/runtime-profiles")]

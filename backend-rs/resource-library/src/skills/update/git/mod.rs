@@ -68,10 +68,7 @@ impl ArchiveSlots {
         batch: Option<SemaphorePermit<'a>>,
     ) -> Result<ArchiveAdmission<'a>, FastApiError> {
         let archive = self.archives.try_acquire().map_err(|_| {
-            FastApiError::detail(
-                brz_http_server::StatusCode::SERVICE_UNAVAILABLE,
-                "Repository download capacity exhausted",
-            )
+            FastApiError::service_unavailable("Repository download capacity exhausted")
         })?;
         Ok(ArchiveAdmission {
             _archive: archive,

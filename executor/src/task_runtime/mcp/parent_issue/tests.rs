@@ -291,7 +291,7 @@ async fn cloud_parent_reads_recheck_visibility_relationship_and_project() {
         Json(json!({"id": id, "loop_item_id": if id == "delivery" { "parent" } else { "sibling" }, "markdown": "Cloud handoff", "assets": [{"id": "asset"}]}))
     }))
     .with_state(state.clone());
-    let (url, server) = crate::test_env::serve_http(app).await;
+    let (url, server) = crate::test_http::serve_http(app).await;
     let directory = tempfile::tempdir().unwrap();
     let runtime =
         TaskRuntime::new(LocalTaskStore::open(directory.path().join("tasks.sqlite")).unwrap())

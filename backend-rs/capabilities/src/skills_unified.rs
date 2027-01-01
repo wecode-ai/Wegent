@@ -25,7 +25,6 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use wegent_directory::erp_provider::ErpProvider;
 
-use brz_http_server::StatusCode;
 use brz_json::RawJson;
 use brz_json::{JsonProjection, OpaqueJson};
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult};
@@ -891,7 +890,7 @@ async fn unified_skills(
 
 fn dependency_error(error: brz_mysql::MysqlError) -> FastApiError {
     tracing::error!(%error, "unified skills database dependency failure");
-    FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+    FastApiError::internal_server_error("Internal server error")
 }
 
 #[cfg(test)]

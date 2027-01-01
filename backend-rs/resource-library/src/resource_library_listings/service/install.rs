@@ -23,7 +23,6 @@ use crate::{
         skill_download::SkillDownloadRepository,
     },
 };
-use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Json, MysqlRow, MysqlTransaction};
 use chrono::NaiveDateTime;
 use serde::Serialize;
@@ -70,12 +69,7 @@ struct Binding {
 }
 
 fn namespace(body: &Value) -> Result<&str, FastApiError> {
-    let invalid = || {
-        FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Invalid installation request",
-        )
-    };
+    let invalid = || FastApiError::unprocessable_entity("Invalid installation request");
     let fields = body.as_object().ok_or_else(invalid)?;
     if fields
         .get("install_options")
@@ -204,14 +198,11 @@ async fn install_locked(
     let team = source.kinds_kind == "Team";
     let skill = source.kinds_kind == "Skill";
     if !skill && source.kinds_user_id == 0 {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
-            if team {
-                "System agents are globally available and cannot be installed"
-            } else {
-                "System capabilities are globally available and cannot be installed"
-            },
-        ));
+        return Err(FastApiError::conflict(if team {
+            "System agents are globally available and cannot be installed"
+        } else {
+            "System capabilities are globally available and cannot be installed"
+        }));
     }
     let capability = effective_capability(&Source::from(&source));
     let personal = target == "default";
@@ -221,14 +212,11 @@ async fn install_locked(
         capability.allow_group_install
     };
     if allowed.is_some_and(|v| v.is_falsy()) {
-        return Err(FastApiError::detail(
-            StatusCode::FORBIDDEN,
-            if personal {
-                "Personal install disabled"
-            } else {
-                "Group install disabled"
-            },
-        ));
+        return Err(FastApiError::forbidden(if personal {
+            "Personal install disabled"
+        } else {
+            "Group install disabled"
+        }));
     }
     grants::require_target_namespace_permission(&state.mysql, &erp, target, uid).await?;
     if team {

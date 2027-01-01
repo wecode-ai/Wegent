@@ -22,7 +22,7 @@ impl RuntimeWorkRpcHandler {
         match storage {
             "local" => Ok(self.device_id.clone()),
             "cloud" => self.cloud_device_id(),
-            _ => Err(AppIpcError::new("bad_request", "Invalid project storage")),
+            _ => Err(AppIpcError::bad_request("Invalid project storage")),
         }
     }
 
@@ -139,13 +139,12 @@ impl RuntimeWorkRpcHandler {
         &self,
         target: &Value,
     ) -> Result<Value, AppIpcError> {
-        let user = target["userId"].as_i64().ok_or_else(|| {
-            AppIpcError::new("permission_denied", "Missing project coordination member")
-        })?;
+        let user = target["userId"]
+            .as_i64()
+            .ok_or_else(|| AppIpcError::permission_denied("Missing project coordination member"))?;
         let storage = target["projectStore"].as_str().unwrap_or_default();
         if target["deviceId"] != self.project_router_device(storage)? {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "Project coordination belongs to another device",
             ));
         }
@@ -450,9 +449,9 @@ impl RuntimeWorkRpcHandler {
         method: &str,
         payload: &Value,
     ) -> Result<Value, AppIpcError> {
-        let id = payload["contextId"].as_str().ok_or_else(|| {
-            AppIpcError::new("bad_request", "Missing project coordination context")
-        })?;
+        let id = payload["contextId"]
+            .as_str()
+            .ok_or_else(|| AppIpcError::bad_request("Missing project coordination context"))?;
         let target = store.project_router_target(id).map_err(settings_error)?;
         let gate = self.task_send_gate_for_canonical_id(&tracking_context_id(&target));
         let _guard = gate.lock().await;

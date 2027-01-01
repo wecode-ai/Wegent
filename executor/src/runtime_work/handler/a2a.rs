@@ -116,10 +116,7 @@ enum Decision {
 }
 
 pub(super) fn denied() -> AppIpcError {
-    AppIpcError::new(
-        "permission_denied",
-        "A live authorized A2A route is required",
-    )
+    AppIpcError::permission_denied("A live authorized A2A route is required")
 }
 
 impl Turn {
@@ -208,7 +205,7 @@ impl Turn {
     }
 
     fn prompt(&self) -> Result<(Value, String), AppIpcError> {
-        let invalid = || AppIpcError::new("bad_request", "Invalid A2A turn");
+        let invalid = || AppIpcError::bad_request("Invalid A2A turn");
         if self.task_id.is_empty()
             || self.task_id.len() > 256
             || !self
@@ -327,7 +324,7 @@ impl RuntimeWorkRpcHandler {
             .try_acquire()
             .map_err(|_| AppIpcError::new("busy", "A2A inference capacity reached"))?;
         let turn: Turn = serde_json::from_value(payload)
-            .map_err(|_| AppIpcError::new("bad_request", "Invalid A2A turn"))?;
+            .map_err(|_| AppIpcError::bad_request("Invalid A2A turn"))?;
         let (prompt, instructions) = turn.prompt()?;
         let owner = self.resolve_or_initialize_runtime_owner().await?;
         let binding = self.recipient_binding(owner, &turn.recipient.kind, true)?;

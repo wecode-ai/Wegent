@@ -3,8 +3,7 @@ mod sidebar;
 use super::*;
 
 fn invalid() -> AppIpcError {
-    AppIpcError::new(
-        "bad_request",
+    AppIpcError::bad_request(
         "Invalid settings target or patch. Read get_workbench_settings for writable fields.",
     )
 }
@@ -43,8 +42,7 @@ impl RuntimeWorkRpcHandler {
             || (context.task_authority.is_some()
                 && self.trusted_control_account_scope(context).await?.is_none())
         {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "Desktop configuration requires a direct owner task",
             ));
         }

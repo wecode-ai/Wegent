@@ -60,10 +60,7 @@ pub(super) fn has_bound_role_grant(intent: &Value) -> bool {
 }
 
 pub(super) fn denied() -> AppIpcError {
-    AppIpcError::new(
-        "permission_denied",
-        "An owned personal assistant task is required",
-    )
+    AppIpcError::permission_denied("An owned personal assistant task is required")
 }
 
 fn issue_channel_denied() -> AppIpcError {
@@ -1212,10 +1209,7 @@ impl RuntimeWorkRpcHandler {
                     self.list_prepared_role_coordination(&actor, identity, caller_command)
                         .await
                 }
-                _ => Err(AppIpcError::new(
-                    "bad_request",
-                    "Invalid role task list scope",
-                )),
+                _ => Err(AppIpcError::bad_request("Invalid role task list scope")),
             };
         }
         if identity_conversation && !self.has_current_stand_in_owner_request(&actor) {
@@ -1535,8 +1529,7 @@ impl RuntimeWorkRpcHandler {
         }
         let repositories = normalized_role_repositories(args)?;
         if args.get("taskId").is_some() && repositories.is_some() {
-            return Err(AppIpcError::new(
-                "bad_request",
+            return Err(AppIpcError::bad_request(
                 "Cannot change workspace repositories when continuing an existing delegated task",
             ));
         }
@@ -1901,9 +1894,7 @@ impl RuntimeWorkRpcHandler {
                     .as_str()
                     .filter(|key| key.len() <= 1024)
                     .and_then(|key| serde_json::from_str(key).ok())
-                    .ok_or_else(|| {
-                        AppIpcError::new("bad_request", "Invalid role task history cursor")
-                    })
+                    .ok_or_else(|| AppIpcError::bad_request("Invalid role task history cursor"))
             })
             .transpose()?;
         if supports_issue_role_delegation(&actor.runtime_handle["origin"]) {
@@ -2267,17 +2258,13 @@ pub(super) fn normalized_role_repositories(args: &Value) -> Result<Option<Value>
         .as_array()
         .filter(|rows| !rows.is_empty() && rows.len() <= MAX_ROLE_TASKS)
         .ok_or_else(|| {
-            AppIpcError::new(
-                "bad_request",
-                "repositories must be a non-empty list of up to 16 entries",
-            )
+            AppIpcError::bad_request("repositories must be a non-empty list of up to 16 entries")
         })?;
     let mut normalized = Vec::with_capacity(rows.len());
     let mut seen = std::collections::HashSet::with_capacity(rows.len());
     for row in rows {
         let Some(object) = row.as_object() else {
-            return Err(AppIpcError::new(
-                "bad_request",
+            return Err(AppIpcError::bad_request(
                 "Each repositories entry must be an object",
             ));
         };
@@ -2285,8 +2272,7 @@ pub(super) fn normalized_role_repositories(args: &Value) -> Result<Option<Value>
             .keys()
             .any(|key| !matches!(key.as_str(), "path" | "branch"))
         {
-            return Err(AppIpcError::new(
-                "bad_request",
+            return Err(AppIpcError::bad_request(
                 "repositories entries only accept path and optional branch",
             ));
         }
@@ -2296,15 +2282,11 @@ pub(super) fn normalized_role_repositories(args: &Value) -> Result<Option<Value>
             .map(str::trim)
             .filter(|path| !path.is_empty())
             .ok_or_else(|| {
-                AppIpcError::new(
-                    "bad_request",
-                    "Each repositories entry requires a non-empty path",
-                )
+                AppIpcError::bad_request("Each repositories entry requires a non-empty path")
             })?;
         let key = crate::runtime_work::worktrees::association_path_key(path);
         if !seen.insert(key) {
-            return Err(AppIpcError::new(
-                "bad_request",
+            return Err(AppIpcError::bad_request(
                 "Duplicate repository directory in repositories selection",
             ));
         }
@@ -2315,10 +2297,7 @@ pub(super) fn normalized_role_repositories(args: &Value) -> Result<Option<Value>
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
                 .ok_or_else(|| {
-                    AppIpcError::new(
-                        "bad_request",
-                        "repositories branch must be a non-empty string",
-                    )
+                    AppIpcError::bad_request("repositories branch must be a non-empty string")
                 })?;
             entry["branch"] = json!(branch);
         }
@@ -2361,8 +2340,7 @@ pub(super) fn validate_remote_intent<'a>(
             .get("followupRequestId")
             .is_some_and(|value| !value.is_null())
     {
-        return Err(AppIpcError::new(
-            "bad_request",
+        return Err(AppIpcError::bad_request(
             "repositories cannot be changed when continuing an existing delegated task",
         ));
     }

@@ -17,6 +17,7 @@ use std::{
     path::PathBuf,
 };
 use tokio::{sync::mpsc, task::JoinSet};
+use wegent_protocol::JsonFields;
 #[path = "acp_turns/launch.rs"]
 mod launch;
 #[path = "../opencode/protected.rs"]
@@ -178,8 +179,7 @@ impl RuntimeWorkRpcHandler {
         let request = std::mem::take(&mut turn.request);
         let command = request
             .extra
-            .get("runtime_command_id")
-            .and_then(Value::as_str)
+            .get_str("runtime_command_id")
             .map(str::to_owned);
         Ok(PreparedShell::new(
             id.clone(),
@@ -200,10 +200,7 @@ impl RuntimeWorkRpcHandler {
                                     .extra
                                     .get(super::handoff::HANDOFF_SEGMENT_ID_EXTRA)
                                     .and_then(Value::as_str),
-                                request
-                                    .extra
-                                    .get("handoffLaunchToken")
-                                    .and_then(Value::as_str),
+                                request.extra.get_str("handoffLaunchToken"),
                             ) {
                                 handler.fail_handoff_launch(&id, seg_id, tok);
                             }
@@ -1176,8 +1173,7 @@ pub(super) fn validate_acp_execution_policy(
     let private_primary = direct_private_owner && private_primary_origin;
     let connection_event_wakeup = extra.get("standInAutomatic") != Some(&Value::Bool(true))
         && extra
-            .get("resource_event_keys")
-            .and_then(Value::as_array)
+            .get_array("resource_event_keys")
             .is_some_and(|keys| !keys.is_empty());
     let private_primary_event = connection_event_wakeup && private_primary_origin;
     let requires_restrictions = saved_policy_required
@@ -1219,8 +1215,7 @@ pub(super) fn unsupported_acp_policy() -> AppIpcError {
 fn is_plan_collaboration_mode(request: &ExecutionRequest) -> bool {
     request
         .extra
-        .get("collaborationMode")
-        .and_then(Value::as_str)
+        .get_str("collaborationMode")
         .is_some_and(|mode| mode == "plan")
 }
 

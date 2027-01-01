@@ -209,7 +209,7 @@ mod tests {
                     Json(catalog())
                 }),
             );
-        let (url, server) = crate::test_env::serve_http(app).await;
+        let (url, server) = crate::test_http::serve_http(app).await;
         let url = format!("{url}/api/v1");
         let context = BackendToolContext {
             backend_url: &url,

@@ -219,10 +219,10 @@ fn medium() -> String {
     "medium".into()
 }
 fn invalid(message: &str) -> FastApiError {
-    FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, message)
+    FastApiError::unprocessable_entity(message)
 }
 fn missing() -> FastApiError {
-    FastApiError::detail(StatusCode::NOT_FOUND, "Issue not found")
+    FastApiError::not_found("Issue not found")
 }
 fn internal(error: brz_mysql::MysqlError) -> FastApiError {
     if let Some(conflict) = crate::cloud_projects::issue_creation::issue_number_conflict(&error) {
@@ -731,10 +731,7 @@ async fn create_issue_record(
         Ok(notices) => notices,
         Err(Admission::Missing) => return Err(missing()),
         Err(Admission::Conflict) => {
-            return Err(FastApiError::detail(
-                StatusCode::CONFLICT,
-                "Issue request already exists",
-            ));
+            return Err(FastApiError::conflict("Issue request already exists"));
         }
         Err(_) => return Err(invalid("Invalid participant")),
     };
@@ -819,8 +816,7 @@ fn admitted(result: Admission) -> Result<(), FastApiError> {
     match result {
         Admission::Allowed => Ok(()),
         Admission::Missing => Err(missing()),
-        Admission::Conflict => Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        Admission::Conflict => Err(FastApiError::conflict(
             "Issue changed; reload before saving",
         )),
         Admission::OwnerRequired => Err(FastApiError::forbidden(

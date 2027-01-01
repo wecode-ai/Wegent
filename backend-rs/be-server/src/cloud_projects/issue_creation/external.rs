@@ -12,7 +12,6 @@ use std::{collections::HashSet, sync::Arc};
 use wegent_project_coordination::loop_item_pages::IssuePageCache;
 
 use brz_http::RequestHttp;
-use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Json, MysqlRow, MysqlTransaction, MysqlTransactionService as Tx};
 use serde_json::{Value, json};
 use wegent_identity::auth::UserRow;
@@ -65,8 +64,7 @@ impl Notices {
 
 fn status(input: &Input) -> Result<&str, FastApiError> {
     if input.start_at.is_some() || input.due_at.is_some() {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        return Err(FastApiError::conflict(
             "Scheduling is not supported by this Issue provider",
         ));
     }
@@ -230,10 +228,7 @@ pub(super) async fn prepare(
         .map_err(HttpError::internal)?;
     let project = ProjectRow::from_mysql_row(row).map_err(HttpError::internal)?;
     if !matches!(project.task_provider().as_str(), "github" | "gitlab") {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
-            "Project is not external",
-        ));
+        return Err(FastApiError::conflict("Project is not external"));
     }
     let role = role_for_priority(priority)
         .filter(|r| members::has_permission(r, "Developer"))
@@ -574,6 +569,7 @@ pub(super) async fn refresh(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
 
     #[test]
     fn provider_uses_one_parent_marker_and_server_owned_labels() {

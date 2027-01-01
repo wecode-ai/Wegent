@@ -3,6 +3,7 @@
 
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Instant;
+use wegent_protocol::JsonFields;
 
 use tokio::sync::Notify;
 
@@ -26,30 +27,25 @@ pub(super) struct PluginSyncRequest {
 impl PluginSyncRequest {
     pub(super) fn parse(payload: &Value) -> Result<Option<Self>, CapabilitySyncError> {
         let Some(protocol) = payload.get("plugin_sync") else {
-            if payload.get("scope").and_then(Value::as_str) == Some("plugin_delta")
+            if payload.get_str("scope") == Some("plugin_delta")
                 || payload.get("removed_plugins").is_some()
             {
                 return Err(invalid("Plugin deltas require the plugin sync protocol"));
             }
             return Ok(None);
         };
-        if protocol.get("version").and_then(Value::as_u64) != Some(2) {
+        if protocol.get_u64("version") != Some(2) {
             return Err(invalid("Unsupported plugin sync protocol version"));
         }
         let generation = protocol
-            .get("generation")
-            .and_then(Value::as_u64)
+            .get_u64("generation")
             .filter(|value| *value > 0)
             .ok_or_else(|| invalid("Plugin sync generation must be a positive integer"))?;
         let complete = protocol
-            .get("complete")
-            .and_then(Value::as_bool)
+            .get_bool("complete")
             .ok_or_else(|| invalid("Plugin sync complete must be a boolean"))?;
-        let scope = payload.get("scope").and_then(Value::as_str);
-        let mode = payload
-            .get("mode")
-            .and_then(Value::as_str)
-            .unwrap_or("merge");
+        let scope = payload.get_str("scope");
+        let mode = payload.get_str("mode").unwrap_or("merge");
         let plugins_only = scope == Some("plugins") || scope == Some("plugin_delta");
         let valid_scope = matches!(
             (complete, scope, mode),
@@ -68,17 +64,12 @@ impl PluginSyncRequest {
             }
         }
         for mcp in value_array(payload.get("mcps")) {
-            if !mcp
-                .get("name")
-                .and_then(Value::as_str)
-                .is_some_and(|name| !name.is_empty())
-            {
+            if !mcp.get_str("name").is_some_and(|name| !name.is_empty()) {
                 return Err(invalid("MCP name is required"));
             }
         }
         let plugins = payload
-            .get("plugins")
-            .and_then(Value::as_array)
+            .get_array("plugins")
             .ok_or_else(|| invalid("Plugin sync requires a plugins array"))?
             .iter()
             .map(PluginSyncSpec::from_value)
@@ -189,7 +180,7 @@ impl ConnectionBinding {
 
     fn bind_manifest(&self, manifest: &mut Value, account_scope: Value) -> bool {
         // The caller holds the active binding through the manifest commit.
-        if manifest.get("plugin_sync_binding").and_then(Value::as_str) == Some(&self.identity)
+        if manifest.get_str("plugin_sync_binding") == Some(&self.identity)
             && manifest["plugin_sync_account_scope"] == account_scope
         {
             return false;
@@ -339,9 +330,10 @@ impl<P: CapabilityPackageProvider> CapabilitySyncHandler<P> {
         if is_superseded(manifest, spec, generation, true) {
             return Ok(acknowledgement(spec, generation, "superseded", "remove"));
         }
-        if existing.as_ref().is_some_and(|plugin| {
-            plugin.get("installed_plugin_id").and_then(Value::as_i64) != spec.installed_plugin_id
-        }) {
+        if existing
+            .as_ref()
+            .is_some_and(|plugin| plugin.get_i64("installed_plugin_id") != spec.installed_plugin_id)
+        {
             // A different installation may still be materialized while this
             // removal overtakes its own install. Fence only the removed id.
             record_generation(manifest, spec, generation, true);
@@ -399,11 +391,8 @@ impl<P: CapabilityPackageProvider> CapabilitySyncHandler<P> {
 }
 
 fn is_reconcilable(key: &str, plugin: &Value) -> bool {
-    plugin.get("managed").and_then(Value::as_bool) == Some(true)
-        && plugin
-            .get("installed_plugin_id")
-            .and_then(Value::as_i64)
-            .is_some()
+    plugin.get_bool("managed") == Some(true)
+        && plugin.get_i64("installed_plugin_id").is_some()
         && RECONCILABLE_PLUGIN_MARKETPLACES.contains(
             &PluginSyncSpec::from_manifest_entry(key, plugin)
                 .marketplace
@@ -436,9 +425,8 @@ fn is_superseded(manifest: &Value, spec: &PluginSyncSpec, generation: u64, remov
     let recorded = state
         .and_then(|state| state.get("entries"))
         .and_then(|entries| entries.get(&spec.key));
-    let same_installation = |entry: &&Value| {
-        entry.get("installed_plugin_id").and_then(Value::as_i64) == spec.installed_plugin_id
-    };
+    let same_installation =
+        |entry: &&Value| entry.get_i64("installed_plugin_id") == spec.installed_plugin_id;
     let stored_generation = recorded
         .filter(|entry| !removing || same_installation(entry))
         .and_then(|entry| entry.get("generation"))

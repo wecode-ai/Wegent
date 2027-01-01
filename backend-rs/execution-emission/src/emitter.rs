@@ -10,6 +10,7 @@
 //! forwards the event to the Socket.IO emitter, which publishes to the
 //! `socketio` channel.
 use std::time::{Duration, Instant};
+use wegent_protocol::JsonFields;
 
 use brz_redis::{Redis, RedisResult};
 use serde_json::{Map, Value, json};
@@ -411,12 +412,8 @@ impl<R: Redis, L: crate::LocalEmit> StatusUpdatingEmitter<R, L> {
             "chunk" => self.buffer_content(
                 StreamContentType::Text,
                 &event.content,
-                event
-                    .data
-                    .get("block_id")
-                    .and_then(Value::as_str)
-                    .filter(|id| !id.is_empty()),
-                event.data.get("block_offset").and_then(Value::as_u64),
+                event.data.get_str("block_id").filter(|id| !id.is_empty()),
+                event.data.get_u64("block_offset"),
             ),
             "thinking" => {
                 self.buffer_content(StreamContentType::Thinking, &event.content, None, None);
@@ -439,9 +436,9 @@ impl<R: Redis, L: crate::LocalEmit> StatusUpdatingEmitter<R, L> {
     async fn collect_blocks(&mut self, event: &mut ExecutionEvent) -> RedisResult<()> {
         match event.event_type.as_str() {
             "tool_start" => {
-                let display_name = event.data.get("display_name").and_then(Value::as_str);
-                let tool_protocol = event.data.get("tool_protocol").and_then(Value::as_str);
-                let server_label = event.data.get("server_label").and_then(Value::as_str);
+                let display_name = event.data.get_str("display_name");
+                let tool_protocol = event.data.get_str("tool_protocol");
+                let server_label = event.data.get_str("server_label");
                 session::add_tool_block(
                     &self.redis,
                     self.subtask_id,
@@ -453,7 +450,7 @@ impl<R: Redis, L: crate::LocalEmit> StatusUpdatingEmitter<R, L> {
                     server_label,
                 )
                 .await?;
-                if event.data.get("argument_status").and_then(Value::as_str) == Some("streaming") {
+                if event.data.get_str("argument_status") == Some("streaming") {
                     session::update_tool_block_status(
                         &self.redis,
                         self.subtask_id,
@@ -502,12 +499,9 @@ impl<R: Redis, L: crate::LocalEmit> StatusUpdatingEmitter<R, L> {
             }
             "tool_result" => {
                 if let Some(tool_use_id) = event.tool_use_id.as_deref() {
-                    let failed = matches!(
-                        event.data.get("status").and_then(Value::as_str),
-                        Some("failed" | "error")
-                    );
-                    let tool_protocol = event.data.get("tool_protocol").and_then(Value::as_str);
-                    let server_label = event.data.get("server_label").and_then(Value::as_str);
+                    let failed = matches!(event.data.get_str("status"), Some("failed" | "error"));
+                    let tool_protocol = event.data.get_str("tool_protocol");
+                    let server_label = event.data.get_str("server_label");
                     session::update_tool_block_status(
                         &self.redis,
                         self.subtask_id,
@@ -531,8 +525,8 @@ impl<R: Redis, L: crate::LocalEmit> StatusUpdatingEmitter<R, L> {
                 }
             }
             "block_updated" => {
-                let block_id = event.data.get("block_id").and_then(Value::as_str);
-                let updates = event.data.get("updates").and_then(Value::as_object);
+                let block_id = event.data.get_str("block_id");
+                let updates = event.data.get_object("updates");
                 if let (Some(block_id), Some(updates)) = (block_id, updates) {
                     let existing =
                         session::get_block(&self.redis, self.subtask_id, block_id).await?;
@@ -576,11 +570,7 @@ impl<R: Redis, L: crate::LocalEmit> StatusUpdatingEmitter<R, L> {
     async fn forward_to_socketio(&self, event: &ExecutionEvent) -> RedisResult<()> {
         match event.event_type.as_str() {
             "start" => {
-                let shell_type = event
-                    .data
-                    .get("shell_type")
-                    .and_then(Value::as_str)
-                    .unwrap_or("Chat");
+                let shell_type = event.data.get_str("shell_type").unwrap_or("Chat");
                 let bot_name = event.data.get("bot_name").cloned().unwrap_or(Value::Null);
                 publish_chat_start(
                     &self.local,
@@ -604,7 +594,7 @@ impl<R: Redis, L: crate::LocalEmit> StatusUpdatingEmitter<R, L> {
                     event.content.clone(),
                     event.offset,
                     event.message_id,
-                    event.data.get("block_id").and_then(Value::as_str),
+                    event.data.get_str("block_id"),
                     event.data.get("block_offset").cloned(),
                     event.result.clone(),
                 );

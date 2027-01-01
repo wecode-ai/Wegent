@@ -10,14 +10,13 @@ impl RuntimeWorkRpcHandler {
         if self.backend_connection_snapshot()?.is_some() {
             self.verify_local_stand_in_owner(owner)?;
         } else if owner != 0 {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "An authenticated account is required",
             ));
         }
         let project = super::stand_in_tasks::required(&payload, "projectId")?;
         let mapping = serde_json::from_value(payload["memberAgentIds"].clone())
-            .map_err(|_| AppIpcError::new("bad_request", "Invalid project Agent mapping"))?;
+            .map_err(|_| AppIpcError::bad_request("Invalid project Agent mapping"))?;
         let store = LocalTaskStore::open(self.task_store_path.as_ref())
             .map_err(super::stand_in::settings_error)?;
         store
@@ -41,8 +40,7 @@ impl RuntimeWorkRpcHandler {
         if self.backend_connection_snapshot()?.is_some() {
             self.verify_runtime_user(&payload).await?;
         } else if actor != 0 {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "An authenticated account is required",
             ));
         }
@@ -67,13 +65,13 @@ impl RuntimeWorkRpcHandler {
         let user = payload["userId"]
             .as_i64()
             .filter(|id| *id >= 0)
-            .ok_or_else(|| AppIpcError::new("bad_request", "userId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("userId is required"))?;
         let project = super::stand_in_tasks::required(&payload, "projectId")?;
         let group = super::stand_in_tasks::required(&payload, "groupId")?;
         let storage = super::stand_in_tasks::required(&payload, "projectStore")?;
         super::project_coordinator::validate_project_coordinator_target(project, group)?;
         if !matches!(storage, "local" | "cloud") {
-            return Err(AppIpcError::new("bad_request", "Invalid project storage"));
+            return Err(AppIpcError::bad_request("Invalid project storage"));
         }
         if storage == "cloud" || self.backend_connection_snapshot()?.is_some() {
             self.verify_runtime_user(&json!({"userId":user})).await?;
@@ -212,7 +210,7 @@ mod tests {
                     async move { Json(json!({"binding":body,"canEnable":true})) }
                 }),
             );
-        let (url, server) = crate::test_env::serve_http(app).await;
+        let (url, server) = crate::test_http::serve_http(app).await;
         let mut handler = RuntimeWorkRpcHandler::new("addressed-device", "unused");
         handler.backend_connection = Arc::new(Mutex::new(Some(ConnectionConfig {
             backend_url: url,

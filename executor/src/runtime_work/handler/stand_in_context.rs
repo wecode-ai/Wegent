@@ -24,10 +24,7 @@ struct SearchCursor {
 }
 
 fn invalid() -> AppIpcError {
-    AppIpcError::new(
-        "bad_request",
-        "Invalid context search query or cursor; restart the search",
-    )
+    AppIpcError::bad_request("Invalid context search query or cursor; restart the search")
 }
 
 fn binding(identity: &StandInMcpIdentity, query: &str) -> String {
@@ -188,7 +185,7 @@ impl RuntimeWorkRpcHandler {
                 return Err(invalid());
             }
             Box::new(readable(task).ok_or_else(|| {
-                AppIpcError::new("permission_denied", "Context source is no longer readable")
+                AppIpcError::permission_denied("Context source is no longer readable")
             })?)
         } else {
             let anchor = if cursor.after_task.is_empty() {
@@ -245,8 +242,7 @@ impl RuntimeWorkRpcHandler {
         if !self.context_search_visible(&original, identity, &scope, &store)
             || !self.context_search_visible(&current, identity, &scope, &store)
         {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "Context source authorization changed during read",
             ));
         }

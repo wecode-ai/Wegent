@@ -134,7 +134,7 @@ impl RuntimeWorkRpcHandler {
                     Some(issue_id),
                     None,
                     serde_json::from_value(binding.clone())
-                        .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?,
+                        .map_err(|error| AppIpcError::bad_request(error.to_string()))?,
                     Some(&dispatch),
                 )
                 .map_err(settings_error)?;
@@ -477,7 +477,7 @@ mod tests {
                 "/api/v1/loop-items/issue/assignments/event/receipt",
                 post(|| async { Json(json!({"acknowledged":true})) }),
             );
-        let (url, server) = crate::test_env::serve_http(router).await;
+        let (url, server) = crate::test_http::serve_http(router).await;
         let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
         handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
         handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
@@ -594,7 +594,7 @@ mod tests {
                 async { axum::http::StatusCode::OK }
             }),
         );
-        let (url, server) = crate::test_env::serve_http(router).await;
+        let (url, server) = crate::test_http::serve_http(router).await;
         *connection.lock().unwrap() = Some(ConnectionConfig {
             backend_url: url.clone(),
             auth_token: "test".into(),
@@ -623,7 +623,7 @@ mod tests {
                 Json(json!({"id":7}))
             }),
         );
-        let (url, server) = crate::test_env::serve_http(router).await;
+        let (url, server) = crate::test_http::serve_http(router).await;
         let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
         handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
         handler.store = RuntimeWorkStore::new(root.path().join("runtime-index.json"));
@@ -693,7 +693,7 @@ mod tests {
                 async move { axum::http::StatusCode::from_u16(code).unwrap() }
             }),
         );
-        let (url, server) = crate::test_env::serve_http(router).await;
+        let (url, server) = crate::test_http::serve_http(router).await;
         let make_handler = |user| {
             let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
             handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));

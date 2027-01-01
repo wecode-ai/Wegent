@@ -78,17 +78,17 @@ impl RuntimeWorkRpcHandler {
             Some(Value::String(path)) if !path.is_empty() && path.trim() == path => {
                 Some(path.clone())
             }
-            _ => return Err(AppIpcError::new("bad_request", "Invalid directory path")),
+            _ => return Err(AppIpcError::bad_request("Invalid directory path")),
         };
         let scope = match payload.get("scope") {
             None => DirectoryScope::Home,
             Some(Value::String(value)) if value == "filesystem" => DirectoryScope::Filesystem,
-            _ => return Err(AppIpcError::new("bad_request", "Invalid directory scope")),
+            _ => return Err(AppIpcError::bad_request("Invalid directory scope")),
         };
         let show_hidden = match payload.get("showHidden") {
             None => false,
             Some(Value::Bool(value)) => *value,
-            _ => return Err(AppIpcError::new("bad_request", "Invalid showHidden flag")),
+            _ => return Err(AppIpcError::bad_request("Invalid showHidden flag")),
         };
         tokio::task::spawn_blocking(move || {
             let home = crate::local::command::configured_home_dir();
@@ -108,12 +108,12 @@ impl RuntimeWorkRpcHandler {
             Ok(response)
         })
         .await
-        .map_err(|error| AppIpcError::new("internal_error", error.to_string()))?
+        .map_err(|error| AppIpcError::internal_error(error.to_string()))?
     }
 
     pub(super) async fn read_workspace(&self, payload: Value) -> Result<Value, AppIpcError> {
         let command_key = string_field(&payload, "commandKey")
-            .ok_or_else(|| AppIpcError::new("bad_request", "commandKey is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("commandKey is required"))?;
         if command_key == TASK_ATTACHMENT_READ_COMMAND {
             return self.read_task_attachment_chunk(&payload).await;
         }
@@ -121,10 +121,7 @@ impl RuntimeWorkRpcHandler {
         let path = required_path(&payload, "path")?;
         let task_id = string_field(&payload, "taskId");
         if payload.get("taskId").is_some() && task_id.is_none() {
-            return Err(AppIpcError::new(
-                "bad_request",
-                "taskId must be a nonempty string",
-            ));
+            return Err(AppIpcError::bad_request("taskId must be a nonempty string"));
         }
         let args = match payload.get("args") {
             None => vec![],
@@ -132,8 +129,8 @@ impl RuntimeWorkRpcHandler {
                 .iter()
                 .map(|item| item.as_str().map(str::to_owned))
                 .collect::<Option<Vec<_>>>()
-                .ok_or_else(|| AppIpcError::new("bad_request", "args must contain strings"))?,
-            _ => return Err(AppIpcError::new("bad_request", "args must be an array")),
+                .ok_or_else(|| AppIpcError::bad_request("args must contain strings"))?,
+            _ => return Err(AppIpcError::bad_request("args must be an array")),
         };
         if !self.workspace_read_is_allowed(&root, &path, task_id.as_deref(), &command_key, &args) {
             return Err(AppIpcError::new(
@@ -149,7 +146,7 @@ impl RuntimeWorkRpcHandler {
                 return serde_json::to_value(CommandResult::ok(
                     if within { "true" } else { "false" }.to_owned(),
                 ))
-                .map_err(|error| AppIpcError::new("internal_error", error.to_string()));
+                .map_err(|error| AppIpcError::internal_error(error.to_string()));
             }
             if !within {
                 return serde_json::to_value(CommandResult::error(
@@ -157,7 +154,7 @@ impl RuntimeWorkRpcHandler {
                     0.0,
                     false,
                 ))
-                .map_err(|error| AppIpcError::new("internal_error", error.to_string()));
+                .map_err(|error| AppIpcError::internal_error(error.to_string()));
             }
         }
         let result = match command_key.as_str() {
@@ -195,7 +192,7 @@ impl RuntimeWorkRpcHandler {
             "turn_file_changes_review" => {
                 let artifact_id = args
                     .first()
-                    .ok_or_else(|| AppIpcError::new("bad_request", "artifact id is required"))?;
+                    .ok_or_else(|| AppIpcError::bad_request("artifact id is required"))?;
                 turn_file_changes(
                     "review",
                     artifact_id,
@@ -210,31 +207,26 @@ impl RuntimeWorkRpcHandler {
                     .search_workspace_at_root(Path::new(&path), &payload)
                     .await;
             }
-            _ => {
-                return Err(AppIpcError::new(
-                    "bad_request",
-                    "Unsupported workspace read",
-                ))
-            }
+            _ => return Err(AppIpcError::bad_request("Unsupported workspace read")),
         };
-        serde_json::to_value(result)
-            .map_err(|error| AppIpcError::new("internal_error", error.to_string()))
+        serde_json::to_value(result).map_err(|error| AppIpcError::internal_error(error.to_string()))
     }
 
     async fn read_task_attachment_chunk(&self, payload: &Value) -> Result<Value, AppIpcError> {
         let task_id = string_field(payload, "taskId")
-            .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("taskId is required"))?;
         let attachment_id = match payload.get("attachmentId") {
             None | Some(Value::Null) => None,
-            Some(value) => Some(value.as_i64().ok_or_else(|| {
-                AppIpcError::new("bad_request", "attachmentId must be an integer")
-            })?),
+            Some(value) => Some(
+                value
+                    .as_i64()
+                    .ok_or_else(|| AppIpcError::bad_request("attachmentId must be an integer"))?,
+            ),
         };
         let path_hint =
             string_field(payload, "attachmentPath").or_else(|| string_field(payload, "path"));
         if attachment_id.is_none() && path_hint.is_none() {
-            return Err(AppIpcError::new(
-                "bad_request",
+            return Err(AppIpcError::bad_request(
                 "attachmentId or attachmentPath is required",
             ));
         }
@@ -247,10 +239,10 @@ impl RuntimeWorkRpcHandler {
             read_verified_task_attachment_chunk(&task_id, &recorded_path, &authorized_roots, offset)
         })
         .await
-        .map_err(|error| AppIpcError::new("internal_error", error.to_string()))??;
+        .map_err(|error| AppIpcError::internal_error(error.to_string()))??;
 
         serde_json::to_value(CommandResult::ok(chunk))
-            .map_err(|error| AppIpcError::new("internal_error", error.to_string()))
+            .map_err(|error| AppIpcError::internal_error(error.to_string()))
     }
 
     fn workspace_read_is_allowed(
@@ -289,25 +281,24 @@ fn parse_task_attachment_offset(payload: &Value) -> Result<u64, AppIpcError> {
     if let Some(args) = payload.get("args") {
         let items = args
             .as_array()
-            .ok_or_else(|| AppIpcError::new("bad_request", "args must be an array"))?;
+            .ok_or_else(|| AppIpcError::bad_request("args must be an array"))?;
         if items.len() != 1 {
-            return Err(AppIpcError::new(
-                "bad_request",
+            return Err(AppIpcError::bad_request(
                 "args must contain the byte offset",
             ));
         }
         let raw = items[0]
             .as_str()
-            .ok_or_else(|| AppIpcError::new("bad_request", "offset must be a string"))?;
+            .ok_or_else(|| AppIpcError::bad_request("offset must be a string"))?;
         return raw
             .parse::<u64>()
-            .map_err(|_| AppIpcError::new("bad_request", "offset must be a non-negative integer"));
+            .map_err(|_| AppIpcError::bad_request("offset must be a non-negative integer"));
     }
     match payload.get("offset") {
         None | Some(Value::Null) => Ok(0),
-        Some(value) => value.as_u64().ok_or_else(|| {
-            AppIpcError::new("bad_request", "offset must be a non-negative integer")
-        }),
+        Some(value) => value
+            .as_u64()
+            .ok_or_else(|| AppIpcError::bad_request("offset must be a non-negative integer")),
     }
 }
 
@@ -467,7 +458,7 @@ fn browse_directories(
         Some(raw) => {
             let candidate = Path::new(raw);
             if !candidate.is_absolute() {
-                return Err(AppIpcError::new("bad_request", "path must be absolute"));
+                return Err(AppIpcError::bad_request("path must be absolute"));
             }
             let resolved = fs::canonicalize(candidate).map_err(|_| {
                 AppIpcError::new("invalid_workspace_path", "Directory is unavailable")
@@ -602,13 +593,12 @@ fn task_visualization_chunk_is_allowed(
 
 fn required_path(payload: &Value, field: &str) -> Result<std::path::PathBuf, AppIpcError> {
     let value = string_field(payload, field)
-        .ok_or_else(|| AppIpcError::new("bad_request", format!("{field} is required")))?;
+        .ok_or_else(|| AppIpcError::bad_request(format!("{field} is required")))?;
     let path = Path::new(&value);
     if !path.is_absolute() {
-        return Err(AppIpcError::new(
-            "bad_request",
-            format!("{field} must be absolute"),
-        ));
+        return Err(AppIpcError::bad_request(format!(
+            "{field} must be absolute"
+        )));
     }
     let path = fs::canonicalize(path)
         .map_err(|_| AppIpcError::new("invalid_workspace_path", "Workspace path is unavailable"))?;

@@ -4,7 +4,6 @@ use super::{
     sorted_items, system_config, valid_item,
 };
 use crate::{ResourceLibraryState, auth::AdminUser, http_compat::FastApiError};
-use brz_http_server::StatusCode;
 use brz_mysql::MysqlTransaction;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -12,13 +11,10 @@ use wegent_backend_persistence::transaction_outcome::{self, Completion};
 use wegent_python_compat::json_compat::python_json_value_no_ascii;
 
 fn conflict() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::CONFLICT,
-        "Marketplace tag configuration has changed; reload and retry",
-    )
+    FastApiError::conflict("Marketplace tag configuration has changed; reload and retry")
 }
 fn bad(msg: impl Into<String>) -> FastApiError {
-    FastApiError::detail(StatusCode::BAD_REQUEST, msg)
+    FastApiError::bad_request(msg)
 }
 fn parse(body: Value) -> Result<(i64, Vec<MarketplaceTagItem>), FastApiError> {
     let invalid = |field: &str| {

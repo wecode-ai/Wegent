@@ -10,6 +10,7 @@ use std::{
     },
     time::{SystemTime, UNIX_EPOCH},
 };
+use wegent_protocol::JsonFields;
 
 use chrono::{SecondsFormat, Utc};
 use serde_json::{json, Value};
@@ -327,7 +328,7 @@ fn event_task_id(event: &Value) -> Option<&str> {
 }
 
 pub(crate) fn event_sequence(event: &Value) -> Option<u64> {
-    event.get("sequence").and_then(Value::as_u64)
+    event.get_u64("sequence")
 }
 
 fn event_envelope(mut raw: Value, sequence: u64) -> Value {
@@ -335,10 +336,7 @@ fn event_envelope(mut raw: Value, sequence: u64) -> Value {
         .get_mut("payload")
         .map(Value::take)
         .unwrap_or_else(|| json!({}));
-    let event = raw
-        .get("event")
-        .and_then(Value::as_str)
-        .unwrap_or("executor.unknown");
+    let event = raw.get_str("event").unwrap_or("executor.unknown");
     let mut envelope = json!({
         "type": "event",
         "protocolVersion": 1,
@@ -358,8 +356,7 @@ fn bounded_event_envelope(raw: Value, sequence: u64) -> (Value, usize) {
     }
 
     let original_event = event
-        .get("event")
-        .and_then(Value::as_str)
+        .get_str("event")
         .unwrap_or("executor.unknown")
         .chars()
         .take(EVENT_METADATA_MAX_CHARS)

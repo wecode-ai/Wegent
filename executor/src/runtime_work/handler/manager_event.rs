@@ -30,10 +30,7 @@ pub(super) fn binding(link: &RuntimeTaskLink, request: &ExecutionRequest) -> Opt
 }
 
 fn denied() -> AppIpcError {
-    AppIpcError::new(
-        "permission_denied",
-        "The manager event no longer matches the active Issue turn",
-    )
+    AppIpcError::permission_denied("The manager event no longer matches the active Issue turn")
 }
 
 pub(super) struct Callback {

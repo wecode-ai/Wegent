@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use serde_json::json;
+use wegent_protocol::JsonFields;
 
 use super::*;
 
@@ -2923,8 +2924,7 @@ fn codex_launch_config_reserves_the_output_budget_from_the_auto_compact_limit() 
         build_codex_launch_config(&request).expect("Codex launch config should be built");
     let params = thread_start_params(&request, &launch_config);
     let config = params
-        .get("config")
-        .and_then(Value::as_object)
+        .get_object("config")
         .expect("thread config should be present");
 
     assert_eq!(config.get("model_context_window"), Some(&json!(1_000_000)));
@@ -2953,8 +2953,7 @@ fn codex_launch_config_keeps_the_model_budget_over_a_compatibility_catalog() {
         build_codex_launch_config(&request).expect("Codex launch config should be built");
     let params = thread_start_params(&request, &launch_config);
     let config = params
-        .get("config")
-        .and_then(Value::as_object)
+        .get_object("config")
         .expect("thread config should be present");
 
     assert_eq!(
@@ -2963,8 +2962,7 @@ fn codex_launch_config_keeps_the_model_budget_over_a_compatibility_catalog() {
     );
     assert_eq!(config.get("model_context_window"), Some(&json!(1_048_576)));
     let requested_limit = config
-        .get("model_auto_compact_token_limit")
-        .and_then(Value::as_i64)
+        .get_i64("model_auto_compact_token_limit")
         .expect("auto-compact limit should be present");
     assert_eq!(requested_limit, 762_060);
     assert_eq!(requested_limit, (1_048_576 - 96_000) * 80 / 100);
@@ -3242,8 +3240,7 @@ fn codex_launch_config_forwards_task_identity_to_thread_only() {
         build_codex_launch_config(&request).expect("Codex launch config should be built");
     let params = thread_start_params(&request, &launch_config);
     let config = params
-        .get("config")
-        .and_then(Value::as_object)
+        .get_object("config")
         .expect("thread config should include shell env");
 
     assert!(!launch_config
@@ -4870,8 +4867,7 @@ fn codex_launch_config_uses_persistent_browser_mcp_endpoint() {
         build_codex_launch_config(&request).expect("Codex launch config should be built");
     let params = thread_start_params(&request, &launch_config);
     let config = params
-        .get("config")
-        .and_then(Value::as_object)
+        .get_object("config")
         .expect("thread config should be present");
     assert!(!config.contains_key("developer_instructions"));
     assert_eq!(

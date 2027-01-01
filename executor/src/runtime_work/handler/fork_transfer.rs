@@ -14,7 +14,7 @@ impl RuntimeWorkRpcHandler {
                 Err(error) => return Ok(fork_error_response(error.code(), error.to_string())),
             };
         let workspace_path = workspace_path(&payload)
-            .ok_or_else(|| AppIpcError::new("bad_request", "workspacePath is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("workspacePath is required"))?;
         let link = self.task_link_from_payload(&payload, false).await?;
         let include_workspace = transfer.workspace_transfer.as_deref() == Some("git_workspace");
         let mut archive = Map::new();

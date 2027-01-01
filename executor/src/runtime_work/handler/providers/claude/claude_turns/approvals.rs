@@ -17,8 +17,7 @@ pub(super) fn validate_workspace_access(request: &ExecutionRequest) -> Result<()
         if request.extra.get(key).is_some_and(|profile| {
             !profile.is_null() && profile != CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE
         }) {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "Claude Code cannot enforce the selected workspace permissions",
             ));
         }
@@ -92,7 +91,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         let account_scope = super::super::transcript_sync::require_sync_account_scope(&payload)?;
         let requested_task = runtime_task_id(&payload)
-            .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("taskId is required"))?;
         let task = self.canonical_local_task_id(&requested_task);
         let response = request_user_input_response(&payload)
             .filter(|response| response["delivery"] != "async")

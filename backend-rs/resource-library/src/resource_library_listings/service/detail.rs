@@ -14,7 +14,6 @@
 //! Resolve the publisher before fetching installation information, reusing
 //! the authenticated user when they own the listing.
 
-use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Mysql, MysqlResult};
 use serde::Serialize;
 
@@ -135,17 +134,11 @@ where
         .await
         .map_err(internal_error)?
     else {
-        return Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            "Capability resource not found",
-        ));
+        return Err(FastApiError::not_found("Capability resource not found"));
     };
     let source = Source::from(&row);
     if !is_public(&source) {
-        return Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            "Capability not found",
-        ));
+        return Err(FastApiError::not_found("Capability not found"));
     }
     project_listing(
         mysql,
@@ -202,6 +195,7 @@ pub(super) fn validation_error(value: &str) -> FastApiError {
 mod tests {
     use super::*;
     use crate::resource_library_listings::models::{KindPayload, Version};
+    use brz_http_server::StatusCode;
 
     fn payload(json: serde_json::Value) -> KindPayload {
         serde_json::from_value(json).expect("test payload projects")

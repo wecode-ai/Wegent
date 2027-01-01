@@ -4,7 +4,6 @@
 
 //! Point lifecycle read for an authorized, bound project conversation.
 
-use brz_http_server::StatusCode;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -82,8 +81,7 @@ async fn project_task_snapshot(
 impl SnapshotRequest {
     fn parse(body: Value) -> Result<Self, FastApiError> {
         let invalid_request = || {
-            FastApiError::detail(
-                StatusCode::UNPROCESSABLE_ENTITY,
+            FastApiError::unprocessable_entity(
                 "deviceId, taskId and a projectSession with projectId and issueId are required",
             )
         };
@@ -110,10 +108,7 @@ impl SnapshotRequest {
 }
 
 fn runtime_snapshot_error() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::BAD_GATEWAY,
-        "Runtime project task snapshot unavailable",
-    )
+    FastApiError::bad_gateway("Runtime project task snapshot unavailable")
 }
 
 fn snapshot_response(result: Value, expected_task_id: &str) -> Result<Value, FastApiError> {
@@ -226,6 +221,7 @@ const EXECUTION_FIELDS: &[SnapshotField] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
     use wegent_backend_test_support::mysql_rows::{MysqlRows, Row, Value as Column};
 
     #[test]

@@ -4,6 +4,7 @@
 
 use super::system::optional_proxy_url;
 use super::*;
+use wegent_protocol::JsonFields;
 
 impl RuntimeWorkRpcHandler {
     async fn require_codex_client(
@@ -50,8 +51,7 @@ impl RuntimeWorkRpcHandler {
                 value.as_str()
             }
             Some(_) => {
-                return Err(AppIpcError::new(
-                    "invalid_request",
+                return Err(AppIpcError::invalid_request(
                     "type must be chatgpt or chatgptDeviceCode",
                 ))
             }
@@ -79,7 +79,7 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn cancel_codex_login(&self, payload: Value) -> Result<Value, AppIpcError> {
         let login_id = string_field(&payload, "loginId")
             .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| AppIpcError::new("invalid_request", "loginId is required"))?;
+            .ok_or_else(|| AppIpcError::invalid_request("loginId is required"))?;
         self.codex_app_server
             .request("account/login/cancel", json!({"loginId": login_id.trim()}))
             .await
@@ -246,7 +246,7 @@ impl RuntimeWorkRpcHandler {
                     "default_model",
                     models
                         .iter()
-                        .find(|model| model.get("isDefault").and_then(Value::as_bool) == Some(true))
+                        .find(|model| model.get_bool("isDefault") == Some(true))
                         .and_then(|model| model.get("model").or_else(|| model.get("id")))
                         .and_then(Value::as_str)
                         .unwrap_or("")
@@ -354,11 +354,7 @@ impl RuntimeWorkRpcHandler {
             if let Ok(response) = &result {
                 fields.push((
                     "model_count",
-                    response
-                        .get("data")
-                        .and_then(Value::as_array)
-                        .map_or(0, Vec::len)
-                        .to_string(),
+                    response.get_array("data").map_or(0, Vec::len).to_string(),
                 ));
             }
         }
@@ -371,8 +367,7 @@ impl RuntimeWorkRpcHandler {
         payload: Value,
     ) -> Result<Value, AppIpcError> {
         let slugs = payload
-            .get("slugs")
-            .and_then(Value::as_array)
+            .get_array("slugs")
             .map(|values| {
                 values
                     .iter()
@@ -394,10 +389,10 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         let slug = string_field(&payload, "slug")
             .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| AppIpcError::new("invalid_request", "slug is required"))?;
+            .ok_or_else(|| AppIpcError::invalid_request("slug is required"))?;
         let entry = payload
             .get("entry")
-            .ok_or_else(|| AppIpcError::new("invalid_request", "entry is required"))?;
+            .ok_or_else(|| AppIpcError::invalid_request("entry is required"))?;
         let overridden = crate::server::codex_model_catalog::write_model_override(&slug, entry)
             .await
             .map_err(|error| AppIpcError::new("invalid_model_catalog_override", error))?;
@@ -410,7 +405,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         let slug = string_field(&payload, "slug")
             .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| AppIpcError::new("invalid_request", "slug is required"))?;
+            .ok_or_else(|| AppIpcError::invalid_request("slug is required"))?;
         let deleted = crate::server::codex_model_catalog::delete_model_override(&slug)
             .map_err(|error| AppIpcError::new("codex_model_override_delete_failed", error))?;
         Ok(json!({"deleted": deleted}))
@@ -429,14 +424,8 @@ impl RuntimeWorkRpcHandler {
             .await
             .map_err(|error| AppIpcError::new("codex_instructions_read_failed", error))?;
         let config = response.get("config").unwrap_or(&Value::Null);
-        let developer_instructions = config
-            .get("developer_instructions")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let legacy_instructions = config
-            .get("instructions")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+        let developer_instructions = config.get_str("developer_instructions").unwrap_or_default();
+        let legacy_instructions = config.get_str("instructions").unwrap_or_default();
         let instructions =
             select_wework_codex_user_instructions(legacy_instructions, developer_instructions);
         if !legacy_instructions.trim().is_empty() {
@@ -451,14 +440,12 @@ impl RuntimeWorkRpcHandler {
         payload: Value,
     ) -> Result<Value, AppIpcError> {
         let Some(instructions) = payload.get("instructions") else {
-            return Err(AppIpcError::new(
-                "invalid_request",
+            return Err(AppIpcError::invalid_request(
                 "instructions must be a string",
             ));
         };
         let Some(instructions) = instructions.as_str() else {
-            return Err(AppIpcError::new(
-                "invalid_request",
+            return Err(AppIpcError::invalid_request(
                 "instructions must be a string",
             ));
         };
@@ -532,14 +519,10 @@ impl RuntimeWorkRpcHandler {
         payload: Value,
     ) -> Result<Value, AppIpcError> {
         let personality = payload
-            .get("personality")
-            .and_then(Value::as_str)
+            .get_str("personality")
             .filter(|value| matches!(*value, "friendly" | "pragmatic"))
             .ok_or_else(|| {
-                AppIpcError::new(
-                    "invalid_request",
-                    "personality must be friendly or pragmatic",
-                )
+                AppIpcError::invalid_request("personality must be friendly or pragmatic")
             })?;
         let response = self
             .codex_app_server

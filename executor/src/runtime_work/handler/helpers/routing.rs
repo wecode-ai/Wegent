@@ -426,15 +426,13 @@ fn restore_personal_conversation_team(
 ) -> Option<ExecutionRequest> {
     if link.runtime_handle["origin"]["type"] != "stand_in_identity"
         || request
-            .extra
-            .get("team_ref")
-            .and_then(Value::as_str)
+            .extra.get_str("team_ref")
             .is_some()
     {
         return None;
     }
     let saved = runtime_event_request_from_link(link);
-    saved.extra.get("team_ref").and_then(Value::as_str)?;
+    saved.extra.get_str("team_ref")?;
     // Grants are rebound at dispatch. Pipeline state owns the full roster;
     // its last persisted native turn only represents one participant.
     request.bot = saved.bot.clone();
@@ -540,8 +538,7 @@ fn restore_bound_team_home(
         return Ok(());
     }
     let invalid_home = || {
-        AppIpcError::new(
-            "permission_denied",
+        AppIpcError::permission_denied(
             "The saved Team Home does not match this conversation",
         )
     };
@@ -578,9 +575,7 @@ fn restore_bound_team_home(
         .extra
         .insert("team_name".into(), saved.extra["team_name"].clone());
     if saved
-        .extra
-        .get("collaboration_model")
-        .and_then(Value::as_str)
+        .extra.get_str("collaboration_model")
         == Some("pipeline")
     {
         request
@@ -663,18 +658,14 @@ pub(in crate::runtime_work::handler) fn store_runtime_execution_request(
         .remove(crate::runtime_work::handler::runtime_rpc::REMOTE_RUNTIME_USER);
     persisted.skill_identity_token = None;
     let project_pipeline = persisted
-        .extra
-        .get("collaboration_model")
-        .and_then(Value::as_str)
+        .extra.get_str("collaboration_model")
         == Some("pipeline")
         && persisted
             .extra
             .get("origin")
             .is_some_and(|origin| origin["projectStore"] == "local");
     let owned_team = persisted
-        .extra
-        .get("team_ref")
-        .and_then(Value::as_str)
+        .extra.get_str("team_ref")
         .is_some_and(|id| id.starts_with("stand-in-team-"));
     if project_pipeline || owned_team {
         personal_pipeline::strip_personal_bot_mcp(&mut persisted.bot);
@@ -761,9 +752,7 @@ pub(in crate::runtime_work::handler) fn store_runtime_execution_request(
     // Keep only its command identity, never replay the event keys.
     if control::connection_events::ci::is_ci_input(request) {
         if let Some(command) = request
-            .extra
-            .get("runtime_command_id")
-            .and_then(Value::as_str)
+            .extra.get_str("runtime_command_id")
         {
             runtime_handle["delegatedCiClosedCommand"] = json!(command);
         }
@@ -771,9 +760,7 @@ pub(in crate::runtime_work::handler) fn store_runtime_execution_request(
     stand_in_role_delegation::retain_issue_coordination_grant(runtime_handle, request);
     if let Some(runtime_handle) = runtime_handle.as_object_mut() {
         if let Some(mode) = request
-            .extra
-            .get("claude_permission_mode")
-            .and_then(Value::as_str)
+            .extra.get_str("claude_permission_mode")
             .filter(|mode| crate::runtime_work::store::HandoffTaskMetadataPatch::valid_claude_mode(mode))
         {
             runtime_handle.insert("claudePermissionMode".into(), Value::from(mode));
@@ -1125,7 +1112,7 @@ fn runtime_model_request(
     let mut request = runtime_event_request_from_link(link);
     if let Some(submitted) = payload.get("executionRequest") {
         let submitted = submitted.as_object().ok_or_else(|| {
-            AppIpcError::new("bad_request", "executionRequest must be an object")
+            AppIpcError::bad_request("executionRequest must be an object")
         })?;
         // Local App IPC may supply the current task credentials for a model
         // action. Identity and routing context remain owned by the task link.
@@ -1140,8 +1127,7 @@ fn runtime_model_request(
     }
     if let Some(model_config) = payload.get("modelConfig") {
         if !model_config.is_object() || model_config.as_object().is_some_and(Map::is_empty) {
-            return Err(AppIpcError::new(
-                "bad_request",
+            return Err(AppIpcError::bad_request(
                 "modelConfig must be a non-empty object",
             ));
         }
@@ -1167,9 +1153,7 @@ fn overlay_model_action_string(
             *target = (!value.trim().is_empty()).then(|| value.clone());
             Ok(())
         }
-        Some(_) => Err(AppIpcError::new(
-            "bad_request",
-            format!("executionRequest.{field} must be a string or null"),
+        Some(_) => Err(AppIpcError::bad_request(format!("executionRequest.{field} must be a string or null"),
         )),
     }
 }

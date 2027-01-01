@@ -67,10 +67,7 @@ enum GrantRequest {
 }
 
 fn invalid_query() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "Invalid agent grant query",
-    )
+    FastApiError::unprocessable_entity("Invalid agent grant query")
 }
 
 impl ListQuery {
@@ -206,16 +203,12 @@ impl AccessPatch {
         for change in &self.changes {
             let id = change.target_id(owner)?;
             if self.clear_developers && change.role.as_deref() == Some("Developer") {
-                return Err(FastApiError::detail(
-                    StatusCode::UNPROCESSABLE_ENTITY,
+                return Err(FastApiError::unprocessable_entity(
                     "Cannot add and clear agent members together",
                 ));
             }
             if !seen.insert((change.entity_type.as_str(), id)) {
-                return Err(FastApiError::detail(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "Duplicate grant target",
-                ));
+                return Err(FastApiError::unprocessable_entity("Duplicate grant target"));
             }
             if change.role.is_some() {
                 batch.grants.push(change);
@@ -252,9 +245,7 @@ impl Change {
                 )
             })
             .map(|_| self.entity_id.as_str())
-            .ok_or_else(|| {
-                FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, "Invalid agent grant")
-            })
+            .ok_or_else(|| FastApiError::unprocessable_entity("Invalid agent grant"))
     }
 }
 

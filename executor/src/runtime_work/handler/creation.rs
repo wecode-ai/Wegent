@@ -42,7 +42,7 @@ impl RuntimeWorkRpcHandler {
         mut payload: Value,
     ) -> Result<Value, AppIpcError> {
         crate::runtime_work::task_create_contract::validate_runtime_task_create_v2(&payload)
-            .map_err(|error| AppIpcError::new("invalid_request", error))?;
+            .map_err(AppIpcError::invalid_request)?;
         if string_field(&payload, "deviceId").is_some_and(|device| device != self.device_id) {
             return Err(creation_error("Creation intent belongs to another device"));
         }

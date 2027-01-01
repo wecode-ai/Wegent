@@ -5,10 +5,7 @@ use crate::task_runtime::mcp::StandInMcpIdentity;
 const KEYS: [&str; 4] = ["providerId", "profile", "kind", "id"];
 
 fn denied() -> AppIpcError {
-    AppIpcError::new(
-        "permission_denied",
-        "Delegated source reading is no longer authorized",
-    )
+    AppIpcError::permission_denied("Delegated source reading is no longer authorized")
 }
 
 fn source_ref(source: &Value) -> Result<Value, AppIpcError> {

@@ -15,20 +15,19 @@
 //! request body, exactly like FastAPI's unmatched-route response: no
 //! authentication or validation runs before the 404.
 
-use brz_http_server::StatusCode;
-
 use crate::http_compat::FastApiError;
 
 /// `POST /api/snapshots`: return FastAPI's default not-found body for the
 /// scanner-probe path.
 #[brz_http_server::post("/api/snapshots", access = public)]
 async fn snapshots_post() -> Result<(), FastApiError> {
-    Err(FastApiError::detail(StatusCode::NOT_FOUND, "Not Found"))
+    Err(FastApiError::not_found("Not Found"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
 
     mod probe {
         brz_http_server::registry!(group = snapshots_probe, dependencies());

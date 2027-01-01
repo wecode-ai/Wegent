@@ -10,6 +10,7 @@
 use brz_mysql::{Json, Mysql, MysqlError, MysqlResult, MysqlRow, MysqlTransaction};
 use brz_redis::Redis;
 use serde_json::{Map, Value, json};
+use wegent_protocol::JsonFields;
 
 use crate::internal_callback::py_json::python_dumps;
 use crate::sql_support::{StatementArg, render_source_text};
@@ -177,13 +178,9 @@ fn pet_update(id: i64, resource: &Value, updated: chrono::NaiveDateTime) -> Mysq
 fn apply_chat(spec: &mut Map<String, Value>, today: NaiveDate) -> ChatReward {
     // `_update_streak`
     let last_active = spec
-        .get("lastActiveDate")
-        .and_then(Value::as_str)
+        .get_str("lastActiveDate")
         .and_then(|value| chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d").ok());
-    let current_streak = spec
-        .get("currentStreak")
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
+    let current_streak = spec.get_i64("currentStreak").unwrap_or(0);
     let (new_streak, is_new_day) = match last_active {
         None => (1, true),
         Some(last) => match (today - last).num_days() {
@@ -195,25 +192,18 @@ fn apply_chat(spec: &mut Map<String, Value>, today: NaiveDate) -> ChatReward {
     if is_new_day {
         spec.insert("currentStreak".into(), json!(new_streak));
         spec.insert("lastActiveDate".into(), json!(today.to_string()));
-        let longest = spec
-            .get("longestStreak")
-            .and_then(Value::as_i64)
-            .unwrap_or(0);
+        let longest = spec.get_i64("longestStreak").unwrap_or(0);
         if new_streak > longest {
             spec.insert("longestStreak".into(), json!(new_streak));
         }
     }
 
     // `multiplier` and the gained experience.
-    let multiplier = streak_multiplier(
-        spec.get("currentStreak")
-            .and_then(Value::as_i64)
-            .unwrap_or(0),
-    );
+    let multiplier = streak_multiplier(spec.get_i64("currentStreak").unwrap_or(0));
     let exp_gained = (EXP_PER_CHAT as f64 * multiplier).ceil() as i64;
-    let total_chats = spec.get("totalChats").and_then(Value::as_i64).unwrap_or(0) + 1;
-    let old_stage = spec.get("stage").and_then(Value::as_i64).unwrap_or(1);
-    let experience = spec.get("experience").and_then(Value::as_i64).unwrap_or(0) + exp_gained;
+    let total_chats = spec.get_i64("totalChats").unwrap_or(0) + 1;
+    let old_stage = spec.get_i64("stage").unwrap_or(1);
+    let experience = spec.get_i64("experience").unwrap_or(0) + exp_gained;
     spec.insert("totalChats".into(), json!(total_chats));
     spec.insert("experience".into(), json!(experience));
     let new_stage = calculate_stage(experience);

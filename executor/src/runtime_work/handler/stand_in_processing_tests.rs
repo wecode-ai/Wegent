@@ -211,7 +211,7 @@ async fn cloud_issue_failures_leave_unrelated_connection_events_routable() {
             }
         }),
     );
-    let (backend_url, server) = crate::test_env::serve_http(router).await;
+    let (backend_url, server) = crate::test_http::serve_http(router).await;
     handler.backend_connection = Arc::new(Mutex::new(Some(ConnectionConfig {
         backend_url,
         auth_token: "test-session".into(),

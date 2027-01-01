@@ -55,7 +55,7 @@ static IMAGE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 fn invalid(message: impl Into<String>) -> FastApiError {
-    FastApiError::detail(StatusCode::BAD_REQUEST, message)
+    FastApiError::bad_request(message)
 }
 
 fn inherit(

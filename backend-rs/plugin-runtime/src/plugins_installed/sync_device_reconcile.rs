@@ -93,12 +93,7 @@ pub(in crate::plugins_installed) async fn reconcile_device_plugins(
                         Ok(id) if !id.is_empty() => id,
                         result => {
                             slot = Some(ReconcileSession::Rejected(result.err().unwrap_or_else(
-                                || {
-                                    FastApiError::detail(
-                                        brz_http_server::StatusCode::BAD_REQUEST,
-                                        "device_id is required",
-                                    )
-                                },
+                                || FastApiError::bad_request("device_id is required"),
                             )));
                             return Err(request_session_rollback());
                         }
@@ -141,10 +136,7 @@ pub(in crate::plugins_installed) async fn reconcile_device_plugins(
         } => (user_id, personal_key_id, binding, request_id),
     };
     let Some(binding) = binding else {
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::NOT_FOUND,
-            "Device not found",
-        ));
+        return Err(FastApiError::not_found("Device not found"));
     };
     let device_id = binding.canonical_id().to_owned();
     // Reconcile builtin intent before any installation lease or payload snapshot.
@@ -239,8 +231,7 @@ pub(in crate::plugins_installed) async fn reconcile_device_plugins(
             return Err(error);
         }
         if result.scope.as_str() != Some("plugins") {
-            return Err(FastApiError::detail(
-                brz_http_server::StatusCode::CONFLICT,
+            return Err(FastApiError::conflict(
                 "Update the desktop runtime to reconcile plugins",
             ));
         }
@@ -270,8 +261,7 @@ pub(in crate::plugins_installed) async fn reconcile_device_plugins(
         response.insert("sync".to_string(), result.response("merge"));
         return Ok(Value::Object(response));
     }
-    Err(FastApiError::detail(
-        brz_http_server::StatusCode::CONFLICT,
+    Err(FastApiError::conflict(
         "Plugin installations changed during reconciliation; refresh again",
     ))
 }
@@ -577,12 +567,12 @@ pub(super) fn reconciliation_failure<'a>(
             .and_then(|failure| failure.conflict)
     {
         return (
-            FastApiError::detail(StatusCode::CONFLICT, format!("{detail} ({explanation})")),
+            FastApiError::conflict(format!("{detail} ({explanation})")),
             reason,
         );
     }
     (
-        FastApiError::detail(StatusCode::BAD_GATEWAY, detail),
+        FastApiError::bad_gateway(detail),
         failure_reason(result, failed),
     )
 }

@@ -57,9 +57,11 @@ fn page(
     });
     let start = match after.filter(|v| !v.is_empty()) {
         Some(id) => {
-            items.iter().position(|v| v["id"] == id).ok_or_else(|| {
-                FastApiError::detail(StatusCode::BAD_REQUEST, "Invalid conversation cursor")
-            })? + 1
+            items
+                .iter()
+                .position(|v| v["id"] == id)
+                .ok_or_else(|| FastApiError::bad_request("Invalid conversation cursor"))?
+                + 1
         }
         None => 0,
     };

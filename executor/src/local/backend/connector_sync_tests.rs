@@ -209,7 +209,7 @@ async fn spawn_mock_backend(
         .route("/api/apps/installed", get(mock_installed))
         .route("/api/connector-apps", get(mock_catalog))
         .with_state(state.clone());
-    let (addr, server) = crate::test_env::serve_socket(app).await;
+    let (addr, server) = crate::test_http::serve_socket(app).await;
     (format!("http://{addr}"), state, server)
 }
 

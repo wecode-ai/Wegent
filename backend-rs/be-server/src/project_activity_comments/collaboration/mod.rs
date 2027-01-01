@@ -144,10 +144,10 @@ impl Identity {
 }
 
 fn invalid(detail: &'static str) -> FastApiError {
-    FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, detail)
+    FastApiError::unprocessable_entity(detail)
 }
 fn conflict(detail: &'static str) -> FastApiError {
-    FastApiError::detail(StatusCode::CONFLICT, detail)
+    FastApiError::conflict(detail)
 }
 fn too_early(detail: &'static str) -> FastApiError {
     FastApiError::detail(StatusCode::TOO_EARLY, detail)
@@ -248,7 +248,7 @@ async fn write_on(
     let row: brz_mysql::MysqlRow = tx
         .fetch_optional(locked, ())
         .await?
-        .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Issue not found"))?;
+        .ok_or_else(|| FastApiError::not_found("Issue not found"))?;
     let name = row.get("loop_items_name")?;
     let priority = row.get("loop_items_priority")?;
     let title = row.get("loop_items_title")?;

@@ -1,4 +1,5 @@
 use super::*;
+use wegent_protocol::JsonFields;
 
 const REPLY_PREDICTION_PROMPT: &str = concat!(
     "Predict one natural next USER message based on the conversation above.\n",
@@ -52,8 +53,7 @@ fn prediction_parent_resume_params(
         // Keep the parent's model, reasoning, instructions and tool definitions.
         config.extend(
             params
-                .get("config")
-                .and_then(Value::as_object)
+                .get_object("config")
                 .into_iter()
                 .flatten()
                 .filter(|(key, _)| {
@@ -69,8 +69,8 @@ fn prediction_parent_resume_params(
 
 fn prediction_turn_is_eligible(turn: Option<&Value>, expected_turn_id: Option<&str>) -> bool {
     let Some(turn) = turn else { return false };
-    turn.get("status").and_then(Value::as_str) == Some("completed")
-        && expected_turn_id.is_none_or(|id| turn.get("id").and_then(Value::as_str) == Some(id))
+    turn.get_str("status") == Some("completed")
+        && expected_turn_id.is_none_or(|id| turn.get_str("id") == Some(id))
 }
 
 impl CodexNotificationHub {
@@ -231,10 +231,7 @@ impl CodexAppServerClient {
             "threadId": source_thread_id, "limit": 1, "sortDirection": "desc", "itemsView": "notLoaded",
         })).await?;
         if !prediction_turn_is_eligible(
-            turns
-                .get("data")
-                .and_then(Value::as_array)
-                .and_then(|turns| turns.first()),
+            turns.get_array("data").and_then(|turns| turns.first()),
             expected_turn_id,
         ) || cancellation.try_recv() != Err(oneshot::error::TryRecvError::Empty)
         {
@@ -336,7 +333,7 @@ impl CodexAppServerClient {
                     message = fork_notifications.recv() => message.map_err(|error| format!("Prediction notification stream failed: {error}"))?,
                 };
                 let params = message_params(&message);
-                let method = message.get("method").and_then(Value::as_str);
+                let method = message.get_str("method");
                 let message_thread = run_state::stream_thread_id(params);
                 if message_thread.as_deref() != Some(thread_id) { continue }
                 if method == Some("thread/tokenUsage/updated") {

@@ -12,7 +12,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use brz_http::Client;
-use brz_http_server::StatusCode;
 use brz_redis::RedisService;
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -98,8 +97,7 @@ impl GitRepositoriesService {
         let providers = user_providers(&user.git_info.0);
         // `if not user_providers: raise HTTPException(400, ...)`.
         if providers.is_empty() {
-            return Err(FastApiError::detail(
-                StatusCode::BAD_REQUEST,
+            return Err(FastApiError::bad_request(
                 "No git token configured. Please add your git token.",
             ));
         }
@@ -195,7 +193,7 @@ impl GitRepositoriesService {
             git_domain,
         )
         .await
-        .map_err(|detail| FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, detail))
+        .map_err(FastApiError::internal_server_error)
     }
 
     /// `repository_service.search_repositories(user_context, q, timeout,

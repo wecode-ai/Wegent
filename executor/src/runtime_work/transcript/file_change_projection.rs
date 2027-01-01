@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use wegent_protocol::JsonFields;
 
 const MAX_STREAM_FILE_CHANGE_DIFF_BYTES: usize = 128 * 1024;
 const TRUNCATED_DIFF_SUFFIX: &str =
@@ -28,16 +29,10 @@ pub(super) fn merge_file_changes(existing: Option<Value>, next: Value) -> Option
     };
 
     let mut files = current_object
-        .get("files")
-        .and_then(Value::as_array)
+        .get_array("files")
         .cloned()
         .unwrap_or_default();
-    for next_file in next_object
-        .get("files")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
+    for next_file in next_object.get_array("files").into_iter().flatten() {
         let Some(next_path) = string_field(next_file, "path") else {
             continue;
         };
@@ -68,26 +63,23 @@ pub(super) fn merge_file_changes(existing: Option<Value>, next: Value) -> Option
 
     let additions = files
         .iter()
-        .filter_map(|file| file.get("additions").and_then(Value::as_i64))
+        .filter_map(|file| file.get_i64("additions"))
         .sum::<i64>();
     let deletions = files
         .iter()
-        .filter_map(|file| file.get("deletions").and_then(Value::as_i64))
+        .filter_map(|file| file.get_i64("deletions"))
         .sum::<i64>();
     current_object.insert("file_count".to_owned(), json!(files.len()));
     current_object.insert("additions".to_owned(), json!(additions));
     current_object.insert("deletions".to_owned(), json!(deletions));
     current_object.insert("files".to_owned(), Value::Array(files));
 
-    let combined_diff = [
-        current_object.get("diff").and_then(Value::as_str),
-        next_object.get("diff").and_then(Value::as_str),
-    ]
-    .into_iter()
-    .flatten()
-    .filter(|diff| !diff.trim().is_empty())
-    .collect::<Vec<_>>()
-    .join("\n");
+    let combined_diff = [current_object.get_str("diff"), next_object.get_str("diff")]
+        .into_iter()
+        .flatten()
+        .filter(|diff| !diff.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
     if combined_diff.is_empty() {
         current_object.remove("diff");
     } else {
@@ -110,22 +102,10 @@ fn merge_file_change(existing: Option<&Value>, next: &Value) -> Value {
         return existing.clone();
     };
 
-    let additions = existing_object
-        .get("additions")
-        .and_then(Value::as_i64)
-        .unwrap_or(0)
-        + next_object
-            .get("additions")
-            .and_then(Value::as_i64)
-            .unwrap_or(0);
-    let deletions = existing_object
-        .get("deletions")
-        .and_then(Value::as_i64)
-        .unwrap_or(0)
-        + next_object
-            .get("deletions")
-            .and_then(Value::as_i64)
-            .unwrap_or(0);
+    let additions = existing_object.get_i64("additions").unwrap_or(0)
+        + next_object.get_i64("additions").unwrap_or(0);
+    let deletions = existing_object.get_i64("deletions").unwrap_or(0)
+        + next_object.get_i64("deletions").unwrap_or(0);
 
     let mut merged = existing_object.clone();
     for key in ["path", "binary"] {
@@ -137,8 +117,8 @@ fn merge_file_change(existing: Option<&Value>, next: &Value) -> Value {
         merged.insert("old_path".to_owned(), value.clone());
     }
     let change_type = merged_change_type(
-        existing_object.get("change_type").and_then(Value::as_str),
-        next_object.get("change_type").and_then(Value::as_str),
+        existing_object.get_str("change_type"),
+        next_object.get_str("change_type"),
     );
     merged.insert("change_type".to_owned(), Value::String(change_type));
     merged.insert("additions".to_owned(), json!(additions));
@@ -250,11 +230,11 @@ fn file_changes_summary(
     });
     let additions = files
         .iter()
-        .filter_map(|file| file.get("additions").and_then(Value::as_i64))
+        .filter_map(|file| file.get_i64("additions"))
         .sum::<i64>();
     let deletions = files
         .iter()
-        .filter_map(|file| file.get("deletions").and_then(Value::as_i64))
+        .filter_map(|file| file.get_i64("deletions"))
         .sum::<i64>();
     let mut summary = json!({
         "version": 1,

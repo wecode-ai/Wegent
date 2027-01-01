@@ -18,6 +18,7 @@ use brz_json::OpaqueJson;
 use brz_mysql::{Json, Mysql, MysqlRow};
 use serde_json::{Map, Value};
 use wegent_backend_persistence::project_projection::PROJECT_COLUMNS;
+use wegent_protocol::JsonFields;
 use wegent_task_store::task_store::StatementArg;
 
 /// `_build_workspace_data`'s Workspace read (`task_store.get_workspace_by_ref`)
@@ -31,10 +32,7 @@ pub(super) async fn workspace_repository(
 ) -> Option<(Value, String)> {
     let reference = task_json.get("spec")?.get("workspaceRef")?;
     let name = reference.get("name")?.as_str()?;
-    let namespace = reference
-        .get("namespace")
-        .and_then(Value::as_str)
-        .unwrap_or("default");
+    let namespace = reference.get_str("namespace").unwrap_or("default");
     let detached = wegent_execution_preparation::subscription::history_limit().is_some();
     let result = if detached {
         task_store
@@ -71,7 +69,7 @@ pub(super) async fn workspace_repository(
     let repository = serde_json::json!({
         "gitUrl": text("gitUrl"),
         "gitRepo": text("gitRepo"),
-        "gitRepoId": repository.get("gitRepoId").and_then(Value::as_i64).unwrap_or(0),
+        "gitRepoId": repository.get_i64("gitRepoId").unwrap_or(0),
         "gitDomain": text("gitDomain"),
         "branchName": branch,
     });
@@ -114,34 +112,31 @@ pub(super) async fn load_project_config<M: Mysql>(
 /// project (`not config.is_workspace or not config.execution`).
 pub(super) fn project_workspace_entry(config: &Value, project_id: i64) -> Option<Value> {
     let config = config.as_object()?;
-    if config.get("mode").and_then(Value::as_str) != Some("workspace") {
+    if config.get_str("mode") != Some("workspace") {
         return None;
     }
     // The Pydantic validator derives a local execution target from the legacy
     // `device_id` when `execution` is absent.
-    let execution = match config.get("execution").and_then(Value::as_object) {
+    let execution = match config.get_object("execution") {
         Some(execution) => execution.clone(),
         None => {
-            let device_id = config.get("device_id").and_then(Value::as_str)?;
+            let device_id = config.get_str("device_id")?;
             let mut execution = Map::new();
             execution.insert("targetType".into(), Value::String("local".into()));
             execution.insert("deviceId".into(), Value::String(device_id.to_string()));
             execution
         }
     };
-    execution.get("targetType").and_then(Value::as_str)?;
+    execution.get_str("targetType")?;
     let device_id = execution.get("deviceId").cloned().unwrap_or(Value::Null);
     let target_type = execution.get("targetType").cloned().unwrap_or(Value::Null);
 
-    let workspace = config.get("workspace").and_then(Value::as_object);
+    let workspace = config.get_object("workspace");
     let mut entry = Map::new();
     entry.insert("project_id".into(), Value::from(project_id));
     match workspace {
         Some(workspace) => {
-            let source = workspace
-                .get("source")
-                .and_then(Value::as_str)
-                .unwrap_or("local_path");
+            let source = workspace.get_str("source").unwrap_or("local_path");
             let local_path = workspace.get("localPath").cloned();
             let checkout_path = workspace.get("checkoutPath").cloned();
             let device_path = workspace.get("devicePath").cloned();
@@ -191,7 +186,7 @@ pub(super) fn project_workspace_entry(config: &Value, project_id: i64) -> Option
 /// project's git configuration.
 pub(super) fn project_repository(config: &Value) -> Option<(Value, String)> {
     let git = config.get("git")?.as_object()?;
-    let url = git.get("url").and_then(Value::as_str)?.to_string();
+    let url = git.get_str("url")?.to_string();
     let text = |key: &str| {
         git.get(key)
             .and_then(Value::as_str)
@@ -202,7 +197,7 @@ pub(super) fn project_repository(config: &Value) -> Option<(Value, String)> {
     let repository = serde_json::json!({
         "gitUrl": url,
         "gitRepo": text("repo"),
-        "gitRepoId": git.get("repoId").and_then(Value::as_i64).unwrap_or(0),
+        "gitRepoId": git.get_i64("repoId").unwrap_or(0),
         "gitDomain": text("domain"),
         "branchName": branch,
     });

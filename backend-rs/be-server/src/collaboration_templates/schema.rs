@@ -3,16 +3,12 @@
 
 use std::collections::HashSet;
 
-use brz_http_server::StatusCode;
 use serde_json::{Map, Value};
 
 use crate::http_compat::FastApiError;
 
 fn invalid(path: &str) -> FastApiError {
-    FastApiError::detail(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        format!("Invalid collaboration template: {path}"),
-    )
+    FastApiError::unprocessable_entity(format!("Invalid collaboration template: {path}"))
 }
 
 fn object<'a>(

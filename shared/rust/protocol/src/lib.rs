@@ -20,6 +20,8 @@ pub mod connection_events;
 pub mod connector;
 pub mod dispatch;
 mod execution;
+mod json_fields;
+pub use json_fields::JsonFields;
 pub mod feedback;
 pub mod initiative;
 pub mod issue_creation;

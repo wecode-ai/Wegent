@@ -14,6 +14,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+use wegent_protocol::JsonFields;
 
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -816,20 +817,15 @@ impl RuntimeWorkIndex {
     }
 
     fn pending_collaboration_round_manager(&self, task: &RuntimeTaskLink) -> Option<String> {
-        let origin = task
-            .runtime_handle
-            .get("origin")
-            .and_then(Value::as_object)?;
-        if origin.get("dispatchRole").and_then(Value::as_str) != Some("member") {
+        let origin = task.runtime_handle.get_object("origin")?;
+        if origin.get_str("dispatchRole") != Some("member") {
             return None;
         }
         let manager_id = origin
-            .get("managerRuntimeTaskId")
-            .and_then(Value::as_str)
+            .get_str("managerRuntimeTaskId")
             .filter(|id| !id.is_empty())?;
         let round_id = origin
-            .get("coordinationRoundId")
-            .and_then(Value::as_str)
+            .get_str("coordinationRoundId")
             .filter(|id| !id.is_empty())?;
         if !self.collaboration_rounds.contains(manager_id) {
             return None;
@@ -4096,7 +4092,7 @@ impl RuntimeWorkStore {
         let mut seen = HashSet::new();
         let client_ids: Vec<String> = messages
             .iter()
-            .filter(|msg| msg.get("role").and_then(Value::as_str) == Some("user"))
+            .filter(|msg| msg.get_str("role") == Some("user"))
             .filter_map(|msg| {
                 msg.get("clientUserMessageId")
                     .or_else(|| msg.get("client_user_message_id"))
@@ -4991,8 +4987,7 @@ impl RuntimeWorkStore {
         mut update: impl FnMut(&mut RuntimeTaskLink),
     ) -> Option<()> {
         let valid_presentation = presentation
-            .get("clientUserMessageId")
-            .and_then(Value::as_str)
+            .get_str("clientUserMessageId")
             .is_some()
             .then_some(presentation);
         self.record_shell_message(task_id, "", None, valid_presentation, |task| update(task))
@@ -5005,12 +5000,8 @@ impl RuntimeWorkStore {
         presentation: Option<Value>,
         mut update: impl FnMut(&mut RuntimeTaskLink) -> bool,
     ) -> Option<()> {
-        let valid_presentation = presentation.filter(|value| {
-            value
-                .get("clientUserMessageId")
-                .and_then(Value::as_str)
-                .is_some()
-        });
+        let valid_presentation =
+            presentation.filter(|value| value.get_str("clientUserMessageId").is_some());
         self.write_task_rows_incrementally_result(
             task_id,
             PendingTurnWrite {
@@ -5036,14 +5027,9 @@ impl RuntimeWorkStore {
             if runtime == "codex" {
                 return self.append_codex_platform_input(local_task_id, message);
             }
-            if matches!(runtime.as_str(), "claude_code" | "acp")
-                && message.get("id").and_then(Value::as_str).is_some()
+            if matches!(runtime.as_str(), "claude_code" | "acp") && message.get_str("id").is_some()
             {
-                let turn_id = message
-                    .get("turnId")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned();
+                let turn_id = message.get_str("turnId").unwrap_or_default().to_owned();
                 return self.record_shell_message(
                     local_task_id,
                     &turn_id,
@@ -5649,13 +5635,13 @@ impl RuntimeWorkStore {
                         let duplicate_message = allow_duplicate_message
                             && message
                                 .as_ref()
-                                .and_then(|row| row.get("id").and_then(Value::as_str))
+                                .and_then(|row| row.get_str("id"))
                                 .is_some_and(|id| {
                                     task.runtime_handle["messages"]
                                         .as_array()
                                         .is_some_and(|rows| {
                                             rows.iter().any(|row| {
-                                                row.get("id").and_then(Value::as_str) == Some(id)
+                                                row.get_str("id") == Some(id)
                                             })
                                         })
                                 });
@@ -6102,8 +6088,7 @@ impl RuntimeWorkStore {
                     if let Some(message) = message.take() {
                         let ordinal = next
                             .runtime_handle
-                            .get("messages")
-                            .and_then(Value::as_array)
+                            .get_array("messages")
                             .map_or(0, Vec::len);
                         attachments.set_entry(attachment_index::MESSAGE_SOURCE, ordinal, &message);
                         super::runtime_handle_messages::append_runtime_handle_message(

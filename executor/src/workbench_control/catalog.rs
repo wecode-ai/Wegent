@@ -153,8 +153,7 @@ pub(super) fn capability(name: &str) -> Result<&'static Value, AppIpcError> {
     static INDEX: LazyLock<crate::tool_schema::Index> =
         LazyLock::new(|| crate::tool_schema::index(capabilities()));
     INDEX.get(name).copied().ok_or_else(|| {
-        AppIpcError::new(
-            "not_found",
+        AppIpcError::not_found(
             "Unknown Wework capability. Use an exact name from the current tool list.",
         )
     })
@@ -170,7 +169,7 @@ pub(super) fn validate(definition: &Value, arguments: &Value) -> Result<(), AppI
         match definition["name"].as_str() {
             Some("list_connection_event_resources") => Step::Discover.invalid(problem),
             Some("subscribe_connection_events") => Step::Subscribe.invalid(problem),
-            _ => AppIpcError::new("bad_request", problem),
+            _ => AppIpcError::bad_request(problem),
         }
     })
 }

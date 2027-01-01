@@ -53,10 +53,7 @@ fn decode_body(raw: &[u8], errors: &mut Vec<Value>) -> Result<Value, FastApiErro
     } else {
         serde_json::from_slice(raw).map_err(|error| {
             let Ok(text) = std::str::from_utf8(raw) else {
-                return FastApiError::detail(
-                    brz_http_server::StatusCode::BAD_REQUEST,
-                    "There was an error parsing the body",
-                );
+                return FastApiError::bad_request("There was an error parsing the body");
             };
             let reason = wegent_python_compat::json_decode_error::describe(text, &error);
             FastApiError::request_validation([json!({

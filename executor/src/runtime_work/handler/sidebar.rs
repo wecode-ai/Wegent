@@ -34,7 +34,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         let project_key = string_field(&payload, "projectKey")
             .or_else(|| string_field(&payload, "project_key"))
-            .ok_or_else(|| AppIpcError::new("bad_request", "projectKey is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("projectKey is required"))?;
         let before_project_key = string_field(&payload, "beforeProjectKey")
             .or_else(|| string_field(&payload, "before_project_key"));
         let insert_at_end = bool_field(&payload, "insertAtEnd")
@@ -48,9 +48,9 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn pin_sidebar_project(&self, payload: Value) -> Result<Value, AppIpcError> {
         let project_key = string_field(&payload, "projectKey")
             .or_else(|| string_field(&payload, "project_key"))
-            .ok_or_else(|| AppIpcError::new("bad_request", "projectKey is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("projectKey is required"))?;
         let pinned = bool_field(&payload, "pinned")
-            .ok_or_else(|| AppIpcError::new("bad_request", "pinned is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("pinned is required"))?;
         let before_project_key = string_field(&payload, "beforeProjectKey")
             .or_else(|| string_field(&payload, "before_project_key"));
         set_codex_global_project_pinned(&project_key, pinned, before_project_key.as_deref())
@@ -64,7 +64,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         let project_key = string_field(&payload, "projectKey")
             .or_else(|| string_field(&payload, "project_key"))
-            .ok_or_else(|| AppIpcError::new("bad_request", "projectKey is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("projectKey is required"))?;
         let appearance = payload.get("appearance").cloned().filter(Value::is_object);
         set_codex_global_project_appearance(&project_key, appearance)
             .map_err(|error| AppIpcError::new("codex_global_state_error", error))?;
@@ -78,23 +78,22 @@ impl RuntimeWorkRpcHandler {
         let items = payload
             .get("projects")
             .and_then(Value::as_array)
-            .ok_or_else(|| AppIpcError::new("bad_request", "projects is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("projects is required"))?;
         let projects = items
             .iter()
             .map(|item| {
                 Ok(CodexGlobalRemoteProject {
-                    id: string_field(item, "id").ok_or_else(|| {
-                        AppIpcError::new("bad_request", "remote project id is required")
-                    })?,
+                    id: string_field(item, "id")
+                        .ok_or_else(|| AppIpcError::bad_request("remote project id is required"))?,
                     host_id: string_field(item, "hostId")
                         .or_else(|| string_field(item, "host_id"))
                         .ok_or_else(|| {
-                            AppIpcError::new("bad_request", "remote project hostId is required")
+                            AppIpcError::bad_request("remote project hostId is required")
                         })?,
                     remote_path: string_field(item, "remotePath")
                         .or_else(|| string_field(item, "remote_path"))
                         .ok_or_else(|| {
-                            AppIpcError::new("bad_request", "remote project remotePath is required")
+                            AppIpcError::bad_request("remote project remotePath is required")
                         })?,
                     label: string_field(item, "label"),
                     project_key: string_field(item, "projectKey"),
@@ -125,9 +124,9 @@ impl RuntimeWorkRpcHandler {
             })
             .collect::<Result<Vec<_>, AppIpcError>>()?;
         let parse_host_id_list = |value: &Value, field: &str| -> Result<Vec<String>, AppIpcError> {
-            let items = value.as_array().ok_or_else(|| {
-                AppIpcError::new("bad_request", format!("{field} must be an array"))
-            })?;
+            let items = value
+                .as_array()
+                .ok_or_else(|| AppIpcError::bad_request(format!("{field} must be an array")))?;
             items
                 .iter()
                 .map(|item| {
@@ -136,10 +135,9 @@ impl RuntimeWorkRpcHandler {
                         .filter(|host_id| !host_id.is_empty())
                         .map(str::to_owned)
                         .ok_or_else(|| {
-                            AppIpcError::new(
-                                "bad_request",
-                                format!("{field} items must be non-empty strings"),
-                            )
+                            AppIpcError::bad_request(format!(
+                                "{field} items must be non-empty strings"
+                            ))
                         })
                 })
                 .collect::<Result<Vec<_>, AppIpcError>>()
@@ -155,7 +153,7 @@ impl RuntimeWorkRpcHandler {
                     .filter(|scope| !scope.is_empty())
                     .map(str::to_owned)
                     .ok_or_else(|| {
-                        AppIpcError::new("bad_request", "accountScope must be a non-empty string")
+                        AppIpcError::bad_request("accountScope must be a non-empty string")
                     })
             })
             .transpose()?;
@@ -178,7 +176,7 @@ impl RuntimeWorkRpcHandler {
             .map(|value| {
                 value
                     .as_bool()
-                    .ok_or_else(|| AppIpcError::new("bad_request", "incremental must be a boolean"))
+                    .ok_or_else(|| AppIpcError::bad_request("incremental must be a boolean"))
             })
             .transpose()?
             .unwrap_or(false);
@@ -209,9 +207,9 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         let project_key = string_field(&payload, "projectKey")
             .or_else(|| string_field(&payload, "project_key"))
-            .ok_or_else(|| AppIpcError::new("bad_request", "projectKey is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("projectKey is required"))?;
         let workspace_path = workspace_path(&payload)
-            .ok_or_else(|| AppIpcError::new("bad_request", "workspacePath is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("workspacePath is required"))?;
         let remote_host_id = string_field(&payload, "remoteHostId")
             .or_else(|| string_field(&payload, "remote_host_id"));
         activate_codex_global_project(&project_key, &workspace_path, remote_host_id.as_deref())
@@ -225,11 +223,11 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         let project_key = string_field(&payload, "projectKey")
             .or_else(|| string_field(&payload, "project_key"))
-            .ok_or_else(|| AppIpcError::new("bad_request", "projectKey is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("projectKey is required"))?;
         let thread_id = self.resolve_sidebar_thread_id(
             string_field(&payload, "threadId")
                 .or_else(|| string_field(&payload, "thread_id"))
-                .ok_or_else(|| AppIpcError::new("bad_request", "threadId is required"))?,
+                .ok_or_else(|| AppIpcError::bad_request("threadId is required"))?,
         );
         let before_thread_id = string_field(&payload, "beforeThreadId")
             .or_else(|| string_field(&payload, "before_thread_id"))
@@ -251,10 +249,10 @@ impl RuntimeWorkRpcHandler {
         let thread_id = self.resolve_sidebar_thread_id(
             string_field(&payload, "threadId")
                 .or_else(|| string_field(&payload, "thread_id"))
-                .ok_or_else(|| AppIpcError::new("bad_request", "threadId is required"))?,
+                .ok_or_else(|| AppIpcError::bad_request("threadId is required"))?,
         );
         let pinned = bool_field(&payload, "pinned")
-            .ok_or_else(|| AppIpcError::new("bad_request", "pinned is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("pinned is required"))?;
         let before_thread_id = string_field(&payload, "beforeThreadId")
             .or_else(|| string_field(&payload, "before_thread_id"))
             .map(|thread_id| self.resolve_sidebar_thread_id(thread_id));

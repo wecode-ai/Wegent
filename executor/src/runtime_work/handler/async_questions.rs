@@ -2,6 +2,7 @@
 use super::*;
 use crate::runtime_work::store::issue_publications::{self, HUMAN_REQUESTS};
 use std::sync::OnceLock;
+use wegent_protocol::JsonFields;
 
 static ISSUE_QUESTION_PUBLICATIONS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 
@@ -17,7 +18,7 @@ impl RuntimeWorkRpcHandler {
         };
         let task_id = runtime_task_id(payload)
             .map(|id| self.canonical_local_task_id(&id))
-            .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("taskId is required"))?;
         let (key, answered) = self
             .store
             .read_task(&task_id, |link| {
@@ -140,13 +141,13 @@ impl RuntimeWorkRpcHandler {
         }
         let link = self
             .local_task_link(task_id)
-            .ok_or_else(|| AppIpcError::new("not_found", "Task no longer exists"))?;
+            .ok_or_else(|| AppIpcError::not_found("Task no longer exists"))?;
         let saved = link
             .runtime_handle
             .get("executionRequest")
             .or_else(|| link.runtime_handle.get("execution_request"))
             .filter(|request| request.is_object())
-            .ok_or_else(|| AppIpcError::new("bad_request", "Task execution request is missing"))?;
+            .ok_or_else(|| AppIpcError::bad_request("Task execution request is missing"))?;
         let mut request = async_reply_execution_request(saved, payload)?;
         self.restore_question_execution_request(task_id, &mut request, &link.runtime_handle)?;
         let prepared = crate::agents::runtime_capabilities::prepare_user_input_response(
@@ -173,8 +174,7 @@ impl RuntimeWorkRpcHandler {
             answer: mut prepared,
         }) = prepared
         else {
-            return Err(AppIpcError::new(
-                "bad_request",
+            return Err(AppIpcError::bad_request(
                 "The question reply was not prepared",
             ));
         };
@@ -189,7 +189,7 @@ impl RuntimeWorkRpcHandler {
                         .cloned(),
                 )
             })
-            .ok_or_else(|| AppIpcError::new("not_found", "Task no longer exists"))?;
+            .ok_or_else(|| AppIpcError::not_found("Task no longer exists"))?;
         if session != current_session || !self.has_pending_async_question(task_id, response).await?
         {
             return Err(AppIpcError::new(
@@ -208,7 +208,7 @@ impl RuntimeWorkRpcHandler {
             payload["message"] = json!(format!(
                 "Question answers:\n{}",
                 serde_json::to_string_pretty(&prepared.response["answers"])
-                    .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?
+                    .map_err(|error| AppIpcError::bad_request(error.to_string()))?
             ));
             prepared.request.prompt = payload["message"].clone();
         }
@@ -218,7 +218,7 @@ impl RuntimeWorkRpcHandler {
         let client_user_message_id = prepared.request.subtask_id.clone();
         payload["attachments"] = prepared.request.extra["attachments"].clone();
         payload["executionRequest"] = serde_json::to_value(prepared.request)
-            .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?;
+            .map_err(|error| AppIpcError::bad_request(error.to_string()))?;
         if let Some(selection) = model_selection {
             payload["modelSelection"] = selection;
         }
@@ -430,9 +430,9 @@ fn async_question_replies(response: &Value) -> Value {
             let target = &response["questionTargets"][id];
             let scope = if target.is_object() { target } else { response };
             rows.push(json!({
-                "questionItemId": target.get("questionItemId").and_then(Value::as_str).unwrap_or(&item),
+                "questionItemId": target.get_str("questionItemId").unwrap_or(&item),
                 "interactionScope": scope["interactionScope"],
-                "questionId": target.get("questionId").and_then(Value::as_str).unwrap_or(id),
+                "questionId": target.get_str("questionId").unwrap_or(id),
                 "answer": text.trim(),
             }));
         }
@@ -446,7 +446,7 @@ fn async_reply_execution_request(
 ) -> Result<ExecutionRequest, AppIpcError> {
     // Preserve the task's model, tools and identity, but replace per-message data.
     let mut request: ExecutionRequest = serde_json::from_value(saved.clone())
-        .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?;
+        .map_err(|error| AppIpcError::bad_request(error.to_string()))?;
     let client_user_message_id = string_field(payload, "clientUserMessageId")
         .or_else(|| string_field(payload, "client_user_message_id"))
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
@@ -484,30 +484,23 @@ fn pending_async_question_entry_is_active(entry: &Value, settled_seq: u64) -> bo
         return settled_seq == 0;
     }
     entry.as_object().is_some_and(|meta| {
-        let entry_seq = meta.get("seq").and_then(Value::as_u64).unwrap_or(0);
+        let entry_seq = meta.get_u64("seq").unwrap_or(0);
         entry_seq > settled_seq
             && meta
-                .get("expiresAtUnixMs")
-                .and_then(Value::as_i64)
+                .get_i64("expiresAtUnixMs")
                 .is_none_or(|deadline| deadline > now_ms())
     })
 }
 
 fn pending_async_question_status(link: &RuntimeTaskLink, response: &Value) -> Option<bool> {
-    let index = link
-        .runtime_handle
-        .get("pendingAsyncQuestions")
-        .and_then(Value::as_object)?;
-    let settled_seq = index.get("settledSeq").and_then(Value::as_u64).unwrap_or(0);
+    let index = link.runtime_handle.get_object("pendingAsyncQuestions")?;
+    let settled_seq = index.get_u64("settledSeq").unwrap_or(0);
     let key = async_question_key(
         runtime_session_id_from_link(link).as_deref(),
         &response["interactionScope"],
         &response["itemId"],
     );
-    let entry = index
-        .get("items")
-        .and_then(Value::as_object)
-        .and_then(|items| items.get(&key));
+    let entry = index.get_object("items").and_then(|items| items.get(&key));
     Some(entry.is_some_and(|entry| pending_async_question_entry_is_active(entry, settled_seq)))
 }
 
@@ -547,8 +540,7 @@ fn record_pending_async_question(
     } else {
         link.runtime_handle["pendingAsyncQuestions"]["seq"] = json!(next_seq);
         if link.runtime_handle["pendingAsyncQuestions"]
-            .get("settledSeq")
-            .and_then(Value::as_u64)
+            .get_u64("settledSeq")
             .is_none()
         {
             link.runtime_handle["pendingAsyncQuestions"]["settledSeq"] = json!(settled_seq);
@@ -558,26 +550,21 @@ fn record_pending_async_question(
         }
     }
     let mut entry = json!({"seq": next_seq});
-    if let Some(deadline) = payload.get("expiresAtUnixMs").and_then(Value::as_i64) {
+    if let Some(deadline) = payload.get_i64("expiresAtUnixMs") {
         entry["expiresAtUnixMs"] = json!(deadline);
     }
     link.runtime_handle["pendingAsyncQuestions"]["items"][key] = entry;
 }
 
 fn pending_async_questions_need_settlement(link: &RuntimeTaskLink, settled_through: u64) -> bool {
-    let Some(index) = link
-        .runtime_handle
-        .get("pendingAsyncQuestions")
-        .and_then(Value::as_object)
-    else {
+    let Some(index) = link.runtime_handle.get_object("pendingAsyncQuestions") else {
         return true;
     };
-    let current_seq = index.get("seq").and_then(Value::as_u64).unwrap_or(0);
-    let existing_settled = index.get("settledSeq").and_then(Value::as_u64).unwrap_or(0);
+    let current_seq = index.get_u64("seq").unwrap_or(0);
+    let existing_settled = index.get_u64("settledSeq").unwrap_or(0);
     let next_settled = existing_settled.max(settled_through);
     let has_items = index
-        .get("items")
-        .and_then(Value::as_object)
+        .get_object("items")
         .is_some_and(|items| !items.is_empty());
     next_settled > existing_settled || (next_settled >= current_seq && has_items)
 }

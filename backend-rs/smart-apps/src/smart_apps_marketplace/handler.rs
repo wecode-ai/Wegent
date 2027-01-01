@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Smart app marketplace and owner listings.
-use brz_http_server::{HttpResponse, StatusCode};
+use brz_http_server::HttpResponse;
 
 use super::models::SmartAppMarketplaceListResponse;
 use super::service::{ListError, MarketplaceQuery, list_marketplace, list_owned};
@@ -49,9 +49,7 @@ fn list_response(
         // `response_model=SmartAppMarketplaceListResponse` renders as JSON;
         // the serializable view keeps that content type.
         Ok(response) => Ok(HttpResponse::new(response)),
-        Err(ListError::NotFound(detail)) => {
-            Err(FastApiError::detail(StatusCode::NOT_FOUND, detail))
-        }
+        Err(ListError::NotFound(detail)) => Err(FastApiError::not_found(detail)),
         Err(ListError::Dependency) => Err(FastApiError::unhandled()),
         Err(ListError::Storage) => Err(artifact::storage_unavailable()),
     }

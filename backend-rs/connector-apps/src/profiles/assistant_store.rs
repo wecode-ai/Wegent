@@ -6,7 +6,6 @@
 
 use std::collections::HashSet;
 
-use brz_http_server::StatusCode;
 use brz_mysql::{Mysql, MysqlError, MysqlResult, MysqlTransaction};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -43,7 +42,7 @@ fn missing() -> FastApiError {
 }
 
 fn changed() -> FastApiError {
-    FastApiError::detail(StatusCode::CONFLICT, "Assistant connector changed")
+    FastApiError::conflict("Assistant connector changed")
 }
 
 fn internal<T>(_: T) -> FastApiError {
@@ -221,7 +220,7 @@ pub(super) async fn install(
             // Inspection happened before the transaction. Deletion may have
             // won the owner lock while the package was being resolved.
             if role_is_retired(tx, user, assistant).await.map_err(internal)? {
-                return Err(FastApiError::detail(StatusCode::CONFLICT, "Personal assistant has been retired"));
+                return Err(FastApiError::conflict("Personal assistant has been retired"));
             }
             if let Some(row) = prior(tx, user, &ns, &profile.piece).await? {
                 let app = owned_app(&row, user, assistant, &ns).ok_or_else(changed)?;
@@ -300,6 +299,7 @@ pub(super) async fn remove(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
 
     pub(crate) async fn check_retirement(mysql: &brz_mysql::MysqlService, user: i64) {
         let slug = new_slug().unwrap();

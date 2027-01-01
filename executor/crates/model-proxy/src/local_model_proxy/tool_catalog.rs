@@ -1,5 +1,6 @@
 //! Reconstruct native incremental tool declarations for stateless protocol adapters.
 use serde_json::Value;
+use wegent_protocol::JsonFields;
 
 // Unlinked server searches record catalog discovery without a client tool exchange.
 pub(in crate::local_model_proxy) fn is_unlinked_server_tool_search(item: &Value) -> bool {
@@ -11,47 +12,23 @@ pub(in crate::local_model_proxy) fn is_unlinked_server_tool_search(item: &Value)
 }
 
 pub(super) fn effective_tools(body: &Value) -> Vec<Value> {
-    let mut tools = body
-        .get("tools")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+    let mut tools = body.get_array("tools").cloned().unwrap_or_default();
     let has_current_tools = body.get("tools").is_some();
-    for item in body
-        .get("input")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        match item.get("type").and_then(Value::as_str) {
+    for item in body.get_array("input").into_iter().flatten() {
+        match item.get_str("type") {
             Some("additional_tools") if !has_current_tools => {
-                for tool in item
-                    .get("tools")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                {
+                for tool in item.get_array("tools").into_iter().flatten() {
                     merge_effective_tool(&mut tools, tool);
                 }
             }
             Some("tool_search_output") => {
-                for tool in item
-                    .get("tools")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                {
+                for tool in item.get_array("tools").into_iter().flatten() {
                     merge_effective_tool(&mut tools, tool);
                 }
             }
-            Some("message") if item.get("role").and_then(Value::as_str) == Some("developer") => {
-                for content in item
-                    .get("content")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                {
-                    if let Some(text) = content.get("text").and_then(Value::as_str) {
+            Some("message") if item.get_str("role") == Some("developer") => {
+                for content in item.get_array("content").into_iter().flatten() {
+                    if let Some(text) = content.get_str("text") {
                         apply_native_tool_removals(&mut tools, text);
                     }
                 }
@@ -59,12 +36,7 @@ pub(super) fn effective_tools(body: &Value) -> Vec<Value> {
             _ => {}
         }
     }
-    for tool in body
-        .get("tools")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
+    for tool in body.get_array("tools").into_iter().flatten() {
         merge_effective_tool(&mut tools, tool);
     }
     tools
@@ -81,8 +53,8 @@ fn apply_native_tool_removals(tools: &mut Vec<Value>, text: &str) {
             _ => {
                 let Some((name, namespaces)) = line.strip_prefix("- ").zip(namespace_section) else { continue };
                 tools.retain_mut(|tool| {
-                    let namespace = tool.get("name").and_then(Value::as_str).unwrap_or_default();
-                    if tool.get("type").and_then(Value::as_str) == Some("namespace") {
+                    let namespace = tool.get_str("name").unwrap_or_default();
+                    if tool.get_str("type") == Some("namespace") {
                         if namespaces && namespace == name { return false; }
                         let namespace = namespace.to_owned();
                         if let Some(members) = tool.get_mut("tools").and_then(Value::as_array_mut) {
@@ -100,15 +72,14 @@ fn apply_native_tool_removals(tools: &mut Vec<Value>, text: &str) {
 }
 
 fn merge_effective_tool(tools: &mut Vec<Value>, searched_tool: &Value) {
-    let searched_type = searched_tool.get("type").and_then(Value::as_str);
+    let searched_type = searched_tool.get_str("type");
     if searched_type != Some("namespace") {
         if !matches!(searched_type, Some("function" | "custom" | "tool_search")) {
             return;
         }
-        let searched_name = searched_tool.get("name").and_then(Value::as_str);
+        let searched_name = searched_tool.get_str("name");
         if !tools.iter().any(|tool| {
-            tool.get("type") == searched_tool.get("type")
-                && tool.get("name").and_then(Value::as_str) == searched_name
+            tool.get("type") == searched_tool.get("type") && tool.get_str("name") == searched_name
         }) {
             tools.push(searched_tool.clone());
         } else if let Some(existing) = tools
@@ -120,12 +91,11 @@ fn merge_effective_tool(tools: &mut Vec<Value>, searched_tool: &Value) {
         return;
     }
 
-    let Some(namespace) = searched_tool.get("name").and_then(Value::as_str) else {
+    let Some(namespace) = searched_tool.get_str("name") else {
         return;
     };
     let Some(existing) = tools.iter_mut().find(|tool| {
-        tool.get("type").and_then(Value::as_str) == Some("namespace")
-            && tool.get("name").and_then(Value::as_str) == Some(namespace)
+        tool.get_str("type") == Some("namespace") && tool.get_str("name") == Some(namespace)
     }) else {
         tools.push(searched_tool.clone());
         return;
@@ -134,21 +104,16 @@ fn merge_effective_tool(tools: &mut Vec<Value>, searched_tool: &Value) {
         *existing = searched_tool.clone();
         return;
     };
-    for inner_tool in searched_tool
-        .get("tools")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let inner_name = inner_tool.get("name").and_then(Value::as_str);
+    for inner_tool in searched_tool.get_array("tools").into_iter().flatten() {
+        let inner_name = inner_tool.get_str("name");
         if !existing_tools
             .iter()
-            .any(|tool| tool.get("name").and_then(Value::as_str) == inner_name)
+            .any(|tool| tool.get_str("name") == inner_name)
         {
             existing_tools.push(inner_tool.clone());
         } else if let Some(existing) = existing_tools
             .iter_mut()
-            .find(|tool| tool.get("name").and_then(Value::as_str) == inner_name)
+            .find(|tool| tool.get_str("name") == inner_name)
         {
             *existing = inner_tool.clone();
         }

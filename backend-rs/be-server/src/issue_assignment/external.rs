@@ -121,7 +121,7 @@ async fn refresh_project(mysql: &MysqlService, id: &str) -> MysqlResult<ProjectR
 }
 
 fn invalid(reason: &str) -> FastApiError {
-    FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, reason)
+    FastApiError::unprocessable_entity(reason)
 }
 
 fn replacement_labels(
@@ -179,7 +179,7 @@ async fn write_fields(
     fields: provider::IssueUpdate<'_>,
 ) -> Result<PageIssue, FastApiError> {
     let provider = project.task_provider();
-    let conflict = |reason| FastApiError::detail(StatusCode::CONFLICT, reason);
+    let conflict = |reason| FastApiError::conflict(reason);
     let (config, token) = provider::resolve_provider_config(key, project).map_err(conflict)?;
     let repo = provider::provider_repository(&config).map_err(conflict)?;
     let url = provider::issue_get_url(&provider, &config, &repo, number);
@@ -320,14 +320,12 @@ pub(super) async fn assign(
     };
     if let Some(body) = edit {
         if !body["position"].is_null() {
-            return Ok(Err(FastApiError::detail(
-                StatusCode::CONFLICT,
+            return Ok(Err(FastApiError::conflict(
                 "Manual ordering is not supported by this Issue provider",
             )));
         }
         if !body["start_at"].is_null() || !body["due_at"].is_null() {
-            return Ok(Err(FastApiError::detail(
-                StatusCode::CONFLICT,
+            return Ok(Err(FastApiError::conflict(
                 "Scheduling is not supported by this Issue provider",
             )));
         }

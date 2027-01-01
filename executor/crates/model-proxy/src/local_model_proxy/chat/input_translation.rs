@@ -1,4 +1,5 @@
 use super::*;
+use wegent_protocol::JsonFields;
 
 pub(super) fn append_input(
     input: &Value,
@@ -19,25 +20,24 @@ pub(super) fn append_input(
         if is_unlinked_server_tool_search(item) {
             continue;
         }
-        let item_type = item.get("type").and_then(Value::as_str);
+        let item_type = item.get_str("type");
         if !is_tool_output_item(item_type)
             && flush_tool_image_content_to_chat(messages, &mut pending_tool_image_content)
         {
             last_assistant_index = None;
         }
-        match item.get("type").and_then(Value::as_str) {
+        match item.get_str("type") {
             Some("reasoning") => {
                 append_text(&mut pending_reasoning, &reasoning_text(item));
             }
             Some("function_call") | Some("custom_tool_call") | Some("tool_search_call") => {
-                let is_tool_search =
-                    item.get("type").and_then(Value::as_str) == Some("tool_search_call");
+                let is_tool_search = item.get_str("type") == Some("tool_search_call");
                 let name = if is_tool_search {
                     TOOL_SEARCH_NAME
                 } else {
-                    item.get("name").and_then(Value::as_str).unwrap_or_default()
+                    item.get_str("name").unwrap_or_default()
                 };
-                let namespace = item.get("namespace").and_then(Value::as_str);
+                let namespace = item.get_str("namespace");
                 let wire_name = context.wire_name(namespace, name).unwrap_or(name);
                 let call_id = item
                     .get("call_id")
@@ -47,12 +47,9 @@ pub(super) fn append_input(
                 let arguments = if is_tool_search {
                     json_string(item.get("arguments"))
                 } else if context.is_custom(wire_name)
-                    || item.get("type").and_then(Value::as_str) == Some("custom_tool_call")
+                    || item.get_str("type") == Some("custom_tool_call")
                 {
-                    let raw = item
-                        .get("input")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
+                    let raw = item.get_str("input").unwrap_or_default();
                     serde_json::to_string(&json!({CUSTOM_TOOL_INPUT_FIELD: raw}))
                         .map_err(|error| error.to_string())?
                 } else {
@@ -95,7 +92,7 @@ pub(super) fn append_input(
                     messages.push(json!({"role": "user", "content": item}));
                     last_assistant_index = None;
                 } else if item.get("role").is_some() || item.get("content").is_some() {
-                    let role = match item.get("role").and_then(Value::as_str) {
+                    let role = match item.get_str("role") {
                         Some("developer") | Some("system") => "system",
                         Some("assistant") => "assistant",
                         _ => "user",
@@ -192,11 +189,8 @@ pub(super) fn append_chat_tool_output(
     messages: &mut Vec<Value>,
     pending_tool_image_content: &mut Vec<Value>,
 ) {
-    let call_id = item
-        .get("call_id")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let mut output = if item.get("type").and_then(Value::as_str) == Some("tool_search_output") {
+    let call_id = item.get_str("call_id").unwrap_or_default();
+    let mut output = if item.get_str("type") == Some("tool_search_output") {
         ToolOutput {
             text: serde_json::to_string(&json!({
                 "tools": item.get("tools").cloned().unwrap_or_else(|| json!([]))
@@ -262,7 +256,7 @@ pub(super) fn flush_calls(
     let calls = std::mem::take(calls);
     if let Some(last) = messages
         .last_mut()
-        .filter(|message| message.get("role").and_then(Value::as_str) == Some("assistant"))
+        .filter(|message| message.get_str("role") == Some("assistant"))
     {
         if let Some(existing) = last.get_mut("tool_calls").and_then(Value::as_array_mut) {
             existing.extend(calls);
@@ -288,8 +282,7 @@ pub(super) fn merge_reasoning_content(message: &mut Value, reasoning: &mut Strin
         return;
     }
     let mut combined = message
-        .get("reasoning_content")
-        .and_then(Value::as_str)
+        .get_str("reasoning_content")
         .unwrap_or_default()
         .to_owned();
     append_text(&mut combined, &std::mem::take(reasoning));
@@ -314,15 +307,13 @@ pub(super) fn attach_pending_reasoning_to_previous_assistant(
 pub(super) fn backfill_kimi_tool_call_reasoning(messages: &mut [Value]) {
     for message in messages {
         let has_tool_calls = message
-            .get("tool_calls")
-            .and_then(Value::as_array)
+            .get_array("tool_calls")
             .is_some_and(|calls| !calls.is_empty());
-        if message.get("role").and_then(Value::as_str) != Some("assistant") || !has_tool_calls {
+        if message.get_str("role") != Some("assistant") || !has_tool_calls {
             continue;
         }
         let has_reasoning = message
-            .get("reasoning_content")
-            .and_then(Value::as_str)
+            .get_str("reasoning_content")
             .is_some_and(|reasoning| !reasoning.trim().is_empty());
         if !has_reasoning {
             message["reasoning_content"] = Value::String("tool call".to_owned());
@@ -337,10 +328,10 @@ pub(super) fn chat_content(content: &Value) -> Value {
             let converted = parts
                 .iter()
                 .filter_map(|part| {
-                    match part.get("type").and_then(Value::as_str) {
+                    match part.get_str("type") {
                     Some("input_text") | Some("output_text") | Some("text") => Some(json!({
                         "type": "text",
-                        "text": part.get("text").and_then(Value::as_str).unwrap_or_default()
+                        "text": part.get_str("text").unwrap_or_default()
                     })),
                     Some("input_image") => part.get("image_url").map(|url| json!({
                         "type": "image_url",
@@ -364,7 +355,7 @@ pub(super) fn collapse_system_messages(messages: Vec<Value>) -> Vec<Value> {
     let mut system = Vec::new();
     let mut rest = Vec::new();
     for message in messages {
-        if message.get("role").and_then(Value::as_str) == Some("system") {
+        if message.get_str("role") == Some("system") {
             let text = text_value(message.get("content").unwrap_or(&Value::Null));
             if !text.is_empty() {
                 system.push(text);
@@ -426,9 +417,7 @@ pub(super) fn split_tool_output(value: &Value) -> ToolOutput {
         .get("structuredContent")
         .or_else(|| value.get("structured_content"))
         .filter(|value| !value.is_null());
-    let content = value
-        .as_array()
-        .or_else(|| value.get("content").and_then(Value::as_array));
+    let content = value.as_array().or_else(|| value.get_array("content"));
     let images = content
         .into_iter()
         .flatten()
@@ -477,13 +466,13 @@ fn failed_tool_text(content: &Value, structured: Option<&Value>) -> String {
 }
 
 pub(super) fn is_tool_output_image(part: &Value) -> bool {
-    if part.get("type").and_then(Value::as_str) != Some("input_image") {
+    if part.get_str("type") != Some("input_image") {
         return false;
     }
     part.get("image_url").is_some_and(|image_url| {
         image_url
             .as_str()
-            .or_else(|| image_url.get("url").and_then(Value::as_str))
+            .or_else(|| image_url.get_str("url"))
             .is_some_and(|url| !url.is_empty())
     })
 }

@@ -25,7 +25,6 @@
 //!    ordered by `kinds.name, kinds.id`; every row is rendered through
 //!    `_group_values`. An empty result returns `{"items": []}`.
 
-use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult};
 use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
@@ -170,19 +169,13 @@ async fn collaboration_groups(
         .await
         .map_err(internal_error)?;
     let Some(access) = access else {
-        return Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            "Cloud project not found",
-        ));
+        return Err(FastApiError::not_found("Cloud project not found"));
     };
     if !crate::board_snapshot::repository::has_permission(&access.role, "Viewer") {
         return Err(FastApiError::forbidden("Insufficient permission"));
     }
     let workspace_id = access.workspace_id.ok_or_else(|| {
-        FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Project is not attached to a Workspace",
-        )
+        FastApiError::unprocessable_entity("Project is not attached to a Workspace")
     })?;
 
     // `list_project_collaboration_groups`: the approved project grant join.
@@ -349,8 +342,7 @@ fn group_owner(
     {
         return Ok(("workspace", workspace_id));
     }
-    Err(FastApiError::detail(
-        StatusCode::CONFLICT,
+    Err(FastApiError::conflict(
         "Collaboration group has an invalid owner namespace",
     ))
 }
@@ -387,12 +379,13 @@ fn datetime_value(value: NaiveDateTime) -> String {
 
 fn internal_error(error: brz_mysql::MysqlError) -> FastApiError {
     tracing::error!(%error, "cloud-projects collaboration-groups dependency failure");
-    FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+    FastApiError::internal_server_error("Internal server error")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
 
     fn normalize(sql: &str) -> String {
         sql.split_whitespace().collect::<Vec<_>>().join(" ")

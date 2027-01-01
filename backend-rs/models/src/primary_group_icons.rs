@@ -4,7 +4,6 @@
 
 use std::collections::BTreeMap;
 
-use brz_http_server::StatusCode;
 use brz_mysql::FromMysqlRow;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -102,12 +101,7 @@ fn parse_update(role: &str, body: Value) -> Result<GroupIcon, FastApiError> {
             "Permission denied. Admin access required.",
         ));
     }
-    let invalid = || {
-        FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Invalid primary model group icon",
-        )
-    };
+    let invalid = || FastApiError::unprocessable_entity("Invalid primary model group icon");
     if body.get("icon").is_none() {
         return Err(invalid());
     }
@@ -133,6 +127,7 @@ fn database_error(error: brz_mysql::MysqlError) -> FastApiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
 
     #[test]
     fn only_admin_can_set_or_reset_a_group_icon() {

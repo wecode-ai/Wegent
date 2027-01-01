@@ -203,10 +203,7 @@ async fn lock_group_version(
 }
 
 fn stale() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::CONFLICT,
-        "Project coordination changed before Issue creation",
-    )
+    FastApiError::conflict("Project coordination changed before Issue creation")
 }
 
 async fn save_receipt(

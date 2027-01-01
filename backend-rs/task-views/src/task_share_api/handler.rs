@@ -15,7 +15,6 @@
 //! [`TaskStore::get_active_task_any_owner`](wegent_task_store::task_store::TaskStore::get_active_task_any_owner)
 //! for both.
 
-use brz_http_server::StatusCode;
 use brz_mysql::{MysqlService, MysqlTransaction};
 use chrono::Duration;
 use tracing::warn;
@@ -164,17 +163,18 @@ pub(super) fn not_a_member() -> FastApiError {
 }
 
 fn not_found(detail: &'static str) -> FastApiError {
-    FastApiError::detail(StatusCode::NOT_FOUND, detail)
+    FastApiError::not_found(detail)
 }
 
 fn internal(error: &impl std::fmt::Display) -> FastApiError {
     warn!(%error, "[task_share] database error");
-    FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+    FastApiError::internal_server_error("Internal server error")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
     use wegent_backend_test_support::mysql_rows::{MysqlRows, TextWriteReply, Value};
 
     #[test]

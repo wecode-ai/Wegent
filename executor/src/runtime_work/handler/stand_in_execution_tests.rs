@@ -344,7 +344,7 @@ async fn rejected_cloud_creation_preserves_the_issue_reservation() {
                 async { axum::http::StatusCode::NO_CONTENT }
             }),
         );
-    let (url, server) = crate::test_env::serve_http(router).await;
+    let (url, server) = crate::test_http::serve_http(router).await;
     let runtime_root = tempfile::tempdir().unwrap();
     let handler = RuntimeWorkRpcHandler {
         store: RuntimeWorkStore::new(runtime_root.path().join("runtime-index.json")),

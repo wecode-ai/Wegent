@@ -83,7 +83,7 @@ impl RuntimeWorkRpcHandler {
                     sources.push(source_result(
                         args["device_id"].as_str().unwrap(),
                         "device",
-                        Err(AppIpcError::new("not_found", "Owned device was not found")),
+                        Err(AppIpcError::not_found("Owned device was not found")),
                     ));
                 }
                 return sources;

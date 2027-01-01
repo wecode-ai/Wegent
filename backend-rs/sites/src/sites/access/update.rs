@@ -40,7 +40,6 @@ async fn validate_grants(
     resolvers: &wegent_access::permissions::EntityResolvers,
     payload: &Value,
 ) -> Result<(), FastApiError> {
-    use brz_http_server::StatusCode;
     if payload["department_targets"]
         .as_array()
         .is_some_and(|items| {
@@ -50,10 +49,7 @@ async fn validate_grants(
         })
         && !resolvers.contains("org_department")
     {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            "Unsupported department type",
-        ));
+        return Err(FastApiError::bad_request("Unsupported department type"));
     }
     let Some(subjects) = payload["subjects"].as_str() else {
         return Ok(());
@@ -71,10 +67,7 @@ async fn validate_grants(
         .map_err(|_| FastApiError::unhandled())?;
     let active: std::collections::HashSet<_> = rows.into_iter().map(|(name,)| name).collect();
     if subjects.split(',').any(|name| !active.contains(name)) {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            "Invalid site member",
-        ));
+        return Err(FastApiError::bad_request("Invalid site member"));
     }
     Ok(())
 }

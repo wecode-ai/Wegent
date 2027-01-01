@@ -8,9 +8,9 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn upsert_local_project(&self, payload: Value) -> Result<Value, AppIpcError> {
         let project_key = string_field(&payload, "projectKey")
             .or_else(|| string_field(&payload, "project_key"))
-            .ok_or_else(|| AppIpcError::new("bad_request", "projectKey is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("projectKey is required"))?;
         let name = string_field(&payload, "name")
-            .ok_or_else(|| AppIpcError::new("bad_request", "name is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("name is required"))?;
         let roots = payload
             .get("roots")
             .and_then(Value::as_array)
@@ -22,24 +22,19 @@ impl RuntimeWorkRpcHandler {
             .map(str::to_owned)
             .collect::<Vec<_>>();
         if roots.is_empty() {
-            return Err(AppIpcError::new(
-                "bad_request",
+            return Err(AppIpcError::bad_request(
                 "roots must contain at least one workspace path",
             ));
         }
         let mut canonical_roots = Vec::with_capacity(roots.len());
         for root in &roots {
             let canonical = fs::canonicalize(root).map_err(|_| {
-                AppIpcError::new(
-                    "bad_request",
-                    format!("workspace root does not exist: {root}"),
-                )
+                AppIpcError::bad_request(format!("workspace root does not exist: {root}"))
             })?;
             if !canonical.is_dir() {
-                return Err(AppIpcError::new(
-                    "bad_request",
-                    format!("workspace root is not a directory: {root}"),
-                ));
+                return Err(AppIpcError::bad_request(format!(
+                    "workspace root is not a directory: {root}"
+                )));
             }
             canonical_roots.push(canonical);
         }
@@ -80,7 +75,7 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) async fn open_workspace(&self, payload: Value) -> Result<Value, AppIpcError> {
         let workspace_path = workspace_path(&payload)
-            .ok_or_else(|| AppIpcError::new("bad_request", "workspacePath is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("workspacePath is required"))?;
         let label = string_field(&payload, "label").or_else(|| string_field(&payload, "name"));
         let canonical = fs::canonicalize(&workspace_path).ok();
         let project = open_codex_global_project(&workspace_path, label.as_deref())
@@ -103,10 +98,10 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) async fn rename_workspace(&self, payload: Value) -> Result<Value, AppIpcError> {
         let workspace_path = workspace_path(&payload)
-            .ok_or_else(|| AppIpcError::new("bad_request", "workspacePath is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("workspacePath is required"))?;
         let label = string_field(&payload, "label")
             .or_else(|| string_field(&payload, "name"))
-            .ok_or_else(|| AppIpcError::new("bad_request", "label is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("label is required"))?;
         let project_key =
             string_field(&payload, "projectKey").or_else(|| string_field(&payload, "project_key"));
         let project = rename_codex_global_project(project_key.as_deref(), &workspace_path, &label)
@@ -124,7 +119,7 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) async fn remove_workspace(&self, payload: Value) -> Result<Value, AppIpcError> {
         let workspace_path = workspace_path(&payload)
-            .ok_or_else(|| AppIpcError::new("bad_request", "workspacePath is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("workspacePath is required"))?;
         let project_key =
             string_field(&payload, "projectKey").or_else(|| string_field(&payload, "project_key"));
         let workspace_path = remove_codex_global_project(project_key.as_deref(), &workspace_path)

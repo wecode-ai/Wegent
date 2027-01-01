@@ -19,7 +19,6 @@ use crate::{
     },
     sql_support::id_in_clause,
 };
-use brz_http_server::StatusCode;
 use brz_mysql::{
     FromMysqlRow, MysqlIsolationLevel, MysqlTransaction, MysqlTransactionOptions,
     MysqlTransactionService,
@@ -67,7 +66,7 @@ fn parse(plugin: &str, body: &[u8]) -> Result<(i64, Request), FastApiError> {
 }
 
 fn conflict(message: &'static str) -> FastApiError {
-    FastApiError::detail(StatusCode::CONFLICT, message)
+    FastApiError::conflict(message)
 }
 
 #[derive(FromMysqlRow)]
@@ -419,6 +418,7 @@ async fn sync_devices(app: &PluginState, rows: &[(i64, i64)]) -> brz_mysql::Mysq
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
 
     #[test]
     fn legacy_impact_revision_and_confirmation() {

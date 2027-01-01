@@ -126,7 +126,7 @@ fn run_native_control(cloud_bound: bool) {
                         }}))
                     }
                 }));
-            let (backend, server) = crate::test_env::serve_http(app).await;
+            let (backend, server) = crate::test_http::serve_http(app).await;
             let backend = format!("{backend}/api");
             let mut ctx = context("caller");
             ctx.request.backend_url = Some(backend);

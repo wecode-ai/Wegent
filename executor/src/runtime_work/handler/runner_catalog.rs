@@ -125,7 +125,7 @@ impl RuntimeWorkRpcHandler {
     pub(super) fn replace_local_runner_models(&self, payload: Value) -> Result<Value, AppIpcError> {
         let models = payload["models"]
             .as_array()
-            .ok_or_else(|| AppIpcError::new("bad_request", "Local runner models are required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("Local runner models are required"))?;
         let mut by_id = BTreeMap::new();
         let mut acp_by_id = BTreeMap::new();
         let mut defaults = Vec::new();
@@ -156,8 +156,7 @@ impl RuntimeWorkRpcHandler {
                     _ => true,
                 }
             {
-                return Err(AppIpcError::new(
-                    "bad_request",
+                return Err(AppIpcError::bad_request(
                     "Invalid local runner model identity",
                 ));
             }

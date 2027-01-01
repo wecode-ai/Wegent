@@ -391,7 +391,7 @@ fn int_list(value: Option<&Value>, reject_negative: bool) -> Vec<i64> {
 /// `ValueError`s; a dependency failure stays a `500`.
 fn scope_error(error: ScopeResolutionError) -> FastApiError {
     match error.value_error_message() {
-        Some(message) => FastApiError::detail(brz_http_server::StatusCode::BAD_REQUEST, message),
+        Some(message) => FastApiError::bad_request(message),
         None => {
             tracing::error!(%error, "knowledge folder scope resolution failed");
             FastApiError::internal()

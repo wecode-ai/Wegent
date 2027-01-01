@@ -896,7 +896,7 @@ mod tests {
                 get(mock_download),
             )
             .with_state(server_state.clone());
-        let (addr, handle) = crate::test_env::serve_socket(app).await;
+        let (addr, handle) = crate::test_http::serve_socket(app).await;
 
         let temp = tempfile::tempdir().unwrap();
         let base_dir = temp.path().join("managed-packages");
@@ -996,7 +996,7 @@ mod tests {
                 }
             }),
         );
-        let (addr, handle) = crate::test_env::serve_socket(app).await;
+        let (addr, handle) = crate::test_http::serve_socket(app).await;
 
         let temp = tempfile::tempdir().unwrap();
         let base_dir = temp.path().join("managed-packages");
@@ -1055,7 +1055,7 @@ mod tests {
                     async move { (StatusCode::OK, bytes) }
                 }),
             );
-        let (addr, handle) = crate::test_env::serve_socket(app).await;
+        let (addr, handle) = crate::test_http::serve_socket(app).await;
 
         let temp = tempfile::tempdir().unwrap();
         let base_dir = temp.path().join("managed-packages");

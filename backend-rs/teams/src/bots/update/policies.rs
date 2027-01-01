@@ -30,8 +30,7 @@ fn merge(spec: &mut Value, body: &Value) -> Result<bool, FastApiError> {
         }
     }
     if spec["execution_policy"].is_null() != spec["model_policy"].is_null() {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
+        return Err(FastApiError::unprocessable_entity(
             "Environment and model policies must be configured together",
         ));
     }

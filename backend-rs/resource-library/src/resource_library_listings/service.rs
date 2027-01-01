@@ -725,7 +725,7 @@ fn encode_cursor(position: &CursorPosition) -> Option<String> {
 
 /// `HTTPException(400, "Invalid discovery cursor")`.
 fn invalid_cursor() -> FastApiError {
-    FastApiError::detail(StatusCode::BAD_REQUEST, "Invalid discovery cursor")
+    FastApiError::bad_request("Invalid discovery cursor")
 }
 
 /// The source's `python_exception_handler` 500 body.

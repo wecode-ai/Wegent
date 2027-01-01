@@ -11,7 +11,7 @@ use std::{
     time::SystemTime,
 };
 
-use brz_http_server::{Binary, HttpResponse, Query, StatusCode};
+use brz_http_server::{Binary, HttpResponse, Query};
 use serde::{Deserialize, Serialize};
 
 use crate::{auth::ReadOnlyRuntimeAccount, http_compat::FastApiError};
@@ -87,7 +87,7 @@ fn is_lower_hex_sha256(value: &str) -> bool {
 }
 
 fn header_error(error: brz_http_server::HeaderBlockError) -> FastApiError {
-    FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+    FastApiError::internal_server_error(error.to_string())
 }
 
 fn parse_catalog(
@@ -304,6 +304,7 @@ async fn download_managed_connection_package(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
     use std::sync::atomic::{AtomicU64, Ordering};
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::net::TcpStream;

@@ -216,7 +216,7 @@ async fn failed_owner_resolution_commit_rolls_back_without_inventing_a_receipt()
 async fn owner_resolution_checks_the_connected_account_instead_of_trusting_payload_user() {
     use axum::{routing::get, Json, Router};
     let app = Router::new().route("/api/users/me", get(|| async { Json(json!({"id":8})) }));
-    let (url, server) = crate::test_env::serve_http(app).await;
+    let (url, server) = crate::test_http::serve_http(app).await;
     let (handler, root, _, resolve) = fixture("owner-resolution-connected-account");
     *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
         backend_url: url,

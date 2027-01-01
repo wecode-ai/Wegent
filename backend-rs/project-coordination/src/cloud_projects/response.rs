@@ -17,6 +17,7 @@ use brz_json::{OpaqueJson, raw_json};
 use chrono::NaiveDateTime;
 use serde_json::Value;
 use serde_json::json;
+use wegent_protocol::JsonFields;
 
 use super::workflow_definition::{WorkflowDefinition, workflow_definition_value};
 use super::{CloudMetadataInput, ProjectListRow};
@@ -105,10 +106,7 @@ fn board_config_value(config: Option<&OpaqueJson>) -> BoardConfig {
         Some(Value::Array(list)) if !list.is_empty() => json!(list),
         _ => default_board_statuses(),
     };
-    let group_by = source
-        .get("group_by")
-        .and_then(Value::as_str)
-        .unwrap_or("status");
+    let group_by = source.get_str("group_by").unwrap_or("status");
     // Schema default: the second status id when more than one exists, else
     // the first; an explicit value wins.
     let mut processing = if let Some(list) = statuses.as_array() {
@@ -119,16 +117,13 @@ fn board_config_value(config: Option<&OpaqueJson>) -> BoardConfig {
     } else {
         None
     };
-    if let Some(value) = source
-        .get("processing_start_status_id")
-        .and_then(Value::as_str)
-    {
+    if let Some(value) = source.get_str("processing_start_status_id") {
         processing = Some(value.to_string());
     }
     // `CloudProjectScheduleViewConfig` has a `default_factory`, so the source
     // always renders `schedule_view`; a stored partial object supplies only the
     // present keys and the rest fall back to the schema defaults.
-    let schedule = source.get("schedule_view").and_then(Value::as_object);
+    let schedule = source.get_object("schedule_view");
     let schedule_text = |key: &str| {
         schedule
             .and_then(|map| map.get(key))
@@ -197,8 +192,7 @@ fn pull_request_automation_value(config: Option<&OpaqueJson>) -> PullRequestAuto
         .cloned()
         .unwrap_or_default();
     let statuses = source
-        .get("statuses")
-        .and_then(Value::as_array)
+        .get_array("statuses")
         .map(|list| {
             let mut seen: Vec<Value> = Vec::new();
             for status in list {
@@ -218,16 +212,9 @@ fn pull_request_automation_value(config: Option<&OpaqueJson>) -> PullRequestAuto
             ])
         });
     PullRequestAutomation {
-        enabled: source
-            .get("enabled")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
+        enabled: source.get_bool("enabled").unwrap_or(false),
         statuses: raw_json(&statuses),
-        prompt: source
-            .get("prompt")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string(),
+        prompt: source.get_str("prompt").unwrap_or("").to_string(),
     }
 }
 
@@ -315,10 +302,7 @@ fn execution_environment_value(config: Option<&OpaqueJson>) -> ExecutionEnvironm
                     url: striped_text(item, "url", ""),
                     r#ref: striped_text(item, "ref", ""),
                     path: striped_text(item, "path", ""),
-                    primary: item
-                        .get("primary")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
+                    primary: item.get_bool("primary").unwrap_or(false),
                 })
                 .collect()
         })
@@ -348,10 +332,7 @@ fn execution_environment_value(config: Option<&OpaqueJson>) -> ExecutionEnvironm
                         ExecutionDevice {
                             status: striped_text(item, "status", "preparing"),
                             workspace_path: striped_text(item, "workspace_path", ""),
-                            prepared_at: item
-                                .get("prepared_at")
-                                .and_then(Value::as_str)
-                                .map(normalize_datetime),
+                            prepared_at: item.get_str("prepared_at").map(normalize_datetime),
                             error: striped_text(item, "error", ""),
                         },
                     ))

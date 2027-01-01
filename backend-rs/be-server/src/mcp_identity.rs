@@ -30,7 +30,7 @@
 //!    .first()`; no active row yields `404 {"detail": "User not found"}`;
 //! 4. the `{"id", "user_name", "email"}` body.
 
-use brz_http_server::{EphemeralBytesArena, IntoHttpError, Response, StatusCode};
+use brz_http_server::{EphemeralBytesArena, IntoHttpError, Response};
 use brz_mysql::Mysql;
 use brz_mysql::MysqlService;
 use brz_redis::Redis;
@@ -162,8 +162,7 @@ where
             McpIdentityError::Api(FastApiError::unhandled())
         })?;
     let Some(user) = user else {
-        return Err(McpIdentityError::Api(FastApiError::detail(
-            StatusCode::NOT_FOUND,
+        return Err(McpIdentityError::Api(FastApiError::not_found(
             "User not found",
         )));
     };

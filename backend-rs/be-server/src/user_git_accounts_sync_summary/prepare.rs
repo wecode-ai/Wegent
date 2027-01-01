@@ -5,7 +5,6 @@
 
 use crate::repository_tokens::RepositoryTokenResolver;
 use crate::socketio_rpc::SocketIoRpc;
-use brz_http_server::StatusCode;
 use brz_mysql::MysqlService;
 use brz_redis::RedisService;
 use brz_schedule::LockProvider;
@@ -36,8 +35,7 @@ pub(crate) async fn execute(
         .await
         .map_err(|_| FastApiError::internal())?
         .ok_or_else(|| {
-            FastApiError::detail(
-                StatusCode::CONFLICT,
+            FastApiError::conflict(
                 "Execution environment initialization is already in progress on this device",
             )
         })?;
@@ -56,8 +54,7 @@ pub(crate) async fn execute(
             Ok(result) => break result,
             Err(_) if matches!(locks.renew_lock(&lease, 900000).await, Ok(true)) => continue,
             Err(_) => {
-                break Err(FastApiError::detail(
-                    StatusCode::CONFLICT,
+                break Err(FastApiError::conflict(
                     "Execution environment initialization lease lost",
                 ));
             }

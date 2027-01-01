@@ -419,7 +419,7 @@ async fn cloud_catalog_resolves_project_bindings_without_exporting_protected_con
             assert_eq!(headers["authorization"],"Bearer unit-token");
             Json(body)
         }));
-    let (backend_url, server) = crate::test_env::serve_http(app).await;
+    let (backend_url, server) = crate::test_http::serve_http(app).await;
     let backend_url = format!("{backend_url}/api/v1");
     let context = BackendToolContext {
         backend_url: &backend_url,

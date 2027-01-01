@@ -73,10 +73,7 @@ async fn reconcile_builtin_plugins(
     body: ReconcileRequest,
 ) -> Result<ReconcileResponse, FastApiError> {
     if !valid_device_target(&body) {
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::UNPROCESSABLE_ENTITY,
-            "INVALID_DEVICE_ID",
-        ));
+        return Err(FastApiError::unprocessable_entity("INVALID_DEVICE_ID"));
     }
     let user_id = i64::from(user.id);
     reconcile_or_defer(
@@ -90,7 +87,7 @@ async fn reconcile_builtin_plugins(
         brz_mysql::MysqlError::InvalidQuery { reason }
             if reason == "BUILTIN_CLOUD_DEVICE_REQUIRED" =>
         {
-            FastApiError::detail(brz_http_server::StatusCode::FORBIDDEN, reason)
+            FastApiError::forbidden(reason)
         }
         _ => super::write_coordination::http_error(error),
     })

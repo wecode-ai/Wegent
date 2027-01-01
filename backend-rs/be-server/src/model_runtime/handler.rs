@@ -174,8 +174,7 @@ async fn resolve_model(
         .unwrap_or("")
         .to_string();
     if model.is_empty() {
-        return Err(FastApiError::detail(
-            StatusCode::SERVICE_UNAVAILABLE,
+        return Err(FastApiError::service_unavailable(
             "Resolved model configuration has no model_id",
         ));
     }

@@ -292,7 +292,7 @@ fn rule_view(row: Rule, recent: Vec<Run>) -> ApiResult<ProjectAutomationView> {
 }
 
 fn invalid(reason: impl Into<String>) -> FastApiError {
-    FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, reason)
+    FastApiError::unprocessable_entity(reason)
 }
 
 /// `loop_datetime_value_is_unset`: NULL or the 1970-01-01 sentinels.
@@ -327,7 +327,7 @@ fn shifted_datetime(value: NaiveDateTime, offset_hours: i32) -> String {
 /// Dependency failures mapped to the source 500 response.
 fn internal_error(error: brz_mysql::MysqlError) -> FastApiError {
     tracing::error!(%error, "cloud-projects automations dependency failure");
-    FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+    FastApiError::internal_server_error("Internal server error")
 }
 
 #[cfg(test)]

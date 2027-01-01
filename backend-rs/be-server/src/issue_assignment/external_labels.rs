@@ -132,14 +132,12 @@ pub(in crate::issue_assignment) async fn update(
     let project_id = parse_project_id(&project.id)?;
     let role = access_role(&scan.queue.mysql, project_id, actor.id, "Viewer").await?;
     if !body["position"].is_null() {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        return Err(FastApiError::conflict(
             "Manual ordering is not supported by this Issue provider",
         ));
     }
     if !body["start_at"].is_null() || !body["due_at"].is_null() {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        return Err(FastApiError::conflict(
             "Scheduling is not supported by this Issue provider",
         ));
     }

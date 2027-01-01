@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use wegent_protocol::JsonFields;
 
 pub(super) async fn wait_for_context_compaction(
     mut route_notification: impl FnMut(&CodexNotification),
@@ -31,7 +32,7 @@ pub(super) async fn wait_for_context_compaction(
                 ));
             }
         };
-        if message.get("method").and_then(Value::as_str) == Some("codex/app-server/exited") {
+        if message.get_str("method") == Some("codex/app-server/exited") {
             return Err("Codex app-server exited during context compaction".to_owned());
         }
         if codex_notification_thread_id(&message).as_deref() != Some(thread_id) {
@@ -67,7 +68,7 @@ pub(super) fn context_compaction_notification_outcome(
         return None;
     }
     let params = message.get("params")?;
-    match message.get("method").and_then(Value::as_str)? {
+    match message.get_str("method")? {
         "item/completed" => {
             let item = params.get("item")?;
             if is_codex_context_compaction_item_type(&item_type(item)) {
@@ -100,7 +101,7 @@ pub(super) fn context_compaction_outcome(
     thread: &Value,
     previous_turn_id: Option<&str>,
 ) -> Option<Result<(String, String), String>> {
-    let turn = thread.get("turns").and_then(Value::as_array)?.last()?;
+    let turn = thread.get_array("turns")?.last()?;
     let turn_id = string_field(turn, "id")?;
     if Some(turn_id.as_str()) == previous_turn_id {
         return None;
@@ -112,15 +113,9 @@ pub(super) fn context_compaction_outcome(
     ) {
         return None;
     }
-    if let Some(item) = turn
-        .get("items")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .find(|item| {
-            status == "completed" && is_codex_context_compaction_item_type(&item_type(item))
-        })
-    {
+    if let Some(item) = turn.get_array("items").into_iter().flatten().find(|item| {
+        status == "completed" && is_codex_context_compaction_item_type(&item_type(item))
+    }) {
         return Some(Ok((turn_id, item_id(item, "context_compaction"))));
     }
     let detail = turn

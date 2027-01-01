@@ -9,7 +9,6 @@ use crate::{
     http_compat::validation::{Rule, optional, required, required_json, validate},
     runtime_work_im_notification_sessions::USER_PRIVATE_SESSIONS_PREFIX,
 };
-use brz_http_server::StatusCode;
 use brz_redis::{RedisService, SetOptions};
 use chrono::{DateTime, Local, NaiveDateTime};
 use futures_util::{StreamExt, TryStreamExt, stream};
@@ -156,7 +155,7 @@ async fn select_session(
     user: i64,
     key: &str,
 ) -> Result<SessionView, FastApiError> {
-    let missing = || FastApiError::detail(StatusCode::NOT_FOUND, "IM private session not found");
+    let missing = || FastApiError::not_found("IM private session not found");
     let session: CachedSession = cache_get(Some(redis), &private_session_key(key))
         .await
         .and_then(|value| value.project())
@@ -294,6 +293,7 @@ async fn update_global_notification(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
 
     #[test]
     fn global_update_accepts_aliases_and_clears_an_omitted_session() {

@@ -9,7 +9,6 @@ use crate::{
     board_snapshot::external_provider as provider,
     loop_tasks::loop_repository::split_external_item_id,
 };
-use brz_http_server::StatusCode;
 
 /// A GitLab board reads status from a label, independently of the local shadow.
 pub struct GitLabManagerStatus<'a> {
@@ -20,10 +19,7 @@ pub struct GitLabManagerStatus<'a> {
 }
 
 fn conflict() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::CONFLICT,
-        "GitLab Issue assignment or status changed",
-    )
+    FastApiError::conflict("GitLab Issue assignment or status changed")
 }
 
 impl GitLabManagerStatus<'_> {
@@ -82,7 +78,7 @@ impl GitLabManagerStatus<'_> {
         let (_, number) = split_external_item_id(self.item)
             .filter(|(k, n)| Some(*k) == project.project_key.as_deref() && *n > 0)
             .ok_or_else(conflict)?;
-        let config_error = |msg| FastApiError::detail(StatusCode::CONFLICT, msg);
+        let config_error = |msg| FastApiError::conflict(msg);
         let (config, token) =
             provider::resolve_provider_config(key, project).map_err(config_error)?;
         let repo = provider::provider_repository(&config).map_err(config_error)?;

@@ -93,8 +93,7 @@ impl Receipt {
             return Err(conflict("Feedback receipt unavailable"));
         }
         if receipt.active {
-            return Err(FastApiError::detail(
-                StatusCode::SERVICE_UNAVAILABLE,
+            return Err(FastApiError::service_unavailable(
                 "Feedback submission in progress",
             ));
         }

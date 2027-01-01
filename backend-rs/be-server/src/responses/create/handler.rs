@@ -238,10 +238,7 @@ async fn resolve_create_scope(
                 // A confirmation must name a resolvable pipeline Task; the
                 // ordinary follow-up's `404` becomes this action's `400`.
                 Err(error) if pipeline_confirm && error.status() == StatusCode::NOT_FOUND => {
-                    return Err(FastApiError::detail(
-                        StatusCode::BAD_REQUEST,
-                        "Pipeline task not found",
-                    ));
+                    return Err(FastApiError::bad_request("Pipeline task not found"));
                 }
                 Err(error) => return Err(error),
             }
@@ -249,8 +246,7 @@ async fn resolve_create_scope(
         None => None,
     };
     if pipeline_confirm && continuation.is_none() {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
+        return Err(FastApiError::bad_request(
             "previous_response_id must reference a pipeline task",
         ));
     }
@@ -307,10 +303,7 @@ async fn resolve_create_scope(
                 || previous.task_json["spec"]["teamRef"]["namespace"] != team.namespace
                 || previous.task_json["spec"]["teamRef"]["user_id"] != team.user_id)
         {
-            return Err(FastApiError::detail(
-                StatusCode::FORBIDDEN,
-                "Pipeline Team binding changed",
-            ));
+            return Err(FastApiError::forbidden("Pipeline Team binding changed"));
         }
     } else if team.json.0["spec"]["collaborationModel"] == "pipeline" {
         let mysql = wegent_backend_persistence::transaction_view::TransactionView::new(
@@ -326,7 +319,7 @@ async fn resolve_create_scope(
             model.model_id.as_deref(),
         )
         .await
-        .map_err(|error| FastApiError::detail(StatusCode::BAD_REQUEST, error.to_string()))?;
+        .map_err(|error| FastApiError::bad_request(error.to_string()))?;
     }
 
     // `pipeline:confirm`: advance the recorded Task one stage before the turn
@@ -392,18 +385,13 @@ async fn resolve_create_scope(
         .as_ref()
         .and_then(|previous| previous.task_json["spec"]["currentStage"].as_u64())
         .unwrap_or(0);
-    let turn_team =
-        super::resolution::turn_team(&team.json.0, stage as usize).ok_or_else(|| {
-            FastApiError::detail(StatusCode::BAD_REQUEST, "Pipeline stage unavailable")
-        })?;
+    let turn_team = super::resolution::turn_team(&team.json.0, stage as usize)
+        .ok_or_else(|| FastApiError::bad_request("Pipeline stage unavailable"))?;
     let bots = resolve_team_bots_on(&mut *transaction, &kinds_cache, team.user_id, &turn_team)
         .await
         .map_err(dependency)?;
     if bots.bot_ids.is_empty() {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            "No valid bots found in team",
-        ));
+        return Err(FastApiError::bad_request("No valid bots found in team"));
     }
 
     // The first team-member bot row (`_get_first_bot`): the same cached
@@ -419,10 +407,7 @@ async fn resolve_create_scope(
         .await
         .map_err(dependency)?;
     let Some(bot) = bot.map(kinds_row) else {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            "No valid bots found in team",
-        ));
+        return Err(FastApiError::bad_request("No valid bots found in team"));
     };
 
     // `create_new_task`'s project resolution (`task_manager.py:230-262`): an
@@ -548,10 +533,9 @@ async fn resolve_create_scope(
 
 /// The source's 403 for attachment ids that cannot be linked to this request.
 fn invalid_attachment_ids(invalid: &[i64]) -> FastApiError {
-    FastApiError::detail(
-        StatusCode::FORBIDDEN,
-        format!("Invalid or unauthorized attachment IDs: {invalid:?}"),
-    )
+    FastApiError::forbidden(format!(
+        "Invalid or unauthorized attachment IDs: {invalid:?}"
+    ))
 }
 
 /// The `create_response` flow after the body is parsed.
@@ -857,7 +841,7 @@ async fn create_response_flow(
 
 /// The message.body validation failure: FastAPI's `422` for a malformed body.
 fn invalid_body(error: serde_json::Error) -> FastApiError {
-    FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, error.to_string())
+    FastApiError::unprocessable_entity(error.to_string())
 }
 
 /// `_normalize_auto_delete_executor_header` (`openapi_responses.py:161-175`):
@@ -871,8 +855,7 @@ fn normalize_auto_delete_executor(value: Option<&str>) -> Result<Option<String>,
     match value.trim().to_ascii_lowercase().as_str() {
         "true" | "1" | "yes" | "on" => Ok(Some("true".to_string())),
         "false" | "0" | "no" | "off" | "" => Ok(Some("false".to_string())),
-        _ => Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
+        _ => Err(FastApiError::bad_request(
             "Invalid auto_delete_executor header value. Expected true or false.",
         )),
     }
@@ -886,7 +869,7 @@ pub(super) use wegent_execution_preparation::dependency;
 fn source_group_error(error: crate::task_source_group::SourceGroupError) -> FastApiError {
     match error {
         crate::task_source_group::SourceGroupError::UserNotFound => {
-            FastApiError::detail(StatusCode::NOT_FOUND, "User not found")
+            FastApiError::not_found("User not found")
         }
         crate::task_source_group::SourceGroupError::Mysql(error) => dependency(error),
     }
@@ -921,10 +904,7 @@ async fn validate_project_on(
             dependency(error)
         })?;
     if row.is_none() {
-        return Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            "Project not found",
-        ));
+        return Err(FastApiError::not_found("Project not found"));
     }
     Ok(project_id)
 }

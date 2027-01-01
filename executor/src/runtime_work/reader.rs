@@ -131,8 +131,7 @@ impl RuntimeReader {
         params: Value,
     ) -> Result<Value, AppIpcError> {
         if !wegent_protocol::is_runtime_read_method(method) {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "Only existing Runtime read operations are allowed",
             ));
         }
@@ -397,7 +396,7 @@ fn check_success(result: &Value) -> Result<(), AppIpcError> {
 }
 
 pub(super) fn invalid_response() -> AppIpcError {
-    AppIpcError::new("invalid_response", "Invalid Runtime relay response")
+    AppIpcError::invalid_response("Invalid Runtime relay response")
 }
 
 #[cfg(test)]

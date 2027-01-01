@@ -37,7 +37,6 @@ use crate::board_snapshot::repository::{BoardSnapshotRepository, ProjectRow, has
 use crate::cloud_projects::LOOP_ITEMS_COLUMNS;
 use crate::http_compat::FastApiError;
 use crate::loop_tasks::loop_repository::{LoopItemRepository, datetime_is_unset};
-use brz_http_server::StatusCode;
 use brz_json::JsonProjection;
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult};
 use wegent_identity::flexible_auth::FlexibleUser;
@@ -84,7 +83,7 @@ where
     let item = find_access_item(mysql, item_id)
         .await
         .map_err(internal_error)?
-        .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "TODO not found"))?;
+        .ok_or_else(|| FastApiError::not_found("TODO not found"))?;
 
     // `require_cloud_project_role(db, item.cloud_project_id, user_id, Viewer)`:
     // the set-based `project_access_query` resolves the active project row and
@@ -116,10 +115,7 @@ where
         .await
         .map_err(internal_error)?
     {
-        return Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            "TODO not found",
-        ));
+        return Err(FastApiError::not_found("TODO not found"));
     }
 
     // `has_permission(access.role, required_role)`: the caller already passed
@@ -464,7 +460,7 @@ fn internal_error<E>(_error: E) -> FastApiError {
 }
 
 fn internal_message() -> FastApiError {
-    FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+    FastApiError::internal_server_error("Internal server error")
 }
 
 #[cfg(test)]

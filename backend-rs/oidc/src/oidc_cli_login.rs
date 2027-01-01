@@ -72,15 +72,11 @@ async fn cli_oidc_login_init(
     let session_id = bind_session_id(&body)?;
     // `uuid.UUID(session_id, version=4)`; a parse failure is the source 400.
     if !is_uuid_v4_string(&session_id) {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            "Invalid session_id format",
-        ));
+        return Err(FastApiError::bad_request("Invalid session_id format"));
     }
     // `cache_manager.set(...)`; a swallowed failure is the source 500.
     if !store_pending_session(redis.as_ref(), &session_id).await {
-        return Err(FastApiError::detail(
-            StatusCode::INTERNAL_SERVER_ERROR,
+        return Err(FastApiError::internal_server_error(
             "Failed to create login session",
         ));
     }
@@ -241,10 +237,7 @@ fn service_error_text(error: &OidcError) -> String {
 }
 
 fn init_error(message: &str) -> FastApiError {
-    FastApiError::detail(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        format!("Failed to initialize OIDC login: {message}"),
-    )
+    FastApiError::internal_server_error(format!("Failed to initialize OIDC login: {message}"))
 }
 
 /// `cache_manager.set(session_key, {"status": "pending"}, expire=300)`: one

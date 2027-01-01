@@ -8,6 +8,7 @@ use wegent_execution_contracts::{
     ipc::{PlatformTurn, ShellTurn, TurnObserver},
     RunnerResult,
 };
+use wegent_protocol::JsonFields;
 
 const CANCEL_NEXT: &str = "*";
 
@@ -105,11 +106,7 @@ impl RuntimeWorkRpcHandler {
         let Some(thread) = crate::agent_session::resumed_session_id(request) else {
             return Ok(None);
         };
-        let owner = request
-            .extra
-            .get("user_id")
-            .and_then(Value::as_i64)
-            .filter(|owner| *owner > 0);
+        let owner = request.extra.get_i64("user_id").filter(|owner| *owner > 0);
         let device = self.cloud_device_id()?;
         let mapped = owner.zip(backend_origin).and_then(|(owner, origin)| {
             let id = super::platform_continuation::continuation_id(
@@ -151,8 +148,7 @@ impl RuntimeWorkRpcHandler {
             || !same_shell
             || !same_backend
         {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "The resumed session belongs to a different execution identity",
             ));
         }
@@ -388,10 +384,7 @@ impl RuntimeWorkRpcHandler {
                     Arc::new(Mutex::new(super::response_blocks::ResponseBlocks::default()));
                 // Device delivery can precede the REST receipt. Match the
                 // platform's user record and the assistant's execution turn.
-                let display = request
-                    .extra
-                    .get("device_chat_user_message")
-                    .and_then(Value::as_str);
+                let display = request.extra.get_str("device_chat_user_message");
                 let mut user_message = local_session.as_deref().and_then(|local| {
                     let text = display
                         .map(str::to_owned)
@@ -405,8 +398,7 @@ impl RuntimeWorkRpcHandler {
                         message["turnId"] = json!(request.subtask_id);
                         if let Some(id) = request
                             .extra
-                            .get("user_subtask_id")
-                            .and_then(Value::as_i64)
+                            .get_i64("user_subtask_id")
                             .filter(|id| *id > 0)
                         {
                             message["id"] = json!(format!("platform-user-{id}"));

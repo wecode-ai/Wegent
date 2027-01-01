@@ -547,7 +547,7 @@ fn creation_cloud_models_preserve_deployment_prefix_and_composer_model_options()
                 Json(json!({"data":[{"name":"cloud-primary","type":"public","namespace":"default","resourceUserId":0,
                     "runtime":{"family":"custom.openai-responses"},"isActive":true}]}))
             }));
-            let (base, server) = crate::test_env::serve_http(app).await;
+            let (base, server) = crate::test_http::serve_http(app).await;
             let base = format!("{base}/deployed/api/");
             let mut handler = RuntimeWorkRpcHandler::new("creation-device", "/bin/false");
             handler.backend_connection = Arc::new(Mutex::new(Some(ConnectionConfig {

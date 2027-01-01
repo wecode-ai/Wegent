@@ -29,9 +29,9 @@ fn error(e: MysqlError) -> FastApiError {
     if let MysqlError::InvalidQuery { reason } = &e {
         match reason.as_str() {
             MISSING => return FastApiError::not_found("Installed plugin not found"),
-            BAD_POLICY => return FastApiError::detail(StatusCode::BAD_REQUEST, reason),
+            BAD_POLICY => return FastApiError::bad_request(reason),
             LEGACY | CHANGED | "INTENT_SUPERSEDED" | "IDEMPOTENCY_CONFLICT" => {
-                return FastApiError::detail(StatusCode::CONFLICT, reason);
+                return FastApiError::conflict(reason);
             }
             _ => {}
         }

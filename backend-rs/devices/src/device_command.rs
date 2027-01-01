@@ -20,7 +20,6 @@
 
 use std::time::{Duration, Instant};
 
-use brz_http_server::StatusCode;
 use brz_mysql::{MysqlError, MysqlService};
 use brz_redis::Redis as _;
 use serde_json::{Map, Value};
@@ -200,8 +199,7 @@ fn check_git_target(device: &DeviceKindRow) -> Result<(), FastApiError> {
         device_kind_type(device)?,
         Some(DeviceType::Remote | DeviceType::Cloud)
     ) {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        return Err(FastApiError::conflict(
             "Only cloud or remote devices support Git credential synchronization",
         ));
     }
@@ -210,8 +208,7 @@ fn check_git_target(device: &DeviceKindRow) -> Result<(), FastApiError> {
         .pointer("/spec/bindShell")
         .is_some_and(|v| v != "claudecode")
     {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        return Err(FastApiError::conflict(
             "Only ClaudeCode devices support Git credential synchronization",
         ));
     }
@@ -242,8 +239,7 @@ pub async fn require_git_target(
         .await?
         .is_some_and(|s| s["status"] == "online")
     {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        return Err(FastApiError::conflict(
             "The selected device must be online and idle",
         ));
     }
@@ -340,10 +336,7 @@ async fn execute_owned_command(
         .map_err(|error| mysql_failure(error, "device identity lookup failed"))?;
     let Some(device) = device else {
         tracing::warn!(user_id, device_id, "device command: device not found");
-        return Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            "Device not found or access denied",
-        ));
+        return Err(FastApiError::not_found("Device not found or access denied"));
     };
 
     let device_type = device_kind_type(&device)?;
@@ -360,7 +353,7 @@ async fn execute_owned_command(
     }
 
     let definition = resolve_local_device_command(&request.command_key)
-        .map_err(|error| FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, error.0))?;
+        .map_err(|error| FastApiError::internal_server_error(error.0))?;
     let Some(definition) = definition else {
         return Err(device_command_error(format!(
             "Device command key '{}' is not configured",
@@ -441,7 +434,7 @@ async fn execute_owned_command(
         ));
     };
     apply_command_post_processor(&mut result, definition.post_processor.as_deref())
-        .map_err(|error| FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, error.0))?;
+        .map_err(|error| FastApiError::internal_server_error(error.0))?;
 
     tracing::info!(
         user_id,
@@ -738,7 +731,7 @@ fn clamp_positive_int(value: i64, default: i64, upper_bound: i64) -> i64 {
 /// `_format_rpc_error`'s `DeviceCommandError` mapping: `HTTPException(400,
 /// detail=str(exc))`.
 fn device_command_error(message: impl Into<String>) -> FastApiError {
-    FastApiError::detail(StatusCode::BAD_REQUEST, message)
+    FastApiError::bad_request(message)
 }
 
 fn unsupported_command_key(key: &str, device_type: DeviceType) -> FastApiError {

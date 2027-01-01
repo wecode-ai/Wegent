@@ -4,6 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use wegent_protocol::JsonFields;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -244,8 +245,7 @@ async fn search_paginated_codex_transcript(
         )
         .await?;
         let turns = page
-            .get("data")
-            .and_then(Value::as_array)
+            .get_array("data")
             .ok_or_else(|| "thread/turns/list returned a response without data".to_owned())?;
         let anchor = string_field(&page, "backwardsCursor");
         for (turn_offset, turn) in turns.iter().enumerate() {
@@ -343,15 +343,13 @@ fn search_turn_items(
     matches: &mut Vec<Value>,
 ) -> Result<bool, String> {
     let provider_item_ids: HashSet<_> = turn
-        .get("items")
-        .and_then(Value::as_array)
+        .get_array("items")
         .into_iter()
         .flatten()
         .filter_map(|item| string_field(item, "id"))
         .collect();
     let user_message_ids: HashMap<_, _> = turn
-        .get("items")
-        .and_then(Value::as_array)
+        .get_array("items")
         .into_iter()
         .flatten()
         .filter(|item| item_type(item) == "usermessage")
@@ -411,8 +409,7 @@ fn response_items(response: &Value, turn_id: &str) -> Result<Vec<Value>, String>
 
 fn response_item_refs<'a>(response: &'a Value, turn_id: &str) -> Result<Vec<&'a Value>, String> {
     response
-        .get("data")
-        .and_then(Value::as_array)
+        .get_array("data")
         .ok_or_else(|| "Codex item response is missing data".to_owned())?
         .iter()
         .map(|entry| {
@@ -451,8 +448,7 @@ pub(super) async fn load_search_match(
         ),
     )?;
     let turn = older_turns
-        .get("data")
-        .and_then(Value::as_array)
+        .get_array("data")
         .and_then(|turns| {
             turns
                 .iter()
@@ -542,8 +538,7 @@ async fn load_reply_question_span(
     let mut seen_cursors = HashSet::new();
     loop {
         let page_turns = page
-            .get("data")
-            .and_then(Value::as_array)
+            .get_array("data")
             .ok_or_else(|| "Codex search context turn page is missing data".to_owned())?;
         for turn in page_turns {
             let turn_id = string_field(turn, "id")
@@ -604,7 +599,7 @@ async fn resolve_search_turn_cursor(
         ContextDirection::Asc,
     )
     .await?;
-    if prefix.get("data").and_then(Value::as_array).map(Vec::len) != Some(cursor.turn_offset) {
+    if prefix.get_array("data").map(Vec::len) != Some(cursor.turn_offset) {
         return Err("Persisted conversation search turn is no longer available".to_owned());
     }
     let after_prefix = string_field(&prefix, "nextCursor")
@@ -617,7 +612,7 @@ async fn resolve_search_turn_cursor(
         ContextDirection::Asc,
     )
     .await?;
-    let turns = target.get("data").and_then(Value::as_array);
+    let turns = target.get_array("data");
     if !turns.is_some_and(|turns| {
         turns.len() == 1
             && string_field(&turns[0], "id").as_deref() == Some(cursor.turn_id.as_str())
@@ -654,8 +649,7 @@ async fn initial_context_side(
     direction: ContextDirection,
 ) -> Result<(Vec<Value>, Option<String>), String> {
     let neighbor = turn_page
-        .get("data")
-        .and_then(Value::as_array)
+        .get_array("data")
         .into_iter()
         .flatten()
         .find(|turn| string_field(turn, "id").as_deref() != Some(center_id))
@@ -749,8 +743,7 @@ pub(super) async fn load_context_page(
         .await?;
         cursor.turn_cursor = string_field(&page, "nextCursor");
         cursor.pending_turns = page
-            .get("data")
-            .and_then(Value::as_array)
+            .get_array("data")
             .into_iter()
             .flatten()
             .cloned()

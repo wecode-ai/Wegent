@@ -3,7 +3,6 @@
 //! The filtered execution queue uses the provider's get_many path for one Issue.
 use super::{FastApiError, ProjectRow, ProjectState, Value};
 use crate::board_snapshot::external_provider as provider;
-use brz_http_server::StatusCode;
 use serde_json::json;
 
 pub(super) fn validate(item: Option<&str>) -> Result<(), FastApiError> {
@@ -49,7 +48,7 @@ pub(super) async fn get(
     };
     let kind = project.task_provider();
     let result = async {
-        let conflict = |error: String| FastApiError::detail(StatusCode::CONFLICT, error);
+        let conflict = |error: String| FastApiError::conflict(error);
         let config = provider::parse_provider_config(project).map_err(conflict)?;
         let repo = provider::provider_repository(&config).map_err(conflict)?;
         let (_, token) =

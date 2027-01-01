@@ -81,10 +81,7 @@ fn unavailable() -> AppIpcError {
 }
 
 fn denied() -> AppIpcError {
-    AppIpcError::new(
-        "permission_denied",
-        "The platform task does not belong to this execution identity",
-    )
+    AppIpcError::permission_denied("The platform task does not belong to this execution identity")
 }
 
 impl RuntimeWorkRpcHandler {
@@ -113,9 +110,10 @@ impl RuntimeWorkRpcHandler {
             })?
             .error_for_status()
             .map_err(|_| denied())?;
-        let context: Continuation = response.json().await.map_err(|_| {
-            AppIpcError::new("invalid_response", "Invalid platform task continuation")
-        })?;
+        let context: Continuation = response
+            .json()
+            .await
+            .map_err(|_| AppIpcError::invalid_response("Invalid platform task continuation"))?;
         if self.backend_connection_snapshot()?.as_ref() != Some(connection)
             || context.task_id != task
             || context.team_id <= 0
@@ -159,9 +157,7 @@ impl RuntimeWorkRpcHandler {
             .as_str()
             .or_else(|| payload["content"].as_str())
             .filter(|text| !text.trim().is_empty())
-            .ok_or_else(|| {
-                AppIpcError::new("bad_request", "The platform message has no content")
-            })?;
+            .ok_or_else(|| AppIpcError::bad_request("The platform message has no content"))?;
         let client = crate::agents::backend_url::backend_http_client().map_err(|_| denied())?;
         let api = |path: &str| {
             crate::agents::runtime_capabilities::api_url(&connection.backend_url, path)
@@ -255,9 +251,7 @@ impl RuntimeWorkRpcHandler {
         let task = id_field(&payload, "platformTaskId")
             .and_then(|v| v.parse::<i64>().ok())
             .filter(|id| *id > 0)
-            .ok_or_else(|| {
-                AppIpcError::new("bad_request", "A positive platformTaskId is required")
-            })?;
+            .ok_or_else(|| AppIpcError::bad_request("A positive platformTaskId is required"))?;
         let connection = self
             .backend_connection_snapshot()?
             .filter(|config| !config.auth_token.is_empty())
@@ -342,7 +336,7 @@ impl RuntimeWorkRpcHandler {
         });
         self.store
             .try_upsert_task(link)
-            .map_err(|e| AppIpcError::new("storage_error", e.to_string()))?;
+            .map_err(|e| AppIpcError::storage_error(e.to_string()))?;
         Ok(json!({"taskId":local_id}))
     }
 }
@@ -404,7 +398,7 @@ mod tests {
                 }),
             )
             .with_state(evidence.clone());
-        let (backend, server) = crate::test_env::serve_http(app).await;
+        let (backend, server) = crate::test_http::serve_http(app).await;
         let handler = RuntimeWorkRpcHandler::new("here", "unused");
         *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
             backend_url: backend.clone(),

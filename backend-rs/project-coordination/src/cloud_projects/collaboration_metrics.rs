@@ -1,7 +1,6 @@
 //! Observed collaboration metrics computed from authoritative Issue and run events.
 use std::collections::BTreeSet;
 
-use brz_http_server::StatusCode;
 #[cfg(feature = "test-support")]
 use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, Json, MysqlIsolationLevel, MysqlTransactionOptions};
@@ -144,9 +143,7 @@ pub async fn project_data_on(
             .map_err(internal)?
             .into_iter()
             .next()
-            .ok_or_else(|| {
-                FastApiError::detail(StatusCode::NOT_FOUND, "Cloud project not found")
-            })?;
+            .ok_or_else(|| FastApiError::not_found("Cloud project not found"))?;
     if access.priority > 4 {
         return Err(FastApiError::forbidden("Insufficient permission"));
     }
@@ -160,8 +157,7 @@ pub async fn project_data_on(
         .unwrap_or("local")
         != "local"
     {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        return Err(FastApiError::conflict(
             "Metrics require authoritative project Issue history",
         ));
     }
@@ -214,10 +210,7 @@ pub fn snapshot_options() -> MysqlTransactionOptions {
 
 fn internal(error: impl std::fmt::Display) -> FastApiError {
     tracing::error!(%error,"Collaboration metrics read failed");
-    FastApiError::detail(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "Collaboration metrics unavailable",
-    )
+    FastApiError::internal_server_error("Collaboration metrics unavailable")
 }
 
 #[brz_http_server::get("/api/v1/cloud-projects/:project_id/collaboration-metrics", group = project_coordination)]

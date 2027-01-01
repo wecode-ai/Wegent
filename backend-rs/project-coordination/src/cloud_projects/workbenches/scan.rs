@@ -16,16 +16,16 @@ pub(super) struct Scan {
 }
 
 fn reject(reason: &'static str) -> FastApiError {
-    FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, reason)
+    FastApiError::unprocessable_entity(reason)
 }
 
 // Decode and hash off the request worker, before opening a database transaction.
 pub(super) async fn inspect(body: Value) -> Api<(Value, Scan)> {
     // Keep the 8 MiB uploads out of Tokio's unbounded blocking queue.
     static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
-    let slot = SLOTS.try_acquire().map_err(|_| {
-        FastApiError::detail(StatusCode::TOO_MANY_REQUESTS, "Web build scanner busy")
-    })?;
+    let slot = SLOTS
+        .try_acquire()
+        .map_err(|_| FastApiError::too_many_requests("Web build scanner busy"))?;
     tokio::task::spawn_blocking(move || {
         let _slot = slot;
         let scan = check(&body)?;

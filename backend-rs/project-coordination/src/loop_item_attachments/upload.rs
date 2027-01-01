@@ -65,12 +65,8 @@ async fn add_loop_item_attachment(
         .await
         .map_err(HttpError::internal)?
     {
-        let unsupported = || {
-            FastApiError::detail(
-                StatusCode::CONFLICT,
-                "Attachments are not supported by this Issue provider",
-            )
-        };
+        let unsupported =
+            || FastApiError::conflict("Attachments are not supported by this Issue provider");
         if project.task_provider() != "gitlab" {
             return Err(unsupported());
         }
@@ -251,20 +247,14 @@ pub async fn stage_attachment(
         .unwrap_or_default();
     let key = format!("{prefix}loop-items/{}/attachments/{id}", item_id);
     if bytes.len() > max_bytes {
-        return Err(FastApiError::detail(
-            StatusCode::PAYLOAD_TOO_LARGE,
+        return Err(FastApiError::payload_too_large(
             "TODO attachment is too large",
         ));
     }
     let sha = format!("{:x}", Sha256::digest(bytes));
     delivery_storage::write_attachment(http, &key, bytes, mime)
         .await
-        .map_err(|_| {
-            FastApiError::detail(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Delivery object storage is unavailable",
-            )
-        })?;
+        .map_err(|_| FastApiError::service_unavailable("Delivery object storage is unavailable"))?;
     let fields = std::collections::BTreeMap::from([
         ("id", quote(&id)),
         ("resource_type", "'attachment'".into()),

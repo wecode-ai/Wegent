@@ -135,16 +135,16 @@ fn conflict() -> brz_mysql::MysqlError {
 fn map_update_error(error: brz_mysql::MysqlError) -> FastApiError {
     if let brz_mysql::MysqlError::InvalidQuery { reason } = &error {
         if let Some(message) = reason.strip_prefix(REJECTION_PREFIX) {
-            return FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, message.to_owned());
+            return FastApiError::unprocessable_entity(message.to_owned());
         }
         if let Some(message) = reason
             .strip_prefix(CONFLICT_PREFIX)
             .filter(|s| !s.is_empty())
         {
-            return FastApiError::detail(StatusCode::CONFLICT, message.to_owned());
+            return FastApiError::conflict(message.to_owned());
         }
         if reason == CONFLICT_PREFIX {
-            return FastApiError::detail(StatusCode::CONFLICT, "Cloud project changed");
+            return FastApiError::conflict("Cloud project changed");
         }
     }
     internal_error(error)

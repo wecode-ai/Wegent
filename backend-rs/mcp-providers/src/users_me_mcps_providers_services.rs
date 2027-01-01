@@ -21,7 +21,6 @@ use serde::Serialize;
 use crate::auth::SessionUser;
 use crate::http_compat::FastApiError;
 use crate::mcp_user_service::{CryptoError, decrypt_with_env, service_config_with};
-use brz_http_server::StatusCode;
 
 /// The rendered `MCPProviderServiceConfigResponse`; field order is the pydantic
 /// model's declaration order.
@@ -93,10 +92,7 @@ fn list_services_with(
 
 /// `HTTPException(404, f"Unsupported MCP provider: {provider_id}")`.
 fn unsupported_provider(provider_id: &str) -> FastApiError {
-    FastApiError::detail(
-        StatusCode::NOT_FOUND,
-        format!("Unsupported MCP provider: {provider_id}"),
-    )
+    FastApiError::not_found(format!("Unsupported MCP provider: {provider_id}"))
 }
 
 #[cfg(test)]

@@ -400,12 +400,12 @@ pub fn item_number(item_id: &str) -> Option<i64> {
 }
 
 pub fn todo_not_found() -> FastApiError {
-    FastApiError::detail(StatusCode::NOT_FOUND, "TODO not found")
+    FastApiError::not_found("TODO not found")
 }
 
 pub fn assignment_error(error: brz_mysql::MysqlError) -> FastApiError {
     tracing::error!(%error, "loop-items assignments dependency failure");
-    FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+    FastApiError::internal_server_error("Internal server error")
 }
 
 #[cfg(test)]

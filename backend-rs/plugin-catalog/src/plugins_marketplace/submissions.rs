@@ -51,13 +51,10 @@ fn db_error<T>(_: T) -> FastApiError {
     FastApiError::unhandled()
 }
 fn storage_error<T>(_: T) -> FastApiError {
-    FastApiError::detail(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "Plugin package storage unavailable",
-    )
+    FastApiError::service_unavailable("Plugin package storage unavailable")
 }
 fn invalid(message: impl Into<String>) -> FastApiError {
-    FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, message)
+    FastApiError::unprocessable_entity(message)
 }
 
 async fn owned<T: MysqlTransaction>(
@@ -67,7 +64,7 @@ async fn owned<T: MysqlTransaction>(
 ) -> Result<Submission, FastApiError> {
     let row:Option<Submission>=tx.fetch_optional(format!("SELECT {SUBMISSION_COLUMNS} \nFROM plugin_submissions \nWHERE plugin_submissions.id = {id} \n LIMIT 1 FOR UPDATE"),()).await.map_err(db_error)?;
     row.filter(|r| r.submitter == user)
-        .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Submission not found"))
+        .ok_or_else(|| FastApiError::not_found("Submission not found"))
 }
 async fn release<T: MysqlTransaction>(
     tx: &mut T,
@@ -81,7 +78,7 @@ async fn release<T: MysqlTransaction>(
     )
     .await
     .map_err(db_error)?
-    .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Submission release not found"))
+    .ok_or_else(|| FastApiError::not_found("Submission release not found"))
 }
 
 #[cfg(test)]

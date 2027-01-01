@@ -152,7 +152,7 @@ fn optional_text(text: String) -> Option<String> {
 }
 
 fn resolution_error(message: String) -> FastApiError {
-    FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, message)
+    FastApiError::unprocessable_entity(message)
 }
 
 /// `_normalize_domain`: the normalized `host[:port]`.

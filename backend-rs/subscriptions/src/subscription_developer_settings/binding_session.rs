@@ -4,7 +4,7 @@
 
 //! Start and cancel developer binding sessions on the same stores as the callback.
 
-use brz_http_server::{Query, StatusCode};
+use brz_http_server::Query;
 use brz_mysql::{MysqlError, MysqlTransaction};
 use chrono::Utc;
 use serde::Deserialize;
@@ -224,8 +224,7 @@ async fn acquire_mutation(keys: &PendingKeys<'_>, token: &str) -> Result<(), Fas
     if keys.acquire_mutation(token).await.map_err(internal_error)? {
         Ok(())
     } else {
-        Err(FastApiError::detail(
-            StatusCode::SERVICE_UNAVAILABLE,
+        Err(FastApiError::service_unavailable(
             "Another notification binding update is in progress",
         ))
     }
@@ -463,7 +462,7 @@ fn response(
 }
 
 fn bad_request(message: &'static str) -> FastApiError {
-    FastApiError::detail(StatusCode::BAD_REQUEST, message)
+    FastApiError::bad_request(message)
 }
 
 fn new_session_id() -> Result<String, FastApiError> {

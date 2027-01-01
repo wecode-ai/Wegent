@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use wegent_protocol::JsonFields;
 
 impl RuntimeWorkRpcHandler {
     pub(super) fn log_suspicious_transcript_outcomes(
@@ -11,12 +12,11 @@ impl RuntimeWorkRpcHandler {
         link: Option<&RuntimeTaskLink>,
         direct_override: bool,
     ) {
-        let Some(task_id) = response.get("taskId").and_then(Value::as_str) else {
+        let Some(task_id) = response.get_str("taskId") else {
             return;
         };
         let turns = response
-            .get("turns")
-            .and_then(Value::as_array)
+            .get_array("turns")
             .map(Vec::as_slice)
             .unwrap_or_default();
         let running = self.is_active_local_task(task_id);
@@ -73,8 +73,7 @@ fn terminal_outcome_summary(thread: &Value, turns: &[Value]) -> Vec<Value> {
         .take(10)
         .map(|turn| {
             let source = thread
-                .get("turns")
-                .and_then(Value::as_array)
+                .get_array("turns")
                 .and_then(|rows| rows.iter().find(|row| row["id"] == turn["id"]));
             json!({
                 "turnId": turn.get("id"),

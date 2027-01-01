@@ -3,6 +3,7 @@ use super::turns::StandInPermissionSource;
 use super::*;
 use sha2::{Digest, Sha256};
 use wegent_protocol::pipeline::handoff_text;
+use wegent_protocol::JsonFields;
 
 pub(super) const STATE: &str = "personalPipeline";
 const TURN: &str = "personalPipelineTurn";
@@ -143,8 +144,7 @@ impl RuntimeWorkRpcHandler {
         team: Option<&Value>,
         stage: Option<u64>,
     ) -> Result<Value, AppIpcError> {
-        let denied =
-            || AppIpcError::new("permission_denied", "Project Pipeline claim is unavailable");
+        let denied = || AppIpcError::permission_denied("Project Pipeline claim is unavailable");
         let project = origin["cloudProjectId"].as_str().ok_or_else(denied)?;
         let agent = team.and_then(Value::as_str).ok_or_else(denied)?;
         LocalTaskStore::open(self.task_store_path.as_ref())
@@ -202,18 +202,16 @@ impl RuntimeWorkRpcHandler {
         if request.bot[0]["native_capability_scope"] != "bot"
             || !request
                 .extra
-                .get("team_ref")
-                .and_then(Value::as_str)
+                .get_str("team_ref")
                 .is_some_and(|id| id.starts_with("stand-in-team-"))
         {
             return Ok(false);
         }
-        let denied =
-            || AppIpcError::new("permission_denied", "Personal Team binding is unavailable");
+        let denied = || AppIpcError::permission_denied("Personal Team binding is unavailable");
         let link = self.local_task_link(task).ok_or_else(denied)?;
         let origin = &link.runtime_handle["origin"];
         let user = super::stand_in_lifecycle::stand_in_owner(origin).ok_or_else(denied)?;
-        if request.extra.get("user_id").and_then(Value::as_i64) != Some(user) {
+        if request.extra.get_i64("user_id") != Some(user) {
             return Err(denied());
         }
         self.verify_local_stand_in_owner(user)?;
@@ -267,11 +265,7 @@ impl RuntimeWorkRpcHandler {
         turn: &mut SpawnTurnRequest,
     ) -> Result<(), AppIpcError> {
         let request = &mut turn.request;
-        if request
-            .extra
-            .get("collaboration_model")
-            .and_then(Value::as_str)
-            != Some("pipeline")
+        if request.extra.get_str("collaboration_model") != Some("pipeline")
             || !request.extra.get("team_ref").is_some_and(Value::is_string)
         {
             return Ok(());
@@ -334,7 +328,7 @@ impl RuntimeWorkRpcHandler {
                 .or_else(|| request.extra.get("origin")?.get("executionId"))
                 .and_then(Value::as_i64)
                 .ok_or_else(|| {
-                    AppIpcError::new("permission_denied", "Project Pipeline claim is unavailable")
+                    AppIpcError::permission_denied("Project Pipeline claim is unavailable")
                 })?;
             let bots = self.claimed_pipeline_members(
                 id,
@@ -371,7 +365,7 @@ impl RuntimeWorkRpcHandler {
                 link.runtime_handle[STATE] = state
             })
             .map_err(|e| AppIpcError::new("pipeline_save_failed", e.to_string()))?
-            .ok_or_else(|| AppIpcError::new("not_found", "Personal Task is unavailable"))?;
+            .ok_or_else(|| AppIpcError::not_found("Personal Task is unavailable"))?;
         Ok(())
     }
 
@@ -495,7 +489,7 @@ impl RuntimeWorkRpcHandler {
         let _guard = gate.lock().await;
         let link = self
             .local_task_link(task)
-            .ok_or_else(|| AppIpcError::new("not_found", "Personal Task is unavailable"))?;
+            .ok_or_else(|| AppIpcError::not_found("Personal Task is unavailable"))?;
         let mut state = link.runtime_handle[STATE].clone();
         let confirm = confirmation.is_some();
         if confirmation.is_some_and(|id| id != &json!([state["root"], state["stage"]])) {
@@ -520,16 +514,13 @@ impl RuntimeWorkRpcHandler {
                 .as_i64()
                 .or_else(|| link.runtime_handle["executionRequest"]["user_id"].as_i64())
                 .ok_or_else(|| {
-                    AppIpcError::new("permission_denied", "Personal Task owner is unavailable")
+                    AppIpcError::permission_denied("Personal Task owner is unavailable")
                 })?;
             self.verify_local_stand_in_owner(user)?;
             let reference = request
                 .extra
-                .get("team_ref")
-                .and_then(Value::as_str)
-                .ok_or_else(|| {
-                    AppIpcError::new("not_found", "Personal Team binding is unavailable")
-                })?;
+                .get_str("team_ref")
+                .ok_or_else(|| AppIpcError::not_found("Personal Team binding is unavailable"))?;
             LocalTaskStore::open(self.task_store_path.as_ref())
                 .and_then(|store| store.personal_execution_team(user, reference))
                 .map_err(super::stand_in::settings_error)?;

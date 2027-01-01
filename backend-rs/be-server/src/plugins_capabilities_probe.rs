@@ -21,8 +21,6 @@
 //! request-ID filter reuses the incoming `x-request-id` (the recorded
 //! `wework-mvalrkxf-3c`) like every other Rust API.
 
-use brz_http_server::StatusCode;
-
 use crate::http_compat::FastApiError;
 
 /// `GET /api/plugins/capabilities`: return FastAPI's default not-found body
@@ -31,12 +29,13 @@ use crate::http_compat::FastApiError;
 async fn plugins_capabilities_probe() -> Result<(), FastApiError> {
     // FastAPI's default HTTPException(404) renders `{"detail":"Not Found"}`
     // as `application/json`; reproduce it exactly.
-    Err(FastApiError::detail(StatusCode::NOT_FOUND, "Not Found"))
+    Err(FastApiError::not_found("Not Found"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
 
     #[tokio::test]
     async fn returns_the_fastapi_default_not_found_response() {

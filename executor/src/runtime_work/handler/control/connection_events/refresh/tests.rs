@@ -311,7 +311,7 @@ async fn verify_ci_refresh(case: RefreshCase) {
         deliver,
         activating.then_some(attached),
     );
-    let (address, server) = crate::test_env::serve_socket(app).await;
+    let (address, server) = crate::test_http::serve_socket(app).await;
     handler
         .configure_connection_host(json!({
             "url":format!("http://{address}/wework/connections/v1/rpc"),"token":"a".repeat(64)

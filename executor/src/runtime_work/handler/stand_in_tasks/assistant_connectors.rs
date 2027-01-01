@@ -116,7 +116,7 @@ async fn assistant_connectors_pin_the_private_actor_account_and_execution() {
             assert_eq!(body, json!({"user_id":7,"assistant_id":"review","name":"reports__lookup","arguments":{"id":42}}));
             Json(json!({"content":42,"is_error":false}))
         }));
-    let (backend, server) = crate::test_env::serve_http(app).await;
+    let (backend, server) = crate::test_http::serve_http(app).await;
     let backend = format!("{backend}/api");
     for (role, token, method) in [
         (None, "desktop-session", LIST),

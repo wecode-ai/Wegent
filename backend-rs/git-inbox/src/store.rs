@@ -40,18 +40,16 @@ pub(super) async fn run<R: Redis>(
     match result["error"].as_str() {
         None => Ok(result),
         Some("missing") => Err(missing()),
-        Some("changed" | "duplicate") => Err(FastApiError::detail(
-            StatusCode::CONFLICT,
-            "Subscription binding changed",
-        )),
+        Some("changed" | "duplicate") => {
+            Err(FastApiError::conflict("Subscription binding changed"))
+        }
         Some("inactive") => Err(FastApiError::detail(
             StatusCode::GONE,
             "Subscription disconnected",
         )),
         Some("limit") => Err(invalid("Subscription limit reached")),
         Some("unknown_ack") => Err(invalid("Unknown acknowledgement")),
-        Some("capacity") => Err(FastApiError::detail(
-            StatusCode::SERVICE_UNAVAILABLE,
+        Some("capacity") => Err(FastApiError::service_unavailable(
             "Webhook inbox capacity reached; inspect failed deliveries",
         )),
         Some(_) => Err(storage_error("Redis inbox incomplete")),

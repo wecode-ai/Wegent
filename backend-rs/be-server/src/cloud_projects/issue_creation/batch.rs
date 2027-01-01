@@ -106,8 +106,7 @@ pub(crate) async fn create(
         metadata.and_then(|v| v.task_provider.as_deref()),
         Some("github" | "gitlab" | "dingtalk_aitable")
     ) {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        return Err(FastApiError::conflict(
             "This source does not provide atomic batch mutation receipts",
         ));
     }

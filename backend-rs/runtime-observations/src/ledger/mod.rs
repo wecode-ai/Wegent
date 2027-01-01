@@ -125,10 +125,7 @@ async fn user_command(
         .get("expectedOwnerId")
         .is_some_and(|expected| expected.as_i64() != Some(owner))
     {
-        return Err(FastApiError::detail(
-            StatusCode::FORBIDDEN,
-            "observation_owner_changed",
-        ));
+        return Err(FastApiError::forbidden("observation_owner_changed"));
     }
     if !matches!(
         body["action"].as_str(),
@@ -147,10 +144,7 @@ async fn user_command(
                 | "stop_observer"
         )
     ) {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            "invalid_observation_action",
-        ));
+        return Err(FastApiError::bad_request("invalid_observation_action"));
     }
     let mut response = command(&app.mysql, owner, &body)
         .await
@@ -177,17 +171,14 @@ async fn worker_command(
                 | "ack_delivery"
         )
     ) {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
+        return Err(FastApiError::bad_request(
             "invalid_observation_worker_action",
         ));
     }
     let owner = body["userId"]
         .as_i64()
         .filter(|id| *id > 0)
-        .ok_or_else(|| {
-            FastApiError::detail(StatusCode::BAD_REQUEST, "observation_owner_required")
-        })?;
+        .ok_or_else(|| FastApiError::bad_request("observation_owner_required"))?;
     let mut response = command(&app.mysql, owner, &body)
         .await
         .map_err(http_failure)?;
@@ -221,17 +212,13 @@ async fn collector_command(
     body: Value,
 ) -> Result<Value, FastApiError> {
     if !body.is_object() {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            "invalid_observation_input",
-        ));
+        return Err(FastApiError::bad_request("invalid_observation_input"));
     }
     if !matches!(
         body["action"].as_str(),
         Some("read_lease" | "renew" | "commit" | "fail")
     ) {
-        return Err(FastApiError::detail(
-            StatusCode::FORBIDDEN,
+        return Err(FastApiError::forbidden(
             "observation_collector_scope_denied",
         ));
     }

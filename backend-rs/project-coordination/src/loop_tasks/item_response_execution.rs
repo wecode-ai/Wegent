@@ -5,6 +5,7 @@
 //! The loop-item execution overlay: the newest run's fields, the approval view and the AI-state projection.
 
 use super::*;
+use wegent_protocol::JsonFields;
 
 /// `execution_processing_actor(execution, ai_state)`: only a running run with
 /// a non-empty projected agent name identifies the current AI actor.
@@ -193,11 +194,7 @@ pub(super) async fn present_cached_ai_state(
     let Some(Value::Object(mut state)) = json_object(ai_state) else {
         return Ok(None);
     };
-    let normalized = state
-        .get("status")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_lowercase();
+    let normalized = state.get_str("status").unwrap_or("").to_lowercase();
     let terminal = match normalized.as_str() {
         "completed" | "success" | "succeeded" => Some("succeeded"),
         "error" | "failed" | "failure" | "interrupted" => Some("failed"),
@@ -210,8 +207,7 @@ pub(super) async fn present_cached_ai_state(
     }
 
     let message = match state
-        .get("project_chat_message_id")
-        .and_then(Value::as_str)
+        .get_str("project_chat_message_id")
         .filter(|value| !value.is_empty())
     {
         Some(message_id) => match context.message(&item.id, message_id) {
@@ -249,8 +245,7 @@ pub(super) async fn present_cached_ai_state(
     }
 
     let parsed_expiry = state
-        .get("lease_expires_at")
-        .and_then(Value::as_str)
+        .get_str("lease_expires_at")
         .and_then(parse_ai_state_datetime);
     if message.is_none()
         || parsed_expiry.is_none()

@@ -20,7 +20,6 @@ use serde_json::{Map, Value, json};
 use zip::ZipArchive;
 
 use crate::http_compat::FastApiError;
-use brz_http_server::StatusCode;
 
 mod components;
 mod connectors;
@@ -111,7 +110,7 @@ impl Archive {
 }
 
 fn bad_request(detail: impl Into<String>) -> FastApiError {
-    FastApiError::detail(StatusCode::BAD_REQUEST, detail.into())
+    FastApiError::bad_request(detail.into())
 }
 
 /// `plugin_package_parser.parse_package`.
@@ -124,8 +123,7 @@ pub(super) fn parse_with_contents(
     package: &[u8],
 ) -> Result<(UploadInfo, Vec<Vec<u8>>), FastApiError> {
     if package.len() > MAX_PLUGIN_PACKAGE_SIZE_BYTES {
-        return Err(FastApiError::detail(
-            StatusCode::PAYLOAD_TOO_LARGE,
+        return Err(FastApiError::payload_too_large(
             "Plugin package is too large",
         ));
     }

@@ -22,7 +22,6 @@
 //! `bind_mode` is `Optional[List[str]]` in the source schema, so it renders as
 //! JSON `null` when the Team spec omits it.
 
-use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult};
 use chrono::NaiveDateTime;
 use serde::Serialize;
@@ -322,11 +321,11 @@ fn missing_share_token() -> FastApiError {
 }
 
 fn bad_request(detail: &'static str) -> FastApiError {
-    FastApiError::detail(StatusCode::BAD_REQUEST, detail)
+    FastApiError::bad_request(detail)
 }
 
 fn not_found(detail: &'static str) -> FastApiError {
-    FastApiError::detail(StatusCode::NOT_FOUND, detail)
+    FastApiError::not_found(detail)
 }
 
 /// A dependency failure is unhandled in the source, so the application's
@@ -341,6 +340,7 @@ fn unhandled(error: impl std::fmt::Display) -> FastApiError {
 mod tests {
     use super::*;
     use crate::sql_test_support::KindQueryCapture;
+    use brz_http_server::StatusCode;
     use serde_json::json;
 
     #[test]

@@ -38,7 +38,7 @@ async fn unbound_discovery_fetches_backend_data_only_on_explicit_tool_call() {
             }
         }),
     );
-    let (url, server) = crate::test_env::serve_http(app).await;
+    let (url, server) = crate::test_http::serve_http(app).await;
     let directory = tempfile::tempdir().unwrap();
     let runtime =
         TaskRuntime::new(LocalTaskStore::open(directory.path().join("tasks.sqlite")).unwrap())

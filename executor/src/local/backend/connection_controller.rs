@@ -574,8 +574,7 @@ fn connection_profile_from_params(
     params: &Value,
 ) -> Result<Option<LocalBackendConnectionProfile>, AppIpcError> {
     let Some(params) = params.as_object() else {
-        return Err(AppIpcError::new(
-            "bad_request",
+        return Err(AppIpcError::bad_request(
             "Backend connection params must be an object",
         ));
     };
@@ -590,10 +589,7 @@ fn connection_profile_from_params(
         .filter(|id| !id.is_null())
     {
         Some(id) => Some(id.as_i64().filter(|id| *id > 0).ok_or_else(|| {
-            AppIpcError::new(
-                "bad_request",
-                "authenticated_user_id must be a positive integer",
-            )
+            AppIpcError::bad_request("authenticated_user_id must be a positive integer")
         })?),
         None => None,
     };
@@ -629,8 +625,7 @@ fn connection_profile_from_params(
             },
             registration_device_type,
         })),
-        _ => Err(AppIpcError::new(
-            "bad_request",
+        _ => Err(AppIpcError::bad_request(
             "socket_url requires backend_url and auth_token",
         )),
     }
@@ -642,8 +637,7 @@ fn optional_registration_device_type(value: Option<&Value>) -> Result<Option<Str
     };
     match device_type.as_str() {
         "app" | "remote" => Ok(Some(device_type)),
-        _ => Err(AppIpcError::new(
-            "bad_request",
+        _ => Err(AppIpcError::bad_request(
             "device_type must be app or remote",
         )),
     }
@@ -656,10 +650,9 @@ fn optional_connection_field(
     match value {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(value)) if !value.trim().is_empty() => Ok(Some(value.trim().to_owned())),
-        _ => Err(AppIpcError::new(
-            "bad_request",
-            format!("{name} must be a non-empty string or null"),
-        )),
+        _ => Err(AppIpcError::bad_request(format!(
+            "{name} must be a non-empty string or null"
+        ))),
     }
 }
 

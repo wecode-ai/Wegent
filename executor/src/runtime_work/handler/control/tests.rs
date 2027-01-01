@@ -701,7 +701,7 @@ fn remote_creation_passes_project_space_to_backend_without_client_binding() {
                 },
             ),
         );
-        let (url, server) = crate::test_env::serve_http(app).await;
+        let (url, server) = crate::test_http::serve_http(app).await;
         let url = format!("{url}/deployed/api/");
         let (event_tx, mut event_rx) = broadcast::channel(8);
         let handler =
@@ -797,7 +797,7 @@ fn cloud_mutations_use_the_authorized_backend_and_preserve_deployment_prefixes()
                     axum::http::StatusCode::FORBIDDEN
                 }),
             );
-        let (url, server) = crate::test_env::serve_http(app).await;
+        let (url, server) = crate::test_http::serve_http(app).await;
         let url = format!("{url}/deployed/api/");
         let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
         seed(&handler, "caller");
@@ -915,7 +915,7 @@ fn cloud_conversation_search_preserves_visible_titles_and_reports_failed_checks(
                     }
                 }),
             );
-        let (url, server) = crate::test_env::serve_http(app).await;
+        let (url, server) = crate::test_http::serve_http(app).await;
         let mut handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
         crate::runtime_work::handler::tests::install_native_history(
             &mut handler,

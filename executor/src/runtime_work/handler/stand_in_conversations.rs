@@ -169,10 +169,7 @@ pub(in crate::runtime_work) fn scoped_conversation_task_id(
     match scope {
         Value::Null => Ok(task),
         Value::String(scope) if scope == "collaboration" => Ok(format!("{task}-collaboration")),
-        _ => Err(AppIpcError::new(
-            "bad_request",
-            "Unknown conversation scope",
-        )),
+        _ => Err(AppIpcError::bad_request("Unknown conversation scope")),
     }
 }
 
@@ -447,8 +444,7 @@ impl RuntimeWorkRpcHandler {
                 && link.runtime_handle["origin"]["standInId"] == origin["standInId"]
                 && link.runtime_handle["origin"]["conversationScope"] == origin["conversationScope"]
         }) {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "Stand-in conversation owner does not match its stored identity",
             ));
         }
@@ -486,7 +482,7 @@ impl RuntimeWorkRpcHandler {
         let user = payload["userId"]
             .as_i64()
             .filter(|id| *id >= 0)
-            .ok_or_else(|| AppIpcError::new("bad_request", "userId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("userId is required"))?;
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
         if resolve {
             let git_settings = self.task_send_gate(&format!("stand-in-git-settings:{user}"));
@@ -495,18 +491,17 @@ impl RuntimeWorkRpcHandler {
             let _guard = gate.lock().await;
             let id = payload["proposalId"]
                 .as_str()
-                .ok_or_else(|| AppIpcError::new("bad_request", "proposalId is required"))?;
+                .ok_or_else(|| AppIpcError::bad_request("proposalId is required"))?;
             let accept = payload["accept"]
                 .as_bool()
-                .ok_or_else(|| AppIpcError::new("bad_request", "accept is required"))?;
+                .ok_or_else(|| AppIpcError::bad_request("accept is required"))?;
             let device = if id.starts_with("ghost:") {
                 self.verify_local_stand_in_owner(user)?;
                 let target = store
                     .ghost_decision_device(user, id)
                     .map_err(settings_error)?;
                 if !self.stand_in_device_runs_here(&target) {
-                    return Err(AppIpcError::new(
-                        "permission_denied",
+                    return Err(AppIpcError::permission_denied(
                         "Ghost belongs to another executor",
                     ));
                 }
@@ -516,13 +511,10 @@ impl RuntimeWorkRpcHandler {
             };
             if let Some(value) = payload.get("undoVersion") {
                 let version = value.as_i64().ok_or_else(|| {
-                    AppIpcError::new("bad_request", "A reviewed settings version is required")
+                    AppIpcError::bad_request("A reviewed settings version is required")
                 })?;
                 if !accept {
-                    return Err(AppIpcError::new(
-                        "bad_request",
-                        "Undo requires confirmation",
-                    ));
+                    return Err(AppIpcError::bad_request("Undo requires confirmation"));
                 }
                 return store
                     .undo_trained_ghost(user, &device, id, version)
@@ -532,7 +524,7 @@ impl RuntimeWorkRpcHandler {
                 let lease_id = payload["leaseId"]
                     .as_str()
                     .filter(|value| !value.trim().is_empty())
-                    .ok_or_else(|| AppIpcError::new("bad_request", "leaseId is required"))?;
+                    .ok_or_else(|| AppIpcError::bad_request("leaseId is required"))?;
                 return match action {
                     "claim" => store
                         .claim_stand_in_proposal_transfer(user, &self.device_id, id, lease_id)
@@ -554,10 +546,7 @@ impl RuntimeWorkRpcHandler {
                             payload["clearRecovery"] == true,
                         )
                         .map_err(settings_error),
-                    _ => Err(AppIpcError::new(
-                        "bad_request",
-                        "Unsupported transferAction",
-                    )),
+                    _ => Err(AppIpcError::bad_request("Unsupported transferAction")),
                 };
             }
             let skip_settings_save = payload["skipSettingsSave"] == true;
@@ -632,7 +621,7 @@ impl RuntimeWorkRpcHandler {
         let user = payload["userId"]
             .as_i64()
             .filter(|id| *id >= 0)
-            .ok_or_else(|| AppIpcError::new("bad_request", "userId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("userId is required"))?;
         if payload["resolveOnly"] == true && activity_task.is_none() {
             let identity = scoped_conversation_task_id(
                 user,
@@ -648,7 +637,7 @@ impl RuntimeWorkRpcHandler {
         }
         let message = string_field(&payload, "message")
             .filter(|text| !text.trim().is_empty())
-            .ok_or_else(|| AppIpcError::new("bad_request", "message is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("message is required"))?;
         let role_id = payload["roleId"].as_str();
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
         self.prepare_stand_in_identity(&store, user, role_id)?;
@@ -664,7 +653,7 @@ impl RuntimeWorkRpcHandler {
         let mut account_team_ref = None;
         let mut account_role = None;
         if let Some(id) = role_id.filter(|_| role.is_none()) {
-            let missing = || AppIpcError::new("not_found", "Stand-in role no longer exists");
+            let missing = || AppIpcError::not_found("Stand-in role no longer exists");
             if user == 0 {
                 return Err(missing());
             }
@@ -718,8 +707,7 @@ impl RuntimeWorkRpcHandler {
                 if task == self.store.identity_conversation_target(&identity) {
                     reserve = true;
                 } else {
-                    return Err(AppIpcError::new(
-                        "permission_denied",
+                    return Err(AppIpcError::permission_denied(
                         "Conversation activity target does not match its identity",
                     ));
                 }

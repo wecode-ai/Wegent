@@ -31,7 +31,6 @@ mod validation;
 
 use std::collections::{HashMap, HashSet};
 
-use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult};
 use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
@@ -210,10 +209,7 @@ async fn unified_shells(
             namespaces
         }
         _ => {
-            return Err(FastApiError::detail(
-                StatusCode::BAD_REQUEST,
-                format!("Invalid scope: {scope}"),
-            ));
+            return Err(FastApiError::bad_request(format!("Invalid scope: {scope}")));
         }
     };
 

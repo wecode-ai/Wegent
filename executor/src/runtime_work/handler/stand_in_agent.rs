@@ -469,7 +469,7 @@ mod background_model_tests {
                         "output":[{"type":"message","content":[{"type":"output_text","text":r#"{"selected":[0]}"#}]}]}});
                     ([("content-type","text/event-stream")], format!("data: {reply}\n\n"))
                 }));
-        let (url, server) = crate::test_env::serve_http(router).await;
+        let (url, server) = crate::test_http::serve_http(router).await;
 
         let connection = Arc::new(Mutex::new(Some(ConnectionConfig {
             backend_url: url.clone(),

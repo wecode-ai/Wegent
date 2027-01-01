@@ -68,7 +68,7 @@ pub(super) async fn blocked_reviews() -> (
             ))
         }),
     );
-    let (endpoint, server) = crate::test_env::serve_http(app).await;
+    let (endpoint, server) = crate::test_http::serve_http(app).await;
     let endpoint = format!("{endpoint}/v1");
     (endpoint, received, server)
 }
@@ -855,7 +855,7 @@ fn fast_interval_rechecks_default_workspace_changes_with_the_same_reply() {
                 )
             }),
         );
-        let (endpoint, server) = crate::test_env::serve_http(app).await;
+        let (endpoint, server) = crate::test_http::serve_http(app).await;
         let endpoint = format!("{endpoint}/v1");
         let handler = RuntimeWorkRpcHandler::with_event_sender_deferred_startup_recovery(
             "interval-test",

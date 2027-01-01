@@ -10,6 +10,7 @@ use brz_mysql::MysqlService;
 use brz_mysql::{Json, Mysql, MysqlResult, MysqlRow, MysqlTransaction};
 use serde_json::Value;
 use std::sync::Arc;
+use wegent_protocol::JsonFields;
 
 use crate::json_compat::{python_str, python_truthy};
 
@@ -122,22 +123,15 @@ pub(crate) fn probes_executor_binding(executor_name: &str) -> bool {
 /// phase/error, and a `None` payload (transport failure, non-200, empty or
 /// non-object body) are all treated as alive.
 pub(crate) fn payload_reports_missing(payload: &Value) -> bool {
-    let status = payload
-        .get("status")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+    let status = payload.get_str("status").unwrap_or_default();
     if status.eq_ignore_ascii_case("success") {
         return false;
     }
-    if matches!(
-        payload.get("phase").and_then(Value::as_str),
-        Some("Succeeded" | "Failed")
-    ) {
+    if matches!(payload.get_str("phase"), Some("Succeeded" | "Failed")) {
         return true;
     }
     payload
-        .get("error_msg")
-        .and_then(Value::as_str)
+        .get_str("error_msg")
         .is_some_and(|message| message.contains("No pod found for executor"))
 }
 

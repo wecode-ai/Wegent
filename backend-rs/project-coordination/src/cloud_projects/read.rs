@@ -3,7 +3,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Cloud-project collection and point reads with current collaboration permissions.
-use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Mysql, MysqlRow};
 use serde_json::json;
 
@@ -319,7 +318,7 @@ pub(super) fn parse_path_id(field: &str, value: &str) -> Result<i64, FastApiErro
 /// `404 "Cloud project not found"` raised by `require_cloud_project_role` when
 /// no permission source resolves the project.
 pub fn cloud_project_not_found() -> FastApiError {
-    FastApiError::detail(StatusCode::NOT_FOUND, "Cloud project not found")
+    FastApiError::not_found("Cloud project not found")
 }
 
 /// Handler body for `GET /api/v1/cloud-projects/{project_id}`.
@@ -345,12 +344,13 @@ pub async fn cloud_project<M: Mysql>(
 
 pub fn internal_error(error: brz_mysql::MysqlError) -> FastApiError {
     tracing::error!(%error, "cloud-projects dependency failure");
-    FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+    FastApiError::internal_server_error("Internal server error")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
 
     #[tokio::test]
     async fn cp06_cp13_detail_uses_catalog_authorization_and_denies_missing_access() {

@@ -45,14 +45,14 @@ fn connection_event_provider_catalog(
     catalog: Value,
     provider_id: Option<&str>,
 ) -> Result<Value, AppIpcError> {
-    let providers = catalog["items"].as_array().ok_or_else(|| {
-        AppIpcError::new("unavailable", "Invalid connection event provider catalog")
-    })?;
+    let providers = catalog["items"]
+        .as_array()
+        .ok_or_else(|| AppIpcError::unavailable("Invalid connection event provider catalog"))?;
     if let Some(provider_id) = provider_id {
         let provider = providers
             .iter()
             .find(|provider| provider["id"].as_str() == Some(provider_id))
-            .ok_or_else(|| AppIpcError::new("not_found", "Connection event provider not found"))?;
+            .ok_or_else(|| AppIpcError::not_found("Connection event provider not found"))?;
         return Ok(json!({"items": [provider]}));
     }
 
@@ -323,8 +323,7 @@ impl RuntimeWorkRpcHandler {
             |state| Ok(resource_delivery::event_facts(state, task, &requested)),
         )?;
         if known.len() != requested.len() {
-            return Err(AppIpcError::new(
-                "bad_request",
+            return Err(AppIpcError::bad_request(
                 "Resource event does not belong to this conversation's authorized observations",
             ));
         }

@@ -190,7 +190,7 @@ mod tests {
                 binding_calls.fetch_add(1, Ordering::SeqCst);
                 async { Json(json!([{"human_assignment_id":"human","device_id":"other","task_id":"stand-in-human-default"}])) }
             }));
-        let (url, server) = crate::test_env::serve_http(router).await;
+        let (url, server) = crate::test_http::serve_http(router).await;
         let root = tempfile::tempdir().unwrap();
         let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
         handler.store = RuntimeWorkStore::new(root.path().join("runtime-index.json"));

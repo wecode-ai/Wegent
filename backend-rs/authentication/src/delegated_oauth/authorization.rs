@@ -26,9 +26,7 @@ pub(super) struct Request {
 }
 
 fn cache(redis: Option<&RedisService>) -> Result<&RedisService> {
-    redis.ok_or_else(|| {
-        FastApiError::detail(StatusCode::SERVICE_UNAVAILABLE, "OAuth storage unavailable")
-    })
+    redis.ok_or_else(|| FastApiError::service_unavailable("OAuth storage unavailable"))
 }
 
 async fn store(redis: Option<&RedisService>, kind: &str, request: &Request) -> Result<String> {

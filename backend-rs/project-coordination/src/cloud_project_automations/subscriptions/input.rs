@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{ApiResult, FastApiError, Hook, StatusCode, catalog, invalid, text};
+use super::{ApiResult, FastApiError, Hook, catalog, invalid, text};
 use crate::board_snapshot::repository::ProjectRow;
 use serde_json::{Value, json};
 use url::Url;
@@ -133,10 +133,7 @@ pub(super) fn parse(body: &Value, old: Option<&Hook>, project: &str) -> ApiResul
             .filter(|v| *v > 0)
             .ok_or_else(|| invalid("Invalid subscription version"))?;
         if version != row.version {
-            return Err(FastApiError::detail(
-                StatusCode::CONFLICT,
-                "Event subscription changed",
-            ));
+            return Err(FastApiError::conflict("Event subscription changed"));
         }
     }
     let source = if let Some(row) = old {

@@ -50,7 +50,7 @@ impl RuntimeWorkRpcHandler {
         let _guard = KEYBINDING_WRITES.lock().map_err(|_| {
             AppIpcError::new("keybindings_write_failed", "Shortcut store unavailable")
         })?;
-        let invalid = || AppIpcError::new("invalid_request", "Invalid shortcut update");
+        let invalid = || AppIpcError::invalid_request("Invalid shortcut update");
         let partial = payload.get("overrides").is_some();
         let keybindings = if partial {
             let mut current = Self::read_keybindings()?["keybindings"].take();
@@ -88,7 +88,7 @@ impl RuntimeWorkRpcHandler {
 
 // A null entry resets to the platform default. An explicit null key disables it.
 fn merge_overrides(current: &mut Value, patch: Value) -> Result<bool, AppIpcError> {
-    let invalid = || AppIpcError::new("invalid_request", "Invalid shortcut override");
+    let invalid = || AppIpcError::invalid_request("Invalid shortcut override");
     let Value::Object(mut pending) = patch else {
         return Err(invalid());
     };

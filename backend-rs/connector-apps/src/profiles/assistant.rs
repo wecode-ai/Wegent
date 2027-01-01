@@ -10,7 +10,6 @@ pub(super) use observation::Change;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use brz_http_server::StatusCode;
 use brz_mysql::{Mysql, RequestMysql};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -29,10 +28,7 @@ use crate::{
 };
 
 fn invalid() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "Invalid assistant connector selection",
-    )
+    FastApiError::unprocessable_entity("Invalid assistant connector selection")
 }
 
 pub(super) fn valid_id(id: &str) -> bool {
@@ -143,8 +139,7 @@ impl Install {
         }
         let item = directory::resolve(self.piece, self.version).await?;
         if item.revision.as_deref() != Some(self.revision.as_str()) {
-            return Err(FastApiError::detail(
-                StatusCode::CONFLICT,
+            return Err(FastApiError::conflict(
                 "Connector policy changed. Review the available tools again.",
             ));
         }

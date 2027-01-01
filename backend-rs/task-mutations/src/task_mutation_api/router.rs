@@ -5,8 +5,6 @@
 //! Routes for the task mutation endpoints
 //! (`app/api/endpoints/adapter/tasks.py`).
 
-use brz_http_server::StatusCode;
-
 use super::cancel_task;
 use super::delete_task;
 use super::models::{
@@ -28,7 +26,7 @@ async fn bulk_delete_tasks_route(
 ) -> Result<TaskArchiveBatchResponse, FastApiError> {
     let origin = validated_origin(client_origin.as_deref())?;
     body.validate()
-        .map_err(|detail| FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, detail))?;
+        .map_err(FastApiError::unprocessable_entity)?;
     if let Some(project) = body.project_id {
         return Ok(super::project_delete::batch(
             state,
@@ -136,8 +134,7 @@ fn validated_origin(client_origin: Option<&str>) -> Result<String, FastApiError>
     match client_origin {
         None | Some("frontend") => Ok("frontend".to_owned()),
         Some("wework") => Ok("wework".to_owned()),
-        Some(_) => Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
+        Some(_) => Err(FastApiError::unprocessable_entity(
             "Request parameter validation failed",
         )),
     }

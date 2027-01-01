@@ -183,7 +183,7 @@ impl RuntimeWorkRpcHandler {
             "runtime.connections.readiness" => boxed_rpc(move || async move {
                 let mut payload = payload;
                 let provider = string_field(&payload, "providerId")
-                    .ok_or_else(|| AppIpcError::new("bad_request", "providerId is required"))?;
+                    .ok_or_else(|| AppIpcError::bad_request("providerId is required"))?;
                 payload["readiness"] = json!(true);
                 self.connection_call("check", Some(&provider), payload)
                     .await
@@ -262,14 +262,10 @@ impl RuntimeWorkRpcHandler {
             "runtime.connections.email.accounts" => boxed_rpc(move || async move {
                 let mut payload = payload;
                 if !matches!(payload["action"].as_str(), Some("list" | "save" | "remove")) {
-                    return Err(AppIpcError::new(
-                        "bad_request",
-                        "Unsupported email account action",
-                    ));
+                    return Err(AppIpcError::bad_request("Unsupported email account action"));
                 }
                 let Some(object) = payload.as_object_mut() else {
-                    return Err(AppIpcError::new(
-                        "bad_request",
+                    return Err(AppIpcError::bad_request(
                         "Email account payload must be an object",
                     ));
                 };
@@ -284,8 +280,7 @@ impl RuntimeWorkRpcHandler {
                         .get("userId")
                         .is_some_and(|id| id.as_i64() != Some(owner))
                     {
-                        return Err(AppIpcError::new(
-                            "permission_denied",
+                        return Err(AppIpcError::permission_denied(
                             "Email account request belongs to another account",
                         ));
                     }
@@ -306,7 +301,7 @@ impl RuntimeWorkRpcHandler {
             "runtime.connections.mcp" => boxed_rpc(move || async move {
                 {
                     let provider = string_field(&payload, "providerId")
-                        .ok_or_else(|| AppIpcError::new("bad_request", "providerId is required"))?;
+                        .ok_or_else(|| AppIpcError::bad_request("providerId is required"))?;
                     let declaration = super::super::connection_host::declared_dependency(
                         &provider,
                         &payload["source"],
@@ -337,7 +332,7 @@ impl RuntimeWorkRpcHandler {
             "runtime.connections.cli" => boxed_rpc(move || async move {
                 {
                     let provider = string_field(&payload, "providerId")
-                        .ok_or_else(|| AppIpcError::new("bad_request", "providerId is required"))?;
+                        .ok_or_else(|| AppIpcError::bad_request("providerId is required"))?;
                     let declaration = super::super::connection_host::declared_dependency(
                         &provider,
                         &payload["source"],

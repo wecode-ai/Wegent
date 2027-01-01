@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use fs2::FileExt;
+use wegent_protocol::JsonFields;
 
 use super::*;
 #[cfg(test)]
@@ -74,7 +75,7 @@ fn occupied_unmanaged(path: &Path, entry: Option<&Value>, field: &str) -> bool {
         return false;
     }
     !entry.is_some_and(|entry| {
-        entry.get("managed").and_then(Value::as_bool) == Some(true)
+        entry.get_bool("managed") == Some(true)
             && [Some(entry), entry.get("previous")]
                 .into_iter()
                 .flatten()
@@ -103,7 +104,7 @@ pub(super) fn same_entry(left: &Path, right: &Path) -> bool {
 }
 
 pub(super) fn remember_plugin_runtime_owner(manifest: &mut Value, key: &str, plugin: &Value) {
-    if plugin.get("managed").and_then(Value::as_bool) != Some(true) {
+    if plugin.get_bool("managed") != Some(true) {
         return;
     }
     let owners = ensure_object_field(manifest, "plugin_runtime_owners");
@@ -123,8 +124,7 @@ pub(super) fn remember_plugin_runtime_owner(manifest: &mut Value, key: &str, plu
 
 pub(super) fn owns_retained_plugin_runtime(manifest: &Value, key: &str, path: &Path) -> bool {
     manifest
-        .get("plugin_runtime_owners")
-        .and_then(Value::as_object)
+        .get_object("plugin_runtime_owners")
         .is_some_and(|owners| {
             if path
                 .to_str()
@@ -205,15 +205,11 @@ fn install_skill_entry(source: &Path, link: &Path) -> Result<(), CapabilitySyncE
 
 fn manifest_retains_recovery(entry: Option<&Value>, backup: &Path) -> bool {
     entry.is_some_and(|entry| {
-        entry
-            .get("recovery_paths")
-            .and_then(Value::as_array)
-            .is_some_and(|paths| {
-                paths
-                    .iter()
-                    .any(|path| path.as_str().is_some_and(|path| Path::new(path) == backup))
-            })
-            || manifest_retains_recovery(entry.get("previous"), backup)
+        entry.get_array("recovery_paths").is_some_and(|paths| {
+            paths
+                .iter()
+                .any(|path| path.as_str().is_some_and(|path| Path::new(path) == backup))
+        }) || manifest_retains_recovery(entry.get("previous"), backup)
     })
 }
 
@@ -232,8 +228,8 @@ fn recover_skill_entry(link: &Path, entry: Option<&Value>) -> Result<(), Capabil
             continue;
         }
         let mut record: Value = serde_json::from_slice(&fs::read(&journal)?)?;
-        if record.get("target").and_then(Value::as_str).map(Path::new) != Some(link)
-            || record.get("state").and_then(Value::as_str) == Some("retained")
+        if record.get_str("target").map(Path::new) != Some(link)
+            || record.get_str("state") == Some("retained")
         {
             continue;
         }
@@ -248,8 +244,7 @@ fn recover_skill_entry(link: &Path, entry: Option<&Value>) -> Result<(), Capabil
         }
         if link.exists() || link.is_symlink() {
             let expected_source = record
-                .get("source")
-                .and_then(Value::as_str)
+                .get_str("source")
                 .map(PathBuf::from)
                 .and_then(|path| fs::canonicalize(path).ok());
             if !link.is_symlink() || fs::canonicalize(link).ok() != expected_source {

@@ -10,7 +10,6 @@ use std::{
     path::Path,
 };
 
-use brz_http_server::StatusCode;
 use serde::Deserialize;
 
 use super::{ConnectorApp, FastApiError, OAuthClient, binding, managed, valid_digest};
@@ -59,14 +58,11 @@ impl Registration {
 }
 
 fn unavailable() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "Connector OAuth registration is unavailable",
-    )
+    FastApiError::service_unavailable("Connector OAuth registration is unavailable")
 }
 
 fn changed() -> FastApiError {
-    FastApiError::detail(StatusCode::CONFLICT, "Connector profile changed")
+    FastApiError::conflict("Connector profile changed")
 }
 
 fn read_registration(directory: &Path, digest: &str) -> Result<Option<Registration>, ()> {

@@ -3,6 +3,7 @@
 use super::{parse_tool_spec, AppIpcError, LocalAuthSpec};
 use serde_json::Value;
 use std::path::{Component, Path};
+use wegent_protocol::JsonFields;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum AuthIntent {
@@ -60,7 +61,7 @@ pub(super) fn parse_local_auth_spec(
         .into_iter()
         .flatten()
         .find(|item| {
-            let slug = item.get("slug").and_then(Value::as_str).unwrap_or_default();
+            let slug = item.get_str("slug").unwrap_or_default();
             match connector_slug {
                 Some(expected) => slug == expected,
                 None => item.get("localAuth").is_some(),
@@ -79,11 +80,7 @@ pub(super) fn parse_local_auth_connector(connector: &Value) -> Result<LocalAuthS
     let local_auth = connector
         .get("localAuth")
         .ok_or_else(|| AppIpcError::new("local_auth_missing", "localAuth is required"))?;
-    let kind = local_auth
-        .get("kind")
-        .and_then(Value::as_str)
-        .unwrap_or("local_qr")
-        .to_owned();
+    let kind = local_auth.get_str("kind").unwrap_or("local_qr").to_owned();
     if kind != "local_qr" && kind != "browser_oauth" {
         return Err(AppIpcError::new(
             "local_auth_invalid",
@@ -127,18 +124,15 @@ pub(super) fn parse_local_auth_connector(connector: &Value) -> Result<LocalAuthS
         poll,
         logout: optional_command_list(local_auth.get("logout"))?,
         qr_field: local_auth
-            .get("qrField")
-            .and_then(Value::as_str)
+            .get_str("qrField")
             .unwrap_or("qr_path")
             .to_owned(),
         status_field: local_auth
-            .get("statusField")
-            .and_then(Value::as_str)
+            .get_str("statusField")
             .unwrap_or("status")
             .to_owned(),
         ok_values: local_auth
-            .get("okValues")
-            .and_then(Value::as_array)
+            .get_array("okValues")
             .map(|items| {
                 items
                     .iter()
@@ -149,8 +143,7 @@ pub(super) fn parse_local_auth_connector(connector: &Value) -> Result<LocalAuthS
             .filter(|items| !items.is_empty())
             .unwrap_or_else(|| vec!["ok".to_owned()]),
         timeout_seconds: local_auth
-            .get("timeoutSeconds")
-            .and_then(Value::as_u64)
+            .get_u64("timeoutSeconds")
             .unwrap_or(default_timeout)
             .clamp(15, 600),
         tool: parse_tool_spec(local_auth.get("tool"))?,

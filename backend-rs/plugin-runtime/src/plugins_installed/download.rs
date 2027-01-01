@@ -32,7 +32,7 @@
 //! unavailable`. The response is the raw bytes as `application/zip` with the
 //! RFC 5987 `Content-Disposition`.
 
-use brz_http_server::{Binary, HttpResponse, StatusCode};
+use brz_http_server::{Binary, HttpResponse};
 use brz_mysql::{FromMysqlRow, MysqlResult, MysqlTransaction};
 use sha2::{Digest, Sha256};
 
@@ -343,10 +343,7 @@ fn check_release(actual: Option<i64>, expected: Option<i128>) -> Result<(), Fast
     if let Some(expected) = expected
         && actual.map(i128::from) != Some(expected)
     {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
-            "RELEASE_CHANGED",
-        ));
+        return Err(FastApiError::conflict("RELEASE_CHANGED"));
     }
     Ok(())
 }
@@ -377,7 +374,7 @@ async fn download_installed_plugin(
 }
 
 fn header_error(error: brz_http_server::HeaderBlockError) -> FastApiError {
-    FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+    FastApiError::internal_server_error(error.to_string())
 }
 
 /// `get_current_user_jwt_apikey_tasktoken`, in its source priority order.
@@ -605,12 +602,10 @@ async fn resolve_package(
                 .await
                 .map_err(dependency_error)?
         }
-        Err(ReleaseFailure::Checksum) => Err(FastApiError::detail(
-            StatusCode::CONFLICT,
-            "Plugin package checksum mismatch",
-        )),
-        Err(ReleaseFailure::Storage) => Err(FastApiError::detail(
-            StatusCode::SERVICE_UNAVAILABLE,
+        Err(ReleaseFailure::Checksum) => {
+            Err(FastApiError::conflict("Plugin package checksum mismatch"))
+        }
+        Err(ReleaseFailure::Storage) => Err(FastApiError::service_unavailable(
             "Plugin package storage unavailable",
         )),
     }
@@ -758,7 +753,7 @@ fn fallback_filename(row: &KindRecord) -> String {
 }
 
 fn not_found(detail: &str) -> FastApiError {
-    FastApiError::detail(StatusCode::NOT_FOUND, detail)
+    FastApiError::not_found(detail)
 }
 
 fn dependency_rejection(operation: &'static str, error: brz_mysql::MysqlError) -> AuthRejection {

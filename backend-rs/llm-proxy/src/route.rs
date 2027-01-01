@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use brz_http::RequestHttp;
 use brz_http_server::{
-    AuthRequest, Header, IntoHttpError, IntoHttpResponse, Request, Response, Router, StatusCode,
+    AuthRequest, Header, IntoHttpError, IntoHttpResponse, Request, Response, Router,
 };
 
 use crate::LlmProxyState;
@@ -108,16 +108,14 @@ impl<'a> InboundHeaders<'a> {
             };
             let target_name = target.trim();
             if target_name.is_empty() || target_name.starts_with('-') {
-                return Err(FastApiError::detail(
-                    StatusCode::BAD_REQUEST,
+                return Err(FastApiError::bad_request(
                     "Invalid custom upstream header name",
                 ));
             }
             if is_protected_upstream_header(target_name) {
-                return Err(FastApiError::detail(
-                    StatusCode::BAD_REQUEST,
-                    format!("Custom upstream header is protected: {target_name}"),
-                ));
+                return Err(FastApiError::bad_request(format!(
+                    "Custom upstream header is protected: {target_name}"
+                )));
             }
             replace_header(&mut custom, target_name, latin1(header.value));
         }
@@ -287,6 +285,7 @@ async fn proxy(
 mod tests {
     use super::super::merge_headers_case_insensitive;
     use super::*;
+    use brz_http_server::StatusCode;
 
     #[test]
     fn optional_model_interface_never_replaces_the_resource_owner() {

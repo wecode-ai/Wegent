@@ -335,7 +335,7 @@ fn parse_role(
 
 /// FastAPI's unhandled-exception response for a failed transaction.
 fn internal_server_error() -> FastApiError {
-    FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+    FastApiError::internal_server_error("Internal server error")
 }
 
 /// `add_member`: authorize, validate the target, upsert the membership, resolve
@@ -372,8 +372,7 @@ async fn member_add(
                 .await
                 .map_err(internal_error)?;
             if target.id == owner_id {
-                return Err(FastApiError::detail(
-                    StatusCode::CONFLICT,
+                return Err(FastApiError::conflict(
                     "Use ownership transfer to change the Workspace owner",
                 ));
             }

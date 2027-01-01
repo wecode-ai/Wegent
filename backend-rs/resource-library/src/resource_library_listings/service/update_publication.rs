@@ -18,7 +18,6 @@ use crate::{
     },
     skills::{invalidate_kind, skill_bindings},
 };
-use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Json, MysqlRow, MysqlTransaction};
 use serde_json::{Value, json};
 use wegent_access::group_membership::ErpContext;
@@ -284,10 +283,9 @@ async fn require_group(
     .await
     .map_err(internal_error)?
     {
-        return Err(FastApiError::detail(
-            StatusCode::FORBIDDEN,
-            format!("Developer role is required to {action}"),
-        ));
+        return Err(FastApiError::forbidden(format!(
+            "Developer role is required to {action}"
+        )));
     }
     Ok(())
 }

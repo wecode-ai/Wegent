@@ -5,7 +5,6 @@ mod completion;
 mod prompt;
 mod stream;
 
-use brz_http_server::StatusCode;
 use brz_mysql::MysqlService;
 use serde::{Deserialize, Serialize};
 use wegent_http_compat::FastApiError;
@@ -130,8 +129,7 @@ async fn find_wizard_model(
 }
 
 async fn wizard_model(mysql: &MysqlService, uid: i64) -> Result<KindRow, FastApiError> {
-    find_wizard_model(mysql, uid).await?.ok_or_else(|| FastApiError::detail(
-        StatusCode::INTERNAL_SERVER_ERROR,
+    find_wizard_model(mysql, uid).await?.ok_or_else(|| FastApiError::internal_server_error(
         "Failed to iterate prompt: 400: No available models found. Please configure a model first, or set WIZARD_MODEL_NAME in environment variables.",
     ))
 }
@@ -151,8 +149,7 @@ async fn iterate_prompt(
         spec["modelConfig"]["env"]["model"].as_str(),
         Some("claude" | "gemini")
     ) {
-        return Err(FastApiError::detail(
-            StatusCode::NOT_IMPLEMENTED,
+        return Err(FastApiError::not_implemented(
             "Prompt iteration requires an OpenAI-compatible wizard model",
         ));
     }

@@ -6,6 +6,7 @@ use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
+use wegent_protocol::JsonFields;
 
 use axum::http::StatusCode;
 use base64::Engine;
@@ -278,11 +279,8 @@ fn collect_text(value: Option<&Value>, parts: &mut Vec<String>) {
             }
         }
         Value::Object(object) => {
-            if matches!(
-                object.get("type").and_then(Value::as_str),
-                Some("input_text" | "text")
-            ) {
-                if let Some(text) = object.get("text").and_then(Value::as_str) {
+            if matches!(object.get_str("type"), Some("input_text" | "text")) {
+                if let Some(text) = object.get_str("text") {
                     parts.push(text.to_owned());
                 }
             }
@@ -302,17 +300,10 @@ fn collect_image_jobs(value: &Value, context: &str, jobs: &mut Vec<ImageJob>) {
             }
         }
         Value::Object(object) => {
-            if object.get("type").and_then(Value::as_str) == Some("input_image") {
+            if object.get_str("type") == Some("input_image") {
                 jobs.push(ImageJob {
-                    image_url: object
-                        .get("image_url")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_owned(),
-                    detail: object
-                        .get("detail")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned),
+                    image_url: object.get_str("image_url").unwrap_or_default().to_owned(),
+                    detail: object.get_str("detail").map(str::to_owned),
                     context: context.to_owned(),
                 });
                 return;
@@ -340,7 +331,7 @@ fn replace_image_blocks(
             }
         }
         Value::Object(object) => {
-            if object.get("type").and_then(Value::as_str) == Some("input_image") {
+            if object.get_str("type") == Some("input_image") {
                 let job = jobs.get(*index);
                 *index += 1;
                 let replacement = job
@@ -549,35 +540,21 @@ fn extract_description<'a>(api_format: &str, payload: &'a Value) -> Option<&'a s
             .pointer("/choices/0/message/content")
             .and_then(Value::as_str),
         "anthropic-messages" => payload
-            .get("content")
-            .and_then(Value::as_array)?
+            .get_array("content")?
             .iter()
-            .find(|item| item.get("type").and_then(Value::as_str) == Some("text"))?
-            .get("text")
-            .and_then(Value::as_str),
-        _ => payload
-            .get("output_text")
-            .and_then(Value::as_str)
-            .or_else(|| {
-                payload
-                    .get("output")
-                    .and_then(Value::as_array)?
-                    .iter()
-                    .flat_map(|item| {
-                        item.get("content")
-                            .and_then(Value::as_array)
-                            .into_iter()
-                            .flatten()
-                    })
-                    .find_map(|item| {
-                        matches!(
-                            item.get("type").and_then(Value::as_str),
-                            Some("output_text" | "text")
-                        )
-                        .then(|| item.get("text").and_then(Value::as_str))
+            .find(|item| item.get_str("type") == Some("text"))?
+            .get_str("text"),
+        _ => payload.get_str("output_text").or_else(|| {
+            payload
+                .get_array("output")?
+                .iter()
+                .flat_map(|item| item.get_array("content").into_iter().flatten())
+                .find_map(|item| {
+                    matches!(item.get_str("type"), Some("output_text" | "text"))
+                        .then(|| item.get_str("text"))
                         .flatten()
-                    })
-            }),
+                })
+        }),
     }
 }
 

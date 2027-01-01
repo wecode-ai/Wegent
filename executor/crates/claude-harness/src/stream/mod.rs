@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::borrow::Cow;
+use wegent_protocol::JsonFields;
 
 use serde_json::Value;
 
@@ -239,15 +240,12 @@ fn omit_redundant_task_transcripts(value: &mut Value) {
         else {
             continue;
         };
-        if task.get("task_type").and_then(Value::as_str) != Some("local_agent")
-            || task.get("isRawTranscript").and_then(Value::as_bool) != Some(true)
+        if task.get_str("task_type") != Some("local_agent")
+            || task.get_bool("isRawTranscript") != Some(true)
         {
             continue;
         }
-        let duplicates = match (
-            task.get("output").and_then(Value::as_str),
-            task.get("result").and_then(Value::as_str),
-        ) {
+        let duplicates = match (task.get_str("output"), task.get_str("result")) {
             (Some(output), Some(result)) => output == result,
             _ => false,
         };
@@ -270,12 +268,12 @@ fn omit_inline_image_data(value: &mut Value) -> bool {
             omitted
         }
         Value::Object(object) => {
-            let is_image = object.get("type").and_then(Value::as_str) == Some("image");
+            let is_image = object.get_str("type") == Some("image");
             let omitted_here = if is_image {
                 object
                     .get_mut("source")
                     .and_then(Value::as_object_mut)
-                    .filter(|source| source.get("type").and_then(Value::as_str) == Some("base64"))
+                    .filter(|source| source.get_str("type") == Some("base64"))
                     .and_then(|source| source.get_mut("data"))
                     .map(|data| {
                         *data = Value::String(OMITTED_IMAGE_DATA.to_owned());
@@ -304,7 +302,7 @@ pub(crate) fn extract_claude_result_error(output: &str) -> Option<String> {
         let Ok(value) = serde_json::from_str::<Value>(line) else {
             continue;
         };
-        if value.get("type").and_then(Value::as_str) != Some("result") {
+        if value.get_str("type") != Some("result") {
             continue;
         }
         return match extract_result_outcome(&value, false) {
@@ -369,7 +367,7 @@ pub(crate) fn collect_stream_summary(
             continue;
         };
         let line = line.trim();
-        if value.get("type").and_then(Value::as_str).is_some() {
+        if value.get_str("type").is_some() {
             saw_claude_message = true;
         }
         let result = value["type"] == "result";
@@ -434,7 +432,7 @@ pub(crate) fn collect_stream_summary(
                 };
             }
         };
-        if value.get("type").and_then(Value::as_str) != Some("result")
+        if value.get_str("type") != Some("result")
             && if is_subscription {
                 native_tool_waits_for_user(&value)
             } else {
@@ -455,10 +453,10 @@ pub(crate) fn collect_stream_summary(
                 retryable_api_error,
             };
         }
-        if value.get("type").and_then(Value::as_str) == Some("user") {
+        if value.get_str("type") == Some("user") {
             current_assistant_text.clear();
         }
-        if value.get("type").and_then(Value::as_str) == Some("result") {
+        if value.get_str("type") == Some("result") {
             // A child completion can resume the parent after it submitted a draft.
             // Only a later valid submission supersedes the previous report.
             if is_subscription {
@@ -471,8 +469,7 @@ pub(crate) fn collect_stream_summary(
                 user_message_id = value["user_message_uuid"].as_str().map(str::to_owned);
             }
             if let Some(reason) = value
-                .get("stop_reason")
-                .and_then(Value::as_str)
+                .get_str("stop_reason")
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
             {
@@ -600,7 +597,7 @@ pub fn extract_claude_session_id(output: &str) -> Option<String> {
         let Ok(value) = serde_json::from_str::<Value>(line) else {
             continue;
         };
-        if let Some(value) = value.get("session_id").and_then(Value::as_str) {
+        if let Some(value) = value.get_str("session_id") {
             let value = value.trim();
             if !value.is_empty() {
                 session_id = Some(value.to_owned());
@@ -611,14 +608,14 @@ pub fn extract_claude_session_id(output: &str) -> Option<String> {
 }
 
 fn extract_error(value: &Value) -> Option<String> {
-    (value.get("type").and_then(Value::as_str) == Some("error"))
-        .then(|| value.get("message").and_then(Value::as_str))
+    (value.get_str("type") == Some("error"))
+        .then(|| value.get_str("message"))
         .flatten()
         .map(ToOwned::to_owned)
 }
 
 fn extract_result_outcome(value: &Value, is_subscription: bool) -> Option<ExecutionOutcome> {
-    if value.get("type").and_then(Value::as_str) != Some("result") {
+    if value.get_str("type") != Some("result") {
         return None;
     }
     let deferred = if is_subscription {
@@ -634,11 +631,7 @@ fn extract_result_outcome(value: &Value, is_subscription: bool) -> Option<Execut
             stop_reason: result_stop_reason(value),
         });
     }
-    if !value
-        .get("is_error")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
+    if !value.get_bool("is_error").unwrap_or(false) {
         return None;
     }
 
@@ -648,8 +641,7 @@ fn extract_result_outcome(value: &Value, is_subscription: bool) -> Option<Execut
 
     if is_interruption_message(&message)
         || value
-            .get("subtype")
-            .and_then(Value::as_str)
+            .get_str("subtype")
             .is_some_and(is_interruption_message)
     {
         Some(ExecutionOutcome::Cancelled { message })
@@ -665,16 +657,14 @@ fn extract_result_outcome(value: &Value, is_subscription: bool) -> Option<Execut
 /// string in `errors`.
 fn extract_result_error_message(value: &Value) -> Option<&str> {
     let result = value
-        .get("result")
-        .and_then(Value::as_str)
+        .get_str("result")
         .map(str::trim)
         .filter(|value| !value.is_empty());
     let message = value
-        .get("message")
-        .and_then(Value::as_str)
+        .get_str("message")
         .map(str::trim)
         .filter(|value| !value.is_empty());
-    let errors = value.get("errors").and_then(Value::as_array);
+    let errors = value.get_array("errors");
 
     result.or(message).or_else(|| {
         errors.and_then(|errors| {
@@ -699,8 +689,7 @@ fn non_empty_string_field(value: &Value, field: &str) -> Option<String> {
 
 fn result_stop_reason(value: &Value) -> String {
     value
-        .get("stop_reason")
-        .and_then(Value::as_str)
+        .get_str("stop_reason")
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .unwrap_or("tool_deferred")
@@ -708,14 +697,14 @@ fn result_stop_reason(value: &Value) -> String {
 }
 
 fn extract_deferred_tool_use(value: &Value) -> Option<DeferredToolUse> {
-    let stop_reason = value.get("stop_reason").and_then(Value::as_str)?;
+    let stop_reason = value.get_str("stop_reason")?;
     if stop_reason != "tool_deferred" && stop_reason != "tool_deferred_unavailable" {
         return None;
     }
     let raw = value
         .get("deferred_tool_use")
         .or_else(|| value.get("deferredToolUse"))?;
-    let name = raw.get("name").and_then(Value::as_str)?.to_owned();
+    let name = raw.get_str("name")?.to_owned();
     if !is_interactive_form_tool(&name) {
         return None;
     }
@@ -801,7 +790,7 @@ pub fn extract_claude_message_blocks(value: &Value) -> Vec<ClaudeMessageBlock> {
     let Some(message) = value.get("message") else {
         return Vec::new();
     };
-    let Some(content) = message.get("content").and_then(Value::as_array) else {
+    let Some(content) = message.get_array("content") else {
         return Vec::new();
     };
     let parent_tool_use_id = parent_tool_use_id(value);
@@ -809,41 +798,39 @@ pub fn extract_claude_message_blocks(value: &Value) -> Vec<ClaudeMessageBlock> {
     let message_id = non_empty_string_field(message, "id");
     let has_tool_use = content
         .iter()
-        .any(|block| block.get("type").and_then(Value::as_str) == Some("tool_use"));
-    let child_message_id = (value.get("type").and_then(Value::as_str) == Some("assistant"))
+        .any(|block| block.get_str("type") == Some("tool_use"));
+    let child_message_id = (value.get_str("type") == Some("assistant"))
         .then(|| message_id.clone())
         .flatten();
 
     content
         .iter()
         .enumerate()
-        .filter_map(
-            |(index, block)| match block.get("type").and_then(Value::as_str) {
-                Some("text") if is_root_assistant => {
-                    claude_root_text_block(block, index, message_id.as_deref(), has_tool_use)
-                }
-                Some("thinking") if is_root_assistant => claude_root_process_block(
-                    block,
-                    index,
-                    message_id.as_deref(),
-                    "thinking",
-                    "reasoning",
-                )
-                .map(ClaudeMessageBlock::Root),
-                Some("text" | "thinking") => claude_child_block_from_content(
-                    block,
-                    index,
-                    child_message_id.as_deref(),
-                    parent_tool_use_id.as_deref(),
-                )
-                .map(ClaudeMessageBlock::Child),
-                Some("tool_use") => claude_tool_use_from_content(block, &parent_tool_use_id)
-                    .map(ClaudeMessageBlock::ToolUse),
-                Some("tool_result") => claude_tool_result_from_content(block, &parent_tool_use_id)
-                    .map(ClaudeMessageBlock::ToolResult),
-                _ => None,
-            },
-        )
+        .filter_map(|(index, block)| match block.get_str("type") {
+            Some("text") if is_root_assistant => {
+                claude_root_text_block(block, index, message_id.as_deref(), has_tool_use)
+            }
+            Some("thinking") if is_root_assistant => claude_root_process_block(
+                block,
+                index,
+                message_id.as_deref(),
+                "thinking",
+                "reasoning",
+            )
+            .map(ClaudeMessageBlock::Root),
+            Some("text" | "thinking") => claude_child_block_from_content(
+                block,
+                index,
+                child_message_id.as_deref(),
+                parent_tool_use_id.as_deref(),
+            )
+            .map(ClaudeMessageBlock::Child),
+            Some("tool_use") => claude_tool_use_from_content(block, &parent_tool_use_id)
+                .map(ClaudeMessageBlock::ToolUse),
+            Some("tool_result") => claude_tool_result_from_content(block, &parent_tool_use_id)
+                .map(ClaudeMessageBlock::ToolResult),
+            _ => None,
+        })
         .collect()
 }
 
@@ -913,21 +900,20 @@ pub fn extract_claude_child_blocks(value: &Value) -> Vec<ClaudeChildBlock> {
     let Some(parent_tool_use_id) = parent_tool_use_id(value) else {
         return Vec::new();
     };
-    if value.get("type").and_then(Value::as_str) != Some("assistant") {
+    if value.get_str("type") != Some("assistant") {
         return Vec::new();
     }
     let Some(message) = value.get("message") else {
         return Vec::new();
     };
     let Some(message_id) = message
-        .get("id")
-        .and_then(Value::as_str)
+        .get_str("id")
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
         return Vec::new();
     };
-    let Some(content) = message.get("content").and_then(Value::as_array) else {
+    let Some(content) = message.get_array("content") else {
         return Vec::new();
     };
 
@@ -949,7 +935,7 @@ fn claude_tool_use_from_content(
     block: &Value,
     parent_tool_use_id: &Option<String>,
 ) -> Option<ClaudeToolUse> {
-    if block.get("type").and_then(Value::as_str) != Some("tool_use") {
+    if block.get_str("type") != Some("tool_use") {
         return None;
     }
     Some(ClaudeToolUse {
@@ -967,16 +953,13 @@ fn claude_tool_result_from_content(
     block: &Value,
     parent_tool_use_id: &Option<String>,
 ) -> Option<ClaudeToolResult> {
-    if block.get("type").and_then(Value::as_str) != Some("tool_result") {
+    if block.get_str("type") != Some("tool_result") {
         return None;
     }
     Some(ClaudeToolResult {
         tool_use_id: non_empty_string_field(block, "tool_use_id")?,
         content: stringify_tool_result_content(block.get("content")),
-        is_error: block
-            .get("is_error")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
+        is_error: block.get_bool("is_error").unwrap_or(false),
         parent_tool_use_id: parent_tool_use_id.clone(),
     })
 }
@@ -989,7 +972,7 @@ fn claude_child_block_from_content(
 ) -> Option<ClaudeChildBlock> {
     let message_id = message_id?;
     let parent_tool_use_id = parent_tool_use_id?;
-    let (block_type, content) = match block.get("type").and_then(Value::as_str) {
+    let (block_type, content) = match block.get_str("type") {
         Some("text") => ("text", non_empty_content_field(block, "text")?),
         Some("thinking") => ("thinking", non_empty_content_field(block, "thinking")?),
         _ => return None,
@@ -1022,8 +1005,8 @@ fn extract_claude_assistant_text(value: &Value) -> Option<String> {
 
     let mut text = String::new();
     for block in content {
-        if block.get("type").and_then(Value::as_str) == Some("text") {
-            if let Some(block_text) = block.get("text").and_then(Value::as_str) {
+        if block.get_str("type") == Some("text") {
+            if let Some(block_text) = block.get_str("text") {
                 text.push_str(block_text);
             }
         }
@@ -1032,7 +1015,7 @@ fn extract_claude_assistant_text(value: &Value) -> Option<String> {
 }
 
 fn is_claude_assistant_message(value: &Value) -> bool {
-    if value.get("type").and_then(Value::as_str) != Some("assistant") {
+    if value.get_str("type") != Some("assistant") {
         return false;
     }
     if is_child_agent_event(value) {
@@ -1053,9 +1036,8 @@ pub(crate) fn is_child_agent_event(value: &Value) -> bool {
 
 fn parent_tool_use_id(value: &Value) -> Option<String> {
     value
-        .get("parent_tool_use_id")
-        .and_then(Value::as_str)
-        .or_else(|| value.get("parentToolUseId").and_then(Value::as_str))
+        .get_str("parent_tool_use_id")
+        .or_else(|| value.get_str("parentToolUseId"))
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(ToOwned::to_owned)
@@ -1067,7 +1049,7 @@ fn stringify_tool_result_content(value: Option<&Value>) -> Option<String> {
         Value::Array(items) => {
             let mut text = String::new();
             for item in items {
-                if let Some(value) = item.get("text").and_then(Value::as_str) {
+                if let Some(value) = item.get_str("text") {
                     text.push_str(value);
                 } else if let Some(value) = item.as_str() {
                     text.push_str(value);
@@ -1084,8 +1066,8 @@ fn extract_claude_text_delta(value: &Value) -> Option<String> {
         return None;
     }
     let delta = value.get("delta")?;
-    (delta.get("type").and_then(Value::as_str) == Some("text_delta"))
-        .then(|| delta.get("text").and_then(Value::as_str))
+    (delta.get_str("type") == Some("text_delta"))
+        .then(|| delta.get_str("text"))
         .flatten()
         .map(ToOwned::to_owned)
 }
@@ -1095,8 +1077,8 @@ fn extract_claude_thinking_delta(value: &Value) -> Option<String> {
         return None;
     }
     let delta = value.get("delta")?;
-    (delta.get("type").and_then(Value::as_str) == Some("thinking_delta"))
-        .then(|| delta.get("thinking").and_then(Value::as_str))
+    (delta.get_str("type") == Some("thinking_delta"))
+        .then(|| delta.get_str("thinking"))
         .flatten()
         .map(ToOwned::to_owned)
 }
@@ -1113,8 +1095,8 @@ fn extract_claude_assistant_thinking(value: &Value) -> Option<String> {
 
     let mut thinking = String::new();
     for block in content {
-        if block.get("type").and_then(Value::as_str) == Some("thinking") {
-            if let Some(block_thinking) = block.get("thinking").and_then(Value::as_str) {
+        if block.get_str("type") == Some("thinking") {
+            if let Some(block_thinking) = block.get_str("thinking") {
                 thinking.push_str(block_thinking);
             }
         }
@@ -1123,7 +1105,7 @@ fn extract_claude_assistant_thinking(value: &Value) -> Option<String> {
 }
 
 fn extract_codex_agent_delta(value: &Value) -> Option<String> {
-    (value.get("method").and_then(Value::as_str) == Some("item/agentMessage/delta"))
+    (value.get_str("method") == Some("item/agentMessage/delta"))
         .then(|| value.get("params")?.get("delta")?.as_str())
         .flatten()
         .map(ToOwned::to_owned)

@@ -17,7 +17,6 @@ use crate::{
     socketio::{device_pull::workday, device_pull_claim},
     transaction_outcome::{self, Completion},
 };
-use brz_http_server::StatusCode;
 use brz_mysql::{MysqlService, MysqlTransaction};
 use brz_redis::RedisService;
 use chrono::Utc;
@@ -72,8 +71,7 @@ impl Report {
             || !valid(&self.prompt, 100000, false)
             || !matches!(self.lease_seconds.unwrap_or(300), 60..=3600)
         {
-            return Err(FastApiError::detail(
-                StatusCode::UNPROCESSABLE_ENTITY,
+            return Err(FastApiError::unprocessable_entity(
                 "Invalid execution report",
             ));
         }
@@ -557,7 +555,7 @@ async fn select_execution_runtime(
     let mysql = &queue.mysql;
     use crate::background_jobs::project::{profile, queue};
     use serde_json::json;
-    let invalid = |reason: &str| FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, reason);
+    let invalid = |reason: &str| FastApiError::unprocessable_entity(reason);
     if body.runtime_profile_id.is_empty()
         || body.runtime_profile_id.chars().count() > 64
         || body.version < 1
@@ -592,14 +590,10 @@ async fn select_execution_runtime(
         ));
     }
     if row.version != body.version {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
-            "Execution changed",
-        ));
+        return Err(FastApiError::conflict("Execution changed"));
     }
     if !matches!(row.status.as_str(), "waiting_runtime" | "queued") {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        return Err(FastApiError::conflict(
             "Runtime can only be selected before execution starts",
         ));
     }
@@ -658,7 +652,7 @@ async fn select_execution_runtime(
         "queued"
     };
     transaction_outcome::run(mysql,async |tx|{
-        let changed=||FastApiError::detail(StatusCode::CONFLICT,"Execution changed");
+        let changed=||FastApiError::conflict("Execution changed");
         let current=project_store::locked(tx,"task",&issue.id).await.map_err(unavailable)?.filter(|r|r.version==issue.version && r.cloud_project_id==project).ok_or_else(changed)?;
         let active:Option<(String,)>=tx.fetch_optional(format!("SELECT id FROM loop_items WHERE id=? AND resource_type='runtime_profile' AND user_id=? AND status='active' AND version=? AND {} FOR SHARE",project_store::LIVE),(runtime.id.as_str(),user.id,runtime.version)).await.map_err(unavailable)?;
         active.ok_or_else(changed)?;

@@ -18,6 +18,7 @@ use brz_mysql::MysqlService;
 use brz_redis::RedisService;
 use std::sync::Arc;
 use wegent_project_notifications::IssueImRecipientResolver;
+use wegent_protocol::JsonFields;
 
 use brz_mysql::MysqlTransaction as _;
 use brz_socket_io::ClientError;
@@ -88,14 +89,13 @@ pub(crate) async fn accept(
         return Ok(status_error("execution_id is required"));
     };
     let Some(runtime_task_id) = payload
-        .get("runtime_task_id")
-        .and_then(Value::as_str)
+        .get_str("runtime_task_id")
         .filter(|value| !value.is_empty())
     else {
         return Ok(status_error("runtime_task_id is required"));
     };
     let accepted = payload.get("accepted").is_some_and(python_truthy);
-    let error = payload.get("error").and_then(Value::as_str);
+    let error = payload.get_str("error");
 
     let Some(row) = execution_identity(mysql, execution_id, accepted).await? else {
         return Ok(identity_mismatch());
@@ -279,8 +279,7 @@ pub(crate) async fn updated(
         return Ok(json!({"error": "Invalid runtime task update payload"}));
     }
     let status = data
-        .get("status")
-        .and_then(Value::as_str)
+        .get_str("status")
         .filter(|value| !value.is_empty())
         .unwrap_or("updated");
     let normalized = normalize_status(status);
@@ -303,7 +302,7 @@ pub(crate) async fn updated(
     {
         return Ok(json!({"success": true, "notified": 0}));
     }
-    let content = data.get("content").and_then(Value::as_str).unwrap_or("");
+    let content = data.get_str("content").unwrap_or("");
     let event_name = if NON_REPLY_TERMINAL_STATUSES.contains(&normalized.as_str()) {
         "runtime.task.failed"
     } else {
@@ -377,11 +376,8 @@ async fn emit_project_message(
 ) {
     let shared = super::project_chat_messages::shared_message_payload(message);
     let message = &shared;
-    let project_id = message
-        .get("projectId")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let task_id = message.get("taskId").and_then(Value::as_str);
+    let project_id = message.get_str("projectId").unwrap_or_default();
+    let task_id = message.get_str("taskId");
     let room = project_chat_room(project_id, task_id);
     if let Err(error) = runtime
         .emitters()

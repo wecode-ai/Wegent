@@ -1,6 +1,5 @@
 //! Owner-only assistant settings and one-transaction Issue fan-out.
 
-use brz_http_server::StatusCode;
 use brz_mysql::Mysql;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -94,7 +93,7 @@ pub(super) async fn authorize_project<M: Mysql>(
     let access = project_access_details(mysql, number, user_id, AccessSession::Request)
         .await
         .map_err(roster_read_error)?
-        .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Cloud project not found"))?;
+        .ok_or_else(|| FastApiError::not_found("Cloud project not found"))?;
     let role = role_for_priority(access.priority).ok_or_else(invalid_permission_role)?;
     if !has_permission(role, required) {
         return Err(FastApiError::forbidden("Insufficient permission"));
@@ -145,7 +144,7 @@ pub(super) fn digest(parts: &[&str]) -> String {
 }
 
 pub(super) fn invalid_permission_role() -> FastApiError {
-    FastApiError::detail(StatusCode::FORBIDDEN, "Invalid project permission")
+    FastApiError::forbidden("Invalid project permission")
 }
 
 pub(super) fn roster_read_error(error: brz_mysql::MysqlError) -> FastApiError {
@@ -155,7 +154,7 @@ pub(super) fn roster_read_error(error: brz_mysql::MysqlError) -> FastApiError {
 
 pub(super) fn roster_write_error(error: brz_mysql::MysqlError) -> FastApiError {
     if matches!(error, brz_mysql::MysqlError::InvalidQuery { .. }) {
-        return FastApiError::detail(StatusCode::CONFLICT, "Assistant roster entry changed");
+        return FastApiError::conflict("Assistant roster entry changed");
     }
     tracing::error!(%error, "assistant roster write failed");
     FastApiError::internal()
@@ -168,10 +167,7 @@ pub(super) fn dispatch_write_error(error: brz_mysql::MysqlError) -> FastApiError
     if let brz_mysql::MysqlError::InvalidQuery { reason } = &error
         && reason.contains("intent id")
     {
-        return FastApiError::detail(
-            StatusCode::CONFLICT,
-            "Dispatch intent already has different content",
-        );
+        return FastApiError::conflict("Dispatch intent already has different content");
     }
     if let brz_mysql::MysqlError::InvalidQuery { reason } = &error
         && reason == "invalid dispatch recipient"
@@ -181,10 +177,7 @@ pub(super) fn dispatch_write_error(error: brz_mysql::MysqlError) -> FastApiError
     if let brz_mysql::MysqlError::InvalidQuery { reason } = &error
         && reason.contains("assistant roster changed")
     {
-        return FastApiError::detail(
-            StatusCode::CONFLICT,
-            "Assistant assignment is not in the authorized roster",
-        );
+        return FastApiError::conflict("Assistant assignment is not in the authorized roster");
     }
     tracing::error!(%error, "assistant dispatch transaction failed");
     FastApiError::internal()

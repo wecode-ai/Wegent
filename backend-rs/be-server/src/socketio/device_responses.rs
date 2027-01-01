@@ -29,6 +29,7 @@ use brz_redis::RedisService;
 use serde_json::{Map, Value, json};
 use wegent_execution_completion::delivery::DeviceStream;
 use wegent_project_notifications::IssueImRecipientResolver;
+use wegent_protocol::JsonFields;
 
 use crate::internal_callback::channel;
 use crate::internal_callback::completion;
@@ -67,8 +68,7 @@ pub(super) fn response_subtask_id(input: &Value, snapshot: &SessionSnapshot) -> 
 
 fn local_task_identity(object: &Map<String, Value>) -> Option<&str> {
     object
-        .get("local_task_id")
-        .and_then(Value::as_str)
+        .get_str("local_task_id")
         .map(str::trim)
         .filter(|value| !value.is_empty())
 }
@@ -410,15 +410,12 @@ async fn deliver_remote_terminal(
     if let Some(body) = raw.get_mut("data").and_then(Value::as_object_mut) {
         if status == "COMPLETED" {
             body.insert("result".into(), result.clone());
-            if let Some(text) = result.get("value").and_then(Value::as_str) {
+            if let Some(text) = result.get_str("value") {
                 body.insert("value".into(), json!(text));
             }
         } else if status == "FAILED" {
             body.insert("message".into(), json!(event.error));
-            event.error_code = result
-                .get("error_type")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
+            event.error_code = result.get_str("error_type").map(str::to_owned);
         }
     }
     let data = raw;
@@ -650,8 +647,7 @@ pub(super) fn local_execution_event(
             "shell_type".into(),
             Value::String(
                 event_data
-                    .get("shell_type")
-                    .and_then(Value::as_str)
+                    .get_str("shell_type")
                     .filter(|value| !value.is_empty())
                     .unwrap_or("Codex")
                     .to_string(),
@@ -715,12 +711,9 @@ async fn forward_local_task_callbacks_with_transport(
     let task_key = channel::runtime_local_task_callback_key(
         device_id,
         local_task_id,
-        source.get("callback_id").and_then(Value::as_str),
+        source.get_str("callback_id"),
     );
-    let channel_name = source
-        .get("channel_type")
-        .and_then(Value::as_str)
-        .unwrap_or("");
+    let channel_name = source.get_str("channel_type").unwrap_or("");
     if let Some(channel) = channel::get_service_by_name(channel_name)
         && !channel::accepts_runtime_source(redis, channel, &task_key, &source).await
     {

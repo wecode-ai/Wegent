@@ -81,8 +81,7 @@ async fn execution_request(
     use wegent_execution_preparation::{
         dependency, kind_reload::KindEntityRow, resolution::KindRow,
     };
-    let unavailable =
-        || FastApiError::detail(StatusCode::NOT_FOUND, "Execution resource unavailable");
+    let unavailable = || FastApiError::not_found("Execution resource unavailable");
     if !state
         .task_store
         .task_owner_matches(turn.task_id, turn.user_id)
@@ -111,8 +110,7 @@ async fn prepare_turn(
     scheduled: bool,
 ) -> Result<ExecutionRequest, FastApiError> {
     use wegent_execution_preparation::dependency;
-    let unavailable =
-        || FastApiError::detail(StatusCode::NOT_FOUND, "Execution resource unavailable");
+    let unavailable = || FastApiError::not_found("Execution resource unavailable");
     let user = crate::user_reader::user_entity_by_id(&state.mysql, turn.user_id)
         .await
         .map_err(dependency)?
@@ -375,13 +373,10 @@ async fn knowledge_session(
     use wegent_execution_knowledge::{kb_context_creation, knowledge::AclContextSource};
     use wegent_execution_preparation::{dependency, resolution};
 
-    let owner_user_id = i32::try_from(input.user_id)
-        .map_err(|_| FastApiError::detail(StatusCode::BAD_REQUEST, "Invalid user id"))?;
+    let owner_user_id =
+        i32::try_from(input.user_id).map_err(|_| FastApiError::bad_request("Invalid user id"))?;
     if input.task_name.is_empty() || input.task_name.len() > 255 || input.knowledge_base_id <= 0 {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            "Invalid knowledge session",
-        ));
+        return Err(FastApiError::bad_request("Invalid knowledge session"));
     }
     let cache = crate::task_skills::kinds::KindCacheStore::new(
         mysql,
@@ -398,15 +393,12 @@ async fn knowledge_session(
     .await
     .map_err(dependency)?
     .filter(|team| team.id == input.team_id && team.is_active == 1)
-    .ok_or_else(|| FastApiError::detail(StatusCode::FORBIDDEN, "Team unavailable"))?;
+    .ok_or_else(|| FastApiError::forbidden("Team unavailable"))?;
     let bots = resolution::resolve_team_bots(&cache, team.user_id, &team.json.0)
         .await
         .map_err(dependency)?;
     if bots.bot_ids.is_empty() {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            "No valid bots found in team",
-        ));
+        return Err(FastApiError::bad_request("No valid bots found in team"));
     }
     let times = session::InitialSession::new(true)
         .await
@@ -420,10 +412,7 @@ async fn knowledge_session(
     )
     .await?;
     if refs.is_empty() {
-        return Err(FastApiError::detail(
-            StatusCode::FORBIDDEN,
-            "Knowledge base unavailable",
-        ));
+        return Err(FastApiError::forbidden("Knowledge base unavailable"));
     }
     let setup_input = session::SetupChatSessionInput {
         user_id: input.user_id,
@@ -483,10 +472,7 @@ async fn knowledge_session(
         || input.artifact_id.is_empty()
         || input.task_name != format!("knowledge-artifact-{}-{}", input.artifact_id, input.attempt)
     {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            "Invalid artifact identity",
-        ));
+        return Err(FastApiError::bad_request("Invalid artifact identity"));
     }
     let ids = &input.document_ids;
     let available =
@@ -496,10 +482,7 @@ async fn knowledge_session(
         || available.len() != ids.len()
         || ids.iter().any(|id| *id <= 0 || !available.contains(id))
     {
-        return Err(FastApiError::detail(
-            StatusCode::FORBIDDEN,
-            "Selected document scope changed",
-        ));
+        return Err(FastApiError::forbidden("Selected document scope changed"));
     }
     let context_name = format!("Selected Documents ({} files)", ids.len());
     let data = serde_json::json!({"knowledge_base_id":input.knowledge_base_id,"document_ids":ids})
@@ -570,7 +553,7 @@ async fn dispatch(
     use crate::task_store::subtask_column_index;
     use wegent_execution_preparation::dependency;
     use wegent_task_store::projection::task_column;
-    let denied = || FastApiError::detail(StatusCode::FORBIDDEN, "Invalid task execution binding");
+    let denied = || FastApiError::forbidden("Invalid task execution binding");
     let task_id = request.task_id;
     let task = state
         .requests
@@ -620,10 +603,7 @@ async fn dispatch(
             return Err(denied());
         }
         if row.get_at::<String>(index("status")).map_err(dependency)? != "PENDING" {
-            return Err(FastApiError::detail(
-                StatusCode::CONFLICT,
-                "Assistant is no longer pending",
-            ));
+            return Err(FastApiError::conflict("Assistant is no longer pending"));
         }
     }
     let rows = contexts::contexts_by_subtask(&state.requests.mysql, question)
@@ -677,19 +657,14 @@ async fn knowledge_preflight(
         .await
         .map_err(dependency)?
         .filter(|team| team.is_active == 1)
-        .ok_or_else(|| FastApiError::detail(StatusCode::FORBIDDEN, "Artifact agent unavailable"))?;
+        .ok_or_else(|| FastApiError::forbidden("Artifact agent unavailable"))?;
     let bots = resolution::resolve_team_bots(&cache, team.user_id, &team.json.0)
         .await
         .map_err(dependency)?;
     let bot = subtask_bot::bot_by_id(mysql, bots.bot_ids.first().copied())
         .await
         .map_err(dependency)?
-        .ok_or_else(|| {
-            FastApiError::detail(
-                StatusCode::BAD_REQUEST,
-                "Artifact agent has no available bot",
-            )
-        })?;
+        .ok_or_else(|| FastApiError::bad_request("Artifact agent has no available bot"))?;
     let name = resolution::resolve_model_name(&bot.json.0["spec"], false, None)
         .ok_or_else(|| resolution::flat_model_config_error(None, &bot.name))?;
     let model =
@@ -698,7 +673,7 @@ async fn knowledge_preflight(
             .map_err(dependency)?
             .ok_or_else(|| resolution::flat_model_config_error(Some(&name), &bot.name))?;
     model_config::extract_model_config(&model.json.0["spec"])
-        .map_err(|error| FastApiError::detail(StatusCode::BAD_REQUEST, error.to_string()))?;
+        .map_err(|error| FastApiError::bad_request(error.to_string()))?;
     Ok(Agent {
         id: team.id,
         name: team.name,

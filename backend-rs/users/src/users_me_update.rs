@@ -17,7 +17,6 @@
 mod git_info;
 mod request;
 
-use brz_http_server::StatusCode;
 use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, Json, MysqlTransaction};
 use serde_json::Value;
@@ -55,10 +54,7 @@ fn remaining_tokens(
         Value::Null => Vec::new(),
         Value::Array(entries) if entries.iter().all(Value::is_object) => entries.clone(),
         _ => {
-            return Err(FastApiError::detail(
-                StatusCode::BAD_REQUEST,
-                "Invalid git_info",
-            ));
+            return Err(FastApiError::bad_request("Invalid git_info"));
         }
     };
     if !value.is_empty() {
@@ -83,7 +79,7 @@ async fn delete_git_token(
         column: "git_info",
         value: python_json_value(&remaining),
     });
-    let bad_request = |message| FastApiError::detail(StatusCode::BAD_REQUEST, message);
+    let bad_request = |message| FastApiError::bad_request(message);
     flush_user(
         mysql,
         user_reader,
@@ -156,7 +152,7 @@ async fn update_current_user_route(
     // `try/except Exception` that re-raises `HTTPException(400, str(error))`.
     let refreshed = apply_update(updates, &user.0, &update, Some(preferences))
         .await
-        .map_err(|detail| FastApiError::detail(StatusCode::BAD_REQUEST, detail))?;
+        .map_err(FastApiError::bad_request)?;
     Ok(current_user_response(
         &refreshed,
         profile.current_user_ext(&refreshed),

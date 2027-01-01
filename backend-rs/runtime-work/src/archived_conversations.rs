@@ -14,7 +14,6 @@ use crate::{
     json_compat::{python_str, python_truthy},
     runtime_work_projection::normalize_workspace_path,
 };
-use brz_http_server::StatusCode;
 use chrono::{DateTime, Local, NaiveDateTime, SecondsFormat, Utc};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -427,10 +426,7 @@ async fn list(
             .map_err(|_| FastApiError::unhandled())?
             .is_none()
         {
-            return Err(FastApiError::detail(
-                StatusCode::NOT_FOUND,
-                "Device not found or access denied",
-            ));
+            return Err(FastApiError::not_found("Device not found or access denied"));
         }
         devices.retain(|device| device.device_id() == selected);
     }

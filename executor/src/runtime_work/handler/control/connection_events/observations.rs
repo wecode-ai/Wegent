@@ -457,7 +457,7 @@ mod tests {
                 }}))
             }),
         );
-        let (address, server) = crate::test_env::serve_socket(app).await;
+        let (address, server) = crate::test_http::serve_socket(app).await;
         let handler = RuntimeWorkRpcHandler::new("device", "/bin/false");
         handler.configure_connection_host(json!({"url":format!("http://{address}/wework/connections/v1/rpc"),"token":"a".repeat(64)})).unwrap();
         let path = handler.event_subscription_path();

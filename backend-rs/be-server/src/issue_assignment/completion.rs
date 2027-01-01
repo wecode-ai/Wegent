@@ -638,10 +638,7 @@ async fn transition_with_fields(
     let previous = item.entity.status.as_deref().unwrap_or_default();
     let next = request.status.as_str();
     if status_name(access, next).is_empty() {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Unknown board status",
-        ));
+        return Err(FastApiError::unprocessable_entity("Unknown board status"));
     }
     let order = if let Some(position) = &request.position {
         let scope = Scope {

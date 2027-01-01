@@ -43,7 +43,7 @@ use wegent_identity::auth::{
 use wegent_resource_store::kind_rows::{KIND_COLUMNS, KindRow};
 
 fn unprocessable(message: impl Into<String>) -> FastApiError {
-    FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, message)
+    FastApiError::unprocessable_entity(message)
 }
 fn revoked() -> FastApiError {
     unprocessable("Agent resource authorization is revoked or unavailable")

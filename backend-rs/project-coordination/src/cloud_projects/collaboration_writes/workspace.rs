@@ -87,14 +87,14 @@ async fn save(
         let current=match id{Some(key)=>Some(load(tx,workspace,key).await?),None=>None};
         let item=current.as_ref().map(|r|group_values(r,workspace,"workspace",workspace)).transpose()?;
         if item.as_ref().is_some_and(|it|it.version!=version){
-            return Err(FastApiError::detail(StatusCode::CONFLICT,"Collaboration group was updated by another request"));
+            return Err(FastApiError::conflict("Collaboration group was updated by another request"));
         }
         let previous=current.as_ref().and_then(|r|r.json.as_ref()).map(|v|v.0.to_value()).unwrap_or_default();
         let doc=input.merge(item.as_ref(),&previous,version)?;
         let rename=item.as_ref().is_none_or(|it|it.name!=doc.name);
         if rename{
             let conflict:Option<i64>=tx.fetch_optional(format!("SELECT kinds.id {JOIN_GRANT} WHERE kinds.kind='CollaborationGroup' AND kinds.is_active=1 AND kinds.name=? AND kinds.id<>? AND resource_members.entity_type='workspace' AND resource_members.entity_id=? AND resource_members.status='approved' LIMIT 1"),(doc.name.as_str(),id.unwrap_or(0),workspace.to_string())).await.map_err(internal_error)?;
-            if conflict.is_some(){return Err(FastApiError::detail(StatusCode::CONFLICT,"Collaboration group name already exists in this owner scope"));}
+            if conflict.is_some(){return Err(FastApiError::conflict("Collaboration group name already exists in this owner scope"));}
         }
         if doc.validate_roster{validate(tx,workspace,owner,&doc).await?;}
         let (key,pending)=if let Some(key)=id{

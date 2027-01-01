@@ -19,7 +19,7 @@ impl RuntimeWorkRpcHandler {
             .as_deref()
             .map(str::trim)
             .filter(|content| !content.is_empty())
-            .ok_or_else(|| AppIpcError::new("bad_request", "content is required"))?
+            .ok_or_else(|| AppIpcError::bad_request("content is required"))?
             .to_owned();
         let identity = super::stand_in_conversations::scoped_conversation_task_id(
             user,
@@ -163,12 +163,11 @@ fn required_client_message_id(payload: &Value) -> Result<String, AppIpcError> {
         .as_deref()
         .map(str::trim)
         .filter(|id| !id.is_empty() && id.len() <= 160)
-        .ok_or_else(|| AppIpcError::new("bad_request", "clientMessageId is required"))?;
+        .ok_or_else(|| AppIpcError::bad_request("clientMessageId is required"))?;
     if !id.chars().all(|character| {
         character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | ':' | '.')
     }) {
-        return Err(AppIpcError::new(
-            "bad_request",
+        return Err(AppIpcError::bad_request(
             "clientMessageId contains unsupported characters",
         ));
     }
@@ -190,8 +189,7 @@ fn validate_assistant_link(
         Some(role) => origin["standInId"] == role,
     };
     if !owner_matches || !role_matches {
-        return Err(AppIpcError::new(
-            "permission_denied",
+        return Err(AppIpcError::permission_denied(
             "Assistant message target is not owned by this user",
         ));
     }

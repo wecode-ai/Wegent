@@ -5,8 +5,6 @@
 use crate::permissions::ResourceLookup;
 use serde_json::{Map, Value, json};
 
-use brz_http_server::StatusCode;
-
 use super::model_config::{ModelConfigError, extract_model_config};
 use super::request::{BuildExecutionRequestInput, model_resolution_error};
 use super::resolution;
@@ -122,8 +120,7 @@ fn apply_crd(
         Ok(full) => full,
         Err(ModelConfigError::NoEnv) => return Ok(()),
         Err(ModelConfigError::MaskedApiKey | ModelConfigError::CryptoConfiguration) => {
-            return Err(FastApiError::detail(
-                StatusCode::SERVICE_UNAVAILABLE,
+            return Err(FastApiError::service_unavailable(
                 "Cloud model credentials are unavailable; check the encryption configuration",
             ));
         }

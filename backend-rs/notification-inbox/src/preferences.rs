@@ -280,14 +280,11 @@ fn updated_preferences(
         .is_none()
     {
         // Source `raise HTTPException(422, str(error))`: the plain FastAPI body.
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            format!(
-                "{} notifications are unavailable for {}",
-                update.channel.as_str(),
-                update.category.as_str()
-            ),
-        ));
+        return Err(FastApiError::unprocessable_entity(format!(
+            "{} notifications are unavailable for {}",
+            update.channel.as_str(),
+            update.category.as_str()
+        )));
     }
     preferences.set_channel(update.category, update.channel, update.enabled);
 

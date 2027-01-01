@@ -216,10 +216,7 @@ async fn receive(
     body: Body<'_>,
 ) -> Result<Value, FastApiError> {
     if body.0.len() > 1024 * 1024 {
-        return Err(FastApiError::detail(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "Webhook exceeds 1 MiB",
-        ));
+        return Err(FastApiError::payload_too_large("Webhook exceeds 1 MiB"));
     }
     let payload: Value =
         serde_json::from_slice(body.0).map_err(|_| invalid("Invalid webhook JSON"))?;

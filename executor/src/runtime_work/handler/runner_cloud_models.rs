@@ -928,7 +928,7 @@ mod tests {
                 Json(json!({"data":[model("openai-responses")]}))
             }),
         );
-        let (url, server) = crate::test_env::serve_http(router).await;
+        let (url, server) = crate::test_http::serve_http(router).await;
         let handler = RuntimeWorkRpcHandler::new("mac", "unused").with_backend_connection(
             Arc::new(Mutex::new(Some(ConnectionConfig {
                 backend_url: url.clone(),
@@ -1103,7 +1103,7 @@ mod tests {
                 ]}))
             }),
         );
-        let (url, server) = crate::test_env::serve_http(router).await;
+        let (url, server) = crate::test_http::serve_http(router).await;
         let handler = RuntimeWorkRpcHandler::new("cloud-device", "unused").with_backend_connection(
             Arc::new(Mutex::new(Some(ConnectionConfig {
                 backend_url: url,

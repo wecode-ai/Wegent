@@ -764,7 +764,7 @@ fn evaluate_task_supervisor_trips_circuit_breaker_and_reset_clears_notice() {
                     async move { ([("content-type", "text/event-stream")], reply) }
                 }),
             );
-            let (base_url, server) = crate::test_env::serve_http(app).await;
+            let (base_url, server) = crate::test_http::serve_http(app).await;
             let base_url = format!("{base_url}/v1");
 
             let (events, _) = broadcast::channel(8);
@@ -1157,7 +1157,7 @@ fn repeat_suppressed_on_turn_complete_auto_correction_unblocks_completion_pendin
                     async move { ([("content-type", "text/event-stream")], reply) }
                 }),
             );
-            let (base_url, server) = crate::test_env::serve_http(app).await;
+            let (base_url, server) = crate::test_http::serve_http(app).await;
             let base_url = format!("{base_url}/v1");
 
             let (events, _) = broadcast::channel(8);

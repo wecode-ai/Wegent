@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::config::AuthConfig;
-use brz_http_server::{HttpResponse, StatusCode};
+use brz_http_server::HttpResponse;
 use brz_mysql::MysqlService;
 use hmac::{Hmac, Mac};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
@@ -135,10 +135,7 @@ fn authorization_link(
 
 fn invalid_frontend_url() -> FastApiError {
     tracing::error!("FRONTEND_URL is invalid for external connector authorization");
-    FastApiError::detail(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "Wegent authorization page unavailable",
-    )
+    FastApiError::service_unavailable("Wegent authorization page unavailable")
 }
 
 #[cfg(test)]

@@ -67,10 +67,7 @@ pub(super) async fn lock<R: FromMysqlRow>(
             .map_err(database_error)?
             != revision
     {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
-            "Publication revision is stale",
-        ));
+        return Err(FastApiError::conflict("Publication revision is stale"));
     }
     if row.get::<i64>("id").map_err(database_error)?.is_none() {
         return Err(FastApiError::not_found("Publication revision not found"));
@@ -94,34 +91,28 @@ fn check_envelope(length: Option<&str>, body: &[u8]) -> Result<(), FastApiError>
         .filter(|v| !v.is_empty())
         .map(|v| v.trim().parse::<i64>())
         .transpose()
-        .map_err(|_| FastApiError::detail(StatusCode::BAD_REQUEST, "Invalid Content-Length"))?;
+        .map_err(|_| FastApiError::bad_request("Invalid Content-Length"))?;
     if declared.is_some_and(|n| n > wegent_plugin_package::MAXIMUM as i64)
         || body.len() > wegent_plugin_package::MAXIMUM
     {
-        return Err(FastApiError::detail(
-            StatusCode::PAYLOAD_TOO_LARGE,
+        return Err(FastApiError::payload_too_large(
             "Plugin package is too large",
         ));
     }
     if body.is_empty() {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            "Plugin package is empty",
-        ));
+        return Err(FastApiError::bad_request("Plugin package is empty"));
     }
     Ok(())
 }
 
 async fn validate(row: &Artifact, bytes: &[u8]) -> Result<(), FastApiError> {
     if row.status != "uploading" {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        return Err(FastApiError::conflict(
             "Publication revision is not uploading",
         ));
     }
     if row.size_bytes != bytes.len() as i64 {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
+        return Err(FastApiError::unprocessable_entity(
             "Uploaded snapshot size mismatch",
         ));
     }
@@ -134,8 +125,7 @@ async fn validate(row: &Artifact, bytes: &[u8]) -> Result<(), FastApiError> {
         hash.update(chunk);
     }
     if format!("{:x}", hash.finalize()) != row.snapshot_sha256 {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
+        return Err(FastApiError::unprocessable_entity(
             "Uploaded snapshot checksum mismatch",
         ));
     }
@@ -143,10 +133,7 @@ async fn validate(row: &Artifact, bytes: &[u8]) -> Result<(), FastApiError> {
 }
 
 pub(super) fn storage_error(_: anyhow::Error) -> FastApiError {
-    FastApiError::detail(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "Plugin package storage unavailable",
-    )
+    FastApiError::service_unavailable("Plugin package storage unavailable")
 }
 
 #[brz_http_server::put("/api/plugins/publication-requests/:request_id/revisions/:revision/artifact", access=public)]

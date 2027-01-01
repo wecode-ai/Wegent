@@ -5,7 +5,7 @@
 //! readiness checks and of the environment IDs attached to each agent.
 
 use brz_collections::BrzHashSet;
-use brz_http_server::{Query, StatusCode};
+use brz_http_server::Query;
 use brz_mysql::{FromMysqlRow, Mysql, MysqlResult, MysqlRow};
 use chrono::NaiveDateTime;
 use serde::Serialize;
@@ -80,7 +80,7 @@ struct DeviceGrant {
 
 fn dependency_error(error: brz_mysql::MysqlError) -> FastApiError {
     tracing::error!(%error, "workspace agent catalog dependency failure");
-    FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+    FastApiError::internal_server_error("Internal server error")
 }
 
 pub async fn require_viewer<M: Mysql>(

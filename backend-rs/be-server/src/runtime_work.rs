@@ -171,7 +171,7 @@ impl wegent_devices::device_command::ObservationRpc for DeviceRuntime {
         command: wegent_devices::device_command::ObservationCommand,
     ) -> Result<serde_json::Value, crate::http_compat::FastApiError> {
         use crate::http_compat::FastApiError;
-        use brz_http_server::StatusCode;
+
         use wegent_runtime_work::CallFailure;
 
         let (method, payload, timeout) = command.into_rpc();
@@ -188,12 +188,11 @@ impl wegent_devices::device_command::ObservationRpc for DeviceRuntime {
         .await
         .map_err(|failure| match failure {
             CallFailure::Rpc(error) if error.code == "device_not_found" => {
-                FastApiError::detail(StatusCode::NOT_FOUND, "Device not found or access denied")
+                FastApiError::not_found("Device not found or access denied")
             }
-            CallFailure::Rpc(error) => FastApiError::detail(
-                StatusCode::BAD_REQUEST,
-                format!("{}: {}", error.code, error.message),
-            ),
+            CallFailure::Rpc(error) => {
+                FastApiError::bad_request(format!("{}: {}", error.code, error.message))
+            }
             CallFailure::Internal => FastApiError::unhandled(),
         })
     }

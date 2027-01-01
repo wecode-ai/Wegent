@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::services::workbench::{read_plugin_package, LeasedPluginPackage};
+use wegent_protocol::JsonFields;
 
 #[path = "runtime_recovery_journal.rs"]
 mod journal;
@@ -120,9 +121,7 @@ impl GlobalCapabilityStore {
         let entries = object_map(manifest.get("plugins")).unwrap_or_default();
         let old_roots = historical_runtime_roots(&entries);
         for (key, entry) in entries {
-            if entry["connection_bundle"] == true
-                || entry.get("managed").and_then(Value::as_bool) != Some(true)
-            {
+            if entry["connection_bundle"] == true || entry.get_bool("managed") != Some(true) {
                 continue;
             }
             match self.recover_plugin(&key, &entry, manifest) {
@@ -308,9 +307,8 @@ impl GlobalCapabilityStore {
         let key = value_string(entry.get("key"))
             .or_else(|| {
                 entry
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .zip(entry.get("marketplace").and_then(Value::as_str))
+                    .get_str("name")
+                    .zip(entry.get_str("marketplace"))
                     .map(|(name, market)| format!("{name}@{market}"))
             })
             .ok_or_else(|| {
@@ -450,11 +448,11 @@ impl GlobalCapabilityStore {
         entry: &Value,
         key: &str,
     ) -> Result<bool, CapabilitySyncError> {
-        if entry.get("managed").and_then(Value::as_bool) != Some(true) {
+        if entry.get_bool("managed") != Some(true) {
             return Ok(false);
         }
         let spec = checked_spec(key, entry)?;
-        if let Some(hash) = entry.get("checksum").and_then(Value::as_str) {
+        if let Some(hash) = entry.get_str("checksum") {
             let package = self.verified_plugin_package(hash)?;
             return self.matches_managed_package_copy(target, &spec, &package.path, entry);
         }
@@ -680,11 +678,7 @@ impl GlobalCapabilityStore {
             let mut entry = old.clone().unwrap_or_else(|| json!({}));
             let mut fields =
                 plugin_manifest_entry(spec, store_path, &self.plugin_runtime_link(spec), &codex);
-            let mut runtime = entry
-                .get("runtime")
-                .and_then(Value::as_object)
-                .cloned()
-                .unwrap_or_default();
+            let mut runtime = entry.get_object("runtime").cloned().unwrap_or_default();
             runtime.extend(fields["runtime"].as_object().unwrap().clone());
             runtime.remove("managed_mcp_python");
             if !self

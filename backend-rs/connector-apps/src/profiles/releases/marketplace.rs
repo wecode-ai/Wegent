@@ -78,8 +78,7 @@ async fn send_validated<T: Operation>(request: &T) -> Result<T::Reply, FastApiEr
     });
     let service = deployment()?;
     let Some(base) = INSTALLER.as_deref().filter(|_| !service.key.is_empty()) else {
-        return Err(FastApiError::detail(
-            StatusCode::SERVICE_UNAVAILABLE,
+        return Err(FastApiError::service_unavailable(
             "Connector installer is not configured",
         ));
     };
@@ -124,7 +123,7 @@ fn failure(status: StatusCode) -> FastApiError {
         StatusCode::TOO_MANY_REQUESTS => "Connector installer is busy",
         StatusCode::INSUFFICIENT_STORAGE => "Connector storage is full",
         StatusCode::SERVICE_UNAVAILABLE => "Connector installer is unavailable",
-        _ => return FastApiError::detail(StatusCode::BAD_GATEWAY, "Connector verification failed"),
+        _ => return FastApiError::bad_gateway("Connector verification failed"),
     };
     FastApiError::detail(status, message)
 }

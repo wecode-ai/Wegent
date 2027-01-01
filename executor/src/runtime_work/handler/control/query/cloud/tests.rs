@@ -59,7 +59,7 @@ fn cloud_search_selects_one_field_and_returns_a_content_locator() {
                     let items = if params["task_id"] == "125" {json!([{"id":1,"message_id":1,"role":"ASSISTANT","result":"alpha history"}])} else {json!([])};
                     axum::Json(json!({"total":items.as_array().unwrap().len(),"items":items}))
                 }));
-            let (backend, server) = crate::test_env::serve_http(app).await;
+            let (backend, server) = crate::test_http::serve_http(app).await;
             let backend = format!("{backend}/api");
             let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
             let mut context = crate::runtime_work::handler::control::tests::context("caller");

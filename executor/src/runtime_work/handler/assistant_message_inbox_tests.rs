@@ -73,7 +73,7 @@ async fn verify_assistant_message_inbox() {
                 }
             }),
         );
-    let (backend, server) = crate::test_env::serve_http(router).await;
+    let (backend, server) = crate::test_http::serve_http(router).await;
     let (mut handler, root) = isolated_runtime_work_handler("assistant-message-inbox");
     handler = handler.with_backend_device_route(Arc::new(Mutex::new(Some("device-1".into()))));
     handler.backend_connection = Arc::new(Mutex::new(Some(ConnectionConfig {

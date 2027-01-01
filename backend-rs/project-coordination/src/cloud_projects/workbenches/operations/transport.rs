@@ -9,10 +9,7 @@ use brz_http::reqwest::{Client, redirect, retry};
 use std::{sync::OnceLock, time::Duration};
 
 fn offline() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "Application service unavailable",
-    )
+    FastApiError::service_unavailable("Application service unavailable")
 }
 
 fn origin(value: &str, local: bool) -> Result<String, FastApiError> {

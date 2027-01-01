@@ -496,15 +496,9 @@ pub(crate) async fn interpreted(
     user: i64,
     body: &Value,
 ) -> std::result::Result<Value, wegent_http_compat::FastApiError> {
-    use brz_http_server::StatusCode;
     use wegent_http_compat::FastApiError;
     let forbidden = || FastApiError::forbidden("This IM message cannot answer that question");
-    let invalid = || {
-        FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "An IM question answer is required",
-        )
-    };
+    let invalid = || FastApiError::unprocessable_entity("An IM question answer is required");
     let answer = &body["imQuestionAnswer"];
     let field = |key: &str, alias: &str| {
         answer
@@ -614,7 +608,7 @@ pub(crate) async fn interpreted(
     })?;
     let task = outcome
         .unwrap_or_else(|| Err(STALE.to_owned()))
-        .map_err(|e| FastApiError::detail(StatusCode::CONFLICT, e))?;
+        .map_err(FastApiError::conflict)?;
     Ok(
         json!({"accepted":true,"taskId":task,"status":null,"queuePosition":null,"turnId":null,"guidanceId":null,"sequenceQueued":null,"sequenceRevision":null,"code":null,"error":null}),
     )

@@ -77,7 +77,7 @@ async fn runtime(
                     }
                 }
             }));
-    let (address, server) = crate::test_env::serve_socket(app).await;
+    let (address, server) = crate::test_http::serve_socket(app).await;
     let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false")
         .with_connection_observation_device_type("remote");
     *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {

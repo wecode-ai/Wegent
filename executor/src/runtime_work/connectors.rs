@@ -11,6 +11,7 @@ use std::{
         Arc,
     },
 };
+use wegent_protocol::JsonFields;
 
 use hashlink::LinkedHashMap;
 use serde_json::{json, Value};
@@ -59,23 +60,20 @@ impl ConnectorRuntime {
 
     pub(super) async fn configure(&self, payload: Value) -> Result<Value, AppIpcError> {
         let api_base_url = string_field(&payload, "apiBaseUrl")
-            .ok_or_else(|| AppIpcError::new("bad_request", "apiBaseUrl is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("apiBaseUrl is required"))?;
         if !api_base_url.starts_with("http://") && !api_base_url.starts_with("https://") {
-            return Err(AppIpcError::new(
-                "bad_request",
+            return Err(AppIpcError::bad_request(
                 "apiBaseUrl must use http or https",
             ));
         }
         let connector_token = string_field(&payload, "connectorToken")
-            .ok_or_else(|| AppIpcError::new("bad_request", "connectorToken is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("connectorToken is required"))?;
         let expires_at_ms = payload
-            .get("expiresAtMs")
-            .and_then(Value::as_i64)
-            .ok_or_else(|| AppIpcError::new("bad_request", "expiresAtMs is required"))?;
+            .get_i64("expiresAtMs")
+            .ok_or_else(|| AppIpcError::bad_request("expiresAtMs is required"))?;
         let sync_revision = payload
-            .get("syncRevision")
-            .and_then(Value::as_u64)
-            .ok_or_else(|| AppIpcError::new("bad_request", "syncRevision is required"))?;
+            .get_u64("syncRevision")
+            .ok_or_else(|| AppIpcError::bad_request("syncRevision is required"))?;
         if expires_at_ms <= now_ms() {
             return Err(AppIpcError::new(
                 "connector_token_expired",
@@ -124,9 +122,8 @@ impl ConnectorRuntime {
 
     pub(super) async fn clear(&self, payload: Value) -> Result<Value, AppIpcError> {
         let sync_revision = payload
-            .get("syncRevision")
-            .and_then(Value::as_u64)
-            .ok_or_else(|| AppIpcError::new("bad_request", "syncRevision is required"))?;
+            .get_u64("syncRevision")
+            .ok_or_else(|| AppIpcError::bad_request("syncRevision is required"))?;
         let _mutation = self.mutation.lock().await;
         if !advance_revision(&self.revision, sync_revision) {
             return Ok(json!({
@@ -221,7 +218,7 @@ impl ConnectorRuntime {
 
     pub(super) async fn call(&self, payload: Value) -> Result<Value, AppIpcError> {
         let name = string_field(&payload, "name")
-            .ok_or_else(|| AppIpcError::new("bad_request", "name is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("name is required"))?;
         let arguments = payload
             .get("arguments")
             .cloned()
@@ -246,13 +243,11 @@ impl ConnectorRuntime {
 
     pub(super) async fn sync_apps(&self, payload: Value) -> Result<Value, AppIpcError> {
         let sync_revision = payload
-            .get("syncRevision")
-            .and_then(Value::as_u64)
-            .ok_or_else(|| AppIpcError::new("bad_request", "syncRevision is required"))?;
+            .get_u64("syncRevision")
+            .ok_or_else(|| AppIpcError::bad_request("syncRevision is required"))?;
         let apps = payload
-            .get("apps")
-            .and_then(Value::as_array)
-            .ok_or_else(|| AppIpcError::new("bad_request", "apps must be an array"))?;
+            .get_array("apps")
+            .ok_or_else(|| AppIpcError::bad_request("apps must be an array"))?;
         let scope = payload
             .get("appScope")
             .map(|value| {
@@ -263,9 +258,7 @@ impl ConnectorRuntime {
                             && (apps.is_empty()
                                 || (apps.len() == 1 && apps[0]["slug"].as_str() == Some(*slug)))
                     })
-                    .ok_or_else(|| {
-                        AppIpcError::new("bad_request", "Scope must match a single connector")
-                    })
+                    .ok_or_else(|| AppIpcError::bad_request("Scope must match a single connector"))
             })
             .transpose()?;
         let (tools, revision, generation) = self.discover_tools(apps, sync_revision, scope).await?;
@@ -527,9 +520,9 @@ fn write_skills(
     for app in apps {
         let slug = string_field(app, "slug")
             .filter(|value| is_valid_slug(value))
-            .ok_or_else(|| AppIpcError::new("bad_request", "Invalid connector app slug"))?;
+            .ok_or_else(|| AppIpcError::bad_request("Invalid connector app slug"))?;
         string_field(app, "name")
-            .ok_or_else(|| AppIpcError::new("bad_request", "Connector app name is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("Connector app name is required"))?;
         let description = string_field(app, "description").unwrap_or_default();
         let dir_name = format!("wegent-connector-{slug}");
         active_dirs.insert(dir_name.clone());
@@ -542,15 +535,14 @@ fn write_skills(
         })?;
         let skill_path = skill_dir.join("SKILL.md");
         let mut tool_names = app
-            .get("tools")
-            .and_then(Value::as_array)
+            .get_array("tools")
             .into_iter()
             .flatten()
             .filter_map(|tool| string_field(tool, "name"))
             .collect::<Vec<_>>();
         tool_names.sort();
         tool_names.dedup();
-        let lazy = app.get("toolLoadingMode").and_then(Value::as_str) == Some("lazy");
+        let lazy = app.get_str("toolLoadingMode") == Some("lazy");
         let tool_section = if lazy {
             format!(
                 "\nTools load on demand. First use `_wegent_discover__{slug}` to read this app's tool schemas, \
@@ -569,11 +561,7 @@ fn write_skills(
                     .join("\n")
             )
         };
-        let authorization_section = if app
-            .get("authorizationRequired")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-        {
+        let authorization_section = if app.get_bool("authorizationRequired").unwrap_or(false) {
             format!(
                 "\nThis app is not authorized for the current user yet, so its tools are unavailable.\n\
                  When the user's request needs it, say briefly that authorization is required and end the turn with\n\
@@ -617,22 +605,18 @@ fn validate_tool_catalog(apps: &[Value], tools: &[Value]) -> Result<(), AppIpcEr
     let expected: HashSet<_> = apps
         .iter()
         .flat_map(|app| {
-            let Some(slug) = app.get("slug").and_then(Value::as_str) else {
+            let Some(slug) = app.get_str("slug") else {
                 return vec![];
             };
-            let lazy = app.get("toolLoadingMode").and_then(Value::as_str) == Some("lazy")
-                && !app
-                    .get("authorizationRequired")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
+            let lazy = app.get_str("toolLoadingMode") == Some("lazy")
+                && !app.get_bool("authorizationRequired").unwrap_or(false);
             if lazy {
                 return vec![
                     (slug, format!("_wegent_discover__{slug}")),
                     (slug, format!("_wegent_call__{slug}")),
                 ];
             }
-            app.get("tools")
-                .and_then(Value::as_array)
+            app.get_array("tools")
                 .into_iter()
                 .flatten()
                 .filter_map(move |tool| Some((slug, tool.get("name")?.as_str()?.to_owned())))

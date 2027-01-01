@@ -1,5 +1,6 @@
 use super::tool_schema::flattened_namespace_tool_name;
 use super::*;
+use wegent_protocol::JsonFields;
 
 pub(super) fn responses_tools(
     tools: &[Value],
@@ -10,7 +11,7 @@ pub(super) fn responses_tools(
 ) -> Vec<Value> {
     let mut converted = Vec::new();
     for tool in tools {
-        match tool.get("type").and_then(Value::as_str) {
+        match tool.get_str("type") {
             Some("tool_search") => {
                 if !bridge_tool_search {
                     converted.push(tool.clone());
@@ -36,7 +37,7 @@ pub(super) fn responses_tools(
             Some("namespace") => {
                 if !bridge_namespace_tools {
                     let mut namespace = tool.clone();
-                    if let Some(tools) = tool.get("tools").and_then(Value::as_array) {
+                    if let Some(tools) = tool.get_array("tools") {
                         namespace["tools"] = Value::Array(responses_tools(
                             tools,
                             context,
@@ -48,16 +49,11 @@ pub(super) fn responses_tools(
                     converted.push(namespace);
                     continue;
                 }
-                let Some(namespace) = tool.get("name").and_then(Value::as_str) else {
+                let Some(namespace) = tool.get_str("name") else {
                     continue;
                 };
-                for inner_tool in tool
-                    .get("tools")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                {
-                    let Some(name) = inner_tool.get("name").and_then(Value::as_str) else {
+                for inner_tool in tool.get_array("tools").into_iter().flatten() {
+                    let Some(name) = inner_tool.get_str("name") else {
                         continue;
                     };
                     let Some(wire_name) = context.wire_name(Some(namespace), name) else {
@@ -80,7 +76,7 @@ pub(super) fn responses_tools(
             _ => {}
         }
 
-        let Some(name) = tool.get("name").and_then(Value::as_str) else {
+        let Some(name) = tool.get_str("name") else {
             converted.push(tool.clone());
             continue;
         };
@@ -130,7 +126,7 @@ pub(super) fn remove_defer_loading(tool: &mut Value) {
         return;
     };
     object.remove("defer_loading");
-    if object.get("type").and_then(Value::as_str) != Some("namespace") {
+    if object.get_str("type") != Some("namespace") {
         return;
     }
     for inner_tool in object
@@ -149,7 +145,7 @@ pub(super) fn responses_tool_choice(
     convert_custom_tools: CustomToolConversion,
     bridge_namespace_tools: bool,
 ) -> Option<Value> {
-    let choice_type = choice.get("type").and_then(Value::as_str)?;
+    let choice_type = choice.get_str("type")?;
     if choice_type == "custom" {
         if !choice["name"].as_str().is_some_and(|name| {
             convert_custom_tools.converts_identity(
@@ -170,8 +166,8 @@ pub(super) fn responses_tool_choice(
         }
         return Some(converted);
     }
-    if let Some(name) = choice.get("name").and_then(Value::as_str) {
-        let namespace = choice.get("namespace").and_then(Value::as_str);
+    if let Some(name) = choice.get_str("name") {
+        let namespace = choice.get_str("namespace");
         if namespace.is_some() && !bridge_namespace_tools {
             return None;
         }
@@ -222,16 +218,14 @@ pub(crate) fn responses_to_responses(
     }
     if bridge_native_catalog {
         if let Some(input) = result.get_mut("input").and_then(Value::as_array_mut) {
-            input.retain(|item| {
-                item.get("type").and_then(Value::as_str) != Some("additional_tools")
-            });
+            input.retain(|item| item.get_str("type") != Some("additional_tools"));
         }
     }
 
     if let Some(tools) = if bridge_namespace_tools || bridge_tool_search {
         Some(&effective_tools)
     } else {
-        result.get("tools").and_then(Value::as_array)
+        result.get_array("tools")
     } {
         if !tools.is_empty() {
             result["tools"] = Value::Array(responses_tools(
@@ -296,7 +290,7 @@ pub(super) fn convert_responses_input_items(
         if bridge_tool_search && is_unlinked_server_tool_search(item) {
             continue;
         }
-        let item_type = item.get("type").and_then(Value::as_str);
+        let item_type = item.get_str("type");
         if !is_tool_output_item(item_type) {
             flush_tool_image_content_to_responses(&mut converted, &mut pending_tool_image_content);
         }
@@ -326,14 +320,14 @@ pub(super) fn responses_call_identities(
 ) -> HashMap<String, ToolIdentity> {
     let mut identities = HashMap::new();
     for item in items {
-        let Some(call_id) = item.get("call_id").and_then(Value::as_str) else {
+        let Some(call_id) = item.get_str("call_id") else {
             continue;
         };
-        let (namespace, name) = match item.get("type").and_then(Value::as_str) {
+        let (namespace, name) = match item.get_str("type") {
             Some("tool_search_call") => (None, TOOL_SEARCH_NAME),
             Some("custom_tool_call") | Some("function_call") => (
-                item.get("namespace").and_then(Value::as_str),
-                item.get("name").and_then(Value::as_str).unwrap_or_default(),
+                item.get_str("namespace"),
+                item.get_str("name").unwrap_or_default(),
             ),
             _ => continue,
         };
@@ -361,7 +355,7 @@ pub(super) fn move_responses_tool_output_images(
     pending_tool_image_content: &mut Vec<Value>,
 ) {
     if !matches!(
-        item.get("type").and_then(Value::as_str),
+        item.get_str("type"),
         Some("function_call_output") | Some("custom_tool_call_output")
     ) {
         return;
@@ -374,8 +368,7 @@ pub(super) fn move_responses_tool_output_images(
         return;
     }
     let tool_name = item
-        .get("call_id")
-        .and_then(Value::as_str)
+        .get_str("call_id")
         .and_then(|call_id| call_id_to_identity.get(call_id))
         .map(|identity| identity.name.as_str());
     append_tool_image_content(pending_tool_image_content, tool_name, output.images);
@@ -400,8 +393,8 @@ pub(super) fn convert_responses_input_item(
     bridge_tool_search: bool,
     bridge_namespace_tools: bool,
 ) -> Result<Value, String> {
-    let item_type = item.get("type").and_then(Value::as_str);
-    let name = item.get("name").and_then(Value::as_str).unwrap_or_default();
+    let item_type = item.get_str("type");
+    let name = item.get_str("name").unwrap_or_default();
 
     match item_type {
         Some("tool_search_call") if bridge_tool_search => {
@@ -438,7 +431,7 @@ pub(super) fn convert_responses_input_item(
                 ));
                 converted.as_object_mut().unwrap().remove("namespace");
             }
-            if let Some(input) = converted.get("input").and_then(Value::as_str) {
+            if let Some(input) = converted.get_str("input") {
                 let arguments = serde_json::to_string(&json!({CUSTOM_TOOL_INPUT_FIELD: input}))
                     .map_err(|error| error.to_string())?;
                 converted["arguments"] = Value::String(arguments);
@@ -447,10 +440,7 @@ pub(super) fn convert_responses_input_item(
             Ok(converted)
         }
         Some("custom_tool_call_output") => {
-            let call_id = item
-                .get("call_id")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
+            let call_id = item.get_str("call_id").unwrap_or_default();
             if let Some(identity) = call_id_to_identity.get(call_id) {
                 if convert_custom_tools.converts_identity(
                     &identity.name,
@@ -483,7 +473,7 @@ pub(super) fn convert_responses_input_item(
             Ok(converted)
         }
         Some("function_call") if bridge_namespace_tools => {
-            let namespace = item.get("namespace").and_then(Value::as_str);
+            let namespace = item.get_str("namespace");
             if namespace.is_none() {
                 return Ok(item.clone());
             }
@@ -532,8 +522,8 @@ pub(super) fn responses_bridge_context(
 }
 
 pub(super) fn chat_tool_choice(choice: &Value, context: &ToolContext) -> Value {
-    if let Some(name) = choice.get("name").and_then(Value::as_str) {
-        let namespace = choice.get("namespace").and_then(Value::as_str);
+    if let Some(name) = choice.get_str("name") {
+        let namespace = choice.get_str("namespace");
         let wire_name = context.wire_name(namespace, name).unwrap_or(name);
         json!({"type": "function", "function": {"name": wire_name}})
     } else {

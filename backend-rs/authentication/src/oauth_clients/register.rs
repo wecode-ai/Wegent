@@ -34,12 +34,7 @@ struct Registration {
 }
 
 fn validate(input: &mut Registration) -> Result<()> {
-    let invalid = || {
-        FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Invalid OAuth client registration",
-        )
-    };
+    let invalid = || FastApiError::unprocessable_entity("Invalid OAuth client registration");
     if input.name.trim().is_empty()
         || input.name.chars().count() > 100
         || input

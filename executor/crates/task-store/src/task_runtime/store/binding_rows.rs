@@ -1,4 +1,5 @@
 use super::*;
+use wegent_protocol::JsonFields;
 
 // Probe each local Issue and the external (NULL) bucket once per batch.
 // Only the latter needs to inspect metadata.
@@ -218,9 +219,9 @@ pub(super) fn validate_local_workflow_task_binding(
         .ok_or_else(|| TaskRuntimeError::Invalid("task has no workflow".to_owned()))?;
     let node = nodes
         .iter()
-        .find(|node| node.get("id").and_then(Value::as_str) == Some(workflow_node_id))
+        .find(|node| node.get_str("id") == Some(workflow_node_id))
         .ok_or_else(|| TaskRuntimeError::Invalid("workflow node not found".to_owned()))?;
-    if node.get("kind").and_then(Value::as_str) != Some("my_task") {
+    if node.get_str("kind") != Some("my_task") {
         return Err(TaskRuntimeError::Invalid(
             "workflow node does not accept a runtime task".to_owned(),
         ));
@@ -231,10 +232,7 @@ pub(super) fn validate_local_workflow_task_binding(
         binding.loop_item_id.as_deref() == Some(item_id)
             && binding.workflow_node_id.as_deref() == Some(workflow_node_id)
     });
-    let status = node
-        .get("status")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+    let status = node.get_str("status").unwrap_or_default();
     if !is_idempotent
         && !matches!(
             status,
@@ -293,18 +291,17 @@ pub(super) fn local_workflow_stage_snapshot(
         .ok_or_else(|| TaskRuntimeError::Invalid("task has no workflow".to_owned()))?;
     let target = nodes
         .iter()
-        .find(|node| node.get("id").and_then(Value::as_str) == Some(workflow_node_id))
+        .find(|node| node.get_str("id") == Some(workflow_node_id))
         .ok_or_else(|| TaskRuntimeError::Invalid("workflow node not found".to_owned()))?;
     let dependencies = target
-        .get("depends_on")
-        .and_then(Value::as_array)
+        .get_array("depends_on")
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
         .filter_map(|dependency_id| {
             nodes
                 .iter()
-                .find(|node| node.get("id").and_then(Value::as_str) == Some(dependency_id))
+                .find(|node| node.get_str("id") == Some(dependency_id))
         })
         .cloned()
         .collect::<Vec<_>>();

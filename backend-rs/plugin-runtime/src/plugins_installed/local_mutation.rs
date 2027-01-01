@@ -141,12 +141,10 @@ impl Mutation {
         let instance = self.instance.as_deref().expect("validated instance");
         let operation = self.operation.as_deref().expect("validated operation");
         let name = format!("@operation:{instance}:{operation}");
-        let order = self.order.filter(|o| *o > 0).ok_or_else(|| {
-            FastApiError::detail(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "INVALID_LOCAL_INTENT_ORDER",
-            )
-        })?;
+        let order = self
+            .order
+            .filter(|o| *o > 0)
+            .ok_or_else(|| FastApiError::unprocessable_entity("INVALID_LOCAL_INTENT_ORDER"))?;
         let hash = mutation_hash(self.target, order, self.update.clone());
         let intent = LocalIntentRequest {
             user,
@@ -158,8 +156,7 @@ impl Mutation {
             order,
         };
         let result = if !valid_source_device(self.source.as_deref()) {
-            Err(FastApiError::detail(
-                StatusCode::UNPROCESSABLE_ENTITY,
+            Err(FastApiError::unprocessable_entity(
                 "INVALID_SOURCE_DEVICE_ID",
             ))
         } else if local_sync::enabled() {

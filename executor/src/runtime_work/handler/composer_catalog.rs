@@ -7,6 +7,7 @@ use crate::local::plugin_cache::{native_cache_segment, read_codex_plugin_cache};
 use crate::local::plugin_catalog::list_wegent_store_plugins;
 use crate::local::plugin_images::{read_plugin_image, ReadPluginImageRequest};
 use crate::local::plugin_import::personal_plugin_source_exists;
+use wegent_protocol::JsonFields;
 
 const INSTALLED_CATALOG_TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -23,7 +24,7 @@ impl RuntimeWorkRpcHandler {
                 })?
                 .map_err(|error| AppIpcError::new("plugin_store_list_failed", error))?;
             serde_json::to_value(store)
-                .map_err(|error| AppIpcError::new("serialization_failed", error.to_string()))
+                .map_err(|error| AppIpcError::serialization_failed(error.to_string()))
         };
         let result = if scope.runtime.as_deref() == Some("codex")
             && !self.codex_app_server.binary_available().await
@@ -68,7 +69,7 @@ impl RuntimeWorkRpcHandler {
         payload: Value,
     ) -> Result<Value, AppIpcError> {
         let request = serde_json::from_value::<ReadPluginImageRequest>(payload)
-            .map_err(|_| AppIpcError::new("bad_request", "Invalid plugin image request"))?;
+            .map_err(|_| AppIpcError::bad_request("Invalid plugin image request"))?;
         tokio::task::spawn_blocking(move || read_plugin_image(request))
             .await
             .map_err(|_| {
@@ -80,11 +81,11 @@ impl RuntimeWorkRpcHandler {
     }
 
     fn composer_catalog_scope(&self, payload: &Value) -> Result<ComposerCatalogScope, AppIpcError> {
-        if payload.get("scope").and_then(Value::as_str) == Some("workspace") {
+        if payload.get_str("scope") == Some("workspace") {
             return workspace_catalog_scope(payload);
         }
         let task_id = runtime_task_id(payload)
-            .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("taskId is required"))?;
         self.store
             .read_task(&task_id, |task| {
                 if task.workspace_path.trim().is_empty() {
@@ -122,8 +123,7 @@ struct ComposerCatalogScope {
 
 fn workspace_catalog_scope(payload: &Value) -> Result<ComposerCatalogScope, AppIpcError> {
     if runtime_task_id(payload).is_some() {
-        return Err(AppIpcError::new(
-            "bad_request",
+        return Err(AppIpcError::bad_request(
             "Workspace scope cannot include a taskId",
         ));
     }
@@ -168,12 +168,7 @@ fn codex_workspace_plugin_ids(path: Option<&str>) -> Vec<String> {
         .map(|plugins| {
             plugins
                 .iter()
-                .filter_map(|plugin| {
-                    plugin
-                        .get("pluginName")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
-                })
+                .filter_map(|plugin| plugin.get_str("pluginName").map(str::to_owned))
                 .collect()
         })
         .unwrap_or_default()
@@ -220,8 +215,7 @@ where
     for entry in &skill_entries {
         required_array(entry, "skills")?;
         if entry
-            .get("errors")
-            .and_then(Value::as_array)
+            .get_array("errors")
             .is_some_and(|errors| !errors.is_empty())
         {
             return Err(AppIpcError::new(
@@ -338,12 +332,7 @@ fn installed_marketplaces_from_config(
         .as_object()
         .ok_or_else(|| invalid_catalog("Codex configuration must be an object"))?;
     let mut marketplaces = BTreeMap::<&str, Vec<Value>>::new();
-    for (id, entry) in config
-        .get("plugins")
-        .and_then(Value::as_object)
-        .into_iter()
-        .flatten()
-    {
+    for (id, entry) in config.get_object("plugins").into_iter().flatten() {
         let Some((name, marketplace)) = id.rsplit_once('@') else {
             continue;
         };

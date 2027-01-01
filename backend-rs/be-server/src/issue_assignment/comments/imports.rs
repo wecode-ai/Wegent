@@ -30,10 +30,10 @@ enum Target {
 }
 
 fn invalid() -> FastApiError {
-    FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, "Invalid message import")
+    FastApiError::unprocessable_entity("Invalid message import")
 }
 fn missing(reason: &str) -> FastApiError {
-    FastApiError::detail(StatusCode::NOT_FOUND, reason)
+    FastApiError::not_found(reason)
 }
 
 #[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]

@@ -1,7 +1,6 @@
 //! Project Smart App surfaces. Actor and project identity never come from the app.
 use super::{collaboration_access::authorized_project_on, parse_project_id, role_for_priority};
 use crate::{ProjectState, auth::SessionUser, http_compat::FastApiError};
-use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Json, MysqlError, MysqlTransaction};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -27,19 +26,16 @@ mod sessions;
 
 type Api<T> = Result<T, FastApiError>;
 fn invalid() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "Invalid workbench request",
-    )
+    FastApiError::unprocessable_entity("Invalid workbench request")
 }
 fn denied() -> FastApiError {
     FastApiError::forbidden("Insufficient permission")
 }
 fn missing() -> FastApiError {
-    FastApiError::detail(StatusCode::NOT_FOUND, "Workbench unavailable")
+    FastApiError::not_found("Workbench unavailable")
 }
 fn conflict() -> FastApiError {
-    FastApiError::detail(StatusCode::CONFLICT, "Workbench changed")
+    FastApiError::conflict("Workbench changed")
 }
 fn db(e: MysqlError) -> FastApiError {
     if let MysqlError::InvalidQuery { reason } = &e {
@@ -52,10 +48,7 @@ fn db(e: MysqlError) -> FastApiError {
     }
     // SQL errors can contain binary assets, settings or business data.
     tracing::error!(kind=?std::mem::discriminant(&e),"workbench persistence failure");
-    FastApiError::detail(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "Workbench persistence error",
-    )
+    FastApiError::internal_server_error("Workbench persistence error")
 }
 fn fresh_id() -> String {
     let mut b = [0; 32];

@@ -194,7 +194,7 @@ mod tests {
                 {"id":"legacy","projectId":"42","name":"Bound","collectionMode":"hybrid","status":"active","sourceType":"github","resource":{"path":"org/repo"}}
             ]))
         }));
-        let (url, server) = crate::test_env::serve_http(app).await;
+        let (url, server) = crate::test_http::serve_http(app).await;
         let url = format!("{url}/api/v1");
         let context = BackendToolContext {
             backend_url: &url,

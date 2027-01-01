@@ -24,6 +24,7 @@
 //! belong to the persisted block and must not leak into `chat:block_created`.
 use brz_redis::{Redis, RedisResult};
 use serde_json::{Map, Value, json};
+use wegent_protocol::JsonFields;
 
 use super::socketio::publish_emit;
 use wegent_execution_events::event::ExecutionEvent;
@@ -76,7 +77,7 @@ pub(crate) fn updated_payload(
 /// (`websocket.py:327-337`): `create_tool_block` plus the streaming-arguments
 /// override. MCP protocol metadata is not part of the socket block.
 pub(crate) fn tool_block(event: &ExecutionEvent) -> Map<String, Value> {
-    let display_name = event.data.get("display_name").and_then(Value::as_str);
+    let display_name = event.data.get_str("display_name");
     let mut block = session::create_tool_block(
         event.tool_use_id.as_deref().unwrap_or_default(),
         event.tool_name.as_deref().unwrap_or_default(),
@@ -85,7 +86,7 @@ pub(crate) fn tool_block(event: &ExecutionEvent) -> Map<String, Value> {
         None,
         None,
     );
-    if event.data.get("argument_status").and_then(Value::as_str) == Some("streaming") {
+    if event.data.get_str("argument_status") == Some("streaming") {
         block.insert(
             "status".into(),
             Value::String("generating_arguments".into()),
@@ -111,10 +112,7 @@ fn argument_updates(event: &ExecutionEvent, status: &str) -> Map<String, Value> 
 /// The ingress adds `render_payload` for interactive forms before emitting and
 /// persisting the result.
 fn result_updates(event: &ExecutionEvent) -> Map<String, Value> {
-    let status = if matches!(
-        event.data.get("status").and_then(Value::as_str),
-        Some("error" | "failed")
-    ) {
+    let status = if matches!(event.data.get_str("status"), Some("error" | "failed")) {
         "error"
     } else {
         "done"
@@ -190,9 +188,7 @@ pub(crate) fn guidance_created_payloads(
     blocks
         .iter()
         .filter_map(|block| match block {
-            Value::Object(block)
-                if block.get("type").and_then(Value::as_str) == Some("guidance") =>
-            {
+            Value::Object(block) if block.get_str("type") == Some("guidance") => {
                 Some(created_payload(task_id, subtask_id, block))
             }
             _ => None,

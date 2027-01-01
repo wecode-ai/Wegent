@@ -16,6 +16,7 @@ use brz_http_server::{Bytes, StatusCode};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
+use wegent_protocol::JsonFields;
 
 use super::seam::{self, BodyStream};
 use crate::background_jobs::project::runtime_rpc;
@@ -53,8 +54,7 @@ pub(crate) fn is_wework_request(body: &Value) -> bool {
         return true;
     }
     if body
-        .get("previous_response_id")
-        .and_then(Value::as_str)
+        .get_str("previous_response_id")
         .is_some_and(|identifier| identifier.starts_with(WEWORK_RESPONSE_ID_PREFIX))
     {
         return true;
@@ -119,7 +119,7 @@ impl WeworkResponseCreate {
                     Some(Value::String(text)) => text.clone(),
                     Some(Value::Array(parts)) => parts
                         .iter()
-                        .filter_map(|part| part.get("text").and_then(Value::as_str))
+                        .filter_map(|part| part.get_str("text"))
                         .collect::<Vec<_>>()
                         .join("\n"),
                     _ => String::new(),
@@ -133,14 +133,12 @@ impl WeworkResponseCreate {
     /// `WeworkResponseCreate.validate_intent`.
     fn validate_intent(&self) -> Result<(), FastApiError> {
         if self.input_text().trim().is_empty() {
-            return Err(FastApiError::detail(
-                StatusCode::UNPROCESSABLE_ENTITY,
+            return Err(FastApiError::unprocessable_entity(
                 "input must contain user text",
             ));
         }
         if self.conversation.is_some() && self.previous_response_id.is_some() {
-            return Err(FastApiError::detail(
-                StatusCode::UNPROCESSABLE_ENTITY,
+            return Err(FastApiError::unprocessable_entity(
                 "conversation and previous_response_id are mutually exclusive",
             ));
         }
@@ -156,14 +154,12 @@ impl WeworkResponseCreate {
             .is_some();
         if self.conversation.is_none() && self.previous_response_id.is_none() {
             if !has_device {
-                return Err(FastApiError::detail(
-                    StatusCode::UNPROCESSABLE_ENTITY,
+                return Err(FastApiError::unprocessable_entity(
                     "execution.device_id is required for a new conversation",
                 ));
             }
         } else if has_device || has_title {
-            return Err(FastApiError::detail(
-                StatusCode::UNPROCESSABLE_ENTITY,
+            return Err(FastApiError::unprocessable_entity(
                 "device_id and title can only be set on a new conversation",
             ));
         }
@@ -219,7 +215,7 @@ fn message_item(snapshot: &mut Value) -> &mut Value {
     let output = snapshot["output"].as_array_mut().expect("output array");
     if let Some(index) = output
         .iter()
-        .position(|item| item.get("id").and_then(Value::as_str) == Some(item_id.as_str()))
+        .position(|item| item.get_str("id") == Some(item_id.as_str()))
     {
         return &mut output[index];
     }
@@ -252,8 +248,8 @@ fn finish_snapshot(snapshot: &mut Value, status: &str, error: Option<Value>) {
     snapshot["is_latest"] = json!(true);
     if let Some(items) = snapshot["output"].as_array_mut() {
         for item in items {
-            if item.get("type").and_then(Value::as_str) == Some("message")
-                && item.get("status").and_then(Value::as_str) == Some("in_progress")
+            if item.get_str("type") == Some("message")
+                && item.get_str("status") == Some("in_progress")
             {
                 item["status"] = json!(if status == "completed" {
                     "completed"
@@ -353,7 +349,7 @@ fn project_output_item(snapshot: &mut Value, name: &str, data: &Value) {
     let Some(item) = data.get("item").and_then(valid_output_item) else {
         return;
     };
-    if item.get("type").and_then(Value::as_str) == Some("message") {
+    if item.get_str("type") == Some("message") {
         if name.ends_with(".done")
             && let Some(content) = item.get("content")
         {
@@ -361,18 +357,14 @@ fn project_output_item(snapshot: &mut Value, name: &str, data: &Value) {
         }
         return;
     }
-    let item_id = item
-        .get("id")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
+    let item_id = item.get_str("id").unwrap_or_default().to_string();
     if !snapshot["output"].is_array() {
         snapshot["output"] = json!([]);
     }
     let output = snapshot["output"].as_array_mut().expect("output array");
     if let Some(index) = output
         .iter()
-        .position(|existing| existing.get("id").and_then(Value::as_str) == Some(item_id.as_str()))
+        .position(|existing| existing.get_str("id") == Some(item_id.as_str()))
     {
         output[index] = Value::Object(item);
     } else {
@@ -395,7 +387,7 @@ fn normalize_error(error: Option<&Value>) -> Option<Value> {
                 })
                 .unwrap_or_else(|| "Runtime execution failed".to_string());
             json!({
-                "code": object.get("code").and_then(Value::as_str).unwrap_or("runtime_error"),
+                "code": object.get_str("code").unwrap_or("runtime_error"),
                 "message": message,
             })
         }
@@ -427,9 +419,8 @@ fn project_envelope(snapshot: &mut Value, envelope: &Value) -> bool {
     let payload = envelope.get("payload").cloned().unwrap_or(Value::Null);
     let data = payload.get("data").cloned().unwrap_or_else(|| json!({}));
     let mut name = envelope
-        .get("event")
-        .and_then(Value::as_str)
-        .or_else(|| payload.get("event_type").and_then(Value::as_str))
+        .get_str("event")
+        .or_else(|| payload.get_str("event_type"))
         .unwrap_or_default()
         .to_string();
     let native = native_terminal_status(&name, &payload, &data);
@@ -450,7 +441,7 @@ fn project_envelope(snapshot: &mut Value, envelope: &Value) -> bool {
     }
     match name.as_str() {
         "response.output_text.delta" => {
-            if let Some(delta) = data.get("delta").and_then(Value::as_str)
+            if let Some(delta) = data.get_str("delta")
                 && !delta.is_empty()
             {
                 append_delta(snapshot, delta);
@@ -478,13 +469,13 @@ fn project_envelope(snapshot: &mut Value, envelope: &Value) -> bool {
         }
         "response.completed" | "response.failed" | "response.incomplete" | "error" => {
             let final_response = data.get("response").cloned().unwrap_or_else(|| json!({}));
-            if let Some(value) = data.get("value").and_then(Value::as_str) {
+            if let Some(value) = data.get_str("value") {
                 set_text(snapshot, value);
             }
             if snapshot["output"]
                 .as_array()
                 .is_none_or(|items| items.is_empty())
-                && let Some(items) = final_response.get("output").and_then(Value::as_array)
+                && let Some(items) = final_response.get_array("output")
             {
                 for item in items {
                     project_output_item(
@@ -507,10 +498,7 @@ fn project_envelope(snapshot: &mut Value, envelope: &Value) -> bool {
                 .is_some_and(|value| value == "cancelled" || value == "canceled");
             if name == "response.incomplete"
                 && (native == Some("cancelled")
-                    || snapshot
-                        .get("cancellation_requested")
-                        .and_then(Value::as_bool)
-                        == Some(true)
+                    || snapshot.get_bool("cancellation_requested") == Some(true)
                     || cancelled_hint)
             {
                 status = "cancelled";
@@ -575,8 +563,7 @@ fn message_with_events(snapshot: &mut Value, events: &mut Vec<Value>) -> usize {
     let item_id = format!("msg_{}", snapshot["id"].as_str().unwrap_or_default());
     if let Some(items) = snapshot["output"].as_array()
         && let Some(index) = items.iter().position(|item| {
-            item.get("id").and_then(Value::as_str) == Some(item_id.as_str())
-                && item.get("type").and_then(Value::as_str) == Some("message")
+            item.get_str("id") == Some(item_id.as_str()) && item.get_str("type") == Some("message")
         })
     {
         return index;
@@ -621,20 +608,15 @@ fn finish_messages_events(snapshot: &mut Value, events: &mut Vec<Value>) {
         return;
     };
     for (index, item) in items.iter_mut().enumerate() {
-        if item.get("type").and_then(Value::as_str) != Some("message")
-            || item.get("status").and_then(Value::as_str) != Some("in_progress")
+        if item.get_str("type") != Some("message") || item.get_str("status") != Some("in_progress")
         {
             continue;
         }
         item["status"] = json!(if completed { "completed" } else { "incomplete" });
-        let item_id = item
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
+        let item_id = item.get_str("id").unwrap_or_default().to_string();
         if let Some(parts) = item["content"].as_array() {
             for (content_index, part) in parts.iter().enumerate() {
-                if part.get("type").and_then(Value::as_str) != Some("output_text") {
+                if part.get_str("type") != Some("output_text") {
                     continue;
                 }
                 events.push(json!({
@@ -672,7 +654,7 @@ fn project_output_item_events(
     let Some(item) = data.get("item").and_then(valid_output_item) else {
         return;
     };
-    if item.get("type").and_then(Value::as_str) == Some("message") {
+    if item.get_str("type") == Some("message") {
         if name.ends_with(".done")
             && let Some(content) = item.get("content")
         {
@@ -682,18 +664,14 @@ fn project_output_item_events(
         return;
     }
     let item_value = Value::Object(item);
-    let item_id = item_value
-        .get("id")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
+    let item_id = item_value.get_str("id").unwrap_or_default().to_string();
     if !snapshot["output"].is_array() {
         snapshot["output"] = json!([]);
     }
     let output = snapshot["output"].as_array_mut().expect("output array");
     let existing = output
         .iter()
-        .position(|entry| entry.get("id").and_then(Value::as_str) == Some(item_id.as_str()));
+        .position(|entry| entry.get_str("id") == Some(item_id.as_str()));
     let index = existing.unwrap_or_else(|| {
         output.push(item_value.clone());
         output.len() - 1
@@ -758,9 +736,8 @@ fn project_events(snapshot: &mut Value, envelope: &Value) -> Vec<Value> {
     let payload = envelope.get("payload").cloned().unwrap_or(Value::Null);
     let data = payload.get("data").cloned().unwrap_or_else(|| json!({}));
     let mut name = envelope
-        .get("event")
-        .and_then(Value::as_str)
-        .or_else(|| payload.get("event_type").and_then(Value::as_str))
+        .get_str("event")
+        .or_else(|| payload.get_str("event_type"))
         .unwrap_or_default()
         .to_string();
     let native = native_terminal_status(&name, &payload, &data);
@@ -783,7 +760,7 @@ fn project_events(snapshot: &mut Value, envelope: &Value) -> Vec<Value> {
     match name.as_str() {
         "response.output_text.delta" => {
             let index = message_with_events(snapshot, &mut events);
-            if let Some(delta) = data.get("delta").and_then(Value::as_str)
+            if let Some(delta) = data.get_str("delta")
                 && !delta.is_empty()
             {
                 if let Some(item) = snapshot["output"]
@@ -825,14 +802,14 @@ fn project_events(snapshot: &mut Value, envelope: &Value) -> Vec<Value> {
         }
         "response.completed" | "response.failed" | "response.incomplete" | "error" => {
             let final_response = data.get("response").cloned().unwrap_or_else(|| json!({}));
-            if let Some(value) = data.get("value").and_then(Value::as_str) {
+            if let Some(value) = data.get_str("value") {
                 message_with_events(snapshot, &mut events);
                 set_text(snapshot, value);
             }
             if snapshot["output"]
                 .as_array()
                 .is_none_or(|items| items.is_empty())
-                && let Some(items) = final_response.get("output").and_then(Value::as_array)
+                && let Some(items) = final_response.get_array("output")
             {
                 for item in items {
                     project_output_item_events(
@@ -856,10 +833,7 @@ fn project_events(snapshot: &mut Value, envelope: &Value) -> Vec<Value> {
                 .is_some_and(|value| value == "cancelled" || value == "canceled");
             if name == "response.incomplete"
                 && (native == Some("cancelled")
-                    || snapshot
-                        .get("cancellation_requested")
-                        .and_then(Value::as_bool)
-                        == Some(true)
+                    || snapshot.get_bool("cancellation_requested") == Some(true)
                     || cancelled_hint)
             {
                 status = "cancelled";
@@ -902,8 +876,8 @@ fn recorded_selection_matches(previous: Option<&Value>, selection: &ModelSelecti
     let Some(previous) = previous else {
         return false;
     };
-    if previous.get("modelName").and_then(Value::as_str) != Some(selection.model_name.as_str())
-        || previous.get("modelType").and_then(Value::as_str) != Some(selection.model_type.as_str())
+    if previous.get_str("modelName") != Some(selection.model_name.as_str())
+        || previous.get_str("modelType") != Some(selection.model_type.as_str())
     {
         return false;
     }
@@ -946,14 +920,10 @@ async fn existing_conversation_response(
     )
     .await?;
     if task.running {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
-            "Conversation is already running",
-        ));
+        return Err(FastApiError::conflict("Conversation is already running"));
     }
     if task.runtime != "codex" {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
+        return Err(FastApiError::unprocessable_entity(
             "Creating responses currently requires a Codex conversation",
         ));
     }
@@ -962,8 +932,7 @@ async fn existing_conversation_response(
         .as_ref()
         .and_then(|handle| handle.get("modelSelection"));
     if selection.from_persisted && !recorded_selection_matches(previous_selection, selection) {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
+        return Err(FastApiError::unprocessable_entity(
             "Hidden model does not match the conversation's recorded model",
         ));
     }
@@ -1025,15 +994,11 @@ async fn existing_conversation_response(
                     }
                 }
                 Ok(Ok(None)) => {
-                    return Err(FastApiError::detail(
-                        StatusCode::BAD_GATEWAY,
-                        "Runtime live subscription ended",
-                    ));
+                    return Err(FastApiError::bad_gateway("Runtime live subscription ended"));
                 }
                 Ok(Err(error)) => {
                     tracing::error!(?error, "wework live subscription read failed");
-                    return Err(FastApiError::detail(
-                        StatusCode::BAD_GATEWAY,
+                    return Err(FastApiError::bad_gateway(
                         "Runtime live subscription failed",
                     ));
                 }
@@ -1042,12 +1007,7 @@ async fn existing_conversation_response(
     };
     let result = tokio::time::timeout(std::time::Duration::from_secs(300), wait)
         .await
-        .map_err(|_| {
-            FastApiError::detail(
-                StatusCode::GATEWAY_TIMEOUT,
-                "Runtime response did not settle",
-            )
-        });
+        .map_err(|_| FastApiError::gateway_timeout("Runtime response did not settle"));
     let _ = subscription.close().await;
     result??;
     if snapshot["output"]
@@ -1079,10 +1039,7 @@ pub(crate) async fn create_response(
         wegent_execution_completion::chat_metrics::RequestObservation::new("wework");
     // The body is parsed only after the discriminator selected this branch.
     let body: WeworkResponseCreate = serde_json::from_value(body).map_err(|error| {
-        FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            format!("Invalid Wework response request: {error}"),
-        )
+        FastApiError::unprocessable_entity(format!("Invalid Wework response request: {error}"))
     })?;
     body.validate_intent()?;
     // `current_api_user`: the Wework API is personal-API-key only, unlike the
@@ -1098,8 +1055,7 @@ pub(crate) async fn create_response(
         .as_ref()
         .is_some_and(|execution| execution.execution_type.as_str() != "wework")
     {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
+        return Err(FastApiError::unprocessable_entity(
             "execution.type must be 'wework'",
         ));
     }
@@ -1199,8 +1155,7 @@ pub(crate) async fn create_response(
         .as_ref()
         .and_then(|execution| execution.device_id.clone())
         .ok_or_else(|| {
-            FastApiError::detail(
-                StatusCode::UNPROCESSABLE_ENTITY,
+            FastApiError::unprocessable_entity(
                 "execution.device_id is required for a new conversation",
             )
         })?;
@@ -1258,16 +1213,14 @@ pub(crate) async fn create_response(
     .await
     .map_err(|error| {
         tracing::error!(?error, "wework runtime create failed");
-        FastApiError::detail(StatusCode::BAD_GATEWAY, error.to_string())
+        FastApiError::bad_gateway(error.to_string())
     })?;
     if result.get("success") == Some(&Value::Bool(false))
         || result.get("accepted") == Some(&Value::Bool(false))
     {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        return Err(FastApiError::conflict(
             result
-                .get("error")
-                .and_then(Value::as_str)
+                .get_str("error")
                 .unwrap_or("Runtime rejected the task")
                 .to_string(),
         ));

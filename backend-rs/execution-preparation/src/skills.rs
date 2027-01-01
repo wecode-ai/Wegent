@@ -19,6 +19,7 @@
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult};
 use serde_json::Value;
 use std::collections::HashSet;
+use wegent_protocol::JsonFields;
 
 use crate::http_compat::FastApiError;
 use crate::mcp_provider_registry::{get_mcp_service_by_skill_name, list_mcp_providers};
@@ -331,8 +332,7 @@ fn is_user_default_binding(binding_json: &Value, target_id: &str) -> bool {
     let Some(spec) = binding_json.get("spec") else {
         return false;
     };
-    spec.get("targetType").and_then(Value::as_str) == Some("user")
-        && spec.get("targetId").and_then(Value::as_str) == Some(target_id)
+    spec.get_str("targetType") == Some("user") && spec.get_str("targetId") == Some(target_id)
 }
 
 /// `_is_group_binding` (`targetType == "group"` and `targetId` matches the
@@ -341,8 +341,7 @@ fn is_group_binding(binding_json: &Value, group_namespace: &str) -> bool {
     let Some(spec) = binding_json.get("spec") else {
         return false;
     };
-    spec.get("targetType").and_then(Value::as_str) == Some("group")
-        && spec.get("targetId").and_then(Value::as_str) == Some(group_namespace)
+    spec.get_str("targetType") == Some("group") && spec.get_str("targetId") == Some(group_namespace)
 }
 
 /// `_is_excluded_by_context`: a binding whose `exceptions` name the current
@@ -363,11 +362,10 @@ fn is_excluded_by_context(binding_json: &Value, context: &SkillBindingContext<'_
         context_values.push(("project", project_id.to_string()));
     }
     exceptions.iter().any(|item| {
-        let kind = item.get("type").and_then(Value::as_str).unwrap_or_default();
+        let kind = item.get_str("type").unwrap_or_default();
         // `_normalize_exceptions`: trim the value and drop an empty one.
         let Some(value) = item
-            .get("value")
-            .and_then(Value::as_str)
+            .get_str("value")
             .map(str::trim)
             .filter(|value| !value.is_empty())
         else {
@@ -521,8 +519,8 @@ fn is_published_public(json: &Value) -> bool {
     let Some(capability) = json.get("spec").and_then(|spec| spec.get("capability")) else {
         return false;
     };
-    capability.get("visibility").and_then(Value::as_str) == Some("public")
-        && capability.get("publishStatus").and_then(Value::as_str) == Some("published")
+    capability.get_str("visibility") == Some("public")
+        && capability.get_str("publishStatus") == Some("published")
 }
 
 /// `list_user_default_skill_refs` for the create flow: the user's default
@@ -686,7 +684,7 @@ pub async fn get_bot_skills<M: Mysql, T: UserMcpAccessTokens>(
             let reference = merged.skill_refs.get(skill_name);
             let skill: Option<SkillKindRow> = match reference {
                 Some(reference) => {
-                    let skill_id = reference.get("skill_id").and_then(Value::as_i64);
+                    let skill_id = reference.get_i64("skill_id");
                     match skill_id {
                         Some(skill_id) => mysql
                             .fetch_optional(
@@ -784,18 +782,14 @@ pub async fn append_available_skills<M: Mysql, T: UserMcpAccessTokens>(
     // refs that are not `force_preload` — so this loop only resolves them,
     // after the requested stage could claim any of their names.
     for reference in available {
-        let name = reference
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
+        let name = reference.get_str("name").unwrap_or_default().to_string();
         // `existing_skill_names` (`:1826`): a name the Ghost loop or the
         // requested stage resolved is not resolved again, so it costs no id
         // read and no OAuth build.
         if result.skill_refs.contains_key(&name) {
             continue;
         }
-        let skill_id = reference.get("skill_id").and_then(Value::as_i64);
+        let skill_id = reference.get_i64("skill_id");
         let skill = resolve_binding_ref_skill(mysql, skill_id, &name)
             .await
             .map_err(dependency)?;
@@ -916,11 +910,8 @@ fn build_skill_data(
         .get("provider")
         .filter(|value| brz_json::adapters::python_truthy(value))
     {
-        let module = provider
-            .get("module")
-            .and_then(Value::as_str)
-            .unwrap_or("provider");
-        let class = provider.get("class").and_then(Value::as_str).unwrap_or("");
+        let module = provider.get_str("module").unwrap_or("provider");
+        let class = provider.get_str("class").unwrap_or("");
         data["provider"] = serde_json::json!({"module": module, "class": class});
         // "For HTTP mode: include download URL for remote skill binary loading.
         // Only for public skills (user_id=0) for security."

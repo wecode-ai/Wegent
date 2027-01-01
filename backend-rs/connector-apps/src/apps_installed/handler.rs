@@ -6,8 +6,6 @@
 //! `app/api/endpoints/connector_app_projection.py::installed_apps`).
 use std::sync::Arc;
 
-use brz_http_server::StatusCode;
-
 use super::db;
 use super::service::{self, ConnectorApp};
 use crate::ConnectorState;
@@ -66,8 +64,7 @@ where
 }
 
 fn internal_error() -> crate::http_compat::FastApiError {
-    crate::http_compat::FastApiError::detail(
-        StatusCode::INTERNAL_SERVER_ERROR,
+    crate::http_compat::FastApiError::internal_server_error(
         "{\"detail\":\"Internal server error\"}",
     )
 }

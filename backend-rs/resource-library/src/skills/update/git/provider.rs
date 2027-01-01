@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::{FastApiError, ResourceLibraryState, bad};
-use brz_http_server::StatusCode;
 use std::time::Duration;
 use url::Url;
 use wegent_git_repositories::git_repositories::domains_match;
@@ -37,7 +36,7 @@ fn invalid() -> FastApiError {
     bad("Invalid repository URL format. Expected: https://host/owner/repo")
 }
 fn failed() -> FastApiError {
-    FastApiError::detail(StatusCode::BAD_GATEWAY, "Repository download failed")
+    FastApiError::bad_gateway("Repository download failed")
 }
 
 impl Repo {
@@ -191,10 +190,7 @@ impl Repo {
                     timeout = error.is_timeout(),
                     "Git skill repository request failed"
                 );
-                FastApiError::detail(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "Failed to connect to repository",
-                )
+                FastApiError::service_unavailable("Failed to connect to repository")
             })?;
             if archive && response.status().is_redirection() {
                 let location = response
@@ -220,20 +216,17 @@ impl Repo {
                     ));
                 }
                 401 | 403 => {
-                    return Err(FastApiError::detail(
-                        StatusCode::FORBIDDEN,
-                        if !archive {
-                            "Authentication failed. Please check your access token.".to_owned()
-                        } else if self.token.is_empty() {
-                            let domain = url.host_str().unwrap_or_default();
-                            format!(
-                                "This repository may be private. Please configure a Git token for {domain} in Settings > Platform Integration, or provide credentials in the URL (e.g., https://token@{domain}/owner/repo)"
-                            )
-                        } else {
-                            "Authentication failed. Please check your Git token or credentials."
-                                .to_owned()
-                        },
-                    ));
+                    return Err(FastApiError::forbidden(if !archive {
+                        "Authentication failed. Please check your access token.".to_owned()
+                    } else if self.token.is_empty() {
+                        let domain = url.host_str().unwrap_or_default();
+                        format!(
+                            "This repository may be private. Please configure a Git token for {domain} in Settings > Platform Integration, or provide credentials in the URL (e.g., https://token@{domain}/owner/repo)"
+                        )
+                    } else {
+                        "Authentication failed. Please check your Git token or credentials."
+                            .to_owned()
+                    }));
                 }
                 200 => {}
                 _ => return Err(failed()),
@@ -241,10 +234,7 @@ impl Repo {
             let mut bytes = Vec::new();
             while let Some(chunk) = response.chunk().await.map_err(|_| failed())? {
                 if bytes.len() + chunk.len() > 256 * 1024 * 1024 {
-                    return Err(FastApiError::detail(
-                        StatusCode::PAYLOAD_TOO_LARGE,
-                        "Repository too large",
-                    ));
+                    return Err(FastApiError::payload_too_large("Repository too large"));
                 }
                 bytes.extend_from_slice(&chunk);
             }
@@ -258,12 +248,9 @@ impl Repo {
                     .get("content-type")
                     .and_then(|s| s.to_str().ok())
                     .unwrap_or("unknown");
-                return Err(FastApiError::detail(
-                    StatusCode::BAD_GATEWAY,
-                    format!(
-                        "Downloaded content is not a valid ZIP archive. Received content_type={mime}."
-                    ),
-                ));
+                return Err(FastApiError::bad_gateway(format!(
+                    "Downloaded content is not a valid ZIP archive. Received content_type={mime}."
+                )));
             }
             return Ok(bytes);
         }

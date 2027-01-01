@@ -5,8 +5,8 @@
 //! `POST /api/v1/responses` request body
 //! (`app/schemas/openapi_response.py:ResponseCreateInput`) and the input-text
 //! extraction (`app/services/openapi/helpers.py:extract_input_text`).
-use brz_http_server::StatusCode;
 use wegent_execution_knowledge::kb_context_creation::KbToolRef;
+use wegent_protocol::JsonFields;
 
 use serde::Deserialize;
 
@@ -196,8 +196,7 @@ pub struct CodeWorkspace {
 impl CodeWorkspace {
     fn parse(workspace: &serde_json::Value) -> Result<Self, FastApiError> {
         if workspace.is_null() {
-            return Err(FastApiError::detail(
-                StatusCode::BAD_REQUEST,
+            return Err(FastApiError::bad_request(
                 "workspace is required when type='wegent_code_bot'",
             ));
         }
@@ -275,16 +274,13 @@ impl WegentToolSettings {
 pub fn parse_wegent_tools(tools: &[serde_json::Value]) -> Result<WegentToolSettings, FastApiError> {
     let mut settings = WegentToolSettings::default();
     for tool in tools {
-        match tool.get("type").and_then(serde_json::Value::as_str) {
+        match tool.get_str("type") {
             Some("wegent_chat_bot") => settings.enable_chat_bot = true,
             Some("wegent_code_bot") => {
                 settings.code_workspace = Some(CodeWorkspace::parse(&tool["workspace"])?);
             }
             Some("skill") => {
-                if let Some(skills) = tool
-                    .get("preload_skills")
-                    .and_then(serde_json::Value::as_array)
-                {
+                if let Some(skills) = tool.get_array("preload_skills") {
                     settings.preload_skills.extend(
                         skills
                             .iter()
@@ -320,8 +316,7 @@ pub fn parse_wegent_tools(tools: &[serde_json::Value]) -> Result<WegentToolSetti
 fn parse_knowledge_base_tool(tool: &serde_json::Value) -> Result<Vec<KbToolRef>, FastApiError> {
     let names = string_list(tool.get("knowledge_base_names"))?;
     let raw_refs = tool
-        .get("knowledge_base_refs")
-        .and_then(serde_json::Value::as_array)
+        .get_array("knowledge_base_refs")
         .cloned()
         .unwrap_or_default();
     let top_level_scope = tool.get("folder_ids").is_some() || tool.get("document_ids").is_some();
@@ -353,7 +348,7 @@ fn parse_knowledge_base_tool(tool: &serde_json::Value) -> Result<Vec<KbToolRef>,
             // `KnowledgeBaseRefConfig.name: str = Field(..., min_length=1)`: a
             // missing, non-string or empty name is a body-validation failure,
             // not a silently dropped ref.
-            let Some(name) = raw.get("name").and_then(serde_json::Value::as_str) else {
+            let Some(name) = raw.get_str("name") else {
                 return Err(invalid_body_field("knowledge_base_refs[].name is required"));
             };
             if name.is_empty() {
@@ -372,10 +367,7 @@ fn parse_knowledge_base_tool(tool: &serde_json::Value) -> Result<Vec<KbToolRef>,
                 scope_specified: folder_ids.is_some() || document_ids.is_some(),
                 folder_ids,
                 document_ids,
-                include_subfolders: raw
-                    .get("include_subfolders")
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(true),
+                include_subfolders: raw.get_bool("include_subfolders").unwrap_or(true),
             });
         }
         return Ok(refs);
@@ -388,10 +380,7 @@ fn parse_knowledge_base_tool(tool: &serde_json::Value) -> Result<Vec<KbToolRef>,
     }
     let folder_ids = validate_scope_field("folder_ids", tool.get("folder_ids"))?;
     let document_ids = validate_scope_field("document_ids", tool.get("document_ids"))?;
-    let include_subfolders = tool
-        .get("include_subfolders")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(true);
+    let include_subfolders = tool.get_bool("include_subfolders").unwrap_or(true);
     let mut refs = Vec::with_capacity(names.len());
     for raw_name in names {
         let Some((namespace, name)) = parse_knowledge_base_name(Some(raw_name.as_str()))? else {
@@ -410,13 +399,13 @@ fn parse_knowledge_base_tool(tool: &serde_json::Value) -> Result<Vec<KbToolRef>,
 }
 
 fn invalid_knowledge_base_tool(message: &str) -> FastApiError {
-    FastApiError::detail(StatusCode::BAD_REQUEST, message.to_string())
+    FastApiError::bad_request(message.to_string())
 }
 
 /// A body-shape failure (`WegentTool.knowledge_base_names: List[str]` /
 /// `KnowledgeBaseRefConfig.name: str`, Pydantic's `422`).
 fn invalid_body_field(message: &str) -> FastApiError {
-    FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, message.to_string())
+    FastApiError::unprocessable_entity(message.to_string())
 }
 
 fn string_list(value: Option<&serde_json::Value>) -> Result<Vec<String>, FastApiError> {
@@ -497,7 +486,7 @@ pub fn extract_input_text(input: &serde_json::Value) -> String {
         serde_json::Value::Array(items) => items
             .iter()
             .rev()
-            .find(|item| item.get("role").and_then(serde_json::Value::as_str) == Some("user"))
+            .find(|item| item.get_str("role") == Some("user"))
             .map(content_text)
             .unwrap_or_default(),
         _ => String::new(),
@@ -512,7 +501,7 @@ fn content_text(item: &serde_json::Value) -> String {
         Some(serde_json::Value::Array(parts)) => {
             let texts: Vec<&str> = parts
                 .iter()
-                .filter_map(|part| part.get("text").and_then(serde_json::Value::as_str))
+                .filter_map(|part| part.get_str("text"))
                 .collect();
             texts.join(" ")
         }
@@ -523,6 +512,7 @@ fn content_text(item: &serde_json::Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
     use serde_json::json;
 
     #[test]

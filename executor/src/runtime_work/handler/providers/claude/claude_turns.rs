@@ -6,6 +6,7 @@ use std::{
     future::{ready, Ready},
     sync::{Arc, Mutex},
 };
+use wegent_protocol::JsonFields;
 
 use serde_json::{json, Value};
 use wegent_execution_contracts::ClaudeJournalObservation;
@@ -239,8 +240,7 @@ impl ShellRuntimeEventSink {
                     }));
                 } else if block["type"] == "tool"
                     && block
-                        .get("parent_tool_use_id")
-                        .and_then(Value::as_str)
+                        .get_str("parent_tool_use_id")
                         .is_some_and(|parent| !parent.is_empty())
                 {
                     let parent = block["parent_tool_use_id"].clone();
@@ -551,8 +551,7 @@ impl RuntimeWorkRpcHandler {
             self.validate_saved_task_grant_account(local_task_id, request)
                 .and_then(|connection| {
                     connection.map(Some).ok_or_else(|| {
-                        AppIpcError::new(
-                            "permission_denied",
+                        AppIpcError::permission_denied(
                             "The protected model requires its original backend account",
                         )
                     })
@@ -587,8 +586,7 @@ impl RuntimeWorkRpcHandler {
         let session = local_task_id.clone();
         let command = request
             .extra
-            .get("runtime_command_id")
-            .and_then(Value::as_str)
+            .get_str("runtime_command_id")
             .map(str::to_owned);
         Ok(PreparedShell::new(
             session.clone(),
@@ -632,10 +630,7 @@ impl RuntimeWorkRpcHandler {
                                     .extra
                                     .get(super::handoff::HANDOFF_SEGMENT_ID_EXTRA)
                                     .and_then(Value::as_str),
-                                request
-                                    .extra
-                                    .get("handoffLaunchToken")
-                                    .and_then(Value::as_str),
+                                request.extra.get_str("handoffLaunchToken"),
                             ) {
                                 handler.fail_handoff_launch(&local_task_id, seg_id, tok);
                             }
@@ -1419,7 +1414,7 @@ fn complete_acp_goal(
         .runtime_handle
         .get_mut("goal")
         .and_then(Value::as_object_mut)?;
-    if goal.get("status").and_then(Value::as_str) != Some("active") {
+    if goal.get_str("status") != Some("active") {
         return None;
     }
     goal.insert("status".to_owned(), Value::String("complete".to_owned()));
@@ -1511,8 +1506,7 @@ fn set_claude_goal_in_handle(runtime_handle: &mut Value, goal: Option<Value>) {
 pub(super) fn is_claude_goal_invocation(request: &ExecutionRequest) -> bool {
     request
         .extra
-        .get("claude_goal_invocation")
-        .and_then(Value::as_bool)
+        .get_bool("claude_goal_invocation")
         .unwrap_or(false)
 }
 
@@ -1602,8 +1596,7 @@ fn prepare_claude_cloud_model_route(
         .or_else(|| string_field(selection, "model"))
         .ok_or_else(|| "Claude Code cloud model name is required".to_owned())?;
     let options = selection
-        .get("options")
-        .and_then(Value::as_object)
+        .get_object("options")
         .ok_or_else(|| "Claude Code cloud model options are required".to_owned())?;
     let namespace = options
         .get(CLOUD_MODEL_NAMESPACE_OPTION)
@@ -1627,8 +1620,7 @@ fn prepare_claude_cloud_model_route(
             "Claude Code cloud model resource user ID must be a non-negative integer".to_owned()
         })?;
     let interface = options
-        .get("weworkCloudModelInterfaces")
-        .and_then(Value::as_str)
+        .get_str("weworkCloudModelInterfaces")
         .is_some_and(|interfaces| {
             interfaces
                 .split(',')

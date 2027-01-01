@@ -347,8 +347,7 @@ pub trait CloudRuntimeFeatures: Send + Sync {
         _name: &'a str,
     ) -> CloudRestartFuture<'a> {
         Box::pin(async {
-            Err(FastApiError::detail(
-                brz_http_server::StatusCode::NOT_IMPLEMENTED,
+            Err(FastApiError::not_implemented(
                 "Device restart is not configured in this deployment",
             ))
         })
@@ -854,9 +853,7 @@ fn parse_candidate_deleted_device_ids(raw: Option<&str>) -> Result<Vec<String>, 
         if !trimmed.is_empty() {
             unique.insert(trimmed.to_owned());
             if unique.len() > MAX_DELETED_DEVICE_IDS_PER_REQUEST {
-                return Err(FastApiError::detail(
-                    brz_http_server::StatusCode::BAD_REQUEST,
-                    serde_json::json!({
+                return Err(FastApiError::bad_request(serde_json::json!({
                         "detail": format!(
                             "deleted_device_ids supports at most {MAX_DELETED_DEVICE_IDS_PER_REQUEST} ids per request"
                         )
@@ -1199,8 +1196,7 @@ pub async fn list_devices_with_presence(
 
 /// Source `python_exception_handler` 500 response shape.
 pub fn internal_error() -> FastApiError {
-    FastApiError::detail(
-        brz_http_server::StatusCode::INTERNAL_SERVER_ERROR,
+    FastApiError::internal_server_error(
         serde_json::json!({"error_code": 500, "detail": "Internal server error"}).to_string(),
     )
 }

@@ -13,7 +13,6 @@
 
 use std::collections::{HashMap, HashSet};
 
-use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Json, MysqlTransaction};
 use futures_util::{StreamExt, stream};
 use serde_json::Value;
@@ -80,7 +79,7 @@ pub(super) fn personal_cursor(
         return Ok((0, 0));
     };
     let (source, id) = cursor.split_once(':').unwrap_or(("0", cursor));
-    let invalid = || FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, "Invalid after_id");
+    let invalid = || FastApiError::unprocessable_entity("Invalid after_id");
     let source = source.parse::<usize>().map_err(|_| invalid())?;
     let id = id.parse::<i64>().map_err(|_| invalid())?;
     if source >= sources || id <= 0 {
@@ -170,8 +169,7 @@ pub(super) fn personal_delete_result(
     // A zero count terminates the history dialog's loop. Never signal that
     // the history is empty if all attempted deletes actually failed.
     if count == 0 && !rows.is_empty() {
-        return Err(FastApiError::detail(
-            StatusCode::INTERNAL_SERVER_ERROR,
+        return Err(FastApiError::internal_server_error(
             "Failed to delete personal tasks",
         ));
     }
@@ -574,10 +572,10 @@ pub(super) fn mark_task_deleted_payload(
 }
 
 fn not_found() -> FastApiError {
-    FastApiError::detail(StatusCode::NOT_FOUND, "Task not found")
+    FastApiError::not_found("Task not found")
 }
 
 fn internal(error: &impl std::fmt::Display) -> FastApiError {
     warn!(%error, "[delete_task] database error");
-    FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+    FastApiError::internal_server_error("Internal server error")
 }
