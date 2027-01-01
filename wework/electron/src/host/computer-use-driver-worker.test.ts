@@ -607,6 +607,35 @@ test('binds background path edits and Return to the current native Open panel on
   expect(prompts).toEqual(['unverified', 'unverified'])
   path = '/tmp/publish/previous.png'
   const edit = async () => ({ element_token: (await read()).element_token, value: '/tmp/photos' })
+  for (change of [
+    { value: '', label: '' },
+    { value: undefined, label: 'PathTextField' },
+    { value: undefined, label: 'Folder', placeholder: 'Folder' },
+    { value: '~/Pictures', label: '~/Pictures' },
+  ]) {
+    expect(await rpc('press_key', await read())).toMatchObject({ ok: false })
+    expect(await rpc('set_value', { ...(await edit()), value: '~/new' })).toMatchObject({
+      ok: false,
+    })
+    expect(await rpc('set_value', await edit())).toMatchObject({ ok: true })
+    expect(mocks.pathField).toHaveBeenLastCalledWith(
+      target,
+      createHash('sha256')
+        .update(String(change.value ?? ''))
+        .digest('hex'),
+      '/tmp/photos',
+      expect.any(AbortSignal)
+    )
+  }
+  change = { value: undefined, label: 'Publish' }
+  expect(await rpc('set_value', await edit())).toMatchObject({ ok: false })
+  change = { value: undefined, label: 'PathTextField' }
+  const empty = await edit()
+  change = {}
+  expect(await rpc('set_value', empty)).toMatchObject({
+    ok: false,
+    error: expect.stringContaining('file picker changed'),
+  })
   expect(await rpc('set_value', await edit())).toMatchObject({ ok: true })
   expect(mocks.pathField).toHaveBeenLastCalledWith(
     target,
@@ -693,7 +722,7 @@ test('binds background path edits and Return to the current native Open panel on
     })
   }
   expect(writes).toHaveLength(2)
-  expect(mocks.pathField).toHaveBeenCalledTimes(2)
+  expect(mocks.pathField).toHaveBeenCalledTimes(6)
 })
 
 test('refreshes only unambiguous native button clicks and stops the batch on a changed target', async () => {

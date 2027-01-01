@@ -55,7 +55,7 @@ func navigate(_ request: Request) {
     guard read(field, "AXEnabled") as? Bool == true,
           AXUIElementCopyActionNames(field, &actions) == .success,
           (actions as? [String])?.contains("AXConfirm") == true,
-          let old = read(field, "AXValue") as? String, old.hasPrefix("/"),
+          let old = read(field, "AXValue") as? String, old.utf16.count <= 4096,
           SHA256.hash(data: Data(old.utf8)).map({ String(format: "%02x", $0) }).joined() == request.digest
     else { stop("Path field changed") }
 

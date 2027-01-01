@@ -7,13 +7,8 @@ type Args = Record<string, unknown>
 
 // Only the native path sheet navigates within an Open panel. Its label echoes
 // the path, so words such as "publish" in that label are not button actions.
-function absolutePath(value: unknown): value is string {
-  return (
-    typeof value === 'string' &&
-    value.startsWith('/') &&
-    value.length <= 4096 &&
-    !/[\r\n\0\u2028\u2029]/.test(value)
-  )
+function pathText(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 4096 && !/[\r\n\0\u2028\u2029]/.test(value)
 }
 
 function pathField(rows: unknown[], snapshot: string, index: number) {
@@ -37,11 +32,17 @@ function pathField(rows: unknown[], snapshot: string, index: number) {
     field?.automation_id !== 'PathTextField' ||
     field.enabled !== true ||
     !Array.isArray(field.actions) ||
-    !field.actions.includes('AXConfirm') ||
-    !absolutePath(field.value) ||
-    field.label !== field.value
+    !field.actions.includes('AXConfirm')
   )
     return
+  // Cua omits empty AX values and labels the field with its placeholder or ID.
+  // The helper must still read an actual empty string and match its digest.
+  const value = field.value === undefined ? '' : field.value
+  const emptyLabel =
+    value === '' &&
+    (field.label === field.automation_id ||
+      (typeof field.placeholder === 'string' && field.label === field.placeholder))
+  if (!pathText(value) || (field.label !== value && !emptyLabel)) return
   const sheet = node(field.parent_index, 'AXSheet', 2)
   if (sheet?.automation_id !== 'GoToWindow' || sheet.label !== 'GoToWindow') return
   const panel = node(sheet.parent_index, 'AXSheet', 1)
@@ -49,7 +50,8 @@ function pathField(rows: unknown[], snapshot: string, index: number) {
     return
   return {
     token: field.element_token,
-    digest: createHash('sha256').update(field.value).digest('hex'),
+    digest: createHash('sha256').update(value).digest('hex'),
+    absolute: value.startsWith('/'),
   }
 }
 
@@ -134,7 +136,8 @@ export function matchesPathEdit(
   return (
     scope === path.scope &&
     args.element_token === path.token &&
-    absolutePath(args.value) &&
+    pathText(args.value) &&
+    args.value.startsWith('/') &&
     (args.ui_tree_revision === undefined || args.ui_tree_revision === path.revision) &&
     Object.keys(args).every(key => editKeys.has(key))
   )
@@ -142,6 +145,7 @@ export function matchesPathEdit(
 
 export function matchesPathReturn(path: OpenPanelPath, args: Args, scope?: string) {
   return (
+    path.absolute &&
     scope === path.scope &&
     args.element_token === path.token &&
     args.delivery_mode === 'background' &&
@@ -229,7 +233,8 @@ export async function navigateOpenPanel(
       throw new Error(changed)
     if (row.automation_id !== 'PathTextField') continue
     const current = pathField(state.elements, state.snapshot_id, i)
-    if (token || current?.digest !== path.digest) throw new Error(changed)
+    if (token || current?.digest !== path.digest || (path.edit === undefined && !current.absolute))
+      throw new Error(changed)
     token = current.token
   }
   if (!token) throw new Error(changed)
