@@ -164,6 +164,12 @@ export function harnessModelCatalog(models: UnifiedModel[]) {
   return indexedToolModels(models).harness
 }
 
+// Native tools report executable presence as availability. ACP reports sign-in separately.
+export function installationField(instance: ConversationToolInstance) {
+  if (instance.runtime !== 'acp') return 'available'
+  return instance.managed_model_available !== undefined ? 'managed_model_available' : 'installed'
+}
+
 export function conversationExecutionTools(
   models: UnifiedModel[],
   instances: ConversationToolInstance[],
@@ -172,10 +178,15 @@ export function conversationExecutionTools(
   const tools = new Map<string, ConversationExecutionTool>()
   for (const instance of instances) {
     const id = getRuntimeProvider(instance.runtime).modelPolicy.resolveToolIdForInstance(instance)
+    // A saved catalog can outlive the executable. Installation and sign-in are independent.
+    const installed = instance[installationField(instance)]
+    const available = installed === false ? false : instance.available
     tools.set(id, {
       ...instance,
+      installed,
+      available,
       id,
-      providerAvailable: instance.available,
+      providerAvailable: available,
       models: [],
       preferredModel: null,
     })
@@ -188,8 +199,14 @@ export function conversationExecutionTools(
   if (forNewChat) {
     tools.delete(active === appKey ? subscriptionToolId : appKeyToolId)
     if (active) active.label = subscription?.label ?? 'Antigravity'
-    if (active && active === appKey)
+    if (active && active === appKey) {
       active.managed_model_available = subscription?.managed_model_available
+      active.installed = subscription?.installed ?? active.installed
+      if (active.installed === false) {
+        active.providerAvailable = false
+        active.available = false
+      }
+    }
   }
   const { groups } = indexedToolModels(models)
   for (const [id, group] of groups) {

@@ -8,16 +8,14 @@ import { useElementHeight, useFocusRequest } from '@wegent/collaboration/dom-eve
 import { Button } from '@wegent/collaboration/markdown/Button'
 import { useTranslation } from '@/hooks/useTranslation'
 import { getModelBaseLabel } from '@/lib/model-ui'
-import { getRuntimeProvider, type ConversationExecutionTool } from '@/providers'
+import { getRuntimeProvider } from '@/providers'
 import { WorkbenchToolIcon } from './WorkbenchToolIcon'
 import { toolDirectory, type ToolDirectory } from './workbenchToolDirectory'
 import { useWorkbenchToolSearch } from './useWorkbenchToolSearch'
-
-type Tool = ConversationExecutionTool
+import type { PickerTool as Tool } from './useToolMenuItems'
 
 interface WorkbenchToolListProps {
   tools: readonly Tool[]
-  modelSetup?: Tool
   selectedToolId?: string
   onChoose(tool: Tool): void
   mobile: boolean
@@ -30,9 +28,8 @@ const overscan = 3
 
 function ToolRow({
   tool,
-  needsSetup,
   position,
-  selected,
+  selectedToolId,
   duplicate,
   showModel,
   pinned,
@@ -40,9 +37,8 @@ function ToolRow({
   togglePin,
 }: {
   tool: Tool
-  needsSetup: boolean
   position: number
-  selected: boolean
+  selectedToolId?: string
   duplicate: boolean
   showModel: boolean
   pinned: boolean
@@ -55,7 +51,14 @@ function ToolRow({
     : showModel && tool.preferredModel
       ? getModelBaseLabel(tool.preferredModel)
       : undefined
-  const action = needsSetup ? t('workbench.tool_configure_models') : undefined
+  const needsSetup = Boolean(tool.setupTarget)
+  const selected = !needsSetup && selectedToolId === tool.id
+  const action =
+    tool.setupTarget === 'models'
+      ? t('workbench.tool_configure_models')
+      : needsSetup
+        ? t('workbench.tool_needs_setup')
+        : undefined
   const name = action || detail ? tool.label + ' · ' + (action ?? detail) : tool.label
   const PinIcon = pinned ? PinOff : Pin
   return (
@@ -65,7 +68,9 @@ function ToolRow({
         variant="unstyled"
         data-testid={
           needsSetup
-            ? 'workbench-harness-setup-' + tool.id
+            ? (tool.setupTarget === 'models'
+                ? 'workbench-harness-setup-'
+                : 'workbench-tool-configure-') + tool.id
             : getRuntimeProvider(tool.runtime).modelPolicy.toolOptionTestId(tool.id)
         }
         data-tool-position={position}
@@ -100,7 +105,6 @@ function ToolRow({
 
 export function WorkbenchToolList({
   tools,
-  modelSetup,
   onChoose,
   selectedToolId,
   mobile,
@@ -306,8 +310,7 @@ export function WorkbenchToolList({
                 >
                   <ToolRow
                     tool={tool}
-                    needsSetup={tool === modelSetup}
-                    selected={tool !== modelSetup && selectedToolId === tool.id}
+                    selectedToolId={selectedToolId}
                     pinned={directory.isPinned(tool.id)}
                     duplicate={directory.duplicates.has(tool.label)}
                     showModel={mobile && !term}

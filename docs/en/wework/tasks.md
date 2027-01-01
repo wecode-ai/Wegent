@@ -362,6 +362,8 @@ Wework automatically detects local execution tools. After installing or removing
 
 If Codex is installed on this computer but has no available models, **Set up models** appears next to **Codex** under **All tools**. Click the row to open [Model settings](./user-guide/model-settings.md#model-controls) and sign in to Codex or add a custom model. You can also sign in to Wegent to sync cloud models. Opening settings keeps your current tool selected. Once a model is available, you can select Codex or add it to a parallel task list.
 
+The picker lists command-line tools detected on this computer. Select a row marked **Set up** to open the connection form or Coding tools settings without changing your selection or draft. For tools that were not detected, open **Add execution tool** to see setup options.
+
 Choose this computer as the execution device. Open the model picker at the bottom right of the composer and click **Add execution tool** at the bottom of the tool list. If you’re using another device, connect the tool in [Coding tools settings](./settings.md#local-coding-harnesses) on that device, then return to the composer and reopen the list.
 
 - If you installed an ACP-compatible version of OpenCode, Kimi Code, Gemini CLI, GitHub Copilot, Qwen Code, Cursor, or Grok, choose the corresponding action, such as **Connect Kimi Code**. Sign in to the tool first if required.

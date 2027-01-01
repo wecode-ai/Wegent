@@ -9,7 +9,9 @@ mod claude_catalog;
 mod codex_catalog;
 
 use claude_catalog::add_claude_catalog;
-use wegent_runtime_config::executables::{configured_claude_binary, Harness, CLAUDE, CODEX};
+use wegent_runtime_config::executables::{
+    configured_claude_binary, Harness, ACP_PRESETS, CLAUDE, CODEX,
+};
 
 fn installed_claude_binary() -> Option<std::path::PathBuf> {
     CLAUDE.find(&configured_claude_binary())
@@ -285,6 +287,9 @@ impl RuntimeWorkRpcHandler {
             for (harness, _, path) in native_installations(&client) {
                 installations[harness.id] = json!(path.is_some());
             }
+            for preset in ACP_PRESETS.iter() {
+                installations[preset.id] = json!(preset.harness().find(preset.command).is_some());
+            }
             let mut errors = Vec::new();
             if super::acp_providers::add_managed_installation(&mut installations).is_err() {
                 errors.push("acp_provider_store_unavailable");
@@ -297,11 +302,11 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) async fn runner_catalog_inventory(&self) -> Result<Value, AppIpcError> {
         let (mut provider_instances, acp) = self
-            .read_runner_inventory(false, || super::providers::acp_catalog(false, false))
+            .read_runner_inventory(false, super::acp_providers::picker_inventory)
             .await?;
         let mut errors = Vec::new();
         match acp {
-            Ok((instances, _)) => provider_instances.extend(instances),
+            Ok(instances) => provider_instances.extend(instances),
             _ => errors.push("acp_provider_store_unavailable"),
         }
         let runtimes: BTreeSet<_> = provider_instances
@@ -1067,6 +1072,18 @@ mod tests {
         let probe = handler.runner_installations().await.unwrap();
         assert_eq!(probe["installations"]["codex"], true);
         assert_eq!(probe["installations"]["claude_code"], false);
+        for preset in ACP_PRESETS.iter() {
+            let row = inventory["provider_instances"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == preset.id)
+                .unwrap();
+            assert_eq!(row["available"], false);
+            assert!(row["installed"].is_boolean());
+            assert_eq!(row["installed"], probe["installations"][preset.id]);
+            assert!(row.get("executable").is_none());
+        }
         assert!(!super::super::acp_providers::provider_db_path().exists());
         assert!(!codex_home.exists());
         let catalog = handler.runner_catalog().await.unwrap();

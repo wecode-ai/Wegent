@@ -8,6 +8,7 @@ import type { ParallelTasks } from './useWorkbenchParallelModels'
 import { WorkbenchToolList } from './WorkbenchToolList'
 import { taskTarget } from './parallelTaskTargets'
 import { WorkbenchToolSetup } from './WorkbenchToolSetup'
+import type { ManagedProviderPreset } from '@/providers'
 import type { ConversationExecutionTool } from '@/features/workbench/runtimeModelSelection'
 import { Button } from '@wegent/collaboration/markdown/Button'
 import { ArrowLeft, Bot, ChevronDown, Plus, RefreshCw } from 'lucide-react'
@@ -21,6 +22,7 @@ import {
   toolForModelSetup,
   isDisconnectedTool,
   useToolTriggerRef,
+  type PickerTool,
   type WorkbenchHarnessSelectorProps,
 } from './useToolMenuItems'
 export type { WorkbenchHarnessSelectorProps } from './useToolMenuItems'
@@ -76,11 +78,12 @@ function WorkbenchToolPicker(props: PickerProps & { closeParent: () => void }) {
           conversationTools: edit ? props.conversationTools : noChoices,
         }
       : props,
-    modelSetup
+    modelSetup,
+    Boolean(props.setup && !parallelTasks && !props.loadingModels && !catalogError)
   )
   const preview = edit?.toolId ? parallelTasks?.tools.get(edit.toolId) : undefined
   const activeId = edit?.toolId ?? selectedToolId
-  const [page, setPage] = useState<'tools' | 'models' | 'add'>('tools')
+  const [page, setPage] = useState<'tools' | 'models' | 'add' | ManagedProviderPreset>('tools')
   const toolPane = useRef<HTMLDivElement>(null)
   const [focus, setFocus] = useState<{ selector: string }>()
   useFocusRequest(toolPane, focus, {
@@ -112,10 +115,17 @@ function WorkbenchToolPicker(props: PickerProps & { closeParent: () => void }) {
     },
     [onOpenChange]
   )
-  const choose = (tool: ConversationExecutionTool) => {
-    if (tool === modelSetup) {
+  const choose = (tool: PickerTool) => {
+    if (tool.setupTarget) {
+      const preset = props.setup?.presets.get(tool.id)
+      if (preset) {
+        setPage(preset)
+        return
+      }
       props.closeParent()
-      navigateTo('/settings/personal/models')
+      navigateTo(
+        tool.setupTarget === 'models' ? '/settings/personal/models' : '/settings/harnesses'
+      )
       return
     }
     if (edit) setEdit({ ...edit, toolId: tool.id })
@@ -179,8 +189,13 @@ function WorkbenchToolPicker(props: PickerProps & { closeParent: () => void }) {
             })
           }}
         />
-      ) : page === 'add' ? (
-        <WorkbenchToolSetup menu={props} onChoose={choose} onBack={backToTools} />
+      ) : page === 'add' || typeof page === 'object' ? (
+        <WorkbenchToolSetup
+          initialPreset={typeof page === 'object' ? page : undefined}
+          menu={props}
+          onChoose={choose}
+          onBack={backToTools}
+        />
       ) : (
         <div ref={measure} className="flex min-h-0 min-w-0 flex-1 flex-col">
           {edit && parallelTasks && (
@@ -209,7 +224,6 @@ function WorkbenchToolPicker(props: PickerProps & { closeParent: () => void }) {
                   key={props.ownershipKey}
                   ownershipKey={props.ownershipKey}
                   tools={tools}
-                  modelSetup={modelSetup}
                   selectedToolId={activeId}
                   mobile={mobile || !desktop}
                   onChoose={choose}

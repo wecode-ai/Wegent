@@ -133,16 +133,28 @@ pub(in crate::runtime_work::handler) fn read_catalog(
     include_config: bool,
     include_models: bool,
 ) -> Result<(Vec<Value>, Vec<Value>), AppIpcError> {
+    collect_catalog(include_config, include_models, include_config)
+}
+
+pub(in crate::runtime_work::handler) fn picker_inventory() -> Result<Vec<Value>, AppIpcError> {
+    collect_catalog(false, false, true).map(|(instances, _)| instances)
+}
+
+fn collect_catalog(
+    include_config: bool,
+    include_models: bool,
+    include_presets: bool,
+) -> Result<(Vec<Value>, Vec<Value>), AppIpcError> {
     let mut installations = Installations::default();
     let mut presets = vec![AcpProvider::antigravity()];
-    if include_config {
+    if include_presets {
         // Resolve fixed executables outside the SQLite snapshot. Saved presets
         // always share their command with the catalog entry.
         for preset in ACP_PRESETS.iter() {
             installations.find(preset.harness(), preset.command);
             presets.push(AcpProvider::from_preset(preset));
         }
-        if cfg!(target_os = "macos") {
+        if include_config && cfg!(target_os = "macos") {
             presets.push(AcpProvider::antigravity_app());
         }
     }
@@ -153,6 +165,12 @@ pub(in crate::runtime_work::handler) fn read_catalog(
             if descriptor.is_null() {
                 *descriptor =
                     unconfigured_provider(preset, "not_configured", include_config, installations);
+            }
+            if !include_config {
+                if let Some(fixed) = AcpPreset::by_id(&preset.id) {
+                    descriptor["installed"] =
+                        json!(installations.find(fixed.harness(), fixed.command).is_some());
+                }
             }
         }
     };

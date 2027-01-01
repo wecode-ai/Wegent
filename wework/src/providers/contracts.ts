@@ -67,6 +67,7 @@ export interface ConversationToolInstance {
   label: string
   runtime: RuntimeProviderId
   available?: boolean
+  installed?: boolean
   managed_model_available?: boolean
   use_for_new_chats?: boolean
 }
@@ -525,7 +526,6 @@ export interface ManagedProviderPreset {
 export interface ManagedProviderInstance extends ConversationToolInstance {
   connection_generation?: string
   kind: ManagedProviderKind
-  installed?: boolean
   executable?: string
   resolved_executable?: string | null
   args?: string[]

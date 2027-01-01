@@ -533,6 +533,13 @@ describe('ModelSelector desktop layout', () => {
       const tools = conversationExecutionTools(
         models,
         [
+          {
+            id: 'antigravity',
+            label: 'Antigravity',
+            runtime: 'acp',
+            available: false,
+            managed_model_available: installed,
+          },
           { id: 'codex', label: 'Codex', runtime: 'codex', available: installed },
           { id: 'claude_code', label: 'Claude Code', runtime: 'claude_code', available: true },
         ],
@@ -561,6 +568,11 @@ describe('ModelSelector desktop layout', () => {
     const { rerender } = render(picker(true, true))
     const open = () => fireEvent.click(screen.getByTestId('model-selector-button'))
     const setupId = 'workbench-harness-setup-codex'
+    const configure = 'workbench-tool-configure-acp:antigravity'
+    open()
+    fireEvent.click(await screen.findByTestId(configure))
+    expect(navigateToMock).toHaveBeenCalledWith('/settings/harnesses')
+    expect(choose).not.toHaveBeenCalled()
     open()
     expect(await screen.findByTestId('workbench-harness-option-claude_code')).toBeEnabled()
     expect(screen.getByTestId('model-selector-empty-state')).toBeVisible()
@@ -574,8 +586,19 @@ describe('ModelSelector desktop layout', () => {
     fireEvent.click(screen.getByTestId('workbench-tool-setup-back'))
     rerender(picker(false, true))
     expect(screen.queryByTestId(setupId)).toBeNull()
+    expect(screen.queryByTestId(configure)).toBeNull()
     rerender(picker(true, false))
+    expect(screen.queryByTestId(configure)).toBeNull()
     expect(screen.queryByTestId(setupId)).toBeNull()
+    for (const id of [setupId, 'workbench-harness-setup-antigravity']) {
+      fireEvent.click(await screen.findByTestId('workbench-tool-add'))
+      navigateToMock.mockClear()
+      fireEvent.click(screen.getByTestId(id))
+      expect(navigateToMock).toHaveBeenCalledWith('/settings/harnesses')
+      expect(screen.queryByTestId('model-selector-menu')).toBeNull()
+      open()
+    }
+    await screen.findByTestId('workbench-tool-add')
     rerender(
       picker(true, true, [
         { ...SAMPLE_MODEL, runtime: { family: 'openai.openai-responses', provider: 'local' } },

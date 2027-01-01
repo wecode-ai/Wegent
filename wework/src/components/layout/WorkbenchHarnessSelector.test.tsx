@@ -94,14 +94,15 @@ test('a model search reaches an offscreen instance with a duplicate name without
   expect(screen.queryByTestId('model-option-model-0')).toBeNull()
 })
 
-test('only usable agents appear as the inventory changes, including managed access without login', () => {
+test('CLI detection separates setup from managed access without login', () => {
   const select = vi.fn()
-  const picker = (managed: boolean, selectedToolId = 'codex') => {
+  const picker = (managed: boolean, selectedToolId = 'codex', installed = managed) => {
     const tools = conversationExecutionTools(
       [
         { name: 'gpt-5.5', type: 'runtime', runtime: { family: 'codex' } },
         {
           name: 'managed',
+          isActive: managed,
           type: 'runtime',
           runtime: { family: 'acp' },
           config: { providerInstanceId: 'antigravity', weworkAntigravityModel: 'managed' },
@@ -114,7 +115,7 @@ test('only usable agents appear as the inventory changes, including managed acce
           label: 'Antigravity',
           runtime: 'acp',
           available: false,
-          managed_model_available: managed,
+          managed_model_available: installed,
         },
         { id: 'claude_code', label: 'Claude Code', runtime: 'claude_code', available: false },
       ],
@@ -141,7 +142,16 @@ test('only usable agents appear as the inventory changes, including managed acce
     expect(screen.getByText('Codex')).toBeTruthy()
     expect(screen.getByTestId('workbench-tool-add')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Choose model' })).toBe(model)
+    rerender(picker(false, 'codex', true))
+    const configure = screen.getByTestId('workbench-tool-configure-acp:antigravity')
+    expect(configure).toHaveTextContent('Antigravity')
+    expect(configure).not.toHaveAttribute('aria-pressed')
     rerender(picker(true))
+    expect(screen.queryByTestId('workbench-tool-configure-acp:antigravity')).toBeNull()
+    expect(screen.getByText('Antigravity').closest('button')).toHaveAttribute(
+      'aria-pressed',
+      'false'
+    )
     expect(screen.getByText('Antigravity')).toBeTruthy()
     expect(screen.getByText('Codex')).toBeTruthy()
     expect(screen.queryByText('Claude Code')).toBeNull()
