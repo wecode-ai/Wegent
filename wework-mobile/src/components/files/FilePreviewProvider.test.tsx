@@ -1,4 +1,6 @@
 import { showErrorAlert } from '@/services/errorAlerts'
+import { hydrateRuntimeTranscript } from '@/domain/runtimeTranscriptHydration'
+import { attachmentGalleryRow } from '@/domain/transcriptRows'
 import React, { useEffect } from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { Linking } from 'react-native'
@@ -233,6 +235,52 @@ describe('FilePreviewProvider', () => {
     await act(() => last.onStep(1))
     expect(renderer.root.findAllByType('FileBrowserModal' as never)).toHaveLength(0)
     expect(onSelect.mock.calls).toEqual([[2]])
+  })
+
+  it('keeps a recycled stack on its original device across history refreshes', async () => {
+    function page() {
+      const attachments = [1, 2].map(id => ({
+        id,
+        filename: id + '.png',
+        file_size: 3,
+        status: 'ready' as const,
+        mime_type: 'image/png',
+        file_extension: 'png',
+        created_at: '',
+        workspace_file: { device_id: 'alias', workspace_path: '/repo', path: id + '.png' },
+      }))
+      return {
+        taskId: 'task',
+        workspacePath: '/repo',
+        runtime: 'codex' as const,
+        messages: [
+          {
+            id: 'view',
+            clientUserMessageId: 'msg',
+            role: 'user' as const,
+            content: 'Inspect',
+            attachments,
+          },
+        ],
+      }
+    }
+    let rows = hydrateRuntimeTranscript([], page(), [], false).messages
+    actions.forGallery!(attachmentGalleryRow(rows[0]!), true)
+    api.resolveFileDeviceId.mockReturnValue('replacement')
+    api.fileDeviceResolver = () => () => 'replacement'
+    for (const session of ['account-a', 'account-b']) {
+      await act(() => renderer.update(tree(target, session)))
+      rows = hydrateRuntimeTranscript(rows, page(), [], true).messages
+      const row = rows[0]!
+      const group = actions.forGallery!(attachmentGalleryRow(row), true)!
+      expect(group.isAttachmentPreviewable!(row.attachments![1]!)).toBe(false)
+    }
+    const fresh = hydrateRuntimeTranscript([], page(), [], false).messages[0]!
+    expect(
+      actions.forGallery!(attachmentGalleryRow(fresh), true)!.isAttachmentPreviewable!(
+        fresh.attachments![1]!
+      )
+    ).toBe(true)
   })
 
   it('preserves phone-owned gallery navigation across backend changes', async () => {

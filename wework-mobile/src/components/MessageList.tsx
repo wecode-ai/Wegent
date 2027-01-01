@@ -38,7 +38,7 @@ import {
   isTextAttachment,
 } from '../../../packages/collaboration/src/issue-detail/attachmentPresentation'
 import { hasAppendedUserMessage } from '@/domain/messageListScroll'
-import { liveMessages, messageOrder } from '@/domain/transcriptRows'
+import { attachmentGalleryRow, liveMessages, messageOrder } from '@/domain/transcriptRows'
 import { buildThinkingPreview } from '@/domain/messagePresentation'
 import { rootProcessingBlocks } from '@/domain/mobileSubagents'
 import { isAttachmentFallbackMessage } from '@/domain/runtimeUserMessage'
@@ -333,7 +333,6 @@ export function MessageList({
             <GalleryViewportContext.Provider value={gallery}>
               <Message
                 key={`${dataKey}:${inputOwner}:${item.id}`}
-                row={item}
                 message={messages[index]!}
                 onLongPress={openMessageMenu}
                 pendingInputKeys={pendingInputKeys}
@@ -383,14 +382,12 @@ function MessageSeparator() {
 
 const Message = memo(
   function Message({
-    row,
     message,
     onLongPress,
     pendingInputKeys,
     onRequestUserInputSubmit,
     onRequestUserInputSkip,
   }: {
-    row: ChatMessage
     message: ChatMessage
     onLongPress: (message: ChatMessage, event: GestureResponderEvent, filename?: string) => void
     pendingInputKeys: ReadonlySet<string>
@@ -437,7 +434,7 @@ const Message = memo(
           {images.length ? (
             <MessageImageStack
               fromUser
-              row={row}
+              row={attachmentGalleryRow(message)}
               images={images}
               onLongPress={onAttachmentLongPress}
             />
@@ -478,7 +475,9 @@ const Message = memo(
               : undefined
           }
         />
-        {images.length ? <MessageImageStack row={row} images={images} /> : null}
+        {images.length ? (
+          <MessageImageStack row={attachmentGalleryRow(message)} images={images} />
+        ) : null}
         {files.length ? (
           <MessageFiles messageId={message.id} files={files} mixed={!!images.length} />
         ) : null}
@@ -502,7 +501,6 @@ const Message = memo(
     )
   },
   (previous, next) =>
-    previous.row === next.row &&
     previous.message === next.message &&
     previous.onLongPress === next.onLongPress &&
     previous.onRequestUserInputSubmit === next.onRequestUserInputSubmit &&

@@ -276,11 +276,14 @@ export function FilePreviewProvider({
     },
     [api, attachmentDeviceId, attachmentTaskId, canReadRemoteTaskAttachment, target]
   )
-  // LegendList retains its order rows while recycling cells. Pruned history must
+  // The transcript retains gallery identities while recycling cells. Pruned history must
   // not keep the original device directories alive for the rest of the task.
   const groups = useMemo(() => new WeakMap<object, typeof routeAttachment>(), [routeAttachment])
   const activeGallery = useRef<OpenLocation['gallery']>(undefined)
   const attachments = useMemo(() => {
+    // A replacement row must not restart an in-flight thumbnail read. Keep
+    // callbacks stable for a route only within this backend session.
+    const previews = new WeakMap<typeof routeAttachment, AttachmentPreviewActions>()
     // Pin an inventory version, not the bytes or a resolved path for every sibling.
     // A refreshed transcript can replace both the array and its attachment objects.
     function captureRoute() {
@@ -376,7 +379,12 @@ export function FilePreviewProvider({
         if (!existing && !grouped) return
         const read = existing ?? captureRoute()
         groups.set(row, read)
-        return create(read, row.id)
+        let preview = previews.get(read)
+        if (!preview) {
+          preview = create(read, row.id)
+          previews.set(read, preview)
+        }
+        return preview
       },
     }
   }, [
