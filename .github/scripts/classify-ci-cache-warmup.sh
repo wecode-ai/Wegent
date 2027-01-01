@@ -2,6 +2,8 @@
 
 set -euo pipefail
 
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+
 declare -A changed=(
   [docker]=false
   [executor_rust]=false
@@ -90,7 +92,7 @@ classify_path() {
       ;;
     .github/claude-code-cli/* | frontend/* | .npmrc | patches/* | package.json | \
       pnpm-workspace.yaml | \
-      frontend/package.json | wework/package.json | packages/*)
+      frontend/package.json | wework/package.json)
       changed[node]=true
       changed[wework_target]=true
       ;;
@@ -102,8 +104,15 @@ classify_path() {
     backend/uv.lock | executor_manager/uv.lock | \
       knowledge_doc_converter/uv.lock | knowledge_engine/uv.lock | \
       knowledge_runtime/uv.lock | shared/uv.lock | \
-      packages/wegent-cli/requirements.txt)
+      packages/*/requirements.txt)
       changed[python]=true
+      ;;
+    packages/*)
+      local package_path="${path#packages/}"
+      if [[ -f "$repo_root/packages/${package_path%%/*}/package.json" ]]; then
+        changed[node]=true
+        changed[wework_target]=true
+      fi
       ;;
     executor/Cargo.lock)
       changed[docker]=true

@@ -67,7 +67,6 @@ on:
       - "shared/rust/**"
       - "LICENSES/Apache-2.0.txt"
       - "shared/uv.lock"
-      - "packages/wegent-cli/requirements.txt"
       - "wework/**"
   workflow_dispatch:
     inputs:
