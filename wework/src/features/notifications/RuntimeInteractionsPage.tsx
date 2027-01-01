@@ -150,7 +150,9 @@ export function RuntimeInteractionsPage({
   const anchorId = useId()
   const edgeId = useId()
   const [discussionId, setDiscussionId] = useState<string | null>(null)
-  const [contextRowId, setContextRowId] = useState<string | null>(null)
+  const [contextOverride, setContextOverride] = useState<{ id: string; visible: boolean } | null>(
+    null
+  )
   const [page] = useState(() => createRuntimeInteractionsPageState(selectedId, twoPanes))
   const view = page.observe({
     owner,
@@ -240,7 +242,7 @@ export function RuntimeInteractionsPage({
   const openPage = useOpenSidebarPage()
   const showRow = (id: string) => {
     setSelected(id)
-    setContextRowId(null)
+    setContextOverride(null)
     setDiscussionId(null)
     setShowList(false)
   }
@@ -313,11 +315,12 @@ export function RuntimeInteractionsPage({
   )
   const showProcessing = !originId && !!pendingQuestion && !actionItem && !approval
   const expandable = privateReply || history
+  const defaultContext = history || (!expandable && !showProcessing)
   const showContext = Boolean(
     row &&
     !(actionItem && replyTarget === 'task') &&
     !previewCard &&
-    (detail || contextRowId === row.id || (!expandable && !showProcessing))
+    (detail || (contextOverride?.id === row.id ? contextOverride.visible : defaultContext))
   )
   const closePreview = useStableEvent(() => {
     if (!rowId) return
@@ -433,7 +436,7 @@ export function RuntimeInteractionsPage({
       onToggle={() =>
         overlay && originId && onComplete && !history && !showContext
           ? openDetail(row.id)
-          : setContextRowId(showContext ? null : row.id)
+          : setContextOverride({ id: row.id, visible: !showContext })
       }
     />
   )
@@ -462,7 +465,7 @@ export function RuntimeInteractionsPage({
       variant="ghost"
       size="sm"
       data-testid="interaction-show-pending"
-      onClick={() => setContextRowId(null)}
+      onClick={() => setContextOverride(null)}
       className="-ml-2 gap-1 px-2 text-text-secondary"
     >
       <ArrowLeft aria-hidden="true" />
@@ -500,7 +503,7 @@ export function RuntimeInteractionsPage({
           if (!value) return
           setRequestedPage(0)
           setHistory(value === 'history')
-          setContextRowId(null)
+          setContextOverride(null)
           setDiscussionId(null)
         }}
         render={<div className="contents" />}

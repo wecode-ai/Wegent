@@ -583,6 +583,12 @@ describe('unified human response', () => {
     expect(screen.getAllByTestId('interaction-list-item')).toHaveLength(1)
     expect(screen.getByTestId('interaction-unsent-text')).toHaveValue('stale second answer')
 
+    expect(screen.getByTestId('original-notification-entity')).toBeVisible()
+    fireEvent.click(screen.getByTestId('interaction-show-context'))
+    expect(screen.queryByTestId('original-notification-entity')).toBeNull()
+    fireEvent.click(screen.getByTestId('interaction-show-context'))
+    expect(screen.getByTestId('original-notification-entity')).toBeVisible()
+
     // The draft must still be reachable when its question falls outside the last 100 entries.
     const entry = context!.replyDrafts[0].interaction
     first.unmount()
