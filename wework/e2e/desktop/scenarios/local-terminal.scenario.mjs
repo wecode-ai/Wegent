@@ -871,7 +871,7 @@ export async function createDesktopScenario({
       WEGENT_HARNESS_PROTOCOL_DIAGNOSTICS: '1',
     },
     async prepareApp({ appEnvironment, control }) {
-      if (process.platform === 'win32') appEnvironment.USERPROFILE = homePath
+      if (process.platform === 'win32') appEnvironment.WEWORK_E2E_RUNTIME_USERPROFILE = homePath
       if (includeChat) await prepareKimiModel(control, join(homePath, '.kimi-code'))
       appEnvironment.PATH = [HARNESS_BIN_DIR, appEnvironment.PATH ?? process.env.PATH]
         .filter(Boolean)
