@@ -3,6 +3,7 @@ import {
   isOtherRuntimeTurn,
   runtimeSnapshotTurnPhase,
 } from '../../../packages/chat-core/src/conversation-queue'
+import { RuntimeTaskSnapshotIndex } from '../../../wework/src/features/workbench/runtimeTaskLifecycle/RuntimeTaskSnapshotIndex'
 import { listedTaskStatuses } from './runtimeWorkAdapter'
 import type { ReminderCategory, ReminderGoal } from './taskReminder'
 import type {
@@ -97,9 +98,44 @@ class DeviceTurns {
   listed: ListedGoals = new Map()
 }
 
+// Keep the mobile ReadonlyMap contract over the desktop's persistent index.
+class RunningSnapshot implements ReadonlyMap<string, boolean> {
+  constructor(private readonly index: RuntimeTaskSnapshotIndex<boolean>) {}
+  get size() {
+    return this.index.size
+  }
+  get(key: string) {
+    return this.index.get(key)
+  }
+  has(key: string) {
+    return this.index.has(key)
+  }
+  *keys(): MapIterator<string> {
+    yield* this.index.keys()
+    return undefined
+  }
+  *values(): MapIterator<boolean> {
+    yield* this.index.values()
+    return undefined
+  }
+  *entries(): MapIterator<[string, boolean]> {
+    yield* this.index.entries()
+    return undefined
+  }
+  [Symbol.iterator]() {
+    return this.entries()
+  }
+  forEach(
+    callback: (value: boolean, key: string, map: ReadonlyMap<string, boolean>) => void,
+    thisArg?: unknown
+  ) {
+    this.index.forEach((value, key) => callback.call(thisArg, value, key, this))
+  }
+}
+
 export class RuntimeTaskLifecycleProjection {
   private readonly turns = new Map<string, DeviceTurns>()
-  private readonly runningByTask = new Map<string, boolean>()
+  private runningByTask = new RuntimeTaskSnapshotIndex<boolean>()
   private readonly runningOverrides = new Map<string, Set<string>>()
   // Collect overrides, active turns and observed tasks during list decoding.
   private readonly trackedTasks = new Map<string, Map<string, string>>()
@@ -331,11 +367,10 @@ export class RuntimeTaskLifecycleProjection {
     if (this.statusReads.get(key)?.token === token) this.statusReads.delete(key)
   }
 
-  private runningSnapshot?: ReadonlyMap<string, boolean>
+  private runningSnapshot?: RunningSnapshot
 
   snapshot(): ReadonlyMap<string, boolean> {
-    this.runningSnapshot ??= new Map(this.runningByTask)
-    return this.runningSnapshot
+    return (this.runningSnapshot ??= new RunningSnapshot(this.runningByTask))
   }
 
   readonly subscribeRunning = (listener: RunningListener) => {
@@ -361,8 +396,8 @@ export class RuntimeTaskLifecycleProjection {
     } else if (tracked?.delete(taskId) && !tracked.size) this.trackedTasks.delete(deviceId)
     if (this.runningByTask.get(key) === running) return false
     this.runningSnapshot = undefined
-    if (running === undefined) this.runningByTask.delete(key)
-    else this.runningByTask.set(key, running)
+    this.runningByTask =
+      running === undefined ? this.runningByTask.remove(key) : this.runningByTask.set(key, running)
     const active = this.runningOverrides.get(deviceId)
     if (running) {
       if (active) active.add(key)

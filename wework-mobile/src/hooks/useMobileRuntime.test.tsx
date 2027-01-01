@@ -2936,10 +2936,13 @@ describe('creating a conversation on the only computer', () => {
           running = true
         }
         empty = source === 'unlisted'
+        const previous = state.taskRunningByKey
         await act(() => renderer.update(<Harness userId={userId} />))
         if (empty) {
           expect(state.pendingSignals.isRunning(address)).toBe(false)
           expect(state.taskRunningByKey.has(runtimeTaskKey(address))).toBe(false)
+          expect([...previous]).toEqual([[runtimeTaskKey(address), true]])
+          expect([...state.taskRunningByKey.keys()]).toEqual([])
         }
         const results: unknown[] = []
         const stop = state.pendingSignals.subscribe((_target, event, _id, reminder) => {
