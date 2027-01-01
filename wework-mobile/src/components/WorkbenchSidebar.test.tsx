@@ -13,6 +13,7 @@ vi.mock('expo-secure-store', () => ({
   },
 }))
 import { Animated, ScrollView } from 'react-native'
+import { DRAWER_DOCK_HORIZONTAL_INSET } from '@/domain/drawerLayout'
 import type { DeviceInfo } from '@/types/runtime'
 const scrollDeviceStrip = vi.hoisted(() => vi.fn())
 import React from 'react'
@@ -182,6 +183,7 @@ describe('sidebar connection retry', () => {
       const expectCenteredPicker = () => {
         const { left, width } = Object.assign({}, ...find('device-picker-sheet').style)
         expect(left).toBe(navigation.viewport.width - left - width)
+        expect(left).toBe(DRAWER_DOCK_HORIZONTAL_INSET)
       }
       expect(find('workbench-tab-apps').onLongPress).toBeUndefined()
       expect(find('workbench-tab-assistant').onLongPress).toBeUndefined()

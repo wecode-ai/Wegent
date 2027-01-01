@@ -10,6 +10,7 @@ import {
 } from 'react-native'
 import { ActivityIndicator, Text, useTheme } from 'react-native-paper'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { DRAWER_DOCK_HORIZONTAL_INSET } from '@/domain/drawerLayout'
 import { useDevicePins } from '@/hooks/useDevicePins'
 import { mobileTokens } from '@/mobileTokens'
 import { isPhoneLocalDeviceId } from '@/services/localRuntime'
@@ -184,14 +185,14 @@ export const ConversationDeviceStrip = memo(function ConversationDeviceStrip({
     [toggle]
   )
 
-  const popoverWidth = Math.min(
-    POPOVER_MAX_WIDTH,
-    Math.max(220, windowWidth - POPOVER_EDGE_INSET * 2)
-  )
   const { x = POPOVER_EDGE_INSET, y = 0 } = anchor ?? {}
+  const popoverWidth =
+    x === 'center'
+      ? windowWidth - DRAWER_DOCK_HORIZONTAL_INSET * 2
+      : Math.min(POPOVER_MAX_WIDTH, Math.max(220, windowWidth - POPOVER_EDGE_INSET * 2))
   const left =
     x === 'center'
-      ? (windowWidth - popoverWidth) / 2
+      ? DRAWER_DOCK_HORIZONTAL_INSET
       : Math.max(POPOVER_EDGE_INSET, Math.min(x, windowWidth - popoverWidth - POPOVER_EDGE_INSET))
   const bottom =
     y > 0

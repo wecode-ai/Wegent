@@ -140,5 +140,9 @@ const styles = StyleSheet.create({
     height: DRAWER_DOCK_HEIGHT,
     flexDirection: 'row',
   },
-  appDock: { marginTop: 'auto', flexDirection: 'row', paddingHorizontal: 16 },
+  appDock: {
+    marginTop: 'auto',
+    flexDirection: 'row',
+    paddingHorizontal: DRAWER_DOCK_HORIZONTAL_INSET,
+  },
 })
