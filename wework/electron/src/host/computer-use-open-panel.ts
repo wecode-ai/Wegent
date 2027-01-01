@@ -6,6 +6,15 @@ type Args = Record<string, unknown>
 
 // Only the native path sheet navigates within an Open panel. Its label echoes
 // the path, so words such as "publish" in that label are not button actions.
+function absolutePath(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.startsWith('/') &&
+    value.length <= 4096 &&
+    !/[\r\n\0\u2028\u2029]/.test(value)
+  )
+}
+
 function pathField(rows: unknown[], snapshot: string, index: number) {
   const node = (i: unknown, role: string, depth: number) => {
     if (typeof i !== 'number' || !Number.isSafeInteger(i) || i < 0) return
@@ -28,11 +37,8 @@ function pathField(rows: unknown[], snapshot: string, index: number) {
     field.enabled !== true ||
     !Array.isArray(field.actions) ||
     !field.actions.includes('AXConfirm') ||
-    typeof field.value !== 'string' ||
-    field.label !== field.value ||
-    !field.value.startsWith('/') ||
-    field.value.length > 4096 ||
-    /[\r\n\0]/.test(field.value)
+    !absolutePath(field.value) ||
+    field.label !== field.value
   )
     return
   const sheet = node(field.parent_index, 'AXSheet', 2)
@@ -109,6 +115,30 @@ export function matchesFolderShortcut(panel: OpenSheet, args: Args, scope?: stri
   )
 }
 
+const editKeys = new Set([
+  'pid',
+  'window_id',
+  'scope',
+  'session',
+  'element_token',
+  'value',
+  'ui_tree_revision',
+])
+
+export function matchesPathEdit(
+  path: OpenPanelPath,
+  args: Args,
+  scope?: string
+): args is Args & { value: string } {
+  return (
+    scope === path.scope &&
+    args.element_token === path.token &&
+    absolutePath(args.value) &&
+    (args.ui_tree_revision === undefined || args.ui_tree_revision === path.revision) &&
+    Object.keys(args).every(key => editKeys.has(key))
+  )
+}
+
 export function matchesPathReturn(path: OpenPanelPath, args: Args, scope?: string) {
   return (
     scope === path.scope &&
@@ -126,7 +156,7 @@ export async function navigateOpenPanel(
   call: (name: string, json: string, options?: { signal: AbortSignal }) => Promise<ToolResult>,
   target: DesktopWindow,
   session: unknown,
-  path: OpenPanelPath | OpenSheet,
+  path: (OpenPanelPath & { edit?: string }) | OpenSheet,
   signal: AbortSignal
 ) {
   const result = await call(
@@ -203,15 +233,8 @@ export async function navigateOpenPanel(
   }
   if (!token) throw new Error(changed)
   signal.throwIfAborted()
-  return call(
-    'press_key',
-    JSON.stringify({
-      ...target,
-      session,
-      delivery_mode: 'background',
-      key: 'return',
-      element_token: token,
-      ui_tree_revision: path.revision,
-    })
-  )
+  const field = { ...target, session, element_token: token, ui_tree_revision: path.revision }
+  if (path.edit !== undefined)
+    return call('set_value', JSON.stringify({ ...field, value: path.edit }))
+  return call('press_key', JSON.stringify({ ...field, delivery_mode: 'background', key: 'return' }))
 }

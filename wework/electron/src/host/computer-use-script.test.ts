@@ -132,14 +132,18 @@ describe('isolated desktop scripts', () => {
     const run = async (
       before: ReturnType<typeof sheet>,
       after?: ReturnType<typeof sheet>,
-      degradedAt = -1
+      degradedAt = -1,
+      final?: ReturnType<typeof sheet>
     ) => {
       const keys: unknown[] = []
       const output = await runDesktopScript(
         { script },
         async (name, args) => {
           if (name === 'get_window_state')
-            return { ...result(keys.length ? after : before), degraded: keys.length === degradedAt }
+            return {
+              ...result(keys.length === 2 ? final : keys.length ? after : before),
+              degraded: keys.length === degradedAt,
+            }
           expect(name).toBe('press_key')
           expect(args).toMatchObject({ ...target, ui_tree_revision: 9 })
           keys.push(args.key)
@@ -165,6 +169,27 @@ describe('isolated desktop scripts', () => {
     expect(await run({ ...fresh, truncated: true })).toEqual(['unverified', []])
     expect(await run(sheet(false, false, [row('image.png', false)]))).toEqual(['unverified', []])
     expect(await run(sheet(true, true, [row('cover.png', true)]))).toEqual(['unverified', []])
+    const column = (highlight = false, first = 'cover.png') => {
+      const state = sheet(false, highlight, [row(first, highlight)])
+      state.elements.splice(
+        5,
+        0,
+        { ...row('Photos', !highlight), element_index: 5 },
+        { role: 'AXList', parent_index: 3, element_index: 6 }
+      )
+      state.elements.slice(7).forEach(file => Object.assign(file, { parent_index: 6 }))
+      state.elements.forEach((item, i) => {
+        item.element_index = i
+      })
+      state.total_element_count = state.returned_element_count = state.elements.length
+      return state
+    }
+    const entered = column(true)
+    expect(await run(column(), entered, -1, ready)).toEqual(['ready', ['right', 'down']])
+    expect(await run(column(), column(true, 'changed.png'))).toEqual(['unverified', ['right']])
+    expect(await run(column(), entered, 1)).toEqual(['unverified', ['right']])
+    expect(await run(column(), entered, -1, entered)).toEqual(['unverified', ['right', 'down']])
+    expect(await run(entered)).toEqual(['unverified', []])
     const moved = sheet(true, true)
     Object.assign(moved.elements[1], { value: 'Other' })
     expect(await run(fresh, moved)).toEqual(['unverified', ['i']])

@@ -170,7 +170,7 @@ program => {
     const selectOpenPanelFile = async ({folder, name}) => {
       if (typeof folder !== 'string' || !folder || typeof name !== 'string' || !name) return 'unverified'
       const initial = lower(name[0])
-      const inspect = async () => {
+      const inspect = async entered => {
         // The native walk also counts nodes omitted from the result. Leave
         // traversal headroom for ancestor columns, still cap accepted rows below.
         const s = await getState({tree_format:'elements', max_depth:5, max_elements:4096, timeout_ms:6000})
@@ -180,7 +180,7 @@ program => {
             !Array.isArray(rows) || rows.length !== s.total_element_count ||
             rows.length !== s.returned_element_count || rows.length > 2048 ||
             rows[0]?.role !== 'AXSheet' || rows[0].automation_id !== 'open-panel') return
-        let where, ok, browser, list
+        let where, ok, browser, list, parent
         for (let i = 0; i < rows.length; i++) {
           const r = rows[i]
           if (r.element_index !== i || r.in_web_content || (i && r.role === 'AXSheet') ||
@@ -195,28 +195,44 @@ program => {
             if (browser) return
             browser = r
           } else if (browser && r.parent_index === browser.element_index && r.role === 'AXList') {
+            parent = list
             list = r
           }
         }
         if (where?.role !== 'AXPopUpButton' || where.value !== folder ||
             ok?.role !== 'AXButton' || typeof ok.enabled !== 'boolean' ||
             browser?.role !== 'AXBrowser' || !list) return
-        let first, file, unique = /^[a-z0-9]$/.test(initial)
+        // Type-select can be ignored while the folder, not its child column,
+        // owns the selection. Enter the column before moving to the next row.
+        const folderSelected = parent && rows.some(r => r.parent_index === parent.element_index &&
+          r.role === 'AXTextField' && r.value === folder && r.label === folder && r.selected === true)
+        let first, second, file, unique = /^[a-z0-9]$/.test(initial)
         for (const r of rows) {
           if (r.parent_index !== list.element_index) continue
-          first ??= r
+          if (!first) first = r
+          else second ??= r
           if (r.label === name) {
             if (file) return
             file = r
           } else {
-            if (r.selected !== false) return
+            if (r.selected !== false && !(entered && r === first && r.selected === true)) return
             if (lower(r.label).startsWith(initial)) unique = false
           }
         }
         if (file?.role !== 'AXTextField' || file.value !== name || file.enabled !== true ||
             !Array.isArray(file.actions) || !file.actions.includes('AXOpen')) return
+        const canStep = second === file && first.role === 'AXTextField' && first.enabled === true &&
+          first.value === first.label && typeof first.label === 'string' && first.label &&
+          Array.isArray(first.actions) && first.actions.includes('AXOpen')
+        if (entered) {
+          if (!canStep || first.label !== entered || first.selected !== true ||
+              file.selected !== false || !ok.enabled) return
+          return {key:'down', revision:s.ui_tree_revision}
+        }
         if (file.selected === true) return {status:ok.enabled ? 'ready' : 'reopen'}
         if (file.selected !== false || ok.enabled) return
+        if (folderSelected && (first === file || canStep))
+          return {key:'right', revision:s.ui_tree_revision, enter:canStep ? first.label : null}
         return {key:unique ? initial : first === file ? 'right' : null, revision:s.ui_tree_revision}
       }
       const before = await inspect()
@@ -224,6 +240,11 @@ program => {
       const key = before?.key
       if (!key) return 'unverified'
       await pressKey(key, null, {ui_tree_revision:before.revision})
+      if (before.enter) {
+        const step = await inspect(before.enter)
+        if (step?.key !== 'down') return 'unverified'
+        await pressKey(step.key, null, {ui_tree_revision:step.revision})
+      }
       return (await inspect())?.status ?? 'unverified'
     }
     return {

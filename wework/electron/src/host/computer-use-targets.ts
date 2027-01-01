@@ -9,6 +9,7 @@ import {
   type DesktopWindow,
 } from './computer-use-delivery.js'
 import {
+  matchesPathEdit,
   matchesPathReturn,
   matchesFolderShortcut,
   openSheet,
@@ -34,7 +35,7 @@ type Prepared = {
   args: Args
   pids: number[] | undefined
   risk?: ApprovalRisk
-  navigation?: { target: DesktopWindow; path: OpenPanelPath | OpenSheet }
+  navigation?: { target: DesktopWindow; path: (OpenPanelPath & { edit?: string }) | OpenSheet }
 }
 type Session = string | undefined
 const discovery = new Set([
@@ -216,6 +217,17 @@ export class ComputerUseTargets {
       if (sheet && matchesFolderShortcut(sheet, args, scope))
         return { args, pids: [target.pid], navigation: { target, path: sheet } }
     }
+    if (
+      name === 'set_value' &&
+      risk &&
+      controls?.path &&
+      matchesPathEdit(controls.path, args, scope)
+    )
+      return {
+        args: { ...args, ...target },
+        pids: [target.pid],
+        navigation: { target, path: { ...controls.path, edit: args.value } },
+      }
     if (
       name === 'press_key' &&
       risk &&

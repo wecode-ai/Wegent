@@ -530,7 +530,7 @@ async function startTargetWorker(
   return rpc
 }
 
-test('binds a background Return to the current native Open panel path only', async () => {
+test('binds background path edits and Return to the current native Open panel only', async () => {
   Object.defineProperty(process, 'platform', { value: 'darwin' })
   const target = { pid: 12, window_id: 29 }
   const scope = 'file-selection'
@@ -602,6 +602,31 @@ test('binds a background Return to the current native Open panel path only', asy
     expect(await rpc('press_key', args)).toMatchObject({ ok: false })
   }
   expect(prompts).toEqual(['unverified', 'unverified'])
+  path = '/tmp/publish/previous.png'
+  const edit = async () => ({ element_token: (await read()).element_token, value: '/tmp/photos' })
+  expect(await rpc('set_value', await edit())).toMatchObject({ ok: true })
+  expect(writes.at(-1)).toEqual({
+    ...target,
+    name: 'set_value',
+    value: '/tmp/photos',
+    ui_tree_revision: 48,
+    element_token: 's' + serial.toString(16).padStart(8, '0') + ':3',
+  })
+  for (const extra of [
+    { value: 'relative' },
+    { value: '/tmp/photos\n' },
+    { key: 'return' },
+    { ui_tree_revision: 1 },
+  ]) {
+    expect(await rpc('set_value', { ...(await edit()), ...extra })).toMatchObject({ ok: false })
+  }
+  expect(await rpc('set_value', await edit(), 'another')).toMatchObject({ ok: false })
+  const stale = await edit()
+  path = '/tmp/publish/changed.png'
+  expect(await rpc('set_value', stale)).toMatchObject({
+    ok: false,
+    error: expect.stringContaining('file picker changed'),
+  })
   for (const extra of [
     { modifiers: ['cmd'] },
     { x: 10, y: 20 },
@@ -645,7 +670,7 @@ test('binds a background Return to the current native Open panel path only', asy
       error: expect.stringContaining('file picker changed'),
     })
   }
-  expect(writes).toHaveLength(2)
+  expect(writes).toHaveLength(3)
 })
 
 test('refreshes only unambiguous native button clicks and stops the batch on a changed target', async () => {
