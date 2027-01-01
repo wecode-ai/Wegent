@@ -45,7 +45,11 @@ export interface RuntimeSendTransition {
 }
 
 type TaskIdentity = Pick<RuntimeTaskAddress, 'deviceId' | 'taskId'>
-type ListedGoals = Map<string, Map<string | undefined, ReminderGoal>>
+interface ListedGoalObservation {
+  observed: Set<string>
+  pending?: Map<string | undefined, ReminderGoal>
+}
+type ListedGoals = Map<string, ListedGoalObservation>
 
 export interface RuntimeTranscriptObservation extends TaskIdentity {
   key: string
@@ -85,12 +89,16 @@ export interface WorkRead {
 
 type RunningListener = (key: string, running: boolean | undefined, address: TaskIdentity) => void
 
+class DeviceTurns {
+  readonly settled = new Map<string, Set<string>>()
+  readonly active = new Map<string, ActiveTurn>()
+  // A listing can discover a running task after response.created.
+  // Its goal observations do not authorize guidance.
+  listed: ListedGoals = new Map()
+}
+
 export class RuntimeTaskLifecycleProjection {
-  private readonly snapshotSettledTurns = new Map<string, Set<string>>()
-  private readonly activeTurns = new Map<string, ActiveTurn>()
-  // A list can discover a running task after response.created. Its goals
-  // belong to that device's inventory and do not authorize guidance.
-  private readonly listedGoals = new Map<string, ListedGoals>()
+  private readonly turns = new Map<string, DeviceTurns>()
   private readonly runningByTask = new Map<string, boolean>()
   private readonly runningOverrides = new Map<string, Set<string>>()
   // Collect overrides, active turns and observed tasks during list decoding.
@@ -133,7 +141,7 @@ export class RuntimeTaskLifecycleProjection {
     // Collect matches during decoding, before the response can be published.
     // An older transcript or status may also settle after decoding.
     const tracked = this.trackedTasks.get(deviceId)
-    const goals = this.listedGoals.get(deviceId)
+    const goals = this.turns.get(deviceId)?.listed
     const candidates = new Set<string>()
     const observers: ListedObserver[] = []
     for (const listen of this.listedListeners) {
@@ -148,7 +156,7 @@ export class RuntimeTaskLifecycleProjection {
       candidates,
       observers,
       onListed:
-        tracked || goals || observers.length
+        tracked || goals?.size || observers.length
           ? taskId => {
               if (tracked?.has(taskId) || goals?.has(taskId)) candidates.add(taskId)
               else if (observers.length) {
@@ -179,21 +187,35 @@ export class RuntimeTaskLifecycleProjection {
     const running = listedTaskStatuses(work)
     if (running) this.workStatuses.set(work, { version: read.version, running })
     this.finishWorkRead(read)
-    const previous = this.listedGoals.get(read.deviceId)
-    if (!previous || !running) return
+    const turns = this.turns.get(read.deviceId)
+    if (!turns?.listed.size || !running) return
     // Only carry matches collected during decoding. A missing terminal
     // must not retain goals after the task disappears from the inventory.
     const next: ListedGoals = new Map()
     for (const id of read.candidates) {
-      const goals = previous.get(id)
+      const goals = turns.listed.get(id)
       if (goals && running.has(id)) next.set(id, goals)
     }
-    if (next.size) this.listedGoals.set(read.deviceId, next)
-    else this.listedGoals.delete(read.deviceId)
+    turns.listed = next
   }
 
-  revokeListedGoals(deviceId: string) {
-    this.listedGoals.delete(deviceId)
+  private deviceTurns(deviceId: string) {
+    let turns = this.turns.get(deviceId)
+    if (!turns) {
+      turns = new DeviceTurns()
+      this.turns.set(deviceId, turns)
+    }
+    return turns
+  }
+
+  revokeTurns(deviceId: string) {
+    this.turns.delete(deviceId)
+  }
+
+  resetRemoteTurns(phoneId?: string | null) {
+    const phone = phoneId && this.turns.get(phoneId)
+    this.turns.clear()
+    if (phoneId && phone) this.turns.set(phoneId, phone)
   }
 
   // A disk snapshot has no read version. Keep only its open running task
@@ -240,7 +262,7 @@ export class RuntimeTaskLifecycleProjection {
         if (confirmed.running) this.setRunning(address, key, true)
         return false
       }
-      this.settleFromSnapshot(address, key)
+      this.settleFromSnapshot(address)
       this.revisionByTask.set(key, read.version)
       this.setRunning(address, key, undefined)
       return task
@@ -284,7 +306,7 @@ export class RuntimeTaskLifecycleProjection {
       this.invalidateOlderTranscript(key, version)
       this.noteWorkChange(address, previous === running ? { key, version, running } : undefined)
       if (previous === running) return false
-      if (!running) this.settleFromSnapshot(address, key)
+      if (!running) this.settleFromSnapshot(address)
       this.revisionByTask.set(key, version)
       return this.setRunning(address, key, running)
     }
@@ -318,7 +340,7 @@ export class RuntimeTaskLifecycleProjection {
   private setRunning(address: TaskIdentity, key: string, running: boolean | undefined) {
     const { deviceId, taskId } = address
     const tracked = this.trackedTasks.get(deviceId)
-    if (running !== undefined || this.activeTurns.has(key)) {
+    if (running !== undefined || this.activeTurn(address) != null) {
       if (tracked) tracked.add(taskId)
       else this.trackedTasks.set(deviceId, new Set([taskId]))
     } else if (tracked?.delete(taskId) && !tracked.size) this.trackedTasks.delete(deviceId)
@@ -409,10 +431,10 @@ export class RuntimeTaskLifecycleProjection {
     return () => this.revisionByTask.get(key) === revision && this.executorStarted(address)
   }
 
-  canGuideTurn(key: string, running: boolean, task?: RuntimeTaskSummary): boolean {
+  canGuideTurn(address: TaskIdentity, running: boolean, task?: RuntimeTaskSummary): boolean {
     const execution = task?.executionState
     const active =
-      this.activeTurns.has(key) ||
+      this.activeTurn(address) != null ||
       (execution != null && runtimeSnapshotTurnPhase(execution) !== 'idle')
     return (
       running &&
@@ -425,92 +447,90 @@ export class RuntimeTaskLifecycleProjection {
     )
   }
 
-  activeTurn(key: string): Readonly<ActiveTurn> | undefined {
-    return this.activeTurns.get(key)
+  activeTurn({ deviceId, taskId }: TaskIdentity): Readonly<ActiveTurn> | undefined {
+    return this.turns.get(deviceId)?.active.get(taskId)
   }
 
-  turnGoal(address: TaskIdentity, key: string, subtaskId?: string) {
-    const active = this.activeTurns.get(key)
+  turnGoal({ deviceId, taskId }: TaskIdentity, subtaskId?: string) {
+    const turns = this.turns.get(deviceId)
+    const active = turns?.active.get(taskId)
     if (active) return active.goal
-    const goals = this.listedGoals.get(address.deviceId)?.get(address.taskId)
+    const goals = turns?.listed.get(taskId)?.pending
     if (!goals) return
     if (!subtaskId && goals.size === 1) return goals.values().next().value
     return goals.get(subtaskId) ?? goals.get(undefined)
   }
 
-  observeTurnGoal(address: TaskIdentity, key: string, goal: ReminderGoal, subtaskId?: string) {
-    const turn = this.activeTurns.get(key)
+  observeTurnGoal(address: TaskIdentity, goal: ReminderGoal, subtaskId?: string) {
+    const { deviceId, taskId } = address
+    const turns = this.deviceTurns(deviceId)
+    const turn = turns.active.get(taskId)
     if (turn) {
-      this.activeTurns.set(key, { ...turn, goal })
+      turns.active.set(taskId, { ...turn, goal })
       return
     }
-    const { deviceId, taskId } = address
-    let tasks = this.listedGoals.get(deviceId)
-    if (!tasks) {
-      tasks = new Map()
-      this.listedGoals.set(deviceId, tasks)
-    }
-    let goals = tasks.get(taskId)
+    let goals = turns.listed.get(taskId)
     if (!goals) {
-      goals = new Map()
-      tasks.set(taskId, goals)
+      goals = { observed: new Set() }
+      turns.listed.set(taskId, goals)
       this.noteWorkChange(address)
     }
-    goals.set(subtaskId, goal)
-  }
-
-  private takeListedGoals({ deviceId, taskId }: TaskIdentity) {
-    const tasks = this.listedGoals.get(deviceId)
-    const goals = tasks?.get(taskId)
-    if (tasks?.delete(taskId) && !tasks.size) this.listedGoals.delete(deviceId)
-    return goals
+    if (subtaskId) goals.observed.add(subtaskId)
+    goals.pending ??= new Map()
+    goals.pending.set(subtaskId, goal)
   }
 
   activeSubtaskId(address: RuntimeTaskAddress) {
-    return this.activeTurn(runtimeTaskKey(address))?.id
+    return this.activeTurn(address)?.id
   }
 
-  private settleFromSnapshot(address: TaskIdentity, key: string) {
-    const id = this.activeTurns.get(key)?.id
-    if (id) this.rememberSettledTurn(key, id)
-    const goals = this.takeListedGoals(address)
-    if (goals)
-      for (const subtaskId of goals.keys()) {
-        if (subtaskId) this.rememberSettledTurn(key, subtaskId)
-      }
-    this.activeTurns.delete(key)
+  private settleFromSnapshot(address: TaskIdentity) {
+    const { deviceId, taskId } = address
+    const turns = this.turns.get(deviceId)
+    if (!turns) return
+    const id = turns.active.get(taskId)?.id
+    if (id) this.rememberSettledTurn(address, id)
+    // Keep late-event guards with the inventory that observed the IDs.
+    // Retiring the pending group settles all its requests in one step.
+    const goals = turns.listed.get(taskId)
+    if (goals?.observed.size) goals.pending = undefined
+    else turns.listed.delete(taskId)
+    turns.active.delete(taskId)
   }
 
-  private rememberSettledTurn(key: string, id: string) {
-    const settled = this.snapshotSettledTurns.get(key)
-    if (settled) settled.add(id)
-    else this.snapshotSettledTurns.set(key, new Set([id]))
+  private rememberSettledTurn({ deviceId, taskId }: TaskIdentity, id: string) {
+    const { settled } = this.deviceTurns(deviceId)
+    const known = settled.get(taskId)
+    if (known) known.add(id)
+    else settled.set(taskId, new Set([id]))
   }
 
   isOtherTurn(address: RuntimeTaskAddress, turnId?: string): boolean {
-    const key = runtimeTaskKey(address)
-    const active = this.activeTurn(key)?.id
+    const turns = this.turns.get(address.deviceId)
+    const active = turns?.active.get(address.taskId)?.id
     if (active || !turnId) return isOtherRuntimeTurn(active, turnId)
     // An idle snapshot can release the next prompt before the previous
     // completion arrives. Still accept that completion for a closed idle queue.
-    return (
-      this.snapshotSettledTurns.get(key)?.has(turnId) === true &&
-      this.isRunning(key, undefined, address)
-    )
+    const goals = turns?.listed.get(address.taskId)
+    const settled =
+      turns?.settled.get(address.taskId)?.has(turnId) ||
+      (goals?.observed.has(turnId) && !goals.pending?.has(turnId))
+    return Boolean(settled) && this.isRunning(runtimeTaskKey(address), undefined, address)
   }
 
   executorStarted(address: RuntimeTaskAddress, turn: ActiveTurn | null = {}): boolean {
     const key = runtimeTaskKey(address)
     if (turn) {
-      const previous = this.activeTurns.get(key)
+      const turns = this.deviceTurns(address.deviceId)
+      const previous = turns.active.get(address.taskId)
       const id = turn.id ?? previous?.id
       const same = previous?.id === id ? previous : undefined
       const persistent = turn.persistent ?? same?.persistent
       const reminderCategory = turn.reminderCategory ?? same?.reminderCategory
       if (!same || same.persistent !== persistent || same.reminderCategory !== reminderCategory) {
-        const listed = this.takeListedGoals(address)
-        const goal = same?.goal ?? listed?.get(id)
-        this.activeTurns.set(key, { id, persistent, reminderCategory, goal })
+        const goal = same?.goal ?? turns.listed.get(address.taskId)?.pending?.get(id)
+        turns.listed.delete(address.taskId)
+        turns.active.set(address.taskId, { id, persistent, reminderCategory, goal })
       }
     }
     this.advanceRevision(key)
@@ -519,8 +539,9 @@ export class RuntimeTaskLifecycleProjection {
 
   executorStopped(address: RuntimeTaskAddress): boolean {
     const key = runtimeTaskKey(address)
-    this.takeListedGoals(address)
-    this.activeTurns.delete(key)
+    const turns = this.turns.get(address.deviceId)
+    turns?.listed.delete(address.taskId)
+    turns?.active.delete(address.taskId)
     this.advanceRevision(key)
     return this.setRunning(address, key, false)
   }
@@ -533,7 +554,7 @@ export class RuntimeTaskLifecycleProjection {
     const task = work && this.workStatuses.get(work)?.running.get(address.taskId)
     const execution = task?.executionState
     if (task?.running === false && execution?.phase === 'idle' && execution.latestTurnId)
-      this.rememberSettledTurn(key, execution.latestTurnId)
+      this.rememberSettledTurn(address, execution.latestTurnId)
     const transition = {
       key,
       address,
@@ -563,17 +584,20 @@ export class RuntimeTaskLifecycleProjection {
     const currentRevision = this.revisionByTask.get(transition.key) ?? 0
     const canRollback = currentRevision === transition.revision
     const currentRunning = this.runningByTask.get(transition.key)
-    const turn = this.activeTurns.get(transition.key)
-    if (turn) {
-      this.activeTurns.delete(transition.key)
-      this.activeTurns.set(nextKey, turn)
+    const previous = this.turns.get(transition.address.deviceId)
+    const previousId = transition.address.taskId
+    const turn = previous?.active.get(previousId)
+    if (previous && turn) {
+      previous.active.delete(previousId)
+      this.deviceTurns(address.deviceId).active.set(address.taskId, turn)
     }
-    const settled = this.snapshotSettledTurns.get(transition.key)
-    if (settled) {
-      this.snapshotSettledTurns.delete(transition.key)
-      const known = this.snapshotSettledTurns.get(nextKey)
+    const settled = previous?.settled.get(previousId)
+    if (previous && settled) {
+      previous.settled.delete(previousId)
+      const next = this.deviceTurns(address.deviceId).settled
+      const known = next.get(address.taskId)
       if (known) for (const id of settled) known.add(id)
-      else this.snapshotSettledTurns.set(nextKey, settled)
+      else next.set(address.taskId, settled)
     }
     this.setRunning(transition.address, transition.key, undefined)
     this.finishSend(transition)
@@ -615,7 +639,7 @@ export class RuntimeTaskLifecycleProjection {
     if (this.transcriptRequestByTask.get(observation.key) !== observation.requestId) return false
 
     this.noteWorkChange(observation)
-    if (!running) this.settleFromSnapshot(observation, observation.key)
+    if (!running) this.settleFromSnapshot(observation)
     this.revisionByTask.set(observation.key, observation.requestId)
     return this.setRunning(observation, observation.key, running)
   }
@@ -686,11 +710,11 @@ export class RuntimeTaskLifecycleProjection {
     if (!running) {
       if (
         override === undefined &&
-        !this.activeTurns.has(key) &&
-        !this.listedGoals.get(address.deviceId)?.has(address.taskId)
+        !this.activeTurn(address) &&
+        !this.turns.get(address.deviceId)?.listed.get(address.taskId)?.pending
       )
         return false
-      this.settleFromSnapshot(address, key)
+      this.settleFromSnapshot(address)
     }
     return this.setRunning(address, key, undefined)
   }

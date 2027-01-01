@@ -102,8 +102,8 @@ export function useRuntimeLifecycleEvents({
         return
     }
     return liveTaskReminder(target, event, task, {
-      reminderCategory: lifecycle.activeTurn(key)?.reminderCategory,
-      goal: terminal ? lifecycle.turnGoal(address, key, subtaskId) : undefined,
+      reminderCategory: lifecycle.activeTurn(address)?.reminderCategory,
+      goal: terminal ? lifecycle.turnGoal(address, subtaskId) : undefined,
     })
   }
 
@@ -146,11 +146,8 @@ export function useRuntimeLifecycleEvents({
                 event.name !== 'runtime.supervisor.updated' &&
                 !lifecycle.isOtherTurn(address, turnId)
               ) {
-                const goal = reminderGoal(
-                  event,
-                  lifecycle.turnGoal(address, key, turnId)?.updatedAt
-                )
-                if (goal) lifecycle.observeTurnGoal(address, key, goal, turnId)
+                const goal = reminderGoal(event, lifecycle.turnGoal(address, turnId)?.updatedAt)
+                if (goal) lifecycle.observeTurnGoal(address, goal, turnId)
               }
             } else {
               const cancel = listed?.status === 'archived' || hasQueued?.(target)
@@ -219,8 +216,7 @@ export function useRuntimeLifecycleEvents({
           setCurrentAddress(next)
         }
         if (running) {
-          const key = runtimeTaskKey(address)
-          const previous = lifecycle.activeTurn(key)
+          const previous = lifecycle.activeTurn(address)
           let turn = null
           if (event.name === 'response.created' || event.name === 'response.in_progress') {
             // Codex embeds the admitted task in data.task, before the work list catches up.
@@ -237,7 +233,7 @@ export function useRuntimeLifecycleEvents({
             clearMobileTaskOutcome(address)
             publishTaskLifecycle()
           } else if (
-            previous !== lifecycle.activeTurn(key) &&
+            previous !== lifecycle.activeTurn(address) &&
             sameRuntimeAddress(current, address)
           ) {
             refreshCurrentTurn()

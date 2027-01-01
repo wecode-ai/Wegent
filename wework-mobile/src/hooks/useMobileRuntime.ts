@@ -745,6 +745,8 @@ export function useMobileRuntime(
       local?.ownsDevice(selectionDeviceId(current) ?? undefined) ? current : null
     )
     clearRemoteFailures()
+    const phoneId = local?.status.deviceId
+    lifecycle.resetRemoteTurns(phoneId && local?.ownsDevice(phoneId) ? phoneId : undefined)
     for (const [deviceId, revision] of workRequestRevisionRef.current) {
       if (!local?.ownsDevice(deviceId)) {
         verifiedSnapshots.current.delete(deviceId)
@@ -754,7 +756,7 @@ export function useMobileRuntime(
     applyModels([])
     // Revoke the old account's remote view before paint, retaining phone-owned work.
     applyDevices([], true)
-  }, [backendIdentity, applyModels, applyDevices, clearRemoteFailures, local])
+  }, [backendIdentity, applyModels, applyDevices, clearRemoteFailures, lifecycle, local])
 
   const onInitialCloudDevices = useCallback(
     (deviceId: string | null) => {
@@ -820,7 +822,7 @@ export function useMobileRuntime(
   useLayoutEffect(
     () =>
       cache.subscribeRevocations(ids => {
-        for (const id of ids) lifecycle.revokeListedGoals(id)
+        for (const id of ids) lifecycle.revokeTurns(id)
         revoke(ids)
       }),
     [cache, lifecycle, revoke]

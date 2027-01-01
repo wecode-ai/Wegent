@@ -192,7 +192,6 @@ export class FollowUpQueue {
   private task?: RuntimeTaskSummary
   private inFlight = false
   private suspended = false
-  private readonly key: string
   private grant?: string
   get grantKey() {
     return (this.grant ??= runtimeTranscriptKey(this.address))
@@ -202,7 +201,6 @@ export class FollowUpQueue {
     private readonly registry: FollowUpRegistry,
     private readonly address: RuntimeTaskAddress
   ) {
-    this.key = runtimeTaskKey(address)
     this.pending.subscribe(() => {
       if (this.batching) return
       this.publish()
@@ -382,7 +380,7 @@ export class FollowUpQueue {
     if (this.suspended) throw new Error('请先重新加载会话')
     if (this.inFlight) throw new Error('正在发送，请稍后重试')
     const delivery =
-      mode === 'guide' && !this.host.lifecycle.canGuideTurn(this.key, this.busy, this.task)
+      mode === 'guide' && !this.host.lifecycle.canGuideTurn(this.address, this.busy, this.task)
         ? 'queue'
         : mode
     this.inFlight = true

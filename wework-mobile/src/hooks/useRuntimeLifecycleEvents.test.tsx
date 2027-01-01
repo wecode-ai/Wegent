@@ -470,7 +470,7 @@ describe('task notifications through live runtime events', () => {
         emit(remote, name, { goal: { status: 'complete', updatedAt: 2000 } })
         emit(remote, 'runtime.goal.updated', { goal: { status: 'active', updatedAt: 1000 } }, 'old')
         list(true)
-        expect(lifecycle.activeTurn(runtimeTaskKey(remote))).toBeUndefined()
+        expect(lifecycle.activeTurn(remote)).toBeUndefined()
         emit(remote, 'response.completed')
       })
     }
@@ -494,6 +494,16 @@ describe('task notifications through live runtime events', () => {
       emit(remote, 'response.completed', {}, 'next')
     })
     expect(native.schedule).toHaveBeenCalledTimes(2)
+    await act(async () => {
+      list(true)
+      emit(remote, 'runtime.goal.cleared', {}, 'reused')
+      list(false)
+      list()
+      list(true)
+      emit(remote, 'runtime.goal.cleared', {}, 'reused')
+      emit(remote, 'response.completed', {}, 'reused')
+    })
+    expect(native.schedule).toHaveBeenCalledTimes(3)
   })
 
   it('holds results for the matching review and goal, then releases only once', async () => {

@@ -42,8 +42,14 @@ describe('creating a conversation on the only computer', () => {
     device_id: 'cloud',
     execution_target_id: null,
   }
-  function Harness({ session = config }: { session?: RuntimeSessionConfig }) {
-    state = useMobileRuntime(session, 7, undefined, 'guide')
+  function Harness({
+    session = config,
+    userId = 7,
+  }: {
+    session?: RuntimeSessionConfig
+    userId?: number
+  }) {
+    state = useMobileRuntime(session, userId, undefined, 'guide')
     return null
   }
 
@@ -2894,6 +2900,51 @@ describe('creating a conversation on the only computer', () => {
       }
       expect(stopped).toHaveBeenCalledWith(item.address, 'cancelled')
       unsubscribe()
+    }
+  )
+
+  it.each(['listed', 'settled', 'started'])(
+    'isolates %s goals across backend accounts',
+    async source => {
+      let running = true
+      mocks.listWork.mockImplementation(
+        async (id: string, name: string, onListed?: (id: string) => void) => {
+          const work = workFor(id)
+          Object.assign(work.chats[0]!.tasks[0]!, { running, goalStatus: 'active' })
+          return adaptRuntimeWorkListResponse(work, id, name, onListed)
+        }
+      )
+      await mount()
+      const { address } = state.conversations[0]!
+      const emit = (name: string) =>
+        mocks.lifecycleSubscribe.mock.lastCall![0](address, {
+          name,
+          payload: { ...address, subtaskId: 'shared', data: {} },
+        })
+      for (const userId of [8, 7]) {
+        await act(() => {
+          if (source === 'started') emit('response.created')
+          emit('runtime.goal.cleared')
+        })
+        if (source === 'settled') {
+          running = false
+          await act(async () => {
+            await state.refreshWork(address.deviceId)
+          })
+          running = true
+        }
+        await act(() => renderer.update(<Harness userId={userId} />))
+        const results: unknown[] = []
+        const stop = state.pendingSignals.subscribe((_target, event, _id, reminder) => {
+          if (event === 'terminal') results.push(reminder)
+        })
+        await act(() => emit('response.completed'))
+        stop()
+        expect(results).toMatchObject([{ kind: 'completed', deferred: { goal: true } }])
+        await act(async () => {
+          await state.refreshWork(address.deviceId)
+        })
+      }
     }
   )
 

@@ -10,7 +10,7 @@ import {
   type MobileFollowUp,
 } from '../domain/followUpQueue'
 export type { MobileFollowUp } from '../domain/followUpQueue'
-import { runtimeTaskKey, runtimeTranscriptKey } from '@/domain/runtimeTaskLifecycle'
+import { runtimeTranscriptKey } from '@/domain/runtimeTaskLifecycle'
 import type {
   ChatMessage,
   ModelSelectionConfig,
@@ -63,11 +63,10 @@ export function useMobileFollowUp(options: Options) {
   local.backendIdentity = options.backendIdentity
   const remote = useRegistry(api, options.backendIdentity)
   const registry = address && options.ownsLocal(address.deviceId) ? local : remote
-  const key = address && runtimeTaskKey(address)
   const scope = address && runtimeTranscriptKey(address)
   const queue = useMemo(
     () =>
-      address && key
+      address
         ? (registry.get(address) ??
           new FollowUpQueue(
             { api, lifecycle, publish, captureReceipt, confirmIdle },
@@ -107,9 +106,9 @@ export function useMobileFollowUp(options: Options) {
     () => (target: RuntimeTaskAddress) => local.hasQueued(target) || remote.hasQueued(target),
     [local, remote]
   )
-  if (!address || !key || !queue) return { onIdle, revoke, hasQueued }
+  if (!address || !queue) return { onIdle, revoke, hasQueued }
   const canGuide = (task?.runtime ?? address.runtime) === 'codex'
-  const turn = lifecycle.activeTurn(key)
+  const turn = lifecycle.activeTurn(address)
   const phase = task?.executionState?.phase
   // The composer selection may already describe the next turn.
   const persistent =
@@ -117,7 +116,7 @@ export function useMobileFollowUp(options: Options) {
     running &&
     (turn ||
       ((phase === 'starting' || phase === 'running') &&
-        lifecycle.canGuideTurn(key, running, task))) &&
+        lifecycle.canGuideTurn(address, running, task))) &&
     (turn?.persistent ?? task?.modelSelection?.options?.reasoning === 'persistent')
   const checkCurrent = () => {
     if (
