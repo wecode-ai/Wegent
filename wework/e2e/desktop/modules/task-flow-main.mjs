@@ -317,6 +317,7 @@ import {
   resultDir,
   rm,
   runChecked,
+  openTaskReasoning,
   selectE2EModel,
   sendPromptUntilScenarioRequest,
   shouldConfigureToolDetailsMcp,
@@ -573,25 +574,6 @@ async function waitForProjectComposerPlugin(control) {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
   return itemTestId
-}
-
-async function openTaskReasoning(control, trigger = '[data-testid="model-selector-button"]') {
-  await control.command('clickWhenEnabled', trigger, {
-    stableMs: 100,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-    visible: true,
-  })
-  const menu = JSON.parse(await control.command('snapshot', 'body'))
-  if (menu.testIds.includes('workbench-harness-selector')) {
-    await control.command(
-      'clickWhenEnabled',
-      '[data-testid="workbench-agent-models"] [role="radio"][aria-checked="true"]',
-      {
-        visible: true,
-        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-      }
-    )
-  }
 }
 
 async function selectRememberedTaskModel(control) {
