@@ -87,7 +87,7 @@ function classify(row: Args): Control {
 export function indexControls(snapshot: string, rows: unknown) {
   if (!Array.isArray(rows) || !rows.length || rows.length > maxRows) return
   const tags = new Uint8Array(maxRows)
-  let pathIndex: number | undefined
+  let pathIndices: Set<number> | undefined
   for (const row of rows) {
     if (!objectArgs(row) || row.element_token == null) continue
     const i = row.element_index
@@ -95,9 +95,12 @@ export function indexControls(snapshot: string, rows: unknown) {
     if (i >= maxRows) continue
     if (tags[i] || row.element_token !== snapshot + ':' + i) return
     tags[i] = controls.indexOf(classify(row)) + 1
-    if (row.automation_id === 'PathTextField') pathIndex = pathIndex === undefined ? i : -1
+    if (row.automation_id === 'PathTextField' && !row.in_web_content) {
+      pathIndices ??= new Set()
+      pathIndices.add(i)
+    }
   }
-  return { tags, pathIndex }
+  return { tags, pathIndices }
 }
 
 function keyRisk(args: Args, control: Control): ComputerUseRisk | undefined {

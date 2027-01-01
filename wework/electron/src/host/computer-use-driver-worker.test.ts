@@ -594,12 +594,14 @@ test('binds background path edits and Return to the current native Open panel on
     path = '/tmp/' + name + '/example.png'
     const args = await read()
     expect(await rpc('press_key', args)).toMatchObject({ ok: true })
-    expect(mocks.pathField).toHaveBeenLastCalledWith(
-      target,
-      createHash('sha256').update(path).digest('hex'),
-      undefined,
-      expect.any(AbortSignal)
-    )
+    expect(writes.at(-1)).toEqual({
+      ...target,
+      name: 'press_key',
+      key: 'return',
+      delivery_mode: 'background',
+      element_token: 's' + serial.toString(16).padStart(8, '0') + ':3',
+      ui_tree_revision: 48,
+    })
     expect(await rpc('press_key', args)).toMatchObject({ ok: false })
   }
   expect(prompts).toEqual(['unverified', 'unverified'])
@@ -618,6 +620,19 @@ test('binds background path edits and Return to the current native Open panel on
     ok: false,
     error: expect.stringContaining('Path field changed'),
   })
+  const ordinary = await edit()
+  for (const fields of [{ value: 'relative' }, { ui_tree_revision: 1 }]) {
+    expect(await rpc('set_value', { ...ordinary, ...fields })).toMatchObject({ ok: false })
+  }
+  for (const steps of [
+    [{ set_value: ordinary }],
+    [{ set_value: ordinary }, { set_value: ordinary }],
+  ]) {
+    expect(await rpc('run_steps', { steps })).toMatchObject({ ok: false })
+  }
+  expect(
+    await rpc('type_text', { element_token: ordinary.element_token, text: '/tmp/photos' })
+  ).toMatchObject({ ok: false })
   path = '/tmp/publish/previous.png'
   for (const extra of [
     { value: 'relative' },
@@ -677,8 +692,8 @@ test('binds background path edits and Return to the current native Open panel on
       error: expect.stringContaining('file picker changed'),
     })
   }
-  expect(writes).toHaveLength(0)
-  expect(mocks.pathField).toHaveBeenCalledTimes(4)
+  expect(writes).toHaveLength(2)
+  expect(mocks.pathField).toHaveBeenCalledTimes(2)
 })
 
 test('refreshes only unambiguous native button clicks and stops the batch on a changed target', async () => {

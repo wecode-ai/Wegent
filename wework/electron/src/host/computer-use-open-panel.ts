@@ -234,10 +234,21 @@ export async function navigateOpenPanel(
   }
   if (!token) throw new Error(changed)
   signal.throwIfAborted()
+  // AXConfirm can acknowledge the path without navigating the Open panel.
+  // Keep Return a separate, revision-pinned background action on this field.
+  if (path.edit === undefined)
+    return call(
+      'press_key',
+      JSON.stringify({
+        ...target,
+        session,
+        element_token: token,
+        ui_tree_revision: path.revision,
+        delivery_mode: 'background',
+        key: 'return',
+      })
+    )
   await changePathField(target, path.digest, path.edit, signal)
-  const text =
-    path.edit !== undefined
-      ? 'Path written and verified via AXValue. Read the path sheet again before confirming.'
-      : 'AXConfirm dispatched to the path field. Check the resulting folder before selecting a file.'
+  const text = 'Path written and verified via AXValue. Read the path sheet again before confirming.'
   return { text, isError: false, images: [], degraded: false, rawJson: JSON.stringify({ text }) }
 }

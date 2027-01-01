@@ -10,7 +10,7 @@ struct Request: Decodable {
     let pid: pid_t
     let window_id: CGWindowID
     let digest: String
-    let edit: String?
+    let edit: String
 }
 
 func stop(_ reason: String) -> Never {
@@ -59,20 +59,16 @@ func navigate(_ request: Request) {
           SHA256.hash(data: Data(old.utf8)).map({ String(format: "%02x", $0) }).joined() == request.digest
     else { stop("Path field changed") }
 
-    if let value = request.edit {
-        var writable = DarwinBoolean(false)
-        guard value.hasPrefix("/"), value.utf16.count <= 4096,
-              !value.contains(where: { $0.isNewline || $0 == "\0" }),
-              AXUIElementIsAttributeSettable(field, kAXValueAttribute as CFString, &writable) == .success,
-              writable.boolValue else { stop("Path field not writable") }
-        guard AXUIElementSetAttributeValue(field, "AXValue" as CFString, value as CFString) == .success,
-              (read(field, "AXValue") as? String)?.utf8.elementsEqual(value.utf8) == true
-        else { stop("Path write could not be verified") }
-    } else {
-        guard AXUIElementPerformAction(field, "AXConfirm" as CFString) == .success else {
-            stop("Path confirmation failed")
-        }
-    }
+    let value = request.edit
+    var writable = DarwinBoolean(false)
+    guard value.hasPrefix("/"), value.utf16.count <= 4096,
+          !value.contains(where: { $0.isNewline || $0 == "\0" }),
+          AXUIElementIsAttributeSettable(field, kAXValueAttribute as CFString, &writable) == .success,
+          writable.boolValue else { stop("Path field not writable") }
+    guard AXUIElementSetAttributeValue(field, "AXValue" as CFString, value as CFString) == .success,
+          (read(field, "AXValue") as? String)?.utf8.elementsEqual(value.utf8) == true
+    else { stop("Path write could not be verified") }
+
 }
 
 guard let request = try? JSONDecoder().decode(Request.self, from: FileHandle.standardInput.readDataToEndOfFile()) else {

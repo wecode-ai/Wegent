@@ -9,8 +9,8 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 if (process.platform === 'darwin') {
   const arch = process.env.WEWORK_RELEASE_ARCH?.trim() || process.arch
   if (arch !== 'arm64' && arch !== 'x64') throw new Error('Unsupported macOS architecture')
-  const bin = resolve(root, 'resources/bin')
-  await mkdir(bin, { recursive: true })
+  const resources = resolve(root, 'resources')
+  await mkdir(resources, { recursive: true })
   execFileSync('xcrun', [
     'swiftc',
     '-O',
@@ -18,7 +18,7 @@ if (process.platform === 'darwin') {
     (arch === 'x64' ? 'x86_64' : 'arm64') + '-apple-macosx12.0',
     resolve(root, 'src/host/open-panel.swift'),
     '-o',
-    resolve(bin, 'wework-open-panel'),
+    resolve(resources, 'wework-open-panel'),
   ])
 }
 // Sandboxed preloads cannot require adjacent modules. Bundle only the client and its pure helpers.

@@ -142,6 +142,19 @@ export class ComputerUseTargets {
   private readonly sessions = new Map<Session, Snapshots>()
   // Each native snapshot owns a distinct window object. Only a token resolved
   // through that session's index can retrieve its control categories.
+  // Keep the field identity until its snapshot expires, even after a failed write
+  // invalidates the proof that it is safe to edit.
+  private readonly pathFields = new WeakMap<DesktopWindow, Set<number>>()
+
+  private rejectPathInput(window: DesktopWindow, name: string, args: Args) {
+    if (
+      (name === 'set_value' || name === 'type_text') &&
+      typeof args.element_token === 'string' &&
+      this.pathFields.get(window)?.has(Number(args.element_token.slice(10)))
+    )
+      throw new Error('Read the file picker again and set an absolute path in a standalone call')
+  }
+
   private controls = new WeakMap<
     DesktopWindow,
     { tags: Uint8Array; path?: OpenPanelPath; sheet?: OpenSheet }
@@ -229,6 +242,7 @@ export class ComputerUseTargets {
         pids: [target.pid],
         navigation: { target, path: controls.path },
       }
+    this.rejectPathInput(target, name, args)
     return {
       args: needsBinding(args) ? { ...args, ...target } : args,
       pids: [target.pid],
@@ -272,6 +286,7 @@ export class ComputerUseTargets {
     for (const [tool, step, total] of batchSteps(args)) {
       window = this.resolve(step, session, window)
       pids.add(window.pid)
+      this.rejectPathInput(window, tool, step)
       const next = actionRisk(tool, step, changed ? undefined : this.controls.get(window)?.tags)
       if (next)
         risks.push({
@@ -331,9 +346,11 @@ export class ComputerUseTargets {
           ? scope
           : undefined
       const sheet = nativeScope ? openSheet(state, nativeScope) : undefined
+      const indices = controls.pathIndices
+      if (process.platform === 'darwin' && indices) this.pathFields.set(window, indices)
       const path =
-        nativeScope && controls.pathIndex != null && controls.pathIndex >= 0
-          ? openPanelPath(state, controls.pathIndex, nativeScope)
+        nativeScope && indices?.size === 1
+          ? openPanelPath(state, indices.values().next().value!, nativeScope)
           : undefined
       this.controls.set(window, { tags: controls.tags, path, sheet })
     }
