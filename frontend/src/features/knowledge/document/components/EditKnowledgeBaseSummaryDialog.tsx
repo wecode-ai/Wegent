@@ -5,13 +5,8 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import {
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import type { KnowledgeBase } from '@/types/knowledge'
@@ -83,10 +78,7 @@ export function EditKnowledgeBaseSummaryDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl">
-        <DialogHeader>
-          <DialogTitle>{t('chatPage.summaryEditTitle')}</DialogTitle>
-        </DialogHeader>
+      <DialogPanel className="max-w-2xl" heading={t('chatPage.summaryEditTitle')}>
         <div className="space-y-3 py-2">
           <p className="text-sm text-text-muted">{t('chatPage.summaryEditDescription')}</p>
           <Textarea
@@ -139,7 +131,7 @@ export function EditKnowledgeBaseSummaryDialog({
             {saving ? t('common:actions.saving') : t('common:actions.save')}
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

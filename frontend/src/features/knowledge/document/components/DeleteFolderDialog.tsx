@@ -4,14 +4,8 @@
 
 'use client'
 
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogDescription,
-  DialogFooter,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/hooks/useTranslation'
 
@@ -34,13 +28,10 @@ export function DeleteFolderDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>{t('document.folder.deleteTitle')}</DialogTitle>
-          <DialogDescription>
-            {t('document.folder.deleteConfirm', { name: folderName })}
-          </DialogDescription>
-        </DialogHeader>
+      <DialogPanel
+        heading={t('document.folder.deleteTitle')}
+        description={t('document.folder.deleteConfirm', { name: folderName })}
+      >
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={loading}>
             {t('common:actions.cancel')}
@@ -49,7 +40,7 @@ export function DeleteFolderDialog({
             {t('common:actions.delete')}
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

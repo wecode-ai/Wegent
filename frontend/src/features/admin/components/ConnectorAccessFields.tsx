@@ -9,13 +9,8 @@ import type { ConnectorProfile } from '@/apis/connectorProfiles'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import { useTranslation } from '@/hooks/useTranslation'
 import { CONNECTOR_SLUG_PATTERN, normalizeConnectorSlug } from './connectorAppConfig'
 
@@ -146,31 +141,25 @@ export function ConnectorAccessFields({
       </div>
       <div className="space-y-1.5">
         <Label htmlFor="import-connector-visibility">{t('connector_apps.fields.visibility')}</Label>
-        <Select
+        <SelectField
           disabled={saving}
           value={restricted ? 'roles' : 'all'}
           onValueChange={value => setRestricted(value === 'roles')}
+          id="import-connector-visibility"
+          data-testid="import-connector-visibility"
+          className="bg-surface max-md:h-11"
         >
-          <SelectTrigger
-            id="import-connector-visibility"
-            data-testid="import-connector-visibility"
-            className="bg-surface max-md:h-11"
-          >
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {['all', 'roles'].map(value => (
-              <SelectItem
-                key={value}
-                value={value}
-                data-testid={`import-visibility-${value}`}
-                className="max-md:min-h-11"
-              >
-                {t(`connector_apps.visibility.${value}`)}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+          {['all', 'roles'].map(value => (
+            <SelectItem
+              key={value}
+              value={value}
+              data-testid={`import-visibility-${value}`}
+              className="max-md:min-h-11"
+            >
+              {t(`connector_apps.visibility.${value}`)}
+            </SelectItem>
+          ))}
+        </SelectField>
       </div>
       {restricted && (
         <div className="space-y-1.5">

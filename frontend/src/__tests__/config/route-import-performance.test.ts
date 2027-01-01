@@ -70,10 +70,10 @@ describe('route import performance', () => {
   })
 
   test.each([
-    '@/features/settings/components/TeamListWithScope',
-    '@/features/settings/components/ModelListWithScope',
-    '@/features/settings/components/RetrieverListWithScope',
-    '@/features/settings/components/ShellListWithScope',
+    '@/features/settings/components/TeamList',
+    '@/features/settings/components/ModelList',
+    '@/features/settings/components/RetrieverList',
+    '@/features/settings/components/ShellList',
     '@/features/settings/components/SkillListWithScope',
   ])('resource library manager does not statically import scoped manager: %s', importPath => {
     expectNoStaticImport('src/features/resource-library/components/MyResources.tsx', importPath)

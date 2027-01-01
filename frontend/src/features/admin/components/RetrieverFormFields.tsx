@@ -10,13 +10,8 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Textarea } from '@/components/ui/textarea'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import { EyeIcon, EyeSlashIcon } from '@heroicons/react/24/outline'
 import { Loader2 } from 'lucide-react'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -166,16 +161,16 @@ export const RetrieverFormFields: React.FC<RetrieverFormFieldsProps> = ({
         <Label htmlFor="storageType" className="text-sm font-medium">
           {t('admin:public_retrievers.form.storage_type')} *
         </Label>
-        <Select value={formData.storageType} onValueChange={handleStorageTypeChange}>
-          <SelectTrigger className="bg-base">
-            <SelectValue placeholder={t('admin:public_retrievers.form.storage_type_placeholder')} />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="elasticsearch">Elasticsearch</SelectItem>
-            <SelectItem value="qdrant">Qdrant</SelectItem>
-            <SelectItem value="milvus">Milvus</SelectItem>
-          </SelectContent>
-        </Select>
+        <SelectField
+          value={formData.storageType}
+          onValueChange={handleStorageTypeChange}
+          className="bg-base"
+          placeholder={t('admin:public_retrievers.form.storage_type_placeholder')}
+        >
+          <SelectItem value="elasticsearch">Elasticsearch</SelectItem>
+          <SelectItem value="qdrant">Qdrant</SelectItem>
+          <SelectItem value="milvus">Milvus</SelectItem>
+        </SelectField>
       </div>
 
       {/* URL */}
@@ -278,32 +273,27 @@ export const RetrieverFormFields: React.FC<RetrieverFormFieldsProps> = ({
         <Label htmlFor="indexMode" className="text-sm font-medium">
           {t('admin:public_retrievers.form.index_strategy')} *
         </Label>
-        <Select
+        <SelectField
           value={formData.indexMode}
           onValueChange={(value: string) =>
             setFormData(prev => ({ ...prev, indexMode: value as IndexModeType }))
           }
+          className="bg-base"
+          placeholder={t('admin:public_retrievers.form.index_strategy_placeholder')}
         >
-          <SelectTrigger className="bg-base">
-            <SelectValue
-              placeholder={t('admin:public_retrievers.form.index_strategy_placeholder')}
-            />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="per_user">
-              {t('common:retrievers.index_strategy_per_user')}
-              {STORAGE_TYPE_CONFIG[formData.storageType].recommendedIndexMode === 'per_user' &&
-                ` (${t('wizard:recommended')})`}
-            </SelectItem>
-            <SelectItem value="per_dataset">
-              {t('common:retrievers.index_strategy_per_dataset')}
-              {STORAGE_TYPE_CONFIG[formData.storageType].recommendedIndexMode === 'per_dataset' &&
-                ` (${t('wizard:recommended')})`}
-            </SelectItem>
-            <SelectItem value="fixed">{t('common:retrievers.index_strategy_fixed')}</SelectItem>
-            <SelectItem value="rolling">{t('common:retrievers.index_strategy_rolling')}</SelectItem>
-          </SelectContent>
-        </Select>
+          <SelectItem value="per_user">
+            {t('common:retrievers.index_strategy_per_user')}
+            {STORAGE_TYPE_CONFIG[formData.storageType].recommendedIndexMode === 'per_user' &&
+              ` (${t('wizard:recommended')})`}
+          </SelectItem>
+          <SelectItem value="per_dataset">
+            {t('common:retrievers.index_strategy_per_dataset')}
+            {STORAGE_TYPE_CONFIG[formData.storageType].recommendedIndexMode === 'per_dataset' &&
+              ` (${t('wizard:recommended')})`}
+          </SelectItem>
+          <SelectItem value="fixed">{t('common:retrievers.index_strategy_fixed')}</SelectItem>
+          <SelectItem value="rolling">{t('common:retrievers.index_strategy_rolling')}</SelectItem>
+        </SelectField>
         <p className="text-xs text-text-muted">
           {formData.indexMode === 'per_user' && t('common:retrievers.index_strategy_per_user_desc')}
           {formData.indexMode === 'per_dataset' &&

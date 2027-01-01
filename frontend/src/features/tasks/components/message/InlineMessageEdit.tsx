@@ -6,16 +6,8 @@
 
 import React, { useState, useRef, useEffect, useCallback } from 'react'
 import { Button } from '@/components/ui/button'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
+import { AlertDialogAction, AlertDialogCancel } from '@/components/ui/alert-dialog'
+import { ConfirmationDialog } from '@/components/common/ConfirmationDialog'
 import { useTranslation } from '@/hooks/useTranslation'
 import { Loader2, MessageSquareText, X } from 'lucide-react'
 import MentionAutocomplete, {
@@ -282,32 +274,29 @@ const InlineMessageEdit: React.FC<InlineMessageEditProps> = ({
       )}
 
       {/* Confirmation Dialog */}
-      <AlertDialog open={showConfirmDialog} onOpenChange={setShowConfirmDialog}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('chat:edit.confirm_title') || 'Confirm Edit'}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('chat:edit.confirm_description') ||
-                'This edit will clear this message and all subsequent messages. The conversation will restart from this point. Are you sure you want to continue?'}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel onClick={handleConfirmCancel} disabled={isSaving}>
-              {t('chat:actions.cancel') || 'Cancel'}
-            </AlertDialogCancel>
-            <AlertDialogAction onClick={performSave} disabled={isSaving}>
-              {isSaving ? (
-                <>
-                  <Loader2 className="h-4 w-4 mr-1 animate-spin" />
-                  {t('chat:edit.confirming') || 'Processing...'}
-                </>
-              ) : (
-                t('chat:edit.confirm_button') || 'Confirm'
-              )}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConfirmationDialog
+        open={showConfirmDialog}
+        onOpenChange={setShowConfirmDialog}
+        title={t('chat:edit.confirm_title') || 'Confirm Edit'}
+        description={
+          t('chat:edit.confirm_description') ||
+          'This edit will clear this message and all subsequent messages. The conversation will restart from this point. Are you sure you want to continue?'
+        }
+      >
+        <AlertDialogCancel onClick={handleConfirmCancel} disabled={isSaving}>
+          {t('chat:actions.cancel') || 'Cancel'}
+        </AlertDialogCancel>
+        <AlertDialogAction onClick={performSave} disabled={isSaving}>
+          {isSaving ? (
+            <>
+              <Loader2 className="h-4 w-4 mr-1 animate-spin" />
+              {t('chat:edit.confirming') || 'Processing...'}
+            </>
+          ) : (
+            t('chat:edit.confirm_button') || 'Confirm'
+          )}
+        </AlertDialogAction>
+      </ConfirmationDialog>
     </div>
   )
 }

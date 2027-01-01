@@ -9,7 +9,7 @@ import { apiClient } from '@/apis/client'
 import { useUser } from '@/features/common/UserContext'
 import { useSessionToken } from '@/hooks/useSessionToken'
 
-export function useConnectorScope() {
+export function useApiScope() {
   const { user } = useUser()
   // Subscribe to cross-tab changes, but keep the token out of React keys.
   useSessionToken()
@@ -17,7 +17,7 @@ export function useConnectorScope() {
   return { key: JSON.stringify([user?.id, scope]), scope }
 }
 
-export function useCurrentConnectorScope(scope: unknown) {
+export function useCurrentApiScope(scope: unknown) {
   const mounted = useRef(false)
   useLayoutEffect(() => {
     mounted.current = true

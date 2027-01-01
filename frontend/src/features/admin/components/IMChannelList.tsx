@@ -11,13 +11,8 @@ import { Tag } from '@/components/ui/tag'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import {
   ChatBubbleLeftRightIcon,
   PencilIcon,
@@ -29,24 +24,10 @@ import {
 import { Loader2 } from 'lucide-react'
 import { useToast } from '@/hooks/use-toast'
 import { useTranslation } from '@/hooks/useTranslation'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { AlertDialogAction, AlertDialogCancel } from '@/components/ui/alert-dialog'
+import { ConfirmationDialog } from '@/components/common/ConfirmationDialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import {
   adminApis,
   IMChannel,
@@ -816,11 +797,11 @@ const IMChannelList: React.FC = () => {
 
       {/* Create Channel Dialog */}
       <Dialog open={isCreateDialogOpen} onOpenChange={setIsCreateDialogOpen}>
-        <DialogContent className="max-w-lg max-h-[80vh] overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle>{t('admin:im_channels.create_channel')}</DialogTitle>
-            <DialogDescription>{t('admin:im_channels.create_description')}</DialogDescription>
-          </DialogHeader>
+        <DialogPanel
+          className="max-w-lg max-h-[80vh] overflow-y-auto"
+          heading={t('admin:im_channels.create_channel')}
+          description={t('admin:im_channels.create_description')}
+        >
           <div className="space-y-4 py-4">
             <div className="space-y-2">
               <Label htmlFor="name">{t('admin:im_channels.form.name')} *</Label>
@@ -833,26 +814,21 @@ const IMChannelList: React.FC = () => {
             </div>
             <div className="space-y-2">
               <Label htmlFor="channel_type">{t('admin:im_channels.form.channel_type')} *</Label>
-              <Select
+              <SelectField
                 value={formData.channel_type}
                 onValueChange={value =>
                   setFormData({ ...formData, channel_type: value as IMChannelType })
                 }
               >
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="dingtalk">{t('admin:im_channels.types.dingtalk')}</SelectItem>
-                  <SelectItem value="weibo">{t('admin:im_channels.types.weibo')}</SelectItem>
-                  <SelectItem value="telegram">{t('admin:im_channels.types.telegram')}</SelectItem>
-                  <SelectItem value="discord">{t('admin:im_channels.types.discord')}</SelectItem>
-                  <SelectItem value="feishu" disabled>
-                    {t('admin:im_channels.types.feishu')} (
-                    {t('admin:im_channels.types.not_supported')})
-                  </SelectItem>
-                </SelectContent>
-              </Select>
+                <SelectItem value="dingtalk">{t('admin:im_channels.types.dingtalk')}</SelectItem>
+                <SelectItem value="weibo">{t('admin:im_channels.types.weibo')}</SelectItem>
+                <SelectItem value="telegram">{t('admin:im_channels.types.telegram')}</SelectItem>
+                <SelectItem value="discord">{t('admin:im_channels.types.discord')}</SelectItem>
+                <SelectItem value="feishu" disabled>
+                  {t('admin:im_channels.types.feishu')} (
+                  {t('admin:im_channels.types.not_supported')})
+                </SelectItem>
+              </SelectField>
             </div>
             {/* Render credential fields for the selected platform. */}
             {BOT_TOKEN_CHANNEL_TYPES.has(formData.channel_type) ? (
@@ -923,23 +899,19 @@ const IMChannelList: React.FC = () => {
             )}
             <div className="space-y-2">
               <Label htmlFor="default_team">{t('admin:im_channels.form.default_team')} *</Label>
-              <Select
+              <SelectField
                 value={formData.default_team_id ? formData.default_team_id.toString() : ''}
                 onValueChange={value =>
                   setFormData({ ...formData, default_team_id: parseInt(value) })
                 }
+                placeholder={t('admin:im_channels.form.default_team_placeholder')}
               >
-                <SelectTrigger>
-                  <SelectValue placeholder={t('admin:im_channels.form.default_team_placeholder')} />
-                </SelectTrigger>
-                <SelectContent>
-                  {teams.map(team => (
-                    <SelectItem key={team.id} value={team.id.toString()}>
-                      {team.displayName || team.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                {teams.map(team => (
+                  <SelectItem key={team.id} value={team.id.toString()}>
+                    {team.displayName || team.name}
+                  </SelectItem>
+                ))}
+              </SelectField>
               {formData.default_team_id > 0 && !teamHasModel(formData.default_team_id) && (
                 <p className="text-xs text-amber-600">
                   {t('admin:im_channels.form.team_no_model_warning')}
@@ -948,7 +920,7 @@ const IMChannelList: React.FC = () => {
             </div>
             <div className="space-y-2">
               <Label htmlFor="default_model">{t('admin:im_channels.form.default_model')}</Label>
-              <Select
+              <SelectField
                 value={formData.default_model_name || '__none__'}
                 onValueChange={value =>
                   setFormData({
@@ -956,50 +928,39 @@ const IMChannelList: React.FC = () => {
                     default_model_name: value === '__none__' ? '' : value,
                   })
                 }
+                placeholder={t('admin:im_channels.form.default_model_placeholder')}
               >
-                <SelectTrigger>
-                  <SelectValue
-                    placeholder={t('admin:im_channels.form.default_model_placeholder')}
-                  />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="__none__">
-                    {t('admin:im_channels.form.no_default_model')}
+                <SelectItem value="__none__">
+                  {t('admin:im_channels.form.no_default_model')}
+                </SelectItem>
+                {models.map(model => (
+                  <SelectItem key={model.id} value={model.name}>
+                    {model.display_name || model.name}
                   </SelectItem>
-                  {models.map(model => (
-                    <SelectItem key={model.id} value={model.name}>
-                      {model.display_name || model.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                ))}
+              </SelectField>
             </div>
             {/* User Mapping Mode */}
             <div className="space-y-2">
               <Label htmlFor="user_mapping_mode">
                 {t('admin:im_channels.form.user_mapping_mode')} *
               </Label>
-              <Select
+              <SelectField
                 value={formData.user_mapping_mode}
                 onValueChange={value =>
                   setFormData({ ...formData, user_mapping_mode: value as UserMappingMode })
                 }
               >
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="select_user">
-                    {t('admin:im_channels.form.user_mapping_modes.select_user')}
-                  </SelectItem>
-                  <SelectItem value="staff_id">
-                    {t('admin:im_channels.form.user_mapping_modes.staff_id')}
-                  </SelectItem>
-                  <SelectItem value="email">
-                    {t('admin:im_channels.form.user_mapping_modes.email')}
-                  </SelectItem>
-                </SelectContent>
-              </Select>
+                <SelectItem value="select_user">
+                  {t('admin:im_channels.form.user_mapping_modes.select_user')}
+                </SelectItem>
+                <SelectItem value="staff_id">
+                  {t('admin:im_channels.form.user_mapping_modes.staff_id')}
+                </SelectItem>
+                <SelectItem value="email">
+                  {t('admin:im_channels.form.user_mapping_modes.email')}
+                </SelectItem>
+              </SelectField>
               <p className="text-xs text-text-muted">
                 {t('admin:im_channels.form.user_mapping_mode_description')}
               </p>
@@ -1008,25 +969,19 @@ const IMChannelList: React.FC = () => {
             {formData.user_mapping_mode === 'select_user' && (
               <div className="space-y-2">
                 <Label htmlFor="target_user">{t('admin:im_channels.form.target_user')} *</Label>
-                <Select
+                <SelectField
                   value={formData.target_user_id ? formData.target_user_id.toString() : ''}
                   onValueChange={value =>
                     setFormData({ ...formData, target_user_id: parseInt(value) })
                   }
+                  placeholder={t('admin:im_channels.form.select_user_placeholder')}
                 >
-                  <SelectTrigger>
-                    <SelectValue
-                      placeholder={t('admin:im_channels.form.select_user_placeholder')}
-                    />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {users.map(user => (
-                      <SelectItem key={user.id} value={user.id.toString()}>
-                        {user.user_name} ({user.email || user.id})
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                  {users.map(user => (
+                    <SelectItem key={user.id} value={user.id.toString()}>
+                      {user.user_name} ({user.email || user.id})
+                    </SelectItem>
+                  ))}
+                </SelectField>
                 <p className="text-xs text-text-muted">
                   {t('admin:im_channels.form.target_user_description')}
                 </p>
@@ -1050,15 +1005,15 @@ const IMChannelList: React.FC = () => {
               {t('admin:common.create')}
             </Button>
           </DialogFooter>
-        </DialogContent>
+        </DialogPanel>
       </Dialog>
 
       {/* Edit Channel Dialog */}
       <Dialog open={isEditDialogOpen} onOpenChange={setIsEditDialogOpen}>
-        <DialogContent className="max-w-lg max-h-[80vh] overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle>{t('admin:im_channels.edit_channel')}</DialogTitle>
-          </DialogHeader>
+        <DialogPanel
+          className="max-w-lg max-h-[80vh] overflow-y-auto"
+          heading={t('admin:im_channels.edit_channel')}
+        >
           <div className="space-y-4 py-4">
             <div className="space-y-2">
               <Label htmlFor="edit-name">{t('admin:im_channels.form.name')}</Label>
@@ -1156,23 +1111,19 @@ const IMChannelList: React.FC = () => {
               <Label htmlFor="edit-default_team">
                 {t('admin:im_channels.form.default_team')} *
               </Label>
-              <Select
+              <SelectField
                 value={formData.default_team_id ? formData.default_team_id.toString() : ''}
                 onValueChange={value =>
                   setFormData({ ...formData, default_team_id: parseInt(value) })
                 }
+                placeholder={t('admin:im_channels.form.default_team_placeholder')}
               >
-                <SelectTrigger>
-                  <SelectValue placeholder={t('admin:im_channels.form.default_team_placeholder')} />
-                </SelectTrigger>
-                <SelectContent>
-                  {teams.map(team => (
-                    <SelectItem key={team.id} value={team.id.toString()}>
-                      {team.displayName || team.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                {teams.map(team => (
+                  <SelectItem key={team.id} value={team.id.toString()}>
+                    {team.displayName || team.name}
+                  </SelectItem>
+                ))}
+              </SelectField>
               {formData.default_team_id > 0 && !teamHasModel(formData.default_team_id) && (
                 <p className="text-xs text-amber-600">
                   {t('admin:im_channels.form.team_no_model_warning')}
@@ -1183,7 +1134,7 @@ const IMChannelList: React.FC = () => {
               <Label htmlFor="edit-default_model">
                 {t('admin:im_channels.form.default_model')}
               </Label>
-              <Select
+              <SelectField
                 value={formData.default_model_name || '__none__'}
                 onValueChange={value =>
                   setFormData({
@@ -1191,50 +1142,39 @@ const IMChannelList: React.FC = () => {
                     default_model_name: value === '__none__' ? '' : value,
                   })
                 }
+                placeholder={t('admin:im_channels.form.default_model_placeholder')}
               >
-                <SelectTrigger>
-                  <SelectValue
-                    placeholder={t('admin:im_channels.form.default_model_placeholder')}
-                  />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="__none__">
-                    {t('admin:im_channels.form.no_default_model')}
+                <SelectItem value="__none__">
+                  {t('admin:im_channels.form.no_default_model')}
+                </SelectItem>
+                {models.map(model => (
+                  <SelectItem key={model.id} value={model.name}>
+                    {model.display_name || model.name}
                   </SelectItem>
-                  {models.map(model => (
-                    <SelectItem key={model.id} value={model.name}>
-                      {model.display_name || model.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                ))}
+              </SelectField>
             </div>
             {/* User Mapping Mode */}
             <div className="space-y-2">
               <Label htmlFor="edit-user_mapping_mode">
                 {t('admin:im_channels.form.user_mapping_mode')} *
               </Label>
-              <Select
+              <SelectField
                 value={formData.user_mapping_mode}
                 onValueChange={value =>
                   setFormData({ ...formData, user_mapping_mode: value as UserMappingMode })
                 }
               >
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="select_user">
-                    {t('admin:im_channels.form.user_mapping_modes.select_user')}
-                  </SelectItem>
-                  <SelectItem value="staff_id">
-                    {t('admin:im_channels.form.user_mapping_modes.staff_id')}
-                  </SelectItem>
-                  <SelectItem value="email">
-                    {t('admin:im_channels.form.user_mapping_modes.email')}
-                  </SelectItem>
-                </SelectContent>
-              </Select>
+                <SelectItem value="select_user">
+                  {t('admin:im_channels.form.user_mapping_modes.select_user')}
+                </SelectItem>
+                <SelectItem value="staff_id">
+                  {t('admin:im_channels.form.user_mapping_modes.staff_id')}
+                </SelectItem>
+                <SelectItem value="email">
+                  {t('admin:im_channels.form.user_mapping_modes.email')}
+                </SelectItem>
+              </SelectField>
               <p className="text-xs text-text-muted">
                 {t('admin:im_channels.form.user_mapping_mode_description')}
               </p>
@@ -1245,25 +1185,19 @@ const IMChannelList: React.FC = () => {
                 <Label htmlFor="edit-target_user">
                   {t('admin:im_channels.form.target_user')} *
                 </Label>
-                <Select
+                <SelectField
                   value={formData.target_user_id ? formData.target_user_id.toString() : ''}
                   onValueChange={value =>
                     setFormData({ ...formData, target_user_id: parseInt(value) })
                   }
+                  placeholder={t('admin:im_channels.form.select_user_placeholder')}
                 >
-                  <SelectTrigger>
-                    <SelectValue
-                      placeholder={t('admin:im_channels.form.select_user_placeholder')}
-                    />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {users.map(user => (
-                      <SelectItem key={user.id} value={user.id.toString()}>
-                        {user.user_name} ({user.email || user.id})
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                  {users.map(user => (
+                    <SelectItem key={user.id} value={user.id.toString()}>
+                      {user.user_name} ({user.email || user.id})
+                    </SelectItem>
+                  ))}
+                </SelectField>
                 <p className="text-xs text-text-muted">
                   {t('admin:im_channels.form.target_user_description')}
                 </p>
@@ -1294,26 +1228,21 @@ const IMChannelList: React.FC = () => {
               {t('admin:common.save')}
             </Button>
           </DialogFooter>
-        </DialogContent>
+        </DialogPanel>
       </Dialog>
 
       {/* Delete Confirmation Dialog */}
-      <AlertDialog open={isDeleteDialogOpen} onOpenChange={setIsDeleteDialogOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('admin:im_channels.confirm.delete_title')}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('admin:im_channels.confirm.delete_message', { name: selectedChannel?.name })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t('admin:common.cancel')}</AlertDialogCancel>
-            <AlertDialogAction onClick={handleDeleteChannel} className="bg-error hover:bg-error/90">
-              {t('admin:common.delete')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConfirmationDialog
+        open={isDeleteDialogOpen}
+        onOpenChange={setIsDeleteDialogOpen}
+        title={t('admin:im_channels.confirm.delete_title')}
+        description={t('admin:im_channels.confirm.delete_message', { name: selectedChannel?.name })}
+      >
+        <AlertDialogCancel>{t('admin:common.cancel')}</AlertDialogCancel>
+        <AlertDialogAction onClick={handleDeleteChannel} className="bg-error hover:bg-error/90">
+          {t('admin:common.delete')}
+        </AlertDialogAction>
+      </ConfirmationDialog>
     </div>
   )
 }

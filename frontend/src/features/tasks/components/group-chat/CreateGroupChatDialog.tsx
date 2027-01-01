@@ -6,26 +6,16 @@
 
 import { useState, useMemo } from 'react'
 import { useRouter } from 'next/navigation'
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogDescription,
-} from '@/components/ui/dialog'
+import { Dialog } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { useTranslation } from '@/hooks/useTranslation'
 import { useToast } from '@/hooks/use-toast'
 import { Team, Task } from '@/types/api'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import { useTeamContext } from '@/contexts/TeamContext'
 import { useTaskSession } from '@/features/tasks/session/TaskSession'
 import { DEFAULT_MODEL_NAME, ModelSelector, type Model } from '@/features/tasks/components/selector'
@@ -168,12 +158,10 @@ export function CreateGroupChatDialog({ open, onOpenChange }: CreateGroupChatDia
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>{t('groupChat.create.title')}</DialogTitle>
-          <DialogDescription>{t('groupChat.create.description')}</DialogDescription>
-        </DialogHeader>
-
+      <DialogPanel
+        heading={t('groupChat.create.title')}
+        description={t('groupChat.create.description')}
+      >
         <div className="space-y-4 py-4">
           <div className="space-y-2">
             <Label htmlFor="title">{t('groupChat.create.titleLabel')}</Label>
@@ -188,28 +176,27 @@ export function CreateGroupChatDialog({ open, onOpenChange }: CreateGroupChatDia
 
           <div className="space-y-2">
             <Label htmlFor="team">{t('groupChat.create.teamLabel')}</Label>
-            <Select value={selectedTeamId} onValueChange={setSelectedTeamId}>
-              <SelectTrigger>
-                <SelectValue placeholder={t('groupChat.create.teamPlaceholder')} />
-              </SelectTrigger>
-              <SelectContent>
-                {isTeamsLoading ? (
-                  <SelectItem value="loading" disabled>
-                    {t('actions.loading')}
+            <SelectField
+              value={selectedTeamId}
+              onValueChange={setSelectedTeamId}
+              placeholder={t('groupChat.create.teamPlaceholder')}
+            >
+              {isTeamsLoading ? (
+                <SelectItem value="loading" disabled>
+                  {t('actions.loading')}
+                </SelectItem>
+              ) : chatTeams.length === 0 ? (
+                <SelectItem value="no-teams" disabled>
+                  {t('groupChat.create.noChatTeams')}
+                </SelectItem>
+              ) : (
+                chatTeams.map((team: Team) => (
+                  <SelectItem key={team.id} value={String(team.id)}>
+                    {team.name}
                   </SelectItem>
-                ) : chatTeams.length === 0 ? (
-                  <SelectItem value="no-teams" disabled>
-                    {t('groupChat.create.noChatTeams')}
-                  </SelectItem>
-                ) : (
-                  chatTeams.map((team: Team) => (
-                    <SelectItem key={team.id} value={String(team.id)}>
-                      {team.name}
-                    </SelectItem>
-                  ))
-                )}
-              </SelectContent>
-            </Select>
+                ))
+              )}
+            </SelectField>
           </div>
 
           {/* Model Selector - only show when a team is selected */}
@@ -235,7 +222,7 @@ export function CreateGroupChatDialog({ open, onOpenChange }: CreateGroupChatDia
             {isCreating ? t('actions.creating') : t('actions.create')}
           </Button>
         </div>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

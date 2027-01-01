@@ -14,13 +14,8 @@ import {
 import { ApiError, apiClient } from '@/apis/client'
 import { userApis } from '@/apis/user'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Spinner } from '@/components/ui/spinner'
@@ -106,7 +101,7 @@ export default function AccountDialog({ user, onClose }: Props) {
         else onClose()
       }}
     >
-      <DialogContent
+      <DialogPanel
         className="max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto rounded-xl p-5"
         closeButtonProps={{
           'data-testid': 'account-dialog-close',
@@ -114,13 +109,13 @@ export default function AccountDialog({ user, onClose }: Props) {
           className: 'right-1 top-1 grid size-11 place-items-center',
           disabled: busy,
         }}
+        heading={t('impersonation.title')}
+        headerClassName="pr-7 text-left"
+        description={t(
+          user.role === 'admin' ? 'impersonation.adminHint' : 'impersonation.ownerHint'
+        )}
+        descriptionClassName={access.panel ? 'sr-only' : undefined}
       >
-        <DialogHeader className="pr-7 text-left">
-          <DialogTitle>{t('impersonation.title')}</DialogTitle>
-          <DialogDescription className={access.panel ? 'sr-only' : undefined}>
-            {t(user.role === 'admin' ? 'impersonation.adminHint' : 'impersonation.ownerHint')}
-          </DialogDescription>
-        </DialogHeader>
         {access.panel ?? (
           <>
             {targets.isAdmin && (
@@ -281,7 +276,7 @@ export default function AccountDialog({ user, onClose }: Props) {
             )}
           </>
         )}
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

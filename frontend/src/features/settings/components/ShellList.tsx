@@ -29,16 +29,8 @@ import { useGroupPermissions } from '@/hooks/useGroupPermissions'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
 import ShellEditDialog from './ShellEditDialog'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
+import { AlertDialogAction, AlertDialogCancel } from '@/components/ui/alert-dialog'
+import { ConfirmationDialog } from '@/components/common/ConfirmationDialog'
 import { shellApis, UnifiedShell } from '@/apis/shells'
 import { resourceLibraryApi } from '@/apis/resourceLibrary'
 import type { BaseRole } from '@/types/base-role'
@@ -72,7 +64,6 @@ interface ShellListProps {
   scope?: 'personal' | 'group' | 'all'
   groupName?: string
   groupRoleMap?: Map<string, BaseRole>
-  onEditResource?: (namespace: string) => void
   sourceControls?: ReactNode
   sortControls?: ReactNode
   sourceFilter?: ManagedResourceSourceFilter
@@ -99,7 +90,6 @@ const ShellList: React.FC<ShellListProps> = ({
   scope = 'personal',
   groupName,
   groupRoleMap,
-  onEditResource,
   sourceControls,
   sortControls,
   sourceFilter = 'all',
@@ -274,11 +264,6 @@ const ShellList: React.FC<ShellListProps> = ({
 
   const handleEdit = (shell: UnifiedShell) => {
     if (shell.type === 'public' || shell.isReference) return
-
-    // Notify parent to update group selector if editing a group resource
-    if (onEditResource && shell.namespace && shell.namespace !== 'default') {
-      onEditResource(shell.namespace)
-    }
 
     setEditingShell(shell)
     setDialogOpen(true)
@@ -631,80 +616,64 @@ const ShellList: React.FC<ShellListProps> = ({
       />
 
       {/* Delete Confirmation Dialog */}
-      <AlertDialog
+      <ConfirmationDialog
         open={!!deleteConfirmShell && referencedBotNames.length === 0}
         onOpenChange={open => {
           if (!open && !isDeleting) {
             setDeleteConfirmShell(null)
           }
         }}
+        title={t(
+          deleteConfirmShell?.isReference
+            ? 'common:actions.unbind_confirm_title'
+            : 'common:shells.delete_confirm_title'
+        )}
+        description={t(
+          deleteConfirmShell?.isReference
+            ? 'common:actions.unbind_confirm_message'
+            : 'common:shells.delete_confirm_message',
+          { name: deleteConfirmShell?.name }
+        )}
       >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
+        <AlertDialogCancel disabled={isDeleting}>{t('common:actions.cancel')}</AlertDialogCancel>
+        <AlertDialogAction
+          onClick={handleDelete}
+          disabled={isDeleting}
+          className="bg-error hover:bg-error/90"
+        >
+          {isDeleting ? (
+            <div className="flex items-center">
+              <svg
+                className="animate-spin -ml-1 mr-2 h-4 w-4"
+                xmlns="http://www.w3.org/2000/svg"
+                fill="none"
+                viewBox="0 0 24 24"
+              >
+                <circle
+                  className="opacity-25"
+                  cx="12"
+                  cy="12"
+                  r="10"
+                  stroke="currentColor"
+                  strokeWidth="4"
+                ></circle>
+                <path
+                  className="opacity-75"
+                  fill="currentColor"
+                  d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
+                ></path>
+              </svg>
               {t(
                 deleteConfirmShell?.isReference
-                  ? 'common:actions.unbind_confirm_title'
-                  : 'common:shells.delete_confirm_title'
+                  ? 'common:actions.unbinding'
+                  : 'common:actions.deleting'
               )}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {t(
-                deleteConfirmShell?.isReference
-                  ? 'common:actions.unbind_confirm_message'
-                  : 'common:shells.delete_confirm_message',
-                { name: deleteConfirmShell?.name }
-              )}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={isDeleting}>
-              {t('common:actions.cancel')}
-            </AlertDialogCancel>
-            <AlertDialogAction
-              onClick={handleDelete}
-              disabled={isDeleting}
-              className="bg-error hover:bg-error/90"
-            >
-              {isDeleting ? (
-                <div className="flex items-center">
-                  <svg
-                    className="animate-spin -ml-1 mr-2 h-4 w-4"
-                    xmlns="http://www.w3.org/2000/svg"
-                    fill="none"
-                    viewBox="0 0 24 24"
-                  >
-                    <circle
-                      className="opacity-25"
-                      cx="12"
-                      cy="12"
-                      r="10"
-                      stroke="currentColor"
-                      strokeWidth="4"
-                    ></circle>
-                    <path
-                      className="opacity-75"
-                      fill="currentColor"
-                      d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-                    ></path>
-                  </svg>
-                  {t(
-                    deleteConfirmShell?.isReference
-                      ? 'common:actions.unbinding'
-                      : 'common:actions.deleting'
-                  )}
-                </div>
-              ) : (
-                t(
-                  deleteConfirmShell?.isReference
-                    ? 'common:actions.unbind'
-                    : 'common:actions.delete'
-                )
-              )}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+            </div>
+          ) : (
+            t(deleteConfirmShell?.isReference ? 'common:actions.unbind' : 'common:actions.delete')
+          )}
+        </AlertDialogAction>
+      </ConfirmationDialog>
     </>
   )
 }

@@ -21,13 +21,8 @@ import {
   VolumeX,
   XCircle,
 } from 'lucide-react'
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogDescription,
-} from '@/components/ui/dialog'
+import { Dialog } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/hooks/useTranslation'
 import { useTheme } from '@/features/theme/ThemeProvider'
@@ -194,19 +189,21 @@ export function DiscoverHistoryDialog({
   return (
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="max-w-2xl max-h-[80vh] flex flex-col">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
+        <DialogPanel
+          className="max-w-2xl max-h-[80vh] flex flex-col"
+          heading={
+            <>
               <History className="h-5 w-5" />
               <span className="truncate">{t('recent_executions')}</span>
-            </DialogTitle>
-            <DialogDescription>
-              {subscription?.display_name && (
-                <span className="text-text-muted">{subscription.display_name}</span>
-              )}
-            </DialogDescription>
-          </DialogHeader>
-
+            </>
+          }
+          headingClassName="flex items-center gap-2"
+          description={
+            subscription?.display_name && (
+              <span className="text-text-muted">{subscription.display_name}</span>
+            )
+          }
+        >
           {/* Content area */}
           <div className="flex-1 overflow-y-auto py-4 min-h-[300px]">
             {loading ? (
@@ -313,7 +310,7 @@ export function DiscoverHistoryDialog({
               {t('common:actions.close')}
             </Button>
           </div>
-        </DialogContent>
+        </DialogPanel>
       </Dialog>
 
       {/* Conversation Dialog */}

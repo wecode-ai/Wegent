@@ -9,16 +9,8 @@ import { useRouter } from 'next/navigation'
 import { useTranslation } from '@/hooks/useTranslation'
 import { buildChatCodeHref } from '@/config/coding-route'
 import { useDevices } from '@/contexts/DeviceContext'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
+import { AlertDialogAction, AlertDialogCancel } from '@/components/ui/alert-dialog'
+import { ConfirmationDialog } from '@/components/common/ConfirmationDialog'
 import { toast } from 'sonner'
 import { useInboxContext } from '../contexts/inboxContext'
 import { QueueSidebar } from './QueueSidebar'
@@ -189,26 +181,21 @@ export function InboxPage() {
       />
 
       {/* Queue delete confirmation */}
-      <AlertDialog open={deleteQueueDialogOpen} onOpenChange={setDeleteQueueDialogOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('queues.delete_confirm_title')}</AlertDialogTitle>
-            <AlertDialogDescription>{t('queues.delete_confirm_message')}</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={deleteLoading}>
-              {t('common:actions.cancel')}
-            </AlertDialogCancel>
-            <AlertDialogAction
-              onClick={confirmDeleteQueue}
-              disabled={deleteLoading}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-            >
-              {deleteLoading ? t('common:actions.loading') : t('common:actions.delete')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConfirmationDialog
+        open={deleteQueueDialogOpen}
+        onOpenChange={setDeleteQueueDialogOpen}
+        title={t('queues.delete_confirm_title')}
+        description={t('queues.delete_confirm_message')}
+      >
+        <AlertDialogCancel disabled={deleteLoading}>{t('common:actions.cancel')}</AlertDialogCancel>
+        <AlertDialogAction
+          onClick={confirmDeleteQueue}
+          disabled={deleteLoading}
+          className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+        >
+          {deleteLoading ? t('common:actions.loading') : t('common:actions.delete')}
+        </AlertDialogAction>
+      </ConfirmationDialog>
 
       {/* Message detail dialog */}
       <MessageDetailDialog

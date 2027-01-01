@@ -13,14 +13,8 @@ import { Copy, Check, Terminal, AlertTriangle } from 'lucide-react'
 import { useTranslation } from '@/hooks/useTranslation'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { deviceApis, type DeviceInfo } from '@/apis/devices'
 import { subscriptionApis } from '@/apis/subscription'
 import { teamApis } from '@/apis/team'
@@ -1420,16 +1414,13 @@ export function SubscriptionForm({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-4xl max-h-[90vh] overflow-hidden flex flex-col">
-        <DialogHeader className="pb-4 border-b border-border">
-          <DialogTitle className="text-xl">
-            {isEditing ? t('edit_subscription') : t('create_subscription')}
-          </DialogTitle>
-          <DialogDescription>
-            {isEditing ? t('edit_subscription_desc') : t('create_subscription_desc')}
-          </DialogDescription>
-        </DialogHeader>
-
+      <DialogPanel
+        className="max-w-4xl max-h-[90vh] overflow-hidden flex flex-col"
+        heading={isEditing ? t('edit_subscription') : t('create_subscription')}
+        headerClassName="pb-4 border-b border-border"
+        headingClassName="text-xl"
+        description={isEditing ? t('edit_subscription_desc') : t('create_subscription_desc')}
+      >
         <div className="flex-1 overflow-y-auto py-6 px-1">
           {/* Section 1: Basic Info */}
           <BasicInfoSection
@@ -1571,7 +1562,7 @@ export function SubscriptionForm({
                 : t('common:actions.create')}
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

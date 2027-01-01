@@ -18,19 +18,14 @@ import { adminApis } from '@/apis/admin'
 import { ApiError } from '@/apis/client'
 import type { ConnectorListing, ConnectorProfile, InstalledPiece } from '@/apis/connectorProfiles'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Input } from '@/components/ui/input'
 import { Tag } from '@/components/ui/tag'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
 import { ConnectorPackageReview } from './ConnectorPackageReview'
-import { useConnectorResource } from './useConnectorResource'
+import { useScopedResource } from '@/hooks/useScopedResource'
 
 interface MarketplaceProps {
   usedSlugs?: ReadonlySet<string>
@@ -76,7 +71,7 @@ function Results({
     (signal: AbortSignal) => adminApis.searchConnectorMarketplace(query, installed, offset, signal),
     [query, installed, offset]
   )
-  const page = useConnectorResource(load, isCurrent)
+  const page = useScopedResource(load, isCurrent)
   const { data, status } = page
   return (
     <>
@@ -261,7 +256,7 @@ export function ConnectorMarketplace({ isCurrent, usedSlugs, onSaved, onClose }:
   const back = () => setPiece(undefined)
   return (
     <Dialog open onOpenChange={open => !open && !busy && onClose()}>
-      <DialogContent
+      <DialogPanel
         data-testid="connector-marketplace-dialog"
         className={cn(
           'flex w-[calc(100%-1.5rem)] max-w-2xl flex-col gap-0 overflow-hidden rounded-xl p-0',
@@ -276,24 +271,23 @@ export function ConnectorMarketplace({ isCurrent, usedSlugs, onSaved, onClose }:
           className:
             'flex items-center justify-center max-md:right-1 max-md:top-1 max-md:h-11 max-md:w-11',
         }}
+        heading={piece ? piece.name : t('connector_apps.marketplace.title')}
+        headerClassName="space-y-1 border-b border-border p-4 pr-12 text-left md:px-6 md:pr-12"
+        headingClassName="line-clamp-2 break-words leading-snug"
+        description={
+          piece ? (
+            <span className="flex flex-wrap items-center gap-x-2 gap-y-1 break-all">
+              {!piece.problem && (
+                <Tag variant="success">{t('connector_apps.marketplace.installed')}</Tag>
+              )}
+              {piece.package} · v{piece.version}
+            </span>
+          ) : (
+            t('connector_apps.marketplace.hint')
+          )
+        }
+        descriptionClassName="break-words text-text-secondary"
       >
-        <DialogHeader className="space-y-1 border-b border-border p-4 pr-12 text-left md:px-6 md:pr-12">
-          <DialogTitle className="line-clamp-2 break-words leading-snug">
-            {piece ? piece.name : t('connector_apps.marketplace.title')}
-          </DialogTitle>
-          <DialogDescription className="break-words text-text-secondary">
-            {piece ? (
-              <span className="flex flex-wrap items-center gap-x-2 gap-y-1 break-all">
-                {!piece.problem && (
-                  <Tag variant="success">{t('connector_apps.marketplace.installed')}</Tag>
-                )}
-                {piece.package} · v{piece.version}
-              </span>
-            ) : (
-              t('connector_apps.marketplace.hint')
-            )}
-          </DialogDescription>
-        </DialogHeader>
         {piece ? (
           piece.problem ? (
             <div className="space-y-4 overflow-y-auto p-4 md:p-6">
@@ -390,7 +384,7 @@ export function ConnectorMarketplace({ isCurrent, usedSlugs, onSaved, onClose }:
             )}
           </>
         )}
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

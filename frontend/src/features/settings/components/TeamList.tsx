@@ -50,21 +50,10 @@ import { useRouter } from 'next/navigation'
 import { Loader2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { ResourceListItem } from '@/components/common/ResourceListItem'
 import {
   ResourceCardIcon,
@@ -80,7 +69,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown'
-import { listGroups } from '@/apis/groups'
+import { canEditContent } from '@/types/base-role'
 import type { Group } from '@/types/group'
 import {
   hasResourceCreateTargets,
@@ -117,7 +106,6 @@ interface TeamListProps {
   scope?: 'personal' | 'group' | 'all'
   groupName?: string
   groupRoleMap?: Map<string, BaseRole>
-  onEditResource?: (namespace: string) => void
   sourceControls?: ReactNode
   sortControls?: ReactNode
   sourceFilter?: ManagedResourceSourceFilter
@@ -153,7 +141,6 @@ export default function TeamList({
   scope = 'personal',
   groupName,
   groupRoleMap,
-  onEditResource,
   sourceControls,
   sortControls,
   sourceFilter = 'all',
@@ -213,7 +200,6 @@ export default function TeamList({
   const pendingCreateRequestRef = useRef<ResourceCreateRequest | null>(null)
   const botsRequestRef = useRef(createLatestRequestGuard())
   // Groups where user has at least Developer role (for copy target selection)
-  const [writableGroups, setWritableGroups] = useState<Group[]>([])
   const router = useRouter()
   const {
     teams,
@@ -324,17 +310,10 @@ export default function TeamList({
     []
   )
 
-  // Load groups where user has at least Developer role (for copy target selection)
-  useEffect(() => {
-    listGroups({ limit: 100 })
-      .then(data => {
-        const writable = (data.items || []).filter(
-          g => g.my_role === 'Owner' || g.my_role === 'Maintainer' || g.my_role === 'Developer'
-        )
-        setWritableGroups(writable)
-      })
-      .catch(() => {})
-  }, [])
+  const writableGroups = useMemo(
+    () => groups.filter(group => canEditContent(group.my_role)),
+    [groups]
+  )
 
   useEffect(() => {
     if (editingTeamId === null) {
@@ -369,10 +348,6 @@ export default function TeamList({
   }, [createRequest, handleCreateTeam])
 
   const handleEditTeam = (team: Team) => {
-    // Notify parent to update group selector if editing a group resource
-    if (onEditResource && team.namespace && team.namespace !== 'default') {
-      onEditResource(team.namespace)
-    }
     setPrefillTeam(null)
     setEditingTeamId(team.id)
     setEditDialogOpen(true)
@@ -717,8 +692,6 @@ export default function TeamList({
     return true
   }
 
-  const createGroups = groups.length > 0 ? groups : writableGroups
-
   const modeFilterOptions: Array<{
     value: TeamModeFilter
     label: string
@@ -750,7 +723,7 @@ export default function TeamList({
     scope,
     groupName,
     sourceFilter,
-    groups: createGroups,
+    groups,
   }) ? (
     <>
       <ResourceCreateButton
@@ -758,7 +731,7 @@ export default function TeamList({
         scope={scope}
         groupName={groupName}
         sourceFilter={sourceFilter}
-        groups={createGroups}
+        groups={groups}
         onCreate={handleCreateTeam}
         data-testid="create-team-button"
       />
@@ -767,7 +740,7 @@ export default function TeamList({
         scope={scope}
         groupName={groupName}
         sourceFilter={sourceFilter}
-        groups={createGroups}
+        groups={groups}
         onCreate={handleOpenWizard}
         data-testid="create-team-wizard-button"
       />
@@ -784,29 +757,23 @@ export default function TeamList({
             data-testid="team-mode-filter"
           >
             <span className="text-xs font-medium text-text-muted">{t('teams.filter_mode')}</span>
-            <Select
+            <SelectField
               value={modeFilter}
               onValueChange={value => {
                 const nextMode = value as TeamModeFilter
                 setInternalModeFilter(nextMode)
                 onModeFilterChange?.(nextMode)
               }}
+              className="h-11 w-full min-w-36 bg-base sm:w-36 lg:h-9"
+              aria-label={t('teams.filter_mode')}
+              data-testid="team-mode-filter-select"
             >
-              <SelectTrigger
-                className="h-11 w-full min-w-36 bg-base sm:w-36 lg:h-9"
-                aria-label={t('teams.filter_mode')}
-                data-testid="team-mode-filter-select"
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {modeFilterOptions.map(option => (
-                  <SelectItem key={option.value} value={option.value} data-testid={option.testId}>
-                    {option.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+              {modeFilterOptions.map(option => (
+                <SelectItem key={option.value} value={option.value} data-testid={option.testId}>
+                  {option.label}
+                </SelectItem>
+              ))}
+            </SelectField>
           </div>
         )}
       </div>
@@ -1256,11 +1223,10 @@ export default function TeamList({
         open={deleteConfirmVisible && isUnbindingSharedTeam}
         onOpenChange={open => !open && !isDeleting && setDeleteConfirmVisible(false)}
       >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{t('teams.unbind_confirm_title')}</DialogTitle>
-            <DialogDescription>{t('teams.unbind_confirm_message')}</DialogDescription>
-          </DialogHeader>
+        <DialogPanel
+          heading={t('teams.unbind_confirm_title')}
+          description={t('teams.unbind_confirm_message')}
+        >
           <DialogFooter>
             <Button variant="secondary" onClick={handleCancelDelete} disabled={isDeleting}>
               {t('common.cancel')}
@@ -1295,7 +1261,7 @@ export default function TeamList({
               )}
             </Button>
           </DialogFooter>
-        </DialogContent>
+        </DialogPanel>
       </Dialog>
 
       <TeamIdentityConfirmDialog
@@ -1325,17 +1291,16 @@ export default function TeamList({
           if (!open && !isUnbindingMarketTeam) setPendingMarketUnbind(null)
         }}
       >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{t('resource-library:actions.remove_from_team')}</DialogTitle>
-            <DialogDescription>
-              {pendingMarketUnbind &&
-                t('resource-library:messages.remove_from_team_agent_confirm', {
-                  agent: getTeamDisplayName(pendingMarketUnbind.team),
-                  group: pendingMarketUnbind.targetNamespace,
-                })}
-            </DialogDescription>
-          </DialogHeader>
+        <DialogPanel
+          heading={t('resource-library:actions.remove_from_team')}
+          description={
+            pendingMarketUnbind &&
+            t('resource-library:messages.remove_from_team_agent_confirm', {
+              agent: getTeamDisplayName(pendingMarketUnbind.team),
+              group: pendingMarketUnbind.targetNamespace,
+            })
+          }
+        >
           <DialogFooter>
             <Button
               variant="secondary"
@@ -1353,7 +1318,7 @@ export default function TeamList({
               {t('resource-library:actions.remove_from_team')}
             </Button>
           </DialogFooter>
-        </DialogContent>
+        </DialogPanel>
       </Dialog>
 
       {/* Share success dialog */}
@@ -1380,11 +1345,12 @@ export default function TeamList({
 
       {/* Copy Skills Confirmation Dialog */}
       <Dialog open={skillsDialogOpen} onOpenChange={setSkillsDialogOpen}>
-        <DialogContent className="flex flex-col max-h-[85vh]">
-          <DialogHeader className="flex-shrink-0">
-            <DialogTitle>{t('teams.copy_skills_dialog_title')}</DialogTitle>
-            <DialogDescription>{t('teams.copy_skills_dialog_desc')}</DialogDescription>
-          </DialogHeader>
+        <DialogPanel
+          className="flex flex-col max-h-[85vh]"
+          heading={t('teams.copy_skills_dialog_title')}
+          headerClassName="flex-shrink-0"
+          description={t('teams.copy_skills_dialog_desc')}
+        >
           {pendingCopy && (
             <ul className="overflow-y-auto flex-1 mt-2 space-y-1 text-sm text-text-secondary">
               {pendingCopy.personalSkills.map(s => (
@@ -1406,7 +1372,7 @@ export default function TeamList({
               {t('teams.copy_skills_with')}
             </Button>
           </DialogFooter>
-        </DialogContent>
+        </DialogPanel>
       </Dialog>
 
       {/* Error prompt unified with antd message, no local rendering */}

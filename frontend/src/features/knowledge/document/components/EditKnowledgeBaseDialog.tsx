@@ -6,14 +6,8 @@
 
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { Code2, FileText } from 'lucide-react'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-  DialogFooter,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { CodeWikiLanguageSetting } from '@/features/knowledge/code-wiki/CodeWikiSourceFields'
@@ -379,19 +373,16 @@ export function EditKnowledgeBaseDialog({
         handleOpenChange(nextOpen)
       }}
     >
-      <DialogContent
+      <DialogPanel
         className="w-[calc(100%_-_1rem)] max-w-4xl h-[min(90dvh,46rem)] overflow-hidden flex flex-col"
         closeButtonProps={{
           className: 'right-2 top-2 flex h-11 w-11 items-center justify-center',
           'data-testid': 'close-edit-kb',
         }}
+        heading={t('knowledge:document.knowledgeBase.edit')}
+        headerClassName="shrink-0 pr-8"
+        description={t('knowledge:document.knowledgeBase.editDialogDescription')}
       >
-        <DialogHeader className="shrink-0 pr-8">
-          <DialogTitle>{t('knowledge:document.knowledgeBase.edit')}</DialogTitle>
-          <DialogDescription>
-            {t('knowledge:document.knowledgeBase.editDialogDescription')}
-          </DialogDescription>
-        </DialogHeader>
         {isLoadingFullKnowledgeBase ? (
           <div className="flex flex-1 items-center justify-center">
             <Spinner
@@ -654,7 +645,7 @@ export function EditKnowledgeBaseDialog({
                 : t('common:actions.save')}
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

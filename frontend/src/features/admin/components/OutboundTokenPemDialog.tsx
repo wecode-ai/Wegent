@@ -5,13 +5,8 @@
 'use client'
 
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Textarea } from '@/components/ui/textarea'
 import { useTranslation } from '@/hooks/useTranslation'
 import { CheckIcon, ClipboardDocumentIcon } from '@heroicons/react/24/outline'
@@ -35,17 +30,14 @@ const OutboundTokenPemDialog: React.FC<OutboundTokenPemDialogProps> = ({
 
   return (
     <Dialog open={!!pemTarget} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[720px] bg-surface">
-        <DialogHeader>
-          <DialogTitle>{pemTarget?.title}</DialogTitle>
-          <DialogDescription>
-            {t('outbound_tokens.pem_dialog.description', {
-              name: pemTarget?.name,
-              kid: pemTarget?.kid,
-            })}
-          </DialogDescription>
-        </DialogHeader>
-
+      <DialogPanel
+        className="sm:max-w-[720px] bg-surface"
+        heading={pemTarget?.title}
+        description={t('outbound_tokens.pem_dialog.description', {
+          name: pemTarget?.name,
+          kid: pemTarget?.kid,
+        })}
+      >
         <div className="space-y-3">
           <Textarea
             value={pemTarget?.publicKeyPem || ''}
@@ -70,7 +62,7 @@ const OutboundTokenPemDialog: React.FC<OutboundTokenPemDialogProps> = ({
             </Button>
           </div>
         </div>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

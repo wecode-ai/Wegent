@@ -6,22 +6,12 @@
 
 import { useState, useEffect, useMemo } from 'react'
 import { ArrowRightLeft } from 'lucide-react'
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogFooter,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import { Spinner } from '@/components/ui/spinner'
 import { getOrganizationNamespace, listKnowledgeBases } from '@/apis/knowledge'
 import type { KnowledgeBase } from '@/types/knowledge'
@@ -173,14 +163,16 @@ export function TransferToKbDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="sm:max-w-[440px]">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
+      <DialogPanel
+        className="sm:max-w-[440px]"
+        heading={
+          <>
             <ArrowRightLeft className="w-5 h-5 text-primary" />
             {t('document.document.batch.transferTitle')}
-          </DialogTitle>
-        </DialogHeader>
-
+          </>
+        }
+        headingClassName="flex items-center gap-2"
+      >
         <div className="py-4 space-y-4">
           <p className="text-sm text-text-secondary">
             {formatSelectionSummary(t, 'transferHint', selectedDocumentCount, selectedFolderCount)}
@@ -200,66 +192,67 @@ export function TransferToKbDialog({
                 {t('document.document.batch.noOtherKbs')}
               </p>
             ) : (
-              <Select value={targetKbId} onValueChange={setTargetKbId}>
-                <SelectTrigger className="h-9" data-testid="transfer-target-kb-select">
-                  <SelectValue placeholder={t('document.document.batch.selectTargetKb')} />
-                </SelectTrigger>
-                <SelectContent>
-                  {/* Personal KBs */}
-                  {groupedKbs.personal.length > 0 && (
-                    <>
-                      <SelectItem
-                        value="__personal_group__"
-                        disabled
-                        className="font-semibold text-text-secondary"
-                      >
-                        {t('knowledgeBase.personal')}
+              <SelectField
+                value={targetKbId}
+                onValueChange={setTargetKbId}
+                className="h-9"
+                data-testid="transfer-target-kb-select"
+                placeholder={t('document.document.batch.selectTargetKb')}
+              >
+                {/* Personal KBs */}
+                {groupedKbs.personal.length > 0 && (
+                  <>
+                    <SelectItem
+                      value="__personal_group__"
+                      disabled
+                      className="font-semibold text-text-secondary"
+                    >
+                      {t('knowledgeBase.personal')}
+                    </SelectItem>
+                    {groupedKbs.personal.map(kb => (
+                      <SelectItem key={kb.id} value={String(kb.id)}>
+                        {kb.name}
                       </SelectItem>
-                      {groupedKbs.personal.map(kb => (
-                        <SelectItem key={kb.id} value={String(kb.id)}>
-                          {kb.name}
-                        </SelectItem>
-                      ))}
-                    </>
-                  )}
+                    ))}
+                  </>
+                )}
 
-                  {/* Team KBs */}
-                  {groupedKbs.team.length > 0 && (
-                    <>
-                      <SelectItem
-                        value="__team_group__"
-                        disabled
-                        className="font-semibold text-text-secondary"
-                      >
-                        {t('knowledgeBase.team')}
+                {/* Team KBs */}
+                {groupedKbs.team.length > 0 && (
+                  <>
+                    <SelectItem
+                      value="__team_group__"
+                      disabled
+                      className="font-semibold text-text-secondary"
+                    >
+                      {t('knowledgeBase.team')}
+                    </SelectItem>
+                    {groupedKbs.team.map(kb => (
+                      <SelectItem key={kb.id} value={String(kb.id)}>
+                        {kb.namespace !== 'default' ? `${kb.namespace} / ${kb.name}` : kb.name}
                       </SelectItem>
-                      {groupedKbs.team.map(kb => (
-                        <SelectItem key={kb.id} value={String(kb.id)}>
-                          {kb.namespace !== 'default' ? `${kb.namespace} / ${kb.name}` : kb.name}
-                        </SelectItem>
-                      ))}
-                    </>
-                  )}
+                    ))}
+                  </>
+                )}
 
-                  {/* Organization KBs */}
-                  {groupedKbs.organization.length > 0 && (
-                    <>
-                      <SelectItem
-                        value="__organization_group__"
-                        disabled
-                        className="font-semibold text-text-secondary"
-                      >
-                        {t('knowledgeBase.organization')}
+                {/* Organization KBs */}
+                {groupedKbs.organization.length > 0 && (
+                  <>
+                    <SelectItem
+                      value="__organization_group__"
+                      disabled
+                      className="font-semibold text-text-secondary"
+                    >
+                      {t('knowledgeBase.organization')}
+                    </SelectItem>
+                    {groupedKbs.organization.map(kb => (
+                      <SelectItem key={kb.id} value={String(kb.id)}>
+                        {kb.namespace} / {kb.name}
                       </SelectItem>
-                      {groupedKbs.organization.map(kb => (
-                        <SelectItem key={kb.id} value={String(kb.id)}>
-                          {kb.namespace} / {kb.name}
-                        </SelectItem>
-                      ))}
-                    </>
-                  )}
-                </SelectContent>
-              </Select>
+                    ))}
+                  </>
+                )}
+              </SelectField>
             )}
           </div>
           {isSubmitting && progressText && (
@@ -292,7 +285,7 @@ export function TransferToKbDialog({
               : t('document.document.batch.transfer')}
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

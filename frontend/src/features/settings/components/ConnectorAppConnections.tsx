@@ -7,21 +7,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Cable, Loader2, RefreshCw, Search } from 'lucide-react'
 import { adminApis, type UserConnectorApp } from '@/apis/admin'
-import { useConnectorScope, useCurrentConnectorScope } from '@/features/settings/useConnectorScope'
+import { useApiScope, useCurrentApiScope } from '@/hooks/useApiScope'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Tag } from '@/components/ui/tag'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
+import { AlertDialogAction, AlertDialogCancel } from '@/components/ui/alert-dialog'
+import { ConfirmationDialog } from '@/components/common/ConfirmationDialog'
 import { useToast } from '@/hooks/use-toast'
 import { useTranslation } from '@/hooks/useTranslation'
 import {
@@ -35,7 +27,7 @@ import { matchesConnectorAppQuery } from '@/features/settings/connectorAppSearch
 import { ConnectorCredentials } from './ConnectorCredentials'
 
 export default function ConnectorAppConnections() {
-  const { key, scope } = useConnectorScope()
+  const { key, scope } = useApiScope()
   return <ConnectionCatalog key={key} scope={scope} />
 }
 
@@ -45,7 +37,7 @@ function ConnectionCatalog({ scope }: { scope: unknown }) {
   const [apps, setApps] = useState<UserConnectorApp[]>([])
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
-  const isCurrent = useCurrentConnectorScope(scope)
+  const isCurrent = useCurrentApiScope(scope)
   const loadGenerationRef = useRef(0)
   const refreshesAwaitingCatalog = useRef(new Set<string>())
   const [authorizingSlug, setAuthorizingSlug] = useState<string | null>(null)
@@ -376,41 +368,31 @@ function ConnectionCatalog({ scope }: { scope: unknown }) {
           })}
         </div>
       ) : null}
-      <AlertDialog
+      <ConfirmationDialog
         open={Boolean(disconnectTarget)}
         onOpenChange={open => {
           if (!open) setDisconnectTarget(null)
         }}
+        title={t('common:integrations.connector_apps.confirm_disconnect_title')}
+        description={t(
+          disconnectTarget?.credential_fields?.length
+            ? 'common:integrations.connector_apps.credentials.confirm_disconnect'
+            : 'common:integrations.connector_apps.confirm_disconnect',
+          {
+            name: disconnectTarget?.name ?? '',
+          }
+        )}
       >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {t('common:integrations.connector_apps.confirm_disconnect_title')}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {t(
-                disconnectTarget?.credential_fields?.length
-                  ? 'common:integrations.connector_apps.credentials.confirm_disconnect'
-                  : 'common:integrations.connector_apps.confirm_disconnect',
-                {
-                  name: disconnectTarget?.name ?? '',
-                }
-              )}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel data-testid="cancel-disconnect-connector">
-              {t('common:actions.cancel')}
-            </AlertDialogCancel>
-            <AlertDialogAction
-              data-testid="confirm-disconnect-connector"
-              onClick={() => void disconnect()}
-            >
-              {t('common:integrations.connector_apps.disconnect')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+        <AlertDialogCancel data-testid="cancel-disconnect-connector">
+          {t('common:actions.cancel')}
+        </AlertDialogCancel>
+        <AlertDialogAction
+          data-testid="confirm-disconnect-connector"
+          onClick={() => void disconnect()}
+        >
+          {t('common:integrations.connector_apps.disconnect')}
+        </AlertDialogAction>
+      </ConfirmationDialog>
     </Card>
   )
 }

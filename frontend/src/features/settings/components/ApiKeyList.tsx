@@ -13,24 +13,10 @@ import { KeyIcon, TrashIcon, ClipboardDocumentIcon, CheckIcon } from '@heroicons
 import { Loader2 } from 'lucide-react'
 import { useToast } from '@/hooks/use-toast'
 import { useTranslation } from '@/hooks/useTranslation'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { AlertDialogAction, AlertDialogCancel } from '@/components/ui/alert-dialog'
+import { ConfirmationDialog } from '@/components/common/ConfirmationDialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { apiKeyApis, ApiKey, ApiKeyCreated } from '@/apis/api-keys'
 import UnifiedAddButton from '@/components/common/UnifiedAddButton'
 
@@ -264,11 +250,10 @@ const ApiKeyList: React.FC = () => {
 
       {/* Create API Key Dialog */}
       <Dialog open={createDialogOpen} onOpenChange={setCreateDialogOpen}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{t('common:api_keys.create')}</DialogTitle>
-            <DialogDescription>{t('common:api_keys.description')}</DialogDescription>
-          </DialogHeader>
+        <DialogPanel
+          heading={t('common:api_keys.create')}
+          description={t('common:api_keys.description')}
+        >
           <div className="py-4">
             <label className="text-sm font-medium text-text-primary">
               {t('common:api_keys.name')}
@@ -305,18 +290,16 @@ const ApiKeyList: React.FC = () => {
               )}
             </Button>
           </DialogFooter>
-        </DialogContent>
+        </DialogPanel>
       </Dialog>
 
       {/* Created Key Display Dialog */}
       <Dialog open={showCreatedDialog} onOpenChange={handleCloseCreatedDialog}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{t('common:api_keys.create_success')}</DialogTitle>
-            <DialogDescription className="text-warning font-medium">
-              {t('common:api_keys.warning_save_key')}
-            </DialogDescription>
-          </DialogHeader>
+        <DialogPanel
+          heading={t('common:api_keys.create_success')}
+          description={t('common:api_keys.warning_save_key')}
+          descriptionClassName="text-warning font-medium"
+        >
           <div className="py-4">
             <label className="text-sm font-medium text-text-primary">
               {t('common:api_keys.key')}
@@ -345,42 +328,32 @@ const ApiKeyList: React.FC = () => {
           <DialogFooter>
             <Button onClick={handleCloseCreatedDialog}>{t('common:actions.close')}</Button>
           </DialogFooter>
-        </DialogContent>
+        </DialogPanel>
       </Dialog>
 
       {/* Delete Confirmation Dialog */}
-      <AlertDialog
+      <ConfirmationDialog
         open={!!deleteConfirmKey}
         onOpenChange={open => !open && !isDeleting && setDeleteConfirmKey(null)}
+        title={t('common:api_keys.delete_confirm_title')}
+        description={t('common:api_keys.delete_confirm_message', { name: deleteConfirmKey?.name })}
       >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('common:api_keys.delete_confirm_title')}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('common:api_keys.delete_confirm_message', { name: deleteConfirmKey?.name })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={isDeleting}>
-              {t('common:actions.cancel')}
-            </AlertDialogCancel>
-            <AlertDialogAction
-              onClick={handleDelete}
-              disabled={isDeleting}
-              className="bg-error hover:bg-error/90"
-            >
-              {isDeleting ? (
-                <div className="flex items-center">
-                  <Loader2 className="w-4 h-4 animate-spin mr-2" />
-                  {t('common:actions.deleting')}
-                </div>
-              ) : (
-                t('common:actions.delete')
-              )}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+        <AlertDialogCancel disabled={isDeleting}>{t('common:actions.cancel')}</AlertDialogCancel>
+        <AlertDialogAction
+          onClick={handleDelete}
+          disabled={isDeleting}
+          className="bg-error hover:bg-error/90"
+        >
+          {isDeleting ? (
+            <div className="flex items-center">
+              <Loader2 className="w-4 h-4 animate-spin mr-2" />
+              {t('common:actions.deleting')}
+            </div>
+          ) : (
+            t('common:actions.delete')
+          )}
+        </AlertDialogAction>
+      </ConfirmationDialog>
     </div>
   )
 }

@@ -25,16 +25,8 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Switch } from '@/components/ui/switch'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
+import { AlertDialogAction, AlertDialogCancel } from '@/components/ui/alert-dialog'
+import { ConfirmationDialog } from '@/components/common/ConfirmationDialog'
 import { subscriptionApis } from '@/apis/subscription'
 import type { RentalSubscriptionResponse, SubscriptionTriggerType } from '@/types/subscription'
 import { formatUTCDate } from '@/lib/utils'
@@ -310,30 +302,22 @@ export function RentalSubscriptionList() {
       </div>
 
       {/* Cancel Rental Confirmation Dialog */}
-      <AlertDialog
+      <ConfirmationDialog
         open={pendingCancel !== null}
         onOpenChange={open => {
           if (!open) setPendingCancel(null)
         }}
+        title={t('market.cancel_rental_confirm_title')}
+        description={t('market.cancel_rental_confirm_message')}
       >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('market.cancel_rental_confirm_title')}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('market.cancel_rental_confirm_message')}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={handleConfirmCancel}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-            >
-              {t('market.cancel_rental')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+        <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
+        <AlertDialogAction
+          onClick={handleConfirmCancel}
+          className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+        >
+          {t('market.cancel_rental')}
+        </AlertDialogAction>
+      </ConfirmationDialog>
     </div>
   )
 }

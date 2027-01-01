@@ -6,16 +6,8 @@ import { X } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
 import { useTranslation } from '@/hooks/useTranslation'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
+import { AlertDialogAction, AlertDialogCancel } from '@/components/ui/alert-dialog'
+import { ConfirmationDialog } from '@/components/common/ConfirmationDialog'
 
 const Dialog = DialogPrimitive.Root
 
@@ -237,27 +229,22 @@ const DialogContent = React.forwardRef<
           </DialogPrimitive.Content>
         </DialogPortal>
 
-        <AlertDialog open={showConfirmDialog} onOpenChange={setShowConfirmDialog}>
-          <AlertDialogContent>
-            <AlertDialogHeader>
-              <AlertDialogTitle>{confirmTitle || t('dialog.confirm_close_title')}</AlertDialogTitle>
-              <AlertDialogDescription>
-                {confirmDescription || t('dialog.confirm_close_description')}
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel onClick={handleCancelClose}>
-                {t('dialog.confirm_close_cancel')}
-              </AlertDialogCancel>
-              <AlertDialogAction
-                onClick={handleConfirmClose}
-                className="bg-primary text-white hover:bg-primary/90 border-primary"
-              >
-                {t('dialog.confirm_close_confirm')}
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
+        <ConfirmationDialog
+          open={showConfirmDialog}
+          onOpenChange={setShowConfirmDialog}
+          title={confirmTitle || t('dialog.confirm_close_title')}
+          description={confirmDescription || t('dialog.confirm_close_description')}
+        >
+          <AlertDialogCancel onClick={handleCancelClose}>
+            {t('dialog.confirm_close_cancel')}
+          </AlertDialogCancel>
+          <AlertDialogAction
+            onClick={handleConfirmClose}
+            className="bg-primary text-white hover:bg-primary/90 border-primary"
+          >
+            {t('dialog.confirm_close_confirm')}
+          </AlertDialogAction>
+        </ConfirmationDialog>
       </>
     )
   }

@@ -13,14 +13,8 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Switch } from '@/components/ui/switch'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { toast } from 'sonner'
 
 const MODE_OPTIONS: Array<{ value: TaskType; key: string }> = [
@@ -166,15 +160,12 @@ export function AutoEnabledSkillConfigDialog({
 
   return (
     <Dialog open={open && Boolean(skill)} onOpenChange={onOpenChange}>
-      <DialogContent
+      <DialogPanel
         className="max-h-[90vh] max-w-[calc(100vw-2rem)] overflow-hidden sm:max-w-3xl"
         data-testid="auto-enabled-settings-dialog"
+        heading={skill ? getSkillName(skill) : ''}
+        description={t('skills.autoSettings.drawerDescription')}
       >
-        <DialogHeader>
-          <DialogTitle>{skill ? getSkillName(skill) : ''}</DialogTitle>
-          <DialogDescription>{t('skills.autoSettings.drawerDescription')}</DialogDescription>
-        </DialogHeader>
-
         <div className="max-h-[calc(90vh-12rem)] space-y-5 overflow-y-auto pr-1">
           <div className="rounded-lg border border-primary/20 bg-primary/5 p-3">
             <div className="flex items-start justify-between gap-4">
@@ -350,7 +341,7 @@ export function AutoEnabledSkillConfigDialog({
             {t('skills.autoSettings.save')}
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

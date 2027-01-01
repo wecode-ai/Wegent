@@ -10,13 +10,8 @@ import { toast } from 'sonner'
 import { adminApis, type TaskRunStats } from '@/apis/admin'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import { Tag } from '@/components/ui/tag'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
@@ -100,18 +95,18 @@ export function TaskRunMonitorPanel() {
           <p className="text-sm text-text-muted">{t('admin:task_run_monitor.description')}</p>
         </div>
         <div className="flex items-center gap-2">
-          <Select value={timeRange} onValueChange={setTimeRange}>
-            <SelectTrigger className="w-[150px]" data-testid="task-run-time-range">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {['1', '6', '24', '72', '168', '720'].map(hours => (
-                <SelectItem key={hours} value={hours}>
-                  {t(`admin:task_run_monitor.time_range.${hours}`)}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <SelectField
+            value={timeRange}
+            onValueChange={setTimeRange}
+            className="w-[150px]"
+            data-testid="task-run-time-range"
+          >
+            {['1', '6', '24', '72', '168', '720'].map(hours => (
+              <SelectItem key={hours} value={hours}>
+                {t(`admin:task_run_monitor.time_range.${hours}`)}
+              </SelectItem>
+            ))}
+          </SelectField>
           <Button
             variant="outline"
             size="icon"

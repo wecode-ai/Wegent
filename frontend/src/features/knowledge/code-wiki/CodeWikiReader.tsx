@@ -20,14 +20,8 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Label } from '@/components/ui/label'
 import { Spinner } from '@/components/ui/spinner'
@@ -472,23 +466,19 @@ export function CodeWikiReader({ wiki, canConfigure = false, onConfigure }: Code
 
       {canConfigure && (
         <Dialog open={confirmingRegenerate} onOpenChange={setConfirmingRegenerate}>
-          <DialogContent data-testid="code-wiki-regenerate-confirm">
-            <DialogHeader>
-              <DialogTitle>
-                {t(
-                  hasPublishedVersion
-                    ? 'codeWiki.reader.updateTitle'
-                    : 'codeWiki.reader.generateFirstTitle'
-                )}
-              </DialogTitle>
-              <DialogDescription>
-                {t(
-                  hasPublishedVersion
-                    ? 'codeWiki.reader.updateDescription'
-                    : 'codeWiki.reader.generateFirstDescription'
-                )}
-              </DialogDescription>
-            </DialogHeader>
+          <DialogPanel
+            data-testid="code-wiki-regenerate-confirm"
+            heading={t(
+              hasPublishedVersion
+                ? 'codeWiki.reader.updateTitle'
+                : 'codeWiki.reader.generateFirstTitle'
+            )}
+            description={t(
+              hasPublishedVersion
+                ? 'codeWiki.reader.updateDescription'
+                : 'codeWiki.reader.generateFirstDescription'
+            )}
+          >
             {hasPublishedVersion && (
               <RadioGroup
                 value={updateMode}
@@ -543,7 +533,7 @@ export function CodeWikiReader({ wiki, canConfigure = false, onConfigure }: Code
                   : t('codeWiki.reader.generateFirst')}
               </Button>
             </DialogFooter>
-          </DialogContent>
+          </DialogPanel>
         </Dialog>
       )}
       {canConfigure && (

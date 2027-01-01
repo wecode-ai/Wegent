@@ -38,23 +38,10 @@ import {
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
 } from '@/components/ui/dropdown'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
+import { AlertDialogAction, AlertDialogCancel } from '@/components/ui/alert-dialog'
+import { ConfirmationDialog } from '@/components/common/ConfirmationDialog'
 import { cn } from '@/lib/utils'
 import { useInboxContext } from '../contexts/inboxContext'
 import { formatUTCDate } from '@/lib/utils'
@@ -432,36 +419,30 @@ export function MessageList({
               )}
 
               {/* Status filter */}
-              <Select
+              <SelectField
                 value={statusFilter}
                 onValueChange={value => setStatusFilter(value as QueueMessageStatus | 'all')}
+                className="h-8 w-[120px]"
+                data-testid="status-filter"
               >
-                <SelectTrigger className="h-8 w-[120px]" data-testid="status-filter">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">{t('messages.filter.all')}</SelectItem>
-                  <SelectItem value="unread">{t('messages.filter.unread')}</SelectItem>
-                  <SelectItem value="read">{t('messages.filter.read')}</SelectItem>
-                  <SelectItem value="processing">{t('messages.filter.processing')}</SelectItem>
-                  <SelectItem value="processed">{t('messages.filter.processed')}</SelectItem>
-                  <SelectItem value="archived">{t('messages.filter.archived')}</SelectItem>
-                </SelectContent>
-              </Select>
+                <SelectItem value="all">{t('messages.filter.all')}</SelectItem>
+                <SelectItem value="unread">{t('messages.filter.unread')}</SelectItem>
+                <SelectItem value="read">{t('messages.filter.read')}</SelectItem>
+                <SelectItem value="processing">{t('messages.filter.processing')}</SelectItem>
+                <SelectItem value="processed">{t('messages.filter.processed')}</SelectItem>
+                <SelectItem value="archived">{t('messages.filter.archived')}</SelectItem>
+              </SelectField>
 
               {/* Sort order */}
-              <Select
+              <SelectField
                 value={sortOrder}
                 onValueChange={value => setSortOrder(value as 'asc' | 'desc')}
+                className="h-8 w-[120px]"
+                data-testid="sort-order"
               >
-                <SelectTrigger className="h-8 w-[120px]" data-testid="sort-order">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="desc">{t('messages.sort.newest')}</SelectItem>
-                  <SelectItem value="asc">{t('messages.sort.oldest')}</SelectItem>
-                </SelectContent>
-              </Select>
+                <SelectItem value="desc">{t('messages.sort.newest')}</SelectItem>
+                <SelectItem value="asc">{t('messages.sort.oldest')}</SelectItem>
+              </SelectField>
             </>
           )}
         </div>
@@ -689,50 +670,39 @@ export function MessageList({
       </div>
 
       {/* Delete confirmation dialog */}
-      <AlertDialog
+      <ConfirmationDialog
         open={!!deleteConfirmMessage}
         onOpenChange={open => !open && setDeleteConfirmMessage(null)}
+        title={t('messages.delete_confirm_title')}
+        description={t('messages.delete_confirm_message')}
       >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('messages.delete_confirm_title')}</AlertDialogTitle>
-            <AlertDialogDescription>{t('messages.delete_confirm_message')}</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={handleDelete}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-            >
-              {t('common:actions.delete')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+        <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
+        <AlertDialogAction
+          onClick={handleDelete}
+          className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+        >
+          {t('common:actions.delete')}
+        </AlertDialogAction>
+      </ConfirmationDialog>
 
       {/* Batch delete confirmation dialog */}
-      <AlertDialog open={batchDeleteConfirmOpen} onOpenChange={setBatchDeleteConfirmOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('batch.delete_confirm_title')}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('batch.delete_confirm_message', { count: selectedIds.size })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={batchActionLoading}>
-              {t('common:actions.cancel')}
-            </AlertDialogCancel>
-            <AlertDialogAction
-              onClick={handleBatchDelete}
-              disabled={batchActionLoading}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-            >
-              {batchActionLoading ? t('common:actions.loading') : t('common:actions.delete')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConfirmationDialog
+        open={batchDeleteConfirmOpen}
+        onOpenChange={setBatchDeleteConfirmOpen}
+        title={t('batch.delete_confirm_title')}
+        description={t('batch.delete_confirm_message', { count: selectedIds.size })}
+      >
+        <AlertDialogCancel disabled={batchActionLoading}>
+          {t('common:actions.cancel')}
+        </AlertDialogCancel>
+        <AlertDialogAction
+          onClick={handleBatchDelete}
+          disabled={batchActionLoading}
+          className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+        >
+          {batchActionLoading ? t('common:actions.loading') : t('common:actions.delete')}
+        </AlertDialogAction>
+      </ConfirmationDialog>
     </div>
   )
 }

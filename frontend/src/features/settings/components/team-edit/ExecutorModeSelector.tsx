@@ -13,13 +13,8 @@ import {
   simpleChoiceCardSelectedClass,
   simpleChoiceCardUnselectedClass,
 } from '@/components/common/simple-choice-card-styles'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
 import type { UnifiedShell } from '@/apis/shells'
@@ -190,39 +185,35 @@ export default function ExecutorModeSelector({
 
             {value === 'custom' && (
               <div className="space-y-1.5">
-                <Select value={selectedCustomShellName} onValueChange={onCustomShellChange}>
-                  <SelectTrigger
-                    className="h-11 bg-base md:h-10"
-                    aria-label={t('settings:team.simple.executor.custom_shell_placeholder')}
-                    data-testid="simple-custom-shell-select"
-                  >
-                    <SelectValue
-                      placeholder={t(
-                        hasCustomShells
-                          ? 'settings:team.simple.executor.custom_shell_placeholder'
-                          : 'settings:team.simple.executor.no_custom_shells'
-                      )}
-                    />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {hasCustomShells ? (
-                      customShells.map(shell => (
-                        <SelectItem
-                          key={`${shell.type}-${shell.namespace || 'default'}-${shell.name}`}
-                          value={shell.name}
-                        >
-                          {shell.displayName || shell.name}
-                        </SelectItem>
-                      ))
-                    ) : (
-                      <SelectItem value="__no_custom_shells__" disabled>
-                        <span className="text-text-muted">
-                          {t('settings:team.simple.executor.no_custom_shells')}
-                        </span>
+                <SelectField
+                  value={selectedCustomShellName}
+                  onValueChange={onCustomShellChange}
+                  className="h-11 bg-base md:h-10"
+                  aria-label={t('settings:team.simple.executor.custom_shell_placeholder')}
+                  data-testid="simple-custom-shell-select"
+                  placeholder={t(
+                    hasCustomShells
+                      ? 'settings:team.simple.executor.custom_shell_placeholder'
+                      : 'settings:team.simple.executor.no_custom_shells'
+                  )}
+                >
+                  {hasCustomShells ? (
+                    customShells.map(shell => (
+                      <SelectItem
+                        key={`${shell.type}-${shell.namespace || 'default'}-${shell.name}`}
+                        value={shell.name}
+                      >
+                        {shell.displayName || shell.name}
                       </SelectItem>
-                    )}
-                  </SelectContent>
-                </Select>
+                    ))
+                  ) : (
+                    <SelectItem value="__no_custom_shells__" disabled>
+                      <span className="text-text-muted">
+                        {t('settings:team.simple.executor.no_custom_shells')}
+                      </span>
+                    </SelectItem>
+                  )}
+                </SelectField>
                 {!hasCustomShells && (
                   <p className="text-xs leading-5 text-text-secondary">
                     {t('settings:team.simple.executor.manage_custom_shells_hint')}

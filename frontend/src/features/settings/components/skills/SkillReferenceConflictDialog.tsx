@@ -6,14 +6,8 @@
 
 import { useState } from 'react'
 import { useTranslation } from '@/hooks/useTranslation'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { AlertTriangle, Trash2, Loader2 } from 'lucide-react'
@@ -130,21 +124,23 @@ export function SkillReferenceConflictDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[500px]">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2 text-amber-600">
+      <DialogPanel
+        className="sm:max-w-[500px]"
+        heading={
+          <>
             <AlertTriangle className="h-5 w-5" />
             {mode === 'delete_conflict'
               ? t('skills.cannot_delete_title')
               : t('skills.references_title')}
-          </DialogTitle>
-          <DialogDescription>
-            {mode === 'delete_conflict'
-              ? t('skills.cannot_delete_description', { skillName })
-              : t('skills.references_description', { skillName })}
-          </DialogDescription>
-        </DialogHeader>
-
+          </>
+        }
+        headingClassName="flex items-center gap-2 text-amber-600"
+        description={
+          mode === 'delete_conflict'
+            ? t('skills.cannot_delete_description', { skillName })
+            : t('skills.references_description', { skillName })
+        }
+      >
         <div className="py-4">
           <p className="text-sm text-text-secondary mb-3">
             {t('skills.referenced_by_ghosts', { count: localGhosts.length })}
@@ -214,7 +210,7 @@ export function SkillReferenceConflictDialog({
             )}
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

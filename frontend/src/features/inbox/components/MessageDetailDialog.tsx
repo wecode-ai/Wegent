@@ -8,7 +8,8 @@ import { ExternalLink, User, Clock, MessageSquare, FileText, Paperclip } from 'l
 import { useTranslation } from '@/hooks/useTranslation'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { formatUTCDate } from '@/lib/utils'
 import type { QueueMessage, QueueMessageStatus, QueueMessagePriority } from '@/apis/work-queue'
@@ -67,14 +68,16 @@ export function MessageDetailDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl max-h-[85vh]">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
+      <DialogPanel
+        className="max-w-2xl max-h-[85vh]"
+        heading={
+          <>
             <MessageSquare className="h-5 w-5" />
             {t('messages.title')}
-          </DialogTitle>
-        </DialogHeader>
-
+          </>
+        }
+        headingClassName="flex items-center gap-2"
+      >
         <div className="space-y-4">
           {/* Meta information */}
           <div className="flex flex-wrap items-center gap-3 text-sm">
@@ -235,7 +238,7 @@ export function MessageDetailDialog({
             )}
           </div>
         </div>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

@@ -6,22 +6,11 @@
 
 import { SigningKey } from '@/apis/admin'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Input } from '@/components/ui/input'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -75,16 +64,15 @@ const OutboundTokenIssuerDialog: React.FC<OutboundTokenIssuerDialogProps> = ({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[620px] max-h-[90vh] overflow-y-auto bg-surface">
-        <DialogHeader>
-          <DialogTitle>
-            {mode === 'create'
-              ? t('outbound_tokens.issuers.create_dialog_title')
-              : t('outbound_tokens.issuers.edit_dialog_title')}
-          </DialogTitle>
-          <DialogDescription>{t('outbound_tokens.issuers.dialog_description')}</DialogDescription>
-        </DialogHeader>
-
+      <DialogPanel
+        className="sm:max-w-[620px] max-h-[90vh] overflow-y-auto bg-surface"
+        heading={
+          mode === 'create'
+            ? t('outbound_tokens.issuers.create_dialog_title')
+            : t('outbound_tokens.issuers.edit_dialog_title')
+        }
+        description={t('outbound_tokens.issuers.dialog_description')}
+      >
         <div className="space-y-4">
           <div className="grid gap-4 md:grid-cols-2">
             <div className="space-y-2">
@@ -134,22 +122,18 @@ const OutboundTokenIssuerDialog: React.FC<OutboundTokenIssuerDialogProps> = ({
                 {t('outbound_tokens.signing_keys.loading')}
               </div>
             ) : hasSelectableSigningKeys ? (
-              <Select
+              <SelectField
                 value={issuerForm.signingKeyId}
                 onValueChange={value => onIssuerFormChange('signingKeyId', value)}
+                placeholder={t('outbound_tokens.issuers.signing_key_placeholder')}
               >
-                <SelectTrigger>
-                  <SelectValue placeholder={t('outbound_tokens.issuers.signing_key_placeholder')} />
-                </SelectTrigger>
-                <SelectContent>
-                  {signingKeyOptions.map(key => (
-                    <SelectItem key={key.id} value={String(key.id)} disabled={!key.is_active}>
-                      {key.name} ({key.kid})
-                      {key.is_active ? '' : ` - ${t('outbound_tokens.common.status_disabled')}`}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                {signingKeyOptions.map(key => (
+                  <SelectItem key={key.id} value={String(key.id)} disabled={!key.is_active}>
+                    {key.name} ({key.kid})
+                    {key.is_active ? '' : ` - ${t('outbound_tokens.common.status_disabled')}`}
+                  </SelectItem>
+                ))}
+              </SelectField>
             ) : (
               <div className="rounded-lg border border-dashed border-border bg-muted/30 px-3 py-3 text-sm">
                 <div className="font-medium text-text-primary">
@@ -280,7 +264,7 @@ const OutboundTokenIssuerDialog: React.FC<OutboundTokenIssuerDialogProps> = ({
             {mode === 'create' ? t('common:actions.create') : t('common:actions.save')}
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }
