@@ -76,13 +76,7 @@ export function PendingAnswer({ item }: { item: RuntimeInteraction }) {
   return (
     <div data-testid="interaction-reply" className="flex min-w-0 flex-col gap-2">
       {choices}
-      <div
-        className={
-          allowText
-            ? 'flex items-end gap-2 rounded-xl border border-border bg-muted/40 p-1.5 focus-within:border-focus'
-            : 'flex justify-end'
-        }
-      >
+      <div className="flex items-center justify-end gap-2">
         {allowText && (
           <Textarea
             rows={2}
@@ -92,7 +86,7 @@ export function PendingAnswer({ item }: { item: RuntimeInteraction }) {
             placeholder={t(
               options?.length ? 'interactions.supplement_answer' : 'interactions.reply_placeholder'
             )}
-            className="min-h-0 min-w-0 flex-1 resize-none border-0 bg-transparent p-1.5 font-normal shadow-none focus-visible:ring-0 md:min-h-0"
+            className="min-h-0 flex-1 resize-none bg-muted/40 px-3 py-2 font-normal focus:border-focus md:min-h-0"
             value={draft}
             onChange={e => interactions.setDraft(id, e.target.value)}
           />
