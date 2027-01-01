@@ -5,82 +5,73 @@ import { useCollaborationPortalTheme } from '@wegent/collaboration/theme'
 import { CircleAlert, Gauge, RefreshCw } from 'lucide-react'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
+import type { RuntimeUsageDisplay } from '@/providers'
 import { QuotaDetails } from './QuotaDetails'
 import { STATUS_BAR_TEXT_BUTTON_CLASS } from './paneHeaderStyles'
 import { useWorkbenchQuotas, type QuotaSource } from './workbenchQuotas'
 
+const ranges = new WeakMap<RuntimeUsageDisplay, string>()
+
+function quotaRange(usage: RuntimeUsageDisplay): string {
+  const cached = ranges.get(usage)
+  if (cached !== undefined) return cached
+  // Periods constrain the same pool, but independent pools can have different balances.
+  const groups = usage.groups?.length ? usage.groups : [usage]
+  let low = Infinity
+  let high = -Infinity
+  for (const group of groups) {
+    let remaining = Infinity
+    for (const { percent } of group.windows) {
+      if (percent !== null) remaining = Math.min(remaining, percent)
+    }
+    if (!Number.isFinite(remaining)) continue
+    low = Math.min(low, remaining)
+    high = Math.max(high, remaining)
+  }
+  const value = low === Infinity ? '' : low === high ? low + '%' : low + '%–' + high + '%'
+  ranges.set(usage, value)
+  return value
+}
+
 interface QuotaReading {
   id: string
   title: string
-  remaining?: number
-  values: { period: string; value: string }[]
+  value: string
 }
 
 function quotaReadings(source: QuotaSource, locale: string): QuotaReading[] {
-  const { id, name } = source
-  const usage = source.snapshot.data
+  const { id, name, snapshot } = source
+  const usage = snapshot.data
   if (usage?.status !== 'available')
-    return source.snapshot.status === 'error'
-      ? [{ id, title: name, values: [{ period: '', value: '—' }] }]
-      : []
+    return snapshot.status === 'error' ? [{ id, title: name, value: '—' }] : []
   if ('remaining' in usage) {
     const amount = usage.remaining.toLocaleString(locale, { maximumFractionDigits: 2 })
-    return [{ id, title: usage.sourceLabel, values: [{ period: '', value: '¥' + amount }] }]
+    return [{ id, title: usage.sourceLabel, value: '¥' + amount }]
   }
-  const groups = usage.groups?.length ? usage.groups : [{ id, title: name, windows: usage.windows }]
-  return groups.slice(0, 3).flatMap(group => {
-    const windows = group.windows.filter(window => window.percent !== null)
-    if (!windows.length) return []
-    return [
-      {
-        id: id + '-' + group.id,
-        title: group.title,
-        remaining: windows.reduce((least, window) => Math.min(least, window.percent ?? 100), 100),
-        values: windows.slice(0, 2).map(({ label, value }) => ({
-          period:
-            label === 'primary' || label === 'secondary' ? '' : label === 'weekly' ? '7d' : label,
-          value,
-        })),
-      },
-    ]
-  })
+
+  const value = quotaRange(usage)
+  if (!value) return []
+  return [{ id, title: name, value }]
 }
 
 function QuotaSummary({ readings }: { readings: QuotaReading[] }) {
   return (
-    <>
-      <Gauge
-        className={cn('size-4 shrink-0', readings.length > 0 && 'workbench-quota-fallback')}
-        aria-hidden="true"
-      />
+    <span
+      aria-hidden="true"
+      className="flex h-4 min-w-0 flex-wrap items-center justify-end gap-x-2 overflow-hidden"
+    >
+      <Gauge className="size-4 shrink-0" />
       {readings.length > 0 && (
-        <span
-          className="workbench-quota-readings flex h-4 min-w-0 flex-wrap justify-end gap-x-4 overflow-hidden"
-          aria-hidden="true"
-        >
-          {readings.map(({ id, title, remaining, values }) => (
-            <span key={id} className="flex h-4 min-w-0 max-w-full items-center gap-1.5">
+        <span className="flex shrink-0 items-center gap-4">
+          {readings.map(({ id, title, value }) => (
+            <span key={id} className="flex items-center gap-1.5">
               <span className="max-w-28 truncate">{title}</span>
-              {remaining !== undefined && (
-                <span className="workbench-quota-meter h-1.5 w-12 shrink-0 overflow-hidden rounded-full bg-text-primary/15">
-                  <span
-                    className="block h-full rounded-full bg-text-secondary"
-                    style={{ width: `${remaining}%` }}
-                  />
-                </span>
-              )}
-              {values.map(({ value, period }, index) => (
-                <span key={index} className="flex shrink-0 items-baseline gap-1">
-                  {index > 0 && <span>·</span>}
-                  <span className="text-text-primary">{value}</span>
-                  {period && <span>{period}</span>}
-                </span>
-              ))}
+              <span className="text-text-primary">{value}</span>
             </span>
           ))}
         </span>
       )}
-    </>
+    </span>
   )
 }
 
@@ -103,18 +94,14 @@ export function WorkbenchQuotaStatus() {
     sources.some(source => source.snapshot.status === 'loading')
   const label = t('workbench.model_quota')
   const readings = sources.flatMap(source => quotaReadings(source, i18n.language))
-  const summary = readings
-    .map(({ title, values }) =>
-      [title, ...values.map(({ value, period }) => `${value} ${period}`.trim())].join(' ')
-    )
-    .join(' · ')
+  const summary = readings.map(({ title, value }) => title + ' ' + value).join(' · ')
   const stale = sources.some(
     ({ snapshot }) => snapshot.status === 'error' && snapshot.data?.status === 'available'
   )
   const remaining = summary ? t('workbench.quota_remaining_summary', { summary }) : label
   const description = stale ? `${remaining} · ${t('workbench.quota_load_failed')}` : remaining
   return (
-    <div className="workbench-quota flex min-w-11 flex-1 items-center justify-end">
+    <div className="flex min-w-11 flex-1 items-center justify-end">
       <Popover
         onOpenChange={open => {
           if (open) quotas.activate()
