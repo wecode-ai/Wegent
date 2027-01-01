@@ -404,9 +404,7 @@ mod tests {
                 }),
             )
             .with_state(evidence.clone());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let backend = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (backend, server) = crate::test_env::serve_http(app).await;
         let handler = RuntimeWorkRpcHandler::new("here", "unused");
         *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
             backend_url: backend.clone(),

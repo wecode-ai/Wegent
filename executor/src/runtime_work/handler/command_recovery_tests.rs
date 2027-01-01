@@ -149,9 +149,7 @@ async fn queued_history_keeps_command_unconfirmed_when_processing_admission_clos
 async fn ordinary_replay_uses_the_same_current_account_check_as_receipt_reads() {
     use axum::{routing::get, Json, Router};
     let server = Router::new().route("/api/users/me", get(|| async { Json(json!({"id":8})) }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+    let (url, server) = crate::test_env::serve_http(server).await;
     let (handler, root) = isolated_runtime_work_handler("command-owner-replay");
     let (payload, turn) = input();
     let command = RuntimeCommand::from_turn(&turn, CommandState::Settled)

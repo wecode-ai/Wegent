@@ -38,9 +38,7 @@ async fn unbound_discovery_fetches_backend_data_only_on_explicit_tool_call() {
             }
         }),
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (url, server) = crate::test_env::serve_http(app).await;
     let directory = tempfile::tempdir().unwrap();
     let runtime =
         TaskRuntime::new(LocalTaskStore::open(directory.path().join("tasks.sqlite")).unwrap())

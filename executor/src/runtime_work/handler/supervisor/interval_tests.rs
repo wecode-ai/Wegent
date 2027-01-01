@@ -68,9 +68,8 @@ pub(super) async fn blocked_reviews() -> (
             ))
         }),
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (endpoint, server) = crate::test_env::serve_http(app).await;
+    let endpoint = format!("{endpoint}/v1");
     (endpoint, received, server)
 }
 
@@ -856,9 +855,8 @@ fn fast_interval_rechecks_default_workspace_changes_with_the_same_reply() {
                 )
             }),
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (endpoint, server) = crate::test_env::serve_http(app).await;
+        let endpoint = format!("{endpoint}/v1");
         let handler = RuntimeWorkRpcHandler::with_event_sender_deferred_startup_recovery(
             "interval-test",
             home.path().join("missing-codex").to_str().unwrap(),

@@ -701,9 +701,8 @@ fn remote_creation_passes_project_space_to_backend_without_client_binding() {
                 },
             ),
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/deployed/api/", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (url, server) = crate::test_env::serve_http(app).await;
+        let url = format!("{url}/deployed/api/");
         let (event_tx, mut event_rx) = broadcast::channel(8);
         let handler =
             RuntimeWorkRpcHandler::with_event_sender("control-test-device", "/bin/false", event_tx);
@@ -798,9 +797,8 @@ fn cloud_mutations_use_the_authorized_backend_and_preserve_deployment_prefixes()
                     axum::http::StatusCode::FORBIDDEN
                 }),
             );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/deployed/api/", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (url, server) = crate::test_env::serve_http(app).await;
+        let url = format!("{url}/deployed/api/");
         let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
         seed(&handler, "caller");
         let mut target = seed(&handler, "cloud-target");
@@ -917,9 +915,7 @@ fn cloud_conversation_search_preserves_visible_titles_and_reports_failed_checks(
                     }
                 }),
             );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (url, server) = crate::test_env::serve_http(app).await;
         let mut handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
         crate::runtime_work::handler::tests::install_native_history(
             &mut handler,

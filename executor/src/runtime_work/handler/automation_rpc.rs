@@ -948,9 +948,7 @@ mod tests {
                     assert_eq!(headers["authorization"], "Bearer rotated-token");
                     Json(json!({"data":[]}))
                 }));
-                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-                let backend_url = format!("http://{}", listener.local_addr().unwrap());
-                let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+                let (backend_url, server) = crate::test_env::serve_http(router).await;
                 let connection = Arc::new(Mutex::new(Some(ConnectionConfig {
                     backend_url, auth_token:"initial-token".into(), ..Default::default()
                 })));
@@ -1005,9 +1003,7 @@ mod tests {
                 })] } else { vec![] }}))
             }),
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let backend_url = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let (backend_url, server) = crate::test_env::serve_http(router).await;
         let connection = Arc::new(Mutex::new(Some(ConnectionConfig {
             backend_url: backend_url.clone(),
             auth_token: "current-token".into(),

@@ -299,9 +299,7 @@ async fn runtime_owner_uses_the_credential_route_and_rejects_a_different_owner()
             }
         }),
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let backend_url = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async { axum::serve(listener, router).await.unwrap() });
+    let (backend_url, server) = crate::test_env::serve_http(router).await;
     let connection = Arc::new(Mutex::new(Some(ConnectionConfig {
         backend_url,
         auth_token: "wg-remote-key".into(),
@@ -498,9 +496,7 @@ async fn stand_in_reservation_uses_registered_device_for_each_assignment_and_rec
                 }
             }
         }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let backend_url = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async { axum::serve(listener, router).await.unwrap() });
+    let (backend_url, server) = crate::test_env::serve_http(router).await;
     let root = tempfile::tempdir().unwrap();
     let handler = RuntimeWorkRpcHandler {
         store: RuntimeWorkStore::new(root.path().join("runtime-index.json")),
@@ -594,9 +590,7 @@ async fn cloud_denials_identify_the_request_without_leaking_response_content() {
                 )
             }),
         );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let backend_url = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async { axum::serve(listener, router).await.unwrap() });
+    let (backend_url, server) = crate::test_env::serve_http(router).await;
     let handler = RuntimeWorkRpcHandler {
         backend_connection: Arc::new(Mutex::new(Some(ConnectionConfig {
             backend_url,

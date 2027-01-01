@@ -31,9 +31,7 @@ async fn tools_gateway(response: Value) -> ToolsGateway {
             }
         }),
     );
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (address, task) = crate::test_env::serve_socket(app).await;
     ToolsGateway {
         api_base_url: format!("http://{address}"),
         response,

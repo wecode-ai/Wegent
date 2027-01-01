@@ -764,9 +764,8 @@ fn evaluate_task_supervisor_trips_circuit_breaker_and_reset_clears_notice() {
                     async move { ([("content-type", "text/event-stream")], reply) }
                 }),
             );
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
-            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let (base_url, server) = crate::test_env::serve_http(app).await;
+            let base_url = format!("{base_url}/v1");
 
             let (events, _) = broadcast::channel(8);
             let handler = RuntimeWorkRpcHandler::with_event_sender_deferred_startup_recovery(
@@ -1158,9 +1157,8 @@ fn repeat_suppressed_on_turn_complete_auto_correction_unblocks_completion_pendin
                     async move { ([("content-type", "text/event-stream")], reply) }
                 }),
             );
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
-            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let (base_url, server) = crate::test_env::serve_http(app).await;
+            let base_url = format!("{base_url}/v1");
 
             let (events, _) = broadcast::channel(8);
             let handler = RuntimeWorkRpcHandler::with_event_sender_deferred_startup_recovery(

@@ -2043,9 +2043,7 @@ mod operation_tests {
                 "/api/devices/runtime-owner",
                 axum::routing::get(|| async { axum::Json(json!({ "id": 8 })) }),
             );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let (addr, server) = crate::test_env::serve_socket(router).await;
         let backend_url = format!("http://{addr}");
 
         let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");

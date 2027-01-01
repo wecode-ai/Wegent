@@ -291,9 +291,7 @@ async fn cloud_parent_reads_recheck_visibility_relationship_and_project() {
         Json(json!({"id": id, "loop_item_id": if id == "delivery" { "parent" } else { "sibling" }, "markdown": "Cloud handoff", "assets": [{"id": "asset"}]}))
     }))
     .with_state(state.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (url, server) = crate::test_env::serve_http(app).await;
     let directory = tempfile::tempdir().unwrap();
     let runtime =
         TaskRuntime::new(LocalTaskStore::open(directory.path().join("tasks.sqlite")).unwrap())

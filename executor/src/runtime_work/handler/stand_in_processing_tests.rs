@@ -211,9 +211,7 @@ async fn cloud_issue_failures_leave_unrelated_connection_events_routable() {
             }
         }),
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let backend_url = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let (backend_url, server) = crate::test_env::serve_http(router).await;
     handler.backend_connection = Arc::new(Mutex::new(Some(ConnectionConfig {
         backend_url,
         auth_token: "test-session".into(),

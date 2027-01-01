@@ -419,9 +419,8 @@ async fn cloud_catalog_resolves_project_bindings_without_exporting_protected_con
             assert_eq!(headers["authorization"],"Bearer unit-token");
             Json(body)
         }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let backend_url = format!("http://{}/api/v1", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (backend_url, server) = crate::test_env::serve_http(app).await;
+    let backend_url = format!("{backend_url}/api/v1");
     let context = BackendToolContext {
         backend_url: &backend_url,
         auth_token: "unit-token",

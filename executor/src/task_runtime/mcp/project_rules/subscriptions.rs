@@ -194,9 +194,8 @@ mod tests {
                 {"id":"legacy","projectId":"42","name":"Bound","collectionMode":"hybrid","status":"active","sourceType":"github","resource":{"path":"org/repo"}}
             ]))
         }));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/api/v1", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (url, server) = crate::test_env::serve_http(app).await;
+        let url = format!("{url}/api/v1");
         let context = BackendToolContext {
             backend_url: &url,
             auth_token: "test",

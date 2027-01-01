@@ -212,9 +212,7 @@ mod tests {
                     async move { Json(json!({"binding":body,"canEnable":true})) }
                 }),
             );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async { axum::serve(listener, app).await.unwrap() });
+        let (url, server) = crate::test_env::serve_http(app).await;
         let mut handler = RuntimeWorkRpcHandler::new("addressed-device", "unused");
         handler.backend_connection = Arc::new(Mutex::new(Some(ConnectionConfig {
             backend_url: url,

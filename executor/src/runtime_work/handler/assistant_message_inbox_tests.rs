@@ -73,9 +73,7 @@ async fn verify_assistant_message_inbox() {
                 }
             }),
         );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let backend = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async { axum::serve(listener, router).await.unwrap() });
+    let (backend, server) = crate::test_env::serve_http(router).await;
     let (mut handler, root) = isolated_runtime_work_handler("assistant-message-inbox");
     handler = handler.with_backend_device_route(Arc::new(Mutex::new(Some("device-1".into()))));
     handler.backend_connection = Arc::new(Mutex::new(Some(ConnectionConfig {

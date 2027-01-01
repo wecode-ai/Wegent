@@ -75,9 +75,7 @@ async fn generated_cloud_title_after_concurrent_change(
             async move { (response.0, Json(response.1)) }
         }),
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let backend_url = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async { axum::serve(listener, router).await.unwrap() });
+    let (backend_url, server) = crate::test_env::serve_http(router).await;
     let root = tempfile::tempdir().unwrap();
     let handler = RuntimeWorkRpcHandler {
         store: RuntimeWorkStore::new(root.path().join("runtime-index.json")),

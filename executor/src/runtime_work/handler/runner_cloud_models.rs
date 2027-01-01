@@ -928,9 +928,7 @@ mod tests {
                 Json(json!({"data":[model("openai-responses")]}))
             }),
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let (url, server) = crate::test_env::serve_http(router).await;
         let handler = RuntimeWorkRpcHandler::new("mac", "unused").with_backend_connection(
             Arc::new(Mutex::new(Some(ConnectionConfig {
                 backend_url: url.clone(),
@@ -1105,9 +1103,7 @@ mod tests {
                 ]}))
             }),
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let (url, server) = crate::test_env::serve_http(router).await;
         let handler = RuntimeWorkRpcHandler::new("cloud-device", "unused").with_backend_connection(
             Arc::new(Mutex::new(Some(ConnectionConfig {
                 backend_url: url,
