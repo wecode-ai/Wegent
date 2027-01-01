@@ -74,12 +74,13 @@ impl<'a> Targets<'a> {
         identity: &RuntimeRouteIdentity,
         method: &str,
         payload: Value,
+        route_error: fn(CallFailure) -> Error,
     ) -> Result<Value, Error> {
         let app = services(self.state);
         // Refresh online status and consent immediately before each sequential RPC.
         let route = online_route(&app, self.owner, identity.clone())
             .await
-            .map_err(|failure| route_error(method, *failure))?;
+            .map_err(|failure| route_error(*failure))?;
         call_routed(
             &app,
             self.owner,
@@ -102,6 +103,7 @@ impl<'a> Targets<'a> {
         address: &NormalizedAddress,
         method: &str,
         cleanup: bool,
+        route_error: fn(CallFailure) -> Error,
         timing: Option<(Instant, Instant)>,
     ) -> Result<Value, Error> {
         let identity = self
@@ -117,7 +119,9 @@ impl<'a> Targets<'a> {
             update_workspace_mapping(self.state, self.owner, address).await?;
         }
         let timing = timing.map(|(start, loaded)| (start, loaded, Instant::now()));
-        let reply = self.rpc(identity, method, payload(address, cleanup)).await;
+        let reply = self
+            .rpc(identity, method, payload(address, cleanup), route_error)
+            .await;
         if let Some((started, loaded, rpc_started)) = timing
             && started.elapsed() >= SLOW_REQUEST
         {
@@ -136,14 +140,13 @@ impl<'a> Targets<'a> {
     }
 }
 
-fn route_error(method: &str, failure: CallFailure) -> Error {
+fn single_route_error(failure: CallFailure) -> Error {
     match failure {
         CallFailure::Rpc(error)
-            if method == DELETE
-                && matches!(
-                    error.code.as_str(),
-                    "device_offline" | "runtime_route_missing"
-                ) =>
+            if matches!(
+                error.code.as_str(),
+                "device_offline" | "runtime_route_missing"
+            ) =>
         {
             Error::detail(StatusCode::SERVICE_UNAVAILABLE, error.message)
         }
@@ -206,7 +209,9 @@ async fn mutate(
         mutation_request::address(&body, method == ARCHIVE).map_err(Error::request_validation)?;
     let mut targets = Targets::load(state, user, std::slice::from_ref(&address)).await?;
     let timing = started.map(|start| (start, Instant::now()));
-    targets.single(&address, method, cleanup, timing).await
+    targets
+        .single(&address, method, cleanup, single_route_error, timing)
+        .await
 }
 
 #[brz_http_server::post("/api/runtime-work/archived-conversations/archive")]
@@ -246,7 +251,9 @@ async fn archive_project(
     let mut results = Vec::with_capacity(addresses.len());
     let mut accepted = 0;
     for address in &addresses {
-        let mut result = targets.single(address, ARCHIVE, false, None).await?;
+        let mut result = targets
+            .single(address, ARCHIVE, false, rpc_error, None)
+            .await?;
         accepted += usize::from(result["accepted"] == true);
         if let Some(fields) = result.as_object_mut() {
             fields.retain(|_, value| !value.is_null());
@@ -284,7 +291,9 @@ async fn delete_bulk(
     }
     let targets = &targets;
     dispatch_deletes(&addresses, |id, body| async move {
-        targets.rpc(targets.owned(id)?, DELETE_BULK, body).await
+        targets
+            .rpc(targets.owned(id)?, DELETE_BULK, body, rpc_error)
+            .await
     })
     .await
 }
@@ -318,7 +327,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn single_delete_distinguishes_unavailable_routes_from_rpc_failures() {
+    fn single_mutation_distinguishes_unavailable_routes_from_rpc_failures() {
         for code in ["device_offline", "runtime_route_missing"] {
             let failure = || {
                 CallFailure::Rpc(crate::RuntimeRpcError {
@@ -328,7 +337,7 @@ mod tests {
                     details: None,
                 })
             };
-            let error = route_error(DELETE, failure());
+            let error = single_route_error(failure());
             assert_eq!(error.status(), StatusCode::SERVICE_UNAVAILABLE);
             assert_eq!(error.body_json(), json!({"detail":"Device unavailable"}));
             assert_eq!(rpc_error(failure()).status(), StatusCode::BAD_GATEWAY);
