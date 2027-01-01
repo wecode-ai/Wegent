@@ -87,7 +87,7 @@ export function PendingPreviewContent({
       {request && (
         <div className="flex items-center justify-between gap-2">
           <InteractionPrompt item={request} target={destination} />
-          {compose && actions}
+          {compose && !request.replyLookupFailed && actions}
         </div>
       )}
       {request &&
@@ -108,6 +108,7 @@ export function PendingPreviewContent({
         >
           <Maximize2 aria-hidden="true" /> {t('interactions.view_context')}
         </Button>
+        {request?.replyLookupFailed && actions}
         {!inQueue && (project || request) && (
           <PreviewDismiss submitting={submitting} project={project} request={request} />
         )}

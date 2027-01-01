@@ -1,4 +1,6 @@
-import { memo } from 'react'
+import { Button } from '@/components/ui/button'
+import { useRuntimeInteractions } from './RuntimeInteractionsContext'
+import { memo, useState } from 'react'
 import { IssueActivityMarkdown, createCollaborationTranslator } from '@wegent/collaboration'
 import type { ReactNode, Ref } from 'react'
 import { Bot, LockKeyhole, ShieldCheck } from 'lucide-react'
@@ -43,6 +45,7 @@ export function InteractionPrompt({
   children?: ReactNode
 }) {
   const { t } = useTranslation('common')
+  const prompt = actionPrompt(item, target, approval)
   const Icon = approval
     ? ShieldCheck
     : target === 'owner' && !item.replyLookupFailed
@@ -50,12 +53,40 @@ export function InteractionPrompt({
       : Bot
   return (
     <div className="flex min-w-0 items-center gap-2 text-sm font-normal text-text-secondary">
-      <Icon aria-hidden="true" className="size-4 shrink-0" />
+      {prompt !== 'lookup_failed' && <Icon aria-hidden="true" className="size-4 shrink-0" />}
       <span data-testid="interaction-prompt" className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-        {t(`interactions.${actionPrompt(item, target, approval)}`)}
+        {t(`interactions.${prompt}`)}
       </span>
+      {prompt === 'lookup_failed' && <ReloadDiscussion key={item.id} />}
       {children}
     </div>
+  )
+}
+
+function ReloadDiscussion() {
+  const { t } = useTranslation('common')
+  const interactions = useRuntimeInteractions()
+  const [loading, setLoading] = useState(false)
+  if (!interactions) return null
+  return (
+    <Button
+      type="button"
+      variant="secondary"
+      size="sm"
+      className="shrink-0 text-xs"
+      data-testid="interaction-reload-discussion"
+      disabled={loading}
+      onClick={async () => {
+        setLoading(true)
+        try {
+          await interactions.refresh()
+        } finally {
+          setLoading(false)
+        }
+      }}
+    >
+      {t(loading ? 'interactions.loading' : 'interactions.reload_discussion')}
+    </Button>
   )
 }
 

@@ -97,7 +97,7 @@ export function PendingAnswer({ item }: { item: RuntimeInteraction }) {
         )}
         <Button
           type="button"
-          variant="primary"
+          variant={writable ? 'primary' : 'ghost'}
           size="sm"
           className="shrink-0 px-2.5 text-xs"
           data-testid={writable ? 'interaction-reply-send' : 'interaction-copy-answer'}
