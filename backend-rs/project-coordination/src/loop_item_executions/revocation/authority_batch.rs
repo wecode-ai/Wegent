@@ -3,7 +3,7 @@
 
 //! Transaction-local rows for permission writes and revocation sweeps.
 use super::super::runner_annotation::{DeviceConsent, device_consent, legacy_device};
-use super::super::runner_eligibility::AGENT_COLUMNS;
+use super::super::runner_eligibility::{AGENT_COLUMNS, ExecutionGrant};
 use super::{ChatAgentRow, ExecutionRow, QueueExecution, quote_sql_literal};
 use crate::board_snapshot::permissions::project_agent_grant;
 use crate::cloud_projects::members::MembershipRow;
@@ -11,7 +11,9 @@ use crate::loop_item_executions::runner_annotation::IssueMeta;
 use crate::loop_tasks::loop_repository::LoopItemRepository;
 use brz_mysql::{Json, Mysql, MysqlResult};
 use serde_json::Value;
+use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 use tokio::sync::OnceCell;
 
 #[derive(Default)]
@@ -179,22 +181,26 @@ impl DeviceChecks {
     }
 }
 
-// A sweep reads Issue and agent identities on demand after checking access.
-// Never retain a permission decision, or carry a row into another project or transaction.
-pub(in super::super) struct SweepRows<T>(HashMap<String, Option<T>>);
+// A sweep reads project grants, Issue and agent identities on demand.
+// Never cache execution eligibility, or carry rows across projects or transactions.
+pub(in super::super) struct SweepRows<T, K = String>(HashMap<K, Option<T>>);
 
-impl<T> Default for SweepRows<T> {
+impl<T, K> Default for SweepRows<T, K> {
     fn default() -> Self {
         Self(HashMap::new())
     }
 }
 
-impl<T> SweepRows<T> {
-    pub(in super::super) async fn resolve(
+impl<T, K: Hash + Eq> SweepRows<T, K> {
+    pub(in super::super) async fn resolve<Q>(
         &mut self,
-        id: &str,
+        id: &Q,
         read: impl Future<Output = MysqlResult<Option<T>>>,
-    ) -> MysqlResult<Option<&T>> {
+    ) -> MysqlResult<Option<&T>>
+    where
+        K: Borrow<Q>,
+        Q: ?Sized + Hash + Eq + ToOwned<Owned = K>,
+    {
         if !self.0.contains_key(id) {
             let row = read.await?;
             if self.0.len() == 128 {
@@ -223,6 +229,25 @@ async fn sweep_bounds_negative_lookups_and_propagates_read_errors() -> MysqlResu
     }
     assert_eq!(rows.resolve("key", async { Ok(Some(7)) }).await?, Some(&7));
     Ok(())
+}
+
+/// Only the cancellation sweep shares this projection. Each execution still
+/// checks its own binding, Issue visibility, agent and device.
+pub(in super::super) type SweepRoles = SweepRows<ExecutionGrant, (i64, i32)>;
+
+impl SweepRoles {
+    pub(in super::super) async fn lookup(
+        &mut self,
+        mysql: &impl Mysql,
+        project: i64,
+        user: i32,
+    ) -> MysqlResult<Option<&ExecutionGrant>> {
+        self.resolve(
+            &(project, user),
+            ExecutionGrant::for_sweep(mysql, project, user),
+        )
+        .await
+    }
 }
 
 #[derive(Default)]
