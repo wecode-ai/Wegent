@@ -371,10 +371,10 @@ impl RuntimeWorkRpcHandler {
                 "localIssueUserIds",
                 &[0],
             )?;
-            match LocalTaskStore::pending_issue_human_requests_at(
-                self.task_store_path.as_ref(),
-                &users,
-            ) {
+            match self
+                .issue_store_pool
+                .pending_issue_human_requests_at(&self.task_store_path, &users)
+            {
                 Ok(pending) => response["localIssueQuestionsPending"] = json!(pending),
                 Err(error) => log_executor_event(
                     "pending Issue question hint failed",
