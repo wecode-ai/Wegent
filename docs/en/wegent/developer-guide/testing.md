@@ -417,12 +417,15 @@ The dependency resolver is part of the runtime cache key so changes to it
 exercise a real build.
 If the current dependency image is missing, the resolver searches the eight
 most recent first-parent revisions from the base for a matching toolchain and
-dependency build recipe. Cargo validates dependencies against the current lockfile
-and recompiles affected targets. The build synchronizes workspace sources by content, removes deleted
+dependency build recipe. If that also misses, the resolver accepts only a main
+dependency image pinned by digest for the current recipe, Rust toolchain and
+Cargo.lock. This image supplies a compilation cache. Cargo still builds the server
+and both attachment examples from current sources. The build synchronizes workspace sources by content, removes deleted
 files, and preserves unchanged timestamps so Cargo can rebuild affected crates.
 Without a prebuilt dependency image, it compiles the real targets directly.
 Only dependency prewarming compiles placeholder targets. Functional E2E builds
-the gateway package at optimization level 0 and reuses the compiled dependencies.
+the gateway package at optimization level 1. Dependency prewarming and the final
+build use the same E2E compile-time flag.
 The two Linux Core latency benchmarks and running-conversation history keep
 dedicated shards. The scheduler distributes the remaining checkpoints across
 the existing shards, spreading long checkpoints to reduce CPU contention
