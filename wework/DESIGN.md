@@ -487,7 +487,7 @@ Wait for confirmation before saving or running. Hide both actions in team
 chats. In the main window, replace the WeWork title with Back while Pending
 has a return destination. Use the same compact card for the title bar and
 sidebar. Rank pending items across sources. Keep inactive rows to one
-line with the title and issue number. Show secondary context on selection.
+line with an action icon, aligned title and right-aligned issue number. Keep the row height stable on selection.
 Dismiss all archives the loaded reminders locally and never answers them. The title bar,
 initial selection and Next use the same priority order. Click a pending row to preview it. In the detail tab, clicking a row changes the full view.
 Keep each message in its original order and the primary action on the card. Full context opens in a

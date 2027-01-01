@@ -80,10 +80,19 @@
 }
 
 .pending-message .assistant-markdown :is(p, ul, ol, blockquote, pre) {
-  margin-block: 0 0.75em;
+  margin-block: 0 0.6em;
   line-height: inherit;
 }
 
 .pending-message .assistant-markdown :is(p, ul, ol, blockquote, pre):last-child {
   margin-bottom: 0;
+}
+
+.pending-message .assistant-markdown li {
+  margin-block: 0.25em;
+  line-height: 1.6;
+}
+
+.pending-message .assistant-markdown li > p {
+  margin-block: 0;
 }

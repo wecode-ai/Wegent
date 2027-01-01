@@ -59,7 +59,7 @@ export function PendingPreviewContent({
       data-pending-editor
       className={
         inQueue
-          ? 'flex min-w-0 flex-col gap-3 [--pending-body:none]'
+          ? 'flex min-w-0 flex-col gap-3 [--pending-body:max(6rem,calc(min(82dvh,var(--available-height,100dvh))_-_18rem))]'
           : 'flex min-w-0 flex-col gap-2'
       }
     >
@@ -70,7 +70,8 @@ export function PendingPreviewContent({
       {projectAction ? (
         <h2
           data-testid={inQueue ? 'interaction-question' : 'pending-preview-question'}
-          className="text-balance text-lg font-medium leading-snug [overflow-wrap:anywhere]"
+          title={question}
+          className="line-clamp-2 text-base font-medium leading-5 [overflow-wrap:anywhere]"
         >
           {question}
         </h2>

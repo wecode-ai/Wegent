@@ -47,7 +47,7 @@ export function InteractionPopover({
         anchor={`#${CSS.escape(anchorId)}`}
         side="right"
         sideOffset={narrow ? 8 : 16}
-        collisionPadding={narrow ? 8 : 32}
+        collisionPadding={narrow ? 8 : 52}
         align="center"
         initialFocus={() =>
           panel.current?.querySelector<HTMLInputElement>(

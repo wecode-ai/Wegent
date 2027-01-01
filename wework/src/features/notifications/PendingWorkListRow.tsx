@@ -1,6 +1,15 @@
 import { useProjectSubmitting, type ProjectSubmissions } from './projectSubmissions'
-import { memo, type MouseEvent, type Ref } from 'react'
-import { CircleCheck, CircleMinus } from 'lucide-react'
+import { extractComposerMarkdownSummary } from '@wegent/collaboration/composer'
+import { memo, useMemo, type MouseEvent, type Ref } from 'react'
+import {
+  CircleCheck,
+  CircleMinus,
+  MessageCircle,
+  ListChecks,
+  Activity,
+  PauseCircle,
+  ClipboardCheck,
+} from 'lucide-react'
 import {
   CollapsiblePanel,
   CollapsibleRoot,
@@ -135,13 +144,32 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
   const submitting = useProjectSubmitting(submissions, projectAction ? id : undefined)
   const history = historyLabel !== null
   const heading = question || title
+  const summary = useMemo(() => {
+    const preview = heading.slice(0, 256)
+    return /[`*_[~]/.test(preview)
+      ? extractComposerMarkdownSummary(preview).text || preview
+      : preview
+  }, [heading])
+  const action = followUp?.kind ?? projectAction ?? 'reply'
+  const Icon = history
+    ? dismissed
+      ? CircleMinus
+      : CircleCheck
+    : {
+        reply: MessageCircle,
+        handle: ListChecks,
+        review: ClipboardCheck,
+        progress: Activity,
+        idle: PauseCircle,
+      }[action]
+  const { t } = useTranslation('common')
   const projectMeta = !history && source === 'project' && (projectAction || waitingSince)
   const showSummary = title && title !== heading
   return (
     <div
       data-testid="interaction-list-row"
       className={cn(
-        'group relative mb-0.5 rounded-lg',
+        'group relative rounded-[10px]',
         selected ? 'bg-[rgb(var(--color-sidebar-active))]' : 'hover:bg-sidebar-hover'
       )}
     >
@@ -157,44 +185,49 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
         data-interaction-id={id}
         aria-pressed={selected}
         className={cn(
-          'flex min-h-11 md:min-h-10 w-full items-center rounded-lg px-3 py-2 text-left text-text-primary keyboard:focus-visible:ring-1 keyboard:focus-visible:ring-inset',
-          !history && 'pr-12 md:pr-8'
+          'flex min-h-11 md:min-h-10 w-full items-center gap-2.5 rounded-[10px] px-3 py-2 text-left text-text-primary keyboard:focus-visible:ring-1 keyboard:focus-visible:ring-inset',
+          !history && (number ? 'pr-12 md:pr-3' : 'pr-12 md:pr-9')
         )}
         onClick={event => onSelect(id, event)}
         onContextMenu={event => onSelect(id, event)}
       >
-        <span data-testid={`interaction-source-group-${source}`} className="min-w-0 flex-1">
-          <span className="flex min-w-0 items-center gap-2">
-            {number != null && number > 0 && (
-              <span className="shrink-0 text-xs tabular-nums text-text-secondary">#{number}</span>
-            )}
-            <Tooltip label={showSummary ? heading + '\n' + title : heading}>
-              <span
-                data-testid="interaction-list-title"
-                className={cn(
-                  'min-w-0 truncate text-base leading-5',
-                  selected ? 'font-medium' : 'font-normal'
-                )}
-              >
-                {heading}
-              </span>
-            </Tooltip>
-            {draftLabel && (
-              <span
-                data-testid="interaction-draft-label"
-                className="ml-auto text-xs text-text-secondary"
-              >
-                {draftLabel}
-              </span>
-            )}
-          </span>
-          <span
-            className={
-              selected
-                ? 'mt-1 flex items-center gap-2 text-xs font-normal leading-4 text-text-secondary'
-                : 'sr-only'
-            }
-          >
+        <Icon
+          aria-hidden="true"
+          className={cn(
+            'size-3.5 shrink-0',
+            selected ? 'text-text-primary' : 'text-text-secondary'
+          )}
+        />
+        <span
+          data-testid={`interaction-source-group-${source}`}
+          className="flex min-w-0 flex-1 items-center gap-2"
+        >
+          <Tooltip label={showSummary ? heading + '\n' + title : heading}>
+            <span
+              data-testid="interaction-list-title"
+              className={cn(
+                'min-w-0 flex-1 truncate text-base leading-5',
+                selected ? 'font-medium' : 'font-normal'
+              )}
+            >
+              {summary}
+            </span>
+          </Tooltip>
+          {draftLabel && (
+            <span
+              data-testid="interaction-draft-label"
+              className="ml-auto text-xs text-text-secondary"
+            >
+              {draftLabel}
+            </span>
+          )}
+          {number != null && number > 0 && (
+            <span className="ml-auto min-w-6 shrink-0 text-right text-xs tabular-nums text-text-secondary md:group-hover:opacity-0 md:group-focus-within:opacity-0">
+              #{number}
+            </span>
+          )}
+          <span className="sr-only">
+            {t(`interactions.sources.${source}`)}
             {history && <HistoryStatus dismissed={dismissed} label={historyLabel} />}
             {showSummary && !number && (
               <span data-testid="interaction-list-summary" className="min-w-0 truncate">
@@ -217,12 +250,13 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
                   </>
                 )}
               </span>
-            ) : (
-              <span className="ml-auto shrink-0 tabular-nums">
-                <InteractionTime timestamp={timestamp} testId="interaction-list-time" />
-              </span>
-            )}
+            ) : null}
           </span>
+          {!projectMeta && (
+            <span className={selected ? 'ml-auto shrink-0' : 'sr-only'}>
+              <InteractionTime timestamp={timestamp} testId="interaction-list-time" />
+            </span>
+          )}
         </span>
       </ControlButton>
       {!history && (
