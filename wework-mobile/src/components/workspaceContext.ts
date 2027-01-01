@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react'
-import type { PanResponderInstance } from 'react-native'
+import type { Animated, PanResponderInstance } from 'react-native'
 import type { Collaboration, createCollaboration } from '@/services/collaboration'
 
 // Both navigation stacks share the account's service without loading it on startup.
@@ -20,8 +20,14 @@ export function useWorkspace() {
   return useContext(WorkspaceContext)
 }
 
+export interface DevicePickerRequest {
+  onSelected: () => void
+}
+
 export const DrawerContext = createContext<{
   open: () => void
+  openDevicePicker?: (request: DevicePickerRequest) => void
+  dockOpacity: Animated.Value
   showAllDevices: boolean
   toggleOfflineDevices: () => void
   refreshingDevices: boolean

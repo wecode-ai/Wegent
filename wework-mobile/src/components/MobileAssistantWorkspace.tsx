@@ -18,7 +18,6 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { mobileTokens } from '@/mobileTokens'
 import {
   DRAWER_DOCK_HEIGHT,
-  DRAWER_DOCK_HORIZONTAL_INSET,
   DRAWER_HEADER_BUTTON_SIZE,
   DRAWER_HEADER_HEIGHT,
   DRAWER_HEADER_HORIZONTAL_INSET,
@@ -47,7 +46,11 @@ import { AssistantConnectionsScreen } from './AssistantConnectionsScreen'
 import { AssistantWorkOverviewScreen } from './AssistantWorkOverviewScreen'
 import { AssistantAvatar } from './AssistantProfileForm'
 import { ErrorNotice } from './errors/ErrorNotice'
-import { WorkbenchGlassButton, WorkbenchGlassDock } from './WorkbenchGlassControls'
+import {
+  WorkbenchDockRow,
+  WorkbenchGlassButton,
+  WorkbenchGlassDock,
+} from './WorkbenchGlassControls'
 import { WorkbenchTabActiveContext, WorkbenchTabBarVisibilityContext } from './workbenchTabItems'
 
 type Page =
@@ -284,7 +287,7 @@ export function MobileAssistantWorkspace({
           <Ionicons name="add" size={27} color={colors.onBackground} />
         </WorkbenchGlassButton>
       </View>
-      <View style={[styles.dock, { bottom: dock }]}>
+      <WorkbenchDockRow bottom={dock}>
         <View style={styles.dockPrompt}>
           <WorkbenchGlassDock
             label="向助理提问"
@@ -301,7 +304,7 @@ export function MobileAssistantWorkspace({
         >
           <Ionicons name="grid-outline" size={22} color={colors.onBackground} />
         </WorkbenchGlassButton>
-      </View>
+      </WorkbenchDockRow>
     </View>
   )
 }
@@ -426,13 +429,5 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   rowBody: { flex: 1, minHeight: 48, justifyContent: 'center', gap: 3 },
-  dock: {
-    position: 'absolute',
-    left: DRAWER_DOCK_HORIZONTAL_INSET,
-    right: DRAWER_DOCK_HORIZONTAL_INSET,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
   dockPrompt: { flex: 1 },
 })

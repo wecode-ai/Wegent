@@ -60,6 +60,7 @@ import type {
 } from '@/types/runtime'
 import { LiquidGlassSurface } from './LiquidGlass'
 import {
+  WorkbenchDockRow,
   WorkbenchGlassButton,
   WorkbenchGlassDock,
   WorkbenchMenuGlyph,
@@ -805,7 +806,7 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
             pointerEvents="none"
             style={[styles.bottomFade, { height: bottomInset + 2 * DRAWER_DOCK_HEIGHT }]}
           />
-          <View style={[styles.bottomDock, { bottom: bottomInset }]}>
+          <WorkbenchDockRow bottom={bottomInset}>
             <WorkbenchGlassDock
               label="新聊天"
               disabled={!canCreate}
@@ -824,7 +825,7 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
                 <Ionicons color={theme.colors.onSurfaceVariant} name="mic-outline" size={20} />
               }
             />
-          </View>
+          </WorkbenchDockRow>
         </>
       ) : null}
     </KeyboardAvoidingView>
