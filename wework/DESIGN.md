@@ -1064,10 +1064,10 @@ other devices are online, including busy devices. Keep zero visible when
 all other devices are offline. Reserve connection messages for problems.
 
 Keep the middle clear. Align model quota, the bell and feedback to the right.
-Show remaining amounts automatically by model or shared quota group, with
-the percentage next to its period. A neutral bar represents the lowest
-remaining percentage in that group. Hide the bars as space narrows. Keep a
-quota icon when the readings cannot fit or no values are available.
+Show each quota source once alongside the cloud balance. For each independent
+group, take the lowest remaining percentage across its periods. Show a range
+when groups differ. Keep the gauge alone when the whole summary cannot fit or
+no values are available. Keep model groups under their source in the popover.
 Open the full list, reset times and refresh action above the bar.
 Use 14px icons in 28px × 24px targets and a 16px text line height.
 Below 768px, use a 44px row and touch targets.
