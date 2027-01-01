@@ -719,13 +719,13 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
       const launcher = launcherForTool(tool)
       const applySelection = paneContext.paneModelChat.setSelectedModelAndOptions
       if (selection.length && (!isNewChat || !applySelection)) return false
-      if (
-        paneContext.paneSession.goalDraftActive &&
-        !supportsToolGoal(tool.runtime, tool, selection[0] ?? tool.preferredModel)
-      ) {
-        paneContext.paneSession.cancelGoalDraft()
-      }
       if (isNewChat) {
+        if (
+          paneContext.paneSession.goalDraftActive &&
+          !supportsToolGoal(tool.runtime, tool, selection[0] ?? tool.preferredModel)
+        ) {
+          paneContext.paneSession.cancelGoalDraft()
+        }
         setNewChatLauncher(launcher)
         panelState.setCentralHarnessError(null)
         setToolChoice({ scope: paneContext.paneSession.scopeKey, id: tool.id, epochKey: '' })
@@ -744,6 +744,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
         return
       }
       panelState.setCentralHarnessError(null)
+      // A handoff is provisional. Submission validates the goal without sending it as plain text.
       // On an existing runtime task, isolate pending handoff tool/model selection in local
       // draft state rather than mutating shared `paneModelChat.selectedModel`. That way
       // busy transitions, A->B->A dropdown switches, and cancels always preserve the bound model.
