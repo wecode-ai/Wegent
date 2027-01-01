@@ -3,6 +3,7 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MobileDocumentPreview } from './MobileDocumentPreview'
 import type { LoadedMobileFile } from '@/types/files'
+import { workspaceFilePreviewKind } from '../../../../packages/chat-core/src/workspace-file-types'
 
 const mocks = vi.hoisted(() => ({
   open: vi.fn(),
@@ -190,17 +191,24 @@ describe('native document WebView boundary', () => {
   })
   it('accepts authenticated adjacent steps only for a gallery in preview mode', async () => {
     const onImageStep = vi.fn()
+    const name = 'drawing.svg'
+    const mimeType = 'image/svg+xml'
+    const kind = workspaceFilePreviewKind(name, mimeType)
+    if (kind === 'unknown') throw new Error('Missing SVG classification')
     props = {
       ...props,
-      document: { ...document, name: 'drawing.svg', kind: 'binary', mimeType: 'image/svg+xml' },
+      document: { ...document, name, kind, mimeType, text: '<svg/>' },
     }
     const step = (step: unknown, token = 'bridge-secret') =>
       message({ type: 'image-step', step, token })
     await render()
+    await message({ type: 'ready', token: 'bridge-secret' })
+    expect(mocks.inject.mock.lastCall?.[0]).toContain('"kind":"text"')
     await step(1)
     props = { ...props, onImageStep }
     await act(() => renderer.update(<MobileDocumentPreview {...props} />))
     await message({ type: 'ready', token: 'bridge-secret' })
+    expect(mocks.inject.mock.lastCall?.[0]).toContain('"kind":"binary"')
     expect(mocks.inject.mock.lastCall?.[0]).toContain('"imageNavigation":true')
     await step(1, 'stale')
     await step('1')

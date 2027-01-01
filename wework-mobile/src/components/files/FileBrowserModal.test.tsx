@@ -180,7 +180,7 @@ describe('FileBrowserModal', () => {
       invalidate: vi.fn(),
     }
     props = {
-      api: {} as RuntimeApi,
+      api: { fileDeviceResolver: () => (id: string) => id } as RuntimeApi,
       apiBaseUrl: 'https://api.example.com/api',
       store: store as unknown as MobileFileStore,
       location: { kind: 'file', request },
@@ -676,7 +676,7 @@ describe('FileBrowserModal', () => {
         return { mimeType: 'image/png' }
       }
     )
-    const api = { downloadAttachment } as unknown as RuntimeApi
+    const api = { ...props.api, downloadAttachment } as unknown as RuntimeApi
     let open!: () => void
     function Chat() {
       const actions = useMobileFilePreview()!
@@ -810,6 +810,20 @@ describe('FileBrowserModal', () => {
       expect(element('file-preview-image-count').props.children).toBe('2 / 3')
       await swipeStatus(-80)
       expect(preview().props.document.name).toBe('photo-3.png')
+      acquire.mockRejectedValueOnce(new Error('Offline'))
+      await act(() => preview().props.onImageStep(1))
+      expect(element('file-preview-error')).toBeDefined()
+      await menuAction('file-preview-close')
+      expect(onSelect).toHaveBeenCalledTimes(2)
+      await act(() => open())
+      const interrupted = Promise.withResolvers<ReturnType<typeof file>>()
+      acquire.mockReturnValueOnce(interrupted.promise)
+      await act(() => preview().props.onImageStep(1))
+      const cancelled = acquire.mock.lastCall![1]!.signal!
+      await menuAction('file-preview-close')
+      expect(cancelled.aborted).toBe(true)
+      await act(() => interrupted.resolve(file('photo-3.png')))
+      expect(onSelect).toHaveBeenCalledTimes(2)
     } finally {
       acquire.mockRestore()
     }

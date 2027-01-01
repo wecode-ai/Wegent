@@ -12,7 +12,10 @@ import {
 } from '../../../preview/protocol'
 import { openMobilePreview, type MobilePreviewSession } from '@/services/mobilePreviewRuntime'
 import type { LoadedMobileFile } from '@/types/files'
-import { isMarkdownFile } from '../../../../packages/chat-core/src/workspace-file-types'
+import {
+  isMarkdownFile,
+  workspaceFileViewerType,
+} from '../../../../packages/chat-core/src/workspace-file-types'
 
 const GalleryPhoto = lazy(async () => ({ default: (await import('./GalleryPhoto')).GalleryPhoto }))
 
@@ -32,6 +35,16 @@ interface MobileDocumentPreviewProps {
 
 export function MobileDocumentPreview(props: MobileDocumentPreviewProps) {
   const { document, mode, onImageStep } = props
+  // An SVG is stored as text. In a gallery use the file viewer's SVG renderer
+  // and its source switch, leaving normal text previews unchanged.
+  if (
+    onImageStep &&
+    document.kind === 'text' &&
+    workspaceFileViewerType(document.name, document.mimeType) === 'svg'
+  )
+    return (
+      <WebDocumentPreview {...props} document={{ ...document, kind: 'binary', text: undefined }} />
+    )
   if (
     onImageStep &&
     mode === 'preview' &&

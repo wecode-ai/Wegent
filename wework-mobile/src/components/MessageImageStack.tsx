@@ -20,7 +20,7 @@ import Animated, {
 } from 'react-native-reanimated'
 import { scheduleOnRN } from 'react-native-worklets'
 import type { Attachment } from '@/types/runtime'
-import { useMobileFilePreview, type MobileFilePreviewActions } from './files/FilePreviewContext'
+import { useMobileFilePreview, type AttachmentPreviewActions } from './files/FilePreviewContext'
 import { attachmentKey, useAttachmentThumbnail } from './files/useAttachmentThumbnail'
 import { useGallerySelection, useGalleryWindow } from './useGalleryViewport'
 
@@ -32,19 +32,20 @@ interface StackProps {
 }
 
 export const MessageImageStack = memo(function MessageImageStack(props: StackProps) {
-  const preview = useMobileFilePreview()
-  const prepareGallery = preview?.prepareGallery
-  useLayoutEffect(() => {
-    if (props.images.length > 1) prepareGallery?.(props.images)
-  }, [props.images, prepareGallery])
+  const files = useMobileFilePreview()
   const scope =
-    preview?.attachmentScopeKey ??
-    JSON.stringify([preview?.target?.deviceId, preview?.target?.taskId])
+    files?.attachmentScopeKey ?? JSON.stringify([files?.target?.deviceId, files?.target?.taskId])
   const { width: screen } = useWindowDimensions()
   const width = Math.min(136, Math.round((screen - 32) * 0.33))
   const height = Math.round((width * 4) / 3)
   // This direct child reports coordinates relative to its LegendList row.
   const { start, end, setOffset } = useGalleryWindow(props.messageId, 1, height, 0)
+  const visible = start < end
+  const pinGroup = visible && props.images.length > 1
+  const preview = useMemo(
+    () => files?.forGallery?.(props.messageId, pinGroup) ?? files,
+    [files, pinGroup, props.messageId]
+  )
   return (
     <View
       style={[styles.row, !props.fromUser && styles.assistant]}
@@ -57,7 +58,7 @@ export const MessageImageStack = memo(function MessageImageStack(props: StackPro
         {...props}
         width={width}
         height={height}
-        visible={start < end}
+        visible={visible}
         preview={preview}
       />
     </View>
@@ -79,7 +80,7 @@ function Stack({
   width: number
   height: number
   visible: boolean
-  preview: MobileFilePreviewActions | null
+  preview: AttachmentPreviewActions | null
 }) {
   const count = images.length
   const [selected, select] = useGallerySelection(messageId, scope)
@@ -221,7 +222,7 @@ function ImageCard({
   image: Attachment
   button?: PressableProps
   id: string
-  preview: MobileFilePreviewActions | null
+  preview: AttachmentPreviewActions | null
   width: number
   layer: number
   progress: SharedValue<number>

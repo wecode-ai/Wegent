@@ -62,6 +62,7 @@ describe('FilePreviewProvider', () => {
   let api: {
     listWorkspaceDirectory: ReturnType<typeof vi.fn>
     resolveFileDeviceId: ReturnType<typeof vi.fn>
+    fileDeviceResolver: () => (id: string) => string
   }
   function Chat() {
     actions = useMobileFilePreview()!
@@ -97,6 +98,7 @@ describe('FilePreviewProvider', () => {
     api = {
       listWorkspaceDirectory: vi.fn().mockResolvedValue({ path: '/repo', entries: [] }),
       resolveFileDeviceId: vi.fn().mockImplementation((id: string) => id),
+      fileDeviceResolver: () => (id: string) => id,
     }
     await act(() => {
       renderer = create(tree())
@@ -189,31 +191,37 @@ describe('FilePreviewProvider', () => {
       workspace_file: { device_id: 'device-' + name, workspace_path: '/repo', path: name + '.png' },
     }))
     const onSelect = vi.fn()
-    await act(() => actions.openAttachment(images[0], { images, index: 0, onSelect }))
+    const group = actions.forGallery!('message', true)!
+    await act(() => group.openAttachment(images[0], { images, index: 0, onSelect }))
+    expect(api.resolveFileDeviceId).toHaveBeenCalledTimes(1)
     const first = modal().props.gallery
     api.resolveFileDeviceId.mockImplementation((id: string) =>
       id === 'device-b' ? 'replacement' : id
     )
-    expect(actions.isAttachmentPreviewable!(images[1])).toBe(false)
+    expect(group.isAttachmentPreviewable!(images[1])).toBe(false)
     const refreshed = images.map(image => ({
       ...image,
       workspace_file: { ...image.workspace_file },
     }))
-    actions.prepareGallery!(refreshed)
-    expect(actions.isAttachmentPreviewable!(refreshed[1])).toBe(false)
+    const refreshedGroup = actions.forGallery!('message', true)!
+    expect(refreshedGroup.isAttachmentPreviewable!(refreshed[1])).toBe(false)
+    expect(actions.forGallery!('message', false)!.isAttachmentPreviewable!(refreshed[1])).toBe(
+      false
+    )
     await act(() => revoke(new Set(['device-b'])))
-    expect(actions.isAttachmentPreviewable!(images[1])).toBe(false)
-    expect(actions.isAttachmentPreviewable!(images[2])).toBe(true)
+    expect(group.isAttachmentPreviewable!(images[1])).toBe(false)
+    expect(group.isAttachmentPreviewable!(images[2])).toBe(true)
     await act(() => first.onStep(1))
     expect(showErrorAlert).toHaveBeenCalledOnce()
     expect(modal().props.location.request.path).toBe('/repo/a.png')
     await act(() => modal().props.gallery.onStep(-1))
     expect(modal().props.location.request.target.deviceId).toBe('device-c')
+    await act(() => modal().props.onLoaded(modal().props.location.request, document))
     api.resolveFileDeviceId.mockImplementation((id: string) => id)
-    expect(actions.isAttachmentPreviewable!(images[1])).toBe(false)
-    expect(actions.isAttachmentPreviewable!(refreshed[1])).toBe(false)
+    expect(group.isAttachmentPreviewable!(images[1])).toBe(false)
+    expect(refreshedGroup.isAttachmentPreviewable!(refreshed[1])).toBe(false)
     await expect(
-      actions.acquireAttachmentImage!(refreshed[1], new AbortController().signal)
+      refreshedGroup.acquireAttachmentImage!(refreshed[1], new AbortController().signal)
     ).rejects.toThrow()
     expect(store.acquire).not.toHaveBeenCalled()
     const last = modal().props.gallery
@@ -244,6 +252,21 @@ describe('FilePreviewProvider', () => {
     await act(() => renderer.update(tree(local, 'account-b')))
     await act(() => modal().props.gallery.onStep(1))
     expect(modal().props.location.request).toMatchObject({ target: local, path: '/repo/2.png' })
+    const remote = {
+      ...images[0],
+      workspace_file: { ...images[0].workspace_file, device_id: target.deviceId },
+    }
+    const group = actions.forGallery!('mixed', true)!
+    await act(() =>
+      group.openAttachment(images[0], { images: [images[0], remote], index: 0, onSelect: vi.fn() })
+    )
+    const previous = modal().props.gallery
+    await act(() => renderer.update(tree(local, 'account-c')))
+    await act(() => previous.onStep(1))
+    await act(() => modal().props.gallery.onStep(1))
+    expect(showErrorAlert).toHaveBeenCalledTimes(2)
+    expect(modal().props.location.request).toMatchObject({ target: local, path: '/repo/1.png' })
+    expect(store.acquire).not.toHaveBeenCalled()
   })
 
   it('pins visualization reads to the selected task without listing directories or reopening across accounts', async () => {

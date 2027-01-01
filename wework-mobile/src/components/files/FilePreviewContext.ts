@@ -18,7 +18,18 @@ export interface ImageNavigation {
   onStep: (delta: -1 | 1) => void
 }
 
-export interface MobileFilePreviewActions {
+export interface AttachmentPreviewActions {
+  openAttachment: (attachment: Attachment, gallery?: AttachmentGallery) => void
+  isAttachmentPreviewable?: (attachment: Attachment) => boolean
+  cachedAttachmentUri?: (attachment: Attachment) => string | null
+  subscribeAttachmentCache?: (attachment: Attachment, listener: () => void) => () => void
+  acquireCachedAttachment?: (attachment: Attachment) => MobileFileLease | null
+  acquireAttachmentImage?: (attachment: Attachment, signal: AbortSignal) => Promise<MobileFileLease>
+  invalidateAttachmentCache?: (attachment: Attachment, uri: string) => void
+}
+
+export interface MobileFilePreviewActions extends AttachmentPreviewActions {
+  forGallery?: (messageId: string, grouped: boolean) => AttachmentPreviewActions | undefined
   target: MobileWorkspaceFileTarget | null
   attachmentScopeKey?: string
   isCurrentFileDevice: (deviceId: string) => boolean
@@ -34,14 +45,6 @@ export interface MobileFilePreviewActions {
   openVisualization: (location: MobileVisualizationLocation) => void
   openLink: (href: string) => void
   openWorkspaceFile: (path: string, lineStart?: number, lineEnd?: number) => void
-  openAttachment: (attachment: Attachment, gallery?: AttachmentGallery) => void
-  prepareGallery?: (images: readonly Attachment[]) => void
-  isAttachmentPreviewable?: (attachment: Attachment) => boolean
-  cachedAttachmentUri?: (attachment: Attachment) => string | null
-  subscribeAttachmentCache?: (attachment: Attachment, listener: () => void) => () => void
-  acquireCachedAttachment?: (attachment: Attachment) => MobileFileLease | null
-  acquireAttachmentImage?: (attachment: Attachment, signal: AbortSignal) => Promise<MobileFileLease>
-  invalidateAttachmentCache?: (attachment: Attachment, uri: string) => void
   openChanges: (summary: TurnFileChangesSummary, path?: string) => void
 }
 

@@ -20,7 +20,7 @@ export function useGalleryViewport(
   topInset: number,
   dataKey: string
 ) {
-  const selections = useMemo(() => new Map<string, ReturnType<typeof createSelection>>(), [dataKey])
+  const selections = useMemo(createSelections, [dataKey])
   return useMemo(() => {
     const listeners = new Set<() => void>()
     return {
@@ -35,36 +35,36 @@ export function useGalleryViewport(
   }, [list, topInset, selections])
 }
 
-function createSelection() {
-  let index = 0
-  const listeners = new Set<() => void>()
-  return {
-    get: () => index,
+function createSelections() {
+  const indices = new Map<string, number>()
+  const listeners = new Map<string, Set<() => void>>()
+  return (key: string) => ({
+    get: () => indices.get(key) ?? 0,
     subscribe(listener: () => void) {
-      listeners.add(listener)
+      const group = listeners.get(key) ?? new Set<() => void>()
+      group.add(listener)
+      listeners.set(key, group)
       return () => {
-        listeners.delete(listener)
+        group.delete(listener)
+        if (!group.size) listeners.delete(key)
       }
     },
     select(next: number) {
-      if (index === next) return
-      index = next
-      for (const listener of listeners) listener()
+      if ((indices.get(key) ?? 0) === next) return
+      if (next) indices.set(key, next)
+      else indices.delete(key)
+      listeners.get(key)?.forEach(listener => listener())
     },
-  }
+  })
 }
 
 // A preview can outlive its virtualized row. Only notify that message when it returns.
 export function useGallerySelection(messageId: string, scope: string) {
   const selections = useContext(GalleryViewportContext)?.selections
-  const selection = useMemo(() => {
-    const key = JSON.stringify([scope, messageId])
-    const current = selections?.get(key)
-    if (current) return current
-    const created = createSelection()
-    selections?.set(key, created)
-    return created
-  }, [selections, messageId, scope])
+  const selection = useMemo(
+    () => (selections ?? createSelections())(JSON.stringify([scope, messageId])),
+    [selections, messageId, scope]
+  )
   return [
     useSyncExternalStore(selection.subscribe, selection.get, selection.get),
     selection.select,

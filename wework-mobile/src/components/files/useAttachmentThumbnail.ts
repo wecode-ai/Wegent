@@ -9,7 +9,7 @@ import {
 import { uploadedImagePreview } from '@/domain/mobileUploadPreview'
 import { mobileFileKey } from '@/domain/mobileFiles'
 import type { Attachment } from '@/types/runtime'
-import type { MobileFilePreviewActions } from './FilePreviewContext'
+import type { AttachmentPreviewActions } from './FilePreviewContext'
 
 export function attachmentKey(attachment: Attachment) {
   return `${attachment.id}:${mobileFileKey({ kind: 'attachment', attachment })}:${attachment.filename}`
@@ -17,7 +17,7 @@ export function attachmentKey(attachment: Attachment) {
 
 export function useAttachmentThumbnail(
   attachment: Attachment,
-  preview: MobileFilePreviewActions | null,
+  preview: AttachmentPreviewActions | null,
   load: boolean
 ) {
   const current = useRef(attachment)
