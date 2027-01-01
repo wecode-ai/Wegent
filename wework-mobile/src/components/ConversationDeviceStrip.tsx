@@ -16,10 +16,7 @@ import { isPhoneLocalDeviceId } from '@/services/localRuntime'
 import type { DeviceInfo } from '@/types/runtime'
 import { LiquidGlassSurface } from './LiquidGlass'
 
-export interface DevicePickerAnchor {
-  x: number
-  y: number
-}
+export type DevicePickerAnchor = { x: number; y: number } | { x: 'center'; y?: number }
 
 interface ConversationDeviceTriggerProps {
   devices: DeviceInfo[]
@@ -191,15 +188,14 @@ export const ConversationDeviceStrip = memo(function ConversationDeviceStrip({
     POPOVER_MAX_WIDTH,
     Math.max(220, windowWidth - POPOVER_EDGE_INSET * 2)
   )
-  const left = anchor
-    ? Math.max(
-        POPOVER_EDGE_INSET,
-        Math.min(anchor.x, windowWidth - popoverWidth - POPOVER_EDGE_INSET)
-      )
-    : POPOVER_EDGE_INSET
+  const { x = POPOVER_EDGE_INSET, y = 0 } = anchor ?? {}
+  const left =
+    x === 'center'
+      ? (windowWidth - popoverWidth) / 2
+      : Math.max(POPOVER_EDGE_INSET, Math.min(x, windowWidth - popoverWidth - POPOVER_EDGE_INSET))
   const bottom =
-    anchor && anchor.y > 0
-      ? Math.max(insets.bottom + 16, windowHeight - anchor.y + POPOVER_GAP)
+    y > 0
+      ? Math.max(insets.bottom + 16, windowHeight - y + POPOVER_GAP)
       : Math.max(insets.bottom, 16) + 64
   const maxHeight = Math.max(
     180,

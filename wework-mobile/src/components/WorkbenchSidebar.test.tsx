@@ -28,6 +28,7 @@ import { WorkbenchSidebar } from './WorkbenchSidebar'
 const navigation = vi.hoisted(() => ({
   platform: 'ios',
   focused: true,
+  viewport: { width: 393, height: 852 },
   backHandlers: new Set<() => boolean>(),
 }))
 vi.mock('@react-navigation/native', () => ({
@@ -86,7 +87,7 @@ vi.mock('react-native', () => ({
   },
   View: 'View',
   ActivityIndicator: 'ActivityIndicator',
-  useWindowDimensions: () => ({ width: 393, height: 852 }),
+  useWindowDimensions: () => navigation.viewport,
   StyleSheet: {
     create: (styles: unknown) => styles,
     hairlineWidth: 1,
@@ -178,10 +179,15 @@ describe('sidebar connection retry', () => {
         )
       const absent = (testID: string) =>
         expect(renderer.root.findAllByProps({ testID })).toHaveLength(0)
+      const expectCenteredPicker = () => {
+        const { left, width } = Object.assign({}, ...find('device-picker-sheet').style)
+        expect(left).toBe(navigation.viewport.width - left - width)
+      }
       expect(find('workbench-tab-apps').onLongPress).toBeUndefined()
       expect(find('workbench-tab-assistant').onLongPress).toBeUndefined()
       await tap('workbench-tab-apps')
       await hold()
+      expectCenteredPicker()
       absent('workbench-sidebar')
       absent('device-option-away')
       expect(find('device-option-app-record-11').accessibilityState.selected).toBe(true)
@@ -224,6 +230,7 @@ describe('sidebar connection retry', () => {
       absent('device-picker-sheet')
       expect(pinReads).not.toHaveBeenCalled()
       await act(() => home().onAccessibilityAction({ nativeEvent: { actionName: 'switchDevice' } }))
+      expectCenteredPicker()
       expect(pinReads).toHaveBeenCalledOnce()
       expect(find('device-option-all')).toBeDefined()
       navigation.focused = false
