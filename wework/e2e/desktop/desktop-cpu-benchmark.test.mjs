@@ -204,8 +204,22 @@ test('Linux shutdown distinguishes confirmed exits from unreadable or interrupte
   const error = code => Object.assign(new Error(code), { code })
   t.mock.method(process, 'kill', (pid, signal) => {
     assert.equal(signal, 0)
+    if (pid === 33) return true
     throw error(pid === 22 ? 'ESRCH' : 'EPERM')
   })
+  const read = (pid, stat) =>
+    readNativeProcessIdentity(pid, {
+      platform: 'linux',
+      clock: () => ({ bootSeconds: 1700000000, ticksPerSecond: 100 }),
+      readFile: () => stat,
+    })
+  assert.equal(read(22, ''), null)
+  assert.equal(read(22, linuxStat(22, 0, -1)), null)
+  for (const pid of [33, 44]) {
+    assert.throws(() => read(pid, ''), /kernel start identity/)
+    assert.throws(() => read(pid, linuxStat(pid, 0, -1)), /kernel process group/)
+  }
+  assert.throws(() => read(22, linuxStat(22, 11, 11, '?')), /kernel start identity/)
   const root = linuxStat(11, 1)
   const tree = linuxSnapshot({
     11: [root, root],

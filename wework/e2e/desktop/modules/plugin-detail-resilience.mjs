@@ -5,9 +5,10 @@ import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { ensureExperimentalFeaturesEnabled } from './preferences-automation-flows.mjs'
-import { selectDesktopView } from './workbench-navigation.mjs'
+import { ACTIVE_WORKSPACE as CONTENT, selectDesktopView } from './workbench-navigation.mjs'
 import { DEFAULT_STEP_TIMEOUT_MS } from './shared.mjs'
 import {
+  openPlugin,
   requestPluginExecutor,
   returnToPluginCatalog,
   testId,
@@ -27,7 +28,6 @@ import {
   verifyPluginSettingsWriteRace,
 } from './plugin-detail-cache-race.mjs'
 
-const CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
 const PREFIX = 'cloud-project-chat-agent'
 const DIALOG = `${PREFIX}-editor`
 const scoped = selector => `${CONTENT} ${selector}`
@@ -243,10 +243,7 @@ export async function verifyPluginDetailResilience({
 
   async function backToList() {
     await selectWorkspace('task')
-    await control.command('clickWhenEnabled', scoped(testId('plugins-button')), { visible: true })
-    await control.command('waitFor', testId('plugins-search-input'), { visible: true })
-    await control.command('click', testId('plugins-distribution-tab-personal'))
-    await control.command('fill', testId('plugins-search-input'), { value: 'detail-resilience-' })
+    await openPlugin(control, { slug: 'detail-resilience-' }, 'personal')
   }
 
   async function rowFor(item) {

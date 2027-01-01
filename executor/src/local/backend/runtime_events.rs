@@ -3,12 +3,19 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use crate::local::event_stream::BACKEND_STATUS_CHANGED;
 
 impl<T, R> LocalBackendRunner<T, R>
 where
     T: LocalBackendTransport,
     R: TaskRunner,
 {
+    pub(super) fn notify_backend_status_changed(&self) {
+        if let Some(hub) = &self.runtime_event_hub {
+            hub.notify_backend_status_changed();
+        }
+    }
+
     pub(super) fn start_runtime_event_forwarder(&mut self, event_hub: ExecutorEventHub) {
         if let Some(forwarder) = self.runtime_event_forwarder.take() {
             forwarder.abort();
@@ -92,6 +99,9 @@ async fn relay_event<T: LocalBackendTransport>(
     client: &LocalBackendClient<T>,
     event: Arc<Value>,
 ) -> Result<(), String> {
+    if event["event"] == BACKEND_STATUS_CHANGED {
+        return Ok(());
+    }
     let diagnostic = crate::runtime_work::codex_stream_debug_enabled().then(|| Arc::clone(&event));
     // Only the backend transport takes ownership and can add device-specific fields.
     let payload = client.runtime_event(Arc::unwrap_or_clone(event));

@@ -23,6 +23,11 @@ import {
   createSingleRootLocalProject,
   selectE2EModel,
 } from '../modules/shared.mjs'
+import {
+  ACTIVE_LOCAL_TERMINAL as terminal,
+  BOTTOM_PANEL,
+  closeActiveTerminalTab,
+} from '../modules/terminal-compatibility-flows.mjs'
 import { currentRuntimeTaskFromDebugSnapshot } from '../modules/workspace-flows.mjs'
 
 export function createDesktopScenario({
@@ -80,18 +85,34 @@ export function createDesktopScenario({
       await writeFile(join(active.workspacePath, marker), active.taskId)
       const hash = commandOutput('git', ['hash-object', marker], { cwd: active.workspacePath })
       await control.command('click', '[data-testid="toggle-bottom-workspace-panel-button"]')
-      const terminal = '[data-testid="embedded-local-terminal"]'
       await control.command('waitFor', terminal, { visible: true, timeoutMs: uiTimeoutMs })
+      const sessionId = await control.command('getAttribute', terminal, {
+        value: 'data-session-id',
+      })
+      assert.ok(sessionId, 'The Worktree terminal did not expose its session')
       await control.command('terminalInput', terminal, {
         value: 'git hash-object worktree-tools.md\r',
       })
-      await until(
-        () => control.command('getTerminalText', terminal),
-        text => text.includes(hash),
-        'The local terminal did not read the active Worktree marker',
-        uiTimeoutMs
-      )
+      const waitForMarker = message =>
+        until(
+          () => control.command('getTerminalText', terminal),
+          text => text.includes(hash),
+          message,
+          uiTimeoutMs
+        )
+      await waitForMarker('The local terminal did not read the active Worktree marker')
       await control.command('click', '[data-testid="close-bottom-workspace-panel-button"]')
+      await control.command('waitFor', `${BOTTOM_PANEL}[aria-hidden="true"]`)
+      await control.command(
+        'clickWhenEnabled',
+        '[data-testid="toggle-bottom-workspace-panel-button"]'
+      )
+      await control.command('waitFor', `${terminal}[data-session-id="${sessionId}"]`, {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      await waitForMarker('Hiding the panel lost the Worktree terminal output')
+      await closeActiveTerminalTab(control)
       await verifyFilePanel(control, active, marker, active.taskId)
       await verifyGitPanel(control, marker)
       const gates = runtimeTransportGates(control)

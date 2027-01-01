@@ -105,6 +105,7 @@ export type ArchiveRuntimeTaskResult = {
 }
 
 export type RefreshWorkLists = (options?: {
+  priority?: 'foreground'
   onRuntimeWorkRefreshed?: () => void
   syncCloud?: boolean
   refreshDevices?: boolean | { unlessOnline: string }

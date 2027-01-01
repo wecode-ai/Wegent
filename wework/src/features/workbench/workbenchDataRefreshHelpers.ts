@@ -106,6 +106,28 @@ export function queueWorkRefreshAfterInventory(
   return true
 }
 
+// A read can confirm every change requested before it starts. Later callers
+// share one successor, without making the first caller wait for that read.
+export function createRuntimeWorkReader<T>(read: (generation: number) => Promise<T>) {
+  let idle = Promise.resolve()
+  let queued: Promise<T> | undefined
+  let latestGeneration = 0
+  return (generation: number) => {
+    latestGeneration = Math.max(latestGeneration, generation)
+    if (queued) return queued
+    queued = idle.then(() => {
+      queued = undefined
+      return read(latestGeneration)
+    })
+    // Report failure to this batch while allowing the next batch to run.
+    idle = queued.then(
+      () => undefined,
+      () => undefined
+    )
+    return queued
+  }
+}
+
 export function createRuntimeWorkRefreshQueue(refresh: () => Promise<void>) {
   let pending: Promise<void> | null = null
   let queued = false

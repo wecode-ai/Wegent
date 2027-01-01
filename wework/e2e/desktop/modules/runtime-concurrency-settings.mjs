@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { requestExecutor } from './executor-rpc.mjs'
+import { openSettingsFromAccountMenu } from './preferences-automation-flows.mjs'
 
 export const independentLimits = {
   maxConcurrentTasks: 1,
@@ -31,8 +32,7 @@ export async function verifyIndependentConcurrencySettings(control, timeoutMs, c
     await setLimit(agent, 4)
     assert.deepEqual(await read(), independentLimits)
     await control.command('click', '[data-testid="settings-back-button"]')
-    await control.command('click', '[data-testid="settings-button"]')
-    await control.command('click', '[data-testid="settings-menu-button"]')
+    await openSettingsFromAccountMenu(control)
     for (const [selector, value] of [
       [personal, '1'],
       [standIn, '3'],

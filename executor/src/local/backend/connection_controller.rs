@@ -164,7 +164,6 @@ impl LocalBackendConnectionController {
         offline_scope: Option<PluginAccountScope>,
     ) -> bool {
         let mut state = self.state.lock().await;
-        state.explicitly_disconnected = explicitly_disconnected;
         let owner = BrokerOwner::for_profile(&self.base_config, profile.as_ref(), offline_scope);
         let restoring = state
             .plugin_broker_owner
@@ -186,6 +185,17 @@ impl LocalBackendConnectionController {
                             == resolved_socket_url(&next.connection)
                         && current.connection.auth_token == next.connection.auth_token
                 });
+        // An aborted runner cannot report its own disconnect. Registration
+        // reports a fresh connection, so there is no need to wake on startup.
+        let status_changed = state.explicitly_disconnected != explicitly_disconnected
+            || (!reuse_socket && state.task.is_some());
+        state.explicitly_disconnected = explicitly_disconnected;
+        // Status readers take the same lock and only see the committed profile.
+        if status_changed {
+            if let Some(hub) = &self.runtime_event_hub {
+                hub.notify_backend_status_changed();
+            }
+        }
         if let Ok(mut snapshot) = self.connection_snapshot.lock() {
             if reuse_socket {
                 if let (Some(current), Some(next)) = (snapshot.as_ref(), profile.as_mut()) {

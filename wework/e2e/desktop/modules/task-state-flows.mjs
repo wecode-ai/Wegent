@@ -1,4 +1,5 @@
 import { selectTaskViewAction } from './sidebar-tools.mjs'
+import { ACTIVE_WORKSPACE } from './workbench-navigation.mjs'
 import { join } from 'node:path'
 import { setNativeCatalogOverride } from './model-catalog-recovery.mjs'
 import {
@@ -337,16 +338,18 @@ async function verifyBackgroundCompletionRestore({
   })
   await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
   await selectTaskViewAction(control, 'board')
-  const completedColumnSelector = '[data-testid="cloud-todo-column-in_review"]'
-  await control.command('scrollIntoView', completedColumnSelector)
+  const board = `${ACTIVE_WORKSPACE} [data-testid="task-board-surface"]`
+  const completedColumnSelector = `${board} [data-testid="cloud-todo-column-in_review"]`
+  // Closing the menu can precede the lazy board mount. Scroll the rendered column.
+  await control.command('scrollIntoView', completedColumnSelector, { visible: true })
   await control.command('waitFor', completedColumnSelector, {
     text: 'WEWORK_DESKTOP_E2E_BACKGROUND_COMPLETION_RESTORE',
     visible: true,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
   const runningColumnText = await control.command(
-    'getText',
-    '[data-testid="cloud-todo-column-in_progress"]'
+    'waitFor',
+    `${board} [data-testid="cloud-todo-column-in_progress"]`
   )
   assert.equal(
     runningColumnText.includes('WEWORK_DESKTOP_E2E_BACKGROUND_COMPLETION_RESTORE'),

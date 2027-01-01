@@ -1766,6 +1766,7 @@ async function main() {
       WEWORK_DESKTOP_RUNTIME: 'electron',
       WEWORK_EXECUTOR_PATH: withoutCodex ? undefined : executorBinary,
       WEWORK_USER_DATA_DIR: electronUserDataDirectory,
+      WEWORK_MAIN_LOG_PATH: join(resultDir, 'wework-startup-bootstrap.log'),
       ...(RUNS_PLUGIN_E2E && shouldRunPluginSegment('core-dsh-ui-plugin-composition')
         ? { WEWORK_E2E_EMPTY_CORE_DSH_UI_PROFILE: '1' }
         : {}),
@@ -1807,6 +1808,7 @@ async function main() {
       'WEWORK_RELEASE_ROOT',
       'WEWORK_ACTIVE_RELEASE_ID',
       'WEWORK_COMPONENT_DATA_DIRECTORY',
+      'WEWORK_E2E_RUNTIME_USERPROFILE',
       'WEWORK_E2E_RELEASE_FAILURE_VERSION',
       'WEWORK_E2E_ROLLBACK_FAILURE',
       'WEWORK_NODE_BIN',

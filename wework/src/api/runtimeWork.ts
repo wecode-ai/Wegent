@@ -112,6 +112,8 @@ export interface ArchiveReadResult extends ArchivedConversationsListResponse {
 }
 
 export interface RuntimeWorkListRequestOptions extends Pick<HttpRequestOptions, 'signal'> {
+  /** Reconcile a user mutation independently of passive desktop probes. */
+  priority?: 'foreground'
   preferCached?: boolean
   /** Read unresolved interactions across project/sidebar visibility filters. */
   pendingOnly?: boolean
