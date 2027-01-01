@@ -228,7 +228,7 @@ function Catalog<T extends AdminPublicConfig>({
           if (!visible) setEditing(null)
         }}
       >
-        <DialogContent className="max-w-2xl">
+        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
           <Editor
             isCurrent={isCurrent}
             resource={resource}
@@ -254,8 +254,11 @@ function Catalog<T extends AdminPublicConfig>({
         title={label('confirm.delete_title')}
         description={label('confirm.delete_message', { name: deleting?.name })}
       >
-        <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
+        <AlertDialogCancel data-testid={resource + '-delete-cancel'}>
+          {t('common.cancel')}
+        </AlertDialogCancel>
         <AlertDialogAction
+          data-testid={resource + '-delete-confirm'}
           disabled={saving}
           onClick={() => deleting && mutate('delete', () => remove(deleting.id))}
           className="bg-error hover:bg-error/90"
@@ -297,8 +300,10 @@ export function ConfigEditor<T extends AdminPublicConfig>({
   mutate,
   saving,
   close,
+  editDescription,
   children,
 }: EditorProps<T> & {
+  editDescription?: React.ReactNode
   children?: (
     json: Record<string, unknown> | null,
     change: (next: Record<string, unknown>) => void
@@ -347,10 +352,13 @@ export function ConfigEditor<T extends AdminPublicConfig>({
 
   return (
     <>
-      {' '}
       <DialogHeader>
         <DialogTitle>{label((editing ? 'edit_' : 'create_') + resource)}</DialogTitle>
-        {!editing && <DialogDescription>{label('create_description')}</DialogDescription>}
+        {(!editing || editDescription) && (
+          <DialogDescription>
+            {editing ? editDescription : label('create_description')}
+          </DialogDescription>
+        )}
       </DialogHeader>
       <div className="space-y-4 py-4">
         <div className="space-y-2">
@@ -360,6 +368,7 @@ export function ConfigEditor<T extends AdminPublicConfig>({
           </Label>
           <Input
             id={prefix + 'name'}
+            data-testid={resource + '-' + prefix + 'name'}
             value={formData.name}
             onChange={e => setFormData({ ...formData, name: e.target.value })}
             placeholder={label('form.name_placeholder')}
@@ -369,6 +378,7 @@ export function ConfigEditor<T extends AdminPublicConfig>({
           <Label htmlFor={prefix + 'namespace'}>{label('form.namespace')}</Label>
           <Input
             id={prefix + 'namespace'}
+            data-testid={resource + '-' + prefix + 'namespace'}
             value={formData.namespace}
             onChange={e => setFormData({ ...formData, namespace: e.target.value })}
             placeholder={label('form.namespace_placeholder')}
@@ -384,6 +394,7 @@ export function ConfigEditor<T extends AdminPublicConfig>({
           </Label>
           <Textarea
             id={prefix + 'config'}
+            data-testid={resource + '-' + prefix + 'config'}
             value={formData.config}
             onChange={e => {
               setFormData({ ...formData, config: e.target.value })
@@ -403,6 +414,7 @@ export function ConfigEditor<T extends AdminPublicConfig>({
               </span>
               <Switch
                 id="edit-is-active"
+                data-testid={resource + '-edit-active'}
                 checked={formData.is_active}
                 onCheckedChange={checked => setFormData({ ...formData, is_active: checked })}
               />
@@ -411,10 +423,10 @@ export function ConfigEditor<T extends AdminPublicConfig>({
         )}
       </div>
       <DialogFooter>
-        <Button variant="outline" onClick={close}>
+        <Button variant="outline" onClick={close} data-testid={resource + '-cancel'}>
           {t('common.cancel')}
         </Button>
-        <Button variant="primary" onClick={save} disabled={saving}>
+        <Button variant="primary" onClick={save} disabled={saving} data-testid={resource + '-save'}>
           {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
           {t(editing ? 'common.save' : 'common.create')}
         </Button>

@@ -93,6 +93,7 @@ function BotEditor(props: EditorProps<AdminPublicBot>) {
   return (
     <ConfigEditor
       {...props}
+      editDescription={t('public_bots.edit_description')}
       create={data => props.create({ ...data, ...knowledgeBindings(data.json) })}
       update={(id, data) => props.update(id, { ...data, ...knowledgeBindings(data.json) })}
     >
@@ -140,6 +141,7 @@ function BotEditor(props: EditorProps<AdminPublicBot>) {
                     ) : (
                       <SelectField
                         id={id}
+                        data-testid={'bot-' + id}
                         value={refName(spec[key]) || none}
                         onValueChange={choose}
                         placeholder={t('public_bots.form.' + kind + '_placeholder')}
