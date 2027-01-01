@@ -252,7 +252,10 @@ async fn handle_request(
             } else {
                 bridge_request(
                     client,
-                    json!({ "action": "callTool", "name": name, "arguments": arguments }),
+                    json!({
+                        "action": "callTool", "name": name, "arguments": arguments,
+                        "approvalScope": script_state.approval_scope,
+                    }),
                 )
                 .await
             };

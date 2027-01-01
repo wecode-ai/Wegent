@@ -1,4 +1,6 @@
 import { CuaDriver, GetWindowStateInput, ListWindowsInput } from '@trycua/cua-driver'
+import { navigateOpenPanel } from './computer-use-open-panel.js'
+import { dispatchVerified } from './computer-use-clicks.js'
 import { objectArgs, prepareDesktopCall } from './computer-use-delivery.js'
 import {
   ComputerUseTargets,
@@ -206,9 +208,18 @@ async function runTool(
       request.backgroundOnly !== false,
       deliveryTools
     )
-    const access = targets?.prepare(name, prepared.args)
+    const access = targets?.prepare(name, prepared.args, request.approvalScope)
+    // Only accelerate a fully matched plan. Unmatched batches retain whole-batch preflight.
+    const snapshot = targets?.candidates
+    // The accelerated batch pins its final diff to the input window's snapshot.
+    // A separate observation window must keep its own native baseline.
+    const plan =
+      access?.risk &&
+      (name !== 'run_steps' || prepared.target) &&
+      snapshot?.plan(name, access.args, request.approvalScope)
+    if (targets && !plan && !(name === 'click' && !access?.risk)) targets.candidates = undefined
     if (access?.pids) {
-      await askHost(request.id, name, access.pids, signal, access.risk)
+      await askHost(request.id, name, access.pids, signal, plan ? undefined : access.risk)
       signal.throwIfAborted()
     }
     const effective = access?.args ?? prepared.args
@@ -220,6 +231,35 @@ async function runTool(
           : prepareDesktopCall(name, effective, request.backgroundOnly !== false, deliveryTools)
               .target
       respond({ id: request.id, event: 'target', target })
+    }
+    if (access?.navigation || (plan && snapshot)) {
+      const action = actions.get(request.id)
+      if (!action) throw new Error('Computer use action ended')
+      action.cancellable = true
+    }
+    if (access?.navigation) {
+      const { target, path } = access.navigation
+      return navigateOpenPanel(
+        native.callTool.bind(native),
+        target,
+        effective.session,
+        path,
+        signal
+      )
+    }
+    if (plan && snapshot) {
+      try {
+        return await dispatchVerified(
+          native.callTool.bind(native),
+          snapshot,
+          name,
+          effective,
+          plan,
+          signal
+        )
+      } finally {
+        if (name === 'run_steps' && targets) targets.candidates = undefined
+      }
     }
     if (name === 'verify_state') {
       return verifyWindow(
@@ -240,7 +280,7 @@ async function runTool(
       (effective.tree_format === undefined || effective.tree_format === 'markdown')
     const inputArgs = includeElements ? { ...effective, tree_format: 'both' } : effective
     const result = await native.callTool(name, JSON.stringify(inputArgs), options)
-    return targets?.observe(name, effective, result) ?? result
+    return targets?.observe(name, effective, result, request.approvalScope) ?? result
   }
   if (request.name === 'run_script') {
     const result = await runDesktopScript(args, call, requestSignal)

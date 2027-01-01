@@ -65,6 +65,9 @@ module.exports = {
       from: `resources/wework-launcher${process.platform === 'win32' ? '.exe' : ''}`,
       to: `wework-launcher${process.platform === 'win32' ? '.exe' : ''}`,
     },
+    ...(process.platform === 'darwin'
+      ? [{ from: 'resources/wework-open-panel', to: 'wework-open-panel' }]
+      : []),
     ...(!onlineUpdateBuild || onlineUpdateIncludesComponents ? managedComponentResources : []),
     { from: 'resources/components.json', to: 'components.json' },
     { from: '../resources/licenses', to: 'licenses' },
