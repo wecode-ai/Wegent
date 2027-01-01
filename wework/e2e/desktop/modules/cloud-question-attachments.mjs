@@ -274,7 +274,7 @@ async function verifyResolvedQuestionSource(control, interactionId, address, tas
   )
   await control.command('waitFor', row, { text: PROMPT, visible: true, timeoutMs })
   await control.command('clickWhenEnabled', row, { timeoutMs })
-  await control.command('waitFor', INTERACTIONS + ' [data-testid="interaction-question-heading"]', {
+  await control.command('waitFor', INTERACTIONS + ' [data-testid="interaction-history-summary"]', {
     text: taskTitle,
     visible: true,
     timeoutMs,
