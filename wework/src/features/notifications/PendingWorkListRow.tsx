@@ -173,35 +173,33 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
         selected ? 'bg-[rgb(var(--color-sidebar-active))]' : 'hover:bg-sidebar-hover'
       )}
     >
-      <ControlButton
-        ref={ref}
-        variant="unstyled"
-        type="button"
-        data-testid="interaction-list-item"
-        id={anchorId}
-        aria-haspopup={anchorId ? 'dialog' : undefined}
-        aria-expanded={expanded}
-        data-project-issue={projectAction ? 'true' : undefined}
-        data-interaction-id={id}
-        aria-pressed={selected}
-        className={cn(
-          'flex min-h-11 md:min-h-10 w-full items-center gap-2.5 rounded-[10px] px-3 py-2 text-left text-text-primary keyboard:focus-visible:ring-1 keyboard:focus-visible:ring-inset',
-          !history && (number ? 'pr-12 md:pr-3' : 'pr-12 md:pr-9')
-        )}
-        onClick={event => onSelect(id, event)}
-        onContextMenu={event => onSelect(id, event)}
-      >
-        <Icon
-          aria-hidden="true"
+      <div data-testid={`interaction-source-group-${source}`}>
+        <ControlButton
+          ref={ref}
+          variant="unstyled"
+          type="button"
+          data-testid="interaction-list-item"
+          id={anchorId}
+          aria-haspopup={anchorId ? 'dialog' : undefined}
+          aria-expanded={expanded}
+          data-project-issue={projectAction ? 'true' : undefined}
+          data-interaction-id={id}
+          aria-pressed={selected}
           className={cn(
-            'size-3.5 shrink-0',
-            selected ? 'text-text-primary' : 'text-text-secondary'
+            'flex min-h-11 md:min-h-10 w-full items-center gap-2.5 rounded-[10px] px-3 py-2 text-left text-text-primary keyboard:focus-visible:ring-1 keyboard:focus-visible:ring-inset',
+            !history && (number ? 'pr-12 md:pr-3' : 'pr-12 md:pr-9')
           )}
-        />
-        <span
-          data-testid={`interaction-source-group-${source}`}
-          className="flex min-w-0 flex-1 items-center gap-2"
+          onClick={event => onSelect(id, event)}
+          onContextMenu={event => onSelect(id, event)}
         >
+          <Icon
+            aria-hidden="true"
+            className={cn(
+              'size-3.5 shrink-0',
+              selected ? 'text-text-primary' : 'text-text-secondary'
+            )}
+          />
+
           <Tooltip label={showSourceTitle ? heading + '\n' + title : heading}>
             <span
               data-testid="interaction-list-title"
@@ -255,8 +253,8 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
               </span>
             ) : null}
           </span>
-        </span>
-      </ControlButton>
+        </ControlButton>
+      </div>
       {!history && (
         <ControlButton
           variant="unstyled"

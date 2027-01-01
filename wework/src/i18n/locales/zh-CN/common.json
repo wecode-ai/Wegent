@@ -7850,7 +7850,7 @@
     "reply_to_assistant": "回复将发送到原会话",
     "view_issue": "查看事项",
     "hide_context": "收起上下文",
-    "reply_privately": "仅回复助理",
+    "reply_privately": "仅回复助理，不会自动同步到事项讨论",
     "supplement_answer": "选择上方选项，或写下回复…",
     "retry_send": "重试发送",
     "send_answer": "发送回复",

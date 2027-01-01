@@ -7869,7 +7869,7 @@
     "reply_to_assistant": "Your reply goes to the original conversation",
     "view_issue": "View issue",
     "hide_context": "Hide context",
-    "reply_privately": "Private reply to assistant",
+    "reply_privately": "Only the assistant receives this reply. It won’t appear in the issue discussion.",
     "supplement_answer": "Select an option or write a reply…",
     "retry_send": "Retry send",
     "send_answer": "Send reply",

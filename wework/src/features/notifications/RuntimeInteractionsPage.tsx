@@ -315,7 +315,7 @@ export function RuntimeInteractionsPage({
   )
   const showProcessing = !originId && !!pendingQuestion && !actionItem && !approval
   const expandable = privateReply || history
-  const defaultContext = history || (!expandable && !showProcessing)
+  const defaultContext = history ? !row?.issueClosure : !expandable && !showProcessing
   const showContext = Boolean(
     row &&
     !(actionItem && replyTarget === 'task') &&

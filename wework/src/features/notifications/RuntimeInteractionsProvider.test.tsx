@@ -1071,6 +1071,11 @@ describe('unified human response', () => {
       answeredAt: Date.parse(closedAt),
     })
     expect(context!.replyDrafts[0]).toMatchObject({ text: 'keep', interaction: { id: item.id } })
+    fireEvent.click(screen.getByTestId('interactions-history'))
+    expect(screen.getByTestId('interaction-unsent-text')).toHaveValue('keep')
+    expect(screen.queryByTestId('original-notification-entity')).toBeNull()
+    fireEvent.click(screen.getByTestId('interaction-show-context'))
+    expect(screen.getByTestId('original-notification-entity')).toBeVisible()
   })
 
   it('revalidates a request already answered in its original conversation', async () => {
