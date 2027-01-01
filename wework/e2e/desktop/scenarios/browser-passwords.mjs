@@ -4,6 +4,7 @@ import {
   moveLinuxWindowPointer,
 } from '../modules/native-download-dialogs.mjs'
 import { withProjectRenderer } from '../modules/project-create-test-utils.mjs'
+import { DEFAULT_STEP_TIMEOUT_MS } from '../modules/shared.mjs'
 import { waitForValue } from '../modules/wait.mjs'
 
 const path = '/embedded-browser-passwords'
@@ -61,19 +62,24 @@ export async function verifyBrowserPasswords({ control, bridgeCall, resume }) {
       assert.ok(!reply.exceptionDetails, 'Could not inspect the synthetic sign-in fixture')
       return reply.result.value
     }
-    const wait = (target, expression, reason) =>
-      waitForValue(() => read(target, expression), Boolean, reason, timeout)
-    const click = async (target, selector) => {
+    const wait = (target, expression, reason, timeoutMs = timeout) =>
+      waitForValue(() => read(target, expression), Boolean, reason, timeoutMs)
+    const click = async (target, selector, timeoutMs = timeout) => {
       let previous
+      // Chromium can discard native input between navigation and the first
+      // contentful paint, even when layout already resolves the hit target.
       const point = await waitForValue(
         () =>
           read(
             target,
             `(() => {
+        if (${target !== host} && !performance.getEntriesByName('first-contentful-paint', 'paint').length)
+          return {unpainted:true}
         const el = document.querySelector(${JSON.stringify(selector)})
         if (!el) return {
           missing: true,
           key: !!document.querySelector('[data-testid="browser-password-key"]'),
+          anchor: !!document.querySelector('[data-testid="browser-password-field-anchor"]'),
           alert: !!document.querySelector('[data-testid="browser-password-prompt"] [role="alert"]'),
           handoff: !!document.querySelector('[data-testid="workspace-browser-handoff-cancel"]')
         }
@@ -85,6 +91,10 @@ export async function verifyBrowserPasswords({ control, bridgeCall, resume }) {
       })()`
           ),
         value => {
+          if (value?.unpainted && !previous)
+            console.info(
+              '[browser-passwords] Waiting for first contentful paint before ' + selector
+            )
           const stable =
             Number.isFinite(value?.x) &&
             Number.isFinite(value?.y) &&
@@ -93,7 +103,7 @@ export async function verifyBrowserPasswords({ control, bridgeCall, resume }) {
           return stable
         },
         'Cannot click ' + selector,
-        timeout
+        timeoutMs
       )
       // Host popovers overlap the guest. Use the compositor's hit testing on X11.
       if (target === host && linuxWindow) return moveLinuxWindowPointer(linuxWindow, point, 1)
@@ -104,6 +114,16 @@ export async function verifyBrowserPasswords({ control, bridgeCall, resume }) {
           button: 'left',
           clickCount: 1,
         })
+    }
+    const focusField = async id => {
+      const deadline = Date.now() + DEFAULT_STEP_TIMEOUT_MS
+      await click(target, '#' + id, DEFAULT_STEP_TIMEOUT_MS)
+      await wait(
+        target,
+        `document.activeElement.id === "${id}"`,
+        'Missing focus on ' + id,
+        deadline - Date.now()
+      )
     }
     const submit = async () => {
       await click(target, '#submit')
@@ -127,8 +147,7 @@ export async function verifyBrowserPasswords({ control, bridgeCall, resume }) {
         ['name', username],
         ['password', password],
       ]) {
-        await click(target, '#' + id)
-        await wait(target, `document.activeElement.id === "${id}"`, 'Missing focus on ' + id)
+        await focusField(id)
         await send(target, 'Input.insertText', { text })
       }
       await submit()
@@ -158,7 +177,7 @@ export async function verifyBrowserPasswords({ control, bridgeCall, resume }) {
         'Sign-out did not return to the form',
         timeout
       )
-      await click(target, '#name')
+      await focusField('name')
       const account = '[data-testid^="browser-password-fill-"]'
       await click(host, account)
       await wait(

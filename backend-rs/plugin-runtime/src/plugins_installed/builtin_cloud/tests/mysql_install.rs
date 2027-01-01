@@ -9,11 +9,21 @@ pub(super) async fn ensure_installed_contract(
     name: &str,
 ) {
     use crate::plugins_installed::{
-        auth::InstalledPluginsUser, marketplace_install::builtin::ensure_builtin_plugin_installed,
+        marketplace_install::builtin::ensure_builtin_plugin_installed,
+        test_support::authenticated_user,
     };
     let state = fixture_plugin_state(mysql, redis);
+    mysql
+        .execute(
+            "INSERT INTO users (id,user_name,is_active,role) VALUES \
+             (16601,'install-16601',true,'user'), (16602,'install-16602',true,'user')",
+            (),
+        )
+        .await
+        .unwrap();
     let ensure = async |user: i64, key: &str| {
-        let account = InstalledPluginsUser::fixture(user);
+        let account = authenticated_user(mysql, &format!("install-{user}")).await;
+        assert_eq!(account.id, user);
         let _response = ensure_builtin_plugin_installed(
             &state,
             account,

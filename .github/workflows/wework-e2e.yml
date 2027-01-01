@@ -1618,7 +1618,9 @@ jobs:
     needs: changes
     if: ${{ !inputs.opencode_without_codex_only && (inputs.macos_codex_native_catalog_only || needs.changes.outputs.wework_desktop_renderer_profile == 'true' || (github.event_name != 'merge_group' && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.action != 'labeled' || github.event.label.name == 'ci:all') && (needs.changes.outputs.wework_desktop_macos_segments != '' || needs.changes.outputs.wework_desktop_macos_inspector_e2e == 'true' || contains(github.event.pull_request.labels.*.name, 'ci:all')))))) }}
     runs-on: macos-15
-    timeout-minutes: 45
+    # A cold release Executor + dev Backend build can take 34 minutes.
+    # Reserve time for the serial performance gates, desktop checks and uploads.
+    timeout-minutes: 55
     permissions:
       contents: read
       packages: write
@@ -1639,6 +1641,7 @@ jobs:
 
       - name: Prepare shared macOS desktop E2E build
         id: macos-build
+        timeout-minutes: 40
         uses: ./.github/actions/build-wework-macos-e2e
         with:
           save-cache: ${{ !inputs.macos_codex_native_catalog_only && github.ref == 'refs/heads/main' }}
@@ -1718,17 +1721,24 @@ jobs:
           WEWORK_E2E_BACKGROUND_WINDOW: "0"
         run: node wework/e2e/desktop/run-checkpoints.mjs --segment codex-native-catalog
 
-      - name: Publish verified PR macOS Executor runtime
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && steps.macos-build.outputs.cache-hit != 'true' && (env.MACOS_COMPLETE_BUILD == 'true' || steps.macos-build.outputs.executor-built == 'true')
+      - name: Publish verified PR macOS runtimes
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (steps.macos-build.outputs.executor-built == 'true' || steps.macos-build.outputs.backend-rs-built == 'true')
         env:
           CACHE_PR_NUMBER: ${{ github.event.pull_request.number }}
+          EXECUTOR_BUILT: ${{ steps.macos-build.outputs.executor-built }}
+          BACKEND_RS_BUILT: ${{ steps.macos-build.outputs.backend-rs-built }}
           EXECUTOR_CACHE_VARIANT: ${{ steps.macos-build.outputs.executor-opt-level == '0' && 'opt0-pr' || steps.macos-build.outputs.executor-opt-level == '1' && 'opt1-pr' || 'pr' }}
         run: |
           owner="$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
-          digest="$(node .github/scripts/macos-e2e-source-digest.mjs executor)"
-          .github/scripts/publish-macos-e2e-runtime-oci.sh \
-            "$WEWORK_E2E_EXECUTOR_BIN" \
-            "ghcr.io/$owner/wegent-wework-macos-e2e-runtime:executor-v1-$digest-$EXECUTOR_CACHE_VARIANT-$CACHE_PR_NUMBER"
+          registry="ghcr.io/$owner/wegent-wework-macos-e2e-runtime"
+          if [[ "$EXECUTOR_BUILT" == true ]]; then
+            .github/scripts/publish-macos-e2e-runtime-oci.sh "$WEWORK_E2E_EXECUTOR_BIN" \
+              "$registry:executor-v1-$EXECUTOR_SOURCE_DIGEST-$EXECUTOR_CACHE_VARIANT-$CACHE_PR_NUMBER"
+          fi
+          if [[ "$BACKEND_RS_BUILT" == true ]]; then
+            .github/scripts/publish-macos-e2e-runtime-oci.sh "$WEWORK_E2E_BACKEND_RS_BIN" \
+              "$registry:backend-rs-v1-$BACKEND_RS_SOURCE_DIGEST-pr-$CACHE_PR_NUMBER"
+          fi
 
       - name: Upload macOS Inspector failure evidence before cleanup
         if: always() && failure()
@@ -1760,15 +1770,16 @@ jobs:
           for component in executor backend-rs; do
             profile=release
             binary="$WEWORK_E2E_EXECUTOR_BIN"
+            digest="$EXECUTOR_SOURCE_DIGEST"
             if [[ "$component" == backend-rs ]]; then
               profile=dev
               binary="$WEWORK_E2E_BACKEND_RS_BIN"
+              digest="$BACKEND_RS_SOURCE_DIGEST"
             fi
             test -x "$binary"
             artifact_dir="$RUNNER_TEMP/macos-runtimes/$component"
             mkdir -p "$artifact_dir"
             cp "$binary" "$artifact_dir/wegent-$component"
-            digest="$(node .github/scripts/macos-e2e-source-digest.mjs "$component")"
             source_ref="ghcr.io/$owner/wegent-wework-macos-e2e-runtime:$component-v1-$digest"
             RUNTIME_PROFILE="$profile" node .github/scripts/runtime-artifact.mjs create \
               "$artifact_dir" "$component" "$source_ref" "wegent-$component"

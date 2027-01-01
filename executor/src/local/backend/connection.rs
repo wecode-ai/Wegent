@@ -86,7 +86,7 @@ where
             Arc::clone(&self.connection_status),
             Arc::clone(&self.connector_sync_trigger),
         );
-        if let Some(event_hub) = self.runtime_event_hub.take() {
+        if let Some(event_hub) = self.runtime_event_hub.clone() {
             self.start_runtime_event_forwarder(event_hub);
         }
         self.register_handlers();
@@ -313,6 +313,7 @@ where
         }
         self.connection_status.store(true, Ordering::Release);
         crate::plugin_account_auth::broker::runtime::reconnected();
+        self.notify_backend_status_changed();
         crate::plugin_account_auth::broker::request_reconcile(None);
         self.connector_sync_trigger.notify_one();
         Ok(())
@@ -438,6 +439,7 @@ where
         }
 
         self.connection_status.store(false, Ordering::Release);
+        self.notify_backend_status_changed();
         if let Err(error) = self.client.disconnect().await {
             write_executor_error_line(&format_executor_log(
                 "local backend stale connection cleanup failed",

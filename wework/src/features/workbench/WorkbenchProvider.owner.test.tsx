@@ -14,6 +14,9 @@ import {
 } from '@/features/cloud-connection/CloudConnectionContext'
 import type { RuntimeWorkListResponse } from '@/types/api'
 import { WorkbenchProvider, type WorkbenchServices } from './WorkbenchProvider'
+import { createWorkbenchDataRefreshSource } from './workbenchDataRefreshSource'
+import { createExecutorClientForWorkbenchServices } from './workbenchServices'
+import { createWorkbenchSessionState } from './workbenchSessionState'
 import {
   RuntimeTaskLifecycleStore,
   useRuntimeTaskLifecycleStore,
@@ -176,6 +179,57 @@ describe('workbench lifecycle ownership', () => {
     fireEvent.click(toggle())
     expect(toggle()).toHaveAttribute('aria-expanded', 'true')
     localStorage.removeItem('guide.session')
+  })
+
+  test('publishes queued creations despite a work event and busy background probes', async () => {
+    const local = services(EMPTY_WORK)
+    const read = vi.mocked(local.runtimeWorkApi!.listRuntimeWork)
+    const stateSource = createWorkbenchSessionState(
+      LOCAL_USER,
+      new RuntimeTaskLifecycleStore('creation-confirmation'),
+      true
+    )
+    const options = {
+      user: LOCAL_USER,
+      services: local,
+      executorClient: createExecutorClientForWorkbenchServices(local),
+      stateSource,
+    }
+    const source = createWorkbenchDataRefreshSource(options)
+    const first = Promise.withResolvers<RuntimeWorkListResponse>()
+    const passive = Promise.withResolvers<RuntimeWorkListResponse>()
+    const confirm = () =>
+      source.commands.refreshWorkLists({ priority: 'foreground', refreshDevices: false })
+    try {
+      source.setViewActive(true, false)
+      source.observe(options)
+      await vi.waitFor(() =>
+        expect(stateSource.getSnapshot().state.runtimeWorkLoad.phase).toBe('ready')
+      )
+      read
+        .mockClear()
+        .mockReturnValueOnce(first.promise)
+        .mockImplementation(request =>
+          request?.priority === 'foreground' ? Promise.resolve(OWNER_A_WORK) : passive.promise
+        )
+      const started = confirm()
+      await Promise.resolve()
+      const queued = confirm()
+      const changed = source.invalidateWork()
+      await Promise.resolve()
+      first.resolve(EMPTY_WORK)
+      await Promise.all([started, queued])
+      expect(stateSource.getSnapshot().state.runtimeWork?.totalTasks).toBe(1)
+      expect(read).toHaveBeenCalledTimes(2)
+      passive.resolve(EMPTY_WORK)
+      await changed
+      await source.invalidateWork()
+      expect(stateSource.getSnapshot().state.runtimeWork?.totalTasks).toBe(0)
+    } finally {
+      first.resolve(EMPTY_WORK)
+      passive.resolve(EMPTY_WORK)
+      source.stop()
+    }
   })
 
   test('keeps the accepted inventory read when the tab hides before it completes', async () => {

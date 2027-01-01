@@ -49,6 +49,7 @@ const MODEL_LABEL = 'Desktop E2E DeepSeek Pro Vision Main'
 const REMOTE_MODEL_LABEL = 'gpt-6-astra'
 const LOCAL_INITIAL_PROMPT =
   'WEWORK_CLAUDE_LOCAL_INITIAL: create the requested local verification file.'
+const REASONING_MARKER = 'CLAUDE_PRIVATE_SUMMARY'
 const LOCAL_INITIAL_COMPLETION = 'WEWORK_CLAUDE_LOCAL_INITIAL_COMPLETE'
 const LOCAL_FOLLOW_UP_PROMPT =
   'WEWORK_CLAUDE_LOCAL_FOLLOW_UP: confirm the previous local operation remains in context.'
@@ -117,9 +118,9 @@ function sse(response, events) {
   )
 }
 
-function writeText(response, id, text) {
+function writeText(response, id, text, summary) {
   const stream = streamingTextEvents(id, text)
-  sse(response, [
+  const events = [
     ...stream.start,
     ...stream.chunks.map(delta => ({
       type: 'response.output_text.delta',
@@ -129,7 +130,32 @@ function writeText(response, id, text) {
       delta,
     })),
     ...stream.finish,
-  ])
+  ]
+  if (summary) {
+    // A reasoning item can finish after the message that follows it.
+    const item = { id: id + '-reasoning', type: 'reasoning', summary: [] }
+    for (const event of events) {
+      if (event.output_index === 0) event.output_index = 1
+    }
+    events.splice(
+      1,
+      0,
+      { type: 'response.output_item.added', output_index: 0, item },
+      {
+        type: 'response.reasoning_summary_text.delta',
+        output_index: 0,
+        item_id: item.id,
+        summary_index: 0,
+        delta: summary,
+      }
+    )
+    events.splice(-1, 0, {
+      type: 'response.output_item.done',
+      output_index: 0,
+      item: { ...item, summary: [{ type: 'summary_text', text: summary }] },
+    })
+  }
+  sse(response, events)
 }
 
 function writeBashToolCall(response, id, callId, command) {
@@ -793,7 +819,8 @@ export async function createDesktopScenario(
           writeText(
             response,
             local ? 'claude-local-complete' : 'claude-remote-complete',
-            local ? LOCAL_INITIAL_COMPLETION : REMOTE_INITIAL_COMPLETION
+            local ? LOCAL_INITIAL_COMPLETION : REMOTE_INITIAL_COMPLETION,
+            local ? REASONING_MARKER : undefined
           )
         }
         return true
@@ -917,6 +944,23 @@ export async function createDesktopScenario(
         LOCAL_INITIAL_COMPLETION,
         runtimeTimeoutMs,
         { workspace: workspacePath, name: LOCAL_ARTIFACT, content: LOCAL_ARTIFACT_CONTENT }
+      )
+      const reply = await control.command(
+        'getText',
+        ACTIVE_WORKSPACE_WORKBENCH_SELECTOR + ' [data-testid="assistant-message-content"]'
+      )
+      assert.equal(reply.includes(REASONING_MARKER), false, 'Reasoning leaked into the reply')
+      assert.equal(
+        reply.split(LOCAL_INITIAL_COMPLETION).length,
+        2,
+        'Expected exactly one final answer'
+      )
+      assert.equal(
+        await control.command(
+          'getElementCount',
+          ACTIVE_WORKSPACE_WORKBENCH_SELECTOR + ' [data-testid="assistant-error-card"]'
+        ),
+        '0'
       )
       assert.equal(
         (await readFile(join(workspacePath, LOCAL_ARTIFACT), 'utf8')).trim(),

@@ -8,10 +8,7 @@ sidebar_position: 2
 
 ## Install and launch
 
-Download the latest complete Wework installer for your system and update
-channel from your team or the
-[latest Wegent Desktop Release](https://github.com/wecode-ai/Wegent/releases/latest).
-Launch Wework after installation.
+Use the download link from your team or open the [latest Wework release](https://github.com/wecode-ai/Wegent/releases/latest) for the stable channel. In the **下载安装 / Download** table at the top, choose the installer for your system and processor. On a Mac, open the Apple menu → **About This Mac** to check the chip or processor. You can ignore the other files under **Assets**. Launch Wework after installation.
 
 On first launch, Wework prepares its local runtime. To use a Codex subscription, open **Settings → Personal → Models → Codex subscription → Manage account → Sign in** and complete sign-in in your browser. If the composer shows “No models available,” open the model picker and choose **Open model settings**.
 

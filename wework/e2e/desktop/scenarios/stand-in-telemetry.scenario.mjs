@@ -2,7 +2,7 @@ import { configureAssistantModel } from '../modules/stand-in-profile-navigation.
 import { standInRoleFixture } from '../modules/stand-in-role-fixture.mjs'
 import assert from 'node:assert/strict'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
-import { ensureExperimentalFeaturesEnabled, openGeneralSettings } from '../modules/preferences-automation-flows.mjs'
+import { ensureExperimentalFeaturesEnabled, openSettingsFromAccountMenu } from '../modules/preferences-automation-flows.mjs'
 import { waitForBoardValue } from '../modules/collaboration-board-flows.mjs'
 import { openStoryPrimary, STORY_CHAT as CHAT } from '../modules/stand-in-source-story-evidence.mjs'
 import {
@@ -125,7 +125,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
 
       // Standalone checkpoints decline initial consent; opt in through the real preference.
       const toggle = '[data-testid="general-telemetry-toggle"]'
-      await openGeneralSettings(control, uiTimeoutMs)
+      await openSettingsFromAccountMenu(control)
       await control.command('waitFor', toggle)
       assert.equal(
         await control.command('getAttribute', toggle, { value: 'aria-checked' }),

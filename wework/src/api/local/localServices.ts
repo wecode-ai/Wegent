@@ -2663,6 +2663,7 @@ export function createRuntimeWorkApiFromIpc(
       }
       const localDeviceId =
         requestOptions?.deviceId ?? identity?.deviceId ?? (await getDefaultDeviceId())
+      const { signal, priority } = requestOptions ?? {}
       const startedAt = nowMs()
       try {
         const response = await request(
@@ -2675,7 +2676,7 @@ export function createRuntimeWorkApiFromIpc(
               : {}),
           },
           localDeviceId,
-          ...(requestOptions?.signal ? [{ signal: requestOptions.signal }] : [])
+          ...(signal || priority ? [{ signal, priority }] : [])
         )
         const responseReceivedAt = nowMs()
         if (identity) {
@@ -2705,6 +2706,8 @@ export function createRuntimeWorkApiFromIpc(
         const e2eConfig = getDesktopE2ERuntimeConfig()
         if (e2eConfig.controlUrl && !e2eConfig.disabled) {
           logRuntimeTaskCreateStage('local-runtime-work-list', {
+            priority: priority ?? 'background',
+            pendingOnly: requestOptions?.pendingOnly === true,
             identityElapsedMs: Math.round(identityReadyAt - loadStartedAt),
             defaultDeviceElapsedMs: Math.round(startedAt - identityReadyAt),
             ipcElapsedMs: Math.round(responseReceivedAt - startedAt),

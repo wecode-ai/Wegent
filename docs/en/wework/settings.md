@@ -266,7 +266,7 @@ Owners and administrators can select **Manage** next to a bot account. Enter the
 
 ### Check model quota
 
-The full desktop workspace fetches quota automatically when it’s ready. Find **Model quota** to the left of the coffee cup in the lower-right corner. It shows periods and remaining percentages by model or model group, with short progress bars when space allows. If you’re signed in to the cloud, it also shows your cloud balance.
+The full desktop workspace fetches quota automatically when it’s ready. Find **Model quota** to the left of the coffee cup in the lower-right corner. It shows remaining quota by source. Each group uses its lowest remaining percentage across periods. A range appears when groups from the same source differ. Only the gauge appears when space is tight. If you’re signed in to the cloud, it also shows your cloud balance.
 
 If no figures are available, the icon remains visible. Hover over it for a hint. Click the summary or icon for details by period and any reset times the provider reports. Select **Refresh** to update the figures. Wework only displays figures the tool reports. A missing percentage never appears as 0%.
 

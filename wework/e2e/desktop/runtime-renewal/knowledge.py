@@ -120,8 +120,12 @@ def main() -> None:
             time.sleep(max(0, previous + 0.15 - time.time()))
         if pause and not step:
             initial = os.environ["WEGENT_RUNTIME_AUTH_TOKEN"]
-            injected = json.loads(base64.urlsafe_b64decode(initial.split(".")[1] + "==="))
-            assert injected["user_id"] == int(actor) and injected["user_name"] == username
+            injected = json.loads(
+                base64.urlsafe_b64decode(initial.split(".")[1] + "===")
+            )
+            assert (
+                injected["user_id"] == int(actor) and injected["user_name"] == username
+            )
             assert time.time() < injected["exp"] <= time.time() + 8
             list_bases(initial)
             print("Verified launcher identity before renderer pause", flush=True)
@@ -129,12 +133,16 @@ def main() -> None:
             if injected["exp"] - time.time() <= 4:
                 time.sleep(max(0, injected["exp"] - 2 - time.time()))
                 fresh = credential()
-                rotated = json.loads(base64.urlsafe_b64decode(fresh.split(".")[1] + "==="))
+                rotated = json.loads(
+                    base64.urlsafe_b64decode(fresh.split(".")[1] + "===")
+                )
                 assert rotated["exp"] > injected["exp"]
             with client.open(pause[0], timeout=4) as response:
                 assert response.read() == b"paused"
         # Sample the broker after the producer stops, including any completed rotation.
-        token = credential() if step or pause else os.environ["WEGENT_RUNTIME_AUTH_TOKEN"]
+        token = (
+            credential() if step or pause else os.environ["WEGENT_RUNTIME_AUTH_TOKEN"]
+        )
         claims = json.loads(base64.urlsafe_b64decode(token.split(".")[1] + "==="))
         assert claims["user_id"] == int(actor) and claims["user_name"] == username
         if mode in ("private", "renewed-private"):
@@ -146,7 +154,9 @@ def main() -> None:
         expiry = claims["exp"]
         assert previous < expiry and time.time() < expiry <= time.time() + 8
         if pause and step == 1:
-            assert time.time() > previous + 1, "Refresh did not wait for renderer recovery"
+            assert (
+                time.time() > previous + 1
+            ), "Refresh did not wait for renderer recovery"
         list_bases(token)
         print("VERIFIED", expiry, flush=True)
         previous = expiry
