@@ -23,6 +23,7 @@ WORKDIR /workspace/backend-rs
 FROM toolchain AS dependency-sources
 COPY shared/rust /workspace/shared/rust
 COPY shared/assets/calendars /workspace/shared/assets/calendars
+COPY shared/assets/codex-models /workspace/shared/assets/codex-models
 COPY shared/data/builtin-connector-apps.json /workspace/shared/data/builtin-connector-apps.json
 COPY shared/protocol/wework_space_tools_v2.json /workspace/shared/protocol/wework_space_tools_v2.json
 COPY shared/data/collaboration-team.sql /workspace/shared/data/collaboration-team.sql
@@ -32,6 +33,8 @@ COPY --exclude=be-server/src --exclude=be-server/examples --exclude=be-server/te
     --exclude=config --exclude=docs --exclude=init_data --exclude=migrations/reference --exclude=scripts backend-rs/ ./
 
 FROM dependency-sources AS dependencies
+# Match the final build: wegent-identity reads this flag at compile time.
+ENV WEGENT_DESKTOP_E2E_BUILD=1
 RUN mkdir -p be-server/src be-server/examples \
     && printf 'pub fn placeholder() {}\n' > be-server/src/lib.rs \
     && printf 'fn main() {}\n' > be-server/src/main.rs \
