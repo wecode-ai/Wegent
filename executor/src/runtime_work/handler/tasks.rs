@@ -464,6 +464,7 @@ impl RuntimeWorkRpcHandler {
             thread_id.clone(),
             title,
             json!({
+                "deviceId": self.device_id,
                 "taskId": source.local_task_id,
                 "threadId": source_thread_id,
                 "lastTurnId": last_turn_id,
