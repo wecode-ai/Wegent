@@ -17,6 +17,7 @@ import {
   Divider,
   Empty,
   Field,
+  Glass,
   Group,
   Hint,
   LoadState,
@@ -125,35 +126,40 @@ export function PhoneEnvironmentScreen({ runtime, onBack }: LocalProps) {
   return (
     <Page
       title="环境变量"
-      compactHeader
       scroll={false}
       onBack={onBack}
       actions={
-        <>
-          <Action
-            icon="add"
-            id="variable-add"
-            label="添加变量"
-            onPress={() => edit(blank)}
-            disabled={busy}
-          />
-          <Action
-            icon="download-outline"
-            id="variable-import"
-            label="导入变量"
-            onPress={loadFile}
-            disabled={busy}
-          />
-          <Action
-            icon="share-outline"
-            id="variable-export"
-            label="导出变量"
-            onPress={exportFile}
-            disabled={busy || !list.length}
-          />
-        </>
+        <Action
+          icon="add"
+          id="variable-add"
+          label="添加变量"
+          onPress={() => edit(blank)}
+          disabled={busy}
+        />
       }
-      bottom={<Search placeholder="按名称筛选" value={query} onChange={filter} />}
+      tabs={
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+          <View style={{ flex: 1 }}>
+            <Search placeholder="按名称筛选" value={query} onChange={filter} />
+          </View>
+          <Glass>
+            <Action
+              icon="download-outline"
+              id="variable-import"
+              label="导入变量"
+              onPress={loadFile}
+              disabled={busy}
+            />
+            <Action
+              icon="share-outline"
+              id="variable-export"
+              label="导出变量"
+              onPress={exportFile}
+              disabled={busy || !list.length}
+            />
+          </Glass>
+        </View>
+      }
     >
       <FlatList
         data={rows}
@@ -402,6 +408,7 @@ function VariableEditor({
               允许本机 Shell 使用
             </Text>
             <Switch
+              style={styles.rowSwitch}
               testID="variable-shell"
               accessibilityLabel="允许本机 Shell 使用"
               value={draft.shell}
