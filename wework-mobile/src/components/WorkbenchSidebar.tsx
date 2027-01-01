@@ -220,7 +220,7 @@ export function WorkbenchSidebar({
         key={devicePinScope}
         pinScope={devicePinScope}
         allDevicesSelected={allDevicesSelected}
-        anchor={deviceShortcut ? deviceShortcut.anchor : deviceAnchor}
+        anchor={deviceShortcut ? 'bottom' : deviceAnchor}
         devices={devices}
         onDismiss={dismissPicker}
         onRefreshDevices={onRefreshDevices}

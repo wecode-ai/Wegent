@@ -38,18 +38,17 @@ export type WorkbenchTab = (typeof workbenchTabs)[number]['id']
 
 export function useHomeTabActions(onSelected: () => void) {
   const openDevicePicker = useDrawer()?.openDevicePicker
-  const openCentered = (y?: number) =>
-    openDevicePicker?.({ anchor: { x: 'center', y }, onSelected })
+  const openSheet = () => openDevicePicker?.({ onSelected })
   const actions: PressableProps = {
     pointerEvents: 'box-only',
     // Pressability checks for a long-press handler on release, even after a disconnect.
-    onLongPress: ({ nativeEvent: { pageY, locationY } }) => openCentered(pageY - locationY),
+    onLongPress: openSheet,
   }
   if (openDevicePicker) {
     actions.accessibilityHint = '长按切换执行设备'
     actions.accessibilityActions = [{ name: 'switchDevice', label: '切换执行设备' }]
     actions.onAccessibilityAction = ({ nativeEvent }) => {
-      if (nativeEvent.actionName === 'switchDevice') openCentered()
+      if (nativeEvent.actionName === 'switchDevice') openSheet()
     }
   }
   return (item: { id: WorkbenchTab }) => (item.id === 'home' ? actions : undefined)

@@ -41,6 +41,7 @@ vi.mock('@react-navigation/native', () => ({
 vi.mock('react-native-keyboard-controller', () => ({ useKeyboardState: () => false }))
 vi.mock('react-native-reanimated', () => ({
   default: { View: 'AnimatedView' },
+  FadeInDown: { duration: () => ({}) },
   ReduceMotion: { System: 'system' },
   useAnimatedStyle: (compute: () => unknown) => compute(),
   withSpring: (value: number) => value,
@@ -104,7 +105,7 @@ vi.mock('react-native-paper', () => ({
 }))
 vi.mock('react-native-safe-area-context', () => ({
   SafeAreaView: 'SafeAreaView',
-  useSafeAreaInsets: () => ({ top: 0, bottom: 0 }),
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }))
 vi.mock('./ConversationMenuNative', () => ({ ConversationMenuNative: 'NativeMenu' }))
 vi.mock('./LiquidGlass', () => ({
@@ -194,10 +195,12 @@ describe('sidebar connection retry', () => {
         const style = Object.assign({}, ...row.props.style.flat())
         return { ...style, opacity: style.opacity.value }
       }
-      const expectCenteredPicker = () => {
-        const { left, width } = Object.assign({}, ...find('device-picker-sheet').style)
-        expect(left).toBe(navigation.viewport.width - left - width)
-        expect(left).toBe(DRAWER_DOCK_HORIZONTAL_INSET)
+      const expectBottomSheet = () => {
+        const { left, right, bottom } = Object.assign({}, ...find('device-picker-sheet').style)
+        expect(left).toBe(8)
+        expect(right).toBe(left)
+        expect(bottom).toBe(8)
+        expect(find('device-picker-close').accessibilityLabel).toBe('关闭执行设备选择')
       }
       expect(find('workbench-tab-apps').onLongPress).toBeUndefined()
       expect(find('workbench-tab-assistant').onLongPress).toBeUndefined()
@@ -206,7 +209,7 @@ describe('sidebar connection retry', () => {
       expect(dock.opacity).toBe(1)
       expect(dock.left ?? dock.paddingHorizontal).toBe(DRAWER_DOCK_HORIZONTAL_INSET)
       await hold()
-      expectCenteredPicker()
+      expectBottomSheet()
       expect(appDock()).toEqual({ ...dock, opacity: 0 })
       absent('workbench-sidebar')
       absent('device-option-away')
@@ -221,6 +224,13 @@ describe('sidebar connection retry', () => {
       expect(appDock()).toEqual(dock)
       expect(find('workbench-tab-apps').accessibilityState.selected).toBe(true)
       expect(onSelectDevice).not.toHaveBeenCalled()
+      await hold()
+      await tap('device-picker-close')
+      absent('device-picker-sheet')
+      expect(appDock()).toEqual(dock)
+      expect(find('workbench-tab-apps').accessibilityState.selected).toBe(true)
+      expect(onSelectDevice).not.toHaveBeenCalled()
+      expect(onSelectAllDevices).not.toHaveBeenCalled()
       await hold()
       await tap('device-option-laptop')
       expect(onSelectDevice).toHaveBeenCalledExactlyOnceWith('laptop')
@@ -253,7 +263,7 @@ describe('sidebar connection retry', () => {
       absent('device-picker-sheet')
       expect(pinReads).not.toHaveBeenCalled()
       await act(() => home().onAccessibilityAction({ nativeEvent: { actionName: 'switchDevice' } }))
-      expectCenteredPicker()
+      expectBottomSheet()
       expect(pinReads).toHaveBeenCalledOnce()
       expect(find('device-option-all')).toBeDefined()
       navigation.focused = false
@@ -464,6 +474,7 @@ describe('sidebar connection retry', () => {
       )
     })
     await act(() => renderer.root.findByProps({ testID: 'device-picker-trigger' }).props.onPress())
+    expect(renderer.root.findAllByProps({ testID: 'device-picker-close' })).toHaveLength(0)
     await act(() => renderer.root.findByProps({ testID: 'device-option-cloud-2' }).props.onPress())
     expect(onSelectDevice).toHaveBeenCalledWith('cloud-2')
     expect(onDismiss).toHaveBeenCalledTimes(1)
