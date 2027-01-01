@@ -316,7 +316,7 @@ function TaskNotifications({ settings }: { settings: TaskNotificationSettings })
   const { permission, enabled, error } = settings
   if (!settings.phone && !settings.remote) return null
   return (
-    <SettingsGroup title="任务系统通知">
+    <SettingsGroup title="通知">
       {(['phone', 'remote'] as const).map(key => {
         const preference = settings[key]
         if (!preference) return null
