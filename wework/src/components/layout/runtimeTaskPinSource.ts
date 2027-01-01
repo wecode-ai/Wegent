@@ -7,19 +7,14 @@ interface RuntimeTaskPinMutation {
   value: boolean
 }
 
-interface RuntimeTaskPinOverride {
+export interface RuntimeTaskPinOverride {
+  deviceId: string
+  threadId: string
   mutations: RuntimeTaskPinMutation[]
 }
 
 export function getRuntimeTaskPinOverrideKey(deviceId: string, threadId: string) {
   return `${deviceId}\0${threadId}`
-}
-
-export function getRuntimeTaskPinnedValue(
-  persistedPinned: boolean,
-  override: RuntimeTaskPinOverride | undefined
-) {
-  return override?.mutations[override.mutations.length - 1]?.value ?? persistedPinned
 }
 
 function reconcileRuntimeTaskPinOverride(
@@ -37,7 +32,7 @@ function reconcileRuntimeTaskPinOverride(
   if (acknowledgedMutationIndex < 0) return override
 
   const mutations = override.mutations.slice(acknowledgedMutationIndex + 1)
-  return mutations.length > 0 ? { mutations } : null
+  return mutations.length > 0 ? { ...override, mutations } : null
 }
 
 function reconcileRuntimeTaskPinOverrides(
@@ -106,6 +101,8 @@ export function createRuntimeTaskPinSource() {
         const next = new Map(current)
         const existing = current.get(key)
         next.set(key, {
+          deviceId: data.deviceId,
+          threadId: data.threadId,
           mutations: [
             ...(existing?.mutations ?? []),
             {
@@ -134,8 +131,12 @@ export function createRuntimeTaskPinSource() {
           const persistedPinned = persistedStates?.get(key)
           const reconciled =
             persistedPinned === undefined
-              ? { mutations }
-              : reconcileRuntimeTaskPinOverride({ mutations }, persistedPinned, revision)
+              ? { ...override, mutations }
+              : reconcileRuntimeTaskPinOverride(
+                  { ...override, mutations },
+                  persistedPinned,
+                  revision
+                )
           const next = new Map(current)
           if (reconciled) {
             next.set(key, reconciled)
@@ -152,7 +153,7 @@ export function createRuntimeTaskPinSource() {
           const next = new Map(current)
           const mutations = override.mutations.filter(mutation => mutation.requestId !== requestId)
           if (mutations.length > 0) {
-            next.set(key, { mutations })
+            next.set(key, { ...override, mutations })
           } else {
             next.delete(key)
           }

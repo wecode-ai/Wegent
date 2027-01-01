@@ -1,17 +1,18 @@
+import { replacePinnedWorkspace } from '@/components/layout/runtimeTaskSidebarHelpers'
+import { replacePinRow } from './pinSnapshot'
 import { reuseChangeRequestObservations } from './changeRequestObservations'
+import { BTreeEx } from 'sorted-btree/extended/index.js'
 import type { WorkbenchState } from '@/types/workbench'
 import { isDeviceRuntimeProject } from '@/lib/runtime-project-state'
 import { hasSameTrayTaskEntry, reuseTrayTaskIndex } from '@/desktop/trayMenuState'
-import {
-  reuseRuntimeSidebarWorkspaceInventory,
-  reuseRuntimeSidebarWorkInventories,
-} from '@/components/layout/runtimeSidebarWorkspaceInventory'
+import { reuseRuntimeSidebarWorkspaceInventory } from '@/components/layout/runtimeSidebarWorkspaceInventory'
 import { normalizeProjectPluginNames } from '@wegent/chat-core/composer-plugin-scope'
 import {
   findRuntimeTask,
   findRuntimeTaskProjectWork,
   findRuntimeTaskWorkspace,
   replaceRuntimeTaskSummaries,
+  reuseRuntimeTaskLocations,
 } from '@wegent/chat-core/runtime-task-lookup'
 export {
   findRuntimeTask,
@@ -37,7 +38,11 @@ import type {
   User,
 } from '@/types/api'
 import type { RuntimeTaskRoute } from '@/lib/navigation'
-import { normalizeRuntimeTaskSummary } from './runtimeTaskLifecycle/projection'
+import {
+  hasDetachedThread,
+  mergeRuntimeTaskPointSnapshot,
+  normalizeRuntimeTaskSummary,
+} from './runtimeTaskLifecycle/projection'
 import { reuseListedIssueIndex } from '@/features/notifications/projectIssueMembership'
 import { getRuntimeTaskLifecycleKey } from './runtimeTaskLifecycle/RuntimeTaskMachine'
 
@@ -242,21 +247,27 @@ export function updateRuntimeWorkTask(
   let observationsUnchanged = true
   let trayEntriesUnchanged = true
   const changed = new Set<string>()
-  const next = replaceRuntimeTaskSummaries(runtimeWork, address, (task, workspace) => {
-    const updated = normalizeRuntimeTaskSummary({ ...task, ...updates })
-    changed.add(getRuntimeTaskLifecycleKey({ deviceId: workspace.deviceId, taskId: task.taskId }))
-    if (updated.taskId !== task.taskId)
-      changed.add(
-        getRuntimeTaskLifecycleKey({ deviceId: workspace.deviceId, taskId: updated.taskId })
-      )
-    observationsUnchanged &&=
-      updated.taskId === task.taskId &&
-      updated.runtimeHandle?.connectionEventSubscriptions ===
-        task.runtimeHandle?.connectionEventSubscriptions
-    trayEntriesUnchanged &&= hasSameTrayTaskEntry(task, updated)
-    return updated
-  })
-  reuseRuntimeSidebarWorkInventories(runtimeWork, next, address.taskId)
+  const pins = trackPinLocations(runtimeWork)
+  const next = replaceRuntimeTaskSummaries(
+    runtimeWork,
+    address,
+    (task, workspace) => {
+      const updated = normalizeRuntimeTaskSummary(mergeRuntimeTaskPointSnapshot(task, updates))
+      changed.add(getRuntimeTaskLifecycleKey({ deviceId: workspace.deviceId, taskId: task.taskId }))
+      if (updated.taskId !== task.taskId)
+        changed.add(
+          getRuntimeTaskLifecycleKey({ deviceId: workspace.deviceId, taskId: updated.taskId })
+        )
+      observationsUnchanged &&=
+        updated.taskId === task.taskId &&
+        updated.runtimeHandle?.connectionEventSubscriptions ===
+          task.runtimeHandle?.connectionEventSubscriptions
+      trayEntriesUnchanged &&= hasSameTrayTaskEntry(task, updated)
+      return updated
+    },
+    pins.changed
+  )
+  pins.publish(next)
   reuseListedIssueIndex(runtimeWork, next, changed)
   reuseRuntimeWorkProjectIndex(runtimeWork, next)
   if (observationsUnchanged) reuseChangeRequestObservations(runtimeWork, next)
@@ -265,6 +276,7 @@ export function updateRuntimeWorkTask(
 }
 
 export function getRuntimeTaskThreadId(task: RuntimeTaskSummary): string | null {
+  if (hasDetachedThread(task)) return null
   const explicitThreadId = task.threadId?.trim()
   if (explicitThreadId) return explicitThreadId
 
@@ -276,14 +288,114 @@ export function getRuntimeTaskThreadId(task: RuntimeTaskSummary): string | null 
   return findRuntimeProvider(task.runtime)?.conversationPolicy.resolveImplicitThreadId(task) ?? null
 }
 
-function runtimeWorkspaceMatchesTaskPinRequest(
-  workspace: RuntimeDeviceWorkspace,
-  request: RuntimeTaskPinRequest,
-  stateDeviceId?: string | null
-): boolean {
-  return [stateDeviceId, workspace.deviceId, workspace.remoteHostId].some(
-    deviceId => deviceId === request.deviceId
+interface PinLocation {
+  projectIndex: number | null
+  workspaceIndex: number
+  taskIndex: number
+}
+
+interface PinIndex {
+  base: ReadonlyMap<string, readonly PinLocation[]>
+  edits?: BTreeEx<string, readonly PinLocation[]>
+}
+
+const pinIndexes = new WeakMap<RuntimeWorkListResponse, PinIndex>()
+
+function locations(index: PinIndex, id: string) {
+  return index.edits?.get(id) ?? index.base.get(id) ?? []
+}
+
+function pinIndex(work: RuntimeWorkListResponse): PinIndex {
+  const cached = pinIndexes.get(work)
+  if (cached) return cached
+  const base = new Map<string, PinLocation[]>()
+  const add = (
+    workspace: RuntimeDeviceWorkspace,
+    projectIndex: number | null,
+    workspaceIndex: number
+  ) => {
+    workspace.tasks.forEach((task, taskIndex) => {
+      const id = getRuntimeTaskThreadId(task)
+      if (id === null) return
+      const location = { projectIndex, workspaceIndex, taskIndex }
+      const matches = base.get(id)
+      if (matches) matches.push(location)
+      else base.set(id, [location])
+    })
+  }
+  work.projects.forEach((project, p) => project.deviceWorkspaces.forEach((ws, w) => add(ws, p, w)))
+  work.chats.forEach((ws, w) => add(ws, null, w))
+  const index = { base }
+  pinIndexes.set(work, index)
+  return index
+}
+
+function compareLocation(a: PinLocation, b: PinLocation) {
+  return (
+    (a.projectIndex ?? Infinity) - (b.projectIndex ?? Infinity) ||
+    a.workspaceIndex - b.workspaceIndex ||
+    a.taskIndex - b.taskIndex
   )
+}
+
+// Carry an existing index through point updates, including detach and rebind.
+// Full inventory replacement deliberately gets a new index on first use.
+export function trackPinLocations(work: RuntimeWorkListResponse) {
+  const previous = pinIndexes.get(work)
+  let edits: PinIndex['edits']
+  const changed = (
+    before: RuntimeDeviceWorkspace,
+    after: RuntimeDeviceWorkspace,
+    indexes: readonly number[],
+    projectIndex: number | null,
+    workspaceIndex: number
+  ) => {
+    reuseRuntimeSidebarWorkspaceInventory(before, after, indexes)
+    if (!previous) return
+    for (const taskIndex of indexes) {
+      const oldId = getRuntimeTaskThreadId(before.tasks[taskIndex])
+      const newId = getRuntimeTaskThreadId(after.tasks[taskIndex])
+      if (oldId === newId) continue
+      edits ??= previous.edits?.clone() ?? new BTreeEx<string, readonly PinLocation[]>()
+      const index = { base: previous.base, edits }
+      const position = { projectIndex, workspaceIndex, taskIndex }
+      if (oldId !== null) {
+        const rest = locations(index, oldId).filter(item => compareLocation(item, position) !== 0)
+        if (rest.length || previous.base.has(oldId)) edits.set(oldId, rest)
+        else edits.delete(oldId)
+      }
+      if (newId !== null)
+        edits.set(newId, [...locations(index, newId), position].sort(compareLocation))
+    }
+  }
+  return {
+    changed,
+    publish(next: RuntimeWorkListResponse) {
+      if (previous) pinIndexes.set(next, edits ? { base: previous.base, edits } : previous)
+    },
+  }
+}
+
+type PinIdentity = Pick<RuntimeTaskPinRequest, 'deviceId' | 'threadId'>
+function* pinTargets(
+  work: RuntimeWorkListResponse,
+  request: PinIdentity,
+  scope: 'runtime' | 'sidebar'
+) {
+  for (const { projectIndex, workspaceIndex, taskIndex } of locations(
+    pinIndex(work),
+    request.threadId
+  )) {
+    const project = projectIndex === null ? undefined : work.projects[projectIndex]
+    const workspace = (project ? project.deviceWorkspaces : work.chats)[workspaceIndex]
+    const device = request.deviceId
+    const owner = project?.project.stateDeviceId ?? workspace.deviceId
+    if (
+      device === owner ||
+      (scope === 'runtime' && (device === workspace.deviceId || device === workspace.remoteHostId))
+    )
+      yield { projectIndex, workspaceIndex, workspace, taskIndex }
+  }
 }
 
 export function findRuntimeTaskForPinRequest(
@@ -291,77 +403,145 @@ export function findRuntimeTaskForPinRequest(
   request: RuntimeTaskPinRequest
 ): RuntimeTaskSummary | null {
   if (!runtimeWork) return null
-
-  for (const projectWork of runtimeWork.projects) {
-    for (const workspace of projectWork.deviceWorkspaces) {
-      if (
-        !runtimeWorkspaceMatchesTaskPinRequest(
-          workspace,
-          request,
-          projectWork.project.stateDeviceId
-        )
-      ) {
-        continue
-      }
-      const task = workspace.tasks.find(item => getRuntimeTaskThreadId(item) === request.threadId)
-      if (task) return task
-    }
-  }
-
-  for (const workspace of runtimeWork.chats) {
-    if (!runtimeWorkspaceMatchesTaskPinRequest(workspace, request)) continue
-    const task = workspace.tasks.find(item => getRuntimeTaskThreadId(item) === request.threadId)
-    if (task) return task
-  }
-
-  return null
+  const first = pinTargets(runtimeWork, request, 'runtime').next().value
+  return first ? first.workspace.tasks[first.taskIndex] : null
 }
 
 export function runtimeTaskPinPatch(pinned: boolean): Partial<RuntimeTaskSummary> {
   return { pinned, ...(!pinned ? { pinnedOrder: undefined } : {}) }
 }
 
+export function mapChanged<T>(items: T[], update: (item: T, index: number) => T): T[] {
+  let result = items
+  items.forEach((item, index) => {
+    const updated = update(item, index)
+    if (item === updated) return
+    if (result === items) result = items.slice()
+    result[index] = updated
+  })
+  return result
+}
+
 export function updateRuntimeWorkTaskPinned(
   runtimeWork: RuntimeWorkListResponse | null | undefined,
-  request: RuntimeTaskPinRequest
+  request: RuntimeTaskPinRequest,
+  restoredOrder?: RuntimeTaskSummary['pinnedOrder'],
+  onChanged?: (
+    previous: RuntimeDeviceWorkspace,
+    next: RuntimeDeviceWorkspace,
+    positions: readonly number[]
+  ) => void
 ): RuntimeWorkListResponse | null {
   if (!runtimeWork) return null
 
-  const updateWorkspace = (
-    workspace: RuntimeDeviceWorkspace,
-    stateDeviceId?: string | null
-  ): RuntimeDeviceWorkspace => {
-    if (!runtimeWorkspaceMatchesTaskPinRequest(workspace, request, stateDeviceId)) {
-      return workspace
-    }
-
-    const changedPositions: number[] = []
-    const tasks = workspace.tasks.map((task, index) => {
-      if (getRuntimeTaskThreadId(task) !== request.threadId) return task
-      changedPositions.push(index)
-      return normalizeRuntimeTaskSummary({
+  return patchPinTargets(
+    runtimeWork,
+    request,
+    'runtime',
+    task =>
+      normalizeRuntimeTaskSummary({
         ...task,
         ...runtimeTaskPinPatch(request.pinned),
-      })
-    })
-    if (!changedPositions.length) return workspace
-    const next = { ...workspace, tasks }
-    reuseRuntimeSidebarWorkspaceInventory(workspace, next, changedPositions)
-    return next
-  }
+        ...(request.pinned && restoredOrder !== undefined ? { pinnedOrder: restoredOrder } : {}),
+      }),
+    onChanged
+  )
+}
 
-  const next = {
-    ...runtimeWork,
-    projects: runtimeWork.projects.map(projectWork => ({
-      ...projectWork,
-      deviceWorkspaces: projectWork.deviceWorkspaces.map(workspace =>
-        updateWorkspace(workspace, projectWork.project.stateDeviceId)
-      ),
-    })),
-    chats: runtimeWork.chats.map(workspace => updateWorkspace(workspace)),
+// Sidebar presentation uses only the owner identity. Transport aliases must
+// neither acknowledge a pending write nor override a different owner's pin.
+export function hasSidebarPinTarget(
+  work: RuntimeWorkListResponse | null | undefined,
+  request: PinIdentity,
+  visible: (workspace: RuntimeDeviceWorkspace, task: RuntimeTaskSummary, isChat: boolean) => boolean
+) {
+  if (!work) return false
+  for (const { workspace, taskIndex, projectIndex } of pinTargets(work, request, 'sidebar')) {
+    if (visible(workspace, workspace.tasks[taskIndex], projectIndex === null)) return true
   }
+  return false
+}
+
+export function readSidebarPins(
+  work: RuntimeWorkListResponse | null | undefined,
+  pending: ReadonlyMap<string, PinIdentity>
+) {
+  const states = new Map<string, boolean>()
+  if (work)
+    for (const [key, request] of pending) {
+      for (const { workspace, taskIndex } of pinTargets(work, request, 'sidebar'))
+        states.set(key, Boolean(workspace.tasks[taskIndex].pinned))
+    }
+  return states
+}
+
+export function projectSidebarPin(
+  work: RuntimeWorkListResponse,
+  request: PinIdentity,
+  pinned: boolean
+) {
+  return patchPinTargets(work, request, 'sidebar', task =>
+    Boolean(task.pinned) === pinned ? task : { ...task, pinned }
+  )
+}
+
+function patchPinTargets(
+  runtimeWork: RuntimeWorkListResponse,
+  request: PinIdentity,
+  scope: 'runtime' | 'sidebar',
+  patch: (task: RuntimeTaskSummary) => RuntimeTaskSummary,
+  onChanged?: Parameters<typeof updateRuntimeWorkTaskPinned>[3]
+) {
+  let { projects, chats } = runtimeWork
+  // Equal thread ids can occur in multiple workspaces and on multiple rows.
+  // Positions follow inventory order, so each changed workspace is published once.
+  const targets = pinTargets(runtimeWork, request, scope)
+  let cursor = targets.next()
+  if (cursor.done) return runtimeWork
+  while (!cursor.done) {
+    const { workspace, projectIndex, workspaceIndex } = cursor.value
+    let { tasks } = workspace
+    const changed: number[] = []
+    do {
+      const { taskIndex } = cursor.value
+      const current = tasks[taskIndex]
+      const value = patch(current)
+      if (value !== current) {
+        changed.push(taskIndex)
+        tasks = replacePinRow(tasks, taskIndex, value)
+      }
+      cursor = targets.next()
+    } while (
+      !cursor.done &&
+      cursor.value.projectIndex === projectIndex &&
+      cursor.value.workspaceIndex === workspaceIndex
+    )
+    if (!changed.length) continue
+    const updated = { ...workspace, tasks }
+    reuseRuntimeSidebarWorkspaceInventory(workspace, updated, changed)
+    onChanged?.(workspace, updated, changed)
+    if (projectIndex === null)
+      chats = replacePinnedWorkspace(chats, workspaceIndex, updated, changed)
+    else {
+      const project = projects[projectIndex]
+      projects = replacePinRow(projects, projectIndex, {
+        ...project,
+        deviceWorkspaces: replacePinnedWorkspace(
+          project.deviceWorkspaces,
+          workspaceIndex,
+          updated,
+          changed
+        ),
+      })
+    }
+  }
+  if (projects === runtimeWork.projects && chats === runtimeWork.chats) return runtimeWork
+  const next = { ...runtimeWork, projects, chats }
+  pinIndexes.set(next, pinIndex(runtimeWork))
+  reuseRuntimeTaskLocations(runtimeWork, next)
   reuseListedIssueIndex(runtimeWork, next)
   reuseRuntimeWorkProjectIndex(runtimeWork, next)
+  reuseChangeRequestObservations(runtimeWork, next)
   return next
 }
 

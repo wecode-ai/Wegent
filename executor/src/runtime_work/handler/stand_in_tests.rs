@@ -207,11 +207,24 @@ async fn cloud_assignment_checks_eligible_general_role_before_later_enabled_tagg
 #[tokio::test]
 async fn stand_in_entry_futures_leave_room_on_windows_worker_stacks() {
     let handler = RuntimeWorkRpcHandler::new("measurement", "unused");
+    let turn = SpawnTurnRequest::new(
+        "specialist".into(),
+        "codex".into(),
+        ExecutionRequest::default(),
+    );
     fn future_size<F: Future>(_: impl FnOnce() -> F) -> usize {
         std::mem::size_of::<F>()
     }
     // Match Clippy's large-future boundary before nested polling amplifies it.
     for (entry, bytes) in [
+        (
+            "specialist_launch",
+            future_size(|| handler.verify_saved_issue_role_launch(&turn)),
+        ),
+        (
+            "specialist_ci",
+            future_size(|| handler.verify_saved_issue_role_for_ci("specialist")),
+        ),
         ("manual", future_size(|| handler.run_stand_in(json!({})))),
         (
             "assignment",

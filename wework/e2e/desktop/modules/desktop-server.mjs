@@ -321,6 +321,7 @@ import {
 } from './shared.mjs'
 
 const DESKTOP_CONTROL_COMMAND_INTERVAL_MS = 250
+const SEARCH_HIGHLIGHT_READ = 'getConversationSearchHighlightMetrics'
 const CLOUD_STORED_USER_NAME = 'wework-desktop-e2e-cloud-user'
 const CLOUD_AUTHENTICATED_USER_NAME = 'admin'
 const CLOUD_RUNTIME_IDENTITY_TOOL_CALL_ID = 'wework-cloud-e2e-identity-tool-call'
@@ -335,18 +336,24 @@ const EMBEDDED_BROWSER_BRIDGE_COLLISION_OPEN_ID = 'wework-embedded-browser-bridg
 const ELECTRON_OBSERVATION_ACTIONS = new Set([
   'activeElement',
   'decodeImage',
+  'getActiveElementTestId',
   'getAttribute',
   'getBundledPluginUpdates',
   'getComposerPluginInventoryDiagnostics',
+  'getComputedStyleValue',
   'getConversationDiagnosticsSnapshot',
   'getElementCount',
+  'getInlineStyle',
   'getLocalExecutorStatus',
   'getLocalStorageItem',
   'waitForDesktopHostEvents',
   'getLocationOrigin',
   'getPluginSyncDiagnostics',
+  'getStartupSplashSnapshot',
+  'getStyle',
   'getTerminalText',
   'getText',
+  'getValue',
   'getValueWhenReady',
   'getWorkbenchDebugSnapshot',
   'metrics',
@@ -354,6 +361,21 @@ const ELECTRON_OBSERVATION_ACTIONS = new Set([
   'text',
   'waitFor',
 ])
+
+// A structured measurement can click a trigger. Only known read options can
+// bypass the input interval, even when a new option is added to the renderer.
+const METRIC_READ_OPTIONS = new Set([
+  'attributeNames',
+  'includeSelection',
+  'includeText',
+  'waitForMatch',
+])
+
+function isMetricsRead(value) {
+  if (value === undefined || value === 'includeText') return true
+  if (typeof value !== 'string' || !value.startsWith('{')) return false
+  return Object.keys(JSON.parse(value)).every(name => METRIC_READ_OPTIONS.has(name))
+}
 
 function findNestedString(value, predicate) {
   if (typeof value === 'string') return predicate(value) ? value : null
@@ -1434,12 +1456,17 @@ class DesktopE2EServer {
     const limit = ms =>
       deadlineAt === undefined ? ms : Math.min(ms, Math.max(0, deadlineAt - Date.now()))
     const cooldown = this.controlCooldowns.get(clientId)
+    const observation =
+      ELECTRON_OBSERVATION_ACTIONS.has(action) ||
+      (action === 'getElementMetrics' && isMetricsRead(commandOptions.value))
     // A burst uses normal admission for its first RPC and normal input pacing after its last.
     const continuesBurst = runtimeBurst && runtimeBurst === cooldown?.runtimeBurst
-    const delayMs =
-      cooldown && !continuesBurst && !ELECTRON_OBSERVATION_ACTIONS.has(action)
-        ? cooldown.availableAt - Date.now()
-        : 0
+    // Highlight polling still waits for the last input or layout read to settle.
+    const availableAt =
+      action === SEARCH_HIGHLIGHT_READ
+        ? (cooldown?.highlightAt ?? cooldown?.availableAt)
+        : cooldown?.availableAt
+    const delayMs = availableAt && !continuesBurst && !observation ? availableAt - Date.now() : 0
     if (delayMs > 0) {
       await new Promise(resolvePromise => setTimeout(resolvePromise, limit(delayMs)))
     }
@@ -1464,11 +1491,11 @@ class DesktopE2EServer {
       throw new Error(`Timed out admitting UI action ${action} for ${selector}`)
     const id = randomUUID()
     const command = {
+      ...commandOptions,
       id,
       action,
       selector,
-      ...commandOptions,
-      timeoutMs: limit(options.timeoutMs ?? DEFAULT_STEP_TIMEOUT_MS),
+      timeoutMs: limit(commandOptions.timeoutMs ?? DEFAULT_STEP_TIMEOUT_MS),
     }
     let resolveDelivery
     let rejectDelivery
@@ -1481,6 +1508,7 @@ class DesktopE2EServer {
         clientId,
         queuedAt: new Date().toISOString(),
         action,
+        observation,
         value: command.value,
         usesLegacyRuntimeAcknowledgement,
         runtimeBurst,
@@ -2565,13 +2593,24 @@ class DesktopE2EServer {
       this.commandResults.delete(result.id)
       // Observations may check readiness during an input cooldown, but must
       // neither extend nor shorten the interval between state-changing actions.
-      if (!ELECTRON_OBSERVATION_ACTIONS.has(pending.action)) {
+      if (!pending.observation) {
         const cooldownClientId =
           this.controlClientsByWindow.get(pending.windowLabel) ?? result.clientId
-        this.controlCooldowns.set(cooldownClientId, {
-          availableAt: Date.now() + DESKTOP_CONTROL_COMMAND_INTERVAL_MS,
-          runtimeBurst: pending.runtimeBurst,
-        })
+        const availableAt = Date.now() + DESKTOP_CONTROL_COMMAND_INTERVAL_MS
+        // Reading the highlight does not start a new input interval or end an RPC burst.
+        if (pending.action === SEARCH_HIGHLIGHT_READ) {
+          const previous = this.controlCooldowns.get(cooldownClientId)
+          this.controlCooldowns.set(cooldownClientId, {
+            availableAt: previous?.availableAt,
+            runtimeBurst: previous?.runtimeBurst,
+            highlightAt: availableAt,
+          })
+        } else {
+          this.controlCooldowns.set(cooldownClientId, {
+            availableAt,
+            runtimeBurst: pending.runtimeBurst,
+          })
+        }
       }
       if (result.ok) {
         pending.resolve(result.value ?? '')

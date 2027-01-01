@@ -25,21 +25,38 @@ const execFileAsync = promisify(execFile)
 const LONG_WORK_BAR_BRANCH = 'feature/composer-work-bar-single-line-overflow-regression'
 const WORK_BAR_SELECTOR = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="project-work-bar"]`
 const WORK_BAR_TRACK_SELECTOR = `${WORK_BAR_SELECTOR} [data-testid="project-work-bar-track"]`
-const WORK_BAR_CONTROL_SELECTORS = [
-  `${WORK_BAR_SELECTOR} [data-testid="project-work-button"]`,
-  `${WORK_BAR_SELECTOR} [data-testid="project-space-context-pill"]`,
-  `${WORK_BAR_SELECTOR} [data-testid="execution-mode-button"]`,
-  `${WORK_BAR_SELECTOR} [data-testid="project-branch-button"]`,
+const WORK_BAR_CONTROL_IDS = [
+  'project-work-button',
+  'project-space-context-pill',
+  'execution-mode-button',
+  'project-branch-button',
 ]
+const WORK_BAR_METRICS_SELECTOR = [
+  WORK_BAR_SELECTOR,
+  WORK_BAR_TRACK_SELECTOR,
+  `${WORK_BAR_SELECTOR} [data-testid="workbench-harness-selector"]`,
+  ...WORK_BAR_CONTROL_IDS.map(id => `${WORK_BAR_SELECTOR} [data-testid="${id}"]`),
+].join(', ')
 
 async function readWorkBarState(control) {
-  const [bar] = JSON.parse(await control.command('getElementMetrics', WORK_BAR_SELECTOR))
-  assert.ok(bar, 'The composer work bar was not rendered')
-  const [track] = JSON.parse(
-    await control.command('getElementMetrics', WORK_BAR_TRACK_SELECTOR, {
-      value: JSON.stringify({ attributeNames: ['data-horizontal-scroll-overflow'] }),
+  // The bar moves during resize. Compare it with its controls in the same frame.
+  const metrics = JSON.parse(
+    await control.command('getElementMetrics', WORK_BAR_METRICS_SELECTOR, {
+      value: JSON.stringify({ attributeNames: ['data-testid', 'data-horizontal-scroll-overflow'] }),
     })
   )
+  const byId = new Map()
+  for (const item of metrics) {
+    const id = item.attributes['data-testid']
+    if (!byId.has(id)) byId.set(id, item)
+  }
+  assert.ok(
+    !byId.has('workbench-harness-selector'),
+    'Executor selection belongs in the composer footer'
+  )
+  const bar = byId.get('project-work-bar')
+  const track = byId.get('project-work-bar-track')
+  assert.ok(bar, 'The composer work bar was not rendered')
   assert.ok(track, 'The composer work bar track was not rendered')
   const barStyle = property =>
     control.command('getComputedStyleValue', WORK_BAR_SELECTOR, { value: property })
@@ -48,6 +65,7 @@ async function readWorkBarState(control) {
   return {
     bar,
     track,
+    controls: WORK_BAR_CONTROL_IDS.map(id => byId.get(id)).filter(Boolean),
     viewportWidth: bar.viewportWidth,
     barMask: await barStyle('mask-image'),
     flexWrap: await trackStyle('flex-wrap'),
@@ -67,25 +85,12 @@ async function waitForWorkBarState(control, timeoutMs, predicate, description) {
   throw new Error(`${description}: ${JSON.stringify(observed)}`)
 }
 
-async function readWorkBarControls(control) {
-  assert.equal(
-    await control.command(
-      'getElementCount',
-      `${WORK_BAR_SELECTOR} [data-testid="workbench-harness-selector"]`
-    ),
-    '0',
-    'Executor selection belongs in the composer footer'
-  )
-  const controlMetrics = []
-  for (const selector of WORK_BAR_CONTROL_SELECTORS) {
-    const matches = JSON.parse(await control.command('getElementMetrics', selector))
-    if (matches.length > 0) controlMetrics.push({ selector, ...matches[0] })
-  }
+function workBarControls({ controls }) {
   assert.ok(
-    controlMetrics.length >= 3,
-    `Expected project, execution mode, and branch controls in the work bar: ${JSON.stringify(controlMetrics)}`
+    controls.length >= 3,
+    `Expected project, execution mode, and branch controls in the work bar: ${JSON.stringify(controls)}`
   )
-  return controlMetrics
+  return controls
 }
 
 async function verifyResponsiveWorkBar(control, workspacePath, uiTimeoutMs) {
@@ -132,7 +137,7 @@ async function verifyResponsiveWorkBar(control, workspacePath, uiTimeoutMs) {
       `The wide composer work bar wrapped beyond a single row: ${JSON.stringify(wide)}`
     )
 
-    const wideControls = await readWorkBarControls(control)
+    const wideControls = workBarControls(wide)
     const [wideBaseline] = wideControls
     for (const item of wideControls) {
       assert.ok(
@@ -175,7 +180,7 @@ async function verifyResponsiveWorkBar(control, workspacePath, uiTimeoutMs) {
       'A narrow work bar must wrap cleanly without horizontal clipping or fade masks'
     )
 
-    const narrowControls = await readWorkBarControls(control)
+    const narrowControls = workBarControls(narrow)
     const [narrowBaseline] = narrowControls
     const rows = []
     for (const item of narrowControls) {

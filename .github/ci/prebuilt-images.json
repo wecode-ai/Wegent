@@ -1,4 +1,17 @@
 {
   "version": 1,
-  "images": {}
+  "images": {
+    "ghcr.io/wecode-ai/wegent-ci-backend-rs-deps:cargo-d3da0bc0cf0c2eb7790bf49b89af822639ce03cd27cd2a2a814bcc35f256aaaf": {
+      "image": "ghcr.io/wecode-ai/wegent-ci-backend-rs-deps@sha256:eda36d9ff2f897b97b92dbeaa2cd2fd4608942d44f747cfc71c360296afa1351",
+      "platform": "linux/amd64",
+      "source_commit": "c72004411bbca71e616a7f62095d4cf11bc38b52",
+      "provenance": "https://github.com/wecode-ai/Wegent/actions/runs/52768292837/job/163326439387"
+    },
+    "ghcr.io/wecode-ai/wegent-backend-rs-e2e:v3-noble-0615399887a464bd3c823f5dacf0b56582c8e7c78917d6065dda8af87a25ff3c": {
+      "image": "ghcr.io/wecode-ai/wegent-backend-rs-e2e@sha256:b173ee7436e35bad0353c1e6e76ae2acb009e7b578234834cbbe9454cb55506a",
+      "platform": "linux/amd64",
+      "source_commit": "0b9cf423223943c46e9d0d6e867e9a56b7fc6ffe",
+      "provenance": "https://github.com/wecode-ai/Wegent/actions/runs/52759551166/job/163296727548"
+    }
+  }
 }

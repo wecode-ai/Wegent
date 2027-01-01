@@ -126,6 +126,7 @@ import type {
   RuntimeTaskAddress,
   RuntimeTaskCreateRequest,
   RuntimeTaskCreateResponse,
+  RuntimeTaskPinRequest,
   RuntimeTranscriptRequest,
   RuntimeTranscriptResponse,
   RuntimeTranscriptTurn,
@@ -14765,6 +14766,117 @@ describe('WorkbenchProvider runtime tasks', () => {
     ).toBe(true)
     expect(sendRuntimeMessage).not.toHaveBeenCalled()
   })
+
+  test.each([
+    { threadId: 'thread-a', unpin: false },
+    { threadId: 'thread-b', unpin: false },
+    { threadId: 'thread-a', unpin: true },
+    { threadId: 'thread-b', unpin: true, activeSegmentId: 'next', handoffCount: 1 },
+  ])(
+    'reconciles the sidebar pin when a native turn settles on $threadId (pending unpin=$unpin)',
+    async ({ threadId, unpin, ...segment }) => {
+      const stream = captureStream(hasRuntimeStreamHandler)
+      const work = automationTargetWork()
+      const workspace = work.projects[0].deviceWorkspaces[0]
+      const task = workspace.tasks[0]
+      const originalThreadId = 'thread-a'
+      const sameThread = threadId === originalThreadId
+      workspace.tasks = [
+        { ...task, snapshotRevision: '1', pinned: true, pinnedOrder: 2, sidebarOrder: 8 },
+      ]
+      const done = chatDoneEvent()
+      const settled = {
+        ...task,
+        threadId,
+        ...segment,
+        snapshotRevision: '4',
+        executionState: {
+          revision: '4',
+          phase: 'idle' as const,
+          turnId: null,
+          latestTurnId: done.subtaskId,
+          outcome: 'succeeded' as const,
+        },
+      }
+      const getRuntimeTask = vi.fn().mockResolvedValue(settled)
+      const unpinGate = deferred<void>()
+      const pinGate = deferred<void>()
+      const api = createRuntimeWorkApiMock({
+        listRuntimeWork: vi.fn().mockResolvedValue(work),
+        getRuntimeTask,
+        setRuntimeTaskPinned: ({ pinned }: RuntimeTaskPinRequest) =>
+          pinned ? pinGate.promise : unpinGate.promise,
+      })
+      let workbench!: ReturnType<typeof useWorkbench>
+      function PinProbe() {
+        const value = useWorkbench()
+        useLayoutEffect(() => {
+          workbench = value
+        }, [value])
+        return null
+      }
+      const view = renderWorkbenchWithLifecycleCoordinator(
+        <PinProbe />,
+        runtimeServices(api, stream.subscribe)
+      )
+      const current = () => workbench.state.runtimeWork?.projects[0]?.deviceWorkspaces[0]?.tasks[0]
+      await waitFor(() =>
+        expect(current()).toMatchObject({
+          threadId: originalThreadId,
+          pinned: true,
+          pinnedOrder: 2,
+        })
+      )
+      const mutation = unpin
+        ? workbench.setRuntimeTaskPinned({
+            deviceId: workspace.deviceId,
+            threadId: originalThreadId,
+            pinned: false,
+          })
+        : null
+      if (mutation) await waitFor(() => expect(current()?.pinned).toBe(false))
+      act(() => {
+        stream.handlers.onChatDone?.({ ...done, task: settled })
+      })
+      await waitFor(() => expect(current()?.snapshotRevision).toBe('4'))
+      expect(current()?.threadId).toBe(threadId)
+      expect(current()?.pinned).toBe(sameThread && !unpin)
+      expect(current()?.pinnedOrder).toBe(sameThread && !unpin ? 2 : undefined)
+      expect(current()?.sidebarOrder).toBe(sameThread ? 8 : undefined)
+      expect(getRuntimeTask).toHaveBeenCalledTimes(sameThread ? 0 : 1)
+      if (!sameThread) {
+        // A lagging list still returns the old thread. It must not reclaim the
+        // sidebar pin or prevent edits to the newly confirmed local thread.
+        await act(async () => {
+          await workbench.refreshWorkLists({ refreshDevices: false })
+        })
+        expect(current()).toMatchObject({ threadId, snapshotRevision: '4', pinned: false })
+        expect(current()?.pinnedOrder).toBeUndefined()
+        expect(current()?.sidebarOrder).toBeUndefined()
+        const edit = workbench.setRuntimeTaskPinned({
+          deviceId: workspace.deviceId,
+          threadId,
+          pinned: true,
+        })
+        await waitFor(() => expect(current()?.pinned).toBe(true))
+        await act(async () => {
+          pinGate.reject(new Error('pin failed'))
+          await expect(edit).rejects.toThrow('pin failed')
+        })
+        expect(current()).toMatchObject({ threadId, pinned: false })
+      }
+      if (mutation) {
+        await act(async () => {
+          unpinGate.reject(new Error('unpin failed'))
+          await expect(mutation).rejects.toThrow('unpin failed')
+        })
+        expect(current()).toMatchObject({ threadId, pinned: sameThread, snapshotRevision: '4' })
+        expect(current()?.pinnedOrder).toBe(sameThread ? 2 : undefined)
+        expect(current()?.sidebarOrder).toBe(sameThread ? 8 : undefined)
+      }
+      view.unmount()
+    }
+  )
 
   test('ignores a superseded executor settlement snapshot response', async () => {
     const stream = captureStream(hasRuntimeStreamHandler)

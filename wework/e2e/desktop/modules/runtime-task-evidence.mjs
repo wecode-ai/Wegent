@@ -1,4 +1,5 @@
-import { readFileSync, statSync } from 'node:fs'
+import assert from 'node:assert/strict'
+import { readFileSync, statSync, writeFileSync } from 'node:fs'
 import { readFile, readdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { until } from './plugin-regression-fixture.mjs'
@@ -81,11 +82,11 @@ export function findRuntimeWorkTask(runtimeWork, taskId) {
   return matches[0]
 }
 
-function withMigratedRuntimeWorkDatabase(executorHome, read) {
+function withMigratedRuntimeWorkDatabase(executorHome, operation, { readOnly = true } = {}) {
   const databasePath = join(executorHome, 'data', 'tasks.sqlite')
   if (!statSync(databasePath, { throwIfNoEntry: false })) return { migrated: false }
   const { DatabaseSync } = process.getBuiltinModule('node:sqlite')
-  const database = new DatabaseSync(databasePath, { readOnly: true, timeout: 5_000 })
+  const database = new DatabaseSync(databasePath, { readOnly, timeout: 5_000 })
   try {
     // Executor selects SQLite only when its runtime-work migration marker exists.
     const migrated = database
@@ -94,21 +95,48 @@ function withMigratedRuntimeWorkDatabase(executorHome, read) {
     if (!migrated) return { migrated: false }
     if (!database.prepare('SELECT generation FROM runtime_work_import WHERE version = 1').get())
       throw new Error('The owning Executor has an incomplete runtime-work migration')
-    return { migrated: true, value: read(database) }
+    return { migrated: true, value: operation(database) }
   } finally {
     database.close()
   }
 }
 
+function readTaskMetadata(database, taskId) {
+  const row = database
+    .prepare('SELECT CAST(metadata AS TEXT) AS metadata FROM runtime_work_tasks WHERE task_id = ?')
+    .get(taskId)
+  return row ? JSON.parse(row.metadata) : null
+}
+
+// Only mutate restart fixtures while their owning Executor is stopped.
+export function mutatePersistedRuntimeWorkTask(executorHome, taskId, update) {
+  const sqlite = withMigratedRuntimeWorkDatabase(
+    executorHome,
+    database => {
+      const metadata = readTaskMetadata(database, taskId)
+      assert.ok(metadata, `Persisted runtime_work_tasks row missing for ${taskId}`)
+      update(metadata)
+      const result = database
+        .prepare('UPDATE runtime_work_tasks SET metadata = ? WHERE task_id = ?')
+        .run(Buffer.from(JSON.stringify(metadata)), taskId)
+      assert.equal(result.changes, 1)
+    },
+    { readOnly: false }
+  )
+  if (sqlite.migrated) return
+
+  const indexPath = join(executorHome, 'runtime-work/index.json')
+  const index = JSON.parse(readFileSync(indexPath, 'utf8'))
+  const metadata = index.tasks?.[taskId]
+  assert.ok(metadata, `Persisted runtime-work/index.json entry missing for ${taskId}`)
+  update(metadata)
+  writeFileSync(indexPath, JSON.stringify(index, null, 2))
+}
+
 export function readPersistedRuntimeWorkTask(executorHome, taskId) {
-  const sqlite = withMigratedRuntimeWorkDatabase(executorHome, database => {
-    const row = database
-      .prepare(
-        'SELECT CAST(metadata AS TEXT) AS metadata FROM runtime_work_tasks WHERE task_id = ?'
-      )
-      .get(taskId)
-    return row ? JSON.parse(row.metadata) : null
-  })
+  const sqlite = withMigratedRuntimeWorkDatabase(executorHome, database =>
+    readTaskMetadata(database, taskId)
+  )
   if (sqlite.migrated) return sqlite.value
   try {
     const index = JSON.parse(readFileSync(join(executorHome, 'runtime-work/index.json'), 'utf8'))

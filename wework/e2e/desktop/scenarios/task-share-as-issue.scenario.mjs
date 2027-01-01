@@ -601,34 +601,33 @@ export function createDesktopScenario({
       await wait(control, `${selector('cloud-file-preview-image')}[alt="preview-example.png"]`, {
         visible: true,
       })
+      await wait(control, 'body[data-collaboration-modal-open][data-wework-file-preview-open]')
       await captureScreenshot(control, '03c-task-share-image-preview.png')
       const previewClose = selector('cloud-file-preview-close')
-      const [closeBounds] = JSON.parse(await control.command('getElementMetrics', previewClose))
+      const closeBounds = await metrics(previewClose)
       const x = closeBounds.left + closeBounds.width / 2
       const y = closeBounds.top + closeBounds.height / 2
       const headerDrag = `${selector('workbench-main-header')} .electron-titlebar-drag-region`
-      if (process.platform === 'darwin') {
-        const [dragBounds] = JSON.parse(await control.command('getElementMetrics', headerDrag))
-        assert.ok(dragBounds, 'The workbench must have a native titlebar region')
-        assert.equal(
-          await control.command('getComputedStyleValue', headerDrag, {
-            value: '-webkit-app-region',
-          }),
-          'no-drag',
-          `Preview close at (${x}, ${y}) must be clickable over the native titlebar ${JSON.stringify(dragBounds)}`
-        )
-      }
+      const headerAppRegion = () =>
+        control.command('getComputedStyleValue', headerDrag, { value: '-webkit-app-region' })
+      const dragBounds = await metrics(headerDrag)
+      assert.ok(dragBounds, 'The workbench must have a native titlebar region')
+      assert.equal(
+        await headerAppRegion(),
+        'no-drag',
+        `Preview close at (${x}, ${y}) must be clickable over the native titlebar ${JSON.stringify(dragBounds)}`
+      )
       await control.command('clickAt', 'body', { value: JSON.stringify({ x, y }) })
       await wait(control, selector('cloud-file-preview-dialog'), { visible: false })
-      if (process.platform === 'darwin') {
-        assert.equal(
-          await control.command('getComputedStyleValue', headerDrag, {
-            value: '-webkit-app-region',
-          }),
-          'drag',
-          'Closing the preview restores normal window dragging'
-        )
-      }
+      await wait(
+        control,
+        'body[data-collaboration-modal-open]:not([data-wework-file-preview-open])'
+      )
+      assert.equal(
+        await headerAppRegion(),
+        'no-drag',
+        'The underlying Issue dialog must still block native window dragging'
+      )
       await click(control, selector('task-issue-share-remove-file-0'))
       await selectAttachment(control, 'draft.txt', 'Do not share this draft')
       await click(control, selector('task-issue-share-remove-file-0'))
@@ -764,6 +763,15 @@ export function createDesktopScenario({
       assert.equal(notices.length, 1)
       assert.equal(notices[0].url, `wework://personal-issues/${issue.id}`)
       await click(control, selector('independent-issue-close'))
+      await wait(
+        control,
+        'body:not([data-collaboration-modal-open]):not([data-wework-file-preview-open])'
+      )
+      assert.equal(
+        await headerAppRegion(),
+        'drag',
+        'Closing both the preview and the Issue dialog must restore window dragging'
+      )
       await click(control, selector('task-linked-issues'))
       await wait(control, selector(`task-linked-issue-${issue.id}`), { visible: true })
       // The first private share is last in the newest-first list of four issues.

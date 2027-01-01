@@ -4769,6 +4769,8 @@ export async function runDesktopControlClient(url: string, windowLabel: string):
     recordDesktopControlPhase('poll-started')
     return fetch(`${url}/commands?clientId=${encodeURIComponent(clientId)}&wait=1`, {
       cache: 'no-store',
+      // An idle 25 s long poll must not hold back the renderer's background RPCs.
+      priority: 'low',
       headers: desktopControlHeaders(),
     })
   }

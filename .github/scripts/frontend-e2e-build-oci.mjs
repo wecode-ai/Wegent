@@ -13,12 +13,12 @@ import {
 } from './verified-build-oci.mjs'
 
 export const artifactType = 'application/vnd.wegent.frontend-e2e-build.v1'
-const specification = (metadata, identity) => ({
+const specification = (metadata) => ({
   archiveName,
   manifestName,
   artifactType,
   label: 'frontend',
-  verify: (directory) => verifyBuild(directory, metadata, identity),
+  verify: (directory, identity) => verifyBuild(directory, metadata, identity),
 })
 
 export function restoreFrontendBuild(directory, metadata, run) {
@@ -31,11 +31,11 @@ export function restoreFrontendBuild(directory, metadata, run) {
 }
 
 export function publishFrontendBuild(directory, metadata, identity, run) {
-  verifyBuild(directory, metadata, identity)
   return publishVerifiedBuild(
     directory,
     metadata.image,
     specification(metadata),
+    identity,
     run,
   )
 }

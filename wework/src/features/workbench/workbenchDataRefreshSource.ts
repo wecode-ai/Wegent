@@ -1,3 +1,4 @@
+import { replacePinRow } from './pinSnapshot'
 import { getDesktopE2ERuntimeConfig } from '@/e2e/runtime-config'
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import { updateRuntimeWorkProject, type RuntimeProjectUpdate } from '@/lib/runtime-project-update'
@@ -68,6 +69,7 @@ import {
   getRuntimeTaskThreadId,
   isSameRuntimeTaskAddress,
   removeRuntimeTasks,
+  trackPinLocations,
   runtimeTaskPinPatch,
   runtimeWorkContainsTask,
   updateRuntimeWorkTask,
@@ -78,7 +80,14 @@ import {
 import type { RuntimeTaskLifecycleSnapshot } from './runtimeTaskLifecycle'
 import { getRuntimeTaskLifecycleKey } from './runtimeTaskLifecycle/RuntimeTaskMachine'
 import { taskSnapshotReader } from './runtimeTaskLifecycle/projectTaskSnapshot'
-import { normalizeRuntimeTaskSummary } from './runtimeTaskLifecycle/projection'
+import {
+  acceptsRuntimeTaskSidebarState,
+  mergeRuntimeTaskPointSnapshot,
+  compareRuntimeTaskSnapshotFreshness,
+  normalizeRuntimeTaskSummary,
+} from './runtimeTaskLifecycle/projection'
+import { sameRuntimeSource } from './workbenchInventoryState'
+import { runtimeWorkspaceMatches } from './runtimeWorkspaceIndex'
 import type { RefreshWorkLists } from './workbenchContextTypes'
 import { RuntimeSupervisorSnapshots } from './runtimeSupervisorSnapshots'
 import {
@@ -115,31 +124,55 @@ const CLOUD_BACKGROUND_REQUEST_TIMEOUT_MS = 30_000
  * Keep its projection separate from cloud work and materialize it at list boundaries.
  */
 function createLocalRuntimeWorkProjection() {
-  type Projection = { workspace: RuntimeDeviceWorkspace; current: RuntimeTaskSummary }
-  const byAddress = new Map<string, Projection[]>()
-  const byWorkspace = new Map<RuntimeDeviceWorkspace, Projection[]>()
-  const changedWorkspaces = new Set<RuntimeDeviceWorkspace>()
+  type Projection = {
+    workspace: RuntimeDeviceWorkspace
+    current: RuntimeTaskSummary
+    index: number
+  }
+  let byAddress = new Map<string, Projection[]>()
+  let byWorkspace = new WeakMap<RuntimeDeviceWorkspace, Projection[]>()
+  const changes = new Map<Projection[], Set<number>>()
   let inventory: RuntimeWorkListResponse | null = null
   let projected: RuntimeWorkListResponse | null = null
 
-  const replace = (work: RuntimeWorkListResponse | null) => {
+  const changed = (entries: Projection[], index: number) => {
+    const positions = changes.get(entries)
+    if (positions) positions.add(index)
+    else changes.set(entries, new Set([index]))
+  }
+
+  const replace = (work: RuntimeWorkListResponse | null, fromList = false) => {
     inventory = projected = work
-    byAddress.clear()
-    byWorkspace.clear()
-    changedWorkspaces.clear()
+    const previous = fromList && byAddress.size ? byAddress : null
+    byAddress = new Map()
+    byWorkspace = new WeakMap()
+    changes.clear()
     const index = (workspace: RuntimeDeviceWorkspace) => {
       if (byWorkspace.has(workspace)) return
       const deviceIds = new Set([workspace.deviceId, workspace.remoteHostId])
-      const tasks = workspace.tasks.map(current => {
-        const entry = { workspace, current }
+      const tasks: Projection[] = []
+      workspace.tasks.forEach((current, index) => {
+        const entry = { workspace, current, index }
         for (const deviceId of deviceIds) {
           if (deviceId == null) continue
           const key = getRuntimeTaskLifecycleKey({ deviceId, taskId: current.taskId })
+          // A list read can finish after a point read has already confirmed a handoff.
+          const prior = deviceId === workspace.deviceId ? previous?.get(key)?.[0] : undefined
+          if (
+            prior &&
+            !acceptsRuntimeTaskSidebarState(prior.current, current) &&
+            compareRuntimeTaskSnapshotFreshness(current, prior.current) < 0 &&
+            runtimeWorkspaceMatches(prior.workspace, workspace) &&
+            sameRuntimeSource(prior.workspace, workspace)
+          ) {
+            entry.current = prior.current
+            changed(tasks, index)
+          }
           const entries = byAddress.get(key)
           if (entries) entries.push(entry)
           else byAddress.set(key, [entry])
         }
-        return entry
+        tasks.push(entry)
       })
       byWorkspace.set(workspace, tasks)
     }
@@ -151,23 +184,33 @@ function createLocalRuntimeWorkProjection() {
   }
 
   const get = () => {
-    if (projected || !inventory) return projected
-    const projectWorkspace = (workspace: RuntimeDeviceWorkspace) => {
-      if (!changedWorkspaces.has(workspace)) return workspace
-      return { ...workspace, tasks: byWorkspace.get(workspace)!.map(({ current }) => current) }
+    if (!projected || changes.size === 0) return projected
+    const pins = trackPinLocations(projected)
+    const projectWorkspace = (workspace: RuntimeDeviceWorkspace, w: number, p: number | null) => {
+      const entries = byWorkspace.get(workspace)!
+      const indexes = changes.get(entries)
+      if (!indexes) return workspace
+      let tasks = workspace.tasks
+      for (const index of indexes) tasks = replacePinRow(tasks, index, entries[index].current)
+      const next = { ...workspace, tasks }
+      pins.changed(workspace, next, [...indexes], p, w)
+      byWorkspace.set(next, entries)
+      return next
     }
     projected = {
-      ...inventory,
-      projects: inventory.projects.map(project => {
-        const deviceWorkspaces = project.deviceWorkspaces.map(projectWorkspace)
+      ...projected,
+      projects: projected.projects.map((project, p) => {
+        const deviceWorkspaces = project.deviceWorkspaces.map((ws, w) => projectWorkspace(ws, w, p))
         return deviceWorkspaces.every(
           (workspace, index) => workspace === project.deviceWorkspaces[index]
         )
           ? project
           : { ...project, deviceWorkspaces }
       }),
-      chats: inventory.chats.map(projectWorkspace),
+      chats: projected.chats.map((ws, w) => projectWorkspace(ws, w, null)),
     }
+    pins.publish(projected)
+    changes.clear()
     return projected
   }
 
@@ -175,14 +218,25 @@ function createLocalRuntimeWorkProjection() {
     const entries = byAddress.get(getRuntimeTaskLifecycleKey(address))
     if (!entries) return
     for (const entry of entries) {
-      entry.current = normalizeRuntimeTaskSummary({ ...entry.current, ...task })
-      changedWorkspaces.add(entry.workspace)
+      entry.current = normalizeRuntimeTaskSummary(
+        mergeRuntimeTaskPointSnapshot(entry.current, task)
+      )
+      changed(byWorkspace.get(entry.workspace)!, entry.index)
     }
-    projected = null
+  }
+  const applyPin = (request: RuntimeTaskPinRequest, order?: RuntimeTaskSummary['pinnedOrder']) => {
+    projected = updateRuntimeWorkTaskPinned(get(), request, order, (before, after, indexes) => {
+      const entries = byWorkspace.get(before)!
+      for (const index of indexes) {
+        entries[index].current = after.tasks[index]
+      }
+      byWorkspace.set(after, entries)
+    })
   }
   return {
     replace,
     get,
+    applyPin,
     getInventory: () => inventory,
     apply,
     hasInventory: () => inventory !== null,
@@ -522,7 +576,12 @@ export function createWorkbenchDataRefreshSource(
   >()
   const runtimeTaskPinOverrides = new Map<
     string,
-    { request: RuntimeTaskPinRequest; base: boolean; requestId: number }
+    {
+      request: RuntimeTaskPinRequest
+      base: boolean
+      baseOrder: RuntimeTaskSummary['pinnedOrder']
+      requestId: number
+    }
   >()
   let runtimeTaskPinRequestId = 0
   const supervisorSnapshots = new RuntimeSupervisorSnapshots()
@@ -542,8 +601,9 @@ export function createWorkbenchDataRefreshSource(
       next = updateRuntimeWorkTaskTitle(next, override.address, override.title) ?? next
     })
     runtimeTaskPinOverrides.forEach((override, key) => {
-      const task = findRuntimeTaskForPinRequest(runtimeWork, override.request)
-      if (confirmExecutorState && task && Boolean(task.pinned) === override.request.pinned) {
+      const task =
+        confirmExecutorState && findRuntimeTaskForPinRequest(runtimeWork, override.request)
+      if (task && Boolean(task.pinned) === override.request.pinned) {
         runtimeTaskPinOverrides.delete(key)
         return
       }
@@ -1016,8 +1076,9 @@ export function createWorkbenchDataRefreshSource(
       })
       return
     }
-    const runtimeWork = applyRuntimeTaskOverrides(result.value, latest, supervisorRevision)
-    localRuntimeWork.replace(runtimeWork)
+    const listed = applyRuntimeTaskOverrides(result.value, latest, supervisorRevision)
+    localRuntimeWork.replace(listed, true)
+    const runtimeWork = localRuntimeWork.get() ?? listed
     reconcileLocalWorkWithPendingBootstrapDevices(runtimeWork)
     if (latest && !transport.cloudBackgroundApi?.listRuntimeWork)
       releaseConfirmedArchivedRuntimeTasks(runtimeWork)
@@ -1424,15 +1485,17 @@ export function createWorkbenchDataRefreshSource(
     if (!task) return null
 
     const requestId = ++runtimeTaskPinRequestId
-    const key = `${request.deviceId}\0${request.threadId}`
+    const { deviceId, threadId, pinned } = request
+    const key = `${deviceId}\0${threadId}`
     runtimeTaskPinOverrides.set(key, {
-      request,
+      request: { deviceId, threadId, pinned },
       base: Boolean(task.pinned),
+      baseOrder: task.pinnedOrder,
       requestId,
     })
-    localRuntimeWork.replace(updateRuntimeWorkTaskPinned(localRuntimeWork.get(), request))
+    localRuntimeWork.applyPin(request)
 
-    dispatch({ type: 'runtime_task_pin_changed', ...request })
+    dispatch({ type: 'runtime_task_pin_changed', deviceId, threadId, pinned })
     return requestId
   }
 
@@ -1449,10 +1512,13 @@ export function createWorkbenchDataRefreshSource(
     if (!override || override.requestId !== requestId) return
 
     runtimeTaskPinOverrides.delete(key)
-    const rollbackRequest = { ...request, pinned: override.base }
-    localRuntimeWork.replace(updateRuntimeWorkTaskPinned(localRuntimeWork.get(), rollbackRequest))
-
-    dispatch({ type: 'runtime_task_pin_changed', ...rollbackRequest })
+    const rollbackRequest = { ...override.request, pinned: override.base }
+    localRuntimeWork.applyPin(rollbackRequest, override.baseOrder)
+    dispatch({
+      type: 'runtime_task_pinned_updated',
+      request: rollbackRequest,
+      restoredOrder: override.baseOrder,
+    })
   }
 
   const updateLocalRuntimeTaskSupervisor = (
@@ -1503,6 +1569,8 @@ export function createWorkbenchDataRefreshSource(
       delete snapshot.pinned
       delete snapshot.pinnedOrder
       delete snapshot.sidebarOrder
+    } else if (snapshot.pinned === false) {
+      snapshot.pinnedOrder = undefined
     }
     return snapshot
   }
@@ -1528,7 +1596,15 @@ export function createWorkbenchDataRefreshSource(
           // Supervisor events update inventory independently of the native turn.
           !supervisorSnapshots.getNewerUpdate(address, 0)
         ) {
-          return applyPointTaskOverrides(address, task, supervisorRequestRevision, 'completion')
+          const listed = findRuntimeTask(readState().runtimeWork, address)
+          const threadId = listed && getRuntimeTaskThreadId(listed)
+          // A different native thread needs its own sidebar projection.
+          if (
+            (!listed || acceptsRuntimeTaskSidebarState(listed, task)) &&
+            (!threadId || threadId === getRuntimeTaskThreadId(task))
+          ) {
+            return applyPointTaskOverrides(address, task, supervisorRequestRevision, 'completion')
+          }
         }
       }
       const readTask = taskSnapshotReader(

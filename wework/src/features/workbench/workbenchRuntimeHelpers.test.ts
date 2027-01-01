@@ -1,3 +1,16 @@
+import { onlineSidebarWorkspaces } from '@/components/layout/desktopSidebarHelpers'
+import {
+  buildRuntimeSidebarDelegationGroups,
+  getNonEmptyDelegationGroups,
+} from '@/components/layout/runtimeSidebarDelegationTree'
+import { getSidebarDeviceIndex, indexSidebarTasks } from '@/components/layout/sidebarDeviceGroups'
+import {
+  getRuntimeChatSidebarTaskItems,
+  getRuntimeSidebarTaskItems,
+  groupSidebarTasksByPin,
+  isRuntimeChatWorkspace,
+  isRuntimeSidebarTaskVisible,
+} from '@/components/layout/runtimeTaskSidebarHelpers'
 import type { RuntimeWorkListResponse } from '@/types/api'
 import {
   getRuntimeWorkbenchPaneKeys,
@@ -20,6 +33,9 @@ import {
   hydrateRuntimeTaskAddress,
   MAX_RUNTIME_TASK_TITLE_LENGTH,
   projectTaskAddresses,
+  projectSidebarPin,
+  hasSidebarPinTarget,
+  readSidebarPins,
   readLastProjectId,
   removeRuntimeTasks,
   resolveComposerProjectPluginNames,
@@ -53,7 +69,7 @@ describe('workbenchRuntimeHelpers', () => {
         deviceId: id,
         workspacePath: `/workspace/${id}`,
         available: true,
-        tasks: [{ taskId: 'task', title: 'Original', runtime: 'codex' }],
+        tasks: [{ taskId: 'task', threadId: 'thread', title: 'Original', runtime: 'codex' }],
       })
       const runtimeWork: RuntimeWorkListResponse = {
         projects: ['project-device', 'other-device'].map(id => ({
@@ -81,6 +97,14 @@ describe('workbenchRuntimeHelpers', () => {
       else expect(updated.projects).toBe(runtimeWork.projects)
       expect(runtimeWork.projects[0].deviceWorkspaces[0].tasks[0].title).toBe('Original')
       expect(runtimeWork.chats[0].tasks[0].title).toBe('Original')
+
+      const request = { deviceId, threadId: 'thread', pinned: true }
+      const pinned = updateRuntimeWorkTaskPinned(updated, request)!
+      expect(findRuntimeTaskForPinRequest(pinned, request)?.pinned).toBe(true)
+      expect(pinned.projects[1]).toBe(updated.projects[1])
+      if (projectChanged) expect(pinned.chats).toBe(updated.chats)
+      else expect(pinned.projects).toBe(updated.projects)
+      expect(updateRuntimeWorkTaskPinned(pinned, { ...request, threadId: 'missing' })).toBe(pinned)
     }
   )
 
@@ -361,7 +385,162 @@ describe('workbenchRuntimeHelpers', () => {
     })
   })
 
+  test('projects pin changes on the existing queue order without modifying older rows', () => {
+    const task = (i: number) => ({
+      taskId: 't' + i,
+      threadId: 't' + i,
+      runtime: 'codex',
+      title: 'Task',
+      updatedAt: '2025-01-01T00:00:00Z',
+      pinned: i === 0 || i === 4,
+    })
+    const ws = {
+      workspaceKind: 'chat' as const,
+      deviceId: 'device',
+      workspacePath: '/chat',
+      available: true,
+      tasks: Array.from({ length: 6 }, (_, i) => task(i)),
+    }
+    const nonChat = { ...ws, workspaceKind: undefined, workspacePath: '/project', tasks: [task(6)] }
+    const work: RuntimeWorkListResponse = { projects: [], chats: [ws, nonChat], totalTasks: 7 }
+    const original = getRuntimeChatSidebarTaskItems(work.chats)
+    expect(original).toHaveLength(6)
+    const request = { deviceId: 'device', threadId: 't6', pinned: true }
+    expect(
+      hasSidebarPinTarget(
+        work,
+        request,
+        (workspace, row, chat) =>
+          (!chat || isRuntimeChatWorkspace(workspace)) && isRuntimeSidebarTaskVisible(row)
+      )
+    ).toBe(false)
+    let current = work
+    for (const [id, pinned] of [
+      [1, true],
+      [2, true],
+      [1, false],
+      [0, false],
+      [0, true],
+      [1, true],
+      [5, true],
+      [2, false],
+      [6, true],
+    ] as const) {
+      current = updateRuntimeWorkTaskPinned(current, { ...request, threadId: 't' + id, pinned })!
+      const items = getRuntimeChatSidebarTaskItems(current.chats)
+      const { pinnedItems, unpinnedItems } = groupSidebarTasksByPin(items)
+      const reference = getRuntimeChatSidebarTaskItems(
+        current.chats.map(w => ({ ...w, tasks: w.tasks.slice() }))
+      )
+      expect(items.map(x => x.task)).toEqual(reference.map(x => x.task))
+      expect(pinnedItems).toEqual(items.filter(x => x.task.pinned))
+      expect(unpinnedItems.slice()).toEqual(items.filter(x => !x.task.pinned))
+      for (const row of [...pinnedItems, ...unpinnedItems]) {
+        expect(row.workspace).toBe(current.chats[0])
+        expect(items).toContain(row)
+      }
+      expect(getRuntimeSidebarTaskItems(current.chats)).toHaveLength(7)
+    }
+    expect(groupSidebarTasksByPin(original).pinnedItems.map(row => row.task.taskId)).toEqual([
+      't0',
+      't4',
+    ])
+  })
+
+  test('keeps hidden devices out of the chat and delegation lists through repeated pins', () => {
+    const task = (id: string) => ({ taskId: id, threadId: id, runtime: 'codex', title: id })
+    const ws = {
+      workspaceKind: 'chat' as const,
+      deviceId: 'example',
+      workspacePath: '/chat',
+      available: true,
+      tasks: [task('a'), task('b'), task('c')],
+    }
+    const offline = {
+      ...ws,
+      deviceId: 'offline',
+      deviceStatus: 'offline' as const,
+      tasks: [task('hidden')],
+    }
+    let work: RuntimeWorkListResponse = { projects: [], chats: [offline, ws], totalTasks: 4 }
+    const devices: never[] = []
+    for (const pinned of [true, false, true, false]) {
+      work = updateRuntimeWorkTaskPinned(work, { deviceId: 'example', threadId: 'b', pinned })!
+      const visible = onlineSidebarWorkspaces(work.chats, devices)
+      const { unpinnedItems } = groupSidebarTasksByPin(getRuntimeChatSidebarTaskItems(visible))
+      const groups = buildRuntimeSidebarDelegationGroups(unpinnedItems, devices, 'chats')
+      expect(getNonEmptyDelegationGroups(groups)).toEqual([])
+      const index = indexSidebarTasks(groups, getSidebarDeviceIndex(devices), false)
+      expect(Array.from(index.keys())).toEqual(['example'])
+      const group = index.get('example')!
+      expect(group.after).toBeNull()
+      expect(group.items.map(row => row.parent.task.taskId)).toEqual(
+        pinned ? ['a', 'c'] : ['a', 'b', 'c']
+      )
+      expect(group.items[0]).toBe(groups[0])
+    }
+  })
+
+  test('keeps sidebar pins scoped to the owner and retains earlier snapshots across a handoff', () => {
+    const task = { taskId: 'task', threadId: 't', runtime: 'codex', title: 'Task' }
+    const workspace = {
+      deviceId: 'device',
+      remoteHostId: 'host',
+      workspacePath: '/project',
+      available: true,
+      tasks: [task, { ...task, taskId: 'alias' }],
+    }
+    const work: RuntimeWorkListResponse = {
+      projects: [
+        {
+          project: { key: 'project', name: 'Project', stateDeviceId: 'owner' },
+          deviceWorkspaces: [workspace],
+          totalTasks: 2,
+        },
+      ],
+      chats: [{ ...workspace, tasks: [{ ...task, pinned: true }] }],
+      totalTasks: 3,
+    }
+    Object.freeze(workspace.tasks)
+    const owner = { deviceId: 'owner', threadId: 't' }
+    const host = { ...owner, deviceId: 'host' }
+    const device = { ...owner, deviceId: 'device' }
+    const requests = new Map([
+      ['owner', owner],
+      ['host', host],
+      ['device', device],
+    ])
+    expect(readSidebarPins(work, requests)).toEqual(
+      new Map([
+        ['owner', false],
+        ['device', true],
+      ])
+    )
+    expect(projectSidebarPin(work, host, true)).toBe(work)
+    const first = projectSidebarPin(work, owner, true)
+    expect(first.chats).toBe(work.chats)
+    expect(projectSidebarPin(first, owner, true)).toBe(first)
+    const second = updateRuntimeWorkTask(
+      first,
+      { deviceId: 'device', taskId: 'alias' },
+      { threadId: 'next' }
+    )
+    const third = projectSidebarPin(second, owner, false)
+    const last = projectSidebarPin(third, { ...owner, threadId: 'next' }, true)
+    const rows = (snapshot: RuntimeWorkListResponse) =>
+      snapshot.projects[0].deviceWorkspaces[0].tasks
+    expect(rows(last).map(row => row.pinned)).toEqual([false, true])
+    expect(Array.from(rows(first), row => row.pinned)).toEqual([true, true])
+    expect(rows(work)[0].pinned).toBeUndefined()
+    expect(JSON.parse(JSON.stringify(first))).toEqual(first)
+    expect(Reflect.set(rows(first), 0, task)).toBe(false)
+    expect(Reflect.deleteProperty(rows(first), '0')).toBe(false)
+    expect(readSidebarPins(last, requests).get('owner')).toBe(false)
+    expect(readSidebarPins(first, requests).get('owner')).toBe(true)
+  })
+
   test('updates a project task pin through the project state device identity', () => {
+    const otherThread = vi.fn(() => 'other-thread')
     const runtimeWork: RuntimeWorkListResponse = {
       projects: [
         {
@@ -385,13 +564,22 @@ describe('workbenchRuntimeHelpers', () => {
                   pinned: false,
                   pinnedOrder: 4,
                 },
+                {
+                  taskId: 'task-2',
+                  get threadId() {
+                    return otherThread()
+                  },
+                  workspacePath: '/workspace/project',
+                  title: 'Other task',
+                  runtime: 'codex',
+                },
               ],
             },
           ],
         },
       ],
       chats: [],
-      totalTasks: 1,
+      totalTasks: 2,
     }
     const request = {
       deviceId: 'state-device',
@@ -400,11 +588,36 @@ describe('workbenchRuntimeHelpers', () => {
     }
 
     expect(findRuntimeTaskForPinRequest(runtimeWork, request)?.taskId).toBe('task-1')
-    expect(
-      updateRuntimeWorkTaskPinned(runtimeWork, request)?.projects[0].deviceWorkspaces[0].tasks[0]
-        .pinned
-    ).toBe(true)
+    const pinned = updateRuntimeWorkTaskPinned(runtimeWork, request)!
+    expect(pinned.projects[0].deviceWorkspaces[0].tasks[0].pinned).toBe(true)
     expect(runtimeWork.projects[0].deviceWorkspaces[0].tasks[0].pinned).toBe(false)
+    const unpinned = updateRuntimeWorkTaskPinned(pinned, { ...request, pinned: false })!
+    const restored = updateRuntimeWorkTaskPinned(unpinned, request, 4)!
+    expect(findRuntimeTaskForPinRequest(restored, request)?.pinnedOrder).toBe(4)
+    expect(otherThread).toHaveBeenCalledTimes(1)
+
+    const address = { deviceId: 'runtime-device', taskId: 'task-1' }
+    const changed = updateRuntimeWorkTask(restored, address, { threadId: 'replacement' })
+    expect(findRuntimeTaskForPinRequest(changed, request)).toBeNull()
+    expect(
+      findRuntimeTaskForPinRequest(changed, { ...request, threadId: 'replacement' })?.taskId
+    ).toBe('task-1')
+    expect(findRuntimeTaskForPinRequest(restored, request)?.pinnedOrder).toBe(4)
+    expect(findRuntimeTask(changed, address)?.pinnedOrder).toBeUndefined()
+    const returned = updateRuntimeWorkTask(changed, address, {
+      threadId: request.threadId,
+      activeSegmentId: 'first',
+      sidebarOrder: 3,
+      pinned: true,
+      pinnedOrder: 2,
+    })
+    expect(findRuntimeTask(returned, address)).toMatchObject({ sidebarOrder: 3, pinnedOrder: 2 })
+    const switched = updateRuntimeWorkTask(returned, address, { threadId: 'replacement' })
+    expect(findRuntimeTask(switched, address)?.sidebarOrder).toBeUndefined()
+    expect(findRuntimeTask(switched, address)?.pinnedOrder).toBeUndefined()
+    const segment = updateRuntimeWorkTask(returned, address, { activeSegmentId: 'next' })
+    expect(findRuntimeTask(segment, address)?.sidebarOrder).toBeUndefined()
+    expect(otherThread).toHaveBeenCalledTimes(1)
   })
 
   test('uses a persisted Codex task id as the pin thread fallback', () => {

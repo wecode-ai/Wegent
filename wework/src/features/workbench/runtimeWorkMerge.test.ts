@@ -103,6 +103,28 @@ describe('runtime project identity', () => {
     expect(task.pinnedOrder).toBe(primaryPinned ? 0 : undefined)
   })
 
+  test('keeps the winning handoff free of the previous thread’s pin', () => {
+    const primary = project()
+    const secondary = project()
+    primary.deviceWorkspaces[0].tasks = [
+      { ...pinnedTask(true), activeSegmentId: 'first', threadId: 'old', snapshotRevision: '1' },
+    ]
+    secondary.deviceWorkspaces[0].tasks = [
+      {
+        ...pinnedTask(false),
+        activeSegmentId: 'second',
+        handoffCount: 1,
+        threadId: 'new',
+        snapshotRevision: '2',
+      },
+    ]
+
+    const merged = mergeRuntimeWorkLists(list(primary), list(secondary), context)
+    const task = merged.projects[0].deviceWorkspaces[0].tasks[0]
+    expect(task).toMatchObject({ threadId: 'new', pinned: false })
+    expect(task.pinnedOrder).toBeUndefined()
+  })
+
   test('keeps a confirmed pin order while the primary snapshot is optimistic', () => {
     const primary = project()
     const secondary = project()

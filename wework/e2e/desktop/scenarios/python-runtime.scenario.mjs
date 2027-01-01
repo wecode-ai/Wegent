@@ -80,6 +80,7 @@ export async function createDesktopScenario({
     requiresPackagedHarnessRuntime: true,
     async prepareCloud(cloud) {
       appEnvironment.WEWORK_BACKEND_URL = cloud.backendUrl
+      appEnvironment.WEWORK_SOCKET_URL = cloud.socketUrl
       await verifyPythonDownloadAccess(cloud, uiTimeoutMs)
       await projectNotice.prepare(cloud)
     },

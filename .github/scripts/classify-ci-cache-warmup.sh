@@ -2,6 +2,11 @@
 
 set -euo pipefail
 
+declare -A mobile_modules=()
+while IFS= read -r input || [[ -n "$input" ]]; do
+  mobile_modules["${input%.*}"]=true
+done < "$(dirname "${BASH_SOURCE[0]}")/wework-desktop-mobile-inputs.txt"
+
 declare -A changed=(
   [docker]=false
   [executor_rust]=false
@@ -9,6 +14,7 @@ declare -A changed=(
   [node]=false
   [python]=false
   [wework_target]=false
+  [wework_client]=false
 )
 
 mark_all() {
@@ -54,6 +60,7 @@ classify_path() {
       .github/scripts/publish-wework-core-e2e-build-oci.sh | \
       .github/scripts/resolve-backend-rs-e2e-runtime.sh | \
       .github/scripts/resolve-wework-core-e2e-build-ref.sh | \
+      .github/scripts/resolve-wework-macos-e2e-build-ref.sh | \
       .github/scripts/restore-oci-runtime-binary.sh | \
       .github/scripts/restore-wework-core-e2e-build-oci.sh | \
       .github/runtime-images/backend-rs-e2e.Dockerfile)
@@ -110,6 +117,23 @@ classify_path() {
       changed[executor_rust]=true
       changed[wework_target]=true
       ;;
+    wework-mobile/src/*.test.* | wework-mobile/src/*.spec.* | \
+      wework-mobile/src/__tests__/* | wework-mobile/src/*/__tests__/*)
+      ;;
+    wework/e2e/desktop/modules/mobile-local-payload-builders.mjs | \
+      wework-mobile/package.json | .github/scripts/wework-desktop-mobile-inputs.txt)
+      # Only Linux and Windows ship the mobile client bundle.
+      changed[wework_client]=true
+      ;;
+    wework-mobile/src/*)
+      if [[ -n "${mobile_modules[${path%.*}]:-}" ]]; then
+        changed[wework_client]=true
+      fi
+      ;;
+    docs/en/wework/* | docs/zh/wework/* | \
+      shared/data/builtin-connector-apps.json | shared/data/collaboration-team.sql)
+      changed[wework_target]=true
+      ;;
     wework/e2e/* | wework/test-results/*)
       ;;
     backend-rs/*)
@@ -159,6 +183,6 @@ else
 fi
 
 output_file="${GITHUB_OUTPUT:-/dev/stdout}"
-for key in docker executor_rust backend_rs_rust node python wework_target; do
+for key in docker executor_rust backend_rs_rust node python wework_target wework_client; do
   printf '%s=%s\n' "$key" "${changed[$key]}" >> "$output_file"
 done

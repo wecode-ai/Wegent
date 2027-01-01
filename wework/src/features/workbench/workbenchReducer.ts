@@ -218,6 +218,7 @@ export type WorkbenchAction =
   | {
       type: 'runtime_task_pinned_updated'
       request: RuntimeTaskPinRequest
+      restoredOrder?: RuntimeTaskSummary['pinnedOrder']
     }
   | {
       type: 'runtime_task_supervisor_updated'
@@ -721,7 +722,11 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
     case 'runtime_task_pinned_updated':
       return {
         ...state,
-        runtimeWork: updateRuntimeWorkTaskPinned(state.runtimeWork, action.request),
+        runtimeWork: updateRuntimeWorkTaskPinned(
+          state.runtimeWork,
+          action.request,
+          action.restoredOrder
+        ),
       }
     case 'runtime_task_supervisor_updated':
       return {

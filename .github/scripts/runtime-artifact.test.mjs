@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
@@ -271,4 +272,150 @@ test("runtime artifacts bind source, platform, profile and complete file content
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("a fork update needs both verified Linux bundles from its own previous head", async (t) => {
+  const { restoreForkBackend } = await import("./restore-fork-backend.mjs");
+  const root = mkdtempSync(join(tmpdir(), "fork-backend-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const out = join(root, "out");
+  const image =
+    "ghcr.io/wecode-ai/wegent-backend-rs-e2e:v3-noble-" + "1".repeat(64);
+  const before = "a".repeat(40);
+  const after = "b".repeat(40);
+  const repository = { id: 1, full_name: "wecode-ai/Wegent" };
+  const fork = { id: 2, fork: true };
+  const event = {
+    repository,
+    action: "synchronize",
+    before,
+    after,
+    pull_request: {
+      number: 7,
+      head: { sha: after, ref: "topic", repo: fork },
+      base: { repo: repository },
+    },
+  };
+  const run = {
+    repository,
+    id: 3,
+    head_sha: before,
+    head_branch: "topic",
+    head_repository: fork,
+    display_title: "E2E Tests · PR #7 · synchronize",
+    path: ".github/workflows/e2e-tests.yml",
+    run_attempt: 1,
+    event: "pull_request",
+    status: "completed",
+    conclusion: "success",
+  };
+  const job = {
+    name: "Build Backend Rust E2E Runtime",
+    run_id: 3,
+    head_sha: before,
+    conclusion: "success",
+    steps: [
+      "Describe Backend Rust E2E artifact",
+      "Upload Backend Rust E2E runtime",
+      "Upload Backend Rust attachment E2E binaries",
+    ].map((name) => ({ name, conclusion: "success" })),
+  };
+  const archives = new Map();
+  const artifacts = [];
+  for (const [id, name, files] of [
+    [4, "backend-rs-e2e-runtime", ["wegent-backend-rs"]],
+    [
+      5,
+      "backend-rs-e2e-attachments",
+      ["attachment-s3-e2e", "attachment-hosting-e2e"],
+    ],
+  ]) {
+    for (const file of files) writeFileSync(join(root, file), file);
+    runtimeArtifact("create", root, "backend-rs", image, files, before);
+    const archive = execFileSync(
+      "zip",
+      ["-q", "-", "backend-rs-runtime-manifest.json", ...files],
+      { cwd: root },
+    );
+    archives.set(`artifacts/${id}/zip`, archive);
+    artifacts.push({
+      id,
+      name,
+      expired: false,
+      digest: "sha256:" + createHash("sha256").update(archive).digest("hex"),
+      workflow_run: {
+        id: 3,
+        head_sha: before,
+        head_branch: "topic",
+        repository_id: 1,
+        head_repository_id: 2,
+      },
+    });
+  }
+  const request = async (path) => {
+    if (path.startsWith("workflows/"))
+      return Response.json({ workflow_runs: [run] });
+    if (path.includes("/jobs?")) return Response.json({ jobs: [job] });
+    if (path.includes("/artifacts?")) return Response.json({ artifacts });
+    return archives.has(path) ? new Response(archives.get(path)) : null;
+  };
+  for (const [target, field, value] of [
+    [run, "display_title", "E2E Tests · PR #8 · synchronize"],
+    [run, "head_sha", after],
+    [job, "conclusion", "failure"],
+    [artifacts[0].workflow_run, "head_repository_id", 42],
+    [artifacts[1], "expired", true],
+  ]) {
+    const saved = target[field];
+    target[field] = value;
+    assert.equal(await restoreForkBackend(event, image, out, request), false);
+    target[field] = saved;
+  }
+  assert.equal(existsSync(out), false);
+  assert.equal(
+    await restoreForkBackend(event, image.replace("111", "222"), out, request),
+    false,
+  );
+  assert.deepEqual(readdirSync(out), []);
+  for (const interrupt of [
+    () => new Response(null, { status: 503 }),
+    () => {
+      throw new DOMException("timeout", "TimeoutError");
+    },
+  ]) {
+    const failed = (path) =>
+      path.endsWith("5/zip") ? interrupt() : request(path);
+    assert.equal(await restoreForkBackend(event, image, out, failed), false);
+    assert.deepEqual(readdirSync(out), []);
+  }
+  const data = archives.get("artifacts/5/zip");
+  archives.delete("artifacts/5/zip");
+  assert.equal(await restoreForkBackend(event, image, out, request), false);
+  assert.deepEqual(readdirSync(out), []);
+  run.display_title = "E2E Tests · PR #7 · opened";
+  job.steps[2].conclusion = "skipped";
+  const desktop = join(root, "desktop");
+  assert.equal(
+    await restoreForkBackend(event, image, desktop, request, false),
+    true,
+  );
+  assert.deepEqual(readdirSync(desktop), ["wegent-backend-rs"]);
+  assert.equal(await restoreForkBackend(event, image, out, request), false);
+  job.steps[2].conclusion = "success";
+  run.display_title = "E2E Tests · PR #7 · ready_for_review";
+  archives.set("artifacts/5/zip", Buffer.from("changed"));
+  await assert.rejects(
+    restoreForkBackend(event, image, out, request),
+    /digest mismatch/,
+  );
+  assert.deepEqual(readdirSync(out), []);
+  archives.set("artifacts/5/zip", data);
+  assert.equal(await restoreForkBackend(event, image, out, request), true);
+  assert.deepEqual(readdirSync(out).sort(), [
+    "attachment-hosting-e2e",
+    "attachment-s3-e2e",
+    "wegent-backend-rs",
+  ]);
+  for (const name of readdirSync(out))
+    assert.equal(readFileSync(join(out, name), "utf8"), name);
 });

@@ -13,7 +13,10 @@ import {
   runtimeConversationKey,
   syncRuntimeConversationDeviceAliases,
 } from './runtimeConversationCache'
-import { isNewerRuntimeTaskSnapshotRevision } from './runtimeTaskLifecycle/projection'
+import {
+  isNewerRuntimeTaskSnapshotRevision,
+  mergeRuntimeTaskPointSnapshot,
+} from './runtimeTaskLifecycle/projection'
 import {
   createRuntimeTaskLifecycleOwnershipView,
   type RuntimeTaskLifecycleSnapshot,
@@ -140,10 +143,13 @@ export function createWorkbenchSessionState(
       previous.user?.preferences === action.preferences
     )
       return
-    // The point snapshot and supervisor stream already publish executor facts to lifecycle.
+    // Point snapshots and supervisor updates already publish executor facts.
+    // Pin edits only change the sidebar and must not replay unrelated tasks.
     const inventoryOnly =
       action.type === 'runtime_task_snapshot_updated' ||
-      action.type === 'runtime_task_supervisor_updated'
+      action.type === 'runtime_task_supervisor_updated' ||
+      action.type === 'runtime_task_pin_changed' ||
+      action.type === 'runtime_task_pinned_updated'
     const previousPreferenceKey = inventoryOnly
       ? undefined
       : getProjectWorkPreferenceKey(preferenceScope())
@@ -205,7 +211,7 @@ export function createWorkbenchSessionState(
     ) {
       return false
     }
-    const updatedTask = { ...current?.task, ...task }
+    const updatedTask = current?.task ? mergeRuntimeTaskPointSnapshot(current.task, task) : task
     const updatedAddress = {
       ...address,
       runtime: updatedTask.runtime ?? address.runtime,

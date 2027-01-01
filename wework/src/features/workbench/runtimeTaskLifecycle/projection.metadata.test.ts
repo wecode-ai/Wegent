@@ -5,6 +5,7 @@ import { createWorkbenchModelSource } from '../workbenchModelSource'
 import { restoreSessionPermissions } from '../runtimeModelSelection'
 import { RuntimeTaskLifecycleStore } from './RuntimeTaskLifecycleStore'
 import { initialWorkbenchState, workbenchReducer } from '../workbenchReducer'
+import { findRuntimeTaskForPinRequest } from '../workbenchRuntimeHelpers'
 import { mergeRuntimeWorkLists } from '../runtimeWorkMerge'
 import { reconcileCurrentRuntimeTaskAddress } from '../workbenchInventoryState'
 import { resolveConversationActiveModelState } from '@/components/layout/workspace-panels/conversationModelControls'
@@ -51,6 +52,84 @@ const work = (task: RuntimeTaskSummary): RuntimeWorkListResponse => ({
 })
 
 describe('persistent metadata and native lifecycle ownership', () => {
+  test('a failed handoff stays unbound through late lists and binds only to the retried turn', () => {
+    const bound = {
+      ...address,
+      title: 'Native task',
+      runtime: 'codex',
+      threadId: 'original',
+      snapshotRevision: '100',
+      pinned: true,
+      pinnedOrder: 2,
+      sidebarOrder: 8,
+    }
+    let state = workbenchReducer(initialWorkbenchState, {
+      type: 'runtime_work_refreshed',
+      runtimeWork: work(bound),
+    })
+    const refresh = (task: RuntimeTaskSummary) => {
+      state = workbenchReducer(state, { type: 'runtime_work_refreshed', runtimeWork: work(task) })
+      return state.runtimeWork!.chats[0].tasks[0]
+    }
+    const pinTarget = (threadId: string) =>
+      findRuntimeTaskForPinRequest(state.runtimeWork, {
+        deviceId: address.deviceId,
+        threadId,
+        pinned: true,
+      })
+    expect(pinTarget(bound.threadId)?.taskId).toBe(bound.taskId)
+    for (const handoffCount of [1, 2]) {
+      const segment = { handoffCount, activeSegmentId: 'segment-' + handoffCount }
+      const revision = 100 + handoffCount * 10
+      const candidate = {
+        ...bound,
+        ...segment,
+        snapshotRevision: String(revision),
+        threadId: 'outgoing-' + handoffCount,
+      }
+      const detached = {
+        ...address,
+        ...segment,
+        title: bound.title,
+        runtime: bound.runtime,
+        runtimeHandle: { threadId: null },
+        snapshotRevision: String(revision + 1),
+        pinned: false,
+      }
+      if (handoffCount === 1) {
+        state = workbenchReducer(state, {
+          type: 'runtime_task_snapshot_updated',
+          address,
+          task: detached,
+        })
+        expect(state.runtimeWork!.chats[0].tasks[0].threadId).toBeNull()
+      } else {
+        expect(refresh(candidate)).toMatchObject(candidate)
+        // The list response omits the top-level id and explicitly clears the handle.
+        expect(refresh(detached).threadId).toBeUndefined()
+      }
+      for (const task of [state.runtimeWork!.chats[0].tasks[0], refresh(candidate)]) {
+        expect(task.threadId ?? task.runtimeHandle?.threadId).toBeNull()
+        expect(task.snapshotRevision).toBe(detached.snapshotRevision)
+        expect(task.runtimeHandle?.threadId).toBeNull()
+        expect(task.pinned).toBe(false)
+        expect(task.pinnedOrder).toBeUndefined()
+        expect(task.sidebarOrder).toBeUndefined()
+      }
+      expect(pinTarget(address.taskId)).toBeNull()
+      expect(pinTarget(candidate.threadId)).toBeNull()
+      const retry = {
+        ...candidate,
+        threadId: 'retry-' + handoffCount,
+        snapshotRevision: String(revision + 2),
+      }
+      expect(refresh(retry)).toMatchObject(retry)
+      expect(refresh(detached)).toMatchObject(retry)
+      expect(pinTarget(retry.threadId)?.taskId).toBe(bound.taskId)
+      expect(pinTarget(address.taskId)).toBeNull()
+    }
+  })
+
   test('a newer permission supersedes an automatic selection while a user edit remains explicit', () => {
     const listed = {
       ...previous,
@@ -132,6 +211,49 @@ describe('persistent metadata and native lifecycle ownership', () => {
       [recovered, previous],
     ]) {
       assertRecovered(mergeRuntimeWorkLists(work(first), work(second)).chats[0].tasks[0])
+    }
+  })
+  test('a newer list can rebind a thread without advancing its execution revision', () => {
+    const first = {
+      ...previous,
+      activeSegmentId: 'same',
+      threadId: 'native-thread',
+      pinned: true,
+      pinnedOrder: 2,
+      sidebarOrder: 3,
+    }
+    const second = {
+      ...first,
+      threadId: 'next-thread',
+      runtimeHandle: { ...first.runtimeHandle, threadId: 'next-thread' },
+      snapshotRevision: '101',
+      pinned: false,
+      pinnedOrder: undefined,
+      sidebarOrder: 5,
+    }
+    const checkBinding = (task: RuntimeTaskSummary | undefined) => {
+      expect(task).toMatchObject({
+        threadId: 'next-thread',
+        runtimeHandle: { threadId: 'next-thread' },
+        pinned: false,
+        sidebarOrder: 5,
+        executionState: first.executionState,
+      })
+      expect(task?.pinnedOrder).toBeUndefined()
+    }
+    let state = workbenchReducer(initialWorkbenchState, {
+      type: 'runtime_work_refreshed',
+      runtimeWork: work(first),
+    })
+    for (const task of [second, first, { ...second, snapshotRevision: '102' }]) {
+      state = workbenchReducer(state, { type: 'runtime_work_refreshed', runtimeWork: work(task) })
+      checkBinding(state.runtimeWork?.chats[0].tasks[0])
+    }
+    for (const [a, b] of [
+      [first, second],
+      [second, first],
+    ]) {
+      checkBinding(mergeRuntimeWorkLists(work(a), work(b)).chats[0].tasks[0])
     }
   })
   test('lifecycle consumers accept new metadata and reject a late error snapshot', () => {

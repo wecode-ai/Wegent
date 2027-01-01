@@ -75,6 +75,7 @@ jobs:
       wework_desktop_other_e2e_matrix: ${{ steps.classify.outputs.wework_desktop_other_e2e_matrix }}
       wework_desktop_macos_inspector_e2e: ${{ steps.classify.outputs.wework_desktop_macos_inspector_e2e }}
       wework_desktop_macos_segments: ${{ steps.classify.outputs.wework_desktop_macos_segments }}
+      previous_fork_head: ${{ steps.previous-build.outputs.sha }}
       wework_desktop_renderer_profile: ${{ steps.classify.outputs.renderer_profile == 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.action != 'labeled' || github.event.label.name == 'ci:all'))) }}
 
     steps:
@@ -153,6 +154,19 @@ jobs:
             fi
           fi
 
+      - name: Identify unchanged desktop inputs on a fork update
+        id: previous-build
+        if: github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.event.pull_request.head.repo.fork && !contains(github.event.pull_request.labels.*.name, 'ci:all')
+        env:
+          BEFORE: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # Only a test-only descendant can consume the previous head's verified application.
+          if [[ "$BEFORE" =~ ^[0-9a-f]{40}$ ]] && git merge-base --is-ancestor "$BEFORE" "$HEAD_SHA" &&
+            git diff --quiet --no-renames "$BEFORE" "$HEAD_SHA" -- . ':(exclude)wework/e2e/**'; then
+            echo "sha=$BEFORE" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Balance Windows Core checkpoints by measured duration
         if: ${{ !inputs.macos_codex_native_catalog_only && !inputs.opencode_without_codex_only }}
         id: windows-matrix
@@ -224,7 +238,7 @@ jobs:
         id: runtime
         env:
           EXECUTOR_SOURCE_DIGEST: ${{ hashFiles('frontend/e2e/fixtures/claudecode-executor/Dockerfile', 'executor/Cargo.toml', 'executor/Cargo.lock', 'executor/src/**', 'executor/crates/**', 'shared/rust/**', 'executor/vendor/**', 'sdk/plugin-auth/**', 'sdk/plugin-creator/**', 'shared/assets/**', 'shared/data/collaboration-templates.json', 'shared/data/collaboration-templates.en.json', 'shared/protocol/**', '.github/ci/rust-toolchain') }}
-          BACKEND_RS_SOURCE_DIGEST: ${{ hashFiles('backend-rs/Cargo.toml', 'backend-rs/Cargo.lock', 'backend-rs/*/Cargo.toml', 'backend-rs/*/src/**', 'backend-rs/src/task_export_docx/templates/thumbnail.jpeg', 'shared/rust/**', 'shared/assets/codex-models/**', 'shared/assets/calendars/**', 'backend-rs/be-server/examples/**', 'backend-rs/migrations/**', 'shared/data/builtin-connector-apps.json', 'shared/protocol/wework_space_tools_v2.json', 'shared/data/collaboration-team.sql', 'packages/smart-app-sdk/wegent.js', 'wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json', '.github/runtime-images/backend-rs-e2e.Dockerfile', '.github/runtime-images/backend-rs-builder.Dockerfile', '.github/scripts/resolve-backend-rs-e2e-dependencies.sh', '.github/ci/rust-toolchain', '.github/actions/setup-rust-cache/action.yml') }}
+          BACKEND_RS_SOURCE_DIGEST: ${{ hashFiles('backend-rs/Cargo.toml', 'backend-rs/Cargo.lock', 'backend-rs/*/Cargo.toml', 'backend-rs/*/build.rs', 'backend-rs/*/src/**', 'backend-rs/src/task_export_docx/templates/thumbnail.jpeg', 'shared/rust/**', 'shared/assets/codex-models/**', 'shared/assets/calendars/**', 'backend-rs/be-server/examples/**', 'backend-rs/migrations/**', 'shared/data/builtin-connector-apps.json', 'shared/protocol/wework_space_tools_v2.json', 'shared/data/collaboration-team.sql', 'packages/smart-app-sdk/wegent.js', 'wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json', '.github/runtime-images/backend-rs-e2e.Dockerfile', '.github/runtime-images/backend-rs-builder.Dockerfile', '.github/scripts/resolve-backend-rs-e2e-dependencies.sh', '.github/ci/rust-toolchain', '.github/actions/setup-rust-cache/action.yml') }}
         run: |
           runtime_output="$(mktemp)"
           GITHUB_OUTPUT="$runtime_output" \
@@ -576,7 +590,7 @@ jobs:
           test "$(uname -m)" = x86_64
 
       - name: Prepare local harness CLIs
-        if: contains(matrix.segments, 'local-harness') || contains(matrix.segments, 'claude-runtime') || contains(matrix.segments, 'collaboration-agent-automation-chain') || contains(matrix.segments, 'acp-conversation') || contains(matrix.segments, 'transcript-sync') || contains(matrix.segments, 'stand-in-acp-provider')
+        if: contains(matrix.segments, 'local-harness') || contains(matrix.segments, 'claude-runtime') || contains(matrix.segments, 'acp-conversation') || contains(matrix.segments, 'transcript-sync') || contains(matrix.segments, 'stand-in-acp-provider')
         uses: ./.github/actions/setup-wework-linux-harness-clis
 
       - name: Restore Antigravity CLI
@@ -614,12 +628,6 @@ jobs:
         run: |
           node .github/scripts/wework-core-e2e-transport.mjs join .ci-artifacts/wework-core-e2e-build.tar.zst
           .github/scripts/restore-wework-core-e2e-build.sh
-
-      - name: Set up Collaboration frontend
-        if: contains(matrix.segments, 'collaboration-shared-core') || contains(matrix.segments, 'collaboration-agent-automation-chain')
-        uses: ./.github/actions/setup-node-workspace
-        with:
-          setup-toolchain: "false"
 
       - name: Configure the native directory opener
         if: contains(matrix.segments, 'startup-fault-isolation')
@@ -1622,6 +1630,7 @@ jobs:
     # Reserve time for the serial performance gates, desktop checks and uploads.
     timeout-minutes: 55
     permissions:
+      actions: read
       contents: read
       packages: write
     env:
@@ -1644,6 +1653,7 @@ jobs:
         timeout-minutes: 40
         uses: ./.github/actions/build-wework-macos-e2e
         with:
+          previous-fork-head: ${{ needs.changes.outputs.previous_fork_head }}
           save-cache: ${{ !inputs.macos_codex_native_catalog_only && github.ref == 'refs/heads/main' }}
           publish: ${{ !inputs.macos_codex_native_catalog_only && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
           include-backend: ${{ env.MACOS_COMPLETE_BUILD }}
@@ -1720,6 +1730,23 @@ jobs:
         env:
           WEWORK_E2E_BACKGROUND_WINDOW: "0"
         run: node wework/e2e/desktop/run-checkpoints.mjs --segment codex-native-catalog
+
+      # Ordinary forks cannot publish to GHCR or write shared Actions caches.
+      - name: Upload verified fork macOS Executor
+        if: >-
+          github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork &&
+          env.MACOS_COMPLETE_BUILD == 'false' && steps.renderer-profile.outcome == 'success' &&
+          steps.macos-build.outputs.fork-executor-key != '' &&
+          steps.macos-build.outputs.executor-built == 'true' &&
+          (steps.macos-build.outputs.executor-opt-level == '1' || steps.macos-build.outputs.executor-opt-level == '3')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ steps.macos-build.outputs.fork-executor-key }}
+          path: ~/.cache/wegent/wework-macos-e2e-runtimes/wegent-executor
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 1
 
       - name: Publish verified PR macOS runtimes
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (steps.macos-build.outputs.executor-built == 'true' || steps.macos-build.outputs.backend-rs-built == 'true')

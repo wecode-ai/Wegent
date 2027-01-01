@@ -28,11 +28,13 @@ import { runtimeWorkspaceMatches, workspaceLookup } from './runtimeWorkspaceInde
 import {
   findRuntimeTaskProjectWork,
   getDefaultProjectDeviceWorkspaceId,
+  mapChanged,
   mergeRuntimeTaskHandles,
 } from './workbenchRuntimeHelpers'
 import {
+  acceptsRuntimeTaskSidebarState,
   normalizeRuntimeTaskSummary,
-  mergeRuntimeTaskSnapshotMetadata,
+  mergeRuntimeTaskListMetadata,
   shouldReplaceRuntimeTaskProjection,
 } from './runtimeTaskLifecycle/projection'
 
@@ -55,7 +57,7 @@ export function reuseSnapshot<T>(previous: T, next: T): T {
 
 // The local runtime identity is stored on a symbol, outside dequal's keys.
 // Check it at the leaves and preserve changed references up to the store.
-function sameRuntimeSource(previous: object, next: object) {
+export function sameRuntimeSource(previous: object, next: object) {
   return dequal(getLocalRuntimeSourceIdentity(previous), getLocalRuntimeSourceIdentity(next))
 }
 
@@ -265,17 +267,6 @@ class WorkspaceMerge {
   }
 }
 
-function mapChanged<T>(items: T[], update: (item: T, index: number) => T): T[] {
-  let result = items
-  items.forEach((item, index) => {
-    const updated = update(item, index)
-    if (item === updated) return
-    if (result === items) result = items.slice()
-    result[index] = updated
-  })
-  return result
-}
-
 function normalizeRuntimeWorkTasks(work: RuntimeWorkListResponse): RuntimeWorkListResponse {
   const normalizeWorkspace = (workspace: RuntimeDeviceWorkspace) => {
     const tasks = mapChanged(workspace.tasks, normalizeRuntimeTaskSummary)
@@ -333,7 +324,7 @@ function mergeTask(task: RuntimeTaskSummary, nextTask: RuntimeTaskSummary) {
   return reuseSnapshot(
     task,
     shouldReplaceRuntimeTaskProjection(task, nextTask)
-      ? mergeRuntimeTaskSnapshotMetadata(nextTask, task)
+      ? mergeRuntimeTaskListMetadata(nextTask, task)
       : mergeRuntimeTaskListState(task, nextTask)
   )
 }
@@ -342,23 +333,23 @@ function mergeRuntimeTaskListState(
   current: RuntimeTaskSummary,
   next: RuntimeTaskSummary
 ): RuntimeTaskSummary {
-  const merged = mergeRuntimeTaskSnapshotMetadata(current, next)
-  // An older list can still carry the native thread from before the handoff.
-  const sameSegment = !merged.activeSegmentId || merged.activeSegmentId === next.activeSegmentId
-  const threadId = sameSegment && next.threadId
+  const merged = mergeRuntimeTaskListMetadata(current, next)
+  if (!acceptsRuntimeTaskSidebarState(merged, next)) return merged
+  const updatesPinOrder = next.pinned === false || next.pinnedOrder !== undefined
+  const pinnedOrder = next.pinned === false ? undefined : next.pinnedOrder
   if (
-    (!threadId || threadId === merged.threadId) &&
+    (!next.threadId || next.threadId === merged.threadId) &&
     (next.pinned === undefined || next.pinned === merged.pinned) &&
-    (next.pinnedOrder === undefined || next.pinnedOrder === merged.pinnedOrder) &&
+    (!updatesPinOrder || pinnedOrder === merged.pinnedOrder) &&
     (next.sidebarOrder === undefined || next.sidebarOrder === merged.sidebarOrder)
   ) {
     return merged
   }
   return {
     ...merged,
-    ...(threadId ? { threadId } : {}),
+    ...(next.threadId ? { threadId: next.threadId } : {}),
     ...(next.pinned === undefined ? {} : { pinned: next.pinned }),
-    ...(next.pinnedOrder === undefined ? {} : { pinnedOrder: next.pinnedOrder }),
+    ...(updatesPinOrder ? { pinnedOrder } : {}),
     ...(next.sidebarOrder === undefined ? {} : { sidebarOrder: next.sidebarOrder }),
   }
 }

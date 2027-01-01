@@ -74,6 +74,7 @@ for (const component of Object.keys(incompleteDigests)) {
         ".github/scripts/build-macos-e2e-runtimes.sh": "cargo build --locked\n",
         ...(component === "executor"
           ? {
+              ".github/actions/build-wework-macos-e2e/sccache.sh": "exec rustc\n",
               "sdk/plugin-auth/auth.ts": "export const auth = true\n",
               "sdk/plugin-creator/README.md": "Embedded SDK guide\n",
               "shared/assets/instructions.md": "Embedded instructions\n",
@@ -83,6 +84,7 @@ for (const component of Object.keys(incompleteDigests)) {
                 '{"type":"object"}\n',
             }
           : {
+              "backend-rs/task-export-docx/build.rs": "fn main() {}\n",
               "shared/assets/codex-models/openai.json": "Embedded models",
               "packages/smart-app-sdk/wegent.js": "Embedded project SDK",
               "shared/data/builtin-connector-apps.json": "Embedded connectors",

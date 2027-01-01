@@ -334,24 +334,6 @@ if ! grep -q "wework_desktop_core_e2e_matrix" "$wework_workflow" ||
   exit 1
 fi
 
-collaboration_frontend_setup_step="$(
-  extract_named_workflow_step_from_job \
-    "$wework_workflow" \
-    "  wework-desktop-core-e2e:" \
-    "  build-wework-desktop-windows-core-e2e:" \
-    "Set up Collaboration frontend"
-)"
-if ! grep -Fq \
-  "contains(matrix.segments, 'collaboration-shared-core')" \
-  <<<"$collaboration_frontend_setup_step" ||
-  ! grep -Fq 'uses: ./.github/actions/setup-node-workspace' \
-    <<<"$collaboration_frontend_setup_step" ||
-  ! grep -Fq 'setup-toolchain: "false"' \
-    <<<"$collaboration_frontend_setup_step"; then
-  printf 'Shared Collaboration Core E2E must restore frontend dependencies only on its owning shard\n' >&2
-  exit 1
-fi
-
 core_build_job="$(
   sed -n '/^  build-wework-desktop-core-e2e:/,/^  wework-desktop-core-e2e:/p' \
     "$wework_workflow"
@@ -454,7 +436,9 @@ if [[ "$wework_desktop_core_job" != *"needs.changes.outputs.wework_desktop_core_
   [[ "$wework_desktop_core_job" != *'WEWORK_E2E_PARALLEL_CHECKPOINTS: "4"'* ]] ||
   [[ "$wework_desktop_core_job" != *"node .github/scripts/run-with-resource-logging.mjs"* ]] ||
   [[ "$wework_desktop_core_job" != *"WEWORK_E2E_SCREENSHOTS:"* ]] ||
-  [[ "$wework_desktop_core_job" == *"name: Set up Node workspace"* ]] ||
+  [[ "$wework_desktop_core_job" != *"WEWORK_E2E_SOCKET_IO_CLIENT:"*"e2e-client/socket.io-client.cjs"* ]] ||
+  [[ "$wework_desktop_core_job" != *"WEWORK_E2E_YAML_PARSER:"*"e2e-client/yaml.cjs"* ]] ||
+  [[ "$wework_desktop_core_job" == *"uses: ./.github/actions/setup-node-workspace"* ]] ||
   [[ "$wework_desktop_core_job" != *"compression-level: 6"* ]]; then
   printf 'Wework Core desktop E2E must run all prebuilt Core shards in one scheduling wave\n' >&2
   exit 1

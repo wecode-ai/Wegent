@@ -82,11 +82,13 @@ cmp "$backend_rs" "$artifact_dir/wework-macos-e2e-build/wegent-backend-rs"
 
 repo="$temp_dir/repo"
 mkdir -p \
+  "$repo/.github/actions/build-wework-macos-e2e" \
   "$repo/.github/scripts" \
   "$repo/packages/chat-core" \
   "$repo/packages/collaboration" \
   "$repo/wework/e2e" \
   "$repo/wework/src"
+cp "$script_dir/../actions/build-wework-macos-e2e/sccache.sh" "$repo/.github/actions/build-wework-macos-e2e/"
 cp \
   "$script_dir/archive-wework-macos-e2e-build.sh" \
   "$script_dir/build-macos-e2e-runtimes.sh" \
@@ -159,6 +161,15 @@ printf '{"name":"changed template"}\n' >"$repo/shared/data/collaboration-templat
 (cd "$repo" && git add shared/data/collaboration-templates.json)
 test "$reference_after_template_data" != "$(resolve_reference)"
 
+for language in en zh; do
+  manual="docs/$language/wework"
+  mkdir -p "$repo/$manual"
+  before="$(resolve_reference)"
+  printf 'packaged help\n' >"$repo/$manual/guide.md"
+  (cd "$repo" && git add "$manual")
+  test "$before" != "$(resolve_reference)"
+done
+
 (
   cd "$repo"
   GITHUB_OUTPUT=/dev/stdout \
@@ -177,29 +188,48 @@ puts build.sub('$HOME/.cache/wegent/wework-macos-e2e-runtimes', '$TEST_RUNTIME_R
 RUBY
 
 mkdir -p "$repo/bin"
-cat >"$repo/.github/scripts/build-macos-e2e-runtimes.sh" <<'EOF'
-#!/usr/bin/env bash
-set -euo pipefail
-echo runtimes >> "$BUILD_EVENTS"
-if ((FAIL_RUNTIME_BUILD)); then exit "$FAIL_RUNTIME_BUILD"; fi
-mkdir -p "$(dirname "$1")"
-for destination in "$@"; do
-  printf '#!/bin/sh\nexit 0\n' > "$destination"
-  chmod +x "$destination"
-done
+# Ubuntu's coreutils dispatcher rejects /bin/echo when invoked as sccache.
+cat >"$repo/bin/sccache" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*"
 EOF
 cat >"$repo/bin/cargo" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-echo executor >> "$BUILD_EVENTS"
-[[ "$*" == *"--config profile.release.package.wegent-executor.opt-level=$EXECUTOR_OPT_LEVEL" ]]
-if [[ "$WARM_EXECUTOR_TARGET" == true || "$EXECUTOR_OPT_LEVEL" != 0 ]]; then
-  test -z "${CARGO_PROFILE_RELEASE_OPT_LEVEL:-}"
+if [[ "$*" == *"--bin wegent-backend-rs"* ]]; then
+  test "$INCLUDE_BACKEND" = true
+  test "$CARGO_INCREMENTAL" = 0
+  test -z "$CC$CXX"
+  output="$CARGO_TARGET_DIR/debug/wegent-backend-rs"
 else
-  test "$CARGO_PROFILE_RELEASE_OPT_LEVEL" = "$EXECUTOR_OPT_LEVEL"
+  echo executor >> "$BUILD_EVENTS"
+  [[ "$*" == *"--features antigravity-desktop-e2e"* ]]
+  [[ "$*" != *'profile.release.lto='* ]]
+  [[ "$*" == *"--config profile.release.package.wegent-executor.opt-level=$EXPECTED_LEVEL"* ]]
+  test "$CARGO_INCREMENTAL" = 0
+  test -z "$CC$CXX"
+  test "${RUSTC_WRAPPER##*/}" = sccache.sh
+  # The parent wrapper echoes the arguments it would pass to rustc.
+  export CARGO_PRIMARY_PACKAGE=1
+  test "$(CARGO_PKG_NAME=wegent-executor "$RUSTC_WRAPPER" cc -c source.c)" = "cc -c source.c"
+  test "$(CARGO_PKG_NAME=wegent-executor "$RUSTC_WRAPPER" c++ -c source.cc)" = "c++ -c source.cc"
+  primary="$(CARGO_PKG_NAME=wegent-executor "$RUSTC_WRAPPER" rustc)"
+  if [[ "$EXPECTED_LEVEL" == 3 ]]; then
+    test "$primary" = "rustc -C lto=off -C incremental=$CARGO_TARGET_DIR/aarch64-apple-darwin/release/incremental"
+  else
+    test "$primary" = "rustc -C lto=off"
+  fi
+  test "$(CARGO_PKG_NAME=dependency "$RUSTC_WRAPPER" rustc)" = rustc
+  unset CARGO_PRIMARY_PACKAGE
+  test "$(CARGO_PKG_NAME=wegent-executor "$RUSTC_WRAPPER" rustc)" = rustc
+  if [[ "$WARM_EXECUTOR_TARGET" == true || "$EXPECTED_LEVEL" != 0 ]]; then
+    test -z "${CARGO_PROFILE_RELEASE_OPT_LEVEL:-}"
+  else
+    test "$CARGO_PROFILE_RELEASE_OPT_LEVEL" = 0
+  fi
+  output="$CARGO_TARGET_DIR/aarch64-apple-darwin/release/wegent-executor"
 fi
 if ((FAIL_RUNTIME_BUILD)); then exit "$FAIL_RUNTIME_BUILD"; fi
-output="$CARGO_TARGET_DIR/aarch64-apple-darwin/release/wegent-executor"
 mkdir -p "$(dirname "$output")"
 printf '#!/bin/sh\nexit 0\n' > "$output"
 chmod +x "$output"
@@ -222,12 +252,15 @@ for binary in "$app/MacOS/WeWork" "$app/Resources/bin/wegent-executor"; do
   chmod +x "$binary"
 done
 EOF
-chmod +x "$repo/.github/scripts/build-macos-e2e-runtimes.sh" "$repo/bin/pnpm" "$repo/bin/cargo"
+chmod +x "$repo/.github/scripts/build-macos-e2e-runtimes.sh" "$repo/bin/pnpm" "$repo/bin/cargo" "$repo/bin/sccache"
 
 verify_build() {
   local include_backend="$1" fail_runtime="$2" fail_install="$3" expected="$4" opt_level="${5:-3}"
-  local warm="${6:-false}" restored="${7:-false}"
-  local case_id="$include_backend-$fail_runtime-$fail_install-$opt_level-$warm-$restored"
+  local cache="${6:-cold}" restored="${7:-false}" expected_level="${8:-$opt_level}"
+  local case_id="$include_backend-$fail_runtime-$fail_install-$opt_level-$cache-$restored"
+  local warm=false incremental=false
+  if [[ "$cache" != cold ]]; then warm=true; fi
+  if [[ "$cache" == incremental ]]; then incremental=true; fi
   local events="$temp_dir/build-$case_id.events" status=0
   touch "$events" "$temp_dir/output-$case_id"
   if [[ "$restored" == true ]]; then
@@ -238,7 +271,9 @@ verify_build() {
     cd "$repo"
     PATH="$repo/bin:$PATH" TEST_RUNTIME_ROOT="$temp_dir/runtime-$case_id" \
       BUILD_EVENTS="$events" INCLUDE_BACKEND="$include_backend" GITHUB_OUTPUT="$temp_dir/output-$case_id" \
-      EXECUTOR_OPT_LEVEL="$opt_level" WARM_EXECUTOR_TARGET="$warm" \
+      EXECUTOR_OPT_LEVEL="$opt_level" WARM_EXECUTOR_TARGET="$warm" WARM_EXECUTOR_INCREMENTAL="$incremental" \
+      CI=true CARGO_INCREMENTAL=0 RUSTC_WRAPPER=sccache CC= CXX= EXPECTED_LEVEL="$expected_level" \
+      WEWORK_BACKEND_RS_TARGET_DIR="$temp_dir/backend-$case_id" \
       WEWORK_EXECUTOR_TARGET_DIR="$temp_dir/target-$case_id" \
       FAIL_RUNTIME_BUILD="$fail_runtime" FAIL_DEPENDENCIES="$fail_install" \
       bash -e -o pipefail "$temp_dir/build.sh"
@@ -248,17 +283,21 @@ verify_build() {
   if [[ "$restored" == true ]]; then
     test ! -s "$temp_dir/output-$case_id"
   elif [[ "$status" == 0 ]]; then
-    grep -Fxq "executor-opt-level=$opt_level" "$temp_dir/output-$case_id"
+    grep -Fxq "executor-opt-level=$expected_level" "$temp_dir/output-$case_id"
   fi
 }
 
-verify_build true 0 0 $'runtimes\npackage'
-verify_build true 1 0 runtimes
+verify_build true 0 0 $'executor\npackage'
+verify_build true 1 0 executor
+verify_build true 0 0 package 3 cold true
 verify_build false 0 0 $'executor\npackage' 0
+verify_build false 0 0 $'executor\npackage' 0 dependencies
 verify_build false 0 0 $'executor\npackage' 1
-verify_build false 0 0 $'executor\npackage' 1 true
-verify_build false 0 0 package 0 false true
+verify_build false 0 0 $'executor\npackage' 1 dependencies
+verify_build false 0 0 $'executor\npackage' 1 incremental false 3
+verify_build false 0 0 package 0 cold true
 verify_build false 1 0 executor 1
+verify_build false 1 0 executor 1 incremental false 3
 verify_build false 0 1 executor 0
 
 echo "Wework macOS E2E build tests passed"

@@ -39,12 +39,21 @@ async function assertGeneratedGroupLayout(control, configuration) {
     control,
     `${configuration} ${testId('collaboration-project-create-group-roster')}`
   )
-  const duties = JSON.parse(
-    await control.command(
-      'getElementMetrics',
-      `${configuration} .collaboration-project-create-responsibility`,
-      { value: 'includeText' }
-    )
+  // Returning from the discard dialog replays the roster's scale animation.
+  // Compare against each duty's own layout width before checking the parent.
+  const duties = await waitForValue(
+    async () =>
+      JSON.parse(
+        await control.command(
+          'getElementMetrics',
+          `${configuration} .collaboration-project-create-responsibility`,
+          { value: 'includeText' }
+        )
+      ),
+    items =>
+      items.every(item => item.clientWidth > 0 && Math.round(item.width) === item.clientWidth),
+    'Generated responsibilities did not reach their unscaled widths',
+    DEFAULT_STEP_TIMEOUT_MS
   )
   assert.equal(
     duties.length,

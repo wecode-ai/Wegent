@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
-import { statSync, readFileSync, writeFileSync } from 'node:fs'
 import { access, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { readConversationEventReceipt } from './conversation-event-receipt.mjs'
-import { readPersistedRuntimeWorkTask } from './runtime-task-evidence.mjs'
+import {
+  mutatePersistedRuntimeWorkTask,
+  readPersistedRuntimeWorkTask,
+} from './runtime-task-evidence.mjs'
 
 export const SCOPED_CONNECTION_EVENT_TOOLS = [
   'cancel_connection_event_subscription',
@@ -128,43 +130,6 @@ function findToolResult(messages, startIndex, callId) {
   return messages
     .slice(startIndex + 1)
     .find(message => message.role === 'tool' && message.tool_call_id === callId)
-}
-
-function mutatePersistedRuntimeWorkTask(executorHome, taskId, update) {
-  const databasePath = join(executorHome, 'data', 'tasks.sqlite')
-  if (statSync(databasePath, { throwIfNoEntry: false })) {
-    const { DatabaseSync } = process.getBuiltinModule('node:sqlite')
-    const database = new DatabaseSync(databasePath, { timeout: 5_000 })
-    try {
-      const migrated = database
-        .prepare(
-          "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'runtime_work_import'"
-        )
-        .get()
-      if (migrated) {
-        const row = database
-          .prepare(
-            'SELECT CAST(metadata AS TEXT) AS metadata FROM runtime_work_tasks WHERE task_id = ?'
-          )
-          .get(taskId)
-        assert.ok(row, `Persisted runtime_work_tasks row missing for ${taskId}`)
-        const metadata = JSON.parse(row.metadata)
-        update(metadata)
-        database
-          .prepare('UPDATE runtime_work_tasks SET metadata = ? WHERE task_id = ?')
-          .run(Buffer.from(JSON.stringify(metadata), 'utf8'), taskId)
-        return
-      }
-    } finally {
-      database.close()
-    }
-  }
-  const indexPath = join(executorHome, 'runtime-work/index.json')
-  const index = JSON.parse(readFileSync(indexPath, 'utf8'))
-  const metadata = index.tasks?.[taskId]
-  assert.ok(metadata, `Persisted runtime-work/index.json entry missing for ${taskId}`)
-  update(metadata)
-  writeFileSync(indexPath, JSON.stringify(index, null, 2))
 }
 
 async function until(read, ready, message, timeoutMs) {

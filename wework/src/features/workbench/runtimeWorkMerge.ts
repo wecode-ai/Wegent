@@ -19,8 +19,9 @@ import {
 } from '@/lib/local-runtime-sidebar-identity'
 import { createWorkbenchDeviceResolver, type WorkbenchDeviceResolver } from '@/lib/workbench-device'
 import {
+  acceptsRuntimeTaskSidebarState,
   normalizeRuntimeTaskSummary,
-  mergeRuntimeTaskSnapshotMetadata,
+  mergeRuntimeTaskListMetadata,
   shouldReplaceRuntimeTaskProjection,
 } from './runtimeTaskLifecycle/projection'
 
@@ -379,10 +380,10 @@ function mergeRuntimeTasks(
     if (!current || shouldReplaceRuntimeTaskProjection(current, candidate)) {
       tasks.set(
         candidate.taskId,
-        current ? mergeRuntimeTaskSnapshotMetadata(candidate, current) : candidate
+        current ? mergeRuntimeTaskListMetadata(candidate, current) : candidate
       )
     } else {
-      tasks.set(candidate.taskId, mergeRuntimeTaskSnapshotMetadata(current, candidate))
+      tasks.set(candidate.taskId, mergeRuntimeTaskListMetadata(current, candidate))
     }
   }
 
@@ -431,7 +432,11 @@ function preservePrimaryPinState(
   primaryTask: RuntimeTaskSummary,
   selectedTask: RuntimeTaskSummary
 ): RuntimeTaskSummary {
-  if (typeof primaryTask.pinned !== 'boolean') return selectedTask
+  if (
+    typeof primaryTask.pinned !== 'boolean' ||
+    !acceptsRuntimeTaskSidebarState(selectedTask, primaryTask)
+  )
+    return selectedTask
 
   // An optimistic pin keeps the selected snapshot's order until the executor confirms it.
   const pinnedOrder = primaryTask.pinned
@@ -467,10 +472,7 @@ function dedupeRuntimeTaskProjections(
       winners.set(key, winner)
       metadata.set(
         winner,
-        mergeRuntimeTaskSnapshotMetadata(
-          metadata.get(winner) ?? winner,
-          metadata.get(other) ?? other
-        )
+        mergeRuntimeTaskListMetadata(metadata.get(winner) ?? winner, metadata.get(other) ?? other)
       )
     })
   })

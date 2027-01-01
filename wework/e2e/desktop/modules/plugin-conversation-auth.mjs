@@ -3,7 +3,10 @@ import { readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { ACTIVE_COMPOSER_SELECTOR, ACTIVE_WORKBENCH_SELECTOR, selectE2EModel } from './shared.mjs'
 import { openComposerPluginPicker, testId } from './plugin-regression-fixture.mjs'
-import { currentRuntimeTaskFromDebugSnapshot } from './workspace-flows.mjs'
+import {
+  currentRuntimeTaskFromDebugSnapshot,
+  waitForWorkbenchDebugState,
+} from './workspace-flows.mjs'
 import { accountCommandResult } from './account-auth-command.mjs'
 import { shellCommandPollResponse, shellCommandResponse } from './shell-command-response.mjs'
 import { assistantMessage, latestModelInputText } from './response-protocol.mjs'
@@ -330,6 +333,15 @@ export async function verifyConversationQrAuthorization({
     await control.command('waitFor', testId('composer-plugin-chip-' + slug))
     await assertNoCard('Selecting a plugin opened authorization before a tool required it')
     await control.command('press', ACTIVE_COMPOSER_SELECTOR, { key: 'Enter' })
+    // A new conversation creates its own Runtime task before Codex can send the first request.
+    await control.command('waitFor', `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-user"]`, {
+      text: state.prompt,
+    })
+    await waitForWorkbenchDebugState(
+      control,
+      snapshot => Boolean(currentRuntimeTaskFromDebugSnapshot(snapshot)?.taskId),
+      'The first plugin message did not create a Runtime task'
+    )
     await waitForValue(
       () => state.requests,
       count => count === 1,

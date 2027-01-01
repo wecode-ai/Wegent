@@ -9,6 +9,7 @@ import {
   requestContainsToolOutput,
 } from './response-protocol.mjs'
 import { CLOUD_PUBLIC_MODEL_NAME, CLOUD_PUBLIC_MODEL_OPTIONS, MODEL_API_KEY } from './shared.mjs'
+import { mutatePersistedRuntimeWorkTask } from './runtime-task-evidence.mjs'
 import { standInRoleFixture } from './stand-in-role-fixture.mjs'
 import { storyUntil } from './stand-in-source-story-evidence.mjs'
 import { withTimeout } from './wait.mjs'
@@ -184,41 +185,42 @@ export function createLegacyCloudResultStory() {
         )
         assert.ok(childTaskId, 'Turn 1 must record the delegated child taskId')
 
-        const indexPath = join(dirname(cloud.remoteCodexHome), 'runtime-work', 'index.json')
         await cloud.restartCloudExecutor({
-          async beforeSpawn() {
-            const index = JSON.parse(await readFile(indexPath, 'utf8'))
-            const persisted = index.tasks?.[parentTaskId]
-            assert.ok(persisted, `Persisted parent task ${parentTaskId} missing in ${indexPath}`)
-            assert.equal(
-              persisted.runtime_handle?.modelSelection?.modelName,
-              CLOUD_PUBLIC_MODEL_NAME,
-              'Parent runtime_handle must retain modelSelection for legacy inheritance'
+          beforeSpawn() {
+            mutatePersistedRuntimeWorkTask(
+              dirname(cloud.remoteCodexHome),
+              parentTaskId,
+              persisted => {
+                assert.equal(
+                  persisted.runtime_handle?.modelSelection?.modelName,
+                  CLOUD_PUBLIC_MODEL_NAME,
+                  'Parent runtime_handle must retain modelSelection for legacy inheritance'
+                )
+                const executionRequest = persisted.runtime_handle?.executionRequest
+                assert.ok(
+                  executionRequest?.model_config,
+                  'Parent must persist executionRequest.model_config'
+                )
+                assert.equal(executionRequest.model_config.wework_model_kind, 'cloud')
+                assert.equal(executionRequest.model_config.api_key, undefined)
+                assert.equal(executionRequest.model_config.default_headers, undefined)
+                // Simulate a legacy persisted parent missing executionRequest.modelSelection
+                // and carrying a saved transport proxy that must be stripped before restoring
+                // the verified cloud gateway bearer token.
+                delete executionRequest.modelSelection
+                delete executionRequest.model_selection
+                executionRequest.model_config.proxy = { url: DEAD_PROXY_URL }
+                executionRequest.model_config.proxy_url = DEAD_PROXY_URL
+                executionRequest.model_config.runtime_config = {
+                  ...(executionRequest.model_config.runtime_config ?? {}),
+                  codex: {
+                    ...(executionRequest.model_config.runtime_config?.codex ?? {}),
+                    use_proxy: true,
+                    proxy_configured: true,
+                  },
+                }
+              }
             )
-            const executionRequest = persisted.runtime_handle?.executionRequest
-            assert.ok(
-              executionRequest?.model_config,
-              'Parent must persist executionRequest.model_config'
-            )
-            assert.equal(executionRequest.model_config.wework_model_kind, 'cloud')
-            assert.equal(executionRequest.model_config.api_key, undefined)
-            assert.equal(executionRequest.model_config.default_headers, undefined)
-            // Simulate a legacy persisted parent missing executionRequest.modelSelection
-            // and carrying a saved transport proxy that must be stripped before restoring
-            // the verified cloud gateway bearer token.
-            delete executionRequest.modelSelection
-            delete executionRequest.model_selection
-            executionRequest.model_config.proxy = { url: DEAD_PROXY_URL }
-            executionRequest.model_config.proxy_url = DEAD_PROXY_URL
-            executionRequest.model_config.runtime_config = {
-              ...(executionRequest.model_config.runtime_config ?? {}),
-              codex: {
-                ...(executionRequest.model_config.runtime_config?.codex ?? {}),
-                use_proxy: true,
-                proxy_configured: true,
-              },
-            }
-            await writeFile(indexPath, `${JSON.stringify(index)}\n`, 'utf8')
           },
         })
 

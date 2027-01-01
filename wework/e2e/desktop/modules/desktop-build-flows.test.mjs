@@ -61,6 +61,101 @@ test('isolated Codex configuration routes ChatGPT requests to a stalled response
   }
 })
 
+test('desktop reads do not consume the input interval, including between two clicks', async t => {
+  const server = new DesktopE2EServer(tmpdir())
+  await server.start({ modelPort: 0, controlPort: 0 })
+  t.after(() => server.close())
+  const clientId = 'input-pacing'
+  const post = async (route, data) => {
+    const response = await fetch(server.controlUrl + route, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ clientId, ...data }),
+    })
+    assert.equal(response.status, 200, route)
+    await response.json()
+  }
+  const poll = () => fetch(server.controlUrl + '/commands?clientId=' + clientId)
+  const complete = async (action, pending) => {
+    const response = await poll()
+    assert.equal(response.status, 200, action)
+    const command = await response.json()
+    assert.equal(command.action, action)
+    assert.equal(command.selector, 'body')
+    assert.notEqual(command.id, 'stale')
+    await post('/started', { id: command.id, action })
+    await post('/results', { id: command.id, ok: true, value: 'done' })
+    assert.equal(await pending, 'done')
+  }
+
+  await post('/ready', { windowLabel: 'main' })
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
+  await complete('click', server.command('click', 'body'))
+  await assert.rejects(server.command('getElementMetrics', 'body', { value: '{' }), SyntaxError)
+  for (const [value, paced] of [
+    [undefined, { clickSelector: 'button' }],
+    ['includeText', { includeText: true, clickSelector: 'button' }],
+    [
+      JSON.stringify({ attributeNames: ['data-testid'], includeSelection: true }),
+      { unknown: true },
+    ],
+    [JSON.stringify({ waitForMatch: true, includeText: true }), { clickSelector: 'button' }],
+  ]) {
+    t.mock.timers.tick(100)
+    await complete(
+      'getElementMetrics',
+      server.command('getElementMetrics', 'body', {
+        value,
+        action: 'click',
+        id: 'stale',
+        selector: 'a',
+      })
+    )
+    for (const action of [
+      'getComputedStyleValue',
+      'getStyle',
+      'getInlineStyle',
+      'getStartupSplashSnapshot',
+      'getValue',
+      'getActiveElementTestId',
+    ]) {
+      await complete(action, server.command(action, 'body'))
+    }
+    const metrics = server.command('getElementMetrics', 'body', {
+      value: JSON.stringify(paced),
+    })
+    t.mock.timers.tick(149)
+    assert.equal((await poll()).status, 204)
+    t.mock.timers.tick(1)
+    await complete('getElementMetrics', metrics)
+
+    const click = server.command('click', 'body')
+    t.mock.timers.tick(249)
+    assert.equal((await poll()).status, 204)
+    t.mock.timers.tick(1)
+    await complete('click', click)
+  }
+
+  const highlight = 'getConversationSearchHighlightMetrics'
+  const first = server.command(highlight, 'body')
+  t.mock.timers.tick(249)
+  assert.equal((await poll()).status, 204)
+  t.mock.timers.tick(1)
+  await complete(highlight, first)
+  const next = server.command(highlight, 'body')
+  t.mock.timers.tick(249)
+  assert.equal((await poll()).status, 204)
+  t.mock.timers.tick(1)
+  await complete(highlight, next)
+  await complete('fill', server.command('fill', 'body'))
+
+  const click = server.command('click', 'body')
+  t.mock.timers.tick(249)
+  assert.equal((await poll()).status, 204)
+  t.mock.timers.tick(1)
+  await complete('click', click)
+})
+
 test('desktop fixture enforces department revisions and directory availability for Site access', async () => {
   const home = await mkdtemp(join(tmpdir(), 'wework-site-access-'))
   const server = new DesktopE2EServer(home)

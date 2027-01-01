@@ -1,9 +1,11 @@
+import { indexedRows, singleWorkspaceRows } from '@/features/workbench/pinSnapshot'
 import { getRuntimeTaskLifecycleKey } from '@/features/workbench/runtimeTaskLifecycle/RuntimeTaskMachine'
 import { getUnambiguousWorkbenchDeviceAliases } from '@/lib/workbench-device'
 import type { DeviceInfo, RuntimeDeviceWorkspace, RuntimeTaskSummary } from '@/types/api'
 import { getRuntimeTaskSortableId, isRuntimeTaskWaiting } from './desktopSidebarHelpers'
 import {
   regularSidebarTasks,
+  hasNoSidebarOrigins,
   getRuntimeSidebarTaskItems,
   getRuntimeTaskAddress,
   getVisibleRuntimeSidebarTaskItems,
@@ -265,6 +267,31 @@ export function buildRuntimeSidebarDelegationGroups(
   containerKey?: string
 ): RuntimeSidebarDelegationGroup[] {
   if (items.length === 0) return []
+  // No row can become a child without an origin. Keep the common case lazy
+  // and avoid allocating union-find state for every visible conversation.
+  if (hasNoSidebarOrigins(items)) {
+    const asGroup = (parent: RuntimeSidebarTaskItem): RuntimeSidebarDelegationGroup => ({
+      key: getRuntimeTaskSortableId(parent.workspace, parent.task),
+      parent,
+      children: [],
+      ...(containerKey !== undefined ? { containerKey } : {}),
+    })
+    const single = singleWorkspaceRows.has(items)
+    const resolved = new Map<number, RuntimeSidebarDelegationGroup>()
+    // Mixed devices need every row for device grouping and drop anchors.
+    const groups = single
+      ? indexedRows(items.length, index => {
+          const cached = resolved.get(index)
+          if (cached) return cached
+          const group = asGroup(items[index])
+          resolved.set(index, group)
+          return group
+        })
+      : items.map(asGroup)
+    if (single) singleWorkspaceRows.add(groups)
+    nonEmptyDelegationGroupsCache.set(groups, EMPTY_DELEGATED_GROUPS)
+    return groups
+  }
   const aliases = Array.isArray(devicesOrAliases)
     ? getStableDeviceAliases(devicesOrAliases)
     : devicesOrAliases

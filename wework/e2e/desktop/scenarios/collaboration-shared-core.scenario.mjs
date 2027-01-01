@@ -150,7 +150,9 @@ async function verifySharedDesktopLayout(control) {
   const waitForWidth = (selector, width) =>
     until(
       () => metrics(selector),
-      value => Math.abs(value?.width - width) <= 1,
+      // A fractional width is still in transition. The next toolbar measurement
+      // may land on a different frame and must preserve the exact 10px inset.
+      value => value?.width === width,
       `Expected ${selector} to have width ${width}px`,
       3000
     )

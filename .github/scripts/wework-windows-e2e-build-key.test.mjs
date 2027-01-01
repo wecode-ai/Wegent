@@ -31,12 +31,17 @@ test('PR builds and trusted main warmup share exact artifacts and complete nativ
   const dependencies = steps.find(step => step.id === 'dependencies')
   assert.ok(dependencies.with.path.includes('${{ runner.temp }}/executor-target'))
   assert.ok(dependencies.with.path.includes('${{ runner.temp }}/backend-rs-target'))
-  for (const name of [
-    'Set up Node workspace',
-    'Set up sccache',
+  const nativeBuilds = [
     'Build Windows Wework Electron E2E application',
     'Build Rust Backend Windows E2E gateway',
-  ]) {
+  ]
+  for (const name of nativeBuilds) {
+    assert.equal(
+      steps.find(step => step.name === name).env.CARGO_PROFILE_DEV_DEBUG,
+      '${{ steps.build-key.outputs.devDebug }}'
+    )
+  }
+  for (const name of ['Set up Node workspace', 'Set up sccache', ...nativeBuilds]) {
     assert.equal(
       steps.find(step => step.name === name).if,
       "steps.build-cache.outputs.cache-hit != 'true'"
@@ -82,20 +87,35 @@ test('Windows package reuse follows build inputs and toolchain, independently of
   const key = () => windowsBuildKey({ cwd, toolchain: 'windows-x64-node24-rust1-image1' })
   try {
     git('init', '-q')
+    const inputs = '.github/scripts/wework-desktop-mobile-inputs.txt'
+    write(inputs, readFileSync(new URL('./wework-desktop-mobile-inputs.txt', import.meta.url)))
     write('wework/src/main.ts', 'renderer')
     let before = await key()
+    assert.equal(before.devDebug, '0')
     write('wework/e2e/scenarios.mjs', 'changed test assertions')
+    write('wework-mobile/src/components/ChatComposer.test.tsx', 'mobile tests')
+    write('wework-mobile/src/domain/chatReducer.test.ts', 'domain tests')
+    write('wework-mobile/src/services/mobileTranscriptTransfer.ts', 'not bundled')
+    write('wework-mobile/src/hooks/mobileRuntimeTestFixtures.ts', 'test helper')
+    write('wework-mobile/src/testing/worktreeFixtures.ts', 'test fixture')
     assert.deepEqual(await key(), before)
 
     for (const input of [
       'wework/src/main.ts',
       'wework/electron/src/main.ts',
+      'docs/en/wework/guide.md',
+      'docs/zh/wework/guide.md',
+      'LICENSES/Apache-2.0.txt',
       'wework/harness-runtime/plugin.ts',
       'wework/codex-binaries.lock.json',
       'executor/src/main.rs',
       'executor/vendor/dependency/src/lib.rs',
       'backend-rs/be-server/src/main.rs',
+      'sdk/plugin-auth/README.md',
+      'sdk/plugin-creator/SKILL.md',
       'shared/assets/migration.sql',
+      'shared/data/builtin-connector-apps.json',
+      'shared/data/collaboration-team.sql',
       'shared/data/collaboration-templates.json',
       'shared/data/collaboration-templates.en.json',
       'shared/rust/protocol/src/feedback.json',
@@ -103,6 +123,13 @@ test('Windows package reuse follows build inputs and toolchain, independently of
       'shared/rust/crypto/src/lib.rs',
       'shared/protocol/runtime_task_create_request_v2.schema.json',
       'packages/collaboration/src/index.ts',
+      'wework-mobile/src/domain/chatReducer.ts',
+      'wework-mobile/src/services/projectWorkPreferences.ts',
+      'wework-mobile/src/domain/runtimeTranscriptHydration.ts',
+      'wework-mobile/src/domain/runtimeTranscriptHydration.js',
+      'wework-mobile/src/domain/messageActivity',
+      'wework/e2e/desktop/modules/mobile-local-payload-builders.mjs',
+      'patches/dependency.patch',
       'pnpm-lock.yaml',
       '.github/actions/build-wework-windows-e2e/action.yml',
       '.github/scripts/wework-windows-e2e-build-key.mjs',
@@ -127,6 +154,7 @@ test('Windows package reuse follows build inputs and toolchain, independently of
       { length: 12000 },
       (_, i) => `100644 ${blob}\tbackend-rs/generated/manifest-input-${i}.rs\n`
     ).join('')
+    assert.ok(Buffer.byteLength(entries) > 1024 * 1024)
     execFileSync('git', ['update-index', '--index-info'], { cwd, input: entries })
     const large = await key()
     write('wework/src/main.ts', 'updated renderer')

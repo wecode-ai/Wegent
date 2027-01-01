@@ -5,6 +5,7 @@ require "tmpdir"
 require "fileutils"
 require "open3"
 require "json"
+require "digest"
 
 root = File.expand_path("../..", __dir__)
 workflows = File.join(root, ".github/workflows")
@@ -46,7 +47,7 @@ digest = steps.find { |candidate| candidate["id"] == "runtime" }
   .fetch("env").fetch("SOURCE_DIGEST")
 
 recipe = ".github/runtime-images/backend-rs-e2e.Dockerfile"
-%W[backend-rs/*/Cargo.toml backend-rs/*/src/** backend-rs/src/task_export_docx/templates/thumbnail.jpeg shared/rust/** shared/assets/codex-models/** shared/assets/calendars/** shared/protocol/wework_space_tools_v2.json shared/data/collaboration-team.sql packages/smart-app-sdk/wegent.js wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json backend-rs/be-server/examples/** backend-rs/migrations/** #{recipe} .github/runtime-images/backend-rs-builder.Dockerfile].each do |input|
+%W[backend-rs/*/Cargo.toml backend-rs/*/build.rs backend-rs/*/src/** backend-rs/src/task_export_docx/templates/thumbnail.jpeg shared/rust/** shared/assets/codex-models/** shared/assets/calendars/** shared/protocol/wework_space_tools_v2.json shared/data/collaboration-team.sql packages/smart-app-sdk/wegent.js wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json backend-rs/be-server/examples/** backend-rs/migrations/** #{recipe} .github/runtime-images/backend-rs-builder.Dockerfile].each do |input|
   raise "Backend Rust runtime digest omits #{input}" unless digest.include?("'#{input}'")
 end
 
@@ -68,11 +69,7 @@ end
   unless content.include?(signal_copy) && content.index(signal_copy) < content.rindex("cargo build")
     raise "#{path} must copy the shared Rust protocol before compiling the server"
   end
-  calendar_copy = "COPY shared/assets/calendars #{workspace}/shared/assets/calendars"
-  unless content.include?(calendar_copy) && content.index(calendar_copy) < content.index("cargo build")
-    raise "#{path} must copy the offline calendar before compiling shared crates"
-  end
-  %w[shared/data/builtin-connector-apps.json shared/protocol/wework_space_tools_v2.json shared/data/collaboration-team.sql packages/smart-app-sdk/wegent.js].each do |asset|
+  %w[shared/assets/calendars shared/assets/codex-models shared/data/builtin-connector-apps.json shared/protocol/wework_space_tools_v2.json shared/data/collaboration-team.sql packages/smart-app-sdk/wegent.js].each do |asset|
     copy = "COPY #{asset} #{workspace}/#{asset}"
     unless content.include?(copy) && content.index(copy) < content.index("cargo build")
       raise "#{path} must copy #{asset} before compiling shared crates"
@@ -114,13 +111,13 @@ Dir.mktmpdir("backend-rs-runtime-contract") do |directory|
   %w[.github/runtime-images/backend-rs-builder.Dockerfile .github/ci/rust-toolchain
     .github/scripts/ci-prebuilt-images.mjs .github/scripts/resolve-ci-image.mjs backend-rs/Cargo.toml backend-rs/Cargo.lock
     .github/scripts/resolve-backend-rs-e2e-dependencies.sh .github/scripts/runtime-artifact.mjs
-    shared/protocol/wework_space_tools_v2.json shared/data/collaboration-team.sql packages/smart-app-sdk/wegent.js
+    shared/data/builtin-connector-apps.json shared/protocol/wework_space_tools_v2.json shared/data/collaboration-team.sql packages/smart-app-sdk/wegent.js
     wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json
     backend-rs/be-server/Cargo.toml backend-rs/src/task_export_docx/templates/thumbnail.jpeg].each do |input|
     FileUtils.mkdir_p(File.dirname(File.join(directory, input)))
     FileUtils.cp(File.join(root, input), File.join(directory, input))
   end
-  %w[backend-rs/backend-config shared/rust shared/assets/calendars].each do |input|
+  %w[backend-rs/backend-config shared/rust shared/assets/calendars shared/assets/codex-models].each do |input|
     FileUtils.mkdir_p(File.dirname(File.join(directory, input)))
     FileUtils.cp_r(File.join(root, input), File.join(directory, input))
   end
@@ -216,6 +213,32 @@ Dir.mktmpdir("backend-rs-runtime-contract") do |directory|
     output.strip
   end
   raise "Exact seed was not selected" unless seed_selection.call == seed
+  # Exercise the real selection path with only an immutable, reviewed seed available.
+  inputs = %w[.github/runtime-images/backend-rs-builder.Dockerfile .github/ci/rust-toolchain backend-rs/Cargo.lock]
+  key = Digest::SHA256.hexdigest(inputs.map do |path|
+    "#{Digest::SHA256.file(File.join(directory, path)).hexdigest}  #{path}\n"
+  end.join)
+  repository = seed.split(":").first
+  pinned = "#{repository}@sha256:#{'a' * 64}"
+  reference = "#{repository}:cargo-#{key}"
+  environment["TEST_SEED"] = reference
+  raise "Unpinned dependency tag was accepted" unless seed_selection.call.empty?
+  File.write(File.join(directory, ".github/ci/prebuilt-images.json"), JSON.generate({
+    version: 1, images: {reference => {
+      image: pinned, platform: "linux/amd64", source_commit: environment.fetch("BASE_SHA"),
+      provenance: "https://github.com/example/project/actions/runs/1/job/2"
+    }}
+  }))
+  environment["TEST_SEED"] = pinned
+  raise "Reviewed dependency image was not reused" unless seed_selection.call == pinned
+  inputs.each do |input|
+    path = File.join(directory, input)
+    original = File.read(path)
+    File.write(path, original + "\n")
+    raise "Reused pinned seed after changing #{input}" unless seed_selection.call.empty?
+    File.write(path, original)
+  end
+  environment["TEST_SEED"] = seed
   File.write(File.join(directory, "backend-rs/backend-config/src/cache-test.rs"), "// changed source")
   File.open(File.join(directory, ".github/runtime-images/backend-rs-builder.Dockerfile"), "a") do |file|
     file.puts "# Updated final build stage"
@@ -266,6 +289,10 @@ Dir.mktmpdir("backend-rs-runtime-contract") do |directory|
   end
   run.call("Restore content-addressed Backend Rust E2E binary", true)
   environment["RUNTIME_HEAD_SHA"] = git.call("rev-parse", "HEAD")
+  environment["PLATFORM_E2E"] = "false"
+  run.call("Describe Backend Rust E2E artifact", true)
+  raise "Desktop-only run staged attachments" if File.exist?(File.join(directory, ".ci-artifacts/backend-rs-attachments"))
+  environment["PLATFORM_E2E"] = "true"
   run.call("Describe Backend Rust E2E artifact", true)
   {
     ".ci-artifacts" => ["wegent-backend-rs"],

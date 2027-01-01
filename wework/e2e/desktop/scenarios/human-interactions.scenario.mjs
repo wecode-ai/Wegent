@@ -460,6 +460,12 @@ export function createDesktopScenario({
         ...(issueFixture ? { occluderSelector: `${page} .task-detail-comment-bar` } : {}),
       }
       const scrollToIssueDraft = async target => {
+        // Reopening from the list remounts the detail scroller after the context arrives.
+        await control.command('waitFor', contextParagraph, {
+          text: CONTEXT,
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        })
         await waitForElementInsideScroller(
           control,
           contextParagraph,

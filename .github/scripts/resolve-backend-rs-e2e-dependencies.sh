@@ -31,7 +31,8 @@ while IFS= read -r revision; do
 
   snapshot="$temporary/$revision"
   mkdir -p "$snapshot"
-  git archive "$revision" backend-rs shared/rust shared/assets/calendars shared/protocol/wework_space_tools_v2.json shared/data/collaboration-team.sql \
+  git archive "$revision" backend-rs shared/rust shared/assets/calendars shared/assets/codex-models \
+    shared/data/builtin-connector-apps.json shared/protocol/wework_space_tools_v2.json shared/data/collaboration-team.sql \
     packages/smart-app-sdk/wegent.js wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json \
     .github/ci/rust-toolchain "$recipe" | tar -xf - -C "$snapshot"
 
@@ -50,3 +51,14 @@ JS
   previous_image="$dependencies"
   rm -rf "$snapshot"
 done < <(git rev-list --first-parent --max-count=8 "$base_sha")
+
+# A recipe change can precede its first main prewarm. Only use a reviewed
+# dependency image pinned for this exact consumer recipe, toolchain and lock.
+# Never pull the logical key as a tag. The build still syncs all current
+# sources and runs Cargo --locked, including both attachment examples.
+key="$(sha256sum "$recipe" .github/ci/rust-toolchain backend-rs/Cargo.lock | sha256sum | cut -d ' ' -f 1)"
+repository="$(jq -r '.image | split(":")[0]' <<< "$metadata")"
+seed="$(node .github/scripts/resolve-ci-image.mjs "$repository:cargo-$key")"
+if [[ "$seed" == "$repository@sha256:"* ]] && docker manifest inspect "$seed" >/dev/null 2>&1; then
+  printf '%s\n' "$seed"
+fi

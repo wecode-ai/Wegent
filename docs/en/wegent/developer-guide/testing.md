@@ -376,6 +376,9 @@ main crate's platform tests on macOS. These verify that authentication leases
 are released only after process exit. Other PRs avoid this extra compilation.
 Use `ci:all` to run all platform checks on any PR. Windows always
 runs the main crate's platform tests for named pipes, PowerShell and long paths.
+Windows desktop E2E builds the Executor and Rust backend with the dev profile,
+keeping debug assertions enabled and omitting debug symbols. The toolchain
+cache key includes this setting for both main warmups and PR builds.
 The macOS warmup builds release artifacts, so
 platform tests query sccache only for reusable C/C++ and assembly objects.
 The desktop build validates the source fingerprint
@@ -385,24 +388,44 @@ Rust toolchain to compile the launcher.
 macOS first looks for a complete application or release Executor with matching
 inputs. On a miss, ordinary PRs compile the Executor alongside frontend
 dependency installation, including when the base branch has just changed.
-Performance checks compile the entry crate at level 1 with level 3 dependencies.
-Functional-only checks can use level 0. Both variants stay scoped to the PR.
+Performance checks normally compile the entry crate at level 1 with level 3
+dependencies. When the incremental cache from main is available, the entry
+crate also uses level 3 to reuse its codegen units. Functional-only checks can
+use level 0. Level 0 and 1 builds stay scoped to the PR.
 Complete macOS builds always require level 3. Use a
 `ci:all` run when you need the complete macOS build or native backend artifact
 from a PR.
+When an ordinary fork PR changes only `wework/e2e/`, it can reuse the complete
+application from the previous head of the same fork branch. The workflow checks
+ancestry, build provenance, input digests and the archive, then runs the
+applicable performance gates and tests.
+Ordinary fork PRs also retain a newly compiled, optimized Executor for one day
+after both performance gates pass. A later commit on the same PR and fork
+branch can reuse an ancestor's binary when the inputs match. The workflow
+checks the producer job and archive digest, packages the current application
+and reruns the gates.
 
-Rust backend E2E first looks up the exact runtime. On a miss, the build can
+Rust backend E2E first looks up the exact runtime. On an image miss, an ordinary
+fork PR update with unchanged build inputs can reuse the Linux server and both
+attachment binaries from the previous successful head on the same PR and branch.
+Desktop-only runs need only the server. Workflow or verification changes trigger a build.
+The workflow checks the one-day archives, source key and required file digests
+before creating manifests for the current commit.
+The build can
 reuse a prebuilt dependency image and GHCR BuildKit layers written by main.
 The dependency resolver is part of the runtime cache key so changes to it
 exercise a real build.
 If the current dependency image is missing, the resolver searches the eight
 most recent first-parent revisions from the base for a matching toolchain and
-dependency build recipe. Cargo validates dependencies against the current lockfile
-and recompiles affected targets. The build synchronizes workspace sources by content, removes deleted
+dependency build recipe. If that also misses, the resolver accepts only a main
+dependency image pinned by digest for the current recipe, Rust toolchain and
+Cargo.lock. This image supplies a compilation cache. Cargo still builds the server
+and both attachment examples from current sources. The build synchronizes workspace sources by content, removes deleted
 files, and preserves unchanged timestamps so Cargo can rebuild affected crates.
 Without a prebuilt dependency image, it compiles the real targets directly.
 Only dependency prewarming compiles placeholder targets. Functional E2E builds
-the gateway package at optimization level 0 and reuses the compiled dependencies.
+the gateway package at optimization level 1. Dependency prewarming and the final
+build use the same E2E compile-time flag.
 The two Linux Core latency benchmarks and running-conversation history keep
 dedicated shards. The scheduler distributes the remaining checkpoints across
 the existing shards, spreading long checkpoints to reduce CPU contention
@@ -466,6 +489,27 @@ CI reliability depends on these invariants:
 - Desktop E2E element mounting and subsequent value polling each use the shared
   step budget. Mounting must not consume the entire value loop before its first
   read; retain actual-value diagnostics and exact-match assertions.
+- The desktop E2E client polls for commands at low priority so background RPCs
+  can proceed. Style, splash status and read-only element queries preserve the
+  input interval. Measurements that click or pass unknown options still wait
+  for that interval.
+- `streaming-conversation-switching` reads the composer work bar, track and
+  controls in one `getElementMetrics` call. A resize trace showed the bar's left
+  edge moving from 246.92 px to 179.55 px in consecutive frames. The branch
+  button started at 191.55 px in the second frame, 12 px inside the bar.
+  Comparing it with the previous frame would falsely report clipping.
+- In `collaboration-shared-core`, both responsibility fields grew from about
+  281.28 px to 293 px after keeping a draft. Wait for each rendered width to
+  round to its positive `clientWidth` before checking width and overflow.
+  After resizing the sidebar, wait for its exact target width before checking
+  the toolbar's 10 px right inset.
+- `task-share-as-issue` waits for the preview and Issue dialog flags on `body`
+  before checking the title bar style. A local macOS check confirmed `no-drag`
+  with the preview open and again after closing just the preview. Closing
+  the underlying Issue dialog restored `drag`. The earlier Core timeout occurred
+  while waiting for a badge to show zero. At `63d66068`, Linux Core shard 8
+  recorded resource usage for this checkpoint, but only macOS enabled the
+  drag assertions.
 - After routing control commands back from another window, explicitly restore
   native window focus before checking virtualized content. Control routing does
   not bring a native window to the foreground.
@@ -558,8 +602,9 @@ entries without repeating tests already validated by the merge queue. Do not add
 merge-group caches. Use `actions/cache/restore` plus a `main`-only
 `actions/cache/save`, or reuse the existing shared action.
 
-A new push cancels the previous warmup. The replacement compares against the
-last successful main-branch push run so it includes inputs from cancelled runs.
+The active warmup finishes even when more pushes arrive. Only the newest pending
+run stays in the queue. The next warmup compares against the last successful
+main-branch push warmup to include inputs from failed and superseded runs.
 It warms all inputs when that run has no usable ancestor.
 
 ### Writing GitHub Actions Outputs

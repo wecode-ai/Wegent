@@ -206,11 +206,87 @@ function parseNumericRevision(value: string | null | undefined): bigint | null {
 function activeThreadIdOfSnapshot(snapshot: RuntimeTaskSnapshotFreshness): string | null {
   const direct = typeof snapshot.threadId === 'string' ? snapshot.threadId.trim() : ''
   if (direct) return direct
-  const fromHandle =
-    typeof snapshot.runtimeHandle?.threadId === 'string'
-      ? snapshot.runtimeHandle.threadId.trim()
-      : ''
-  return fromHandle || null
+  const handle = snapshot.runtimeHandle
+  for (const value of [handle?.threadId, handle?.thread_id]) {
+    if (typeof value === 'string' && value.trim()) return value.trim()
+  }
+  return null
+}
+
+// The executor omits the top-level id after an interrupted handoff but emits
+// an explicit null in the handle. An ordinary initial binding has no segment.
+export function hasDetachedThread(task: Partial<RuntimeTaskSummary>): boolean {
+  return Boolean(
+    task.activeSegmentId &&
+    (task.handoffCount ?? 0) > 0 &&
+    !task.threadId &&
+    (task.threadId === null || task.runtimeHandle?.threadId === null)
+  )
+}
+
+/** A task can keep its id while handing off to another native thread. */
+export function acceptsRuntimeTaskSidebarState(
+  target: RuntimeTaskSummary,
+  source: RuntimeTaskSummary
+): boolean {
+  if (target.activeSegmentId && target.activeSegmentId !== source.activeSegmentId) return false
+  const thread = activeThreadIdOfSnapshot(target)
+  if (!thread && hasDetachedThread(target)) return !activeThreadIdOfSnapshot(source)
+  return !thread || thread === activeThreadIdOfSnapshot(source)
+}
+
+/** Point reads can omit sidebar ranks. Only inherit them within the same native thread. */
+export function mergeRuntimeTaskPointSnapshot(
+  current: RuntimeTaskSummary,
+  updates: Partial<RuntimeTaskSummary>
+): RuntimeTaskSummary {
+  const merged = { ...current, ...updates }
+  // Resolving an initially unbound task is not a handoff.
+  const segmentChanged =
+    updates.activeSegmentId &&
+    current.activeSegmentId !== updates.activeSegmentId &&
+    (current.activeSegmentId || (updates.handoffCount ?? 0) > (current.handoffCount ?? 0))
+  const detached = hasDetachedThread(updates)
+  if (detached || segmentChanged) {
+    merged.threadId = updates.threadId ?? null
+    merged.runtimeHandle = updates.runtimeHandle
+  }
+  const nextThread = (updates.threadId || updates.runtimeHandle) && activeThreadIdOfSnapshot(merged)
+  const previousThread = nextThread && activeThreadIdOfSnapshot(current)
+  if (detached || segmentChanged || (previousThread && nextThread !== previousThread)) {
+    merged.pinned = updates.pinned
+    merged.pinnedOrder = updates.pinned ? updates.pinnedOrder : undefined
+    merged.sidebarOrder = updates.sidebarOrder
+  }
+  return merged
+}
+
+/** A full list can bind another native thread without advancing the execution revision. */
+export function mergeRuntimeTaskListMetadata(
+  current: RuntimeTaskSummary,
+  candidate: RuntimeTaskSummary
+): RuntimeTaskSummary {
+  const merged = mergeRuntimeTaskSnapshotMetadata(current, candidate)
+  if (merged === current || merged.activeSegmentId !== candidate.activeSegmentId) return merged
+  const switched = current.activeSegmentId !== merged.activeSegmentId
+  if (
+    !switched &&
+    !hasDetachedThread(candidate) &&
+    (!candidate.threadId || candidate.threadId === activeThreadIdOfSnapshot(current))
+  )
+    return merged
+
+  const threadId = candidate.threadId ?? null
+  const runtimeHandle: Record<string, unknown> = { ...merged.runtimeHandle, threadId }
+  delete runtimeHandle.thread_id
+  return {
+    ...merged,
+    threadId,
+    runtimeHandle,
+    pinned: candidate.pinned,
+    pinnedOrder: candidate.pinned ? candidate.pinnedOrder : undefined,
+    sidebarOrder: candidate.sidebarOrder,
+  }
 }
 
 const closedSessionIndexCache = new WeakMap<readonly unknown[], ReadonlySet<string> | null>()

@@ -9,13 +9,21 @@ function singleControl(metrics, id) {
   return matches[0]
 }
 
+// A retained tab or a narrow toolbar can place a rendered button outside the viewport.
+export async function revealHeaderControl(control, selector, timeoutMs) {
+  const options = { visible: true, timeoutMs }
+  if ((await control.command('getElementCount', selector, options)) === '0') {
+    await control.command('scrollIntoView', selector, options)
+  }
+}
+
 // Returning from an auxiliary tab must preserve the main workspace's view and any open dialog.
 export async function selectMainWorkspace(control, timeoutMs) {
   const options = { visible: true, timeoutMs }
   const main = '[data-testid="workspace-tab-select-main-workspace"]'
   const inactiveMain = `${main}[aria-selected="false"]`
   if (Number(await control.command('getElementCount', inactiveMain)) > 0) {
-    await control.command('scrollIntoView', inactiveMain, options)
+    await revealHeaderControl(control, inactiveMain, timeoutMs)
     await control.command('clickWhenEnabled', inactiveMain, options)
     await control.command('waitFor', `${main}[aria-selected="true"]`, options)
   }

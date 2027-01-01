@@ -1597,6 +1597,7 @@ async function main() {
         modelServerUrl: cloudEnvironment.modelServerUrl,
         authToken: cloudEnvironment.authToken,
         backendUrl: cloudEnvironment.backendUrl,
+        socketUrl: cloudEnvironment.socketUrl,
         executeDatabase: (sql, params) => cloudEnvironment.executeDatabase(sql, params),
         executeDatabaseTransaction: statements =>
           cloudEnvironment.executeDatabaseTransaction(statements),

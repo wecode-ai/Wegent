@@ -28,7 +28,7 @@ const context = (action, label = '') => ({
 const evaluate = (expression, github, inputs = {}) => runInNewContext(expression, {
   github, inputs, always: () => true, cancelled: () => false,
 })
-const group = (github, inputs) => desktop.concurrency.group.replace(/\$\{\{(.*?)\}\}/g,
+const group = (github, inputs, workflow = desktop) => workflow.concurrency.group.replace(/\$\{\{(.*?)\}\}/g,
   (_, expression) => String(evaluate(expression, github, inputs)))
 
 test('ci:all supersedes ordinary work for the same PR; unrelated labels cannot cancel it', () => {
@@ -144,10 +144,22 @@ test('a mixed PR keeps feature, catalog and permission checks across modules', t
   for (const name of pr) assert(all.has(name), name)
 })
 
-test('obsolete main warmups cancel and branch dispatches cannot populate shared caches', () => {
-  assert.equal(warmup.concurrency['cancel-in-progress'], true)
-  assert.equal(evaluate(warmup.jobs.changes.if, { ref: 'refs/heads/main' }), true)
-  assert.equal(evaluate(warmup.jobs.changes.if, { ref: 'refs/heads/topic', event_name: 'workflow_dispatch' }), false)
+test('main pushes share a queue and let the active warmup publish before the next starts', () => {
+  const push = { event_name: 'push', ref: 'refs/heads/main', run_id: 1, sha: 'a'.repeat(40) }
+  const next = { ...push, run_id: 2, sha: 'b'.repeat(40) }
+  assert.equal(group(push, {}, warmup), group(next, {}, warmup))
+  assert.notEqual(group(push, {}, warmup), group({ ...push, ref: 'refs/heads/topic' }, {}, warmup))
+  assert.equal(warmup.concurrency['cancel-in-progress'], false)
+})
+
+test('branch dispatches cannot populate shared caches', () => {
+  const guard = warmup.jobs.changes.if
+  const main = { ref: 'refs/heads/main', event_name: 'workflow_dispatch' }
+  const topic = { ...main, ref: 'refs/heads/topic' }
+  assert.equal(evaluate(guard, { ...main, event_name: 'push' }), true)
+  assert.equal(evaluate(guard, main, { prebuild: 'linux' }), true)
+  assert.equal(evaluate(guard, topic, { prebuild: 'linux' }), false)
+  assert.equal(evaluate(guard, topic), false)
 })
 
 test('replacement warmup includes inputs since the last successful push', t => {

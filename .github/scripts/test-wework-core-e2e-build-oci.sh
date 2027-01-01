@@ -102,6 +102,7 @@ mkdir -p \
   "$repo/wework/e2e" \
   "$repo/wework/src"
 cp "$script_dir/resolve-wework-core-e2e-build-ref.sh" "$repo/.github/scripts/"
+cp "$script_dir/wework-desktop-mobile-inputs.txt" "$repo/.github/scripts/"
 grep -Fq "git -c \"safe.directory=\$PWD\" ls-files" \
   "$repo/.github/scripts/resolve-wework-core-e2e-build-ref.sh"
 printf 'source\n' >"$repo/wework/src/app.ts"
@@ -130,7 +131,11 @@ resolve_reference() {
 
 reference_before="$(resolve_reference)"
 printf 'changed scenario\n' >"$repo/wework/e2e/scenario.mjs"
-(cd "$repo" && git add wework/e2e/scenario.mjs)
+mkdir -p "$repo/wework-mobile/src/"{testing,domain,services}
+printf 'not bundled\n' >"$repo/wework-mobile/src/services/mobileTranscriptTransfer.ts"
+printf 'test fixture\n' >"$repo/wework-mobile/src/testing/worktreeFixtures.ts"
+printf 'test case\n' >"$repo/wework-mobile/src/domain/chatReducer.test.ts"
+(cd "$repo" && git add wework/e2e/scenario.mjs wework-mobile)
 reference_after_e2e="$(resolve_reference)"
 test "$reference_before" = "$reference_after_e2e"
 
@@ -159,7 +164,16 @@ printf 'transport deduplication\n' >"$repo/.github/scripts/wework-core-e2e-trans
 test "$reference_before_transport" != "$(resolve_reference)"
 
 source_inputs=(
+  docs/en/wework/guide.md
+  docs/zh/wework/guide.md
+  wework-mobile/src/domain/chatReducer.ts
+  wework-mobile/src/services/projectWorkPreferences.ts
+  wework-mobile/src/domain/runtimeTranscriptHydration.ts
+  wework-mobile/src/domain/runtimeTranscriptHydration.js
+  wework-mobile/src/domain/messageActivity
+  wework/e2e/desktop/modules/mobile-local-payload-builders.mjs
   packages/process-explorer/src/contract.ts
+  packages/wework-worker/index.js
   patches/@xterm__xterm@6.0.0.patch
   shared/assets/codex-models/kimi.json
   shared/data/collaboration-templates.json
