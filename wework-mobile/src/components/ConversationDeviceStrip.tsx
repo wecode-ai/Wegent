@@ -267,7 +267,12 @@ export const ConversationDeviceStrip = memo(function ConversationDeviceStrip({
       <Positioner
         accessibilityViewIsModal
         entering={sheet ? FadeInDown.duration(180) : undefined}
-        style={[styles.popoverPositioner, sheet && styles.sheetPositioner, layout]}
+        style={[
+          styles.popoverPositioner,
+          sheet && styles.sheetPositioner,
+          sheet && { backgroundColor: tokens.canvasMist },
+          layout,
+        ]}
         testID="device-picker-sheet"
       >
         <LiquidGlassSurface
