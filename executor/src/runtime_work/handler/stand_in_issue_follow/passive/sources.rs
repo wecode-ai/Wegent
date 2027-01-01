@@ -3,6 +3,8 @@ use super::*;
 use crate::runtime_work::handler::runtime_owner::connection_owner_key;
 use std::collections::BTreeSet;
 
+const INDEPENDENT_UNAUTHORIZED_RETRY_MS: u64 = 5 * 60_000;
+
 fn remote_configuration_key(roles: &[&Value], following: &BTreeSet<String>) -> String {
     let scopes: Vec<_> = roles
         .iter()
@@ -174,15 +176,15 @@ impl RuntimeWorkRpcHandler {
             }
             cache.clone()
         };
-        if let Some(entry) = previous
-            .as_ref()
-            .filter(|entry| Instant::now() < entry.expires_at)
-        {
-            return Ok((
-                include_selected_projects(entry.sources.clone(), selected),
-                true,
-            ));
-        }
+        let previous = match previous {
+            Some(entry) if Instant::now() < entry.expires_at => {
+                return Ok((
+                    include_selected_projects(entry.sources, selected),
+                    entry.independent_retry_at.is_none(),
+                ));
+            }
+            expired => expired,
+        };
         if self.connected_runtime_user(&connection).await? != user {
             return Err(denied(
                 "The requested owner must match the connected account",
@@ -190,13 +192,17 @@ impl RuntimeWorkRpcHandler {
         }
         // Retain known candidate IDs if a refresh fails. Backend feed and
         // delivery authorization are still current, including on idle ticks.
+        let mut independent_retry_at = previous
+            .as_ref()
+            .and_then(|entry| entry.independent_retry_at)
+            .filter(|deadline| *deadline > Instant::now());
         let mut result = previous.map(|entry| entry.sources).unwrap_or_default();
-        let mut complete = true;
+        let mut refresh_failed = false;
         if projects {
             match Self::discover_cloud_project_sources(&connection).await {
                 Ok(rows) => result.projects = rows,
                 Err(error) => {
-                    complete = false;
+                    refresh_failed = true;
                     log_executor_event(
                         "Project comment scope discovery deferred",
                         &[("code", error.code)],
@@ -208,7 +214,7 @@ impl RuntimeWorkRpcHandler {
             match Self::discover_cloud_issue_sources(&connection, "participating").await {
                 Ok(rows) => result.participating = rows,
                 Err(error) => {
-                    complete = false;
+                    refresh_failed = true;
                     log_executor_event(
                         "Participating comment scope discovery deferred",
                         &[("code", error.code)],
@@ -225,7 +231,7 @@ impl RuntimeWorkRpcHandler {
                     result.active_assigned.extend(rows.into_iter().map(|row| (source_key(&row), json!({"reopenedAt":row["reopenedAt"],"isParticipant":row["isParticipant"]}))));
                 }
                 Err(error) => {
-                    complete = false;
+                    refresh_failed = true;
                     log_executor_event(
                         "Active Issue assignment discovery deferred",
                         &[("code", error.code)],
@@ -233,7 +239,7 @@ impl RuntimeWorkRpcHandler {
                 }
             }
         }
-        if independent_all || independent_following {
+        if (independent_all || independent_following) && independent_retry_at.is_none() {
             match Self::discover_independent_comment_sources(&connection, independent_all).await {
                 Ok(rows) => {
                     result.independent.clear();
@@ -258,7 +264,11 @@ impl RuntimeWorkRpcHandler {
                     }
                 }
                 Err(error) => {
-                    complete = false;
+                    if let Some(delay) = error.retry_after_ms {
+                        independent_retry_at = Some(Instant::now() + Duration::from_millis(delay));
+                    } else {
+                        refresh_failed = true;
+                    }
                     log_executor_event(
                         "Independent comment scope discovery deferred",
                         &[("code", error.code)],
@@ -296,7 +306,16 @@ impl RuntimeWorkRpcHandler {
                 "Issue comment scope changed during discovery",
             ));
         }
-        if complete {
+        // A session-only list can reject a credential that still authorizes other
+        // feeds. Keep its cooldown across unrelated refresh failures and never
+        // treat missing candidates as confirmed removals while it is deferred.
+        if !refresh_failed || independent_retry_at.is_some() {
+            let now = Instant::now();
+            let expires_at = if refresh_failed {
+                now
+            } else {
+                now + REMOTE_SCOPE_REFRESH_INTERVAL
+            };
             *self
                 .remote_comment_scope_cache
                 .lock()
@@ -304,11 +323,15 @@ impl RuntimeWorkRpcHandler {
                 user,
                 owner,
                 configuration,
-                expires_at: Instant::now() + REMOTE_SCOPE_REFRESH_INTERVAL,
+                expires_at: independent_retry_at.map_or(expires_at, |at| at.min(expires_at)),
+                independent_retry_at,
                 sources: result.clone(),
             });
         }
-        Ok((include_selected_projects(result, selected), complete))
+        Ok((
+            include_selected_projects(result, selected),
+            !refresh_failed && independent_retry_at.is_none(),
+        ))
     }
 
     pub(in crate::runtime_work::handler) fn invalidate_remote_comment_source(
@@ -410,13 +433,19 @@ impl RuntimeWorkRpcHandler {
             if let Some(cursor) = &cursor {
                 url.query_pairs_mut().append_pair("cursor", cursor);
             }
-            let value = Self::runtime_http_on(
-                connection,
-                reqwest::Method::GET,
-                &format!("{}?{}", url.path(), url.query().unwrap_or_default()),
-                None,
-            )
-            .await?;
+            let path = &url[url::Position::BeforePath..];
+            let response =
+                Self::runtime_request_on(connection, reqwest::Method::GET, path, None).await?;
+            let unauthorized = response.status() == reqwest::StatusCode::UNAUTHORIZED;
+            let value = Self::read_runtime_response(reqwest::Method::GET, path, response)
+                .await
+                .map_err(|error| {
+                    if unauthorized {
+                        error.with_retry_after_ms(INDEPENDENT_UNAUTHORIZED_RETRY_MS)
+                    } else {
+                        error
+                    }
+                })?;
             for row in value["items"]
                 .as_array()
                 .ok_or_else(|| invalid("Independent Issue discovery is incomplete"))?
