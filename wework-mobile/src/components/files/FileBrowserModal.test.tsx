@@ -824,6 +824,35 @@ describe('FileBrowserModal', () => {
       expect(cancelled.aborted).toBe(true)
       await act(() => interrupted.resolve(file('photo-3.png')))
       expect(onSelect).toHaveBeenCalledTimes(2)
+      await act(() => open())
+      await act(() => preview().props.onImageStep(1))
+      acquire.mockRejectedValueOnce(new Error('Offline'))
+      await menuAction('file-preview-refresh')
+      expect(element('file-preview-error')).toBeDefined()
+      await menuAction('file-preview-close')
+      expect(onSelect).toHaveBeenCalledTimes(2)
+      await act(() => open())
+      const refreshing = Promise.withResolvers<ReturnType<typeof file>>()
+      acquire.mockReturnValueOnce(refreshing.promise)
+      await menuAction('file-preview-refresh')
+      const refreshSignal = acquire.mock.lastCall![1]!.signal!
+      await act(() => {
+        renderer.update(
+          <FilePreviewProvider
+            api={props.api}
+            apiBaseUrl={props.apiBaseUrl}
+            target={{ ...target, taskId: 'other' }}
+          >
+            <Chat />
+          </FilePreviewProvider>
+        )
+      })
+      expect(refreshSignal.aborted).toBe(false)
+      expect(onSelect).toHaveBeenCalledTimes(2)
+      await menuAction('file-preview-close')
+      expect(refreshSignal.aborted).toBe(true)
+      await act(() => refreshing.resolve(file('photo-2.png')))
+      expect(onSelect).toHaveBeenCalledTimes(2)
     } finally {
       acquire.mockRestore()
     }

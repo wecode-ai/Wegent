@@ -47,6 +47,7 @@ import { FileBrowserModal, type FileLocation } from './FileBrowserModal'
 
 type OpenLocation = FileLocation & {
   gallery?: AttachmentGallery & {
+    messageId?: string
     owner: (image: Attachment) => MobileFileRequest
     backendSession: string | null
     requestImage: (image: Attachment) => MobileFileRequest
@@ -275,8 +276,11 @@ export function FilePreviewProvider({
     },
     [api, attachmentDeviceId, attachmentTaskId, canReadRemoteTaskAttachment, target]
   )
+  // LegendList retains its order rows while recycling cells. Pruned history must
+  // not keep the original device directories alive for the rest of the task.
+  const groups = useMemo(() => new WeakMap<object, typeof routeAttachment>(), [routeAttachment])
+  const activeGallery = useRef<OpenLocation['gallery']>(undefined)
   const attachments = useMemo(() => {
-    const groups = new Map<string, typeof routeAttachment>()
     // Pin an inventory version, not the bytes or a resolved path for every sibling.
     // A refreshed transcript can replace both the array and its attachment objects.
     function captureRoute() {
@@ -296,7 +300,10 @@ export function FilePreviewProvider({
         return request
       }
     }
-    function create(requestImage: typeof routeAttachment): AttachmentPreviewActions {
+    function create(
+      requestImage: typeof routeAttachment,
+      messageId?: string
+    ): AttachmentPreviewActions {
       // Cache probes fail closed. On explicit opens report the routing error.
       function previewRequest(image: Attachment) {
         try {
@@ -324,6 +331,7 @@ export function FilePreviewProvider({
               grouped
                 ? {
                     ...gallery,
+                    messageId,
                     owner: routeAttachment,
                     backendSession,
                     requestImage: read,
@@ -357,16 +365,31 @@ export function FilePreviewProvider({
     }
     return {
       ...create(routeAttachment),
-      forGallery(messageId: string, grouped: boolean) {
-        const existing = groups.get(messageId)
-        if (existing) return create(existing)
-        if (!grouped) return
-        const read = captureRoute()
-        groups.set(messageId, read)
-        return create(read)
+      forGallery(row: { id: string }, grouped: boolean, previous?: { id: string }) {
+        const active = activeGallery.current
+        const existing =
+          groups.get(row) ??
+          (previous?.id === row.id ? groups.get(previous) : undefined) ??
+          (active?.messageId === row.id && active.owner === routeAttachment
+            ? active.requestImage
+            : undefined)
+        if (!existing && !grouped) return
+        const read = existing ?? captureRoute()
+        groups.set(row, read)
+        return create(read, row.id)
       },
     }
-  }, [api, backendSession, loadImageRequest, openFile, routeAttachment, showError, store, target])
+  }, [
+    api,
+    backendSession,
+    groups,
+    loadImageRequest,
+    openFile,
+    routeAttachment,
+    showError,
+    store,
+    target,
+  ])
   const actions = useMemo<MobileFilePreviewActions>(
     () => ({
       target,
@@ -460,7 +483,6 @@ export function FilePreviewProvider({
       (location.kind === 'file' && isPhoneLocalFile(location.request)))
       ? location.gallery
       : undefined
-  const activeGallery = useRef(gallery)
   const loadedGallery = useRef<typeof gallery>(undefined)
   // Closing a pending or failed page must not restart its read in the chat.
   useLayoutEffect(
@@ -495,12 +517,15 @@ export function FilePreviewProvider({
   }
   const previewDevice = location?.kind === 'file' ? mobileFileDevice(location.request) : undefined
   const previewRevision = previewDevice && revokedAt.current.get(previewDevice)
+  const page = location?.gallery
+  const previewBackend =
+    location?.kind === 'file' && isPhoneLocalFile(location.request) ? undefined : backendSession
   const remember = useCallback(
     (request: MobileFileRequest, document: LoadedMobileFile) => {
-      if (backendSession !== currentBackend.current && !isPhoneLocalFile(request)) return
+      if (previewBackend !== currentBackend.current && !isPhoneLocalFile(request)) return
       const id = mobileFileDevice(request)
       if (id !== previewDevice || (id && revokedAt.current.get(id) !== previewRevision)) return
-      if (gallery && gallery === activeGallery.current) loadedGallery.current = gallery
+      if (page && page === activeGallery.current) loadedGallery.current = page
       const key = mobileFileKey(request)
       setRecent(previous =>
         [
@@ -515,7 +540,7 @@ export function FilePreviewProvider({
         ].slice(0, 30)
       )
     },
-    [backendSession, previewDevice, previewRevision, gallery]
+    [previewBackend, previewDevice, previewRevision, page]
   )
   const position = useCallback(
     (request: MobileFileRequest, value: number) => {
@@ -540,7 +565,14 @@ export function FilePreviewProvider({
               store={store}
               location={location}
               gallery={
-                gallery && { index: gallery.index, count: gallery.images.length, onStep: stepImage }
+                gallery && {
+                  index: gallery.index,
+                  count: gallery.images.length,
+                  onStep: stepImage,
+                  onUnavailable: () => {
+                    if (loadedGallery.current === gallery) loadedGallery.current = undefined
+                  },
+                }
               }
               recent={recent}
               onClose={close}

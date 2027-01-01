@@ -25,7 +25,7 @@ import { attachmentKey, useAttachmentThumbnail } from './files/useAttachmentThum
 import { useGallerySelection, useGalleryWindow } from './useGalleryViewport'
 
 interface StackProps {
-  messageId: string
+  row: { id: string }
   images: Attachment[]
   fromUser?: boolean
   onLongPress?: (event: GestureResponderEvent, filename: string) => void
@@ -39,18 +39,23 @@ export const MessageImageStack = memo(function MessageImageStack(props: StackPro
   const width = Math.min(136, Math.round((screen - 32) * 0.33))
   const height = Math.round((width * 4) / 3)
   // This direct child reports coordinates relative to its LegendList row.
-  const { start, end, setOffset } = useGalleryWindow(props.messageId, 1, height, 0)
+  const { row } = props
+  const { start, end, setOffset } = useGalleryWindow(row.id, 1, height, 0)
   const visible = start < end
   const pinGroup = visible && props.images.length > 1
+  const previous = useRef(row)
   const preview = useMemo(
-    () => files?.forGallery?.(props.messageId, pinGroup) ?? files,
-    [files, pinGroup, props.messageId]
+    () => files?.forGallery?.(row, pinGroup, previous.current) ?? files,
+    [files, pinGroup, row]
   )
+  useLayoutEffect(() => {
+    previous.current = row
+  }, [row])
   return (
     <View
       style={[styles.row, !props.fromUser && styles.assistant]}
       onLayout={event => setOffset(event.nativeEvent.layout.y)}
-      testID={`message-attachments-${props.messageId}`}
+      testID={`message-attachments-${row.id}`}
     >
       <Stack
         key={scope}
@@ -68,7 +73,7 @@ export const MessageImageStack = memo(function MessageImageStack(props: StackPro
 function Stack({
   scope,
   images,
-  messageId,
+  row: { id: messageId },
   fromUser,
   onLongPress,
   width,

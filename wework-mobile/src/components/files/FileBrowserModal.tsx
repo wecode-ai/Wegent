@@ -256,6 +256,7 @@ function FilePreviewContent({
   }, [store, request, revision, onLoaded])
 
   const refresh = () => {
+    gallery?.onUnavailable()
     store.invalidate(request)
     setRevision(value => value + 1)
   }
@@ -539,7 +540,10 @@ function FilePreviewContent({
             })
             return { uri: lease.document.uri, name: lease.document.name, release: lease.release }
           }}
-          onError={setRendererError}
+          onError={message => {
+            gallery?.onUnavailable()
+            setRendererError(message)
+          }}
         />
       ) : null}
       {!gallery && (

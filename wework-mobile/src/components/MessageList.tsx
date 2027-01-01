@@ -333,6 +333,7 @@ export function MessageList({
             <GalleryViewportContext.Provider value={gallery}>
               <Message
                 key={`${dataKey}:${inputOwner}:${item.id}`}
+                row={item}
                 message={messages[index]!}
                 onLongPress={openMessageMenu}
                 pendingInputKeys={pendingInputKeys}
@@ -382,12 +383,14 @@ function MessageSeparator() {
 
 const Message = memo(
   function Message({
+    row,
     message,
     onLongPress,
     pendingInputKeys,
     onRequestUserInputSubmit,
     onRequestUserInputSkip,
   }: {
+    row: ChatMessage
     message: ChatMessage
     onLongPress: (message: ChatMessage, event: GestureResponderEvent, filename?: string) => void
     pendingInputKeys: ReadonlySet<string>
@@ -434,7 +437,7 @@ const Message = memo(
           {images.length ? (
             <MessageImageStack
               fromUser
-              messageId={message.id}
+              row={row}
               images={images}
               onLongPress={onAttachmentLongPress}
             />
@@ -475,7 +478,7 @@ const Message = memo(
               : undefined
           }
         />
-        {images.length ? <MessageImageStack messageId={message.id} images={images} /> : null}
+        {images.length ? <MessageImageStack row={row} images={images} /> : null}
         {files.length ? (
           <MessageFiles messageId={message.id} files={files} mixed={!!images.length} />
         ) : null}
@@ -499,6 +502,7 @@ const Message = memo(
     )
   },
   (previous, next) =>
+    previous.row === next.row &&
     previous.message === next.message &&
     previous.onLongPress === next.onLongPress &&
     previous.onRequestUserInputSubmit === next.onRequestUserInputSubmit &&

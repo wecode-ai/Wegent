@@ -191,7 +191,8 @@ describe('FilePreviewProvider', () => {
       workspace_file: { device_id: 'device-' + name, workspace_path: '/repo', path: name + '.png' },
     }))
     const onSelect = vi.fn()
-    const group = actions.forGallery!('message', true)!
+    const row = { id: 'message' }
+    const group = actions.forGallery!(row, true)!
     await act(() => group.openAttachment(images[0], { images, index: 0, onSelect }))
     expect(api.resolveFileDeviceId).toHaveBeenCalledTimes(1)
     const first = modal().props.gallery
@@ -203,11 +204,10 @@ describe('FilePreviewProvider', () => {
       ...image,
       workspace_file: { ...image.workspace_file },
     }))
-    const refreshedGroup = actions.forGallery!('message', true)!
+    const updated = { ...row }
+    const refreshedGroup = actions.forGallery!(updated, true)!
     expect(refreshedGroup.isAttachmentPreviewable!(refreshed[1])).toBe(false)
-    expect(actions.forGallery!('message', false)!.isAttachmentPreviewable!(refreshed[1])).toBe(
-      false
-    )
+    expect(actions.forGallery!(updated, false)!.isAttachmentPreviewable!(refreshed[1])).toBe(false)
     await act(() => revoke(new Set(['device-b'])))
     expect(group.isAttachmentPreviewable!(images[1])).toBe(false)
     expect(group.isAttachmentPreviewable!(images[2])).toBe(true)
@@ -256,12 +256,23 @@ describe('FilePreviewProvider', () => {
       ...images[0],
       workspace_file: { ...images[0].workspace_file, device_id: target.deviceId },
     }
-    const group = actions.forGallery!('mixed', true)!
+    const row = { id: 'mixed' }
+    const group = actions.forGallery!(row, true)!
+    const replacement = { ...row }
+    expect(actions.forGallery!(replacement, false, row)!.isAttachmentPreviewable!(remote)).toBe(
+      true
+    )
     await act(() =>
       group.openAttachment(images[0], { images: [images[0], remote], index: 0, onSelect: vi.fn() })
     )
     const previous = modal().props.gallery
     await act(() => renderer.update(tree(local, 'account-c')))
+    const thumbnail = actions.forGallery!(replacement, true)!
+    expect(thumbnail.isAttachmentPreviewable!(images[0])).toBe(true)
+    expect(thumbnail.isAttachmentPreviewable!(remote)).toBe(false)
+    await expect(
+      thumbnail.acquireAttachmentImage!(remote, new AbortController().signal)
+    ).rejects.toThrow('账号已变化')
     await act(() => previous.onStep(1))
     await act(() => modal().props.gallery.onStep(1))
     expect(showErrorAlert).toHaveBeenCalledTimes(2)

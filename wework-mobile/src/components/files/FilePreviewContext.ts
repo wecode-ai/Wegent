@@ -16,6 +16,7 @@ export interface ImageNavigation {
   index: number
   count: number
   onStep: (delta: -1 | 1) => void
+  onUnavailable: () => void
 }
 
 export interface AttachmentPreviewActions {
@@ -29,7 +30,11 @@ export interface AttachmentPreviewActions {
 }
 
 export interface MobileFilePreviewActions extends AttachmentPreviewActions {
-  forGallery?: (messageId: string, grouped: boolean) => AttachmentPreviewActions | undefined
+  forGallery?: (
+    row: { id: string },
+    grouped: boolean,
+    previous?: { id: string }
+  ) => AttachmentPreviewActions | undefined
   target: MobileWorkspaceFileTarget | null
   attachmentScopeKey?: string
   isCurrentFileDevice: (deviceId: string) => boolean
