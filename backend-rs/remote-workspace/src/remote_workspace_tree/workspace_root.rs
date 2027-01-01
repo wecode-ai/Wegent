@@ -126,7 +126,7 @@ fn normalize_absolute_path(path: &str) -> String {
 }
 
 #[cfg(test)]
-pub(super) mod test_support {
+pub(crate) mod test_support {
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
