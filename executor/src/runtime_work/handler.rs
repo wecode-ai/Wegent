@@ -730,6 +730,7 @@ pub struct RuntimeWorkRpcHandler {
     verified_connection_owner: runtime_owner::ConnectionOwnerCache,
     connection_owner_initialization: Arc<AsyncMutex<()>>,
     project_programs: project_programs::Host,
+    project_binding_discovery: Arc<AsyncMutex<Option<project_router::BindingDiscovery>>>,
     connection_owner_verification: Arc<runtime_owner::OwnerVerification>,
     remote_comment_scope_cache:
         Arc<Mutex<Option<stand_in_issue_follow::passive::RemoteCommentScopeCache>>>,
@@ -1498,6 +1499,7 @@ impl RuntimeWorkRpcHandler {
             verified_connection_owner,
             connection_owner_initialization: Arc::new(AsyncMutex::new(())),
             project_programs: Default::default(),
+            project_binding_discovery: Arc::default(),
             connection_owner_verification: Arc::default(),
             remote_comment_scope_cache: Arc::new(Mutex::new(None)),
             portable_scope: Arc::new(Mutex::new(None)),
