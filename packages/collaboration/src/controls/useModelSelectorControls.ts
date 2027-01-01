@@ -24,7 +24,7 @@ function sourceLabel(model: UnifiedModel | null, t: CollaborationTranslate) {
     const label = model.config?.harnessProviderLabel
     return (
       (typeof label === 'string' && label.trim()) ||
-      t('workbench.model_source_native_harnesses', '执行器提供的模型')
+      t('workbench.model_source_native_harnesses', '原生模型')
     )
   }
   return t('workbench.model_source_custom', '自定义模型')

@@ -652,7 +652,7 @@
     "conversation_provider_arguments_help": "每行填写一个参数。参数将直接传给可执行文件。",
     "conversation_provider_save_failed": "配置未能生效。请检查可执行文件和参数，然后重试。",
     "permission_mode_unsupported": "当前执行工具无法保障此模式。",
-    "model_source_native_harnesses": "执行器提供的模型",
+    "model_source_native_harnesses": "原生模型",
     "permission_mode_choose_supported": "请选择当前执行工具支持的权限模式后再发送。",
     "conversation_provider_command_changed": "更改此命令后，已有会话可能无法继续，历史仍可查看。",
     "conversation_provider_probe_failed": "未能连接到工具。请检查命令，按工具要求登录后重新保存。",

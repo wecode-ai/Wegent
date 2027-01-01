@@ -102,7 +102,7 @@ export function ModelSelectorDesktopSources({
   renderPresets?: RenderOptions
 }) {
   const { account, cloud, executor, custom } = desktopSources(familyGroups)
-  const executorLabel = t('workbench.model_source_native_harnesses', '执行器提供的模型')
+  const executorLabel = t('workbench.model_source_native_harnesses', '原生模型')
   const sources: Array<
     typeof account & { id: string; icon: typeof Terminal; label: string; detail?: string }
   > = [

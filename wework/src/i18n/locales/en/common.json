@@ -652,7 +652,7 @@
     "conversation_provider_arguments_help": "Enter one argument per line. Arguments are passed directly to the executable.",
     "conversation_provider_save_failed": "Could not apply the configuration. Check the executable and arguments, then retry.",
     "permission_mode_unsupported": "This execution tool cannot enforce this mode.",
-    "model_source_native_harnesses": "Models provided by the executor",
+    "model_source_native_harnesses": "Native models",
     "permission_mode_choose_supported": "Choose a permission mode supported by this execution tool before sending.",
     "conversation_provider_command_changed": "Changing this command may prevent existing conversations from resuming. Their history stays available.",
     "conversation_provider_probe_failed": "Could not connect to the tool. Check the command and sign in to the tool, then save again.",
