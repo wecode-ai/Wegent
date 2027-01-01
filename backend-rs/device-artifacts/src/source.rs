@@ -81,7 +81,7 @@ pub(super) async fn cloud_declaration(
             manager,
             source,
             &query(),
-            remaining_budget(started.elapsed())?.min(Duration::from_secs(15)),
+            remaining_budget(started.elapsed())?,
         )
         .await?;
         validate_declared_root(&authoritative, root)
