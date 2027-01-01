@@ -371,8 +371,20 @@ impl FakeRedis {
     }
 
     async fn redis_service(&self) -> RedisService {
-        RedisService::single(self.address.to_string())
+        // brz-net starts its process-wide DNS resolver on the first client's
+        // runtime. Keep that runtime alive across concurrent fixture setup.
+        static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+        let runtime = RUNTIME.get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .unwrap()
+        });
+        runtime
+            .spawn(RedisService::single(self.address.to_string()))
             .await
+            .unwrap()
             .unwrap()
     }
 
