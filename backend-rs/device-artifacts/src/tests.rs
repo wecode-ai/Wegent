@@ -4,6 +4,7 @@
 use super::*;
 use base64::Engine as _;
 use serde_json::json;
+use std::time::Duration;
 
 fn config() -> wegent_backend_config::AuthConfig {
     wegent_backend_config::AuthConfig {
@@ -709,9 +710,15 @@ async fn workspace_root_and_executor_file_proxy_via_executor_manager() {
     )
     .await;
     let manager_url = format!("http://{addr}");
-    let root = source::workspace_root_via_manager(&state, &manager_url, &source, &query)
-        .await
-        .unwrap();
+    let root = source::workspace_root_via_manager(
+        &state,
+        &manager_url,
+        &source,
+        &query,
+        Duration::from_secs(15),
+    )
+    .await
+    .unwrap();
     assert_eq!(root, "/workspace/42");
     let request_line = rx.await.unwrap();
     assert!(
@@ -733,9 +740,15 @@ async fn workspace_root_and_executor_file_proxy_via_executor_manager() {
     ] {
         let (addr, _rx) = spawn_mock_manager(upstream, "", "").await;
         let manager_url = format!("http://{addr}");
-        let err = source::workspace_root_via_manager(&state, &manager_url, &source, &query)
-            .await
-            .unwrap_err();
+        let err = source::workspace_root_via_manager(
+            &state,
+            &manager_url,
+            &source,
+            &query,
+            Duration::from_secs(15),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(err.status(), expected, "workspace_root upstream {upstream}");
     }
 
@@ -776,5 +789,23 @@ async fn workspace_root_and_executor_file_proxy_via_executor_manager() {
         .await
         .unwrap_err();
         assert_eq!(err.status(), expected, "executor_file upstream {upstream}");
+    }
+}
+
+#[test]
+fn declaration_shares_one_budget_across_manager_requests() {
+    for (elapsed, remaining) in [(0, 23000), (7311, 15689), (15000, 8000), (22242, 758)] {
+        assert_eq!(
+            source::remaining_budget(Duration::from_millis(elapsed)).unwrap(),
+            Duration::from_millis(remaining)
+        );
+    }
+    for elapsed in [23000, 23001] {
+        assert_eq!(
+            source::remaining_budget(Duration::from_millis(elapsed))
+                .unwrap_err()
+                .status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
     }
 }
