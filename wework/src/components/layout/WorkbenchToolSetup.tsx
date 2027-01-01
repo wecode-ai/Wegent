@@ -28,6 +28,7 @@ import {
 type SetupPage = 'directory' | ManagedProviderPreset | 'custom'
 
 interface SetupProps {
+  initialPreset?: ManagedProviderPreset
   menu: WorkbenchHarnessSelectorProps & { closeParent(): void }
   onBack(): void
   onChoose(tool: ConversationExecutionTool): void
@@ -66,9 +67,9 @@ async function connectTool(deviceId: string | null | undefined, input: ManagedPr
   return { id: getRuntimeProvider(tool.runtime).modelPolicy.resolveToolIdForInstance(tool) }
 }
 
-export function WorkbenchToolSetup({ menu, onChoose, onBack }: SetupProps) {
+export function WorkbenchToolSetup({ menu, initialPreset, onChoose, onBack }: SetupProps) {
   const { t } = useTranslation('common')
-  const [page, setPage] = useState<SetupPage>('directory')
+  const [page, setPage] = useState<SetupPage>(initialPreset ?? 'directory')
   const [saving, setSaving] = useState(false)
   const [failure, setFailure] = useState<string>()
   const [connected, setConnected] = useState<string>()
@@ -86,7 +87,7 @@ export function WorkbenchToolSetup({ menu, onChoose, onBack }: SetupProps) {
     navigateTo(path)
   }
   const back = () => {
-    if (page === 'directory' || connected) return onBack()
+    if (page === 'directory' || initialPreset || connected) return onBack()
     setFailure(undefined)
     setPage('directory')
   }

@@ -1,4 +1,5 @@
 import { useMemo } from 'react'
+import { MODEL_WINDOW_THRESHOLD, useModelGroupPreview } from './modelSourceCatalog'
 import type { UnifiedModel } from '@wegent/chat-core/models'
 import { groupModelsByFamily, modelSelectionKey } from './model-ui'
 import { getModelPowerPresets, modelCatalogIndex } from './model-selector-utils'
@@ -38,17 +39,28 @@ export function useModelSelectorCatalog(
 ) {
   const isField = Boolean(field)
   const grouped = field?.grouped !== false
-  const visibleModels = isField && !open ? empty : models
+  const deferred = open && grouped && field?.resolveValue && models.length > MODEL_WINDOW_THRESHOLD
+  const preview = useModelGroupPreview(deferred ? models : undefined, true)
+  const visibleModels = (isField && !open) || (deferred && !preview.data) ? empty : models
+  const getValue = field?.getValue
+  const resolveValue = field?.resolveValue
   return useMemo(() => {
     if (isField)
       return {
-        ...fieldCatalog(visibleModels, grouped),
+        ...(deferred && preview.data && getValue && resolveValue
+          ? {
+              familyGroups: preview.data,
+              choiceKey: getValue,
+              resolveChoice: resolveValue,
+            }
+          : fieldCatalog(visibleModels, grouped)),
+        preparation: deferred && preview.status !== 'ready' ? preview.status : undefined,
         desktopModels: visibleModels,
         defaultModel: null,
         powerPresets: [],
       }
-    return pickerCatalog(visibleModels)
-  }, [isField, visibleModels, grouped])
+    return { ...pickerCatalog(visibleModels), preparation: undefined }
+  }, [isField, visibleModels, grouped, deferred, preview, getValue, resolveValue])
 }
 
 // Both entry points receive immutable catalog snapshots. Keep query, translation
@@ -58,7 +70,10 @@ const pickers = new WeakMap<UnifiedModel[], ReturnType<typeof buildPicker>>()
 
 function buildOrder(models: UnifiedModel[]) {
   const familyGroups = groupModelsByFamily(models)
-  return { familyGroups, desktopModels: familyGroups.flatMap(group => group.models) }
+  return {
+    familyGroups,
+    desktopModels: familyGroups.flatMap(group => group.models),
+  }
 }
 
 export function modelPickerOrder(models: UnifiedModel[]) {

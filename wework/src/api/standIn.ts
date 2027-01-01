@@ -891,6 +891,7 @@ export interface StandInExecutorApi {
       label: string
       runtime: RunnerModel['runtime']
       available: boolean
+      installed?: boolean
       managed_model_available?: boolean
       use_for_new_chats?: boolean
     }[]

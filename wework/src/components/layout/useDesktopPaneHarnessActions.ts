@@ -24,6 +24,8 @@ import {
 } from '@/lib/local-harness'
 import {
   listLocalHarnessModelOptions,
+  localHarnessModelOption,
+  localHarnessModelOptionKey,
   type LocalHarnessModelOption,
 } from '@/features/local-harness/localHarnessModels'
 import { useWorkbenchPaneSession } from './useWorkbenchPaneSession'
@@ -36,6 +38,8 @@ import type { DesktopPaneWorkspaceSession } from './desktopPaneWorkspaceSession'
 import type { WorkbenchPaneContextValue } from '@/features/workbench/workbenchContextTypes'
 import type { Dispatch, SetStateAction } from 'react'
 import type { RuntimePaneSendOptions } from './workbenchPaneSessionTypes'
+
+const EMPTY_HARNESS_OPTIONS: LocalHarnessModelOption[] = []
 
 interface Input {
   captureScope: DesktopPaneWorkspaceSession['captureScope']
@@ -105,11 +109,10 @@ export function useDesktopPaneHarnessActions({
     [localHarnessModelKeys]
   )
   const harnessId = selectedHarnessPreference?.id
-  const catalog = currentRuntimeTask && harnessId ? harnessModelCatalog(projectChat.models) : null
-  const harnessModelOptions = useMemo(() => {
-    if (!harnessId) return []
-    return catalog?.options ?? getHarnessModelOptions(harnessId)
-  }, [catalog, getHarnessModelOptions, harnessId])
+  const catalog = harnessId
+    ? harnessModelCatalog(currentRuntimeTask ? projectChat.models : paneModelChat.models)
+    : null
+  const harnessModelOptions = catalog?.options ?? EMPTY_HARNESS_OPTIONS
   const selectedHarnessModel = useMemo(() => {
     if (!selectedHarnessPreference) return null
     const key =
@@ -117,10 +120,24 @@ export function useDesktopPaneHarnessActions({
         ? handoffModelKey
         : configuredModelKey(selectedHarnessPreference)
     if (!key) return null
-    return catalog
-      ? (catalog.byKey.get(key) ?? null)
-      : (harnessModelOptions.find(option => option.key === key) ?? null)
-  }, [catalog, configuredModelKey, handoffModelKey, harnessModelOptions, selectedHarnessPreference])
+    const model = catalog?.byKey.get(key)
+    if (!model || !catalog) return null
+    if (
+      !currentRuntimeTask &&
+      paneModelChat.selectedModel &&
+      localHarnessModelOptionKey(paneModelChat.selectedModel) === key
+    )
+      return localHarnessModelOption(model, { key, options: paneModelChat.selectedModelOptions })
+    return catalog.byModel.get(model)!.item
+  }, [
+    catalog,
+    configuredModelKey,
+    handoffModelKey,
+    selectedHarnessPreference,
+    currentRuntimeTask,
+    paneModelChat.selectedModel,
+    paneModelChat.selectedModelOptions,
+  ])
   const selectedHarnessInstalled = Boolean(
     selectedHarnessPreference &&
     localHarnesses.some(harness => harness.id === selectedHarnessPreference.id && harness.installed)

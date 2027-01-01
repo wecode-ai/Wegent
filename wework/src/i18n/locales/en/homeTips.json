@@ -360,7 +360,7 @@
     {
       "id": "reason",
       "module": "composer",
-      "text": "For complex tasks, choose a specific model that supports reasoning controls. Move its slider higher to give it more time to think."
+      "text": "In the model picker, choose a tool, then select a model by source. If the model supports reasoning controls, drag the slider right to give it more time to think."
     },
     {
       "id": "allRead",

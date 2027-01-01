@@ -168,7 +168,6 @@ function DesktopWorkbenchConversationSurface({
     selectedToolId,
     conversationTools,
     chooseConversationTool,
-    chooseToolModel,
     canSwitchTools,
     pendingHandoffTarget,
     restoreOriginalTool,
@@ -411,7 +410,6 @@ function DesktopWorkbenchConversationSurface({
             catalogError: conversationToolCatalogError,
             onRetryCatalog: retryConversationToolCatalog,
             onConversationToolChange: chooseConversationTool,
-            onChooseToolModel: chooseToolModel,
             onOpenChange: setToolMenuOpen,
           }
         : undefined,
@@ -434,7 +432,6 @@ function DesktopWorkbenchConversationSurface({
       conversationToolCatalogError,
       retryConversationToolCatalog,
       chooseConversationTool,
-      chooseToolModel,
       setToolMenuOpen,
     ]
   )

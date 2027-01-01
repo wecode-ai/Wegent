@@ -5,8 +5,6 @@ import { openExternalUrl } from '@/lib/external-links'
 import { navigateTo } from '@/lib/navigation'
 import type { ActionMenuItem } from '@/components/common/ActionMenu'
 import { useTranslation } from '@/hooks/useTranslation'
-import type { UnifiedModel } from '@/types/api'
-import type { ModelSelectorProps } from '@wegent/collaboration/controls/model-selector-types'
 import {
   getDefaultRuntimeProvider,
   getRuntimeProvider,
@@ -37,11 +35,6 @@ export interface WorkbenchHarnessSelectorProps {
   catalogError?: boolean
   onRetryCatalog?: () => void
   onConversationToolChange(tool: ConversationExecutionTool): void
-  onChooseToolModel?(
-    tool: ConversationExecutionTool,
-    model: UnifiedModel,
-    requestBoundSelection?: ModelSelectorProps['onSelectModelAndOptions']
-  ): void | false
   onOpenChange?(open: boolean): void
 }
 
@@ -54,13 +47,16 @@ export function useToolTriggerRef(onOpenChange?: (open: boolean) => void) {
   )
 }
 
+export type PickerTool = ConversationExecutionTool & { setupTarget?: 'models' | 'harnesses' }
+
 const fallbackTools = new WeakMap<
   ConversationExecutionTool[],
   {
     runtimes?: ReadonlySet<RuntimeProviderId>
     bound?: ConversationExecutionTool
     setup?: ConversationExecutionTool
-    tools: ConversationExecutionTool[]
+    showSetup: boolean
+    tools: PickerTool[]
   }
 >()
 
@@ -81,10 +77,11 @@ export function toolForModelSetup(menu: WorkbenchHarnessSelectorProps) {
 
 export function useAvailableTools(
   { conversationTools, nativeFallbackRuntimes, boundAgentTab }: WorkbenchHarnessSelectorProps,
-  setup?: ConversationExecutionTool
+  setup?: ConversationExecutionTool,
+  showSetup = false
 ) {
   return useMemo(() => {
-    if (!nativeFallbackRuntimes && !boundAgentTab && !setup) {
+    if (!nativeFallbackRuntimes && !boundAgentTab && !setup && !showSetup) {
       let choices = modelTools.get(conversationTools)
       if (!choices) {
         choices = conversationTools.filter(tool => tool.preferredModel)
@@ -97,22 +94,26 @@ export function useAvailableTools(
       cached &&
       cached.runtimes === nativeFallbackRuntimes &&
       cached.bound === boundAgentTab &&
-      cached.setup === setup
+      cached.setup === setup &&
+      cached.showSetup === showSetup
     )
       return cached.tools
-    const tools = conversationTools.filter(
-      tool =>
-        tool === setup || tool.preferredModel || Boolean(nativeFallbackRuntimes?.has(tool.runtime))
-    )
+    const tools: PickerTool[] = []
+    for (const tool of conversationTools) {
+      if (tool.preferredModel || nativeFallbackRuntimes?.has(tool.runtime)) tools.push(tool)
+      else if (tool === setup) tools.push({ ...tool, setupTarget: 'models' })
+      else if (showSetup && tool.installed) tools.push({ ...tool, setupTarget: 'harnesses' })
+    }
     if (boundAgentTab) tools.push(boundAgentTab)
     fallbackTools.set(conversationTools, {
       runtimes: nativeFallbackRuntimes,
       bound: boundAgentTab,
       setup,
+      showSetup,
       tools,
     })
     return tools
-  }, [conversationTools, nativeFallbackRuntimes, boundAgentTab, setup])
+  }, [conversationTools, nativeFallbackRuntimes, boundAgentTab, setup, showSetup])
 }
 
 export function isDisconnectedTool({ setup, selectedToolId }: WorkbenchHarnessSelectorProps) {
@@ -125,7 +126,7 @@ export function isDisconnectedTool({ setup, selectedToolId }: WorkbenchHarnessSe
 }
 
 export function useToolSetupItems(
-  { setup, onError }: WorkbenchHarnessSelectorProps,
+  { setup, toolIndex, onError }: WorkbenchHarnessSelectorProps,
   connectPreset?: (preset: ManagedProviderPreset) => void,
   close?: () => void
 ) {
@@ -143,6 +144,9 @@ export function useToolSetupItems(
       testId: 'workbench-harness-setup-' + id,
       onSelect,
     })
+  const primary = toolIndex?.get(getDefaultRuntimeProvider().id)
+  if (setup && primary?.installed === false)
+    addSetup(primary.id, t('workbench.harness_setup_preset', { name: primary.label }))
   if (setup?.antigravity)
     addSetup(
       'antigravity',

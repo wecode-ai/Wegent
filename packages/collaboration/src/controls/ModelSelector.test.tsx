@@ -45,6 +45,30 @@ function officialModel(modelId: string, isDefault = false): CodexOfficialModel {
 }
 
 describe('model controls without a desktop host', () => {
+  it('keeps setup actions hidden while the mobile model list is being prepared', () => {
+    const models = Array.from({ length: 65 }, (_, i) => ({
+      ...cloudDeepseekModel,
+      name: String(i),
+    }))
+    view.renderSync(
+      <ModelSelector
+        translate={translate}
+        isMobile
+        models={models}
+        selectedModel={null}
+        selectedModelOptions={{}}
+        field={{ value: '', getValue: model => model.name, resolveValue: key => models[Number(key)] }}
+        disabled={false}
+        onOpenModelSettings={vi.fn()}
+        onSelectModel={vi.fn()}
+      />
+    )
+    act(() => element('model-selector-button').click())
+    expect(element('model-selector-menu').querySelector('[role="status"]')).toBeTruthy()
+    expect(queryByTestId('model-selector-empty-state')).toBeNull()
+    act(() => element('model-selector-close-button').click())
+  })
+
   it.each([false, true])('dismisses an open picker when disabled (mobile: %s)', isMobile => {
     const onSelectModel = vi.fn()
     const onOpenChange = vi.fn()

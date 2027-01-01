@@ -15,6 +15,7 @@ import {
   conversationExecutionToolLabel,
   conversationExecutionTools,
   conversationPickerIds,
+  installationField,
   modelForNewChatToolSwitch,
   type ConversationExecutionTool,
   type ConversationToolInstance,
@@ -41,7 +42,8 @@ function indexInventory(instances: ConversationToolInstance[]) {
   let appIndex = -1
   instances.forEach((instance, index) => {
     if (instance.id === 'antigravity_app') appIndex = index
-    if (instance.runtime !== 'acp' || instance.managed_model_available !== undefined) {
+    const field = installationField(instance)
+    if (field === 'available' || instance[field] !== undefined) {
       installations.set(instance.id, index)
     }
   })
@@ -150,7 +152,7 @@ function createToolCatalog(deviceId: string | null | undefined, read: ReadCatalo
       let modelsChanged = false
       for (const [id, index] of data.installations) {
         const instance = data.instances[index]
-        const key = instance.runtime === 'acp' ? 'managed_model_available' : 'available'
+        const key = installationField(instance)
         const installed = installations?.[id]
         if (typeof installed !== 'boolean' || installed === instance[key]) continue
         updated ??= data.instances.slice()

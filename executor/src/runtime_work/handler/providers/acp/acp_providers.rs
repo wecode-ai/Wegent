@@ -17,7 +17,7 @@ use super::*;
 pub(in crate::runtime_work::handler) mod app_key;
 #[path = "acp_providers/catalog.rs"]
 mod catalog;
-pub(super) use catalog::{add_managed_installation, read_catalog};
+pub(super) use catalog::{add_managed_installation, picker_inventory, read_catalog};
 use catalog::{unconfigured_provider, Installations};
 #[path = "acp_providers/inventory.rs"]
 mod inventory;
