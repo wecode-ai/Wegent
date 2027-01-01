@@ -338,7 +338,9 @@ jobs:
     needs: changes
     if: needs.changes.outputs.wework_target == 'true'
     runs-on: macos-15
-    timeout-minutes: 25
+    # Match the shared E2E build budget: up to 34 minutes cold plus packaging and uploads.
+    # Release and snapshot jobs already compile their own x64 targets.
+    timeout-minutes: 40
     permissions:
       contents: read
       packages: write
@@ -354,19 +356,6 @@ jobs:
         with:
           save-cache: "true"
           publish: "true"
-
-      - name: Set up macOS x64 compiler cache
-        uses: ./.github/actions/setup-rust-cache
-        with:
-          manifest-path: executor/Cargo.toml
-          targets: x86_64-apple-darwin
-          save-cache: "true"
-
-      - name: Warm macOS x64 release executor compiler cache
-        working-directory: executor
-        env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/executor/target
-        run: cargo build --release --locked --target x86_64-apple-darwin --bin wegent-executor
 
   prepare-wework-desktop-image:
     name: Prepare Wework Desktop E2E Image
