@@ -3258,6 +3258,17 @@ fn archived_delete_falls_back_inline_when_enqueue_fails() {
 
         assert_eq!(response["deleted"], true);
         assert_eq!(response["cleanup"]["background"], false);
+        let repeated = handler
+            .delete_archived_task(json!({
+                "taskId": "task-1", "workspacePath": response["workspacePath"]
+            }))
+            .await
+            .unwrap();
+        assert_eq!(repeated["accepted"], false);
+        assert_eq!(
+            repeated["error"],
+            "The archived conversation changed or was deleted"
+        );
         assert!(handler.local_task_link("task-1").is_none());
     });
 }

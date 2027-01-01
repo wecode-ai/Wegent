@@ -177,39 +177,24 @@
   flex: 1 1 auto;
   min-height: 0;
   padding: 4px 8px;
+  scroll-padding-top: 40px;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
 
-[data-model-picker-panel='simple'] > .inlineChoices {
-  flex-basis: 64px;
-  flex-shrink: 0;
-  padding: 0 4px;
-  margin-bottom: 8px;
-  border-bottom: 1px solid rgb(var(--color-border) / 0.55);
+.windowedRow > :is(button, [role='radio'], [role='option']) {
+  height: 100%;
+  padding-block: 4px;
 }
 
 .inlineChoices [role='radio'] {
   padding-block: 4px;
 }
 
-.inlineChoices:has(> [data-model-directory]) {
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.inlineChoices [data-model-directory] :is([role='radio'], button) {
-  scroll-margin-top: 36px;
-}
-
-[data-model-picker-panel='simple'] > .inlineChoices:has(> [data-model-directory]) {
-  flex: 1 1 128px;
-  min-height: 92px;
-}
-
 .inlineChoices .groupLabel {
-  padding-top: 4px;
+  position: sticky;
+  top: 0;
+  z-index: 1;
 }
 
 .sectionLabel,
@@ -223,7 +208,19 @@
 }
 
 .groupLabel {
-  padding-top: 12px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-block: 4px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgb(var(--color-muted));
+  color: rgb(var(--color-text-primary));
+  font-weight: 600;
+}
+
+.sourceGroup + .sourceGroup {
+  margin-top: 12px;
 }
 
 .subgroupLabel {

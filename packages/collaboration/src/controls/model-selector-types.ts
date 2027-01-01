@@ -9,6 +9,7 @@ export interface ModelSelectorProps {
     grouped?: boolean
     isCloud?(model: UnifiedModel): boolean
     getValue(model: UnifiedModel): string
+    resolveValue?(key: string): UnifiedModel | undefined
     getLabel?(model: UnifiedModel): string
     placeholder?: string
     defaultOption?: { label: string; value: string; testId?: string }

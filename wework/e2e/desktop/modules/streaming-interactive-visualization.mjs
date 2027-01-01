@@ -83,7 +83,6 @@ async function detachVisualizationTab(control, uiTimeoutMs) {
   await addTaskTopTab(main)
   const tab = `[data-testid="workspace-tab-strip"] [data-tab-id="${tabId}"]`
   const detached = await detachTopTab(control, tabId)
-  await detached.command('waitFor', FRAME, { timeoutMs: uiTimeoutMs })
   await waitForVisualizationBlob(detached, FRAME, uiTimeoutMs)
   await main.command('waitFor', COMPOSER_SELECTOR, { visible: true, timeoutMs: uiTimeoutMs })
   return { main, detached, tab }
@@ -444,7 +443,6 @@ export function createInteractiveVisualizationChecks({
       )
       await control.command('press', COMPOSER_SELECTOR, { key: 'Enter' })
       try {
-        await control.command('waitFor', FRAME, { timeoutMs: uiTimeoutMs })
         await waitForVisualizationBlob(control, FRAME, uiTimeoutMs)
         await verifyWindowMessageBudget(control)
       } finally {
@@ -499,7 +497,6 @@ export function createInteractiveVisualizationChecks({
       const readyCount = control.readyCount
       await main.command('reloadMainWindow', 'body')
       await control.awaitReadyAfter(readyCount)
-      await control.command('waitFor', FRAME, { timeoutMs: uiTimeoutMs })
       await waitForVisualizationBlob(control, FRAME, uiTimeoutMs)
       await waitForInterest(control, '105.48')
       assert.equal(await frameAction(control, 'text', '#isolation'), 'isolated')

@@ -1,5 +1,8 @@
 import { describe, expect, test, vi } from 'vitest'
-import { createRuntimeWorkRefreshQueue } from './workbenchDataRefreshHelpers'
+import {
+  createRuntimeWorkRefreshQueue,
+  createRuntimeWorkReader,
+} from './workbenchDataRefreshHelpers'
 
 function deferred() {
   let resolve!: () => void
@@ -10,6 +13,32 @@ function deferred() {
 }
 
 describe('runtime work refresh queue', () => {
+  test('shares only reads that start after acceptance, including after a failed read', async () => {
+    const first = deferred()
+    const second = deferred()
+    const read = vi
+      .fn()
+      .mockImplementationOnce(async () => {
+        await first.promise
+        throw new Error('offline')
+      })
+      .mockImplementationOnce(async (generation: number) => {
+        await second.promise
+        return generation
+      })
+    const confirm = createRuntimeWorkReader(read)
+    const pending = confirm(1)
+    await Promise.resolve()
+    const latest = confirm(2)
+    for (let i = 3; i <= 22; i++) expect(confirm(i)).toBe(latest)
+    expect(read).toHaveBeenCalledOnce()
+    first.resolve()
+    await expect(pending).rejects.toThrow('offline')
+    second.resolve()
+    await expect(latest).resolves.toBe(22)
+    expect(read).toHaveBeenCalledTimes(2)
+  })
+
   test('keeps one read in flight and one trailing invalidation without losing later changes', async () => {
     const first = deferred()
     const second = deferred()

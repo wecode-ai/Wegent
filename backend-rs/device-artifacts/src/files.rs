@@ -91,11 +91,11 @@ pub(super) async fn subscription_snapshot(
     source: &Source,
     query: ArtifactQuery,
     request: &DeclareRequest,
+    timeout: Duration,
 ) -> Result<Vec<u8>, FastApiError> {
     if request.file_size > MAX_FILE_BYTES as u64 {
         return Err(too_large());
     }
-    // Keep snapshot retrieval within the declaration caller's 30-second timeout.
     let bytes = executor_file(
         state,
         manager,
@@ -103,7 +103,7 @@ pub(super) async fn subscription_snapshot(
         query,
         &request.workspace_root,
         &request.relative_path,
-        Duration::from_secs(8),
+        timeout,
     )
     .await?;
     verify_snapshot(request, &bytes)?;

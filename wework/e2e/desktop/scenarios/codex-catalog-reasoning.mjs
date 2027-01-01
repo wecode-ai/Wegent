@@ -1,3 +1,4 @@
+import { openTaskReasoning } from '../modules/shared.mjs'
 import assert from 'node:assert/strict'
 
 const EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
@@ -20,7 +21,7 @@ export async function configureCatalogReasoning(control) {
 }
 
 export async function verifyCatalogReasoning(control) {
-  await control.command('click', '[data-testid="model-selector-button"]')
+  await openTaskReasoning(control)
   await control.command('waitFor', '[data-testid="model-selection-mode"]', { text: '固定模型' })
   const snapshot = JSON.parse(
     await control.command('snapshot', '[data-testid="model-control-reasoning-slider"]')
@@ -36,7 +37,7 @@ export async function verifyCatalogReasoning(control) {
 }
 
 export async function selectCatalogEffort(control, effort) {
-  await control.command('click', '[data-testid="model-selector-button"]')
+  await openTaskReasoning(control)
   await control.command('click', `[data-testid="model-control-reasoning-${effort}"]`)
   const label = effort === 'ultra' ? 'Ultra' : '最大'
   await control.command('waitFor', '[data-testid="model-control-reasoning-slider"]', {

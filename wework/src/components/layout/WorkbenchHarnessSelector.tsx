@@ -1,19 +1,17 @@
-import { memo, useCallback, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useRef, useState, type ReactNode } from 'react'
 import { composerContextAction, controlOption } from '@wegent/collaboration/controls/recipes'
 import { Tooltip } from '@wegent/collaboration/controls/Tooltip'
 import { useElementWidth, useFocusRequest } from '@wegent/collaboration/dom-events'
 import { useIsDesktop } from '@/hooks/useIsDesktop'
 import { ParallelTaskOptions, WorkbenchParallelList } from './WorkbenchParallelTasks'
 import type { ParallelTasks } from './useWorkbenchParallelModels'
-import { ModelOptionWindow } from './ModelOptionWindow'
 import { WorkbenchToolList } from './WorkbenchToolList'
-import { ModelDirectoryProvider, WorkbenchModelDirectory } from './WorkbenchModelDirectory'
 import { taskTarget } from './parallelTaskTargets'
-import type { ModelSelectorProps } from '@wegent/collaboration/controls/model-selector-types'
 import { WorkbenchToolSetup } from './WorkbenchToolSetup'
+import type { ManagedProviderPreset } from '@/providers'
 import type { ConversationExecutionTool } from '@/features/workbench/runtimeModelSelection'
 import { Button } from '@wegent/collaboration/markdown/Button'
-import { ArrowLeft, Bot, Check, ChevronDown, Plus, RefreshCw } from 'lucide-react'
+import { ArrowLeft, Bot, ChevronDown, Plus, RefreshCw } from 'lucide-react'
 import type { HarnessModelSelection } from './WorkbenchHarnessModelSelector'
 import { ActionMenu } from '@/components/common/ActionMenu'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -24,6 +22,7 @@ import {
   toolForModelSetup,
   isDisconnectedTool,
   useToolTriggerRef,
+  type PickerTool,
   type WorkbenchHarnessSelectorProps,
 } from './useToolMenuItems'
 export type { WorkbenchHarnessSelectorProps } from './useToolMenuItems'
@@ -37,58 +36,13 @@ export interface WorkbenchModelPicker {
   parallelTasks?: ParallelTasks
 }
 
-export const HandoffModelOptions = memo(function HandoffModelOptions({
-  harnessId,
-  models,
-  selectedModel,
-  onModelChange,
-  selectionUnavailable,
-  close,
-}: HandoffSelection & { close: () => void }) {
-  const { t } = useTranslation('common')
-  return (
-    <ModelOptionWindow
-      count={models.length + 1}
-      renderRow={(row, height) => {
-        const model = row === 0 ? null : models[row - 1]
-        const checked = model
-          ? model.key === selectedModel?.key
-          : !selectedModel && !selectionUnavailable
-        const testId = `workbench-harness-model-option-${harnessId}-${model ? row - 1 : 'native'}`
-        return (
-          <Button
-            key={testId}
-            style={{ height, minHeight: height }}
-            data-testid={testId}
-            type="button"
-            variant="unstyled"
-            aria-pressed={checked}
-            className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm hover:bg-muted"
-            onClick={() => {
-              onModelChange(model)
-              close()
-            }}
-          >
-            <span className="flex-1 truncate">
-              {model
-                ? `${model.label} · ${t(`workbench.harness_model_source_${model.source}`)}`
-                : t('workbench.harness_model_unspecified', '不指定模型')}
-            </span>
-            {checked && <Check className="size-4 shrink-0" aria-hidden />}
-          </Button>
-        )
-      }}
-    />
-  )
-})
-
 type PickerProps = WorkbenchHarnessSelectorProps & {
-  requestBoundSelection?: ModelSelectorProps['onSelectModelAndOptions']
   closeParent?: () => void
   parallelTasks?: ParallelTasks
   showPrimarySettings?: () => void
   enterParallel?: () => void
   children?: ReactNode
+  reasoning?: boolean
   mobile?: boolean
 }
 
@@ -124,13 +78,12 @@ function WorkbenchToolPicker(props: PickerProps & { closeParent: () => void }) {
           conversationTools: edit ? props.conversationTools : noChoices,
         }
       : props,
-    modelSetup
+    modelSetup,
+    Boolean(props.setup && !parallelTasks && !props.loadingModels && !catalogError)
   )
   const preview = edit?.toolId ? parallelTasks?.tools.get(edit.toolId) : undefined
   const activeId = edit?.toolId ?? selectedToolId
-  const revealActiveRef = useRef<(() => void) | null>(null)
-  const [browsing, setBrowsing] = useState<string>()
-  const [page, setPage] = useState<'tools' | 'models' | 'add'>('tools')
+  const [page, setPage] = useState<'tools' | 'models' | 'add' | ManagedProviderPreset>('tools')
   const toolPane = useRef<HTMLDivElement>(null)
   const [focus, setFocus] = useState<{ selector: string }>()
   useFocusRequest(toolPane, focus, {
@@ -156,22 +109,25 @@ function WorkbenchToolPicker(props: PickerProps & { closeParent: () => void }) {
     (node: HTMLDivElement | null) => {
       if (!node) return
       onOpenChange?.(true)
-      const stop = measure(node)
       return () => {
-        stop?.()
         onOpenChange?.(false)
       }
     },
-    [measure, onOpenChange]
+    [onOpenChange]
   )
-  const choose = (tool: ConversationExecutionTool) => {
-    if (tool === modelSetup) {
+  const choose = (tool: PickerTool) => {
+    if (tool.setupTarget) {
+      const preset = props.setup?.presets.get(tool.id)
+      if (preset) {
+        setPage(preset)
+        return
+      }
       props.closeParent()
-      navigateTo('/settings/personal/models')
+      navigateTo(
+        tool.setupTarget === 'models' ? '/settings/personal/models' : '/settings/harnesses'
+      )
       return
     }
-    setBrowsing(undefined)
-    if (tool.id === activeId) revealActiveRef.current?.()
     if (edit) setEdit({ ...edit, toolId: tool.id })
     else if (tool.id !== selectedToolId || props.requiresSelection) onConversationToolChange(tool)
     setPage('models')
@@ -182,18 +138,10 @@ function WorkbenchToolPicker(props: PickerProps & { closeParent: () => void }) {
     !current?.preferredModel &&
     !(current && props.nativeFallbackRuntimes?.has(current.runtime)) &&
     !props.boundAgentTab
-  const grouped = !narrow && Boolean(edit || props.onChooseToolModel)
-  const selected =
-    edit && parallelTasks
-      ? parallelTasks.needsPrimary
-        ? parallelTasks.items.slice(1)
-        : parallelTasks.items
-      : undefined
   const chooseTask = (target: ReturnType<typeof taskTarget>) => {
     if (!edit || !parallelTasks) return
     parallelTasks.setItem(edit.index, target)
     setEdit(undefined)
-    setBrowsing(undefined)
   }
   const taskOptions = parallelTasks && edit && preview?.preferredModel && (
     <ParallelTaskOptions
@@ -219,9 +167,11 @@ function WorkbenchToolPicker(props: PickerProps & { closeParent: () => void }) {
     <div
       ref={reportOpen}
       data-testid="workbench-harness-selector"
-      className={`flex min-h-0 min-w-0 overflow-hidden ${mobile ? 'flex-1' : 'h-[342px]'}`}
+      className={`flex min-h-0 min-w-0 overflow-hidden ${props.reasoning ? 'flex-col' : mobile ? 'flex-1' : 'h-[342px]'}`}
     >
-      {parallelTasks && showPrimarySettings && !edit ? (
+      {props.reasoning ? (
+        props.children
+      ) : parallelTasks && showPrimarySettings && !edit ? (
         <WorkbenchParallelList
           tasks={parallelTasks}
           showPrimarySettings={() => {
@@ -230,7 +180,6 @@ function WorkbenchToolPicker(props: PickerProps & { closeParent: () => void }) {
           }}
           close={props.closeParent}
           edit={index => {
-            setBrowsing(undefined)
             setPage('tools')
             const saved = parallelTasks.items[index]?.toolId
             setEdit({
@@ -240,10 +189,15 @@ function WorkbenchToolPicker(props: PickerProps & { closeParent: () => void }) {
             })
           }}
         />
-      ) : page === 'add' ? (
-        <WorkbenchToolSetup menu={props} onChoose={choose} onBack={backToTools} />
+      ) : page === 'add' || typeof page === 'object' ? (
+        <WorkbenchToolSetup
+          initialPreset={typeof page === 'object' ? page : undefined}
+          menu={props}
+          onChoose={choose}
+          onBack={backToTools}
+        />
       ) : (
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <div ref={measure} className="flex min-h-0 min-w-0 flex-1 flex-col">
           {edit && parallelTasks && (
             <Button
               variant="unstyled"
@@ -270,9 +224,7 @@ function WorkbenchToolPicker(props: PickerProps & { closeParent: () => void }) {
                   key={props.ownershipKey}
                   ownershipKey={props.ownershipKey}
                   tools={tools}
-                  modelSetup={modelSetup}
                   selectedToolId={activeId}
-                  browsingToolId={grouped ? browsing : undefined}
                   mobile={mobile || !desktop}
                   onChoose={choose}
                   enterParallel={props.enterParallel}
@@ -312,57 +264,20 @@ function WorkbenchToolPicker(props: PickerProps & { closeParent: () => void }) {
                     </span>
                   </Button>
                 )}
-                <ModelDirectoryProvider
-                  value={
-                    grouped
-                      ? {
-                          tools,
-                          activeId,
-                          revealActiveRef,
-                          browse: setBrowsing,
-                          selected,
-                          choose(tool, model) {
-                            if (edit) chooseTask(taskTarget(tool, model))
-                            else if (
-                              props.onChooseToolModel?.(
-                                tool,
-                                model,
-                                props.requestBoundSelection
-                              ) !== false
-                            ) {
-                              props.closeParent()
-                            }
-                          },
-                        }
-                      : null
-                  }
-                >
-                  {edit && grouped ? (
-                    <WorkbenchModelDirectory>
-                      {preview && preview.models.length <= 64 ? taskOptions : null}
-                    </WorkbenchModelDirectory>
-                  ) : taskOptions ? (
-                    taskOptions
-                  ) : edit || disconnected || (props.requiresSelection && tools.length > 0) ? (
-                    <WorkbenchModelDirectory
-                      empty={
-                        modelSetup && !disconnected ? (
-                          props.children
-                        ) : (
-                          <p className="m-auto px-4 py-2 text-sm text-text-secondary">
-                            {t(
-                              disconnected
-                                ? 'workbench.conversation_tool_model_required'
-                                : 'workbench.tool_choose'
-                            )}
-                          </p>
-                        )
-                      }
-                    />
+                {taskOptions ||
+                  (edit ||
+                  disconnected ||
+                  (props.requiresSelection && tools.length > 0 && !modelSetup) ? (
+                    <p className="m-auto px-4 py-2 text-sm text-text-secondary">
+                      {t(
+                        disconnected
+                          ? 'workbench.conversation_tool_model_required'
+                          : 'workbench.tool_choose'
+                      )}
+                    </p>
                   ) : (
                     props.children
-                  )}
-                </ModelDirectoryProvider>
+                  ))}
               </div>
             )}
           </div>

@@ -1,12 +1,22 @@
 import {
+  assistantConversationItem,
   canReadAssistantDevice,
   indexAssistantDevices,
   type MobileAssistant,
 } from '@/domain/mobileAssistant'
-import { taskAddress } from '@/domain/work'
+import {
+  nextInventorySnapshot,
+  conversationWorkspace,
+  inboxWorkspace,
+  taskAddress,
+  type ListedWorkspace,
+  type WorkspaceBinding,
+} from '@/domain/work'
 import type {
+  ConversationItem,
   DeviceInfo,
   RuntimeDeviceWorkspace,
+  RuntimeProjectRef,
   RuntimeTaskSummary,
   RuntimeWorkListResponse,
 } from '@/types/runtime'
@@ -26,6 +36,19 @@ type Inbox = Awaited<ReturnType<RuntimeApi['assistantInbox']>>
 type Source = { deviceId: string; work?: RuntimeWorkListResponse; inbox?: Inbox }
 export type ReportSnapshot = { items: RuntimeTaskReminderItem[]; failure?: unknown }
 export type ReportIssueTarget = { id: string; projectId?: string; local?: boolean }
+
+// Desktop report rows retain the original item. Keep mobile selection data off the RPC address.
+type ReportItem = RuntimeTaskReminderItem & {
+  binding?: WorkspaceBinding & { inventorySnapshot: number }
+}
+
+export function reportConversation(item: ReportItem, deviceName: string): ConversationItem {
+  return {
+    ...assistantConversationItem(item.address, item.task.title, deviceName),
+    ...item.binding,
+    projectName: item.projectName,
+  }
+}
 
 export function reportIssue(item: RuntimeTaskReminderItem): ReportIssueTarget | undefined {
   const personal = standInIndependentIssueOrigin(item)
@@ -57,21 +80,33 @@ function belongsTo(
 
 export function projectReport(assistant: MobileAssistant, source: Source) {
   const { deviceId, work, inbox } = source
-  const visible = new Map<string, RuntimeTaskReminderItem>()
+  const visible = new Map<string, ReportItem>()
   const hidden = new Set<string>()
-  function add(workspace: RuntimeDeviceWorkspace, projectName: string) {
+  const inventorySnapshot = nextInventorySnapshot()
+  // Only retain candidate inbox bindings during the existing scan of this device.
+  const inboxTasks = new Map<string, ListedWorkspace | undefined>()
+  if (deviceId === assistant.deviceId)
+    for (const row of inbox?.items ?? []) if (row.task) inboxTasks.set(row.taskId, undefined)
+  function add(workspace: RuntimeDeviceWorkspace, project: RuntimeProjectRef | null) {
     if (workspace.deviceId !== deviceId) return
     const metadata = { ...workspace, tasks: [] }
+    const binding = { ...conversationWorkspace(workspace, project), inventorySnapshot }
     for (const task of workspace.tasks) {
       const origin = task.runtimeHandle?.origin as Record<string, unknown> | undefined
       if (origin?.type === 'stand_in_schedule' && origin.memoryReview === true)
         hidden.add(task.taskId)
+      if (inboxTasks.has(task.taskId)) {
+        if (!inboxTasks.get(task.taskId))
+          inboxTasks.set(task.taskId, { ...binding, address: taskAddress(workspace, task) })
+        continue
+      }
       if (!belongsTo(task, assistant, deviceId) || origin?.inboxWorkId) continue
       const item = {
         key: deviceId + '\0' + task.taskId,
         task,
         address: taskAddress(workspace, task),
-        projectName,
+        binding,
+        projectName: project?.name ?? workspace.label ?? '',
         workspace: metadata,
       }
       // Match StandInOverviewPage: only owned Issues follow a role across devices.
@@ -85,8 +120,8 @@ export function projectReport(assistant: MobileAssistant, source: Source) {
     }
   }
   if (work) {
-    for (const p of work.projects) for (const w of p.deviceWorkspaces) add(w, p.project.name)
-    for (const w of work.chats) add(w, w.label ?? '')
+    for (const p of work.projects) for (const w of p.deviceWorkspaces) add(w, p.project)
+    for (const w of work.chats) add(w, null)
   }
   // Only the account-filtered inbox can supply a connection's title, error and result.
   if (deviceId === assistant.deviceId)
@@ -108,8 +143,18 @@ export function projectReport(assistant: MobileAssistant, source: Source) {
         { ...row, id: row.id, source: { ...row.source, name: row.source?.name ?? '' } },
         deviceId
       )
-      if (row.task) item.address = taskAddress(item.workspace, row.task)
-      visible.set(row.taskId, item)
+      if (!row.task) {
+        visible.set(row.taskId, item)
+        continue
+      }
+      item.address = taskAddress(item.workspace, row.task)
+      const binding = inboxWorkspace(
+        item.address,
+        inboxTasks.get(row.taskId),
+        assistant.ownerId,
+        assistant.id
+      )
+      if (binding) visible.set(row.taskId, { ...item, binding: { ...binding, inventorySnapshot } })
     }
   return [...visible.values()]
 }

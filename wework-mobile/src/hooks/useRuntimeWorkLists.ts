@@ -1,6 +1,11 @@
-import { useCallback, useEffect, type RefObject } from 'react'
+import { useCallback, useEffect, useReducer, useRef, type RefObject } from 'react'
+import { runtimeDeviceIndex } from '@/domain/deviceOrdering'
 import { mergeRuntimeWorkForDevices } from '@/domain/work'
-import type { RuntimeTaskLifecycleProjection } from '@/domain/runtimeTaskLifecycle'
+import {
+  runtimeTaskKey,
+  type RuntimeTaskLifecycleProjection,
+  type WorkRead,
+} from '@/domain/runtimeTaskLifecycle'
 import type { LocalRuntime } from '@/services/localRuntime'
 import type { RuntimeStream } from '@/services/runtimeStream'
 import {
@@ -8,7 +13,12 @@ import {
   recordMobileDiagnostic,
   recordMobileDiagnosticFailure,
 } from '@/services/mobileDiagnostics'
-import type { DeviceInfo, RuntimeWorkListResponse } from '@/types/runtime'
+import type {
+  ConversationItem,
+  DeviceInfo,
+  RuntimeTaskAddress,
+  RuntimeWorkListResponse,
+} from '@/types/runtime'
 import type { RuntimeFailureAction } from './useRuntimeFailures'
 import { messageFrom } from './mobileRuntimeHelpers'
 
@@ -18,10 +28,14 @@ interface RuntimeWorkListOptions {
   workByDeviceRef: RefObject<Record<string, RuntimeWorkListResponse>>
   workRef: RefObject<RuntimeWorkListResponse>
   allDevicesSelectedRef: RefObject<boolean>
+  currentAddressRef: RefObject<RuntimeTaskAddress | null>
   selectedDeviceIdRef: RefObject<string | null>
   devicesRef: RefObject<DeviceInfo[]>
   cloudConnectedRef: RefObject<boolean>
   workRequestRevisionRef: RefObject<Map<string, number>>
+  observeRead: (deviceId: string) => number | undefined
+  confirmRead: (deviceId: string, snapshot: number) => void
+  confirmListedStop: (read: WorkRead, stopped?: RuntimeTaskAddress) => void
   lifecycle: RuntimeTaskLifecycleProjection
   setWork: (work: RuntimeWorkListResponse) => void
   setLoading: (loading: boolean) => void
@@ -39,10 +53,14 @@ export function useRuntimeWorkLists({
   workByDeviceRef,
   workRef,
   allDevicesSelectedRef,
+  currentAddressRef,
   selectedDeviceIdRef,
   devicesRef,
   cloudConnectedRef,
   workRequestRevisionRef,
+  observeRead,
+  confirmRead,
+  confirmListedStop,
   lifecycle,
   setWork,
   setLoading,
@@ -52,6 +70,11 @@ export function useRuntimeWorkLists({
   clearFailure,
   emptyWork: EMPTY_WORK,
 }: RuntimeWorkListOptions) {
+  const [, refreshOpenTask] = useReducer((version: number) => version + 1, 0)
+  const publishedReads = useRef(new WeakMap<RuntimeWorkListResponse, number>())
+  const pendingReads = useRef(
+    new Map<string, { observation?: string | number; revision: number }>()
+  )
   const nextWorkRevision = useCallback((deviceId: string) => {
     const next = (workRequestRevisionRef.current.get(deviceId) ?? 0) + 1
     workRequestRevisionRef.current.set(deviceId, next)
@@ -59,7 +82,19 @@ export function useRuntimeWorkLists({
   }, [])
 
   const commitDeviceWork = useCallback(
-    async (deviceId: string, nextWork: RuntimeWorkListResponse, version?: number) => {
+    async (
+      deviceId: string,
+      nextWork: RuntimeWorkListResponse,
+      read?: WorkRead,
+      stopped?: RuntimeTaskAddress
+    ) => {
+      const current = currentAddressRef.current
+      const hidden = !allDevicesSelectedRef.current && selectedDeviceIdRef.current !== deviceId
+      const open = hidden && current?.deviceId === deviceId ? current : null
+      const running = open && lifecycle.isRunning(runtimeTaskKey(open), undefined, open)
+      const previous = workByDeviceRef.current[deviceId]
+      if (read) lifecycle.recordWork(nextWork, read)
+      else if (previous) lifecycle.copyWorkVersion(previous, nextWork)
       workByDeviceRef.current = { ...workByDeviceRef.current, [deviceId]: nextWork }
       if (allDevicesSelectedRef.current) {
         const merged = mergeRuntimeWorkForDevices(
@@ -68,43 +103,106 @@ export function useRuntimeWorkLists({
         )
         workRef.current = merged
         setWork(merged)
-        if (lifecycle.syncWork(nextWork, version)) publishTaskLifecycle()
+        if (read && lifecycle.syncWork(nextWork, read)) publishTaskLifecycle()
         setLoading(false)
       } else if (selectedDeviceIdRef.current === deviceId) {
         workRef.current = nextWork
         setWork(nextWork)
-        if (lifecycle.syncWork(nextWork, version)) publishTaskLifecycle()
+        if (read && lifecycle.syncWork(nextWork, read)) publishTaskLifecycle()
+      } else if (read) {
+        lifecycle.syncHiddenWork(nextWork, read)
+        // An open conversation can outlive its sidebar. Leave the visible inventory intact.
+        if (open && running !== lifecycle.isRunning(runtimeTaskKey(open), undefined, open))
+          refreshOpenTask()
       }
+      if (read) confirmListedStop(read, stopped)
       void persistCache().catch(cause =>
         recordMobileDiagnosticFailure('Failed to cache device work', cause)
       )
     },
-    [lifecycle, persistCache, publishTaskLifecycle]
+    [confirmListedStop, currentAddressRef, lifecycle, persistCache, publishTaskLifecycle]
+  )
+
+  // Assistant discovery reads the same runtime.tasks.list payload. Only share a read
+  // that did not race a sidebar request, local mutation or device change.
+  const captureDeviceWork = useCallback(
+    (deviceId: string) => {
+      if (pendingReads.current.has(deviceId)) return
+      const revision = workRequestRevisionRef.current.get(deviceId)
+      const read = lifecycle.workVersion(deviceId)
+      const previous = workByDeviceRef.current[deviceId]
+      const devices = devicesRef.current
+      const connection = local?.ownsDevice(deviceId) ? null : stream.getCloudConnection()
+      const publish = (work: RuntimeWorkListResponse, snapshot: number) => {
+        if (
+          devices !== devicesRef.current ||
+          (connection && (!connection.connected || connection !== stream.getCloudConnection()))
+        )
+          return
+        const current = workByDeviceRef.current[deviceId]
+        const latest = workRequestRevisionRef.current.get(deviceId)
+        if (revision !== latest) {
+          // A successful sidebar read started later. A failed or pending one cannot
+          // validate the directory, nor can an unrelated lifecycle update.
+          if (latest && current && publishedReads.current.get(current) === latest) {
+            confirmRead(deviceId, snapshot)
+            return 'superseded' as const
+          }
+          return
+        }
+        if (previous !== current) return
+        confirmRead(deviceId, snapshot)
+        void commitDeviceWork(deviceId, work, read)
+        clearFailure(`work:${deviceId}`)
+      }
+      return { publish, onListed: read.onListed }
+    },
+    [
+      clearFailure,
+      commitDeviceWork,
+      lifecycle,
+      confirmRead,
+      devicesRef,
+      local,
+      stream,
+      workByDeviceRef,
+      workRequestRevisionRef,
+    ]
   )
 
   const reloadWork = useCallback(
-    async function loadWork(requestedDeviceId?: string | null): Promise<RuntimeWorkListResponse> {
+    async function loadWork(
+      requestedDeviceId?: string | null,
+      observation?: string | number,
+      stopped?: RuntimeTaskAddress
+    ): Promise<RuntimeWorkListResponse> {
       const deviceId = requestedDeviceId ?? selectedDeviceIdRef.current
       if (!deviceId) return EMPTY_WORK
       const revision = nextWorkRevision(deviceId)
+      const observed = observation ?? observeRead(deviceId)
+      pendingReads.current.set(deviceId, { observation: observed, revision })
       const diagnostic = beginMobileDiagnostic(
         'work-publish',
         local?.ownsDevice(deviceId) ? 'phone' : 'cloud'
       )
-      const deviceName = devicesRef.current.find(device => device.device_id === deviceId)?.name
+      const deviceName = runtimeDeviceIndex(devicesRef.current).byId.get(deviceId)?.name
       if (selectedDeviceIdRef.current === deviceId) setLoading(!workByDeviceRef.current[deviceId])
       try {
-        const version = lifecycle.workVersion()
-        const nextWork = await stream.listWork(deviceId, deviceName)
+        const read = lifecycle.workVersion(deviceId)
+        const nextWork = read.onListed
+          ? await stream.listWork(deviceId, deviceName, read.onListed)
+          : await stream.listWork(deviceId, deviceName)
         if (
           workRequestRevisionRef.current.get(deviceId) !== revision ||
-          !devicesRef.current.some(device => device.device_id === deviceId)
+          !runtimeDeviceIndex(devicesRef.current).byId.has(deviceId)
         ) {
           diagnostic.cancel()
           return nextWork
         }
         diagnostic.step('commit-work-snapshot')
-        await commitDeviceWork(deviceId, nextWork, version)
+        publishedReads.current.set(nextWork, revision)
+        if (typeof observed === 'number') confirmRead(deviceId, observed)
+        await commitDeviceWork(deviceId, nextWork, read, stopped)
         clearFailure(`work:${deviceId}`)
         diagnostic.complete({ totalTasks: nextWork.totalTasks })
         return nextWork
@@ -112,7 +210,7 @@ export function useRuntimeWorkLists({
         diagnostic.fail(cause)
         if (
           workRequestRevisionRef.current.get(deviceId) === revision &&
-          devicesRef.current.some(device => device.device_id === deviceId)
+          runtimeDeviceIndex(devicesRef.current).byId.has(deviceId)
         ) {
           const phoneOwned = local?.ownsDevice(deviceId) ?? false
           reportFailure({
@@ -125,6 +223,8 @@ export function useRuntimeWorkLists({
         }
         throw cause
       } finally {
+        if (pendingReads.current.get(deviceId)?.revision === revision)
+          pendingReads.current.delete(deviceId)
         if (
           workRequestRevisionRef.current.get(deviceId) === revision &&
           selectedDeviceIdRef.current === deviceId
@@ -132,7 +232,17 @@ export function useRuntimeWorkLists({
           setLoading(false)
       }
     },
-    [lifecycle, commitDeviceWork, nextWorkRevision, stream, local, reportFailure, clearFailure]
+    [
+      commitDeviceWork,
+      lifecycle,
+      nextWorkRevision,
+      stream,
+      local,
+      reportFailure,
+      clearFailure,
+      observeRead,
+      confirmRead,
+    ]
   )
 
   const reloadAllWork = useCallback(
@@ -154,7 +264,33 @@ export function useRuntimeWorkLists({
     [reloadWork, local]
   )
 
-  return { commitDeviceWork, reloadWork, reloadAllWork }
+  const loadMissingWork = useCallback(
+    (item: ConversationItem) => {
+      const { address, projectKey, inventorySnapshot, workspaceFromTask, unlistedInboxTask } = item
+      const { deviceId } = address
+      // Listed standalone tasks can also be newer than the sidebar.
+      const confirmed =
+        !!projectKey || workspaceFromTask || (inventorySnapshot !== undefined && !unlistedInboxTask)
+      // An inbox address alone needs only the device's initial sidebar load.
+      if (!confirmed && workByDeviceRef.current[deviceId]) return
+      const observation = inventorySnapshot ?? address.taskId
+      const pending = pendingReads.current.get(deviceId)
+      if (
+        pending &&
+        (!confirmed ||
+          pending.observation === observation ||
+          (typeof pending.observation === 'number' &&
+            typeof observation === 'number' &&
+            pending.observation >= observation)) &&
+        pending.revision === workRequestRevisionRef.current.get(deviceId)
+      )
+        return
+      return reloadWork(deviceId, observation)
+    },
+    [reloadWork, workByDeviceRef, workRequestRevisionRef]
+  )
+
+  return { commitDeviceWork, captureDeviceWork, reloadWork, reloadAllWork, loadMissingWork }
 }
 
 export function useListDiagnostics(state: {

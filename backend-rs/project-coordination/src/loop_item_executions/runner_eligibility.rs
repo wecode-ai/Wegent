@@ -211,9 +211,8 @@ impl ExecutionGrant {
         }
     }
 
-    /// The sweep consumes the effective role, never its provenance. Reuse the
-    /// active parent for this execution only, keeping each grant check fresh.
-    async fn for_sweep(
+    /// Read the effective role and its active parent in the writer transaction.
+    pub(super) async fn for_sweep(
         mysql: &impl Mysql,
         project_id: i64,
         user_id: i32,
@@ -260,6 +259,7 @@ pub(super) enum IssueSource<'a> {
         &'a dyn super::SweepAuthority,
         &'a mut super::revocation::SweepRows<IssueMeta>,
         &'a mut super::revocation::SweepAgents,
+        Option<&'a ExecutionGrant>,
     ),
 }
 
@@ -283,9 +283,6 @@ pub(super) async fn check_execution<M: Mysql>(
     };
     let repository = BoardSnapshotRepository::new(mysql);
     let check_role = || async {
-        if matches!(issues, IssueSource::Sweep(..)) {
-            return ExecutionGrant::for_sweep(mysql, project_id, execution.assigner_user_id).await;
-        }
         let result = match viewer_id {
             Some(viewer) => {
                 repository
@@ -304,18 +301,20 @@ pub(super) async fn check_execution<M: Mysql>(
     };
     let retained_agent = batch.as_ref().and_then(|checks| checks.agent);
     let current;
-    let (access, devices) = if let Some(checks) = batch {
+    let (access, devices) = if let IssueSource::Sweep(_, _, _, role) = issues {
+        (role, None)
+    } else if let Some(checks) = batch {
         use std::collections::hash_map::Entry;
         let role = match checks.roles.entry((project_id, execution.assigner_user_id)) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => entry.insert(check_role().await?),
         };
-        (&*role, Some(&mut checks.devices))
+        (role.as_ref(), Some(&mut checks.devices))
     } else {
         current = check_role().await?;
-        (&current, None)
+        (current.as_ref(), None)
     };
-    let Some(read_access) = access.as_ref() else {
+    let Some(read_access) = access else {
         return Ok(Some("not_accessible"));
     };
     if !has_permission(&read_access.role, "Developer") {
@@ -334,7 +333,7 @@ pub(super) async fn check_execution<M: Mysql>(
             batch.issues.get(&execution.loop_item_id)
         }
         IssueSource::Queue(Some(issues)) => issues.get(&execution.loop_item_id),
-        IssueSource::Sweep(authority, rows, agents) => {
+        IssueSource::Sweep(authority, rows, agents, _) => {
             sweep = Some(authority);
             sweep_agents = Some(agents);
             let id = &execution.loop_item_id;

@@ -3,6 +3,7 @@ import { createRequire } from 'node:module'
 import { rm } from 'node:fs/promises'
 
 import {
+  ACTIVE_WORKBENCH_SELECTOR,
   CLOUD_DEVICE_ID,
   DEFAULT_STEP_TIMEOUT_MS,
   assert,
@@ -12,6 +13,19 @@ import {
   withTimeout,
   writeFile,
 } from './shared.mjs'
+
+export const BOTTOM_PANEL = `${ACTIVE_WORKBENCH_SELECTOR}[data-active-workbench-pane="true"] [data-testid="bottom-workspace-panel"]`
+export const ACTIVE_LOCAL_TERMINAL = `${BOTTOM_PANEL} [data-testid="embedded-local-terminal"]:not([hidden])`
+
+// Hiding the panel keeps its shells running, including their working directory handles.
+export async function closeActiveTerminalTab(control, nextTerminal) {
+  await control.command(
+    'click',
+    `${BOTTOM_PANEL} [aria-selected="true"] [data-testid="close-bottom-workspace-tab-button"]`
+  )
+  if (nextTerminal) await control.command('waitFor', nextTerminal, { visible: true })
+  else await control.command('waitFor', `${BOTTOM_PANEL}[aria-hidden="true"]`)
+}
 
 const TERMINAL_SELECTOR = '[data-testid="remote-terminal"]'
 const BURST_LINE_COUNT = 12_000

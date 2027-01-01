@@ -16,7 +16,6 @@ import { MobileAssistantWorkspace } from './MobileAssistantWorkspace'
 import { AssistantProfileForm } from './AssistantProfileForm'
 import { useComposerDraft, type ComposerDraft } from '@/hooks/useComposerDraft'
 import type { MobileRuntimeState } from '@/hooks/useMobileRuntime'
-
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const logout = vi.hoisted(() => vi.fn())
 const authState = vi.hoisted(() => ({
@@ -35,6 +34,7 @@ const runtime = vi.hoisted(() => ({
   taskRunningByKey: new Map<string, boolean>(),
   messages: [],
   currentAddress: null as { deviceId: string; taskId: string } | null,
+  workspacePending: false,
   selectedWorkspace: null,
   devices: [],
   clearError: vi.fn(),
@@ -47,6 +47,7 @@ const runtime = vi.hoisted(() => ({
   archiveConversation: vi.fn(),
   openConversation: vi.fn(),
   startNewConversation: vi.fn(),
+  createProject: vi.fn(),
 }))
 const navigation = vi.hoisted(() => ({
   currentRouteKey: 'conversation-1',
@@ -282,6 +283,34 @@ describe('local-first settings navigation', () => {
   afterEach(async () => {
     await act(() => renderer.unmount())
   })
+
+  it.each([true, false])(
+    'confirms creation and enters only a ready project (ready=%s)',
+    async ready => {
+      const previous = navigation.currentRouteKey
+      navigation.currentRouteKey = 'conversationList'
+      try {
+        const list = renderer.root.findByType('ConversationListScreen' as never)
+        await act(() => list.props.onNewProject())
+        const dialog = renderer.root.findByType('ProjectDialog' as never)
+        runtime.createProject.mockResolvedValueOnce({ name: 'Test project', ready })
+        await act(async () =>
+          dialog.props.onCreate({
+            deviceId: 'remote',
+            name: 'Test project',
+            workspacePath: '/repo',
+          })
+        )
+        expect(renderer.root.findByProps({ testID: 'project-created-notice' }).props.children).toBe(
+          ready ? '项目「Test project」已创建' : '项目「Test project」已创建，请下拉刷新项目列表'
+        )
+        if (ready) expect(navigation.navigate).toHaveBeenCalledWith('conversation')
+        else expect(navigation.navigate).not.toHaveBeenCalled()
+      } finally {
+        navigation.currentRouteKey = previous
+      }
+    }
+  )
 
   it('retains the list under the native assistant chat and protects nested profile back', async () => {
     const assistantAccount = vi.fn(async () => ({
@@ -528,6 +557,19 @@ describe('conversation archive navigation', () => {
         await pending
       })
   }
+
+  it('does not open a standalone draft while the active project is being verified', async () => {
+    runtime.workspacePending = true
+    try {
+      await act(() => renderer.update(<App />))
+      expect(conversation().props.workspacePending).toBe(true)
+      await act(() => conversation().props.onNewConversation())
+      expect(runtime.startNewConversation).not.toHaveBeenCalled()
+      expect(runtime.currentAddress).toBe(address)
+    } finally {
+      runtime.workspacePending = false
+    }
+  })
 
   it('returns to the list after the active archive clears its conversation', async () => {
     const complete = await beginArchive()

@@ -195,15 +195,30 @@ export function ConversationProvidersSettings() {
       if (next.status !== 'ready' || next.data?.device_id !== snapshot.data?.device_id)
         return undefined
       return next.data?.provider_instances
-        ?.filter(item => item.error !== 'not_configured' || item.id === 'antigravity')
-        .map(({ id, label, runtime, available, managed_model_available, use_for_new_chats }) => ({
-          id,
-          label,
-          runtime,
-          available,
-          managed_model_available,
-          use_for_new_chats,
-        }))
+        ?.filter(
+          item =>
+            item.error !== 'not_configured' ||
+            (item.installed !== undefined && item.id !== 'antigravity_app')
+        )
+        .map(
+          ({
+            id,
+            label,
+            runtime,
+            available,
+            installed,
+            managed_model_available,
+            use_for_new_chats,
+          }) => ({
+            id,
+            label,
+            runtime,
+            available,
+            ...(runtime === 'acp' && { installed }),
+            managed_model_available,
+            use_for_new_chats,
+          })
+        )
     })
     notifyProviderChange({ inventory, providerKind })
     return inventory

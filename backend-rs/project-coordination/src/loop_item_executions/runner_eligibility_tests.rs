@@ -268,7 +268,7 @@ fn member_runner_is_scoped_to_the_admitted_assignment_and_parent() {
 }
 
 #[tokio::test]
-async fn sweep_reuses_the_parent_but_rechecks_each_agent_and_execution() {
+async fn sweep_reuses_only_matching_grants_and_rechecks_agents_and_new_sweeps() {
     use crate::sql_test_support::mysql_rows::{MysqlRows, Value as Cell};
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -303,10 +303,11 @@ async fn sweep_reuses_the_parent_but_rechecks_each_agent_and_execution() {
         (row.clone(), vec![row])
     })
     .await;
-    let access = ExecutionGrant::for_sweep(&db.mysql, 9, 12)
-        .await
-        .unwrap()
-        .unwrap();
+    let mut roles = super::super::revocation::SweepRoles::default();
+    for _ in 0..50 {
+        assert!(roles.lookup(&db.mysql, 9, 12).await.unwrap().is_some());
+    }
+    let access = roles.lookup(&db.mysql, 9, 12).await.unwrap().unwrap();
     assert_eq!(access.role, "Developer");
     assert_eq!(access.default_issue_security, "related");
     for (id, allowed) in [("active", true), ("disabled", false)] {
@@ -329,8 +330,19 @@ async fn sweep_reuses_the_parent_but_rechecks_each_agent_and_execution() {
         );
     }
     assert_eq!(db.queries().len(), 3);
+    for (project, user) in [(9, 13), (10, 12), (9, 13)] {
+        assert!(
+            roles
+                .lookup(&db.mysql, project, user)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    assert_eq!(db.queries().len(), 5);
     assert!(
-        ExecutionGrant::for_sweep(&db.mysql, 9, 12)
+        super::super::revocation::SweepRoles::default()
+            .lookup(&db.mysql, 9, 12)
             .await
             .unwrap()
             .is_none()

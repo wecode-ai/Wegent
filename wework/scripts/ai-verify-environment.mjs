@@ -44,6 +44,7 @@ const INHERITED_RUNTIME_ENV_KEYS = [
   'WEWORK_RELEASE_ROOT',
   'WEWORK_ACTIVE_RELEASE_ID',
   'WEWORK_COMPONENT_DATA_DIRECTORY',
+  'WEWORK_E2E_RUNTIME_USERPROFILE',
   'WEWORK_E2E_RELEASE_FAILURE_VERSION',
   'WEWORK_E2E_ROLLBACK_FAILURE',
   'WEWORK_NODE_PATH',
@@ -100,6 +101,7 @@ export function buildAiVerifyEnvironment(
     LOCAL_WORKSPACE_ROOT: join(executorHome, 'workspace'),
     WEGENT_EXECUTOR_PROJECTS_DIR: join(executorHome, 'workspace', 'projects'),
     WEGENT_EXECUTOR_LOG_DIR: sessionDirectory,
+    WEWORK_MAIN_LOG_PATH: join(sessionDirectory, 'wework-startup-bootstrap.log'),
     WEWORK_APP_CONFIG_DIR: join(sessionDirectory, 'app-config'),
     // WEWORK_USER_DATA_DIR makes the desktop data migration skip this run, so the
     // registry must stay in the session or it would leave a shared target without a journal.

@@ -229,9 +229,18 @@ function Set-SaveFilePath([IntPtr]$Window, [string]$Path, [DateTime]$Deadline) {
 if ($Action -eq 'save') { Add-Type -AssemblyName System.Windows.Forms }
 $deadline = [DateTime]::UtcNow.AddMilliseconds($TimeoutMs)
 if ($Action -eq 'list') {
-    ConvertTo-Json -Compress -InputObject @(Find-SaveDialogs | ForEach-Object {
-        @{ windowId = [string]$_.Current.NativeWindowHandle; title = $_.Current.Name }
-    })
+    $dialogs = @(Find-SaveDialogs)
+    if ($dialogs.Count -eq 0) {
+        # A successful empty enumeration needs no PowerShell JSON pipeline.
+        Write-DialogStage 'empty'
+        [Console]::Out.WriteLine('[]')
+    } else {
+        Write-DialogStage 'serialize'
+        $items = foreach ($dialog in $dialogs) {
+            @{ windowId = [string]$dialog.Current.NativeWindowHandle; title = $dialog.Current.Name }
+        }
+        [Console]::Out.WriteLine((ConvertTo-Json -Compress -InputObject @($items)))
+    }
     Write-DialogStage 'complete'
     exit 0
 }

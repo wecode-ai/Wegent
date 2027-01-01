@@ -117,7 +117,10 @@ impl RuntimeWorkRpcHandler {
     }
 
     async fn poll_disconnected_providers(&self) -> Result<(), AppIpcError> {
-        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        let store = self
+            .issue_store_pool
+            .open(&self.task_store_path)
+            .map_err(settings_error)?;
         for settings in store
             .all_personal_stand_ins(&self.device_id)
             .map_err(settings_error)?
@@ -155,7 +158,10 @@ impl RuntimeWorkRpcHandler {
 
     async fn poll_connection_stand_ins(&self) -> Result<(), AppIpcError> {
         self.reconcile_watch_account();
-        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        let store = self
+            .issue_store_pool
+            .open(&self.task_store_path)
+            .map_err(settings_error)?;
         for settings in store
             .all_personal_stand_ins(&self.device_id)
             .map_err(settings_error)?

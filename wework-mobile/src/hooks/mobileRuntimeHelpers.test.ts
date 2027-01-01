@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { RuntimeWorkListResponse } from '@/types/runtime'
+import { indexConversations } from '@/domain/work'
+import { RuntimeTaskLifecycleProjection } from '@/domain/runtimeTaskLifecycle'
 import { runtimeTaskRunning } from './mobileRuntimeHelpers'
 
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'random-id' }))
@@ -46,16 +48,18 @@ const work: RuntimeWorkListResponse = {
 
 describe('runtime task running state', () => {
   it('finds a task in a later workspace on the addressed device', () => {
-    expect(runtimeTaskRunning(address, work, new Map())).toBe(true)
-  })
-
-  it('keeps an explicit running override authoritative', () => {
     expect(
       runtimeTaskRunning(
         address,
-        work,
-        new Map([[JSON.stringify(['device', 'second-task']), false]])
+        indexConversations(work).tasks,
+        new RuntimeTaskLifecycleProjection()
       )
-    ).toBe(false)
+    ).toBe(true)
+  })
+
+  it('keeps an explicit running override authoritative', () => {
+    const lifecycle = new RuntimeTaskLifecycleProjection()
+    lifecycle.executorStopped(address)
+    expect(runtimeTaskRunning(address, indexConversations(work).tasks, lifecycle)).toBe(false)
   })
 })

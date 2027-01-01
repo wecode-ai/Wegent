@@ -16,6 +16,7 @@ import type {
   RuntimeTaskAddress,
   RuntimeWorkListResponse,
   RuntimeProjectWork,
+  RuntimeProjectRef,
   UnifiedModel,
   ModelOptions,
   RuntimeAttachment,
@@ -50,6 +51,10 @@ export interface MobileRuntimeState {
   renameConversation: (address: RuntimeTaskAddress, title: string) => Promise<void>
   archiveConversation: (address: RuntimeTaskAddress) => Promise<void>
   selectedWorkspace: RuntimeDeviceWorkspace | null
+  selectedProject: RuntimeProjectRef | null
+  workspacePending: boolean
+  captureAssistantWork: import('@/services/mobileAssistant').CaptureAssistantWork
+  refreshActiveWorkspace: (item: ConversationItem) => void
   selectedDeviceId: string | null
   allDevicesSelected: boolean
   models: UnifiedModel[]
@@ -81,10 +86,10 @@ export interface MobileRuntimeState {
   refreshConversation: () => Promise<void>
   loadMoreMessagesBefore: () => Promise<void>
   openConversation: (item: ConversationItem) => Promise<void>
-  startNewConversation: (workspace?: RuntimeDeviceWorkspace) => void
+  startNewConversation: (workspace?: RuntimeDeviceWorkspace, project?: RuntimeProjectRef) => void
   selectDevice: (deviceId: string) => void
   selectAllDevices: () => void
-  selectWorkspace: (workspace: RuntimeDeviceWorkspace | null) => void
+  selectWorkspace: (workspace: RuntimeDeviceWorkspace | null, project?: RuntimeProjectRef) => void
   selectModel: (model: UnifiedModel, options?: ModelOptions) => void
   selectPermissionMode: (
     mode: RuntimePermissionMode,
@@ -98,7 +103,10 @@ export interface MobileRuntimeState {
   skipUserInput: (payload: RequestUserInputPayload) => Promise<boolean>
   uploadAttachment: (asset: RuntimeUploadAsset) => Promise<RuntimeAttachment>
   loadComposerApps: () => Promise<RuntimeComposerApp[]>
-  createProject: (input: { deviceId: string; workspacePath: string; name: string }) => Promise<void>
+  createProject: (
+    input: { deviceId: string; workspacePath: string; name: string },
+    isFocused: () => boolean
+  ) => Promise<{ name: string; ready: boolean }>
   setProjectPinned: (project: RuntimeProjectWork, pinned: boolean) => Promise<void>
   renameProject: (project: RuntimeProjectWork, name: string) => Promise<void>
   removeProject: (project: RuntimeProjectWork) => Promise<void>

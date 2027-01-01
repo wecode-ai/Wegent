@@ -1,13 +1,17 @@
 import { describe, expect, it } from 'vitest'
 
 import type { RuntimeWorkListResponse } from '@/types/runtime'
+import { assistantConversationItem } from './mobileAssistant'
 import { runtimeTaskKey } from './runtimeTaskLifecycle'
 import {
   flattenConversations,
+  indexConversations,
   mergeRuntimeWorkForDevices,
+  resolveWorkspaceSelection,
   runtimeWorkContainsTask,
   runtimeWorkForDevices,
   taskAddress,
+  withInboxWorkspace,
   withRuntimeTaskModelSelection,
 } from './work'
 
@@ -129,6 +133,43 @@ describe('flattenConversations', () => {
     const result = flattenConversations(work, new Map([[runtimeTaskKey(address), false]]))
 
     expect(result[0]?.running).toBe(false)
+  })
+
+  it('resolves an address-only inbox task but rejects conflicting ownership and stale rows', () => {
+    const work = projectWork('desktop', 'task')
+    const workspace = work.projects[0].deviceWorkspaces[0]
+    workspace.tasks[0].runtimeHandle = {
+      origin: { userId: 7, standInId: 'assistant', deviceId: 'desktop' },
+    }
+    const { tasks } = indexConversations(work)
+    const identity = { ownerId: 7, roleId: 'assistant' }
+    const row = assistantConversationItem(
+      { deviceId: 'desktop', taskId: 'task' },
+      'Task',
+      'Desktop'
+    )
+    const item = withInboxWorkspace(row, undefined, identity.ownerId, identity.roleId)!
+    expect(withInboxWorkspace(row, tasks, 8, identity.roleId)).toBeNull()
+    expect(withInboxWorkspace(row, tasks, identity.ownerId, 'other')).toBeNull()
+    expect(resolveWorkspaceSelection({ conversation: item }, tasks)?.project).toBe(
+      work.projects[0].project
+    )
+    for (const conversation of [
+      { ...item, address: { ...item.address, deviceId: 'other' } },
+      { ...item, unlistedInboxTask: { ...identity, ownerId: 8 } },
+      { ...item, unlistedInboxTask: { ...identity, roleId: 'other' } },
+      { ...item, projectKey: 'other' },
+      { ...item, projectStateDeviceId: 'other' },
+      { ...item, sourceWorkspacePath: '/other' },
+      withInboxWorkspace(
+        row,
+        indexConversations({ ...work, projects: [], chats: [workspace] }).tasks,
+        identity.ownerId,
+        identity.roleId
+      )!,
+    ]) {
+      expect(resolveWorkspaceSelection({ conversation }, tasks)).toBeNull()
+    }
   })
 
   it('matches task identity by both device and task id', () => {

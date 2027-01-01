@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 import { mobileOperableDevices } from '@/domain/deviceOrdering'
 import type { RuntimeApi } from '@/services/runtimeApi'
@@ -16,7 +16,9 @@ export type WorkspaceWorktreeApi = Pick<
 >
 
 interface WorktreeSnapshot {
-  key: string
+  api: WorkspaceWorktreeApi
+  branch: string | null
+  key: string | null
   workspaceKey: string
   availability: ProjectWorktreeAvailability
   currentBranch: string | null
@@ -28,17 +30,22 @@ export function useWorkspaceWorktree(
   enabled: boolean,
   workspace: RuntimeDeviceWorkspace | null,
   devices: DeviceInfo[],
-  branch: string | null
+  branch: string | null,
+  preference?: { loading: boolean; session: string | null }
 ) {
   const [snapshot, setSnapshot] = useState<WorktreeSnapshot | null>(null)
   const [revision, setRevision] = useState(0)
   const deviceId = worktreeWorkspaceDeviceId(workspace)
-  const device = mobileOperableDevices(devices).find(
-    item =>
-      item.device_id === deviceId ||
-      item.runtime_routes?.some(route => route.device_id === deviceId)
-  )
+  const device = useMemo(() => {
+    if (deviceId == null) return undefined
+    return mobileOperableDevices(devices).find(
+      item =>
+        item.device_id === deviceId ||
+        item.runtime_routes?.some(route => route.device_id === deviceId)
+    )
+  }, [devices, deviceId])
   const workspaceKey = JSON.stringify([
+    preference?.session,
     workspace?.deviceId,
     deviceId,
     workspace?.workspacePath,
@@ -47,7 +54,6 @@ export function useWorkspaceWorktree(
   const key = JSON.stringify([
     workspaceKey,
     enabled,
-    branch,
     revision,
     workspace?.available,
     workspace?.workspaceKind,
@@ -57,10 +63,21 @@ export function useWorkspaceWorktree(
     device?.runtime_routes,
     device?.runtime_features?.worktrees,
   ])
+  const loading = preference?.loading === true
+  const sameWorkspace = snapshot?.api === api && snapshot.workspaceKey === workspaceKey
+  const current =
+    sameWorkspace && snapshot.key === key && !loading && snapshot.branch === branch
+      ? snapshot
+      : null
   const initial = resolveWorkspaceWorktreeAvailability({ workspace, device })
 
   useEffect(() => {
-    if (!enabled || !workspace || !device) return
+    // Keep the displayed branch while refocusing, never its previous eligibility.
+    if (snapshot && !sameWorkspace) setSnapshot(null)
+    else if (snapshot?.key && snapshot.key !== key) setSnapshot({ ...snapshot, key: null })
+    // Restoring project preferences can temporarily hide the branch for the
+    // same focused workspace. Only reuse a successful, identical probe.
+    if (!enabled || !workspace || !device || loading || current?.availability.available) return
     let active = true
     let currentBranch: string | null = null
     let error: unknown = null
@@ -82,19 +99,20 @@ export function useWorkspaceWorktree(
       device,
       ref: branch,
     }).then(availability => {
-      if (active) setSnapshot({ key, workspaceKey, availability, currentBranch, error })
+      if (active)
+        setSnapshot({ api, branch, key, workspaceKey, availability, currentBranch, error })
     })
     return () => {
       active = false
     }
     // The key includes protocol identity and capability fields, not object identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [api, key])
+  }, [api, key, branch, loading])
 
   return {
-    availability: enabled && snapshot?.key === key ? snapshot.availability : initial,
-    currentBranch: snapshot?.workspaceKey === workspaceKey ? snapshot.currentBranch : null,
-    error: snapshot?.key === key ? snapshot.error : null,
+    availability: current?.availability ?? initial,
+    currentBranch: sameWorkspace ? snapshot.currentBranch : null,
+    error: current?.error ?? null,
     retry: () => setRevision(value => value + 1),
   }
 }

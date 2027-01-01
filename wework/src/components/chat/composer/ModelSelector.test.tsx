@@ -373,6 +373,101 @@ describe('ModelSelector desktop layout', () => {
     expect(left).toBeGreaterThanOrEqual(SHELL_LEFT)
   })
 
+  test('routes grouped Claude Code choices back to the original harness option or native default', async () => {
+    createShellElement({ hidden: true })
+    const onModelChange = vi.fn()
+    const cloud = {
+      key: 'cloud',
+      model: SECOND_FAMILY_MODEL,
+      label: 'Claude',
+      source: 'cloud' as const,
+      options: {},
+    }
+    const local = {
+      key: 'local',
+      model: CUSTOM_MODEL,
+      label: 'Custom',
+      source: 'local' as const,
+      options: {},
+    }
+    const tools = conversationExecutionTools(
+      [],
+      [{ id: 'claude_code', label: 'Claude Code', runtime: 'claude_code', available: true }]
+    )
+    render(
+      <ModelSelector
+        models={[SAMPLE_MODEL]}
+        selectedModel={SAMPLE_MODEL}
+        selectedModelOptions={{}}
+        disabled={false}
+        onSelectModel={vi.fn()}
+        workbenchPicker={{
+          toolMenu: {
+            toolIndex: tools,
+            conversationTools: [...tools.values()],
+            nativeFallbackRuntimes: new Set(['claude_code']),
+            selectedToolId: 'claude_code',
+            conversationToolLabel: 'Claude Code',
+            onConversationToolChange: vi.fn(),
+          },
+          harness: {
+            harnessId: 'claude_code',
+            models: [local, cloud],
+            selectedModel: local,
+            onModelChange,
+          },
+        }}
+      />
+    )
+    const open = () => fireEvent.click(screen.getByTestId('workbench-harness-model-selector'))
+    open()
+    const option = await screen.findByTestId('workbench-harness-model-option-claude_code-1')
+    expect(screen.getByTestId('model-source-cloud')).toContainElement(option)
+    expect(option).toHaveTextContent('云端')
+    fireEvent.click(option)
+    expect(onModelChange).toHaveBeenCalledWith(cloud)
+    expect(screen.queryByTestId('model-selector-menu')).toBeNull()
+    open()
+    fireEvent.click(await screen.findByTestId('workbench-harness-model-option-claude_code-native'))
+    expect(onModelChange).toHaveBeenLastCalledWith(null)
+  })
+
+  test('opens the workbench model list before reasoning and allows returning to it', async () => {
+    createShellElement({ hidden: true })
+    const changeEffort = vi.fn()
+    const tools = conversationExecutionTools([SAMPLE_MODEL], [], true)
+    render(
+      <ModelSelector
+        models={[SAMPLE_MODEL]}
+        selectedModel={SAMPLE_MODEL}
+        selectedModelOptions={{}}
+        disabled={false}
+        onSelectModel={vi.fn()}
+        onSelectModelOption={changeEffort}
+        workbenchPicker={{
+          toolMenu: {
+            toolIndex: tools,
+            conversationTools: [...tools.values()],
+            selectedToolId: 'codex',
+            onConversationToolChange: vi.fn(),
+          },
+        }}
+      />
+    )
+    fireEvent.click(screen.getByTestId('model-selector-button'))
+    const option = 'model-option-' + SAMPLE_MODEL.name
+    const model = await screen.findByTestId(option)
+    expect(screen.queryByTestId('model-control-reasoning-slider')).toBeNull()
+    fireEvent.click(model)
+    expect(await screen.findByTestId('model-control-reasoning-slider')).toBeVisible()
+    expect(screen.queryByTestId(option)).toBeNull()
+    expect(screen.queryByTestId('workbench-tool-add')).toBeNull()
+    fireEvent.click(screen.getByTestId('model-control-reasoning-xhigh'))
+    expect(changeEffort).toHaveBeenCalledWith('reasoning', 'xhigh')
+    fireEvent.click(screen.getByTestId('model-advanced-toggle'))
+    expect(await screen.findByTestId(option)).toBeVisible()
+  })
+
   test('shows the selected model source in the compact slider panel', async () => {
     createShellElement({ hidden: true })
 
@@ -438,6 +533,13 @@ describe('ModelSelector desktop layout', () => {
       const tools = conversationExecutionTools(
         models,
         [
+          {
+            id: 'antigravity',
+            label: 'Antigravity',
+            runtime: 'acp',
+            available: false,
+            managed_model_available: installed,
+          },
           { id: 'codex', label: 'Codex', runtime: 'codex', available: installed },
           { id: 'claude_code', label: 'Claude Code', runtime: 'claude_code', available: true },
         ],
@@ -458,7 +560,6 @@ describe('ModelSelector desktop layout', () => {
               requiresSelection: true,
               nativeFallbackRuntimes: new Set(['claude_code']),
               onConversationToolChange: choose,
-              onChooseToolModel: choose,
             },
           }}
         />
@@ -467,6 +568,11 @@ describe('ModelSelector desktop layout', () => {
     const { rerender } = render(picker(true, true))
     const open = () => fireEvent.click(screen.getByTestId('model-selector-button'))
     const setupId = 'workbench-harness-setup-codex'
+    const configure = 'workbench-tool-configure-acp:antigravity'
+    open()
+    fireEvent.click(await screen.findByTestId(configure))
+    expect(navigateToMock).toHaveBeenCalledWith('/settings/harnesses')
+    expect(choose).not.toHaveBeenCalled()
     open()
     expect(await screen.findByTestId('workbench-harness-option-claude_code')).toBeEnabled()
     expect(screen.getByTestId('model-selector-empty-state')).toBeVisible()
@@ -480,8 +586,19 @@ describe('ModelSelector desktop layout', () => {
     fireEvent.click(screen.getByTestId('workbench-tool-setup-back'))
     rerender(picker(false, true))
     expect(screen.queryByTestId(setupId)).toBeNull()
+    expect(screen.queryByTestId(configure)).toBeNull()
     rerender(picker(true, false))
+    expect(screen.queryByTestId(configure)).toBeNull()
     expect(screen.queryByTestId(setupId)).toBeNull()
+    for (const id of [setupId, 'workbench-harness-setup-antigravity']) {
+      fireEvent.click(await screen.findByTestId('workbench-tool-add'))
+      navigateToMock.mockClear()
+      fireEvent.click(screen.getByTestId(id))
+      expect(navigateToMock).toHaveBeenCalledWith('/settings/harnesses')
+      expect(screen.queryByTestId('model-selector-menu')).toBeNull()
+      open()
+    }
+    await screen.findByTestId('workbench-tool-add')
     rerender(
       picker(true, true, [
         { ...SAMPLE_MODEL, runtime: { family: 'openai.openai-responses', provider: 'local' } },

@@ -1,21 +1,15 @@
 import * as Crypto from 'expo-crypto'
-import { allWorkspaces } from '@/domain/work'
-import { projectedRuntimeTaskRunning, runtimeTaskKey } from '@/domain/runtimeTaskLifecycle'
-import type { RuntimeTaskAddress, RuntimeWorkListResponse } from '@/types/runtime'
+import type { IndexedConversation } from '@/domain/work'
+import { runtimeTaskKey, type RuntimeTaskLifecycleProjection } from '@/domain/runtimeTaskLifecycle'
+import type { RuntimeTaskAddress } from '@/types/runtime'
 
 export function runtimeTaskRunning(
   address: RuntimeTaskAddress,
-  work: RuntimeWorkListResponse,
-  runningByTask: ReadonlyMap<string, boolean>
+  tasks: ReadonlyMap<string, IndexedConversation>,
+  lifecycle: RuntimeTaskLifecycleProjection
 ): boolean {
-  const projected = runningByTask.get(runtimeTaskKey(address))
-  if (typeof projected === 'boolean') return projected
-  for (const workspace of allWorkspaces(work)) {
-    if (workspace.deviceId !== address.deviceId) continue
-    const task = workspace.tasks.find(candidate => candidate.taskId === address.taskId)
-    if (task) return projectedRuntimeTaskRunning(task, undefined)
-  }
-  return false
+  const key = runtimeTaskKey(address)
+  return lifecycle.isRunning(key, tasks.get(key)?.task, address)
 }
 
 export function sameRuntimeAddress(

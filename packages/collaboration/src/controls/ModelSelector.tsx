@@ -41,6 +41,7 @@ import type {
 } from './model-selector-types'
 import {
   modelProviderId,
+  reasoningLevelCount,
   isSelectedPowerSetting,
   modelCompatibilityDisabledMessage,
   modelPowerOptions,
@@ -54,6 +55,7 @@ import {
   getModelUiMetadata,
   inferModelFamily,
   normalizeModelOptions,
+  supportsPersistentMode,
   withoutPersistentMode,
   type ModelControlConfig,
 } from './model-ui'
@@ -83,15 +85,17 @@ export type ModelSelectorHostProps = {
   ) => (() => void) | undefined
   catalogNotice?: ReactNode
   preferredMenuWidth?: number
-  closeOnModelSelect?: boolean
   showModelNameOnly?: boolean
   executionToolLabel?: string
-  renderDesktopChoices?: (choices: ReactNode) => ReactNode
   parallelSelection?: { count: number; onEnter(): void }
   renderMenu?: (
     close: () => void,
     models: ReactNode,
-    navigation?: { showPrimarySettings?: () => void; enterParallel?: () => void },
+    navigation?: {
+      showPrimarySettings?: () => void
+      enterParallel?: () => void
+      reasoning?: boolean
+    },
   ) => ReactNode
 } & (
   | { onOpenModelSettings: () => void; emptyState?: EmptyState }
@@ -107,10 +111,8 @@ export function ModelSelector({
   emptyState: emptyContent,
   catalogNotice,
   preferredMenuWidth = MAIN_MENU_WIDTH,
-  closeOnModelSelect = false,
   showModelNameOnly = false,
   executionToolLabel,
-  renderDesktopChoices,
   renderMenu,
   onOpenCloudConnections,
   onFlyoutOpenChange,
@@ -220,6 +222,7 @@ export function ModelSelector({
   const {
     familyGroups,
     desktopModels,
+    preparation,
     defaultModel,
     powerPresets,
     choiceKey,
@@ -275,7 +278,10 @@ export function ModelSelector({
         </div>
         {actions}
       </>,
-      parallelSelection ? { enterParallel } : undefined,
+      {
+        reasoning: compactReasoning,
+        enterParallel: parallelSelection ? enterParallel : undefined,
+      },
     )
   }
   const closeSelection = useCallback(() => closeMenu('selection'), [closeMenu])
@@ -393,7 +399,16 @@ export function ModelSelector({
       (desktopMenuView === 'initial' && parallelCount > 0))
   const singleModelMenuView = advancedReasoningAvailable ? 'simple' : 'advanced'
   const resolvedDesktopMenuView =
-    desktopMenuView === 'advanced' ? 'advanced' : singleModelMenuView
+    desktopMenuView === 'advanced' || (renderMenu && desktopMenuView === 'initial')
+      ? 'advanced'
+      : singleModelMenuView
+  const compactReasoning = Boolean(
+    renderMenu && !parallelActive && resolvedDesktopMenuView === 'simple',
+  )
+  const panelSourceLabel =
+    compactReasoning && executionToolLabel && executionToolLabel !== selectedModelSourceLabel
+      ? [executionToolLabel, selectedModelSourceLabel].filter(Boolean).join(' · ')
+      : selectedModelSourceLabel
   const parallelLabel =
     parallelCount > 0
       ? t('workbench.parallel_model_count', '{{count}} models in split view', {
@@ -437,6 +452,7 @@ export function ModelSelector({
           translate={t}
           selectedModelOptions={selectedModelOptions}
           showVariants={Boolean(onSelectModelOption)}
+          showCloudLabel={Boolean(renderMenu)}
           onBlockedModelSelect={onBlockedModelSelect}
           selectDesktopModel={selectDesktopModel}
         />
@@ -458,15 +474,11 @@ export function ModelSelector({
 
   function focusPrimaryModelControl() {
     return (
+      simplePanelRef.current?.querySelector<HTMLElement>('[role="slider"]:not([aria-disabled="true"])') ??
       simplePanelRef.current?.querySelector<HTMLElement>(
         'button:not([disabled]), input:not([disabled])',
       ) ?? focusAdvancedChoice()
     )
-  }
-
-  function showPrimarySettings() {
-    setDesktopMenuView(singleModelMenuView)
-    keepFocus(focusPrimaryModelControl)
   }
 
   function enterParallel() {
@@ -522,6 +534,24 @@ export function ModelSelector({
     </ControlButton>
   )
 
+  const preparationNotice = preparation && (
+    <p role="status" className="px-4 py-2 text-sm text-text-secondary">
+      {preparation === 'error'
+        ? t('project_ai.model_unavailable', 'Model unavailable')
+        : desktopModels.length
+          ? t('workbench.conversation_provider_refreshing_models', 'Refreshing models…')
+          : t('common.loading', 'Loading…')}
+    </p>
+  )
+  const modelNotice = preparationNotice ?? catalogNotice
+  const noModels = preparationNotice ?? emptyState ?? (
+    <ModelSelectorEmptyState
+      translate={t}
+      mobile={isMobile}
+      onOpenModelSettings={openModelSettings}
+      onOpenCloudConnections={onOpenCloudConnections ? openCloudConnectionSettings : undefined}
+    />
+  )
   const ChoiceGroup = field ? Listbox<string> : RadioGroup
   const desktopSources = isMobile || parallelActive ? null : field?.grouped === false ? (
     renderDesktopModelOptions(desktopModels)
@@ -529,15 +559,11 @@ export function ModelSelector({
     <ModelSelectorDesktopSources
       translate={t}
       familyGroups={familyGroups}
-      summarizedSource={
-        renderMenu && resolvedDesktopMenuView === 'simple' && !persistentMode?.active
-          ? selectedModelSourceLabel
-          : undefined
-      }
       renderPresets={onSelectModelOption ? renderPowerPresetOptions : undefined}
-      windowed={Boolean(renderDesktopChoices)}
+      executionToolLabel={executionToolLabel}
+      windowed={Boolean(renderMenu)}
       selected={
-        open && renderDesktopChoices && selectedModel && desktopModels.length > 64
+        open && renderMenu && selectedModel && desktopModels.length > 64
           ? resolveChoice(choiceKey(selectedModel))
           : undefined
       }
@@ -585,13 +611,19 @@ export function ModelSelector({
       closeMenu('selection')
       return false
     }
-    if ((!onSelectModelOption || closeOnModelSelect) && parallelCount === 0) {
-      closeMenu('selection')
-      return true
-    }
+    finishModelSelection(model)
+    return true
+  }
+
+  function finishModelSelection(model: UnifiedModel) {
+    const adjustable =
+      onSelectModelOption &&
+      (!renderMenu ||
+        (persistentModeEnabled && supportsPersistentMode(model)) ||
+        reasoningLevelCount(model) >= 2)
+    if (!adjustable && parallelCount === 0) return closeMenu('selection')
     setDesktopMenuView('simple')
     keepFocus(focusPrimaryModelControl)
-    return true
   }
 
   function selectPowerPreset(preset: (typeof powerPresets)[number]) {
@@ -638,7 +670,6 @@ export function ModelSelector({
     if (!onSelectModelAndOptions)
       handleSelectModelOption(MODEL_SELECTION_OPTION, preset.key)
     selectPresetMode(preset)
-    if (closeOnModelSelect && parallelCount === 0) return closeMenu('selection')
     setDesktopMenuView('simple')
     keepFocus(focusPrimaryModelControl)
   }
@@ -692,21 +723,8 @@ export function ModelSelector({
             handleSelectModel={selectExplicitModel}
             closeMenu={closeMenu}
             menuContent={menuContent}
-            catalogNotice={catalogNotice}
-            emptyState={
-              emptyState ?? (
-                <ModelSelectorEmptyState
-                  translate={t}
-                  mobile
-                  onOpenModelSettings={openModelSettings}
-                  onOpenCloudConnections={
-                    onOpenCloudConnections
-                      ? openCloudConnectionSettings
-                      : undefined
-                  }
-                />
-              )
-            }
+            catalogNotice={modelNotice}
+            emptyState={noModels}
           />
         )}
         {open && !isMobile && (
@@ -732,7 +750,7 @@ export function ModelSelector({
             tabIndex={-1}
             style={{
               ...portalTheme.style,
-              width: desktopMenuWidth,
+              width: compactReasoning ? Math.min(desktopMenuWidth, MAIN_MENU_WIDTH) : desktopMenuWidth,
               maxHeight: 'min(608px, var(--available-height))',
               overflowY: renderMenu ? 'clip' : 'auto',
             }}
@@ -763,37 +781,26 @@ export function ModelSelector({
                 styles.mainMenu,
               )}
             >
-              {parallelActive && renderMenu ? renderMenu(closeMenu, null, { showPrimarySettings }) : menuContent(
+              {parallelActive && renderMenu ? renderMenu(closeMenu, null, { showPrimarySettings: openAdvancedModels }) : menuContent(
                 <>
                   {defaultChoice}
-                  {desktopModels.length === 0 &&
-                    (emptyState ?? (
-                      <ModelSelectorEmptyState
-                        translate={t}
-                        onOpenModelSettings={openModelSettings}
-                        onOpenCloudConnections={
-                          onOpenCloudConnections ? openCloudConnectionSettings : undefined
-                        }
-                      />
-                    ))}
-                  {desktopModels.length > 0 && catalogNotice}
+                  {desktopModels.length > 0 ? modelNotice : (preparation || !defaultChoice) && noModels}
                   {desktopModels.length > 0 && (
                     <ModelSelectorDesktopPanel
                       embedded={Boolean(renderMenu)}
-                      renderChoices={renderDesktopChoices}
                       view={resolvedDesktopMenuView}
                       translate={t}
                       panelRef={advancedPanelRef}
                       simplePanelHeight={simplePanelHeight}
                       renderSimple={
                         advancedReasoningAvailable
-                          ? inlineChoices => (
+                          ? () => (
                               <ModelSelectorSimplePanel
                                 translate={t}
                                 panelActive={resolvedDesktopMenuView === 'simple'}
                                 panelRef={attachSimplePanel}
                                 maxHeight={desktopMenuMaxHeight}
-                                sourceLabel={selectedModelSourceLabel}
+                                sourceLabel={panelSourceLabel}
                                 modelName={selectedModelName()}
                                 reasoningLabel={selectedReasoningLabel}
                                 preset={activePowerPreset}
@@ -816,9 +823,7 @@ export function ModelSelector({
                                 onSelectModel={handleSelectModel}
                                 onSelectModelAndOptions={onSelectModelAndOptions}
                                 onSelectModelOption={handleSelectModelOption}
-                              >
-                                {inlineChoices}
-                              </ModelSelectorSimplePanel>
+                              />
                             )
                           : undefined
                       }
@@ -899,8 +904,8 @@ export function ModelSelector({
             ) : undefined
           }
           highlightedLabel={isMobile || parallelLabel ? undefined : highlightedLabel}
-          fieldValue={field?.value}
-          shortcut={field ? undefined : modelSelectorShortcut}
+          fieldValue={renderMenu ? undefined : field?.value}
+          shortcut={field && !renderMenu ? undefined : modelSelectorShortcut}
           ariaLabel={buttonAriaLabel}
           tooltipLabel={tooltipLabel}
           modelProviderId={modelProviderId(selectedModel)}

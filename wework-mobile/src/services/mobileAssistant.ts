@@ -13,29 +13,42 @@ import {
   type PersonalAssistantAccount,
   type PersonalStandInSettings,
 } from '@/domain/mobileAssistant'
-import { flattenConversations } from '@/domain/work'
+import { nextInventorySnapshot, indexConversations, withInboxWorkspace } from '@/domain/work'
 import type { RuntimeApi } from './runtimeApi'
 import { isPhoneLocalDeviceId } from './localRuntime'
-import type { ConversationItem, DeviceInfo } from '@/types/runtime'
+import type { ConversationItem, DeviceInfo, RuntimeWorkListResponse } from '@/types/runtime'
+
+type AssistantConversation = { roleId: string; item: ConversationItem }
 
 export interface AssistantDirectory {
   account: PersonalAssistantAccount | null
   assistants: MobileAssistant[]
   latest: Map<string, ConversationItem>
-  conversations: Array<{ roleId: string; item: ConversationItem }>
+  conversations: AssistantConversation[]
+  byDevice: Map<string, { ownerId: number; tasks: ReadonlyMap<string, AssistantConversation> }>
   failures: unknown[]
 }
+
+export type CaptureAssistantWork = (deviceId: string) =>
+  | {
+      taskId: string
+      onListed?: (taskId: string) => void
+      record(item: ConversationItem, work: RuntimeWorkListResponse): void
+    }
+  | undefined
 
 export async function loadAssistants(
   api: RuntimeApi,
   userId: number,
   devices: DeviceInfo[],
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  captureWork?: CaptureAssistantWork
 ): Promise<AssistantDirectory> {
   const directory: AssistantDirectory = {
     account: null,
     assistants: [],
     conversations: [],
+    byDevice: new Map(),
     latest: new Map(),
     failures: [],
   }
@@ -116,11 +129,21 @@ export async function loadAssistants(
   const conversations = await Promise.allSettled(
     [...hosts].map(async ([deviceId, ownerId]) => {
       const device = findAssistantDevice(devices, deviceId)!
-      const { work, inbox } = await api.assistantWork(ownerId, deviceId, device.name ?? deviceId)
-      const items = new Map<string, { roleId: string; item: ConversationItem }>()
-      for (const item of flattenConversations(work)) {
+      // The shared device read cannot verify observations made while its inbox is in flight.
+      const inventorySnapshot = nextInventorySnapshot()
+      const active = captureWork?.(deviceId)
+      const { work, inbox } = await api.assistantWork(
+        ownerId,
+        deviceId,
+        device.name ?? deviceId,
+        active?.onListed
+      )
+      const items = new Map<string, AssistantConversation>()
+      const inventory = indexConversations(work)
+      for (const item of inventory.items) {
+        if (item.address.deviceId !== deviceId) continue
         const roleId = assistantConversationRole(item.address, ownerId)
-        if (roleId) items.set(item.address.taskId, { item, roleId })
+        if (roleId) items.set(item.address.taskId, { item: { ...item, inventorySnapshot }, roleId })
       }
       for (const row of inbox.items) {
         if (items.has(row.taskId)) continue
@@ -146,27 +169,42 @@ export async function loadAssistants(
             origin.type === 'issue_dispatch')
         )
           continue
+        const item = withInboxWorkspace(
+          assistantConversationItem(address, row.title, device.name ?? deviceId),
+          inventory.tasks,
+          ownerId,
+          row.roleId
+        )
+        if (!item) continue
         items.set(row.taskId, {
           roleId: row.roleId,
           item: {
-            ...assistantConversationItem(address, row.title, device.name ?? deviceId),
+            ...item,
+            inventorySnapshot,
             updatedAt: Date.parse(row.updatedAt) || 0,
           },
         })
       }
-      return [...items.values()]
+      if (active && !signal?.aborted) {
+        const entry = items.get(active.taskId)
+        if (entry && !entry.item.unlistedInboxTask) active.record(entry.item, work)
+      }
+      return { deviceId, ownerId, tasks: items }
     })
   )
   for (const read of conversations) {
     if (read.status === 'rejected') directory.failures.push(read.reason)
-    else
-      for (const entry of read.value) {
+    else {
+      const { deviceId, ownerId, tasks } = read.value
+      directory.byDevice.set(deviceId, { ownerId, tasks })
+      for (const entry of tasks.values()) {
         directory.conversations.push(entry)
         const { item, roleId } = entry
         const key = assistantRoleKey(item.address.deviceId, roleId)
         const previous = directory.latest.get(key)
         if (!previous || item.updatedAt > previous.updatedAt) directory.latest.set(key, item)
       }
+    }
   }
   directory.conversations.sort((a, b) => b.item.updatedAt - a.item.updatedAt)
   return directory

@@ -5,16 +5,31 @@ import Ionicons from '@expo/vector-icons/Ionicons'
 import type { GlassColorScheme } from 'expo-glass-effect'
 import { LegendList } from '@legendapp/list/react-native'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Platform, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native'
-import { KeyboardAwareScrollView } from 'react-native-keyboard-controller'
+import {
+  Keyboard,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  type TextInput,
+  View,
+} from 'react-native'
+import { KeyboardAvoidingView } from 'react-native-keyboard-controller'
 import { ActivityIndicator, Portal, Text, useTheme } from 'react-native-paper'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import { mobileTokens } from '@/mobileTokens'
-import type { RuntimeProjectDirectoryBrowseResponse } from '@/services/runtimeApi'
+import type {
+  RuntimeProjectDirectoryBrowseResponse,
+  RuntimeProjectDirectoryListing,
+} from '@/services/runtimeApi'
 import type { DeviceInfo } from '@/types/runtime'
+import { ChoiceSheet } from './ChoiceSheet'
 import { ErrorNotice } from './errors/ErrorNotice'
 import { LiquidGlassButton, LiquidGlassSurface } from './LiquidGlass'
+import { ProjectNameInput, ProjectPathInput } from './ProjectInputs'
+
+type BrowseStatus = 'loading' | 'ready' | 'error'
 
 interface ProjectDialogProps {
   visible: boolean
@@ -24,7 +39,8 @@ interface ProjectDialogProps {
   onCreate: (input: { deviceId: string; workspacePath: string; name: string }) => Promise<void>
   onBrowseDirectories?: (
     deviceId: string,
-    path?: string
+    path?: string,
+    showHidden?: boolean
   ) => Promise<RuntimeProjectDirectoryBrowseResponse>
 }
 
@@ -35,92 +51,181 @@ export function ProjectDialog(props: ProjectDialogProps) {
   const theme = useTheme()
   const insets = useSafeAreaInsets()
   const glassColorScheme: GlassColorScheme = theme.dark ? 'dark' : 'light'
-  const [{ deviceId, workspacePath, suggestedName }, setLocation] = useState({
+  const [{ deviceId, workspacePath, suggestedName, pathRevision }, setLocation] = useState({
     deviceId: props.selectedDeviceId ?? '',
     workspacePath: '',
     suggestedName: '',
+    pathRevision: 0,
   })
   const selectDevice = useCallback((id: string) => {
     setLocation(current =>
-      current.deviceId === id ? current : { deviceId: id, workspacePath: '', suggestedName: '' }
+      current.deviceId === id
+        ? current
+        : {
+            deviceId: id,
+            workspacePath: '',
+            suggestedName: '',
+            pathRevision: current.pathRevision + 1,
+          }
     )
   }, [])
-  const setWorkspacePath = useCallback(
-    (path: string, suggestedName = '') => {
+  const replaceWorkspacePath = useCallback(
+    (path: string) => {
       setLocation(current =>
-        current.deviceId === deviceId ? { deviceId, workspacePath: path, suggestedName } : current
+        current.deviceId === deviceId && current.pathRevision === pathRevision
+          ? {
+              deviceId,
+              workspacePath: path,
+              suggestedName: path ? projectDirectoryName(path) : '',
+              pathRevision: pathRevision + 1,
+            }
+          : current
       )
     },
-    [deviceId]
+    [deviceId, pathRevision]
   )
   const [manualName, setName] = useState<string | null>(null)
   const name = manualName ?? suggestedName
   const [error, setError] = useState<unknown>(null)
   const [submitting, setSubmitting] = useState(false)
+  const [choosingDevice, setChoosingDevice] = useState(false)
   const [browserExpanded, setBrowserExpanded] = useState(false)
-  const [browseLoading, setBrowseLoading] = useState(false)
-  const [browseError, setBrowseError] = useState<unknown>(null)
-  const [directory, setListing] = useState<{
+  const [browser, setBrowser] = useState<{
     deviceId: string
-    listing: RuntimeProjectDirectoryBrowseResponse
-  } | null>(null)
-  const listing = directory?.deviceId === deviceId ? directory.listing : null
+    path?: string
+    showHidden: boolean
+    status: BrowseStatus
+    error?: unknown
+    listing?: RuntimeProjectDirectoryBrowseResponse
+  }>()
+  const {
+    listing: location,
+    status: browseStatus,
+    error: browseError,
+    showHidden = false,
+    path: retryPath,
+  } = browser?.deviceId === deviceId ? browser : {}
+  const listing = location?.path === null ? undefined : location
   const browseSeqRef = useRef(0)
-  const lastRequestedPathRef = useRef<string | undefined>(undefined)
+  const pendingBrowses = useRef(new Map<string, Promise<RuntimeProjectDirectoryBrowseResponse>>())
   const wasVisibleRef = useRef(false)
   const onBrowseDirectoriesRef = useRef(props.onBrowseDirectories)
   onBrowseDirectoriesRef.current = props.onBrowseDirectories
-  const onlineDevices = useMemo(() => mobileProjectCreatableDevices(props.devices), [props.devices])
+  const visibleDevices = props.visible ? props.devices : null
+  const onlineDevices = useMemo(
+    () =>
+      new Map(
+        visibleDevices
+          ? mobileProjectCreatableDevices(visibleDevices).map(device => [device.device_id, device])
+          : []
+      ),
+    [visibleDevices]
+  )
+  const deviceSheet = useMemo(
+    () => (
+      <ChoiceSheet
+        liquidGlass
+        visible={choosingDevice}
+        title="选择执行设备"
+        testIDPrefix="project-device"
+        choices={
+          choosingDevice
+            ? Array.from(onlineDevices.values(), device => ({
+                id: device.device_id,
+                label: device.name,
+                icon: 'laptop-outline' as const,
+                selected: deviceId === device.device_id,
+                onPress: () => selectDevice(device.device_id),
+              }))
+            : []
+        }
+        onDismiss={() => setChoosingDevice(false)}
+      />
+    ),
+    [choosingDevice, deviceId, onlineDevices, selectDevice]
+  )
+
+  const scrollRef = useRef<ScrollView>(null)
+  const pathRef = useRef<TextInput>(null)
+  const revealPath = useCallback(() => {
+    if (pathRef.current?.isFocused()) scrollRef.current?.scrollToEnd({ animated: false })
+  }, [])
+  useEffect(() => {
+    if (!props.visible) return
+    const shown = Keyboard.addListener('keyboardDidShow', revealPath)
+    return () => shown.remove()
+  }, [props.visible, revealPath])
 
   useEffect(() => {
     if (!props.visible) {
       wasVisibleRef.current = false
-      browseSeqRef.current += 1
-      lastRequestedPathRef.current = undefined
+      setChoosingDevice(false)
       setBrowserExpanded(false)
-      setListing(null)
-      setBrowseError(null)
-      setBrowseLoading(false)
       return
     }
     const justOpened = !wasVisibleRef.current
     wasVisibleRef.current = true
     if (justOpened) setError(null)
-    if (!justOpened && onlineDevices.some(device => device.device_id === deviceId)) return
-    const selected = onlineDevices.find(device => device.device_id === props.selectedDeviceId)
-    selectDevice(selected?.device_id ?? onlineDevices[0]?.device_id ?? '')
+    if (!justOpened && onlineDevices.has(deviceId)) return
+    const selected = props.selectedDeviceId
+    selectDevice(
+      selected && onlineDevices.has(selected) ? selected : (onlineDevices.keys().next().value ?? '')
+    )
   }, [onlineDevices, props.selectedDeviceId, props.visible, deviceId, selectDevice])
 
-  const loadDirectory = useCallback(async (targetDeviceId: string, targetPath?: string) => {
-    const browse = onBrowseDirectoriesRef.current
-    if (!browse || !targetDeviceId) return
-    const seq = ++browseSeqRef.current
-    lastRequestedPathRef.current = targetPath
-    setBrowseLoading(true)
-    setBrowseError(null)
-    try {
-      if (targetPath !== targetPath?.trim()) throw new Error(unsupportedPath)
-      const result = await browse(targetDeviceId, targetPath)
-      if (browseSeqRef.current !== seq) return
-      setListing({ deviceId: targetDeviceId, listing: result })
-    } catch (cause) {
-      if (browseSeqRef.current !== seq) return
-      setListing(null)
-      setBrowseError(cause)
-    } finally {
-      if (browseSeqRef.current === seq) setBrowseLoading(false)
-    }
-  }, [])
+  const loadDirectory = useCallback(
+    async (targetPath?: string, showHidden = false) => {
+      const browse = onBrowseDirectoriesRef.current
+      if (!browse || !deviceId) return
+      const seq = ++browseSeqRef.current
+      const request = { deviceId, path: targetPath, showHidden }
+      const key = JSON.stringify([deviceId, targetPath, showHidden])
+      const pending = pendingBrowses.current
+      let read = pending.get(key)
+      // Keep the last successful location for navigation, never for selection after a failure.
+      setBrowser(previous => ({
+        ...request,
+        status: 'loading',
+        listing: previous?.deviceId === deviceId ? previous.listing : undefined,
+      }))
+      try {
+        if (targetPath !== targetPath?.trim()) throw new Error(unsupportedPath)
+        if (!read) {
+          read = showHidden ? browse(deviceId, targetPath, true) : browse(deviceId, targetPath)
+          pending.set(key, read)
+        }
+        const result = await read
+        if (browseSeqRef.current !== seq) return
+        if (result.path === null) {
+          setBrowser({ ...request, status: 'error', error: result.homeError, listing: result })
+          return
+        }
+        setBrowser({ ...request, status: 'ready', listing: result })
+      } catch (cause) {
+        if (browseSeqRef.current !== seq) return
+        setBrowser(current => current && { ...current, status: 'error', error: cause })
+      } finally {
+        if (pending.get(key) === read) pending.delete(key)
+      }
+    },
+    [deviceId]
+  )
+
+  const navigate = useCallback(
+    (path?: string) => loadDirectory(path, showHidden),
+    [loadDirectory, showHidden]
+  )
 
   const hasDirectoryBrowser = Boolean(props.onBrowseDirectories)
   useEffect(() => {
-    browseSeqRef.current += 1
-    lastRequestedPathRef.current = undefined
-    setListing(null)
-    setBrowseError(null)
-    setBrowseLoading(false)
+    setBrowser(undefined)
     if (!props.visible || !browserExpanded || !hasDirectoryBrowser || !deviceId) return
-    void loadDirectory(deviceId)
+    const pending = pendingBrowses.current
+    void loadDirectory()
+    return () => {
+      browseSeqRef.current += 1
+      pending.clear()
+    }
   }, [browserExpanded, deviceId, hasDirectoryBrowser, loadDirectory, props.visible])
 
   const pickDirectoryPath = useCallback(
@@ -130,28 +235,25 @@ export function ProjectDialog(props: ProjectDialogProps) {
         return
       }
       setError(null)
-      setWorkspacePath(path, projectDirectoryName(path))
+      replaceWorkspacePath(path)
       setName(current => (current?.trim() ? current : null))
       setBrowserExpanded(false)
     },
-    [setWorkspacePath]
+    [replaceWorkspacePath]
   )
 
   const submit = async () => {
-    if (
-      !deviceId ||
-      !onlineDevices.some(device => device.device_id === deviceId) ||
-      !workspacePath.trim()
-    ) {
+    if (!deviceId || !onlineDevices.has(deviceId) || !workspacePath.trim()) {
       setError('请选择执行设备并填写项目绝对路径')
       return
     }
+    Keyboard.dismiss()
     setSubmitting(true)
     setError(null)
     try {
       await props.onCreate({ deviceId, workspacePath, name })
       setName(null)
-      setWorkspacePath('')
+      replaceWorkspacePath('')
       props.onDismiss()
     } catch (cause) {
       setError(cause)
@@ -163,43 +265,40 @@ export function ProjectDialog(props: ProjectDialogProps) {
   if (!props.visible) return null
 
   const tokens = mobileTokens(theme.dark)
+  const selectedDevice = onlineDevices.get(deviceId)
   const fieldBackground = tokens.compactTagBg
   const primaryFill = tokens.primaryFill
   const primaryInk = tokens.primaryInk
   const displayPath = listing ? formatDisplayPath(listing.path, listing.homePath) : ''
+  const backPath = browseStatus === 'error' ? listing?.path : listing?.parentPath
 
   return (
     <Portal>
-      <KeyboardAwareScrollView
-        bounces={false}
-        bottomOffset={24}
-        contentContainerStyle={styles.scrollContent}
-        keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
-        keyboardShouldPersistTaps="handled"
-        showsVerticalScrollIndicator={false}
-        style={styles.keyboardLayer}
-        testID="project-form-scroll"
-      >
-        <Pressable
-          accessibilityLabel="取消新建项目"
-          accessibilityRole="button"
-          onPress={props.onDismiss}
+      <View style={[styles.backdrop, { backgroundColor: tokens.sheetBackdrop }]}>
+        <KeyboardAvoidingView
+          accessibilityElementsHidden={choosingDevice}
+          behavior="height"
+          importantForAccessibility={choosingDevice ? 'no-hide-descendants' : 'auto'}
+          pointerEvents={choosingDevice ? 'none' : 'auto'}
           style={[
-            styles.backdrop,
+            styles.keyboardLayer,
             {
-              backgroundColor: tokens.sheetBackdrop,
-              paddingTop: insets.top + 16,
-              paddingBottom: insets.bottom + 12,
+              opacity: choosingDevice ? 0 : 1,
+              paddingTop: insets.top + 12,
+              paddingBottom: insets.bottom + 8,
             },
           ]}
-          testID="project-dialog-backdrop"
+          testID="project-keyboard-layer"
         >
           <Pressable
-            accessibilityViewIsModal
-            onPress={event => event.stopPropagation()}
-            style={styles.positioner}
-            testID="project-dialog"
-          >
+            accessibilityLabel="取消新建项目"
+            accessibilityRole="button"
+            disabled={submitting}
+            onPress={props.onDismiss}
+            style={StyleSheet.absoluteFill}
+            testID="project-dialog-backdrop"
+          />
+          <View accessibilityViewIsModal style={styles.positioner} testID="project-dialog">
             <LiquidGlassSurface
               colorScheme={glassColorScheme}
               fallbackStyle={{
@@ -210,7 +309,20 @@ export function ProjectDialog(props: ProjectDialogProps) {
               isInteractive={false}
               style={styles.dialogGlass}
             >
-              <View style={styles.content}>
+              <ScrollView
+                ref={scrollRef}
+                bounces={false}
+                contentContainerStyle={styles.content}
+                keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+                keyboardShouldPersistTaps="handled"
+                onContentSizeChange={() => {
+                  if (error) scrollRef.current?.scrollToEnd({ animated: false })
+                  else revealPath()
+                }}
+                pointerEvents={submitting ? 'none' : 'auto'}
+                style={styles.form}
+                testID="project-form-scroll"
+              >
                 <View style={[styles.handle, { backgroundColor: tokens.sheetHandle }]} />
                 <View style={styles.header}>
                   <View style={styles.titleBlock}>
@@ -226,65 +338,47 @@ export function ProjectDialog(props: ProjectDialogProps) {
                   </View>
                 </View>
 
-                <Text
-                  style={[styles.sectionLabel, { color: theme.colors.onSurfaceVariant }]}
-                  variant="labelMedium"
+                <Pressable
+                  accessibilityLabel={
+                    selectedDevice
+                      ? `执行设备，${selectedDevice.name}，共 ${onlineDevices.size} 台，切换设备`
+                      : '暂无可用设备'
+                  }
+                  accessibilityRole="button"
+                  accessibilityState={{ expanded: choosingDevice }}
+                  disabled={!selectedDevice || submitting}
+                  onPress={() => {
+                    Keyboard.dismiss()
+                    setChoosingDevice(true)
+                  }}
+                  style={({ pressed }) => [
+                    styles.field,
+                    styles.device,
+                    { backgroundColor: fieldBackground, borderColor: tokens.cardBorder },
+                    pressed && styles.pressed,
+                  ]}
+                  testID="project-device-picker"
                 >
-                  执行设备
-                </Text>
-                <ScrollView
-                  contentContainerStyle={styles.devices}
-                  horizontal
-                  keyboardShouldPersistTaps="handled"
-                  showsHorizontalScrollIndicator={false}
-                >
-                  {onlineDevices.map(device => {
-                    const selected = deviceId === device.device_id
-                    return (
-                      <LiquidGlassButton
-                        accessibilityLabel={`选择 ${device.name}`}
-                        colorScheme={glassColorScheme}
-                        contentStyle={styles.deviceContent}
-                        fallbackStyle={{
-                          backgroundColor: selected ? primaryFill : tokens.compactTagBg,
-                          borderColor: selected ? primaryFill : tokens.cardBorder,
-                        }}
-                        glassEffectStyle="regular"
-                        key={device.device_id}
-                        onPress={() => {
-                          selectDevice(device.device_id)
-                        }}
-                        style={styles.deviceGlass}
-                        testID={`project-device-${device.device_id}`}
-                        tintColor={selected ? primaryFill : undefined}
-                      >
-                        <View style={[styles.onlineDot, { backgroundColor: tokens.onlineDot }]} />
-                        <Ionicons
-                          color={selected ? primaryInk : theme.colors.onSurface}
-                          name="laptop-outline"
-                          size={15}
-                        />
-                        <Text
-                          numberOfLines={1}
-                          style={[
-                            styles.deviceLabel,
-                            {
-                              color: selected ? primaryInk : theme.colors.onSurface,
-                              fontWeight: selected ? '600' : '500',
-                            },
-                          ]}
-                        >
-                          {device.name}
-                        </Text>
-                      </LiquidGlassButton>
-                    )
-                  })}
-                  {onlineDevices.length === 0 ? (
-                    <Text style={{ color: theme.colors.onSurfaceVariant }} variant="bodyMedium">
-                      暂无在线 Executor
+                  <Ionicons name="laptop-outline" color={theme.colors.onSurfaceVariant} size={20} />
+                  <View style={styles.deviceName}>
+                    <Text variant="labelMedium" style={{ color: theme.colors.onSurfaceVariant }}>
+                      执行设备
                     </Text>
+                    <Text variant="bodyLarge">{selectedDevice?.name ?? '暂无可用设备'}</Text>
+                  </View>
+                  {selectedDevice ? (
+                    <>
+                      <Text variant="labelLarge" style={{ color: theme.colors.onSurfaceVariant }}>
+                        {onlineDevices.size} 台
+                      </Text>
+                      <Ionicons
+                        name="chevron-down"
+                        size={17}
+                        color={theme.colors.onSurfaceVariant}
+                      />
+                    </>
                   ) : null}
-                </ScrollView>
+                </Pressable>
 
                 <View
                   style={[
@@ -293,13 +387,14 @@ export function ProjectDialog(props: ProjectDialogProps) {
                   ]}
                 >
                   <Ionicons color={theme.colors.onSurfaceVariant} name="folder-outline" size={20} />
-                  <TextInput
+                  <ProjectNameInput
                     accessibilityLabel="项目名称"
                     onChangeText={setName}
+                    onSubmitEditing={() => pathRef.current?.focus()}
                     placeholder="项目名称（可选）"
                     placeholderTextColor={theme.colors.onSurfaceVariant}
                     returnKeyType="next"
-                    style={[styles.input, { color: theme.colors.onSurface }]}
+                    style={{ color: theme.colors.onSurface }}
                     testID="project-name"
                     value={name}
                   />
@@ -315,15 +410,30 @@ export function ProjectDialog(props: ProjectDialogProps) {
                     name="terminal-outline"
                     size={20}
                   />
-                  <TextInput
+                  <ProjectPathInput
+                    key={pathRevision}
+                    ref={pathRef}
                     accessibilityLabel="项目绝对路径"
                     autoCapitalize="none"
                     autoCorrect={false}
-                    onChangeText={setWorkspacePath}
+                    multiline
+                    scrollEnabled={false}
+                    submitBehavior="blurAndSubmit"
+                    onChangeText={path =>
+                      setLocation(current =>
+                        current.pathRevision === pathRevision
+                          ? { ...current, workspacePath: path, suggestedName: '' }
+                          : current
+                      )
+                    }
+                    onFocus={() => {
+                      setBrowserExpanded(false)
+                      revealPath()
+                    }}
                     placeholder="/workspace/my-project"
                     placeholderTextColor={theme.colors.onSurfaceVariant}
                     returnKeyType="done"
-                    style={[styles.input, { color: theme.colors.onSurface }]}
+                    style={{ color: theme.colors.onSurface }}
                     testID="project-workspace-path"
                     value={workspacePath}
                   />
@@ -331,7 +441,10 @@ export function ProjectDialog(props: ProjectDialogProps) {
                     <Pressable
                       accessibilityLabel={browserExpanded ? '收起目录浏览' : '浏览设备文件夹'}
                       accessibilityRole="button"
-                      onPress={() => setBrowserExpanded(current => !current)}
+                      onPress={() => {
+                        Keyboard.dismiss()
+                        setBrowserExpanded(current => !current)
+                      }}
                       style={({ pressed }) => [
                         styles.browseToggle,
                         {
@@ -367,18 +480,29 @@ export function ProjectDialog(props: ProjectDialogProps) {
                     ]}
                     testID="project-directory-browser"
                   >
+                    {location ? (
+                      <DirectoryLocations
+                        listing={location}
+                        status={browseStatus}
+                        showHidden={showHidden}
+                        navigate={navigate}
+                        toggleHidden={() => loadDirectory(listing?.path, !showHidden)}
+                      />
+                    ) : null}
                     <View style={styles.browserToolbar}>
-                      {!browseLoading && listing?.parentPath ? (
+                      {browseStatus !== 'loading' && backPath ? (
                         <Pressable
-                          accessibilityLabel="返回上一级目录"
+                          accessibilityLabel={
+                            browseStatus === 'error' ? '返回上一目录' : '返回上一级目录'
+                          }
                           accessibilityRole="button"
-                          onPress={() => void loadDirectory(deviceId, listing.parentPath!)}
+                          onPress={() => void navigate(backPath)}
                           style={({ pressed }) => [styles.browserUp, pressed && styles.pressed]}
                           testID="project-browse-up"
                         >
                           <Ionicons color={theme.colors.onSurface} name="chevron-back" size={16} />
                           <Text style={{ color: theme.colors.onSurface }} variant="labelMedium">
-                            上级
+                            {browseStatus === 'error' ? '返回' : '上级'}
                           </Text>
                         </Pressable>
                       ) : null}
@@ -388,11 +512,13 @@ export function ProjectDialog(props: ProjectDialogProps) {
                         style={[styles.browserPath, { color: theme.colors.onSurfaceVariant }]}
                         variant="labelMedium"
                       >
-                        {browseLoading
+                        {browseStatus === 'loading'
                           ? '正在读取目录…'
-                          : displayPath || (browseError ? '无法读取目录' : '正在读取主目录…')}
+                          : browseStatus === 'error'
+                            ? '无法读取目录'
+                            : displayPath || '正在读取主目录…'}
                       </Text>
-                      {!browseLoading && listing ? (
+                      {browseStatus === 'ready' && listing ? (
                         <Pressable
                           accessibilityLabel="使用当前目录"
                           accessibilityRole="button"
@@ -411,18 +537,18 @@ export function ProjectDialog(props: ProjectDialogProps) {
                       ) : null}
                     </View>
 
-                    {browseLoading ? (
+                    {browseStatus === 'loading' ? (
                       <View style={styles.browserStatus}>
                         <ActivityIndicator size="small" />
                         <Text style={{ color: theme.colors.onSurfaceVariant }} variant="bodySmall">
                           读取目录中…
                         </Text>
                       </View>
-                    ) : browseError != null ? (
+                    ) : browseStatus === 'error' ? (
                       <View style={styles.browserErrorBox}>
                         <ErrorNotice
                           error={browseError}
-                          onRetry={() => void loadDirectory(deviceId, lastRequestedPathRef.current)}
+                          onRetry={() => void navigate(retryPath)}
                           testID="project-browse-error"
                           title="无法读取目录"
                         />
@@ -438,8 +564,7 @@ export function ProjectDialog(props: ProjectDialogProps) {
                     ) : listing ? (
                       <DirectoryEntries
                         listing={listing}
-                        deviceId={deviceId}
-                        loadDirectory={loadDirectory}
+                        navigate={navigate}
                         pickDirectoryPath={pickDirectoryPath}
                       />
                     ) : null}
@@ -449,57 +574,58 @@ export function ProjectDialog(props: ProjectDialogProps) {
                 {error ? (
                   <ErrorNotice error={error} title="无法创建项目" testID="project-create-error" />
                 ) : null}
-
-                <View style={styles.actions}>
-                  <LiquidGlassButton
-                    colorScheme={glassColorScheme}
-                    contentStyle={styles.actionContent}
-                    disabled={submitting}
-                    fallbackStyle={{
-                      backgroundColor: tokens.compactTagBg,
-                      borderColor: tokens.cardBorder,
-                    }}
-                    onPress={props.onDismiss}
-                    style={styles.cancelGlass}
-                    testID="project-create-cancel"
+              </ScrollView>
+              <View style={styles.actions}>
+                <LiquidGlassButton
+                  colorScheme={glassColorScheme}
+                  contentStyle={styles.actionContent}
+                  disabled={submitting}
+                  fallbackStyle={{
+                    backgroundColor: tokens.compactTagBg,
+                    borderColor: tokens.cardBorder,
+                  }}
+                  onPress={props.onDismiss}
+                  style={styles.cancelGlass}
+                  testID="project-create-cancel"
+                >
+                  <Text
+                    testID="project-create-close"
+                    style={[styles.actionLabel, { color: theme.colors.onSurface }]}
+                    variant="labelLarge"
                   >
-                    <Text
-                      testID="project-create-close"
-                      style={[styles.actionLabel, { color: theme.colors.onSurface }]}
-                      variant="labelLarge"
-                    >
-                      取消
-                    </Text>
-                  </LiquidGlassButton>
-                  <LiquidGlassButton
-                    colorScheme={glassColorScheme}
-                    contentStyle={styles.actionContent}
-                    disabled={submitting}
-                    fallbackStyle={{
-                      backgroundColor: primaryFill,
-                      borderColor: primaryFill,
-                    }}
-                    onPress={() => void submit()}
-                    style={styles.primaryGlass}
-                    testID="project-create-submit"
-                    tintColor={primaryFill}
-                  >
-                    {submitting ? <ActivityIndicator color={primaryInk} size={18} /> : null}
-                    <Text style={[styles.primaryLabel, { color: primaryInk }]} variant="labelLarge">
-                      创建项目
-                    </Text>
-                  </LiquidGlassButton>
-                </View>
+                    取消
+                  </Text>
+                </LiquidGlassButton>
+                <LiquidGlassButton
+                  colorScheme={glassColorScheme}
+                  contentStyle={styles.actionContent}
+                  disabled={submitting}
+                  fallbackStyle={{
+                    backgroundColor: primaryFill,
+                    borderColor: primaryFill,
+                  }}
+                  onPress={() => void submit()}
+                  style={styles.primaryGlass}
+                  testID="project-create-submit"
+                  tintColor={primaryFill}
+                >
+                  {submitting ? <ActivityIndicator color={primaryInk} size={18} /> : null}
+                  <Text style={[styles.primaryLabel, { color: primaryInk }]} variant="labelLarge">
+                    创建项目
+                  </Text>
+                </LiquidGlassButton>
               </View>
             </LiquidGlassSurface>
-          </Pressable>
-        </Pressable>
-      </KeyboardAwareScrollView>
+          </View>
+        </KeyboardAvoidingView>
+      </View>
+      {deviceSheet}
     </Portal>
   )
 }
 
-function formatDisplayPath(current: string, home: string): string {
+function formatDisplayPath(current: string, home: string | null): string {
+  if (!home) return current
   const normCurrent = normalizeWorkspaceSeparators(current).replace(/\/+$/u, '')
   const normHome = normalizeWorkspaceSeparators(home).replace(/\/+$/u, '')
   if (normCurrent === normHome) return '~'
@@ -507,15 +633,85 @@ function formatDisplayPath(current: string, home: string): string {
   return current
 }
 
-const DirectoryEntries = memo(function DirectoryEntries({
+function DirectoryLocations({
   listing,
-  deviceId,
-  loadDirectory,
-  pickDirectoryPath,
+  status,
+  showHidden,
+  navigate,
+  toggleHidden,
 }: {
   listing: RuntimeProjectDirectoryBrowseResponse
-  deviceId: string
-  loadDirectory: (deviceId: string, path: string) => Promise<void>
+  status?: BrowseStatus
+  showHidden: boolean
+  navigate: (path?: string) => Promise<void>
+  toggleHidden: () => Promise<void>
+}) {
+  const theme = useTheme()
+  return (
+    <View style={[styles.locationBar, { borderColor: mobileTokens(theme.dark).separator }]}>
+      <ScrollView
+        horizontal
+        keyboardShouldPersistTaps="handled"
+        showsHorizontalScrollIndicator={false}
+      >
+        {[listing.homePath ?? undefined, ...(listing.rootPaths ?? [])].map((path, index) => {
+          const label = index === 0 ? '主目录' : path === '/' ? '根目录' : path
+          const selected = path === listing.path && status === 'ready'
+          return (
+            <Pressable
+              key={index === 0 ? 'home' : path}
+              accessibilityLabel={label}
+              accessibilityRole="button"
+              accessibilityState={{ selected }}
+              disabled={selected}
+              onPress={() => void navigate(path)}
+              style={({ pressed }) => [styles.location, pressed && styles.pressed]}
+              testID={index === 0 ? 'project-browse-home' : `project-browse-root-${path}`}
+            >
+              <Ionicons
+                color={selected ? theme.colors.onSurface : theme.colors.onSurfaceVariant}
+                name={index === 0 ? 'home-outline' : 'server-outline'}
+                size={16}
+              />
+              <Text
+                style={{ color: theme.colors.onSurface, fontWeight: selected ? '700' : '400' }}
+                variant="labelMedium"
+              >
+                {label}
+              </Text>
+            </Pressable>
+          )
+        })}
+      </ScrollView>
+      <Pressable
+        accessibilityLabel="显示隐藏目录"
+        accessibilityRole="checkbox"
+        accessibilityState={{ checked: showHidden }}
+        disabled={status === 'loading' || listing.path === null}
+        onPress={() => void toggleHidden()}
+        style={({ pressed }) => [styles.location, pressed && styles.pressed]}
+        testID="project-browse-hidden"
+      >
+        <Ionicons
+          color={theme.colors.onSurfaceVariant}
+          name={showHidden ? 'checkbox-outline' : 'square-outline'}
+          size={16}
+        />
+        <Text style={{ color: theme.colors.onSurface }} variant="labelMedium">
+          显示隐藏目录
+        </Text>
+      </Pressable>
+    </View>
+  )
+}
+
+const DirectoryEntries = memo(function DirectoryEntries({
+  listing,
+  navigate,
+  pickDirectoryPath,
+}: {
+  listing: RuntimeProjectDirectoryListing
+  navigate: (path: string) => Promise<void>
   pickDirectoryPath: (path: string) => void
 }) {
   const theme = useTheme()
@@ -548,7 +744,7 @@ const DirectoryEntries = memo(function DirectoryEntries({
             <Pressable
               accessibilityLabel={`进入文件夹 ${entry.name}`}
               accessibilityRole="button"
-              onPress={() => void loadDirectory(deviceId, entry.path)}
+              onPress={() => void navigate(entry.path)}
               style={({ pressed }) => [styles.browserEntryMain, pressed && styles.pressed]}
               testID={`project-browse-entry-${entry.name}`}
             >
@@ -596,17 +792,17 @@ const DirectoryEntries = memo(function DirectoryEntries({
 })
 
 const styles = StyleSheet.create({
-  keyboardLayer: { flex: 1 },
-  scrollContent: { flexGrow: 1 },
-  backdrop: {
-    flexGrow: 1,
+  backdrop: { flex: 1 },
+  keyboardLayer: {
+    flex: 1,
     paddingHorizontal: 12,
     alignItems: 'center',
     justifyContent: 'flex-end',
   },
-  positioner: { width: '100%', maxWidth: 420 },
-  dialogGlass: { borderRadius: 34, overflow: 'hidden' },
-  content: { paddingHorizontal: 20, paddingTop: 10, paddingBottom: 20, gap: 14 },
+  positioner: { width: '100%', maxWidth: 420, flexShrink: 1 },
+  dialogGlass: { borderRadius: 34, overflow: 'hidden', flexShrink: 1 },
+  form: { flexGrow: 0, flexShrink: 1 },
+  content: { paddingHorizontal: 20, paddingTop: 10, paddingBottom: 6, gap: 14 },
   handle: {
     alignSelf: 'center',
     width: 36,
@@ -618,20 +814,8 @@ const styles = StyleSheet.create({
   titleBlock: { alignItems: 'center', gap: 4 },
   title: { fontWeight: '600', textAlign: 'center' },
   subtitle: { textAlign: 'center' },
-  sectionLabel: { marginTop: 2, fontWeight: '600' },
-  devices: { minHeight: 34, paddingHorizontal: 2, alignItems: 'center', gap: 7 },
-  deviceGlass: { height: 34, maxWidth: 168, borderRadius: 17 },
-  deviceContent: {
-    height: '100%',
-    paddingHorizontal: 11,
-    borderRadius: 17,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 5,
-  },
-  deviceLabel: { fontSize: 13, letterSpacing: -0.1, flexShrink: 1 },
-  onlineDot: { width: 5.5, height: 5.5, borderRadius: 3 },
+  device: { paddingVertical: 9 },
+  deviceName: { flex: 1, gap: 2 },
   field: {
     minHeight: 50,
     borderRadius: 16,
@@ -641,7 +825,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
   },
-  input: { flex: 1, minWidth: 0, minHeight: 50, fontSize: 16, paddingVertical: 0 },
   browseToggle: {
     height: 32,
     paddingHorizontal: 10,
@@ -657,6 +840,21 @@ const styles = StyleSheet.create({
     borderRadius: 18,
     borderWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden',
+  },
+  locationBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 6,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  location: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    minWidth: 44,
+    minHeight: 44,
+    paddingHorizontal: 6,
   },
   browserToolbar: {
     minHeight: 42,
@@ -739,7 +937,13 @@ const styles = StyleSheet.create({
   },
   browserPickText: { fontSize: 12, fontWeight: '500' },
   pressed: { opacity: 0.65 },
-  actions: { flexDirection: 'row', gap: 10, marginTop: 6 },
+  actions: {
+    flexDirection: 'row',
+    gap: 10,
+    paddingHorizontal: 20,
+    paddingTop: 12,
+    paddingBottom: 20,
+  },
   cancelGlass: { flex: 1, height: 48, borderRadius: 24 },
   primaryGlass: { flex: 1.6, height: 48, borderRadius: 24 },
   actionContent: {
