@@ -55,7 +55,7 @@ jobs:
             echo "mobile=true" >> "$GITHUB_OUTPUT"
           else
             paths="$RUNNER_TEMP/lint-changed-paths"
-            git diff --no-renames --name-only "$BASE_SHA...$HEAD_SHA" > "$paths"
+            git diff --name-only "$BASE_SHA...$HEAD_SHA" --no-renames > "$paths"
             .github/scripts/classify-ci-changes.sh < "$paths"
 
             # Mobile imports desktop and workspace sources directly.
