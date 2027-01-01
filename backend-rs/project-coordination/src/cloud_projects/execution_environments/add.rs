@@ -36,12 +36,6 @@ async fn add_execution_environment(
         )
     })?;
 
-    if has_device_grant(&mysql, device_id, "project", project_id)
-        .await
-        .map_err(internal_execution_error)?
-    {
-        return Err(grant_conflict());
-    }
     let device = read_device(&mysql, device_id)
         .await
         .map_err(internal_execution_error)?
@@ -49,16 +43,9 @@ async fn add_execution_environment(
         .ok_or_else(|| {
             FastApiError::detail(StatusCode::NOT_FOUND, "Execution environment not found")
         })?;
-    if !has_device_grant(&mysql, device_id, "workspace", workspace_id)
-        .await
-        .map_err(internal_execution_error)?
-    {
-        return Err(FastApiError::forbidden(
-            "Share the environment with this Workspace before authorizing it for a Project",
-        ));
-    }
+    let grant_id =
+        insert_device_grant(&mysql, device_id, workspace_id, project_id, user.0.id).await?;
     let presence = execution_environment_statuses(state, &[device]).await;
-    let grant_id = insert_device_grant(&mysql, device_id, project_id, user.0.id).await?;
     let status = presence
         .into_iter()
         .next()
@@ -172,21 +159,6 @@ async fn remove_execution_environment(
     Ok(Response::empty(StatusCode::NO_CONTENT))
 }
 
-async fn has_device_grant<M: Mysql>(
-    mysql: &M,
-    device_id: i64,
-    entity_type: &'static str,
-    entity_id: i64,
-) -> MysqlResult<bool> {
-    let row: Option<MysqlRow> = mysql.fetch_optional(format!(
-        "SELECT 1 FROM resource_members \
-         WHERE resource_members.resource_type = 'Device' \
-         AND resource_members.resource_id = {device_id} AND resource_members.entity_type = '{entity_type}' \
-         AND resource_members.entity_id = '{entity_id}' AND resource_members.status = 'approved' LIMIT 1"
-    ), ()).await?;
-    Ok(row.is_some())
-}
-
 async fn read_device<M: Mysql>(
     mysql: &M,
     device_id: i64,
@@ -232,6 +204,7 @@ fn grant_conflict() -> FastApiError {
 async fn insert_device_grant<M: Mysql>(
     mysql: &M,
     device_id: i64,
+    workspace_id: i64,
     project_id: i64,
     user_id: i32,
 ) -> Result<u64, FastApiError> {
@@ -243,10 +216,37 @@ async fn insert_device_grant<M: Mysql>(
          {user_id}, 0, 0, '1970-01-01 00:00:00', 0, '{requested_at}', now(), now())"
     );
     let result = mysql
-        .with_transaction(async |tx| tx.execute(sql, ()).await)
+        .with_transaction(async |tx| {
+            // Serialize explicit reauthorization with workspace member removal.
+            // A rejected project grant can only be restored after the device
+            // owner has shared the device with the workspace again.
+            let grants: Option<(Option<i64>, Option<String>)> = tx.fetch_optional(
+                "SELECT p.id, p.status FROM resource_members w
+                 LEFT JOIN resource_members p ON p.resource_type='Device' AND p.resource_id=w.resource_id
+                   AND p.entity_type='project' AND p.entity_id=?
+                 WHERE w.resource_type='Device' AND w.resource_id=? AND w.entity_type='workspace'
+                   AND w.entity_id=? AND w.status='approved' FOR UPDATE",
+                (project_id.to_string(), device_id, workspace_id.to_string())
+            ).await?;
+            match grants {
+                None => Ok(Err(FastApiError::forbidden(
+                    "Share the environment with this Workspace before authorizing it for a Project",
+                ))),
+                Some((None, _)) => Ok(Ok(tx.execute(sql, ()).await?.last_insert_id)),
+                Some((Some(id), Some(status))) if status == "rejected" => {
+                    tx.execute(
+                        "UPDATE resource_members SET status='approved', role='Developer',
+                         invited_by_user_id=?,requested_at=NOW(),updated_at=NOW() WHERE id=?",
+                        (user_id, id),
+                    ).await?;
+                    Ok(Ok(id as u64))
+                }
+                Some(_) => Ok(Err(grant_conflict())),
+            }
+        })
         .await;
     match result {
-        Ok(result) => Ok(result.last_insert_id),
+        Ok(grant) => grant,
         Err(error) if error.is_duplicate_key() => Err(grant_conflict()),
         Err(error) => Err(internal_execution_error(error)),
     }

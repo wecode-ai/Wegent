@@ -145,7 +145,7 @@ async fn create_assignment(
         }
         let local=external.is_none();
         let principal=Actor::Verified(Box::new(user),local.then(||Box::new(item)),None);
-        let saved=Box::pin(assign_on(tx,scan,issue_page_cache,http,Some(project),item_id,principal,&input,None)).await.map_err(assignment_write_error)??;
+        let saved=Box::pin(assign_on(tx,scan,issue_page_cache,&http,Some(project),item_id,principal,&input,None)).await.map_err(assignment_write_error)??;
         let rows=events(tx,item_id).await?;
         let event=matching(&rows,&request).ok_or_else(FastApiError::internal)?;
         let row=event.comment;

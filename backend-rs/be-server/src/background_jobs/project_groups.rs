@@ -205,8 +205,22 @@ pub(crate) async fn replace_dispatch_on(
     if Some(key) == next_key {
         return Ok(false);
     }
+    stop_dispatch_on(tx, project_id, issue_id, metadata, key, keep_dispatch).await?;
+    Ok(true)
+}
+
+// A requested cancellation is not a stopped runtime. Return only the rows
+// that need confirmation, including stops requested by an earlier caller.
+async fn stop_dispatch_on(
+    tx: &mut impl MysqlTransaction,
+    project_id: &str,
+    issue_id: &str,
+    metadata: &Value,
+    key: &str,
+    keep_dispatch: Option<i64>,
+) -> MysqlResult<Vec<Execution>> {
     let statuses = ACTIVE_STATUSES.map(quote_sql_literal).join(",");
-    let previous: Vec<Execution> = tx
+    let mut previous: Vec<Execution> = tx
         .fetch_all(
             format!(
                 "SELECT {COLUMNS} FROM loop_item_executions \
@@ -224,12 +238,35 @@ pub(crate) async fn replace_dispatch_on(
         )
         .await?;
     let note = format!("{REVOCATION_NOTE_PREFIX}issue_assignment_changed");
-    let current = previous.iter().filter(|row| {
-        let intent = row.intent();
-        current_dispatch(metadata, &intent["origin_context"])
-    });
-    cancel_locked_executions(tx, current, &note, chrono::Utc::now().naive_utc()).await?;
-    Ok(true)
+    previous.retain(|row| current_dispatch(metadata, &row.intent()["origin_context"]));
+    cancel_locked_executions(tx, previous.iter(), &note, chrono::Utc::now().naive_utc()).await?;
+    previous.retain(|row| !row.can_cancel_without_runtime());
+    Ok(previous)
+}
+
+/// Bounded primary-key probes only. Missing observations and offline
+/// devices leave the Issue resumable, never eligible for a second manager.
+pub(crate) async fn stopped(mysql: &MysqlService, rows: &[Execution]) -> MysqlResult<bool> {
+    use std::time::Duration;
+    let ids = rows
+        .iter()
+        .map(|row| row.id.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let sql = format!(
+        "SELECT COUNT(*) FROM loop_item_executions WHERE id IN ({ids})
+        AND status IN ('completed','cancelled','failed')"
+    );
+    for delay in [0, 100, 250, 500, 1000, 2000] {
+        if delay > 0 {
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+        }
+        let (confirmed,): (i64,) = mysql.fetch_one(sql.as_str(), ()).await?;
+        if confirmed == rows.len() as i64 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[expect(clippy::too_many_arguments, reason = "Explicit dependencies")]
@@ -325,15 +362,6 @@ async fn apply_locked_assignment_on(
     current: &Node,
     assignment: &GroupAssignment,
 ) -> MysqlResult<bool> {
-    group_access::apply_locked_assignment_on(
-        tx,
-        project,
-        current,
-        &assignment.issue,
-        assignment.actor,
-        &assignment.automation,
-    )
-    .await?;
     let changed = replace_dispatch_on(
         tx,
         &project.id,
@@ -343,10 +371,51 @@ async fn apply_locked_assignment_on(
         None,
     )
     .await?;
+    persist_assignment_on(tx, project, current, assignment, changed).await?;
+    Ok(changed)
+}
+
+/// Keep the old dispatch and checkpoint authoritative until every manager
+/// has stopped. Only the cancellation writes commit while a stop is pending.
+pub(crate) async fn resume_assignment_on(
+    tx: &mut impl MysqlTransaction,
+    project: &Node,
+    assignment: &GroupAssignment,
+) -> MysqlResult<Vec<Execution>> {
+    let current = store::locked(tx, "task", &assignment.issue.id)
+        .await?
+        .ok_or(brz_mysql::MysqlError::RowNotFound)?;
+    let metadata = &current.metadata.0;
+    let key = metadata["collaboration_group_assignment_key"]
+        .as_str()
+        .ok_or(brz_mysql::MysqlError::RowNotFound)?;
+    let stopping = stop_dispatch_on(tx, &project.id, &current.id, metadata, key, None).await?;
+    if stopping.is_empty() {
+        persist_assignment_on(tx, project, &current, assignment, true).await?;
+    }
+    Ok(stopping)
+}
+
+async fn persist_assignment_on(
+    tx: &mut impl MysqlTransaction,
+    project: &Node,
+    current: &Node,
+    assignment: &GroupAssignment,
+    changed: bool,
+) -> MysqlResult<()> {
+    group_access::apply_locked_assignment_on(
+        tx,
+        project,
+        current,
+        &assignment.issue,
+        assignment.actor,
+        &assignment.automation,
+    )
+    .await?;
     if changed {
         record_coordination_on(tx, project, assignment).await?;
     }
-    Ok(changed)
+    Ok(())
 }
 
 pub(crate) async fn record_coordination_on(

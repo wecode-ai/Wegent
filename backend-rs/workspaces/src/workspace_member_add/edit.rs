@@ -54,16 +54,15 @@ async fn edit(
             JOIN users u ON u.id=? WHERE m.resource_type='Workspace' AND m.resource_id=? AND m.entity_type='user'
             AND m.entity_id=? AND m.status='approved' FOR UPDATE",(target,workspace,target.to_string())).await.map_err(internal_error)?
             .ok_or_else(||FastApiError::detail(StatusCode::NOT_FOUND,"Workspace member not found"))?;
-        let withdrew_devices = match role {
+        match role {
             Some(next)=>{
                 tx.execute("UPDATE resource_members SET `role`=?,updated_at=NOW() WHERE id=?",(next.stored(),member.id)).await.map_err(internal_error)?;
                 member.role=collaboration_role(next.stored()).into();
-                false
             }
             None => remove_grants(tx, member.id, target, workspace).await?,
         };
         use wegent_project_coordination::loop_item_executions as executions;
-        let pending = if withdrew_devices {
+        let pending = if role.is_none() {
             executions::recheck_removed_member(tx, &state.project, workspace, caller, target).await
         } else {
             executions::recheck_workspace_scope(tx,&state.project,workspace,caller,Some(target)).await
@@ -82,7 +81,7 @@ async fn remove_grants(
     member: i64,
     user: i32,
     workspace: i64,
-) -> Result<bool, FastApiError> {
+) -> Result<(), FastApiError> {
     // Only incidental participation is derived from the workspace. A manual
     // invitation and a current human assignment are independent under CP14.
     let projects =
@@ -101,12 +100,25 @@ async fn remove_grants(
     .map_err(internal_error)?;
     // Keep a negative grant for legacy project installations. Sharing again
     // requires a new authorized action by the owner. Workspace runners stay.
-    let devices = tx.execute("UPDATE resource_members g JOIN kinds d ON d.id=g.resource_id
-        SET g.status='rejected',g.updated_at=NOW()
-        WHERE g.resource_type='Device' AND g.entity_type='workspace' AND g.entity_id=? AND g.status='approved'
-          AND d.kind='Device' AND d.namespace='default' AND d.user_id=?
-          AND COALESCE(d.json->>'$.spec.workspaceOwnerId','') IN ('','0','false','null')",
-        (workspace.to_string(),user)).await.map_err(internal_error)?;
+    tx.execute(
+        format!(
+            "UPDATE (
+                SELECT 'workspace' AS scope_type, ? AS scope_id
+                UNION ALL
+                SELECT 'project', child.id FROM ({projects}) child
+            ) scopes
+            JOIN resource_members g ON g.entity_type=scopes.scope_type COLLATE utf8mb4_unicode_ci
+                AND g.entity_id=scopes.scope_id COLLATE utf8mb4_unicode_ci
+            JOIN kinds d ON d.id=g.resource_id
+            SET g.status='rejected',g.updated_at=NOW()
+            WHERE g.resource_type='Device' AND g.status='approved'
+              AND d.kind='Device' AND d.namespace='default' AND d.user_id=?
+              AND COALESCE(d.json->>'$.spec.workspaceOwnerId','') IN ('','0','false','null')"
+        ),
+        (workspace.to_string(), user),
+    )
+    .await
+    .map_err(internal_error)?;
     tx.execute("DELETE direct FROM resource_members direct
         JOIN resource_members link ON link.resource_type='CloudProject' AND link.resource_id=direct.resource_id
           AND link.entity_type='workspace' AND link.entity_id=? AND link.status='approved'
@@ -118,5 +130,5 @@ async fn remove_grants(
     tx.execute("DELETE FROM resource_members WHERE id=?", (member,))
         .await
         .map_err(internal_error)?;
-    Ok(devices.rows_affected > 0)
+    Ok(())
 }

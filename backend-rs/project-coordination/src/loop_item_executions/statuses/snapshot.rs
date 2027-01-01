@@ -7,15 +7,17 @@ use brz_mysql::{Json, Mysql, MysqlResult};
 use serde_json::Value;
 use std::collections::HashMap;
 
-// Match the issue index order including InnoDB's implicit primary key.
-// MySQL otherwise sorts every retry and may repeat the dependent subquery.
+// Each assignment (or reply) owns a scope. New assignments allow one retry.
+// The anchor is itself a candidate, so earlier attempts cannot win. Aggregate
+// within the scope instead of sorting retries or walking the global PK backwards.
 const LATEST: &str = "LEFT JOIN LATERAL (
-    SELECT attempt.id, attempt.status, attempt.agent_id FROM loop_item_executions attempt
+    SELECT MAX(attempt.id) AS id FROM loop_item_executions attempt
     WHERE attempt.execution_scope=original.execution_scope
+      AND attempt.id>=original.id
       AND attempt.loop_item_id=original.loop_item_id
       AND attempt.cloud_project_id=original.cloud_project_id
-    ORDER BY attempt.execution_scope DESC, attempt.loop_item_id DESC,
-             attempt.cloud_project_id DESC, attempt.id DESC LIMIT 1) e ON TRUE";
+) latest ON TRUE
+LEFT JOIN loop_item_executions e ON e.id=latest.id";
 
 // Keep the detail view and provider lists on the same assignment snapshot.
 // Filter after electing the latest attempt so a failed retry hides the old question.

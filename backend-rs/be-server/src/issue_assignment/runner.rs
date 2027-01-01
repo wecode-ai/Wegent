@@ -528,10 +528,21 @@ async fn assign_group(
             return Ok(Err(routing_error(tx, lookup, actor, error).await?));
         }
     };
-    if prior_group.is_some_and(|group| group != assignment.group) {
-        return Ok(Err(repository::conflict()));
-    }
-    let changed = groups::apply_assignment_on(tx, &project, &assignment).await?;
+    let changed = if let Some(group) = prior_group {
+        if group != assignment.group {
+            return Ok(Err(repository::conflict()));
+        }
+        let stopping = groups::resume_assignment_on(tx, &project, &assignment).await?;
+        if !stopping.is_empty() {
+            return Ok(Ok(Effects {
+                stopping,
+                ..Effects::default()
+            }));
+        }
+        true
+    } else {
+        groups::apply_assignment_on(tx, &project, &assignment).await?
+    };
     finish_group(
         tx,
         lookup.mysql,

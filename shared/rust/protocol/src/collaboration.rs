@@ -1,5 +1,6 @@
 use serde_json::Value;
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 
 /// A signed execution binding is not a bearer credential. Only the trusted
 /// gateway transport can combine it with a live device key.
@@ -53,7 +54,7 @@ pub fn is_managed_project_agent(name: &str) -> bool {
 }
 
 /// Project the accepted round's owner onto a matching stage board. Only
-/// replace labels that are both group stages and columns of the same view.
+/// replace labels that are group stages in views sharing the target column.
 /// A manager returning to review a round has no stage and keeps the last one.
 pub fn round_stage_tags(
     views: &Value,
@@ -69,20 +70,29 @@ pub fn round_stage_tags(
     if name.is_empty() || name.trim() != name || name.chars().count() > 32 {
         return None;
     }
-    let columns = views["views"].as_array()?.iter().find_map(|view| {
-        let columns = view["columns"].as_array()?;
-        columns
-            .iter()
-            .any(|c| c["type"] == "tag" && c["value"] == name)
-            .then_some(columns)
-    })?;
+    let columns: BTreeSet<_> = views["views"]
+        .as_array()?
+        .iter()
+        .filter_map(|view| view["columns"].as_array())
+        .filter(|columns| {
+            columns
+                .iter()
+                .any(|c| c["type"] == "tag" && c["value"] == name)
+        })
+        .flatten()
+        .filter(|column| column["type"] == "tag")
+        .filter_map(|column| column["value"].as_str())
+        .collect();
+    if columns.is_empty() {
+        return None;
+    }
+    let replaced: BTreeSet<_> = stages
+        .iter()
+        .filter_map(|stage| stage["name"].as_str())
+        .filter(|stage| columns.contains(stage))
+        .collect();
     let mut tags = current.as_array().cloned().unwrap_or_default();
-    tags.retain(|tag| {
-        !columns
-            .iter()
-            .any(|c| c["type"] == "tag" && c["value"] == *tag)
-            || !stages.iter().any(|stage| stage["name"] == *tag)
-    });
+    tags.retain(|tag| !tag.as_str().is_some_and(|name| replaced.contains(name)));
     // Never evict a business label to make room at the Issue tag limit.
     if tags.len() >= 20 {
         return None;
@@ -109,6 +119,20 @@ mod tests {
         assert_eq!(round_stage_tags(&views, &group, &owner, &updated), None);
         assert_eq!(round_stage_tags(&views, &group, &Value::Null, &tags), None);
         assert_eq!(round_stage_tags(&Value::Null, &group, &owner, &tags), None);
+        let mut overlapping = views;
+        let columns = overlapping["views"].as_array_mut().unwrap();
+        columns.push(
+            json!({"columns":[{"type":"tag","value":"Review"},{"type":"tag","value":"Code"}]}),
+        );
+        for _ in 0..2 {
+            let result = round_stage_tags(&overlapping, &group, &owner, &tags).unwrap();
+            assert_eq!(result, json!(["Priority", "Release", "Code"]));
+            assert_eq!(
+                round_stage_tags(&overlapping, &group, &owner, &result),
+                None
+            );
+            overlapping["views"].as_array_mut().unwrap().reverse();
+        }
     }
 
     #[test]

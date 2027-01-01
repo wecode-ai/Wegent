@@ -49,7 +49,9 @@ export function IssueResumeAction({
               ? t('todo.resume_forbidden')
               : status === 409
                 ? t('todo.resume_changed')
-                : t('todo.resume_failed'))
+                : status === 423
+                  ? t('todo.resume_stopping')
+                  : t('todo.resume_failed'))
       )
       setBusy(false)
     }

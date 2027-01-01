@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { expect, test, type APIRequestContext, type Page, type TestInfo } from '@playwright/test'
+import { exerciseDispatchRecovery } from '../../utils/issue-dispatch-recovery'
 import type { DeviceInfo, DeviceListResponse } from '../../../src/apis/devices'
 import {
   configureIssueDispatchModelScenario,
@@ -597,6 +598,22 @@ test.describe('Collaboration group Executor coordination', () => {
         expect(removed.status(), await removed.text()).toBe(204)
       }
     }
+  })
+
+  test('resumes once after cross-account device delivery and rejects revoked access', async ({
+    page,
+    request,
+  }, testInfo) => {
+    test.setTimeout(180_000)
+    if (!model || !appDevice.execution_target_id) throw new Error('Dispatch resources unavailable')
+    await exerciseDispatchRecovery(
+      page,
+      request,
+      testInfo,
+      model,
+      appDevice.id,
+      appDevice.execution_target_id
+    )
   })
 
   test('runs two collaboration rounds with parallel members in one manager session', async ({

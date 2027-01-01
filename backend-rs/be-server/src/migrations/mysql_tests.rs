@@ -829,3 +829,56 @@ mod impersonation;
 
 #[path = "share_members.rs"]
 mod share_members;
+
+#[tokio::test]
+#[ignore = "requires disposable loopback MySQL"]
+async fn resume_preserves_checkpoint_until_every_previous_manager_stops() -> Result<()> {
+    isolated(verify_pending_resume).await
+}
+
+async fn verify_pending_resume(mysql: &MysqlService) -> Result<()> {
+    use crate::background_jobs::project::{groups, store};
+    use serde_json::json;
+    seed_collaboration(mysql).await?;
+    let scope = groups::manual_scope("root", "old");
+    seed_legacy_managers(mysql, &scope).await?;
+    let project = store::get(mysql, "project", "1001").await?.unwrap();
+    let mut issue = store::get(mysql, "task", "root").await?.unwrap();
+    let original = issue.metadata.0.clone();
+    issue.metadata.0["collaboration_group_assignment_key"] = json!("new");
+    let next = groups::GroupAssignment {
+        issue,
+        group: json!({"id":"101"}),
+        key: "new".into(),
+        actor: 7,
+        admission: None,
+        automation: json!({}),
+    };
+    // The repeated call before any confirmation must preserve both pending stops.
+    for (expected, acknowledge) in [(2, false), (2, true), (1, true), (0, false)] {
+        let stopping = mysql
+            .with_transaction_options(store::automation_write_options(), async |tx| {
+                groups::resume_assignment_on(tx, &project, &next).await
+            })
+            .await?;
+        assert_eq!(stopping.len(), expected);
+        let current = store::get(mysql, "task", "root").await?.unwrap();
+        if expected == 0 {
+            assert_eq!(
+                current.metadata.0["collaboration_group_assignment_key"],
+                "new"
+            );
+            break;
+        }
+        assert_eq!(current.metadata.0, original);
+        assert_eq!(current.version, next.issue.version);
+        let (pending,): (i64,) = mysql.fetch_one("SELECT COUNT(*) FROM loop_item_executions WHERE status='cancel_requested' AND execution_scope=? AND version=2",(scope.as_str(),)).await?;
+        assert_eq!(pending, expected as i64);
+        if acknowledge {
+            assert!(stopping.iter().all(|row| row.status == "cancel_requested"));
+            mysql.execute("UPDATE loop_item_executions SET status='cancelled',observed_state='cancelled' WHERE id=?",(stopping[0].id,)).await?;
+            assert!(groups::stopped(mysql, &stopping[..1]).await?);
+        }
+    }
+    Ok(())
+}

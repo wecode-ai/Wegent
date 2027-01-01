@@ -67,7 +67,7 @@ use self::{
     request::{AssigneeType, AssignmentInput},
 };
 use crate::{
-    background_jobs::project::{notifications, store},
+    background_jobs::project::{groups, notifications, store},
     background_jobs::{project::AutomationGateway, robot::QueueScan},
     http_compat::FastApiError,
     issue_write_schema::LoopNodeSchema,
@@ -93,6 +93,7 @@ struct Effects {
     human_notice: Option<crate::issue_notification::Notification>,
     previous_user: Option<i32>,
     inbox_recipient: Option<i32>,
+    stopping: Vec<wegent_project_coordination::project_execution::Execution>,
     queued: Option<i64>,
     enqueued: bool,
     robot_creator: Option<(i64, String)>,
@@ -214,6 +215,68 @@ async fn assign(
     principal: Actor,
     input: AssignmentInput,
 ) -> Result<LoopItemResponse, FastApiError> {
+    let mut input = input;
+    let mut actor = principal;
+    let mut waited = false;
+    loop {
+        let saved = Box::pin(save_assignment(
+            scan,
+            issue_page_cache,
+            &http,
+            expected_project,
+            item_id,
+            actor,
+            &mut input,
+        ))
+        .await?;
+        let previous = match saved {
+            Outcome::Native(previous) if !previous.effects.stopping.is_empty() => previous,
+            other => {
+                return respond(
+                    scan,
+                    user_reader,
+                    item_id,
+                    other,
+                    expected_project.is_none(),
+                )
+                .await;
+            }
+        };
+        use wegent_project_coordination::loop_item_executions::ExecutionCancellations;
+        let rows = &previous.effects.stopping;
+        // Wait outside the transaction. A transport acknowledgement alone
+        // does not prove the old manager has stopped. Bound both operations
+        // together even if an offline device never acknowledges the request.
+        let confirmed = async {
+            let observations = groups::stopped(&scan.queue.mysql, rows);
+            tokio::pin!(observations);
+            tokio::select! {
+                result = &mut observations => result,
+                () = scan.publish_runtime(rows) => observations.await,
+            }
+        };
+        if waited || !confirmed.await.map_err(assignment_write_error)? {
+            return Err(FastApiError::detail(
+                StatusCode::LOCKED,
+                "Waiting for the previous manager to stop",
+            ));
+        }
+        // Repeat authorization, version, dispatch, checkpoint and runtime
+        // checks once under the Issue lock before writing the replacement.
+        actor = Actor::Verified(Box::new(previous.actor), None, None);
+        waited = true;
+    }
+}
+
+async fn save_assignment(
+    scan: &Arc<QueueScan>,
+    issue_page_cache: &IssuePageCache,
+    http: &brz_http::RequestHttp<'_>,
+    expected_project: Option<i64>,
+    item_id: &str,
+    principal: Actor,
+    input: &mut AssignmentInput,
+) -> Result<Outcome, FastApiError> {
     // The Issue lock and version guard serialize an assignment. As with
     // automated dispatch, do not gap-lock adjacent projects' queue entries.
     let options = store::automation_write_options();
@@ -221,7 +284,6 @@ async fn assign(
         &scan.queue.mysql,
         options,
         async move |tx| {
-            let mut input = input;
             let mut handoff = None;
             if let Actor::Board(user, Some(manager)) = &principal
                 && input.assignee_type == AssigneeType::Agent
@@ -233,7 +295,7 @@ async fn assign(
                     user.id,
                     expected_project,
                     item_id,
-                    &mut input,
+                    input,
                 ))
                 .await?;
             }
@@ -245,7 +307,7 @@ async fn assign(
                 expected_project,
                 item_id,
                 principal,
-                &input,
+                input,
                 handoff.as_ref().map(|handoff| handoff.dispatch_id()),
             ))
             .await
@@ -285,14 +347,7 @@ async fn assign(
         tracing::warn!(%error,"Manager handoff publication failed after commit");
     }
 
-    respond(
-        scan,
-        user_reader,
-        item_id,
-        saved,
-        expected_project.is_none(),
-    )
-    .await
+    Ok(saved)
 }
 
 async fn respond(
@@ -327,7 +382,7 @@ async fn assign_on(
     tx: &mut brz_mysql::MysqlTransactionService,
     scan: &QueueScan,
     issue_page_cache: &IssuePageCache,
-    http: brz_http::RequestHttp<'_>,
+    http: &brz_http::RequestHttp<'_>,
     expected_project: Option<i64>,
     item_id: &str,
     principal: Actor,
@@ -358,7 +413,7 @@ async fn assign_on(
             tx,
             scan,
             issue_page_cache,
-            &http,
+            http,
             actor,
             project,
             item_id,
@@ -381,9 +436,10 @@ async fn assign_on(
     } else {
         return Ok(Err(HttpError::todo_not_found().into_fastapi()));
     };
-    if let Err(error) = repository::require_access(&mut &mut *tx, &unlocked, actor.id, None).await {
-        return Ok(Err(error.into_fastapi()));
-    }
+    let access = match repository::require_access(&mut &mut *tx, &unlocked, actor.id, None).await {
+        Ok(access) => access,
+        Err(error) => return Ok(Err(error.into_fastapi())),
+    };
     if expected_project.is_none() {
         // PATCH first checks the local item, then enters assign_project_issue.
         if find_external_project_on(&mut &mut *tx, item_id)
@@ -393,10 +449,6 @@ async fn assign_on(
             return Ok(Err(repository::conflict()));
         }
     }
-    let access = match repository::require_access(&mut &mut *tx, &unlocked, actor.id, None).await {
-        Ok(access) => access,
-        Err(error) => return Ok(Err(error.into_fastapi())),
-    };
     let Some(item) = repository::item_on(&mut &mut *tx, item_id, true).await? else {
         return Ok(Err(HttpError::todo_not_found().into_fastapi()));
     };
