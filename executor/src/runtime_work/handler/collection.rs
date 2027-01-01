@@ -151,34 +151,66 @@ impl RuntimeWorkRpcHandler {
         payload: &Value,
         archived: bool,
     ) -> Result<RuntimeTaskLink, AppIpcError> {
-        self.resolve_task_link(payload, archived, |id| self.local_task_link(id))
-            .await
+        let id = self.authorized_task_id(payload)?;
+        let stored = self
+            .local_task_link(&id)
+            .or_else(|| self.local_task_by_thread_id(&id));
+        self.resolve_task_link(payload, archived, id, stored).await
     }
 
-    // Restore and delete load the authoritative task under the send gate.
-    // Only its identity and revision are needed before acquiring the gate.
-    pub(super) async fn archived_task_identity(
-        &self,
-        payload: &Value,
-    ) -> Result<RuntimeTaskLink, AppIpcError> {
-        self.resolve_task_link(payload, true, |id| self.store.get_task_summary(id))
-            .await
-    }
-
-    async fn resolve_task_link(
-        &self,
-        payload: &Value,
-        archived: bool,
-        lookup: impl FnOnce(&str) -> Option<RuntimeTaskLink>,
-    ) -> Result<RuntimeTaskLink, AppIpcError> {
+    fn authorized_task_id(&self, payload: &Value) -> Result<String, AppIpcError> {
         let local_task_id = runtime_task_id(payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
         self.require_device_task_address(
             &local_task_id,
             runtime_session_id_from_payload(payload).as_deref(),
         )?;
-        let stored_link =
-            lookup(&local_task_id).or_else(|| self.local_task_by_thread_id(&local_task_id));
+        Ok(local_task_id)
+    }
+
+    // Restore and delete load the authoritative task under the send gate.
+    fn archived_task_lookup(
+        &self,
+        payload: &Value,
+    ) -> Result<(String, Option<RuntimeTaskLink>), AppIpcError> {
+        let id = self.authorized_task_id(payload)?;
+        let stored = self
+            .store
+            .get_task_summary(&id)
+            .or_else(|| self.local_task_by_thread_id(&id));
+        Ok((id, stored))
+    }
+
+    pub(super) async fn archived_task_identity(
+        &self,
+        payload: &Value,
+    ) -> Result<RuntimeTaskLink, AppIpcError> {
+        let (id, stored) = self.archived_task_lookup(payload)?;
+        self.resolve_task_link(payload, true, id, stored).await
+    }
+
+    pub(super) async fn delete_archived_task(&self, payload: Value) -> Result<Value, AppIpcError> {
+        let (id, stored) = self.archived_task_lookup(&payload)?;
+        // Cleanup can retire the row before a repeated delete arrives. The
+        // receipt already rules out recovery from the native catalog.
+        if stored.is_none()
+            && self.store.has_loaded_tombstone(&id)
+            && can_search_codex_catalog(&payload, None)
+        {
+            let link = Self::pending_task_link(&payload, id, true)?;
+            return Ok(Self::deleted_archive_failure(&link));
+        }
+        let link = self.resolve_task_link(&payload, true, id, stored).await?;
+        Ok(self.delete_archived_link(link).await)
+    }
+
+    async fn resolve_task_link(
+        &self,
+        payload: &Value,
+        archived: bool,
+        local_task_id: String,
+        stored_link: Option<RuntimeTaskLink>,
+    ) -> Result<RuntimeTaskLink, AppIpcError> {
         match stored_link {
             Some(link) if (link.status == "archived") == archived => {
                 log_runtime_archive_link(
@@ -212,6 +244,14 @@ impl RuntimeWorkRpcHandler {
             }
         }
 
+        Self::pending_task_link(payload, local_task_id, archived)
+    }
+
+    fn pending_task_link(
+        payload: &Value,
+        local_task_id: String,
+        archived: bool,
+    ) -> Result<RuntimeTaskLink, AppIpcError> {
         let workspace_path = workspace_path(payload)
             .ok_or_else(|| AppIpcError::new("not_found", "runtime task was not found"))?;
         // A local task ID identifies Wework's persisted task record; it is not a
