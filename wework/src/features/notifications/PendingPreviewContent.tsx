@@ -138,19 +138,16 @@ export function PendingPreviewContent({
         </span>
       )}
       <InteractionActions>
-        {approval && request ? (
-          <OpenInteractionSource item={request} />
-        ) : (
-          <Button
-            variant="ghost"
-            size="sm"
-            data-testid={inQueue ? 'interaction-show-context' : 'pending-preview-open'}
-            onClick={onOpen}
-            className="gap-1.5 px-2 text-xs font-normal text-text-secondary"
-          >
-            <Maximize2 aria-hidden="true" /> {t('interactions.view_context')}
-          </Button>
-        )}
+        <Button
+          variant="ghost"
+          size="sm"
+          data-testid={inQueue ? 'interaction-show-context' : 'pending-preview-open'}
+          onClick={onOpen}
+          className="gap-1.5 px-2 text-xs font-normal text-text-secondary"
+        >
+          <Maximize2 aria-hidden="true" /> {t('interactions.view_context')}
+        </Button>
+        {approval && request && <OpenInteractionSource item={request} secondary />}
         {request?.replyLookupFailed && actions}
         {count > 1 && interactions && id && (
           <Button

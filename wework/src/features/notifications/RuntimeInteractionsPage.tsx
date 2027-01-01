@@ -62,6 +62,7 @@ import { ReplyDestinationContext } from './NotificationEntityContext'
 import { NotificationEntitySurface } from './NotificationEntitySurface'
 import { canDiscussQuestion, useQuestionDiscussion } from './questionDiscussion'
 import {
+  interactionOriginalScheme,
   interactionReplyTarget,
   interactionSource,
   isInteractionApproval,
@@ -292,7 +293,8 @@ export function RuntimeInteractionsPage({
   const quickReply = replyTarget ? liveQuestion : null
   const approval = isInteractionApproval(liveQuestion?.payload)
   const actionItem =
-    (row?.source === 'stand_in' || pendingQuestion?.project) && !(detail && row?.conversation)
+    (row?.source === 'stand_in' || pendingQuestion?.project) &&
+    !(detail && row?.conversation && replyTarget !== 'owner')
       ? pendingQuestion
       : undefined
   // The owning conversation and public discussion must never share a composer.
@@ -339,6 +341,11 @@ export function RuntimeInteractionsPage({
   const taskHeading = !previewCard && !history && !actionItem && !projectPreview
   const iconActions = overlay && !history && !actionItem && showContext
   const rowUrl = row ? originalUrl(row) || null : null
+  // A private reply belongs to the conversation, but its context is the related Issue.
+  const contextUrl =
+    showContext && privateReply && pendingQuestion
+      ? interactionOriginalScheme(pendingQuestion)
+      : rowUrl
   const navigatedUrl = originalNavigation?.id === row?.id ? originalNavigation?.url : undefined
   const openOriginal = useMemo(
     () =>
@@ -898,7 +905,7 @@ export function RuntimeInteractionsPage({
                   </div>
                 )}
                 {!privateReply && actionSummary}
-                {showContext && detailVisible && (
+                {showContext && detailVisible && contextUrl && (
                   <div
                     className={cn(
                       'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden',
@@ -906,14 +913,14 @@ export function RuntimeInteractionsPage({
                     )}
                     data-testid="interaction-entity-container"
                   >
-                    <WorkbenchErrorBoundary key={originalUrl(row)}>
+                    <WorkbenchErrorBoundary key={contextUrl}>
                       <ReplyDestinationContext.Provider value={replyDestination}>
                         <NotificationEntitySurface
                           interactionId={row.id}
                           sourceMessageIds={row.sourceMessageIds}
                           focusedRequest={liveQuestion?.payload ?? null}
                           onOriginalUrlChange={onOriginalUrlChange}
-                          url={originalUrl(row)}
+                          url={contextUrl}
                           address={row.address}
                           active={active && showContext}
                           issueHeaderActions={issueHeaderActions}
