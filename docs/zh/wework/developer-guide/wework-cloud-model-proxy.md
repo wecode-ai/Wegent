@@ -184,6 +184,10 @@ executor 将 Codex 子代理的 `agent_message` 规范为 `developer` 消息。C
 
 只有完全没有观察到模型输出时才会触发这项检查。已经收到文本、思考内容或工具调用的响应不会被重放；用于连接预热且 `output_tokens` 为零的合法空响应也不受影响。
 
+### Claude Code 流式内容块
+
+执行器将 Responses 推理摘要和 Chat Completions 的 `reasoning_content` 映射到 Anthropic `thinking` 块，将回答映射到 `text` 块。上游可能先结束正文、后结束推理。执行器在切换内容块前结束当前文字段，按实际输出顺序连续编号，让 Claude Code 能把快照与对应的增量匹配。后续请求不会把思考块拼入回答正文。
+
 ### Claude Code 工具结果完整性
 
 Claude Code 使用 Anthropic Messages 协议调用 Wework 模型路由。转换到 OpenAI Responses 或 Chat Completions 前，executor 会检查每个 assistant `tool_use` 是否在后续 user 消息中具有同 ID 的 `tool_result`。并行工具结果可以拆分到多个 user 消息并按完成顺序乱序到达；只要整个请求历史中存在匹配结果，代理就必须保留该结果且不得提前补充失败。只有工具进程在返回结果前异常结束、整个历史都缺少匹配结果时，代理才会补充一个明确的失败结果，使请求历史保持协议合法并允许模型继续处理失败；已有的正常工具结果不会被覆盖或重复。

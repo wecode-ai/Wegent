@@ -4,6 +4,7 @@
 
 //! Protocol-neutral harness request model and peer wire-protocol adapters.
 
+mod blocks;
 use std::collections::HashSet;
 
 use axum::{body::Bytes, http::StatusCode};
@@ -39,7 +40,6 @@ enum Role {
 #[derive(Debug, Clone, PartialEq)]
 enum ContentBlock {
     Text(String),
-    Thinking(String),
     Image {
         media_type: String,
         data: String,
@@ -241,13 +241,9 @@ fn decode_content(value: Option<&Value>, role: Role) -> Result<Vec<ContentBlock>
                         .unwrap_or_default()
                         .to_owned(),
                 ))),
-                "thinking" => Some(Ok(ContentBlock::Thinking(
-                    block
-                        .get("thinking")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_owned(),
-                ))),
+                // Native Messages keeps the raw request. A reasoning summary is
+                // neither assistant text nor a replayable Responses reasoning item.
+                "thinking" => None,
                 "image" => {
                     let source = block.get("source")?;
                     Some(Ok(ContentBlock::Image {
@@ -400,7 +396,7 @@ fn encode_responses_request(request: &HarnessRequest, model_id: Option<&str>) ->
         let mut calls = Vec::new();
         for block in &message.content {
             match block {
-                ContentBlock::Text(text) | ContentBlock::Thinking(text) => content.push(json!({
+                ContentBlock::Text(text) => content.push(json!({
                     "type": if message.role == Role::Assistant { "output_text" } else { "input_text" },
                     "text": text
                 })),
@@ -468,7 +464,7 @@ fn blocks_text(blocks: &[ContentBlock]) -> String {
     blocks
         .iter()
         .filter_map(|block| match block {
-            ContentBlock::Text(text) | ContentBlock::Thinking(text) => Some(text.as_str()),
+            ContentBlock::Text(text) => Some(text.as_str()),
             _ => None,
         })
         .collect::<Vec<_>>()
@@ -606,8 +602,7 @@ where
         input_buffer: String::new(),
         pending_utf8: Vec::new(),
         output_buffer: message_start_event(),
-        open_blocks: HashSet::new(),
-        tool_seen: false,
+        blocks: blocks::Blocks::default(),
         completed: false,
     };
     stream::unfold(state, |mut state| async move {
@@ -663,8 +658,7 @@ struct StreamAdapterState<S> {
     input_buffer: String,
     pending_utf8: Vec<u8>,
     output_buffer: String,
-    open_blocks: HashSet<usize>,
-    tool_seen: bool,
+    blocks: blocks::Blocks,
     completed: bool,
 }
 
@@ -683,47 +677,21 @@ fn convert_chat_sse_event<S>(event: &str, state: &mut StreamAdapterState<S>) -> 
     let Some(value) = super::sse::json(event) else {
         return String::new();
     };
-    let delta = value.pointer("/choices/0/delta");
+    let delta = &value["choices"][0]["delta"];
+    let blocks = &mut state.blocks;
     let mut output = String::new();
-    if let Some(text) = delta
-        .and_then(|value| value.get("content"))
-        .and_then(Value::as_str)
-    {
-        output.push_str(&text_delta(state, 0, text));
-    }
-    for call in delta
-        .and_then(|value| value.get("tool_calls"))
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let index = call.get("index").and_then(Value::as_u64).unwrap_or(0) as usize + 1;
-        if let Some(name) = call.pointer("/function/name").and_then(Value::as_str) {
-            state.tool_seen = true;
-            state.open_blocks.insert(index);
-            output.push_str(&sse(
-                "content_block_start",
-                json!({
-                    "type": "content_block_start",
-                    "index": index,
-                    "content_block": {
-                        "type": "tool_use",
-                        "id": call.get("id").cloned().unwrap_or_else(|| json!("tool-call")),
-                        "name": name,
-                        "input": {}
-                    }
-                }),
-            ));
+    for (key, field) in [("reasoning_content", "thinking"), ("content", "text")] {
+        if let Some(text) = delta[key].as_str() {
+            output.push_str(&blocks.text(0, field, text));
         }
-        if let Some(arguments) = call.pointer("/function/arguments").and_then(Value::as_str) {
-            output.push_str(&sse(
-                "content_block_delta",
-                json!({
-                    "type": "content_block_delta",
-                    "index": index,
-                    "delta": {"type": "input_json_delta", "partial_json": arguments}
-                }),
-            ));
+    }
+    for call in delta["tool_calls"].as_array().into_iter().flatten() {
+        let index = call["index"].as_u64().unwrap_or_default();
+        if let Some(name) = call["function"]["name"].as_str() {
+            output.push_str(&blocks.tool(index, &call["id"], name));
+        }
+        if let Some(arguments) = call["function"]["arguments"].as_str() {
+            output.push_str(&blocks.arguments(index, arguments));
         }
     }
     if value
@@ -740,66 +708,21 @@ fn convert_responses_sse_event<S>(event: &str, state: &mut StreamAdapterState<S>
     let Some(value) = super::sse::json(event) else {
         return String::new();
     };
-    match value
-        .get("type")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-    {
-        "response.output_text.delta" | "response.reasoning_summary_text.delta" => {
-            let index = value
-                .get("output_index")
-                .and_then(Value::as_u64)
-                .unwrap_or(0) as usize;
-            text_delta(
-                state,
-                index,
-                value
-                    .get("delta")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-            )
+    let index = value["output_index"].as_u64().unwrap_or_default();
+    let delta = value["delta"].as_str().unwrap_or_default();
+    let item = &value["item"];
+    match value["type"].as_str().unwrap_or_default() {
+        "response.output_text.delta" => state.blocks.text(index, "text", delta),
+        "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
+            state.blocks.text(index, "thinking", delta)
         }
-        "response.output_item.added"
-            if value.pointer("/item/type").and_then(Value::as_str) == Some("function_call") =>
-        {
-            let index = value
-                .get("output_index")
-                .and_then(Value::as_u64)
-                .unwrap_or(0) as usize;
-            state.open_blocks.insert(index);
-            state.tool_seen = true;
-            sse(
-                "content_block_start",
-                json!({
-                    "type": "content_block_start",
-                    "index": index,
-                    "content_block": {
-                        "type": "tool_use",
-                        "id": value.pointer("/item/call_id").cloned().unwrap_or_else(|| json!("tool-call")),
-                        "name": value.pointer("/item/name").cloned().unwrap_or_else(|| json!("tool")),
-                        "input": {}
-                    }
-                }),
-            )
-        }
-        "response.function_call_arguments.delta" => sse(
-            "content_block_delta",
-            json!({
-                "type": "content_block_delta",
-                "index": value.get("output_index").cloned().unwrap_or_else(|| json!(0)),
-                "delta": {
-                    "type": "input_json_delta",
-                    "partial_json": value.get("delta").cloned().unwrap_or_else(|| json!(""))
-                }
-            }),
+        "response.output_item.added" if item["type"] == "function_call" => state.blocks.tool(
+            index,
+            &item["call_id"],
+            item["name"].as_str().unwrap_or("tool"),
         ),
-        "response.output_item.done" => close_block(
-            state,
-            value
-                .get("output_index")
-                .and_then(Value::as_u64)
-                .unwrap_or(0) as usize,
-        ),
+        "response.function_call_arguments.delta" => state.blocks.arguments(index, delta),
+        "response.output_item.done" => state.blocks.done(index),
         "response.completed" => {
             state.completed = true;
             finish_stream(state, value.pointer("/response/usage"))
@@ -808,47 +731,8 @@ fn convert_responses_sse_event<S>(event: &str, state: &mut StreamAdapterState<S>
     }
 }
 
-fn text_delta<S>(state: &mut StreamAdapterState<S>, index: usize, text: &str) -> String {
-    let mut output = String::new();
-    if state.open_blocks.insert(index) {
-        output.push_str(&sse(
-            "content_block_start",
-            json!({
-                "type": "content_block_start",
-                "index": index,
-                "content_block": {"type": "text", "text": ""}
-            }),
-        ));
-    }
-    output.push_str(&sse(
-        "content_block_delta",
-        json!({
-            "type": "content_block_delta",
-            "index": index,
-            "delta": {"type": "text_delta", "text": text}
-        }),
-    ));
-    output
-}
-
-fn close_block<S>(state: &mut StreamAdapterState<S>, index: usize) -> String {
-    if state.open_blocks.remove(&index) {
-        sse(
-            "content_block_stop",
-            json!({"type": "content_block_stop", "index": index}),
-        )
-    } else {
-        String::new()
-    }
-}
-
 fn finish_stream<S>(state: &mut StreamAdapterState<S>, usage: Option<&Value>) -> String {
-    let mut output = String::new();
-    let mut blocks = state.open_blocks.iter().copied().collect::<Vec<_>>();
-    blocks.sort_unstable();
-    for index in blocks {
-        output.push_str(&close_block(state, index));
-    }
+    let mut output = state.blocks.finish();
     let output_tokens = usage
         .and_then(|value| {
             value
@@ -862,7 +746,7 @@ fn finish_stream<S>(state: &mut StreamAdapterState<S>, usage: Option<&Value>) ->
         json!({
             "type": "message_delta",
             "delta": {
-                "stop_reason": if state.tool_seen { "tool_use" } else { "end_turn" },
+                "stop_reason": if state.blocks.tool_seen { "tool_use" } else { "end_turn" },
                 "stop_sequence": null
             },
             "usage": {"output_tokens": output_tokens}
