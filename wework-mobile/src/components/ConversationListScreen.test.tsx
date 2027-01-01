@@ -17,7 +17,7 @@ vi.mock('./SwipeArchiveRow', () => ({
 }))
 vi.mock('./ProjectMenu', () => ({ ProjectMenu: 'ProjectMenu' }))
 import React from 'react'
-import { VirtualizedList, Keyboard, ScrollView, StyleSheet, View } from 'react-native'
+import { Animated, VirtualizedList, Keyboard, ScrollView, StyleSheet, View } from 'react-native'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -25,6 +25,7 @@ import type { ConversationItem, DeviceInfo, RuntimeDeviceWorkspace } from '@/typ
 import { flattenConversations } from '@/domain/work'
 import { ConversationListScreen } from './ConversationListScreen'
 import { WorkbenchDrawer } from './WorkbenchDrawer'
+import { WorkbenchDockRow } from './WorkbenchGlassControls'
 import { WorkbenchSidebar } from './WorkbenchSidebar'
 import { WorkspaceContext } from './workspaceContext'
 import { CollaborationViewport } from './collaboration/CollaborationViewport'
@@ -520,11 +521,7 @@ describe('new conversation controls', () => {
       await act(() => pressable('drawer-search-toggle').props.onPress())
       const dockBottom = () =>
         StyleSheet.flatten(
-          renderer.root.find(
-            node =>
-              node.type === ('View' as never) &&
-              StyleSheet.flatten(node.props.style)?.bottom !== undefined
-          ).props.style
+          renderer.root.findByType(WorkbenchDockRow).findByType(Animated.View).props.style
         ).bottom
       expect(dockBottom()).toBe(8)
       environment.keyboardVisible = false

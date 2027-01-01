@@ -13,11 +13,7 @@ import { onlineDevicesFirst, selectedOnlineDeviceId } from '@/domain/deviceOrder
 import { sidebarDrawerWidth } from '@/domain/drawerLayout'
 import { leftEdgeSwipe } from './leftEdgeSwipe'
 import { WorkbenchSidebar } from './WorkbenchSidebar'
-import {
-  DrawerContext,
-  WorkbenchDockCoveredContext,
-  type DevicePickerRequest,
-} from './workspaceContext'
+import { DrawerContext, type DevicePickerRequest } from './workspaceContext'
 
 type Props = Omit<
   ComponentProps<typeof WorkbenchSidebar>,
@@ -61,6 +57,11 @@ export function WorkbenchDrawer({
   const [picker, setPicker] = useState<
     (DevicePickerRequest & { scope: string; width: number }) | null
   >(null)
+  // Keep the drawer context stable when only the glass dock needs to disappear.
+  const [dockOpacity] = useState(() => new Animated.Value(1))
+  useLayoutEffect(() => {
+    dockOpacity.setValue(picker ? 0 : 1)
+  }, [dockOpacity, picker])
   const canPick = Boolean(
     devices && sidebar.devicePinScope && sidebar.onSelectDevice && sidebar.onSelectAllDevices
   )
@@ -154,6 +155,7 @@ export function WorkbenchDrawer({
     () => ({
       open,
       openDevicePicker: canPick ? openPicker : undefined,
+      dockOpacity,
       panHandlers,
       showAllDevices,
       toggleOfflineDevices: () => setShowAllDevices(current => !current),
@@ -164,6 +166,7 @@ export function WorkbenchDrawer({
       open,
       canPick,
       openPicker,
+      dockOpacity,
       panHandlers,
       showAllDevices,
       refreshingDevices,
@@ -194,9 +197,7 @@ export function WorkbenchDrawer({
           accessibilityElementsHidden={visible}
           importantForAccessibility={visible ? 'no-hide-descendants' : 'auto'}
         >
-          <WorkbenchDockCoveredContext.Provider value={!!picker}>
-            {children}
-          </WorkbenchDockCoveredContext.Provider>
+          {children}
         </Animated.View>
         {focused && (
           <WorkbenchSidebar

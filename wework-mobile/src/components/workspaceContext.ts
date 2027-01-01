@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react'
-import type { PanResponderInstance } from 'react-native'
+import type { Animated, PanResponderInstance } from 'react-native'
 import type { Collaboration, createCollaboration } from '@/services/collaboration'
 import type { DevicePickerAnchor } from './ConversationDeviceStrip'
 
@@ -26,11 +26,10 @@ export interface DevicePickerRequest {
   onSelected: () => void
 }
 
-export const WorkbenchDockCoveredContext = createContext(false)
-
 export const DrawerContext = createContext<{
   open: () => void
   openDevicePicker?: (request: DevicePickerRequest) => void
+  dockOpacity: Animated.Value
   showAllDevices: boolean
   toggleOfflineDevices: () => void
   refreshingDevices: boolean

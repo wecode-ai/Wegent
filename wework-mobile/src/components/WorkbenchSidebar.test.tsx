@@ -12,7 +12,7 @@ vi.mock('expo-secure-store', () => ({
     storedPins.set(key, value)
   },
 }))
-import { Animated, ScrollView, View } from 'react-native'
+import { Animated, ScrollView } from 'react-native'
 import { DRAWER_DOCK_HORIZONTAL_INSET } from '@/domain/drawerLayout'
 import type { DeviceInfo } from '@/types/runtime'
 const scrollDeviceStrip = vi.hoisted(() => vi.fn())
@@ -190,8 +190,9 @@ describe('sidebar connection retry', () => {
       const absent = (testID: string) =>
         expect(renderer.root.findAllByProps({ testID })).toHaveLength(0)
       const appDock = () => {
-        const row = renderer.root.findByType(WorkbenchDockRow).findByType(View)
-        return Object.assign({ opacity: 1 }, ...row.props.style.flat())
+        const row = renderer.root.findByType(WorkbenchDockRow).findByType(Animated.View)
+        const style = Object.assign({}, ...row.props.style.flat())
+        return { ...style, opacity: style.opacity.value }
       }
       const expectCenteredPicker = () => {
         const { left, width } = Object.assign({}, ...find('device-picker-sheet').style)

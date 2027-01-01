@@ -3,11 +3,11 @@ import {
   DRAWER_DOCK_HORIZONTAL_INSET,
   DRAWER_HEADER_BUTTON_SIZE,
 } from '@/domain/drawerLayout'
-import { useContext, type ReactNode } from 'react'
-import { StyleSheet, View } from 'react-native'
+import type { ReactNode } from 'react'
+import { Animated, StyleSheet, View } from 'react-native'
 import { Text, useTheme } from 'react-native-paper'
 import { LiquidGlassButton, LiquidGlassSurface } from './LiquidGlass'
-import { WorkbenchDockCoveredContext } from './workspaceContext'
+import { useDrawer } from './workspaceContext'
 
 interface GlassControlProps {
   children: ReactNode
@@ -47,17 +47,17 @@ export function WorkbenchGlassTitle({
 
 export function WorkbenchDockRow({ bottom, children }: { bottom?: number; children: ReactNode }) {
   // Native glass draws a rim outside its bounds. Keep layout stable while the picker covers it.
-  const covered = useContext(WorkbenchDockCoveredContext)
+  const opacity = useDrawer()?.dockOpacity
   return (
-    <View
+    <Animated.View
       style={[
         styles.dockRow,
         bottom === undefined ? styles.inlineDock : [styles.floatingDock, { bottom }],
-        covered && styles.coveredDock,
+        { opacity },
       ]}
     >
       {children}
-    </View>
+    </Animated.View>
   )
 }
 
@@ -167,7 +167,6 @@ const styles = StyleSheet.create({
     right: DRAWER_DOCK_HORIZONTAL_INSET,
   },
   inlineDock: { marginTop: 'auto', paddingHorizontal: DRAWER_DOCK_HORIZONTAL_INSET },
-  coveredDock: { opacity: 0 },
   dock: { width: '100%', height: DRAWER_DOCK_HEIGHT, borderRadius: DRAWER_DOCK_HEIGHT / 2 },
   dockContent: {
     minHeight: DRAWER_DOCK_HEIGHT,

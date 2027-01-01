@@ -129,6 +129,7 @@ vi.mock('@/components/AssistantConversationScreen', () => ({
 }))
 vi.mock('expo-status-bar', () => ({ StatusBar: 'StatusBar' }))
 vi.mock('react-native', () => ({
+  Animated: { View: 'AnimatedView' },
   ScrollView: 'ScrollView',
   View: 'View',
   Image: 'Image',
