@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { AppState, Linking } from 'react-native'
 import { TaskReminderReceipts } from '@/domain/taskReminder'
-import { runtimeTaskKey } from '@/domain/runtimeTaskLifecycle'
 import { isPhoneLocalDeviceId } from '@/domain/phoneDeviceId'
 import { runtimeDeviceIndex } from '@/domain/deviceOrdering'
 import { assistantConversationItem } from '@/domain/mobileAssistant'
@@ -76,10 +75,17 @@ export function useTaskNotifications(options: Options) {
     const preference = (deviceId: string) =>
       isPhoneLocalDeviceId(deviceId) ? current.current.phone : current.current.remote
     const signals = runtime.pendingSignals
-    const stopRunning = signals.subscribeRunning((key, running, address) => {
+    const stopRunning = signals.subscribeRunning((_key, running, address) => {
       const receipts = preference(address.deviceId)?.owner.devices.get(address.deviceId)
       // Clearing an override can also confirm a still-running task in the list.
-      receipts?.runningChanged(key, running ?? signals.isRunning(address))
+      receipts?.runningChanged(address.taskId, running ?? signals.isRunning(address))
+    })
+    const stopListed = signals.subscribeListed(deviceId => {
+      const receipts = preference(deviceId)?.owner.devices.get(deviceId)
+      return receipts?.observeList((taskId, kind) => {
+        if (active && preference(deviceId)?.owner.devices.get(deviceId) === receipts)
+          signals.changed({ deviceId, taskId }, 'continuation', { kind })
+      })
     })
     const stopRevocations = runtime.subscribeRevocations(ids => {
       for (const id of ids) preference(id)?.owner.devices.delete(id)
@@ -90,10 +96,9 @@ export function useTaskNotifications(options: Options) {
       const setting = preference(deviceId)
       if (!setting?.enabled) return
       const { owner } = setting
-      const key = runtimeTaskKey(address)
       let receipts = owner.devices.get(deviceId)
       if (event === 'terminal' || reminder?.kind === 'cancelled')
-        receipts?.terminal(key, reminder?.kind === 'cancelled' || reminder?.kind === 'failed')
+        receipts?.terminal(taskId, reminder?.kind === 'cancelled' || reminder?.kind === 'failed')
       if (reminder?.kind === 'cancelled' || (!answered && !reminder)) return
       if (answered && !signals.isRunning(address)) return
       if (!receipts) {
@@ -101,9 +106,9 @@ export function useTaskNotifications(options: Options) {
         receipts = new TaskReminderReceipts()
         owner.devices.set(deviceId, receipts)
       }
-      if (answered) return receipts.answered(key, answered)
+      if (answered) return receipts.answered(taskId, answered)
       if (!reminder) return
-      const delivery = receipts.receive(key, reminder)
+      const delivery = receipts.receive(taskId, reminder)
       if (!delivery) return
       const eligible = () => {
         const latest = preference(deviceId)
@@ -132,6 +137,7 @@ export function useTaskNotifications(options: Options) {
     })
     return () => {
       active = false
+      stopListed()
       stopRevocations()
       stopRunning()
       stop()

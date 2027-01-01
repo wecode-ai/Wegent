@@ -232,7 +232,8 @@ async function mountNotifications() {
       return () => {}
     },
   } as unknown as RuntimeStream
-  const lifecycle = new RuntimeTaskLifecycleProjection()
+  const work: Record<string, ReturnType<typeof adaptRuntimeWorkListResponse>> = {}
+  const lifecycle = new RuntimeTaskLifecycleProjection(id => work[id])
   const pendingSignals = createPendingSignals(lifecycle)
   const api = {
     collaborationTask: vi.fn().mockResolvedValue(result),
@@ -247,7 +248,6 @@ async function mountNotifications() {
   }
   const hasQueued = vi.fn(() => false)
   const open = vi.fn()
-  const work: Record<string, ReturnType<typeof adaptRuntimeWorkListResponse>> = {}
   const revocations = new Set<(ids: ReadonlySet<string>) => void>()
   const runtime = {
     devices: [phone, remote].map(({ deviceId }) => ({
@@ -517,6 +517,75 @@ describe('task notifications through live runtime events', () => {
     await act(async () => emit(remote, 'runtime.goal.cleared'))
     expect(native.schedule).not.toHaveBeenCalled()
   })
+
+  it.each([false, true])(
+    'reconciles only live receipts on confirmed list settlement (hidden=%s)',
+    async hidden => {
+      const { work, emit, lifecycle } = await mountNotifications()
+      const { deviceId, taskId } = remote
+      const read = () => {
+        const version = lifecycle.workVersion(deviceId)
+        return (running: boolean, fields = {}) => {
+          const next = adaptRuntimeWorkListResponse(
+            { workspaces: [{ workspacePath: '/work', tasks: [{ taskId, running, ...fields }] }] },
+            deviceId,
+            undefined,
+            version.onListed
+          )
+          lifecycle.recordWork(next, version)
+          work[deviceId] = next
+          if (hidden) lifecycle.syncHiddenWork(next, version)
+          else lifecycle.syncWork(next, version)
+        }
+      }
+      const reused = {
+        block: {
+          ...question.block,
+          render_payload: { ...question.block.render_payload, interactionScope: undefined },
+        },
+      }
+      for (const n of [1, 2, 3]) {
+        await act(async () => {
+          read()(true)
+          emit(remote, 'response.block.created', reused)
+          emit(remote, 'response.block.created', reused)
+        })
+        expect(native.schedule).toHaveBeenCalledTimes(n)
+        read()(false)
+      }
+      const task = {
+        taskId,
+        threadId: 'thread',
+        executionState: { phase: 'idle', latestTurnId: 'native' },
+        snapshotRevision: '11',
+        goalStatus: 'active',
+        supervisorCompletionPending: true,
+      }
+      const final = {
+        ...task,
+        snapshotRevision: '13',
+        goalStatus: 'complete',
+        supervisorCompletionPending: false,
+      }
+      await act(async () => {
+        const stale = read()
+        emit(remote, 'response.created')
+        emit(remote, 'response.completed', { task })
+        stale(false, final)
+        read()(false, { ...final, snapshotRevision: '9' })
+        read()(false, { ...final, threadId: 'other' })
+        read()(false, { ...final, snapshotRevision: '12', goalStatus: 'active' })
+      })
+      expect(native.schedule).toHaveBeenCalledTimes(3)
+      await act(async () => {
+        read()(false, final)
+        read()(false, final)
+        emit(remote, 'runtime.supervisor.updated', { task: final })
+      })
+      expect(native.schedule).toHaveBeenCalledTimes(4)
+      expect(native.schedule.mock.lastCall![0].content.title).toBe('任务已完成')
+    }
+  )
 
   it('releases question receipts on recovered idle and ignores late answers', async () => {
     const { emit, lifecycle, pendingSignals } = await mountNotifications()

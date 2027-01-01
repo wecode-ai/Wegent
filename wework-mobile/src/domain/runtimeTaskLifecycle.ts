@@ -66,12 +66,19 @@ interface WorkCursor {
   }
 }
 
+type ListedObserver = {
+  matches: (taskId: string) => boolean
+  accept: (task: RuntimeTaskSummary) => void
+}
+type ListedListener = (deviceId: string) => ListedObserver | undefined
+
 export interface WorkRead {
   cursor: WorkCursor
   confirmations: Map<string, { version: number; running?: boolean }>
   deviceId: string
   version: number
   candidates: Set<string>
+  observers: ListedObserver[]
   onListed?: (taskId: string) => void
 }
 
@@ -82,8 +89,9 @@ export class RuntimeTaskLifecycleProjection {
   private readonly activeTurns = new Map<string, ActiveTurn>()
   private readonly runningByTask = new Map<string, boolean>()
   private readonly runningOverrides = new Map<string, Set<string>>()
-  // Only tasks with a local override or active turn need reconciliation offscreen.
+  // Collect overrides, active turns and observed tasks during list decoding.
   private readonly trackedTasks = new Map<string, Set<string>>()
+  private readonly listedListeners = new Set<ListedListener>()
   private readonly runningListeners = new Set<RunningListener>()
   private readonly revisionByTask = new Map<string, number>()
   private readonly transcriptRequestByTask = new Map<string, number>()
@@ -122,17 +130,28 @@ export class RuntimeTaskLifecycleProjection {
     // An older transcript or status may also settle after decoding.
     const tracked = this.trackedTasks.get(deviceId)
     const candidates = new Set<string>()
+    const observers: ListedObserver[] = []
+    for (const listen of this.listedListeners) {
+      const observer = listen(deviceId)
+      if (observer) observers.push(observer)
+    }
     return {
       deviceId,
       version: ++this.clock,
       cursor,
       confirmations: new Map(),
       candidates,
-      onListed: tracked
-        ? taskId => {
-            if (tracked.has(taskId)) candidates.add(taskId)
-          }
-        : undefined,
+      observers,
+      onListed:
+        tracked || observers.length
+          ? taskId => {
+              if (tracked?.has(taskId)) candidates.add(taskId)
+              else if (observers.length) {
+                for (const observer of observers)
+                  if (observer.matches(taskId)) candidates.add(taskId)
+              }
+            }
+          : undefined,
     }
   }
 
@@ -266,6 +285,13 @@ export class RuntimeTaskLifecycleProjection {
     this.runningListeners.add(listener)
     return () => {
       this.runningListeners.delete(listener)
+    }
+  }
+
+  readonly subscribeListed = (listener: ListedListener) => {
+    this.listedListeners.add(listener)
+    return () => {
+      this.listedListeners.delete(listener)
     }
   }
 
@@ -550,8 +576,8 @@ export class RuntimeTaskLifecycleProjection {
     if (!listed?.size) return
     const { deviceId, candidates } = read
     for (const taskId of candidates) {
-      const running = listed.get(taskId)?.running
-      if (running !== undefined) this.syncTask({ deviceId, taskId }, running, read)
+      const task = listed.get(taskId)
+      if (task) this.syncTask({ deviceId, taskId }, task, read)
     }
   }
 
@@ -560,12 +586,14 @@ export class RuntimeTaskLifecycleProjection {
     for (const task of workspace.tasks) {
       if (typeof task.running !== 'boolean') continue
       const address = { deviceId: workspace.deviceId, taskId: task.taskId }
-      changed = this.syncTask(address, task.running, read) || changed
+      changed = this.syncTask(address, task, read) || changed
     }
     return changed
   }
 
-  private syncTask(address: TaskIdentity, running: boolean, read?: WorkRead): boolean {
+  private syncTask(address: TaskIdentity, task: RuntimeTaskSummary, read?: WorkRead): boolean {
+    const { running } = task
+    if (typeof running !== 'boolean') return false
     const key = runtimeTaskKey(address)
     if (read) {
       const { version, confirmations } = read
@@ -583,6 +611,10 @@ export class RuntimeTaskLifecycleProjection {
           confirmed.running === running ? undefined : confirmed.running
         )
       }
+      // A list-only task can settle without changing a running override.
+      if (read.observers.length && read.deviceId === address.deviceId)
+        for (const observer of read.observers)
+          if (observer.matches(task.taskId)) observer.accept(task)
     }
     const override = this.runningByTask.get(key)
     if (override !== undefined && override !== running) {

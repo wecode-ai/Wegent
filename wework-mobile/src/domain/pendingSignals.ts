@@ -20,6 +20,7 @@ export function createPendingSignals(lifecycle: RuntimeTaskLifecycleProjection) 
   const hiddenStops = new Set<StopListener>()
   return {
     subscribeRunning: lifecycle.subscribeRunning,
+    subscribeListed: lifecycle.subscribeListed,
     isRunning: (address: RuntimeTaskAddress) =>
       lifecycle.isRunning(runtimeTaskKey(address), undefined, address),
     subscribeHiddenStop(listener: StopListener) {
