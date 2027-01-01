@@ -38,6 +38,9 @@ outputs:
   executor-built:
     description: Whether this build compiled the Executor.
     value: ${{ steps.missing-runtimes.outputs.executor }}
+  backend-rs-built:
+    description: Whether this build compiled the Rust backend.
+    value: ${{ steps.missing-runtimes.outputs.backend-rs }}
   executor-opt-level:
     description: Optimization level of the compiled Executor.
     value: ${{ steps.native.outputs.executor-opt-level }}
@@ -96,6 +99,9 @@ runs:
         BACKEND_RS_SOURCE_DIGEST: ${{ steps.macos-source.outputs.backend-rs }}
         VERIFIED_REFERENCE: ${{ steps.previous-build.outputs.reference }}
       run: |
+        # Keep publication and verification keyed to the same tracked inputs.
+        echo "EXECUTOR_SOURCE_DIGEST=$EXECUTOR_SOURCE_DIGEST" >> "$GITHUB_ENV"
+        echo "BACKEND_RS_SOURCE_DIGEST=$BACKEND_RS_SOURCE_DIGEST" >> "$GITHUB_ENV"
         if [[ -n "$VERIFIED_REFERENCE" ]]; then
           echo "reference=$VERIFIED_REFERENCE" >> "$GITHUB_OUTPUT"
           echo "cache-hit=true" >> "$GITHUB_OUTPUT"
@@ -181,11 +187,12 @@ runs:
         .github/scripts/restore-macos-e2e-runtime-oci.sh \
           "$runtime_root/wegent-executor" wegent-executor "${executor_references[@]}"
         if [[ "$INCLUDE_BACKEND" == "true" ]]; then
+          backend_references=("$BACKEND_SOURCE_REF" "$BACKEND_HEAD_REF")
+          if [[ -n "$CACHE_PR_NUMBER" ]]; then
+            backend_references+=("$BACKEND_SOURCE_REF-pr-$CACHE_PR_NUMBER")
+          fi
           .github/scripts/restore-macos-e2e-runtime-oci.sh \
-            "$runtime_root/wegent-backend-rs" \
-            wegent-backend-rs \
-            "$BACKEND_SOURCE_REF" \
-            "$BACKEND_HEAD_REF"
+            "$runtime_root/wegent-backend-rs" wegent-backend-rs "${backend_references[@]}"
         fi
 
     - name: Reuse a verified Executor from this fork PR

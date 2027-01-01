@@ -117,8 +117,18 @@ export interface RuntimeProjectDirectoryEntry {
   path: string
 }
 
-export interface RuntimeProjectDirectoryBrowseResponse {
-  homePath: string
+export type RuntimeProjectDirectoryBrowseResponse =
+  | RuntimeProjectDirectoryListing
+  | {
+      path: null
+      homePath: null
+      rootPaths: string[]
+      homeError: { code: string; message: string }
+    }
+
+export interface RuntimeProjectDirectoryListing {
+  homePath: string | null
+  rootPaths?: string[]
   path: string
   parentPath: string | null
   entries: RuntimeProjectDirectoryEntry[]
@@ -942,13 +952,15 @@ export class RuntimeApi {
 
   async browseProjectDirectories(
     deviceId: string,
-    path?: string
+    path?: string,
+    showHidden = false
   ): Promise<RuntimeProjectDirectoryBrowseResponse> {
     try {
       return await browseProjectDirectory(
         (method, params, device) => this.requestRuntime(method, params, device),
         deviceId,
-        path
+        path,
+        { scope: 'filesystem', showHidden }
       )
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause)
@@ -1093,9 +1105,14 @@ export class RuntimeApi {
     )
   }
 
-  async assistantRuntimeWork(deviceId: string, deviceName: string, signal?: AbortSignal) {
+  async assistantRuntimeWork(
+    deviceId: string,
+    deviceName: string,
+    signal?: AbortSignal,
+    onListed?: (taskId: string) => void
+  ) {
     const work = await this.requestRuntime<unknown>('runtime.tasks.list', {}, deviceId, signal)
-    return adaptRuntimeWorkListResponse(work, deviceId, deviceName)
+    return adaptRuntimeWorkListResponse(work, deviceId, deviceName, onListed)
   }
 
   async pendingRuntimeWork(
@@ -1125,9 +1142,14 @@ export class RuntimeApi {
     return deviceId === alias || !!this.runtime?.sameRuntimeDevice?.(deviceId, alias)
   }
 
-  async assistantWork(ownerId: number, deviceId: string, deviceName: string) {
+  async assistantWork(
+    ownerId: number,
+    deviceId: string,
+    deviceName: string,
+    onListed?: (taskId: string) => void
+  ) {
     const [work, inbox] = await Promise.all([
-      this.assistantRuntimeWork(deviceId, deviceName),
+      this.assistantRuntimeWork(deviceId, deviceName, undefined, onListed),
       this.assistantInbox(ownerId, deviceId),
     ])
     return { work, inbox }

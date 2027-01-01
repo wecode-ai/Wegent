@@ -129,7 +129,7 @@ The full desktop workspace shows global status and actions on one row at the bot
 - Click **Plugins** on the left or choose **More tools → Plugins** to [install and manage plugins](./plugins-and-skills.md). Use **Plugins** in the task composer to choose plugins for the current task.
 - The cloud beside **Plugins** counts other online devices, including busy ones. It excludes this computer and offline devices. If all other devices are offline, it shows **0**. Click the cloud for [My devices](./devices.md). If this computer is your only device, choose **Account and settings → My devices**.
 - The middle stays clear. On the **right**, [Model quota](./settings.md#account-menu-quota-details) sits to the left of the coffee cup. Once the workspace is ready, it shows each period’s remaining percentage by model or model group, with short progress bars when space allows. Your cloud balance appears when you sign in to the cloud. If no data is available, hover over the icon for a hint. Click the summary or icon to see details, check reset times or refresh manually.
-- Click the coffee cup between Model quota and the bell to turn [Away mode](#away-mode) on or off.
+- Click the coffee cup between Model quota and the bell to open the [Away mode](#away-mode) menu.
 - Click the bell for [Notifications](#notification-controls) or **Report a problem** at the far right to [troubleshoot or export logs](./troubleshooting.md#getting-help).
 
 Cloud and local service alerts appear only when something needs attention. Staying signed out does not trigger an alert or block local tasks.
@@ -140,12 +140,12 @@ Focused conversation windows hide the status bar. Click **Full workspace** in th
 
 ### Away mode
 
-Before stepping away, click the **Away mode** coffee cup in the bottom status bar of any full workspace window. A checkmark shows that the mode is on for all windows on this computer. Other devices are unaffected.
+Click the **Away mode** coffee cup in the bottom status bar of any full workspace window. Select either or both options. A checkmark on the cup means at least one option is active across all windows on this computer. Other devices are unaffected.
 
-- The computer stays awake when idle, even if no tasks are running or Wework is minimized to the tray. The display can still turn off. Manually putting the computer to sleep or closing the lid follows your system settings.
-- Starting with the next model request, new and running tasks on this computer continue authorized work that doesn’t need your input. When a step needs your decision, AI reports what’s blocked without asking a question or assuming your answer. Existing questions remain pending. Approval and sign-in requirements still apply.
+- **Prevent idle sleep** keeps the computer awake when idle, even if no tasks are running or Wework is minimized to the tray. The display can still turn off. Manually putting the computer to sleep or closing the lid follows your system settings.
+- **Pause local AI questions** takes effect on the next model request. New and running tasks on this computer continue authorized work that doesn’t need your input. When a step needs your decision, AI reports what’s blocked without asking a question or assuming your answer. Existing questions remain pending. Approval and sign-in requirements still apply.
 
-Click the coffee cup again when you return. Quitting Wework also turns off Away mode. Your existing **Settings → General → Runtime → Prevent sleep while tasks are running** preference then applies again.
+Clear either option in the menu to turn it off. Quitting Wework clears both. When **Prevent idle sleep** is off, your existing **Settings → General → Runtime → Prevent sleep while tasks are running** preference still applies.
 
 <a id="board-automations"></a>
 

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
   mkdirSync,
@@ -710,6 +710,14 @@ test("the macOS runner exports complete runtimes after checkpoints on complete b
       writeFileSync(file, "verified runtime bytes");
       chmodSync(file, 0o755);
     }
+    const digest = (component) =>
+      execFileSync(
+        process.execPath,
+        [".github/scripts/macos-e2e-source-digest.mjs", component],
+        { encoding: "utf8" },
+      ).trim();
+    const executorDigest = digest("executor");
+    const backendDigest = digest("backend-rs");
     const result = spawnSync("bash", ["-e", "-c", describe.run], {
       encoding: "utf8",
       env: {
@@ -718,14 +726,16 @@ test("the macOS runner exports complete runtimes after checkpoints on complete b
         GITHUB_REPOSITORY_OWNER: "WECODE-AI",
         RUNTIME_HEAD_SHA: "source-head",
         RUNTIME_TARGET: describe.env.RUNTIME_TARGET,
+        EXECUTOR_SOURCE_DIGEST: executorDigest,
+        BACKEND_RS_SOURCE_DIGEST: backendDigest,
         WEWORK_E2E_EXECUTOR_BIN: executor,
         WEWORK_E2E_BACKEND_RS_BIN: backend,
       },
     });
     assert.equal(result.status, 0, result.stderr);
-    for (const [component, profile] of [
-      ["executor", "release"],
-      ["backend-rs", "dev"],
+    for (const [component, profile, sourceDigest] of [
+      ["executor", "release", executorDigest],
+      ["backend-rs", "dev", backendDigest],
     ]) {
       const folder = join(directory, "macos-runtimes", component);
       const manifest = JSON.parse(
@@ -734,11 +744,10 @@ test("the macOS runner exports complete runtimes after checkpoints on complete b
           "utf8",
         ),
       );
-      assert.match(
+      assert.match(sourceDigest, /^[a-f0-9]{64}$/);
+      assert.equal(
         manifest.sourceRef,
-        new RegExp(
-          `^ghcr.io/wecode-ai/wegent-wework-macos-e2e-runtime:${component}-v1-[a-f0-9]{64}$`,
-        ),
+        `ghcr.io/wecode-ai/wegent-wework-macos-e2e-runtime:${component}-v1-${sourceDigest}`,
       );
       runtimeArtifact(
         "verify",

@@ -172,7 +172,9 @@ fn attachment_contexts_follow_the_requested_order() {
         "attachment",
         json!({"original_filename": "second.pdf"}),
     );
-    let rows = vec![first, second];
+    let mut pending = second;
+    pending.status = "pending".to_owned();
+    let rows = vec![first, row(99, 9, 7, "knowledge_base", json!({})), pending];
     let ordered = order_attachment_contexts(rows, &[12, 31, 99]);
     assert_eq!(
         ordered.iter().map(|row| row.id).collect::<Vec<_>>(),
@@ -199,6 +201,22 @@ fn attachment_order_deduplicates_requested_ids_and_preserves_remaining_contexts(
         ids(&order_attachment_contexts(rows, &[12, 12, 99])),
         [12, 31, 43, 24]
     );
+}
+
+#[test]
+fn current_turn_limits_large_fields_to_inline_attachments() {
+    let inline = current_contexts_statement(true);
+    let metadata = current_contexts_statement(false);
+    for sql in [&inline, &metadata] {
+        assert!(!sql.contains("binary_data"));
+        assert!(sql.contains("WHERE subtask_id = ? ORDER BY created_at"));
+    }
+    for field in ["image_base64", "extracted_text"] {
+        assert!(inline.contains(&format!(
+            "context_type = 'attachment' AND status = 'ready' THEN {field}"
+        )));
+        assert!(metadata.contains(&format!("NULL AS subtask_contexts_{field}")));
+    }
 }
 
 /// The three reads keep the source's predicates and ordering

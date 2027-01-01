@@ -10,9 +10,8 @@
 //!
 //! * `prepare_execution_request`'s guarded generation-context enrichment
 //!   (`chat/trigger/request_preparation.py:868-878`): the current subtask's
-//!   attachment contexts, the task's subtasks, and their ready attachment
-//!   contexts; the reads run even when the results are empty
-//!   (`context/context_service.py:1971-2058`);
+//!   attachment contexts and the task's ready attachments, only when
+//!   a registered hook consumes them;
 //! * `_build_workspace` (`request_builder.py:286`, `:2970-3039`): the Task's
 //!   `workspaceRef` through `task_store.get_workspace_by_ref`, then the
 //!   guarded Project of `_merge_project_workspace` (`:3119-3143`).
@@ -37,6 +36,9 @@ pub(super) async fn generation_context(
     user_id: i64,
     generation: Option<&Value>,
 ) -> Result<Option<Value>, FastApiError> {
+    if !skill_generation::has_context_enrichers() {
+        return Ok(generation.cloned());
+    }
     let (current_attachments, task_attachments) =
         if wegent_execution_preparation::subscription::history_limit().is_some() {
             orm_attachments(mysql, task_store, task_id, user_subtask_id)

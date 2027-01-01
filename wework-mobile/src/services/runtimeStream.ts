@@ -350,7 +350,11 @@ export class RuntimeStream {
     return projected
   }
 
-  async listWork(deviceId: string, deviceName?: string): Promise<RuntimeWorkListResponse> {
+  async listWork(
+    deviceId: string,
+    deviceName?: string,
+    onListed?: (taskId: string) => void
+  ): Promise<RuntimeWorkListResponse> {
     const local = this.local?.ownsDevice(deviceId) ?? false
     const diagnostic = beginMobileDiagnostic('work-list', local ? 'phone' : 'cloud')
     try {
@@ -362,7 +366,7 @@ export class RuntimeStream {
         REQUEST_TIMEOUT_MS
       )
       diagnostic.step('project-task-list')
-      const work = adaptRuntimeWorkListResponse(response, deviceId, deviceName)
+      const work = adaptRuntimeWorkListResponse(response, deviceId, deviceName, onListed)
       diagnostic.complete({ totalTasks: work.totalTasks, projects: work.projects.length })
       return work
     } catch (cause) {

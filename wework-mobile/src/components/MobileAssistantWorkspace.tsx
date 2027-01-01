@@ -103,7 +103,13 @@ export function MobileAssistantWorkspace({
     const controller = new AbortController()
     setLoading(true)
     setError(null)
-    void loadAssistants(runtime.api, userId, devices, controller.signal).then(
+    void loadAssistants(
+      runtime.api,
+      userId,
+      devices,
+      controller.signal,
+      runtime.captureAssistantWork
+    ).then(
       async result => {
         if (controller.signal.aborted) return
         update(old => ({ ...old, directory: result }))
@@ -140,7 +146,16 @@ export function MobileAssistantWorkspace({
       }
     )
     return () => controller.abort()
-  }, [visible, devices, runtime.api, userId, accountScope, revision, update])
+  }, [
+    visible,
+    devices,
+    runtime.api,
+    runtime.captureAssistantWork,
+    userId,
+    accountScope,
+    revision,
+    update,
+  ])
 
   const home = useMemo(
     () => projectAssistantHome(directory.assistants, directory.conversations, userId),

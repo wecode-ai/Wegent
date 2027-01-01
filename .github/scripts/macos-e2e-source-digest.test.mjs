@@ -48,6 +48,7 @@ for (const component of Object.keys(incompleteDigests)) {
           : {
               "be-server/Cargo.toml": '[package]\nname = "server"\n',
               "library/Cargo.toml": '[package]\nname = "library"\n',
+              "library/build.rs": "fn main() {}\n",
               "library/src/lib.rs": "pub fn library() {}\n",
               "migrations/schema.json": '{"revision":"fixture"}\n',
               "src/task_export_docx/templates/thumbnail.jpeg": "thumbnail input",
@@ -138,6 +139,7 @@ for (const component of Object.keys(incompleteDigests)) {
           ? ["vendor/dep/README.md"]
           : [
               "library/Cargo.toml",
+              "library/build.rs",
               "library/src/lib.rs",
               "migrations/schema.json",
               "src/task_export_docx/templates/thumbnail.jpeg",

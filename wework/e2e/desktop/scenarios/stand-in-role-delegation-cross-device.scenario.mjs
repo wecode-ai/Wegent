@@ -403,7 +403,6 @@ export function createDesktopScenario({
         }
       )
       await control.command('clickWhenEnabled', PRIMARY)
-      await control.command('waitFor', CHAT)
       await configureAssistantModel(control, { chat: CHAT, timeoutMs: uiTimeoutMs })
       const language = await control.command('getAttribute', 'html', { value: 'lang' })
       const english = language?.startsWith('en')

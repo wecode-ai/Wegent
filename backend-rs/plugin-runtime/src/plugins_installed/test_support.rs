@@ -128,6 +128,20 @@ impl Mysql for ObservedMysql {
     }
 }
 
+pub(super) async fn authenticated_user(
+    mysql: &impl Mysql,
+    user_name: &str,
+) -> super::auth::InstalledPluginsUser {
+    let secret = "installed-plugins-fixture-only";
+    let token = crate::jwt_compat::tests::sign(&json!({"sub": user_name}), secret.as_bytes());
+    let authorization = format!("Bearer {token}");
+    let headers =
+        crate::headers::OwnedHeaders::from_pairs([("authorization", Some(authorization.as_str()))]);
+    super::auth::authenticate(mysql, &headers.view(), &[Arc::from(secret)], "HS256")
+        .await
+        .expect("fixture session authenticates")
+}
+
 pub(crate) fn installed_document(id: i64) -> Value {
     json!({
         "metadata": {"name": format!("plugin-{id}"), "namespace": "default"},

@@ -101,6 +101,7 @@ import {
   type CloudBackgroundRefreshOptions,
   queueWorkRefreshAfterInventory,
   createCloudRuntimeStateWithCache,
+  createRuntimeWorkReader,
   createRuntimeWorkRefreshQueue,
   createRuntimeProjectRemoval,
   localDeviceSnapshot,
@@ -566,6 +567,7 @@ export function createWorkbenchDataRefreshSource(
   }
   let runtimeLoadGeneration = 0
   let invalidatedThrough = 0
+  let foregroundGeneration = 0
   let lastProjectMutationRevision = 0
   const localRuntimeWork = createLocalRuntimeWorkProjection()
   const runtimeTaskTitleOverrides = new Map<
@@ -1003,20 +1005,42 @@ export function createWorkbenchDataRefreshSource(
     }
   }
 
+  // A creation receipt can arrive before Git discovery has released its
+  // background slots. Keep one interactive inventory read per owner.
+  const createForegroundReader = () => {
+    const isCurrent = captureOwner()
+    return createRuntimeWorkReader(async generation => {
+      if (!isCurrent() || generation <= invalidatedThrough || generation !== runtimeLoadGeneration)
+        return
+      return timedWorkbenchBootstrapRequest('runtimeWork', () =>
+        transport.executorClient.runtime.listRuntimeWork({ priority: 'foreground' })
+      )
+    })
+  }
+  let readForegroundWork = createForegroundReader()
+
   const loadLocalRuntimeWork = async function loadLocalRuntimeWork(
     preferCached: boolean,
     isCurrent: () => boolean,
-    onPublished?: () => void
+    options?: Parameters<RefreshWorkLists>[0]
   ): Promise<RuntimeWorkListResponse | undefined> {
     const executorClient = transport.executorClient
     const revision = ++workListRefreshRevision
     const generation = ++runtimeLoadGeneration
+    // Only the newest refresh can publish. If it supersedes an outstanding
+    // creation confirmation, it must share the same foreground read.
+    const foreground =
+      options?.priority === 'foreground' || foregroundGeneration > invalidatedThrough
+    if (foreground) foregroundGeneration = generation
     const supervisorRevision = supervisorSnapshots.capture()
     dispatch({ type: 'runtime_work_load_started' })
-    const result = await timedWorkbenchBootstrapRequest(
-      'runtimeWork',
-      executorClient.runtime.listRuntimeWork(preferCached ? { preferCached: true } : undefined)
-    )
+    const result = await (foreground
+      ? readForegroundWork(generation)
+      : timedWorkbenchBootstrapRequest(
+          'runtimeWork',
+          executorClient.runtime.listRuntimeWork(preferCached ? { preferCached: true } : undefined)
+        ))
+    if (!result) return
     const e2eConfig = getDesktopE2ERuntimeConfig()
     if (e2eConfig.controlUrl && !e2eConfig.disabled) {
       logRuntimeTaskCreateStage('local-work-snapshot-received', {
@@ -1041,9 +1065,10 @@ export function createWorkbenchDataRefreshSource(
         lastProjectMutationRevision > revision)
     ) {
       if (generation === runtimeLoadGeneration)
-        return loadLocalRuntimeWork(false, isCurrent, onPublished)
+        return loadLocalRuntimeWork(false, isCurrent, options)
       return
     }
+    if (generation === foregroundGeneration) foregroundGeneration = 0
     if (result.status === 'rejected') {
       dispatch({
         type: 'runtime_work_load_failed',
@@ -1063,7 +1088,7 @@ export function createWorkbenchDataRefreshSource(
       runtimeWork: selectVisibleRuntimeWork(runtimeWork, cloudRuntimeState, devices),
       loadPhase: latest ? 'ready' : runtimeWorkLoad.phase === 'loading' ? 'refreshing' : undefined,
     })
-    onPublished?.()
+    options?.onRuntimeWorkRefreshed?.()
     return runtimeWork
   }
 
@@ -1207,7 +1232,7 @@ export function createWorkbenchDataRefreshSource(
           })
     const runtimeRequest = onlyDevices
       ? Promise.resolve(undefined)
-      : loadLocalRuntimeWork(false, isCurrent, options?.onRuntimeWorkRefreshed)
+      : loadLocalRuntimeWork(false, isCurrent, options)
     const refreshRevision = workListRefreshRevision
     const results = await Promise.allSettled([devicesRequest, runtimeRequest])
     if (!isCurrent() || refreshRevision !== workListRefreshRevision) return
@@ -1726,6 +1751,8 @@ export function createWorkbenchDataRefreshSource(
   }
   const invalidateRequests = () => {
     ownerRevision++
+    invalidatedThrough = runtimeLoadGeneration
+    readForegroundWork = createForegroundReader()
     workListRefreshRevision++
     deviceListRevision++
     cloudDeviceRevision++

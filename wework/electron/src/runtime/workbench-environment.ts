@@ -80,6 +80,13 @@ export function prepareWorkbenchEnvironment(
 ): NodeJS.ProcessEnv {
   const { environment, metadata } = options
   const branded = applyBrandRuntimeEnvironment(environment, metadata)
+  // Terminal and executor tools share the isolated profile. Electron must keep
+  // the Windows logon profile for native Shell folder resolution.
+  const profile = environment.WEWORK_E2E_RUNTIME_USERPROFILE?.trim()
+  if (environment.VITE_WEWORK_E2E === 'true' && profile) {
+    branded.USERPROFILE = profile
+    delete branded.WEWORK_E2E_RUNTIME_USERPROFILE
+  }
   if (environment.WEGENT_EXECUTOR_HOME?.trim()) return branded
 
   const paths = resolveWorkbenchPaths(options)

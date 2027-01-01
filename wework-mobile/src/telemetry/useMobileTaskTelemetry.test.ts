@@ -52,6 +52,29 @@ describe('mobile task telemetry observation', () => {
     clearMobileTaskOutcomes()
   })
 
+  it('records a hidden stop once and recognizes the next running turn as a retry', () => {
+    const track = vi.fn()
+    const observer = new MobileTaskTelemetryObserver(track)
+    const address = { deviceId: 'device', taskId: 'task-1' }
+    const snapshot = {
+      work: work(task('task-1', true)),
+      taskRunningByKey: new Map(),
+      devices: [device],
+    }
+    observer.observe({ ...snapshot, now: 1000 })
+    observer.observeHiddenStop(address, snapshot.devices, 'cancelled', 2000)
+    observer.observeHiddenStop(address, snapshot.devices, 'cancelled', 2100)
+    observer.observe({ ...snapshot, now: 3000 })
+    expect(track.mock.calls.map(([name]) => name)).toEqual([
+      'mobile_task_started',
+      'mobile_task_completed',
+      'mobile_task_started',
+      'mobile_task_retried',
+    ])
+    expect(track.mock.calls[1]![1]).toMatchObject({ result: 'cancelled' })
+    expect(track.mock.calls[3]![1]).toMatchObject({ previous_result: 'cancelled' })
+  })
+
   it('uses the task snapshot when the lifecycle override is absent', () => {
     const trackMock = vi.fn()
     const track = trackMock as unknown as MobileTaskTelemetryTracker

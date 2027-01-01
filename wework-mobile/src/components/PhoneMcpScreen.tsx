@@ -116,6 +116,7 @@ export function PhoneMcpScreen({ runtime, onBack }: LocalProps) {
                   </Text>
                 </Pressable>
                 <Switch
+                  style={styles.rowSwitch}
                   accessibilityLabel={item.name}
                   testID={'mcp-toggle-' + item.name}
                   value={item.enabled}

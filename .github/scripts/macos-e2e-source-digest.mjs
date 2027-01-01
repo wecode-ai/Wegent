@@ -29,8 +29,7 @@ const groups = [
         "shared/protocol",
       ]
     : [
-        ":(glob)backend-rs/*/Cargo.toml",
-        ":(glob)backend-rs/*/build.rs",
+        [":(glob)backend-rs/*/Cargo.toml", ":(glob)backend-rs/*/build.rs"],
         ":(glob)backend-rs/*/src/**",
         "backend-rs/src/task_export_docx/templates/thumbnail.jpeg",
         "backend-rs/migrations",
@@ -48,8 +47,9 @@ const groups = [
   ".github/scripts/build-macos-e2e-runtimes.sh",
 ];
 const result = createHash("sha256").update("macos-arm64-e2e-v2\n");
-for (const pattern of groups) {
-  const files = execFileSync("git", ["ls-files", "-z", "--", pattern], {
+for (const group of groups) {
+  const patterns = Array.isArray(group) ? group : [group];
+  const files = execFileSync("git", ["ls-files", "-z", "--", ...patterns], {
     encoding: "utf8",
   })
     .split("\0")
@@ -62,7 +62,7 @@ for (const pattern of groups) {
       }
       return a.length - b.length;
     });
-  if (!files.length) throw new Error(`No tracked source inputs for ${pattern}`);
+  if (!files.length) throw new Error(`No tracked source inputs for ${group}`);
   for (const file of files) {
     result.update(file).update("\0").update(readFileSync(file)).update("\0");
     fileCount++;

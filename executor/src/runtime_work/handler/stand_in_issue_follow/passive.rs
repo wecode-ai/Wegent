@@ -212,6 +212,7 @@ pub(in crate::runtime_work::handler) struct RemoteCommentScopeCache {
     owner: [u8; 32],
     configuration: String,
     expires_at: Instant,
+    independent_retry_at: Option<Instant>,
     sources: PassiveSources,
 }
 
@@ -219,6 +220,12 @@ impl RemoteCommentScopeCache {
     #[cfg(test)]
     pub(in crate::runtime_work::handler) fn expire(&mut self) {
         self.expires_at = Instant::now();
+    }
+
+    #[cfg(test)]
+    pub(in crate::runtime_work::handler) fn age(&mut self, elapsed: Duration) {
+        self.expires_at -= elapsed;
+        self.independent_retry_at = self.independent_retry_at.map(|at| at - elapsed);
     }
 }
 
