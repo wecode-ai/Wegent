@@ -71,7 +71,7 @@ export class FollowUpRegistry {
 
   update(address: RuntimeTaskAddress, queue: FollowUpQueue, pending: boolean) {
     const { deviceId, taskId } = address
-    const key = runtimeTranscriptKey(address)
+    const key = queue.grantKey
     let tasks = this.devices.get(deviceId)
     let queues = tasks?.get(taskId)
     if (pending) {
@@ -84,14 +84,20 @@ export class FollowUpRegistry {
         tasks.set(taskId, queues)
       }
       queues.grants.set(key, queue)
-      if (queue.hasQueuedMessage) queues.queued.add(key)
-      else queues.queued.delete(key)
+      this.refreshQueued(address, queue)
     } else if (tasks && queues?.grants.get(key) === queue) {
       queues.grants.delete(key)
       queues.queued.delete(key)
       if (!queues.grants.size) tasks.delete(taskId)
       if (!tasks.size) this.devices.delete(deviceId)
     }
+  }
+
+  refreshQueued({ deviceId, taskId }: RuntimeTaskAddress, queue: FollowUpQueue) {
+    const queues = this.devices.get(deviceId)?.get(taskId)
+    if (!queues || queues.grants.get(queue.grantKey) !== queue) return
+    if (queue.hasQueuedMessage) queues.queued.add(queue.grantKey)
+    else queues.queued.delete(queue.grantKey)
   }
 
   revoke(target: RuntimeTaskAddress | ReadonlySet<string>) {
@@ -187,6 +193,10 @@ export class FollowUpQueue {
   private inFlight = false
   private suspended = false
   private readonly key: string
+  private grant?: string
+  get grantKey() {
+    return (this.grant ??= runtimeTranscriptKey(this.address))
+  }
   constructor(
     private readonly host: FollowUpHost,
     private readonly registry: FollowUpRegistry,
@@ -207,7 +217,7 @@ export class FollowUpQueue {
   private setSuspended(suspended: boolean) {
     if (this.suspended === suspended) return
     this.suspended = suspended
-    if (this.registry.get(this.address) === this) this.registry.update(this.address, this, true)
+    this.registry.refreshQueued(this.address, this)
   }
 
   suspend() {

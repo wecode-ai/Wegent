@@ -817,7 +817,14 @@ export function useMobileRuntime(
     readMessages,
   })
   revokeFollowUp.current = revoke
-  useLayoutEffect(() => cache.subscribeRevocations(revoke), [cache, revoke])
+  useLayoutEffect(
+    () =>
+      cache.subscribeRevocations(ids => {
+        for (const id of ids) lifecycle.revokeListedGoals(id)
+        revoke(ids)
+      }),
+    [cache, lifecycle, revoke]
+  )
 
   const confirmedIdle = useCallback(
     (address: RuntimeTaskAddress) => {

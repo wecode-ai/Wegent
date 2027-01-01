@@ -103,7 +103,7 @@ export function useRuntimeLifecycleEvents({
     }
     return liveTaskReminder(target, event, task, {
       reminderCategory: lifecycle.activeTurn(key)?.reminderCategory,
-      goal: terminal ? lifecycle.turnGoal(key, subtaskId) : undefined,
+      goal: terminal ? lifecycle.turnGoal(address, key, subtaskId) : undefined,
     })
   }
 
@@ -146,8 +146,11 @@ export function useRuntimeLifecycleEvents({
                 event.name !== 'runtime.supervisor.updated' &&
                 !lifecycle.isOtherTurn(address, turnId)
               ) {
-                const goal = reminderGoal(event, lifecycle.turnGoal(key, turnId)?.updatedAt)
-                if (goal) lifecycle.observeTurnGoal(address, goal, turnId)
+                const goal = reminderGoal(
+                  event,
+                  lifecycle.turnGoal(address, key, turnId)?.updatedAt
+                )
+                if (goal) lifecycle.observeTurnGoal(address, key, goal, turnId)
               }
             } else {
               const cancel = listed?.status === 'archived' || hasQueued?.(target)

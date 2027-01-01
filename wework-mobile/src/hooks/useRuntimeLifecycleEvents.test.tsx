@@ -450,11 +450,12 @@ describe('task notifications through live runtime events', () => {
   it('honors a goal from an already running list task without admitting a guidance turn', async () => {
     const { work, emit, lifecycle } = await mountNotifications()
     const { deviceId, taskId } = remote
-    const list = (running: boolean) => {
+    const list = (running?: boolean) => {
       const read = lifecycle.workVersion(deviceId)
       const task = { taskId, running, goalStatus: 'active' }
+      const tasks = running === undefined ? [] : [task]
       const next = adaptRuntimeWorkListResponse(
-        { workspaces: [{ workspacePath: '/work', tasks: [task] }] },
+        { workspaces: [{ workspacePath: '/work', tasks }] },
         deviceId,
         undefined,
         read.onListed
@@ -466,7 +467,9 @@ describe('task notifications through live runtime events', () => {
     for (const name of ['runtime.goal.updated', 'runtime.goal.cleared']) {
       await act(async () => {
         list(true)
-        emit(remote, name, { goal: { status: 'complete' } })
+        emit(remote, name, { goal: { status: 'complete', updatedAt: 2000 } })
+        emit(remote, 'runtime.goal.updated', { goal: { status: 'active', updatedAt: 1000 } }, 'old')
+        list(true)
         expect(lifecycle.activeTurn(runtimeTaskKey(remote))).toBeUndefined()
         emit(remote, 'response.completed')
       })
@@ -474,8 +477,16 @@ describe('task notifications through live runtime events', () => {
     expect(native.schedule).toHaveBeenCalledTimes(2)
     await act(async () => {
       list(true)
-      emit(remote, 'runtime.goal.cleared')
+      emit(remote, 'runtime.goal.cleared', {}, 'settled')
       list(false)
+      const sending = lifecycle.sendRequested(remote)
+      emit(remote, 'response.completed', { task: { goalStatus: 'complete' } }, 'settled')
+      expect(lifecycle.isRunning(runtimeTaskKey(remote))).toBe(true)
+      lifecycle.finishSend(sending)
+      emit(remote, 'response.incomplete', {}, 'interrupted')
+      list(true)
+      emit(remote, 'runtime.goal.cleared')
+      list()
       list(true)
       emit(remote, 'response.completed')
       list(true)
