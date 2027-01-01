@@ -5,7 +5,7 @@ use super::models::{ArtifactQuery, DeclareRequest, MAX_FILE_BYTES, Source, valid
 use crate::DeviceArtifactState;
 use brz_http_server::StatusCode;
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use wegent_http_compat::FastApiError;
 
 pub(super) fn validate_declared_root(
@@ -48,6 +48,15 @@ pub(super) async fn device_workspace_root(
     Ok(workspace.workspace_root)
 }
 
+// Share the former 15s lookup and 8s read allowance, leaving 7s of the
+// CLI deadline for authentication, persistence and the response.
+pub(super) fn remaining_budget(elapsed: Duration) -> Result<Duration, FastApiError> {
+    Duration::from_secs(23)
+        .checked_sub(elapsed)
+        .filter(|remaining| !remaining.is_zero())
+        .ok_or_else(source_temporarily_unavailable)
+}
+
 pub(super) async fn cloud_declaration(
     state: &DeviceArtifactState,
     manager: &str,
@@ -64,9 +73,17 @@ pub(super) async fn cloud_declaration(
     let canonical_unix = root
         .strip_prefix('/')
         .is_some_and(|path| path.split('/').all(|part| !matches!(part, "" | "." | "..")));
+    let started = Instant::now();
     let query = || ArtifactQuery::new(source, task_id, subtask_id);
     let check_root = async || {
-        let authoritative = workspace_root_via_manager(state, manager, source, &query()).await?;
+        let authoritative = workspace_root_via_manager(
+            state,
+            manager,
+            source,
+            &query(),
+            remaining_budget(started.elapsed())?,
+        )
+        .await?;
         validate_declared_root(&authoritative, root)
     };
     // Oversized declarations never reach the executor's file check. Validate
@@ -79,8 +96,15 @@ pub(super) async fn cloud_declaration(
             return Ok(None);
         }
     }
-    let snapshot =
-        super::files::subscription_snapshot(state, manager, source, query(), request).await;
+    let snapshot = super::files::subscription_snapshot(
+        state,
+        manager,
+        source,
+        query(),
+        request,
+        remaining_budget(started.elapsed())?,
+    )
+    .await;
     // A missing binding/runtime and a rejected file can share a proxy status.
     // Recover the precise declaration error without ever retrying the file.
     if check_on_read
@@ -97,9 +121,9 @@ pub(super) async fn workspace_root_via_manager(
     manager: &str,
     source: &Source,
     query: &ArtifactQuery,
+    timeout: Duration,
 ) -> Result<String, FastApiError> {
-    let response =
-        manager_artifact_request(state, manager, source, query, Duration::from_secs(15)).await?;
+    let response = manager_artifact_request(state, manager, source, query, timeout).await?;
     if !response.status().is_success() {
         return Err(upstream_unavailable(response.status().as_u16()));
     }

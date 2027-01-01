@@ -4,7 +4,7 @@ export const claudeCodeCapabilities: RuntimeProviderCapabilities = {
   supportsGoal: true,
   supportsSupervisor: true,
   supportsQueuedGuidance: false,
-  supportsParallelLaunch: false,
+  supportsParallelLaunch: true,
   supportsTaskFork: false,
   supportsReplyPrediction: false,
   supportsAgentPlugins: false,

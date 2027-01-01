@@ -95,6 +95,7 @@ import { RendererStartupLoader } from './host/renderer-startup-loader.js'
 import { SmartAppManager, type SmartAppRuntimeHost } from './host/smart-app-manager.js'
 import { resolveDownloadsDirectory } from './host/downloads-directory.js'
 import { DownloadTargetPolicy } from './host/download-target-policy.js'
+import { AwayModeController } from './host/away-mode-controller.js'
 import { SystemSleepController } from './host/system-sleep-controller.js'
 import { ModelDiagnosticsServer } from './host/model-diagnostics-server.js'
 import { PreferencesStore } from './host/preferences-store.js'
@@ -253,6 +254,7 @@ import {
   applyWorkbenchBackgroundPolicy,
   workbenchBackgroundThrottling,
 } from './host/window-background-policy.js'
+import { sandboxedWebPreferences, workbenchWebPreferences } from './host/window-web-preferences.js'
 import { redactLog, runtimeLogFlushIntervalMs } from './runtime/rotating-log.js'
 import { GlobalShortcutController } from './host/global-shortcut-controller.js'
 import {
@@ -332,23 +334,6 @@ isolateDevelopmentEnvironment(process.env, {
   homeDirectory: process.env.HOME?.trim() || app.getPath('home'),
 })
 const dshPreloadPath = resolve(packageRoot, 'dist/dsh-preload.cjs')
-
-function workbenchWebPreferences(): Electron.WebPreferences {
-  return {
-    backgroundThrottling: workbenchBackgroundThrottling(process.platform),
-    preload: dshPreloadPath,
-    nodeIntegration: false,
-    contextIsolation: true,
-    sandbox: true,
-    webviewTag: true,
-    // The loaded workbench already uses about 60 MiB. Start near that size
-    // and let V8 adapt as conversations grow, with one marking worker.
-    // One proactive pass still reclaims discarded conversations.
-    additionalArguments: [
-      '--js-flags=--initial-old-space-size=64 --memory-reducer-gc-count=1 --concurrent-marking-max-worker-num=1',
-    ],
-  }
-}
 
 const startupSplashPreloadPath = resolve(packageRoot, 'dist/startup-splash-preload.cjs')
 const browserAnnotationPreloadPath = resolve(packageRoot, 'dist/browser-annotation-preload.cjs')
@@ -673,6 +658,13 @@ const pendingEmbeddedBrowserAttachments = new Map<
 const rendererHealth = new RendererHealthService()
 const rendererStartupLoader = new RendererStartupLoader()
 const systemSleep = new SystemSleepController()
+const awayMode = new AwayModeController({
+  preventSleep: enabled => systemSleep.setPreventSleep(enabled),
+  pauseQuestions: async enabled => {
+    if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
+    await desktopRuntime.setAwayMode(enabled)
+  },
+})
 const appUpdateLogger = new AppUpdateLogger(join(app.getPath('logs'), 'app-update.log'))
 const runtimeDiagnosticsLog = new RuntimeDiagnosticsLog(
   join(app.getPath('logs'), 'runtime-launch.log')
@@ -1499,7 +1491,7 @@ async function openWorkspaceWindow(
     title: input.title,
     backgroundColor: desktopAppearance.current().backgroundColor,
     show: false,
-    webPreferences: workbenchWebPreferences(),
+    webPreferences: workbenchWebPreferences(dshPreloadPath),
   })
   workspaceWindows.set(input.label, workspaceWindow)
   secureDshContents(workspaceWindow.webContents, dshUrl)
@@ -1652,11 +1644,8 @@ async function createAuxiliaryWindow(
     type: isSystemDrag && process.platform === 'darwin' ? 'panel' : undefined,
     backgroundColor: '#00000000',
     webPreferences: {
+      ...sandboxedWebPreferences(dshPreloadPath),
       backgroundThrottling: workbenchBackgroundThrottling(process.platform),
-      preload: dshPreloadPath,
-      nodeIntegration: false,
-      contextIsolation: true,
-      sandbox: true,
     },
   })
   if (isSystemDrag) pendingSystemDragWindow = auxiliaryWindow
@@ -1753,15 +1742,8 @@ async function openProcessExplorerWindow(): Promise<void> {
     autoHideMenuBar: true,
     backgroundColor: desktopAppearance.current().backgroundColor,
     show: false,
-    webPreferences: {
-      // Keep the default throttling: the explorer pauses sampling while
-      // `document.hidden`, which stays false on macOS and Linux when
-      // background throttling is disabled.
-      preload: dshPreloadPath,
-      nodeIntegration: false,
-      contextIsolation: true,
-      sandbox: true,
-    },
+    // The explorer relies on the default throttling to pause sampling while hidden.
+    webPreferences: sandboxedWebPreferences(dshPreloadPath),
   })
   processExplorerWindow = window
   window.removeMenu()
@@ -1942,7 +1924,7 @@ async function createWindow(
     title: windowTitle,
     backgroundColor: startupTheme === 'dark' ? '#181818' : '#fafafa',
     show: false,
-    webPreferences: workbenchWebPreferences(),
+    webPreferences: workbenchWebPreferences(dshPreloadPath),
   })
   installE2ERendererCpuProfiling(mainWindow.webContents)
   observeWorkbenchWindowActivity(mainWindow)
@@ -1953,11 +1935,8 @@ async function createWindow(
     backgroundColor: startupTheme === 'dark' ? '#05070d' : '#fafafa',
     show: false,
     webPreferences: {
+      ...sandboxedWebPreferences(startupSplashPreloadPath),
       backgroundThrottling: false,
-      preload: startupSplashPreloadPath,
-      nodeIntegration: false,
-      contextIsolation: true,
-      sandbox: true,
     },
   })
   startupSplash = new StartupSplash({
@@ -3058,6 +3037,7 @@ async function shutdown(): Promise<void> {
     cloudModelRuntime = null
   })
   systemResume.stop()
+  awayMode.stop()
   systemSleep.stop()
   trayNativeStatus?.stop()
   trayNativeStatus = null
@@ -3598,6 +3578,7 @@ async function configureDesktopRuntime(): Promise<void> {
     if (snapshot) applyWindowActivationDiagnosticsPreference(snapshot)
   })
   desktopRuntime = new DesktopRuntime({
+    isAway: () => awayMode.snapshot.pauseQuestions,
     applicationId,
     managedMcpNode:
       (process as NodeJS.Process & { helperExecPath?: string }).helperExecPath || process.execPath,
@@ -4014,6 +3995,7 @@ async function configureDesktopRuntime(): Promise<void> {
           },
           getSystemDragContext: currentSystemDragContext,
           runtimeDiagnostics: () => ({
+            systemSleepBlocked: systemSleep.blocked,
             ...(desktopRuntime?.diagnostics() ?? {
               coreDshPid: null,
               developmentPlugin: null,
@@ -4042,6 +4024,13 @@ async function configureDesktopRuntime(): Promise<void> {
             resizePopoutWindow(previousMode, mode)
           },
           setSystemSleepEnabled: enabled => systemSleep.setEnabled(enabled),
+          getAwayMode: () => awayMode.snapshot,
+          setAwayMode: async (option, enabled) => {
+            await awayMode.set(option, enabled)
+            const away = awayMode.snapshot
+            desktopHostEvents.publish('awayMode.changed', away)
+            return away
+          },
           setSystemSleepTaskActive: (source, active) => systemSleep.setTaskActive(source, active),
           showPopout: showPopoutWindow,
           showSystemDragPanel,

@@ -235,7 +235,7 @@ In a desktop task, click an image thumbnail in the composer or transcript to ope
 
 ### Voice input
 
-Select the microphone at the bottom of the task composer to start voice input. On first use, follow the prompts to prepare the speech model and grant system microphone permission. You can also open **bottom-left account menu → Settings → Personal → General** and prepare the model in **Voice input**, below the basic preferences. This section appears when the official voice plugin has loaded and does not require Experimental features. Opening the page does not download a model or start recording.
+Select the microphone at the bottom of the task composer to start voice input. On first use, follow the prompts to prepare the speech model and grant system microphone permission. You can also click the gear on the left of the status bar, choose **Personal → General** and prepare the model in **Voice input**, below the basic preferences. This section appears when the official voice plugin has loaded and does not require Experimental features. Opening the page does not download a model or start recording.
 
 Start with **INT8 (lightweight)** for everyday dictation to reduce download size and memory use. If it makes frequent recognition errors, try **FP32 (full precision)**, which retains full 32-bit floating-point precision with a larger download and higher memory use. Both the settings page and the first-use setup dialog explain these choices.
 
@@ -338,26 +338,58 @@ bash executor/scripts/dev-cloud-device.sh stop     # stop
 
 The model provides the AI capability; the device determines where files and commands run. Local models run on the local device. Cloud models and devices require a Wegent connection.
 
-The task composer currently does not provide a direct cloud Wegent Agent selector. To have a cloud Agent process project tasks automatically, configure its robot and execution environment under project-space **Automation**.
+On desktop, choose **Tasks → New task** or open a conversation. Click the model picker at the bottom right of the composer. When tool switching is available, the picker shows the tool and model names, for example **Codex · GPT-6.3 Astra · Medium**.
 
-The execution tool selector is visible by default (with **Experimental features** off) in each new-task composer:
+Choose an execution tool, for example **Claude Code**. The picker lists only its available models, grouped by source. **Native models** use the selected tool’s own account or settings. Cloud models carry a **Cloud** badge. If the selected model supports reasoning effort, adjust the slider that appears. Choose **Model list** to go back.
 
-- **Tasks → New task** — Click **Choose execution tool** or the current tool at the top of the composer. Click the model name at the bottom to change models.
+- Search by tool or model name. Click the pin next to a tool to keep it at the top, or click again to unpin it. When you switch back to a tool in a new task, Wework restores the last model you used with it if available.
+- In a narrow window, choose a tool first to see its models. If Claude Code offers **Don't specify a model**, select that option to chat using its local configuration.
+- New regular tasks start in single-task mode. To send the same message to several tools or models, click the **Multi-select** icon to the right of **All tools** in the left pane. Click **Add task** in the **Parallel tasks** list and choose a tool, then a model. The next time you open the list on the same account and device, Wework restores your selections. See [Run multiple models in split view](./user-guide/model-settings.md#parallel-models).
+
+<a id="workspace-coding-chat"></a>
+
+### Start a coding session
+
+1. In a desktop task, choose a local workspace. Open the bottom panel or right workspace and click **+ → New coding session**. The new chat uses your current working directory. If you start from an existing task’s right workspace and the window supports split panes, the chat opens alongside the task on the right.
+2. Open the model picker at the bottom right of the composer and select a tool and model. You can [add a tool](#add-local-tool) here if needed.
+3. Type a request such as “Summarize how to start this project” and send it. The reply appears in the conversation. Reopen the task from the sidebar to follow up.
+
+<a id="add-local-tool"></a>
+
+### Connect a local execution tool
+
+Wework automatically detects local execution tools. After installing or removing a tool, reopen the model picker at the bottom right of the composer to see the change.
+
+If Codex is installed on this computer but has no available models, **Set up models** appears next to **Codex** under **All tools**. Click the row to open [Model settings](./user-guide/model-settings.md#model-controls) and sign in to Codex or add a custom model. You can also sign in to Wegent to sync cloud models. Opening settings keeps your current tool selected. Once a model is available, you can select Codex or add it to a parallel task list.
+
+The picker lists command-line tools detected on this computer. Select a row marked **Set up** to open the connection form or Coding tools settings without changing your selection or draft. For tools that were not detected, open **Add execution tool** to see setup options.
+
+Choose this computer as the execution device. Open the model picker at the bottom right of the composer and click **Add execution tool** at the bottom of the tool list. If you’re using another device, connect the tool in [Coding tools settings](./settings.md#local-coding-harnesses) on that device, then return to the composer and reopen the list.
+
+- If you installed an ACP-compatible version of OpenCode, Kimi Code, Gemini CLI, GitHub Copilot, Qwen Code, Cursor, or Grok, choose the corresponding action, such as **Connect Kimi Code**. Sign in to the tool first if required.
+- For another compatible tool, click **Add ACP tool** and enter the instance name, executable, and required arguments.
+- In either form, click **Connect and use** at the bottom. Once Wework finds an available model, it selects the tool automatically. Your draft stays in the composer until you confirm the model and click Send. If no models appear, check the tool configuration and click **Retry**.
+- For Antigravity, choose **Sign in to Antigravity** or **Antigravity · App Key** and finish setup in [Coding tools settings](./settings.md#local-coding-harnesses). If Wework cannot find Claude Code, click **View Claude Code installation guide** for the official instructions. Return to the composer to choose the tool after setup.
+
+### Choose a tool for a collaboration task
+
+Collaboration tasks have a separate tool selector, available with experimental features off.
+
 - **Collaboration → Project → Issue detail → Linked tasks → New task** (or **Let AI handle it**): click **Choose execution tool** or the current tool name in the task composer toolbar (visible for new task drafts without a fixed run configuration).
 - **Collaboration → My work** (task composer) or **Collaboration → New item** (when switched to task mode): click **Choose execution tool** or the current tool name in the composer toolbar.
 
-Choose an available tool such as Codex, Antigravity, or Claude Code, then select one of its models from the model menu. If loading the execution tool catalog fails, the menu offers **Could not load execution tools. Retry**. If a chosen tool has no available models, your draft stays in place while you check its settings or choose another tool; if no models are configured yet, the model selector remains openable so you can add a custom model or sign in to sync cloud models.
+To have a cloud Wegent Agent process project tasks automatically, configure its robot and execution environment under project-space **Automation**.
 
-Wework automatically detects execution tools for new local tasks. After installing a tool, reopen the execution tool menu to see the result. If Claude Code is missing, choose **View Claude Code installation guide** to open the official instructions in your system browser. To use Antigravity subscription models or connect OpenCode, choose **Sign in to Antigravity** or **Connect OpenCode**, then use the matching button under [Coding tools → Conversation tools](./settings.md#local-coding-harnesses).
+### Choose a model and reasoning effort
 
-When you select a single model that supports reasoning effort, the composer shows the current effort next to the model name even when the menu is closed.
+If the tool list fails to load, click **Could not load execution tools. Retry**. If the current tool has no available model, Wework keeps your draft. Choose another tool or open [Model settings](./user-guide/model-settings.md#model-controls) to add a custom model or sign in to sync cloud models.
 
-Open the model selector in the composer to see the account source, selection mode, current model, and reasoning effort in separate rows:
+When a single model supports reasoning effort, the composer shows the current level next to the model name. Check the selection mode before moving the slider.
 
 - **Recommended model set**: each slider position selects a model and reasoning effort combination. Moving the slider can change models. Other model sets display their own names.
 - **Fixed model**: after you explicitly select a model, the slider changes only that model's reasoning effort. Use the reset button to restore the default recommended model set.
 
-Click the mode or model name to open the full list, organized by local ChatGPT account, cloud models, and custom models. Long model names scroll smoothly in a single line to show the full name, and the panel scrolls when space is limited.
+The model list groups models by local ChatGPT account, cloud models, and custom models. Scroll the list to see more options.
 
 Wework remembers the model, selection mode, and reasoning effort separately for new-task defaults and active tasks. Returning to the page keeps an explicitly fixed model fixed, even when it also belongs to the recommended set:
 
@@ -419,7 +451,7 @@ In an assistant conversation, you can send your next message right after skippin
 
 ## Switch execution tools in the same conversation (Portable Handoff)
 
-When an ordinary local conversation is idle (no response is running and no approval or blocking question is pending), click the **model name** at the bottom of the composer. Agent tabs appear only when more than one agent is available. Otherwise, choose a model directly. To switch agents, click a tab, drag the selection and release, or swipe horizontally with two fingers in the picker. The tab bar stays in place as you scroll the model list. With more than three agents, the bar scrolls horizontally. The picker stays open until you choose a model. Connect other tools in **Settings → Coding → Coding tools**.
+In an idle regular local task, open the [model picker](#task-execution-tool) at the bottom right of the composer. Choose the tool that will take over, then a model. Before switching, wait for the current reply to finish and queued messages to send, then resolve any pending approvals or questions.
 
 - **No side effects before sending**: Switching tools updates only the local draft state, refreshes the permission pill to match the target tool's real supported modes, and shows a compact banner above the composer with a **Restore original tool** action.
 - **Automatic bounded handoff on send**: Pressing Enter freezes the outgoing segment (preserving its original native `sessionId` permanently) and starts a clean native session on the target tool with bounded handoff context (default 16,000-token cap covering the original goal, workspace Git state, recent turns, and key outcomes; your new prompt is never truncated).
@@ -465,15 +497,17 @@ A plan generated in Plan mode remains part of the visible response instead of be
 
 ## Manage conversations
 
-Conversations can be continued, renamed, copied to another device, or archived. Project conversations stay under their project; standalone conversations appear in the conversation list.
+Conversations can be continued, renamed, [copied to another device](./devices.md#copy-task-to-device), or archived. Project conversations stay under their project. Standalone conversations appear in the conversation list.
 
 You can click Archive on several tasks in succession. The notice at the top names the task and gives you 8 seconds to click **Undo**. The × button dismisses the notice and leaves the archive scheduled. When that window expires, the request joins the same queue as batch archives. Tasks leave the list once they are successfully archived. If you already have Archived tasks open, the list updates automatically.
 
 Right-click a started task and select **Move to project** to place it under another available project on the same device. The task retains its session, history, and execution directory, and remains under the destination project after restarting Wework.
 
+<a id="export-conversation"></a>
+
 ### Export a conversation
 
-Select **Export conversation** at the top of a conversation, or open the conversation item's menu, to export the complete conversation as Markdown or HTML. Before exporting, choose whether to include the message body, tool calls and file changes, thinking, images, and other attachments. Included tool calls, file changes, and thinking are collapsed by default in HTML so the conversation remains easy to read.
+Click the **Export conversation** icon (an arrow pointing up out of a square) in the conversation title bar, or select **Export conversation** from the conversation item's menu in the sidebar. Choose Markdown or HTML to export the complete conversation. Before exporting, choose whether to include the message body, tool calls and file changes, thinking, images, and other attachments. Included tool calls, file changes, and thinking are collapsed by default in HTML so the conversation remains easy to read.
 
 - **Markdown** includes only the message body by default; images are not selected by default. A text-only export creates an `.md` file. Including images or other attachments creates a ZIP archive whose Markdown file references the packaged assets with relative paths.
 - **HTML** includes the message body and images by default. Images are embedded so the HTML file works offline. Including other attachments that must remain separate creates a ZIP archive.

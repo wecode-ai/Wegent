@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::AcpError;
+use crate::{complete_request, transport::Transport, AcpError};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionModel {
@@ -102,6 +102,36 @@ impl Models {
         &self.advertised.entries
     }
 
+    /// An empty session selector still identifies the write target. Only its
+    /// choices come from the account-wide catalog.
+    pub(crate) async fn load_catalog(
+        &mut self,
+        transport: &mut Transport,
+        initialization: &Value,
+        method: &'static str,
+    ) -> Result<(), AcpError> {
+        let mut choices = Choices::from_state(&initialization["_meta"]["modelState"]);
+        if choices.entries.is_empty() {
+            let reply = complete_request(transport, method, json!({}), |_| {}).await?;
+            if let Some(models) = reply["models"].as_array() {
+                for model in models {
+                    choices.insert_option(model, &["value"]);
+                }
+            } else if reply.get("error").is_none_or(Value::is_null) {
+                choices = Choices::from_state(&reply["result"]);
+            }
+        }
+        if choices.entries.is_empty() {
+            return Err(AcpError::InvalidResponse("missing ACP model catalog"));
+        }
+        choices.config_id = self.advertised.config_id.take();
+        if let Some(current) = self.advertised.current.as_deref() {
+            choices.set_current(current);
+        }
+        self.advertised = choices;
+        Ok(())
+    }
+
     pub(crate) fn compatible_model_ids(&self) -> impl Iterator<Item = &str> {
         self.saved_config_choices
             .iter()
@@ -142,7 +172,10 @@ impl Choices {
     }
 
     pub(crate) fn from_legacy(metadata: &Value) -> Self {
-        let value = &metadata["models"];
+        Self::from_state(&metadata["models"])
+    }
+
+    fn from_state(value: &Value) -> Self {
         let mut models = Self::new(None, string(value, &["currentModelId", "current_model_id"]));
         if let Some(entries) = preferred_array(value, &["availableModels", "available_models"])
             .and_then(Value::as_array)
@@ -185,12 +218,17 @@ impl Choices {
         });
     }
 
-    pub(crate) fn set_current(&mut self, model: &str) {
+    fn clear_current(&mut self) {
         if let Some(previous) = self.default_index.take() {
             if let Some(entry) = self.entries.get_mut(previous) {
                 entry.is_default = false;
             }
         }
+        self.current = None;
+    }
+
+    pub(crate) fn set_current(&mut self, model: &str) {
+        self.clear_current();
         self.current = Some(model.to_owned());
         if let Some(&current) = self.by_id.get(model) {
             self.entries[current].is_default = true;
@@ -229,19 +267,23 @@ impl Choices {
     }
 
     fn select(&self, model: &str) -> Result<Option<(&'static str, Value)>, AcpError> {
-        if self.current.as_deref() == Some(model) {
-            return Ok(None);
-        }
-        if !self.by_id.contains_key(model) {
+        if self.current.as_deref() != Some(model) && !self.by_id.contains_key(model) {
             return Err(AcpError::ModelUnavailable);
         }
-        Ok(Some(match &self.config_id {
+        Ok(self.change_request(model))
+    }
+
+    pub(crate) fn change_request(&self, model: &str) -> Option<(&'static str, Value)> {
+        if self.current.as_deref() == Some(model) {
+            return None;
+        }
+        Some(match &self.config_id {
             Some(config_id) => (
                 "session/set_config_option",
                 json!({"configId":config_id,"value":model}),
             ),
             None => ("session/set_model", json!({"modelId":model})),
-        }))
+        })
     }
 }
 

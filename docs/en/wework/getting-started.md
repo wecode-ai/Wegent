@@ -8,10 +8,7 @@ sidebar_position: 2
 
 ## Install and launch
 
-Download the latest complete Wework installer for your system and update
-channel from your team or the
-[latest Wegent Desktop Release](https://github.com/wecode-ai/Wegent/releases/latest).
-Launch Wework after installation.
+Use the download link from your team or open the [latest Wework release](https://github.com/wecode-ai/Wegent/releases/latest) for the stable channel. In the **下载安装 / Download** table at the top, choose the installer for your system and processor. On a Mac, open the Apple menu → **About This Mac** to check the chip or processor. You can ignore the other files under **Assets**. Launch Wework after installation.
 
 On first launch, Wework prepares its local runtime. To use a Codex subscription, open **Settings → Personal → Models → Codex subscription → Manage account → Sign in** and complete sign-in in your browser. If the composer shows “No models available,” open the model picker and choose **Open model settings**.
 
@@ -25,7 +22,7 @@ If the initial privacy prompt appears, read the collection notice and choose **A
 
 1. Select **Task → New task** in the sidebar. If the task list finishes loading with no tasks and you haven’t started a draft, **Quick start** opens once above the composer for your account on this device. You can also open it manually with existing tasks or a draft.
 2. Use a standalone workspace for questions. For existing files, select **View projects and devices** to check the folder and execution device. Select **Add local project** if the folder is missing. If the project has multiple locations and none is selected, choose a workspace first. The guide shows the selected device, folder path summary and launch mode. With **New worktree**, the folder shown is the source. The task runs in a separate worktree.
-3. If you see **Choose execution tool**, select an available tool. Use **Choose model** or the model name in the composer to see models on the current device. Follow the prompts to finish setup or retry. If you chose multiple models, uncheck any that are no longer available. Click in the composer to check permissions on the toolbar. Select the permissions icon or mode name to change modes.
+3. **Choose an execution tool**, **Choose model** and the model name in the composer open the same list. Choose a tool, then a model by source. A slider appears if the model supports reasoning effort. If the tool list is empty, select **Add your first execution tool**. For parallel tasks, replace or remove unavailable entries in the list. Click in the composer to check permissions on the toolbar. Select the permissions icon or mode name to change modes.
 4. With an empty composer, select **Use meeting example** to draft a request for a 15-minute meeting agenda. With a project and workspace selected, **Use README example** drafts a request to summarize the project README and startup steps. The request asks the AI to read files and leaves permissions unchanged. Edit either example before sending. The AI only receives the request when you send it. If you already have text, attachments, code comments, skills or a goal, **Keep editing** returns to your draft.
 5. Review the draft and wait for uploads to finish. Failed files won’t be sent. Select **Send message**, the up arrow at the bottom right of the composer. Read the reply in the conversation. To follow up, reopen a standalone conversation under **Tasks** in the sidebar. For a project conversation, expand its project under **Project spaces**.
 

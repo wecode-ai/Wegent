@@ -13,6 +13,10 @@ fn string() -> Value {
     json!({"type":"string"})
 }
 
+fn timestamp_millis() -> Value {
+    json!({"type":"integer","description":"Unix time in milliseconds."})
+}
+
 fn nullable(mut schema: Value) -> Value {
     schema["type"] = json!([schema["type"], "null"]);
     schema
@@ -23,7 +27,7 @@ fn conversation() -> Value {
         json!({"conversation_id":string(),"taskId":string(),"device_id":string(),
             "title":string(),"name":string(),"status":string(),"runtime":string(),
             "source":string(),"workspacePath":nullable(string()),"project_key":nullable(string()),
-            "created_at":{"type":"integer"},"updated_at":{"type":"integer"},
+            "created_at":timestamp_millis(),"updated_at":timestamp_millis(),
             "model_selection":{"type":["object","null"]},"origin":{"type":["object","null"]},
             "change_requests":nullable(array(string())),"goal":{"type":["object","null"]},
             "startup_failure":nullable(object(json!({"code":string(),"message":string(),"failedAt":{"type":"integer"}}), &["code","message","failedAt"]))}),
@@ -36,7 +40,8 @@ fn conversation_summary() -> Value {
         json!({
             "conversation_id":string(),"name":string(),"workspace_path":nullable(string()),
             "project":nullable(object(json!({"project_id":string(),"name":nullable(string())}), &["project_id","name"])),
-            "belongs_to_project":{"type":"boolean"},"updated_at":{"type":"integer"},
+            "belongs_to_project":{"type":"boolean"},"archived":{"type":"boolean"},
+            "updated_at":timestamp_millis(),
             "match":object(json!({"message_id":{"type":["string","integer","null"]},"cursor":nullable(string())}), &["message_id","cursor"])
         }),
         &[
@@ -45,6 +50,7 @@ fn conversation_summary() -> Value {
             "workspace_path",
             "project",
             "belongs_to_project",
+            "archived",
             "updated_at",
         ],
     );
@@ -106,6 +112,33 @@ fn model_catalog() -> Value {
             "account_label":nullable(string()),"is_default":{"type":"boolean"}}), &["runtime","model_id","label"])),
             "runtimes":array(string()),"errors":array(string())}),
         &["models", "runtimes", "errors"],
+    )
+}
+
+fn model_resolution() -> Value {
+    let options = &super::catalog::CREATION_PROPERTIES["options"]["properties"];
+    let candidate = object(
+        json!({
+            "source":{"enum":["runtime","configured","cloud"]},
+            "model_name":string(),"label":string(),"provider":nullable(string()),
+            "runtime":options["runtime"],"model_type":string(),"selection":options["modelSelection"]
+        }),
+        &[
+            "source",
+            "model_name",
+            "label",
+            "provider",
+            "runtime",
+            "model_type",
+            "selection",
+        ],
+    );
+    object(
+        json!({"device_id":options["deviceId"],"name":string(),
+            "resolution":{"enum":["unique","missing","ambiguous"]},
+            "model":nullable(candidate.clone()),"candidates":array(candidate),
+            "next_cursor":nullable(string())}),
+        &["device_id", "name", "resolution", "model", "candidates"],
     )
 }
 
@@ -225,13 +258,7 @@ pub(super) fn capability(name: &str) -> Value {
             }), &["project_id","name","workspace_path"])),"next_cursor":nullable(string())}),
             &["items", "next_cursor"],
         ),
-        "resolve_model" => object(
-            json!({"device_id":string(),"name":string(),
-            "resolution":{"enum":["unique","missing","ambiguous"]},
-            "model":{"type":["object","null"]},"candidates":array(json!({"type":"object"})),
-            "next_cursor":nullable(string())}),
-            &["device_id", "name", "resolution", "model", "candidates"],
-        ),
+        "resolve_model" => model_resolution(),
         "list_conversations" | "search_conversations" => conversation_page(),
         "get_conversation" | "bind_change_request" => conversation(),
         "read_conversation" => object(

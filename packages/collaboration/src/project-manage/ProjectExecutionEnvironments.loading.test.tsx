@@ -42,16 +42,6 @@ const prefix = 'collaboration-project-execution-environment'
 let root: Root
 let container: HTMLDivElement
 
-function deferred<T>() {
-  let resolve!: (value: T) => void
-  let reject!: (error: Error) => void
-  const promise = new Promise<T>((yes, no) => {
-    resolve = yes
-    reject = no
-  })
-  return { promise, resolve, reject }
-}
-
 function apiFor(
   list: SharedWorkspaceApi['projects']['listExecutionEnvironments'] = vi.fn(async () => [device])
 ) {
@@ -323,7 +313,7 @@ describe('execution environment settings loading', () => {
     await render(api)
     await act(async () => root.render(<DevicePage />))
     expect(container.textContent).toBe('registered-22')
-    const pending = deferred<CollaborationExecutionEnvironment[]>()
+    const pending = Promise.withResolvers<CollaborationExecutionEnvironment[]>()
     cloud.mockImplementation(() => pending.promise)
     await render({
       ...api,
@@ -355,7 +345,7 @@ describe('execution environment settings loading', () => {
 
   it('renders personal candidates before shared devices and does not reuse another account catalog', async () => {
     const api = apiFor(vi.fn(async () => []))
-    const shared = deferred<CollaborationExecutionEnvironment[]>()
+    const shared = Promise.withResolvers<CollaborationExecutionEnvironment[]>()
     api.workspaces!.listExecutionEnvironments = vi.fn(() => shared.promise)
     api.resources!.devices.cloud = vi.fn(async () => [device])
     await render(api)
@@ -373,7 +363,7 @@ describe('execution environment settings loading', () => {
   })
 
   it('renders assigned runners independently and requests optional catalogs only when opened', async () => {
-    const slow = deferred<CollaborationExecutionEnvironment[]>()
+    const slow = Promise.withResolvers<CollaborationExecutionEnvironment[]>()
     const api = apiFor()
     api.workspaces!.listExecutionEnvironments = vi.fn(() => slow.promise)
     await render(api)
@@ -409,7 +399,7 @@ describe('execution environment settings loading', () => {
 
   it('keeps assigned runners visible when the optional candidate catalog fails and can retry it', async () => {
     const api = apiFor()
-    const shared = deferred<CollaborationExecutionEnvironment[]>()
+    const shared = Promise.withResolvers<CollaborationExecutionEnvironment[]>()
     api.workspaces!.listExecutionEnvironments = vi.fn(() => shared.promise)
     const list = vi
       .fn()
@@ -433,7 +423,7 @@ describe('execution environment settings loading', () => {
     const api = apiFor(list)
     await render(api)
     await act(async () => root.render(null))
-    const refresh = deferred<CollaborationExecutionEnvironment[]>()
+    const refresh = Promise.withResolvers<CollaborationExecutionEnvironment[]>()
     list.mockImplementation(() => refresh.promise)
     await render(api)
     expect(element('-1')).not.toBeNull()
@@ -460,7 +450,7 @@ describe('execution environment settings loading', () => {
   })
 
   it('isolates scopes and ignores late responses from another project', async () => {
-    const old = deferred<CollaborationExecutionEnvironment[]>()
+    const old = Promise.withResolvers<CollaborationExecutionEnvironment[]>()
     const list = vi
       .fn()
       .mockReturnValueOnce(old.promise)
@@ -496,7 +486,7 @@ describe('execution environment settings loading', () => {
   })
 
   it('deduplicates concurrent subscribers and keeps successful edits ahead of old reads', async () => {
-    const response = deferred<CollaborationExecutionEnvironment[]>()
+    const response = Promise.withResolvers<CollaborationExecutionEnvironment[]>()
     const list = vi.fn(() => response.promise)
     const api = apiFor(list)
     function Probe() {

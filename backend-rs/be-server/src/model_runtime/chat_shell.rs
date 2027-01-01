@@ -14,7 +14,6 @@ use futures_util::Stream;
 use serde_json::{Map, Value};
 
 use crate::http_compat::FastApiError;
-use crate::transaction_outcome::ResponseBodyLease;
 use wegent_responses_streaming::openai_client;
 
 /// `_build_client(timeout=300.0)`'s per-read budget.
@@ -307,11 +306,9 @@ fn output_texts(output: Option<&Value>) -> Vec<&str> {
 }
 
 /// `serialize_stream_event`: re-emit each upstream `data:` event as its own
-/// `data: {json}\n\n` frame. The transaction lease stays held until the
-/// response stream ends or is dropped.
+/// `data: {json}\n\n` frame.
 pub(super) fn reemit(
     upstream: brz_http::Response,
-    lease: ResponseBodyLease,
 ) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static {
     futures_util::stream::unfold(
         StreamState {
@@ -319,7 +316,6 @@ pub(super) fn reemit(
             buffer: Vec::new(),
             pending: VecDeque::new(),
             done: false,
-            lease: Some(lease),
         },
         |mut state| async move {
             loop {
@@ -354,13 +350,6 @@ struct StreamState {
     buffer: Vec<u8>,
     pending: VecDeque<Bytes>,
     done: bool,
-    /// Held (never read) so the request transaction stays open until the
-    /// response stream ends or is dropped.
-    #[allow(
-        dead_code,
-        reason = "the request transaction lease is released on drop"
-    )]
-    lease: Option<ResponseBodyLease>,
 }
 
 fn drain_frames(buffer: &mut Vec<u8>, pending: &mut VecDeque<Bytes>) {

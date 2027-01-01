@@ -21,6 +21,8 @@ Connector Apps 让管理员把 MCP 服务或 HTTP API 发布给 Wegent 智能体
 
 ## 私有部署 Activepieces 连接器
 
+已有部署升级前，请备份旧目录 `piece-runtime/` 下的本地文件。首次用新配置启动前，将默认路径下的 `.env`、`oauth-clients/`、`library/` 和 `directory/private/` 迁到 `packages/activepieces/runtime/` 下的对应位置，保留原有访问权限。已通过环境变量指定外部绝对路径的文件可留在原处。
+
 个人助理和组织应用共用安装服务和 `piece-runtime`。用户可在 Wework 助理里自行安装已审核的工具。需要向组织发布应用、指定角色或配置共享 OAuth 客户端时，由管理员在 Wegent 中操作。
 
 在 **全部** 中可搜索随部署提供的完整本地目录。目录文件有固定版本，搜索和安装都不依赖 Activepieces 云端 API。只有安装新版本时，安装服务才从公共 npm 下载所选版本。**已安装** 里的版本保留在本地，断开外网后仍可查看和配置。调用远程工具仍需访问目标服务。
@@ -37,7 +39,7 @@ Connector Apps 让管理员把 MCP 服务或 HTTP API 发布给 Wegent 智能体
 例如要增加一个兼容的列表查询，维护者先在隔离环境检查包和它的网络访问，再将上述限制写入清单。工具可附带 `changes` 声明。用 `{"path":"/updated_at"}` 比较单个对象的版本，用 `{"path":"/data","id":"/id"}` 检查列表新增，增加 `"version":"/updated_at"` 还能识别每条记录的修改。列表一次最多 128 条，标识必须唯一。只比较查询实际返回的记录，不会遍历厂商所有分页。变化检测使用定期只读查询，不运行厂商的原生触发器。
 
 在安装服务上以只读方式挂载包含两份文件的整个 `/app/directory` 目录，只有可信维护者可原子替换其中的文件。已有安装仍引用原版本。新安装按清单和目录共同认可的版本生效，首次按需下载，已验证的相同发布包可以共用。目录与清单不匹配的版本无法新装。平台仍需通过独立进程和部署级出站策略隔离执行环境，不要将未经审查的包加入可信清单。
-对于只有网页的内部系统，可以将受审查的站点读取器和私有 Activepieces 动作一起部署。使用发布命令的可选参数把描述文件写到安装服务读取的 `directory/private/`。用户在独立浏览器中亲自登录，凭个人只读密钥自行安装。参见仓库中的 `piece-browser/README.zh.md`。
+对于只有网页的内部系统，可以将受审查的站点读取器和私有 Activepieces 动作一起部署。使用发布命令的可选参数把描述文件写到安装服务读取的 `directory/private/`。用户在独立浏览器中亲自登录，凭个人只读密钥自行安装。参见仓库中的 `packages/activepieces/browser/README.zh.md`。
 
 ### 管理员安装，用户直接使用
 
@@ -55,7 +57,7 @@ Connector Apps 让管理员把 MCP 服务或 HTTP API 发布给 Wegent 智能体
 日常搜索和安装不需要运行脚本。要同步新连接器或新版本，维护者在有公网权限的隔离环境中，使用 Node.js 22.15 或更高版本，从仓库根目录执行以下命令。首次准备环境时运行一次 `npm ci --ignore-scripts`。
 
 ```bash
-cd piece-runtime
+cd packages/activepieces/runtime
 npm ci --ignore-scripts
 npm run update-directory -- --check
 npm run update-directory
@@ -70,7 +72,7 @@ Compose 将整个目录只读挂载到安装服务。用审核后的文件原子
 ### 启动并验证
 
 1. 准备包含私有连接器功能的 Wegent 后端和前端镜像。使用 Docker Compose 2.24 或更高版本，并沿用现有 Wegent 配置，包括下文所述的加密密钥。在仓库根目录的 `.env` 中设置 `PIECE_RUNTIME_KEY`，用 `openssl rand -hex 32` 生成独立随机值。请妥善保管，避免将密钥提交到仓库或输出到日志。
-2. 默认使用 `piece-runtime/profiles.example.json`。生产部署请复制到配置目录，并用 `PIECE_PROFILES_PATH` 指向该文件的宿主机绝对路径。保留要发布的应用和 `tools`，使用唯一的 `ap-` 前缀标识。可通过 `allowed_roles` 限制角色，例如 `["admin"]`。省略或留空时，所有登录用户都能看到启用的应用。
+2. 默认使用 `packages/activepieces/runtime/profiles.example.json`。生产部署请复制到配置目录，并用 `PIECE_PROFILES_PATH` 指向该文件的宿主机绝对路径。保留要发布的应用和 `tools`，使用唯一的 `ap-` 前缀标识。可通过 `allowed_roles` 限制角色，例如 `["admin"]`。省略或留空时，所有登录用户都能看到启用的应用。
 3. 在仓库根目录执行以下命令。附加配置将后端、安装服务和执行服务接入专用网络，不向宿主机发布安装和执行端口。
 
    ```bash
@@ -88,12 +90,12 @@ Compose 会自动创建 `piece-marketplace` 持久卷，安装服务可写，执
 
 使用市场时可跳过手工发布。若无法访问公共网络或需要独立审核，可继续用单独的本地版本库。市场版本库和手动导入的版本库各可存放 128 个已发布版本。
 
-**1. 部署方准备版本库。** Compose 默认把宿主机的 `piece-runtime/library` 只读挂载给执行服务。可用 `PIECE_LIBRARY_PATH` 指定其他绝对路径。非 Compose 部署在运行时设置 `PIECE_LIBRARY_DIR`。只允许受信任的发布者写入此目录，确保所有执行副本能读到同一份文件，文件系统支持硬链接。目录内保留各版本的清单和包，最多 128 个版本。
+**1. 部署方准备版本库。** Compose 默认把宿主机的 `packages/activepieces/runtime/library` 只读挂载给执行服务。可用 `PIECE_LIBRARY_PATH` 指定其他绝对路径。非 Compose 部署在运行时设置 `PIECE_LIBRARY_DIR`。只允许受信任的发布者写入此目录，确保所有执行副本能读到同一份文件，文件系统支持硬链接。目录内保留各版本的清单和包，最多 128 个版本。
 
 **2. 审核包和动作。** 在隔离的发布环境使用 Node.js 22.15+ 和 jq。先核对包来源、完整性、许可和源码，检查动作的认证、出站地址、请求次数和返回字段。`inspect` 会执行包的初始化代码，子进程无法安全运行任意不可信 JavaScript。以下示例使用仓库锁定的开发依赖 JSON 0.2.3，生产镜像不含该包。
 
 ```bash
-cd piece-runtime
+cd packages/activepieces/runtime
 npm ci --include=dev --ignore-scripts --no-audit --no-fund
 work=$(mktemp -d)
 pkg="$PWD/node_modules/@activepieces/piece-json"
@@ -138,9 +140,9 @@ node import.mjs publish "$pkg" "$work/review.json" "$PWD/library"
 
 示例使用用户提供的令牌或多字段凭据，例如 Jira Cloud 的站点地址、邮箱和 API 令牌。Wegent 按用户加密存储，执行服务不持久化凭据。请使用最小权限的令牌。手工填写的短期令牌过期后需要更换。
 
-若要自动续期，请在相应平台为本部署注册 OAuth 应用，让每位用户分别授权。回调地址必须与后端的 `CONNECTOR_OAUTH_REDIRECT_URI` 完全一致，例如 `https://wegent.example.com/api/connector-apps/oauth/callback`。该地址应路由到 Wegent 后端。请将回调地址及客户端密钥作为环境变量仅注入后端。Compose 可通过 `PIECE_OAUTH_ENV_FILE` 指向受保护的环境文件，默认读取可选的 `piece-runtime/.env`。
+若要自动续期，请在相应平台为本部署注册 OAuth 应用，让每位用户分别授权。回调地址必须与后端的 `CONNECTOR_OAUTH_REDIRECT_URI` 完全一致，例如 `https://wegent.example.com/api/connector-apps/oauth/callback`。该地址应路由到 Wegent 后端。请将回调地址及客户端密钥作为环境变量仅注入后端。Compose 可通过 `PIECE_OAUTH_ENV_FILE` 指向受保护的环境文件，默认读取可选的 `packages/activepieces/runtime/.env`。
 
-在线导入的 `OAUTH2` 版本可在导入前配置客户端。将 `<digest>.json` 放到仅后端可读的 `PIECE_OAUTH_PATH` 目录，默认是 `piece-runtime/oauth-clients`。非 Compose 部署设置 `WEGENT_PIECE_OAUTH_DIR`。文件顶层使用 `client` 和 `client_secret`，其中 `client` 沿用下方示例的 `oauth` 字段内容并去掉 `client_secret_env`。公共客户端设置 `token_auth_method` 为 `none`、启用 PKCE，并省略密钥。限制文件权限并原子替换，勿将密钥放入版本库。轮换密钥无需重启。变更客户端 ID、端点或权限范围后，需重新发布应用配置。首次导入时没有该文件则使用个人访问令牌。
+在线导入的 `OAUTH2` 版本可在导入前配置客户端。将 `<digest>.json` 放到仅后端可读的 `PIECE_OAUTH_PATH` 目录，默认是 `packages/activepieces/runtime/oauth-clients`。非 Compose 部署设置 `WEGENT_PIECE_OAUTH_DIR`。文件顶层使用 `client` 和 `client_secret`，其中 `client` 沿用下方示例的 `oauth` 字段内容并去掉 `client_secret_env`。公共客户端设置 `token_auth_method` 为 `none`、启用 PKCE，并省略密钥。限制文件权限并原子替换，勿将密钥放入版本库。轮换密钥无需重启。变更客户端 ID、端点或权限范围后，需重新发布应用配置。首次导入时没有该文件则使用个人访问令牌。
 
 例如，启用 Google Sheets API 后，将示例文件中 `ap-sheets` 的 `fields` 删除，在同一对象中加入以下 `oauth` 配置。将 `client_id` 换成已注册的 Web 应用 ID，使用后端环境变量 `PIECE_OAUTH_GOOGLE_SECRET` 提供密钥。能否续期取决于平台是否颁发刷新令牌。
 

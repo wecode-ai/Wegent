@@ -86,6 +86,20 @@ function discussionGroups() {
   }
 }
 
+// Resolve partial snapshots without assuming a parent was delivered first.
+// Compress each path and stop even if malformed references form a cycle.
+function discussionRoot(parents: Map<string, string>, id: string) {
+  let root = id
+  const path: string[] = []
+  for (let next = parents.get(root); next && next !== root; next = parents.get(root)) {
+    path.push(root)
+    parents.set(root, root)
+    root = next
+  }
+  for (const child of path) parents.set(child, root)
+  return root
+}
+
 export function indexIssueDiscussion(
   activities: readonly IssueActivity[],
   ownIds: ReadonlySet<string>,
@@ -96,12 +110,17 @@ export function indexIssueDiscussion(
   const byAuthor = new Map<string, ReturnType<typeof discussionGroups>>()
   const authorNames = new Map<string, string>()
   const unreadSequences: number[] = []
+  const parents = new Map<string, string>()
+  const threads = new Map<string, Discussion[]>()
   const mentioned = new Set<string>()
   let latestSequence = 0
 
   for (const activity of activities) {
     if (activity.kind !== 'comment') continue
 
+    const { messageId, rootMessageId, replyToMessageId } = activity.card.root
+    const parent = rootMessageId && rootMessageId !== messageId ? rootMessageId : replyToMessageId
+    parents.set(messageId, parent || messageId)
     const authors = new Map<string, string>()
     let mentionsMe = false
     let latestUnread = -Infinity
@@ -136,10 +155,21 @@ export function indexIssueDiscussion(
       byAuthor.set(author, filtered)
     }
   }
+  for (const entry of groups.all) {
+    const root = discussionRoot(parents, entry.card.root.messageId)
+    const thread = threads.get(root) ?? []
+    thread.push(entry)
+    threads.set(root, thread)
+  }
   unreadSequences.sort((a, b) => a - b)
   return {
     groups,
     authors: authorNames,
+    contains: (id: string) => parents.has(id),
+    threadFor(id: string) {
+      const thread = threads.get(parents.get(id) ?? '')
+      return thread && thread.length > 1 ? thread : undefined
+    },
     byAuthor,
     mentioned,
     unreadMessageCount: (cursor: number) =>

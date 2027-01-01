@@ -14,6 +14,14 @@ function edgeTabStop(container: HTMLElement, first = false) {
   return first ? candidates.find(isFocusable) : candidates.findLast(isFocusable)
 }
 
+function canOpenPreview(trigger: HTMLElement | null) {
+  if (!trigger || trigger.closest('[inert]')) return false
+  // A delayed hover can fire after the modal takes focus but before the SDK
+  // marks the background inert on the next paint.
+  const modal = trigger.ownerDocument.activeElement?.closest('[aria-modal="true"]')
+  return !modal || modal.contains(trigger)
+}
+
 interface HoverCardProps {
   children: ReactNode
   content: ReactNode
@@ -26,9 +34,10 @@ interface HoverCardProps {
   pinned?: boolean
   onPinnedChange?(pinned: boolean): void
   onOpenChange?(open: boolean): void
+  showClose?: boolean
   closeLabel?: string
   cardClassName?: string
-  estimatedWidth?: number
+  estimatedWidth?: number | null
   estimatedHeight?: number
   placement?: 'anchor' | 'viewport-right'
   viewportTop?: number
@@ -46,6 +55,7 @@ export function HoverCard({
   pinned: controlledPinned,
   onPinnedChange,
   onOpenChange,
+  showClose = false,
   closeLabel = 'Close',
   cardClassName,
   estimatedWidth = 310,
@@ -80,11 +90,9 @@ export function HoverCard({
       delay={450}
       closeDelay={120}
       onOpenChange={(next, details) => {
-        // A modal can make the trigger inert during the hover delay.
         if (
           next &&
-          (trigger.current?.closest('[inert]') ||
-            (details.reason === 'trigger-focus' && !openOnFocus))
+          (!canOpenPreview(trigger.current) || (details.reason === 'trigger-focus' && !openOnFocus))
         ) {
           details.cancel()
           return
@@ -130,7 +138,7 @@ export function HoverCard({
         align="start"
         sideOffset={8}
         collisionPadding={8}
-        style={{ width: estimatedWidth }}
+        style={{ width: estimatedWidth ?? undefined }}
         onKeyDownCapture={event => {
           if (!openOnFocus || event.key !== 'Tab' || !trigger.current) return
           if (event.target !== edgeTabStop(event.currentTarget, event.shiftKey)) return
@@ -154,14 +162,14 @@ export function HoverCard({
           cardClassName
         )}
       >
-        {pinned && (
+        {(showClose || pinned) && (
           <Button
             variant="ghost"
             size="icon"
             data-testid={`${testId}-close`}
             aria-label={closeLabel}
             onClick={close}
-            className="absolute right-2 top-2 h-7 w-7"
+            className="absolute right-2 top-2 z-10 h-7 w-7"
           >
             <X aria-hidden="true" className="h-4 w-4" />
           </Button>

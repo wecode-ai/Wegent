@@ -12,12 +12,30 @@ pub(super) struct TurnSettlement {
 }
 
 impl TurnSettlement {
+    pub(super) fn from_codex(
+        result: Result<&crate::agents::CodexAppServerTurn, &str>,
+    ) -> Option<Self> {
+        // A completed turn can carry its last commentary for the private transcript.
+        // Settle the Issue execution without promoting that text to a public result.
+        let include_content = !result.is_ok_and(|turn| {
+            turn.response_value_origin == crate::agents::CodexResponseValueOrigin::ProcessFallback
+        });
+        Self::project_outcome(result.map(|turn| &turn.outcome), include_content)
+    }
+
     pub(super) fn from_outcome(outcome: Result<&ExecutionOutcome, &str>) -> Option<Self> {
+        Self::project_outcome(outcome, true)
+    }
+
+    fn project_outcome(
+        outcome: Result<&ExecutionOutcome, &str>,
+        include_content: bool,
+    ) -> Option<Self> {
         let (status, run_status, content, reason) = match outcome {
             Ok(ExecutionOutcome::Completed { content }) => (
                 "done",
                 AutomationRunStatus::Succeeded,
-                Some(content.clone()),
+                include_content.then(|| content.clone()),
                 None,
             ),
             Ok(ExecutionOutcome::WaitingForUserInput { stop_reason }) => (
@@ -126,5 +144,30 @@ impl TurnSettlement {
     ) {
         handler.finish_automation_run(task, request, self.run_status, self.reason.clone());
         handler.finish_queue_run(task, request, self.run_status, self.reason, self.content);
+    }
+}
+
+#[test]
+fn local_issue_settlement_excludes_process_only_output_and_keeps_the_native_text() {
+    for (phase, expected) in [
+        (json!("commentary"), None),
+        (json!("analysis"), None),
+        (Value::Null, Some("Update")),
+        (json!("final_answer"), Some("Update")),
+    ] {
+        let turn = crate::agents::completed_native_codex_turn(
+            "thread",
+            &json!({
+                "id":"turn","status":"completed","items":[
+                    {"id":"response","type":"agentMessage","phase":phase,"text":"Update"}
+                ]
+            }),
+        );
+        let settlement = TurnSettlement::from_codex(Ok(&turn)).unwrap();
+        assert_eq!(settlement.status, "done");
+        assert_eq!(settlement.content.as_deref(), expected);
+        assert!(
+            matches!(turn.outcome, ExecutionOutcome::Completed { content } if content == "Update")
+        );
     }
 }

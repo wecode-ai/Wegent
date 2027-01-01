@@ -6,8 +6,6 @@ import { createPortal } from 'react-dom'
 import { standInRoleName, type StandInRole } from '@/api/personalStandIn'
 import { Tooltip } from '@/components/ui/tooltip'
 import { SidebarUnreadBadge } from '@/features/workspace-tabs/SidebarUnreadBadge'
-import { OpenWorkspacePageAction } from '@/features/workspace-tabs/OpenWorkspacePageAction'
-import { weworkDestinationRoute } from '@/features/notifications/scheme'
 import { standInSidebarPage } from './standInSidebarPage'
 import { useTranslation } from '@/hooks/useTranslation'
 import { StandInIcon, type CollaborationProject } from '@wegent/collaboration'
@@ -15,39 +13,6 @@ import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { ArrowLeft, Check, Plus, SlidersHorizontal, UserRound } from 'lucide-react'
 import { useMemo, type ComponentProps } from 'react'
 import { StandInDirectoryCreate } from './StandInDirectoryHeading'
-
-export function OpenAssistantPage({
-  userId,
-  deviceId,
-  roleId,
-  name,
-}: {
-  userId: number
-  deviceId: string
-  roleId: string
-  name?: string
-}) {
-  const { t } = useTranslation('common')
-  const target = usePortalTarget('stand-in-sidebar-action', false)
-  return target
-    ? createPortal(
-        <OpenWorkspacePageAction
-          contentRoute={() =>
-            weworkDestinationRoute({ kind: 'assistant', userId, deviceId, roleId })
-          }
-          title={
-            name?.trim() ||
-            t(
-              roleId === '@primary'
-                ? 'standIn.personal.default_role'
-                : 'standIn.personal.unnamed_assistant'
-            )
-          }
-        />,
-        target
-      )
-    : null
-}
 
 export function StandInNavigationButton({
   selected,

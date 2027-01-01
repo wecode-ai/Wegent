@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { DeviceInfo } from '@/types/runtime'
 import type { PersonalAssistantAccount, PersonalStandInSettings } from '@/domain/mobileAssistant'
 import type { RuntimeApi } from './runtimeApi'
-import { rebindMobileAssistant, saveMobileAssistant } from './mobileAssistant'
+import { loadAssistants, rebindMobileAssistant, saveMobileAssistant } from './mobileAssistant'
 
 const app: DeviceInfo = {
   id: 1,
@@ -28,6 +28,43 @@ const account: PersonalAssistantAccount = {
     },
   ],
 }
+
+it('keeps the listed project of an inbox task outside the assistant identity chats', async () => {
+  const deviceId = 'target-1'
+  const task = {
+    taskId: 'inbox-task',
+    runtime: 'codex',
+    workspacePath: '/checkout',
+    runtimeHandle: { origin: { type: 'connection_work', userId: 7, deviceId } },
+  }
+  const api = {
+    assistantAccount: async () => account,
+    assistantSettings: async () => ({ userId: 7, executionDeviceId: deviceId, roles: [] }),
+    assistantWork: async () => ({
+      work: {
+        projects: [
+          {
+            project: { key: 'known', name: 'Known', stateDeviceId: deviceId },
+            deviceWorkspaces: [{ deviceId, workspacePath: '/source', tasks: [task] }],
+          },
+        ],
+        chats: [],
+        totalTasks: 1,
+      },
+      inbox: { items: [{ taskId: task.taskId, roleId: '@primary', title: 'Inbox', task }] },
+    }),
+  }
+  const directory = await loadAssistants(api as unknown as RuntimeApi, 7, [
+    { ...app, device_type: 'remote' },
+  ])
+  expect(directory.failures).toEqual([])
+  expect(directory.conversations[0]?.item).toMatchObject({
+    projectKey: 'known',
+    projectStateDeviceId: deviceId,
+    sourceWorkspacePath: '/source',
+    address: { workspacePath: '/checkout' },
+  })
+})
 
 describe('mobile assistant writes', () => {
   it('rebinds an offline assistant through its account definition without writing device settings', async () => {

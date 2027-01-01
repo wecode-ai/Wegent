@@ -19,27 +19,22 @@ jest.mock('@/features/layout/hooks/useMediaQuery', () => ({
   useIsMobile: jest.fn(() => false),
 }))
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => {
-      const translations: Record<string, string> = {
-        'remote_workspace.button': 'Remote Workspace',
-        'remote_workspace.unavailable': 'Remote session unavailable',
-        'remote_workspace.reason_loading': 'Checking remote workspace status...',
-        'remote_workspace.reason_status_check_failed': 'Failed to check remote workspace status',
-        'remote_workspace.reason_not_connected': 'Remote session is not connected yet',
-        'remote_workspace.reason_sandbox_not_running': 'Remote sandbox is not running',
-        'remote_workspace.reason_booting': 'Remote workspace is booting',
-        'remote_workspace.reason_warming': 'Remote workspace is warming up',
-        'remote_workspace.reason_starting': 'Remote workspace is starting',
-        'remote_workspace.status.has_files': 'Files',
-        'tasks:remote_workspace.button': 'Remote Workspace',
-        'tasks:remote_workspace.unavailable': 'Remote session unavailable',
-      }
-      return translations[key] || key
-    },
-  }),
-}))
+jest.mock('@/hooks/useTranslation', () =>
+  jest.requireActual('@/test/translations').translatedLabels({
+    'remote_workspace.button': 'Remote Workspace',
+    'remote_workspace.unavailable': 'Remote session unavailable',
+    'remote_workspace.reason_loading': 'Checking remote workspace status...',
+    'remote_workspace.reason_status_check_failed': 'Failed to check remote workspace status',
+    'remote_workspace.reason_not_connected': 'Remote session is not connected yet',
+    'remote_workspace.reason_sandbox_not_running': 'Remote sandbox is not running',
+    'remote_workspace.reason_booting': 'Remote workspace is booting',
+    'remote_workspace.reason_warming': 'Remote workspace is warming up',
+    'remote_workspace.reason_starting': 'Remote workspace is starting',
+    'remote_workspace.status.has_files': 'Files',
+    'tasks:remote_workspace.button': 'Remote Workspace',
+    'tasks:remote_workspace.unavailable': 'Remote session unavailable',
+  })
+)
 
 function mockAvailableWorkspace() {
   ;(remoteWorkspaceApis.getStatus as jest.Mock).mockResolvedValue({

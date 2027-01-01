@@ -27,6 +27,7 @@ describe('buildAiVerifyEnvironment', () => {
         WEWORK_CORE_PLUGIN_ROOT: '/personal/components/wework-core-plugins',
         WEWORK_CORE_PLUGINS_SHA256: 'personal-component-fingerprint',
         WEWORK_E2E_RELEASE_FAILURE_VERSION: '1.0.0',
+        WEWORK_E2E_RUNTIME_USERPROFILE: '/other/session',
         WEWORK_E2E_ROLLBACK_FAILURE: 'after-journal',
       })
     ).toEqual({ PATH: '/usr/bin' })
@@ -138,6 +139,9 @@ describe('buildAiVerifyEnvironment', () => {
     expect(environment.WEWORK_RUNTIME_BIN).toBeUndefined()
     expect(environment.WEWORK_SHARED_EXECUTOR_HOME).toBeUndefined()
     expect(environment.WEWORK_APP_CONFIG_DIR).toBe(path.join('/tmp/session', 'app-config'))
+    expect(environment.WEWORK_MAIN_LOG_PATH).toBe(
+      path.join('/tmp/session', 'wework-startup-bootstrap.log')
+    )
     expect(environment.WEWORK_DESKTOP_CONTROL_REGISTRY_DIR).toBe(
       path.join('/tmp/session', 'desktop-control')
     )

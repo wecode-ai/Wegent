@@ -68,11 +68,7 @@ end
   unless content.include?(signal_copy) && content.index(signal_copy) < content.rindex("cargo build")
     raise "#{path} must copy the shared Rust protocol before compiling the server"
   end
-  calendar_copy = "COPY shared/assets/calendars #{workspace}/shared/assets/calendars"
-  unless content.include?(calendar_copy) && content.index(calendar_copy) < content.index("cargo build")
-    raise "#{path} must copy the offline calendar before compiling shared crates"
-  end
-  %w[shared/data/builtin-connector-apps.json shared/protocol/wework_space_tools_v2.json shared/data/collaboration-team.sql packages/smart-app-sdk/wegent.js].each do |asset|
+  %w[shared/assets/calendars shared/assets/codex-models shared/data/builtin-connector-apps.json shared/protocol/wework_space_tools_v2.json shared/data/collaboration-team.sql packages/smart-app-sdk/wegent.js].each do |asset|
     copy = "COPY #{asset} #{workspace}/#{asset}"
     unless content.include?(copy) && content.index(copy) < content.index("cargo build")
       raise "#{path} must copy #{asset} before compiling shared crates"
@@ -114,13 +110,13 @@ Dir.mktmpdir("backend-rs-runtime-contract") do |directory|
   %w[.github/runtime-images/backend-rs-builder.Dockerfile .github/ci/rust-toolchain
     .github/scripts/ci-prebuilt-images.mjs .github/scripts/resolve-ci-image.mjs backend-rs/Cargo.toml backend-rs/Cargo.lock
     .github/scripts/resolve-backend-rs-e2e-dependencies.sh .github/scripts/runtime-artifact.mjs
-    shared/protocol/wework_space_tools_v2.json shared/data/collaboration-team.sql packages/smart-app-sdk/wegent.js
+    shared/data/builtin-connector-apps.json shared/protocol/wework_space_tools_v2.json shared/data/collaboration-team.sql packages/smart-app-sdk/wegent.js
     wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json
     backend-rs/be-server/Cargo.toml backend-rs/src/task_export_docx/templates/thumbnail.jpeg].each do |input|
     FileUtils.mkdir_p(File.dirname(File.join(directory, input)))
     FileUtils.cp(File.join(root, input), File.join(directory, input))
   end
-  %w[backend-rs/backend-config shared/rust shared/assets/calendars].each do |input|
+  %w[backend-rs/backend-config shared/rust shared/assets/calendars shared/assets/codex-models].each do |input|
     FileUtils.mkdir_p(File.dirname(File.join(directory, input)))
     FileUtils.cp_r(File.join(root, input), File.join(directory, input))
   end

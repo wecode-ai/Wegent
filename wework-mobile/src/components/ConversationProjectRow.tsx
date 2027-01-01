@@ -3,7 +3,7 @@ import { memo } from 'react'
 import { Pressable, View } from 'react-native'
 import { Text, useTheme } from 'react-native-paper'
 import type { ConversationProjectGroup } from '@/domain/conversationList'
-import type { RuntimeDeviceWorkspace } from '@/types/runtime'
+import type { RuntimeDeviceWorkspace, RuntimeProjectRef } from '@/types/runtime'
 import type { conversationListStyles } from './conversationListStyles'
 import { AnimatedFolderIcon } from './FolderToggleIcons'
 import { ProjectMenu, type ProjectMenuActions } from './ProjectMenu'
@@ -17,7 +17,7 @@ interface Props {
   styles: ReturnType<typeof conversationListStyles>
   actions?: ProjectMenuActions
   onToggle: (key: string, expanded: boolean) => void
-  onNewConversation: (workspace?: RuntimeDeviceWorkspace) => void
+  onNewConversation: (workspace?: RuntimeDeviceWorkspace, project?: RuntimeProjectRef) => void
 }
 
 export const ConversationProjectRow = memo(function ConversationProjectRow({
@@ -73,7 +73,11 @@ export const ConversationProjectRow = memo(function ConversationProjectRow({
           accessibilityState={{ disabled: !canCreateWorkspace }}
           disabled={!canCreateWorkspace}
           hitSlop={4}
-          onPress={() => onNewConversation(group.workspace)}
+          onPress={() =>
+            group.projectWork
+              ? onNewConversation(group.workspace, group.projectWork.project)
+              : onNewConversation(group.workspace)
+          }
           style={styles.projectComposeGlass}
           testID={`workspace-new-${group.workspace?.deviceId ?? 'none'}-${group.workspace?.workspacePath ?? group.name}`}
         >

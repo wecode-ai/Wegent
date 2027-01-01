@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { stubResizeObserver } from '../test/setupEditorTestRoot'
 import { IssueActivityFeed, IssueActivityItems } from './IssueActivityFeed'
 import { act } from "react";
 import { setupTestRoot } from "../test/setupTestRoot";
@@ -100,19 +101,16 @@ describe.each(["cloud-task-activity-card-", "collaboration-chat-card-"])(
     const view = setupTestRoot("sync");
     beforeEach(async () => {
       await render();
-      const list = view.container.querySelector<HTMLElement>(
-        '[data-testid="list"]',
-      )!;
+      const list = view.queryByTestId('list')!;
       const card = list.firstElementChild as HTMLElement;
-      Object.defineProperty(list, "scrollHeight", {
+      Object.defineProperty(list, 'scrollHeight', {
         configurable: true,
         value: 900,
       });
       cardBottom = 600;
       scrollTo = vi.fn();
       list.scrollTo = scrollTo;
-      list.getBoundingClientRect = () =>
-        ({ top: 0, bottom: 400, height: 400 }) as DOMRect;
+      list.getBoundingClientRect = () => ({ top: 0, bottom: 400, height: 400 }) as DOMRect;
       card.getBoundingClientRect = () =>
         ({ top: cardBottom - 100, bottom: cardBottom, height: 100 }) as DOMRect;
     });
@@ -129,11 +127,7 @@ describe.each(["cloud-task-activity-card-", "collaboration-chat-card-"])(
       act(() => frame?.(0));
       expect(scrollTo).toHaveBeenCalledWith({ top: 212, behavior: "auto" });
       scrollTo.mockClear();
-      act(() =>
-        view.container
-          .querySelector('[data-testid="list"]')!
-          .dispatchEvent(new Event("scroll")),
-      );
+      act(() => view.queryByTestId('list')!.dispatchEvent(new Event('scroll')));
       await render();
       act(() => frame?.(0));
       expect(scrollTo).not.toHaveBeenCalled();
@@ -203,9 +197,7 @@ describe.each(["cloud-task-activity-card-", "collaboration-chat-card-"])(
         .mocked(window.requestAnimationFrame)
         .mock.calls.map(([callback]) => callback);
       act(() => initialFrames.forEach((callback) => callback(0)));
-      expect(
-        view.container.querySelector<HTMLElement>('[data-testid="list"]')!.scrollTop,
-      ).toBe(100);
+      expect(view.queryByTestId('list')!.scrollTop).toBe(100);
       act(() => frame?.(0));
       expect(onReadSequence).toHaveBeenCalledExactlyOnceWith(2);
     });
@@ -258,9 +250,7 @@ describe.each(["cloud-task-activity-card-", "collaboration-chat-card-"])(
       expect(onReadSequence).toHaveBeenCalledExactlyOnceWith(2);
 
       await act(async () => {
-        view.container
-          .querySelector('[data-testid="list"]')!
-          .dispatchEvent(new Event("scroll"));
+        view.queryByTestId('list')!.dispatchEvent(new Event('scroll'));
         frame?.(0);
       });
       expect(onReadSequence.mock.calls).toEqual([[2], [2]]);
@@ -415,14 +405,7 @@ describe("visible Issue read state", () => {
   });
 
   it("acknowledges agent progress only when the actual grouped messages are expanded and visible", async () => {
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
+    stubResizeObserver();
     const onReadSequence = vi.fn().mockResolvedValue(undefined);
     const items = [1, 2].map<ProjectChatMessage>((sequenceNumber) => ({
       messageId: `progress-${sequenceNumber}`,
@@ -492,8 +475,8 @@ describe("visible Issue read state", () => {
     }
     await view.render(<ProgressFixture />);
     await flushFrames();
-    const trigger = view.container.querySelector<HTMLButtonElement>(
-      '[data-testid="issue-agent-progress-trigger-progress-1"]',
+    const trigger = view.queryByTestId<HTMLButtonElement>(
+      'issue-agent-progress-trigger-progress-1'
     )!;
     expect(trigger.dataset.activityCollapsedFirstSequence).toBe("1");
     expect(trigger.dataset.activityCollapsedLastSequence).toBe("2");
@@ -607,7 +590,7 @@ describe("visible Issue read state", () => {
     await flushFrames()
     expect(onReadSequence).not.toHaveBeenCalled()
     positions = new Map([[12, -200], [11, 50]])
-    act(() => view.container.querySelector<HTMLButtonElement>('[data-testid="issue-activity-sort"]')!.click())
+    act(() => view.queryByTestId<HTMLButtonElement>('issue-activity-sort')!.click())
     await flushFrames()
     expect(onReadSequence.mock.calls).toEqual([[12]])
   })

@@ -76,6 +76,7 @@ export interface RuntimeInteraction {
   running?: boolean
   cached?: boolean
   replyUnavailable?: boolean
+  replyLookupFailed?: true
   standInOwner?: { userId: number; roleId: string }
   issueClosure?: { status: TerminalIssueStatus; at: number }
   originalUrl?: string
@@ -93,6 +94,15 @@ export function interactionId(
   requestKey: string
 ): string {
   return JSON.stringify([task.address.deviceId, task.address.taskId, requestKey])
+}
+
+export function isInteractionApproval(payload?: RequestUserInputPayload) {
+  return Boolean(
+    payload?.interactionKind === 'approval' ||
+    payload?.interaction_kind === 'approval' ||
+    payload?.approvalKind ||
+    payload?.approval_kind
+  )
 }
 
 /** Keep execution approvals, elicitation and tool confirmations on their native surfaces. */
@@ -192,14 +202,23 @@ export function interactionReplyTarget(
   return item.task.address.issueExecution || item.task.address.projectSession ? null : 'task'
 }
 
+/** A failed lookup can be retried by delivery, never treated as permission to send. */
+export function canRetryOwnerReply(item: RuntimeInteraction) {
+  return Boolean(
+    item.replyLookupFailed &&
+    item.standInOwner &&
+    !item.sharedRequest &&
+    interactionReplyTarget({ ...item, replyUnavailable: undefined }) === 'owner'
+  )
+}
+
 export function canReplyToInteraction(item: RuntimeInteraction): boolean {
   return interactionReplyTarget(item) !== null
 }
 
 export function interactionOriginalScheme(item: RuntimeInteraction): string {
   if (item.cached && item.originalUrl) return item.originalUrl
-  if ((item.payload.interactionKind ?? item.payload.interaction_kind) === 'approval')
-    return weworkTaskScheme(item.task.address)
+  if (isInteractionApproval(item.payload)) return weworkTaskScheme(item.task.address)
   if (item.project) {
     const url = weworkIssueScheme(item.project.projectId, item.project.issueId, item.project.store)
     return item.project.rootCommentId
@@ -315,13 +334,9 @@ export async function readRuntimeInteractions(
         ?.map(q => q.question || q.header)
         .filter(Boolean)
         .join('\n')
-      const approval =
-        payload.interactionKind === 'approval' ||
-        payload.interaction_kind === 'approval' ||
-        payload.approvalKind ||
-        payload.approval_kind
-          ? requestUserInputApprovalDescription(payload)
-          : undefined
+      const approval = isInteractionApproval(payload)
+        ? requestUserInputApprovalDescription(payload)
+        : undefined
       requests.set(key, {
         id: interactionId(task, key),
         requestKey: key,
@@ -332,12 +347,10 @@ export async function readRuntimeInteractions(
               detail: approval.detail || i18n.t('chat:request_user_input.approval_no_detail'),
             })
           : question || payload.message || payload.reason || task.task.title,
-        // A long-lived Issue conversation can contain questions from several assignments.
+        // A question may arrive well after the assistant began its reply.
         createdAt:
-          requestSource === 'stand_in'
-            ? Number.isFinite(block.createdAt)
-              ? block.createdAt
-              : 0
+          !block.createdAtInferred && Number.isFinite(block.createdAt)
+            ? block.createdAt
             : new Date(message.createdAt ?? task.task.createdAt ?? 0).getTime() || 0,
         createdAtInferred: block.createdAtInferred,
         answered,

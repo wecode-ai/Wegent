@@ -1,6 +1,7 @@
 export const codexRpcMetadata = {
   backgroundExecutorMethods: [
     'runtime.codex.models.list',
+    'runtime.codex.rate_limits.read',
     'runtime.codex.plugin.sync_bundled',
   ] as const,
   modelDiagnosticMethods: [

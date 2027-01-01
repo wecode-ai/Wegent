@@ -28,8 +28,8 @@ The setup page writes credentials to separate private local files, referenced by
 
 ## MCP tools
 
-- `get_search_configuration` accepts no arguments. It returns `default_provider` and each provider's `configured` status. It checks local configuration and credential availability without performing a live search or returning credentials. Readiness does not prove entitlement, quota or result quality.
-- `web_search` accepts required `query` and optional `provider` and `max_results`. Omitting `provider` selects the configured default. An unconfigured default does not replace another explicitly selected configured provider. The provider's `max_results` is both the default and the per-call ceiling (at most 100); calls can request fewer results, larger requests are capped, and the plugin does not automatically paginate. Successful output contains `provider`, `query`, `retrieved_at` and `results`. Each result includes `title`, `url`, `snippet`, and optional provider-supplied `content` and `published_at`.
+- `get_search_configuration` accepts no arguments. It returns `default_provider` and each provider's `id` and `configured` status. Ready profiles include `max_results`. Unavailable profiles include `error`. It checks local configuration and credential availability without performing a live search or returning credentials. Readiness does not prove entitlement, quota or result quality.
+- `web_search` accepts required `query` and optional `provider` and `max_results`. Omitting `provider` selects the configured default. An unconfigured default does not replace another explicitly selected configured provider. The provider's `max_results` is both the default and the per-call ceiling (at most 100). Calls can request fewer results, larger requests are capped, and the plugin does not automatically paginate. Successful output contains `provider`, `query`, `retrieved_at`, the applied cap `effective_max_results` and `results`. Fewer results may be available. Each result includes `title`, `url`, `snippet`, and optional provider-supplied `content` and `published_at`.
 
 Example `web_search` arguments:
 

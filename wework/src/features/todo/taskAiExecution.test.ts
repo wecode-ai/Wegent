@@ -5,6 +5,7 @@ import type { CloudLoopItem, CloudProject } from '@/api/deliveries'
 import type { ProjectChatAgent } from '@/api/projectChatAgents'
 import { describe, expect, it, vi } from 'vitest'
 import {
+  commentDeliveryFor,
   mergeProjectChatMessages,
   startTaskAiRun,
   type TaskAiRuntimeBridge,
@@ -338,15 +339,18 @@ describe('startTaskAiRun model resolution', () => {
     expect(onError).not.toHaveBeenCalled()
 
     const getLoopItem = vi.fn().mockRejectedValue(new Error('Issue refresh failed'))
+    const api = { bindTask: vi.fn(), unbindTask: vi.fn(), getLoopItem }
+    const deliveryApi = commentDeliveryFor(api)
+    expect(commentDeliveryFor(api)).toBe(deliveryApi)
     await expect(
       startTaskAiRun({
         ...input,
         trigger: comment,
-        services: { deliveryApi: { bindTask: vi.fn(), unbindTask: vi.fn(), getLoopItem } },
+        services: { deliveryApi },
         onTaskUpdated: vi.fn(),
       })
     ).resolves.toBe(true)
-    expect(getLoopItem).toHaveBeenCalledWith(task.id)
+    expect(getLoopItem).toHaveBeenCalledWith(task.id, undefined, expect.any(AbortSignal))
     expect(onError).not.toHaveBeenCalled()
 
     vi.mocked(client.executeTaskComment).mockRejectedValueOnce(new Error('Runner access revoked'))

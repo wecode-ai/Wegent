@@ -13,7 +13,6 @@ import {
 
 const href = 'https://cdn.example.com/guide.pdf?Expires=9999999999&Signature=test'
 const markdown = `[Guide](${href})`
-const mockTranslate = (key: string) => key
 const mockRouter = { push: jest.fn() }
 let mockTheme = 'light'
 const originalIntersectionObserver = global.IntersectionObserver
@@ -35,9 +34,7 @@ jest.mock('@/components/common/SmartUrlRenderer', () => ({
 jest.mock('@/components/common/FilePreview/preview-renderers/FlyfishOfficePreview', () => ({
   FlyfishOfficePreview: () => <div data-testid="pdf-cover-renderer" />,
 }))
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: mockTranslate }),
-}))
+jest.mock('@/hooks/useTranslation', () => jest.requireActual('@/test/translations').stableKeys)
 jest.mock('next/navigation', () => ({ useRouter: () => mockRouter }))
 jest.mock('@/features/theme/ThemeProvider', () => ({
   useTheme: () => ({ theme: mockTheme }),

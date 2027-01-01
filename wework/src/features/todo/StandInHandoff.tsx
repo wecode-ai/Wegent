@@ -1,14 +1,9 @@
-import { useContext, useId, useMemo, useState, type ReactNode } from 'react'
+import { useContext, useMemo, useState, type ReactNode } from 'react'
 import { ArrowUpRight } from 'lucide-react'
 import type { WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
-import { isRequestUserInputBlock } from '@wegent/chat-core/runtime-user-input'
-import { formatIssueTimestamp } from '@wegent/collaboration'
+import type { ActivityResultGroup } from '@wegent/collaboration/conversation'
+import type { ActionMenuItem } from '@/components/common/ActionMenu'
 import { Button } from '@wegent/collaboration/markdown/Button'
-import {
-  CollapsiblePanel,
-  CollapsibleRoot,
-  CollapsibleTrigger,
-} from '@wegent/collaboration/controls/Collapsible'
 import { Textarea } from '@wegent/collaboration/controls/Textarea'
 import { getRuntimeTaskAddress } from '@/components/layout/runtimeTaskSidebarHelpers'
 import { standInIssueLink } from '@/features/notifications/standInNotifications'
@@ -19,8 +14,9 @@ import { createRuntimeUserMessage } from '@/features/workbench/runtimeUserMessag
 import { useTranslation } from '@/hooks/useTranslation'
 import { openExternalUrl } from '@/lib/external-links'
 import type { RuntimeTaskAddress } from '@/types/api'
+import { TaskUpdateCard, PreviousUpdates } from './TaskUpdateCard'
 import { createHandoffSession, HandoffContext, useHandoffEdit } from './standInHandoffSession'
-import { handoffPreview, handoffState, handoffSuggestions } from './standInHandoffModel'
+import { handoffPreview, handoffState, handoffSuggestions, receiptRun } from './standInHandoffModel'
 import type { collectStandInOverview } from './standInWork'
 
 export function StandInHandoffSession({ children }: { children: ReactNode }) {
@@ -32,8 +28,11 @@ type Props = {
   item: RuntimeTaskReminderItem
   content: string
   truncated?: boolean
-  original?: ReactNode
-  createdAt?: string
+  receipt?: {
+    original: ReactNode
+    createdAt: string
+    group: ActivityResultGroup
+  }
   expected: number
   readOnly?: boolean
   onOpenTask?(address: RuntimeTaskAddress): void | Promise<void>
@@ -41,6 +40,7 @@ type Props = {
 
 export function StandInActivityResult({
   activity,
+  group,
   original,
   message,
   userId,
@@ -50,6 +50,7 @@ export function StandInActivityResult({
   readOnly,
 }: Pick<Props, 'onOpenTask' | 'readOnly'> & {
   original: ReactNode
+  group: ActivityResultGroup
   activity: WorkbenchMessage
   message: WorkbenchMessage
   userId: number
@@ -57,15 +58,7 @@ export function StandInActivityResult({
   findWork: ReturnType<typeof collectStandInOverview>['findWork']
 }) {
   const source = activity.source
-  const hasQuestion = useMemo(() => message.blocks?.some(isRequestUserInputBlock), [message.blocks])
-  if (
-    message.status !== 'done' ||
-    source?.source !== 'stand_in_activity' ||
-    typeof source.taskId !== 'string' ||
-    hasQuestion
-  )
-    return original
-  const item = findWork(deviceId, source.taskId)
+  const item = typeof source?.taskId === 'string' ? findWork(deviceId, source.taskId) : undefined
   const origin = item?.task.runtimeHandle?.origin as Record<string, unknown> | undefined
   if (
     !item ||
@@ -73,12 +66,13 @@ export function StandInActivityResult({
     origin.roleDelegation ||
     (origin.userId != null && origin.userId !== userId)
   )
-    return original
-  // Older receipts have a task id but no run stamp. Never bind one to a later execution.
-  const { ended, pending } = handoffState(item)
-  const expected =
-    source.handoffAt ?? (pending && Date.parse(activity.createdAt) >= ended ? ended : null)
-  if (typeof expected !== 'number') return original
+    return (
+      <>
+        {original}
+        <PreviousUpdates group={group} />
+      </>
+    )
+  const expected = receiptRun(item, source?.handoffAt, activity.createdAt)
   return (
     <StandInHandoff
       key={item.key + expected}
@@ -86,8 +80,7 @@ export function StandInActivityResult({
       expected={expected}
       content={message.content}
       truncated={message.contentTruncated}
-      original={original}
-      createdAt={message.createdAt}
+      receipt={{ original, createdAt: message.createdAt, group }}
       onOpenTask={onOpenTask}
       readOnly={readOnly}
     />
@@ -101,8 +94,7 @@ export function StandInHandoff({
   expected,
   content,
   truncated,
-  original,
-  createdAt,
+  receipt,
   onOpenTask,
   readOnly,
 }: Props) {
@@ -113,6 +105,8 @@ export function StandInHandoff({
     later,
     delivery,
     update,
+    beginEdit,
+    cancelEdit,
     submit: beginSubmission,
   } = useHandoffEdit(item.key, expected)
   const [openError, setOpenError] = useState(false)
@@ -170,100 +164,64 @@ export function StandInHandoff({
     }
     update({ draft, delivery: 'failed' })
   }
-  const previewContent = original ? content : null
-  const preview = useMemo(() => previewContent && handoffPreview(previewContent), [previewContent])
   const waiting = status === 'waiting'
-  const taskLabel = t(waiting ? 'standIn.handoff.pending' : 'standIn.handoff.open')
-  const statusId = useId()
   const statusLabel =
-    pending && busy
-      ? t(`standIn.handoff.${delivery}`)
-      : !current
-        ? t('standIn.handoff.updated')
-        : t(`standIn.report.${status}`)
-  const metadata = (
-    <span className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs text-text-secondary">
-      <span
-        aria-hidden="true"
-        className={pending || waiting ? 'font-medium text-text-primary' : undefined}
-      >
-        {statusLabel}
-      </span>
-      {createdAt && (
-        <time dateTime={createdAt} className="tabular-nums">
-          {formatIssueTimestamp(createdAt)}
-        </time>
-      )}
-      <span className="min-w-0 flex-auto basis-24 truncate" title={item.task.title}>
-        {item.task.title}
-      </span>
-    </span>
-  )
-  return (
-    <div className="space-y-2 text-sm" data-testid="stand-in-handoff" data-status={status}>
-      <CollapsibleRoot>
-        <div className="flex items-center gap-2">
-          <span id={statusId} className="sr-only" role="status">
-            {statusLabel}
-          </span>
-          {original ? (
-            <CollapsibleTrigger
-              aria-describedby={statusId}
-              className="min-w-0 flex-1 cursor-pointer py-1 hover:bg-muted"
-              data-testid="stand-in-handoff-details"
-            >
-              {({ open }) => (
-                <span className="block min-w-0 flex-1 space-y-1">
-                  {!open && (
-                    <span className="line-clamp-3 text-chat text-text-primary [overflow-wrap:anywhere]">
-                      {preview || t('standIn.handoff.details')}
-                    </span>
-                  )}
-                  {metadata}
-                </span>
-              )}
-            </CollapsibleTrigger>
-          ) : (
-            <div className="min-w-0 flex-1">{metadata}</div>
-          )}
-          {onOpenTask && (
-            <Button
-              type="button"
-              variant={waiting ? 'primary' : 'ghost'}
-              className={hit + ' shrink-0'}
-              size="sm"
-              title={taskLabel}
-              data-testid={original ? 'stand-in-handoff-open' : 'stand-in-report-open'}
-              onClick={() => void open(() => onOpenTask(item.address))}
-            >
-              <span className={waiting ? undefined : 'sr-only md:not-sr-only'}>{taskLabel}</span>
-              <ArrowUpRight aria-hidden />
-            </Button>
-          )}
-        </div>
-        {original && <CollapsiblePanel className="pt-2">{original}</CollapsiblePanel>}
-      </CollapsibleRoot>
-      {pending && later ? (
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-text-secondary">{t('standIn.handoff.kept')}</span>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className={hit}
-            data-testid="stand-in-handoff-resume"
-            onClick={() => update({})}
-          >
-            {t('standIn.handoff.resume')}
-          </Button>
-        </div>
-      ) : canSend && draft != null && delivery !== 'submitted' ? (
+    pending && later && receipt
+      ? t('standIn.handoff.deferred')
+      : pending && busy
+        ? t(`standIn.handoff.${delivery}`)
+        : !current
+          ? t('standIn.handoff.updated')
+          : t(`standIn.report.${status}`)
+  const taskLabel = t(waiting ? 'standIn.handoff.pending' : 'standIn.handoff.open')
+  const links: ActionMenuItem[] = []
+  const suggestions: ActionMenuItem[] = []
+  if (onOpenTask) {
+    const needsTask = receipt && !later && (waiting || (pending && !canSend))
+    const target = needsTask ? suggestions : links
+    target.push({
+      label: taskLabel,
+      testId: receipt ? 'stand-in-handoff-open' : 'stand-in-report-open',
+      onSelect: () => open(() => onOpenTask(item.address)),
+    })
+  }
+  if (issue)
+    links.push({
+      label: t('standIn.workspace.open_issue'),
+      testId: receipt ? 'stand-in-handoff-issue' : 'stand-in-report-issue',
+      onSelect: () => open(() => openWeworkScheme(issue)),
+    })
+  if (change && current)
+    links.push({
+      label: `${change.host} · ${change.kind} #${change.number}`,
+      testId: 'stand-in-handoff-change',
+      onSelect: () => open(() => openExternalUrl(change.changeRequestUrl)),
+    })
+
+  const editing = canSend && draft != null && delivery !== 'submitted'
+  if (canSend && !busy && !editing && !later) {
+    choices.forEach((choice, index) =>
+      suggestions.push({
+        label: receipt ? t('standIn.handoff.reviewChoice', { label: choice.label }) : choice.label,
+        testId: `stand-in-handoff-choice-${index}`,
+        onSelect: () => beginEdit(choice.draft),
+      })
+    )
+    suggestions.push({
+      label: t(choices.length ? 'standIn.handoff.custom' : 'standIn.handoff.continue'),
+      testId: 'stand-in-handoff-continue',
+      onSelect: () => beginEdit(choices.length ? '' : t('standIn.handoff.retryDraft')),
+    })
+  }
+  const actions = (
+    <>
+      {editing ? (
         <div className="space-y-2">
           <label className="block space-y-1">
             <span>{t(publicIssue ? 'standIn.handoff.issueReview' : 'standIn.handoff.review')}</span>
             <Textarea
               data-testid="stand-in-handoff-draft"
-              rows={4}
+              rows={3}
               value={draft}
               disabled={busy}
               onChange={e => update({ draft: e.target.value })}
@@ -288,7 +246,7 @@ export function StandInHandoff({
               size="sm"
               data-testid="stand-in-handoff-cancel"
               disabled={busy}
-              onClick={() => update({})}
+              onClick={cancelEdit}
             >
               {t('standIn.handoff.cancel')}
             </Button>
@@ -296,79 +254,99 @@ export function StandInHandoff({
           {delivery === 'failed' && <span role="alert">{t('standIn.handoff.failed')}</span>}
         </div>
       ) : (
-        <div className="flex flex-wrap items-center gap-2 empty:hidden">
-          {canSend && !busy && (
-            <>
-              {choices.map((choice, index) => (
+        <div className="mt-2 flex flex-wrap items-center gap-2 empty:hidden">
+          {(receipt ? suggestions.slice(0, 1) : suggestions).map(
+            ({ testId, label, onSelect }, index) => (
+              <Button
+                key={testId}
+                type="button"
+                className={hit + ' h-auto max-w-full whitespace-normal break-words py-1 text-left'}
+                variant={index ? 'outline' : 'primary'}
+                size="sm"
+                data-testid={testId}
+                onClick={onSelect}
+              >
+                {label}
+              </Button>
+            )
+          )}
+          {pending &&
+            !busy &&
+            (later ? (
+              <>
+                {!receipt && (
+                  <span className="text-text-secondary">{t('standIn.handoff.kept')}</span>
+                )}
                 <Button
                   type="button"
-                  variant={index ? 'outline' : 'primary'}
                   size="sm"
-                  key={choice.label}
-                  className={
-                    hit + ' h-auto max-w-full whitespace-normal break-words py-1 text-left'
+                  className={hit}
+                  variant="ghost"
+                  data-testid="stand-in-handoff-resume"
+                  onClick={() =>
+                    choices.length || !canSend
+                      ? update({})
+                      : beginEdit(t('standIn.handoff.retryDraft'))
                   }
-                  data-testid={`stand-in-handoff-choice-${index}`}
-                  onClick={() => update({ draft: choice.draft })}
                 >
-                  {choice.label}
+                  {t('standIn.handoff.resume')}
                 </Button>
-              ))}
+              </>
+            ) : (
               <Button
                 type="button"
-                variant={choices.length ? 'outline' : 'primary'}
-                className={hit}
                 size="sm"
-                data-testid="stand-in-handoff-continue"
-                onClick={() =>
-                  update({ draft: choices.length ? '' : t('standIn.handoff.retryDraft') })
-                }
+                className={hit}
+                variant="ghost"
+                data-testid="stand-in-handoff-later"
+                onClick={() => update({ later: true })}
               >
-                {t(choices.length ? 'standIn.handoff.custom' : 'standIn.handoff.continue')}
+                {t('standIn.handoff.later')}
               </Button>
-            </>
-          )}
-          {change && current && (
-            <Button
-              type="button"
-              variant="outline"
-              className={hit}
-              size="sm"
-              data-testid="stand-in-handoff-change"
-              onClick={() => void open(() => openExternalUrl(change.changeRequestUrl))}
-            >
-              {change.host} · {change.kind} #{change.number}
-              <ArrowUpRight aria-hidden />
-            </Button>
-          )}
-          {issue && (
-            <Button
-              type="button"
-              variant="outline"
-              className={hit}
-              size="sm"
-              data-testid={original ? 'stand-in-handoff-issue' : 'stand-in-report-issue'}
-              onClick={() => void open(() => openWeworkScheme(issue))}
-            >
-              {t('standIn.workspace.open_issue')}
-              <ArrowUpRight aria-hidden />
-            </Button>
-          )}
-          {pending && !busy && (
-            <Button
-              type="button"
-              size="sm"
-              className={hit}
-              variant="ghost"
-              data-testid="stand-in-handoff-later"
-              onClick={() => update({ later: true })}
-            >
-              {t('standIn.handoff.later')}
-            </Button>
-          )}
+            ))}
         </div>
       )}
       {openError && <p role="alert">{t('standIn.report.notReady')}</p>}
+    </>
+  )
+  return (
+    <div className="text-sm" data-testid="stand-in-handoff" data-status={status}>
+      {receipt ? (
+        <TaskUpdateCard
+          {...receipt}
+          title={item.task.title}
+          summary={handoffPreview(content) || t('standIn.handoff.details')}
+          status={statusLabel}
+          attention={pending || waiting}
+          menu={[...suggestions.slice(1), ...links]}
+        >
+          {actions}
+        </TaskUpdateCard>
+      ) : (
+        <>
+          <div className="flex flex-wrap items-center gap-2">
+            <span role="status">{statusLabel}</span>
+            <span className="min-w-0 flex-1 truncate text-text-secondary" title={item.task.title}>
+              {item.task.title}
+            </span>
+            {links.map(({ testId, label, onSelect }) => (
+              <Button
+                type="button"
+                key={testId}
+                variant="ghost"
+                size="sm"
+                className={hit}
+                data-testid={testId}
+                onClick={onSelect}
+              >
+                {label}
+                <ArrowUpRight aria-hidden />
+              </Button>
+            ))}
+          </div>
+          {actions}
+        </>
+      )}
     </div>
   )
 }

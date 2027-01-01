@@ -21,7 +21,7 @@ const API = process.env.E2E_API_URL || 'http://localhost:8000'
 const PROFILES = '/api/admin/connector-profiles'
 const RELEASES = '/api/admin/connector-releases'
 const MARKETPLACE = '/api/admin/connector-marketplace'
-const RUNTIME_DIR = resolve(__dirname, '../../../../piece-runtime')
+const RUNTIME_DIR = resolve(__dirname, '../../../../packages/activepieces/runtime')
 const MATH = 'ap-e2e-math'
 const GITHUB = 'ap-e2e-github'
 const CREDENTIALS = `/api/connector-apps/${GITHUB}/credentials`
@@ -53,7 +53,7 @@ test.beforeAll(async () => {
   })
   // Run the standalone Node unit and protocol suite once. Its pretest builds the catalog.
   execFileSync('npm', ['test'], { cwd, stdio: 'inherit', timeout: 50_000 })
-  const example = resolve(cwd, '../examples/activepieces/browser-approvals')
+  const example = resolve(cwd, '../examples/browser-approvals')
   execFileSync('npm', ['ci', '--include=dev', '--ignore-scripts', '--no-audit', '--no-fund'], {
     cwd: example,
     stdio: 'inherit',
@@ -61,7 +61,7 @@ test.beforeAll(async () => {
   })
   execFileSync(
     process.execPath,
-    ['--test', '../piece-browser/test/*.test.mjs', resolve(example, 'test/*.test.mjs')],
+    ['--test', '../browser/test/*.test.mjs', resolve(example, 'test/*.test.mjs')],
     { cwd, stdio: 'inherit', timeout: 20_000 }
   )
   temporaryLibrary = mkdtempSync(resolve(tmpdir(), 'wegent-piece-library-'))

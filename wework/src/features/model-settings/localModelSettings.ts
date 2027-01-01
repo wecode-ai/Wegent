@@ -106,9 +106,22 @@ export type LocalModelCatalogSnapshot = Pick<LocalModelConfig, 'id' | 'updatedAt
 
 export const LOCAL_MODEL_SETTINGS_STORAGE_KEY = 'wework.localModelSettings.v1'
 export const LOCAL_MODEL_SETTINGS_CHANGED_EVENT = 'wework:local-model-settings-changed'
+export type LocalModelSettingsChange = CustomEvent<{
+  configs?: LocalModelSettingsEventConfig[]
+  providerDeviceId?: string
+  providerKind?: string
+  catalogOnly?: boolean
+}>
+
+export function notifyLocalCatalogChanged() {
+  window.dispatchEvent(
+    new CustomEvent(LOCAL_MODEL_SETTINGS_CHANGED_EVENT, { detail: { catalogOnly: true } })
+  )
+}
 export const conversationProviderEvents = new EventTarget()
 export type ConversationProviderChange = CustomEvent<{
   deviceId: string
+  providerKind?: string
   sourceId?: string
   billingOnly?: boolean
   useAppKey?: boolean
@@ -145,9 +158,11 @@ export function matchesProviderDevice(deviceId: string | null | undefined, local
   return Boolean(local && deviceId && (deviceId === local || isLocalWorkbenchDeviceAlias(deviceId)))
 }
 
-export function notifyProviderModelsChanged(deviceId: string | undefined) {
+export function notifyProviderModelsChanged(deviceId: string | undefined, providerKind?: string) {
   window.dispatchEvent(
-    new CustomEvent(LOCAL_MODEL_SETTINGS_CHANGED_EVENT, { detail: { providerDeviceId: deviceId } })
+    new CustomEvent(LOCAL_MODEL_SETTINGS_CHANGED_EVENT, {
+      detail: { providerDeviceId: deviceId, providerKind },
+    })
   )
 }
 // Other windows must re-read their own executor, never accept a billing
@@ -156,6 +171,19 @@ export const providerInvalidations =
   typeof window !== 'undefined' && window.BroadcastChannel
     ? new window.BroadcastChannel('wework:conversation-provider-invalidation')
     : null
+
+export function publishProviderChange(detail: ConversationProviderChange['detail']) {
+  conversationProviderEvents.dispatchEvent(new CustomEvent('change', { detail }))
+  const { deviceId, providerKind } = detail
+  const modelsChanged = !detail.billingOnly && detail.useAppKey === undefined
+  providerInvalidations?.postMessage({ deviceId, providerKind, modelsChanged })
+  if (modelsChanged) notifyProviderModelsChanged(deviceId, providerKind)
+}
+
+export function providerArguments(value: string): string[] {
+  return value.split(/\r?\n/).filter(argument => argument.length > 0)
+}
+
 if (providerInvalidations) {
   providerInvalidations.onmessage = ({ data }) => {
     if (typeof data?.deviceId !== 'string' || !data.deviceId) return
@@ -164,7 +192,7 @@ if (providerInvalidations) {
         detail: { deviceId: data.deviceId, billingOnly: data.modelsChanged === false },
       })
     )
-    if (data.modelsChanged === true) notifyProviderModelsChanged(data.deviceId)
+    if (data.modelsChanged === true) notifyProviderModelsChanged(data.deviceId, data.providerKind)
   }
 }
 export const LOCAL_MODEL_NAME_PREFIX = 'local-model:'

@@ -9,30 +9,13 @@ import { ArtifactSourceDialog } from '@/features/knowledge/artifact/components/A
 import { useDocuments } from '@/features/knowledge/document/hooks/useDocuments'
 import type { KnowledgeDocument } from '@/types/knowledge'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string, params?: { count?: number }) =>
-      params?.count === undefined ? key : `${key}:${params.count}`,
-  }),
-}))
+jest.mock('@/hooks/useTranslation', () => jest.requireActual('@/test/translations').countKeys)
 
 jest.mock('@/features/knowledge/document/hooks/useDocuments', () => ({
   useDocuments: jest.fn(),
 }))
 
-jest.mock('@/components/ui/dialog', () => ({
-  Dialog: ({ open, children }: { open: boolean; children: React.ReactNode }) =>
-    open ? <div>{children}</div> : null,
-  DialogContent: ({ children, ...props }: React.HTMLAttributes<HTMLDivElement>) => (
-    <div role="dialog" {...props}>
-      {children}
-    </div>
-  ),
-  DialogHeader: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-  DialogTitle: ({ children }: { children: React.ReactNode }) => <h2>{children}</h2>,
-  DialogDescription: ({ children }: { children: React.ReactNode }) => <p>{children}</p>,
-  DialogFooter: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-}))
+jest.mock('@/components/ui/dialog', () => jest.requireActual('@/test/dialog'))
 
 const createDocument = (
   id: number,

@@ -20,6 +20,10 @@ pub struct Fixture {
 
 impl Fixture {
     pub async fn new() -> Self {
+        Self::with_query_timeout(Duration::from_secs(10)).await
+    }
+
+    pub async fn with_query_timeout(query_timeout: Duration) -> Self {
         // Sort-buffer regressions depend on session settings on a single connection.
         let address = std::env::var("WEGENT_TEST_MYSQL_ADDRESS")
             .expect("set WEGENT_TEST_MYSQL_ADDRESS to the disposable MySQL 8 fixture");
@@ -41,7 +45,7 @@ impl Fixture {
             &format!("mysql://root@{address}/{database}?ssl-mode=disabled"),
             MysqlServiceOptions::default()
                 .with_max_connections(1)
-                .with_query_timeout(Duration::from_secs(10)),
+                .with_query_timeout(query_timeout),
         )
         .unwrap();
         mysql

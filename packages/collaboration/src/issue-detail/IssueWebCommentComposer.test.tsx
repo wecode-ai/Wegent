@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { queryByTestId } from '../test/setupTestRoot'
 import { act } from 'react'
 import { setupEditorTestRoot } from '../test/setupEditorTestRoot'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -15,9 +16,7 @@ describe('Web adapter for the desktop main composer', () => {
     URL.revokeObjectURL = vi.fn()
   })
   const editor = () =>
-    view.container.querySelector<HTMLElement & { value: string }>(
-      '[data-testid="collaboration-issue-comment"]'
-    )!
+    view.queryByTestId<HTMLElement & { value: string }>('collaboration-issue-comment')!
   async function render(
     upload: SharedWorkspaceAttachmentsApi['upload'],
     send = vi.fn().mockResolvedValue(undefined),
@@ -90,8 +89,8 @@ describe('Web adapter for the desktop main composer', () => {
       ],
       assign,
     })
-    const selector = view.container.querySelector<HTMLButtonElement>(
-      '[data-testid="collaboration-issue-comment-form-assignee"]'
+    const selector = view.queryByTestId<HTMLButtonElement>(
+      'collaboration-issue-comment-form-assignee'
     )!
     await act(async () => selector.click())
     const option = document.querySelector<HTMLButtonElement>(
@@ -102,9 +101,7 @@ describe('Web adapter for the desktop main composer', () => {
     expect(selector.textContent).toContain(name)
     expect(assign).not.toHaveBeenCalled()
     await act(async () =>
-      document
-        .querySelector<HTMLButtonElement>('[data-testid="collaboration-issue-comment-submit"]')!
-        .click()
+      queryByTestId<HTMLButtonElement>('collaboration-issue-comment-submit')!.click()
     )
     expect(assign).toHaveBeenCalledWith(target)
   })
@@ -124,9 +121,7 @@ describe('Web adapter for the desktop main composer', () => {
     })
     write('[$@bob](wework-member://8) Please review')
     await act(async () =>
-      view.container
-        .querySelector<HTMLButtonElement>('[data-testid="collaboration-issue-comment-submit"]')!
-        .click()
+      view.queryByTestId<HTMLButtonElement>('collaboration-issue-comment-submit')!.click()
     )
     expect(send).toHaveBeenCalledOnce()
     view.renderSync(null)
@@ -155,11 +150,7 @@ describe('Web adapter for the desktop main composer', () => {
       view.container.querySelectorAll('.task-detail-new-comment-actions button'),
     ).toHaveLength(3)
     act(() =>
-      view.container
-        .querySelector<HTMLButtonElement>(
-          '[data-testid="collaboration-comment-settings-toggle"]',
-        )!
-        .click(),
+      view.queryByTestId<HTMLButtonElement>('collaboration-comment-settings-toggle')!.click()
     )
     expect(
       view.container.querySelector('.task-detail-comment-settings')?.textContent,
@@ -173,9 +164,7 @@ describe('Web adapter for the desktop main composer', () => {
     ).not.toBeNull()
     await write('Review this')
     const input = editor()
-    const submit = view.container.querySelector<HTMLButtonElement>(
-      '[data-testid="collaboration-issue-comment-submit"]',
-    )!
+    const submit = view.queryByTestId<HTMLButtonElement>('collaboration-issue-comment-submit')!
     await act(async () => submit.click())
     expect(input.value).toBe('Review this')
     expect(
@@ -217,9 +206,7 @@ describe('Web adapter for the desktop main composer', () => {
     expect(editor().value).toBe('Half written')
     expect(view.container.querySelector('[data-testid=attachment-badge]')).not.toBeNull()
     await act(async () =>
-      view.container
-        .querySelector<HTMLButtonElement>('[data-testid="collaboration-issue-comment-submit"]')!
-        .click()
+      view.queryByTestId<HTMLButtonElement>('collaboration-issue-comment-submit')!.click()
     )
     expect(send).toHaveBeenCalledExactlyOnceWith(
       'Half written\n\n[brief.pdf](wegent://attachments/kept)'
@@ -249,11 +236,9 @@ describe('Web adapter for the desktop main composer', () => {
       document.querySelector('[data-testid=attachment-image-lightbox]'),
     ).not.toBeNull()
     await vi.waitFor(() =>
-      expect(
-        document
-          .querySelector('[data-testid="attachment-image-lightbox"]')
-          ?.contains(document.activeElement),
-      ).toBe(true),
+      expect(queryByTestId('attachment-image-lightbox')?.contains(document.activeElement)).toBe(
+        true
+      )
     )
     act(() =>
       document
@@ -267,15 +252,13 @@ describe('Web adapter for the desktop main composer', () => {
         ?.textContent,
     ).toBe('125%')
     act(() =>
-      document
-        .querySelector('[data-testid="attachment-image-lightbox"]')!
-        .dispatchEvent(
-          new KeyboardEvent('keydown', {
-            key: 'Escape',
-            bubbles: true,
-            cancelable: true,
-          }),
-        ),
+      queryByTestId('attachment-image-lightbox')!.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        })
+      )
     )
     expect(
       document.querySelector('[data-testid=attachment-image-lightbox]'),

@@ -182,18 +182,15 @@ export async function openWorkspaceAgentConfiguration(control, contentSelector, 
   const scoped = selector => `${contentSelector} ${selector}`
   const sidebar = selector => inCollaborationSidebar(selector, contentSelector)
   await expandCollaborationSpaces(control, contentSelector)
-  const workspaceTree = sidebar(`[data-testid="collaboration-workspace-tree-${workspaceId}"]`)
-  await revealCollaborationSidebarElement(
-    control,
-    `${workspaceTree} .collaboration-workspace-identity`
+  const home = sidebar(
+    `[data-testid="collaboration-workspace-tree-${workspaceId}"] button.collaboration-workspace-identity`
   )
-  await control.command('hover', `${workspaceTree} .collaboration-workspace-identity`)
-  // Only the active Workspace exposes the untagged trigger, so match both forms.
+  await revealCollaborationSidebarElement(control, home)
+  await control.command('clickWhenEnabled', home)
   await control.command(
     'clickWhenEnabled',
-    `${workspaceTree} [data-testid^="collaboration-workspace-actions"]`
+    scoped('[data-testid="collaboration-workspace-home-settings"]')
   )
-  await control.command('clickWhenEnabled', '[data-testid="collaboration-workspace-nav-settings"]')
   await control.command(
     'clickWhenEnabled',
     scoped('[data-testid="collaboration-workspace-nav-participants"]')

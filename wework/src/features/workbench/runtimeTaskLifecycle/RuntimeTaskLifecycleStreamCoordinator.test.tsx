@@ -1,3 +1,5 @@
+import type { RuntimeTranscriptResponse, RuntimeTaskAddress } from '@/types/api'
+import type { ChatResultPayload } from '@wegent/chat-core/runtime-stream-types'
 import { act, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import {
@@ -8,15 +10,97 @@ import {
 import { pendingTerminalTranscriptTurn } from '../runtimeConversationCacheStore'
 import { RuntimeTaskLifecycleStore } from './RuntimeTaskLifecycleStore'
 import {
-  captureLifecycleStream,
-  renderRuntimeTaskLifecycle,
-} from './RuntimeTaskLifecycleStreamCoordinator.fixtures'
-
-import {
+  observeLifecycle,
+  runningLifecycle,
   runtimeTaskAddress,
   runtimeWork,
   runtimeTranscript,
 } from './RuntimeTaskLifecycleStreamCoordinator.fixtures'
+
+function startProvisionalTurn(store: RuntimeTaskLifecycleStore, address: RuntimeTaskAddress) {
+  store.turnStarted(address, 'provisional-turn')
+  applyRuntimeConversationAction(address, {
+    type: 'user_added',
+    message: {
+      id: 'optimistic-user',
+      role: 'user',
+      content: 'continue',
+      status: 'done',
+      createdAt: '2026-08-21T14:39:00.000Z',
+    },
+  })
+  applyRuntimeConversationAction(address, {
+    type: 'assistant_started',
+    subtaskId: 'provisional-turn',
+  })
+}
+
+function renamedTurnTranscript(
+  address: ReturnType<typeof runtimeTaskAddress>,
+  content: string,
+  messages: RuntimeTranscriptResponse['messages'] = []
+): RuntimeTranscriptResponse {
+  return {
+    taskId: address.taskId,
+    workspacePath: address.workspacePath,
+    runtime: address.runtime,
+    running: false,
+    supersededTurnIds: ['provisional-turn'],
+    fullContent: true,
+    messages,
+    turns: [
+      {
+        id: 'provider-renamed-turn',
+        status: 'completed',
+        completedAt: 1_786_692_066_192,
+        items: [
+          {
+            id: 'native-user',
+            type: 'user_message',
+            message: {
+              id: 'native-user',
+              clientUserMessageId: 'optimistic-user',
+              role: 'user',
+              content: 'continue',
+              status: 'done',
+            },
+          },
+          {
+            id: 'assistant-item-1',
+            type: 'assistant_text',
+            content,
+            createdAt: 1_786_692_066_192,
+          },
+        ],
+      },
+    ],
+  }
+}
+
+function pendingTranscriptRead() {
+  let resolve!: (value: RuntimeTranscriptResponse) => void
+  const getRuntimeTranscript = vi.fn(
+    () =>
+      new Promise<RuntimeTranscriptResponse>(done => {
+        resolve = done
+      })
+  )
+  return {
+    getRuntimeTranscript,
+    resolveTranscript: (value: RuntimeTranscriptResponse) => resolve(value),
+  }
+}
+
+function completeTurn(
+  stream: ReturnType<typeof observeLifecycle>['stream'],
+  { taskId, deviceId }: RuntimeTaskAddress,
+  subtaskId: string,
+  result: ChatResultPayload = {}
+) {
+  return act(async () => {
+    stream.handlers.onChatDone?.({ taskId, deviceId, subtaskId, result })
+  })
+}
 
 describe('RuntimeTaskLifecycleStreamCoordinator', () => {
   afterEach(() => {
@@ -26,81 +110,24 @@ describe('RuntimeTaskLifecycleStreamCoordinator', () => {
   })
 
   test('reconciles a provider-renamed terminal turn from the authoritative transcript', async () => {
-    const store = new RuntimeTaskLifecycleStore('test')
-    const address = runtimeTaskAddress()
-    store.syncRuntimeWork(runtimeWork(true))
-    store.turnStarted(address, 'provisional-turn')
-    applyRuntimeConversationAction(address, {
-      type: 'user_added',
-      message: {
-        id: 'optimistic-user',
-        role: 'user',
-        content: 'continue',
-        status: 'done',
-        createdAt: '2026-08-21T14:39:00.000Z',
-      },
-    })
-    applyRuntimeConversationAction(address, {
-      type: 'assistant_started',
-      subtaskId: 'provisional-turn',
-    })
+    const { store, address } = runningLifecycle()
+    startProvisionalTurn(store, address)
     const listRuntimeWork = vi.fn()
-    const getRuntimeTranscript = vi.fn().mockResolvedValue({
-      taskId: address.taskId,
-      workspacePath: address.workspacePath,
-      runtime: address.runtime,
-      running: false,
-      supersededTurnIds: ['provisional-turn'],
-      fullContent: true,
-      messages: [
+    const getRuntimeTranscript = vi.fn().mockResolvedValue(
+      renamedTurnTranscript(address, 'fast completed answer', [
         {
           id: 'assistant-1',
           role: 'assistant',
           content: 'fast completed answer',
           status: 'done',
         },
-      ],
-      turns: [
-        {
-          id: 'provider-renamed-turn',
-          status: 'completed',
-          completedAt: 1_786_692_066_192,
-          items: [
-            {
-              id: 'native-user',
-              type: 'user_message',
-              message: {
-                id: 'native-user',
-                clientUserMessageId: 'optimistic-user',
-                role: 'user',
-                content: 'continue',
-                status: 'done',
-              },
-            },
-            {
-              id: 'assistant-item-1',
-              type: 'assistant_text',
-              content: 'fast completed answer',
-              createdAt: 1_786_692_066_192,
-            },
-          ],
-        },
-      ],
-    })
-    const { stream, services } = captureLifecycleStream({
+      ])
+    )
+    const { stream } = observeLifecycle(store, {
       listRuntimeWork,
       getRuntimeTranscript,
     })
-
-    renderRuntimeTaskLifecycle({ services, store })
-    await act(async () => {
-      stream.handlers.onChatDone?.({
-        taskId: address.taskId,
-        deviceId: address.deviceId,
-        subtaskId: 'provider-renamed-turn',
-        result: {},
-      } as never)
-    })
+    await completeTurn(stream, address, 'provider-renamed-turn')
 
     expect(listRuntimeWork).not.toHaveBeenCalled()
     await waitFor(() =>
@@ -122,47 +149,16 @@ describe('RuntimeTaskLifecycleStreamCoordinator', () => {
   })
 
   test.each([false, true])('replaces the optimistic turn (stand-in: %s)', async standIn => {
-    const store = new RuntimeTaskLifecycleStore('test')
-    const address = runtimeTaskAddress()
     const work = runtimeWork(true)
     if (standIn) work.chats[0].tasks[0].runtimeHandle = { origin: { type: 'stand_in_identity' } }
-    store.syncRuntimeWork(work)
-    store.turnStarted(address, 'provisional-turn')
-    applyRuntimeConversationAction(address, {
-      type: 'user_added',
-      message: {
-        id: 'optimistic-user',
-        role: 'user',
-        content: 'continue',
-        status: 'done',
-        createdAt: '2026-08-21T14:39:00.000Z',
-      },
-    })
-    applyRuntimeConversationAction(address, {
-      type: 'assistant_started',
-      subtaskId: 'provisional-turn',
-    })
-    let resolveTranscript: ((value: RuntimeTranscriptResponse) => void) | undefined
-    const getRuntimeTranscript = vi.fn(
-      () =>
-        new Promise<RuntimeTranscriptResponse>(resolve => {
-          resolveTranscript = resolve
-        })
-    )
-    const { stream, services } = captureLifecycleStream({
+    const { store, address } = runningLifecycle('test', work)
+    startProvisionalTurn(store, address)
+    const { getRuntimeTranscript, resolveTranscript } = pendingTranscriptRead()
+    const { stream } = observeLifecycle(store, {
       listRuntimeWork: vi.fn(),
       getRuntimeTranscript,
     })
-
-    renderRuntimeTaskLifecycle({ services, store })
-    await act(async () => {
-      stream.handlers.onChatDone?.({
-        taskId: address.taskId,
-        deviceId: address.deviceId,
-        subtaskId: 'provider-renamed-turn',
-        result: {},
-      } as never)
-    })
+    await completeTurn(stream, address, 'provider-renamed-turn')
     await waitFor(() => expect(getRuntimeTranscript).toHaveBeenCalledTimes(1))
     expect(pendingTerminalTranscriptTurn(address, store.notificationScope)).toBe(
       standIn ? 'provider-renamed-turn' : null
@@ -170,41 +166,7 @@ describe('RuntimeTaskLifecycleStreamCoordinator', () => {
 
     act(() => store.syncRuntimeWork(runtimeWork(false)))
     await act(async () => {
-      resolveTranscript?.({
-        taskId: address.taskId,
-        workspacePath: address.workspacePath,
-        runtime: address.runtime,
-        running: false,
-        supersededTurnIds: ['provisional-turn'],
-        fullContent: true,
-        messages: [],
-        turns: [
-          {
-            id: 'provider-renamed-turn',
-            status: 'completed',
-            completedAt: 1_786_692_066_192,
-            items: [
-              {
-                id: 'native-user',
-                type: 'user_message',
-                message: {
-                  id: 'native-user',
-                  clientUserMessageId: 'optimistic-user',
-                  role: 'user',
-                  content: 'continue',
-                  status: 'done',
-                },
-              },
-              {
-                id: 'assistant-item-1',
-                type: 'assistant_text',
-                content: 'authoritative completed answer',
-                createdAt: 1_786_692_066_192,
-              },
-            ],
-          },
-        ],
-      })
+      resolveTranscript(renamedTurnTranscript(address, 'authoritative completed answer'))
     })
 
     expect(store.getTask(address)?.execution.phase).toBe('idle')
@@ -219,9 +181,7 @@ describe('RuntimeTaskLifecycleStreamCoordinator', () => {
   test.each([true, false])(
     'does not settle a newer turn from an old terminal event (current turn in history: %s)',
     async currentTurnInHistory => {
-      const store = new RuntimeTaskLifecycleStore('test')
-      const address = runtimeTaskAddress()
-      store.syncRuntimeWork(runtimeWork(true))
+      const { store, address } = runningLifecycle()
       store.turnStarted(address, 'turn-1')
       store.turnSettled(address, 'turn-1', 'succeeded')
       const getRuntimeTranscript = vi.fn().mockResolvedValue({
@@ -244,12 +204,10 @@ describe('RuntimeTaskLifecycleStreamCoordinator', () => {
             : []),
         ],
       })
-      const { stream, services } = captureLifecycleStream({
+      const { stream } = observeLifecycle(store, {
         listRuntimeWork: vi.fn(),
         getRuntimeTranscript,
       })
-
-      renderRuntimeTaskLifecycle({ services, store })
       await act(async () => {
         stream.handlers.onChatStart?.({
           taskId: address.taskId,
@@ -260,14 +218,7 @@ describe('RuntimeTaskLifecycleStreamCoordinator', () => {
       expect(store.getTask(address)?.turn.id).toBe('turn-2')
       expect(store.getTask(address)?.derived.shouldShowSidebarRunning).toBe(true)
 
-      await act(async () => {
-        stream.handlers.onChatDone?.({
-          taskId: address.taskId,
-          deviceId: address.deviceId,
-          subtaskId: 'turn-1',
-          result: { value: 'old answer' },
-        })
-      })
+      await completeTurn(stream, address, 'turn-1', { value: 'old answer' })
 
       await waitFor(() =>
         expect(getRuntimeTranscript).toHaveBeenCalledWith(
@@ -286,36 +237,19 @@ describe('RuntimeTaskLifecycleStreamCoordinator', () => {
   )
 
   test('reconciles terminal messages without settling a newer turn', async () => {
-    const store = new RuntimeTaskLifecycleStore('test')
-    const address = runtimeTaskAddress()
-    store.syncRuntimeWork(runtimeWork(true))
+    const { store, address } = runningLifecycle()
     store.turnStarted(address, 'turn-1')
-    let resolveTranscript: ((value: RuntimeTranscriptResponse) => void) | undefined
-    const getRuntimeTranscript = vi.fn(
-      () =>
-        new Promise<RuntimeTranscriptResponse>(resolve => {
-          resolveTranscript = resolve
-        })
-    )
-    const { stream, services } = captureLifecycleStream({
+    const { getRuntimeTranscript, resolveTranscript } = pendingTranscriptRead()
+    const { stream } = observeLifecycle(store, {
       listRuntimeWork: vi.fn(),
       getRuntimeTranscript,
     })
-
-    renderRuntimeTaskLifecycle({ services, store })
-    await act(async () => {
-      stream.handlers.onChatDone?.({
-        taskId: address.taskId,
-        deviceId: address.deviceId,
-        subtaskId: 'turn-1',
-        result: {},
-      })
-    })
+    await completeTurn(stream, address, 'turn-1')
     await waitFor(() => expect(getRuntimeTranscript).toHaveBeenCalledTimes(1))
 
     act(() => store.turnStarted(address, 'turn-2'))
     await act(async () => {
-      resolveTranscript?.(runtimeTranscript(false))
+      resolveTranscript(runtimeTranscript(false))
     })
 
     expect(store.getTask(address)?.turn.id).toBe('turn-2')
@@ -333,27 +267,11 @@ describe('RuntimeTaskLifecycleStreamCoordinator', () => {
     async phase => {
       vi.useFakeTimers({ toFake: ['Date'] })
       vi.setSystemTime(new Date('2026-08-21T00:00:01.000Z'))
-      const store = new RuntimeTaskLifecycleStore('test')
-      const address = runtimeTaskAddress()
-      store.syncRuntimeWork(runtimeWork(true))
+      const { store, address } = runningLifecycle()
       store.turnStarted(address, 'turn-1')
-      let resolveTranscript!: (value: RuntimeTranscriptResponse) => void
-      const getRuntimeTranscript = vi.fn(
-        () =>
-          new Promise<RuntimeTranscriptResponse>(resolve => {
-            resolveTranscript = resolve
-          })
-      )
-      const { stream, services } = captureLifecycleStream({ getRuntimeTranscript })
-      renderRuntimeTaskLifecycle({ services, store })
-      await act(async () => {
-        stream.handlers.onChatDone?.({
-          taskId: address.taskId,
-          deviceId: address.deviceId,
-          subtaskId: 'turn-1',
-          result: {},
-        } as never)
-      })
+      const { getRuntimeTranscript, resolveTranscript } = pendingTranscriptRead()
+      const { stream } = observeLifecycle(store, { getRuntimeTranscript })
+      await completeTurn(stream, address, 'turn-1')
       expect(getRuntimeTranscript).toHaveBeenCalledTimes(1)
       const subtaskId = `${address.taskId}-context-compact`
       act(() => {
@@ -385,31 +303,14 @@ describe('RuntimeTaskLifecycleStreamCoordinator', () => {
   )
 
   test('settles a terminal turn recovered by an older transcript request', async () => {
-    const store = new RuntimeTaskLifecycleStore('test')
-    const address = runtimeTaskAddress()
-    store.syncRuntimeWork(runtimeWork(true))
+    const { store, address } = runningLifecycle()
     store.turnStarted(address, 'turn-1')
-    let resolveTranscript: ((value: RuntimeTranscriptResponse) => void) | undefined
-    const getRuntimeTranscript = vi.fn(
-      () =>
-        new Promise<RuntimeTranscriptResponse>(resolve => {
-          resolveTranscript = resolve
-        })
-    )
-    const { stream, services } = captureLifecycleStream({
+    const { getRuntimeTranscript, resolveTranscript } = pendingTranscriptRead()
+    const { stream } = observeLifecycle(store, {
       listRuntimeWork: vi.fn(),
       getRuntimeTranscript,
     })
-
-    renderRuntimeTaskLifecycle({ services, store })
-    await act(async () => {
-      stream.handlers.onChatDone?.({
-        taskId: address.taskId,
-        deviceId: address.deviceId,
-        subtaskId: 'turn-1',
-        result: {},
-      })
-    })
+    await completeTurn(stream, address, 'turn-1')
     await waitFor(() => expect(getRuntimeTranscript).toHaveBeenCalledTimes(1))
 
     act(() => {
@@ -424,7 +325,7 @@ describe('RuntimeTaskLifecycleStreamCoordinator', () => {
     })
 
     await act(async () => {
-      resolveTranscript?.(runtimeTranscript(false))
+      resolveTranscript(runtimeTranscript(false))
     })
 
     expect(store.getTask(address)?.execution.phase).toBe('idle')
@@ -434,24 +335,15 @@ describe('RuntimeTaskLifecycleStreamCoordinator', () => {
   })
 
   test('reconciles executor state when completion already carries content', async () => {
-    const store = new RuntimeTaskLifecycleStore('test')
-    const address = runtimeTaskAddress()
-    store.syncRuntimeWork(runtimeWork(true, 'executor-device'))
+    const { store, address } = runningLifecycle('test', runtimeWork(true, 'executor-device'))
     store.turnStarted(address, 'turn-1')
     const getRuntimeTranscript = vi.fn().mockResolvedValue(runtimeTranscript(false))
-    const { stream, services } = captureLifecycleStream({
+    const { stream } = observeLifecycle(store, {
       listRuntimeWork: vi.fn(),
       getRuntimeTranscript,
     })
-
-    renderRuntimeTaskLifecycle({ services, store })
-    await act(async () => {
-      stream.handlers.onChatDone?.({
-        taskId: address.taskId,
-        deviceId: 'executor-device',
-        subtaskId: 'turn-1',
-        result: { value: 'streamed answer' },
-      } as never)
+    await completeTurn(stream, { ...address, deviceId: 'executor-device' }, 'turn-1', {
+      value: 'streamed answer',
     })
 
     await waitFor(() =>
@@ -504,20 +396,11 @@ describe('RuntimeTaskLifecycleStreamCoordinator', () => {
     store.turnStarted(appAddress, 'turn-1')
     const completedTranscript = runtimeTranscript(false)
     const getRuntimeTranscript = vi.fn().mockResolvedValue(completedTranscript)
-    const { stream, services } = captureLifecycleStream({
+    const { stream } = observeLifecycle(store, {
       listRuntimeWork: vi.fn(),
       getRuntimeTranscript,
     })
-
-    renderRuntimeTaskLifecycle({ services, store })
-    await act(async () => {
-      stream.handlers.onChatDone?.({
-        taskId: runtimeAddress.taskId,
-        deviceId: runtimeAddress.deviceId,
-        subtaskId: 'turn-1',
-        result: { value: 'canonical app reply' },
-      } as never)
-    })
+    await completeTurn(stream, runtimeAddress, 'turn-1', { value: 'canonical app reply' })
 
     await waitFor(() =>
       expect(getRuntimeTranscript).toHaveBeenCalledWith(
@@ -542,17 +425,13 @@ describe('RuntimeTaskLifecycleStreamCoordinator', () => {
   })
 
   test('settles a matching cancellation without projecting executor execution as idle', async () => {
-    const store = new RuntimeTaskLifecycleStore('test')
-    const address = runtimeTaskAddress()
-    store.syncRuntimeWork(runtimeWork(true))
+    const { store, address } = runningLifecycle()
     store.turnStarted(address, 'turn-1')
     const listRuntimeWork = vi.fn()
-    const { stream, services } = captureLifecycleStream({
+    const { stream } = observeLifecycle(store, {
       listRuntimeWork,
       getRuntimeTranscript: vi.fn(),
     })
-
-    renderRuntimeTaskLifecycle({ services, store })
     await act(async () => {
       stream.handlers.onChatError?.({
         taskId: address.taskId,
@@ -569,19 +448,16 @@ describe('RuntimeTaskLifecycleStreamCoordinator', () => {
   })
 
   test('reconciles a matching failed turn so its composer becomes idle', async () => {
-    const store = new RuntimeTaskLifecycleStore('failed-turn-reconciliation')
-    const address = runtimeTaskAddress()
-    store.syncRuntimeWork(runtimeWork(true))
+    const { store, address } = runningLifecycle('failed-turn-reconciliation')
     store.turnStarted(address, 'turn-1')
     const getRuntimeTranscript = vi.fn().mockResolvedValue({
       ...runtimeTranscript(false),
       turns: [{ id: 'turn-1', status: 'failed', completedAt: 1791779519416, items: [] }],
     })
-    const { stream, services } = captureLifecycleStream({
+    const { stream } = observeLifecycle(store, {
       listRuntimeWork: vi.fn(),
       getRuntimeTranscript,
     })
-    renderRuntimeTaskLifecycle({ services, store })
     await act(async () => {
       stream.handlers.onChatError?.({
         taskId: address.taskId,
@@ -596,24 +472,13 @@ describe('RuntimeTaskLifecycleStreamCoordinator', () => {
   })
 
   test('ignores a terminal event for another task', async () => {
-    const store = new RuntimeTaskLifecycleStore('test')
-    const address = runtimeTaskAddress()
-    store.syncRuntimeWork(runtimeWork(true))
+    const { store, address } = runningLifecycle()
     const listRuntimeWork = vi.fn()
-    const { stream, services } = captureLifecycleStream({
+    const { stream } = observeLifecycle(store, {
       listRuntimeWork,
       getRuntimeTranscript: vi.fn(),
     })
-
-    renderRuntimeTaskLifecycle({ services, store })
-    await act(async () => {
-      stream.handlers.onChatDone?.({
-        taskId: 'another-task',
-        deviceId: address.deviceId,
-        subtaskId: 'turn-1',
-        result: {},
-      } as never)
-    })
+    await completeTurn(stream, { ...address, taskId: 'another-task' }, 'turn-1')
 
     expect(listRuntimeWork).not.toHaveBeenCalled()
     expect(store.getTask(address)?.derived.isBusy).toBe(true)

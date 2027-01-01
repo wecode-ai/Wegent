@@ -135,9 +135,26 @@ async fn verify_connection_replacement(device_type: &str) {
         ["completed-offline", "third-barrier"]
     );
 
+    // A deliberate disconnect aborts the runner before its socket-close handler runs.
+    assert_eq!(
+        controller.backend_status().await.unwrap()["connected"],
+        true
+    );
+    let mut live = hub.subscribe_from_now();
+    controller.configure_backend(json!({})).await.unwrap();
+    let event = tokio::time::timeout(Duration::from_secs(1), live.receiver.recv())
+        .await
+        .expect("explicit disconnect must wake status subscribers")
+        .unwrap();
+    assert_eq!(event["event"], "executor.backend.status_changed");
+    let status = controller.backend_status().await.unwrap();
+    assert_eq!(status["configured"], false);
+    assert_eq!(status["connected"], false);
+    assert_eq!(status["explicitly_disconnected"], true);
+    assert!(hub.subscribe_after(live.resume_after).replay.is_empty());
+
     // Overflow the 4096-entry journal while disconnected. Wait for ingestion,
     // rather than overflowing the separate raw broadcast channel as well.
-    controller.configure_backend(json!({})).await.unwrap();
     let mut ingested = hub.subscribe_live();
     tokio::time::timeout(Duration::from_secs(10), async {
         for index in 0..4100 {

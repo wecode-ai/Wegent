@@ -28,7 +28,8 @@ function Host() {
   )
 }
 
-test('a pending hover cannot take Escape from a newly opened dialog', async () => {
+// Cover both sides of the first paint, when the SDK applies inert to the background.
+test.each([0, 449])('pending hover at %i ms leaves Escape to the dialog', async elapsed => {
   vi.useFakeTimers()
   try {
     render(<Host />)
@@ -39,6 +40,7 @@ test('a pending hover cannot take Escape from a newly opened dialog', async () =
       fireEvent.pointerMove(button, { pointerType: 'mouse' })
     }
     hover()
+    await act(async () => vi.advanceTimersByTimeAsync(elapsed))
     fireEvent.click(button)
     await act(async () => vi.advanceTimersByTimeAsync(600))
     const field = screen.getByTestId('field')

@@ -238,23 +238,24 @@ impl RuntimeWorkRpcHandler {
                     let resolve_launch = tokio::task::spawn_blocking({
                         let handler = handler.clone();
                         move || {
-                            handler.resolve_turn_launch(
-                                &instance_id,
-                                &revision,
+                            let resolved = handler.resolve_turn_launch(
+                                (&instance_id, &revision),
+                                explicit_model(&model).then_some(model.as_str()),
                                 PathBuf::from(workspace_path),
                                 protected,
                                 managed,
                                 personal_antigravity
                                     && !saved_policy_required
                                     && !restored_bot_grants,
-                            )
+                            )?;
+                            Ok::<_, AppIpcError>((resolved, model))
                         }
                     });
                     let (outcome, sign_in) = tokio::select! {
                         biased;
                         _ = &mut cancel => (cancelled(), None),
                         result = resolve_launch => match result {
-                            Ok(Ok(launch::Resolved { target, app_generation, sign_in, active_lease, billing })) => {
+                            Ok(Ok((launch::Resolved { target, app_generation, sign_in, active_lease, billing }, model))) => {
                                 let lease = active_lease.as_ref().unwrap_or(&owner_lease);
                                 let outcome = with_current_acp_binding(&owner_lease, active_lease.as_ref(), async {
                                     let mut launch = match target {
@@ -572,8 +573,12 @@ impl RuntimeWorkRpcHandler {
                 None => AcpSession::open(&launch, start).await?,
             };
             trace_stage("session_ready");
-            if protected_broker.is_none() && !model.is_empty() && model != "acp-default" {
-                session.select_model(model).await?;
+            if protected_broker.is_none() && explicit_model(model) {
+                if launch.model_list_method.is_some() {
+                    session.select_pinned_model(model).await?;
+                } else {
+                    session.select_model(model).await?;
+                }
             }
             let approval_mode = acp_approval_mode(personal_full_access, request);
             session.configure_approval_mode(approval_mode).await?;
@@ -693,8 +698,12 @@ impl RuntimeWorkRpcHandler {
             prompt_text(&request.prompt),
             session_system_prompt.as_deref().unwrap_or(""),
             session.system_prompt_appended(),
-            handoff_context,
-            skills.as_ref().map(|skills| skills.context.as_str()),
+            &[
+                handoff_context,
+                skills.as_ref().map(|skills| skills.context.as_str()),
+                (!managed && wegent_model_proxy::away_mode::enabled())
+                    .then_some(wegent_model_proxy::away_mode::INSTRUCTIONS),
+            ],
             boundary_receipt.is_some(),
         );
         let (control, actions) = mpsc::channel(16);
@@ -806,7 +815,8 @@ impl RuntimeWorkRpcHandler {
             antigravity::subagent_observer::brain_root_from_launch(&launch),
             actual_session,
         );
-        let (result, stopped_by_owner, cancel_timed_out) = {
+        let finish_deadline = || tokio::time::Instant::now() + Duration::from_secs(2);
+        let (result, stopped_by_owner, deadline) = {
             if scope_changed() {
                 return source_changed();
             }
@@ -930,19 +940,38 @@ impl RuntimeWorkRpcHandler {
                         return cancelled();
                     }
                     let _ = control.try_send(Control::Cancel);
-                    let stopped = tokio::time::timeout(Duration::from_secs(2), &mut prompt).await;
-                    match stopped {
-                        Ok(result) => (result, true, false),
-                        Err(_) => (Err(wegent_acp_harness::AcpError::Closed), true, true),
-                    }
+                    // Acknowledging cancellation and flushing the transcript share one budget.
+                    let deadline = finish_deadline();
+                    (tokio::time::timeout_at(deadline, &mut prompt).await, true, deadline)
                 }
-                result = &mut prompt => (result, false, false),
+                result = &mut prompt => (Ok(result), false, finish_deadline()),
             }
         };
-        if cancel_timed_out {
+        let Ok(result) = result else {
             let outcome = cancelled();
             subagent_observer.finish(&outcome, sink).await;
             return outcome;
+        };
+        if !can_park && result.is_ok() {
+            if let Err(error) = session
+                .close_for_resume(deadline, |update| {
+                    project_context_usage(update, builder, sink)
+                })
+                .await
+            {
+                // A close failure must not cause a completed prompt to be retried.
+                log_executor_event(
+                    "ACP session close failed",
+                    &[
+                        ("task_id", id.to_owned()),
+                        ("execution_id", execution_id.to_string()),
+                        (
+                            "error",
+                            crate::agents::redact_diagnostic_text(&error.to_string()),
+                        ),
+                    ],
+                );
+            }
         }
         let outcome = if stopped_by_owner {
             cancelled()
@@ -1072,6 +1101,10 @@ async fn bind_issue_mcp(
         },
     });
     Ok(Some(execution))
+}
+
+fn explicit_model(model: &str) -> bool {
+    !model.is_empty() && model != "acp-default"
 }
 
 fn cancelled() -> ExecutionOutcome {
@@ -1268,8 +1301,7 @@ fn compose_acp_prompt_text(
     user_text: String,
     system_prompt: &str,
     system_prompt_appended: bool,
-    handoff_context: Option<&str>,
-    skills_context: Option<&str>,
+    turn_context: &[Option<&str>],
     side_boundary: bool,
 ) -> String {
     let mut context_parts = Vec::new();
@@ -1279,12 +1311,13 @@ fn compose_acp_prompt_text(
     if !system_prompt_appended && !system_prompt.is_empty() {
         context_parts.push(system_prompt);
     }
-    if let Some(handoff) = handoff_context.filter(|context| !context.is_empty()) {
-        context_parts.push(handoff);
-    }
-    if let Some(skills) = skills_context.filter(|context| !context.is_empty()) {
-        context_parts.push(skills);
-    }
+    context_parts.extend(
+        turn_context
+            .iter()
+            .copied()
+            .flatten()
+            .filter(|s| !s.is_empty()),
+    );
     if context_parts.is_empty() {
         return user_text;
     }
@@ -1332,6 +1365,22 @@ struct AcpToolCallState {
     output: Option<String>,
 }
 
+fn project_context_usage(
+    update: &Value,
+    builder: &ResponsesEventBuilder,
+    sink: &ShellRuntimeEventSink,
+) {
+    // ACP reports the occupied part of the current context window.
+    if let (Some(used), Some(size)) = (update["used"].as_u64(), update["size"].as_u64()) {
+        if size > 0 {
+            drop(sink.send(builder.envelope(
+                "thread/tokenUsage/updated",
+                json!({"tokenUsage": {"totalTokens": used, "modelContextWindow": size}}),
+            )));
+        }
+    }
+}
+
 fn project_update(
     update: &Value,
     builder: &ResponsesEventBuilder,
@@ -1341,6 +1390,7 @@ fn project_update(
     tool_calls: &mut BTreeMap<String, AcpToolCallState>,
 ) {
     match update["sessionUpdate"].as_str() {
+        Some("usage_update") => project_context_usage(update, builder, sink),
         Some("agent_message_chunk") => {
             if let Some(text) = update["content"]["text"].as_str() {
                 output.push_str(text);

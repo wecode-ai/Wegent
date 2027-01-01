@@ -12,9 +12,7 @@ const mockWorkspaceSidePanel = jest.fn()
 
 jest.mock('@/hooks/useTranslation')
 
-jest.mock('@/features/theme/ThemeProvider', () => ({
-  useTheme: () => ({ theme: 'light' }),
-}))
+jest.mock('@/features/theme/ThemeProvider')
 
 jest.mock('@/features/knowledge/document/components/WorkspaceSidePanel', () => ({
   WorkspaceSidePanel: (props: {

@@ -469,17 +469,11 @@ fn read_provider(
         .map_err(store_error)?
         .as_bytes()
         .map_err(store_error)?;
-    match serde_json::from_slice::<AcpProvider>(config) {
-        Ok(provider)
-            if id == provider.id && (id == app_key::ID) == (provider.kind == app_key::ID) =>
-        {
-            Ok(Some(provider))
-        }
-        _ => {
-            invalid.push(id);
-            Ok(None)
-        }
+    let provider = AcpProvider::for_catalog(&id, config);
+    if provider.is_none() {
+        invalid.push(id);
     }
+    Ok(provider)
 }
 
 pub(super) fn visit(

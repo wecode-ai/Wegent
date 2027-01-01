@@ -1,3 +1,4 @@
+import { issueFixture } from '../test/issueFixture'
 import { sdkSelectValue } from '../test/selectControl'
 // @vitest-environment jsdom
 
@@ -14,27 +15,15 @@ import { createCollaborationTranslator } from '../i18n'
 import { ProjectIssueTable } from './ProjectIssueTable'
 import { visibleIssueAssignments } from './model'
 
-const issue = {
-  id: 'issue-1',
-  cloud_project_id: 'project-1',
-  sequence_number: 1,
-  parent_id: null,
-  created_by_user_id: 1,
+const issue = issueFixture({
   assignee_user_id: 7,
   assignee_name: '旧负责人',
   title: 'Keyboard accessible issue',
-  description: '',
   status: 'inbox',
-  priority: 'none',
-  due_at: null,
-  tags: [],
-  sort_order: 0,
-  version: 1,
   created_at: '2026-09-11T00:00:00Z',
   updated_at: '2026-09-11T00:00:00Z',
-  completed_at: null,
   can_edit: true,
-} satisfies CollaborationIssue
+})
 
 const assignment = {
   id: 'assignment-1',
@@ -68,8 +57,15 @@ const secondAssignment = {
   target_name: '王芳',
 } satisfies CollaborationAssignment
 
-describe('ProjectIssueTable', () => {
+const tableLabels = {
+  emptyLabel: 'Empty',
+  issueLabel: 'Issue',
+  statusLabel: 'Status',
+  assignmentsLabel: 'Assignments',
+  updatedLabel: 'Updated',
+}
 
+describe('ProjectIssueTable', () => {
   const view = setupTestRoot()
 
   function render(
@@ -78,21 +74,15 @@ describe('ProjectIssueTable', () => {
     issues: CollaborationIssue[] = [issue],
     projectKey?: string
   ) {
-    act(() => {
-      view.root.render(
-        <ProjectIssueTable
-          issues={issues}
-          assignmentsByIssueId={assignmentsByIssueId}
-          emptyLabel="Empty"
-          issueLabel="Issue"
-          statusLabel="Status"
-          assignmentsLabel="Assignments"
-          updatedLabel="Updated"
-          projectKey={projectKey}
-          onOpen={onOpen}
-        />
-      )
-    })
+    view.renderSync(
+      <ProjectIssueTable
+        issues={issues}
+        assignmentsByIssueId={assignmentsByIssueId}
+        {...tableLabels}
+        projectKey={projectKey}
+        onOpen={onOpen}
+      />
+    )
     return onOpen
   }
 
@@ -104,11 +94,8 @@ describe('ProjectIssueTable', () => {
         <ProjectIssueTable
           issues={filtered ? [] : [issue]}
           assignmentsByIssueId={{}}
+          {...tableLabels}
           emptyLabel="Empty milestone"
-          issueLabel="Issue"
-          statusLabel="Status"
-          assignmentsLabel="Assignments"
-          updatedLabel="Updated"
           createLabel="New Issue"
           onCreate={onCreate}
           onOpen={vi.fn()}
@@ -120,22 +107,14 @@ describe('ProjectIssueTable', () => {
         />
       )
     }
-    act(() => view.root.render(<FilteredTable />))
-    expect(
-      view.container.querySelector('[data-testid="collaboration-issue-table-empty"]')
-    ).not.toBeNull()
-    const create = view.container.querySelector<HTMLButtonElement>(
-      '[data-testid="collaboration-issue-table-empty-create"]'
-    )!
+    view.renderSync(<FilteredTable />)
+    expect(view.queryByTestId('collaboration-issue-table-empty')).not.toBeNull()
+    const create = view.queryByTestId<HTMLButtonElement>('collaboration-issue-table-empty-create')!
     act(() => create.click())
     expect(onCreate).toHaveBeenCalledOnce()
     expect(view.container.querySelectorAll('.collaboration-primary-button')).toHaveLength(1)
-    act(() =>
-      view.container
-        .querySelector<HTMLButtonElement>('[data-testid="restore-milestone-filter"]')!
-        .click()
-    )
-    expect(view.container.querySelector('[data-testid="collaboration-issue-table-empty"]')).toBeNull()
+    act(() => view.queryByTestId<HTMLButtonElement>('restore-milestone-filter')!.click())
+    expect(view.queryByTestId('collaboration-issue-table-empty')).toBeNull()
     expect(view.container.textContent).toContain(issue.title)
     expect(view.container.querySelectorAll('.collaboration-primary-button')).toHaveLength(1)
   })
@@ -179,9 +158,7 @@ describe('ProjectIssueTable', () => {
       view.container.querySelector('[data-testid="collaboration-issue-table-sort-status"] span')
         ?.textContent
     ).toBe('Status')
-    expect(
-      view.container.querySelector('[data-testid="collaboration-issue-table-status-filter"]')
-    ).not.toBeNull()
+    expect(view.queryByTestId('collaboration-issue-table-status-filter')).not.toBeNull()
     expect(view.container.textContent).toContain('Start')
     expect(view.container.textContent).toContain('End')
     expect(view.container.querySelector('.collaboration-issue-key')).toBeNull()
@@ -213,7 +190,7 @@ describe('ProjectIssueTable', () => {
 
     const rows = () => view.container.querySelectorAll('[data-testid^="collaboration-issue-table-row-"]')
     const change = async (testId: string, value: string) => {
-      const select = view.container.querySelector(`[data-testid="${testId}"]`) as HTMLElement
+      const select = view.queryByTestId(testId) as HTMLElement
       await sdkSelectValue(select, value)
     }
 
@@ -254,11 +231,9 @@ describe('ProjectIssueTable', () => {
 
     const visibleTitles = () =>
       [...view.container.querySelectorAll('.collaboration-issue-title')].map(node => node.textContent)
-    const titleHeader = view.container
-      .querySelector('[data-testid="collaboration-issue-table-sort-title"]')
-      ?.closest('th')
-    const titleSort = view.container.querySelector(
-      '[data-testid="collaboration-issue-table-sort-title"]'
+    const titleHeader = view.queryByTestId('collaboration-issue-table-sort-title')?.closest('th')
+    const titleSort = view.queryByTestId(
+      'collaboration-issue-table-sort-title'
     ) as HTMLButtonElement
 
     act(() => titleSort.click())
@@ -269,8 +244,8 @@ describe('ProjectIssueTable', () => {
     expect(visibleTitles()).toEqual([undatedSecondIssue.title, datedIssue.title])
     expect(titleHeader?.getAttribute('aria-sort')).toBe('descending')
 
-    const startSort = view.container.querySelector(
-      '[data-testid="collaboration-issue-table-sort-start_at"]'
+    const startSort = view.queryByTestId(
+      'collaboration-issue-table-sort-start_at'
     ) as HTMLButtonElement
     act(() => startSort.click())
     expect(visibleTitles()).toEqual([datedIssue.title, undatedSecondIssue.title])
@@ -286,9 +261,7 @@ describe('ProjectIssueTable', () => {
       [issue, secondIssue],
       'PROJ'
     )
-    const status = view.container.querySelector(
-      '[data-testid="collaboration-issue-table-status-filter"]'
-    ) as HTMLElement
+    const status = view.queryByTestId('collaboration-issue-table-status-filter') as HTMLElement
     await sdkSelectValue(status, 'in_progress')
 
     render({ [issue.id]: [assignment] }, vi.fn(), [issue], 'PROJ')
@@ -306,86 +279,64 @@ describe('ProjectIssueTable', () => {
       execution_error:
         'worktree_persistent_storage_unverified: Persistent Worktree storage is not verified',
     } satisfies CollaborationIssue
-    act(() => {
-      view.root.render(
-        <ProjectIssueTable
-          issues={[
-            failedIssue,
-            {
-              ...failedIssue,
-              id: 'missing-credentials',
-              execution_error: '401 Unauthorized: Missing authentication credentials',
-            },
-          ]}
-          translate={createCollaborationTranslator('en')}
-          assignmentsByIssueId={{ [failedIssue.id]: [assignment] }}
-          emptyLabel="Empty"
-          issueLabel="Issue"
-          statusLabel="Status"
-          assignmentsLabel="Assignments"
-          executionLabel="Execution"
-          updatedLabel="Updated"
-          onOpen={vi.fn()}
-        />
-      )
-    })
+    view.renderSync(
+      <ProjectIssueTable
+        issues={[
+          failedIssue,
+          {
+            ...failedIssue,
+            id: 'missing-credentials',
+            execution_error: '401 Unauthorized: Missing authentication credentials',
+          },
+        ]}
+        translate={createCollaborationTranslator('en')}
+        assignmentsByIssueId={{ [failedIssue.id]: [assignment] }}
+        {...tableLabels}
+        executionLabel="Execution"
+        onOpen={vi.fn()}
+      />
+    )
 
-    const cell = view.container.querySelector(
-      `[data-testid="collaboration-issue-table-execution-${failedIssue.id}"]`
+    const cell = view.queryByTestId(
+      `collaboration-issue-table-execution-${failedIssue.id}`
     ) as HTMLTableCellElement
     expect(cell.textContent).toBe('failed')
     expect(cell.getAttribute('data-tooltip-label')).toBe(failedIssue.execution_error)
-    const authCell = view.container.querySelector(
-      '[data-testid="collaboration-issue-table-execution-missing-credentials"]'
-    )
+    const authCell = view.queryByTestId('collaboration-issue-table-execution-missing-credentials')
     expect(authCell?.getAttribute('data-tooltip-label')).toContain('on the execution device')
   })
 
   it('selects visible issues and applies a batch status update', async () => {
     const onBulkStatusChange = vi.fn().mockResolvedValue([])
-    act(() => {
-      view.root.render(
-        <ProjectIssueTable
-          issues={[issue, secondIssue]}
-          assignmentsByIssueId={{
-            [issue.id]: [assignment],
-            [secondIssue.id]: [secondAssignment],
-          }}
-          emptyLabel="Empty"
-          issueLabel="Issue"
-          statusLabel="Status"
-          assignmentsLabel="Assignments"
-          updatedLabel="Updated"
-          availableStatuses={['inbox', 'in_progress']}
-          onBulkStatusChange={onBulkStatusChange}
-          onOpen={vi.fn()}
-        />
-      )
-    })
+    view.renderSync(
+      <ProjectIssueTable
+        issues={[issue, secondIssue]}
+        assignmentsByIssueId={{
+          [issue.id]: [assignment],
+          [secondIssue.id]: [secondAssignment],
+        }}
+        {...tableLabels}
+        availableStatuses={['inbox', 'in_progress']}
+        onBulkStatusChange={onBulkStatusChange}
+        onOpen={vi.fn()}
+      />
+    )
 
-    const selectAll = view.container.querySelector(
-      '[data-testid="collaboration-issue-table-select-all"]'
-    ) as HTMLInputElement
+    const selectAll = view.queryByTestId('collaboration-issue-table-select-all') as HTMLInputElement
     act(() => {
       selectAll.click()
     })
-    expect(
-      view.container.querySelector('[data-testid="collaboration-issue-table-batch"]')
-    ).not.toBeNull()
+    expect(view.queryByTestId('collaboration-issue-table-batch')).not.toBeNull()
 
-    const batchStatus = view.container.querySelector(
-      '[data-testid="collaboration-issue-table-batch-status"]'
-    ) as HTMLElement
+    const batchStatus = view.queryByTestId('collaboration-issue-table-batch-status') as HTMLElement
     await sdkSelectValue(batchStatus, 'in_progress')
-    const apply = view.container.querySelector(
-      '[data-testid="collaboration-issue-table-batch-apply"]'
-    ) as HTMLButtonElement
+    const apply = view.queryByTestId('collaboration-issue-table-batch-apply') as HTMLButtonElement
     await act(async () => {
       apply.click()
     })
 
     expect(onBulkStatusChange).toHaveBeenCalledWith([issue, secondIssue], 'in_progress')
-    expect(view.container.querySelector('[data-testid="collaboration-issue-table-batch"]')).toBeNull()
+    expect(view.queryByTestId('collaboration-issue-table-batch')).toBeNull()
   })
 
   it.each(['all', 'partial', 'unexpected'] as const)(
@@ -398,45 +349,27 @@ describe('ProjectIssueTable', () => {
       const onBulkStatusChange = vi.fn().mockResolvedValue(failures)
       if (mode === 'unexpected')
         onBulkStatusChange.mockRejectedValueOnce(new Error('Network unavailable'))
-      act(() =>
-        view.root.render(
-          <ProjectIssueTable
-            issues={[issue, secondIssue]}
-            assignmentsByIssueId={{}}
-            emptyLabel="Empty"
-            issueLabel="Issue"
-            statusLabel="Status"
-            assignmentsLabel="Assignments"
-            updatedLabel="Updated"
-            availableStatuses={['inbox', 'in_progress']}
-            onOpen={vi.fn()}
-            onBulkStatusChange={onBulkStatusChange}
-          />
-        )
+      view.renderSync(
+        <ProjectIssueTable
+          issues={[issue, secondIssue]}
+          assignmentsByIssueId={{}}
+          {...tableLabels}
+          availableStatuses={['inbox', 'in_progress']}
+          onOpen={vi.fn()}
+          onBulkStatusChange={onBulkStatusChange}
+        />
       )
       act(() =>
-        (
-          view.container.querySelector(
-            '[data-testid="collaboration-issue-table-select-all"]'
-          ) as HTMLInputElement
-        ).click()
+        (view.queryByTestId('collaboration-issue-table-select-all') as HTMLInputElement).click()
       )
       await sdkSelectValue(
-        view.container.querySelector(
-          '[data-testid="collaboration-issue-table-batch-status"]'
-        ) as HTMLElement,
+        view.queryByTestId('collaboration-issue-table-batch-status') as HTMLElement,
         'in_progress'
       )
       const apply = () =>
-        (
-          view.container.querySelector(
-            '[data-testid="collaboration-issue-table-batch-apply"]'
-          ) as HTMLButtonElement
-        ).click()
+        (view.queryByTestId('collaboration-issue-table-batch-apply') as HTMLButtonElement).click()
       await act(async () => apply())
-      const error = view.container.querySelector(
-        '[data-testid="collaboration-issue-table-batch-error"]'
-      )!
+      const error = view.queryByTestId('collaboration-issue-table-batch-error')!
       expect(error.getAttribute('role')).toBe('alert')
       expect(error.textContent).toContain(secondIssue.title)
       expect(error.textContent).toContain(
@@ -452,57 +385,39 @@ describe('ProjectIssueTable', () => {
         mode === 'partial' ? [secondIssue] : [issue, secondIssue]
       )
       expect(view.container.querySelector('[role="alert"]')).toBeNull()
-      expect(view.container.querySelector('[data-testid="collaboration-issue-table-batch"]')).toBeNull()
+      expect(view.queryByTestId('collaboration-issue-table-batch')).toBeNull()
     }
   )
 
   it('limits batch actions to selected issues that remain visible', async () => {
     const onBulkStatusChange = vi.fn().mockResolvedValue([])
-    act(() => {
-      view.root.render(
-        <ProjectIssueTable
-          issues={[issue, secondIssue]}
-          assignmentsByIssueId={{
-            [issue.id]: [assignment],
-            [secondIssue.id]: [secondAssignment],
-          }}
-          emptyLabel="Empty"
-          issueLabel="Issue"
-          statusLabel="Status"
-          assignmentsLabel="Assignments"
-          updatedLabel="Updated"
-          availableStatuses={['inbox', 'in_progress']}
-          onBulkStatusChange={onBulkStatusChange}
-          onOpen={vi.fn()}
-        />
-      )
-    })
+    view.renderSync(
+      <ProjectIssueTable
+        issues={[issue, secondIssue]}
+        assignmentsByIssueId={{
+          [issue.id]: [assignment],
+          [secondIssue.id]: [secondAssignment],
+        }}
+        {...tableLabels}
+        availableStatuses={['inbox', 'in_progress']}
+        onBulkStatusChange={onBulkStatusChange}
+        onOpen={vi.fn()}
+      />
+    )
 
     act(() => {
-      ;(
-        view.container.querySelector(
-          '[data-testid="collaboration-issue-table-select-all"]'
-        ) as HTMLInputElement
-      ).click()
+      ;(view.queryByTestId('collaboration-issue-table-select-all') as HTMLInputElement).click()
     })
     await sdkSelectValue(
-      view.container.querySelector(
-        '[data-testid="collaboration-issue-table-status-filter"]'
-      ) as HTMLElement,
+      view.queryByTestId('collaboration-issue-table-status-filter') as HTMLElement,
       'in_progress'
     )
     await sdkSelectValue(
-      view.container.querySelector(
-        '[data-testid="collaboration-issue-table-batch-status"]'
-      ) as HTMLElement,
+      view.queryByTestId('collaboration-issue-table-batch-status') as HTMLElement,
       'in_progress'
     )
     await act(async () => {
-      ;(
-        view.container.querySelector(
-          '[data-testid="collaboration-issue-table-batch-apply"]'
-        ) as HTMLButtonElement
-      ).click()
+      ;(view.queryByTestId('collaboration-issue-table-batch-apply') as HTMLButtonElement).click()
     })
 
     expect(onBulkStatusChange).toHaveBeenCalledWith([secondIssue], 'in_progress')
@@ -516,31 +431,25 @@ describe('ProjectIssueTable', () => {
     } satisfies CollaborationIssue
     const onDelete = vi.fn()
     const onBulkDelete = vi.fn()
-    act(() => {
-      view.root.render(
-        <ProjectIssueTable
-          issues={[issue, secondIssue, readOnlyIssue]}
-          assignmentsByIssueId={{
-            [issue.id]: [assignment],
-            [secondIssue.id]: [secondAssignment],
-          }}
-          emptyLabel="Empty"
-          issueLabel="Issue"
-          statusLabel="Status"
-          assignmentsLabel="Assignments"
-          updatedLabel="Updated"
-          actionsLabel="Actions"
-          deleteLabel="Archive issue"
-          batchDeleteLabel="Archive selected"
-          onDelete={onDelete}
-          onBulkDelete={onBulkDelete}
-          onOpen={vi.fn()}
-        />
-      )
-    })
+    view.renderSync(
+      <ProjectIssueTable
+        issues={[issue, secondIssue, readOnlyIssue]}
+        assignmentsByIssueId={{
+          [issue.id]: [assignment],
+          [secondIssue.id]: [secondAssignment],
+        }}
+        {...tableLabels}
+        actionsLabel="Actions"
+        deleteLabel="Archive issue"
+        batchDeleteLabel="Archive selected"
+        onDelete={onDelete}
+        onBulkDelete={onBulkDelete}
+        onOpen={vi.fn()}
+      />
+    )
 
-    const archive = view.container.querySelector(
-      `[data-testid="collaboration-issue-table-delete-${issue.id}"]`
+    const archive = view.queryByTestId(
+      `collaboration-issue-table-delete-${issue.id}`
     ) as HTMLButtonElement
     expect(archive.textContent).toBe('')
     expect(archive.querySelector('svg')).not.toBeNull()
@@ -548,17 +457,13 @@ describe('ProjectIssueTable', () => {
     act(() => archive.click())
     expect(onDelete).toHaveBeenCalledWith(issue)
     expect(
-      view.container.querySelector(
-        `[data-testid="collaboration-issue-table-delete-${readOnlyIssue.id}"]`
-      )
+      view.queryByTestId(`collaboration-issue-table-delete-${readOnlyIssue.id}`)
     ).toBeNull()
 
-    const selectAll = view.container.querySelector(
-      '[data-testid="collaboration-issue-table-select-all"]'
-    ) as HTMLInputElement
+    const selectAll = view.queryByTestId('collaboration-issue-table-select-all') as HTMLInputElement
     act(() => selectAll.click())
-    const bulkArchive = view.container.querySelector(
-      '[data-testid="collaboration-issue-table-batch-delete"]'
+    const bulkArchive = view.queryByTestId(
+      'collaboration-issue-table-batch-delete'
     ) as HTMLButtonElement
     expect(bulkArchive.disabled).toBe(false)
     act(() => bulkArchive.click())

@@ -673,7 +673,7 @@ impl RuntimeWorkRpcHandler {
                 boxed_rpc(move || async move { self.provider_account_rpc(method, payload).await })
             }
             "runtime.runner.acp_provider.list" => {
-                boxed_rpc(move || async move { self.list_acp_providers().await })
+                boxed_rpc(move || async move { self.list_acp_providers(payload).await })
             }
             "runtime.runner.acp_provider.save" => {
                 boxed_rpc(move || async move { self.write_acp_provider(payload).await })

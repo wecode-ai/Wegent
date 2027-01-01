@@ -65,6 +65,7 @@ import {
   peakTenSecondCpuWindow,
   sampleInputThread,
   summarizeInputScheduling,
+  waitForInputCpuHeadroom,
 } from './profile-renderer-cpu.mjs'
 import { createRendererPhaseTrace } from './renderer-idle-gc-trace.mjs'
 import {
@@ -2010,6 +2011,7 @@ export function createDesktopScenario({
           }
         }
         if (measureProcesses) await sampleProcesses('idle')
+        const inputCpuHeadroom = enforceBudgets ? await waitForInputCpuHeadroom() : undefined
         if (capture && threadTiming) {
           rendererNativeSample = sampleNativeProcess(
             rendererTarget.pid,
@@ -2252,6 +2254,7 @@ export function createDesktopScenario({
             failureSamples: idleFailureSamples,
           },
           singleTaskWindow: {
+            inputCpuHeadroom,
             start: { ...start, ...singleTaskStartMetrics },
             end: { ...end, ...endMetrics },
             trace: singleTaskTrace?.result,

@@ -9,7 +9,10 @@ import { DesktopE2EServer } from './desktop-server.mjs'
 import { captureFailureFollowup, failedWaitCondition } from './failure-followup.mjs'
 import { resolveElectronLaunchArguments } from './electron-launch-arguments.mjs'
 import { prepareNativeKeychainPreferences } from './native-keychain-preferences.mjs'
-import { ensureExperimentalFeaturesEnabled } from './preferences-automation-flows.mjs'
+import {
+  declineInitialTelemetryConsent,
+  ensureExperimentalFeaturesEnabled,
+} from './preferences-automation-flows.mjs'
 import {
   closeStandInSettingsAfterBinding,
   openStandInSettings,
@@ -242,6 +245,8 @@ export function createStandInCloudPeerClient({
         })
         peerControl.applicationProcessId = peerApp.pid
         await peerControl.awaitReadyAfter(0, workbenchReadyTimeoutMs)
+        // This installation copied the initial preferences before the first client chose consent.
+        await declineInitialTelemetryConsent(peerControl)
         await peerControl.command('setCloudSessionToken', 'body', { value: cloud.authToken })
         await rpc(peerControl, 'runtime.stand_in.onboarding.complete', {
           userId: userId,
@@ -316,15 +321,7 @@ export function createStandInCloudPeerClient({
           'Offline cancellation must not expose a legacy owner-zero binding'
         )
         await observeDevice(peerControl, CLOUD_DEVICE_ID, '离线', 'peer')
-        await verifyOfflineStopAfterReload(peerControl).catch(async error => {
-          const failedAt = Date.now()
-          const condition = failedWaitCondition(error, peerControl.commandHistory)
-          const evidenceDir = join(resultDir, 'electron-logs', 'peer-offline-stop-evidence')
-          await mkdir(evidenceDir, { recursive: true })
-            .then(() => captureFailureFollowup(peerControl, evidenceDir, { condition, failedAt }))
-            .catch(() => {})
-          throw error
-        })
+        await verifyOfflineStopAfterReload(peerControl)
         await cloud.restartCloudExecutor()
         await observeDevice(control, CLOUD_DEVICE_ID, '在线')
         await control.command('waitFor', testId('stand-in-instance-stopping'))
@@ -506,6 +503,18 @@ export function createStandInCloudPeerClient({
           'Fallback must execute a distinct cloud turn'
         )
         assert.equal(await readPrimaryDevice(), localDevice)
+      } catch (error) {
+        // The outer runner can only observe the primary window after peer teardown.
+        const lastCommand = peerControl.commandHistory.at(-1)
+        if (lastCommand && !lastCommand.actionSucceeded) {
+          const failedAt = Date.now()
+          const condition = failedWaitCondition(error, peerControl.commandHistory)
+          const evidenceDir = join(resultDir, 'electron-logs', 'peer-desktop')
+          await mkdir(evidenceDir, { recursive: true })
+            .then(() => captureFailureFollowup(peerControl, evidenceDir, { condition, failedAt }))
+            .catch(() => {})
+        }
+        throw error
       } finally {
         await stopPeerClient()
       }

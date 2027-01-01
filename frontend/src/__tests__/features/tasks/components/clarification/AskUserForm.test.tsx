@@ -8,24 +8,19 @@ import AskUserForm from '@/features/tasks/components/clarification/AskUserForm'
 import type { AskUserFormData } from '@/types/api'
 
 // Mock the translation hook
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => {
-      const translations: Record<string, string> = {
-        'ask_user_question.title': 'Question',
-        'ask_user_question.recommended': 'Recommended',
-        'ask_user_question.submit': 'Submit Answer',
-        'ask_user_question.required_field': 'This field is required',
-        'ask_user_question.text_placeholder': 'Enter your answer...',
-        'ask_user_question.custom_input': 'Custom Input',
-        'ask_user_question.custom_placeholder': 'Enter custom input...',
-        'clarification.back_to_choices': 'Back to choices',
-        'chat:clarification.recommended': 'Recommended',
-      }
-      return translations[key] || key
-    },
-  }),
-}))
+jest.mock('@/hooks/useTranslation', () =>
+  jest.requireActual('@/test/translations').translatedLabels({
+    'ask_user_question.title': 'Question',
+    'ask_user_question.recommended': 'Recommended',
+    'ask_user_question.submit': 'Submit Answer',
+    'ask_user_question.required_field': 'This field is required',
+    'ask_user_question.text_placeholder': 'Enter your answer...',
+    'ask_user_question.custom_input': 'Custom Input',
+    'ask_user_question.custom_placeholder': 'Enter custom input...',
+    'clarification.back_to_choices': 'Back to choices',
+    'chat:clarification.recommended': 'Recommended',
+  })
+)
 
 jest.mock('@/features/tasks/session/TaskSession', () => ({
   useOptionalTaskSession: () => ({

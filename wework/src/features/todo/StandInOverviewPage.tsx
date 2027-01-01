@@ -74,7 +74,7 @@ import { feedbackAttentionForRole, standInProcessingFailure } from './standInPro
 import { StandInProcessingNotice } from './StandInProcessingNotice'
 import { StandInProposalCard } from './StandInProposalCard'
 import { StandInReviewDialog } from './StandInReviewDialog'
-import { StandInNavigation, OpenAssistantPage } from './StandInRoleSelector'
+import { StandInNavigation } from './StandInRoleSelector'
 import { StandInRouteState } from './StandInRouteState'
 import type { StandInSettingsShortcut } from './StandInSettingsLayout'
 import type { StandInSettingsHandle } from './StandInSettingsPage'
@@ -796,6 +796,9 @@ export function StandInOverviewPage({
     () => new Map(saved?.roles.map((role, index) => [role.id, { role, index }])),
     [saved?.roles]
   )
+  const conversationRoleSettings = activeConversationRole
+    ? savedRoles.get(activeConversationRole)?.role
+    : undefined
   const savedEntry = roleId ? savedRoles.get(roleId) : undefined
   const savedRole = savedEntry?.role
   const shortcuts: StandInSettingsShortcut[] = []
@@ -1097,22 +1100,6 @@ export function StandInOverviewPage({
         />
       )}
       <main className={publish ? 'hidden' : 'relative flex min-h-0 min-w-0 flex-1 flex-col'}>
-        {active &&
-          unified &&
-          personalAssistant &&
-          conversationDevice &&
-          (roleId || !resumeSetup) && (
-            <OpenAssistantPage
-              userId={props.userId}
-              deviceId={
-                roleId
-                  ? (role?.executionDeviceId ?? conversationDevice)
-                  : (primaryDeviceId ?? conversationDevice)
-              }
-              roleId={activityRoleId}
-              name={role?.name}
-            />
-          )}
         {active && onAssignChange && !deviceStopped && !linkedRole && !resumeSetup && saved && (
           <StandInAssignmentAction onAssign={() => chooseRole(undefined, undefined, 'assign')} />
         )}
@@ -1493,7 +1480,11 @@ export function StandInOverviewPage({
                     : undefined
                 }
                 definition={activeConversationScope ? undefined : conversationDefinition}
-                shellType={conversationDefinition?.bot.spec?.shellRef?.name}
+                shellType={
+                  conversationRoleSettings?.teamRef
+                    ? undefined
+                    : conversationDefinition?.bot.spec?.shellRef?.name
+                }
                 onConfigureModel={trigger =>
                   leavePanel(() => {
                     setOpenDetailsScope(null)
@@ -1502,11 +1493,7 @@ export function StandInOverviewPage({
                     openProfile(activeConversationRole ? 'role' : 'primary', trigger)
                   })
                 }
-                settings={
-                  activeConversationRole
-                    ? savedRoles.get(activeConversationRole)?.role
-                    : saved?.primary
-                }
+                settings={activeConversationRole ? conversationRoleSettings : saved?.primary}
                 services={props.services}
                 onOpenTask={onOpenTask}
               />

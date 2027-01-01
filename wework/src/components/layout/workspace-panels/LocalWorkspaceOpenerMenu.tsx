@@ -7,16 +7,15 @@ import type { LocalWorkspaceOpenerAvailability } from '@/lib/local-terminal'
 import { getPlatform } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 import {
-  Menu,
-  MenuContent,
+  MenuSub,
+  MenuSubContent,
   MenuItem,
   MenuSeparator,
-  MenuTrigger,
+  MenuSubTrigger,
 } from '@wegent/collaboration/controls/MenuParts'
 import { controlPopup } from '@wegent/collaboration/controls/recipes'
 import {
-  Check,
-  ChevronDown,
+  ChevronRight,
   Code2,
   Folder,
   FolderOpen,
@@ -28,81 +27,74 @@ import {
 } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Tooltip } from '@/components/ui/tooltip'
-import { PANE_HEADER_BUTTON_CLASS, PANE_MENU_ITEM_CLASS } from '../paneHeaderStyles'
+import { PANE_MENU_ITEM_CLASS } from '../paneHeaderStyles'
 
-interface WorkspaceOpenerPickerProps {
+interface WorkspaceOpenerMenuProps {
   local: boolean
   ideUnavailable?: boolean
-  showFolder?: boolean
-  disabled?: boolean
+  onOpenIde?: () => Promise<void>
+  workspacePath?: string
+  opening?: boolean
   initialLoading: boolean
-  onBrowseFiles?: () => void
   catalog: readonly LocalWorkspaceOpenerAvailability[]
   currentOpener: LocalWorkspaceOpenerId | null
   onChooseOther?: () => void | Promise<void>
   onManage?: () => void
+  onOpenDirectory?: () => Promise<void>
   onOpen?: () => void | Promise<void>
   onSelect: (opener: LocalWorkspaceOpenerId) => void | Promise<void>
 }
 
-export function WorkspaceOpenerPicker({
+export function WorkspaceOpenerMenu({
   local,
   ideUnavailable,
-  showFolder,
-  disabled,
+  onOpenIde,
+  workspacePath,
+  opening,
   initialLoading,
-  onBrowseFiles,
   catalog,
   currentOpener,
   onChooseOther,
   onManage,
+  onOpenDirectory,
   onOpen,
   onSelect,
-}: WorkspaceOpenerPickerProps) {
+}: WorkspaceOpenerMenuProps) {
   const { t } = useTranslation('common')
   const openers = local ? catalog : []
-  const ariaLabel = local
-    ? t('workbench.choose_project_ide')
-    : t('workbench.open_workspace_location')
+  const ariaLabel = t('workbench.open_workspace_location')
   const prefix = local ? 'open-local-workspace' : 'open-remote-workspace'
   const showChooseOther = local && getPlatform() === 'win' && onChooseOther != null
   return (
-    <Menu
+    <MenuSub
+      delay={100}
       onOpenChange={next => {
         if (next && local) void onOpen?.()
       }}
     >
-      <MenuTrigger
-        render={<button type="button" />}
+      <MenuSubTrigger
         data-testid={prefix + '-picker-button'}
-        disabled={disabled}
+        disabled={opening}
         aria-busy={(local && initialLoading) || undefined}
-        aria-label={ariaLabel}
-        className={cn(
-          PANE_HEADER_BUTTON_CLASS,
-          'min-w-7 gap-1 px-1 text-sm font-medium text-text-primary outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus md:w-auto md:px-1.5 [&>svg:last-child]:size-3.5 [&>svg:last-child]:text-text-secondary'
-        )}
-        onClick={event => event.stopPropagation()}
+        className={PANE_MENU_ITEM_CLASS}
       >
-        {showFolder && <FolderOpen aria-hidden="true" />}
-        <span
-          data-testid="open-workspace-location-label"
-          className="whitespace-nowrap max-md:sr-only"
-        >
-          {t('workbench.open_workspace_location')}
+        {opening ? (
+          <Loader2 className="size-4 shrink-0 animate-spin" aria-hidden="true" />
+        ) : (
+          <FolderOpen className="size-4 shrink-0" aria-hidden="true" />
+        )}
+        <span data-testid="open-workspace-location-label" className="min-w-0 flex-1">
+          {ariaLabel}
         </span>
-        <ChevronDown aria-hidden="true" />
-      </MenuTrigger>
-      <MenuContent
+        <ChevronRight className="size-4" aria-hidden="true" />
+      </MenuSubTrigger>
+      <MenuSubContent
         data-testid={prefix + '-picker-menu'}
         aria-label={ariaLabel}
-        side="bottom"
-        align="end"
-        sideOffset={4}
-        collisionPadding={8}
+        side="right"
         className={cn(
           controlPopup,
-          'flex w-60 flex-col overflow-hidden [--dsw-focus-ring-color:transparent]'
+          'pointer-events-auto flex w-60 flex-col overflow-hidden [--dsw-focus-ring-color:transparent]'
         )}
       >
         {local && initialLoading && (
@@ -118,9 +110,6 @@ export function WorkspaceOpenerPicker({
         )}
         {openers.length > 0 && (
           <>
-            <div className="shrink-0 px-2 py-1.5 text-xs text-text-secondary">
-              {t('workbench.opener_preference_hint')}
-            </div>
             <div
               role="presentation"
               className="min-h-0 overflow-y-auto overscroll-contain [scrollbar-width:thin]"
@@ -145,37 +134,30 @@ export function WorkspaceOpenerPicker({
                     <Tooltip label={label} onlyWhenTruncated="not-full">
                       <span className="min-w-0 flex-1 truncate">{label}</span>
                     </Tooltip>
-                    {opener.id === currentOpener && (
-                      <Check className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    )}
                   </MenuItem>
                 )
               })}
             </div>
-            {(onManage || showChooseOther) && <MenuSeparator className="shrink-0" />}
+            {(onManage || onOpenDirectory || showChooseOther) && (
+              <MenuSeparator className="shrink-0" />
+            )}
           </>
         )}
-        {!local && onBrowseFiles && (
+        {onOpenIde && (
           <MenuItem
-            value="files"
-            data-testid="open-remote-workspace-files"
-            onSelect={onBrowseFiles}
+            value="ide"
+            render={<button type="button" disabled={ideUnavailable} />}
+            disabled={ideUnavailable}
+            data-testid="open-code-server-titlebar-button"
+            data-workspace-path={workspacePath}
+            onSelect={() => void onOpenIde()}
             className={PANE_MENU_ITEM_CLASS}
           >
-            <FolderOpen className="size-4 shrink-0" aria-hidden="true" />
-            {t('workbench.open_workspace_files')}
-          </MenuItem>
-        )}
-        {local && onManage != null && (
-          <MenuItem
-            value="manage-openers"
-            render={<button type="button" />}
-            data-testid="open-local-workspace-manage-button"
-            onSelect={onManage}
-            className={PANE_MENU_ITEM_CLASS}
-          >
-            <Settings2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-            {t('workbench.opener_manage')}
+            <LocalWorkspaceOpenerIcon
+              opener="vscode"
+              className="size-4 shrink-0 rounded border-0 shadow-none"
+            />
+            {t('workbench.open_project_ide')}
           </MenuItem>
         )}
         {showChooseOther && (
@@ -190,8 +172,32 @@ export function WorkspaceOpenerPicker({
             {t('workbench.opener_choose_other')}
           </MenuItem>
         )}
-      </MenuContent>
-    </Menu>
+        {local && onManage && (
+          <MenuItem
+            value="manage-openers"
+            render={<button type="button" />}
+            data-testid="open-local-workspace-manage-button"
+            onSelect={onManage}
+            className={PANE_MENU_ITEM_CLASS}
+          >
+            <Settings2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+            {t('workbench.opener_manage')}
+          </MenuItem>
+        )}
+        {local && onOpenDirectory && (
+          <MenuItem
+            value="open-directory"
+            render={<button type="button" />}
+            data-testid="open-local-workspace-directory"
+            onSelect={() => void onOpenDirectory()}
+            className={PANE_MENU_ITEM_CLASS}
+          >
+            <FolderOpen className="size-4 shrink-0" aria-hidden="true" />
+            {t('workbench.open_workspace_directory')}
+          </MenuItem>
+        )}
+      </MenuSubContent>
+    </MenuSub>
   )
 }
 

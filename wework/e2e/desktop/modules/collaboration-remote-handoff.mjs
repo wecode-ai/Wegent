@@ -249,6 +249,15 @@ export function createRemoteHandoff({
       await control.command('clickWhenEnabled', scoped('interactions-refresh'))
       await control.command('waitFor', row, { text: QUESTION, timeoutMs: uiTimeoutMs })
       await control.command('clickWhenEnabled', row)
+      const preview = scoped('interaction-popover')
+      await control.command('waitFor', preview + ' ' + id('interaction-question'), {
+        text: QUESTION,
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('clickWhenEnabled', preview + ' ' + id('interaction-show-context'), {
+        timeoutMs: uiTimeoutMs,
+      })
       await control.command('waitFor', surface, { text: QUESTION })
       await control.command(
         'fill',

@@ -1,10 +1,8 @@
-import { useStableEvent } from './useStableEvent'
 import { ProjectBridge } from './ProjectControl'
 import {
   ComposerPreferencesContext,
   TaskHomeContext,
   RuntimeTaskRemindersContext,
-  SidebarUnreadReaderContext,
   WorkbenchOwnerLeaseContext,
   WorkbenchQueueActionsContext,
   WorkbenchSidebarRemindersContext,
@@ -92,7 +90,6 @@ const WorkbenchReminderProvider = memo(function WorkbenchReminderProvider({
   })
   const { unreadTaskKeys, unreadByView, markRuntimeTaskRead, unreadKeySource } =
     runtimeTaskReminders
-  const readUnread = useStableEvent(() => unreadByView, lifecycleStore)
   const sidebarReminders = useMemo(
     () => ({
       unreadTaskKeys,
@@ -105,9 +102,7 @@ const WorkbenchReminderProvider = memo(function WorkbenchReminderProvider({
   return (
     <RuntimeTaskRemindersContext.Provider value={runtimeTaskReminders}>
       <WorkbenchSidebarRemindersContext.Provider value={sidebarReminders}>
-        <SidebarUnreadReaderContext.Provider value={readUnread}>
-          {children}
-        </SidebarUnreadReaderContext.Provider>
+        {children}
       </WorkbenchSidebarRemindersContext.Provider>
     </RuntimeTaskRemindersContext.Provider>
   )

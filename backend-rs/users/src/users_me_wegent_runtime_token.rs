@@ -26,6 +26,8 @@ use crate::auth::UserRow;
 use crate::config::AuthConfig;
 use crate::http_compat::FastApiError;
 
+use wegent_identity::task_token::runtime_lifetime;
+
 /// `expires_delta_minutes = 1440` (24 hours) in `create_wegent_runtime_auth_token`.
 const EXPIRES_DELTA_MINUTES: i64 = 1440;
 /// `TaskTokenData.type` value written by `create_task_token`.
@@ -63,7 +65,7 @@ fn runtime_token_response(
         auth_token: create_task_token(config, user),
         // `token_type: str = "bearer"` (the model default).
         token_type: "bearer",
-        expires_in: EXPIRES_DELTA_MINUTES * 60,
+        expires_in: runtime_lifetime(EXPIRES_DELTA_MINUTES * 60),
     })
 }
 
@@ -91,7 +93,9 @@ struct TaskTokenClaims<'a> {
 /// `settings.SECRET_KEY` and `settings.ALGORITHM` (`AuthConfig`), the same
 /// material the session verifier accepts.
 fn create_task_token(config: &AuthConfig, user: &UserRow) -> String {
-    let exp = (chrono::Utc::now() + chrono::Duration::minutes(EXPIRES_DELTA_MINUTES)).timestamp();
+    let exp = (chrono::Utc::now()
+        + chrono::Duration::seconds(runtime_lifetime(EXPIRES_DELTA_MINUTES * 60)))
+    .timestamp();
     let claims = TaskTokenClaims {
         task_id: 0,
         subtask_id: 0,

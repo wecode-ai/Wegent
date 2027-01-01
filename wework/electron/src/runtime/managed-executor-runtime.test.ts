@@ -362,6 +362,7 @@ describe('managed executor runtime', () => {
     let ownerConnectionsPath: string
     let identityPath: string
     let pauseOwnerPath: string
+    let away = false
     let runtime: ManagedExecutorRuntime
     let expectsUnconfirmedExit: boolean
     let restartedCount = 0
@@ -369,6 +370,7 @@ describe('managed executor runtime', () => {
     beforeEach(async () => {
       expectsUnconfirmedExit = false
       restartedCount = 0
+      away = false
       directory = await temporaryDirectory('managed-executor-restart-')
       ownerConnectionsPath = join(directory.path, 'owner-connections')
       identityPath = join(directory.path, 'executor-identity.json')
@@ -449,7 +451,7 @@ describe('managed executor runtime', () => {
                 }
                 owner = message.token === process.env.WEGENT_APP_IPC_OWNER_TOKEN
                 if (owner) {
-                  fs.appendFileSync(ownerConnectionsPath, 'connected\\n')
+                  fs.appendFileSync(ownerConnectionsPath, message.away_mode ? 'away\\n' : 'connected\\n')
                   if (fs.existsSync(pauseOwnerPath)) return
                   socket.once('close', () => process.exit(0))
                 }
@@ -477,6 +479,7 @@ describe('managed executor runtime', () => {
         logDirectory: join(directory.path, 'logs'),
         deviceId: 'test-device',
         deviceName: 'Test Device',
+        isAway: () => away,
         onRestarted: () => {
           restartedCount += 1
         },
@@ -509,6 +512,7 @@ describe('managed executor runtime', () => {
       const firstPid = runtime.pid()
       expect(firstPid).not.toBeNull()
       expect(restartedCount).toBe(0)
+      away = true
       expectsUnconfirmedExit = process.platform === 'win32'
       process.kill(firstPid!, 'SIGKILL')
 
@@ -520,6 +524,7 @@ describe('managed executor runtime', () => {
         )
         .toBe(2)
       await expect.poll(() => restartedCount, { timeout: 5_000 }).toBe(1)
+      expect(await readFile(ownerConnectionsPath, 'utf8')).toBe('connected\naway\n')
     })
 
     test('stops a restarted executor while owner authentication is still pending', async () => {

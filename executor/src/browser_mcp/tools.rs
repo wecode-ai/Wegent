@@ -1,6 +1,57 @@
+use crate::tool_schema;
 use serde_json::{json, Map, Value};
+use std::{collections::HashMap, sync::LazyLock};
 
-pub(crate) fn tools() -> Vec<Value> {
+static DIRECT: LazyLock<Vec<Value>> = LazyLock::new(build_tools);
+static INDEX: LazyLock<tool_schema::Index> = LazyLock::new(|| tool_schema::index(&DIRECT));
+static BATCH: LazyLock<Value> = LazyLock::new(batch_tool);
+
+pub(super) fn tools() -> &'static [&'static Value] {
+    static TOOLS: LazyLock<Vec<&Value>> =
+        LazyLock::new(|| DIRECT.iter().chain([&*BATCH]).collect());
+    &TOOLS
+}
+
+pub(super) fn list_response(id: Value) -> crate::mcp_response::McpResponse {
+    use crate::mcp_response::ToolList;
+    static LIST: LazyLock<ToolList> = LazyLock::new(|| ToolList::new(tools()));
+    LIST.response(id)
+}
+
+pub(super) fn validate(name: &str, arguments: &Value) -> Result<(), String> {
+    let tool = if name == "browser_batch" {
+        &*BATCH
+    } else {
+        INDEX
+            .get(name)
+            .copied()
+            .ok_or("Unknown browser tool. Choose a name from tools/list.")?
+    };
+    tool_schema::validate(&tool["inputSchema"], arguments)
+        .map_err(|error| format!("{name} {error}"))
+}
+
+// Preserve the aliases accepted by the bridge while presenting one canonical schema.
+pub(super) fn normalize_aliases(name: &str, arguments: &mut Value) {
+    let Some(fields) = arguments.as_object_mut() else {
+        return;
+    };
+    let aliases: &[(&str, &str)] = match name {
+        "browser_evaluate" => &[("function", "expression"), ("fn", "expression")],
+        "browser_type"
+        | "browser_type_and_inspect"
+        | "browser_fill"
+        | "browser_fill_and_inspect" => &[("value", "text")],
+        _ => &[],
+    };
+    for &(from, to) in aliases {
+        if let Some(value) = fields.remove(from) {
+            fields.entry(to).or_insert(value);
+        }
+    }
+}
+
+fn build_tools() -> Vec<Value> {
     vec![
         tool("browser_history","Search permitted browser history only when requested. Results omit query strings, credentials and fragments.", &["text","actor","limit"], &[]),
         tool("browser_assets","List image, audio, video, font, style and PDF resources referenced by the selected document. Select only the requested asset IDs.", &["assetTypes","contains","limit"], &[]),
@@ -35,31 +86,19 @@ pub(crate) fn tools() -> Vec<Value> {
         tool(
             "browser_open",
             "Open or navigate the Wework built-in browser to a URL.",
-            &["url"],
+            &["url", "timeoutMs"],
             &["url"],
         ),
         tool(
             "browser_inspect",
             "Return a compact structured page tree with numbered elements. Reuse known targets and inspect again only after page changes, unknown/stale targets, or for a final-page summary.",
-            &[
-                "mode",
-                "interactiveOnly",
-                "includeTextBlocks",
-                "includeHidden",
-                "maxNodes",
-                "maxTextChars",
-                "maxNameChars",
-                "maxValueChars",
-                "viewportMargin",
-                "timeoutMs",
-                "includeJson",
-            ],
+            &["inspectOptions"],
             &[],
         ),
         tool(
             "browser_navigate",
             "Alias of browser_open for opening pages in Wegent's Wework desktop app.",
-            &["url"],
+            &["url", "timeoutMs"],
             &["url"],
         ),
         tool(
@@ -130,7 +169,7 @@ pub(crate) fn tools() -> Vec<Value> {
         tool(
             "browser_click_coordinates",
             "Click viewport coordinates. Prefer an inspected index/ref when available.",
-            &["x", "y", "includeJson"],
+            &["x", "y", "timeoutMs", "includeJson"],
             &["x", "y"],
         ),
         tool(
@@ -256,59 +295,15 @@ pub(crate) fn tools() -> Vec<Value> {
             &["checked"],
         ),
         tool(
-            "browser_batch",
-            "Execute up to 10 sequential browser actions in a single round-trip (reusing one CDP session, bounded to a 40s execution budget) and optionally inspect the resulting page. Supports inspect index/ref, CSS selector, or visible semantic targets (`role` + `name`); steps targeting dynamic controls after a prior mutation automatically wait briefly for the target to appear, and `inspectAfter: true` auto-settles page stability before inspecting.",
-            &[
-                "steps",
-                "inspectAfter",
-                "inspectOptions",
-                "autoSettle",
-                "settleMs",
-                "timeoutMs",
-                "includeJson",
-            ],
-            &["steps"],
-        ),
-        tool(
             "browser_wait_for",
             "Wait for page state.",
-            &[
-                "text",
-                "selector",
-                "url",
-                "urlIncludes",
-                "urlMatches",
-                "titleIncludes",
-                "expression",
-                "waitUntil",
-                "condition",
-                "pollMs",
-                "quietMs",
-                "timeoutMs",
-                "includeJson",
-            ],
+            &["condition","pollMs","quietMs","timeoutMs"],
             &[],
         ),
         tool(
             "browser_wait_and_inspect",
             "Wait for page state, then return structured page inspection.",
-            &[
-                "text",
-                "selector",
-                "url",
-                "urlIncludes",
-                "urlMatches",
-                "titleIncludes",
-                "expression",
-                "waitUntil",
-                "condition",
-                "pollMs",
-                "quietMs",
-                "timeoutMs",
-                "inspectOptions",
-                "inspectTimeoutMs",
-                "includeJson",
-            ],
+            &["condition","pollMs","quietMs","timeoutMs","inspectOptions"],
             &[],
         ),
         tool(
@@ -350,7 +345,7 @@ pub(crate) fn tools() -> Vec<Value> {
         tool(
             "browser_evaluate",
             "Evaluate read-only JavaScript for diagnostics. Use dedicated tools for page actions.",
-            &["expression", "includeJson"],
+            &["expression", "timeoutMs", "includeJson"],
             &["expression"],
         ),
         tool(
@@ -366,6 +361,17 @@ pub(crate) fn tools() -> Vec<Value> {
             &[],
         ),
     ]
+}
+
+fn batch_tool() -> Value {
+    let mut batch = tool(
+        "browser_batch",
+        "Execute up to 10 sequential browser actions in one round-trip within 40s. Use index/ref, selector or role + name. After a mutation, steps briefly wait for dynamic targets. Set inspectAfter to settle and inspect. Check completedSteps before continuing after a failure.",
+        &["inspectAfter", "inspectOptions", "autoSettle", "settleMs", "timeoutMs"],
+        &["steps"],
+    );
+    batch["inputSchema"]["properties"]["steps"] = batch_steps_schema();
+    batch
 }
 
 fn target_tool(name: &str, description: &str) -> Value {
@@ -417,15 +423,27 @@ fn tool(name: &str, description: &str, properties: &[&str], required: &[&str]) -
         .iter()
         .map(|name| ((*name).to_owned(), property_schema(name)))
         .collect::<Map<String, Value>>();
-    if properties.contains_key("selector")
-        && !matches!(
-            name,
-            "browser_wait_for" | "browser_wait_and_inspect" | "browser_upload_file"
-        )
-    {
-        for key in ["locator", "locatorIdentity"] {
+    properties.insert("includeJson".into(), property_schema("includeJson"));
+    if properties.contains_key("selector") && name != "browser_upload_file" {
+        for key in ["locator", "locatorIdentity", "waitForTargetMs", "element"] {
             properties.insert(key.into(), property_schema(key));
         }
+    }
+    if properties.contains_key("condition") {
+        for (key, _) in wait_fields(name) {
+            properties.insert(key.into(), wait_field_schema(key));
+        }
+    }
+    if properties.contains_key("inspectOptions") {
+        for &key in INSPECT_FIELDS {
+            properties.insert(key.into(), property_schema(key));
+        }
+    }
+    if name.ends_with("_and_inspect") {
+        properties.insert(
+            "inspectTimeoutMs".into(),
+            property_schema("inspectTimeoutMs"),
+        );
     }
     if name == "browser_export_subtitles" {
         properties.insert(
@@ -511,6 +529,84 @@ fn pointer_path_schema() -> Value {
     json!({"type":"array","minItems":2,"maxItems":256,"items":{"type":"object","required":["x","y"],"properties":{"x":{"type":"number"},"y":{"type":"number"}}}})
 }
 
+const INSPECT_FIELDS: &[&str] = &[
+    "mode",
+    "interactiveOnly",
+    "includeTextBlocks",
+    "includeHidden",
+    "maxNodes",
+    "maxTextChars",
+    "maxNameChars",
+    "maxValueChars",
+    "viewportMargin",
+    "includeJson",
+    "timeoutMs",
+];
+
+// Combined tools reserve flat targets for the action. Nested conditions
+// and standalone waits also accept target aliases.
+pub(super) const WAIT_FIELDS: &[(&str, &str)] = &[
+    ("expression", "expression"),
+    ("fn", "expression"),
+    ("function", "expression"),
+    ("urlIncludes", "urlIncludes"),
+    ("urlMatches", "urlMatches"),
+    ("titleIncludes", "titleIncludes"),
+    ("waitUntil", "waitUntil"),
+];
+pub(super) const WAIT_TARGETS: &[(&str, &str)] = &[
+    ("text", "textVisible"),
+    ("selector", "selectorAttached"),
+    ("url", "urlIncludes"),
+];
+
+pub(super) fn wait_only(name: &str) -> bool {
+    matches!(name, "browser_wait_for" | "browser_wait_and_inspect")
+}
+
+pub(super) fn wait_fields(name: &str) -> impl Iterator<Item = (&'static str, &'static str)> {
+    let targets = if wait_only(name) { WAIT_TARGETS } else { &[] };
+    WAIT_FIELDS.iter().chain(targets).copied()
+}
+
+fn wait_field_schema(key: &str) -> Value {
+    match key {
+        "waitUntil" => json!({"type":"string","enum":["pageStable","domStable"]}),
+        "expression" | "fn" | "function" => {
+            json!({"type":"string","minLength":1,"description":"Read-only JavaScript predicate."})
+        }
+        _ => json!({"type":"string","minLength":1}),
+    }
+}
+
+fn condition_schema() -> Value {
+    let target = json!({
+        "type":"object", "additionalProperties":false,
+        "description":"Supply selector, ref, or inspectId with index.",
+        "properties":{"selector":{"type":"string","minLength":1},"ref":{"type":"string","minLength":1},"inspectId":{"type":"string","minLength":1},"index":{"type":"integer","minimum":0}}
+    });
+    let mut fields = WAIT_FIELDS
+        .iter()
+        .chain(WAIT_TARGETS)
+        .map(|&(key, _)| key)
+        .chain(["textVisible", "selectorVisible", "selectorAttached"])
+        .map(|key| (key.to_owned(), wait_field_schema(key)))
+        .collect::<Map<_, _>>();
+    for key in ["inputValueChanged", "elementGone"] {
+        fields.insert(key.into(), target.clone());
+    }
+    fields.insert("domStable".into(), json!({
+        "type":["boolean","number","object"],"properties":{"quietMs":{"type":"number"}},"additionalProperties":false,
+        "description":"true, milliseconds of quiet, or {quietMs}."
+    }));
+    fields.insert("revisionChanged".into(), json!({"oneOf":[
+        {"type":"boolean"}, {"type":"string","enum":["dom","viewport"]},
+        {"type":"object","properties":{"dom":{"type":"boolean"},"viewport":{"type":"boolean"}},"additionalProperties":false}
+    ]}));
+    json!({"type":"object","properties":fields,"additionalProperties":false,
+        "description":"All conditions must match. Omit for pageStable. text, selector and url abbreviate textVisible, selectorAttached and urlIncludes."})
+}
+
 fn property_schema(name: &str) -> Value {
     match name {
         "format" => json!({"type":"string","enum":["pdf","docx","txt","xlsx","csv","tsv","pptx"]}),
@@ -588,7 +684,6 @@ fn property_schema(name: &str) -> Value {
         | "includeHidden" | "includeJson" | "inspectAfter" | "reset" => {
             json!({ "type": "boolean" })
         }
-        "steps" => batch_steps_schema(),
         "width" => json!({ "type": "integer", "minimum": 240, "maximum": 4096 }),
         "height" => json!({ "type": "integer", "minimum": 160, "maximum": 4096 }),
         "x" | "y" | "amount" | "maxNodes" | "maxTextChars" | "maxNameChars" | "maxValueChars"
@@ -596,11 +691,14 @@ fn property_schema(name: &str) -> Value {
         | "timeoutMs" | "inspectTimeoutMs" => {
             json!({ "type": "number" })
         }
-        "condition" => json!({
-            "type": "object",
-            "description": "Wait condition object. Supported keys: textVisible (or text), selectorVisible, selectorAttached (or selector), urlIncludes (or url), urlMatches, titleIncludes, expression, waitUntil ('pageStable' | 'domStable')."
-        }),
-        "inspectOptions" => json!({ "type": "object" }),
+        "condition" => condition_schema(),
+        "inspectOptions" => {
+            let fields = INSPECT_FIELDS
+                .iter()
+                .map(|&key| (key.to_owned(), property_schema(key)))
+                .collect::<Map<_, _>>();
+            json!({"type":"object","properties":fields,"additionalProperties":false})
+        }
         "range" => json!({
             "type":"string","enum":["hour","day","week","month","all"],
             "description":"Last hour, 24 hours, 7 days, 30 days, or all time (default). Only history and downloads support a shorter range."
@@ -614,89 +712,108 @@ fn property_schema(name: &str) -> Value {
     }
 }
 
+// The same action-to-tool map drives discovery and batch preflight.
+const BATCH_ACTIONS: &[(&str, &str)] = &[
+    ("open", "browser_open"),
+    ("navigate", "browser_navigate"),
+    ("reload", "browser_reload"),
+    ("click", "browser_click"),
+    ("clickCoordinates", "browser_click_coordinates"),
+    ("pointer", "browser_pointer"),
+    ("fill", "browser_fill"),
+    ("type", "browser_type"),
+    ("typeText", "browser_type"),
+    ("press", "browser_press_key"),
+    ("hover", "browser_hover"),
+    ("focus", "browser_focus"),
+    ("select", "browser_select_option"),
+    ("setChecked", "browser_set_checked"),
+    ("scroll", "browser_scroll"),
+    ("scrollIntoView", "browser_scroll_into_view"),
+    ("waitFor", "browser_wait_for"),
+    ("inspect", "browser_inspect"),
+];
+
+// Tab selection, event listeners and final inspect options are scoped to the session.
+fn is_step_field(key: &str) -> bool {
+    !matches!(
+        key,
+        "tabId"
+            | "documentId"
+            | "expect"
+            | "eventTimeoutMs"
+            | "waitForNavigation"
+            | "dialogText"
+            | "accept"
+            | "promptText"
+            | "inspectOptions"
+    )
+}
+
 fn batch_steps_schema() -> Value {
     let mut properties = Map::new();
-    properties.insert(
-        "action".to_owned(),
-        json!({
-            "type": "string",
-            "enum": [
-                "open",
-                "reload",
-                "click",
-                "clickCoordinates",
-                "pointer",
-                "fill",
-                "type",
-                "press",
-                "hover",
-                "focus",
-                "select",
-                "setChecked",
-                "scroll",
-                "scrollIntoView",
-                "waitFor",
-                "inspect"
-            ]
-        }),
-    );
-    for field in [
-        "url",
-        "ref",
-        "index",
-        "inspectId",
-        "selector",
-        "role",
-        "name",
-        "exact",
-        "waitForTargetMs",
-        "text",
-        "key",
-        "value",
-        "values",
-        "by",
-        "checked",
-        "x",
-        "y",
-        "direction",
-        "amount",
-        "mode",
-        "interactiveOnly",
-        "includeTextBlocks",
-        "includeHidden",
-        "includeJson",
-        "maxNodes",
-        "maxTextChars",
-        "maxNameChars",
-        "maxValueChars",
-        "viewportMargin",
-        "waitUntil",
-        "fn",
-        "expression",
-        "urlIncludes",
-        "urlMatches",
-        "titleIncludes",
-        "condition",
-        "pollMs",
-        "quietMs",
-        "timeoutMs",
-    ] {
-        properties.insert(field.to_owned(), property_schema(field));
-    }
-    properties.insert("path".into(), pointer_path_schema());
-    for key in ["kind", "button", "modifiers", "locator", "locatorIdentity"] {
-        properties.insert(key.into(), property_schema(key));
+    let mut required = Vec::new();
+    let actions = BATCH_ACTIONS
+        .iter()
+        .map(|&(action, _)| action)
+        .collect::<Vec<_>>();
+    properties.insert("action".into(), json!({"type":"string","enum":actions}));
+    for &(action, tool) in BATCH_ACTIONS {
+        let schema = &INDEX[tool]["inputSchema"];
+        let fields = schema["required"].as_array().unwrap();
+        if !fields.is_empty() {
+            required.push(format!("{action} {}", schema["required"]));
+        }
+        for (key, field) in schema["properties"].as_object().unwrap() {
+            if is_step_field(key) {
+                properties.entry(key).or_insert_with(|| field.clone());
+            }
+        }
     }
     json!({
-        "type": "array",
-        "minItems": 1,
-        "maxItems": 10,
-        "description": "Ordered browser steps to run sequentially (max 10). Each step requires `action` (open, reload, click, clickCoordinates, fill, type, press, hover, focus, select, setChecked, scroll, scrollIntoView, waitFor, inspect) plus that action's fields (`clickCoordinates` requires both `x` and `y`).",
-        "items": {
-            "type": "object",
-            "required": ["action"],
-            "properties": Value::Object(properties),
-            "additionalProperties": false
-        }
+        "type":"array", "minItems":1, "maxItems":10,
+        "description": format!("Required fields by action: {}. An empty text clears a field. Set checked=false to uncheck.", required.join(", ")),
+        "items":{"type":"object","required":["action"],"properties":properties,"additionalProperties":false}
     })
+}
+
+pub(super) fn step_tool(index: usize, step: &Value) -> Result<&'static str, String> {
+    let action = step["action"].as_str().expect("validated step action");
+    static ACTIONS: LazyLock<HashMap<&str, &str>> =
+        LazyLock::new(|| BATCH_ACTIONS.iter().copied().collect());
+    let tool = ACTIONS[action];
+    let schema = &INDEX[tool]["inputSchema"];
+    // The enclosing schema validates types across the union. A field from
+    // another action must never silently change what the step does.
+    let properties = &schema["properties"];
+    let alias = properties.get("text").is_some()
+        && schema["required"]
+            .as_array()
+            .is_some_and(|keys| keys.iter().any(|key| key == "text"));
+    for key in step.as_object().expect("validated step").keys() {
+        if key != "action" && properties.get(key).is_none() && !(alias && key == "value") {
+            let fields = properties
+                .as_object()
+                .unwrap()
+                .keys()
+                .filter(|k| is_step_field(k))
+                .cloned()
+                .collect::<Vec<_>>();
+            return Err(format!("arguments.steps[{index}].{key} does not apply to {action}. Use fields from {tool}: {}", fields.join(", ")));
+        }
+    }
+    for field in schema["required"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+    {
+        if step.get(field).is_none() && !(field == "text" && step.get("value").is_some()) {
+            let kind = &schema["properties"][field]["type"];
+            return Err(format!(
+                "arguments.steps[{index}].{field} is required for {action}, expected {kind}"
+            ));
+        }
+    }
+    Ok(tool)
 }

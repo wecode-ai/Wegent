@@ -223,6 +223,36 @@ pub struct LocalTaskStorePool {
 const LOCAL_TASK_STORE_POOL_CAPACITY: usize = 8;
 
 impl LocalTaskStorePool {
+    #[cfg(unix)]
+    fn try_idle_store(&self, path: &Path) -> Result<Option<LocalTaskStore>, TaskRuntimeError> {
+        use std::os::unix::fs::MetadataExt;
+        use std::sync::TryLockError;
+
+        let meta = match std::fs::metadata(path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(TaskRuntimeError::Invalid(error.to_string())),
+        };
+        let cached = match self.cached.try_lock() {
+            Ok(cached) => cached,
+            Err(TryLockError::WouldBlock) => return Ok(None),
+            Err(TryLockError::Poisoned(_)) => return Err(TaskRuntimeError::LockPoisoned),
+        };
+        Ok(Self::idle_index(&cached, path, (meta.dev(), meta.ino()))
+            .map(|index| cached[index].1.clone()))
+    }
+
+    #[cfg(unix)]
+    fn idle_index(
+        cached: &[((u64, u64), LocalTaskStore)],
+        path: &Path,
+        identity: (u64, u64),
+    ) -> Option<usize> {
+        cached.iter().position(|(key, store)| {
+            *key == identity && store.path() == path && Arc::strong_count(&store.connection) == 1
+        })
+    }
+
     pub fn open(&self, path: &Path) -> Result<LocalTaskStore, TaskRuntimeError> {
         #[cfg(unix)]
         {
@@ -234,10 +264,7 @@ impl LocalTaskStorePool {
                 .lock()
                 .map_err(|_| TaskRuntimeError::LockPoisoned)?;
             cached.retain(|(key, store)| before == Some(*key) && store.path() == path);
-            if let Some(index) = cached
-                .iter()
-                .position(|(_, store)| Arc::strong_count(&store.connection) == 1)
-            {
+            if let Some(index) = before.and_then(|key| Self::idle_index(&cached, path, key)) {
                 let store = &cached[index].1;
                 if store
                     .connection

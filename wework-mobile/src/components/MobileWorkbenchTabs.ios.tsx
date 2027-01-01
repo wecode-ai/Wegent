@@ -8,6 +8,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import {
   WorkbenchTabActiveContext,
   WorkbenchTabBarVisibilityContext,
+  useHomeTabActions,
   workbenchTabs,
   type MobileWorkbenchTabsProps,
 } from './workbenchTabItems'
@@ -19,6 +20,7 @@ export function MobileWorkbenchTabs({
 }: MobileWorkbenchTabsProps) {
   const hidden = (useWorkspace()?.active ?? 'home') !== 'home'
   const [selected, setSelected] = useState(0)
+  const tabActions = useHomeTabActions(() => setSelected(0))
   const [assistantDetail, setAssistantDetail] = useState(false)
   const hideTabBar = selected === 1 && assistantDetail
   const { bottom } = useSafeAreaInsets()
@@ -48,6 +50,7 @@ export function MobileWorkbenchTabs({
           layout={layout}
           testIDPrefix="workbench-tab"
           items={workbenchTabs}
+          tabActions={tabActions}
           selected={selected}
           onSelect={(_, index) => {
             Keyboard.dismiss()

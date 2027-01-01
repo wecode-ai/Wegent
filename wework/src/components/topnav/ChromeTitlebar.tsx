@@ -13,8 +13,7 @@ import {
 } from '@/features/workspace-tabs/workspaceDisplayTabs'
 import { WorkbenchLauncher } from '@/features/workspace-tabs/WorkbenchLauncher'
 import { PendingPreview } from '@/features/notifications/PendingPreview'
-import { INTERACTIONS_TAB_ID } from '@/features/notifications/RuntimeInteractionsContext'
-import { NotificationCenter } from '@/features/notifications/NotificationCenter'
+import { INTERACTIONS_PATH } from '@/features/notifications/RuntimeInteractionsContext'
 import { cn } from '@/lib/utils'
 import { isDesktopRuntime, isElectronRuntime } from '@/lib/runtime-environment'
 import { getPlatform } from '@/lib/platform'
@@ -247,25 +246,11 @@ function WorkspaceTitlebar({
               className="electron-titlebar-interactive-region pointer-events-auto flex h-full shrink-0 items-center justify-end gap-1 empty:hidden"
             />
           )}
-          <div
-            data-testid="titlebar-notifications"
-            className={cn(
-              'electron-titlebar-interactive-region flex h-full shrink-0 items-center justify-center',
-              unified && 'ml-1 h-5 border-l border-border pl-1 md:gap-1'
-            )}
-          >
-            <NotificationCenter />
-          </div>
           {isDesktop && (
-            <div
-              data-testid="titlebar-feedback"
-              className="electron-titlebar-interactive-region pointer-events-auto flex h-full shrink-0 items-center justify-center gap-1 empty:hidden"
-            >
-              <DshMenuActions
-                location="titlebar.actions"
-                buttonClassName={PANE_HEADER_BUTTON_CLASS}
-              />
-            </div>
+            <DshMenuActions
+              location="titlebar.actions"
+              buttonClassName={PANE_HEADER_BUTTON_CLASS}
+            />
           )}
         </div>
         {frameControls}
@@ -332,7 +317,7 @@ function WorkspaceRailHeader({ children }: { children: ReactNode }) {
         compact={showTabs && (sidebarCollapsed || !launcherTarget)}
       />
       <MacOSTitleBarDragRegion className="h-full min-w-2 flex-1" />
-      {reserveRail && activeTabId !== INTERACTIONS_TAB_ID && (
+      {reserveRail && !activeTab.contentRoute.startsWith(INTERACTIONS_PATH) && (
         <PendingPreview>
           {sidebarCollapsed && (
             <div ref={actions} className="flex shrink-0 items-center min-[420px]:gap-1" />

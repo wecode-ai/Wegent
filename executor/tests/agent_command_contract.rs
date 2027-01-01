@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use wegent_executor::{
     agents::{build_claude_command, build_codex_app_server_command, AgentCommandPlanner},
     artifact_cli::AGENT_INSTRUCTIONS,
+    plugin_python,
     protocol::ExecutionRequest,
 };
 
@@ -57,7 +58,10 @@ fn claude_command_sends_text_prompt_through_stream_json_stdin() {
     let spec = build_claude_command(&request, "claude");
 
     assert_eq!(spec.program(), "claude");
-    let instructions = format!("{AGENT_INSTRUCTIONS}\n\n{AVAILABILITY_INSTRUCTIONS}");
+    let instructions = format!(
+        "{}\n\n{AGENT_INSTRUCTIONS}\n\n{AVAILABILITY_INSTRUCTIONS}",
+        plugin_python::instructions()
+    );
     assert_eq!(
         spec.args(),
         &[
@@ -644,7 +648,10 @@ fn claude_command_uses_bot_system_prompt_when_request_prompt_absent() {
 
     assert_eq!(
         spec.args()[append_flag_index + 1],
-        format!("You are helpful.\n\n{AGENT_INSTRUCTIONS}\n\n{AVAILABILITY_INSTRUCTIONS}")
+        format!(
+            "You are helpful.\n\n{}\n\n{AGENT_INSTRUCTIONS}\n\n{AVAILABILITY_INSTRUCTIONS}",
+            plugin_python::instructions()
+        )
     );
 }
 

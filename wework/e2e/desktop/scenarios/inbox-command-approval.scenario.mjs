@@ -107,6 +107,13 @@ export function createDesktopScenario({ workspacePath, workbenchReadyTimeoutMs, 
         visible: true,
       })
       await control.command('click', `${PAGE} [data-testid="interaction-list-item"]`)
+      const preview = `${PAGE} [data-testid="interaction-action-summary"]`
+      await control.command('waitFor', preview, { visible: true, text: FIXTURE })
+      await control.command(
+        'clickWhenEnabled',
+        `${preview} [data-testid="interaction-show-context"]`,
+        { visible: true }
+      )
       const allow = `${PAGE} [data-testid="request-user-input-option-__codex_approval-0"]`
       await control.command('waitFor', `${allow}:not(:disabled)`, { visible: true })
       await access(fixture)

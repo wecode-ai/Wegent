@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::{path::Path, process::Command};
+use wegent_executor_test_support as _;
 
 fn query_codex_migration(home: &Path, unused_home: &Path) -> serde_json::Value {
     let output = Command::new(env!("CARGO_BIN_EXE_wegent-executor"))

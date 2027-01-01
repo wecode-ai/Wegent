@@ -21,7 +21,6 @@ import {
 } from '@/components/ui/alert-dialog'
 import { toast } from 'sonner'
 import { useInboxContext } from '../contexts/inboxContext'
-import { triggerInboxUnreadRefresh } from '../hooks'
 import { QueueSidebar } from './QueueSidebar'
 import { MessageList } from './MessageList'
 import { MessageDetailDialog, type InboxProcessMode } from './MessageDetailDialog'
@@ -118,8 +117,6 @@ export function InboxPage() {
           await updateMessageStatus(message.id, 'read')
           // Refresh messages, queues, and unread count to update the UI
           await Promise.all([refreshMessages(), refreshQueues(), refreshUnreadCount()])
-          // Trigger global refresh for TaskSidebar's unread count
-          triggerInboxUnreadRefresh()
         } catch (error) {
           console.error('Failed to mark message as read:', error)
         }

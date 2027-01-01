@@ -11,7 +11,7 @@ import type {
 import { createNotificationsApi } from '@/api/notifications'
 import { createRuntimeWorkApi } from '@/api/runtimeWork'
 import { RefreshButton } from '@/components/common/RefreshButton'
-import { PANE_HEADER_BUTTON_CLASS } from '@/components/layout/paneHeaderStyles'
+import { STATUS_BAR_BUTTON_CLASS } from '@/components/layout/paneHeaderStyles'
 import { SettingsSwitch } from '@/components/settings/settings-ui'
 import { Tooltip } from '@/components/ui/tooltip'
 import { CloudConnectionContext } from '@/features/cloud-connection/CloudConnectionContext'
@@ -587,14 +587,14 @@ function ConnectedNotificationCenter({
 
   return (
     <>
-      <Tooltip label={t('notifications.title')} side="bottom">
+      <Tooltip label={t('notifications.title')} side="top">
         <ControlButton
           variant="unstyled"
           ref={buttonRef}
           type="button"
           data-testid="wework-notifications-button"
           className={cn(
-            PANE_HEADER_BUTTON_CLASS,
+            STATUS_BAR_BUTTON_CLASS,
             'relative',
             unreadCount > 0 && 'w-auto min-w-11 gap-1 px-1 md:w-auto'
           )}

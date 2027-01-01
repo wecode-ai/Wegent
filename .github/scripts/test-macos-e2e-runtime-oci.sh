@@ -132,4 +132,44 @@ printf 'release\n' > "$source_runtime"
 "$script_dir/publish-macos-e2e-runtime-oci.sh" "$source_runtime" "$variant"
 verify_variant 1 42 release
 
+# A new Executor in the same PR can reuse the verified backend. Neither
+# another PR nor a different backend input digest may consume that binary.
+ruby -ryaml - "$script_dir/../workflows/wework-e2e.yml" > "$temp_dir/publish.sh" <<'RUBY'
+steps = YAML.load_file(ARGV.fetch(0)).fetch('jobs').fetch('wework-desktop-memory-e2e').fetch('steps')
+puts steps.find { |step| step['name'] == 'Publish verified PR macOS runtimes' }.fetch('run')
+RUBY
+backend="$temp_dir/source/wegent-backend-rs"
+printf 'verified backend\n' > "$backend"
+chmod 0755 "$backend"
+digest="$(printf 'a%.0s' {1..64})"
+(
+  cd "$script_dir/../.."
+  GITHUB_REPOSITORY_OWNER=WECODE-AI CACHE_PR_NUMBER=42 \
+    EXECUTOR_BUILT=false BACKEND_RS_BUILT=true BACKEND_RS_SOURCE_DIGEST="$digest" \
+    WEWORK_E2E_BACKEND_RS_BIN="$backend" bash -eu -o pipefail "$temp_dir/publish.sh"
+)
+verify_backend() {
+  local pr="$1" source="$2" expected="$3"
+  local home="$temp_dir/backend-$pr-$source"
+  local restored="$home/.cache/wegent/wework-macos-e2e-runtimes/wegent-backend-rs"
+  (
+    cd "$script_dir/../.."
+    HOME="$home" INCLUDE_BACKEND=true CACHE_PR_NUMBER="$pr" EXECUTOR_OPT_LEVEL=3 \
+      EXECUTOR_SOURCE_REF="$variant" EXECUTOR_HEAD_REF="$variant-head" \
+      BACKEND_SOURCE_REF="ghcr.io/wecode-ai/wegent-wework-macos-e2e-runtime:backend-rs-v1-$source" \
+      BACKEND_HEAD_REF="ghcr.io/wecode-ai/runtime:backend-new-head" \
+      bash -eu -o pipefail "$temp_dir/restore.sh"
+  )
+  if [[ "$expected" == missing ]]; then
+    test ! -e "$restored"
+  else
+    test -x "$restored"
+    cmp "$backend" "$restored"
+  fi
+}
+verify_backend 42 "$digest" hit
+verify_backend 43 "$digest" missing
+verify_backend "" "$digest" missing
+verify_backend 42 "$(printf 'b%.0s' {1..64})" missing
+
 echo "macOS E2E OCI runtime tests passed"

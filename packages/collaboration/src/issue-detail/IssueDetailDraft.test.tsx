@@ -96,9 +96,9 @@ it("does not reuse a draft after the provider owner changes", () => {
       <Harness source={original} />
     </IssueDetailDraftProvider>
   );
-  act(() => view.root.render(render("first-owner")));
+  view.renderSync(render("first-owner"));
   act(() => current.setField("description", "Private draft"));
-  act(() => view.root.render(render("second-owner")));
+  view.renderSync(render("second-owner"));
   expect(current.draft.description).toBe(original.description);
   expect(current.dirty).toBe(false);
 });
@@ -142,15 +142,15 @@ it("restores cached content and merges clean fields after an editor remount", ()
       {show && <Harness source={source} />}
     </IssueDetailDraftProvider>
   );
-  act(() => view.root.render(render(original, true)));
+  view.renderSync(render(original, true));
   act(() => current.setField("description", "Keep my draft"));
-  act(() => view.root.render(render(original, false)));
+  view.renderSync(render(original, false));
   const next = { ...original, version: 2, title: "New server title" };
-  act(() => view.root.render(render(next, true)));
+  view.renderSync(render(next, true));
   expect(current.draft.description).toBe("Keep my draft");
   expect(current.draft.title).toBe("New server title");
   expect(current.restoredContentDirty).toBe(true);
-  act(() => view.root.render(render({ ...next, version: 3, description: 'Other edit' }, true)))
+  view.renderSync(render({ ...next, version: 3, description: 'Other edit' }, true))
   expect(current.getDescriptionBase()).toEqual({
     version: original.version,
     description: original.description,
@@ -165,24 +165,20 @@ it("keeps drafts isolated while navigating between projects with matching issue 
       <Harness source={source} />
     </IssueDetailDraftProvider>
   );
-  act(() => view.root.render(render(original)));
+  view.renderSync(render(original));
   act(() => current.setField("title", "Project A draft"));
   const second = {
     ...original,
     cloud_project_id: "project-b",
     title: "Project B title",
   };
-  act(() => view.root.render(render(second)));
+  view.renderSync(render(second));
   act(() => current.setField("description", "Project B draft"));
-  act(() =>
-    view.root.render(
-      render({ ...original, version: 2, description: "Updated A description" }),
-    ),
-  );
+  view.renderSync(render({ ...original, version: 2, description: 'Updated A description' }));
   expect(current.draft.title).toBe("Project A draft");
   expect(current.draft.description).toBe("Updated A description");
   expect(current.restoredContentDirty).toBe(true);
-  act(() => view.root.render(render(second)));
+  view.renderSync(render(second));
   expect(current.draft.title).toBe("Project B title");
   expect(current.draft.description).toBe("Project B draft");
 });
@@ -193,13 +189,13 @@ it("removes a clean acknowledged draft from the provider cache", () => {
       {show && <Harness source={source} />}
     </IssueDetailDraftProvider>
   );
-  act(() => view.root.render(render(original, true)));
+  view.renderSync(render(original, true));
   act(() => current.setField("title", "Saved title"));
   const acknowledged = { ...original, version: 2, title: "Saved title" };
-  act(() => view.root.render(render(acknowledged, true)));
+  view.renderSync(render(acknowledged, true));
   expect(current.dirty).toBe(false);
-  act(() => view.root.render(render(acknowledged, false)));
-  act(() => view.root.render(render(acknowledged, true)));
+  view.renderSync(render(acknowledged, false));
+  view.renderSync(render(acknowledged, true));
   expect(current.restoredContentDirty).toBe(false);
 });
 

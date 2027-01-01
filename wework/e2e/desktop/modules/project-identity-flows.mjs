@@ -168,7 +168,6 @@ async function assertSidebarGrid(control, deviceId, projectId) {
     header,
     toggle,
     addTab,
-    bell,
     sidebar,
     brand,
     launcher,
@@ -185,6 +184,7 @@ async function assertSidebarGrid(control, deviceId, projectId) {
     row,
     icon,
     title,
+    bell,
   ] = metrics
   const center = item => item.left + item.width / 2
   for (const button of [toggle, addTab, search, more]) {
@@ -200,8 +200,14 @@ async function assertSidebarGrid(control, deviceId, projectId) {
   )
   assert.equal(addTab.top, toggle.top, 'Align New tab with the sidebar toggle')
   assert.ok(
-    header.right <= addTab.left && addTab.right + 4 <= bell.left,
-    'Keep New tab in the content header'
+    header.right <= addTab.left &&
+      addTab.right <= addTab.viewportWidth &&
+      addTab.bottom <= bell.top,
+    'Keep New tab in the content header above the status bar'
+  )
+  assert.ok(
+    sidebar.bottom <= bell.top && bell.hitTestVisible,
+    'Keep notifications clear of the sidebar'
   )
   assertWorkbenchLauncher(launcher, brand, search)
   assert.equal(
@@ -258,7 +264,17 @@ async function assertSidebarGrid(control, deviceId, projectId) {
     control,
     async () => {
       const schedules = '[data-testid="sidebar-more-automation-button"]'
-      await control.command('waitFor', '[data-testid="workspace-tab-open-page"]', { visible: true })
+      await control.command('waitFor', '[data-testid="sidebar-cloud-connection-button"]', {
+        visible: true,
+      })
+      assert.equal(
+        await control.command(
+          'getElementCount',
+          '[data-testid="workspace-tab-open-page"], [data-testid="sidebar-task-mark-all-read"]'
+        ),
+        '0',
+        'More tools must not offer page or read actions'
+      )
       assert.equal(
         Number(await control.command('getElementCount', schedules)),
         0,

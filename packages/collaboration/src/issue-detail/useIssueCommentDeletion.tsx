@@ -1,4 +1,5 @@
 import type { ProjectChatMessage } from '@wegent/chat-core'
+import { Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import type { CollaborationTranslate } from '../i18n'
 import { Button as ControlButton } from '../markdown/Button'
@@ -20,12 +21,13 @@ export function useIssueCommentDeletion(
         variant="unstyled"
         type="button"
         data-testid={`issue-comment-delete-${message.messageId}`}
+        aria-label={t('todo.task_activity_delete')}
         onClick={() => {
           setDeleteFailed(false)
           setDeleteId(message.messageId)
         }}
       >
-        {t('todo.task_activity_delete')}
+        <Trash2 className="size-4" aria-hidden="true" />
       </ControlButton>
     ) : null
 

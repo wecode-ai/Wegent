@@ -1,3 +1,14 @@
+import {
+  assistantChunk,
+  assistantDone,
+  assistantText,
+  blockCreated,
+  blockUpdated,
+  conversationTurn,
+  toolBlock,
+  userItem,
+  userMessage,
+} from './runtimeConversationFixtures'
 import { appendAcceptedRuntimeConversationUser } from "./runtime-turn-updates";
 import { projectRuntimePaneTranscript } from "./runtime-transcript-page";
 import { getLatestRuntimeLiveActivityFromTurns } from "./runtime-thinking";
@@ -44,17 +55,7 @@ describe("native conversation ordering contract", () => {
       },
     ]);
     const snapshot = turn([
-      {
-        id: "native-reply-user",
-        type: "user_message",
-        message: {
-          id: "native-reply-user",
-          role: "user",
-          content: "Continue the task",
-          status: "done",
-          createdAt: "2026-11-16T07:00:29Z",
-        },
-      },
+      userItem(userMessage("native-reply-user", "Continue the task", "2026-11-16T07:00:29Z")),
     ]);
     const merged = mergeRuntimeConversationTurns([live], [snapshot]);
     expect(ids(merged)).toEqual(["native-reply-user", "commentary"]);
@@ -184,39 +185,29 @@ describe("native conversation ordering contract", () => {
   );
 
   it("reconciles late block snapshots through the same output-preserving merge as history", () => {
-    const block = {
-      id: "command",
-      subtaskId: "turn",
-      type: "tool" as const,
-      toolName: "exec_command",
+    const block = toolBlock("turn", "command", "exec_command", {
       status: "streaming" as const,
       createdAt: 1,
       renderPayload: { kind: "command_execution", status: "inProgress" },
-    };
+    });
     let turns: RuntimeConversationTurn[] = [
-      {
-        id: "turn",
-        status: "done",
-        items: [
-          {
-            id: block.id,
-            type: "block",
-            block: { ...block, toolOutput: "tick8\ntick9\n" },
-          },
-        ],
-      },
+      conversationTurn("turn", "done", [
+        {
+          id: block.id,
+          type: "block",
+          block: { ...block, toolOutput: "tick8\ntick9\n" },
+        },
+      ]),
     ];
     turns = reduceRuntimeConversationTurns(turns, {
       type: "block_created",
       subtaskId: "turn",
       block: { ...block, toolOutput: "tick8\n" },
     });
-    turns = reduceRuntimeConversationTurns(turns, {
-      type: "block_updated",
-      subtaskId: "turn",
-      blockId: block.id,
-      updates: { toolOutputDelta: "tick10\n" },
-    });
+    turns = reduceRuntimeConversationTurns(
+      turns,
+      blockUpdated("turn", block.id, { toolOutputDelta: "tick10\n" }),
+    );
     expect(turns[0].items[0]).toMatchObject({
       block: { toolOutput: "tick8\ntick9\ntick10\n" },
     });
@@ -323,12 +314,7 @@ describe("native conversation ordering contract", () => {
             items: [],
           },
         ],
-        {
-          type: "assistant_done",
-          subtaskId: "turn",
-          startedAt: 40_000,
-          durationMs: 17_600,
-        },
+        assistantDone("turn", { startedAt: 40_000, durationMs: 17_600 }),
       );
       expect(settled[0]).toMatchObject({
         startedAt: 40_200,
@@ -391,12 +377,10 @@ describe("native conversation ordering contract", () => {
       startedAt: 40_000,
       items: [],
     };
-    const settled = reduceRuntimeConversationTurns([running], {
-      type: "assistant_done",
-      subtaskId: "turn",
-      startedAt: 43_000,
-      durationMs: 17_000,
-    });
+    const settled = reduceRuntimeConversationTurns(
+      [running],
+      assistantDone("turn", { startedAt: 43_000, durationMs: 17_000 }),
+    );
     expect(settled[0]).toMatchObject({ startedAt: 40_000, durationMs: 20_000 });
     const native = {
       ...running,
@@ -419,14 +403,10 @@ describe("native conversation ordering contract", () => {
       status: "done" as const,
       createdAt: 1,
     };
-    const command = {
-      id: "child-command",
-      subtaskId: "turn",
-      type: "tool" as const,
-      toolName: "exec_command",
+    const command = toolBlock("turn", "child-command", "exec_command", {
       status: "done" as const,
       createdAt: 2,
-    };
+    });
     const parent = (
       children: (typeof reasoning | typeof command)[],
       agentThreadId = "child-thread",
@@ -494,26 +474,13 @@ describe("native conversation ordering contract", () => {
   });
 
   it("does not invent an observed boundary when a native user first arrives after live output", () => {
-    const live = turn([
-      {
-        id: "reply",
-        type: "assistant_text",
-        content: "Partial",
-        createdAt: "",
-      },
-    ]);
+    const live = turn([assistantText("reply", "Partial", "")]);
     const native = turn([
       {
         id: "native-user",
         position: 1,
         type: "user_message",
-        message: {
-          id: "native-user",
-          role: "user",
-          content: "Prompt",
-          status: "done",
-          createdAt: "",
-        },
+        message: userMessage("native-user", "Prompt", ""),
       },
     ]);
     expect(ids(mergeRuntimeConversationTurns([live], [native]))).toEqual([
@@ -583,13 +550,7 @@ describe("native conversation ordering contract", () => {
     ];
     const accepted = appendAcceptedRuntimeConversationUser(
       turns,
-      {
-        id: "client-user",
-        role: "user",
-        content: "Queued prompt",
-        status: "done",
-        createdAt: "",
-      },
+      userMessage("client-user", "Queued prompt", ""),
       "started",
       new Set(),
     );
@@ -639,13 +600,7 @@ describe("native conversation ordering contract", () => {
     });
     const accepted = appendAcceptedRuntimeConversationUser(
       page.turns,
-      {
-        id: "client-user",
-        role: "user",
-        status: "done",
-        content: "Continue",
-        createdAt: "",
-      },
+      userMessage("client-user", "Continue", ""),
       null,
       new Set(),
     );
@@ -775,15 +730,11 @@ describe("native conversation ordering contract", () => {
     const command: RuntimeConversationItem = {
       id: "background",
       type: "block",
-      block: {
-        id: "background",
-        type: "tool",
-        subtaskId: "turn",
-        toolName: "exec_command",
+      block: toolBlock("turn", "background", "exec_command", {
         createdAt: 1,
         status: "streaming",
         renderPayload: { kind: "command_execution", status: "inProgress" },
-      },
+      }),
     };
     const snapshot = { ...turn([item("final", 20)]), status: "done" as const };
     const local = { ...snapshot, items: [command, item("final", 20)] };
@@ -796,13 +747,7 @@ describe("native conversation ordering contract", () => {
   });
 
   it("joins the native user identity to its explicit client alias without duplicating the prompt", () => {
-    const message = {
-      id: "client-user",
-      role: "user" as const,
-      content: "Prompt",
-      status: "done" as const,
-      createdAt: "",
-    };
+    const message = userMessage("client-user", "Prompt", "");
     const local: RuntimeConversationItem = {
       id: "client-user",
       type: "user_message",
@@ -843,29 +788,18 @@ describe("native conversation ordering contract", () => {
           id: "command",
           position: 10,
           type: "block",
-          block: {
-            id: "command",
-            subtaskId: "turn",
-            type: "tool",
-            toolName: "exec_command",
+          block: toolBlock("turn", "command", "exec_command", {
             status: "streaming",
             createdAt: 1,
             toolOutput: output,
             renderPayload: { kind: "command_execution", status: "inProgress" },
-          },
+          }),
         },
       ]);
     const result = hydrateRuntimeConversationTurns(
       [tool("first\n")],
       [tool("first\nsecond\n")],
-      [
-        {
-          type: "block_updated",
-          subtaskId: "turn",
-          blockId: "command",
-          updates: { toolOutputDelta: "second\n" },
-        },
-      ],
+      [blockUpdated("turn", "command", { toolOutputDelta: "second\n" })],
     );
     const item = result[0].items[0];
     expect(
@@ -930,15 +864,7 @@ describe("native conversation ordering contract", () => {
     const turns = hydrateRuntimeConversationTurns(
       [],
       [snapshot],
-      [
-        {
-          type: "assistant_chunk",
-          subtaskId: "turn",
-          itemId: "text",
-          content: "New output",
-          contentMode: "snapshot",
-        },
-      ],
+      [assistantChunk("turn", "New output", { itemId: "text", contentMode: "snapshot" })],
     );
     expect(turns[0].items[0]).toMatchObject({
       id: "text",
@@ -952,14 +878,10 @@ describe("native conversation ordering contract", () => {
       id: "tool",
       position: 20,
       type: "block",
-      block: {
-        id: "tool",
-        subtaskId: "turn",
-        type: "tool",
-        toolName: "exec_command",
+      block: toolBlock("turn", "tool", "exec_command", {
         status: "streaming",
         createdAt: 1,
-      },
+      }),
     };
     const turns = reduceRuntimeConversationTurns(
       [turn([item("before", 10), tool, item("after", 30)])],
@@ -992,18 +914,17 @@ describe("native conversation ordering contract", () => {
         },
       }),
     );
-    const turns = reduceRuntimeConversationTurns([turn(history)], {
-      type: "block_created",
-      subtaskId: "turn",
-      block: {
+    const turns = reduceRuntimeConversationTurns(
+      [turn(history)],
+      blockCreated({
         id: "live",
         subtaskId: "turn",
         type: "text",
         content: "Newest",
         status: "streaming",
         createdAt: 2,
-      },
-    });
+      }),
+    );
     expect(turns[0].items).toHaveLength(511);
     expect(turns[0].items[0].id).toBe("history-0");
     expect(turns[0].contentTruncated).not.toBe(true);

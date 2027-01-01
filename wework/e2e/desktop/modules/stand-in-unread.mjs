@@ -1,5 +1,9 @@
-import { ACTIVE_WORKSPACE, selectDesktopView } from './workbench-navigation.mjs'
-import { closeSidebarTools, openSidebarTools } from './sidebar-tools.mjs'
+import {
+  ACTIVE_WORKSPACE,
+  expectReadDisabled,
+  markSidebarTabRead,
+  selectDesktopView,
+} from './workbench-navigation.mjs'
 import { startTaskFromStandIn } from './stand-in-profile-navigation.mjs'
 import assert from 'node:assert/strict'
 import { standInRoleFixture } from './stand-in-role-fixture.mjs'
@@ -60,38 +64,6 @@ async function createUnreadTask(control, rpc, options, timeoutMs, releaseTask) {
   )
 }
 
-async function markTabRead(control, view, badge, activeView) {
-  const strip = `${ACTIVE_WORKSPACE} [data-testid="desktop-views"]`
-  const active = `${strip} [data-tab-kind="${activeView}"][aria-selected="true"]`
-  const action = `[data-testid="sidebar-${view}-mark-all-read"]`
-  await control.command('waitFor', active, { visible: true })
-  await control.command('waitFor', badge, { visible: true })
-  if (view === activeView) await openSidebarTools(control)
-  else {
-    await control.command('contextMenu', `${strip} [data-tab-kind="${view}"]`)
-    await control.command('waitFor', '[data-testid="workspace-page-open-new-tab"]', {
-      visible: true,
-    })
-  }
-  await control.command('clickWhenEnabled', action, { visible: true })
-  await control.command('waitFor', action, { visible: false })
-  await control.command('waitFor', badge, { visible: false })
-  assert.equal(await control.command('getElementCount', badge), '0')
-  assert.equal(
-    await control.command('getElementCount', active),
-    '1',
-    'Reading must not switch views'
-  )
-}
-
-async function expectReadDisabled(control, view) {
-  await openSidebarTools(control)
-  await control.command('waitFor', `[data-testid="sidebar-${view}-mark-all-read"]:disabled`, {
-    visible: true,
-  })
-  await closeSidebarTools(control)
-}
-
 export async function verifyAssistantUnread(control, rpc, options, timeoutMs, releaseTask) {
   const roleId = 'unread-specialist'
   const role = `[data-testid="stand-in-overview-role-${roleId}"]`
@@ -127,7 +99,7 @@ export async function verifyAssistantUnread(control, rpc, options, timeoutMs, re
   }
   const taskId = await sendReply('before read', 1)
   await startTaskFromStandIn(control)
-  await markTabRead(control, 'assistant', badge, 'task')
+  await markSidebarTabRead(control, 'assistant', badge, 'task')
   assert.equal(await control.command('getText', taskBadge, { visible: true }), previousTasks)
   await control.command('waitFor', taskDot)
   await openStoryPrimary(control)
@@ -167,7 +139,7 @@ export async function verifyAssistantUnread(control, rpc, options, timeoutMs, re
 
   await openStoryPrimary(control)
   await control.command('waitFor', roleBadge, { text: String(replyCount), visible: true })
-  await markTabRead(control, 'task', taskBadge, 'assistant')
+  await markSidebarTabRead(control, 'task', taskBadge, 'assistant')
   assert.equal(await control.command('getText', badge), String(replyCount))
   assert.equal(await control.command('getText', roleBadge), String(replyCount))
 
@@ -181,7 +153,7 @@ export async function verifyAssistantUnread(control, rpc, options, timeoutMs, re
 
   await openStoryPrimary(control)
   await control.command('waitFor', roleBadge, { text: String(replyCount), visible: true })
-  await markTabRead(control, 'assistant', badge, 'assistant')
+  await markSidebarTabRead(control, 'assistant', badge, 'assistant')
   await control.command('waitFor', roleBadge, { visible: false })
   assert.equal(await sendReply('after bulk read', 1), taskId)
   await control.command('waitFor', badge, { text: '1', visible: true })

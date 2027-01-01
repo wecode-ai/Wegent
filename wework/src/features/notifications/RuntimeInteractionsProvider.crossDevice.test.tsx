@@ -1,6 +1,6 @@
 // Register provider mocks before importing modules that consume them.
 import { context, harness, view } from './runtimeInteractionsProvider.fixtures'
-import { act, waitFor } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import type { TaskSource } from './NotificationTaskSourceContext'
 import {
@@ -17,6 +17,9 @@ import { createQuestionReceipts } from './questionReceipts'
 import { createPendingQuestionSelector } from '@/components/layout/requestUserInputOverlay'
 import { projectRuntimePaneTranscript } from '@/features/workbench/runtimeTaskLifecycle/projection'
 import { canReplyToInteraction, interactionId } from './runtimeInteractions'
+import { useSidebarReadTime } from './sidebarReadTime'
+import { createRuntimeInteractionsPageState } from './runtimeInteractionsPageState'
+import { orderWorkRows } from './pendingWorkRows'
 import { weworkInteractionScheme } from './scheme'
 
 const remoteTask = {
@@ -87,6 +90,30 @@ async function discoverQuestions(focused: boolean) {
 }
 
 describe('cross-device human input', () => {
+  it('keeps the newest read times per source when two windows clear badges before storage events arrive', async () => {
+    // The first host commit succeeds, but the browser cache is over quota until the next write.
+    const durable = new Map<string, string>()
+    harness.readStorage.mockImplementation(async (key: string) => durable.get(key) ?? null)
+    harness.commitStorage.mockImplementation(async (key: string, value: string) => {
+      await harness.flushStorage()
+      if (durable.has(key)) localStorage.setItem(key, value)
+      durable.set(key, value)
+    })
+    const openWindow = () => renderHook(() => useSidebarReadTime('test:1', 'pending')).result
+    const first = openWindow()
+    const second = openWindow()
+    await act(async () => {
+      await Promise.all([
+        first.current.markAllRead({ questions: 20, issues: 10 }),
+        second.current.markAllRead({ questions: 10, issues: 30 }),
+      ])
+    })
+    const expected = { questions: 20, issues: 30 }
+    expect([...durable.values()].map(value => JSON.parse(value))).toEqual([expected])
+    expect(second.current.readAt).toEqual(expected)
+    expect(openWindow().current.readAt).toEqual(expected)
+  })
+
   it('hides only accepted async requests when a grouped task returns after receipt cleanup', () => {
     const receipts = createQuestionReceipts('test:1:accepted:')
     const first = { ...interactionQuestion, interactionScope: 'first' }
@@ -236,4 +263,68 @@ describe('cross-device human input', () => {
       expect.objectContaining({ id: remote.id, address: remote.task.address }),
     ])
   })
+})
+
+it('starts at the highest priority across sources and retains explicit selections', async () => {
+  view()
+  await waitFor(() => expect(context?.pending).toHaveLength(1))
+  const page = createRuntimeInteractionsPageState(null, true)
+  const assistant = {
+    id: 'a',
+    title: 'A',
+    question: 'First response',
+    timestamp: 1,
+    source: 'stand_in' as const,
+  }
+  const issue = { ...assistant, id: 'p', timestamp: 3, source: 'project' as const }
+  const second = { ...issue, id: 'q', timestamp: 2 }
+  const request = context!.pending[0]
+  const urgent = {
+    ...issue,
+    id: 'urgent',
+    timestamp: 0,
+    project: {
+      item: { priority: 'urgent' } as import('@/api/deliveries').CloudMyWorkItem,
+      store: 'local' as const,
+      userId: 1,
+      timestamp: 0,
+      waitingSince: null,
+    },
+  }
+  const mixed = orderWorkRows(
+    [
+      { ...issue, request },
+      { ...assistant, request },
+    ],
+    [urgent]
+  )
+  expect(mixed.rows.map(row => row.id)).toEqual(['urgent', 'p', 'a'])
+  expect(mixed.successor.get('urgent')).toBe('p')
+  expect(mixed.successor.get('p')).toBe('a')
+  const interactions = { ...context!, refresh: async () => {}, registerView: () => {} }
+  function show(queue: ReturnType<typeof orderWorkRows>, loading = false) {
+    const observation = page.observe({
+      owner: 'main',
+      active: true,
+      originId: 'board',
+      selectedId: null,
+      twoPanes: true,
+      queue,
+      hasHandledWork: false,
+      interactions: { ...interactions, loading },
+    })
+    const stop = observation.subscribe(() => {})
+    const selected = observation.getSnapshot().selected
+    stop()
+    return selected
+  }
+  expect(show(orderWorkRows([assistant]), true)).toBe('a')
+  expect(show(orderWorkRows([assistant], [issue, second]))).toBe('p')
+  expect(show(orderWorkRows([assistant], [second]))).toBe('q')
+  expect(show(orderWorkRows([assistant]))).toBe('a')
+  await Promise.resolve()
+  expect(show(orderWorkRows([assistant], [issue, second]), true)).toBe('p')
+  expect(show(mixed)).toBe('urgent')
+  page.setSelected('a')
+  expect(show(orderWorkRows([assistant], [issue, second]))).toBe('a')
 })

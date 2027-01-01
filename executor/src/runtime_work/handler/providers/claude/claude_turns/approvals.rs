@@ -6,6 +6,44 @@ use wegent_claude_harness::permission::ToolApproval;
 
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(300);
 
+// Native Claude approvals can prompt for tools but cannot enforce a filesystem
+// sandbox. Protected tasks use their own broker and are checked separately.
+pub(super) fn validate_workspace_access(request: &ExecutionRequest) -> Result<(), AppIpcError> {
+    if request.stand_in_task_permissions.is_some() {
+        return Ok(());
+    }
+    // The canonical device envelope serializes absent fields as JSON null.
+    for key in ["runtime_permission_profile", "runtimePermissionProfile"] {
+        if request.extra.get(key).is_some_and(|profile| {
+            !profile.is_null() && profile != CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE
+        }) {
+            return Err(AppIpcError::new(
+                "permission_denied",
+                "Claude Code cannot enforce the selected workspace permissions",
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn configure_tool_review(request: &mut ExecutionRequest) {
+    // Older drafts can carry the shared AI default. Without a native reviewer,
+    // forward tool decisions to the owner. Keep native plan mode restrictive.
+    let review = crate::runtime_work::stand_in_requires_confirmation(request)
+        || (request
+            .extra
+            .get("claude_permission_mode")
+            .and_then(Value::as_str)
+            != Some("plan")
+            && request
+                .extra
+                .get("runtime_command_approval")
+                .is_some_and(|mode| mode != "automatic"));
+    request
+        .extra
+        .insert("claude_tool_approval".into(), json!(review));
+}
+
 struct AcpApprovalContext {
     fields: Map<String, Value>,
     revocation: Option<tokio::sync::watch::Receiver<bool>>,

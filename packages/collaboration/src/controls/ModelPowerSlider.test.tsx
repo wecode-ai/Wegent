@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { act } from "react";
-import { setupTestRoot } from "../test/setupTestRoot";
+import { setupTestRoot, queryByTestId } from '../test/setupTestRoot'
 import { describe, expect, it, vi } from "vitest";
 import { createCollaborationTranslator } from "../i18n";
 import { ModelPowerSlider } from "./ModelPowerSlider";
@@ -38,35 +38,27 @@ describe("ModelPowerSlider", () => {
   it("prefers an exact effort step and clears its override when choosing the same model without an effort", () => {
     const onSelectModelAndOptions = vi.fn();
     const onSelectModelOption = vi.fn();
-    act(() =>
-      view.root.render(
-        <ModelPowerSlider
-          translate={translate}
-          powerSettings={[
-            { id: "current", model: currentModel },
-            {
-              id: "current:high",
-              model: currentModel,
-              reasoningEffort: "high",
-            },
-          ]}
-          selectedModel={currentModel}
-          selectedModelOptions={{ reasoning: "high", speed: "standard" }}
-          onSelectModel={vi.fn()}
-          onSelectModelAndOptions={onSelectModelAndOptions}
-          onSelectModelOption={onSelectModelOption}
-        />,
-      ),
+    view.renderSync(
+      <ModelPowerSlider
+        translate={translate}
+        powerSettings={[
+          { id: 'current', model: currentModel },
+          {
+            id: 'current:high',
+            model: currentModel,
+            reasoningEffort: 'high',
+          },
+        ]}
+        selectedModel={currentModel}
+        selectedModelOptions={{ reasoning: 'high', speed: 'standard' }}
+        onSelectModel={vi.fn()}
+        onSelectModelAndOptions={onSelectModelAndOptions}
+        onSelectModelOption={onSelectModelOption}
+      />
     );
-    const step = view.container.querySelector<HTMLElement>(
-      '[data-testid="model-power-setting-current"]',
-    )!;
-    const exactStep = view.container.querySelector<HTMLElement>(
-      '[data-testid="model-power-setting-current-high"]',
-    )!;
-    const track = view.container.querySelector<HTMLElement>(
-      '[data-testid="model-control-reasoning-track"]',
-    )!;
+    const step = view.queryByTestId('model-power-setting-current')!;
+    const exactStep = view.queryByTestId('model-power-setting-current-high')!;
+    const track = view.queryByTestId('model-control-reasoning-track')!;
     expect(track.getAttribute("aria-valuetext")).toBe(
       exactStep.getAttribute("aria-label"),
     );
@@ -86,29 +78,25 @@ describe("ModelPowerSlider", () => {
     };
     const onSelectModelAndOptions = vi.fn();
     const onSelectModelOption = vi.fn();
-    act(() =>
-      view.root.render(
-        <ModelPowerSlider
-          translate={translate}
-          powerSettings={[
-            {
-              id: "current:high",
-              model: currentModel,
-              reasoningEffort: "high",
-            },
-            { id: "model-only", model: modelOnly },
-          ]}
-          selectedModel={currentModel}
-          selectedModelOptions={{ reasoning: "high", speed: "standard" }}
-          onSelectModel={vi.fn()}
-          onSelectModelAndOptions={onSelectModelAndOptions}
-          onSelectModelOption={onSelectModelOption}
-        />,
-      ),
+    view.renderSync(
+      <ModelPowerSlider
+        translate={translate}
+        powerSettings={[
+          {
+            id: 'current:high',
+            model: currentModel,
+            reasoningEffort: 'high',
+          },
+          { id: 'model-only', model: modelOnly },
+        ]}
+        selectedModel={currentModel}
+        selectedModelOptions={{ reasoning: 'high', speed: 'standard' }}
+        onSelectModel={vi.fn()}
+        onSelectModelAndOptions={onSelectModelAndOptions}
+        onSelectModelOption={onSelectModelOption}
+      />
     );
-    const step = view.container.querySelector<HTMLElement>(
-      '[data-testid="model-power-setting-model-only"]',
-    );
+    const step = view.queryByTestId('model-power-setting-model-only');
     expect(step?.getAttribute("aria-label")).toBe("Model only");
     act(() => step!.click());
     expect(onSelectModelAndOptions).toHaveBeenCalledWith(modelOnly, {
@@ -121,36 +109,30 @@ describe("ModelPowerSlider", () => {
     const onSelectModel = vi.fn(() => false);
     const onSelectModelOption = vi.fn();
 
-    act(() =>
-      view.root.render(
-        <ModelPowerSlider
-          translate={translate}
-          powerSettings={[
-            {
-              id: "current:low",
-              model: currentModel,
-              reasoningEffort: "low",
-            },
-            {
-              id: "next:high",
-              model: nextModel,
-              reasoningEffort: "high",
-            },
-          ]}
-          selectedModel={currentModel}
-          selectedModelOptions={{ reasoning: "low" }}
-          onSelectModel={onSelectModel}
-          onSelectModelOption={onSelectModelOption}
-        />,
-      ),
+    view.renderSync(
+      <ModelPowerSlider
+        translate={translate}
+        powerSettings={[
+          {
+            id: 'current:low',
+            model: currentModel,
+            reasoningEffort: 'low',
+          },
+          {
+            id: 'next:high',
+            model: nextModel,
+            reasoningEffort: 'high',
+          },
+        ]}
+        selectedModel={currentModel}
+        selectedModelOptions={{ reasoning: 'low' }}
+        onSelectModel={onSelectModel}
+        onSelectModelOption={onSelectModelOption}
+      />
     );
 
     act(() => {
-      document
-        .querySelector<HTMLElement>(
-          '[data-testid="model-power-setting-next-high"]',
-        )
-        ?.click();
+      queryByTestId('model-power-setting-next-high')?.click();
     });
 
     expect(onSelectModel).toHaveBeenCalledWith(nextModel);

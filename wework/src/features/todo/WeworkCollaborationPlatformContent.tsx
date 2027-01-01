@@ -672,8 +672,6 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
           renderShell={shell => (
             <DesktopCollaborationShell
               {...shell}
-              location={location}
-              personalIssueId={independentIssueSelection}
               unified={unified}
               wide={wide}
               active={props.workspaceActive !== false}
@@ -928,7 +926,6 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
           sidebarFooter={
             props.onOpenSettings && props.onLogout ? (
               <DesktopSidebarAccount
-                showTools={unified}
                 user={props.user}
                 onOpenSettings={props.onOpenSettings}
                 onLogout={props.onLogout}

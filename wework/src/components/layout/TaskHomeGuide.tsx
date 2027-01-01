@@ -34,6 +34,7 @@ export interface TaskHomeGuidance {
   controls: ProjectChatControls
   hasComments: boolean
   hasPendingSetup: boolean
+  hasParallelTasks: boolean
   goal: boolean
   error?: string | null
   draftStore: ScopedDraftStore
@@ -69,7 +70,7 @@ export function TaskHomeGuide(props: TaskHomeGuideProps) {
   const state = useAvailability(editor)
   const visible = props.visible && state !== null && state !== 'specialized'
   const { draftStore, scopeKey, controls } = props
-  const configured = props.hasPendingSetup || state === 'configured'
+  const configured = props.hasPendingSetup || props.hasParallelTasks || state === 'configured'
   const hasContext =
     hasComposerAttachments(controls) ||
     props.hasComments ||
@@ -151,7 +152,6 @@ function useTaskHomeActions(props: TaskHomeActionsProps) {
   const { availability, draftStore, scopeKey, hasContext, editable, onFocusComposer } = props
   const { t } = useTranslation('common', { keyPrefix: 'workbench' })
   const ready = useAvailability(availability.canSend)
-  const openTool = useAvailability(availability.tools)
   const openModels = useAvailability(availability.models)
   const openProjects = useAvailability(availability.projects)
   const subscribe = useCallback(
@@ -185,12 +185,15 @@ function useTaskHomeActions(props: TaskHomeActionsProps) {
         run: event => openProjects(event.currentTarget),
       }
     : undefined
-  const selector: GuideAction | undefined =
-    props.requiredSelection === 'tool' && openTool
-      ? { id: 'tool', popup: 'menu', label: t('harness_selector'), run: openTool }
-      : openModels
-        ? { id: 'models', popup: 'dialog', label: t('home_guide.models'), run: () => openModels() }
-        : undefined
+  const needsTool = props.requiredSelection === 'tool'
+  const selector: GuideAction | undefined = openModels
+    ? {
+        id: needsTool ? 'tool' : 'models',
+        popup: 'dialog',
+        label: t(needsTool ? 'tool_choose' : 'home_guide.models'),
+        run: () => openModels(),
+      }
+    : undefined
 
   // Pair each instruction with a mounted control. The first action also owns
   // keyboard order, so a missing or disabled selector cannot be advertised.
@@ -209,7 +212,7 @@ function useTaskHomeActions(props: TaskHomeActionsProps) {
   if (controls.errors.size || controls.uploadingFiles.size) return compose('attachments')
   if (props.requiredSelection) {
     return selector
-      ? step(selector.id === 'tool' ? 'tool' : 'model', selector, draft, project)
+      ? step(props.requiredSelection, selector, draft, project)
       : step('check', focus, project)
   }
   if (props.permissionBlocked) return step('permission', focus, selector, project)
@@ -255,7 +258,7 @@ function TaskHomeActions(props: TaskHomeActionsProps) {
     <div className="mb-2 min-w-0 px-2 pt-1">
       <p aria-live="polite" aria-atomic="true" className="break-words leading-6">
         {message} {context && t(`workbench.home_guide.${context}`, details)}{' '}
-        {props.controls.parallelSelection?.selectedKeys.size
+        {props.hasParallelTasks
           ? t('workbench.parallel_models_description')
           : props.configured && t('workbench.home_guide.configured')}
       </p>

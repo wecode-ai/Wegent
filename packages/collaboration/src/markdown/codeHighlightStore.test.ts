@@ -13,12 +13,7 @@ function fixture() {
   const release = vi.fn()
   const retain = vi.fn(() => release)
   const highlight = vi.fn((code: string, language: string) => {
-    let resolve!: (result: HighlightedCode) => void
-    let reject!: (cause: Error) => void
-    const promise = new Promise<HighlightedCode>((accept, fail) => {
-      resolve = accept
-      reject = fail
-    })
+    const { promise, resolve, reject } = Promise.withResolvers<HighlightedCode>()
     jobs.push({ code, language, promise, resolve, reject })
     return promise
   })

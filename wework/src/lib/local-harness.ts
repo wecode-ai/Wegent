@@ -44,10 +44,7 @@ export const defaultLocalHarnessPreferences: LocalHarnessPreference[] = LOCAL_HA
 )
 
 export function localHarnessLabel(id: LocalHarnessId): string {
-  const providerLabel = findHarnessLabel(id)
-  if (providerLabel) return providerLabel
-  if (id === 'kimi_code') return 'Kimi Code'
-  return id
+  return findHarnessLabel(id) ?? id
 }
 
 export function localHarnessPluginRootFromSkillPath(skillPath: string): string | null {

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { stubResizeObserver } from '../test/setupEditorTestRoot'
 import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -62,14 +63,7 @@ async function key(target: HTMLElement, value: string, shiftKey = false) {
 
 beforeEach(async () => {
   vi.useFakeTimers()
-  vi.stubGlobal(
-    'ResizeObserver',
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    }
-  )
+  stubResizeObserver()
   globalThis.IS_REACT_ACT_ENVIRONMENT = true
   // jsdom omits text-range layout APIs used by the focused ProseMirror editor.
   Object.defineProperties(Range.prototype, {

@@ -54,7 +54,9 @@ pub(super) fn prepare_personal(
         .or_else(|| link.runtime_handle.get("modelSelection"))
         .unwrap_or(&link.runtime_handle["model_selection"]);
     request.auth_token = None;
-    request.runtime_auth_token = None;
+    if request.extra.get(super::REMOTE_PERSONAL_RUNTIME_IDENTITY) != Some(&Value::Bool(true)) {
+        request.runtime_auth_token = None;
+    }
     request.skill_identity_token = None;
     request.model_config = json!({});
     request.extra.insert(SELECTION.into(), selection.clone());
@@ -351,6 +353,16 @@ mod tests {
         );
         assert_eq!(request.model_config, json!({}));
         assert_eq!(request.extra[SELECTION]["modelName"], "assigned");
+        request
+            .extra
+            .insert(REMOTE_PERSONAL_RUNTIME_IDENTITY.into(), json!(true));
+        request.runtime_auth_token = Some("remote-runtime".into());
+        prepare_followup(&link, &Value::Null, &mut request);
+        assert_eq!(
+            request.runtime_auth_token.as_deref(),
+            Some("remote-runtime")
+        );
+        assert!(request.auth_token.is_none() && request.skill_identity_token.is_none());
         let trusted = link.gateway_binding.as_ref().unwrap();
         let mut selection = request.extra[SELECTION].clone();
         selection["options"] = json!({

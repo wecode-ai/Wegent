@@ -130,6 +130,9 @@ impl Turn {
 }
 
 pub(super) struct Session {
+    pub(super) revoked: tokio::sync::Notify,
+    pub(super) runtime: OnceLock<super::runtime::Credential>,
+    pub(super) connection: OnceLock<super::runtime::Connection>,
     revision: u64,
     turn: Mutex<Turn>,
     shell: OnceLock<Arc<ShellKey>>,
@@ -139,6 +142,16 @@ pub(crate) struct Lease {
     registry: Registry,
     task: String,
     token: String,
+}
+
+impl Lease {
+    pub(crate) fn connection(&self, connection: super::runtime::Connection) {
+        if let Ok(registry) = self.registry.lock() {
+            if let Some(session) = registry.by_token.get(&self.token) {
+                let _ = session.connection.set(connection);
+            }
+        }
+    }
 }
 
 impl Drop for Lease {
@@ -159,6 +172,9 @@ pub(crate) fn bind(task: &str) -> Option<Lease> {
     // bearer, even when the owner and task are unchanged.
     let (token, _) = super::new_token().ok()?;
     let session = Arc::new(Session {
+        revoked: Default::default(),
+        runtime: OnceLock::new(),
+        connection: OnceLock::new(),
         revision,
         turn: Mutex::default(),
         shell: OnceLock::new(),
@@ -180,6 +196,7 @@ impl Sessions {
         let Some(session) = self.by_token.remove(token) else {
             return false;
         };
+        session.revoked.notify_waiters();
         if let Some(shell) = session.shell.get() {
             self.by_token.remove(&shell.token);
         }
@@ -197,6 +214,7 @@ impl Sessions {
 // thread observer may return an unexposed key for another lease.
 #[cfg_attr(test, derive(Default))]
 pub(crate) struct ShellKey {
+    pub(crate) runtime_key: String,
     token: String,
     task: String,
     revision: u64,
@@ -204,19 +222,48 @@ pub(crate) struct ShellKey {
     used: AtomicBool,
 }
 
+#[cfg(test)]
 pub(crate) fn bind_shell(
     task: &str,
     bearer: &mut String,
+    unused: Option<Arc<ShellKey>>,
+) -> Option<Arc<ShellKey>> {
+    bind_thread(task, bearer, None, unused)
+}
+
+pub(super) fn mark_runtime_used(session: &Session) {
+    if let Some(key) = session.shell.get() {
+        key.used.store(true, Ordering::Release);
+    }
+}
+
+pub(super) fn runtime_key(session: &Session) -> Option<&str> {
+    session.shell.get().map(|shell| shell.runtime_key.as_str())
+}
+
+pub(crate) fn bind_thread(
+    task: &str,
+    bearer: &mut String,
+    runtime_key: Option<&str>,
     unused: Option<Arc<ShellKey>>,
 ) -> Option<Arc<ShellKey>> {
     let active = endpoint().lock().ok()?;
     let endpoint = active.as_ref()?;
     let revision = endpoint.pending_logins.revision();
     let mut sessions = endpoint.chats.lock().ok()?;
-    if sessions.by_task.get(task)? != bearer {
+    let lease = sessions.by_task.get(task)?;
+    let business = lease == bearer;
+    let session = sessions.lookup(revision, lease)?.clone();
+    if !business
+        && !runtime_key.is_some_and(|key| {
+            session
+                .runtime
+                .get()
+                .is_some_and(|runtime| runtime.key == key)
+        })
+    {
         return None;
     }
-    let session = sessions.lookup(revision, bearer)?.clone();
     let key = match unused {
         Some(key)
             if key.task == task
@@ -228,6 +275,7 @@ pub(crate) fn bind_shell(
             key
         }
         _ => Arc::new(ShellKey {
+            runtime_key: super::new_token().ok()?.0,
             token: super::new_token().ok()?.0,
             task: task.to_owned(),
             revision,
@@ -236,9 +284,19 @@ pub(crate) fn bind_shell(
         }),
     };
     session.shell.set(key.clone()).ok()?;
-    sessions.by_token.insert(key.token.clone(), session);
-    bearer.clone_from(&key.token);
+    if business {
+        sessions.by_token.insert(key.token.clone(), session);
+        bearer.clone_from(&key.token);
+    }
     Some(key)
+}
+
+pub(super) fn current_session(endpoint: &Endpoint, task: &str) -> Option<Arc<Session>> {
+    let revision = endpoint.pending_logins.revision();
+    let sessions = endpoint.chats.lock().ok()?;
+    sessions
+        .lookup(revision, sessions.by_task.get(task)?)
+        .cloned()
 }
 
 pub(super) fn task_token(endpoint: &Endpoint, task: &str) -> Option<String> {
@@ -438,6 +496,9 @@ mod tests {
     #[tokio::test]
     async fn only_the_successful_retry_retires_its_own_command() {
         let session = Session {
+            revoked: Default::default(),
+            runtime: OnceLock::new(),
+            connection: OnceLock::new(),
             revision: 0,
             turn: Mutex::default(),
             shell: OnceLock::new(),

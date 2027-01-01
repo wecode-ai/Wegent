@@ -478,28 +478,6 @@ export function isFocusable(element: HTMLElement) {
   return true;
 }
 
-/** Bind a native modal to its DOM node and release it when React detaches the node. */
-export function useNativeDialog() {
-  return useCallback((dialog: HTMLDialogElement | null) => {
-    if (!dialog) return;
-    const previous = document.activeElement;
-    dialog.showModal();
-    return () => {
-      const ownsFocus =
-        dialog.contains(document.activeElement) ||
-        document.activeElement === document.body;
-      dialog.close();
-      if (
-        ownsFocus &&
-        previous instanceof HTMLElement &&
-        previous.isConnected &&
-        !previous.closest("[inert]")
-      )
-        previous.focus();
-    };
-  }, []);
-}
-
 export function useDialogKeyboard<T extends HTMLElement>(
   onClose: () => void,
   open = true,

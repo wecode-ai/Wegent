@@ -20,11 +20,7 @@ jest.mock('@/features/layout/hooks/useMediaQuery', () => ({
   useIsMobile: jest.fn(() => false),
 }))
 
-jest.mock('@/features/theme/ThemeProvider', () => ({
-  useTheme: () => ({
-    theme: 'light',
-  }),
-}))
+jest.mock('@/features/theme/ThemeProvider')
 
 const translations: Record<string, string> = {
   'remote_workspace.title': 'Remote Workspace',

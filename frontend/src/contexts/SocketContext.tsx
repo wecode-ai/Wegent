@@ -847,20 +847,3 @@ export function useSocket(): SocketContextType {
   }
   return context
 }
-
-/**
- * Hook to auto-connect socket when token is available
- * @deprecated Socket now auto-connects in SocketProvider
- */
-export function useSocketAutoConnect(token: string | null) {
-  const { connect, disconnect: _disconnect, isConnected } = useSocket()
-
-  useEffect(() => {
-    if (token && !isConnected) {
-      connect(token)
-    }
-    return () => {
-      // Don't disconnect on cleanup - let the provider manage lifecycle
-    }
-  }, [token, connect, isConnected])
-}

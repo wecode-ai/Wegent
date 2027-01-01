@@ -1,11 +1,11 @@
 use super::*;
-use serde_json::value::{to_raw_value, RawValue};
+use crate::mcp_response::ToolList as EncodedTools;
 use std::sync::LazyLock;
 
 struct Catalog {
     tools: &'static [Value],
     names: String,
-    result: Box<RawValue>,
+    result: EncodedTools,
 }
 
 fn tool_names(tools: &[Value]) -> String {
@@ -18,14 +18,10 @@ fn tool_names(tools: &[Value]) -> String {
 
 impl Catalog {
     fn new(tools: &'static [Value]) -> Self {
-        #[derive(Serialize)]
-        struct ResultBody {
-            tools: &'static [Value],
-        }
         Self {
             tools,
             names: tool_names(tools),
-            result: to_raw_value(&ResultBody { tools }).expect("static MCP tools are JSON"),
+            result: EncodedTools::new(tools),
         }
     }
 }
@@ -157,11 +153,7 @@ pub(super) fn response(id: Value, context: &SpaceMcpRequestContext) -> McpRespon
     match select(context) {
         ToolList::Shared(catalog) => {
             log(catalog.tools, &catalog.names);
-            McpResponse::ToolList {
-                jsonrpc: "2.0",
-                id,
-                result: &catalog.result,
-            }
+            catalog.result.response(id)
         }
         ToolList::Scoped(tools) => {
             log(&tools, &tool_names(&tools));

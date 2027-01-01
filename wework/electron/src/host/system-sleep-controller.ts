@@ -4,6 +4,18 @@ export class SystemSleepController {
   private readonly activeSources = new Set<string>()
   private blockerId: number | null = null
   private enabled = true
+  private preventSleep = false
+  private stopped = false
+
+  get blocked(): boolean {
+    return this.blockerId !== null && powerSaveBlocker.isStarted(this.blockerId)
+  }
+
+  setPreventSleep(enabled: boolean): void {
+    this.reconcile(enabled)
+    if (enabled && !this.blocked) throw new Error('Could not prevent system sleep')
+    this.preventSleep = enabled
+  }
 
   setEnabled(enabled: boolean): void {
     this.enabled = enabled
@@ -14,15 +26,15 @@ export class SystemSleepController {
     if (active) this.activeSources.add(source)
     else this.activeSources.delete(source)
     console.log(
-      `System sleep task activity: source=${source} active=${active} active_sources=${[
-        ...this.activeSources,
-      ].join(',')}`
+      `System sleep task activity: source=${source} active=${active} count=${this.activeSources.size}`
     )
     this.reconcile()
   }
 
   stop(): void {
+    this.stopped = true
     this.activeSources.clear()
+    this.preventSleep = false
     this.reconcile()
   }
 
@@ -43,17 +55,17 @@ export class SystemSleepController {
     }
   }
 
-  private reconcile(): void {
-    if (this.enabled && this.activeSources.size > 0) {
-      if (this.blockerId === null || !powerSaveBlocker.isStarted(this.blockerId)) {
+  private reconcile(preventSleep = this.preventSleep): void {
+    if (!this.stopped && (preventSleep || (this.enabled && this.activeSources.size > 0))) {
+      if (!this.blocked) {
         this.blockerId = powerSaveBlocker.start('prevent-app-suspension')
-        console.log('Inhibited system sleep while local tasks are running')
+        console.log('Inhibited idle system sleep')
       }
       return
     }
-    if (this.blockerId !== null && powerSaveBlocker.isStarted(this.blockerId)) {
+    if (this.blockerId !== null && this.blocked) {
       powerSaveBlocker.stop(this.blockerId)
-      console.log('Released system sleep inhibition after local tasks settled')
+      console.log('Released idle system sleep inhibition')
     }
     this.blockerId = null
   }

@@ -85,7 +85,7 @@ Start in **My Tasks**. WeWork Harness can use tools to edit project files. Revie
   </tr>
 </table>
 
-- **Try up to four models side by side.** Start a regular Codex task with [multiple compatible models](docs/en/wework/user-guide/model-settings.md#parallel-models). Each gets the same prompt and attachments, with independent follow-ups. Choose new worktrees to give each model its own Git worktree.
+- **Run up to four tasks side by side.** In a new regular task, click [Multi-select](docs/en/wework/user-guide/model-settings.md#parallel-models) next to **All tools** to add a tool and model for each task. Send the same prompt and attachments to Codex and Claude Code, then follow up independently. Choose new worktrees to give each task its own Git worktree.
 - **Explore a question without interrupting the main chat.** [Open a side chat](docs/en/wework/workbench.md#temporary-chat) on a passage and bring only the useful lines back to the draft. When AI needs a decision, [talk it through](docs/en/wework/workbench.md#ai-questions) before submitting an answer.
 - **Preview changes before sending feedback.** Select an element in the [browser](docs/en/wework/browser.md#browser-annotations), preview text, size, and spacing changes, and hold to compare with the original. Pin multiple comments to an [image](docs/en/wework/tasks.md#image-preview) and send each one with its location.
 - **Catch stale Excel results in preview.** The [file viewer](docs/en/wework/workbench.md#file-tree-path-menu-and-ide) recalculates common formulas, cross-sheet references, and linked charts. It flags how many results may be stale and leaves the workbook untouched.

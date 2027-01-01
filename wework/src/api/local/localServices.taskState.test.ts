@@ -1,5 +1,29 @@
-import { expect, test, vi } from 'vitest'
+import { expect, onTestFinished, test, vi } from 'vitest'
+import { DSH_BACKGROUND_CONCURRENCY, scheduleDshRequest } from '@/api/dsh/backgroundRequests'
+import { requestLocalExecutor } from '@/desktop/localExecutor'
 import { createRuntimeWorkApiFromIpc } from './localServices'
+
+test('confirms a created task while passive inventory reads wait behind workspace probes', async () => {
+  const api = createRuntimeWorkApiFromIpc(requestLocalExecutor, async () => 'device')
+  const fetch = vi.fn(async () => Response.json({ ok: true, result: { workspaces: [] } }))
+  vi.stubGlobal('fetch', fetch)
+  onTestFinished(() => vi.unstubAllGlobals())
+  let release!: () => void
+  const held = new Promise<void>(resolve => (release = resolve))
+  const probes = Array.from({ length: DSH_BACKGROUND_CONCURRENCY }, () =>
+    scheduleDshRequest('background', () => held)
+  )
+  const passive = api.listRuntimeWork({ pendingOnly: true })
+  const confirmation = api.listRuntimeWork({ priority: 'foreground' })
+  try {
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce())
+    await expect(confirmation).resolves.toMatchObject({ totalTasks: 0 })
+  } finally {
+    release()
+    await Promise.all([...probes, passive, confirmation])
+  }
+  expect(fetch).toHaveBeenCalledTimes(2)
+})
 
 test.each([true, false, undefined])(
   'preserves the lightweight pending Issue hint without inventing false (%s)',

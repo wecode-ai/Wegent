@@ -137,7 +137,17 @@ test('diagnostics rejects a report without the reviewed destination binding', as
       collect
     )
   const report = { projectId: '42', reportId: 'WF-1', title: 'Issue', description: 'Repro' }
-  await submit(report)
+  expect((await submit(report))?.result).toMatchObject({
+    isError: true,
+    content: [{ text: expect.stringMatching(/arguments\.destinationId.*destination_id/) }],
+  })
+  const extra = await submit({ ...target, ...report, action: 'private value' })
+  expect(extra?.result).toMatchObject({
+    isError: true,
+    content: [{ text: expect.stringContaining('Use only these arguments') }],
+  })
+  expect(JSON.stringify(extra)).not.toContain('private value')
+  await submit({ ...target, ...report, title: '   ' })
   expect(collect).not.toHaveBeenCalled()
   await submit({ ...target, ...report })
   expect(collect).toHaveBeenCalledWith({ action: 'submit-feedback-report', ...target, ...report })

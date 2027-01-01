@@ -37,7 +37,10 @@ async fn call_with_config(config: &ConnectorGatewayConfig, name: &str, arguments
                         tool["rawToolName"] = json!(raw_name);
                     }
                 }
-                text_result(json!({"tools": tools}).to_string(), tools.is_empty())
+                if tools.is_empty() {
+                    return text_result(json!({"tools":[],"error":"No actions are available for this app in the current session."}).to_string(), true);
+                }
+                text_result(json!({"tools": tools,"usage":"Pass rawToolName as name and a JSON object matching inputSchema as arguments."}).to_string(), false)
             }
             Err(error) => gateway_error_result(
                 &wegent_protocol::connector::qualify_tool(slug, "discover"),
@@ -83,7 +86,7 @@ fn deferred_target<'a>(name: &'a str, arguments: &Value) -> Result<(bool, &'a st
         .is_some_and(|name| !name.is_empty())
         || !arguments.get("arguments").is_some_and(Value::is_object)
     {
-        return Err("Connector call requires a tool name and an arguments object");
+        return Err("Pass {\"name\":\"<rawToolName>\",\"arguments\":{}} using the exact rawToolName from discovery and an object matching its inputSchema.");
     }
     Ok((false, slug))
 }
@@ -180,6 +183,10 @@ mod tests {
         )
         .await;
         assert_eq!(invalid["isError"], true);
+        assert!(invalid["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("rawToolName"));
         assert!(received.lock().unwrap().is_empty());
         let result = call_with_config(
             &config,

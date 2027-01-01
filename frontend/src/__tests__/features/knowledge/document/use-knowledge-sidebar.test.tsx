@@ -15,8 +15,7 @@ import type {
 const mockGetAllGrouped = jest.fn()
 let mockUser = { id: 1 }
 let mockScope = 'backend:session-1'
-const mockT = (key: string) => key
-jest.mock('@/hooks/useTranslation', () => ({ useTranslation: () => ({ t: mockT }) }))
+jest.mock('@/hooks/useTranslation', () => jest.requireActual('@/test/translations').stableKeys)
 jest.mock('@/apis/client', () => ({
   __esModule: true,
   default: { getCacheScope: () => mockScope },

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act } from 'react'
-import { setupTestRoot } from '../test/setupTestRoot'
+import { setupTestRoot, queryByTestId, getByTestId as element } from '../test/setupTestRoot'
 import { describe, expect, it, vi } from 'vitest'
 import { createCollaborationTranslator } from '../i18n'
 import { CollaborationTheme } from '../theme'
@@ -12,31 +12,24 @@ import {
 const translate = createCollaborationTranslator('zh-CN')
 
 const view = setupTestRoot()
-function element(id: string) {
-  const target = document.querySelector<HTMLElement>(`[data-testid="${id}"]`)
-  if (!target) throw new Error(`Missing control ${id}`)
-  return target
-}
 function renderDetails(props: Partial<RuntimeExecutionDetailsProps> = {}) {
-  act(() =>
-    view.root.render(
-      <CollaborationTheme mode="dark">
-        <RuntimeExecutionDetails
-          senderName="Agent"
-          taskTitle="Implement quicksort"
-          runId="run-7"
-          modelName="current-model"
-          deviceName="Cloud device"
-          runStatus="running"
-          onRetryTranscript={vi.fn()}
-          onClose={vi.fn()}
-          translate={translate}
-          {...props}
-        >
-          <div data-testid="actual-conversation">Conversation content</div>
-        </RuntimeExecutionDetails>
-      </CollaborationTheme>
-    )
+  view.renderSync(
+    <CollaborationTheme mode="dark">
+      <RuntimeExecutionDetails
+        senderName="Agent"
+        taskTitle="Implement quicksort"
+        runId="run-7"
+        modelName="current-model"
+        deviceName="Cloud device"
+        runStatus="running"
+        onRetryTranscript={vi.fn()}
+        onClose={vi.fn()}
+        translate={translate}
+        {...props}
+      >
+        <div data-testid="actual-conversation">Conversation content</div>
+      </RuntimeExecutionDetails>
+    </CollaborationTheme>
   )
 }
 
@@ -59,7 +52,7 @@ describe('runtime execution details without a desktop host', () => {
       transcriptUnavailable: true,
       onStop: vi.fn(),
     })
-    expect(document.querySelector('[data-testid="runtime-execution-detail-stop"]')).toBeNull()
+    expect(queryByTestId('runtime-execution-detail-stop')).toBeNull()
     expect(element('runtime-execution-detail-transcript-error').textContent).toContain(
       '执行器确认当前未运行'
     )
@@ -81,8 +74,8 @@ describe('runtime execution details without a desktop host', () => {
     expect(element('runtime-execution-detail-body').contains(element('actual-conversation'))).toBe(
       true
     )
-    expect(document.querySelector('[data-testid="runtime-execution-detail-open-page"]')).toBeNull()
-    expect(document.querySelector('[data-testid="runtime-execution-detail-stop"]')).toBeNull()
+    expect(queryByTestId('runtime-execution-detail-open-page')).toBeNull()
+    expect(queryByTestId('runtime-execution-detail-stop')).toBeNull()
   })
 
   it('keeps transcript failure separate from execution state and calls the real retry action', () => {
@@ -97,7 +90,7 @@ describe('runtime execution details without a desktop host', () => {
     expect(element('runtime-execution-detail-transcript-error').textContent).toContain(
       '暂时无法加载会话'
     )
-    expect(document.querySelector('[data-testid="actual-conversation"]')).toBeNull()
+    expect(queryByTestId('actual-conversation')).toBeNull()
     act(() => element('runtime-execution-detail-transcript-retry').click())
     act(() => element('runtime-execution-detail-open-page').click())
     expect(retry).toHaveBeenCalledOnce()
@@ -125,7 +118,7 @@ describe('runtime execution details without a desktop host', () => {
     expect(stop).toHaveBeenCalledTimes(2)
     expect(document.querySelector('[role="alert"]')).toBeNull()
     renderDetails({ runStatus: 'succeeded', onStop: stop })
-    expect(document.querySelector('[data-testid="runtime-execution-detail-stop"]')).toBeNull()
+    expect(queryByTestId('runtime-execution-detail-stop')).toBeNull()
   })
 
   it('focuses the close control and restores focus when dismissed', () => {
@@ -145,7 +138,7 @@ describe('runtime execution details without a desktop host', () => {
       )
     )
     expect(close).toHaveBeenCalledOnce()
-    act(() => view.root.render(null))
+    view.renderSync(null)
     expect(document.activeElement).toBe(trigger)
     trigger.remove()
   })
@@ -161,10 +154,7 @@ describe('runtime execution details without a desktop host', () => {
   })
 
   it("does not retain a previous execution's stop request or late failure", async () => {
-    let reject!: (cause: Error) => void
-    const pending = new Promise<void>((_done, fail) => {
-      reject = fail
-    })
+    const { promise: pending, reject } = Promise.withResolvers<void>()
     renderDetails({ onStop: () => pending })
     act(() => element('runtime-execution-detail-stop').click())
     renderDetails({
@@ -223,7 +213,7 @@ describe('runtime execution details without a desktop host', () => {
       renderDetails()
       renderDetails({ runId: 'another-run' })
       expect(document.activeElement).toBe(element('runtime-execution-detail-close'))
-      act(() => view.root.render(null))
+      view.renderSync(null)
       expect(document.activeElement).toBe(opener)
     } finally {
       opener.remove()

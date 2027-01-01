@@ -27,7 +27,12 @@ import {
   REVISED,
 } from '../modules/stand-in-self-learning-model.mjs'
 
-import { NEW_CASE, regressionReply } from '../modules/stand-in-historical-regression.mjs'
+import {
+  NEW_CASE,
+  followUpReply,
+  regressionReply,
+  seedExportFollowUp,
+} from '../modules/stand-in-historical-regression.mjs'
 
 const USER = 9001
 const ROLE = 'triage-assistant'
@@ -640,6 +645,46 @@ export function createDesktopScenario(options) {
         await control.command('waitFor', firstRound, { text: '已撤回本轮改进', timeoutMs: 5000 })
         await control.command('scrollIntoView', secondRound)
         await options.captureScreenshot(control, 'learning-report-06-history.png')
+
+        // Keep the historical export and independent new incidents, excluding the follow-up.
+        seedExportFollowUp(options.executorHome, USER, ROLE)
+        model = createTrainingModel([], followUpReply)
+        await control.command('clickWhenEnabled', testId('stand-in-learning-run-now'), {
+          timeoutMs: 5000,
+        })
+        await control.command('waitFor', testId('stand-in-learning-run-notice'), {
+          text: '已开始使用现有案例评估当前助理',
+          timeoutMs: 5000,
+        })
+        const { latest } = await until(
+          () =>
+            rpc('runtime.stand_in.proposal.get', {
+              userId: USER,
+              roleId: ROLE,
+              learningReport: true,
+            }),
+          result => result?.iterations === 3,
+          'Manual evaluation must finish after excluding the repeated export request',
+          options.modelResponseTimeoutMs
+        )
+        assert.equal(latest.status, 'unchanged')
+        assert.equal(latest.blockedBy, null)
+        assert.equal(latest.sampleCount, 3)
+        assert.equal(latest.excludedCount, 1)
+        await verifyLearningReport(
+          control,
+          options.captureScreenshot,
+          '07-independent-cases',
+          {
+            status: '本轮有 3 个独立案例计入评分',
+            metrics: { iterations: '3', baseline_score: '50', candidate_score: '50' },
+          },
+          { refresh: true, keepOpen: true }
+        )
+        await control.command('waitFor', testId('stand-in-learning-excluded'), {
+          text: '本轮已排除 1 个重复案例',
+          timeoutMs: 5000,
+        })
       } finally {
         if (arrangement)
           await rpc('runtime.automations.toggle', { automationId: arrangement.id, enabled: false })

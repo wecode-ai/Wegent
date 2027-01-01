@@ -349,8 +349,14 @@
 .task-detail-left.task-detail-workspace-panel {
   --color-text-muted: var(--color-text-secondary);
 
+  container-type: size;
   padding: 26px 30px 0;
   border-right: 0;
+}
+
+/* Keep the question controls together within the reading pane, including in popovers. */
+.task-detail-workspace-panel .task-detail-human-request {
+  max-block-size: 100cqh;
 }
 
 .task-detail-workspace-panel .task-detail-left-inner {

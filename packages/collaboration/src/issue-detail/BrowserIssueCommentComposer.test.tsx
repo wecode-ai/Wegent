@@ -1,3 +1,4 @@
+import { queryByTestId } from '../test/setupTestRoot'
 import { sdkSelectValue } from '../test/selectControl'
 import { BrowserIssueExecution } from './BrowserIssueExecution'
 // @vitest-environment jsdom
@@ -169,7 +170,7 @@ describe('browser main comment with the PC execution pipeline', () => {
     onMessages.mockClear()
     onTaskUpdated.mockClear()
   })
-  const element = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`)!
+  const element = (id: string) => queryByTestId(id)!
   const input = () => element('collaboration-issue-comment') as HTMLElement & { value: string }
   async function mount(
     members: {
@@ -241,7 +242,7 @@ describe('browser main comment with the PC execution pipeline', () => {
     await type('Also review https://gitlab.example.test/group/app/-/merge_requests/7')
     await click('collaboration-issue-comment-submit')
     expect(client.send).toHaveBeenCalledOnce()
-    expect(api.issues.get).toHaveBeenCalledExactlyOnceWith(issue.id)
+    expect(api.issues.get).toHaveBeenCalledExactlyOnceWith(issue.id, expect.any(AbortSignal))
     expect(onTaskUpdated).toHaveBeenCalledExactlyOnceWith(updated)
     expect(runtime.work.createRuntimeTask).not.toHaveBeenCalled()
     expect(input().value).toBe('')
@@ -384,17 +385,56 @@ describe('browser main comment with the PC execution pipeline', () => {
       expect(api.taskBindings.unbindTask).toHaveBeenCalledOnce()
     }
   )
-  it('keeps a saved comment successful when its metadata refresh fails', async () => {
+  it.each(['resolves', 'times out'])(
+    'publishes only the latest Issue details when the first refresh %s',
+    async outcome => {
+      const first = Promise.withResolvers<CollaborationIssue>()
+      const latest = { ...issue, version: 4 }
+      const get = vi
+        .mocked(api.issues.get)
+        .mockReturnValueOnce(first.promise)
+        .mockResolvedValue(latest)
+      await mount([], [])
+      vi.useFakeTimers()
+      try {
+        for (const text of ['One', 'Two', 'Three']) {
+          await type(text)
+          await click('collaboration-issue-comment-submit')
+          expect(input().value).toBe('')
+        }
+        expect(client.send).toHaveBeenCalledTimes(3)
+        expect(get).toHaveBeenCalledOnce()
+        if (outcome === 'times out') {
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(10_000)
+          })
+          expect(get).toHaveBeenCalledTimes(2)
+          expect(get.mock.calls[0][1]?.aborted).toBe(true)
+        }
+        await act(async () => first.resolve({ ...issue, version: 2 }))
+        expect(get).toHaveBeenCalledTimes(2)
+        expect(onTaskUpdated).toHaveBeenCalledExactlyOnceWith(latest)
+      } finally {
+        vi.useRealTimers()
+      }
+    }
+  )
+  it('keeps the next draft usable while the saved comment refresh is pending or fails', async () => {
     const failure = new Error('Refresh failed')
-    vi.mocked(api.issues.get).mockRejectedValue(failure)
+    const refresh = Promise.withResolvers<CollaborationIssue>()
+    vi.mocked(api.issues.get).mockReturnValueOnce(refresh.promise)
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     await mount([], [])
     await type('Saved comment')
     await click('collaboration-issue-comment-submit')
     expect(client.send).toHaveBeenCalledOnce()
     expect(onMessages).toHaveBeenCalledWith([message])
-    expect(view.container.textContent).not.toContain('Refresh failed')
     expect(input().value).toBe('')
+    await type('Next comment')
+    expect(element('collaboration-issue-comment-submit').matches(':enabled')).toBe(true)
+    await act(async () => refresh.reject(failure))
+    expect(view.container.textContent).not.toContain('Refresh failed')
+    expect(input().value).toBe('Next comment')
     expect(warn).toHaveBeenCalledWith(
       '[collaboration] Failed to refresh Issue after saving comment',
       expect.objectContaining({
@@ -414,7 +454,7 @@ describe('browser main comment with the PC execution pipeline', () => {
       await type('Saved review link')
       await click('collaboration-issue-comment-submit')
       expect(client.send).toHaveBeenCalledOnce()
-      expect(api.issues.get).toHaveBeenCalledExactlyOnceWith(issue.id)
+      expect(api.issues.get).toHaveBeenCalledExactlyOnceWith(issue.id, expect.any(AbortSignal))
       expect(view.container.textContent).toContain('Execution failed')
       expect(view.container.textContent).not.toContain('Refresh failed')
       expect(input().value).toBe('')
@@ -435,8 +475,8 @@ describe('browser main comment with the PC execution pipeline', () => {
     await mount()
     await click('collaboration-comment-settings-toggle')
     await click('permission-mode-menu-button')
-    expect(document.querySelector('[data-testid="command-approval-manual"]')).not.toBeNull()
-    expect(document.querySelector('[data-testid="command-approval-automatic"]')).not.toBeNull()
-    expect(document.querySelector('[data-testid="command-approval-ai"]')).toBeNull()
+    expect(queryByTestId('command-approval-manual')).not.toBeNull()
+    expect(queryByTestId('command-approval-automatic')).not.toBeNull()
+    expect(queryByTestId('command-approval-ai')).toBeNull()
   })
 })

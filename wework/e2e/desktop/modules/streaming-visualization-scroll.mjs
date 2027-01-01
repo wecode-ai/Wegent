@@ -498,7 +498,6 @@ export function createVisualizationScrollChecks({ workspacePath, uiTimeoutMs }) 
       try {
         await openNewChatWithE2EModel(control, uiTimeoutMs)
         await sendPrompt(control, PROMPT)
-        await control.command('waitFor', FRAME, { timeoutMs: uiTimeoutMs })
         await waitForVisualizationBlob(control, FRAME, uiTimeoutMs)
         await waitForRuntimePaneReadyToSend(control, uiTimeoutMs)
         phase = 'blank'

@@ -14,6 +14,9 @@ Wegent is an AI-native operating system for defining, organizing, and running ag
 | `executor/`, `executor_manager/` | Python, Docker | Agent execution and orchestration |
 | `chat_shell/` | FastAPI, LangGraph | Lightweight chat runtime |
 | `knowledge_runtime/`, `knowledge_doc_converter/` | FastAPI, Celery | RAG and document conversion |
+| `packages/activepieces/` | Node.js | Connector runtime and browser broker |
+| `packages/wegent-cli/` | Python | Wegent CLI |
+| `scripts/tests/` | Shell | Installation and tooling checks |
 | `shared/` | Python | Shared utilities, models, cryptography and telemetry |
 
 Use `docs/en/` and `docs/zh/` for detailed architecture and guides. Keep this file limited to durable contributor rules. New documentation needs frontmatter with `sidebar_position`; write Chinese first, then English.

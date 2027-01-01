@@ -234,7 +234,7 @@ export function indexDiscussionExecutions(
   discussion: readonly IssueActivity[],
   executions: readonly IssueActivity[]
 ) {
-  if (!executions.length) return (visible: IssueActivity[], _filtered: boolean) => visible
+  if (!executions.length) return (visible: IssueActivity[]) => visible
   const comments = new Set<string>()
   const outputByRun = new Map<string, string>()
   for (const entry of discussion) {
@@ -270,7 +270,18 @@ export function indexDiscussionExecutions(
     linked.set(owner, rows)
   }
 
-  return (visible: IssueActivity[], filtered: boolean) => {
+  // Preserve the range index when navigating back to the same structural selection.
+  const projections = new WeakMap<
+    IssueActivity[],
+    {
+      filtered: boolean
+      newestFirst: boolean
+      rows: IssueActivity[]
+    }
+  >()
+  return (visible: IssueActivity[], filtered: boolean, newestFirst = false) => {
+    const prior = projections.get(visible)
+    if (prior?.filtered === filtered && prior.newestFirst === newestFirst) return prior.rows
     const merged: IssueActivity[] = []
     let cursor = 0
     for (const entry of visible) {
@@ -281,16 +292,20 @@ export function indexDiscussionExecutions(
       ) {
         merged.push(standalone[cursor++])
       }
+      // Timeline rows are reversed at render time. Keep the run below its owner in both orders.
+      const runs = entry.kind === 'comment' && linked.get(entry.card.root.messageId)
+      if (runs && newestFirst) {
+        for (let i = runs.length - 1; i >= 0; i--) merged.push(runs[i])
+      }
       merged.push(entry)
-      if (entry.kind !== 'comment') continue
-      const runs = linked.get(entry.card.root.messageId)
-      if (runs) {
+      if (runs && !newestFirst) {
         for (const run of runs) merged.push(run)
       }
     }
     if (!filtered) {
       while (cursor < standalone.length) merged.push(standalone[cursor++])
     }
+    projections.set(visible, { filtered, newestFirst, rows: merged })
     return merged
   }
 }

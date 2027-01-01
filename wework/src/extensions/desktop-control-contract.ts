@@ -6,6 +6,7 @@ export interface DesktopControlCommand {
   target?: string
   waitForSelector?: string
   text?: string
+  exactText?: { selector: string; oneOf: string[] }
   timeoutMs?: number
   enabled?: boolean
   visible?: boolean

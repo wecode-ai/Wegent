@@ -219,20 +219,10 @@ describe('project collaboration-group loading', () => {
   })
 })
 
-function deferred<T>() {
-  let resolve!: (value: T) => void
-  let reject!: (error: unknown) => void
-  const promise = new Promise<T>((yes, no) => {
-    resolve = yes
-    reject = no
-  })
-  return { promise, resolve, reject }
-}
-
 it.each(['success', 'failure'] as const)(
   'ignores A groups after B %s, including workspace groups and agents',
   async outcome => {
-    const a = deferred<CollaborationGroup[]>()
+    const a = Promise.withResolvers<CollaborationGroup[]>()
     const bGroup = { ...group, id: 'group-b', name: 'B' }
     const api = apiFor()
     api.workspaces = {
@@ -268,7 +258,7 @@ it.each(['success', 'failure'] as const)(
 )
 
 it('clears loaded A members and editor selections while B is pending, rejected, and retried', async () => {
-  const b = deferred<CollaborationMember[]>()
+  const b = Promise.withResolvers<CollaborationMember[]>()
   const list = vi
     .fn()
     .mockResolvedValueOnce([member])
@@ -318,7 +308,7 @@ it.each(['workspace', 'api', 'store'] as const)(
 )
 
 it('does not reload A when its pending save completes after navigating to B', async () => {
-  const save = deferred<CollaborationGroup>()
+  const save = Promise.withResolvers<CollaborationGroup>()
   const api = apiFor()
   vi.mocked(api.projects.updateCollaborationGroup!).mockReturnValueOnce(save.promise)
   await render(api, { ...project, id: 'a' })
@@ -341,7 +331,7 @@ it('does not reload A when its pending save completes after navigating to B', as
 })
 
 it('ignores an earlier same-scope reload after a newer reload fails', async () => {
-  const old = deferred<CollaborationGroup[]>()
+  const old = Promise.withResolvers<CollaborationGroup[]>()
   const api = apiFor()
   await render(api)
   vi.mocked(api.projects.listCollaborationGroups!)
@@ -374,7 +364,7 @@ it('keeps groups scoped when the real metadata-only controller switches cached p
   )
   const api = apiFor()
   api.projects.list = vi.fn(async () => projects)
-  const a = deferred<CollaborationGroup[]>()
+  const a = Promise.withResolvers<CollaborationGroup[]>()
   vi.mocked(api.projects.listCollaborationGroups!)
     .mockReturnValueOnce(a.promise)
     .mockResolvedValue([{ ...group, id: 'b-group', name: 'B' }])
@@ -411,7 +401,7 @@ it('keeps groups scoped when the real metadata-only controller switches cached p
 })
 
 it('ignores A post-save reload already in flight when B becomes active', async () => {
-  const reloadA = deferred<CollaborationGroup[]>()
+  const reloadA = Promise.withResolvers<CollaborationGroup[]>()
   const api = apiFor()
   await render(api, { ...project, id: 'a' })
   vi.mocked(api.projects.listCollaborationGroups!)

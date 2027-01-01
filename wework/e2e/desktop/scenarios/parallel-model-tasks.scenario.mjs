@@ -13,7 +13,7 @@ import {
   waitForCompletedRuntimeTaskThread,
 } from '../modules/runtime-task-evidence.mjs'
 import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
-import { selectE2EModel } from '../modules/shared.mjs'
+import { MODEL_PROVIDER_ID, selectE2EModel } from '../modules/shared.mjs'
 
 const PRIMARY_MODEL_ID = 'gpt-5.6-terra'
 const SECOND_MODEL_ID = 'gpt-6.1-sol'
@@ -38,12 +38,37 @@ const paneHost = '[data-workbench-pane-host^="runtime:"]'
 const composer = testId('chat-message-input')
 const sendButton = testId('send-message-button')
 const assistant = testId('message-assistant')
+const picker = testId('model-selector-button')
+const list = testId('workbench-parallel-list')
+const addTask = testId('workbench-parallel-add')
+const modeToggle = testId('model-selector-parallel-toggle')
+const enterParallel = `${testId('workbench-tool-heading')} ${modeToggle}`
+const option = model => testId(`workbench-parallel-model-${model}`)
+const selectedTask = (index, model) =>
+  `${list} ${testId(`workbench-parallel-task-${index}`)}[data-model-id="${model}"]`
+const removeTask = index => testId(`workbench-parallel-remove-${index}`)
+const disabled = ':is(:disabled,[aria-disabled="true"],[data-disabled])'
 
 const completion = (prompt, model) => `${prompt} Answer from ${model}.`
 const taskRow = taskId => testId(`runtime-local-task-row-${taskId}`)
 
 export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
   const requestsByPrompt = new Map()
+  const waitOptions = { visible: true, timeoutMs: uiTimeoutMs }
+
+  async function waitForPair(control) {
+    await control.command('waitFor', selectedTask(0, PRIMARY_MODEL_ID), waitOptions)
+    await control.command('waitFor', selectedTask(1, SECOND_MODEL_ID), waitOptions)
+    assert.match(await control.command('getText', picker), /Codex\s*·\s*2 (?:个模型|models)/)
+  }
+
+  async function addModel(control, index) {
+    const model = GRID_MODELS[index]
+    await control.command('clickWhenEnabled', addTask, waitOptions)
+    await control.command('scrollIntoView', option(model), waitOptions)
+    await control.command('clickWhenEnabled', `${option(model)}[aria-pressed="false"]`, waitOptions)
+    await control.command('waitFor', selectedTask(index, model), waitOptions)
+  }
 
   async function submit(control, scope, prompt) {
     await control.command('fill', `${scope} ${composer}`, { value: prompt })
@@ -59,34 +84,62 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
   }
 
   async function verifyFourModelGrid(control) {
-    const waitOptions = { visible: true, timeoutMs: uiTimeoutMs }
-    const picker = testId('model-selector-button')
-    const option = model => testId(`workbench-parallel-model-${model}`)
-    const extraModels = GRID_MODELS.slice(1)
-    const fifth = option(FIFTH_MODEL)
-    const disabled = ':is(:disabled,[aria-disabled="true"],[data-disabled])'
     await control.command('navigate', 'body', { value: '/' })
     await control.command('clickWhenEnabled', testId('new-chat-button'), waitOptions)
     await selectE2EModel(control)
     await control.command('clickWhenEnabled', picker, waitOptions)
-    await control.command('clickWhenEnabled', testId('model-selector-parallel-toggle'), waitOptions)
-    for (const model of extraModels) {
-      await control.command('clickWhenEnabled', option(model), waitOptions)
-      await control.command('waitFor', `${option(model)}[aria-checked="true"]`, waitOptions)
-    }
-    const last = option(extraModels.at(-1))
-    const disabledFifth = `${fifth}[aria-checked="false"]${disabled}`
-    await control.command('waitFor', disabledFifth, waitOptions)
-    const selectionCount = `${testId('model-selector-menu')} [role="status"]`
+    // A new draft starts in single mode. Explicitly entering parallel mode recalls the last pair.
+    await control.command('clickWhenEnabled', enterParallel, waitOptions)
+    await waitForPair(control)
+    await control.command('clickWhenEnabled', `${list} ${modeToggle}`, waitOptions)
+    const luna = `${testId(`model-option-${GRID_MODELS[0]}`)}[data-model-provider-id="${MODEL_PROVIDER_ID}"]`
+    await control.command('scrollIntoView', luna, waitOptions)
+    await control.command('clickWhenEnabled', luna, waitOptions)
+    await control.command('clickWhenEnabled', enterParallel, waitOptions)
+    await control.command('waitFor', selectedTask(0, GRID_MODELS[0]), waitOptions)
+    await control.command('waitFor', selectedTask(1, SECOND_MODEL_ID), waitOptions)
+    await control.command('clickWhenEnabled', removeTask(1), waitOptions)
+
+    const selectionCount = `${list} [role="status"]`
+    const atLimit = `${addTask}${disabled}`
+    const lastIndex = GRID_MODELS.length - 1
+    for (let index = 1; index <= lastIndex; index++) await addModel(control, index)
+    await control.command('waitFor', atLimit, waitOptions)
     assert.match(await control.command('getText', selectionCount, waitOptions), /4 (?:\/|of) 4/)
     await captureScreenshot(control, 'parallel-models-07-four-model-limit.png', 'body')
-    await control.command('clickWhenEnabled', last, waitOptions)
-    await control.command('waitFor', `${fifth}:not(${disabled})`, waitOptions)
+    // A fifth model can replace an existing task at the limit, never append another one.
+    const fifth = `${option(FIFTH_MODEL)}[aria-pressed="false"]:not(${disabled})`
+    await control.command(
+      'clickWhenEnabled',
+      testId(`workbench-parallel-edit-${lastIndex}`),
+      waitOptions
+    )
+    await control.command('scrollIntoView', fifth, waitOptions)
+    await control.command('clickWhenEnabled', fifth, waitOptions)
+    await control.command('waitFor', selectedTask(lastIndex, FIFTH_MODEL), waitOptions)
+    await control.command('waitFor', atLimit, waitOptions)
+    assert.equal(
+      Number(
+        await control.command(
+          'getElementCount',
+          `${list} [data-testid^="workbench-parallel-task-"]`
+        )
+      ),
+      4
+    )
+    await control.command('clickWhenEnabled', removeTask(lastIndex), waitOptions)
+    await control.command('waitFor', `${addTask}:not(${disabled})`, waitOptions)
     assert.match(await control.command('getText', selectionCount, waitOptions), /3 (?:\/|of) 4/)
+    await control.command('clickWhenEnabled', addTask, waitOptions)
+    await control.command('scrollIntoView', fifth, waitOptions)
+    await control.command('waitFor', fifth, waitOptions)
+    const last = option(GRID_MODELS[lastIndex])
+    await control.command('scrollIntoView', last, waitOptions)
     await control.command('clickWhenEnabled', last, waitOptions)
-    await control.command('waitFor', disabledFifth, waitOptions)
-    await control.command('press', last, { key: 'Escape' })
-    await control.command('waitFor', last, { ...waitOptions, visible: false })
+    await control.command('waitFor', selectedTask(lastIndex, GRID_MODELS[lastIndex]), waitOptions)
+    await control.command('waitFor', atLimit, waitOptions)
+    await control.command('press', removeTask(lastIndex), { key: 'Escape' })
+    await control.command('waitFor', list, { ...waitOptions, visible: false })
     await control.command('fill', composer, { value: GRID_PROMPT })
     await control.command('clickWhenEnabled', sendButton, waitOptions)
 
@@ -243,73 +296,63 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
       })
       await selectE2EModel(control)
 
-      const picker = testId('model-selector-button')
-      const alternateModel = testId(`workbench-parallel-model-${SECOND_MODEL_ID}`)
-      const modeToggle = testId('model-selector-parallel-toggle')
+      // Typing first must preserve the draft through configuration, switching modes and editing.
+      await control.command('fill', composer, { value: FIRST_PROMPT })
+      const alternateModel = option(SECOND_MODEL_ID)
       assert.equal(Number(await control.command('getElementCount', picker)), 1)
       assert.equal(
         Number(await control.command('getElementCount', testId('workbench-parallel-models'))),
         0
       )
       await control.command('clickWhenEnabled', picker, { timeoutMs: uiTimeoutMs })
-      await control.command('waitFor', modeToggle, { visible: true, timeoutMs: uiTimeoutMs })
+      await control.command('waitFor', testId('workbench-tool-search'), waitOptions)
+      await control.command('waitFor', testId('workbench-tool-add'), waitOptions)
+      await control.command('waitFor', enterParallel, waitOptions)
+      await control.command('hover', enterParallel)
+      await control.command('waitFor', '[role="tooltip"]', waitOptions)
+      assert.match(await control.command('getText', '[role="tooltip"]'), /^(多选|Multi-select)$/)
       await captureScreenshot(control, 'parallel-models-00-entry.png', 'body')
-      await control.command('clickWhenEnabled', modeToggle, { timeoutMs: uiTimeoutMs })
-      await control.command('waitFor', `${alternateModel}[aria-checked="false"]`, {
-        visible: true,
-        timeoutMs: uiTimeoutMs,
-      })
-      await captureScreenshot(control, 'parallel-models-01-picker.png', 'body')
-      await control.command('focus', alternateModel)
-      await control.command('clickWhenEnabled', alternateModel, { timeoutMs: uiTimeoutMs })
-      await control.command('waitFor', `${alternateModel}[aria-checked="true"]`, {
-        visible: true,
-        timeoutMs: uiTimeoutMs,
-      })
-      assert.match(await control.command('getText', picker), /2 (?:个模型|models)/)
-      await captureScreenshot(control, 'parallel-models-02-selection.png', 'body')
-      const menu = testId('model-selector-menu')
-      await control.command('clickWhenEnabled', modeToggle, { timeoutMs: uiTimeoutMs })
-      await control.command('waitFor', `${menu}:not([data-panel="parallel"])`, {
-        visible: true,
-        timeoutMs: uiTimeoutMs,
-      })
-      const primaryOption = testId(`model-option-${PRIMARY_MODEL_ID}`)
-      await control.command('waitFor', primaryOption, { visible: true, timeoutMs: uiTimeoutMs })
-      await control.command('focus', primaryOption)
-      await control.command('clickWhenEnabled', primaryOption, {
-        visible: true,
-        timeoutMs: uiTimeoutMs,
-      })
-      assert.match(await control.command('getText', picker), /2 (?:个模型|models)/)
-      await captureScreenshot(control, 'parallel-models-02-primary-settings.png', 'body')
-      await control.command('clickWhenEnabled', modeToggle, { timeoutMs: uiTimeoutMs })
+      await control.command('clickWhenEnabled', enterParallel, waitOptions)
+      await control.command('waitFor', selectedTask(0, GRID_MODELS[0]), waitOptions)
+      await control.command('clickWhenEnabled', addTask, waitOptions)
+      await control.command('scrollIntoView', option(GRID_MODELS[0]), waitOptions)
       await control.command(
         'waitFor',
-        `${testId(`workbench-parallel-model-${PRIMARY_MODEL_ID}`)}[aria-checked="true"]`,
-        {
-          visible: true,
-          timeoutMs: uiTimeoutMs,
-        }
+        `${option(GRID_MODELS[0])}[aria-pressed="true"]${disabled}`,
+        waitOptions
       )
-      await control.command('waitFor', `${alternateModel}[aria-checked="true"]`, {
-        visible: true,
-        timeoutMs: uiTimeoutMs,
-      })
+      await control.command('scrollIntoView', alternateModel, waitOptions)
+      await control.command('waitFor', `${alternateModel}[aria-pressed="false"]`, waitOptions)
+      await captureScreenshot(control, 'parallel-models-01-picker.png', 'body')
+      await control.command('focus', alternateModel)
+      await control.command('clickWhenEnabled', alternateModel, waitOptions)
+      await control.command('waitFor', selectedTask(1, SECOND_MODEL_ID), waitOptions)
+      assert.match(await control.command('getText', picker), /Codex\s*·\s*2 (?:个模型|models)/)
+      await captureScreenshot(control, 'parallel-models-02-selection.png', 'body')
+      const menu = testId('model-selector-menu')
+      await control.command('clickWhenEnabled', `${list} ${modeToggle}`, waitOptions)
+      await control.command('waitFor', `${menu}:not([data-panel="parallel"])`, waitOptions)
+      const primaryOption = testId(`model-option-${PRIMARY_MODEL_ID}`)
+      await control.command('scrollIntoView', primaryOption, waitOptions)
+      await control.command('focus', primaryOption)
+      await control.command('clickWhenEnabled', primaryOption, waitOptions)
+      assert.match(await control.command('getText', picker), /2 (?:个模型|models)/)
+      await captureScreenshot(control, 'parallel-models-02-primary-settings.png', 'body')
+      await control.command('clickWhenEnabled', enterParallel, waitOptions)
+      await waitForPair(control)
       await captureScreenshot(control, 'parallel-models-02-terra-and-sol.png', 'body')
-      await control.command('press', alternateModel, { key: 'Escape' })
-      await control.command('waitFor', alternateModel, {
-        visible: false,
-        timeoutMs: uiTimeoutMs,
-      })
 
-      await control.command('clickWhenEnabled', picker, { timeoutMs: uiTimeoutMs })
-      await control.command('waitFor', `${alternateModel}[aria-checked="true"]`, {
-        visible: true,
-        timeoutMs: uiTimeoutMs,
-      })
-      await control.command('press', alternateModel, { key: 'Escape' })
-      await control.command('waitFor', alternateModel, { visible: false, timeoutMs: uiTimeoutMs })
+      await control.command('clickWhenEnabled', testId('workbench-parallel-single'), waitOptions)
+      await control.command('waitFor', enterParallel, waitOptions)
+      assert.doesNotMatch(await control.command('getText', picker), /2 (?:个模型|models)/)
+      await control.command('clickWhenEnabled', enterParallel, waitOptions)
+      await waitForPair(control)
+      await control.command('press', removeTask(1), { key: 'Escape' })
+      await control.command('waitFor', list, { ...waitOptions, visible: false })
+      await control.command('clickWhenEnabled', picker, waitOptions)
+      await waitForPair(control)
+      await control.command('press', removeTask(1), { key: 'Escape' })
+      await control.command('waitFor', list, { ...waitOptions, visible: false })
 
       await control.command('clickWhenEnabled', testId('permission-mode-menu-button'), {
         timeoutMs: uiTimeoutMs,
@@ -319,7 +362,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
       })
 
       // A single submission creates two task panes with separate persisted Codex threads.
-      await control.command('fill', composer, { value: FIRST_PROMPT })
+      assert.equal(await control.command('getValue', composer), FIRST_PROMPT)
       await control.command(
         'waitFor',
         `${sendButton}:not([disabled]):not([aria-disabled="true"])`,
@@ -393,7 +436,9 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
       await captureScreenshot(control, 'parallel-models-04-independent-follow-up.png', 'body')
 
       const reopen = testId(`runtime-local-task-open-${rightId}`)
+      await control.command('focusMainWindow', 'body')
       await control.command('focus', reopen)
+      await control.command('waitFor', `${reopen}:focus`, waitOptions)
       await control.command('clickWhenEnabled', reopen, { timeoutMs: uiTimeoutMs })
       await control.command('waitFor', `${right} ${composer}:focus`, { timeoutMs: uiTimeoutMs })
       await captureScreenshot(control, 'parallel-models-04-reopened-focus.png', 'body')

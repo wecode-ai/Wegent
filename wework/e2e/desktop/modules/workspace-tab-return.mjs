@@ -84,7 +84,7 @@ export async function verifyWorkspaceTabReturn(control, detached, tabId, waitFor
   await control.command('click', '[data-testid="workspace-tab-unpin"]')
 }
 
-async function pinTab(control, id) {
+export async function pinTab(control, id) {
   await control.command('contextMenu', `[data-testid="workspace-tab-select-${id}"]`)
   await control.command('clickWhenEnabled', '[data-testid="workspace-tab-pin"]', {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
@@ -129,8 +129,7 @@ export async function verifyStartupPageSelection(control, tabId) {
     [tabId, second]
   )
 
-  await click('[data-testid="settings-button"]')
-  await click('[data-testid="settings-menu-button"]')
+  await click('[data-testid="workbench-settings-button"]')
   await control.command('waitFor', `${startup}:enabled`, { timeoutMs: WORKBENCH_READY_TIMEOUT_MS })
   for (const id of ['fixed-task', 'fixed-board', 'fixed-agent', 'pending-interactions']) {
     assert.equal(

@@ -12,6 +12,7 @@ import {
 } from './embedded-browser-bridge.js'
 import type { BrowserPageState, EmbeddedBrowserManager } from './embedded-browser-manager.js'
 import { BrowserAgentApprovals } from './browser-agent-approvals.js'
+import { BROWSER_OPERATION_DEADLINE } from './browser-operation-timeout.js'
 import { BrowserOpenTargets } from './browser-open-targets.js'
 import type { WebContents } from 'electron'
 import { FakeWebContents } from '../../test-fixtures/embedded-browser.js'
@@ -2356,6 +2357,63 @@ describe('EmbeddedBrowserBridge', () => {
       await rm(executorHome, { recursive: true, force: true })
     }
   })
+
+  test.each(['batch', 'step', 'final inspect'] as const)(
+    'cancels the %s signal when evaluation reports the deadline before the timer runs',
+    async scope => {
+      const executorHome = await mkdtemp(join(tmpdir(), 'wework-browser-deadline-'))
+      const browser = fakeBrowser()
+      browser.has.mockReturnValue(true)
+      const bridge = new EmbeddedBrowserBridge(browser.manager, executorHome)
+      bridges.push(bridge)
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const clock = vi.spyOn(performance, 'now').mockReturnValue(0)
+      try {
+        const identity = JSON.parse(await readFile(await bridge.start(), 'utf8')) as {
+          address: string
+          token: string
+        }
+        const stepTimeout = scope === 'step'
+        const inspectAfter = scope === 'final inspect'
+        let signal: AbortSignal | undefined
+        if (inspectAfter) browser.evaluate.mockResolvedValueOnce({ ok: true, action: 'press' })
+        browser.evaluate.mockImplementationOnce(async (_label, _expression, options) => {
+          signal = options.signal
+          // Advance the monotonic clock without delivering the scheduled timeout.
+          clock.mockReturnValue(80)
+          throw new Error('Evaluation timed out')
+        })
+        const response = await fetch(`http://${identity.address}/browser`, {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${identity.token}`,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({
+            action: 'batch',
+            timeoutMs: stepTimeout ? 5_000 : 80,
+            steps: [{ action: 'press', key: 'Enter', timeoutMs: stepTimeout ? 80 : undefined }],
+            inspectAfter,
+            autoSettle: false,
+          }),
+        })
+        await expect(response.json()).resolves.toMatchObject({
+          ok: true,
+          data: {
+            ok: false,
+            completedSteps: inspectAfter ? 1 : 0,
+            error: { code: stepTimeout ? 'operation_timed_out' : 'batch_timeout' },
+          },
+        })
+        expect(signal?.reason).toBe(BROWSER_OPERATION_DEADLINE)
+      } finally {
+        clock.mockRestore()
+        vi.useRealTimers()
+        await bridge.stop()
+        await rm(executorHome, { recursive: true, force: true })
+      }
+    }
+  )
 
   test('enforces batch timeout when fullControlEnabled hangs on settings I/O', async () => {
     const executorHome = await mkdtemp(join(tmpdir(), 'wework-browser-batch-settings-timeout-'))

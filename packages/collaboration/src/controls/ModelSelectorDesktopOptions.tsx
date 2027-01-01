@@ -5,11 +5,12 @@ import type { CollaborationTranslate } from '../i18n'
 import type { ModelSelectorProps } from './model-selector-types'
 import {
   isCloudModel,
+  reasoningLevelCount,
   modelProviderId,
   modelCompatibilityDisabledMessage,
   type ModelPowerPreset,
 } from './model-selector-utils'
-import { getControlsForModel, getModelDisplayLabel, isSameModelSelection } from './model-ui'
+import { getModelDisplayLabel, isSameModelSelection } from './model-ui'
 import { controlOption } from './recipes'
 import { Radio } from './RadioGroup'
 import styles from './ModelSelector.module.css'
@@ -23,6 +24,7 @@ export function DesktopModelOption({
   translate: t,
   selectedModelOptions,
   showVariants,
+  showCloudLabel,
   onBlockedModelSelect,
   selectDesktopModel,
 }: Pick<
@@ -34,15 +36,12 @@ export function DesktopModelOption({
   selected: boolean
   translate: CollaborationTranslate
   showVariants: boolean
+  showCloudLabel: boolean
   selectDesktopModel(model: UnifiedModel): void
 }) {
   const resolveControlLabel = (key: string, fallback: string) => t(key, fallback)
   const modelDisabled = Boolean(model.compatibilityDisabled)
-  const reasoningVariantCount =
-    showVariants && model.config?.providerModelByReasoning
-      ? (getControlsForModel(model).find(control => control.id === 'reasoning')?.options.length ??
-        0)
-      : 0
+  const reasoningVariantCount = showVariants && !modelDisabled ? reasoningLevelCount(model) : 0
   const disabledMessage = modelDisabled
     ? modelCompatibilityDisabledMessage(model.compatibilityDisabledReason, resolveControlLabel)
     : undefined
@@ -56,8 +55,7 @@ export function DesktopModelOption({
       type={field ? undefined : 'button'}
       data-value={field?.getValue(model)}
       data-testid={
-        field?.optionTestId?.(model) ??
-        `model-option-${getModelOptionId?.(model) ?? model.name}`
+        field?.optionTestId?.(model) ?? `model-option-${getModelOptionId?.(model) ?? model.name}`
       }
       data-model-provider-id={modelProviderId(model)}
       title={disabledMessage}
@@ -74,17 +72,58 @@ export function DesktopModelOption({
           : 'text-text-primary hover:bg-muted focus-visible:bg-muted',
       ].join(' ')}
     >
+      <ModelOptionContent
+        model={model}
+        translate={t}
+        selected={selected}
+        label={fieldLabel}
+        cloud={field?.isCloud?.(model) ?? isCloudModel(model)}
+        showCloudLabel={showCloudLabel}
+        reasoningVariantCount={reasoningVariantCount}
+        options={disabledMessage ? selectedModelOptions : undefined}
+      />
+    </Option>
+  )
+}
+
+export function ModelOptionContent({
+  model,
+  translate: t,
+  selected,
+  label: fieldLabel,
+  cloud = isCloudModel(model),
+  showCloudLabel = true,
+  reasoningVariantCount = 0,
+  options = {},
+}: {
+  model: UnifiedModel
+  translate: CollaborationTranslate
+  selected: boolean
+  label?: string
+  cloud?: boolean
+  showCloudLabel?: boolean
+  reasoningVariantCount?: number
+  options?: ModelSelectorProps['selectedModelOptions']
+}) {
+  return (
+    <>
       <span className="flex min-w-0 flex-1 items-center gap-1.5 truncate font-normal">
         <span className="min-w-0 truncate">
-          {fieldLabel ??
-            getModelDisplayLabel(model, disabledMessage ? selectedModelOptions : {}, resolveControlLabel)}
+          {fieldLabel ?? getModelDisplayLabel(model, options, (key, fallback) => t(key, fallback))}
         </span>
-        {(field?.isCloud?.(model) ?? isCloudModel(model)) && (
-          <Cloud
-            aria-hidden={fieldLabel ? true : undefined}
-            aria-label={t('workbench.environment_cloud', '云端')}
-            className="h-3.5 w-3.5 shrink-0 text-text-muted"
-          />
+        {cloud && showCloudLabel ? (
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-muted px-1.5 py-0.5 text-xs font-medium text-text-primary">
+            <Cloud aria-hidden className="size-3.5" />
+            {t('workbench.environment_cloud', '云端')}
+          </span>
+        ) : (
+          cloud && (
+            <Cloud
+              aria-hidden={fieldLabel ? true : undefined}
+              aria-label={t('workbench.environment_cloud', '云端')}
+              className="h-3.5 w-3.5 shrink-0 text-text-muted"
+            />
+          )
         )}
       </span>
       {reasoningVariantCount > 1 ? (
@@ -97,7 +136,7 @@ export function DesktopModelOption({
         </span>
       ) : null}
       {selected && <Check className="h-4 w-4 shrink-0 text-text-secondary" />}
-    </Option>
+    </>
   )
 }
 

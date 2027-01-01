@@ -45,7 +45,7 @@
     {
       "id": "plugin",
       "module": "plugins",
-      "text": "Set Source to Built-in Plugins in the marketplace. The list and search results will show only plugins that come with Wework."
+      "text": "Click Plugins at the left end of the status bar and set Source to Built-in Plugins in the marketplace. The list and search results will show only plugins that come with Wework."
     },
     {
       "id": "skills",
@@ -110,7 +110,7 @@
     {
       "id": "closePane",
       "module": "workbench",
-      "text": "To keep only the chats you need, open Split pane actions in the title bar of the pane you want to close and choose Close split pane."
+      "text": "In the title bar of the pane you want to close, choose More (…) → Split pane → Close split pane. The other panes stay open."
     },
     {
       "id": "fold",
@@ -320,7 +320,7 @@
     {
       "id": "notify",
       "module": "notifications",
-      "text": "Click the bell at the top right and choose Task updates to check progress or Collaboration to see project notifications."
+      "text": "Click the bell at the right end of the status bar and choose Task updates to check progress or Collaboration to see project notifications."
     },
     {
       "id": "rights",
@@ -360,7 +360,7 @@
     {
       "id": "reason",
       "module": "composer",
-      "text": "For complex tasks, choose a specific model that supports reasoning controls. Move its slider higher to give it more time to think."
+      "text": "In the model picker, choose a tool, then select a model by source. If the model supports reasoning controls, drag the slider right to give it more time to think."
     },
     {
       "id": "allRead",
@@ -385,7 +385,7 @@
     {
       "id": "channels",
       "module": "notifications",
-      "text": "Click the bell at the top right and open Notification settings to choose in-app, system or IM alerts for each category."
+      "text": "Click the bell at the right end of the status bar and open Notification settings to choose in-app, system or IM alerts for each category."
     },
     {
       "id": "timeZone",
@@ -755,7 +755,7 @@
     {
       "id": "multiModel",
       "module": "composer",
-      "text": "When starting a standard Codex task, choose Select multiple models to compare up to four answers to the same question side by side."
+      "text": "In a new regular task, click the model name at the bottom right, then the Multi-select icon next to All tools on the left. Set up to four parallel tasks and click Multi-select next time to restore your list."
     },
     {
       "id": "reopen",
@@ -835,7 +835,7 @@
     {
       "id": "connection",
       "module": "cloud",
-      "text": "Missing a device? Open Connection settings at the top right to check which cloud domain and account you’re using and how many devices are linked."
+      "text": "If a device is missing, check the username or email at the left end of the status bar. Then open Connection settings at the top right of Cloud work to check the cloud domain and device count."
     },
     {
       "id": "contrast",
@@ -1035,7 +1035,7 @@
     {
       "id": "online",
       "module": "cloud",
-      "text": "The Online list includes busy devices. Check a device’s status before assigning it a task to see whether it’s free."
+      "text": "Click the cloud beside Plugins on the left of the status bar to check other online devices, including busy ones. If this computer is your only device, choose Account and settings → My devices → Add device."
     },
     {
       "id": "delegate",
@@ -1288,6 +1288,11 @@
       "text": "In Needs my input on an issue, select an option, add details or type your own answer. Click View comment to see the original discussion."
     },
     {
+      "id": "modelQuota",
+      "module": "workbench",
+      "text": "The lower-right corner shows remaining quota by source. A range shows the lowest and highest group balances. Click the summary or gauge to check each period and reset time or refresh the figures."
+    },
+    {
       "id": "directWorkbenchSettings",
       "module": "settings",
       "text": "In a personal task, ask “Let three personal tasks run at once on this device.” The AI saves the setting and checks the result."
@@ -1335,7 +1340,7 @@
     {
       "id": "openPendingPreview",
       "module": "workbench",
-      "text": "In the main window’s sidebar, select Pending to answer questions or work on issues in a popover without leaving your workspace. If a preview appears in the upper left, click it to open that item directly."
+      "text": "Select Pending in the sidebar to reply, comment or confirm completion directly in the card. Open full context in a temporary tab, then select Back or finish the last item to return to your previous page."
     },
     {
       "id": "openAnotherSmartAppTab",
@@ -1405,17 +1410,17 @@
     {
       "id": "sidebarMarkAllRead",
       "module": "sidebar",
-      "text": "Right-click Task or Assistants in the sidebar and choose Mark all read. You stay on the same page and keep the other tab’s unread items."
+      "text": "Right-click any sidebar tab and choose Mark all read to clear its badge. Collaboration and Pending then count only new items and keep existing work in their lists."
     },
     {
       "id": "impersonateBotAccount",
       "module": "cloud",
-      "text": "Choose “Switch identity” in the bottom-left account menu, then click “Impersonate” next to a bot you own or maintain. Click “Return to my account” at the top when you’re done."
+      "text": "Click your username or email on the left of the status bar, choose “Switch identity”, then click “Impersonate” next to a bot you own or maintain. Click “Return to my account” at the top when you’re done."
     },
     {
       "id": "manageBotAccount",
       "module": "cloud",
-      "text": "Choose “Switch identity” in the bottom-left account menu and click “Manage” next to a bot. Owners and administrators can find a username to add a maintainer or transfer ownership."
+      "text": "Click your username or email on the left of the status bar, choose “Switch identity”, then click “Manage” next to a bot. Owners and administrators can find a username to add a maintainer or transfer ownership."
     },
     {
       "id": "inlineWebPreview",
@@ -1426,6 +1431,26 @@
       "id": "taskQuickStart",
       "module": "workbench",
       "text": "Go to Task → New task and open Quick start above the composer. Choose Use meeting example or Use README example to fill in a draft, then review it and select Send message to ask AI."
+    },
+    {
+      "id": "awayMode",
+      "module": "workbench",
+      "text": "Click the coffee cup beside the bell in the bottom status bar to open Away mode. Choose Prevent idle sleep, Pause local AI questions, or both."
+    },
+    {
+      "id": "assistantTaskUpdates",
+      "module": "assistants",
+      "text": "In an assistant chat, select “View previous updates” on a task card to read consecutive updates. If other messages came in between, select an earlier summary where it appears in the chat."
+    },
+    {
+      "id": "connectLocalTool",
+      "module": "composer",
+      "text": "In a local task’s model picker, click Add execution tool or, if the list is empty, Add your first execution tool. Connect an installed tool such as Kimi Code to select a model and keep your draft."
+    },
+    {
+      "id": "workspaceCodingChat",
+      "module": "workbench",
+      "text": "In a local workspace, choose + → New coding session in the bottom panel or right workspace to start a chat in your current working directory."
     }
   ]
 }

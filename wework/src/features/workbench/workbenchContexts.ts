@@ -28,8 +28,6 @@ export const WorkbenchTaskStatusContext = createContext<
   | null
 >(null)
 
-export const SidebarUnreadReaderContext = createContext<(() => SidebarUnread) | null>(null)
-
 export const WorkbenchSidebarRemindersContext = createContext<
   | (Pick<
       RuntimeTaskReminderState,

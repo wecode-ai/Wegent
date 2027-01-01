@@ -12,9 +12,7 @@ import { normalizeMcpServers, parseMcpConfig } from '@/features/settings/utils/m
 
 jest.mock('@/hooks/useTranslation')
 
-jest.mock('@/features/theme/ThemeProvider', () => ({
-  useTheme: () => ({ theme: 'light' }),
-}))
+jest.mock('@/features/theme/ThemeProvider')
 
 jest.mock('@/apis/mcpProviders', () => ({
   mcpProviderApis: { testServer: jest.fn() },

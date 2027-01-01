@@ -34,7 +34,7 @@ export function LocalCodexModelRow({
   const { t } = useTranslation('common')
   const exists = status?.exists === true
   const activeAccount = accounts?.accounts.find(account => account.id === accounts.activeAccountId)
-  const loginBusy = loginState !== 'idle'
+  const accountBusy = loginState !== 'idle' || switchingAccountId !== null
   return (
     <div
       data-testid="local-codex-model-row"
@@ -114,7 +114,7 @@ export function LocalCodexModelRow({
                 type="button"
                 data-testid="local-codex-login-button"
                 onClick={onLogin}
-                disabled={loginState === 'starting'}
+                disabled={accountBusy}
                 className="inline-flex h-8 items-center justify-center gap-1.5 rounded-md bg-text-primary px-3 text-sm font-medium text-background hover:bg-text-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {loginState === 'starting' ? (
@@ -160,7 +160,7 @@ export function LocalCodexModelRow({
                     type="button"
                     data-testid={`local-codex-account-switch-${account.id}`}
                     onClick={() => onSwitchAccount(account.id)}
-                    disabled={loginBusy || switchingAccountId !== null}
+                    disabled={accountBusy}
                     className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-md border border-border bg-background px-3 text-sm font-medium text-text-secondary hover:bg-muted hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     {switching && <Loader2 className="h-3.5 w-3.5 animate-spin" />}

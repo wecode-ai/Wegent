@@ -1,4 +1,4 @@
-import { findHarnessLabel, findHarnessLaunchPolicy } from '@/providers'
+import { findHarnessLaunchPolicy } from '@/providers'
 import i18n from '@/i18n'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 import { requestDshTerminal, subscribeDshTerminalEvents } from '@/api/dsh/terminalTransport'
@@ -138,17 +138,14 @@ export interface LocalTerminalSnapshot {
   running: boolean
 }
 
-export interface StartLocalHarnessOptions extends StartLocalTerminalOptions {
+export interface ResumeLocalHarnessOptions extends StartLocalTerminalOptions {
   harnessId: LocalHarnessId
-  prompt: string
-  isPrimary: boolean
-  projectId: number | null
   executablePath?: string | null
   args?: string[]
   pluginRoots?: string[]
   proxyToken?: string
   modelKey?: string | null
-  resumeSessionId?: string | null
+  resumeSessionId: string
 }
 
 export interface LocalTerminalOutputPayload {
@@ -305,13 +302,10 @@ export async function getLocalTerminalSnapshot(sessionId: string): Promise<Local
   })
 }
 
-export async function startLocalHarness({
+export async function resumeLocalHarness({
   harnessId,
-  prompt,
-  isPrimary,
-  projectId,
   executablePath,
-  args,
+  args = [],
   pluginRoots,
   cwd,
   rows,
@@ -319,120 +313,58 @@ export async function startLocalHarness({
   env,
   proxyToken,
   modelKey,
-  resumeSessionId,
-}: StartLocalHarnessOptions): Promise<string> {
+  resumeSessionId: sessionId,
+}: ResumeLocalHarnessOptions): Promise<string> {
   if (!isLocalHarnessAvailable()) {
     throw new Error(i18n.t('localRuntime:local_terminal_unavailable'))
   }
-
-  const trimmedCwd = cwd?.trim()
-  const normalizedEnv = normalizeLocalTerminalEnv(env)
-  const payload: {
-    harnessId: LocalHarnessId
-    prompt: string
-    isPrimary: boolean
-    projectId: number | null
-    executablePath: string | null
-    args: string[]
-    pluginRoots: string[]
-    cwd: string | null
-    rows?: number
-    cols?: number
-    env?: Record<string, string>
-    proxyToken?: string
-    modelKey: string | null
-    resumeSessionId: string | null
-  } = {
-    harnessId,
-    prompt,
-    isPrimary,
-    projectId,
-    executablePath: executablePath?.trim() || null,
-    args: args ?? [],
-    pluginRoots: pluginRoots ?? [],
-    cwd: trimmedCwd || null,
-    rows,
-    cols,
-    proxyToken: proxyToken?.trim() || undefined,
-    modelKey: modelKey?.trim() || null,
-    resumeSessionId: resumeSessionId?.trim() || null,
+  const persisted = readElectronHarnessSessions().find(session => session.session_id === sessionId)
+  if (
+    !persisted ||
+    persisted.archived_at ||
+    persisted.harness_id !== harnessId ||
+    persisted.cwd !== cwd
+  ) {
+    throw new Error(i18n.t('common:workbench.harness_resume_missing'))
   }
-  if (normalizedEnv) {
-    payload.env = normalizedEnv
-  }
-
-  const persisted = resumeSessionId
-    ? readElectronHarnessSessions().find(session => session.session_id === resumeSessionId)
-    : undefined
-  const sessionId = persisted?.session_id ?? `local-harness-${Date.now()}-${crypto.randomUUID()}`
-  const harnessLaunch = findHarnessLaunchPolicy(harnessId)
-  let nativeSessionId: string | null = null
-  let launchArgs: string[]
-  let acceptBypassPermissions = false
-  if (harnessLaunch?.buildTerminalSessionLaunch) {
-    const spec = harnessLaunch.buildTerminalSessionLaunch({
-      args: payload.args,
-      prompt: payload.prompt,
-      persisted: Boolean(persisted),
-      persistedNativeSessionId: persisted?.native_session_id,
-    })
-    launchArgs = spec.args
-    nativeSessionId = spec.nativeSessionId
-    acceptBypassPermissions = spec.acceptBypassPermissions
-  } else {
-    launchArgs = [...payload.args]
-    if (persisted) {
-      launchArgs.push('--continue')
-    }
-    if (!persisted && payload.prompt.trim()) {
-      launchArgs.push('--prompt', payload.prompt.trim())
-    }
-  }
+  const spec = findHarnessLaunchPolicy(harnessId)?.buildTerminalSessionLaunch?.({
+    args,
+    persistedNativeSessionId: persisted.native_session_id,
+  })
   const prepared = await requestLocalExecutor<PreparedLocalHarnessLaunch>(
     'executor.harnesses.prepare_launch',
     {
       harness_id: harnessId,
       session_id: sessionId,
-      cwd: payload.cwd,
-      args: launchArgs,
-      uses_wework_model: Boolean(payload.proxyToken),
-      accept_bypass_permissions: acceptBypassPermissions,
+      cwd,
+      args: spec?.args ?? [...args, '--continue'],
+      uses_wework_model: Boolean(proxyToken),
+      accept_bypass_permissions: spec?.acceptBypassPermissions ?? false,
     }
   )
-  launchArgs = prepared.args
-  const launchEnv = { ...(payload.env ?? {}), ...prepared.env }
   await requestDshTerminal('terminal.start', {
     session_id: sessionId,
-    executable: payload.executablePath,
-    args: launchArgs,
-    cwd: payload.cwd,
-    rows: payload.rows,
-    cols: payload.cols,
-    env: launchEnv,
+    executable: executablePath?.trim() || null,
+    args: prepared.args,
+    cwd,
+    rows,
+    cols,
+    env: { ...normalizeLocalTerminalEnv(env), ...prepared.env },
   })
-  const descriptor: PersistedLocalHarnessSession = {
-    session_id: sessionId,
-    harness_id: harnessId,
-    title:
-      persisted?.title ||
-      payload.prompt.split(/\r?\n/, 1)[0]?.trim().slice(0, 80) ||
-      findHarnessLabel(harnessId) ||
-      'Kimi Code',
-    cwd: payload.cwd || '',
-    created_at: persisted?.created_at ?? Date.now(),
-    is_primary: persisted?.is_primary ?? isPrimary,
-    project_id: persisted?.project_id ?? projectId,
-    active: true,
-    archived_at: null,
-    model_key: modelKey,
-    plugin_roots: pluginRoots ?? [],
-    proxy_token: proxyToken,
-    native_session_id: nativeSessionId,
-  }
-  updateElectronHarnessSessions(sessions => [
-    descriptor,
-    ...sessions.filter(session => session.session_id !== sessionId),
-  ])
+  updateElectronHarnessSessions(sessions =>
+    sessions.map(session =>
+      session.session_id === sessionId
+        ? {
+            ...session,
+            active: true,
+            model_key: modelKey,
+            plugin_roots: pluginRoots ?? [],
+            proxy_token: proxyToken,
+            native_session_id: spec?.nativeSessionId ?? session.native_session_id,
+          }
+        : session
+    )
+  )
   return sessionId
 }
 
