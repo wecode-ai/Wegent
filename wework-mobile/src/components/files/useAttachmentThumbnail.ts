@@ -18,7 +18,7 @@ export function attachmentKey(attachment: Attachment) {
 export function useAttachmentThumbnail(
   attachment: Attachment,
   preview: MobileFilePreviewActions | null,
-  load: boolean | 'retain' = true
+  load: boolean
 ) {
   const current = useRef(attachment)
   current.current = attachment
@@ -29,8 +29,7 @@ export function useAttachmentThumbnail(
   const cachedAttachmentUri = preview?.cachedAttachmentUri
   const subscribeAttachmentCache = preview?.subscribeAttachmentCache
   const acquireCachedAttachment = preview?.acquireCachedAttachment
-  const acquireAttachmentImage =
-    load === true || (load === 'retain' && loading) ? preview?.acquireAttachmentImage : undefined
+  const acquireAttachmentImage = load ? preview?.acquireAttachmentImage : undefined
   const subscribe = useCallback(
     (onStoreChange: () => void) =>
       subscribeAttachmentCache?.(current.current, onStoreChange) ?? (() => {}),

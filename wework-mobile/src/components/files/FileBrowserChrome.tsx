@@ -14,6 +14,7 @@ import { SafeAreaView } from 'react-native-safe-area-context'
 import { mobileTokens } from '@/mobileTokens'
 import { LiquidGlassButton, LiquidGlassSurface } from '../LiquidGlass'
 import { ErrorNotice } from '../errors/ErrorNotice'
+import type { ImageNavigation } from './FilePreviewContext'
 
 export interface FileMenuAction {
   label: string
@@ -29,7 +30,7 @@ export function FileBrowserHeader({
   path,
   detail,
   subtitle,
-  fullScreen,
+  gallery,
   onBack,
   onClose,
   actions,
@@ -39,7 +40,7 @@ export function FileBrowserHeader({
   path: string
   detail?: string
   subtitle?: ReactNode
-  fullScreen?: boolean
+  gallery?: ImageNavigation
   onBack?: () => void
   onClose: () => void
   actions: FileMenuAction[]
@@ -52,6 +53,7 @@ export function FileBrowserHeader({
   const [trailingWidth, setTrailingWidth] = useState(60)
   const [headerHeight, setHeaderHeight] = useState(0)
   const [visible, setVisible] = useState(false)
+  const position = gallery && `${gallery.index + 1} / ${gallery.count}`
   return (
     <View
       style={styles.headerWrapper}
@@ -60,7 +62,7 @@ export function FileBrowserHeader({
         centeredMenu ? event => setHeaderHeight(event.nativeEvent.layout.height) : undefined
       }
     >
-      {!fullScreen && (
+      {!gallery && (
         <View style={styles.grabberRow}>
           <View style={[styles.grabber, { backgroundColor: tokens.sheetHandle }]} />
         </View>
@@ -87,6 +89,17 @@ export function FileBrowserHeader({
                 onPress={() => setVisible(value => !value)}
                 accessibilityRole="button"
                 accessibilityLabel={`${title}，更多文件操作`}
+                accessibilityValue={gallery && { text: position }}
+                accessibilityActions={
+                  gallery && [
+                    { name: 'increment', label: '下一张' },
+                    { name: 'decrement', label: '上一张' },
+                  ]
+                }
+                onAccessibilityAction={({ nativeEvent: { actionName } }) => {
+                  if (actionName === 'increment') gallery?.onStep(1)
+                  if (actionName === 'decrement') gallery?.onStep(-1)
+                }}
                 testID="file-preview-more"
                 style={[styles.titleButton, !onBack && styles.centeredTitle]}
               >
@@ -104,7 +117,13 @@ export function FileBrowserHeader({
                     <Ionicons name="chevron-down" size={16} color={theme.colors.onSurface} />
                   ) : null}
                 </View>
-                {subtitle}
+                {gallery ? (
+                  <Text testID="file-preview-image-count" variant="labelMedium">
+                    {position}
+                  </Text>
+                ) : (
+                  subtitle
+                )}
               </Pressable>
             }
           >

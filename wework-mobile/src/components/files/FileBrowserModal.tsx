@@ -2,8 +2,16 @@ import { InlineBack } from '../InlineBack'
 import { resolveMarkdownResource } from '@/services/markdownImages'
 import { showErrorAlert } from '@/services/errorAlerts'
 import * as Clipboard from 'expo-clipboard'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Modal, Platform, ScrollView, StyleSheet, TextInput, View } from 'react-native'
+import { useEffect, useRef, useState } from 'react'
+import {
+  type GestureResponderEvent,
+  Modal,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  TextInput,
+  View,
+} from 'react-native'
 import {
   ActivityIndicator,
   MD3DarkTheme,
@@ -19,6 +27,7 @@ import {
   workspaceParentPath,
 } from '../../../../packages/chat-core/src/workspace-file-paths'
 import { canPreviewSource, canSearchPreview, canSwitchPreviewMode } from '../../../preview/protocol'
+import { imageSwipeStep } from '../../../preview/imageSwipe'
 import { formatFileSize, mobileFileKey, mobileFileName } from '@/domain/mobileFiles'
 import { mobileTokens } from '@/mobileTokens'
 import type { MobileWorkspaceFileTarget } from '@/domain/mobileFileTarget'
@@ -28,7 +37,7 @@ import type { RuntimeApi } from '@/services/runtimeApi'
 import type { LoadedMobileFile, MobileFileRequest, RecentMobileFile } from '@/types/files'
 import type { WorkspaceGitSelection } from '@/types/workspaceGit'
 import { FileDirectoryBrowser } from './FileDirectoryBrowser'
-import { AttachmentGalleryStrip, type GalleryControls } from './AttachmentGalleryStrip'
+import type { ImageNavigation } from './FilePreviewContext'
 import { MobileDocumentPreview } from './MobileDocumentPreview'
 import { MobileVisualizationPreview } from './MobileVisualizationPreview'
 import {
@@ -52,7 +61,7 @@ interface FileBrowserModalProps {
   apiBaseUrl: string
   store: MobileFileStore
   location: FileLocation
-  gallery?: GalleryControls
+  gallery?: ImageNavigation
   recent: RecentMobileFile[]
   onClose: () => void
   onBack: () => void
@@ -132,13 +141,47 @@ function FileBrowserSheet(props: FileBrowserModalProps) {
                   request={location.request}
                 />
               )}
-              {props.gallery && <AttachmentGalleryStrip {...props.gallery} />}
             </SafeAreaView>
           </Portal.Host>
         </InlineBack>
       </SafeAreaProvider>
     </Modal>
   )
+}
+
+// The image renderer owns gestures once ready. Keep slow or failed images skippable
+// without claiming taps on Retry or vertical scrolling in the error details.
+function useImageStatusSwipe(gallery?: ImageNavigation) {
+  const start = useRef<{ x: number; y: number } | null>(null)
+  if (!gallery) return
+  return {
+    testID: 'file-preview-image-status',
+    onTouchStart({ nativeEvent: { touches, pageX, pageY } }: GestureResponderEvent) {
+      start.current =
+        touches.length === 1 && (Platform.OS !== 'ios' || pageX > 24)
+          ? { x: pageX, y: pageY }
+          : null
+    },
+    onTouchMove({ nativeEvent: { touches, pageX, pageY } }: GestureResponderEvent) {
+      const point = start.current
+      if (!point) return
+      if (
+        touches.length !== 1 ||
+        Math.abs(pageY - point.y) > Math.max(8, Math.abs(pageX - point.x))
+      )
+        start.current = null
+    },
+    onTouchCancel() {
+      start.current = null
+    },
+    onTouchEnd({ nativeEvent: { touches, pageX, pageY } }: GestureResponderEvent) {
+      const point = start.current
+      start.current = null
+      if (!point || touches.length) return
+      const step = imageSwipeStep(pageX - point.x, pageY - point.y)
+      if (step) gallery.onStep(step)
+    },
+  }
 }
 
 function FilePreviewContent({
@@ -155,6 +198,7 @@ function FilePreviewContent({
   onClose,
 }: FileBrowserModalProps & { request: MobileFileRequest }) {
   const theme = useTheme()
+  const statusSwipe = useImageStatusSwipe(gallery)
   const [document, setDocument] = useState<LoadedMobileFile | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -176,8 +220,7 @@ function FilePreviewContent({
   const resourcesAbort = useRef(new AbortController())
   useEffect(() => () => sharingAbort.current?.abort(), [])
   useEffect(() => () => resourcesAbort.current.abort(), [])
-  // Join the current thumbnail's in-flight read before passive cleanup releases its lease.
-  useLayoutEffect(() => {
+  useEffect(() => {
     const controller = new AbortController()
     let lease: Awaited<ReturnType<MobileFileStore['acquire']>> | undefined
     setLoading(true)
@@ -380,14 +423,7 @@ function FilePreviewContent({
           mobileFileName(request)
         }
         path={displayPath}
-        fullScreen={!!gallery}
-        subtitle={
-          gallery && (
-            <Text testID="file-preview-image-count" variant="labelMedium">
-              {`${gallery.index + 1} / ${gallery.images.length}`}
-            </Text>
-          )
-        }
+        gallery={gallery}
         detail={document ? formatFileSize(document.size) : undefined}
         onBack={onBack}
         onClose={onClose}
@@ -454,7 +490,7 @@ function FilePreviewContent({
         </View>
       ) : null}
       {loading ? (
-        <View style={styles.center}>
+        <View {...statusSwipe} style={styles.center}>
           <ActivityIndicator color={theme.colors.onSurfaceVariant} />
           <Text variant="bodySmall" style={{ color: theme.colors.onSurfaceVariant }}>
             {progress.total
@@ -467,7 +503,11 @@ function FilePreviewContent({
         </View>
       ) : null}
       {error || rendererError ? (
-        <ScrollView style={styles.screen} contentContainerStyle={styles.errorContent}>
+        <ScrollView
+          {...statusSwipe}
+          style={styles.screen}
+          contentContainerStyle={styles.errorContent}
+        >
           {document && canSwitchPreviewMode(document) ? (
             <FilePreviewModes value={mode} onChange={changeMode} />
           ) : null}
@@ -488,13 +528,7 @@ function FilePreviewContent({
           wrap={wrap}
           initialPosition={initialPosition.current}
           onModeChange={changeMode}
-          onImageStep={
-            gallery &&
-            (step =>
-              gallery.onSelect(
-                (gallery.index + step + gallery.images.length) % gallery.images.length
-              ))
-          }
+          onImageStep={gallery?.onStep}
           onPositionChange={value => onPositionChange(request, value)}
           onOpenLink={href => onLink(href, owner)}
           onResolveResource={async href => {

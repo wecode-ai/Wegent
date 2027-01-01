@@ -2,6 +2,7 @@ import { useRef } from 'react'
 import { type GestureResponderEvent, Image, StyleSheet, View } from 'react-native'
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated'
 import type { LoadedMobileFile } from '@/types/files'
+import { imageSwipeStep } from '../../../preview/imageSwipe'
 
 const fit = { scale: 1, x: 0, y: 0 }
 
@@ -106,7 +107,8 @@ export function GalleryPhoto({
     if (point.span) return
     if (!moved && Math.hypot(dx, dy) < 6) return zoom()
     cancel()
-    if (!pan && Math.abs(dx) > Math.max(40, Math.abs(dy) * 1.5)) onStep(dx < 0 ? 1 : -1)
+    const delta = imageSwipeStep(dx, dy)
+    if (!pan && delta) onStep(delta)
   }
   return (
     <View

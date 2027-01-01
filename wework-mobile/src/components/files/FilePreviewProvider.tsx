@@ -517,14 +517,10 @@ export function FilePreviewProvider({
   useLayoutEffect(() => {
     activeGallery.current = gallery
   }, [gallery])
-  const selectImage = (index: number) => {
-    if (
-      !gallery ||
-      gallery !== activeGallery.current ||
-      index === gallery.index ||
-      !Number.isInteger(index)
-    )
-      return
+  const stepImage = (delta: -1 | 1) => {
+    if (!gallery || gallery !== activeGallery.current || (delta !== -1 && delta !== 1)) return
+    const count = gallery.images.length
+    const index = (gallery.index + delta + count) % count
     const image = gallery.images[index]
     if (!image) return
     try {
@@ -585,12 +581,7 @@ export function FilePreviewProvider({
               store={store}
               location={location}
               gallery={
-                gallery && {
-                  images: gallery.images,
-                  index: gallery.index,
-                  onSelect: selectImage,
-                  canLoadThumbnail: isAttachmentPreviewable,
-                }
+                gallery && { index: gallery.index, count: gallery.images.length, onStep: stepImage }
               }
               recent={recent}
               onClose={close}

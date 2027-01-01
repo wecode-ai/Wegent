@@ -1,5 +1,9 @@
 import type { TouchEvent } from 'react'
 
+export function imageSwipeStep(dx: number, dy: number) {
+  if (Math.abs(dx) > Math.max(40, Math.abs(dy) * 1.5)) return dx < 0 ? 1 : -1
+}
+
 // The WebView owns image zoom and receives touches before the native sheet.
 export function imageSwipe(atFit: () => boolean, step: (delta: -1 | 1) => void) {
   let start: { x: number; y: number } | undefined
@@ -34,8 +38,8 @@ export function imageSwipe(atFit: () => boolean, step: (delta: -1 | 1) => void) 
       const dx = point.clientX - start.x
       const dy = point.clientY - start.y
       cancel(event)
-      if (!event.touches.length && Math.abs(dx) > Math.max(40, Math.abs(dy) * 1.5) && atFit())
-        step(dx < 0 ? 1 : -1)
+      const delta = imageSwipeStep(dx, dy)
+      if (delta && !event.touches.length && atFit()) step(delta)
     },
     onTouchCancelCapture: cancel,
   }

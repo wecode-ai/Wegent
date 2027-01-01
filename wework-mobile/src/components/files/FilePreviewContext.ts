@@ -12,6 +12,12 @@ export interface AttachmentGallery {
   onSelect: (index: number) => void
 }
 
+export interface ImageNavigation {
+  index: number
+  count: number
+  onStep: (delta: -1 | 1) => void
+}
+
 export interface MobileFilePreviewActions {
   target: MobileWorkspaceFileTarget | null
   attachmentScopeKey?: string

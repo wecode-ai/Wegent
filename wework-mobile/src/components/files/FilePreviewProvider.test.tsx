@@ -194,7 +194,7 @@ describe('FilePreviewProvider', () => {
     api.resolveFileDeviceId.mockImplementation((id: string) =>
       id === 'device-b' ? 'replacement' : id
     )
-    expect(modal().props.gallery.canLoadThumbnail(images[1])).toBe(false)
+    expect(actions.isAttachmentPreviewable!(images[1])).toBe(false)
     const refreshed = images.map(image => ({
       ...image,
       workspace_file: { ...image.workspace_file },
@@ -202,12 +202,12 @@ describe('FilePreviewProvider', () => {
     actions.prepareGallery!(refreshed)
     expect(actions.isAttachmentPreviewable!(refreshed[1])).toBe(false)
     await act(() => revoke(new Set(['device-b'])))
-    expect(modal().props.gallery.canLoadThumbnail(images[1])).toBe(false)
-    expect(modal().props.gallery.canLoadThumbnail(images[2])).toBe(true)
-    await act(() => first.onSelect(1))
+    expect(actions.isAttachmentPreviewable!(images[1])).toBe(false)
+    expect(actions.isAttachmentPreviewable!(images[2])).toBe(true)
+    await act(() => first.onStep(1))
     expect(showErrorAlert).toHaveBeenCalledOnce()
     expect(modal().props.location.request.path).toBe('/repo/a.png')
-    await act(() => modal().props.gallery.onSelect(2))
+    await act(() => modal().props.gallery.onStep(-1))
     expect(modal().props.location.request.target.deviceId).toBe('device-c')
     api.resolveFileDeviceId.mockImplementation((id: string) => id)
     expect(actions.isAttachmentPreviewable!(images[1])).toBe(false)
@@ -219,10 +219,10 @@ describe('FilePreviewProvider', () => {
     const last = modal().props.gallery
     await act(() => renderer.update(tree({ ...target, taskId: 'next-task' })))
     expect(modal().props.gallery).toBeUndefined()
-    await act(() => last.onSelect(0))
+    await act(() => last.onStep(1))
     expect(modal().props.location.request.path).toBe('/repo/c.png')
     await act(() => renderer.update(tree(target, 'account-b')))
-    await act(() => last.onSelect(0))
+    await act(() => last.onStep(1))
     expect(renderer.root.findAllByType('FileBrowserModal' as never)).toHaveLength(0)
     expect(onSelect.mock.calls).toEqual([[2]])
   })
@@ -242,7 +242,7 @@ describe('FilePreviewProvider', () => {
     await act(() => renderer.update(tree(local)))
     await act(() => actions.openAttachment(images[0], { images, index: 0, onSelect: vi.fn() }))
     await act(() => renderer.update(tree(local, 'account-b')))
-    await act(() => modal().props.gallery.onSelect(1))
+    await act(() => modal().props.gallery.onStep(1))
     expect(modal().props.location.request).toMatchObject({ target: local, path: '/repo/2.png' })
   })
 

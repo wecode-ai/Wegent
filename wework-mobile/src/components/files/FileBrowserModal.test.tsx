@@ -16,6 +16,7 @@ import { mobileFileKey } from '@/domain/mobileFiles'
 import { FileBrowserModal } from './FileBrowserModal'
 import { FilePreviewProvider } from './FilePreviewProvider'
 import { useMobileFilePreview } from './FilePreviewContext'
+import { useAttachmentThumbnail } from './useAttachmentThumbnail'
 import { canSwitchPreviewMode } from '../../../preview/protocol'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -37,24 +38,6 @@ vi.mock('react-native', () => ({
   Keyboard: { dismiss: vi.fn() },
   Alert: { alert: vi.fn() },
   Modal: 'Modal',
-  FlatList: ({
-    data,
-    renderItem,
-    ref: _ref,
-    ...props
-  }: {
-    data: unknown[]
-    renderItem: (item: { item: unknown; index: number }) => React.ReactNode
-    ref: unknown
-  }) =>
-    React.createElement(
-      'FlatList',
-      props,
-      data.map((item, index) => (
-        <React.Fragment key={index}>{renderItem({ item, index })}</React.Fragment>
-      ))
-    ),
-  Image: 'Image',
   Pressable: 'Pressable',
   TextInput: 'TextInput',
   ScrollView: 'ScrollView',
@@ -164,6 +147,17 @@ describe('FileBrowserModal', () => {
   const element = (testID: string) =>
     renderer.root.findAll(node => typeof node.type === 'string' && node.props.testID === testID)[0]!
   const preview = () => renderer.root.findByType('MobileDocumentPreview' as never)
+  async function swipeStatus(dx: number, dy = 0) {
+    const status = element('file-preview-image-status').props
+    const event = (x: number, y: number, down: boolean) => ({
+      nativeEvent: { pageX: x, pageY: y, touches: down ? [{}] : [] },
+    })
+    await act(() => {
+      status.onTouchStart(event(150, 180, true))
+      status.onTouchMove(event(150 + dx, 180 + dy, true))
+      status.onTouchEnd(event(150 + dx, 180 + dy, false))
+    })
+  }
   async function menuAction(testID: string) {
     if (!element(testID)) await act(() => element('file-preview-more').props.onPress())
     await act(async () => element(testID).props.onPress())
@@ -665,7 +659,7 @@ describe('FileBrowserModal', () => {
     expect(props.onClose).toHaveBeenCalledTimes(2)
   })
 
-  it('joins a pending thumbnail download without cancelling or restarting it on tap', async () => {
+  it('shares the pending chat image across swipes without fetching unseen gallery items', async () => {
     const images = [1, 2, 3].map(id => ({
       id,
       filename: id + '.png',
@@ -678,7 +672,7 @@ describe('FileBrowserModal', () => {
     const pending = Promise.withResolvers<void>()
     const downloadAttachment = vi.fn(
       async (id: number, _uri: string, options: { signal: AbortSignal }) => {
-        if (id === 3) await pending.promise
+        if (id === 2) await pending.promise
         return { mimeType: 'image/png' }
       }
     )
@@ -686,6 +680,7 @@ describe('FileBrowserModal', () => {
     let open!: () => void
     function Chat() {
       const actions = useMobileFilePreview()!
+      useAttachmentThumbnail(images[1], actions, true)
       open = () => actions.openAttachment(images[0], { images, index: 0, onSelect: vi.fn() })
       return null
     }
@@ -697,19 +692,21 @@ describe('FileBrowserModal', () => {
       )
     })
     await act(() => open())
-    await act(() =>
-      element('file-preview-images').props.onViewableItemsChanged({
-        viewableItems: [{ index: 0 }, { index: 2 }],
-      })
-    )
-    const reads = () => downloadAttachment.mock.calls.filter(([id]) => id === 3)
+    const reads = () => downloadAttachment.mock.calls.filter(([id]) => id === 2)
     expect(reads()).toHaveLength(1)
-    for (const index of [2, 0, 2, 0, 2]) await menuAction('file-preview-image-' + index)
+    for (let cycle = 0; cycle < 2; cycle++) {
+      await act(() => preview().props.onImageStep(1))
+      expect(element('file-preview-image-count').props.children).toBe('2 / 3')
+      await swipeStatus(90)
+      expect(preview().props.document.name).toBe('1.png')
+    }
+    await act(() => preview().props.onImageStep(1))
     const interrupted = reads()[0]![2].signal.aborted
     await act(() => pending.resolve())
     expect(interrupted).toBe(false)
     expect(reads()).toHaveLength(1)
-    expect(preview().props.document.name).toBe('3.png')
+    expect(preview().props.document.name).toBe('2.png')
+    expect(downloadAttachment.mock.calls.some(([id]) => id === 3)).toBe(false)
     await menuAction('file-preview-close')
   })
 
@@ -757,22 +754,31 @@ describe('FileBrowserModal', () => {
       for (const cycle of [1, 2]) {
         await act(() => open())
         expect(element('file-preview-image-count').props.children).toBe('2 / 3')
+        expect(element('file-preview-images')).toBeUndefined()
+        expect(element('file-preview-image-previous')).toBeUndefined()
+        expect(element('file-preview-image-next')).toBeUndefined()
         expect(renderer.root.findByType('Modal' as never).props.presentationStyle).toBe(
           'fullScreen'
         )
         const initial = preview().props.onImageStep
         await act(() => initial(1))
-        expect(element('file-preview-image-2').props.accessibilityState.selected).toBe(true)
+        expect(element('file-preview-image-count').props.children).toBe('3 / 3')
         expect(element('file-preview-title').props.children).toBe('photo-3.png')
         await act(() => initial(-1))
         expect(preview().props.document.name).toBe('photo-3.png')
-        await menuAction('file-preview-image-next')
+        const adjust = (actionName: string) =>
+          act(() =>
+            element('file-preview-more').props.onAccessibilityAction({
+              nativeEvent: { actionName },
+            })
+          )
+        await adjust('increment')
         expect(preview().props.document.name).toBe('photo-1.png')
-        await menuAction('file-preview-image-previous')
+        await adjust('decrement')
         expect(preview().props.document.name).toBe('photo-3.png')
         await act(() => preview().props.onImageStep(-1))
         expect(preview().props.document.name).toBe('photo-2.png')
-        await menuAction('file-preview-image-0')
+        await act(() => preview().props.onImageStep(-1))
         await menuAction('file-preview-share')
         expect(Sharing.shareAsync).toHaveBeenLastCalledWith(
           'file:///cache/photo-1.png',
@@ -782,20 +788,28 @@ describe('FileBrowserModal', () => {
         await menuAction('file-preview-close')
         expect(onSelect).toHaveBeenLastCalledWith(0)
         await act(() => initial(-1))
-        expect(element('file-preview-images')).toBeUndefined()
+        expect(element('file-preview-image-count')).toBeUndefined()
         expect(releasePreview).toHaveBeenCalledTimes(7 * cycle)
       }
       await act(() => open())
       const delayed = Promise.withResolvers<ReturnType<typeof file>>()
       acquire.mockReturnValueOnce(delayed.promise)
-      await menuAction('file-preview-image-next')
+      await act(() => preview().props.onImageStep(1))
       const pending = acquire.mock.lastCall![1]!.signal!
-      await menuAction('file-preview-image-next')
+      await swipeStatus(-80)
       expect(pending.aborted).toBe(true)
       const releaseLate = vi.fn()
       await act(() => delayed.resolve({ ...file('photo-3.png'), release: releaseLate }))
       expect(releaseLate).toHaveBeenCalledOnce()
       expect(preview().props.document.name).toBe('photo-1.png')
+      acquire.mockRejectedValueOnce(new Error('Offline'))
+      await act(() => preview().props.onImageStep(1))
+      await swipeStatus(-10)
+      await swipeStatus(-60, 100)
+      expect(element('file-preview-error')).toBeDefined()
+      expect(element('file-preview-image-count').props.children).toBe('2 / 3')
+      await swipeStatus(-80)
+      expect(preview().props.document.name).toBe('photo-3.png')
     } finally {
       acquire.mockRestore()
     }
