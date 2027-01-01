@@ -17,6 +17,7 @@ import {
   ConversationTranslationProvider,
   RequestUserInputCard,
 } from '@wegent/collaboration/conversation'
+import { useOpenPendingQueue } from './usePendingQueue'
 import { usePendingWorkRows } from './pendingWorkRows'
 import { weworkTaskScheme } from './scheme'
 import { canReplyToInteraction, interactionReplyTarget } from './runtimeInteractions'
@@ -73,7 +74,7 @@ describe('unified human response', () => {
       harness.tabs.activeTab.contentRoute = origin
     })
     harness.tabs.activeTab.contentRoute = '/pending-interactions?returnTo=board'
-    view(undefined, undefined, true, undefined, true, false, 'board')
+    const page = view(undefined, undefined, true, undefined, true, false, 'board')
     const button = await screen.findByTestId('interaction-list-item')
     fireEvent.click(button)
     expect(harness.tabs.openTab).not.toHaveBeenCalled()
@@ -85,6 +86,15 @@ describe('unified human response', () => {
     expect(params.get('interaction')).toBe(button.getAttribute('data-interaction-id'))
     expect(params.get('detail')).toBe('1')
     expect(params.get('returnTo')).toBe('board')
+
+    harness.tabs.activeTab.contentRoute = harness.tabs.openTab.mock.lastCall![1].contentRoute
+    page.rerenderSource(page.taskSource)
+    fireEvent.click(screen.getByTestId('interactions-history'))
+    expect(screen.getByTestId('interactions-history-count')).toBeInTheDocument()
+    const preview = renderHook(useOpenPendingQueue)
+    act(() => preview.result.current(params.get('interaction')!))
+    expect(screen.getByTestId('interactions-pending-count')).toBeInTheDocument()
+    expect(harness.tabs.openTab).toHaveBeenCalledTimes(1)
   })
 
   it('prevents dismissal and duplicate submission while a project reply is in flight', async () => {

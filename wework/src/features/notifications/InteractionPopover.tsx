@@ -83,7 +83,7 @@ export function InteractionPopover({
             data-testid={narrow ? 'interactions-back-to-list' : 'interaction-popover-close'}
             className={cn(
               'shrink-0 text-text-secondary',
-              narrow && heading ? 'min-h-11 gap-1' : !heading && 'size-7'
+              narrow && heading ? 'min-h-11 gap-1' : !heading && 'md:size-7'
             )}
             aria-label={narrow ? t('interactions.back_to_list') : t('standIn.close')}
             onClick={onClose}

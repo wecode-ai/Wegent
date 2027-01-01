@@ -1,13 +1,15 @@
 import { useCallback, useSyncExternalStore } from 'react'
 
+export type SubmittedComment = { draftKey: string; body: string }
 export type ProjectSubmissions = ReturnType<typeof createProjectSubmissions>
 
 // A pending row and its time-specific dismissal refer to the same submission.
 export function createProjectSubmissions(inFlight: ReadonlySet<string>) {
-  const busy = new Set<string>()
+  const busy = new Map<string, SubmittedComment | null>()
   const listeners = new Map<string, Set<() => void>>()
   const notify = (id: string) => listeners.get(id)?.forEach(listener => listener())
   return {
+    read: (id: string) => busy.get(id),
     has: (id: string) => busy.has(id),
     subscribe(id: string, listener: () => void) {
       const scoped = listeners.get(id) ?? new Set()
@@ -18,10 +20,10 @@ export function createProjectSubmissions(inFlight: ReadonlySet<string>) {
         if (!scoped.size) listeners.delete(id)
       }
     },
-    begin(id: string, dismissalId: string) {
+    begin(id: string, dismissalId: string, message: SubmittedComment | null = null) {
       if (busy.has(id) || inFlight.has(dismissalId)) return
-      busy.add(id)
-      busy.add(dismissalId)
+      busy.set(id, message)
+      busy.set(dismissalId, null)
       notify(id)
       return () => {
         busy.delete(id)
@@ -33,11 +35,15 @@ export function createProjectSubmissions(inFlight: ReadonlySet<string>) {
 }
 
 const noop = () => {}
-export function useProjectSubmitting(store?: ProjectSubmissions, id?: string) {
+export function useProjectSubmissionState(store?: ProjectSubmissions, id?: string) {
   const subscribe = useCallback(
     (listener: () => void) => (id && store ? store.subscribe(id, listener) : noop),
     [store, id]
   )
-  const read = () => Boolean(id && store?.has(id))
+  const read = () => (id ? store?.read(id) : undefined)
   return useSyncExternalStore(subscribe, read, read)
+}
+
+export function useProjectSubmitting(store?: ProjectSubmissions, id?: string) {
+  return useProjectSubmissionState(store, id) !== undefined
 }

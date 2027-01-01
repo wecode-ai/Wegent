@@ -1,3 +1,4 @@
+import { getI18n } from 'react-i18next'
 import { createElement } from 'react'
 import { fireEvent, render, waitFor } from '@testing-library/react'
 import { NotificationTaskContext, type TaskSource } from './NotificationTaskSourceContext'
@@ -245,9 +246,15 @@ it('keeps the inline reply during a list refresh and sends it only to the assign
   ui.rerender(renderCard())
   expect(await ui.findByTestId('request-user-input-custom-run')).toHaveValue('Choice B')
   expect(ui.getByTestId('request-user-input-option-run-1')).toHaveAttribute('aria-checked', 'true')
-  h.send.mockRejectedValueOnce(new Error('Permission denied'))
+  const transport = Promise.withResolvers<never>()
+  h.send.mockReturnValueOnce(transport.promise)
   fireEvent.click(ui.getByTestId('request-user-input-submit-button'))
-  expect(await ui.findByRole('alert')).toHaveTextContent('Permission denied')
+  expect(ui.getByTestId('request-user-input-custom-run')).toHaveValue('')
+  expect(ui.getByText('B Choice B')).toBeVisible()
+  transport.reject(new Error('Permission denied'))
+  const error = await ui.findByRole('alert')
+  expect(error).toHaveTextContent(getI18n().t('common:interactions.failed'))
+  expect(error).not.toHaveTextContent('Permission denied')
   expect(ui.getByTestId('request-user-input-custom-run')).toHaveValue('Choice B')
   fireEvent.click(ui.getByTestId('request-user-input-submit-button'))
   await waitFor(() =>
@@ -322,7 +329,12 @@ it('shows the latest visible AI report on the selected issue before commenting',
   fireEvent.change(ui.getByTestId('pending-progress-input'), {
     target: { value: 'Please attach the test report.' },
   })
+  const comment = Promise.withResolvers<ProjectChatMessage>()
+  h.send.mockReturnValueOnce(comment.promise)
   fireEvent.click(ui.getByTestId('pending-post-progress'))
+  expect(ui.getByTestId('pending-progress-input')).toHaveValue('')
+  expect(ui.getByText('Please attach the test report.')).toBeVisible()
+  comment.resolve(h.root)
   await waitFor(() =>
     expect(h.send).toHaveBeenCalledWith(
       expect.objectContaining({

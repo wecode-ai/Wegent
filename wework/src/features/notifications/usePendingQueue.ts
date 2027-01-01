@@ -5,6 +5,7 @@ import {
 } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { workspaceTabForId } from '@/features/workspace-tabs/workspaceDisplayTabs'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
+import { navigateTo } from '@/lib/navigation'
 import { useTranslation } from '@/hooks/useTranslation'
 import {
   INTERACTIONS_PATH,
@@ -24,7 +25,9 @@ function openPendingDetail(
   title: string
 ) {
   const params = new URLSearchParams({ returnTo, interaction, detail: '1' })
-  tabs.openTab('auxiliary', { title, contentRoute: INTERACTIONS_PATH + '?' + params })
+  const contentRoute = INTERACTIONS_PATH + '?' + params
+  if (pendingDetailOrigin(tabs.activeTab.contentRoute)) return navigateTo(contentRoute)
+  tabs.openTab('auxiliary', { title, contentRoute })
 }
 
 /** The sidebar starts a queue session. One-off notification links retain their own destination. */
@@ -33,8 +36,8 @@ export function useOpenPendingQueue() {
   const { t } = useTranslation('common')
   return (id?: string) => {
     const { activeTab } = tabs
-    if (pendingDetailOrigin(activeTab.contentRoute)) return
     const route = new URL(activeTab.contentRoute, window.location.origin)
+    if (!id && pendingDetailOrigin(activeTab.contentRoute)) return
     const origin =
       route.pathname === INTERACTIONS_PATH ? route.searchParams.get('returnTo') : activeTab.id
     if (origin && id) return openPendingDetail(tabs, origin, id, t('interactions.title'))

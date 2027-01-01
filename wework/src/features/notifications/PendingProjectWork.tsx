@@ -1,6 +1,10 @@
 import { dequal } from 'dequal'
 import { PendingProgressContext } from './PendingProgressContext'
-import { useProjectSubmitting } from './projectSubmissions'
+import {
+  createProjectSubmissions,
+  useProjectSubmissionState,
+  type SubmittedComment,
+} from './projectSubmissions'
 import { useMemo, useState, useSyncExternalStore } from 'react'
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import { IssueQuestions, type IssueQuestion } from '@wegent/collaboration'
@@ -87,18 +91,26 @@ export function PendingProjectWork({ project, action, onOpen }: Props) {
 
 function useProjectSubmission(project: PendingProjectIssueWithAge) {
   const interactions = useRuntimeInteractions()
-  const store = interactions?.projectSubmissions
+  const shared = interactions?.projectSubmissions
+  const store = useMemo(() => shared ?? createProjectSubmissions(new Set()), [shared])
   const id = projectItemId(project)
-  const submitting = useProjectSubmitting(store, id)
+  const message = useProjectSubmissionState(store, id)
   const dismissalId = projectDismissalId(project)
   return {
-    busy: submitting || interactions?.busy.has(dismissalId),
-    begin() {
-      const finish = store?.begin(id, dismissalId)
-      if (store && !finish) return
-      return () => finish?.()
-    },
+    message,
+    busy: message !== undefined || interactions?.busy.has(dismissalId),
+    begin: (comment?: SubmittedComment) => store.begin(id, dismissalId, comment),
   }
+}
+
+function SendingMessage({ body }: { body: string }) {
+  const { t } = useTranslation('common')
+  return (
+    <div role="status" className="text-sm">
+      <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{body}</p>
+      <span className="text-xs text-text-secondary">{t('interactions.sending_message')}</span>
+    </div>
+  )
 }
 
 function PendingThreadReply({
@@ -194,10 +206,11 @@ function PendingThreadReply({
     scope + ':' + request.root_comment_id + ':' + request.id
   async function answer(request: IssueQuestion, body: string) {
     const failed = t('interactions.failed')
-    const finish = submission.begin()
+    const finish = submission.begin({ draftKey: draftKey(request), body })
     if (!finish) throw new Error(failed)
     try {
       const delivery = prepareCommentDelivery(draftKey(request), body)
+      setFailure('')
       const result = await dispatchTaskCommentReply({
         client,
         projectId,
@@ -213,22 +226,28 @@ function PendingThreadReply({
         onError: () => undefined,
         sendFailedText: failed,
       })
-      if (!result.persisted) throw new Error(result.error || failed)
+      if (!result.persisted) throw new Error(failed)
       delivery.acknowledge()
-      if (!result.ok) setFailure(result.error || failed)
+      if (!result.ok) setFailure(t('interactions.reply_posted_execution_failed'))
       interactions?.projectIssues?.scheduleRefresh(project.store)
+    } catch {
+      throw new Error(failed)
     } finally {
       finish()
     }
   }
   return (
     <>
+      {submission.message && <SendingMessage body={submission.message.body} />}
       <IssueQuestions
         compact
         requests={questions}
         disabled={submission.busy}
         getDraft={request => ({
-          [request.source_message_id!]: getIssueCommentDraft(draftKey(request)).text,
+          [request.source_message_id!]:
+            submission.message?.draftKey === draftKey(request)
+              ? ''
+              : getIssueCommentDraft(draftKey(request)).text,
         })}
         onDraftChange={(request, answers) =>
           updateIssueCommentDraft(draftKey(request), { text: answers[request.source_message_id!] })
@@ -267,25 +286,24 @@ function PendingProgress({
   const interactions = useRuntimeInteractions()
   const { text, setText } = useIssueCommentDraft(scope)
   const submission = useProjectSubmission(project)
-  const [sending, setBusy] = useState(false)
-  const busy = sending || submission.busy
+  const busy = submission.busy
   const [feedback, setFeedback] = useState<{ error: boolean; message: string }>()
   const { item } = project
   async function submit(complete: boolean) {
     if (busy) return
-    const finish = submission.begin()
+    const body = text.trim()
+    const finish = submission.begin(complete ? undefined : { draftKey: scope, body })
     if (!finish) return
-    setBusy(true)
     setFeedback(undefined)
     try {
       if (complete && confirm) await confirm()
       else {
-        const delivery = prepareCommentDelivery(scope, text.trim())
+        const delivery = prepareCommentDelivery(scope, body)
         const message = await client.send({
           projectId: item.cloud_project_id,
           taskId: item.id,
           clientMessageId: delivery.id,
-          text: text.trim(),
+          text: body,
           mentions: [],
           replyToMessageId: null,
           model: null,
@@ -298,28 +316,28 @@ function PendingProgress({
         message: t(complete ? 'interactions.issue_completed' : 'interactions.progress_sent'),
       })
       interactions?.projectIssues?.scheduleRefresh(project.store)
-    } catch (error) {
+    } catch {
       setFeedback({
         error: true,
-        message: error instanceof Error ? error.message : t('interactions.failed'),
+        message: t(complete ? 'interactions.complete_failed' : 'interactions.progress_failed'),
       })
     } finally {
       finish()
-      setBusy(false)
     }
   }
   return (
     <>
       <PendingProgressContext project={project} client={client} />
+      {submission.message && <SendingMessage body={submission.message.body} />}
       <div className="flex items-end gap-2 rounded-xl border border-border bg-muted/40 p-1.5 focus-within:border-focus">
         <Textarea
           className="min-h-0 min-w-0 flex-1 resize-none border-0 bg-transparent p-1.5 font-normal shadow-none focus-visible:ring-0 md:min-h-0"
           rows={2}
-          disabled={busy}
           aria-label={t('interactions.progress')}
           placeholder={t('interactions.progress')}
           data-testid="pending-progress-input"
-          value={text}
+          disabled={busy}
+          value={submission.message?.draftKey === scope ? '' : text}
           onChange={event => setText(event.target.value)}
         />
 

@@ -20,7 +20,7 @@ import {
 } from './pendingWorkRows'
 import { TabsList, TabsRoot, TabsTab } from '@wegent/collaboration/controls/Tabs'
 import { ListPagination } from '@wegent/collaboration/controls/ListPagination'
-import { useFocusRequest, useScrollRequest } from '@wegent/collaboration/dom-events'
+import { useDOMEvent, useFocusRequest, useScrollRequest } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import {
   ArrowLeft,
@@ -62,7 +62,8 @@ import { ReplyDestinationContext } from './NotificationEntityContext'
 import { NotificationEntitySurface } from './NotificationEntitySurface'
 import { canDiscussQuestion, useQuestionDiscussion } from './questionDiscussion'
 import { interactionReplyTarget, interactionSource } from './runtimeInteractions'
-import { useRuntimeInteractions } from './RuntimeInteractionsContext'
+import { pendingDetailOrigin, useRuntimeInteractions } from './RuntimeInteractionsContext'
+import { WORKSPACE_NAVIGATION_EVENT, type WorkspaceNavigationDetail } from '@/lib/navigation'
 import { createRuntimeInteractionsPageState } from './runtimeInteractionsPageState'
 import { weworkTaskScheme } from './scheme'
 import { openWeworkScheme } from './schemeEvents'
@@ -237,6 +238,27 @@ export function RuntimeInteractionsPage({
     }
   }
   const openPage = useOpenSidebarPage()
+  const showRow = (id: string) => {
+    setSelected(id)
+    setContextRowId(null)
+    setDiscussionId(null)
+    setShowList(false)
+  }
+  // The list can change selection without changing the original deep link.
+  useDOMEvent<CustomEvent<WorkspaceNavigationDetail>>(
+    'window',
+    WORKSPACE_NAVIGATION_EVENT,
+    event => {
+      const route = event.detail.contentRoute
+      if (pendingDetailOrigin(route) !== originId) return
+      const id = new URL(route, window.location.origin).searchParams.get('interaction')
+      if (!id) return
+      event.preventDefault()
+      if (history) setHistory(false)
+      showRow(id)
+    },
+    { enabled: active && detail }
+  )
   const selectRow = useStableEvent((id: string, event: MouseEvent) => {
     if (
       openPage(event, () => {
@@ -250,10 +272,7 @@ export function RuntimeInteractionsPage({
       event.type === 'contextmenu'
     )
       return
-    setSelected(id)
-    setContextRowId(null)
-    setDiscussionId(null)
-    setShowList(false)
+    showRow(id)
   })
   const dismissRow = useStableEvent((id: string) => {
     const entry = byId.get(id)
@@ -523,7 +542,7 @@ export function RuntimeInteractionsPage({
           variant="ghost"
           type="button"
           data-testid={unified ? 'pending-dismiss-all' : 'interactions-dismiss-all'}
-          title={t('interactions.dismiss_all_hint')}
+          tooltip={t('interactions.dismiss_all_hint')}
           disabled={dismissDisabled}
           size="sm"
           className="shrink-0 px-1 text-xs font-normal text-text-secondary"
