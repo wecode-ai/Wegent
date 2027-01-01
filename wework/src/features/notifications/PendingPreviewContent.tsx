@@ -1,38 +1,51 @@
 import { useProjectSubmitting } from './projectSubmissions'
-import { useState, type ReactNode } from 'react'
+import { useRef, useState } from 'react'
+import { useFocusRequest } from '@wegent/collaboration/dom-events'
 import { PendingProjectWork } from './PendingProjectWork'
-import { MoveToHandledButton } from './InteractionActionSummary'
+import { MoveToHandledButton, OpenInteractionSource } from './InteractionActionSummary'
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/hooks/useTranslation'
 import { PendingAnswer } from './PendingAnswer'
-import { InteractionActions, InteractionPrompt, PendingMessage } from './InteractionContent'
+import { InteractionTime } from './InteractionTime'
+import {
+  InteractionActions,
+  InteractionPrompt,
+  InteractionQuestion,
+  PendingMessage,
+} from './InteractionContent'
 import { Maximize2, MessageCircle } from 'lucide-react'
 import { canDiscussQuestion, useQuestionDiscussion } from './questionDiscussion'
 import {
+  isInteractionApproval,
   canRetryOwnerReply,
   canQuickReply,
   interactionReplyTarget,
   type RuntimeInteraction,
 } from './runtimeInteractions'
 import { useRuntimeInteractions } from './RuntimeInteractionsContext'
-import { pendingDismissal, type PendingWorkRow } from './pendingWorkRows'
+import { nextPendingRow, pendingDismissal, type PendingWorkRow } from './pendingWorkRows'
+
+export const pendingCardClass =
+  'flex w-[420px] max-w-[var(--available-width)] max-h-[min(82dvh,var(--available-height))] flex-col overflow-hidden rounded-xl border border-border bg-popover p-0 text-sm text-text-primary shadow-lg'
 
 export function PendingPreviewContent({
-  actions,
+  focusOnMount = false,
+  onSelect,
   project,
-  onNext,
+  onPin,
   onDismiss,
   disabled,
   label,
   title,
-  question,
+  question: prompt,
   request,
   onOpen,
   inQueue = false,
 }: {
-  actions?: ReactNode
+  focusOnMount?: boolean
+  onSelect: (row: PendingWorkRow) => void
   project?: PendingWorkRow
-  onNext?: () => void
+  onPin?: () => void
   onDismiss?: () => void
   disabled?: boolean
   label: string
@@ -43,12 +56,29 @@ export function PendingPreviewContent({
   inQueue?: boolean
 }) {
   const { t } = useTranslation('common')
-  const submitting = useProjectSubmitting(useRuntimeInteractions()?.projectSubmissions, project?.id)
+  const headingRef = useRef<HTMLParagraphElement>(null)
+  useFocusRequest(headingRef, undefined, { enabled: focusOnMount })
+  const interactions = useRuntimeInteractions()
+  const submitting = useProjectSubmitting(interactions?.projectSubmissions, project?.id)
+  const id = request?.id ?? project?.id
+  const busy = submitting || disabled || Boolean(id && interactions?.busy.has(id))
+  const count = (interactions?.pending.length ?? 0) + (interactions?.projectIssues?.count ?? 0)
+  const [failed, setFailed] = useState(false)
+  const approval = isInteractionApproval(request?.payload)
+  const actions = !approval && request && <PreviewDiscuss request={request} inQueue={inQueue} />
+  const dismiss = () => {
+    if (onDismiss) return onDismiss()
+    const item = request ?? (project && pendingDismissal(project))
+    if (!interactions || !item) return
+    setFailed(false)
+    void interactions.dismiss(item).catch(() => setFailed(true))
+  }
   const projectAction = project?.projectAction
 
   const target = request && interactionReplyTarget(request)
   const destination = target || (request && canRetryOwnerReply(request) ? 'owner' : null)
   const compose = destination || (request?.replyLookupFailed && canQuickReply(request.payload))
+  const question = prompt || title
   const heading = projectAction
     ? title
     : title && title !== question
@@ -57,17 +87,28 @@ export function PendingPreviewContent({
   return (
     <div
       data-pending-editor
-      className={
-        inQueue
-          ? 'flex min-w-0 flex-col gap-3 [--pending-body:max(6rem,calc(min(82dvh,var(--available-height,100dvh))_-_18rem))]'
-          : 'flex min-w-0 flex-col gap-2'
-      }
+      data-testid={approval ? 'interaction-action-summary' : undefined}
+      onPointerDownCapture={onPin}
+      onKeyDownCapture={onPin}
+      className="flex min-h-0 min-w-0 flex-col gap-3 overflow-y-auto [&>*]:shrink-0 overscroll-contain p-4 pb-2 [--pending-body:max(6rem,calc(min(82dvh,var(--available-height,100dvh))_-_18rem))]"
     >
-      <p title={heading} className="truncate pr-8 text-xs font-normal text-text-secondary">
+      <p
+        ref={headingRef}
+        tabIndex={-1}
+        title={heading}
+        className="truncate pr-8 text-xs font-normal text-text-secondary"
+      >
         {heading}
       </p>
 
-      {projectAction ? (
+      {approval && request ? (
+        <>
+          <InteractionPrompt item={request} target={null} approval>
+            <InteractionTime timestamp={request.createdAt} testId="interaction-detail-time" />
+          </InteractionPrompt>
+          <InteractionQuestion>{question}</InteractionQuestion>
+        </>
+      ) : projectAction ? (
         <h2
           data-testid={inQueue ? 'interaction-question' : 'pending-preview-question'}
           title={question}
@@ -84,121 +125,72 @@ export function PendingPreviewContent({
       {project?.project && projectAction && (
         <PendingProjectWork project={project.project} action={projectAction} onOpen={onOpen} />
       )}
-      {request && (
+      {!approval && request && (
         <div className="flex items-center justify-between gap-2">
           <InteractionPrompt item={request} target={destination} />
-          {compose && !request.replyLookupFailed && actions}
+          {!request.replyLookupFailed && actions}
         </div>
       )}
-      {request &&
-        (compose ? (
-          <PendingAnswer key={request.id} item={request} />
-        ) : (
-          <PreviewRequestActions key={request.id} request={request}>
-            {actions}
-          </PreviewRequestActions>
-        ))}
+      {!approval && request && compose && <PendingAnswer key={request.id} item={request} />}
+      {failed && (
+        <span role="alert" className="text-sm text-status-error">
+          {t('interactions.dismiss_failed')}
+        </span>
+      )}
       <InteractionActions>
-        <Button
-          variant="ghost"
-          size="sm"
-          data-testid={inQueue ? 'interaction-show-context' : 'pending-preview-open'}
-          onClick={onOpen}
-          className="gap-1.5 px-2 text-xs font-normal text-text-secondary"
-        >
-          <Maximize2 aria-hidden="true" /> {t('interactions.view_context')}
-        </Button>
-        {request?.replyLookupFailed && actions}
-        {!inQueue && (project || request) && (
-          <PreviewDismiss submitting={submitting} project={project} request={request} />
+        {approval && request ? (
+          <OpenInteractionSource item={request} />
+        ) : (
+          <Button
+            variant="ghost"
+            size="sm"
+            data-testid={inQueue ? 'interaction-show-context' : 'pending-preview-open'}
+            onClick={onOpen}
+            className="gap-1.5 px-2 text-xs font-normal text-text-secondary"
+          >
+            <Maximize2 aria-hidden="true" /> {t('interactions.view_context')}
+          </Button>
         )}
-        {onNext && (
+        {request?.replyLookupFailed && actions}
+        {count > 1 && interactions && id && (
           <Button
             type="button"
             size="sm"
             variant="ghost"
             className="ml-auto px-2 text-xs font-normal text-text-secondary"
             data-testid="interaction-next"
-            disabled={disabled || submitting}
-            onClick={onNext}
+            disabled={busy}
+            onClick={() => {
+              const next = nextPendingRow(interactions, id)
+              if (next) onSelect(next)
+            }}
           >
             {t('interactions.next_item')}
           </Button>
         )}
-        {onDismiss && (
-          <MoveToHandledButton
-            compact
-            disabled={submitting || Boolean(disabled)}
-            onClick={onDismiss}
-          />
-        )}
+        <MoveToHandledButton compact disabled={busy} onClick={dismiss} />
       </InteractionActions>
     </div>
   )
 }
 
-function PreviewRequestActions({
-  request,
-  children,
-}: {
-  request: RuntimeInteraction
-  children?: ReactNode
-}) {
+function PreviewDiscuss({ request, inQueue }: { request: RuntimeInteraction; inQueue: boolean }) {
   const { t } = useTranslation('common')
   const interactions = useRuntimeInteractions()
   const discussion = useQuestionDiscussion()
-  if (!interactions) return null
-  const busy = interactions.busy.has(request.id)
-  const canDiscuss =
-    !children && !request.cached && discussion && canDiscussQuestion(request.payload)
+  if (!discussion || request.cached || !canDiscussQuestion(request.payload)) return null
   return (
-    <div className="flex flex-wrap items-center gap-1">
-      {children ??
-        (canDiscuss && (
-          <Button
-            variant="secondary"
-            size="sm"
-            data-testid="pending-preview-discuss"
-            disabled={busy}
-            onClick={() => discussion.open(request.task.address, request.payload)}
-          >
-            <MessageCircle aria-hidden="true" />
-            {t('question_discussion.open')}
-          </Button>
-        ))}
-    </div>
-  )
-}
-
-function PreviewDismiss({
-  submitting,
-  project,
-  request,
-}: {
-  submitting: boolean
-  project?: PendingWorkRow
-  request?: RuntimeInteraction
-}) {
-  const interactions = useRuntimeInteractions()
-  const { t } = useTranslation('common')
-  const [failed, setFailed] = useState(false)
-  const item = request ?? (project && pendingDismissal(project))
-  if (!interactions || !item) return null
-  return (
-    <>
-      <MoveToHandledButton
-        compact
-        disabled={submitting || interactions.busy.has(item.id)}
-        onClick={() => {
-          setFailed(false)
-          void interactions.dismiss(item).catch(() => setFailed(true))
-        }}
-      />
-      {failed && (
-        <span role="alert" className="text-sm text-status-error">
-          {t('interactions.dismiss_failed')}
-        </span>
-      )}
-    </>
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      data-testid={inQueue ? 'interaction-discuss' : 'pending-preview-discuss'}
+      disabled={interactions?.busy.has(request.id)}
+      onClick={() => discussion.open(request.task.address, request.payload)}
+      className="gap-1.5 px-2 font-normal text-text-secondary"
+    >
+      <MessageCircle aria-hidden="true" />
+      {t('question_discussion.open')}
+    </Button>
   )
 }

@@ -242,9 +242,9 @@ If the page error or startup error screen appears, select **Copy debug info** ne
 
 When update preparation or local startup data fails, Wework shows the failed stage or affected file and offers diagnostic details. See [Settings and data](./settings.md) for when **Repair startup** is available.
 
-When work is waiting, a strip in the upper left shows a source icon and summary. Long summaries scroll automatically. Hover to pause or click to open that item in **Pending**. With multiple tabs open, the preview stays visible to the right of **Workbenches** when you collapse the sidebar. See [Questions and project work](./workbench.md#ai-questions).
+When work is waiting, a strip in the upper left shows a source icon and summary. Long summaries scroll automatically. Hover over or focus the strip to pause scrolling and open the same card as selecting the item in **Pending**. Click the strip to open the full context. With multiple tabs open, the preview stays visible to the right of **Workbenches** when you collapse the sidebar. See [Questions and project work](./workbench.md#ai-questions).
 
-In the main desktop window, open **Left sidebar → Pending** and select an entry under **Tasks**, **Projects** or **Stand-in**, or switch to **Handled** to review a record. In wide windows, details open in a popover beside the list and your workspace stays visible on the right. Press **Esc** to close the popover. In narrow windows, select **Back to list**. See [Handle AI questions and project work](./workbench.md#ai-questions).
+In the main desktop window, open **Left sidebar → Pending** and select a task, project or assistant request from the priority list, or switch to **Handled** to review a record. In wide windows, details open in a popover beside the list and your workspace stays visible on the right. Press **Esc** to close the popover. In narrow windows, select **Back to list**. See [Handle AI questions and project work](./workbench.md#ai-questions).
 
 Pending business questions offer **Talk it through** on the task question card or in **Needs your input** question details. It opens a discussion tab alongside browser and files in the original task's right sidebar. See [Handle AI questions](./workbench.md#ai-questions) for its purpose and restrictions.
 

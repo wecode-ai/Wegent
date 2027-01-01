@@ -257,7 +257,7 @@ After you choose **Mark all read** on the **Pending** sidebar tab, its badge cou
 
 Automatic scrolling pauses when you hover over the strip, focus it or scroll manually. Swipe left or right with a trackpad, hold **Shift** while scrolling the mouse wheel, drag the text sideways, or focus the strip and press **←** or **→**. If your system uses reduced motion, only manual scrolling is available. Scrolling keeps the same item in view and leaves its unread status unchanged.
 
-Hover over or focus the strip to preview the first item. You can answer questions and work on issues directly in the card. Click the strip to open the full context. When you collapse the sidebar with multiple tabs open, the preview stays visible to the right of **Workbenches**. With only one tab open, collapsing the sidebar hides the preview.
+Hover over or focus the strip to preview the first item. The same card opens when you select a pending row. Answer a question, work on an issue or choose **Next** to skip the item for now. Click the strip to open the full context. When you collapse the sidebar with multiple tabs open, the preview stays visible to the right of **Workbenches**. With only one tab open, collapsing the sidebar hides the preview.
 
 From the main desktop window, open **Pending** to select the first item. Click another row to work on it in a popover beside the list. **Next** leaves the current item pending. Choose **View full context** to fill the right pane with details in a temporary tab. Selecting another row now switches the details in that tab.
 

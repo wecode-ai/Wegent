@@ -18,7 +18,7 @@ import {
   RequestUserInputCard,
 } from '@wegent/collaboration/conversation'
 import { useOpenPendingQueue } from './usePendingQueue'
-import { usePendingWorkRows } from './pendingWorkRows'
+import { nextPendingRow, usePendingWorkRows } from './pendingWorkRows'
 import { weworkTaskScheme } from './scheme'
 import { canReplyToInteraction, interactionReplyTarget } from './runtimeInteractions'
 
@@ -388,6 +388,17 @@ describe('unified human response', () => {
     update()
     questionIds = ['first', 'second']
     await act(() => context!.refresh())
+    // Header navigation follows the rendered queue, including equal timestamps and wraparound.
+    const checkSuccessors = () => {
+      const ids = screen
+        .getAllByTestId('interaction-list-item')
+        .map(row => row.dataset.interactionId!)
+      const items = vi.spyOn(context!.projectIssues!, 'items', 'get')
+      expect(ids.map(id => nextPendingRow(context!, id)?.id)).toEqual([...ids.slice(1), ids[0]])
+      expect(items).not.toHaveBeenCalled()
+      items.mockRestore()
+    }
+    checkSuccessors()
     expect(context!.projectIssues!.items.map(row => row.item.id)).toEqual(['one'])
     expect(
       screen
@@ -403,6 +414,7 @@ describe('unified human response', () => {
     expect(screen.getAllByTestId('interaction-list-item')[0]).toHaveTextContent('second')
     urgentId = 'one'
     await act(() => context!.refresh())
+    checkSuccessors()
     expect(screen.getAllByTestId('interaction-list-item')[0]).toHaveTextContent('one')
     expect(context!.projectIssues!.items.map(row => row.item.id)).toEqual(['one'])
     questionIds = []

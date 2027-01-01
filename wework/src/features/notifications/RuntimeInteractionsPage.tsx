@@ -61,7 +61,11 @@ import { useDesktopSidebarCollapsed } from '@/components/layout/useDesktopSideba
 import { ReplyDestinationContext } from './NotificationEntityContext'
 import { NotificationEntitySurface } from './NotificationEntitySurface'
 import { canDiscussQuestion, useQuestionDiscussion } from './questionDiscussion'
-import { interactionReplyTarget, interactionSource } from './runtimeInteractions'
+import {
+  interactionReplyTarget,
+  interactionSource,
+  isInteractionApproval,
+} from './runtimeInteractions'
 import { pendingDetailOrigin, useRuntimeInteractions } from './RuntimeInteractionsContext'
 import { WORKSPACE_NAVIGATION_EVENT, type WorkspaceNavigationDetail } from '@/lib/navigation'
 import { createRuntimeInteractionsPageState } from './runtimeInteractionsPageState'
@@ -286,8 +290,7 @@ export function RuntimeInteractionsPage({
   const liveQuestion = pendingQuestion?.cached ? undefined : pendingQuestion
   const replyTarget = pendingQuestion ? interactionReplyTarget(pendingQuestion) : null
   const quickReply = replyTarget ? liveQuestion : null
-  const approval =
-    (liveQuestion?.payload.interactionKind ?? liveQuestion?.payload.interaction_kind) === 'approval'
+  const approval = isInteractionApproval(liveQuestion?.payload)
   const actionItem =
     (row?.source === 'stand_in' || pendingQuestion?.project) && !(detail && row?.conversation)
       ? pendingQuestion
@@ -310,10 +313,12 @@ export function RuntimeInteractionsPage({
         : null,
     [privateReply, rowId, showPrivateReply]
   )
-  const previewCard = Boolean(
-    queuePreview && (row?.projectAction || (pendingQuestion && !approval))
-  )
-  const showProcessing = !originId && !!pendingQuestion && !actionItem && !approval
+  const previewCard = Boolean(queuePreview && (row?.projectAction || pendingQuestion))
+  // Only an explicit approval interaction opens its native context immediately.
+  const interactionKind =
+    liveQuestion?.payload.interactionKind ?? liveQuestion?.payload.interaction_kind
+  const showProcessing =
+    !originId && !!pendingQuestion && !actionItem && interactionKind !== 'approval'
   const expandable = privateReply || history
   const defaultContext = history ? !row?.issueClosure : !expandable && !showProcessing
   const showContext = Boolean(
@@ -770,32 +775,19 @@ export function RuntimeInteractionsPage({
                 )}
               >
                 {previewCard && (
-                  <div
-                    onPointerDownCapture={page.pinSelection}
-                    onKeyDownCapture={page.pinSelection}
-                    className="min-h-0 overflow-y-auto overscroll-contain p-4 pb-2"
-                  >
-                    <PendingPreviewContent
-                      inQueue
-                      label={t(`interactions.sources.${row.source}`)}
-                      request={pendingQuestion}
-                      actions={discuss}
-                      title={row.title}
-                      question={row.question}
-                      project={row.projectAction ? row : undefined}
-                      disabled={dismissing || interactions.busy.has(row.id)}
-                      onDismiss={() => dismissRow(row.id)}
-                      onNext={
-                        rows.length > 1
-                          ? () => {
-                              const next = pendingQueue.successor.get(row.id)
-                              if (next) setSelected(next)
-                            }
-                          : undefined
-                      }
-                      onOpen={() => openDetail(row.id)}
-                    />
-                  </div>
+                  <PendingPreviewContent
+                    inQueue
+                    label={t(`interactions.sources.${row.source}`)}
+                    request={pendingQuestion}
+                    onPin={page.pinSelection}
+                    title={row.title}
+                    question={row.question}
+                    project={row.projectAction ? row : undefined}
+                    disabled={dismissing || interactions.busy.has(row.id)}
+                    onDismiss={() => dismissRow(row.id)}
+                    onSelect={next => setSelected(next.id)}
+                    onOpen={() => openDetail(row.id)}
+                  />
                 )}
                 {history && (
                   <header

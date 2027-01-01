@@ -5,10 +5,9 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { Bot, Folder, MessagesSquare } from 'lucide-react'
 import { interactionSource } from './runtimeInteractions'
 import { useOpenPendingQueue, usePendingSummary } from './usePendingQueue'
-import { issueKey } from './projectIssueMembership'
 import { pendingProjectRow } from './pendingWorkRows'
 import { usePreviewTextScroll } from './usePreviewTextScroll'
-import { PendingPreviewContent } from './PendingPreviewContent'
+import { pendingCardClass, PendingPreviewContent } from './PendingPreviewContent'
 
 const sourceIcons = { task: MessagesSquare, project: Folder, stand_in: Bot }
 
@@ -17,10 +16,11 @@ export function PendingPreview({ children }: { children?: ReactNode }) {
   const open = useOpenPendingQueue()
   const { t } = useTranslation('common')
   // A newer question must not replace the editor while its request is still pending.
-  const [pinnedId, setPinnedId] = useState<string>()
+  const [pin, setPin] = useState<{ id: string; focus: boolean }>()
+  const pinnedId = pin?.id
   const pinned = pinnedId ? queue?.pendingById.get(pinnedId) : undefined
   const pinnedProject = pinnedId && !pinned ? queue?.findProject(pinnedId) : undefined
-  if (pinnedId && !pinned && !pinnedProject) setPinnedId(undefined)
+  if (pinnedId && !pinned && !pinnedProject) setPin(undefined)
   const request = pinnedProject ? undefined : (pinned ?? queue?.request)
   const issue = pinnedProject ?? queue?.project
   const project = !request && issue ? pendingProjectRow(issue) : undefined
@@ -36,25 +36,22 @@ export function PendingPreview({ children }: { children?: ReactNode }) {
   return (
     <div className="workspace-rail-preview electron-titlebar-interactive-region mr-1 w-full min-w-0 max-w-72">
       <HoverCard
-        key={id}
+        pinned={Boolean(pinnedId)}
         testId="pending-preview-card"
         interactive
+        showClose
         openOnFocus
         pinOnInteraction
-        onPinnedChange={next =>
-          setPinnedId(
-            next
-              ? (request?.id ??
-                  (issue && issueKey(issue.store, issue.item.cloud_project_id, issue.item.id)))
-              : undefined
-          )
-        }
+        onPinnedChange={next => setPin(next && id ? { id, focus: false } : undefined)}
         pinOnInteractionSelector="[data-pending-editor]"
         closeLabel={t('interactions.close_preview')}
-        cardClassName="pr-3"
-        estimatedWidth={360}
+        cardClassName={pendingCardClass}
+        estimatedWidth={null}
         content={
           <PendingPreviewContent
+            key={id}
+            focusOnMount={pin?.focus}
+            onSelect={next => setPin({ id: next.id, focus: true })}
             label={label}
             title={title}
             question={question}

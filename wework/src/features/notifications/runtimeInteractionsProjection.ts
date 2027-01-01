@@ -29,7 +29,6 @@ interface PendingProjection {
   >
   acceptancePrefix: string
   isDismissed: NonNullable<RuntimeInteractionsValue['isDismissed']>
-  onPending(item: RuntimeInteraction): void
 }
 
 /** Project the authoritative inbox and native requests without broadening their reply authority. */
@@ -43,7 +42,6 @@ export function selectPendingRuntimeInteractions({
   issueInteractions,
   acceptancePrefix,
   isDismissed,
-  onPending,
 }: PendingProjection): RuntimeInteraction[] {
   if (!issueInteractions.items.length && !Object.keys(loaded).length) return []
   const visible = new Map(
@@ -94,7 +92,6 @@ export function selectPendingRuntimeInteractions({
   for (const item of runtime) {
     if (shared.has(item.id) || sharedQuestions.has(issueQuestionIdentity(item))) continue
     pending.push(item)
-    onPending(item)
   }
   for (const item of sharedItems) {
     if (
@@ -105,7 +102,6 @@ export function selectPendingRuntimeInteractions({
     )
       continue
     pending.push(item)
-    onPending(item)
   }
   return pending.sort((a, b) => b.createdAt - a.createdAt)
 }

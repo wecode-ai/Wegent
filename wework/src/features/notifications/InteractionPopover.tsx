@@ -4,6 +4,7 @@ import { useRef, type ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
+import { pendingCardClass } from './PendingPreviewContent'
 import { InteractionCloseContext } from './NotificationEntityContext'
 
 /** Expand the same anchored surface when the user needs the original conversation or Issue. */
@@ -60,8 +61,7 @@ export function InteractionPopover({
         className={cn(
           'z-system-popover flex max-h-[var(--available-height)] max-w-[var(--available-width)] flex-col overflow-hidden rounded-xl bg-popover p-0 text-text-primary shadow-lg',
           expanded && 'interaction-comparison',
-          !expanded &&
-            'w-[420px] max-h-[min(82dvh,var(--available-height))] border border-border text-sm',
+          !expanded && pendingCardClass,
           narrow && expanded && 'h-[calc(var(--anchor-height)-16px)] w-[var(--available-width)]',
           !narrow && expanded && 'h-[min(84dvh,56rem)] w-[min(72rem,70vw)]'
         )}

@@ -1,4 +1,4 @@
-import { comesFirst, projectPriority, requestPriority } from './pendingPriority'
+import { comesFirst, projectComesFirst, projectPriority, requestPriority } from './pendingPriority'
 import type { RuntimeTaskAddress } from '@/types/api'
 import { hasPendingIssueInput } from '@wegent/collaboration'
 import { useMemo } from 'react'
@@ -114,41 +114,30 @@ const queueSnapshots = new WeakMap<
   { projects: PendingProjectIssueWithAge[] | undefined; queue: PendingWorkQueue }
 >()
 
-/** Merge requests and ordinary Issues before deriving the display and advance order. */
+export function nextPendingRow(interactions: RuntimeInteractionsValue, id: string) {
+  const requests = interactions.requestIndex
+  const projects = interactions.projectIssues?.priorityIndex
+  const current = requests?.position(id) ?? projects?.position(id)
+  if (!current) return
+  let request = requests?.after(current)
+  let project = projects?.after(current)
+  if (!request && !project) {
+    request = requests?.first
+    project = projects?.first
+  }
+  if (project && (!request || projectComesFirst(project, request)))
+    return projectItemId(project) === id ? undefined : pendingProjectRow(project)
+  return request && request.id !== id ? pendingRequestRow(request) : undefined
+}
+
+/** Materialize the full queue only for the list. */
 export function usePendingWorkRows(interactions: RuntimeInteractionsValue | null) {
   const pending = interactions?.pending
   const projects = interactions?.projectIssues?.items
   return useMemo(() => {
     const cached = pending && queueSnapshots.get(pending)
     if (cached && cached.projects === projects) return cached.queue
-    const rows: PendingWorkRow[] = []
-    for (const request of pending ?? []) {
-      const source = interactionSource(request)
-      const conversation =
-        source === 'stand_in' &&
-        !request.sharedRequest &&
-        !request.project?.rootCommentId &&
-        !request.cached
-      rows.push({
-        id: request.id,
-        source,
-        conversation,
-        timestamp: request.createdAt,
-        title: request.task.task.title,
-        question: request.question,
-        address: request.task.address,
-        originalUrl: conversation
-          ? weworkTaskScheme(request.task.address)
-          : interactionOriginalScheme(request),
-        sourceMessageIds: request.sourceMessageIds,
-        waitingSince:
-          request.sharedRequest?.waiting_since ??
-          (request.sharedRequest?.recipient_user_id == null
-            ? request.sharedRequest?.created_at
-            : undefined),
-        request,
-      })
-    }
+    const rows = pending?.map(pendingRequestRow) ?? []
     const issues = projects?.map(pendingProjectRow) ?? []
     const queue = orderWorkRows(rows, issues)
     if (pending) queueSnapshots.set(pending, { projects, queue })
@@ -191,4 +180,32 @@ export function pendingDismissal(entry: PendingWorkRow) {
       answeredAt: Date.now(),
     }
   )
+}
+
+function pendingRequestRow(request: RuntimeInteraction): PendingWorkRow {
+  const source = interactionSource(request)
+  const conversation =
+    source === 'stand_in' &&
+    !request.sharedRequest &&
+    !request.project?.rootCommentId &&
+    !request.cached
+  return {
+    id: request.id,
+    source,
+    conversation,
+    timestamp: request.createdAt,
+    title: request.task.task.title,
+    question: request.question,
+    address: request.task.address,
+    originalUrl: conversation
+      ? weworkTaskScheme(request.task.address)
+      : interactionOriginalScheme(request),
+    sourceMessageIds: request.sourceMessageIds,
+    waitingSince:
+      request.sharedRequest?.waiting_since ??
+      (request.sharedRequest?.recipient_user_id == null
+        ? request.sharedRequest?.created_at
+        : undefined),
+    request,
+  }
 }

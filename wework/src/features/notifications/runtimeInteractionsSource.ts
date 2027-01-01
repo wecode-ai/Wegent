@@ -1,4 +1,4 @@
-import { comesFirst, requestPriority } from './pendingPriority'
+import { createRequestIndex } from './pendingPriority'
 import { createProjectSubmissions } from './projectSubmissions'
 import { createQuestionReceipts } from './questionReceipts'
 import { dequal } from 'dequal'
@@ -641,7 +641,7 @@ export function createRuntimeInteractionsSource(
   const isBusy = (id: string) => inFlight.has(id)
   const dismissNotice = () => setNoticeIds(current => current.filter(id => id !== notice?.id))
 
-  const computePending = (onPending: (item: RuntimeInteraction) => void) =>
+  const computePending = () =>
     selectPendingRuntimeInteractions({
       source: context.source,
       inventory,
@@ -652,7 +652,6 @@ export function createRuntimeInteractionsSource(
       issueInteractions: issueDiscovery,
       acceptancePrefix,
       isDismissed,
-      onPending,
     })
   const deliverNotices = () => {
     if (isElectronRuntime() && getDesktopWindowLabel() !== 'main') return
@@ -725,7 +724,7 @@ export function createRuntimeInteractionsSource(
   const collectQuestionIssues = createQuestionIssueIndex()
   let questionIssues = EMPTY_ISSUE_KEYS
   let pending: RuntimeInteraction[] = []
-  let topRequest: RuntimeInteraction | undefined
+  let requestIndex = createRequestIndex()
   let pendingById = new Map<string, RuntimeInteraction>()
   let pendingCommandApprovals = new Map<string, RuntimeInteraction>()
   const findCommandApproval: NonNullable<RuntimeInteractionsValue['pendingCommandApproval']> = (
@@ -778,39 +777,36 @@ export function createRuntimeInteractionsSource(
     ]
     if (changed(pendingInputs, nextPendingInputs)) {
       pendingInputs = nextPendingInputs
-      const questionIndex = collectQuestionIssues()
-      const approvals = new Map<string, RuntimeInteraction>()
-      const byId = new Map<string, RuntimeInteraction>()
-      let first: RuntimeInteraction | undefined
-      let firstRank = Infinity
-      const next = computePending(item => {
-        const rank = requestPriority(item)
-        if (!first || comesFirst(rank, item.createdAt, firstRank, first.createdAt)) {
-          first = item
-          firstRank = rank
-        }
-        byId.set(item.id, item)
-        const project = item.project
-        if (project) questionIndex.add(issueKey(project.store, project.projectId, project.issueId))
-        if (
-          item.answered ||
-          item.cached ||
-          item.replyUnavailable ||
-          item.task.workspace?.available === false ||
-          (item.payload.interactionKind ?? item.payload.interaction_kind) !== 'approval' ||
-          (item.payload.approvalKind ?? item.payload.approval_kind) !== 'command' ||
-          !item.payload.command
-        )
-          return
-        const key = commandApprovalKey(item.task.address, item.project)
-        const previousApproval = approvals.get(key)
-        if (!previousApproval || item.createdAt > previousApproval.createdAt)
-          approvals.set(key, item)
-      })
-      questionIssues = questionIndex.finish()
+      const next = computePending()
       if (!sameRequests(pending, next)) {
+        const questionIndex = collectQuestionIssues()
+        const approvals = new Map<string, RuntimeInteraction>()
+        const byId = new Map<string, RuntimeInteraction>()
+        const priority = createRequestIndex()
+        next.forEach(item => {
+          priority.insert(item)
+          byId.set(item.id, item)
+          const project = item.project
+          if (project)
+            questionIndex.add(issueKey(project.store, project.projectId, project.issueId))
+          if (
+            item.answered ||
+            item.cached ||
+            item.replyUnavailable ||
+            item.task.workspace?.available === false ||
+            (item.payload.interactionKind ?? item.payload.interaction_kind) !== 'approval' ||
+            (item.payload.approvalKind ?? item.payload.approval_kind) !== 'command' ||
+            !item.payload.command
+          )
+            return
+          const key = commandApprovalKey(item.task.address, item.project)
+          const previousApproval = approvals.get(key)
+          if (!previousApproval || item.createdAt > previousApproval.createdAt)
+            approvals.set(key, item)
+        })
+        questionIssues = questionIndex.finish()
         pending = next
-        topRequest = first
+        requestIndex = priority
         pendingById = byId
         if (approvals.size !== pendingCommandApprovals.size || commandApprovalsChanged(approvals)) {
           pendingCommandApprovals = approvals
@@ -829,6 +825,7 @@ export function createRuntimeInteractionsSource(
       valueInputs = nextValueInputs
       value = {
         pending,
+        requestIndex,
         pendingCommandApproval,
         history,
         errors: { ...errors, ...issueDiscovery.errors },
@@ -845,7 +842,14 @@ export function createRuntimeInteractionsSource(
         registerView,
       }
     }
-    return { value, replyNotice, nativeItems, questionIssues, pendingById, topRequest }
+    return {
+      value,
+      replyNotice,
+      nativeItems,
+      questionIssues,
+      pendingById,
+      topRequest: requestIndex.first,
+    }
   }
   let snapshot = buildSnapshot()
   const nativeReplies = createNativeInteractionReplies(accountKey, {

@@ -1,3 +1,4 @@
+import type { createRequestIndex } from './pendingPriority'
 import type { useInteractionDrafts } from './useInteractionDrafts'
 import type { ProjectSubmissions } from './projectSubmissions'
 import type { createQuestionReceipts } from './questionReceipts'
@@ -27,6 +28,7 @@ export interface RuntimeInteractionsValue {
   projectItemsSupported?: boolean
   pendingProjectCount?: number | null
   projectIssues?: ReturnType<typeof usePendingProjectIssues>
+  requestIndex?: Omit<ReturnType<typeof createRequestIndex>, 'insert'>
   pending: RuntimeInteraction[]
   pendingCommandApproval?: (
     address: RuntimeInteraction['task']['address'],

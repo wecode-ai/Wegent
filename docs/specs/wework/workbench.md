@@ -66,7 +66,7 @@ Both panes start at the top edge of the main window. Preserve the reader’s pos
   motion enabled, allow only manual scrolling. Support
   trackpad swipes, Shift + mouse wheel, dragging and the left and right
   arrow keys when focused. Scrolling preserves the item and its unread
-  status. Hover to see the source and reply to supported questions. Click
+  status. Hover or focus to open the same card as selecting a pending row, including its reply and Next actions. Click
   to open the same item in Pending.
   With multiple tabs, size tabs to fit their labels and keep the start of the
   tab strip fixed across selection and sidebar changes. When the sidebar is

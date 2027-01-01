@@ -96,6 +96,15 @@ export function interactionId(
   return JSON.stringify([task.address.deviceId, task.address.taskId, requestKey])
 }
 
+export function isInteractionApproval(payload?: RequestUserInputPayload) {
+  return Boolean(
+    payload?.interactionKind === 'approval' ||
+    payload?.interaction_kind === 'approval' ||
+    payload?.approvalKind ||
+    payload?.approval_kind
+  )
+}
+
 /** Keep execution approvals, elicitation and tool confirmations on their native surfaces. */
 export function isBusinessQuestion(payload: RequestUserInputPayload): boolean {
   return Boolean(
@@ -209,8 +218,7 @@ export function canReplyToInteraction(item: RuntimeInteraction): boolean {
 
 export function interactionOriginalScheme(item: RuntimeInteraction): string {
   if (item.cached && item.originalUrl) return item.originalUrl
-  if ((item.payload.interactionKind ?? item.payload.interaction_kind) === 'approval')
-    return weworkTaskScheme(item.task.address)
+  if (isInteractionApproval(item.payload)) return weworkTaskScheme(item.task.address)
   if (item.project) {
     const url = weworkIssueScheme(item.project.projectId, item.project.issueId, item.project.store)
     return item.project.rootCommentId
@@ -326,13 +334,9 @@ export async function readRuntimeInteractions(
         ?.map(q => q.question || q.header)
         .filter(Boolean)
         .join('\n')
-      const approval =
-        payload.interactionKind === 'approval' ||
-        payload.interaction_kind === 'approval' ||
-        payload.approvalKind ||
-        payload.approval_kind
-          ? requestUserInputApprovalDescription(payload)
-          : undefined
+      const approval = isInteractionApproval(payload)
+        ? requestUserInputApprovalDescription(payload)
+        : undefined
       requests.set(key, {
         id: interactionId(task, key),
         requestKey: key,
