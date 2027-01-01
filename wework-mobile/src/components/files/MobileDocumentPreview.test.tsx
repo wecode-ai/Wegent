@@ -218,6 +218,9 @@ describe('native document WebView boundary', () => {
     expect(onImageReady).not.toHaveBeenCalled()
     await message({ type: 'image-ready', token: 'bridge-secret' })
     expect(onImageReady).toHaveBeenCalledOnce()
+    const updates = mocks.inject.mock.calls.length
+    await act(() => renderer.update(<MobileDocumentPreview {...props} onImageReady={vi.fn()} />))
+    expect(mocks.inject).toHaveBeenCalledTimes(updates)
     await step(1, 'stale')
     await step('1')
     await step(2)

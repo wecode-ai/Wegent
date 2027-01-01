@@ -89,6 +89,24 @@ export interface PreviewResourceResponse {
   error?: string
 }
 
+// FileViewer is ready when the image element is mounted, even if its bytes are invalid.
+export function observeGalleryImage(
+  image: Pick<HTMLImageElement, 'decode'> | null | undefined,
+  post: (event: PreviewEvent) => void
+) {
+  let active = true
+  const failed = () => {
+    if (active) post({ type: 'error', message: '无法显示此图片' })
+  }
+  if (!image) return failed()
+  void image.decode().then(() => {
+    if (active) post({ type: 'image-ready' })
+  }, failed)
+  return () => {
+    active = false
+  }
+}
+
 export function parsePreviewEvent(raw: string, token: string): PreviewEvent | null {
   let value: unknown
   try {

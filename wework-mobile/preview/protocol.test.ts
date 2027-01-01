@@ -4,6 +4,7 @@ import {
   canSearchPreview,
   canSwitchPreviewMode,
   isPreviewLinkAllowed,
+  observeGalleryImage,
   parsePreviewEvent,
 } from './protocol'
 import { createPreviewResourceBridge } from './resourceBridge'
@@ -144,6 +145,22 @@ describe('preview bridge boundaries', () => {
 })
 
 describe('image gallery touch navigation', () => {
+  it('only reports a displayed image after decoding the current page', async () => {
+    const post = vi.fn()
+    const valid = { decode: () => Promise.resolve() }
+    const stop = observeGalleryImage(valid, post)
+    expect(post).not.toHaveBeenCalled()
+    stop?.()
+    await Promise.resolve()
+    expect(post).not.toHaveBeenCalled()
+    observeGalleryImage({ decode: () => Promise.reject(new Error('Invalid SVG')) }, post)
+    await Promise.resolve()
+    expect(post).toHaveBeenCalledExactlyOnceWith({ type: 'error', message: '无法显示此图片' })
+    observeGalleryImage(valid, post)
+    await Promise.resolve()
+    expect(post).toHaveBeenLastCalledWith({ type: 'image-ready' })
+  })
+
   it('accepts only horizontal swipes at fit and cancels pinches and interrupted drags', async () => {
     const { imageSwipe } = await import('./imageSwipe')
     let fit = true

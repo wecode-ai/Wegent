@@ -1,5 +1,5 @@
 import { recordMobileDiagnosticFailure } from '@/services/mobileDiagnostics'
-import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { StyleSheet, View } from 'react-native'
 import { ActivityIndicator, useTheme } from 'react-native-paper'
 import type { WebView } from 'react-native-webview'
@@ -38,14 +38,16 @@ export function MobileDocumentPreview(props: MobileDocumentPreviewProps) {
   const { document, mode, onImageStep } = props
   // An SVG is stored as text. In a gallery use the file viewer's SVG renderer
   // and its source switch, leaving normal text previews unchanged.
-  if (
-    onImageStep &&
-    document.kind === 'text' &&
-    workspaceFileViewerType(document.name, document.mimeType) === 'svg'
+  const gallery = !!onImageStep
+  const previewDocument = useMemo<LoadedMobileFile>(
+    () =>
+      gallery &&
+      document.kind === 'text' &&
+      workspaceFileViewerType(document.name, document.mimeType) === 'svg'
+        ? { ...document, kind: 'binary', text: undefined }
+        : document,
+    [document, gallery]
   )
-    return (
-      <WebDocumentPreview {...props} document={{ ...document, kind: 'binary', text: undefined }} />
-    )
   if (
     onImageStep &&
     mode === 'preview' &&
@@ -64,7 +66,7 @@ export function MobileDocumentPreview(props: MobileDocumentPreviewProps) {
       </Suspense>
     )
   }
-  return <WebDocumentPreview {...props} />
+  return <WebDocumentPreview {...props} document={previewDocument} />
 }
 
 function WebDocumentPreview(props: MobileDocumentPreviewProps) {

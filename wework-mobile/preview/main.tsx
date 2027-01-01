@@ -1,4 +1,4 @@
-import FileViewer, { type FileViewerHandle } from '@file-viewer/react'
+import FileViewer, { type FileViewerHandle, type ViewerState } from '@file-viewer/react'
 import officeRenderers from '@file-viewer/preset-office'
 import liteRenderers from '@file-viewer/preset-lite'
 import engineeringRenderers from '@file-viewer/preset-engineering'
@@ -24,6 +24,7 @@ import {
 import {
   canPreviewSource,
   isPreviewLinkAllowed,
+  observeGalleryImage,
   previewFileLink,
   type PreviewEvent,
   type PreviewState,
@@ -231,6 +232,11 @@ function BinaryPreview({ state }: { state: PreviewState }) {
   const [source, setSource] = useState<{ file: File; text: string } | null>(null)
   const initial = useRef(state.initialPosition)
   const reportReady = useCallback(() => setReady(true), [])
+  // FileViewer treats a new listener as an options update and reloads the file.
+  const onViewerStateChange = useCallback((value: ViewerState) => {
+    if (value.error) reportError(value.error)
+    else if (value.ready) setReady(true)
+  }, [])
   const options = useMemo(
     () => ({
       preset: [officeRenderers, liteRenderers, engineeringRenderers],
@@ -274,9 +280,13 @@ function BinaryPreview({ state }: { state: PreviewState }) {
     return () => controller.abort()
   }, [state.url, state.name, state.mimeType])
 
-  // The viewer can emit multiple completion events for a single image.
   useEffect(() => {
-    if (ready && state.imageNavigation) post({ type: 'image-ready' })
+    if (!ready || !state.imageNavigation) return
+    // Observe the stage image, not the viewer's hidden lightbox copy.
+    return observeGalleryImage(
+      host.current?.querySelector<HTMLImageElement>('.image-stage img'),
+      post
+    )
   }, [ready, state.imageNavigation])
 
   useEffect(() => {
@@ -344,10 +354,7 @@ function BinaryPreview({ state }: { state: PreviewState }) {
           size={state.size}
           options={options}
           className="file-viewer wework-diagram-preview"
-          onStateChange={value => {
-            if (value.error) reportError(value.error)
-            else if (value.ready) reportReady()
-          }}
+          onStateChange={onViewerStateChange}
         />
       )}
     </div>
