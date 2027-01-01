@@ -24,10 +24,8 @@
 //!    workspace order reported by the device, and the lowercased path, then
 //!    rendered as `projects` and `chats`.
 //!
-//! A device failure (route, offline, timeout, invalid payload, or a task that
-//! fails pydantic validation) drops that device's contribution instead of
-//! failing the request, exactly like the source's
-//! `asyncio.gather(return_exceptions=True)` fan-out.
+//! Aggregate reads keep healthy devices. A failed targeted read must not
+//! replace a client's previous inventory with a successful empty snapshot.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -173,7 +171,13 @@ pub(crate) async fn list_runtime_work(
         state.devices.as_ref().into(),
         numeric_user_id,
         &targets,
-        pending_only,
+        if pending_only {
+            ListMode::Pending
+        } else if selected.is_some() {
+            ListMode::Selected
+        } else {
+            ListMode::Aggregate
+        },
     )
     .await?;
 
@@ -239,20 +243,25 @@ struct RuntimeListTarget<'a> {
     identity: Option<&'a RuntimeRouteIdentity>,
 }
 
-/// Fan out `runtime.tasks.list` to all selected devices. Every device call is
-/// independent and one failure only drops that device's contribution, matching
-/// the source's `asyncio.gather(return_exceptions=True)` behavior.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ListMode {
+    Aggregate,
+    Selected,
+    Pending,
+}
+
+/// Fan out once per target. An aggregate can contain only one online device,
+/// so the target count alone cannot determine the failure policy.
 async fn list_runtime_work_targets(
     services: RuntimeRpcServices<'_>,
     user_id: i64,
     targets: &[RuntimeListTarget<'_>],
-    pending_only: bool,
+    mode: ListMode,
 ) -> Result<WorkspaceGroups, FastApiError> {
-    let results =
-        futures_util::future::join_all(targets.iter().map(|target| {
-            list_runtime_workspaces_for_target(services, user_id, target, pending_only)
-        }))
-        .await;
+    let results = futures_util::future::join_all(targets.iter().map(|target| {
+        list_runtime_workspaces_for_target(services, user_id, target, mode == ListMode::Pending)
+    }))
+    .await;
 
     let mut grouped = WorkspaceGroups::default();
     for (target, result) in targets.iter().zip(results) {
@@ -262,18 +271,26 @@ async fn list_runtime_work_targets(
                     grouped.insert(key, listing);
                 }
             }
-            Err(_) if pending_only => {
+            Err(_) if mode == ListMode::Pending => {
                 return Err(FastApiError::detail(
                     brz_http_server::StatusCode::BAD_GATEWAY,
                     "Failed to read pending runtime work",
                 ));
             }
-            Err(reason) => tracing::warn!(
-                user_id,
-                device_id = target.device_id,
-                reason,
-                "runtime work device listing failed"
-            ),
+            Err(reason) => {
+                tracing::warn!(
+                    user_id,
+                    device_id = target.device_id,
+                    reason,
+                    "runtime work device listing failed"
+                );
+                if mode == ListMode::Selected {
+                    return Err(FastApiError::detail(
+                        brz_http_server::StatusCode::BAD_GATEWAY,
+                        "Failed to read device runtime work",
+                    ));
+                }
+            }
         }
     }
     Ok(grouped)
@@ -298,7 +315,7 @@ async fn list_runtime_workspaces_for_target(
     )
     .await?;
     let mut result = match result {
-        Value::Object(object) => object,
+        Value::Object(object) if object.get("success") != Some(&Value::Bool(false)) => object,
         _ => return Err("runtime_rpc_invalid_response".to_string()),
     };
     let Some(identity) = target.identity else {

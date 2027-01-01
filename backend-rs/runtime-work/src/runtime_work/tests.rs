@@ -611,6 +611,12 @@ async fn runtime_work_list_projects_workspace_tasks_from_an_acknowledgement() {
                         "taskId": "task-1",
                         "title": "hello",
                         "runtime": "codex",
+                        "parent": {"taskId":"source","threadId":"thread","lastTurnId":"turn"},
+                    }, {
+                        "taskId": "task-2",
+                        "title": "import",
+                        "runtime": "codex",
+                        "parent": {"taskId":"other","deviceId":"remote"},
                     }],
                 }],
             }]))
@@ -625,7 +631,7 @@ async fn runtime_work_list_projects_workspace_tasks_from_an_acknowledgement() {
     }];
 
     let started = Instant::now();
-    let groups = list_runtime_work_targets(services, TEST_USER_ID, &targets, false)
+    let groups = list_runtime_work_targets(services, TEST_USER_ID, &targets, ListMode::Aggregate)
         .await
         .expect("runtime work list succeeds");
     assert!(started.elapsed() < Duration::from_secs(1));
@@ -634,12 +640,15 @@ async fn runtime_work_list_projects_workspace_tasks_from_an_acknowledgement() {
     let ((device_id, path, _), listing) = &entries[0];
     assert_eq!(device_id, "logical-rt-ok");
     assert_eq!(path, "/work/project");
-    assert_eq!(listing.tasks.len(), 1);
+    assert_eq!(listing.tasks.len(), 2);
+    let imported = serde_json::to_value(&listing.tasks[1]).unwrap();
+    assert_eq!(imported["parent"]["deviceId"], "remote");
     let task = serde_json::to_value(&listing.tasks[0]).unwrap();
     assert_eq!(task["taskId"], "task-1");
     assert_eq!(task["title"], "hello");
+    assert!(task["parent"].is_null());
 
-    let groups = list_runtime_work_targets(services, TEST_USER_ID, &targets, true)
+    let groups = list_runtime_work_targets(services, TEST_USER_ID, &targets, ListMode::Pending)
         .await
         .expect("pending-only list succeeds");
     assert_eq!(groups.into_entries().len(), 1);
@@ -660,6 +669,30 @@ async fn runtime_work_list_projects_workspace_tasks_from_an_acknowledgement() {
         requests[1]["request"]["payload"],
         json!({"pendingOnly": true})
     );
+}
+
+#[tokio::test]
+async fn selected_device_distinguishes_rpc_rejection_from_empty_work() {
+    for accepted in [false, true] {
+        let transport = TestTransport::start(
+            seed_online(&[("rt-list", "sid-list", "online")]),
+            move |_| Some(json!([{"success": accepted, "workspaces": []}])),
+        )
+        .await;
+        let identity = test_identity("rt-list");
+        let targets = [RuntimeListTarget {
+            device_id: "logical-list",
+            identity: Some(&identity),
+        }];
+        let result = list_runtime_work_targets(
+            transport.services(),
+            TEST_USER_ID,
+            &targets,
+            ListMode::Selected,
+        )
+        .await;
+        assert_eq!(result.is_ok(), accepted);
+    }
 }
 
 #[tokio::test]
@@ -684,7 +717,7 @@ async fn runtime_work_list_skips_offline_devices_without_dispatching() {
     ];
 
     let started = Instant::now();
-    let groups = list_runtime_work_targets(services, TEST_USER_ID, &targets, false)
+    let groups = list_runtime_work_targets(services, TEST_USER_ID, &targets, ListMode::Aggregate)
         .await
         .expect("offline devices are skipped");
     assert!(groups.into_entries().is_empty());
@@ -695,7 +728,9 @@ async fn runtime_work_list_skips_offline_devices_without_dispatching() {
             .is_err()
     );
 
-    let error = match list_runtime_work_targets(services, TEST_USER_ID, &targets, true).await {
+    let error = match list_runtime_work_targets(services, TEST_USER_ID, &targets, ListMode::Pending)
+        .await
+    {
         Ok(_) => panic!("pending-only fails when a device is offline"),
         Err(error) => error,
     };
@@ -717,15 +752,19 @@ async fn runtime_work_list_times_out_an_unacknowledged_device_after_the_short_bu
     }];
 
     let started = Instant::now();
-    let groups = tokio::time::timeout(
+    let error = tokio::time::timeout(
         Duration::from_secs(6),
-        list_runtime_work_targets(services, TEST_USER_ID, &targets, false),
+        list_runtime_work_targets(services, TEST_USER_ID, &targets, ListMode::Selected),
     )
     .await
     .expect("unacknowledged device must not wait for the 35s generic RPC budget")
-    .expect("unacknowledged devices are dropped");
+    .err()
+    .expect("a failed selected device is not an empty inventory");
     let elapsed = started.elapsed();
-    assert!(groups.into_entries().is_empty());
+    assert_eq!(
+        error.detail_message(),
+        Some("Failed to read device runtime work")
+    );
     assert!(
         elapsed >= Duration::from_millis(2_500),
         "elapsed={elapsed:?}"
@@ -735,6 +774,10 @@ async fn runtime_work_list_times_out_an_unacknowledged_device_after_the_short_bu
     let emit = transport.fake.next_published().await;
     assert_eq!(emit["room"], "sid-hang");
     assert_eq!(emit["event"], "runtime:rpc");
+    assert!(
+        transport.fake.published.lock().await.is_empty(),
+        "unexpected retry"
+    );
 }
 
 #[tokio::test]
@@ -759,7 +802,7 @@ async fn runtime_work_list_fails_fast_when_the_route_is_already_closed() {
     let started = Instant::now();
     let groups = tokio::time::timeout(
         Duration::from_secs(2),
-        list_runtime_work_targets(services, TEST_USER_ID, &targets, false),
+        list_runtime_work_targets(services, TEST_USER_ID, &targets, ListMode::Aggregate),
     )
     .await
     .expect("closed route fails fast")
@@ -786,7 +829,7 @@ async fn runtime_work_list_cancels_when_the_route_closes_while_pending() {
     let services = transport.services();
 
     let started = Instant::now();
-    let list = list_runtime_work_targets(services, TEST_USER_ID, &targets, false);
+    let list = list_runtime_work_targets(services, TEST_USER_ID, &targets, ListMode::Aggregate);
     let disconnect = async {
         let _ = transport.fake.next_published().await;
         transport
@@ -859,7 +902,12 @@ async fn runtime_work_list_fans_out_concurrently_and_keeps_healthy_devices() {
     let started = Instant::now();
     let groups = tokio::time::timeout(
         Duration::from_secs(6),
-        list_runtime_work_targets(transport.services(), TEST_USER_ID, &targets, false),
+        list_runtime_work_targets(
+            transport.services(),
+            TEST_USER_ID,
+            &targets,
+            ListMode::Aggregate,
+        ),
     )
     .await
     .expect("fan-out is bounded by one short budget")
