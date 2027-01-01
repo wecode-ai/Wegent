@@ -8,9 +8,7 @@ sidebar_position: 2
 
 ## 安装与启动
 
-从团队提供的下载地址或
-[Wegent Desktop 最新版本页](https://github.com/wecode-ai/Wegent/releases/latest)
-获取适合当前系统的最新 Wework 完整安装包。完成安装后启动应用。
+使用团队提供的下载地址，或打开 [Wework 最新版本页](https://github.com/wecode-ai/Wegent/releases/latest)。在页面顶部的 **下载安装 / Download** 表格中，按系统和处理器选择完整安装包。Mac 用户可在苹果菜单 → **关于本机** 中查看芯片或处理器。无需下载 **Assets** 中的其他文件。安装完成后启动 Wework。
 
 首次启动时，Wework 会准备本机执行环境。要使用 Codex 订阅，请打开 **设置 → 个人 → 模型 → Codex 订阅 → 管理账号 → 登录**，在浏览器中完成登录。任务输入区显示“暂无可用模型”时，也可打开模型选择器并点击“打开模型设置”。
 
