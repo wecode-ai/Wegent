@@ -1,4 +1,4 @@
-import type { RuntimeTaskAddress, UnifiedModel } from '@/types/api'
+import type { ModelOptions, RuntimeTaskAddress, UnifiedModel } from '@/types/api'
 import {
   findRuntimeProvider,
   listRuntimeProviders,
@@ -709,62 +709,73 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
       ? tool.runtime
       : 'conversation'
   const handoffLauncher = activeHandoffDraft?.harnessLauncher ?? 'conversation'
-  const chooseConversationTool = useStableEvent((tool: ConversationExecutionTool): void | false => {
-    if (!canSwitchTools) return false
-    if (activeHandoffDraft?.toolId === tool.id && !unavailableDraftTool) return false
-    const launcher = launcherForTool(tool)
-    if (
-      paneContext.paneSession.goalDraftActive &&
-      !supportsToolGoal(tool.runtime, tool, tool.preferredModel)
-    ) {
-      paneContext.paneSession.cancelGoalDraft()
-    }
-    if (isNewChat) {
-      setNewChatLauncher(launcher)
-      panelState.setCentralHarnessError(null)
-      setToolChoice({ scope: paneContext.paneSession.scopeKey, id: tool.id, epochKey: '' })
-      if (tool.id !== modelToolId && tool.preferredModel) {
-        paneContext.paneModelChat.setSelectedModel(
-          modelForNewChatToolSwitch(
-            ownershipKey,
-            paneContext.paneModelChat.selectedModel,
-            tool,
-            modelToolId
-          )
-        )
+  const chooseConversationTool = useStableEvent(
+    (
+      tool: ConversationExecutionTool,
+      ...selection: [] | [model: UnifiedModel, options: ModelOptions]
+    ): void | false => {
+      if (!canSwitchTools) return false
+      if (activeHandoffDraft?.toolId === tool.id && !unavailableDraftTool) return false
+      const launcher = launcherForTool(tool)
+      const applySelection = paneContext.paneModelChat.setSelectedModelAndOptions
+      if (selection.length && (!isNewChat || !applySelection)) return false
+      if (
+        paneContext.paneSession.goalDraftActive &&
+        !supportsToolGoal(tool.runtime, tool, selection[0] ?? tool.preferredModel)
+      ) {
+        paneContext.paneSession.cancelGoalDraft()
       }
-      return
+      if (isNewChat) {
+        setNewChatLauncher(launcher)
+        panelState.setCentralHarnessError(null)
+        setToolChoice({ scope: paneContext.paneSession.scopeKey, id: tool.id, epochKey: '' })
+        if (selection.length && applySelection) {
+          applySelection(...selection)
+        } else if (tool.id !== modelToolId && tool.preferredModel) {
+          paneContext.paneModelChat.setSelectedModel(
+            modelForNewChatToolSwitch(
+              ownershipKey,
+              paneContext.paneModelChat.selectedModel,
+              tool,
+              modelToolId
+            )
+          )
+        }
+        return
+      }
+      panelState.setCentralHarnessError(null)
+      // On an existing runtime task, isolate pending handoff tool/model selection in local
+      // draft state rather than mutating shared `paneModelChat.selectedModel`. That way
+      // busy transitions, A->B->A dropdown switches, and cancels always preserve the bound model.
+      if (tool.id === boundToolId) {
+        setToolChoice(null)
+        setHandoffModelDraft(null)
+        return
+      }
+      // Preserve orthogonal permission & collaboration options across tool switches so
+      // switching tools never silently widens `read-only` / `workspace-write` to `full-access`.
+      const currentOpts =
+        activeHandoffDraft?.options ?? paneContext.paneModelChat.selectedModelOptions
+      const preservedDraftOptions = withDraftPolicy({}, currentOpts)
+      setToolChoice({
+        scope: paneContext.paneSession.scopeKey,
+        id: tool.id,
+        epochKey: handoffEpochKey,
+      })
+      setHandoffModelDraft({
+        scope: paneContext.paneSession.scopeKey,
+        toolId: tool.id,
+        epochKey: handoffEpochKey,
+        harnessLauncher: launcher === 'conversation' ? undefined : launcher,
+        model: tool.preferredModel
+          ? modelForNewChatToolSwitch(ownershipKey, null, tool, undefined)
+          : null,
+        ...(Object.keys(preservedDraftOptions).length > 0
+          ? { options: preservedDraftOptions }
+          : {}),
+      })
     }
-    panelState.setCentralHarnessError(null)
-    // On an existing runtime task, isolate pending handoff tool/model selection in local
-    // draft state rather than mutating shared `paneModelChat.selectedModel`. That way
-    // busy transitions, A->B->A dropdown switches, and cancels always preserve the bound model.
-    if (tool.id === boundToolId) {
-      setToolChoice(null)
-      setHandoffModelDraft(null)
-      return
-    }
-    // Preserve orthogonal permission & collaboration options across tool switches so
-    // switching tools never silently widens `read-only` / `workspace-write` to `full-access`.
-    const currentOpts =
-      activeHandoffDraft?.options ?? paneContext.paneModelChat.selectedModelOptions
-    const preservedDraftOptions = withDraftPolicy({}, currentOpts)
-    setToolChoice({
-      scope: paneContext.paneSession.scopeKey,
-      id: tool.id,
-      epochKey: handoffEpochKey,
-    })
-    setHandoffModelDraft({
-      scope: paneContext.paneSession.scopeKey,
-      toolId: tool.id,
-      epochKey: handoffEpochKey,
-      harnessLauncher: launcher === 'conversation' ? undefined : launcher,
-      model: tool.preferredModel
-        ? modelForNewChatToolSwitch(ownershipKey, null, tool, undefined)
-        : null,
-      ...(Object.keys(preservedDraftOptions).length > 0 ? { options: preservedDraftOptions } : {}),
-    })
-  })
+  )
   const harnessActions = useDesktopPaneHarnessActions({
     captureScope: panelSession.captureScope,
     onLocalHarnessSessionStarted: props.onLocalHarnessSessionStarted,
