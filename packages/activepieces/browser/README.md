@@ -35,7 +35,7 @@ pnpm --dir wework/electron run build
 export PIECE_BROWSER_SOCKET=/run/wegent-reader/session.sock
 export PIECE_BROWSER_TLS_CERT=/secure/reader.crt
 export PIECE_BROWSER_TLS_KEY=/secure/reader.key
-node piece-browser/broker.mjs
+node packages/activepieces/browser/broker.mjs
 ```
 
 2. Provision a non-root OS account and private display for each person. Inject these settings into that session. Use exact origins without trailing slashes. Login and optional static asset origins (`PIECE_BROWSER_ASSET_ORIGINS`) accept comma-separated HTTPS origins. For an HTTP-only intranet site, set `PIECE_BROWSER_TRUSTED_HTTP_ORIGIN` equal to the exact site origin only after accepting the cleartext risk. Login origins always require HTTPS. The display name is a consistency check. Isolation and authorization must remain in place.
@@ -45,18 +45,18 @@ export PIECE_BROWSER_SOCKET=/run/wegent-reader/session.sock
 export PIECE_BROWSER_ORIGIN=https://work.example.internal
 export PIECE_BROWSER_LOGIN_ORIGINS=https://sso.example.internal
 export PIECE_BROWSER_OWNER_LABEL='Your display name'
-pnpm --dir wework/electron exec electron ../../piece-browser/main.mjs
+pnpm --dir wework/electron exec electron ../../packages/activepieces/browser/main.mjs
 ```
 
 3. Build in a trusted environment. Start at the repository root. Use a host whose TLS certificate and DNS name the runtime can verify. Review the code, host, version, read-only operation and selected outputs before publishing.
 
 ```sh
-cd examples/activepieces/browser-approvals
+cd packages/activepieces/examples/browser-approvals
 npm ci --include=dev --ignore-scripts
 npm run build -- reader.example.internal
 cat dist/review.json changes.json
-node ../../../piece-runtime/import.mjs publish dist dist/review.json \
-  ../../../piece-runtime/library ../../../piece-runtime/directory/private changes.json
+node ../../runtime/import.mjs publish dist dist/review.json \
+  ../../runtime/library ../../runtime/directory/private changes.json
 ```
 
 The runtime reads the library. The installer reads the directory including the private descriptors or a separate directory specified by `PIECE_PERSONAL_DIR`. Both mounts are read-only. Members can now search and install independently. Withdrawing a descriptor blocks new installations. Existing installations remain pinned. Revoke the service grants as well if emergency suspension is necessary.

@@ -3,7 +3,7 @@
 
 import { createHash, randomBytes } from 'node:crypto'
 import { createServer } from 'node:https'
-import { busy, respond } from '../piece-runtime/protocol.mjs'
+import { busy, respond } from '../runtime/protocol.mjs'
 import { localListener, openChannel } from './channel.mjs'
 
 const login = Object.freeze({ state: 'login_required' })

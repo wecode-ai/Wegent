@@ -5,7 +5,7 @@ import {
   decodePage,
   parseQuery,
   statuses,
-} from '../../examples/activepieces/browser-approvals/src/schema.mjs'
+} from '../../examples/browser-approvals/src/schema.mjs'
 import { OwnerMismatch } from '../service.mjs'
 
 const columns = ['编号', '分类', '状态', '申请人', '更新时间']

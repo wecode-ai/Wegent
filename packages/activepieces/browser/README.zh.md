@@ -33,7 +33,7 @@ pnpm --dir wework/electron run build
 export PIECE_BROWSER_SOCKET=/run/wegent-reader/session.sock
 export PIECE_BROWSER_TLS_CERT=/secure/reader.crt
 export PIECE_BROWSER_TLS_KEY=/secure/reader.key
-node piece-browser/broker.mjs
+node packages/activepieces/browser/broker.mjs
 ```
 
 2. 给每人分配独立非 root 系统账号和私有显示。以下变量在对应用户的会话中由平台注入。业务域和登录域使用精确来源，末尾不加斜杠。登录和可选的静态资源来源 `PIECE_BROWSER_ASSET_ORIGINS` 支持逗号分隔的 HTTPS 来源。纯 HTTP 业务站点只允许在明确接受明文风险的可信内网中，将 `PIECE_BROWSER_TRUSTED_HTTP_ORIGIN` 设置为与业务来源完全相同。登录站点仍须使用 HTTPS。页面显示名称只用于核对，不能替代系统隔离和授权。
@@ -43,18 +43,18 @@ export PIECE_BROWSER_SOCKET=/run/wegent-reader/session.sock
 export PIECE_BROWSER_ORIGIN=https://work.example.internal
 export PIECE_BROWSER_LOGIN_ORIGINS=https://sso.example.internal
 export PIECE_BROWSER_OWNER_LABEL='本人显示名'
-pnpm --dir wework/electron exec electron ../../piece-browser/main.mjs
+pnpm --dir wework/electron exec electron ../../packages/activepieces/browser/main.mjs
 ```
 
 3. 在受信构建环境中制作私有 Activepieces 包。以下命令在仓库根目录开始，使用默认 Compose 挂载。先审查代码、目标主机、版本、只读操作和输出字段。域名需替换为运行时能解析并验证其证书的服务地址。
 
 ```sh
-cd examples/activepieces/browser-approvals
+cd packages/activepieces/examples/browser-approvals
 npm ci --include=dev --ignore-scripts
 npm run build -- reader.example.internal
 cat dist/review.json changes.json
-node ../../../piece-runtime/import.mjs publish dist dist/review.json \
-  ../../../piece-runtime/library ../../../piece-runtime/directory/private changes.json
+node ../../runtime/import.mjs publish dist dist/review.json \
+  ../../runtime/library ../../runtime/directory/private changes.json
 ```
 
 运行时只读挂载版本库。安装服务只读挂载 `directory`，其中 `private` 保存可供个人选择的描述文件。也可用 `PIECE_PERSONAL_DIR` 指定独立目录。发布后普通用户可搜索并自行安装，无需逐个开通。撤下描述文件可阻止新安装，已有安装仍固定到原版本。紧急停用须同时撤销服务授权。
