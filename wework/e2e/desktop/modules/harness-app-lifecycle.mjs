@@ -67,16 +67,39 @@ export async function verifyHarnessLifecycle(
     text: 'DSH E2E Smoke 0.2.0-rc.2',
     timeoutMs: uiTimeoutMs,
   })
+  // The first package already has a published version. Only the second is a new listing.
+  await control.command('dropPaths', '[data-testid="smart-apps-owned-page"]', {
+    value: JSON.stringify([
+      {
+        uri: pathToFileURL(importedPackagePath).href,
+        name: 'dsh-e2e-smoke-imported.zip',
+        mimeType: 'application/zip',
+      },
+    ]),
+  })
+  await control.command(
+    'waitFor',
+    `[data-testid="smart-app-created-item-${IMPORTED_INSTALLATION_ID}"]`,
+    {
+      text: 'DSH E2E Smoke 0.2.0-rc.2',
+      timeoutMs: uiTimeoutMs,
+    }
+  )
   await captureScreenshot(control, 'harness-apps-04-created.png', 'body')
   await control.command(
     'clickWhenEnabled',
-    `[data-testid="smart-app-created-publish-${INSTALLATION_ID}"]`,
+    `[data-testid="smart-app-created-publish-${IMPORTED_INSTALLATION_ID}"]`,
     {
+      text: '填写上架信息',
       timeoutMs: uiTimeoutMs,
     }
   )
   await control.command('waitFor', '[data-testid="smart-app-publish-dialog"]', {
     text: '选择文件',
+    timeoutMs: uiTimeoutMs,
+  })
+  await control.command('waitFor', '[data-testid="smart-app-publish-submit"]', {
+    text: '发布',
     timeoutMs: uiTimeoutMs,
   })
   const publishDialogText = await control.command(
@@ -97,23 +120,6 @@ export async function verifyHarnessLifecycle(
   )
   await captureScreenshot(control, 'harness-apps-04a-publish-dialog-zh.png', 'body')
   await control.command('click', '[data-testid="smart-app-publish-close"]')
-  await control.command('dropPaths', '[data-testid="smart-apps-owned-page"]', {
-    value: JSON.stringify([
-      {
-        uri: pathToFileURL(importedPackagePath).href,
-        name: 'dsh-e2e-smoke-imported.zip',
-        mimeType: 'application/zip',
-      },
-    ]),
-  })
-  await control.command(
-    'waitFor',
-    `[data-testid="smart-app-created-item-${IMPORTED_INSTALLATION_ID}"]`,
-    {
-      text: 'DSH E2E Smoke 0.2.0-rc.2',
-      timeoutMs: uiTimeoutMs,
-    }
-  )
   await control.command('waitFor', '[data-testid="smart-apps-import-button"]', {
     enabled: true,
     stableMs: 300,
@@ -778,7 +784,7 @@ async function verifySmartAppAssetInheritance(
   await control.command(
     'clickWhenEnabled',
     `[data-testid="smart-app-created-publish-${INSTALLATION_ID}"]`,
-    { text: '发布新版本', timeoutMs: uiTimeoutMs }
+    { text: '填写新版信息', timeoutMs: uiTimeoutMs }
   )
   await control.command('waitFor', '[data-testid="smart-app-publish-dialog"]', {
     timeoutMs: uiTimeoutMs,

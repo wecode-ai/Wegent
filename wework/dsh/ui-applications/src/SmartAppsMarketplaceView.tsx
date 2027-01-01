@@ -595,8 +595,8 @@ export function SmartAppsMarketplaceView(model: ReturnType<typeof useSmartAppsMa
                           >
                             <Upload className="h-4 w-4" />
                             {item
-                              ? t('workbench.smart_apps_publish_version', '发布新版本')
-                              : t('workbench.smart_apps_publish', '发布')}
+                              ? t('workbench.smart_apps_prepare_version', '填写新版信息')
+                              : t('workbench.smart_apps_prepare_listing', '填写上架信息')}
                           </Button>
                         ) : null}
                         {update ? (

@@ -587,7 +587,7 @@ The script owns all Git capture. Its initial snapshot is an internal comparison 
 ### App access on Mac and Windows
 
 1. Enable computer use and grant any required system permissions. Continue the original conversation. Computer tools load when a conversation starts or resumes. An active turn does not acquire new tools midway through execution.
-2. The first time a task uses an app, return to the main WeWork window. Check the app name, path and action on the card at the top center. Choose **Cancel** to stop, **Allow once** for this tool call or **Always allow** to let future local tasks use the same copy of the app. Listing apps or windows requires no individual grants. Scripts and batches require separate access for each app.
+2. The first time a task uses an app, return to the main WeWork window. Check the app name, path and action on the card at the top center. Choose **Cancel** to stop, **Allow once** for this tool call, **Allow requesting conversation** until its computer use connection closes, or **Always allow** to let future local tasks use the same copy of the app. Listing apps or windows requires no individual grants. Scripts and batches require separate access for each app.
 3. Click **Revoke** under **Settings → Integrations → Computer use → Allowed apps** to require approval on the next access. Moving or updating an app also triggers a new prompt if its identity changes. Disabling computer use immediately stops the bridge and keeps saved app grants. After re-enabling, existing tools use the new bridge authorization on their next call.
 
 **Why am I still asked after choosing Always allow?**

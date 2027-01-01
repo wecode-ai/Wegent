@@ -111,7 +111,9 @@ try {
     },
     extraResource: [
       launcherPath,
-      ...(process.platform === 'darwin' ? [macosAppIcon.assetCatalog] : []),
+      ...(process.platform === 'darwin'
+        ? [macosAppIcon.assetCatalog, join(electronRoot, 'resources', 'wework-open-panel')]
+        : []),
       join(electronRoot, 'resources', 'harness-runtime'),
       join(electronRoot, 'resources', 'bin'),
       ...(components.codex ? [join(electronRoot, 'resources', components.codex.path)] : []),

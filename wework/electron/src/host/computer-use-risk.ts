@@ -63,6 +63,8 @@ function classify(row: Args): Control {
   if (edit) {
     if (/password|passcode|verification code|密码|验证码|密碼|驗證碼/i.test(text))
       return 'unverified'
+    // The Open panel mirrors the path into the label, including directory names like "search".
+    if (row.automation_id === 'PathTextField') return 'text'
     return /search|搜索|搜尋|查找|検索|검색/i.test(text) || /Search(Field|Box)$/i.test(row.role)
       ? 'search'
       : 'text'
@@ -82,9 +84,10 @@ function classify(row: Args): Control {
 }
 
 /** Validate both halves of a native row identity before assigning a category. */
-export function indexControls(snapshot: string, rows: unknown): Uint8Array | undefined {
+export function indexControls(snapshot: string, rows: unknown) {
   if (!Array.isArray(rows) || !rows.length || rows.length > maxRows) return
   const tags = new Uint8Array(maxRows)
+  let pathIndices: Set<number> | undefined
   for (const row of rows) {
     if (!objectArgs(row) || row.element_token == null) continue
     const i = row.element_index
@@ -92,8 +95,12 @@ export function indexControls(snapshot: string, rows: unknown): Uint8Array | und
     if (i >= maxRows) continue
     if (tags[i] || row.element_token !== snapshot + ':' + i) return
     tags[i] = controls.indexOf(classify(row)) + 1
+    if (row.automation_id === 'PathTextField' && !row.in_web_content) {
+      pathIndices ??= new Set()
+      pathIndices.add(i)
+    }
   }
-  return tags
+  return { tags, pathIndices }
 }
 
 function keyRisk(args: Args, control: Control): ComputerUseRisk | undefined {
