@@ -885,18 +885,32 @@ impl RuntimeWorkRpcHandler {
         }
     }
 
-    pub(super) async fn delete_archived_task(&self, payload: Value) -> Result<Value, AppIpcError> {
-        let link = self.archived_task_identity(&payload).await?;
-        Ok(self.delete_archived_link(link).await)
+    pub(super) fn deleted_archive_failure(link: &RuntimeTaskLink) -> Value {
+        task_action_failure(
+            link,
+            "The archived conversation changed or was deleted".into(),
+        )
     }
 
     pub(super) async fn delete_archived_link(&self, link: RuntimeTaskLink) -> Value {
         let gate = self.task_send_gate(&link.local_task_id);
         let guard = gate.lock().await;
-        let link = if let Some(current) = self.store.read_task(
+        let current = self.store.read_task(
             &link.local_task_id,
             RuntimeTaskLink::shell_execution_snapshot,
-        ) {
+        );
+        // A concurrent delete may have committed while we waited. Avoid
+        // re-inserting a retired row or preparing another collection write.
+        if link.status == "archived"
+            && (self.store.has_loaded_tombstone(&link.local_task_id)
+                || link
+                    .thread_id
+                    .as_deref()
+                    .is_some_and(|id| self.store.has_loaded_tombstone(id)))
+        {
+            return Self::deleted_archive_failure(&link);
+        }
+        let link = if let Some(current) = current {
             if current.thread_id != link.thread_id
                 || current.status != link.status
                 || (link.snapshot_revision.is_some()
