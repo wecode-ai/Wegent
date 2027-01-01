@@ -177,7 +177,16 @@ export async function exerciseDispatchRecovery(
     const before = await executions()
     expect(before).toHaveLength(2)
     const leader = before.find(row => row.executorType === 'collaboration_group_dispatch')
-    expect(leader).toMatchObject({ runtimeDeviceId: primaryRoute, status: 'running' })
+    // Planning turns run on the child conversation. The parent stays claimed
+    // after start acknowledgement until a decision or a confirmed stop.
+    expect(leader).toMatchObject({
+      runtimeDeviceId: primaryRoute,
+      runtimeTaskId: 'codex-queue-' + leader!.id,
+      status: 'claimed',
+      observedState: 'accepted',
+      startRequestedAt: expect.any(String),
+    })
+    expect(modelRequestText(await getScenarioModelBodies(request, title))).toContain(proof)
     const delivery = before.find(row => row.agentId === agent.id)
     expect(delivery).toMatchObject({ runtimeDeviceId: second.targetId, status: 'completed' })
     const checkpoint = await read()
