@@ -1435,7 +1435,7 @@
     {
       "id": "awayMode",
       "module": "workbench",
-      "text": "Before stepping away, click the coffee cup beside the bell in the bottom status bar to turn on Away mode. Your computer stays awake when idle, and local tasks continue authorized work without asking you questions."
+      "text": "Click the coffee cup beside the bell in the bottom status bar to open Away mode. Choose Prevent idle sleep, Pause local AI questions, or both."
     },
     {
       "id": "assistantTaskUpdates",

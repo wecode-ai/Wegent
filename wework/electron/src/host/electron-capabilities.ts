@@ -1,3 +1,4 @@
+import { awayModeOptions, inactiveAwayMode, type AwayMode } from '../shared/away-mode.js'
 import { AvatarThemeStore } from './avatar-theme-store.js'
 import { handleWorkbenchService } from './workbench-service-request.js'
 import { publishPreferences } from './workbench-settings.js'
@@ -485,8 +486,8 @@ export interface ElectronE2EHost {
   setSystemDragContext: (context: { conversationTitle: string | null }) => void
   setPopoutMode: (mode: 'composer' | 'menu' | 'conversation') => void
   setSystemSleepEnabled: (enabled: boolean) => void
-  getAwayMode: () => boolean
-  setAwayMode: (enabled: boolean) => Promise<boolean>
+  getAwayMode: () => AwayMode
+  setAwayMode: (option: keyof AwayMode, enabled: boolean) => Promise<AwayMode>
   setSystemSleepTaskActive: (source: string, active: boolean) => void
   showPopout: () => Promise<void>
   showSystemDragPanel: () => number | void | Promise<number | void>
@@ -588,7 +589,7 @@ export function createElectronCapabilityRouter(
     setSystemDragContext: () => undefined,
     setPopoutMode: () => undefined,
     setSystemSleepEnabled: () => undefined,
-    getAwayMode: () => false,
+    getAwayMode: () => inactiveAwayMode,
     setAwayMode: async () => {
       throw new Error('Away mode is unavailable')
     },
@@ -2143,9 +2144,12 @@ export function createElectronCapabilityRouter(
     return e2eHost.takePendingSystemDrops(windowLabel)
   })
   router.register('awayMode.get', () => e2eHost.getAwayMode())
-  router.register('awayMode.set', params =>
-    e2eHost.setAwayMode(requiredBooleanParam(params, 'enabled'))
-  )
+  router.register('awayMode.set', params => {
+    const key = stringParam(params, 'option')
+    const option = awayModeOptions.find(name => name === key)
+    if (!option) throw new Error('Invalid away mode option')
+    return e2eHost.setAwayMode(option, requiredBooleanParam(params, 'enabled'))
+  })
   router.register('systemSleep.setTaskActivity', async params => {
     const preferencesSnapshot = await preferences.read()
     e2eHost.setSystemSleepEnabled(preferencesSnapshot.preventSleepWhileTasksRunning !== false)
