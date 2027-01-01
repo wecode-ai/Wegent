@@ -19,9 +19,29 @@ import React from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WorkspaceContext } from './workspaceContext'
+import { MobileWorkbenchTabs } from './MobileWorkbenchTabs'
+import { MobileWorkbenchTabs as IosWorkbenchTabs } from './MobileWorkbenchTabs.ios'
+import { WorkbenchDrawer } from './WorkbenchDrawer'
 import { WorkbenchSidebar } from './WorkbenchSidebar'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+const navigation = vi.hoisted(() => ({
+  platform: 'ios',
+  focused: true,
+  backHandlers: new Set<() => boolean>(),
+}))
+vi.mock('@react-navigation/native', () => ({
+  useIsFocused: () => navigation.focused,
+  useFocusEffect: (effect: React.EffectCallback) => React.useEffect(effect, [effect]),
+}))
+vi.mock('react-native-keyboard-controller', () => ({ useKeyboardState: () => false }))
+vi.mock('react-native-reanimated', () => ({
+  default: { View: 'AnimatedView' },
+  ReduceMotion: { System: 'system' },
+  useAnimatedStyle: (compute: () => unknown) => compute(),
+  withSpring: (value: number) => value,
+}))
+vi.mock('expo-linear-gradient', () => ({ LinearGradient: 'LinearGradient' }))
 vi.mock('@expo/vector-icons/Ionicons', () => ({ default: 'Icon' }))
 vi.mock('react-native', () => ({
   Animated: {
@@ -45,12 +65,20 @@ vi.mock('react-native', () => ({
     View: 'AnimatedView',
   },
   BackHandler: {
-    addEventListener: () => ({ remove: vi.fn() }),
+    addEventListener: (_event: string, handler: () => boolean) => {
+      navigation.backHandlers.add(handler)
+      return { remove: () => navigation.backHandlers.delete(handler) }
+    },
   },
   Image: 'Image',
+  Keyboard: { dismiss: vi.fn() },
   Modal: 'Modal',
   PanResponder: { create: (config: unknown) => ({ panHandlers: config }) },
-  Platform: { OS: 'ios' },
+  Platform: {
+    get OS() {
+      return navigation.platform
+    },
+  },
   Pressable: 'Pressable',
   ScrollView: ({ ref, ...props }: { ref?: React.Ref<{ scrollTo: typeof scrollDeviceStrip }> }) => {
     React.useImperativeHandle(ref, () => ({ scrollTo: scrollDeviceStrip }))
@@ -99,7 +127,108 @@ describe('sidebar connection retry', () => {
     if (renderer) await act(() => renderer.unmount())
     storedPins.clear()
     scrollDeviceStrip.mockClear()
+    navigation.platform = 'ios'
+    navigation.focused = true
+    vi.restoreAllMocks()
   })
+  it.each([
+    ['ios', IosWorkbenchTabs],
+    ['android', MobileWorkbenchTabs],
+  ] as const)(
+    'switches devices on a Home long press without opening the drawer on %s',
+    async (platform, Tabs) => {
+      navigation.platform = platform
+      const onSelectDevice = vi.fn()
+      const onSelectAllDevices = vi.fn()
+      const onRefreshDevices = vi.fn(async () => {})
+      const devices: DeviceInfo[] = [
+        computer,
+        { ...computer, id: 12, device_id: 'laptop', execution_target_id: 'laptop', name: 'Laptop' },
+        { ...computer, id: 13, device_id: 'away', execution_target_id: 'away', status: 'offline' },
+      ]
+      const page = (connected = true, scope = 'user-a') => (
+        <WorkbenchDrawer
+          accountScope={scope}
+          devicePinScope={scope}
+          userLabel="User"
+          devices={connected ? devices : undefined}
+          selectedDeviceId={null}
+          allDevicesSelected={false}
+          onSelectDevice={onSelectDevice}
+          onSelectAllDevices={onSelectAllDevices}
+          onRefreshDevices={onRefreshDevices}
+          onSettings={vi.fn()}
+          failures={[]}
+          onRetryFailure={vi.fn()}
+        >
+          <Tabs renderHome={() => null} renderAssistant={() => null} renderApps={() => null} />
+        </WorkbenchDrawer>
+      )
+      await act(() => {
+        renderer = create(page())
+      })
+      const find = (testID: string) => renderer.root.findByProps({ testID }).props
+      const tap = (id: string) => act(() => find(id).onPress())
+      const home = () => find('workbench-tab-home')
+      const hold = () =>
+        act(() =>
+          home().onLongPress({
+            nativeEvent: { pageX: 104, pageY: 820, locationX: 30, locationY: 20 },
+          })
+        )
+      const absent = (testID: string) =>
+        expect(renderer.root.findAllByProps({ testID })).toHaveLength(0)
+      expect(find('workbench-tab-apps').onLongPress).toBeUndefined()
+      expect(find('workbench-tab-assistant').onLongPress).toBeUndefined()
+      await tap('workbench-tab-apps')
+      await hold()
+      absent('workbench-sidebar')
+      absent('device-option-away')
+      expect(find('device-option-app-record-11').accessibilityState.selected).toBe(true)
+      expect(home().accessibilityState.selected).toBe(false)
+      if (platform === 'android') {
+        await act(() => {
+          expect([...navigation.backHandlers].at(-1)?.()).toBe(true)
+        })
+      } else await tap('device-picker-backdrop')
+      absent('device-picker-sheet')
+      expect(find('workbench-tab-apps').accessibilityState.selected).toBe(true)
+      expect(onSelectDevice).not.toHaveBeenCalled()
+      await hold()
+      await tap('device-option-laptop')
+      expect(onSelectDevice).toHaveBeenCalledExactlyOnceWith('laptop')
+      expect(home().accessibilityState.selected).toBe(true)
+      absent('device-picker-sheet')
+      await hold()
+      await tap('device-option-all')
+      expect(onSelectAllDevices).toHaveBeenCalledOnce()
+      absent('device-picker-sheet')
+      expect(onRefreshDevices).not.toHaveBeenCalled()
+
+      await hold()
+      await act(() => renderer.update(page(false)))
+      expect(home().onLongPress).toBeUndefined()
+      await act(() => renderer.update(page()))
+      absent('device-picker-sheet')
+      await hold()
+      const pinReads = vi.spyOn(storedPins, 'get')
+      await act(() => renderer.update(page(true, 'user-b')))
+      absent('device-picker-sheet')
+      expect(pinReads).not.toHaveBeenCalled()
+      await act(() => home().onAccessibilityAction({ nativeEvent: { actionName: 'switchDevice' } }))
+      expect(pinReads).toHaveBeenCalledOnce()
+      expect(find('device-option-all')).toBeDefined()
+      navigation.focused = false
+      await act(() => renderer.update(page(true, 'user-b')))
+      navigation.focused = true
+      await act(() => renderer.update(page(true, 'user-b')))
+      absent('device-picker-sheet')
+      await tap('workbench-tab-assistant')
+      await tap('workbench-tab-home')
+      expect(home().accessibilityState.selected).toBe(true)
+      absent('device-picker-sheet')
+    }
+  )
   it('switches the selected workspace, closes the drawer and hides a cleared count', async () => {
     const select = vi.fn()
     const onDismiss = vi.fn()

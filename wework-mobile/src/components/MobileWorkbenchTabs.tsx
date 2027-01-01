@@ -9,6 +9,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import {
   WorkbenchTabActiveContext,
   WorkbenchTabBarVisibilityContext,
+  useHomeTabActions,
   workbenchTabs,
   type WorkbenchTab,
   type MobileWorkbenchTabsProps,
@@ -21,6 +22,7 @@ export function MobileWorkbenchTabs({
 }: MobileWorkbenchTabsProps) {
   const hidden = (useWorkspace()?.active ?? 'home') !== 'home'
   const [tab, setTab] = useState<WorkbenchTab>('home')
+  const tabActions = useHomeTabActions(() => setTab('home'))
   const [assistantDetail, setAssistantDetail] = useState(false)
   const { bottom, left, right } = useSafeAreaInsets()
   const { colors, dark } = useTheme()
@@ -71,6 +73,7 @@ export function MobileWorkbenchTabs({
             return (
               <Pressable
                 key={item.id}
+                {...tabActions?.(item)}
                 accessibilityLabel={item.label}
                 accessibilityRole="tab"
                 accessibilityState={{ selected }}

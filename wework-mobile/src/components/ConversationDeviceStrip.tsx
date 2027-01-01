@@ -19,8 +19,6 @@ import { LiquidGlassSurface } from './LiquidGlass'
 export interface DevicePickerAnchor {
   x: number
   y: number
-  width: number
-  height: number
 }
 
 interface ConversationDeviceTriggerProps {
@@ -38,6 +36,7 @@ interface ConversationDeviceStripProps {
   allDevicesSelected: boolean
   onSelectDevice: (deviceId: string) => void
   onSelectAllDevices: () => void
+  onSelected: () => void
   onDismiss: () => void
   onRefreshDevices?: () => Promise<void>
   refreshingDevices?: boolean
@@ -130,6 +129,7 @@ export const ConversationDeviceStrip = memo(function ConversationDeviceStrip({
   allDevicesSelected,
   onSelectDevice,
   onSelectAllDevices,
+  onSelected,
   onDismiss,
   onRefreshDevices,
   refreshingDevices = false,
@@ -139,6 +139,14 @@ export const ConversationDeviceStrip = memo(function ConversationDeviceStrip({
   const insets = useSafeAreaInsets()
   const { width: windowWidth, height: windowHeight } = useWindowDimensions()
   const selected = allDevicesSelected ? null : (selectedDeviceId ?? undefined)
+  const selectDevice = useCallback(
+    (id: string) => {
+      onDismiss()
+      onSelectDevice(id)
+      onSelected()
+    },
+    [onDismiss, onSelectDevice, onSelected]
+  )
   const onlineCount = useMemo(
     () => devices.filter(device => device.status !== 'offline').length,
     [devices]
@@ -200,7 +208,7 @@ export const ConversationDeviceStrip = memo(function ConversationDeviceStrip({
   const selectedRowBg = dark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(15, 23, 42, 0.08)'
 
   return (
-    <View style={styles.overlayLayer} testID="device-carousel">
+    <View style={styles.overlayLayer} testID="device-carousel" onAccessibilityEscape={onDismiss}>
       <Pressable
         accessibilityLabel="关闭执行设备选择"
         accessibilityRole="button"
@@ -268,7 +276,11 @@ export const ConversationDeviceStrip = memo(function ConversationDeviceStrip({
               accessibilityLabel="显示所有设备任务"
               accessibilityRole="button"
               accessibilityState={{ selected: allDevicesSelected }}
-              onPress={onSelectAllDevices}
+              onPress={() => {
+                onDismiss()
+                onSelectAllDevices()
+                onSelected()
+              }}
               style={({ pressed }) => [
                 styles.optionRow,
                 allDevicesSelected && { backgroundColor: selectedRowBg },
@@ -332,7 +344,7 @@ export const ConversationDeviceStrip = memo(function ConversationDeviceStrip({
                 disabled={disabled}
                 togglePin={togglePin}
                 trackSelection={trackSelection}
-                onSelectDevice={onSelectDevice}
+                onSelectDevice={selectDevice}
               />
             ))}
           </ScrollView>

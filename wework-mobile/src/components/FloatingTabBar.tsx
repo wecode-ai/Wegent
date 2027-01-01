@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import { Pressable, StyleSheet, View } from 'react-native'
+import { Pressable, StyleSheet, View, type PressableProps } from 'react-native'
 import Animated, { ReduceMotion, useAnimatedStyle, withSpring } from 'react-native-reanimated'
 import { useTheme } from 'react-native-paper'
 import { DRAWER_EDGE_INSET } from '@/domain/drawerLayout'
@@ -30,6 +30,7 @@ export function FloatingTabBar<T extends { id: string; label: string }>({
   items,
   selected,
   onSelect,
+  tabActions,
   renderItem,
   testIDPrefix,
 }: {
@@ -37,6 +38,7 @@ export function FloatingTabBar<T extends { id: string; label: string }>({
   items: readonly T[]
   selected: number
   onSelect: (item: T, index: number) => void
+  tabActions?: (item: T) => PressableProps | undefined
   renderItem: (item: T, active: boolean) => ReactNode
   testIDPrefix: string
 }) {
@@ -80,6 +82,7 @@ export function FloatingTabBar<T extends { id: string; label: string }>({
           return (
             <Pressable
               key={item.id}
+              {...tabActions?.(item)}
               accessibilityLabel={item.label}
               accessibilityRole="tab"
               accessibilityState={{ selected: active }}

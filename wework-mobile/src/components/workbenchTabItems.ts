@@ -5,6 +5,8 @@ import assistantSelectedImage from '../../assets/workbench-tabs/assistant-select
 import appsImage from '../../assets/workbench-tabs/apps.png'
 import appsSelectedImage from '../../assets/workbench-tabs/apps-selected.png'
 import { createContext, type ReactNode } from 'react'
+import type { PressableProps } from 'react-native'
+import { useDrawer } from './workspaceContext'
 
 export const WorkbenchTabActiveContext = createContext<boolean | undefined>(undefined)
 export const WorkbenchTabBarVisibilityContext = createContext<((hidden: boolean) => void) | null>(
@@ -33,6 +35,24 @@ export const workbenchTabs = [
 ] as const
 
 export type WorkbenchTab = (typeof workbenchTabs)[number]['id']
+
+export function useHomeTabActions(onSelected: () => void) {
+  const openDevicePicker = useDrawer()?.openDevicePicker
+  if (!openDevicePicker) return
+
+  const actions: PressableProps = {
+    pointerEvents: 'box-only',
+    accessibilityHint: '长按切换执行设备',
+    accessibilityActions: [{ name: 'switchDevice', label: '切换执行设备' }],
+    onAccessibilityAction: ({ nativeEvent }) => {
+      if (nativeEvent.actionName === 'switchDevice') openDevicePicker({ anchor: null, onSelected })
+    },
+    onLongPress: ({ nativeEvent: { pageX, pageY, locationX, locationY } }) => {
+      openDevicePicker({ anchor: { x: pageX - locationX, y: pageY - locationY }, onSelected })
+    },
+  }
+  return (item: { id: WorkbenchTab }) => (item.id === 'home' ? actions : undefined)
+}
 
 export interface MobileWorkbenchTabsProps {
   renderHome: (active: boolean, bottomDockOffset?: number) => ReactNode

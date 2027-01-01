@@ -1,8 +1,16 @@
 import { InterfaceIcon } from './InterfaceIcon'
 import workbenchLogo from '../../assets/wework-logo-transparent.png'
-import { useWorkspace, type WorkspaceName } from './workspaceContext'
+import { useWorkspace, type DevicePickerRequest, type WorkspaceName } from './workspaceContext'
 import Ionicons from '@expo/vector-icons/Ionicons'
-import { useEffect, useMemo, useRef, useState, type ReactNode, type MutableRefObject } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type MutableRefObject,
+} from 'react'
 import {
   ActivityIndicator,
   Animated,
@@ -44,6 +52,7 @@ interface WorkbenchSidebarProps {
   failures: RuntimeFailureAction[]
   onRetryFailure: (failure: RuntimeFailureAction) => Promise<void>
   devicePinScope?: string
+  deviceShortcut?: (DevicePickerRequest & { onDismiss: () => void }) | null
   devices?: DeviceInfo[]
   selectedDeviceId?: string | null
   allDevicesSelected?: boolean
@@ -74,6 +83,7 @@ export function WorkbenchSidebar({
   failures,
   onRetryFailure,
   devicePinScope,
+  deviceShortcut,
   devices,
   selectedDeviceId = null,
   allDevicesSelected = false,
@@ -137,20 +147,23 @@ export function WorkbenchSidebar({
     return () => anim.stop()
   }, [dragging, onClosed, progress, releaseVelocityRef, rendered, visible])
 
+  const closeDeviceSheet = useCallback(() => setDeviceSheetOpen(false), [])
+  const dismissPicker = deviceShortcut?.onDismiss ?? closeDeviceSheet
+  const pickerOpen = !!deviceShortcut || (visible && deviceSheetOpen)
   useEffect(() => {
-    if (Platform.OS !== 'android' || !visible) return
+    if (Platform.OS !== 'android' || (!visible && !pickerOpen)) return
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (deviceSheetOpen) setDeviceSheetOpen(false)
+      if (pickerOpen) dismissPicker()
       else onDismiss()
       return true
     })
     return () => subscription.remove()
-  }, [deviceSheetOpen, onDismiss, visible])
+  }, [pickerOpen, dismissPicker, onDismiss, visible])
 
   const openDevicePicker = () => {
     if (deviceDockRef.current?.measureInWindow) {
-      deviceDockRef.current.measureInWindow((x, y, width, height) => {
-        setDeviceAnchor(height > 0 ? { x, y, width, height } : null)
+      deviceDockRef.current.measureInWindow((x, y, _width, height) => {
+        setDeviceAnchor(height > 0 ? { x, y } : null)
         setDeviceSheetOpen(true)
       })
       return
@@ -200,7 +213,26 @@ export function WorkbenchSidebar({
     [deviceSheetOpen, drawerWidth, onDismiss, progress, releaseVelocityRef, visible]
   )
 
-  if (!rendered && !visible && !dragging) return null
+  const canPick = devices && devicePinScope && onSelectDevice && onSelectAllDevices
+  const picker =
+    pickerOpen && canPick ? (
+      <ConversationDeviceStrip
+        key={devicePinScope}
+        pinScope={devicePinScope}
+        allDevicesSelected={allDevicesSelected}
+        anchor={deviceShortcut ? deviceShortcut.anchor : deviceAnchor}
+        devices={devices}
+        onDismiss={dismissPicker}
+        onRefreshDevices={onRefreshDevices}
+        onSelectAllDevices={onSelectAllDevices}
+        onSelectDevice={onSelectDevice}
+        onSelected={deviceShortcut?.onSelected ?? onDismiss}
+        refreshingDevices={refreshingDevices}
+        selectedDeviceId={selectedDeviceId}
+      />
+    ) : null
+
+  if (!rendered && !visible && !dragging) return picker
 
   const selectedStyle = { backgroundColor: tokens.cardSurface, borderColor: tokens.cardBorder }
   const glassFallback = {
@@ -215,7 +247,7 @@ export function WorkbenchSidebar({
   return (
     <View
       accessibilityViewIsModal
-      onAccessibilityEscape={() => (deviceSheetOpen ? setDeviceSheetOpen(false) : onDismiss())}
+      onAccessibilityEscape={pickerOpen ? dismissPicker : onDismiss}
       pointerEvents={visible ? 'auto' : dragging ? 'none' : 'box-only'}
       style={styles.layer}
       {...closeSwipeResponder.panHandlers}
@@ -330,7 +362,7 @@ export function WorkbenchSidebar({
         {visible && quota}
         <View collapsable={false} ref={deviceDockRef} style={styles.bottomDock}>
           <LiquidGlassGroup spacing={8} style={styles.bottomDockGroup}>
-            {devices && devicePinScope && onSelectDevice && onSelectAllDevices ? (
+            {canPick ? (
               <View style={styles.deviceTriggerSlot}>
                 <ConversationDeviceTrigger
                   allDevicesSelected={allDevicesSelected}
@@ -424,29 +456,7 @@ export function WorkbenchSidebar({
           </LiquidGlassGroup>
         </View>
       </Animated.View>
-      {deviceSheetOpen && devices && devicePinScope && onSelectDevice && onSelectAllDevices ? (
-        <ConversationDeviceStrip
-          key={devicePinScope}
-          pinScope={devicePinScope}
-          allDevicesSelected={allDevicesSelected}
-          anchor={deviceAnchor}
-          devices={devices}
-          onDismiss={() => setDeviceSheetOpen(false)}
-          onRefreshDevices={onRefreshDevices}
-          onSelectAllDevices={() => {
-            setDeviceSheetOpen(false)
-            onSelectAllDevices()
-            onDismiss()
-          }}
-          onSelectDevice={deviceId => {
-            setDeviceSheetOpen(false)
-            onSelectDevice(deviceId)
-            onDismiss()
-          }}
-          refreshingDevices={refreshingDevices}
-          selectedDeviceId={selectedDeviceId}
-        />
-      ) : null}
+      {picker}
     </View>
   )
 }

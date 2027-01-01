@@ -13,12 +13,13 @@ import { onlineDevicesFirst, selectedOnlineDeviceId } from '@/domain/deviceOrder
 import { sidebarDrawerWidth } from '@/domain/drawerLayout'
 import { leftEdgeSwipe } from './leftEdgeSwipe'
 import { WorkbenchSidebar } from './WorkbenchSidebar'
-import { DrawerContext } from './workspaceContext'
+import { DrawerContext, type DevicePickerRequest } from './workspaceContext'
 
 type Props = Omit<
   ComponentProps<typeof WorkbenchSidebar>,
   | 'visible'
   | 'dragging'
+  | 'deviceShortcut'
   | 'progress'
   | 'releaseVelocityRef'
   | 'onDismiss'
@@ -53,6 +54,31 @@ export function WorkbenchDrawer({
   const releaseVelocity = useRef(0)
   const dragging = useRef(false)
   const [phase, setPhase] = useState<Phase>('closed')
+  const [picker, setPicker] = useState<
+    (DevicePickerRequest & { scope: string; width: number }) | null
+  >(null)
+  const canPick = Boolean(
+    devices && sidebar.devicePinScope && sidebar.onSelectDevice && sidebar.onSelectAllDevices
+  )
+  const openPicker = useCallback(
+    (request: DevicePickerRequest) => {
+      Keyboard.dismiss()
+      setPicker({ ...request, scope: accountScope, width })
+    },
+    [accountScope, width]
+  )
+  const dismissPicker = useCallback(() => setPicker(null), [])
+  // Discard the shortcut before a different account can mount its pin store.
+  if (
+    picker &&
+    (!focused ||
+      !canPick ||
+      phase !== 'closed' ||
+      picker.scope !== accountScope ||
+      picker.width !== width)
+  ) {
+    setPicker(null)
+  }
   const close = useCallback(() => setPhase(old => (old === 'closed' ? old : 'closing')), [])
   const closed = useCallback(() => setPhase('closed'), [])
   const open = useCallback(() => {
@@ -123,13 +149,23 @@ export function WorkbenchDrawer({
   const drawer = useMemo(
     () => ({
       open,
+      openDevicePicker: canPick ? openPicker : undefined,
       panHandlers,
       showAllDevices,
       toggleOfflineDevices: () => setShowAllDevices(current => !current),
       refreshingDevices,
       refreshDevices: onRefreshDevices && refresh,
     }),
-    [open, panHandlers, showAllDevices, refreshingDevices, onRefreshDevices, refresh]
+    [
+      open,
+      canPick,
+      openPicker,
+      panHandlers,
+      showAllDevices,
+      refreshingDevices,
+      onRefreshDevices,
+      refresh,
+    ]
   )
   const displayed = useMemo(
     () =>
@@ -145,7 +181,7 @@ export function WorkbenchDrawer({
     [devices, selectedDeviceId, allDevicesSelected]
   )
 
-  const visible = focused && phase !== 'closed'
+  const visible = focused && (phase !== 'closed' || !!picker)
   return (
     <DrawerContext.Provider value={drawer}>
       <View style={styles.page}>
@@ -160,6 +196,7 @@ export function WorkbenchDrawer({
           <WorkbenchSidebar
             key={accountScope}
             {...sidebar}
+            deviceShortcut={picker && { ...picker, onDismiss: dismissPicker }}
             devices={displayed}
             selectedDeviceId={selected}
             allDevicesSelected={allDevicesSelected}
